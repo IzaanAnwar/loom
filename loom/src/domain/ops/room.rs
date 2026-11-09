@@ -166,16 +166,37 @@ fn unattributed(command: &str) -> &str {
 /// A call shorter than this is not worth showing as what a member runs.
 const RUNNING_AFTER: i64 = 3;
 
-fn running(calls: &[call::Call], m: &Member, now: Ts) -> Option<Running> {
-    calls.iter().find(|c| c.session == m.session && c.agent == m.agent && now.secs_since(c.at) >= RUNNING_AFTER).map(
-        |c| {
+/// The Bash call a member is running: its newest call in flight, unless the member acted since it began (a call cut
+/// off or denied never reaches PostToolUse, so its row would show "running since this morning").
+fn running(calls: &[call::Call], m: &Member, now: Ts, acted: Option<Ts>) -> Option<Running> {
+    calls
+        .iter()
+        .rev()
+        .find(|c| c.session == m.session && c.agent == m.agent)
+        .filter(|c| now.secs_since(c.at) >= RUNNING_AFTER && acted.is_none_or(|a| a <= c.at))
+        .map(|c| {
             let mut command: String = c.command.chars().take(DOING_CHARS).collect();
             if c.command.chars().count() > DOING_CHARS {
                 command.push('…');
             }
             Running { command, since: c.at }
-        },
-    )
+        })
+}
+
+/// When a run last acted (a command, an edit, a commit): what tells a finished call from a running one.
+fn last_action(r: &dyn Reader, run: Option<&str>) -> Result<Option<Ts>> {
+    let Some(run) = run else { return Ok(None) };
+    let q = EventQuery {
+        run_id: Some(run.to_string()),
+        kinds: [ty::TOOL_BASH, ty::FILE_CHANGED, ty::GIT_COMMIT, ty::GIT_PUSH, ty::WORKTREE_ADDED]
+            .iter()
+            .map(|k| k.to_string())
+            .collect(),
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.first().map(|e| e.ts))
 }
 
 fn doing(r: &dyn Reader, run: &str) -> Result<Option<String>> {
@@ -243,7 +264,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 Some(run) => doing(r, &run.id)?,
                 None => None,
             },
-            running: running(&calls, &main, ctx.now),
+            running: running(&calls, &main, ctx.now, last_action(r, session_run.map(|run| run.id.as_str()))?),
             waiting_on: Vec::new(),
             owes: Vec::new(),
             unread: msg::list_for(r, ctx.now, &main, false)?.len(),
@@ -270,7 +291,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 is_orchestrator: false,
                 work: run.work_id.clone().into_iter().collect(),
                 doing: doing(r, &run.id)?,
-                running: running(&calls, &m, ctx.now),
+                running: running(&calls, &m, ctx.now, last_action(r, Some(&run.id))?),
                 waiting_on: Vec::new(),
                 owes: Vec::new(),
                 unread: msg::list_for(r, ctx.now, &m, false)?.len(),

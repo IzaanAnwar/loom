@@ -430,3 +430,37 @@ fn a_stream_pages_top_level_messages_with_reply_counts_open_requests_and_ref_car
     assert!(item.posts.iter().all(|p| p.message.work.as_deref() == Some(w.as_str())));
     assert!(item.waiting.is_empty(), "the request isn't about the item");
 }
+
+/// CER-306: `room who` showed "running since <morning>: <old command>" for a live session whose call was cut off
+/// (no PostToolUse). A call counts as running only while the member did nothing since it began, and the newest wins.
+#[test]
+fn a_call_the_member_moved_on_from_is_not_running() {
+    let mut env = Env::new("room-running");
+    let run = env.start_session("s1");
+    let call = |id: &str, cmd: &str, at| ops::call::Call {
+        tool_use_id: id.into(),
+        session: "s1".into(),
+        agent: None,
+        command: cmd.into(),
+        calls_loom: false,
+        at,
+    };
+    let morning = env.now();
+    env.as_(&session("s1"), |tx, _| ops::call::start(tx, &call("tu-old", "cargo test --workspace", morning)));
+    env.advance(5);
+    let who = |env: &mut Env| {
+        let (now, cfg) = (env.now(), env.cfg.clone());
+        env.db.read(|r| ops::room::who(r, &session("s1").resolve(r, &cfg, now, Source::Cli)?, false)).unwrap()
+    };
+    let running = |env: &mut Env| who(env).members[0].running.clone().map(|r| r.command);
+    assert_eq!(running(&mut env).as_deref(), Some("cargo test --workspace"), "still running: nothing since");
+    env.emit(&session("s1"), Source::Hook, |ctx| {
+        ctx.event(loom::domain::event::ty::TOOL_BASH).run(Some(&run.id)).subject("ls".to_string())
+    });
+    env.advance(60);
+    assert_eq!(running(&mut env), None, "the session acted since: the old call is not what it runs");
+    let now = env.now();
+    env.as_(&session("s1"), |tx, _| ops::call::start(tx, &call("tu-new", "pnpm build", now)));
+    env.advance(1);
+    assert_eq!(running(&mut env).as_deref(), Some("pnpm build"), "the newest call is");
+}
