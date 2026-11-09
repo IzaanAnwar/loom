@@ -119,10 +119,16 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
     }
 }
 
-/// The command matches `[guard] docker_commands` and runs its tests (review S5: Gradle's `-x test` skips them;
-/// Maven's skip flags are in the patterns).
+/// The command matches `[guard] docker_commands` and runs its tests (review S5: Gradle's `-x test`, `-xtest` and
+/// `--exclude-task[=] test` skip them; Maven's skip flags are in the patterns).
 fn needs_docker(patterns: &[String], command: &[String]) -> bool {
-    let skips_tests = command.windows(2).any(|w| matches!(w[0].as_str(), "-x" | "--exclude-task") && w[1] == "test");
+    fn excluded<'a>(command: &'a [String], i: usize, a: &'a str) -> Option<&'a str> {
+        match a {
+            "-x" | "--exclude-task" => command.get(i + 1).map(String::as_str),
+            _ => a.strip_prefix("--exclude-task=").or_else(|| a.strip_prefix("-x")),
+        }
+    }
+    let skips_tests = command.iter().enumerate().any(|(i, a)| excluded(command, i, a) == Some("test"));
     !skips_tests && patterns.iter().any(|p| crate::cli::hook::shell_matches(command, p))
 }
 
@@ -523,5 +529,9 @@ mod docker_tests {
         assert!(!needs_docker(&patterns, &cmd("./gradlew test -x test")));
         assert!(!needs_docker(&patterns, &cmd("gradle test --exclude-task test")));
         assert!(needs_docker(&patterns, &cmd("./gradlew test -x lint")));
+        // Review S5 (round 2): the attached forms.
+        assert!(!needs_docker(&patterns, &cmd("./gradlew test --exclude-task=test")));
+        assert!(!needs_docker(&patterns, &cmd("./gradlew test -xtest")));
+        assert!(needs_docker(&patterns, &cmd("./gradlew test -xlint")));
     }
 }
