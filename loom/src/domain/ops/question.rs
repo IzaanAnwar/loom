@@ -262,34 +262,28 @@ pub fn reword(tx: &mut dyn Tx, ctx: &Ctx, id: &str, w: &Reword) -> Result<Decisi
     if what.is_none() && ask.is_none() && why.is_none() && situation.is_none() && w.does.is_empty() {
         return Err(Error::usage("nothing to reword: give --what, --ask, --why, --situation or --does"));
     }
-    // Review r1 S6: a rewording improves the context, it never takes a part of it away.
+    // Review r1/r2 S6: the reworded question must carry its whole context on its own, a pop-up's header included.
     let does_after: Vec<String> = if w.does.is_empty() {
         before.descriptions.clone()
     } else {
         w.does.iter().map(|x| x.trim().to_string()).collect()
     };
-    let state = |what: &str, ask: &str, why: &str, situation: Option<&str>, does: &[String]| Shape {
+    let will = Shape {
         pop_up: before.from_pop_up,
-        what: what.to_string(),
-        ask: ask.to_string(),
-        why: why.to_string(),
-        situation: situation.map(str::to_string),
+        what: what.clone().unwrap_or(d.what.clone()),
+        ask: ask.clone().unwrap_or(d.ask.clone()),
+        why: why.clone().unwrap_or(d.unblocks.clone()),
+        situation: situation.clone().or(before.situation.clone()),
         options: d.options.clone(),
-        does: does.to_vec(),
+        does: does_after,
         work: d.work_id.clone(),
     };
-    let was = state(&d.what, &d.ask, &d.unblocks, before.situation.as_deref(), &before.descriptions);
-    let will = state(
-        what.as_deref().unwrap_or(&d.what),
-        ask.as_deref().unwrap_or(&d.ask),
-        why.as_deref().unwrap_or(&d.unblocks),
-        situation.as_deref().or(before.situation.as_deref()),
-        &does_after,
-    );
-    let min = min_words(&*tx, ctx.cfg)?;
-    let lost = lost_context(&ctx.cfg.work.prefix, min, &was, &will);
-    if !lost.is_empty() {
-        return Err(Error::usage(format!("{id}'s rewording would drop its context: {}", lost.join("; "))));
+    let missing = shape_gaps(&ctx.cfg.work.prefix, min_words(&*tx, ctx.cfg)?, &will);
+    if !missing.is_empty() {
+        return Err(Error::usage(format!(
+            "{id} reworded would lack its context, so it is not recorded: {}",
+            missing.join("; ")
+        )));
     }
     let handle = super::reask::handle_of(&*tx, ctx.session_id.as_deref())?;
     let mut data = json!({
@@ -327,13 +321,25 @@ struct Shape {
     work: Option<String>,
 }
 
+/// A pop-up decision's header, from its `what` ("<header>: <the question, clipped>"); none when `what` is only the
+/// clipped question. A `what` that is neither (a rewording's) counts as the header.
+fn pop_up_header(what: &str, ask: &str) -> Option<String> {
+    let clipped = |t: &str| t.trim_end_matches('…').trim_end().to_string();
+    if let Some((h, rest)) = what.split_once(": ")
+        && ask.starts_with(&clipped(rest))
+    {
+        return Some(h.to_string());
+    }
+    (!ask.starts_with(&clipped(what))).then(|| what.to_string())
+}
+
 fn shape_gaps(prefix: &str, min: u64, s: &Shape) -> Vec<String> {
     if s.pop_up {
         let options =
             s.options.iter().enumerate().map(|(i, l)| (l.clone(), s.does.get(i).cloned().unwrap_or_default()));
         let q = super::cockpit::Question {
             question: s.ask.clone(),
-            header: None,
+            header: pop_up_header(&s.what, &s.ask),
             options: options.collect(),
             multi: false,
         };
@@ -349,13 +355,6 @@ fn shape_gaps(prefix: &str, min: u64, s: &Shape) -> Vec<String> {
         work: s.work.clone(),
     };
     gaps(prefix, &p)
-}
-
-/// The parts of the context `will` lacks that `was` had: a gap's kind is its text up to its first `:` or `(`.
-fn lost_context(prefix: &str, min: u64, was: &Shape, will: &Shape) -> Vec<String> {
-    let kind = |g: &str| g.split([':', '(']).next().unwrap_or(g).trim().to_string();
-    let had: Vec<String> = shape_gaps(prefix, min, was).iter().map(|g| kind(g)).collect();
-    shape_gaps(prefix, min, will).into_iter().filter(|g| !had.contains(&kind(g))).collect()
 }
 
 /// The minimum words a pop-up question carries (`cockpit.min_question_words`).

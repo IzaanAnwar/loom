@@ -752,3 +752,31 @@ fn a_named_decision_is_only_ever_refused_and_never_across_scopes() {
         "not even its own asker joins by name"
     );
 }
+
+/// Review r2 S6: a pop-up's header is part of its context, and a rewording must leave a question that meets the
+/// context rules on its own: "From Sora" plus 29 words passes; `--what Ship --ask "Ship?"` is refused.
+#[test]
+fn a_reworded_pop_up_meets_the_context_rules_on_its_own() {
+    let mut env = Env::new("cockpit-reword-header");
+    env.start_session("s1");
+    env.start_session("s2");
+    let words29 = "the landing site is reviewed and green and the release notes are written so the tag can go out today \
+                   unless you want the pricing page held until monday";
+    assert_eq!(words29.split_whitespace().count(), 29);
+    let q = Question {
+        question: words29.into(),
+        header: Some("From Sora".into()),
+        options: vec![("Ship".into(), "tags it now".into()), ("Wait".into(), "holds it until Monday".into())],
+        multi: false,
+    };
+    let min = env.db.read(|r| ops::question::min_words(r, &env.cfg)).unwrap();
+    assert!(ops::question::pop_up_gaps(&env.cfg.work.prefix, min, &q).is_empty(), "it passes the pre-ask check");
+    let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
+    let w = ops::question::Reword { what: Some("Ship".into()), ask: Some("Ship?".into()), ..Default::default() };
+    let r = env.try_as(&session("s2"), Source::Cli, |tx, ctx| ops::question::reword(tx, ctx, &decision, &w));
+    assert!(r.is_err(), "a rewording that leaves no context is refused");
+    let better = format!("{words29}, when the new prices go live?");
+    let w = ops::question::Reword { ask: Some(better), ..Default::default() };
+    let r = env.try_as(&session("s2"), Source::Cli, |tx, ctx| ops::question::reword(tx, ctx, &decision, &w));
+    assert!(r.is_ok(), "one that keeps the header's origin and the words is recorded: {:?}", r.err());
+}
