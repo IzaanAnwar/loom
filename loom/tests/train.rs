@@ -1094,3 +1094,29 @@ fn gate_paths_are_the_prs_own_change_not_a_stale_bases() {
     let open: Vec<Decision> = gates(&mut env, &w).into_iter().filter(|d| d.state == DecisionState::Open).collect();
     assert!(open.is_empty(), "the billing file is release's, not this PR's: {open:?}");
 }
+
+/// Review S1: a gate dropped because the PR's own change left a protected path opens again once it touches it.
+#[test]
+fn a_dropped_gate_reopens_when_the_change_touches_the_path_again() {
+    let mut env = Env::new("train-gate-reopen");
+    env.cfg.council.check.clear();
+    let c = AppClone::new(&env);
+    c.checkout(&["-b", "cer-1-x"]);
+    let first = c.commit("src/lib/payments/fee.ts", "fee\n", "a billing change");
+    c.push();
+    let w = env.work("Reopen");
+    open_pr(&mut env, APP, 591, &w, &first, "SUCCESS", &["src/lib/payments/fee.ts"]);
+    assert_eq!(open_gate(&mut env, &w).what, "Merge gate: acme-app#591 changes billing paths");
+    git(&c.dir, &["rm", "-q", "src/lib/payments/fee.ts"], None);
+    git(&c.dir, &["commit", "-q", "-m", "drop it"], None);
+    let second = c.commit("a.ts", "one\nTWO\nthree\n", "an unprotected change");
+    c.push();
+    open_pr(&mut env, APP, 591, &w, &second, "SUCCESS", &["a.ts"]);
+    assert!(gates(&mut env, &w).iter().all(|d| d.state != DecisionState::Open), "moot now");
+    let third = c.commit("src/lib/payments/fee.ts", "fee again\n", "billing again");
+    c.push();
+    open_pr(&mut env, APP, 591, &w, &third, "SUCCESS", &["a.ts", "src/lib/payments/fee.ts"]);
+    let g = open_gate(&mut env, &w);
+    assert_eq!(g.what, "Merge gate: acme-app#591 changes billing paths");
+    assert!(!gate_check(&mut env, &url(APP, 591)).ok, "the merge is held again");
+}
