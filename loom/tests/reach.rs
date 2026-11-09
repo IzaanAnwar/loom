@@ -109,3 +109,54 @@ fn a_session_name_is_one_plain_line() {
     assert!(named(&mut env, "Kaze-2"));
     assert!(named(&mut env, "Sora builder.1"));
 }
+
+/// CER-311 review: failed automatic retries during one outage tell the owner once; a new outage after recovery
+/// tells again.
+#[test]
+fn one_outage_is_told_once_through_failed_retries() {
+    let mut env = Env::new("reach-episode");
+    let main = env.start_session("s1");
+    env.start_session("s2");
+    let told = |env: &mut Env| {
+        let now = env.now();
+        env.db
+            .read(|r| ops::msg::for_owner(r, now))
+            .unwrap()
+            .iter()
+            .filter(|m| m.text.contains("can't be reached"))
+            .count()
+    };
+    let fail = |env: &mut Env, n: u32| {
+        poll(env, "s1");
+        poll(env, "s2");
+        env.as_(&session("s1"), |tx, ctx| {
+            ops::run::error(tx, ctx, &main.id, "api_error", &format!("overloaded {n}"), None)
+        });
+        env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    };
+    fail(&mut env, 1);
+    assert_eq!(told(&mut env), 1);
+    for n in 2..5 {
+        env.advance(2);
+        // The resume prompt's turn revives the run, a sweep runs while it is up, then it fails again.
+        poll(&mut env, "s1");
+        poll(&mut env, "s2");
+        env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
+        env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+        fail(&mut env, n);
+    }
+    assert_eq!(told(&mut env), 1, "one outage, one message");
+    let since = unreachable(&mut env)[0].since;
+    assert!(env.now().secs_since(since) >= 6 * 60, "the board shows when the outage began");
+
+    // Recovered and calm for longer than unreachable_after: a later outage is a new one.
+    env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
+    for _ in 0..6 {
+        env.advance(1);
+        poll(&mut env, "s1");
+        poll(&mut env, "s2");
+        env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    }
+    fail(&mut env, 9);
+    assert_eq!(told(&mut env), 2);
+}

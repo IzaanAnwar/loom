@@ -1299,7 +1299,8 @@ impl Reader for SqliteTx<'_> {
                 [SqlValue::Text(d.clone())],
             );
         }
-        let sql = format!("SELECT {RUN_COLS} FROM run{} ORDER BY started_at, id{}", f.sql(), limit(q.limit));
+        let order = if q.newest_first { "started_at DESC, id DESC" } else { "started_at, id" };
+        let sql = format!("SELECT {RUN_COLS} FROM run{} ORDER BY {order}{}", f.sql(), limit(q.limit));
         self.many(&sql, params_from_iter(f.args), run_row)
     }
 

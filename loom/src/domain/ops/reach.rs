@@ -14,6 +14,9 @@ use crate::error::Result;
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
 
 const WAKE: &str = "wake.";
+/// An outage the owner was told about: `<since>`, kept until the session has been reachable and error-free for
+/// `delivery.unreachable_after`, so failed automatic retries don't start a new one (CER-311 review).
+const EPISODE: &str = "reach.episode.";
 /// The heartbeat is written at most this often, though the module polls every few seconds.
 const BEAT_EVERY_SECS: i64 = 30;
 
@@ -23,6 +26,22 @@ pub fn heartbeat(tx: &mut dyn Tx, session: &str, now: Ts) -> Result<()> {
         return Ok(());
     }
     tx.set_meta(&format!("{WAKE}{session}"), &now.to_string())
+}
+
+fn episode(r: &dyn Reader, session: &str) -> Result<Option<Ts>> {
+    Ok(r.meta(&format!("{EPISODE}{session}"))?.and_then(|v| v.parse().ok()))
+}
+
+/// The newest run error of the session, any run.
+fn last_error(r: &dyn Reader, session: &str) -> Result<Option<Ts>> {
+    let q = EventQuery {
+        session_id: Some(session.to_string()),
+        kinds: vec![ty::RUN_ERROR.into()],
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.pop().map(|e| e.ts))
 }
 
 pub fn last_beat(r: &dyn Reader, session: &str) -> Result<Option<Ts>> {
@@ -62,10 +81,14 @@ fn resets_at(r: &dyn Reader, now: Ts) -> Result<Option<Ts>> {
 
 /// The error that stalled the session's main run, when that is how its last turn ended.
 fn stalled(r: &dyn Reader, s: &Session) -> Result<Option<(Event, String)>> {
-    let runs = r.runs(&RunQuery { session_id: Some(s.id.clone()), ..Default::default() })?;
-    let Some(main) = runs.iter().filter(|run| run.kind == RunKind::Session).max_by_key(|run| run.started_at) else {
-        return Ok(None);
+    let q = RunQuery {
+        session_id: Some(s.id.clone()),
+        kind: Some(RunKind::Session),
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
     };
+    let Some(main) = r.runs(&q)?.pop() else { return Ok(None) };
     if main.exec_state != ExecState::Stalled {
         return Ok(None);
     }
@@ -160,6 +183,11 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
             _ => {}
         }
     }
+    for u in &mut out {
+        if let Some(t) = episode(r, &u.session_id)? {
+            u.since = u.since.min(t);
+        }
+    }
     out.sort_by(|a, b| a.since.cmp(&b.since).then(a.session_id.cmp(&b.session_id)));
     Ok(out)
 }
@@ -200,8 +228,20 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
         return Ok(Swept { chased, reported });
     }
     let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
-    for u in unreachable(&*tx, ctx)? {
-        let key = format!("unreachable:{}:{}:{}", u.session_id, u.cause, u.since);
+    let now_out = unreachable(&*tx, ctx)?;
+    for (key, _) in tx.meta_prefix(EPISODE)? {
+        let Some(sid) = key.strip_prefix(EPISODE) else { continue };
+        let calm = last_error(&*tx, sid)?.is_none_or(|t| ctx.now.secs_since(t) >= after);
+        if !now_out.iter().any(|u| u.session_id == sid) && calm {
+            tx.delete_meta(&key)?;
+        }
+    }
+    for u in now_out {
+        if episode(&*tx, &u.session_id)?.is_some() {
+            continue;
+        }
+        tx.set_meta(&format!("{EPISODE}{}", u.session_id), &u.since.to_string())?;
+        let key = format!("unreachable:{}:{}", u.session_id, u.since);
         if tx.has_dedupe(&key)? {
             continue;
         }

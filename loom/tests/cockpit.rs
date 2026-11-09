@@ -282,6 +282,27 @@ mod delivery {
         assert!(read(&mut env, |r, ctx| ops::home::home(r, ctx)).reach.not_answering.is_empty(), "answered");
     }
 
+    /// CER-311 review: after a long sleep one sweep sends the ask again; the escalation still waits
+    /// `escalate_after` from that resend, not from the original reply-by.
+    #[test]
+    fn after_a_sleep_the_escalation_waits_from_the_chase() {
+        let mut env = Env::new("delivery-sleep");
+        env.start_session("s1");
+        env.start_session("s2");
+        env.as_(&common::session("s2"), |tx, ctx| claim::name_session(tx, ctx, None, "Yuki"));
+        say(&mut env, "s1", "Yuki", Kind::Request, "which head did QA run?");
+        let chase = |env: &mut Env| {
+            env.as_(&common::session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+            env.as_(&human(), |tx, ctx| room::chase(tx, ctx))
+        };
+        env.advance(60);
+        assert_eq!(chase(&mut env).resent, 1);
+        env.advance(1);
+        assert_eq!(chase(&mut env).escalated, 0, "a minute after the resend is too soon");
+        env.advance(9);
+        assert_eq!(chase(&mut env).escalated, 1);
+    }
+
     fn say_reply(env: &mut Env, from: &str, to: &str) {
         let p = Post { kind: Kind::Fyi, reply_to: Some(to.into()), text: "abc123".into(), ..Default::default() };
         env.as_(&common::session(from), |tx, ctx| msg::post(tx, ctx, &p));

@@ -935,7 +935,17 @@ pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
             done.resent += 1;
             continue;
         }
-        if due.plus(after) > ctx.now || tx.has_dedupe(&format!("escalate:{}", o.id))? {
+        // Measured from the chase itself: after a sleep the chase and the escalation are still `after` apart.
+        let chased_at = tx
+            .events(&EventQuery {
+                kinds: vec![ty::MSG_CHASED.to_string()],
+                subject: Some(o.id.clone()),
+                limit: Some(1),
+                ..Default::default()
+            })?
+            .first()
+            .map_or(due, |e| e.ts);
+        if chased_at.plus(after) > ctx.now || tx.has_dedupe(&format!("escalate:{}", o.id))? {
             continue;
         }
         let asker = o.from.as_ref().map(|m| m.session.clone());
