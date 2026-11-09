@@ -357,7 +357,8 @@ fn guard_relay(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()>
     if ctx.actor.kind != ActorKind::Agent || ctx.grant.is_some() || d.asked_by_session.is_none() {
         return Ok(());
     }
-    if super::cockpit::asked_or_joined(r, d, ctx.session_id.as_deref())? || (how.relayed && how.context.is_some()) {
+    let said_where = how.context.as_deref().is_some_and(|c| !c.trim().is_empty());
+    if super::cockpit::asked_or_joined(r, d, ctx.session_id.as_deref())? || (how.relayed && said_where) {
         return Ok(());
     }
     let asker = super::reask::handle_of(r, d.asked_by_session.as_deref())?.unwrap_or_else(|| "another session".into());

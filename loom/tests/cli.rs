@@ -1118,3 +1118,16 @@ fn a_refused_ask_still_waits_on_the_decision_it_repeats() {
     let waiting = db.read(|r| r.events(&q)).unwrap();
     assert_eq!(waiting.iter().filter_map(|e| e.session_id.as_deref()).collect::<Vec<_>>(), ["s-sora"]);
 }
+
+/// Review r1 S5: relaying the owner needs a context that says where; blank is none.
+#[test]
+fn a_relay_with_a_blank_context_is_refused() {
+    let cli = Cli::new("cli-blank-relay");
+    let w = cli.work("HSTS", "high");
+    let (code, d1, out) = as_session(&cli, "s-hikari", &hsts_ask(&w, &[]));
+    assert_eq!(code, 0, "{out}");
+    let d1 = d1["id"].as_str().unwrap().to_string();
+    let (code, _, out) =
+        as_session(&cli, "s-sora", &["decide", "answer", &d1, "Just the two names", "--relayed", "--context", "  "]);
+    assert_eq!(code, 3, "{out}");
+}
