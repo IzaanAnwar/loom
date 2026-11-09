@@ -1131,3 +1131,40 @@ fn a_relay_with_a_blank_context_is_refused() {
         as_session(&cli, "s-sora", &["decide", "answer", &d1, "Just the two names", "--relayed", "--context", "  "]);
     assert_eq!(code, 3, "{out}");
 }
+
+/// Review r1 S6: a rewording can't take the context away (blank option descriptions, the origin).
+#[test]
+fn a_rewording_keeps_the_question_s_context() {
+    let cli = Cli::new("cli-reword-context");
+    let (code, d1, out) = as_session(
+        &cli,
+        "s-hikari",
+        &[
+            "decide",
+            "ask",
+            "From Hikari: HSTS scope for the site",
+            "Which names should HSTS cover now?",
+            "the site's security PR waits on it",
+            "--situation",
+            "one subdomain is HTTP-only by design",
+            "--option",
+            "Two names",
+            "--does",
+            "two names",
+            "--option",
+            "All",
+            "--does",
+            "every name",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let d1 = d1["id"].as_str().unwrap().to_string();
+    let (code, _, out) = as_session(&cli, "s-sora", &["decide", "reword", &d1, "--does", " ", "--does", " "]);
+    assert_eq!(code, 2, "blank descriptions: {out}");
+    let (code, _, out) = as_session(&cli, "s-sora", &["decide", "reword", &d1, "--what", "HSTS scope"]);
+    assert_eq!(code, 2, "the origin dropped: {out}");
+    assert!(out.contains("where it comes from"), "{out}");
+    let (code, _, out) =
+        as_session(&cli, "s-sora", &["decide", "reword", &d1, "--what", "From Hikari (CER-1): HSTS scope"]);
+    assert_eq!(code, 0, "{out}");
+}
