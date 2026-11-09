@@ -322,6 +322,30 @@ fn owner_review_load_counts_only_what_the_owner_owes() {
     env.as_(&human(), |tx, _| tx.upsert_pr(&teammate));
     let cap = env.db.read(|r| ops::capacity::compute(r, &human().resolve(r, &env.cfg, now, Source::Cli)?)).unwrap();
     assert_eq!(cap.limits.iter().find(|l| l.name == "review.owner").unwrap().load, 1);
+
+    // CER-308 (Yuki 3): a ready gate on a PR that merged since waits on nobody.
+    let mut merged = awaiting_owner_pr(&env, 8, &me);
+    merged.state = PrState::Merged;
+    env.as_(&human(), |tx, _| tx.upsert_pr(&merged));
+    let gate = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge gate: app#8 changes billing paths".into(),
+        ask: "Approve the billing change".into(),
+        unblocks: format!("{w} merge ({})", merged.url),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w.clone()),
+    };
+    let d = env.as_(&human(), |tx, ctx| ops::decide::ask(tx, ctx, &gate));
+    let id = d.id.clone();
+    env.emit(&human(), Source::Sync, |ctx| {
+        NewEvent::new(ty::DECISION_STAGED, &ctx.actor.id, Source::Sync)
+            .decision(&id)
+            .data(serde_json::json!({"to": "ready", "why": "reviewed"}))
+    });
+    let now = env.now();
+    let cap = env.db.read(|r| ops::capacity::compute(r, &human().resolve(r, &env.cfg, now, Source::Cli)?)).unwrap();
+    assert_eq!(cap.limits.iter().find(|l| l.name == "review.owner").unwrap().load, 1, "the merged PR's gate");
 }
 
 #[test]

@@ -443,6 +443,15 @@ fn pass_on(tx: &mut dyn Tx, ctx: &Ctx) -> Result<()> {
         if run.as_ref().is_some_and(|r| r.exec_state.is_live()) {
             continue;
         }
+        // Told its turn and not taken: the start is abandoned, so it leaves the queue instead of being offered
+        // every freed slot first (CER-308).
+        if let Some(r) = run.as_ref().filter(|r| expired && r.exec_state == ExecState::Queued) {
+            let why = format!("its slot was held {} min and not taken", RESERVED_FOR.as_secs() / 60);
+            let ev =
+                ctx.event(ty::RUN_ENDED).session(r.session_id.as_deref()).run(Some(&r.id)).work(r.work_id.as_deref());
+            let data = json!({"summary": format!("left the queue: {why}"), "left_queue": true, "headline": r.summary});
+            emit(tx, ctx, ev.outcome(RunOutcome::Killed.as_str()).data(data).notify(r.session_id.as_deref()))?;
+        }
         let id = s.queued_run.unwrap_or_default();
         let at = s.at.map(|t| t.to_string()).unwrap_or_default();
         reserve_next(tx, ctx, Some(&id), format!("freed:passed:{id}:{at}"))?;

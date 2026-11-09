@@ -426,6 +426,14 @@ impl Default for AgentConfig {
 #[derive(Clone, Debug, Deserialize)]
 pub struct RunsConfig {
     lost_after: String,
+    /// A run with a Bash call in flight this young is alive however long the call takes (a long test run, a
+    /// backgrounded command it waits on): it is never marked lost meanwhile.
+    #[serde(default = "default_call_alive")]
+    call_alive: String,
+}
+
+fn default_call_alive() -> String {
+    "2h".into()
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -591,6 +599,10 @@ impl Config {
 
     pub fn lost_after(&self) -> Result<Duration> {
         parse_duration(&self.runs.lost_after)
+    }
+
+    pub fn call_alive(&self) -> Result<Duration> {
+        parse_duration(&self.runs.call_alive)
     }
 
     pub fn usage_stale_after(&self) -> Result<Duration> {

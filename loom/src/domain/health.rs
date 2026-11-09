@@ -28,6 +28,25 @@ pub struct GuardConfig {
     /// strip shows when it is held. Unset, there is none.
     #[serde(default)]
     pub shared_heavy_lock: Option<String>,
+    /// Heavy commands that need a running Docker (Testcontainers): `lock run heavy` refuses them while `docker info`
+    /// fails, so a stopped Docker isn't read as failing tests. Patterns as `[domain.*] commands`.
+    #[serde(default = "default_docker_commands")]
+    pub docker_commands: Vec<String>,
+}
+
+fn default_docker_commands() -> Vec<String> {
+    [
+        "mvn test",
+        "mvn verify",
+        "mvn install",
+        "./mvnw test",
+        "./mvnw verify",
+        "./mvnw install",
+        "gradle test",
+        "./gradlew test",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 fn default_free() -> f64 {
@@ -59,6 +78,7 @@ impl Default for GuardConfig {
             max_load_1m: default_load(),
             wait: default_wait(),
             shared_heavy_lock: None,
+            docker_commands: default_docker_commands(),
         }
     }
 }

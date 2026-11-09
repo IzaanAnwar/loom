@@ -895,3 +895,21 @@ fn work_list_searches_titles_and_bodies() {
     assert_eq!(cli.ok(T0, &["work", "list", "--search", "nothing-like-this"]), serde_json::json!([]));
     assert_eq!(cli.ok(T0, &["work", "list", "--search", "alerts", "--state", "done"]), serde_json::json!([]));
 }
+
+/// CER-308 (Yuki 16): a Testcontainers run is refused while Docker is down, instead of failing as broken tests.
+#[test]
+fn a_heavy_maven_run_is_refused_while_docker_is_down() {
+    let cli = Cli::new("cli-docker-preflight");
+    let bin = cli.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let docker = bin.join("docker");
+    std::fs::write(&docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///x.sock' >&2\nexit 1\n")
+        .unwrap();
+    std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let out = cli.cmd(T0, &["lock", "run", "heavy", "--", "mvn", "-B", "test"]).env("PATH", &path).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("Docker isn't running (Cannot connect to the Docker daemon"), "{err}");
+    assert!(heavy_held(&cli).is_none(), "refused before taking the lease");
+}

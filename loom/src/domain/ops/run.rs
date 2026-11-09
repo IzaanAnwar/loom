@@ -373,14 +373,23 @@ pub fn check(tx: &mut dyn Tx, ctx: &Ctx, id: &str, started: bool, subject: &str)
     need_run(tx, id)
 }
 
-/// Marks live runs with no heartbeat for `runs.lost_after` as lost. Session runs are exempt:
-/// an idle session sends no heartbeat.
+/// Marks live runs with no heartbeat for `runs.lost_after` as lost. Session runs are exempt: an idle session sends
+/// no heartbeat; so is a run with a Bash call in flight (`runs.call_alive`, CER-308).
 pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     let after = ctx.cfg.lost_after()?;
     let stale =
         tx.runs(&RunQuery { states: live_states(), seen_before: Some(ctx.now.minus(after)), ..Default::default() })?;
+    let alive_for = ctx.cfg.call_alive()?;
+    let calls: Vec<super::call::Call> =
+        super::call::in_flight(&*tx, None)?.into_iter().filter(|c| c.at > ctx.now.minus(alive_for)).collect();
+    let calling = |r: &Run| {
+        calls.iter().any(|c| match &r.agent_id {
+            Some(a) => c.agent.as_deref() == Some(a.as_str()),
+            None => c.agent.is_none() && r.session_id.as_deref() == Some(c.session.as_str()),
+        })
+    };
     let mut lost = Vec::new();
-    for r in stale.into_iter().filter(|r| r.kind != RunKind::Session) {
+    for r in stale.into_iter().filter(|r| r.kind != RunKind::Session && !calling(r)) {
         let reason = format!("no heartbeat for {}", ctx.cfg.lost_after_label());
         let ev = ctx.event(ty::RUN_LOST).session(r.session_id.as_deref()).run(Some(&r.id)).work(r.work_id.as_deref());
         emit(tx, ctx, ev.data(json!({"reason": reason, "last_seen_at": r.last_seen_at})))?;

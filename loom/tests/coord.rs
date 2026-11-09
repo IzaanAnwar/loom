@@ -785,7 +785,8 @@ fn a_queued_start_waits_while_its_session_lives_and_its_session_hears_when_it_le
 }
 
 /// M-109698: a freed slot is held for the start at the head of the queue, so another session's spawn can't take it
-/// first; unused for 10 minutes it passes to the next start, whose session is told.
+/// first; unused for 10 minutes it passes to the next start, whose session is told, and the start that let it pass
+/// leaves the queue.
 #[test]
 fn a_freed_slot_waits_for_the_head_of_the_queue_then_passes_on() {
     let mut env = Env::new("coord-reserved-slot");
@@ -833,7 +834,14 @@ fn a_freed_slot_waits_for_the_head_of_the_queue_then_passes_on() {
     assert_eq!(freed(&mut env, "s2"), 0, "its notice is stale now");
     assert!(matches!(admit(&mut env, "s2", "t2c", &spawn("s2", RunKind::Builder, Some(&w2))), Admit::Queued(_)));
     assert!(matches!(admit(&mut env, "s3", "t3b", &spawn("s3", RunKind::Builder, Some(&w3))), Admit::Go));
-    assert_eq!(env.run(&p2.run_id).exec_state, ExecState::Queued, "it keeps its place");
+    // CER-308 (Yuki 15): a start told its turn that didn't take it leaves the queue instead of being offered every
+    // freed slot first; its session hears so and can queue again.
+    assert_eq!(env.run(&p2.run_id).exec_state, ExecState::Killed, "abandoned");
+    let inbox = env.as_(&session("s2"), |tx, ctx| ops::inbox::list(tx, ctx, "s2"));
+    assert!(
+        inbox.iter().any(|i| i.kind == ty::RUN_ENDED && i.text.contains("its slot was held 10 min and not taken")),
+        "{inbox:?}"
+    );
 }
 
 /// Persona audit 2026-11-07: most of 24 overlaps were against teammates' PRs idle since September.
@@ -916,4 +924,29 @@ fn capacity_settings_override_the_defaults_and_pools_admit_by_their_own_limit() 
 
     env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::Holders("heavy".into(), 3), None));
     assert_eq!(read(&mut env, |r, ctx| ops::lock::holders(r, ctx.cfg, "heavy")), 3);
+}
+
+/// CER-308 (Yuki 2): a builder in a long Bash call (a test run, a background command it waits on) sends no
+/// heartbeat but is alive: it is never marked lost while the call is in flight.
+#[test]
+fn a_run_with_a_call_in_flight_is_not_lost() {
+    let mut env = Env::new("coord-call-alive");
+    env.start_session("s1");
+    let w = env.work("long tests");
+    let run = env.subagent("s1", "ag-1", &w);
+    let call = ops::call::Call {
+        tool_use_id: "toolu_long".into(),
+        session: "s1".into(),
+        agent: Some("ag-1".into()),
+        command: "cargo test".into(),
+        calls_loom: false,
+        at: env.now(),
+    };
+    env.as_(&human(), |tx, _| ops::call::start(tx, &call));
+    env.advance(40);
+    env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
+    assert_eq!(env.run(&run.id).exec_state, ExecState::Running, "its call is still running");
+    env.as_(&human(), |tx, _| ops::call::finish(tx, "toolu_long"));
+    env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
+    assert_eq!(env.run(&run.id).exec_state, ExecState::Lost);
 }

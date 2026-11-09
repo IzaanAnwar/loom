@@ -17,6 +17,7 @@ use crate::store::{Db, Store};
 
 const POLL: Duration = Duration::from_millis(250);
 const GUARD_POLL: Duration = Duration::from_secs(2);
+const DOCKER_DEADLINE: Duration = Duration::from_secs(15);
 /// The domain whose runs wait for the machine (`[guard]`).
 const HEAVY: &str = "heavy";
 
@@ -39,6 +40,9 @@ pub enum LockCmd {
         /// Run even when this exact tree already passed this command (the result cache).
         #[arg(long)]
         fresh: bool,
+        /// Skip the Docker check `[guard] docker_commands` puts before a Testcontainers run.
+        #[arg(long)]
+        no_docker_check: bool,
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
@@ -61,8 +65,20 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 .collect();
             Out::new(&locks, if text.is_empty() { "No locks held.".to_string() } else { text.join("\n") })
         }
-        LockCmd::Run { domain, ttl, wait, release, fresh, command } => {
+        LockCmd::Run { domain, ttl, wait, release, fresh, no_docker_check, command } => {
             let domain = lock::canonical(&app.cfg, &domain)?;
+            let needs_docker = domain == HEAVY
+                && !no_docker_check
+                && app.cfg.guard.docker_commands.iter().any(|p| crate::cli::hook::shell_matches(&command, p));
+            if let Some(why) = needs_docker.then(docker_down).flatten() {
+                return Err(Error::refused(format!(
+                    "Docker isn't running ({why}), and `{}` needs it for Testcontainers: its tests would fail as if \
+                     broken. Start Docker (and set DOCKER_HOST if it isn't the default socket), then run again; \
+                     `--no-docker-check` skips this",
+                    command.join(" ")
+                ))
+                .with_details(serde_json::json!({"limit": "docker"})));
+            }
             let ttl = parse_duration(&ttl)?;
             let wait = wait.as_deref().map(parse_duration).transpose()?;
             // Only test runs the domain names (`cargo test`, `go test`, …) are cached: a script may change things.
@@ -105,6 +121,40 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
     }
 }
 
+/// Why Docker can't serve a Testcontainers run (`docker info` fails or hangs), or None when it answers.
+fn docker_down() -> Option<String> {
+    let mut child = match Command::new("docker")
+        .args(["info", "--format", "{{.ServerVersion}}"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return Some(format!("cannot run docker: {e}")),
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return None,
+            Ok(Some(_)) => {
+                let mut err = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut e, &mut err);
+                }
+                let first = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("docker info failed").trim();
+                return Some(first.chars().take(200).collect());
+            }
+            Ok(None) if started.elapsed() < DOCKER_DEADLINE => std::thread::sleep(POLL),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Some(format!("docker info gave no answer within {}s", DOCKER_DEADLINE.as_secs()));
+            }
+        }
+    }
+}
+
 fn hold(
     app: &mut App,
     domain: &str,
@@ -122,7 +172,28 @@ fn hold(
     let mut said = None;
     loop {
         match app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &claim, priority, &holder_alive))? {
-            Ok(_) => break,
+            Ok(_) => {
+                let others: Vec<String> = app
+                    .read(|r, ctx| lock::held(r, domain, ctx.now))?
+                    .into_iter()
+                    .filter(|l| !(l.pid == pid && l.host == host))
+                    .map(|l| {
+                        format!(
+                            "pid {} ({})",
+                            l.pid,
+                            l.command.unwrap_or_default().chars().take(60).collect::<String>()
+                        )
+                    })
+                    .collect();
+                if !others.is_empty() {
+                    let n = app.read(|r, ctx| lock::holders(r, ctx.cfg, domain))?;
+                    eprintln!(
+                        "loom: {domain} runs {n} at once (the owner's `loom capacity set {domain} N`); also running: {}",
+                        others.join(", ")
+                    );
+                }
+                break;
+            }
             Err((l, place)) => {
                 let line = (place.position, place.of);
                 if said != Some(line) {

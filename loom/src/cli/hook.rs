@@ -435,7 +435,7 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
         return Ok(silent());
     };
     let prefix = app.cfg.work.prefix.clone();
-    let kind = crate::domain::kind::classify(prompt, agent_type.as_deref(), &prefix);
+    let kind = crate::domain::kind::classify_with(prompt, agent_type.as_deref(), &prefix, &brief_start);
     let work = crate::domain::kind::work_ref(prompt, &prefix);
     let headline = crate::domain::kind::headline(prompt);
     let topic = headline.as_deref().map(|h| topic_text(work.as_deref(), h));
@@ -469,6 +469,15 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
         }))),
         None => Ok(silent()),
     }
+}
+
+/// The first few KB of a brief file a spawn prompt names, for its stated kind.
+fn brief_start(path: &str) -> Option<String> {
+    use std::io::Read as _;
+    let mut buf = vec![0; 4096];
+    let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
+    buf.truncate(n);
+    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// A run's topic: its headline, led by its item when the headline doesn't name it.
