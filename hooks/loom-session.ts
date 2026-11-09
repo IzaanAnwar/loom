@@ -36,16 +36,20 @@ export type InboxItem = {
   stoppedAgent: string | null
   // The message (`M-n`) a room item is about.
   msgId: string | null
+  // The work item (`CER-n`) it is about.
+  workId: string | null
 }
 export type RunRow = { id: string; kind: string; state: string; agentId: string | null }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
-// Text other sessions wrote (message bodies, names, a subagent's description) never goes into a submitted prompt:
-// a prompt names ids and says what to run, and the bodies reach the turn through the prompt hook's message
-// context, labelled as another agent's words. Ids pass only in this shape; a label is one plain line.
+// A submitted prompt is fixed text and validated ids only: no title, question, comment, message body, name or
+// subagent description from any source, however flattened. What the ids stand for reaches the turn through the
+// prompt hook's context (loom's data, labelled as not instructions) or the `loom … show` command the prompt names.
 export const safeId = (v: string): string | null => (/^[A-Za-z0-9_-]{1,80}$/.test(v) ? v : null)
-export const oneLine = (v: string, max = 60): string =>
-  v.replace(/[^\p{L}\p{N} _.,#()/-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
+const WORK_ID = /^[A-Z][A-Z0-9]*-\d+$/
+const DECISION_ID = /^D-\d+$/
+const MSG_ID = /^M-\d+$/
+const only = (v: string, shape: RegExp): string | null => (shape.test(v) ? v : null)
 const rows = (json: string): Record<string, unknown>[] => {
   const data: unknown = JSON.parse(json)
   return Array.isArray(data) ? (data as Record<string, unknown>[]) : []
@@ -61,13 +65,14 @@ export function parseInbox(json: string): InboxItem[] {
         seq: row.seq as number,
         type: str(row.type),
         text: str(row.text),
-        decisionId: str(row.decision_id) || null,
         forSubagent: str(data.to_agent) !== '',
         kind: str(data.kind) || 'fyi',
         fromSession: str(data.from_session) || null,
         fromAgent: str(data.from_agent) || null,
+        decisionId: only(str(row.decision_id), DECISION_ID),
         stoppedAgent: safeId(str(row.stopped_agent)),
-        msgId: safeId(str(data.msg)),
+        msgId: only(str(data.msg), MSG_ID),
+        workId: only(str(row.work_id), WORK_ID),
       }
     })
 }
@@ -105,9 +110,38 @@ const resumeLine = (agentId: string, what: string): string =>
   `- ${what} (agent ${agentId}): SendMessage to "${agentId}" with "continue where you stopped"`
 
 const noteLine = (item: InboxItem): string => {
-  if (item.type !== 'msg.chased') return `loom: ${item.text.replace(/[\p{Cc}\s]+/gu, ' ').trim()}`
+  if (item.type === 'capacity.freed') {
+    return `loom: a builder slot is free and your queued start${item.workId ? ` for ${item.workId}` : ''} is next. Spawn that builder again now.`
+  }
   const id = item.msgId ?? 'a request'
   return `loom: ${id} is still waiting for your reply. \`loom room show ${id}\` shows it; answer with \`loom room reply --to ${id} "..."\`, or say you can't.`
+}
+
+// One owner action as fixed words around its ids.
+const DECISION_WORDS: Record<string, string> = {
+  'decision.answered': 'is answered',
+  'decision.shared': 'is answered (you asked it too)',
+  'decision.done': 'was marked done',
+  'decision.dropped': 'was dropped',
+}
+const WORK_WORDS: Record<string, string> = {
+  'work.created': 'was created',
+  'work.commented': 'has a new comment',
+  'work.moved': 'was moved',
+  'work.edited': 'was edited',
+  'work.blocked': 'was blocked',
+  'work.cancelled': 'was cancelled',
+  'work.planned': 'was planned',
+  'work.handoff': 'has a new handoff note',
+  'run.ended': 'left the queue: spawn its builder again if it is still wanted',
+}
+export function ownerLine(item: InboxItem): string {
+  const d = item.decisionId
+  if (d && DECISION_WORDS[item.type]) return `- ${d} ${DECISION_WORDS[item.type]}: \`loom decide show ${d}\``
+  const w = item.workId
+  if (w) return `- ${w} ${WORK_WORDS[item.type] ?? 'changed'}: \`loom work show ${w}\``
+  if (d) return `- ${d} changed: \`loom decide show ${d}\``
+  return `- something changed in loom (#${item.seq}): \`loom inbox\``
 }
 
 export function inboxPrompt(items: InboxItem[]): string {
@@ -121,7 +155,7 @@ export function inboxPrompt(items: InboxItem[]): string {
     const answered = owner.some(item => item.decisionId !== null)
     lines.push(
       'The owner acted in loom:',
-      ...owner.map(item => `- ${item.text}`),
+      ...owner.map(ownerLine),
       answered ? 'Act on each; once an answered decision is dealt with, run `loom decide done <id>`.' : 'Act on each.',
     )
   }
@@ -142,7 +176,7 @@ export function inboxPrompt(items: InboxItem[]): string {
   return lines.join('\n')
 }
 
-export type StoppedAgent = { agentId: string; what: string }
+export type StoppedAgent = { agentId: string }
 export type Resume = { cause: 'usage' | 'api'; agents: StoppedAgent[] }
 
 // The prompt that restarts a session whose turn (or subagents) ended on an API or usage error.
@@ -153,7 +187,7 @@ export function resumePrompt(r: Resume): string {
       : 'loom: your last turn ended on an API error; it may have passed, so continue where you stopped.',
   ]
   if (r.agents.length > 0) {
-    lines.push('These subagents stopped on an error; resume each with SendMessage:', ...r.agents.map(a => resumeLine(a.agentId, a.what)))
+    lines.push('These subagents stopped on an error; resume each with SendMessage:', ...r.agents.map(a => resumeLine(a.agentId, 'subagent')))
   }
   return lines.join('\n')
 }
@@ -216,8 +250,7 @@ export const register: Register = on => {
   let stopped: { tries: number; nextAt: number } | undefined
   // Subagents whose last turn ended on an error, until one of their turns ends well: each keeps its own tries and
   // deadline across failed resumes; `told` once a prompt named it since its last failure.
-  const stoppedAgents = new Map<string, { what: string; tries: number; nextAt: number; running: boolean; told: boolean }>()
-  const spawned = new Map<string, string>()
+  const stoppedAgents = new Map<string, { tries: number; nextAt: number; running: boolean; told: boolean }>()
   // A used-up window was seen since the last resume prompt: the next one says usage is back.
   let sawLimit = false
   let isResumeBusy = false
@@ -313,9 +346,9 @@ export const register: Register = on => {
     // A turn that ended on an API or usage error leaves the session idle with nobody to prompt it: once the limit
     // has reset, or after the backoff, a resume prompt goes in, naming the subagents that stopped the same way.
     // Attempts never overlap, and whether one is still due is checked again right before it submits.
-    const dueAgents = (now: number, all: boolean) =>
-      [...stoppedAgents.entries()].filter(([, a]) => !a.running && !a.told && (all || now >= a.nextAt))
-    const isDue = (now: number) => !isTurnRunning && (stopped !== undefined ? now >= stopped.nextAt : dueAgents(now, false).length > 0)
+    // Each subagent is named only once its own deadline passed, also in a prompt that resumes the session.
+    const dueAgents = (now: number) => [...stoppedAgents.entries()].filter(([, a]) => !a.running && !a.told && now >= a.nextAt)
+    const isDue = (now: number) => !isTurnRunning && (stopped !== undefined ? now >= stopped.nextAt : dueAgents(now).length > 0)
     const defer = (until: number) => {
       if (stopped !== undefined) stopped.nextAt = Math.max(stopped.nextAt, until)
       for (const [, a] of stoppedAgents) if (!a.running && !a.told) a.nextAt = Math.max(a.nextAt, until)
@@ -333,8 +366,8 @@ export const register: Register = on => {
         return defer(until !== undefined ? until + RESET_MARGIN_MS : now + RESUME_FIRST_MS)
       }
       if (sessionId !== sid || !isDue(now)) return
-      const agents = dueAgents(now, stopped !== undefined)
-      const text = resumePrompt({ cause: sawLimit ? 'usage' : 'api', agents: agents.map(([agentId, a]) => ({ agentId, what: a.what })) })
+      const agents = dueAgents(now)
+      const text = resumePrompt({ cause: sawLimit ? 'usage' : 'api', agents: agents.map(([agentId]) => ({ agentId })) })
       const entered = await soft(() => $.prompt.submit({ text }))
       if (entered === undefined || entered.drop !== undefined) return
       sawLimit = false
@@ -369,13 +402,13 @@ export const register: Register = on => {
           if (reason === 'aborted') stoppedAgents.clear()
           return
         }
-        if (reason !== 'error') {
+        if (reason !== 'error' || safeId(agentId) === null) {
           stoppedAgents.delete(agentId)
           return
         }
         const was = stoppedAgents.get(agentId)
         const tries = was?.tries ?? 0
-        stoppedAgents.set(agentId, { what: was?.what ?? spawned.get(agentId) ?? 'subagent', tries, nextAt: now + resumeDelay(tries), running: false, told: false })
+        stoppedAgents.set(agentId, { tries, nextAt: now + resumeDelay(tries), running: false, told: false })
       },
       addUsage: async (agentId, usage) => {
         if (!hasLoom) return
@@ -399,10 +432,6 @@ export const register: Register = on => {
     const started = await next(e)
     const workId = workRef(e.prompt)
     const agentId = started.agentId
-    if (agentId) {
-      const what = [oneLine(e.subagentType ?? '', 40) || 'subagent', oneLine(e.description ?? '')].filter(Boolean)
-      spawned.set(agentId, what.length > 1 ? `${what[0]} "${what[1]}"` : what[0]!)
-    }
     const eng = engine
     if (workId && agentId && eng) eng.after(() => eng.bindRun(agentId, workId, e.parentAgentId))
     return started
