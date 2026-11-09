@@ -1146,3 +1146,29 @@ fn a_merge_that_respaces_the_prs_own_lines_does_not_carry_the_review() {
     let cell = mark(&matrix(&mut env, &w), proof::CellKey::Review).clone();
     assert_eq!(cell.mark, No, "the merge respaced the PR's diff: {}", cell.text);
 }
+
+/// Review S3: editing the target's highest migration doesn't take it out of the max a new file must clear.
+#[test]
+fn editing_the_highest_migration_still_counts_it() {
+    let mut env = Env::new("train-migration-edit-max");
+    let a = env.work("Orders table");
+    let (m197, m199) = ("internal/db/migrations/000197_a.up.sql", "internal/db/migrations/000199_c.up.sql");
+    merged_pr(&mut env, DOMAINS, 790, None, "aaaaaaa7900", "bbbbbbb7900", &[m197, m199]);
+    open_pr(&mut env, DOMAINS, 801, &a, "ccccccc8010", "SUCCESS", &[m199, "internal/db/migrations/000198_b.up.sql"]);
+    let cfg = env.cfg.clone();
+    let v = env
+        .db
+        .read(|r| {
+            council::evaluate(
+                r,
+                &cfg,
+                &r.pr(&url(DOMAINS, 801))?.unwrap(),
+                &ops::need_work(r, &a)?,
+                council::When::Merge,
+            )
+        })
+        .unwrap();
+    let c = v.checks.iter().find(|c| c.id == "migration-number").unwrap();
+    assert_eq!(c.mark, council::Mark::Fail, "{}", c.why);
+    assert!(c.why.contains("000198_b.up.sql at or below release's highest migration 199"), "{}", c.why);
+}

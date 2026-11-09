@@ -323,7 +323,7 @@ fn migration_unique(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) -> R
 
 /// The PR's new migration files must number above every migration its target branch already has (goose and Flyway
 /// don't run older numbers out of order): the base branch in the local clone, and the PRs merged into it. A file
-/// the base already has (edited in place) isn't judged. The refusal, or none.
+/// the base already has (edited in place) isn't judged, but still counts toward the highest. The refusal, or none.
 fn migration_above_base(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) -> Result<Option<String>> {
     let mine = migrations(cfg, c, pr);
     let Some(base) = pr.base.as_deref().filter(|_| !mine.is_empty()) else { return Ok(None) };
@@ -344,9 +344,8 @@ fn migration_above_base(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) 
         theirs.extend(migrations(cfg, c, other).into_iter().map(|(n, p)| (n, p, label.clone())));
     }
     let on_base = |path: &str| theirs.iter().any(|(_, p, _)| p == path);
-    let Some((top, _, from)) =
-        theirs.iter().filter(|(_, p, _)| !mine.iter().any(|(_, m)| m == p)).max_by_key(|(n, _, _)| *n)
-    else {
+    // Every target migration counts, an edited one too (review S3); only the files the target has are exempt.
+    let Some((top, _, from)) = theirs.iter().max_by_key(|(n, _, _)| *n) else {
         return Ok(None);
     };
     let low: Vec<String> = mine
