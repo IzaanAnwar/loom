@@ -138,6 +138,7 @@
     void loadNewest(true);
   });
 
+  const ASKER_GONE = new Set(['run.ended', 'run.lost', 'session.ended']);
   const msgLater = throttle(() => {
     void loadNewest(false);
     void loadChannels();
@@ -148,7 +149,11 @@
     const e = live.lastEvent;
     if (!e) return;
     if (e.type.startsWith('msg.')) msgLater();
-    else if (/^(session|run|presence|claim)\./.test(e.type)) cardsLater();
+    else if (/^(session|run|presence|claim)\./.test(e.type)) {
+      cardsLater();
+      // An asker that ended no longer waits: the strip and the channels' waiting counts drop it.
+      if (ASKER_GONE.has(e.type)) msgLater();
+    }
     else if (e.type.startsWith('pin.')) pinsLater();
   });
 
@@ -340,7 +345,7 @@
   <PageHeader title="Room" icon="comment">
     <label class="search">
       <Icon name="search" size={13} />
-      <input bind:this={searchEl} type="search" placeholder="Search the room" bind:value={query} oninput={onSearch} aria-label="Search the room" />
+      <input bind:this={searchEl} type="search" placeholder="Search" bind:value={query} oninput={onSearch} aria-label="Search the room" />
     </label>
   </PageHeader>
   <div class="panes" class:threaded={!!threadId}>
@@ -659,7 +664,7 @@
       padding-right: var(--s3);
     }
     .search input {
-      width: 22vw;
+      width: 34vw;
     }
   }
   @media (prefers-reduced-motion: reduce) {

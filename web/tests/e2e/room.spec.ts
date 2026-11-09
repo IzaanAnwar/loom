@@ -168,3 +168,38 @@ test('at 390 the room has no horizontal scroll, the nav is a menu, and each repo
   const lines = await post.locator('.text').evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
   expect(lines).toBe(3);
 });
+
+// CER-311 review: an asker that ends drops off the waiting strip live; on a phone Esc closes the menu first (not
+// marking the channel read) and returns focus to it; presence counts active and quiet; search has room.
+test('the strip drops an ended asker live, Esc closes the phone menu first, and the header counts read true', async ({ page }) => {
+  const names = startPeer();
+  const asked = loom<{ id: string }>(['room', 'ask', '--to', SESSION, 'Is the QA deploy done?'], { LOOM_SESSION: PEER });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/room');
+  await expect(page.locator(`[data-waiting="${asked.id}"]`)).toBeVisible();
+  const reads: string[] = [];
+  page.on('request', (r) => r.url().endsWith('/api/room/read') && reads.push(r.url()));
+
+  // Shift+Esc on the room marks every channel read; with the menu open it only closes the menu.
+  const menu = page.getByRole('button', { name: /^Menu/ });
+  await menu.click();
+  await expect(page.getByRole('link', { name: 'Board' })).toBeVisible();
+  await page.keyboard.press('Shift+Escape');
+  await expect(page.getByRole('link', { name: 'Board' })).toBeHidden();
+  await expect(menu).toBeFocused();
+  await page.waitForTimeout(500);
+  expect(reads).toEqual([]);
+
+  const search = await page.getByLabel('Search the room').boundingBox();
+  expect(search!.width).toBeGreaterThanOrEqual(120);
+  await page.getByRole('button', { name: 'Who is here' }).click();
+  await expect(page.locator('.presence h3')).toHaveText(/^\d+ active( · \d+ quiet)?$/);
+  await page.keyboard.press('Escape');
+
+  execFileSync(bin, ['hook', 'session-end'], {
+    env: env(),
+    input: JSON.stringify({ session_id: PEER, hook_event_name: 'SessionEnd', reason: 'exit' }),
+  });
+  await expect(page.locator(`[data-waiting="${asked.id}"]`)).toHaveCount(0, { timeout: 5000 });
+  expect(names.size).toBeGreaterThan(0);
+});

@@ -12,16 +12,29 @@
   const MORE = PAGES.filter((p) => p.place === 'more');
   let more = $state(false);
   /** On a phone the views fold into this menu (CER-309: the bar ran off the screen). */
-  let menu = $state(false);
+  const menu = $derived(ui.nav);
+  let menuBtn: HTMLButtonElement | undefined = $state();
   $effect(() => {
     void route.path;
-    menu = false;
+    ui.nav = false;
   });
   async function openMenu() {
-    menu = !menu;
+    ui.nav = !ui.nav;
     await tick();
-    if (menu) document.querySelector<HTMLElement>('#views-nav a')?.focus();
+    if (ui.nav) document.querySelector<HTMLElement>('#views-nav a')?.focus();
   }
+  /** Esc closes an open menu before any page's own Esc (the room's marks a channel read) and returns focus. */
+  function onKey(e: KeyboardEvent) {
+    if (!ui.nav || e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    ui.nav = false;
+    menuBtn?.focus();
+  }
+  $effect(() => {
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  });
 
   const viewId = $derived(new URLSearchParams(route.search).get('view'));
   const current = $derived.by(() => {
@@ -49,7 +62,6 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => menu && e.key === 'Escape' && (menu = false)} />
 <aside class="side" class:menu-on={menu} aria-label="Navigation">
   <div class="top">
     <a class="brand" href="/" onclick={link} aria-label="loom home">
@@ -60,7 +72,7 @@
     <button class="btn ghost icon small tip search" onclick={() => (ui.palette = true)} aria-label="Search and commands (⌘K)" title="Search and commands  ⌘K"
       ><Icon name="search" size={15} /></button
     >
-    <button class="btn ghost small menu-btn" onclick={openMenu} aria-expanded={menu} aria-controls="views-nav" aria-label="Menu{needs ? `, ${needs} waiting on you` : ''}">
+    <button bind:this={menuBtn} class="btn ghost small menu-btn" onclick={openMenu} aria-expanded={menu} aria-controls="views-nav" aria-label="Menu{needs ? `, ${needs} waiting on you` : ''}">
       <Icon name={menu ? 'close' : 'list'} size={15} /><span>Menu</span>{#if needs}<span class="badge hot" aria-hidden="true">{needs}</span>{/if}
     </button>
     <button class="btn ghost icon small tip" onclick={() => (ui.create = /^\/(planned|roadmap)/.test(route.path) ? { state: 'backlog', horizon: 'next' } : { state: 'todo' })} aria-label="New item (C)" title="New item  C"

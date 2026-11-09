@@ -116,12 +116,15 @@ pub fn plain(action: &str) -> String {
         "docker" => "working with containers".into(),
         "claude" => "running Claude Code".into(),
         _ if first.contains('.') && !first.contains('/') => "working".into(),
+        "for" | "while" | "until" | "if" | "do" | "done" | "then" | "fi" | "else" | "case" | "esac" => {
+            "running a script".into()
+        }
         // CER-309: "running a command" said nothing; the program's name does.
         _ => match first
             .rsplit('/')
             .next()
             .and_then(|p| p.split('.').next())
-            .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)))
+            .filter(|p| p.len() >= 2 && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)))
         {
             Some(p) => format!("running {p}"),
             None => "running a command".into(),
@@ -674,6 +677,8 @@ mod tests {
         assert_eq!(plain("cd /x && make"), "running make");
         assert_eq!(plain("./scripts/merge-when-green.sh 71"), "running merge-when-green");
         assert_eq!(plain("/opt/bin/terraformer apply"), "running terraformer");
+        assert_eq!(plain("for f in a b; do wc -l $f; done"), "running a script");
+        assert_eq!(plain("a"), "running a command");
         assert_eq!(plain("cd /w/loom && export A=1; cargo test --locked 2>&1 | tail -5"), "running the Rust tests");
         assert_eq!(plain("cd /r && git status | head"), "reading git history");
         assert_eq!(past("running the Rust tests"), "ran the Rust tests");

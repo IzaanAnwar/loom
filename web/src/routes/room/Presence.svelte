@@ -12,11 +12,12 @@
   const ORDER: Record<SessionCard['status'], number> = { working: 0, waiting: 1, idle: 2, resting: 3, quiet: 4 };
   const sorted = $derived([...(cards ?? [])].sort((a, b) => ORDER[a.status] - ORDER[b.status] || a.handle.localeCompare(b.handle)));
   const here = $derived((cards ?? []).filter((c) => c.status !== 'quiet').length);
+  const quiet = $derived((cards?.length ?? 0) - here);
   const word: Record<SessionCard['status'], string> = { working: 'working', waiting: 'waiting on you', idle: 'idle', resting: 'resting', quiet: 'quiet' };
 </script>
 
 <section class="presence" aria-label="Who is here">
-  <h3>{cards ? `${here} ${here === 1 ? 'session' : 'sessions'} here` : 'Who is here'}</h3>
+  <h3>{cards ? `${here} active${quiet ? ` · ${quiet} quiet` : ''}` : 'Who is here'}</h3>
   {#if !cards}
     <ul aria-hidden="true">{#each [0, 1, 2] as i (i)}<li class="skel"></li>{/each}</ul>
   {:else}
