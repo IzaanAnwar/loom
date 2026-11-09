@@ -102,10 +102,22 @@ pub const SPECS: &[Spec] = &[
         about: "With no prompt from you in a terminal for this long, you count as away",
     },
     Spec {
+        key: "delivery.reply_by",
+        kind: Kind::Duration,
+        fallback: "10m",
+        about: "A request with no reply this long after it was sent (or past its --by) is sent again once, waking its recipient",
+    },
+    Spec {
         key: "delivery.escalate_after",
         kind: Kind::Duration,
-        fallback: "30m",
-        about: "A request with no reply by then (or past its --by) escalates to the orchestrator, then to you",
+        fallback: "10m",
+        about: "A request still unanswered this long after it was sent again goes to the supervisor, and Home and Now show who isn't answering",
+    },
+    Spec {
+        key: "delivery.unreachable_after",
+        kind: Kind::Duration,
+        fallback: "5m",
+        about: "A session whose wake module (the plugin's hooks module) is silent this long shows as unreachable on Home and Now, with the cause and the fix",
     },
     Spec {
         key: "scheduler.cache_ttl",

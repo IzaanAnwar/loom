@@ -872,35 +872,167 @@ pub fn digest(r: &dyn Reader, now: Ts, since: Ts) -> Result<Digest> {
     })
 }
 
-/// Requests nobody answered past their `--by`, or `delivery.escalate_after` with none: each goes once to the
-/// orchestrator, or to the owner's Now page when the orchestrator asked it or none is live.
-pub fn escalate(tx: &mut dyn Tx, ctx: &Ctx) -> Result<u32> {
+/// A label someone else chose, as one plain line for a text loom writes.
+fn one_line(s: &str) -> String {
+    let flat: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    flat.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect()
+}
+
+/// What one `chase` pass did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Chased {
+    pub resent: u32,
+    pub escalated: u32,
+}
+
+/// When an open request is due: its `--by`, else `delivery.reply_by` after it was sent.
+fn reply_due(o: &Open, reply_by: std::time::Duration) -> Ts {
+    o.by.unwrap_or_else(|| o.at.plus(reply_by))
+}
+
+/// Requests nobody answered (CER-311). Past their reply-by each is sent again once, to each recipient session's
+/// inbox, which wakes it (the hooks module prompts on it, busy or idle). Still unanswered `delivery.escalate_after`
+/// later, it goes once to the supervisor (else the orchestrator), or to the owner when that is the asker, a
+/// recipient, or nobody; Home and Now then show the recipient as not answering (`not_answering`).
+pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
+    let reply_by = super::settings::duration(&*tx, ctx.cfg, "delivery.reply_by")?;
     let after = super::settings::duration(&*tx, ctx.cfg, "delivery.escalate_after")?;
-    let orchestrator = tx.live_sessions()?.into_iter().find(|s| s.is_orchestrator);
-    let mut n = 0;
+    let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
+    let mut done = Chased::default();
     for o in open_requests(&*tx, ctx.now)? {
-        let due = o.by.unwrap_or_else(|| o.at.plus(after));
-        if due > ctx.now || tx.has_dedupe(&format!("escalate:{}", o.id))? {
+        let due = reply_due(&o, reply_by);
+        if due > ctx.now {
+            continue;
+        }
+        if !tx.has_dedupe(&format!("chase:{}", o.id))? {
+            for key in &o.to {
+                let (session, agent) = match key.split_once('/') {
+                    Some((s, a)) => (s.to_string(), Some(a.to_string())),
+                    None => (key.clone(), None),
+                };
+                let text = format!(
+                    "{} from {} is still waiting for your reply (sent {}): answer with `loom room reply --to {} \"...\"`, \
+                     or say you can't",
+                    o.id,
+                    one_line(&o.from_label),
+                    super::cards::ago(ctx.now, o.at),
+                    o.id
+                );
+                let mut data = json!({"msg": o.id, "text": text, "from": o.from_label});
+                if let Some(a) = &agent {
+                    data["to_agent"] = a.as_str().into();
+                }
+                let ev = loom
+                    .event(ty::MSG_CHASED)
+                    .subject(o.id.clone())
+                    .data(data)
+                    .dedupe(format!("chase:{}:{key}", o.id))
+                    .notify(Some(&session));
+                emit(tx, &loom, ev)?;
+            }
+            let ev = loom.event(ty::MSG_CHASED).subject(o.id.clone()).data(json!({"to": o.to}));
+            emit(tx, &loom, ev.dedupe(format!("chase:{}", o.id)))?;
+            done.resent += 1;
+            continue;
+        }
+        // Measured from the chase itself: after a sleep the chase and the escalation are still `after` apart.
+        let chased_at = tx
+            .events(&EventQuery {
+                kinds: vec![ty::MSG_CHASED.to_string()],
+                subject: Some(o.id.clone()),
+                limit: Some(1),
+                ..Default::default()
+            })?
+            .first()
+            .map_or(due, |e| e.ts);
+        if chased_at.plus(after) > ctx.now || tx.has_dedupe(&format!("escalate:{}", o.id))? {
             continue;
         }
         let asker = o.from.as_ref().map(|m| m.session.clone());
-        let to = match &orchestrator {
-            Some(s) if Some(&s.id) != asker.as_ref() && !o.to.contains(&s.id) => s.id.clone(),
+        let lead = match supervisor(&*tx, ctx.now)? {
+            Some(s) => Some(s.session_id),
+            None => tx.live_sessions()?.into_iter().find(|s| s.is_orchestrator).map(|s| s.id),
+        };
+        let to = match lead {
+            Some(s) if Some(&s) != asker.as_ref() && !o.to.iter().any(|k| k.split('/').next() == Some(s.as_str())) => s,
             _ => "owner".to_string(),
         };
         let text = format!(
-            "{} from {} to {} has had no reply since {}: it needs someone to answer or reroute it",
+            "{} from {} to {} has had no reply since {}, also after loom sent it again: it needs someone to answer or \
+             reroute it",
             o.id,
-            o.from_label,
-            o.to_label,
+            one_line(&o.from_label),
+            one_line(&o.to_label),
             super::cards::ago(ctx.now, o.at)
         );
         let p = msg::Post { kind: Kind::Fyi, to: Some(to.clone()), text, ..Default::default() };
-        let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
         msg::post(tx, &loom, &p)?;
-        let ev = loom.event(ty::MSG_ESCALATED).subject(o.id.clone()).data(serde_json::json!({"to": to}));
+        let ev = loom.event(ty::MSG_ESCALATED).subject(o.id.clone()).data(json!({"to": to}));
         emit(tx, &loom, ev.dedupe(format!("escalate:{}", o.id)))?;
-        n += 1;
+        done.escalated += 1;
     }
-    Ok(n)
+    Ok(done)
+}
+
+/// A session that was sent a request again and escalated, and still hasn't answered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NotAnswering {
+    pub session_id: String,
+    /// The session's name (or id prefix), and `/builder` for a subagent.
+    pub name: String,
+    pub request: String,
+    pub from: String,
+    /// When the request was sent.
+    pub since: Ts,
+    /// Why, as far as loom can tell, in words.
+    pub why: String,
+}
+
+/// Escalated requests still unanswered, one row per recipient, oldest first (CER-311).
+pub fn not_answering(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    unreachable: &[super::reach::Unreachable],
+) -> Result<Vec<NotAnswering>> {
+    let mut out = Vec::new();
+    for o in open_requests(r, ctx.now)? {
+        if !r.has_dedupe(&format!("escalate:{}", o.id))? {
+            continue;
+        }
+        for key in &o.to {
+            let (session, agent) = match key.split_once('/') {
+                Some((s, a)) => (s.to_string(), Some(a.to_string())),
+                None => (key.clone(), None),
+            };
+            let m = Member { session: session.clone(), agent: agent.clone() };
+            let why = match unreachable.iter().find(|u| u.session_id == session) {
+                Some(u) => u.why.clone(),
+                None if agent.as_deref().is_some_and(|a| !live_agent(r, a)) => {
+                    "it is a subagent that isn't running; its parent session resumes it with SendMessage".to_string()
+                }
+                None => match presence(r, &session)? {
+                    Some((state, since)) if state == "busy" => format!(
+                        "it has been in one turn since {}; it reads messages after its next tool call",
+                        super::cards::ago(ctx.now, since)
+                    ),
+                    Some(_) => "it was woken with the request again and hasn't replied".to_string(),
+                    None => "it hasn't replied".to_string(),
+                },
+            };
+            out.push(NotAnswering {
+                session_id: session,
+                name: msg::handle(r, &m)?,
+                request: o.id.clone(),
+                from: one_line(&o.from_label),
+                since: o.at,
+                why,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.since.cmp(&b.since).then(a.request.cmp(&b.request)));
+    Ok(out)
+}
+
+fn live_agent(r: &dyn Reader, agent: &str) -> bool {
+    r.run_by_agent(agent).ok().flatten().is_some_and(|run| run.exec_state.is_live())
 }

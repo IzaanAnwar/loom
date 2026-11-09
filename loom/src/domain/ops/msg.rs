@@ -380,7 +380,12 @@ pub struct Post {
 fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
     Ok(match to {
         To::All => true,
-        To::Repo(repo) => area::session_repos(r, ctx.cfg, s)?.iter().any(|x| x == repo),
+        To::Repo(repo) => {
+            // A repo is named by its key, full name or short name; all three reach the same sessions.
+            let name = |x: &str| ctx.cfg.gh.resolve_service(x).map(|(_, n)| n).unwrap_or_else(|| x.to_string());
+            let want = name(repo);
+            area::session_repos(r, ctx.cfg, s)?.iter().any(|x| name(x) == want)
+        }
         To::Session(x) => s.id == *x || s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(x)),
         To::Agent(_) | To::Owner(_) | To::Mailbox(_) => false,
     })

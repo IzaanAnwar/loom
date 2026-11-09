@@ -87,34 +87,47 @@ fn reply_to(e: &Event) -> Option<&str> {
     e.data.get("reply_to").and_then(Value::as_str)
 }
 
+/// A repo's one channel name (CER-309): its configured short name (`acme-domains` and `domains` are both
+/// `domains`), whichever way a message or item names it.
+fn repo_channel(cfg: &crate::config::Config, repo: &str) -> String {
+    match cfg.gh.resolve_service(repo) {
+        Some((_, name)) => cfg.gh.short_name(&name).to_string(),
+        None => cfg.gh.short_name(repo).to_string(),
+    }
+}
+
 /// The channels a top-level message is in.
-fn channels_of(r: &dyn Reader, works: &mut Works, e: &Event, m: &Message) -> Result<Vec<String>> {
+fn channels_of(r: &dyn Reader, ctx: &Ctx, works: &mut Works, e: &Event, m: &Message) -> Result<Vec<String>> {
     let mut out = vec![ALL.to_string()];
     if to_owner(e) {
         out.push(OWNER.to_string());
     }
     if let Some(repo) = m.to.strip_prefix("repo:") {
-        out.push(format!("repo:{repo}"));
+        out.push(format!("repo:{}", repo_channel(ctx.cfg, repo)));
     }
     if let Some(w) = &m.work {
         if let Some(repo) = works.get(r, w)?.and_then(|w| w.repo.clone()) {
-            out.push(format!("repo:{repo}"));
+            out.push(format!("repo:{}", repo_channel(ctx.cfg, &repo)));
         }
         out.push(w.clone());
     }
-    out.dedup();
+    let mut seen = BTreeSet::new();
+    out.retain(|c| seen.insert(c.clone()));
     Ok(out)
 }
 
-fn in_spec(r: &dyn Reader, works: &mut Works, e: &Event, m: &Message, spec: &Spec) -> Result<bool> {
+fn in_spec(r: &dyn Reader, ctx: &Ctx, works: &mut Works, e: &Event, m: &Message, spec: &Spec) -> Result<bool> {
     Ok(match spec {
         Spec::All => true,
         Spec::Owner => to_owner(e),
         Spec::Item(w) => m.work.as_deref() == Some(w.as_str()),
         Spec::Repo(repo) => {
-            m.to.strip_prefix("repo:") == Some(repo.as_str())
+            let repo = repo_channel(ctx.cfg, repo);
+            m.to.strip_prefix("repo:").is_some_and(|to| repo_channel(ctx.cfg, to) == repo)
                 || match &m.work {
-                    Some(w) => works.get(r, w)?.and_then(|w| w.repo.as_deref()) == Some(repo.as_str()),
+                    Some(w) => {
+                        works.get(r, w)?.and_then(|w| w.repo.clone()).is_some_and(|x| repo_channel(ctx.cfg, &x) == repo)
+                    }
                     None => false,
                 }
         }
@@ -166,9 +179,10 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
     let mut root_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in &sent {
         let m = msg::outgoing(e);
+        let waits = open.contains(&m.id) && asker_live(r, ctx, &m)?;
         let (chans, top) = match reply_to(e) {
             Some(parent) => (root_of.get(parent).cloned().unwrap_or_else(|| vec![ALL.to_string()]), false),
-            None => (channels_of(r, &mut works, e, &m)?, true),
+            None => (channels_of(r, ctx, &mut works, e, &m)?, true),
         };
         root_of.insert(m.id.clone(), chans.clone());
         for c in &chans {
@@ -184,7 +198,7 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
             }
             let ch = by.get_mut(c).expect("inserted above");
             ch.messages += usize::from(top);
-            ch.open += usize::from(top && open.contains(&m.id));
+            ch.open += usize::from(top && waits);
             ch.last_at = Some(m.at);
             if !is_owner(ctx, &m) && e.seq > read.get(c).copied().unwrap_or(0) {
                 ch.unread += 1;
@@ -215,6 +229,8 @@ pub struct Post {
     pub repliers: Vec<String>,
     /// A request or handoff nobody answered yet.
     pub open: bool,
+    /// The sender in plain words ("Kaze builder").
+    pub who: String,
 }
 
 /// An item, decision, PR or file a message mentions, as one line.
@@ -250,6 +266,31 @@ pub struct Page {
     pub read_upto: i64,
 }
 
+/// Whether whoever asked still waits for the reply: the owner always; a session while it is live; a subagent while
+/// its run is (CER-309: the strip showed days-old asks from finished subagents).
+fn asker_live(r: &dyn Reader, ctx: &Ctx, m: &Message) -> Result<bool> {
+    Ok(match (&m.from_session, &m.from_agent) {
+        (_, Some(agent)) => r.run_by_agent(agent)?.is_some_and(|run| run.exec_state.is_live()),
+        (Some(s), None) => super::claim::session_live(r, s, ctx.now)?.is_some(),
+        (None, None) => true,
+    })
+}
+
+/// A sender in plain words: the session's name, and its subagent's kind ("Kaze builder").
+fn plain_sender(r: &dyn Reader, m: &Message) -> Result<String> {
+    let session = match &m.from_session {
+        Some(s) => r.session(s)?.map(|s| msg::session_label(&s)).unwrap_or_else(|| s.chars().take(8).collect()),
+        None => return Ok(m.from_name.clone().unwrap_or_else(|| m.from_actor.clone())),
+    };
+    Ok(match &m.from_agent {
+        Some(agent) => match r.run_by_agent(agent)? {
+            Some(run) if run.kind != RunKind::Session => format!("{session} {}", run.kind.as_str()),
+            _ => format!("{session} subagent"),
+        },
+        None => session,
+    })
+}
+
 /// One page of a channel's stream: up to `room.page` top-level messages older than `before` (the newest when
 /// absent).
 pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>) -> Result<Page> {
@@ -281,7 +322,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>) -> 
                 continue;
             }
             let m = msg::outgoing(&e);
-            if in_spec(r, &mut works, &e, &m, &spec)? {
+            if in_spec(r, ctx, &mut works, &e, &m, &spec)? {
                 posts.push((e, m));
                 if posts.len() == page {
                     break;
@@ -300,10 +341,11 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>) -> 
     let mut waiting = Vec::new();
     for e in sent.iter().filter(|e| reply_to(e).is_none()) {
         let m = msg::outgoing(e);
-        if open.contains(&m.id) && in_spec(r, &mut works, e, &m, &spec)? {
+        if open.contains(&m.id) && asker_live(r, ctx, &m)? && in_spec(r, ctx, &mut works, e, &m, &spec)? {
             waiting.push((e.clone(), m));
         }
     }
+    waiting.reverse();
     let waiting = with_replies(r, waiting)?;
     let refs = refs(r, posts.iter().chain(&waiting).map(|p| p.message.text.as_str()))?;
     let read_upto = r.meta(&format!("{READ}{channel}"))?.and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -325,9 +367,20 @@ fn with_replies(r: &dyn Reader, posts: Vec<(Event, Message)>) -> Result<Vec<Post
             by.entry(p).or_default().push(msg::outgoing(e));
         }
     }
+    let mut who: BTreeMap<String, String> = BTreeMap::new();
+    for (_, m) in &posts {
+        let key = format!("{:?}/{:?}/{}", m.from_session, m.from_agent, m.from_actor);
+        if let std::collections::btree_map::Entry::Vacant(slot) = who.entry(key) {
+            slot.insert(plain_sender(r, m)?);
+        }
+    }
     Ok(posts
         .into_iter()
         .map(|(_, m)| {
+            let who = who
+                .get(&format!("{:?}/{:?}/{}", m.from_session, m.from_agent, m.from_actor))
+                .cloned()
+                .unwrap_or_default();
             let rs = by.get(m.id.as_str()).map(Vec::as_slice).unwrap_or_default();
             let mut repliers: Vec<String> = Vec::new();
             for x in rs {
@@ -341,6 +394,7 @@ fn with_replies(r: &dyn Reader, posts: Vec<(Event, Message)>) -> Result<Vec<Post
                 replies: rs.len(),
                 last_reply_at: rs.last().map(|x| x.at),
                 repliers,
+                who,
                 message: m,
             }
         })

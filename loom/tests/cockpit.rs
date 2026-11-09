@@ -237,8 +237,10 @@ mod delivery {
         assert!(unread(&mut env, "s2").contains(&"landing v0.1.35 is on QA".to_string()), "the held digest arrives");
     }
 
+    /// CER-311: an unanswered ask is sent again once past its reply-by (waking the recipient through its inbox),
+    /// then escalates once, and Home and Now name who isn't answering.
     #[test]
-    fn an_ack_is_only_for_a_handoff_and_an_unanswered_ask_escalates_once() {
+    fn an_ack_is_only_for_a_handoff_and_an_unanswered_ask_is_chased_then_escalates_once() {
         let mut env = Env::new("delivery-escalate");
         env.start_session("s1");
         env.start_session("s2");
@@ -247,14 +249,63 @@ mod delivery {
         let acked = env.try_as(&common::session("s2"), Source::Cli, |tx, ctx| room::ack(tx, ctx, &fyi.id, None));
         assert!(acked.unwrap_err().message.contains("receipt"));
         let ask = say(&mut env, "s1", "Yuki", Kind::Request, "which head did QA run?");
-        env.advance(10);
-        assert_eq!(env.as_(&human(), |tx, ctx| room::escalate(tx, ctx)), 0, "not yet due");
-        env.advance(25);
-        assert_eq!(env.as_(&human(), |tx, ctx| room::escalate(tx, ctx)), 1);
-        assert_eq!(env.as_(&human(), |tx, ctx| room::escalate(tx, ctx)), 0, "once");
+        // The asker stays live (its module polls), or nobody waits on the reply.
+        let chase = |env: &mut Env| {
+            env.as_(&common::session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+            env.as_(&human(), |tx, ctx| room::chase(tx, ctx))
+        };
+        env.advance(9);
+        assert_eq!(chase(&mut env), room::Chased::default(), "not yet due");
+        env.advance(2);
+        assert_eq!(chase(&mut env).resent, 1);
+        let inbox = env.as_(&common::session("s2"), |tx, ctx| ops::inbox::list(tx, ctx, "s2"));
+        let chased: Vec<_> = inbox.iter().filter(|i| i.kind == "msg.chased").collect();
+        assert_eq!(chased.len(), 1, "{inbox:?}");
+        assert!(chased[0].text.contains(&ask.id) && chased[0].text.contains("loom room reply"), "{}", chased[0].text);
+        assert_eq!(chase(&mut env), room::Chased::default(), "sent again once");
+        env.advance(8);
+        assert_eq!(chase(&mut env).escalated, 0, "escalates only escalate_after past the chase");
+        env.advance(2);
+        assert_eq!(chase(&mut env).escalated, 1);
+        assert_eq!(chase(&mut env), room::Chased::default(), "once");
         let now = env.now();
         let owner = env.db.read(|r| msg::for_owner(r, now)).unwrap();
-        assert!(owner.iter().any(|m| m.text.contains(&ask.id)), "with no orchestrator it reaches the owner");
+        assert!(
+            owner.iter().any(|m| m.text.contains(&ask.id)),
+            "with no supervisor or orchestrator it reaches the owner"
+        );
+        let shown = read(&mut env, |r, ctx| ops::cockpit::now(r, ctx)).reach.not_answering;
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!((shown[0].name.as_str(), shown[0].request.as_str()), ("Yuki", ask.id.as_str()));
+        assert!(!shown[0].why.is_empty());
+        say_reply(&mut env, "s2", &ask.id);
+        assert!(read(&mut env, |r, ctx| ops::home::home(r, ctx)).reach.not_answering.is_empty(), "answered");
+    }
+
+    /// CER-311 review: after a long sleep one sweep sends the ask again; the escalation still waits
+    /// `escalate_after` from that resend, not from the original reply-by.
+    #[test]
+    fn after_a_sleep_the_escalation_waits_from_the_chase() {
+        let mut env = Env::new("delivery-sleep");
+        env.start_session("s1");
+        env.start_session("s2");
+        env.as_(&common::session("s2"), |tx, ctx| claim::name_session(tx, ctx, None, "Yuki"));
+        say(&mut env, "s1", "Yuki", Kind::Request, "which head did QA run?");
+        let chase = |env: &mut Env| {
+            env.as_(&common::session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+            env.as_(&human(), |tx, ctx| room::chase(tx, ctx))
+        };
+        env.advance(60);
+        assert_eq!(chase(&mut env).resent, 1);
+        env.advance(1);
+        assert_eq!(chase(&mut env).escalated, 0, "a minute after the resend is too soon");
+        env.advance(9);
+        assert_eq!(chase(&mut env).escalated, 1);
+    }
+
+    fn say_reply(env: &mut Env, from: &str, to: &str) {
+        let p = Post { kind: Kind::Fyi, reply_to: Some(to.into()), text: "abc123".into(), ..Default::default() };
+        env.as_(&common::session(from), |tx, ctx| msg::post(tx, ctx, &p));
     }
 }
 

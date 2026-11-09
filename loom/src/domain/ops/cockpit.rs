@@ -628,6 +628,8 @@ pub struct Now {
     /// The GitHub sync's stale warning with its cause and fix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_stalled: Option<String>,
+    /// Sessions loom can't reach and sessions not answering a request (CER-311).
+    pub reach: super::reach::Reach,
 }
 
 /// The owner's queue: every open ask, oldest first, each answerable where it is shown.
@@ -677,5 +679,6 @@ pub fn now(r: &dyn Reader, ctx: &Ctx) -> Result<Now> {
         });
     }
     let sync_stalled = crate::gh::pipeline::stale_warning(r, ctx.cfg, ctx.now)?;
-    Ok(Now { away: owner_away(r, ctx)?, presence: presence(r)?, cards, needs, sync_stalled })
+    let reach = super::reach::reach(r, ctx)?;
+    Ok(Now { away: owner_away(r, ctx)?, presence: presence(r)?, cards, needs, sync_stalled, reach })
 }

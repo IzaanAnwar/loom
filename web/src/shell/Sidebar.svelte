@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { live } from '../lib/live.svelte';
   import { link, route } from '../lib/router.svelte';
   import { theme, cycleTheme } from '../lib/theme.svelte';
@@ -10,6 +11,30 @@
   const NAV = PAGES.filter((p) => p.place === 'main');
   const MORE = PAGES.filter((p) => p.place === 'more');
   let more = $state(false);
+  /** On a phone the views fold into this menu (CER-309: the bar ran off the screen). */
+  const menu = $derived(ui.nav);
+  let menuBtn: HTMLButtonElement | undefined = $state();
+  $effect(() => {
+    void route.path;
+    ui.nav = false;
+  });
+  async function openMenu() {
+    ui.nav = !ui.nav;
+    await tick();
+    if (ui.nav) document.querySelector<HTMLElement>('#views-nav a')?.focus();
+  }
+  /** Esc closes an open menu before any page's own Esc (the room's marks a channel read) and returns focus. */
+  function onKey(e: KeyboardEvent) {
+    if (!ui.nav || e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    ui.nav = false;
+    menuBtn?.focus();
+  }
+  $effect(() => {
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  });
 
   const viewId = $derived(new URLSearchParams(route.search).get('view'));
   const current = $derived.by(() => {
@@ -37,7 +62,7 @@
   }
 </script>
 
-<aside class="side" aria-label="Navigation">
+<aside class="side" class:menu-on={menu} aria-label="Navigation">
   <div class="top">
     <a class="brand" href="/" onclick={link} aria-label="loom home">
       <span class="mark" aria-hidden="true"><Icon name="loom" size={14} /></span>
@@ -47,12 +72,15 @@
     <button class="btn ghost icon small tip search" onclick={() => (ui.palette = true)} aria-label="Search and commands (⌘K)" title="Search and commands  ⌘K"
       ><Icon name="search" size={15} /></button
     >
+    <button bind:this={menuBtn} class="btn ghost small menu-btn" onclick={openMenu} aria-expanded={menu} aria-controls="views-nav" aria-label="Menu{needs ? `, ${needs} waiting on you` : ''}">
+      <Icon name={menu ? 'close' : 'list'} size={15} /><span>Menu</span>{#if needs}<span class="badge hot" aria-hidden="true">{needs}</span>{/if}
+    </button>
     <button class="btn ghost icon small tip" onclick={() => (ui.create = /^\/(planned|roadmap)/.test(route.path) ? { state: 'backlog', horizon: 'next' } : { state: 'todo' })} aria-label="New item (C)" title="New item  C"
       ><Icon name="plus" size={15} /></button
     >
   </div>
 
-  <nav aria-label="Views">
+  <nav aria-label="Views" id="views-nav">
     {#each NAV as n (n.href)}
       <a href={n.href} class:on={current === n.href} aria-current={current === n.href ? 'page' : undefined} onclick={link} title={n.label}>
         <Icon name={n.icon} size={15} />
@@ -278,30 +306,49 @@
     }
   }
 
+  .menu-btn {
+    display: none;
+  }
   @media (max-width: 720px) {
     .side {
+      position: relative;
       flex-direction: row;
       align-items: center;
       gap: var(--s2);
       padding: 6px var(--s2);
       border-right: 0;
       border-bottom: 1px solid var(--line);
-      overflow-x: auto;
-      overflow-y: hidden;
+      overflow: visible;
     }
     .top {
+      flex: 1;
       padding: 0;
     }
-    .top .btn:not(.search),
+    .top .btn:not(.search):not(.menu-btn),
     .group,
     .foot {
       display: none;
     }
-    nav {
-      display: flex;
+    .menu-btn {
+      display: inline-flex;
+      gap: 6px;
     }
-    nav a {
-      flex: none;
+    #views-nav {
+      display: none;
+    }
+    .menu-on #views-nav {
+      display: grid;
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
+      z-index: 30;
+      max-height: calc(100vh - 56px);
+      overflow-y: auto;
+      padding: var(--s2);
+      background: var(--surface-side);
+      border-bottom: 1px solid var(--line);
+      box-shadow: var(--shadow-float);
     }
     .badge {
       margin-left: 2px;

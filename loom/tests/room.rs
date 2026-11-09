@@ -361,7 +361,8 @@ fn channels_count_the_owners_unread_per_item_repo_and_owner_and_esc_marks_them_r
     assert_eq!((get("all").messages, get("all").unread), (3, 3), "the reply is unread, the owner's own word isn't");
     assert_eq!((get(&w).messages, get(&w).unread), (2, 2), "the reply counts in its root's channel");
     assert_eq!(get(&w).label, "Slack-grade room");
-    assert_eq!(get("repo:acme-app").messages, 2);
+    assert_eq!(get("repo:app").messages, 2, "a repo's channel is its configured short name");
+    assert!(!ids.contains(&"repo:acme-app"), "and only that: {ids:?}");
     assert_eq!((get("owner").messages, get("owner").unread), (1, 1));
 
     env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, &w, None));

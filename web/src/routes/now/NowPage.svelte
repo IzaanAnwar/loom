@@ -8,6 +8,7 @@
   import PageHeader from '../../shell/PageHeader.svelte';
   import PrLine from '../home/PrLine.svelte';
   import NowCard from './NowCard.svelte';
+  import Reach from '../shared/Reach.svelte';
 
   let now = $state<Now | null>(null);
   let failed = $state(false);
@@ -55,6 +56,7 @@
           {now.needs.count} thing{now.needs.count === 1 ? '' : 's'} wait{now.needs.count === 1 ? 's' : ''} on you, oldest first.
         {/if}
       </p>
+      <Reach reach={now.reach} />
       <div class="cards">
         {#each now.cards as card (card.id)}
           <NowCard {card} onanswered={load} />

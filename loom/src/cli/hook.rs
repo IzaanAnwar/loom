@@ -1031,7 +1031,13 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
 fn stop_failure(app: &mut App, input: &Input) -> Result<Out> {
     let error = input.error.as_deref().unwrap_or("unknown");
     let kind = if error == "rate_limit" { "usage_limit" } else { "api_error" };
-    let message = input.error_details.as_deref().unwrap_or(error);
+    // The error type stays in the message: "billing_error" or "account_on_hold" needs the account fixed, not a retry.
+    let message = match input.error_details.as_deref().filter(|d| !d.is_empty()) {
+        Some(d) if kind == "api_error" => format!("{error}: {d}"),
+        Some(d) => d.to_string(),
+        None => error.to_string(),
+    };
+    let message = message.as_str();
     app.write(Source::Hook, |tx, ctx| match ctx.run_id.clone() {
         Some(run) if tx.run(&run)?.is_some_and(|r| r.exec_state != ExecState::Stalled) => {
             ops::run::error(tx, ctx, &run, kind, message, None).map(|_| ())
