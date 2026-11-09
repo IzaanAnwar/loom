@@ -15,7 +15,7 @@ r="$(cd "$(dirname "$0")/.." && pwd)"
 t="$(mktemp -d)"; trap 'touch "$t/stop"; wait 2>/dev/null; rm -rf "$t"' EXIT
 if [[ -z "${LOOM_BIN:-}" ]]; then
   (cd "$r/loom" && cargo build -q)
-  LOOM_BIN="$r/loom/target/debug/loom"
+  LOOM_BIN="${CARGO_TARGET_DIR:-$r/loom/target}/debug/loom"
 fi
 export LOOM_BIN LOOM_DB="$t/loom.db" LOOM_CONFIG="$r/loom/fixtures/test-loom.toml"
 unset LOOM_SESSION LOOM_AGENT LOOM_RUN LOOM_ACTOR LOOM_HOOKS LOOM_NOW

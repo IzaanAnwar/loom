@@ -247,10 +247,14 @@ fn a_task_carries_its_body_and_attachments_and_takes_sent_done_or_not_now() {
     let named = cli
         .ok(T0, &["decide", "ask", "Read the runbook", "Steps below", "CER-1", "--kind", "task", "--option", "Read"]);
     assert_eq!(named["options"], serde_json::json!(["Read"]));
-    let not_task = cli.json(T0, &["decide", "ask", "Approve", "CER-1", "--body-file", b]);
-    assert_eq!((not_task.0, not_task.1["error"]["code"].as_str()), (2, Some("usage")));
-    let both = cli.json(T0, &["decide", "ask", "Send", "the ask", "CER-1", "--kind", "task", "--body-file", b]);
-    assert_eq!(both.0, 2, "{}", both.1);
+    // CER-308 (Hikari 6, Yoru 7): --body-file works for any kind, with the same three positionals or two.
+    let not_task = cli.ok(T0, &["decide", "ask", "Approve", "CER-1", "--body-file", b, "--kind", "approval"]);
+    assert_eq!((not_task["kind"].as_str(), not_task["ask"].as_str()), (Some("approval"), d["ask"].as_str()));
+    let both = cli.ok(T0, &["decide", "ask", "Send", "the ask", "CER-1", "--kind", "task", "--body-file", b]);
+    assert_eq!(both["ask"], "the ask\n\nHello,\n\n1. **Which value?**\n2. Is KYC needed?");
+    assert_eq!(both["unblocks"], "CER-1");
+    let attach = cli.json(T0, &["decide", "ask", "Approve", "the ask", "CER-1", "--attach", r]);
+    assert_eq!((attach.0, attach.1["error"]["code"].as_str()), (2, Some("usage")));
     assert_eq!(cli.json(T0, &["decide", "ask", "Send", "CER-1", "--kind", "task"]).0, 2);
     let secret = cli.json(
         T0,
@@ -1167,4 +1171,35 @@ fn a_rewording_keeps_the_question_s_context() {
     let (code, _, out) =
         as_session(&cli, "s-sora", &["decide", "reword", &d1, "--what", "From Hikari (CER-1): HSTS scope"]);
     assert_eq!(code, 0, "{out}");
+}
+
+/// CER-308 (Raijin 7): `work list --search` filters the list by words in the title or body.
+#[test]
+fn work_list_searches_titles_and_bodies() {
+    let cli = Cli::new("cli-list-search");
+    let alerts = cli.work("Expiry alerts by email", "high");
+    cli.work("Billing page", "medium");
+    let hits = cli.ok(T0, &["work", "list", "--search", "alerts"]);
+    let ids: Vec<&str> = hits.as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec![alerts.as_str()]);
+    assert_eq!(cli.ok(T0, &["work", "list", "--search", "nothing-like-this"]), serde_json::json!([]));
+    assert_eq!(cli.ok(T0, &["work", "list", "--search", "alerts", "--state", "done"]), serde_json::json!([]));
+}
+
+/// CER-308 (Yuki 16): a Testcontainers run is refused while Docker is down, instead of failing as broken tests.
+#[test]
+fn a_heavy_maven_run_is_refused_while_docker_is_down() {
+    let cli = Cli::new("cli-docker-preflight");
+    let bin = cli.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let docker = bin.join("docker");
+    std::fs::write(&docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///x.sock' >&2\nexit 1\n")
+        .unwrap();
+    std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let out = cli.cmd(T0, &["lock", "run", "heavy", "--", "mvn", "-B", "test"]).env("PATH", &path).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("Docker isn't running (Cannot connect to the Docker daemon"), "{err}");
+    assert!(heavy_held(&cli).is_none(), "refused before taking the lease");
 }

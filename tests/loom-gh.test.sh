@@ -8,7 +8,7 @@ r="$(cd "$(dirname "$0")/.." && pwd)"
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 if [[ -z "${LOOM_BIN:-}" ]]; then
   cargo build -q --manifest-path "$r/loom/Cargo.toml"
-  LOOM_BIN="$r/loom/target/debug/loom"
+  LOOM_BIN="${CARGO_TARGET_DIR:-$r/loom/target}/debug/loom"
 fi
 mkdir -p "$t/bin" "$t/clones"
 ln -s "$LOOM_BIN" "$t/bin/loom"
@@ -16,7 +16,7 @@ ln -s "$LOOM_BIN" "$t/bin/loom"
 sed -e "s#^clones = .*#clones = \"$t/clones\"#" -e 's#^ancestors = .*#ancestors = []#' "$r/loom/fixtures/test-loom.toml" >"$t/loom.toml"
 export PATH="$t/bin:$PATH" LOOM_DB="$t/loom.db" LOOM_CONFIG="$t/loom.toml" LOOM_NOW="2026-11-03T12:00:00Z"
 unset LOOM_SESSION LOOM_AGENT LOOM_RUN LOOM_ACTOR CLAUDE_CODE_SESSION_ID CLAUDECODE
-export FAKE_LOG="$t/gh.log" FAKE_DIR="$t" MWG_TIMEOUT_MIN=1
+export FAKE_LOG="$t/gh.log" FAKE_DIR="$t" MWG_TIMEOUT_SEC=4 MWG_POLL_SEC=1
 ok() { echo "ok   $1"; }; bad() { echo "FAIL $1" >&2; exit 1; }
 chk() { [[ "$2" == "$3" ]] && ok "$1" || bad "$1 (got '$2', want '$3')"; }
 q() { sqlite3 "$LOOM_DB" "$1"; }
@@ -37,8 +37,9 @@ echo "gh $*" >>"$FAKE_LOG"
 search() {
   local s; s="$(cat "$FAKE_DIR/search.json")"
   if [[ -f "$FAKE_DIR/pushed-540" ]]; then
-    s="$(jq '(.data.open.nodes[] | select(.number == 540)) |= (.headRefOid = "n3wh3ad540"
-          | .commits.nodes[0].commit.oid = "n3wh3ad540" | .updatedAt = "2026-11-03T12:00:45Z")' <<<"$s")"
+    h="$(cat "$FAKE_DIR/pushed-540")"; h="${h:-4e3a4ead540}"
+    s="$(jq --arg h "$h" '(.data.open.nodes[] | select(.number == 540)) |= (.headRefOid = $h
+          | .commits.nodes[0].commit.oid = $h | .updatedAt = "2026-11-03T12:00:45Z")' <<<"$s")"
   fi
   if [[ -f "$FAKE_DIR/merged-560" ]]; then
     jq '(.data.open.nodes[] | select(.number == 560)) |= (.state = "MERGED" | .mergedAt = "2026-11-03T12:05:00Z"
@@ -137,7 +138,19 @@ mv "$FAKE_DIR/held" "$FAKE_DIR/merged-560"
 # CER-216: with loom serve stuck, `loom sync gh` alone refreshes every open PR's head through the same sync.
 touch "$FAKE_DIR/pushed-540"
 LOOM_NOW="2026-11-03T12:11:00Z" loom sync gh >/dev/null
-chk "sync gh with no arguments refreshes open PR heads" "$(q 'select head_sha from pr where number = 540')" n3wh3ad540
+chk "sync gh with no arguments refreshes open PR heads" "$(q 'select head_sha from pr where number = 540')" 4e3a4ead540
+
+# CER-308 (Yoru 3, Sora 5): work link and evidence add sync the one PR whose head loom doesn't know yet.
+q "delete from pr where number = 561"
+LOOM_NOW="2026-11-03T12:12:00Z" loom work link "$w_settings" acme-app#561 >/dev/null && ok "work link syncs a PR loom hasn't seen" || bad "work link of an unsynced PR"
+chk "and links it" "$(q "select count(*) from pr_link where work_id = '$w_settings' and pr_url = '$app/561'")" 1
+loom work link "$w_big" acme-app#540 >/dev/null
+echo 5f00d5400b5f00d5400b >"$FAKE_DIR/pushed-540"
+calls="$(grep -c 'pullRequest(number: 540)' "$FAKE_LOG" || true)"
+e="$(LOOM_NOW="2026-11-03T12:30:00Z" loom --json evidence add --work "$w_big" --kind review --revision 5f00d54 --ref acme-app#540 --note "read the diff")"
+chk "evidence add on a fresh head syncs that PR first" "$(grep -c 'pullRequest(number: 540)' "$FAKE_LOG")" "$((calls + 1))"
+chk "and stores the full head for a short SHA" "$(jq -r .revision <<<"$e")" 5f00d5400b5f00d5400b
+chk "--note is the body" "$(jq -r .body_md <<<"$e")" "read the diff"
 
 code=0; loom --json kpi --by actor >"$t/kpi" 2>/dev/null || code=$?
 chk "kpi --by actor is a usage error" "$code" 2

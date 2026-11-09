@@ -275,7 +275,8 @@ pub fn matches_pattern(cmd: &[String], pattern: &str) -> bool {
     let Some((prog, args)) = split_program(cmd) else { return false };
     let mut parts = pattern.split_whitespace();
     let Some(head) = parts.next() else { return false };
-    if prog != head {
+    // Both sides by basename, as `split_program` gives the command's (review S6: `./mvnw` patterns).
+    if prog != basename(head) {
         return false;
     }
     let mut rest = args.iter();

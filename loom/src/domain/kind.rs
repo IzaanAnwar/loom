@@ -59,16 +59,62 @@ fn from_words(line: &str) -> Option<RunKind> {
     words.iter().find_map(|w| WORDS.iter().find(|(_, stems)| stems.iter().any(|s| stem_matches(w, s))).map(|(k, _)| *k))
 }
 
-/// A `Kind: builder|reviewer|research|qa` line, the subagent type, then the headline's words; a brief with a `Work:`
-/// line and nothing else to go on is a builder's (what binding always meant), else `other`.
-pub fn classify(prompt: &str, subagent_type: Option<&str>, prefix: &str) -> RunKind {
-    let explicit = prompt.lines().map(bare).filter(|l| !l.is_empty()).take(KIND_LINES).find_map(|l| {
+/// The kind the first lines of a brief state: a `Kind:` line, or "review only" (CER-308: a review brief that says
+/// so is not a builder's).
+fn stated(text: &str) -> Option<RunKind> {
+    let first: Vec<String> = text.lines().map(bare).filter(|l| !l.is_empty()).take(KIND_LINES).collect();
+    let explicit = first.iter().find_map(|l| {
         let (key, value) = l.split_once(':')?;
         let word = value.trim().split(|c: char| !c.is_ascii_alphanumeric()).next()?.to_ascii_lowercase();
         let k = key.trim().eq_ignore_ascii_case("kind").then(|| word.parse::<RunKind>().ok()).flatten();
         k.filter(|k| !matches!(k, RunKind::Session | RunKind::Other))
     });
-    if let Some(k) = explicit {
+    let review_only = || {
+        first.iter().any(|l| {
+            let l = l.to_lowercase().replace(['-', '_'], " ");
+            l.contains("review only") || l.contains("read only review")
+        })
+    };
+    explicit.or_else(|| review_only().then_some(RunKind::Reviewer))
+}
+
+/// The Markdown files a brief's first lines point at (`Your brief is /path/brief.md`): absolute paths only.
+pub fn brief_paths(prompt: &str) -> Vec<String> {
+    prompt
+        .lines()
+        .map(bare)
+        .filter(|l| !l.is_empty())
+        .take(KIND_LINES)
+        .flat_map(|l| {
+            l.split(|c: char| c.is_whitespace() || c == '`' || c == '(' || c == ')')
+                .map(|w| w.trim_end_matches(['.', ',', ':', ';']).to_string())
+                .filter(|w| w.starts_with('/') && w.ends_with(".md"))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// As `classify`, and a brief whose first lines name a brief file is classified by that file's stated kind too
+/// (`read` returns the start of a file).
+pub fn classify_with(
+    prompt: &str,
+    subagent_type: Option<&str>,
+    prefix: &str,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> RunKind {
+    if let Some(k) = stated(prompt) {
+        return k;
+    }
+    if let Some(k) = brief_paths(prompt).iter().find_map(|p| read(p).as_deref().and_then(stated)) {
+        return k;
+    }
+    classify(prompt, subagent_type, prefix)
+}
+
+/// A `Kind: builder|reviewer|research|qa` line, the subagent type, then the headline's words; a brief with a `Work:`
+/// line and nothing else to go on is a builder's (what binding always meant), else `other`.
+pub fn classify(prompt: &str, subagent_type: Option<&str>, prefix: &str) -> RunKind {
+    if let Some(k) = stated(prompt) {
         return k;
     }
     let ty = subagent_type.unwrap_or_default().to_lowercase();
@@ -122,5 +168,21 @@ mod tests {
         assert_eq!(headline(qa).as_deref(), Some("Fix nothing; gather the proof"));
         let deep = "Work: CER-9\nBuild it\na\nb\nc\nd\nKind: reviewer";
         assert_eq!(k(deep, None), RunKind::Builder, "a Kind line past the first lines is task text");
+    }
+
+    /// CER-308 (Yoru 6): a review brief that says review-only, or whose brief file says `Kind: reviewer`, is no
+    /// builder.
+    #[test]
+    fn a_review_only_brief_or_brief_file_is_a_reviewer() {
+        let none = |_: &str| None;
+        let k = |p: &str, read: &dyn Fn(&str) -> Option<String>| classify_with(p, Some("general-purpose"), "CER", read);
+        assert_eq!(k("Work: CER-290\nReview-only: the infra PR at its head", &none), RunKind::Reviewer);
+        assert_eq!(k("Work: CER-290\nThis is a read-only review of #200", &none), RunKind::Reviewer);
+        let brief = "Work: CER-290\n\nYour brief is /tmp/briefs/cer-290-brief.md. Read it first.";
+        assert_eq!(k(brief, &none), RunKind::Builder, "no file to read: the Work line");
+        let file =
+            |p: &str| (p == "/tmp/briefs/cer-290-brief.md").then(|| "Work: CER-290\nKind: reviewer\n".to_string());
+        assert_eq!(k(brief, &file), RunKind::Reviewer);
+        assert_eq!(brief_paths(brief), vec!["/tmp/briefs/cer-290-brief.md"]);
     }
 }

@@ -322,6 +322,30 @@ fn owner_review_load_counts_only_what_the_owner_owes() {
     env.as_(&human(), |tx, _| tx.upsert_pr(&teammate));
     let cap = env.db.read(|r| ops::capacity::compute(r, &human().resolve(r, &env.cfg, now, Source::Cli)?)).unwrap();
     assert_eq!(cap.limits.iter().find(|l| l.name == "review.owner").unwrap().load, 1);
+
+    // CER-308 (Yuki 3): a ready gate on a PR that merged since waits on nobody.
+    let mut merged = awaiting_owner_pr(&env, 8, &me);
+    merged.state = PrState::Merged;
+    env.as_(&human(), |tx, _| tx.upsert_pr(&merged));
+    let gate = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge gate: app#8 changes billing paths".into(),
+        ask: "Approve the billing change".into(),
+        unblocks: format!("{w} merge ({})", merged.url),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w.clone()),
+    };
+    let d = env.as_(&human(), |tx, ctx| ops::decide::ask(tx, ctx, &gate));
+    let id = d.id.clone();
+    env.emit(&human(), Source::Sync, |ctx| {
+        NewEvent::new(ty::DECISION_STAGED, &ctx.actor.id, Source::Sync)
+            .decision(&id)
+            .data(serde_json::json!({"to": "ready", "why": "reviewed"}))
+    });
+    let now = env.now();
+    let cap = env.db.read(|r| ops::capacity::compute(r, &human().resolve(r, &env.cfg, now, Source::Cli)?)).unwrap();
+    assert_eq!(cap.limits.iter().find(|l| l.name == "review.owner").unwrap().load, 1, "the merged PR's gate");
 }
 
 #[test]
@@ -844,13 +868,6 @@ fn a_tag_is_recorded_once_and_a_duplicate_release_merges_into_its_holder() {
     assert_eq!((again.release.id.as_str(), again.added.clone()), (first.release.id.as_str(), vec![c.clone()]));
     assert_eq!(env.state(&c).released_in.as_deref(), Some(first.release.id.as_str()));
 
-    let (dom, dom_r) = shipped("domains", "v27", &[]);
-    let (cm, cm_r) = shipped("cm", "v9", &[]);
-    let refused =
-        env.try_as(&human(), Source::Cli, |tx, ctx| record(tx, ctx, vec![dom, cm], &[dom_r, cm_r])).unwrap_err();
-    assert_eq!(refused.exit, 2);
-    assert!(refused.message.contains("domains v27 is already recorded in REL-1"), "{}", refused.message);
-
     let dup = env.db.write(|tx| {
         let rel = Release {
             id: "REL-2".into(),
@@ -878,6 +895,20 @@ fn a_tag_is_recorded_once_and_a_duplicate_release_merges_into_its_holder() {
     assert_eq!(env.state(&b).released_in.as_deref(), Some("REL-1"));
     let listed: Vec<String> = env.db.read(|r| r.releases()).unwrap().into_iter().map(|r| r.id).collect();
     assert_eq!(listed, vec!["REL-1"]);
+
+    // CER-308: a recorded tag beside a new one is re-recorded into its release; the new tag gets its own.
+    let d = env.work("Delta");
+    let (dom, dom_r) = shipped("domains", "v27", &[]);
+    let (cm, cm_r) = shipped("cm", "v9", &[&branch(&d)]);
+    let mixed = env.as_(&human(), |tx, ctx| record(tx, ctx, vec![dom, cm], &[dom_r, cm_r]));
+    assert!(!mixed.existing);
+    assert_eq!(mixed.release.tags.keys().collect::<Vec<_>>(), vec!["cm"]);
+    assert_eq!(mixed.release.work_ids, vec![d.clone()]);
+    assert_eq!(mixed.amended.len(), 1);
+    assert_eq!(
+        (mixed.amended[0].release.as_str(), mixed.amended[0].tags.clone()),
+        ("REL-1", vec!["domains=v27".to_string()])
+    );
 
     let before = env.db.write(|tx| tx.projection_dump()).unwrap();
     env.as_(&human(), ops::rebuild::rebuild);

@@ -465,3 +465,17 @@ fn a_call_the_member_moved_on_from_is_not_running() {
     env.advance(1);
     assert_eq!(running(&mut env).as_deref(), Some("pnpm build"), "the newest call is");
 }
+
+/// CER-308 (Yoru 8): a message over the cap says how to send the detail to a session, not only "a handoff".
+#[test]
+fn a_long_message_points_at_an_attachment() {
+    let mut env = two_sessions("room-long");
+    let p = Post { kind: Kind::Fyi, to: Some("acme-a0".into()), text: "x".repeat(4001), ..Default::default() };
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &p)).unwrap_err();
+    assert_eq!(err.exit, 2);
+    assert!(
+        err.message.contains("loom room attach <file> --msg M-n") && err.message.contains("4001 given"),
+        "{}",
+        err.message
+    );
+}

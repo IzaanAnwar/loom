@@ -3,9 +3,7 @@
 //! the PR's own history starts. Every answer is no when the clone lacks what it needs.
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use super::GhConfig;
@@ -31,26 +29,6 @@ fn has(dir: &Path, sha: &str) -> bool {
 
 fn ancestor(dir: &Path, a: &str, b: &str) -> bool {
     git(dir, &["merge-base", "--is-ancestor", a, b]).is_ok()
-}
-
-/// `git diff from to` as one stable patch id; an empty diff is `Some("")`.
-fn patch_id(dir: &Path, from: &str, to: &str) -> Option<String> {
-    let diff = Command::new("git").arg("-C").arg(dir).args(["diff", "--no-ext-diff", from, to]).output().ok()?;
-    if !diff.status.success() {
-        return None;
-    }
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["patch-id", "--stable"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .ok()?;
-    child.stdin.take()?.write_all(&diff.stdout).ok()?;
-    let out = child.wait_with_output().ok()?;
-    let id = String::from_utf8_lossy(&out.stdout);
-    out.status.success().then(|| id.split_whitespace().next().unwrap_or_default().to_string())
 }
 
 impl PrClone {
@@ -96,7 +74,9 @@ impl PrClone {
     }
 
     /// A review of `reviewed` still holds on the head: every commit since is a merge that only brought the base in
-    /// (no commit of its own after the review), and the PR's diff against its base is the same patch as reviewed.
+    /// (no commit of its own after the review), and the head's tree is exactly a clean merge of the base it holds
+    /// into the reviewed head (review S2: a patch id ignores whitespace and positions; a tree doesn't). A merge git
+    /// can't redo cleanly doesn't carry.
     pub fn carries(&self, reviewed: &str) -> bool {
         let d = &self.dir;
         if !has(d, reviewed) || !ancestor(d, reviewed, &self.head) {
@@ -107,12 +87,36 @@ impl PrClone {
         if !matches!(since, Ok(s) if s.trim().is_empty()) {
             return false;
         }
-        let fork = |sha: &str| git(d, &["merge-base", &self.base, sha]).ok().map(|s| s.trim().to_string());
-        let (Some(was), Some(now)) = (fork(reviewed), fork(&self.head)) else { return false };
-        match (patch_id(d, &was, reviewed), patch_id(d, &now, &self.head)) {
-            (Some(a), Some(b)) => a == b,
+        let Ok(base_in) = git(d, &["merge-base", &self.base, &self.head]) else { return false };
+        let redone = git(d, &["merge-tree", "--write-tree", reviewed, base_in.trim()]);
+        let tree = git(d, &["rev-parse", &format!("{}^{{tree}}", self.head)]);
+        match (redone, tree) {
+            (Ok(r), Ok(t)) => r.lines().next().map(str::trim) == Some(t.trim()),
             _ => false,
         }
+    }
+
+    /// The files the PR's own change touches: its diff against where it forked from the base, less the files it
+    /// doesn't change against where it forked from each of `trunks` (CER-308: a PR into a stale branch carries
+    /// commits already on a trunk, whose files aren't this PR's change). None when git can't tell.
+    pub fn own_files(&self, trunks: &[String]) -> Option<Vec<String>> {
+        let d = &self.dir;
+        let changed = |against: &str| -> Option<BTreeSet<String>> {
+            let fork = git(d, &["merge-base", against, &self.head]).ok()?;
+            let list = git(d, &["diff", "--no-ext-diff", "--name-only", fork.trim(), &self.head]).ok()?;
+            Some(list.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+        };
+        let mut files = changed(&self.base)?;
+        for t in trunks.iter().filter(|t| **t != self.base_branch) {
+            let r = format!("refs/remotes/origin/{t}");
+            if git(d, &["rev-parse", "--verify", "--quiet", &r]).is_err() {
+                continue;
+            }
+            if let Some(other) = changed(&r) {
+                files.retain(|f| other.contains(f));
+            }
+        }
+        Some(files.into_iter().collect())
     }
 
     /// The newest commit of the head's history that is not a merge of the base into it: the head itself unless

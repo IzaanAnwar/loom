@@ -47,15 +47,16 @@ pub enum RoomCmd {
         /// As for `say`; a subagent without it asks its parent session.
         #[arg(long)]
         to: Option<String>,
-        text: String,
+        text: Option<String>,
         #[arg(long)]
         work: Option<String>,
         /// When the reply is needed: a duration from now (30m) or an RFC 3339 time.
         #[arg(long)]
         by: Option<String>,
-        #[arg(long)]
-        wait: bool,
-        /// How long --wait waits; keep it under the Bash tool's timeout, or run it in the background.
+        /// Block for the reply: `--wait` for --timeout, or `--wait 10m`.
+        #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "DURATION")]
+        wait: Option<String>,
+        /// How long a bare --wait waits; keep it under the Bash tool's timeout, or run it in the background.
         #[arg(long, default_value = "5m")]
         timeout: String,
     },
@@ -181,6 +182,26 @@ fn by(s: Option<&str>, now: Ts) -> Result<Option<Ts>> {
             .parse()
             .map_err(|_| Error::usage(format!("--by takes a duration (30m) or an RFC 3339 time, not {s:?}")))?,
     }))
+}
+
+/// `room ask`'s text, whether it blocks, and for how long. `--wait 10m` gives the wait; a bare `--wait` before the
+/// text would take the text as its value, so a value that isn't a duration is the text (CER-308).
+fn ask_wait(text: Option<String>, wait: Option<String>, timeout: &str) -> Result<(String, bool, Duration)> {
+    let given = wait.as_deref().map(str::trim).filter(|w| !w.is_empty());
+    let (text, wait_for) = match (text, given.map(|w| (w, parse_duration(w)))) {
+        (text, Some((_, Ok(d)))) => (text, Some(d)),
+        (None, Some((w, Err(_)))) => (Some(w.to_string()), None),
+        (Some(_), Some((w, Err(e)))) => {
+            return Err(Error::usage(format!("--wait takes a duration such as 10m, not {w:?}: {}", e.message)));
+        }
+        (text, None) => (text, None),
+    };
+    let text = text.ok_or_else(|| Error::usage("room ask needs the question text"))?;
+    let timeout = match wait_for {
+        Some(d) => d,
+        None => parse_duration(timeout)?,
+    };
+    Ok((text, wait.is_some(), timeout))
 }
 
 fn sent_line(s: &Sent) -> String {
@@ -383,8 +404,8 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 None => Out::new(&s, line),
             }
         }
-        RoomCmd::Ask { to, text, work, by: deadline, wait: block, timeout } => {
-            let timeout = parse_duration(&timeout)?;
+        RoomCmd::Ask { to, text, work, by: deadline, wait: wait_arg, timeout } => {
+            let (text, block, timeout) = ask_wait(text, wait_arg, &timeout)?;
             let s = app.write(Source::Cli, |tx, ctx| {
                 let by = by(deadline.as_deref(), ctx.now)?;
                 msg::post(tx, ctx, &Post { kind: Kind::Request, to, text, work, by, ..Default::default() })
@@ -610,5 +631,27 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 format!("{}: the owner is asked to paste it into {} ({}); {}", d.id, s.to, d.what, sent_line(&s));
             Out::new(&json!({"decision": d, "sent": s}), line)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ask_wait;
+    use std::time::Duration;
+
+    /// CER-308 (Sora 9): `room ask --wait 10m` waits ten minutes; a bare --wait still takes --timeout.
+    #[test]
+    fn wait_takes_a_duration_or_stands_alone() {
+        let some = |s: &str| Some(s.to_string());
+        let (text, block, t) = ask_wait(some("ok?"), some("10m"), "5m").unwrap();
+        assert_eq!((text.as_str(), block, t), ("ok?", true, Duration::from_secs(600)));
+        let (text, block, t) = ask_wait(some("ok?"), some(""), "5m").unwrap();
+        assert_eq!((text.as_str(), block, t), ("ok?", true, Duration::from_secs(300)));
+        let (text, block, _) = ask_wait(None, some("ok?"), "5m").unwrap();
+        assert_eq!((text.as_str(), block), ("ok?", true), "a bare --wait before the text");
+        let (_, block, _) = ask_wait(some("ok?"), None, "5m").unwrap();
+        assert!(!block);
+        assert_eq!(ask_wait(some("ok?"), some("soon"), "5m").unwrap_err().exit, 2);
+        assert_eq!(ask_wait(None, None, "5m").unwrap_err().exit, 2);
     }
 }

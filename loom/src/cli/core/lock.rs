@@ -17,6 +17,7 @@ use crate::store::{Db, Store};
 
 const POLL: Duration = Duration::from_millis(250);
 const GUARD_POLL: Duration = Duration::from_secs(2);
+const DOCKER_DEADLINE: Duration = Duration::from_secs(15);
 /// The domain whose runs wait for the machine (`[guard]`).
 const HEAVY: &str = "heavy";
 
@@ -39,6 +40,9 @@ pub enum LockCmd {
         /// Run even when this exact tree already passed this command (the result cache).
         #[arg(long)]
         fresh: bool,
+        /// Skip the Docker check `[guard] docker_commands` puts before a Testcontainers run.
+        #[arg(long)]
+        no_docker_check: bool,
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
@@ -61,8 +65,18 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 .collect();
             Out::new(&locks, if text.is_empty() { "No locks held.".to_string() } else { text.join("\n") })
         }
-        LockCmd::Run { domain, ttl, wait, release, fresh, command } => {
+        LockCmd::Run { domain, ttl, wait, release, fresh, no_docker_check, command } => {
             let domain = lock::canonical(&app.cfg, &domain)?;
+            let docker = domain == HEAVY && !no_docker_check && needs_docker(&app.cfg.guard.docker_commands, &command);
+            if let Some(why) = docker.then(docker_down).flatten() {
+                return Err(Error::refused(format!(
+                    "Docker isn't running ({why}), and `{}` needs it for Testcontainers: its tests would fail as if \
+                     broken. Start Docker (and set DOCKER_HOST if it isn't the default socket), then run again; \
+                     `--no-docker-check` skips this",
+                    command.join(" ")
+                ))
+                .with_details(serde_json::json!({"limit": "docker"})));
+            }
             let ttl = parse_duration(&ttl)?;
             let wait = wait.as_deref().map(parse_duration).transpose()?;
             // Only test runs the domain names (`cargo test`, `go test`, …) are cached: a script may change things.
@@ -105,6 +119,53 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
     }
 }
 
+/// The command matches `[guard] docker_commands` and runs its tests (review S5: Gradle's `-x test`, `-xtest` and
+/// `--exclude-task[=] test` skip them; Maven's skip flags are in the patterns).
+fn needs_docker(patterns: &[String], command: &[String]) -> bool {
+    fn excluded<'a>(command: &'a [String], i: usize, a: &'a str) -> Option<&'a str> {
+        match a {
+            "-x" | "--exclude-task" => command.get(i + 1).map(String::as_str),
+            _ => a.strip_prefix("--exclude-task=").or_else(|| a.strip_prefix("-x")),
+        }
+    }
+    let skips_tests = command.iter().enumerate().any(|(i, a)| excluded(command, i, a) == Some("test"));
+    !skips_tests && patterns.iter().any(|p| crate::cli::hook::shell_matches(command, p))
+}
+
+/// Why Docker can't serve a Testcontainers run (`docker info` fails or hangs), or None when it answers.
+fn docker_down() -> Option<String> {
+    let mut child = match Command::new("docker")
+        .args(["info", "--format", "{{.ServerVersion}}"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return Some(format!("cannot run docker: {e}")),
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return None,
+            Ok(Some(_)) => {
+                let mut err = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut e, &mut err);
+                }
+                let first = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("docker info failed").trim();
+                return Some(first.chars().take(200).collect());
+            }
+            Ok(None) if started.elapsed() < DOCKER_DEADLINE => std::thread::sleep(POLL),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Some(format!("docker info gave no answer within {}s", DOCKER_DEADLINE.as_secs()));
+            }
+        }
+    }
+}
+
 fn hold(
     app: &mut App,
     domain: &str,
@@ -122,7 +183,28 @@ fn hold(
     let mut said = None;
     loop {
         match app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &claim, priority, &holder_alive))? {
-            Ok(_) => break,
+            Ok(_) => {
+                let others: Vec<String> = app
+                    .read(|r, ctx| lock::held(r, domain, ctx.now))?
+                    .into_iter()
+                    .filter(|l| !(l.pid == pid && l.host == host))
+                    .map(|l| {
+                        format!(
+                            "pid {} ({})",
+                            l.pid,
+                            l.command.unwrap_or_default().chars().take(60).collect::<String>()
+                        )
+                    })
+                    .collect();
+                if !others.is_empty() {
+                    let n = app.read(|r, ctx| lock::holders(r, ctx.cfg, domain))?;
+                    eprintln!(
+                        "loom: {domain} runs {n} at once (the owner's `loom capacity set {domain} N`); also running: {}",
+                        others.join(", ")
+                    );
+                }
+                break;
+            }
             Err((l, place)) => {
                 let line = (place.position, place.of);
                 if said != Some(line) {
@@ -417,4 +499,39 @@ pub fn tree_key(command: &[String]) -> Option<TreeKey> {
     }
     let key = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     Some(TreeKey { key, tree, dir: format!("{top}/{prefix}") })
+}
+
+#[cfg(test)]
+mod docker_tests {
+    use super::needs_docker;
+
+    fn cmd(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    /// Review S6: `./mvnw` and `./gradlew` patterns match those wrappers.
+    #[test]
+    fn wrapper_patterns_match() {
+        let patterns = crate::domain::health::GuardConfig::default().docker_commands;
+        assert!(needs_docker(&patterns, &cmd("mvn -B -ntp clean test")));
+        assert!(needs_docker(&patterns, &cmd("./mvnw verify")));
+        assert!(needs_docker(&patterns, &cmd("./gradlew test")));
+        assert!(!needs_docker(&patterns, &cmd("cargo test")));
+    }
+
+    /// Review S5: a Maven or Gradle run that skips its tests needs no Docker.
+    #[test]
+    fn a_run_that_skips_tests_needs_no_docker() {
+        let patterns = crate::domain::health::GuardConfig::default().docker_commands;
+        assert!(!needs_docker(&patterns, &cmd("mvn -DskipTests install")));
+        assert!(!needs_docker(&patterns, &cmd("./mvnw -Dmaven.test.skip=true verify")));
+        assert!(needs_docker(&patterns, &cmd("mvn -DskipTests=false install")));
+        assert!(!needs_docker(&patterns, &cmd("./gradlew test -x test")));
+        assert!(!needs_docker(&patterns, &cmd("gradle test --exclude-task test")));
+        assert!(needs_docker(&patterns, &cmd("./gradlew test -x lint")));
+        // Review S5 (round 2): the attached forms.
+        assert!(!needs_docker(&patterns, &cmd("./gradlew test --exclude-task=test")));
+        assert!(!needs_docker(&patterns, &cmd("./gradlew test -xtest")));
+        assert!(needs_docker(&patterns, &cmd("./gradlew test -xlint")));
+    }
 }

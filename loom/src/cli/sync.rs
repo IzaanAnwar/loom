@@ -48,14 +48,7 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
     }
     let pr = pr.map(|spec| app.cfg.gh.pr_url(&spec)).transpose()?;
     let report = match &pr {
-        Some(url) => {
-            let (owner, name, number) = gh::parse_pr_url(url)?;
-            let query = client::pr_query(&owner, &name, number);
-            let fetched_at = app.clock.now();
-            let t = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
-            let resp = client::run(&query, t)?;
-            app.write(Source::Sync, |tx, ctx| gh::sync::apply(tx, ctx, &resp, fetched_at, Some(url)))?
-        }
+        Some(url) => sync_pr(app, url)?,
         None => {
             let now = app.clock.now();
             let plan = match app.read(|r, ctx| pipeline::plan(r, ctx.cfg, now)) {
@@ -94,6 +87,16 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
         text.push_str(&format!("\nGitHub: {e}"));
     }
     Out::new(&report, text)
+}
+
+/// Syncs the one PR at `url` (a full PR URL).
+pub fn sync_pr(app: &mut App, url: &str) -> Result<SyncReport> {
+    let (owner, name, number) = gh::parse_pr_url(url)?;
+    let query = client::pr_query(&owner, &name, number);
+    let fetched_at = app.clock.now();
+    let t = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
+    let resp = client::run(&query, t)?;
+    app.write(Source::Sync, |tx, ctx| gh::sync::apply(tx, ctx, &resp, fetched_at, Some(url)))
 }
 
 /// The owner's sync closes the loop to linked GitHub issues; an agent's sync leaves that to `loom serve`.

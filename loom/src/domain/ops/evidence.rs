@@ -94,27 +94,33 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
     if input.kind == EvidenceKind::DeployAudit {
         let problems = audit_problems(&input.body_md);
         if !problems.is_empty() {
-            let msg = format!("Deploy audit refused: {}", problems.join("; "));
-            return Err(Error::refused(msg).with_details(json!({"problems": problems})));
+            return Err(template_refusal("Deploy audit", "templates/deploy-audit.md", AUDIT_TEMPLATE, problems));
         }
         revision = revision.or_else(|| field(&input.body_md, "Revision"));
     }
     if input.kind == EvidenceKind::PreMergeE2e {
         let problems = e2e_problems(&input.body_md);
         if !problems.is_empty() {
-            let msg = format!("Pre-merge E2E refused: {}", problems.join("; "));
-            return Err(Error::refused(msg).with_details(json!({"problems": problems})));
+            return Err(template_refusal("Pre-merge E2E", "templates/pre-merge-e2e.md", E2E_TEMPLATE, problems));
         }
         revision = revision.or_else(|| field(&input.body_md, "Revision"));
     }
     if input.kind == EvidenceKind::Review && revision.is_none() {
-        revision = reviewed_head(tx, ctx, &input.work_id, input.reference.as_deref())?;
+        let annotated = annotated_heads(input.reference.as_deref());
+        if annotated.is_empty() && input.ok {
+            return Err(Error::usage(
+                "a review names the head it read: --revision <sha>, or --ref <pr>@<sha> (each PR of several: \
+                 `app#519@<sha> domains#847@<sha>`); loom never assumes the PR's current head",
+            ));
+        }
+        if let [(_, sha)] = annotated.as_slice() {
+            revision = Some(sha.clone());
+        }
     }
     if input.kind == EvidenceKind::QaVerified {
         let problems = verification_problems(&input.body_md);
         if !problems.is_empty() {
-            let msg = format!("Done refused: {}", problems.join("; "));
-            return Err(Error::refused(msg).with_details(json!({"problems": problems})));
+            return Err(template_refusal("qa_verified", "templates/verification.md", VERIFICATION_TEMPLATE, problems));
         }
         revision = revision.or_else(|| field(&input.body_md, "Revision"));
         if input.ok {
@@ -135,7 +141,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
             EvidenceKind::QaDeploy | EvidenceKind::QaVerified | EvidenceKind::Release | EvidenceKind::DeployAudit
         )
     {
-        check_revision(&*tx, &input.work_id, rev)?;
+        revision = Some(check_revision(&*tx, &input.work_id, rev)?);
     }
     let e = Evidence {
         id: new_id(ctx.now),
@@ -161,8 +167,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
     emit(tx, ctx, ev)?;
     if e.kind == EvidenceKind::Review {
         let data = json!({"via": "evidence", "evidence": e.id});
-        let (pr, head) = (e.reference.as_deref(), e.revision.as_deref());
-        super::gate::record_review(tx, ctx, &e.work_id, pr, e.ok, head, data)?;
+        super::gate::record_review(tx, ctx, &e, data)?;
     } else if !e.flags.is_empty() {
         super::gate::restage(tx, ctx, &e.work_id, None)?;
     }
@@ -188,30 +193,15 @@ fn flags(given: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// A review recorded without `--revision` is for the head it names (`--ref`), else the item's only open PR's
-/// head, as synced when it was recorded: the proof matrix and the council read it against the current head.
-fn reviewed_head(
-    tx: &dyn crate::store::Reader,
-    ctx: &Ctx,
-    work_id: &str,
-    reference: Option<&str>,
-) -> Result<Option<String>> {
-    if let Some(url) = reference.and_then(|r| super::proof::pr_url(ctx.cfg, r)) {
-        return Ok(tx.pr(&url)?.and_then(|p| p.head_sha));
-    }
-    if reference.is_some_and(|r| !r.trim().is_empty()) {
-        return Ok(None);
-    }
-    let q = crate::store::PrQuery {
-        work_id: Some(work_id.to_string()),
-        states: vec![PrState::Open, PrState::Draft],
-        ..Default::default()
-    };
-    let open = tx.prs(&q)?;
-    Ok(match open.as_slice() {
-        [only] => only.head_sha.clone(),
-        _ => None,
-    })
+/// The `<pr>@<sha>` words of a review's ref: each PR it names with the head read (review S7).
+pub fn annotated_heads(reference: Option<&str>) -> Vec<(String, String)> {
+    reference
+        .unwrap_or_default()
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter_map(|w| w.rsplit_once('@'))
+        .filter(|(target, sha)| !target.is_empty() && is_sha(&sha.to_lowercase()))
+        .map(|(target, sha)| (target.to_string(), sha.to_lowercase()))
+        .collect()
 }
 
 /// The deploy audit template's rules (templates/deploy-audit.md): every field filled, Revision a SHA, and what was
@@ -246,8 +236,22 @@ pub fn e2e_problems(body_md: &str) -> Vec<String> {
 
 fn sha_problem(body_md: &str, what: &str) -> Option<String> {
     let v = field(body_md, "Revision").filter(|v| !v.is_empty() && !is_placeholder(v))?;
-    let sha = (7..=40).contains(&v.len()) && v.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
-    (!sha).then(|| format!("'Revision:' must be {what}"))
+    if is_sha(&v) {
+        return None;
+    }
+    let shas = v.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '=').filter(|w| is_sha(w)).count();
+    Some(match shas {
+        0 | 1 => format!("'Revision:' must be {what}"),
+        _ => format!(
+            "'Revision:' must be {what}, one SHA: it holds {shas}. An item that shipped in several repos takes one \
+             evidence per repo, each with that repo's deployed SHA (`--ref <repo>#<pr>`)"
+        ),
+    })
+}
+
+/// A lowercase commit SHA, 7 to 40 hex characters.
+pub fn is_sha(v: &str) -> bool {
+    (7..=40).contains(&v.len()) && v.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
 }
 
 fn described(body_md: &str, names: &[&str]) -> Vec<String> {
@@ -263,10 +267,43 @@ fn described(body_md: &str, names: &[&str]) -> Vec<String> {
     problems
 }
 
-/// The first line starting with `<name>:`, trimmed.
+/// The value of the first line starting with `<name>:`, trimmed, and the lines under it up to a blank line or the
+/// next template field (CER-308: `Checks:` and `Result:` often hold a list).
 fn field(body: &str, name: &str) -> Option<String> {
     let key = format!("{name}:");
-    body.lines().find_map(|l| l.strip_prefix(key.as_str())).map(|v| v.trim().to_string())
+    let mut lines = body.lines();
+    let first = lines.by_ref().find_map(|l| l.strip_prefix(key.as_str()))?.trim();
+    let mut value: Vec<&str> = if first.is_empty() { vec![] } else { vec![first] };
+    let mut rest = lines.peekable();
+    while first.is_empty() && value.is_empty() && rest.next_if(|l| l.trim().is_empty()).is_some() {}
+    for l in rest {
+        if l.trim().is_empty() || is_label(l) {
+            break;
+        }
+        value.push(l.trim());
+    }
+    Some(value.join("\n"))
+}
+
+fn is_label(line: &str) -> bool {
+    FIELDS
+        .iter()
+        .chain(&AUDIT_FIELDS)
+        .chain(&E2E_FIELDS)
+        .any(|f| line.strip_prefix(f).is_some_and(|r| r.starts_with(':')))
+}
+
+const VERIFICATION_TEMPLATE: &str = include_str!("../../../../templates/verification.md");
+const AUDIT_TEMPLATE: &str = include_str!("../../../../templates/deploy-audit.md");
+const E2E_TEMPLATE: &str = include_str!("../../../../templates/pre-merge-e2e.md");
+
+/// A refusal of a templated evidence body that lists the problems and prints the template to fill in.
+fn template_refusal(what: &str, file: &str, template: &str, problems: Vec<String>) -> Error {
+    let msg = format!(
+        "{what} refused: {}.\nFill in {file} (every field; a field may run over several lines):\n{template}",
+        problems.join("; ")
+    );
+    Error::refused(msg).with_details(json!({"problems": problems, "template": file}))
 }
 
 /// A URL runs to the next space.
@@ -326,21 +363,36 @@ fn same_commit(a: &str, b: &str) -> bool {
     a == b || (a.len().min(b.len()) >= 7 && (a.starts_with(&b) || b.starts_with(&a)))
 }
 
-/// A revision must be a commit of the item's PR or branch, when loom knows any; refused with the nearest match.
-pub fn check_revision(r: &dyn Reader, work_id: &str, rev: &str) -> Result<()> {
-    let rev = rev.trim();
+/// Whether `rev` is a commit loom knows on the item (or it knows none, so nothing can be checked).
+pub fn revision_known(r: &dyn Reader, work_id: &str, rev: &str) -> Result<bool> {
     let known = known_commits(r, work_id)?;
-    if known.is_empty() || known.iter().any(|k| same_commit(k, rev)) {
-        return Ok(());
+    Ok(known.is_empty() || known.iter().any(|k| same_commit(k, rev.trim())))
+}
+
+/// A revision must be a commit SHA and, when loom knows any, a commit of the item's PR or branch; refused with the
+/// nearest match. A short SHA comes back as the full one it names.
+pub fn check_revision(r: &dyn Reader, work_id: &str, rev: &str) -> Result<String> {
+    let rev = rev.trim().to_lowercase();
+    let rev = rev.as_str();
+    if !is_sha(rev) {
+        return Err(Error::usage(format!("--revision takes a commit SHA (7 to 40 hex characters), not {rev:?}")));
+    }
+    let known = known_commits(r, work_id)?;
+    if known.is_empty() {
+        return Ok(rev.to_string());
+    }
+    if let Some(full) = known.iter().filter(|k| same_commit(k, rev)).max_by_key(|k| k.len()) {
+        return Ok(if full.len() > rev.len() { full.to_lowercase() } else { rev.to_string() });
     }
     let common =
         |k: &String| k.to_lowercase().chars().zip(rev.to_lowercase().chars()).take_while(|(a, b)| a == b).count();
     let nearest = known.iter().max_by_key(|k| common(k)).cloned().unwrap_or_default();
     Err(Error::refused(format!(
-        "{rev} is not a commit of {work_id}'s PRs or branch as loom knows them; the nearest is {}. Record the head you \
-         checked (`gh pr view <n> --json headRefOid`), or `loom sync gh` first if it was just pushed",
+        "{rev} is not a commit of {work_id}'s PRs or branch as loom knows them, even after syncing them; the nearest \
+         is {}. Record the head you checked (`gh pr view <n> --json headRefOid`)",
         &nearest[..nearest.len().min(12)]
-    )))
+    ))
+    .with_details(json!({"unknown_revision": rev})))
 }
 
 /// Records new evidence in place of a wrong entry on the same item: the old row stays, marked superseded, and reads
@@ -394,6 +446,27 @@ mod tests {
     #[test]
     fn a_filled_template_passes() {
         assert!(verification_problems(GOOD).is_empty());
+    }
+
+    /// CER-308 (Raijin 6, Yuki 10): a field may hold a list on the lines under it.
+    #[test]
+    fn a_field_runs_over_several_lines() {
+        let multi = "Revision: 3f9a2c1\nEnvironment: QA\nChecks:\n- ran the alert job\n- opened the page\n\
+                     Result:\n\n  one email arrived\n  and the page shows it\nEvidence: https://example.test/run/1\n\
+                     Accepted by: owner\n";
+        assert!(verification_problems(multi).is_empty(), "{:?}", verification_problems(multi));
+        assert_eq!(super::field(multi, "Checks").unwrap(), "- ran the alert job\n- opened the page");
+        assert_eq!(super::field(multi, "Result").unwrap(), "one email arrived\nand the page shows it");
+        let empty = GOOD.replace("Result: one email arrived", "Result:");
+        assert_eq!(verification_problems(&empty)[0], "'Result:' is missing or still a template placeholder");
+    }
+
+    /// CER-308 (Hikari 3): two repos' SHAs in one file get told to record one evidence per repo.
+    #[test]
+    fn two_shas_in_one_revision_say_one_evidence_per_repo() {
+        let two = GOOD.replace("Revision: 3f9a2c1", "Revision: cm=3f9a2c1, app=9e8d7c6");
+        let p = verification_problems(&two);
+        assert!(p.len() == 1 && p[0].contains("one evidence per repo"), "{p:?}");
     }
 
     #[test]
