@@ -97,7 +97,7 @@ fn covers(cfg: &crate::config::Config, pr: &Pr, reviewed: &str, head: &str) -> b
 fn evidence_passes(r: &dyn Reader, ctx: &Ctx, work_id: &str, pr: &Pr, head: &str) -> Result<bool> {
     let latest = super::council::pr_evidence(r, pr, work_id)?
         .into_iter()
-        .rfind(|e| e.kind == EvidenceKind::Review && !names_other_pr(e.reference.as_deref(), &pr.url));
+        .rfind(|e| e.kind == EvidenceKind::Review && !super::council::about_other_pr(ctx.cfg, e, &pr.url));
     Ok(latest.is_some_and(|e| e.ok && e.revision.as_deref().is_some_and(|rev| covers(ctx.cfg, pr, rev, head))))
 }
 

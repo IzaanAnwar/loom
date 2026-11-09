@@ -358,11 +358,23 @@ fn migration_above_base(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) 
     }))
 }
 
-pub fn flagged(evidence: &[Evidence], c: &CheckConfig, pr: &Pr, head: Option<&str>) -> (bool, String, Option<String>) {
+/// Evidence whose ref names a PR and not `url`, a short `repo#n` too (review S4): it is about another PR.
+pub fn about_other_pr(cfg: &Config, e: &Evidence, url: &str) -> bool {
+    let named = named_prs(cfg, e);
+    (!named.is_empty() && !named.iter().any(|n| n == url)) || names_other_pr(e.reference.as_deref(), url)
+}
+
+pub fn flagged(
+    cfg: &Config,
+    evidence: &[Evidence],
+    c: &CheckConfig,
+    pr: &Pr,
+    head: Option<&str>,
+) -> (bool, String, Option<String>) {
     let flag = c.flag.as_deref().unwrap_or_default().replace('-', "_");
     let latest = evidence.iter().rev().find(|e| {
         e.flags.contains(&flag)
-            && !names_other_pr(e.reference.as_deref(), &pr.url)
+            && !about_other_pr(cfg, e, &pr.url)
             && (!c.on_head || head.zip(e.revision.as_deref()).is_some_and(|(h, rev)| same_sha(rev, h)))
     });
     match latest {
@@ -377,8 +389,9 @@ pub fn flagged(evidence: &[Evidence], c: &CheckConfig, pr: &Pr, head: Option<&st
 }
 
 /// A passing deploy audit on the head (before a merge) or, for a release, one recorded after the PR merged.
-pub fn audited(evidence: &[Evidence], pr: &Pr, when: When) -> (bool, String, Option<String>) {
-    let latest = evidence.iter().rev().find(|e| e.kind == EvidenceKind::DeployAudit);
+pub fn audited(cfg: &Config, evidence: &[Evidence], pr: &Pr, when: When) -> (bool, String, Option<String>) {
+    let latest =
+        evidence.iter().rev().find(|e| e.kind == EvidenceKind::DeployAudit && !about_other_pr(cfg, e, &pr.url));
     let fits = |e: &Evidence| match when {
         When::Merge => pr.head_sha.as_deref().zip(e.revision.as_deref()).is_some_and(|(h, rev)| same_sha(rev, h)),
         When::Release => pr.merged_at.is_none_or(|m| e.created_at >= m),
@@ -457,7 +470,7 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
                 (ok, why, Some(format!("{}/checks", pr.url)))
             }
             CheckKind::EvidenceFlag => {
-                let (ok, why, e) = flagged(&evidence, c, pr, head);
+                let (ok, why, e) = flagged(cfg, &evidence, c, pr, head);
                 (ok, why, evidence_link(&work.id, e))
             }
             CheckKind::MigrationUnique => {
@@ -469,7 +482,7 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
                 (ok, why, Some(format!("{}/files", pr.url)))
             }
             CheckKind::DeployAudit => {
-                let (ok, why, e) = audited(&evidence, pr, when);
+                let (ok, why, e) = audited(cfg, &evidence, pr, when);
                 (ok, why, evidence_link(&work.id, e))
             }
             CheckKind::Owner => {

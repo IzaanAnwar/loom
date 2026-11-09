@@ -1172,3 +1172,31 @@ fn editing_the_highest_migration_still_counts_it() {
     assert_eq!(c.mark, council::Mark::Fail, "{}", c.why);
     assert!(c.why.contains("000198_b.up.sql at or below release's highest migration 199"), "{}", c.why);
 }
+
+/// Review S4: a flag recorded on a grouped PR's other item for a different PR (`--ref acme-app#531`) doesn't count
+/// for this PR.
+#[test]
+fn a_flag_naming_another_pr_by_short_ref_doesnt_count() {
+    let mut env = Env::new("train-gate-short-ref");
+    council_only(&mut env, &["review", "ci", "old-clients"]);
+    let (first, second) = (env.work("Primary"), env.work("Secondary"));
+    let pr = url(APP, 530);
+    open_pr(&mut env, APP, 530, &first, "aaaaaaa5300", "SUCCESS", &["src/api/v1.proto", "src/lib/payments/x.ts"]);
+    env.as_(&human(), |tx, ctx| loom::gh::sync::link_pr(tx, ctx, &second, &pr));
+    review(&mut env, &first, "aaaaaaa5300");
+    let input = EvidenceAdd {
+        work_id: second.clone(),
+        kind: EvidenceKind::Manual,
+        proof_n: None,
+        revision: None,
+        reference: Some("acme-app#531".into()),
+        body_md: "old clients keep working".into(),
+        ok: true,
+        flags: vec!["old_client_compat".into()],
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
+    let g = gates(&mut env, &first).remove(0);
+    assert_eq!(g.state, DecisionState::Open, "another PR's flag: {g:?}");
+    let check = gate_check(&mut env, &pr);
+    assert!(check.waiting[0].failing.iter().any(|c| c.id == "old-clients"), "{:?}", check.waiting);
+}

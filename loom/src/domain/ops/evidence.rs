@@ -158,8 +158,12 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
     emit(tx, ctx, ev)?;
     if e.kind == EvidenceKind::Review {
         let data = json!({"via": "evidence", "evidence": e.id});
-        let (pr, head) = (e.reference.as_deref(), e.revision.as_deref());
-        super::gate::record_review(tx, ctx, &e.work_id, pr, e.ok, head, data)?;
+        let named = super::council::named_prs(ctx.cfg, &e);
+        let pr = match named.as_slice() {
+            [one] => Some(one.as_str()),
+            _ => e.reference.as_deref(),
+        };
+        super::gate::record_review(tx, ctx, &e.work_id, pr, e.ok, e.revision.as_deref(), data)?;
     } else if !e.flags.is_empty() {
         super::gate::restage(tx, ctx, &e.work_id, None)?;
     }
