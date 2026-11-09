@@ -382,9 +382,27 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         };
         Ok((decisions, messages, repeated))
     })?;
+    // A wake-up prompt for messages a tool call already showed (the module queued it while the turn ran): no new
+    // turn for nothing (CER-306).
+    if input.agent_id.is_none() && messages.is_empty() && input.prompt.as_deref().is_some_and(only_mail_prompt) {
+        return Ok(reply(json!({
+            "decision": "block",
+            "reason": "loom: those messages were already shown in the last turn (after a tool call); nothing new",
+        })));
+    }
     let reminder = if repeated { text::decisions_unchanged(&decisions.mine) } else { decisions.text() };
     let parts: Vec<String> = [text::messages(&messages), reminder].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
+}
+
+/// The plugin module's prompt when only room messages woke the session (no owner actions, no loom notes).
+fn only_mail_prompt(prompt: &str) -> bool {
+    let lines: Vec<&str> = prompt.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    !lines.is_empty()
+        && lines.iter().all(|l| {
+            l.split_once(' ')
+                .is_some_and(|(n, rest)| n.parse::<u32>().is_ok() && rest.starts_with("loom message(s) arrived"))
+        })
 }
 
 /// PR authorship from loom's `pr` table (filled by the gh sync), else from `gh pr view`.

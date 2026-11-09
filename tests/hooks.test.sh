@@ -259,6 +259,9 @@ out="$(ask_in "$S2" tu-ask-3 | "$H" pre-ask)"
 chk "asked again: answered without the pop-up" "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" allow
 chk "with the answer" "$(jq -r --arg q "$Q" '.hookSpecificOutput.updatedInput.answers[$q]' <<<"$out")" "Clean it"
 chk "an agent can't run a hook handler by hand" "$(jq --arg c "echo '{}' | loom hook post-tool" '.tool_input.command = $c' "$F/pre-bash-loom.json" | "$H" pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
+mail_prompt() { jq '.prompt = "1 loom message(s) arrived for this session; the prompt hook put them in this turn'"'"'s context (`loom room read` shows them again)."' "$F/user-prompt-submit.json"; }
+has "a wake-up prompt carries the unread message" "is answered" "$(mail_prompt | "$H" context | jq -r .hookSpecificOutput.additionalContext)"
+chk "a wake-up prompt for messages already shown is dropped" "$(jq '.prompt = "1 loom message(s) arrived for this session; the prompt hook put them in this turn'"'"'s context (`loom room read` shows them again)."' "$F/user-prompt-submit.json" | "$H" context | jq -r .decision)" block
 
 # SessionEnd
 hook session-end session-end >/dev/null
