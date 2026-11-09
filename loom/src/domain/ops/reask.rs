@@ -246,10 +246,12 @@ pub struct Match {
 }
 
 impl Match {
-    /// Whether the earlier answer may stand for this ask: the owner's (or an owner rule's), to the same question or
-    /// the same item with the same options, about exactly the same scope. A near match never answers for the owner.
+    /// Whether the earlier answer may stand for this ask: the owner's (or an owner rule's), to the same words and
+    /// options about exactly the same scope. The same item with the same options in other words is another question
+    /// the owner hasn't answered ("Approve the plan?" then "Drop the old table?", both Approve/Hold): it is refused
+    /// naming the earlier answer, with `--distinct-from` as the override.
     pub fn reuses_answer(&self) -> bool {
-        matches!(self.how, How::Same | How::SameItem) && self.same_scope && owner_answer(&self.decision).is_some()
+        self.how == How::Same && self.same_scope && owner_answer(&self.decision).is_some()
     }
 }
 
@@ -391,9 +393,9 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
     Ok(best)
 }
 
-/// Whether two decisions are one question, strictly (review r1 S2): the same words and options, or the same item and
-/// options, about the same scope. What `decide answer --from` checks before it copies an answer; a named or merely
-/// alike decision is not enough.
+/// Whether two decisions are one question, strictly (review r1 S2): the same words and options about the same scope.
+/// What `decide answer --from` checks before it copies an answer; the same item and options in other words, a named
+/// or a merely alike decision is not enough.
 pub fn twins(r: &dyn Reader, ctx: &Ctx, a: &Decision, b: &Decision) -> Result<bool> {
     let distinct = distinct_words(r, ctx)?;
     let prefix = &ctx.cfg.work.prefix;
@@ -401,7 +403,7 @@ pub fn twins(r: &dyn Reader, ctx: &Ctx, a: &Decision, b: &Decision) -> Result<bo
     let x = Side { text: &ta, question: &a.ask, options: &a.options, work: a.work_id.as_deref(), handle: None };
     let y = Side { text: &tb, question: &b.ask, options: &b.options, work: b.work_id.as_deref(), handle: None };
     let (sx, sy) = (scope(prefix, &distinct, x), scope(prefix, &distinct, y));
-    Ok(sx == sy && (same_question(&a.ask, &a.options, &b.ask, &b.options) || same_item_and_labels(x, y, &sx, &sy)))
+    Ok(sx == sy && same_question(&a.ask, &a.options, &b.ask, &b.options))
 }
 
 /// "distinct from D-12" (or "distinct from D-12/D-13") in a pop-up's text: the asker's word that it is another

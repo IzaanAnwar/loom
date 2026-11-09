@@ -862,3 +862,60 @@ fn overlapping_scopes_are_refused_never_joined() {
     assert!(answered.is_empty(), "the refused pop-up answers nothing");
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Open);
 }
+
+/// Final review F1: the same item with the same options in other words is another question. "Approve the plan?"
+/// answered Approve, then "Drop the old table?" (Approve/Hold, same item, within the window) never takes that
+/// answer: it is refused naming D-n and its answer, and `--distinct-from` (or "distinct from D-n") asks it. Both the
+/// pop-up and the CLI.
+#[test]
+fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
+    use loom::domain::input::DecisionAsk;
+    use loom::domain::ops::decide::{AskContext, Asked as CliAsked};
+    let mut env = Env::new("cockpit-same-item");
+    for s in ["s1", "s2", "s3"] {
+        env.start_session(s);
+    }
+    let w = env.work("Schema cleanup");
+    let opts = ["Approve", "Hold"];
+    let plan = question(&format!("{w}: Approve the plan?"), &opts);
+    let Asked::Opened { decision } = ask(&mut env, "s1", &plan, "tu-1") else { panic!("opened") };
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Approve"));
+    env.advance(30);
+
+    let drop = question(&format!("{w}: Drop the old table?"), &opts);
+    match ask(&mut env, "s2", &drop, "tu-2") {
+        Asked::Refused { decision: d, reason } => {
+            assert_eq!(d, decision);
+            assert!(reason.contains("Approve") && reason.contains(&format!("distinct from {decision}")), "{reason}");
+        }
+        other => panic!("the pop-up took another question's answer: {other:?}"),
+    }
+
+    let input = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: format!("From Sora, {w}: the old table"),
+        ask: "Drop the old table now?".into(),
+        unblocks: "the cleanup".into(),
+        options: opts.iter().map(|o| o.to_string()).collect(),
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let extra = AskContext {
+        situation: Some("the new table is live".into()),
+        does: vec!["drops it".into(), "keeps it".into()],
+        distinct_from: vec![],
+    };
+    match env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra)) {
+        CliAsked::Refused(d, why) => {
+            assert_eq!(d.id, decision);
+            assert!(why.contains("Approve") && why.contains(&format!("--distinct-from {decision}")), "{why}");
+        }
+        CliAsked::Existing(d, line) => panic!("the CLI took {}'s answer: {line}", d.id),
+        CliAsked::New(d) => panic!("{} was asked though D-n matched", d.id),
+    }
+    let extra = AskContext { distinct_from: vec![decision.clone()], ..extra };
+    assert!(matches!(
+        env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra)),
+        CliAsked::New(_)
+    ));
+}

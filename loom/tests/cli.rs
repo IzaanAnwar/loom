@@ -1014,8 +1014,7 @@ fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
     let (code, _, out) = as_session("s-hikari", &["decide", "done", &id2]);
     assert_eq!(code, 3, "{out}");
 
-    // A copy the asker says is distinct opens (recorded), and takes its twin's answer with --from: the same item and
-    // options, and the owner's answer relayed with where it was said.
+    // A copy the asker says is distinct opens (recorded).
     let twin = format!("{id} again, for the API only: which names should HSTS cover now on the API?");
     let (code, d3, out) = as_session(
         "s-yuki",
@@ -1043,9 +1042,12 @@ fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
     );
     assert_eq!(code, 0, "{out}");
     let id3 = d3["id"].as_str().unwrap().to_string();
-    let (code, d3, out) = as_session("s-yuki", &["decide", "answer", &id3, "--from", &id]);
-    assert_eq!((code, d3["answer"].as_str()), (0, Some("Just the two names")), "{out}");
-    assert!(d3["answer_from"]["context"].as_str().unwrap_or_default().contains(&format!("copied from {id}")), "{d3}");
+    // Final review F1: the same item and options in other words is not the same question, so `--from` doesn't copy
+    // the owner's answer into it; only a copy with the same words would take it.
+    let (code, _, out) = as_session("s-yuki", &["decide", "answer", &id3, "--from", &id]);
+    assert_ne!(code, 0, "{out}");
+    let (_, shown, _) = as_session("s-yuki", &["decide", "show", &id3]);
+    assert!(shown["answer"].is_null(), "{shown}");
 }
 
 /// Review r1: an agent session's `loom --json ...`, with the exit code and the raw output.
