@@ -595,3 +595,53 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
         ]
     );
 }
+
+/// Review r1 S1: the same item with Approve/Hold asked for QA and then for prod is two questions, and the QA answer
+/// never answers prod; the same generic words on two items are two questions too.
+#[test]
+fn another_scope_is_another_question_and_never_takes_its_answer() {
+    use loom::domain::input::DecisionAsk;
+    use loom::domain::ops::reask::{self, NewAsk};
+    let mut env = Env::new("cockpit-scope");
+    env.start_session("s1");
+    env.start_session("s2");
+    let w12 = env.work("Billing fix");
+    let w13 = env.work("Search fix");
+    let qa = question(
+        &format!("From Kaze, {w12}: the billing fix is reviewed and green. Deploy it to QA now?"),
+        &["Approve", "Hold"],
+    );
+    let Asked::Opened { decision } = ask(&mut env, "s1", &qa, "tu-qa") else { panic!("opened") };
+    let response = json!({"answers": {qa.question.clone(): "Approve"}});
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-qa", &response));
+    env.advance(1);
+    let prod = question(
+        &format!("From Kaze, {w12}: the billing fix is reviewed and green. Deploy it to prod now?"),
+        &["Approve", "Hold"],
+    );
+    match ask(&mut env, "s2", &prod, "tu-prod") {
+        Asked::Opened { decision: d } => assert_ne!(d, decision),
+        other => panic!("prod is another question than QA, got {other:?}"),
+    }
+
+    let generic = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "Merge".into(),
+        ask: "Approve the merge?".into(),
+        unblocks: "the merge".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: None,
+        work_id: Some(w12.clone()),
+    };
+    let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &generic));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Approve"));
+    let on_13 = NewAsk {
+        question: "Approve the merge?".into(),
+        text: "Merge\nApprove the merge?".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        work: Some(w13.clone()),
+        distinct_from: vec![],
+    };
+    let found = env.try_as(&session("s2"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &on_13)).unwrap();
+    assert!(found.is_none(), "the same words on {w13} are not {w12}'s question: {:?}", found.map(|m| m.decision.id));
+}

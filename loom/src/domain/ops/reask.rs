@@ -186,11 +186,23 @@ pub fn likeness(prefix: &str, distinct: &[String], a: Side, b: Side) -> u64 {
     score as u64
 }
 
+/// What an ask is about: the items its text names (else its session's item), and the PRs, versions and environments
+/// it names. A session's item counts only when the text names none: a copy often comes from another item's session.
+fn scope(prefix: &str, distinct: &[String], s: Side) -> [BTreeSet<String>; 4] {
+    let [items, prs, versions, envs, _] = identity(prefix, distinct, s.text, None);
+    let items = if items.is_empty() { s.work.map(str::to_lowercase).into_iter().collect() } else { items };
+    [items, prs, versions, envs]
+}
+
+/// Two asks about different items, PRs, versions or environments (both name one, and they differ): never one
+/// question, whatever their words (review r1 S1: QA's answer must not answer prod).
+fn scopes_conflict(a: &[BTreeSet<String>; 4], b: &[BTreeSet<String>; 4]) -> bool {
+    a.iter().zip(b).any(|(x, y)| !x.is_empty() && !y.is_empty() && x != y)
+}
+
 /// The same item and the same options (`(Recommended)` aside).
-fn same_item_and_labels(prefix: &str, a: Side, b: Side) -> bool {
-    let ia = identity(prefix, &[], a.text, a.work);
-    let ib = identity(prefix, &[], b.text, b.work);
-    !a.options.is_empty() && labels(a.options) == labels(b.options) && !ia[0].is_disjoint(&ib[0])
+fn same_item_and_labels(a: Side, b: Side, sa: &[BTreeSet<String>; 4], sb: &[BTreeSet<String>; 4]) -> bool {
+    !a.options.is_empty() && labels(a.options) == labels(b.options) && !sa[0].is_empty() && sa == sb
 }
 
 /// The words and options of one question, compared as `key` does.
@@ -225,13 +237,15 @@ pub struct Match {
     pub decision: Decision,
     pub how: How,
     pub score: u64,
+    /// Both name the same items, PRs, versions and environments (or neither names any).
+    pub same_scope: bool,
 }
 
 impl Match {
     /// Whether the earlier answer may stand for this ask: the owner's (or an owner rule's), to the same question or
-    /// the same item with the same options. A near match never answers for the owner.
+    /// the same item with the same options, about exactly the same scope. A near match never answers for the owner.
     pub fn reuses_answer(&self) -> bool {
-        matches!(self.how, How::Same | How::SameItem) && owner_answer(&self.decision).is_some()
+        matches!(self.how, How::Same | How::SameItem) && self.same_scope && owner_answer(&self.decision).is_some()
     }
 }
 
@@ -323,11 +337,18 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
             work: d.work_id.as_deref(),
             handle: asker.as_deref(),
         };
+        let (sa, sb) = (scope(prefix, &distinct, me), scope(prefix, &distinct, other));
+        // An ask naming the decision's id is about it, whatever scope its words give; any other match needs scopes
+        // that agree, checked before anything is picked.
+        let named = names_decision(&ask.text, &d.id);
+        if !named && scopes_conflict(&sa, &sb) {
+            continue;
+        }
         let found = if same_question(&ask.question, &ask.options, &d.ask, &d.options) {
             Some((How::Same, 100))
-        } else if names_decision(&ask.text, &d.id) {
+        } else if named {
             Some((How::Named, 100))
-        } else if same_item_and_labels(prefix, me, other) {
+        } else if same_item_and_labels(me, other, &sa, &sb) {
             Some((How::SameItem, 100))
         } else {
             let score = likeness(prefix, &distinct, me, other);
@@ -339,12 +360,12 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
             // An open decision beats an answered one; then the stronger kind of match, then the higher score.
             Some(b) => {
                 let key = |m: &Match, open: bool| (open, std::cmp::Reverse(m.how), m.score);
-                key(&Match { decision: d.clone(), how, score }, d.state == DecisionState::Open)
-                    > key(b, b.decision.state == DecisionState::Open)
+                let m = Match { decision: d.clone(), how, score, same_scope: sa == sb };
+                key(&m, d.state == DecisionState::Open) > key(b, b.decision.state == DecisionState::Open)
             }
         };
         if better {
-            best = Some(Match { decision: d, how, score });
+            best = Some(Match { decision: d, how, score, same_scope: sa == sb });
         }
     }
     Ok(best)
@@ -366,7 +387,7 @@ pub fn twins(r: &dyn Reader, ctx: &Ctx, a: &Decision, b: &Decision) -> Result<bo
     Ok(same_question(&a.ask, &a.options, &b.ask, &b.options)
         || names_decision(&a.ask, &b.id)
         || names_decision(&b.ask, &a.id)
-        || same_item_and_labels(prefix, x, y)
+        || same_item_and_labels(x, y, &scope(prefix, &distinct, x), &scope(prefix, &distinct, y))
         || likeness(prefix, &distinct, x, y) >= min
         || likeness(prefix, &distinct, y, x) >= min)
 }
