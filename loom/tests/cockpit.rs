@@ -919,3 +919,31 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
         CliAsked::New(_)
     ));
 }
+
+/// Final review F2: sessions that waited on a decision hear when it is dropped or its answer changes, not only when
+/// it is answered.
+#[test]
+fn waiters_hear_when_a_decision_is_dropped_or_its_answer_changes() {
+    let mut env = Env::new("cockpit-waiters-told");
+    env.start_session("s1");
+    env.start_session("s2");
+    let mail = |env: &mut Env| {
+        let now = env.now();
+        env.db.read(|r| ops::msg::list(r, now, "s2", true)).unwrap().into_iter().map(|m| m.text).collect::<Vec<_>>()
+    };
+    let q = question("Free disk is 9 GB. Clean the Go cache?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
+    assert!(matches!(ask(&mut env, "s2", &q, "tu-2"), Asked::Refused { .. }), "s2 waits on it");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Clean it"));
+    let how = ops::decide::How::default();
+    env.as_(&human(), |tx, ctx| ops::decide::supersede(tx, ctx, &decision, "Leave it", "the build needs it", &how));
+    let want = format!("{decision} has a new answer: `loom decide show {decision}`; ask again if you still need it.");
+    assert!(mail(&mut env).contains(&want), "{:?}", mail(&mut env));
+
+    let q2 = question("Free disk is 8 GB. Clean the npm cache?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision: d2 } = ask(&mut env, "s1", &q2, "tu-3") else { panic!("opened") };
+    assert!(matches!(ask(&mut env, "s2", &q2, "tu-4"), Asked::Refused { .. }));
+    env.as_(&session("s1"), |tx, ctx| ops::decide::drop(tx, ctx, &d2, Some("not needed")));
+    let want = format!("{d2} was dropped: `loom decide show {d2}`; ask again if you still need it.");
+    assert!(mail(&mut env).contains(&want), "{:?}", mail(&mut env));
+}

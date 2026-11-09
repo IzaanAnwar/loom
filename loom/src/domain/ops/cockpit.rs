@@ -432,8 +432,8 @@ pub fn answered_in_terminal(tx: &mut dyn Tx, ctx: &Ctx, tool_use_id: &str, respo
 
 /// Tells every session that joined or waits on `d` its answer, as a room message from loom, so it reaches the
 /// session after its next tool call or prompt without it checking (CER-306). The answering session knows.
-pub fn share_answer(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
-    let Some(answer) = &d.answer else { return Ok(()) };
+/// The sessions that joined or waited on `d`, but not its asker (who hears through the decision's own inbox item).
+fn waiters(r: &dyn Reader, d: &Decision) -> Result<Vec<String>> {
     let q = EventQuery {
         kinds: vec![ty::DECISION_JOINED.into(), ty::DECISION_WAITING.into()],
         decision_id: Some(d.id.clone()),
@@ -441,8 +441,43 @@ pub fn share_answer(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
         limit: Some(200),
         ..Default::default()
     };
+    let mut out: Vec<String> = Vec::new();
+    for s in r.events(&q)?.into_iter().filter_map(|e| e.session_id) {
+        if Some(&s) != d.asked_by_session.as_ref() && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// A decision others waited on was dropped, or its answer changed (final review F2): each joined or waiting session
+/// is told once per change (once per event, as `after_apply` runs once for it), in fixed words, so none keeps waiting on an answer that won't come or acts on an old one.
+pub fn tell_waiters(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, cause: &Event) -> Result<()> {
+    let what = if cause.kind == ty::DECISION_DROPPED { "was dropped" } else { "has a new answer" };
+    let text = format!("{} {what}: `loom decide show {}`; ask again if you still need it.", d.id, d.id);
+    let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
+    for s in waiters(&*tx, d)? {
+        if Some(&s) == ctx.session_id.as_ref() || tx.session(&s)?.is_none() {
+            continue;
+        }
+        let post = super::msg::Post {
+            kind: super::msg::Kind::Fyi,
+            to: Some(s.clone()),
+            text: text.clone(),
+            work: d.work_id.clone(),
+            ..Default::default()
+        };
+        if let Err(e) = super::msg::post(tx, &loom, &post) {
+            eprintln!("loom: {} news not sent to {s}: {}", d.id, e.message);
+        }
+    }
+    Ok(())
+}
+
+pub fn share_answer(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
+    let Some(answer) = &d.answer else { return Ok(()) };
     // The asker hears through the answer itself (an inbox item the plugin delivers as a prompt).
-    let sessions: Vec<String> = tx.events(&q)?.into_iter().filter_map(|e| e.session_id).collect();
+    let sessions = waiters(&*tx, d)?;
     let by = d.answer_from.as_ref().map(super::decide::describe).unwrap_or_else(|| "the owner".into());
     let mut told = std::collections::BTreeSet::new();
     for s in sessions {
