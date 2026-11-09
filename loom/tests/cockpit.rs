@@ -463,7 +463,9 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
     let recs: Vec<Rec> = serde_json::from_str(include_str!("../fixtures/cockpit/copies-2026-11-09.json")).unwrap();
     // The first of each need, the questions that were different, and the one follow-up this rule lets through.
     let first = ["D-163", "D-181", "D-205", "D-220", "D-228", "D-229", "D-232", "D-249", "D-250"];
-    let let_through = ["D-243"];
+    // D-243 is a follow-up; D-183 names gate D-181 but cites another item (CER-264 against the gate's CER-263), and
+    // a scope conflict always wins over a name (review r2 S1).
+    let let_through = ["D-243", "D-183"];
 
     let mut env = Env::new("cockpit-replay");
     for _ in 0..10 {
@@ -577,7 +579,6 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
             "D-164->D-163",
             "D-166->D-163",
             "D-168->D-163",
-            "D-183->D-181",
             "D-206->D-205",
             "D-221->D-220",
             "D-222->D-220",
@@ -705,4 +706,49 @@ fn the_answered_decisions_compared_are_bounded() {
     };
     let found = env.try_as(&session("s1"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &again)).unwrap();
     assert!(found.is_none(), "the oldest answer is past the bound");
+}
+
+/// Review r2 S1: a scope conflict always wins, even when the ask names the decision, and a named reference only ever
+/// refuses: a prod question citing the session's own open QA decision never joins it (the prod answer would answer
+/// QA), and the same words naming an answered decision never take its answer.
+#[test]
+fn a_named_decision_is_only_ever_refused_and_never_across_scopes() {
+    let mut env = Env::new("cockpit-named-scope");
+    env.start_session("s1");
+    env.start_session("s2");
+    let w = env.work("Billing fix");
+    let qa = question(
+        &format!("From Kaze, {w}: the billing fix is reviewed and green. Deploy it to QA now?"),
+        &["Approve", "Hold"],
+    );
+    let Asked::Opened { decision: qa_id } = ask(&mut env, "s1", &qa, "tu-qa") else { panic!("opened") };
+    let prod = question(
+        &format!(
+            "From Kaze, {w}: {qa_id} was the QA deploy. The billing fix is reviewed and green. Deploy it to prod now?"
+        ),
+        &["Approve", "Hold"],
+    );
+    match ask(&mut env, "s1", &prod, "tu-prod") {
+        Asked::Opened { decision } => assert_ne!(decision, qa_id),
+        other => panic!("prod citing the QA decision is another question, got {other:?}"),
+    }
+
+    let other =
+        question(&format!("From Kaze, {w}: the cache is 9 GB. Clean the build cache now?"), &["Clean", "Leave"]);
+    let Asked::Opened { decision: cache } = ask(&mut env, "s1", &other, "tu-cache") else { panic!("opened") };
+    let response = json!({"answers": {other.question.clone(): "Clean"}});
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-cache", &response));
+    let named_same = question(&format!("{} (see {cache})", other.question), &["Clean", "Leave"]);
+    match ask(&mut env, "s2", &named_same, "tu-named") {
+        Asked::Refused { decision, .. } => assert_eq!(decision, cache),
+        other => panic!("a named reference refuses, never takes the answer: {other:?}"),
+    }
+    let exact_named = question(
+        &other.question.replace("Clean the build cache", &format!("{cache}: clean the build cache")),
+        &["Clean", "Leave"],
+    );
+    assert!(
+        matches!(ask(&mut env, "s1", &exact_named, "tu-own"), Asked::Refused { .. }),
+        "not even its own asker joins by name"
+    );
 }

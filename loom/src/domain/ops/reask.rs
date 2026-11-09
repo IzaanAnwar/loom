@@ -194,10 +194,14 @@ fn scope(prefix: &str, distinct: &[String], s: Side) -> [BTreeSet<String>; 4] {
     [items, prs, versions, envs]
 }
 
-/// Two asks about different items, PRs, versions or environments (both name one, and they differ): never one
-/// question, whatever their words (review r1 S1: QA's answer must not answer prod).
+/// Two asks about different items, PRs, versions or environments: never one question, whatever their words
+/// (review r1 S1: QA's answer must not answer prod). Both must name one; items conflict when they share none (a copy
+/// often adds its own session's item to the list), the others when they differ at all.
 fn scopes_conflict(a: &[BTreeSet<String>; 4], b: &[BTreeSet<String>; 4]) -> bool {
-    a.iter().zip(b).any(|(x, y)| !x.is_empty() && !y.is_empty() && x != y)
+    a.iter()
+        .zip(b)
+        .enumerate()
+        .any(|(k, (x, y))| !x.is_empty() && !y.is_empty() && if k == 0 { x.is_disjoint(y) } else { x != y })
 }
 
 /// The same item and the same options (`(Recommended)` aside).
@@ -224,7 +228,7 @@ pub fn same_question(a_text: &str, a_options: &[String], b_text: &str, b_options
 pub enum How {
     /// The same words and options.
     Same,
-    /// It names the decision's id.
+    /// It names the decision's id: always refused, pointing at it, never joined or answered from it.
     Named,
     /// The same item and the same options.
     SameItem,
@@ -354,16 +358,16 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
             handle: asker.as_deref(),
         };
         let (sa, sb) = (scope(prefix, &distinct, me), scope(prefix, &distinct, other));
-        // An ask naming the decision's id is about it, whatever scope its words give; any other match needs scopes
-        // that agree, checked before anything is picked.
-        let named = names_decision(&ask.text, &d.id);
-        if !named && scopes_conflict(&sa, &sb) {
+        // Scopes that conflict always win, checked before anything is picked, even when the ask names the decision
+        // (review r2 S1: a prod question citing the QA decision is not the QA decision). Naming comes before the same
+        // words, so a named reference is always `Named`, which only ever refuses.
+        if scopes_conflict(&sa, &sb) {
             continue;
         }
-        let found = if same_question(&ask.question, &ask.options, &d.ask, &d.options) {
-            Some((How::Same, 100))
-        } else if named {
+        let found = if names_decision(&ask.text, &d.id) {
             Some((How::Named, 100))
+        } else if same_question(&ask.question, &ask.options, &d.ask, &d.options) {
+            Some((How::Same, 100))
         } else if same_item_and_labels(me, other, &sa, &sb) {
             Some((How::SameItem, 100))
         } else {

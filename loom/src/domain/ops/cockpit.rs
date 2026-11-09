@@ -171,7 +171,8 @@ pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool) -> Result<Ver
         return Ok(Verdict::Reuse(reask::owner_answer(d).unwrap_or_default()));
     }
     let own = asked_or_joined(r, d, ctx.session_id.as_deref())?;
-    if d.state == DecisionState::Open && own && d.gate_for.is_none() {
+    // A named reference only ever refuses (review r2 S1): joining would give the new question's answer to D-n.
+    if d.state == DecisionState::Open && own && d.gate_for.is_none() && m.how != reask::How::Named {
         return Ok(Verdict::Join);
     }
     let handle = reask::handle_of(r, d.asked_by_session.as_deref())?;
