@@ -23,7 +23,8 @@ pub enum DecideCmd {
     /// `Situation:`, `Why it matters:`, `Question:` and `Options:` with `- <label>: <what it does>` lines. A question
     /// matching an open or recently answered decision is not asked again (exit 3 names it; `--distinct-from D-n`
     /// says it is another question). A task (`--kind task`) is text the owner sends or reads: its body shows in full
-    /// on the board with a Copy button, and it is answered Sent, Done or Not now; give only <WHAT> <UNBLOCKS>.
+    /// on the board with a Copy button, and it is answered Sent, Done or Not now. A file without sections (and a
+    /// task's) is the ask: with <WHAT> <UNBLOCKS> it is the ask, with <WHAT> <ASK> <UNBLOCKS> it follows the ask.
     Ask {
         what: Option<String>,
         ask: Option<String>,
@@ -138,6 +139,29 @@ fn one(d: Decision) -> Result<Out> {
     Out::new(&d, line)
 }
 
+/// A `--body-file`'s text into the parts. A decision's file may carry labelled sections (`question::parse_sections`);
+/// a file without them, and a task's file, is the ask, with the same arity as without it (CER-308): with
+/// <WHAT> <UNBLOCKS> the file is the ask, with <WHAT> <ASK> <UNBLOCKS> it follows the ask.
+fn body_into(parts: &mut question::Parts, body: &str, kind: DecisionKind) {
+    if kind != DecisionKind::Task {
+        let before =
+            (parts.what.clone(), parts.ask.clone(), parts.why.clone(), parts.situation.clone(), parts.options.len());
+        question::parse_sections(body, parts);
+        let after =
+            (parts.what.clone(), parts.ask.clone(), parts.why.clone(), parts.situation.clone(), parts.options.len());
+        if before != after {
+            return;
+        }
+    }
+    let body = body.trim_end();
+    if parts.why.trim().is_empty() {
+        parts.why = std::mem::take(&mut parts.ask);
+        parts.ask = body.to_string();
+    } else {
+        parts.ask = format!("{}\n\n{body}", parts.ask.trim_end());
+    }
+}
+
 pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
     match cmd {
         DecideCmd::Ask {
@@ -172,22 +196,8 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 does,
                 work: work.clone(),
             };
-            if kind == DecisionKind::Task {
-                // A task: <WHAT> <UNBLOCKS> and the body from the file.
-                match body_file {
-                    Some(path) if parts.why.is_empty() => {
-                        parts.why = std::mem::take(&mut parts.ask);
-                        parts.ask = read(&path)?;
-                    }
-                    Some(_) => {
-                        return Err(Error::usage(
-                            "with --body-file the body comes from the file: give only <WHAT> <UNBLOCKS>",
-                        ));
-                    }
-                    None => {}
-                }
-            } else if let Some(path) = body_file {
-                question::parse_sections(&read(&path)?, &mut parts);
+            if let Some(path) = body_file {
+                body_into(&mut parts, &read(&path)?, kind);
             }
             let incomplete = parts.what.trim().is_empty() || parts.ask.trim().is_empty() || parts.why.trim().is_empty();
             // An agent's missing parts are named one by one (`decide::ask_owner`); anyone else gets the usage.
