@@ -395,6 +395,9 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
         WorkCmd::Handoff { id, set, append, message, history } => handoff(app, &id, set, append, message, history),
         WorkCmd::Link { id, pr } => {
             let pr = app.cfg.gh.pr_url(&pr)?;
+            if app.read(|r, _| r.pr(&pr))?.is_none() {
+                crate::cli::sync::sync_pr(app, &pr)?;
+            }
             let p = app.write(Source::Cli, |tx, ctx| crate::gh::sync::link_pr(tx, ctx, &id, &pr))?;
             Out::new(&p, format!("{} linked to {id} (stage follows its facts now)", p.url))
         }

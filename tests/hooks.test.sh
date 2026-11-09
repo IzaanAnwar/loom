@@ -6,7 +6,7 @@ r="$(cd "$(dirname "$0")/.." && pwd)"
 t="$(mktemp -d)"; trap 'kill "${gone_pid:-}" 2>/dev/null || true; rm -rf "$t"' EXIT
 if [[ -z "${LOOM_BIN:-}" ]]; then
   (cd "$r/loom" && cargo build -q)
-  LOOM_BIN="$r/loom/target/debug/loom"
+  LOOM_BIN="${CARGO_TARGET_DIR:-$r/loom/target}/debug/loom"
 fi
 mkdir -p "$t/bin"
 cat >"$t/bin/gh" <<'GH'

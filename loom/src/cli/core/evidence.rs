@@ -7,6 +7,7 @@ use crate::domain::input::EvidenceAdd;
 use crate::domain::model::*;
 use crate::domain::ops::evidence;
 use crate::error::Result;
+use crate::store::PrQuery;
 
 #[derive(Debug, Subcommand)]
 pub enum EvidenceCmd {
@@ -31,8 +32,12 @@ pub struct AddArgs {
     /// Markdown body, e.g. a filled-in templates/verification.md ("-" reads stdin).
     #[arg(long)]
     pub file: Option<PathBuf>,
+    /// The commit it is for: a full or short SHA. One loom doesn't know yet syncs the item's open PRs first.
     #[arg(long)]
     pub revision: Option<String>,
+    /// Free text: the whole body, or a note after the --file body.
+    #[arg(long)]
+    pub note: Option<String>,
     #[arg(long = "ref")]
     pub reference: Option<String>,
     /// This replaces a wrong entry (its id): the old one stays in the history, marked superseded, and stops counting.
@@ -50,19 +55,53 @@ pub struct AddArgs {
     pub flags: Vec<String>,
 }
 
+/// A revision loom doesn't know on the item is usually a head pushed since the last sync: the PR `--ref` names, else
+/// the item's open PRs, are synced once before the evidence is checked (CER-308).
+fn sync_unknown_head(app: &mut App, work_id: &str, reference: Option<&str>, rev: &str) -> Result<()> {
+    let urls = app.read(|r, ctx| {
+        if !evidence::is_sha(&rev.trim().to_lowercase()) || evidence::revision_known(r, work_id, rev)? {
+            return Ok(vec![]);
+        }
+        if let Some(url) = reference.and_then(|x| crate::domain::ops::proof::pr_url(ctx.cfg, x)) {
+            return Ok(vec![url]);
+        }
+        let q = PrQuery {
+            work_id: Some(work_id.into()),
+            states: vec![PrState::Open, PrState::Draft],
+            ..Default::default()
+        };
+        Ok(r.prs(&q)?.into_iter().map(|p| p.url).collect())
+    })?;
+    for url in urls {
+        if let Err(e) = crate::cli::sync::sync_pr(app, &url) {
+            eprintln!("loom: could not sync {url} ({}); checking the revision against what loom has", e.message);
+        }
+    }
+    Ok(())
+}
+
 pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
     match cmd {
         EvidenceCmd::Add(a) => {
+            let file = a.file.as_deref().map(read_text).transpose()?.unwrap_or_default();
+            let body_md = match a.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                Some(note) if file.trim().is_empty() => note.to_string(),
+                Some(note) => format!("{}\n\n{note}\n", file.trim_end()),
+                None => file,
+            };
             let input = EvidenceAdd {
                 work_id: a.work,
                 kind: a.kind,
                 proof_n: a.proof,
                 revision: a.revision,
                 reference: a.reference,
-                body_md: a.file.as_deref().map(read_text).transpose()?.unwrap_or_default(),
+                body_md,
                 ok: !a.fail,
                 flags: a.flags,
             };
+            if let Some(rev) = input.revision.as_deref() {
+                sync_unknown_head(app, &input.work_id, input.reference.as_deref(), rev)?;
+            }
             let supersedes = a.supersedes.clone();
             let e = app.write(Source::Cli, |tx, ctx| match &supersedes {
                 Some(old) => evidence::supersede(tx, ctx, old, &input),
