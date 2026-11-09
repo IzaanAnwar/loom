@@ -119,9 +119,11 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
     }
 }
 
-/// The command matches `[guard] docker_commands`.
+/// The command matches `[guard] docker_commands` and runs its tests (review S5: Gradle's `-x test` skips them;
+/// Maven's skip flags are in the patterns).
 fn needs_docker(patterns: &[String], command: &[String]) -> bool {
-    patterns.iter().any(|p| crate::cli::hook::shell_matches(command, p))
+    let skips_tests = command.windows(2).any(|w| matches!(w[0].as_str(), "-x" | "--exclude-task") && w[1] == "test");
+    !skips_tests && patterns.iter().any(|p| crate::cli::hook::shell_matches(command, p))
 }
 
 /// Why Docker can't serve a Testcontainers run (`docker info` fails or hangs), or None when it answers.
@@ -509,5 +511,17 @@ mod docker_tests {
         assert!(needs_docker(&patterns, &cmd("./mvnw verify")));
         assert!(needs_docker(&patterns, &cmd("./gradlew test")));
         assert!(!needs_docker(&patterns, &cmd("cargo test")));
+    }
+
+    /// Review S5: a Maven or Gradle run that skips its tests needs no Docker.
+    #[test]
+    fn a_run_that_skips_tests_needs_no_docker() {
+        let patterns = crate::domain::health::GuardConfig::default().docker_commands;
+        assert!(!needs_docker(&patterns, &cmd("mvn -DskipTests install")));
+        assert!(!needs_docker(&patterns, &cmd("./mvnw -Dmaven.test.skip=true verify")));
+        assert!(needs_docker(&patterns, &cmd("mvn -DskipTests=false install")));
+        assert!(!needs_docker(&patterns, &cmd("./gradlew test -x test")));
+        assert!(!needs_docker(&patterns, &cmd("gradle test --exclude-task test")));
+        assert!(needs_docker(&patterns, &cmd("./gradlew test -x lint")));
     }
 }

@@ -29,24 +29,20 @@ pub struct GuardConfig {
     #[serde(default)]
     pub shared_heavy_lock: Option<String>,
     /// Heavy commands that need a running Docker (Testcontainers): `lock run heavy` refuses them while `docker info`
-    /// fails, so a stopped Docker isn't read as failing tests. Patterns as `[domain.*] commands`.
+    /// fails, so a stopped Docker isn't read as failing tests. Patterns as `[domain.*] commands`; a Gradle run
+    /// with `-x test` runs no tests.
     #[serde(default = "default_docker_commands")]
     pub docker_commands: Vec<String>,
 }
 
 fn default_docker_commands() -> Vec<String> {
-    [
-        "mvn test",
-        "mvn verify",
-        "mvn install",
-        "./mvnw test",
-        "./mvnw verify",
-        "./mvnw install",
-        "gradle test",
-        "./gradlew test",
-    ]
-    .map(String::from)
-    .to_vec()
+    let skip = "!-DskipTests !-Dmaven.test.skip";
+    let mut out: Vec<String> = ["mvn", "mvnw"]
+        .iter()
+        .flat_map(|p| ["test", "verify", "install", "package"].map(|goal| format!("{p} {goal} {skip}")))
+        .collect();
+    out.extend(["gradle test", "gradlew test"].map(String::from));
+    out
 }
 
 fn default_free() -> f64 {
