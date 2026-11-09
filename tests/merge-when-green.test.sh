@@ -56,7 +56,8 @@ chk "waits and checks again" "$(( $(grep -c 'loom --json gate check' "$t/log") >
 
 # CER-308 (Sora 4): an open gate is waited on, not an exit: it merges once the gate passes.
 echo 2 >"$t/opens"
-FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 mwg
+# A long timeout: it merges as soon as the gate passes, so a loaded machine can't make it time out first.
+FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 MWG_TIMEOUT_SEC=60 mwg
 rm -f "$t/opens"
 chk "a gate that passes while waiting merges" "$code" 0
 chk "after waiting" "$(grep -c 'gh pr merge' "$t/log")" 1
