@@ -363,6 +363,13 @@ pub struct CoordConfig {
     /// preprod tag doesn't wait on a prod one.
     #[serde(default = "default_release_envs")]
     pub release_envs: Vec<String>,
+    /// A PR with no activity for this long takes no part in overlaps.
+    #[serde(default = "default_overlap_idle")]
+    overlap_idle: String,
+}
+
+fn default_overlap_idle() -> String {
+    "7d".into()
 }
 
 fn default_release_envs() -> Vec<String> {
@@ -388,6 +395,7 @@ impl Default for CoordConfig {
             queue_ttl: default_queue_ttl(),
             prod_tags: Vec::new(),
             release_envs: default_release_envs(),
+            overlap_idle: default_overlap_idle(),
         }
     }
 }
@@ -409,6 +417,10 @@ impl CoordConfig {
 
     pub fn queue_ttl(&self) -> Result<Duration> {
         parse_duration(&self.queue_ttl)
+    }
+
+    pub fn overlap_idle(&self) -> Result<Duration> {
+        parse_duration(&self.overlap_idle)
     }
 }
 

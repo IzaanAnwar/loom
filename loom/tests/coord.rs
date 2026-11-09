@@ -320,6 +320,13 @@ fn overlapping_branches_warn_both_sessions_once() {
         assert!(msg.text.contains("overlap in acme-app") && msg.text.contains(tabs), "{}", msg.text);
     }
     assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per set of files");
+    // CER-308 (Raijin 9): a file more in common is no second notice for the same pair.
+    let mut b2 = b.clone();
+    b2.detail.files.push("web/a.ts".into());
+    b2.detail.changed_files = Some(3);
+    env.as_(&human(), |tx, _| tx.upsert_pr(&b2));
+    assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per pair");
+    env.as_(&human(), |tx, _| tx.upsert_pr(&b));
 
     env.as_(&human(), |tx, _| {
         ops::overlap::record_local(
@@ -949,4 +956,55 @@ fn a_run_with_a_call_in_flight_is_not_lost() {
     env.as_(&human(), |tx, _| ops::call::finish(tx, "toolu_long"));
     env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
     assert_eq!(env.run(&run.id).exec_state, ExecState::Lost);
+}
+
+/// CER-308 (Raijin 9): a PR idle a week is no overlap (`[coord] overlap_idle`).
+#[test]
+fn a_pr_idle_a_week_is_no_overlap() {
+    let mut env = Env::new("coord-overlap-week");
+    let file = "web/src/lib/result-tabs.tsx";
+    let mut idle = pr(92, "old-tabs", "release", &[file]);
+    idle.detail.updated_at = Some(env.now().minus(std::time::Duration::from_secs(8 * 86_400)));
+    let fresh = pr(93, "new-tabs", "release", &[file]);
+    env.as_(&human(), |tx, _| {
+        tx.upsert_pr(&idle)?;
+        tx.upsert_pr(&fresh)
+    });
+    assert!(read(&mut env, ops::overlap::find).is_empty());
+}
+
+/// CER-308 (Yuki 8): a combined branch that merged another branch in doesn't overlap with it.
+#[test]
+fn a_branch_that_contains_the_other_is_no_overlap() {
+    let mut env = Env::new("coord-overlap-contains");
+    let dir = env.dir.join("clones").join("acme-app");
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "release"]);
+    git(&["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"]);
+    git(&["checkout", "-q", "-b", "cer-1-part"]);
+    std::fs::write(dir.join("tabs.tsx"), "a\n").unwrap();
+    git(&["add", "tabs.tsx"]);
+    git(&["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "part"]);
+    let part = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "-b", "cer-2-combined"]);
+    git(&["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "more"]);
+    let combined = git(&["rev-parse", "HEAD"]);
+    let mut a = pr(94, "cer-1-part", "release", &["tabs.tsx"]);
+    a.head_sha = Some(part);
+    let mut b = pr(95, "cer-2-combined", "release", &["tabs.tsx"]);
+    b.head_sha = Some(combined);
+    b.author_id = Some("teammate".into());
+    env.as_(&human(), |tx, _| {
+        tx.upsert_pr(&a)?;
+        tx.upsert_pr(&b)
+    });
+    assert!(read(&mut env, ops::overlap::find).is_empty(), "the combined branch carries the part");
+    b.head_sha = Some("9".repeat(40));
+    env.as_(&human(), |tx, _| tx.upsert_pr(&b));
+    assert_eq!(read(&mut env, ops::overlap::find).len(), 1, "without containment it is an overlap");
 }
