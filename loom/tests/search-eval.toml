@@ -1,0 +1,197 @@
+# CER-158 search eval: 20 real queries from the week of 2026-11-02 plus the UX review's extended set, keyed to loom
+# ids and transcript lines (no transcript text is copied here). Run against a copy of the live DB:
+#   loom search eval loom/tests/search-eval.toml
+# Keys: CER-n, D-n, M-n, MK-n, repo#n, a sha, session:<id8>:L<line>, doc:<path suffix>, jump:<id>; a|b is either.
+# `top` must be the Top hit; each `expect` key must be within the top k of its group (CER-158 is not scored, nor
+# the moments, answers and reports that name it: the conversation that designed search quotes these queries).
+# This file and briefs/reports/cer-158-* are excluded from the index ([search] exclude) so they can't match themselves.
+ignore = ["CER-158"]
+# Items whose text the duplicate check must flag nothing for (10 drawn at random on 2026-11-07).
+distinct = ["CER-134", "CER-119", "CER-156", "CER-123", "CER-212", "CER-80", "CER-145", "CER-139", "CER-200", "CER-214"]
+
+[[case]]
+n = "1"
+q = "tld scope"
+top = "CER-192"
+not_top = ["CER-158"]
+expect = [
+  { group = "items", keys = ["CER-192", "CER-173", "CER-186"], k = 3 },
+  { group = "sessions", keys = ["session:522a6d20:L494"], k = 3 },
+]
+
+[[case]]
+n = "2"
+q = "rate limit email"
+top = "CER-206"
+expect = [
+  { group = "items", keys = ["CER-206", "CER-205"], k = 2 },
+  { group = "messages", keys = ["M-79630", "M-79522"], k = 3 },
+]
+
+[[case]]
+n = "3"
+q = "registration agreement placeholders"
+top = "CER-150"
+expect = [
+  { group = "items", keys = ["CER-150", "D-60"], k = 2 },
+  { group = "prs", keys = ["acme-landing#113", "acme-domains#814"], k = 2 },
+]
+
+[[case]]
+n = "4"
+q = "show on landing"
+top = "CER-148"
+expect = [
+  { group = "messages", keys = ["M-46735"], k = 3 },
+  { group = "sessions", keys = ["session:42e9a6f4:L37568"], k = 3 },
+]
+
+[[case]]
+n = "5"
+q = "managed renewal sale"
+top = "CER-147"
+expect = [{ group = "items", keys = ["CER-147", "D-76", "D-77"], k = 3 }]
+
+[[case]]
+n = "6"
+q = "CER-35"
+top = "jump:CER-35"
+
+[[case]]
+n = "7"
+q = "domains#832"
+top = "jump:acme-domains#832"
+
+[[case]]
+n = "8"
+q = "sectigo on the free plan"
+top = "CER-125"
+expect = [
+  { group = "sessions", keys = ["session:42e9a6f4:L21470"], k = 3 },
+  { group = "prs", keys = ["acme-cert-manager#560"], k = 3 },
+]
+
+[[case]]
+n = "9"
+q = "seprate email secuity and phsing scan"
+top = "CER-138"
+expect = [{ group = "sessions", keys = ["session:42e9a6f4:L28813"], k = 3 }]
+
+[[case]]
+n = "10"
+q = "qa db slow trademark dump"
+top = "session:42e9a6f4:L20153"
+
+[[case]]
+n = "11"
+q = "insights token numbers wrong model"
+top = "CER-172"
+expect = [{ group = "sessions", keys = ["session:42e9a6f4:L37128"], k = 3 }]
+
+[[case]]
+n = "12"
+q = "\"PerSubscriptionPerHourLimitExceeded\""
+top = "CER-206"
+expect = [
+  { group = "items", keys = ["CER-206", "CER-205"], k = 2 },
+  { group = "messages", keys = ["M-79630"], k = 3 },
+]
+
+[[case]]
+n = "13"
+q = "auto approve small price rises"
+top = "CER-180"
+expect = [
+  { group = "items", keys = ["CER-180", "CER-181", "CER-177"], k = 3 },
+  { group = "sessions", keys = ["session:522a6d20:L2347"], k = 3 },
+  { group = "docs", keys = ["doc:memory/price-rise-auto-approve.md"], k = 3 },
+]
+
+[[case]]
+n = "14"
+q = "klauspost compress vuln"
+top = "CER-165"
+expect = [{ group = "prs", keys = ["acme-domains#817"], k = 3 }]
+
+[[case]]
+n = "15"
+q = "registry asks an extra question"
+top = "CER-174"
+expect = [
+  { group = "items", keys = ["CER-174", "CER-179", "CER-188", "CER-194"], k = 5 },
+  { group = "prs", keys = ["acme-infra#188"], k = 3 },
+]
+
+[[case]]
+n = "16"
+q = "idle session never woke"
+top = "CER-143"
+expect = [
+  { group = "items", keys = ["CER-143", "CER-141"], k = 3 },
+  { group = "sessions", keys = ["MK-9"], k = 3 },
+]
+
+[[case]]
+n = "17"
+q = "passed the wrong gate"
+top = "MK-35"
+
+[[case]]
+n = "18"
+q = "LadybugDB"
+top = "doc:reports/cer-153-loom-storage.md"
+expect = [{ group = "items", keys = ["CER-153"], k = 3 }]
+
+[[case]]
+n = "19"
+q = "laptop crashed go build or rust build"
+top = "session:e095a824:L39552"
+
+[[case]]
+n = "20"
+q = "hold landing prod releases"
+top = "D-88"
+expect = [{ group = "docs", keys = ["doc:memory/landing-prod-hold.md"], k = 3 }]
+
+[[case]]
+n = "21"
+q = "sectigo"
+top = "CER-125|CER-128"
+
+[[case]]
+n = "22"
+q = "what did cy say about dnssec yesterday"
+chips = ["by", "since"]
+
+[[case]]
+n = "23"
+q = "adult domains stripe"
+expect = [{ group = "docs", keys = ["doc:memory/no-adult-tlds.md"], k = 3 }]
+
+[[case]]
+n = "24"
+q = "did we decide on the $9 bundle"
+expect = [
+  { group = "items", keys = ["CER-139"], k = 5 },
+  { group = "docs", keys = ["doc:memory/payg-pricing-build-2026-10-30.md"], k = 3 },
+]
+
+[[nonsense]]
+q = "purple elephant invoice"
+
+[[nonsense]]
+q = "banana spaceship ledger"
+
+[[nonsense]]
+q = "quantum giraffe refund"
+
+[[nonsense]]
+q = "violin submarine coupon"
+
+[[nonsense]]
+q = "glacier trombone checkout"
+
+# The duplicate check on `work new` (calibrated, a warning) must flag the known pair.
+[[duplicate]]
+new = "CER-151"
+of = "CER-150"

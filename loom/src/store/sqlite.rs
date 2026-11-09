@@ -1,0 +1,3243 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, Value as SqlValue, ValueRef};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, ToSql, params, params_from_iter};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use super::*;
+use crate::error::Error;
+
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const BEGIN_ATTEMPTS: u32 = 12;
+/// Meta key set when a migration needs the log replayed (`ops::rebuild`), cleared by the replay.
+pub const REPLAY_KEY: &str = "rebuild.pending";
+/// A table's statement in the schema, created under `as_name` (SQLite's table rebuild: copy, drop, rename).
+fn table_as(name: &str, as_name: &str) -> String {
+    let head = format!("CREATE TABLE IF NOT EXISTS {name} (");
+    let start = SCHEMA.find(&head).unwrap_or_else(|| panic!("schema.sql has the {name} table"));
+    let end = start + SCHEMA[start..].find("\n);").expect("the table ends") + 2;
+    SCHEMA[start..end].replace(&head, &format!("CREATE TABLE {as_name} ("))
+}
+
+/// The run columns a v14 table has, copied into the v15 one.
+const RUN_V14: &str = "id, work_id, parent_run_id, resumes_run_id, session_id, agent_id, actor_id, kind, model, cc_version, cwd, branch, transcript_path, started_at, last_seen_at, exec_state, ended_at, end_reason, summary, resumed_by, tokens_in, tokens_out, cache_read, cache_write, tokens_exact";
+
+/// The mistake columns a v15 table has, copied into the v16 one.
+const MISTAKE_V15: &str = "id, num, kind, provenance, signal, at, recorded_at, recorded_by, session_id, run_id, agent_id, work_id, repo, cwd, git_head, git_branch, tool, tool_input, exit_code, is_error, error_text, loaded, context_tokens, transcript_path, transcript_ref, detected_by, fix_ref, impact_ref, dedupe";
+
+/// The decision columns a v16 table has, copied into the v17 one.
+const DECISION_V16: &str = "id, num, kind, what, ask, unblocks, options, gate_for, work_id, run_id, asked_by_session, asked_by, opened_at, state, answer, answered_by, answered_at, closed_at, answered_grant, stage, reviewed_head, answer_from";
+
+pub struct SqliteStore {
+    conn: Connection,
+    path: PathBuf,
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Error {
+        Error::internal(format!("sqlite: {e}"))
+    }
+}
+
+impl SqliteStore {
+    pub fn open(path: &Path) -> Result<SqliteStore> {
+        create_private(path)?;
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL"))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let mut store = SqliteStore { conn, path: path.to_path_buf() };
+        if store.schema_version()? != SCHEMA_VERSION {
+            // v15 rebuilds the run table, which other tables reference: SQLite's table rebuild needs foreign keys
+            // off, and the pragma can't change inside a transaction.
+            store.conn.pragma_update(None, "foreign_keys", "OFF")?;
+            store.begin_immediate()?;
+            let done = store.schema_version().and_then(|v| {
+                if v != SCHEMA_VERSION {
+                    // CREATE TABLE IF NOT EXISTS leaves an existing table as it was: columns added since go here.
+                    if v == 1 {
+                        store.conn.execute_batch("ALTER TABLE pr ADD COLUMN base TEXT")?;
+                    }
+                    if (1..=2).contains(&v) {
+                        store.conn.execute_batch(
+                            "ALTER TABLE pr ADD COLUMN detail TEXT NOT NULL DEFAULT '{}'; \
+                             ALTER TABLE session ADD COLUMN name TEXT;",
+                        )?;
+                    }
+                    // Checked, not assumed from `v`: an older binary run in between resets user_version to its own.
+                    let has = |table: &str, col: &str| -> rusqlite::Result<bool> {
+                        store.conn.query_row(
+                            &format!("SELECT count(*) FROM pragma_table_info('{table}') WHERE name = ?"),
+                            [col],
+                            |r| r.get::<_, i64>(0).map(|n| n > 0),
+                        )
+                    };
+                    if v >= 1 && !has("decision", "answered_grant")? {
+                        store.conn.execute_batch("ALTER TABLE decision ADD COLUMN answered_grant TEXT")?;
+                    }
+                    for (col, ty) in [
+                        ("edited_at", "TEXT"),
+                        ("deleted_at", "TEXT"),
+                        ("mirror_state", "TEXT CHECK (mirror_state IN ('pending', 'posted', 'failed'))"),
+                        ("mirror_target", "TEXT"),
+                        ("mirror_url", "TEXT"),
+                        ("mirror_error", "TEXT"),
+                    ] {
+                        if v >= 1 && !has("comment", col)? {
+                            store.conn.execute_batch(&format!("ALTER TABLE comment ADD COLUMN {col} {ty}"))?;
+                        }
+                    }
+                    for (col, ty) in [
+                        ("horizon", "TEXT NOT NULL DEFAULT 'now' CHECK (horizon IN ('now', 'next', 'later'))"),
+                        ("plan_rank", "REAL"),
+                    ] {
+                        if v >= 1 && !has("work", col)? {
+                            store.conn.execute_batch(&format!("ALTER TABLE work ADD COLUMN {col} {ty}"))?;
+                        }
+                    }
+                    for col in ["stage", "reviewed_head"] {
+                        if v >= 1 && !has("decision", col)? {
+                            store.conn.execute_batch(&format!("ALTER TABLE decision ADD COLUMN {col} TEXT"))?;
+                        }
+                    }
+                    for col in ["cache_read", "cache_write", "tokens_exact"] {
+                        if v >= 1 && !has("run", col)? {
+                            store.conn.execute_batch(&format!(
+                                "ALTER TABLE run ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"
+                            ))?;
+                        }
+                    }
+                    if v >= 1 && !has("release", "merged_into")? {
+                        store.conn.execute_batch("ALTER TABLE release ADD COLUMN merged_into TEXT")?;
+                    }
+                    if v >= 1 && !has("release", "rollback")? {
+                        store.conn.execute_batch("ALTER TABLE release ADD COLUMN rollback TEXT NOT NULL DEFAULT '{}'")?;
+                    }
+                    // v10: stages are a replay of the whole log, so the first open after the columns appear asks
+                    // for one (`App::open` runs it); the PRs' items seed `pr_link`.
+                    let stages_new = v >= 1 && !has("work", "stage")?;
+                    // v11: the feed is a projection of the whole log, so its first open replays it too.
+                    let feed_new = v >= 1 && !store.conn.query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'feed'",
+                        [],
+                        |r| r.get::<_, i64>(0).map(|n| n > 0),
+                    )?;
+                    if stages_new {
+                        store.conn.execute_batch(
+                            "ALTER TABLE work ADD COLUMN stage TEXT NOT NULL DEFAULT 'planned' CHECK (stage IN \
+                             ('planned', 'building', 'in_pr', 'merged', 'on_qa', 'qa_verified', 'in_prod', 'cancelled')); \
+                             ALTER TABLE work ADD COLUMN stage_since TEXT; \
+                             ALTER TABLE work ADD COLUMN stage_cause TEXT;",
+                        )?;
+                    }
+                    // v13, v18: SQLite can't change a CHECK, so an evidence table that doesn't know the newest kind
+                    // moves aside and is copied into the new one.
+                    let evidence_old = v >= 1 && store.conn.query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'evidence' \
+                         AND sql NOT LIKE '%review_eval%'",
+                        [],
+                        |r| r.get::<_, i64>(0).map(|n| n > 0),
+                    )?;
+                    let evidence_flags = evidence_old && has("evidence", "flags")?;
+                    if evidence_old {
+                        store.conn.execute_batch(
+                            "DROP INDEX IF EXISTS evidence_work; ALTER TABLE evidence RENAME TO evidence_v12;",
+                        )?;
+                    }
+                    if v >= 1 && !evidence_old && !has("evidence", "superseded_by")? {
+                        store.conn.execute_batch("ALTER TABLE evidence ADD COLUMN superseded_by TEXT")?;
+                    }
+                    for col in ["account", "rest_since", "rest_by"] {
+                        if v >= 1 && !has("session", col)? {
+                            store.conn.execute_batch(&format!("ALTER TABLE session ADD COLUMN {col} TEXT"))?;
+                        }
+                    }
+                    if v >= 1 && !has("lock", "pr")? {
+                        store.conn.execute_batch("ALTER TABLE lock ADD COLUMN pr TEXT")?;
+                    }
+                    let provenance_new = v >= 1 && !has("decision", "answer_from")?;
+                    if provenance_new {
+                        store.conn.execute_batch("ALTER TABLE decision ADD COLUMN answer_from TEXT")?;
+                    }
+                    // v14: search (`search_*`) covers what work_fts held; `loom work find` and `work new` scan.
+                    store.conn.execute_batch("DROP TABLE IF EXISTS work_fts")?;
+                    // v15: a run table whose kinds lack research and qa is rebuilt under the new CHECK (SQLite's
+                    // table rebuild: copy, drop, rename; foreign keys are off, so the references stay on `run`).
+                    let runs_old = v >= 1 && store.conn.query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'run' \
+                         AND sql NOT LIKE '%''research''%'",
+                        [],
+                        |r| r.get::<_, i64>(0).map(|n| n > 0),
+                    )?;
+                    if runs_old {
+                        store.conn.execute_batch(&format!(
+                            "{}; INSERT INTO run_v15 ({RUN_V14}) SELECT {RUN_V14} FROM run; DROP TABLE run; \
+                             ALTER TABLE run_v15 RENAME TO run;",
+                            table_as("run", "run_v15")
+                        ))?;
+                    }
+                    // v16: the same rebuild gives mistake its new kinds and the outcome, set from the facts below.
+                    let mistakes_old = v >= 1 && store.conn.query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'mistake' \
+                         AND sql NOT LIKE '%code_defect%'",
+                        [],
+                        |r| r.get::<_, i64>(0).map(|n| n > 0),
+                    )?;
+                    if mistakes_old {
+                        store.conn.execute_batch(&format!(
+                            "{}; INSERT INTO mistake_v16 ({MISTAKE_V15}, outcome) SELECT {MISTAKE_V15}, \
+                             'caught_before_merge' FROM mistake; DROP TABLE mistake; \
+                             ALTER TABLE mistake_v16 RENAME TO mistake;",
+                            table_as("mistake", "mistake_v16")
+                        ))?;
+                    }
+                    // v17: a decision table whose kinds lack task is rebuilt the same way, after the columns added
+                    // above, so every one of them is copied.
+                    let decisions_old = v >= 1 && store.conn.query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'decision' \
+                         AND sql NOT LIKE '%''task''%'",
+                        [],
+                        |r| r.get::<_, i64>(0).map(|n| n > 0),
+                    )?;
+                    if decisions_old {
+                        store.conn.execute_batch(&format!(
+                            "{}; INSERT INTO decision_v17 ({DECISION_V16}) SELECT {DECISION_V16} FROM decision; \
+                             DROP TABLE decision; ALTER TABLE decision_v17 RENAME TO decision;",
+                            table_as("decision", "decision_v17")
+                        ))?;
+                    }
+                    store.conn.execute_batch(SCHEMA)?;
+                    if mistakes_old {
+                        backfill_outcomes(&store.conn)?;
+                    }
+                    if evidence_old {
+                        let cols = format!(
+                            "id, work_id, run_id, proof_n, kind, revision, ref, body_md, ok, created_by, created_at{}",
+                            if evidence_flags { ", flags" } else { "" }
+                        );
+                        store.conn.execute_batch(&format!(
+                            "INSERT INTO evidence ({cols}) SELECT {cols} FROM evidence_v12; DROP TABLE evidence_v12;"
+                        ))?;
+                        // A review recorded without --revision was for the head its gates recorded; the matrix and
+                        // the council read reviews by head.
+                        store.conn.execute_batch(
+                            "UPDATE evidence SET revision = (SELECT json_extract(e.data, '$.head') FROM event e \
+                             WHERE e.type = 'decision.reviewed' AND json_extract(e.data, '$.evidence') = evidence.id \
+                             AND json_extract(e.data, '$.head') IS NOT NULL ORDER BY e.seq LIMIT 1) \
+                             WHERE kind = 'review' AND revision IS NULL;",
+                        )?;
+                    }
+                    // Answers from before v13 get their provenance from their events' envelopes.
+                    if provenance_new && !stages_new && !feed_new {
+                        store.conn.execute(
+                            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'v13')",
+                            [REPLAY_KEY],
+                        )?;
+                    }
+                    if stages_new {
+                        store.conn.execute_batch(
+                            "INSERT OR IGNORE INTO pr_link (pr_url, work_id) SELECT url, work_id FROM pr \
+                             WHERE work_id IS NOT NULL;",
+                        )?;
+                        store.conn.execute(
+                            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'v10')",
+                            [REPLAY_KEY],
+                        )?;
+                    }
+                    if feed_new && !stages_new {
+                        store.conn.execute(
+                            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'v11')",
+                            [REPLAY_KEY],
+                        )?;
+                    }
+                    // Gates the sync opened before v7 wait on review, as the projection replays them.
+                    store.conn.execute_batch(
+                        "UPDATE decision SET stage = 'awaiting_review' \
+                         WHERE stage IS NULL AND gate_for IS NOT NULL AND asked_by = 'service:gh'",
+                    )?;
+                    store.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                }
+                Ok(store.conn.execute_batch("COMMIT")?)
+            });
+            if let Err(e) = done {
+                let _ = store.conn.execute_batch("ROLLBACK");
+                let _ = store.conn.pragma_update(None, "foreign_keys", "ON");
+                return Err(e);
+            }
+            store.conn.pragma_update(None, "foreign_keys", "ON")?;
+        }
+        Ok(store)
+    }
+
+    fn schema_version(&self) -> Result<i64> {
+        retry_busy(|| self.conn.pragma_query_value(None, "user_version", |r| r.get(0)))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn journal_mode(&self) -> Result<String> {
+        Ok(self.conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?)
+    }
+
+    pub fn integrity(&self) -> Result<String> {
+        Ok(self.conn.pragma_query_value(None, "quick_check", |r| r.get(0))?)
+    }
+
+    fn begin_immediate(&mut self) -> Result<()> {
+        retry_busy(|| self.conn.execute_batch("BEGIN IMMEDIATE"))
+    }
+}
+
+/// v16: each mistake's outcome from its facts (`Outcome::derive`): its signal and who caught it, whether its linked
+/// PR (`caused_by`, else a PR `impact_ref`, as a URL, `owner/name#N` or `name#N`) had merged by then, and whether its
+/// `impact_ref` is a run on a merged commit or tag.
+fn backfill_outcomes(conn: &Connection) -> Result<()> {
+    let rows: Vec<Mistake> = {
+        let mut stmt = conn.prepare(&format!("SELECT {MISTAKE_COLS} FROM mistake"))?;
+        stmt.query_map([], mistake_row)?.collect::<rusqlite::Result<_>>()?
+    };
+    for m in rows {
+        let linked =
+            m.caused_by.as_deref().or(m.impact_ref.as_deref().filter(|r| r.contains('#') || r.contains("/pull/")));
+        let merged_before = match linked {
+            Some(r) => {
+                conn.query_row(
+                    "SELECT count(*) FROM pr WHERE merged_at IS NOT NULL AND merged_at <= ?2 AND (url = ?1 \
+                 OR repo || '#' || number = ?1 OR substr(repo, instr(repo, '/') + 1) || '#' || number = ?1)",
+                    params![r, m.at],
+                    |r| r.get::<_, i64>(0),
+                )? > 0
+            }
+            None => false,
+        };
+        let ran_after_merge = match m.impact_ref.as_deref() {
+            Some(r) => conn.query_row("SELECT count(*) FROM deploy WHERE url = ?", [r], |r| r.get::<_, i64>(0))? > 0,
+            None => false,
+        };
+        let outcome = Outcome::derive(&m, &OutcomeFacts { merged_before, ran_after_merge, ran_on: None });
+        conn.execute("UPDATE mistake SET outcome = ? WHERE id = ?", params![outcome, m.id])?;
+    }
+    Ok(())
+}
+
+/// The busy handler already waits `BUSY_TIMEOUT`; retrying covers longer contention and the startup
+/// steps (switching to WAL, reading the schema version) that can return busy without waiting.
+fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
+    let mut attempt = 0;
+    loop {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(e) if is_busy(&e) && attempt < BEGIN_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(20 * attempt as u64));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// The database holds commands, summaries and decisions: new directories are 0700 and a new file 0600
+/// (SQLite gives its -wal and -shm files the database file's mode).
+fn create_private(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+}
+
+impl Store for SqliteStore {
+    fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx) -> Result<T>) -> Result<T> {
+        self.begin_immediate()?;
+        let mut tx = SqliteTx { c: &self.conn };
+        let out = f(&mut tx);
+        match out {
+            Ok(v) => match self.conn.execute_batch("COMMIT") {
+                Ok(()) => Ok(v),
+                Err(e) => {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    Err(e.into())
+                }
+            },
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    fn read<T>(&mut self, f: impl FnOnce(&dyn Reader) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN DEFERRED")?;
+        let out = f(&SqliteTx { c: &self.conn });
+        let _ = self.conn.execute_batch("COMMIT");
+        out
+    }
+
+    fn data_version(&mut self) -> Result<i64> {
+        Ok(self.conn.pragma_query_value(None, "data_version", |r| r.get(0))?)
+    }
+}
+
+struct SqliteTx<'a> {
+    c: &'a Connection,
+}
+
+macro_rules! sql_enum {
+    ($($t:ty),+) => {$(
+        impl FromSql for $t {
+            fn column_result(v: ValueRef<'_>) -> FromSqlResult<Self> {
+                v.as_str()?.parse().map_err(|e: Error| FromSqlError::Other(e.message.into()))
+            }
+        }
+        impl ToSql for $t {
+            fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+                Ok(ToSqlOutput::from(self.as_str()))
+            }
+        }
+    )+};
+}
+
+sql_enum!(
+    ActorKind,
+    WorkType,
+    Priority,
+    Risk,
+    ExtSource,
+    WorkState,
+    RunKind,
+    ExecState,
+    DecisionKind,
+    DecisionState,
+    GateFor,
+    GateStage,
+    EvidenceKind,
+    Source,
+    PrState,
+    PrReview,
+    PrAwaiting,
+    CiState,
+    IssueState,
+    ClaimKind,
+    ClaimHow,
+    HoldKind,
+    RuleStatus,
+    MirrorState,
+    ThreadKind,
+    Horizon,
+    Stage,
+    MistakeKind,
+    Provenance,
+    DetectedBy,
+    Outcome,
+    EnforceLevel,
+    ClassStatus,
+    FindingSeverity,
+    FindingOutcome,
+    FlakeStatus
+);
+
+impl FromSql for Ts {
+    fn column_result(v: ValueRef<'_>) -> FromSqlResult<Self> {
+        v.as_str()?.parse().map_err(|e: Error| FromSqlError::Other(e.message.into()))
+    }
+}
+
+impl ToSql for Ts {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.to_string()))
+    }
+}
+
+fn json_text<T: Serialize>(v: &T) -> String {
+    serde_json::to_string(v).expect("serializable")
+}
+
+fn opt_json<T: DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Result<Option<T>> {
+    let s: Option<String> = r.get(i)?;
+    s.map(|s| {
+        serde_json::from_str(&s)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into()))
+    })
+    .transpose()
+}
+
+fn from_json<T: DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Result<T> {
+    let s: String = r.get(i)?;
+    serde_json::from_str(&s)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into()))
+}
+
+/// WHERE clauses with their bound values.
+#[derive(Default)]
+struct Filter {
+    clauses: Vec<String>,
+    args: Vec<SqlValue>,
+}
+
+impl Filter {
+    fn eq(&mut self, col: &str, v: Option<&str>) {
+        if let Some(v) = v {
+            self.raw(&format!("{col} = ?"), [SqlValue::Text(v.to_string())]);
+        }
+    }
+
+    fn any_of(&mut self, col: &str, vals: &[&str]) {
+        if !vals.is_empty() {
+            let marks = vec!["?"; vals.len()].join(", ");
+            self.raw(&format!("{col} IN ({marks})"), vals.iter().map(|v| SqlValue::Text(v.to_string())));
+        }
+    }
+
+    fn raw(&mut self, clause: &str, args: impl IntoIterator<Item = SqlValue>) {
+        self.clauses.push(clause.to_string());
+        self.args.extend(args);
+    }
+
+    fn sql(&self) -> String {
+        if self.clauses.is_empty() { String::new() } else { format!(" WHERE {}", self.clauses.join(" AND ")) }
+    }
+}
+
+fn limit(n: Option<usize>) -> String {
+    n.map(|n| format!(" LIMIT {n}")).unwrap_or_default()
+}
+
+const ACTOR_COLS: &str = "id, kind, name, gh_login, linear_id, is_self";
+
+fn actor_row(r: &Row) -> rusqlite::Result<Actor> {
+    Ok(Actor {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        name: r.get(2)?,
+        gh_login: r.get(3)?,
+        linear_id: r.get(4)?,
+        is_self: r.get(5)?,
+    })
+}
+
+const WORK_COLS: &str = "id, title, body_md, type, repo, areas, priority, risk, parent_id, accountable_id, \
+     created_by, created_at, ext_source, ext_ref, state, state_since, overridden, block_note, blocked, \
+     blocked_reasons, exec_summary, released_in, horizon, plan_rank, stage, stage_since, stage_cause";
+
+fn work_row(r: &Row) -> rusqlite::Result<Work> {
+    Ok(Work {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        body_md: r.get(2)?,
+        kind: r.get(3)?,
+        repo: r.get(4)?,
+        areas: from_json(r, 5)?,
+        priority: r.get(6)?,
+        risk: r.get(7)?,
+        parent_id: r.get(8)?,
+        accountable_id: r.get(9)?,
+        created_by: r.get(10)?,
+        created_at: r.get(11)?,
+        ext_source: r.get(12)?,
+        ext_ref: r.get(13)?,
+        state: r.get(14)?,
+        state_since: r.get(15)?,
+        overridden: r.get(16)?,
+        block_note: r.get(17)?,
+        blocked: r.get(18)?,
+        blocked_reasons: from_json(r, 19)?,
+        exec_summary: from_json(r, 20)?,
+        released_in: r.get(21)?,
+        horizon: r.get(22)?,
+        plan_rank: r.get(23)?,
+        stage: r.get(24)?,
+        stage_since: r.get(25)?,
+        stage_cause: opt_json(r, 26)?,
+    })
+}
+
+const SESSION_COLS: &str =
+    "id, cwd, started_at, last_seen_at, ended_at, end_reason, is_orchestrator, name, account, rest_since, rest_by";
+
+fn session_row(r: &Row) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: r.get(0)?,
+        cwd: r.get(1)?,
+        started_at: r.get(2)?,
+        last_seen_at: r.get(3)?,
+        ended_at: r.get(4)?,
+        end_reason: r.get(5)?,
+        is_orchestrator: r.get(6)?,
+        name: r.get(7)?,
+        account: r.get(8)?,
+        rest_since: r.get(9)?,
+        rest_by: r.get(10)?,
+    })
+}
+
+const RULE_COLS: &str = "num, status, scope, text, source, when_words, answer, gate, added_by, added_session, added_at, \
+     confirmed_by, confirmed_at, retired_at, retired_why";
+
+fn rule_row(r: &Row) -> rusqlite::Result<Rule> {
+    let words: String = r.get(5)?;
+    Ok(Rule {
+        id: format!("R-{}", r.get::<_, i64>(0)?),
+        status: r.get(1)?,
+        scope: r.get(2)?,
+        text: r.get(3)?,
+        source: r.get(4)?,
+        when_words: serde_json::from_str(&words).unwrap_or_default(),
+        answer: r.get(6)?,
+        gate: r.get(7)?,
+        added_by: r.get(8)?,
+        added_session: r.get(9)?,
+        added_at: r.get(10)?,
+        confirmed_by: r.get(11)?,
+        confirmed_at: r.get(12)?,
+        retired_at: r.get(13)?,
+        retired_why: r.get(14)?,
+    })
+}
+
+const WAIT_COLS: &str = "domain, pid, host, run_id, session_id, priority, command, queued_at, seen_at";
+
+fn wait_row(r: &Row) -> rusqlite::Result<LockWait> {
+    Ok(LockWait {
+        domain: r.get(0)?,
+        pid: r.get(1)?,
+        host: r.get(2)?,
+        run_id: r.get(3)?,
+        session_id: r.get(4)?,
+        priority: r.get(5)?,
+        command: r.get(6)?,
+        queued_at: r.get(7)?,
+        seen_at: r.get(8)?,
+    })
+}
+
+const RUN_COLS: &str = "id, work_id, parent_run_id, resumes_run_id, session_id, agent_id, actor_id, kind, model, \
+     cc_version, cwd, branch, transcript_path, started_at, last_seen_at, exec_state, ended_at, end_reason, summary, \
+     resumed_by, tokens_in, tokens_out, cache_read, cache_write, tokens_exact, \
+     (SELECT json_group_array(domain) FROM (SELECT domain FROM run_domain d WHERE d.run_id = run.id ORDER BY domain))";
+
+fn run_row(r: &Row) -> rusqlite::Result<Run> {
+    Ok(Run {
+        id: r.get(0)?,
+        work_id: r.get(1)?,
+        parent_run_id: r.get(2)?,
+        resumes_run_id: r.get(3)?,
+        session_id: r.get(4)?,
+        agent_id: r.get(5)?,
+        actor_id: r.get(6)?,
+        kind: r.get(7)?,
+        model: r.get(8)?,
+        cc_version: r.get(9)?,
+        cwd: r.get(10)?,
+        branch: r.get(11)?,
+        transcript_path: r.get(12)?,
+        started_at: r.get(13)?,
+        last_seen_at: r.get(14)?,
+        exec_state: r.get(15)?,
+        ended_at: r.get(16)?,
+        end_reason: r.get(17)?,
+        summary: r.get(18)?,
+        resumed_by: r.get(19)?,
+        tokens_in: r.get(20)?,
+        tokens_out: r.get(21)?,
+        cache_read: r.get(22)?,
+        cache_write: r.get(23)?,
+        tokens_exact: r.get(24)?,
+        domains: from_json(r, 25)?,
+    })
+}
+
+const DECISION_COLS: &str = "id, kind, what, ask, unblocks, options, gate_for, work_id, run_id, asked_by_session, \
+     asked_by, opened_at, state, answer, answered_by, answered_at, closed_at, answered_grant, stage, reviewed_head, \
+     answer_from";
+
+fn decision_row(r: &Row) -> rusqlite::Result<Decision> {
+    Ok(Decision {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        what: r.get(2)?,
+        ask: r.get(3)?,
+        unblocks: r.get(4)?,
+        options: from_json(r, 5)?,
+        gate_for: r.get(6)?,
+        work_id: r.get(7)?,
+        run_id: r.get(8)?,
+        asked_by_session: r.get(9)?,
+        asked_by: r.get(10)?,
+        opened_at: r.get(11)?,
+        state: r.get(12)?,
+        answer: r.get(13)?,
+        answered_by: r.get(14)?,
+        answered_at: r.get(15)?,
+        closed_at: r.get(16)?,
+        answered_grant: r.get(17)?,
+        stage: r.get(18)?,
+        reviewed_head: r.get(19)?,
+        answer_from: opt_json(r, 20)?,
+    })
+}
+
+const EVIDENCE_COLS: &str =
+    "id, work_id, run_id, proof_n, kind, revision, ref, body_md, ok, created_by, created_at, flags";
+
+fn evidence_row(r: &Row) -> rusqlite::Result<Evidence> {
+    Ok(Evidence {
+        id: r.get(0)?,
+        work_id: r.get(1)?,
+        run_id: r.get(2)?,
+        proof_n: r.get(3)?,
+        kind: r.get(4)?,
+        revision: r.get(5)?,
+        reference: r.get(6)?,
+        body_md: r.get(7)?,
+        ok: r.get(8)?,
+        created_by: r.get(9)?,
+        created_at: r.get(10)?,
+        flags: from_json(r, 11)?,
+    })
+}
+
+const PR_COLS: &str = "url, repo, number, author_id, branch, work_id, title, state, review, awaiting, review_rounds, \
+     ci, checks, head_sha, merge_sha, opened_at, merged_at, synced_at, base, detail";
+
+/// `PR_COLS` plus the items beyond `work_id` it links (`pr_link`).
+const PR_SELECT: &str = "url, repo, number, author_id, branch, work_id, title, state, review, awaiting, review_rounds, \
+     ci, checks, head_sha, merge_sha, opened_at, merged_at, synced_at, base, detail, \
+     (SELECT json_group_array(w.work_id) FROM (SELECT work_id FROM pr_link WHERE pr_url = pr.url \
+       AND work_id IS NOT pr.work_id ORDER BY work_id) w) AS also_work";
+
+fn pr_row(r: &Row) -> rusqlite::Result<Pr> {
+    Ok(Pr {
+        url: r.get(0)?,
+        repo: r.get(1)?,
+        number: r.get(2)?,
+        author_id: r.get(3)?,
+        branch: r.get(4)?,
+        base: r.get(18)?,
+        work_id: r.get(5)?,
+        title: r.get(6)?,
+        state: r.get(7)?,
+        review: r.get(8)?,
+        awaiting: r.get(9)?,
+        review_rounds: r.get(10)?,
+        ci: r.get(11)?,
+        checks: from_json(r, 12)?,
+        head_sha: r.get(13)?,
+        merge_sha: r.get(14)?,
+        opened_at: r.get(15)?,
+        merged_at: r.get(16)?,
+        synced_at: r.get(17)?,
+        detail: from_json(r, 19)?,
+        also_work: from_json(r, 20)?,
+    })
+}
+
+const ISSUE_COLS: &str =
+    "ref, url, repo, number, title, state, author, assignees, labels, work_id, updated_at, synced_at";
+
+fn issue_row(r: &Row) -> rusqlite::Result<GhIssue> {
+    Ok(GhIssue {
+        reference: r.get(0)?,
+        url: r.get(1)?,
+        repo: r.get(2)?,
+        number: r.get(3)?,
+        title: r.get(4)?,
+        state: r.get(5)?,
+        author: r.get(6)?,
+        assignees: from_json(r, 7)?,
+        labels: from_json(r, 8)?,
+        work_id: r.get(9)?,
+        updated_at: r.get(10)?,
+        synced_at: r.get(11)?,
+    })
+}
+
+const COMMENT_COLS: &str = "id, work_id, actor_id, body_md, created_at, edited_at, deleted_at, mirror_state, \
+     mirror_target, mirror_url, mirror_error";
+
+fn comment_row(r: &Row) -> rusqlite::Result<Comment> {
+    let state: Option<MirrorState> = r.get(7)?;
+    let target: Option<String> = r.get(8)?;
+    let mirror = match (state, target) {
+        (Some(state), Some(target)) => Some(Mirror { state, target, url: r.get(9)?, error: r.get(10)? }),
+        _ => None,
+    };
+    Ok(Comment {
+        id: r.get(0)?,
+        work_id: r.get(1)?,
+        actor_id: r.get(2)?,
+        body_md: r.get(3)?,
+        created_at: r.get(4)?,
+        edited_at: r.get(5)?,
+        deleted_at: r.get(6)?,
+        mirror,
+    })
+}
+
+fn write_comment(conn: &Connection, verb: &str, c: &Comment) -> rusqlite::Result<usize> {
+    let m = c.mirror.as_ref();
+    conn.execute(
+        &format!("{verb} INTO comment ({COMMENT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+        params![
+            c.id,
+            c.work_id,
+            c.actor_id,
+            c.body_md,
+            c.created_at,
+            c.edited_at,
+            c.deleted_at,
+            m.map(|m| m.state.as_str()),
+            m.map(|m| m.target.as_str()),
+            m.and_then(|m| m.url.as_deref()),
+            m.and_then(|m| m.error.as_deref())
+        ],
+    )
+}
+
+const THREAD_COLS: &str =
+    "id, work_id, parent, kind, author, body_md, state, path, line, url, created_at, updated_at, synced_at";
+
+fn thread_row(r: &Row) -> rusqlite::Result<GhThread> {
+    Ok(GhThread {
+        id: r.get(0)?,
+        work_id: r.get(1)?,
+        parent: r.get(2)?,
+        kind: r.get(3)?,
+        author: r.get(4)?,
+        body_md: r.get(5)?,
+        state: r.get(6)?,
+        path: r.get(7)?,
+        line: r.get(8)?,
+        url: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+        synced_at: r.get(12)?,
+    })
+}
+
+const DEPLOY_COLS: &str =
+    "id, repo, sha, workflow, event, branch, status, conclusion, url, created_at, updated_at, synced_at";
+
+fn deploy_row(r: &Row) -> rusqlite::Result<Deploy> {
+    Ok(Deploy {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        sha: r.get(2)?,
+        workflow: r.get(3)?,
+        event: r.get(4)?,
+        branch: r.get(5)?,
+        status: r.get(6)?,
+        conclusion: r.get(7)?,
+        url: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+        synced_at: r.get(11)?,
+    })
+}
+
+fn claim_row(r: &Row) -> rusqlite::Result<Claim> {
+    Ok(Claim { kind: r.get(0)?, target: r.get(1)?, session_id: r.get(2)?, how: r.get(3)?, claimed_at: r.get(4)? })
+}
+
+fn issue_link_row(r: &Row) -> rusqlite::Result<IssueLink> {
+    Ok(IssueLink {
+        work_id: r.get(0)?,
+        reference: r.get(1)?,
+        linked_by: r.get(2)?,
+        linked_at: r.get(3)?,
+        written: r.get(4)?,
+    })
+}
+
+const RELEASE_COLS: &str = "id, tags, recorded_at, verified_at, \
+     (SELECT json_group_array(work_id) FROM (SELECT work_id FROM release_work w WHERE w.release_id = release.id \
+      ORDER BY work_id)), merged_into, rollback";
+
+fn release_row(r: &Row) -> rusqlite::Result<Release> {
+    Ok(Release {
+        id: r.get(0)?,
+        tags: from_json(r, 1)?,
+        recorded_at: r.get(2)?,
+        verified_at: r.get(3)?,
+        work_ids: from_json(r, 4)?,
+        merged_into: r.get(5)?,
+        rollback: from_json(r, 6)?,
+    })
+}
+
+const MISTAKE_COLS: &str = "id, kind, provenance, signal, at, recorded_at, recorded_by, session_id, run_id, agent_id, \
+     work_id, repo, cwd, git_head, git_branch, tool, tool_input, exit_code, is_error, error_text, loaded, context_tokens, \
+     transcript_path, transcript_ref, detected_by, fix_ref, impact_ref, outcome, class_id, caused_by, files, leak, should_catch_at";
+
+fn mistake_row(r: &Row) -> rusqlite::Result<Mistake> {
+    Ok(Mistake {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        provenance: r.get(2)?,
+        signal: r.get(3)?,
+        at: r.get(4)?,
+        recorded_at: r.get(5)?,
+        recorded_by: r.get(6)?,
+        session_id: r.get(7)?,
+        run_id: r.get(8)?,
+        agent_id: r.get(9)?,
+        work_id: r.get(10)?,
+        repo: r.get(11)?,
+        cwd: r.get(12)?,
+        git_head: r.get(13)?,
+        git_branch: r.get(14)?,
+        tool: r.get(15)?,
+        tool_input: r.get(16)?,
+        exit_code: r.get(17)?,
+        is_error: r.get(18)?,
+        error_text: r.get(19)?,
+        loaded: from_json(r, 20)?,
+        context_tokens: r.get(21)?,
+        transcript_path: r.get(22)?,
+        transcript_ref: r.get(23)?,
+        detected_by: r.get(24)?,
+        fix_ref: r.get(25)?,
+        impact_ref: r.get(26)?,
+        outcome: r.get(27)?,
+        class_id: r.get(28)?,
+        caused_by: r.get(29)?,
+        files: from_json(r, 30)?,
+        leak: r.get(31)?,
+        caught_at: None,
+        should_catch_at: r.get(32)?,
+        notes: Vec::new(),
+    })
+}
+
+const CLASS_COLS: &str = "id, title, kind, repo, scope, rule, level, min_level, enforcement_ref, proven_by, status, \
+     work_id, created_by, created_at, updated_at, enforced_at";
+
+fn class_row(r: &Row) -> rusqlite::Result<MistakeClass> {
+    Ok(MistakeClass {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        kind: r.get(2)?,
+        repo: r.get(3)?,
+        scope: r.get(4)?,
+        rule: r.get(5)?,
+        level: r.get(6)?,
+        min_level: r.get(7)?,
+        enforcement_ref: r.get(8)?,
+        proven_by: r.get(9)?,
+        status: r.get(10)?,
+        work_id: r.get(11)?,
+        created_by: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
+        enforced_at: r.get(15)?,
+    })
+}
+
+const FINDING_COLS: &str = "id, pr_url, head, severity, asked, title, repro, files, reviewer, run_id, outcome, \
+     rerun_ref, rerun_exit, mistake_id, created_by, created_at, resolved_at, bug_class, link, tokens";
+
+fn finding_row(r: &Row) -> rusqlite::Result<Finding> {
+    Ok(Finding {
+        id: r.get(0)?,
+        pr_url: r.get(1)?,
+        head: r.get(2)?,
+        severity: r.get(3)?,
+        asked: r.get(4)?,
+        title: r.get(5)?,
+        repro: r.get(6)?,
+        files: from_json(r, 7)?,
+        reviewer: r.get(8)?,
+        run_id: r.get(9)?,
+        outcome: r.get(10)?,
+        rerun_ref: r.get(11)?,
+        rerun_exit: r.get(12)?,
+        mistake_id: r.get(13)?,
+        created_by: r.get(14)?,
+        created_at: r.get(15)?,
+        resolved_at: r.get(16)?,
+        bug_class: r.get(17)?,
+        link: r.get(18)?,
+        tokens: r.get(19)?,
+    })
+}
+
+fn flake_row(r: &Row) -> rusqlite::Result<Flake> {
+    Ok(Flake {
+        id: format!("FL-{}", r.get::<_, i64>(0)?),
+        repo: r.get(1)?,
+        test: r.get(2)?,
+        status: r.get(3)?,
+        fix_ref: r.get(4)?,
+        work_id: r.get(5)?,
+        created_at: r.get(6)?,
+        quarantine_ref: r.get(7)?,
+        hits: Vec::new(),
+    })
+}
+
+fn flake_hit_row(r: &Row) -> rusqlite::Result<FlakeHit> {
+    Ok(FlakeHit { run_ref: r.get(0)?, sha: r.get(1)?, at: r.get(2)?, provenance: r.get(3)?, recorded_by: r.get(4)? })
+}
+
+fn flake_num(id: &str) -> Option<i64> {
+    id.strip_prefix("FL-")?.parse().ok()
+}
+
+fn mistake_note_row(r: &Row) -> rusqlite::Result<MistakeNote> {
+    Ok(MistakeNote { n: r.get(0)?, provenance: r.get(1)?, actor_id: r.get(2)?, at: r.get(3)?, text: r.get(4)? })
+}
+
+const LOCK_COLS: &str = "domain, run_id, pid, child_pid, host, command, acquired_at, lease_until, pr";
+
+const HOLD_COLS: &str =
+    "num, kind, repo, value, label, session_id, run_id, work_id, branch, host, held_at, released_at, released_why";
+
+fn hold_row(r: &Row) -> rusqlite::Result<Hold> {
+    Ok(Hold {
+        id: format!("H-{}", r.get::<_, i64>(0)?),
+        kind: r.get(1)?,
+        repo: r.get(2)?,
+        value: r.get(3)?,
+        label: r.get(4)?,
+        session_id: r.get(5)?,
+        run_id: r.get(6)?,
+        work_id: r.get(7)?,
+        branch: r.get(8)?,
+        host: r.get(9)?,
+        held_at: r.get(10)?,
+        released_at: r.get(11)?,
+        released_why: r.get(12)?,
+    })
+}
+
+fn hold_num(id: &str) -> Option<i64> {
+    id.trim().strip_prefix("H-").or_else(|| id.trim().strip_prefix("h-")).and_then(|n| n.parse().ok())
+}
+
+fn lock_row(r: &Row) -> rusqlite::Result<Lock> {
+    Ok(Lock {
+        domain: r.get(0)?,
+        run_id: r.get(1)?,
+        pid: r.get(2)?,
+        child_pid: r.get(3)?,
+        host: r.get(4)?,
+        command: r.get(5)?,
+        acquired_at: r.get(6)?,
+        lease_until: r.get(7)?,
+        pr: r.get(8)?,
+    })
+}
+
+const EVENT_COLS: &str = "seq, id, ts, type, actor_id, session_id, run_id, work_id, decision_id, subject, outcome, \
+     data, source, notify, to_session, delivered_at, dedupe";
+
+fn event_row(r: &Row) -> rusqlite::Result<Event> {
+    Ok(Event {
+        seq: r.get(0)?,
+        id: r.get(1)?,
+        ts: r.get(2)?,
+        kind: r.get(3)?,
+        actor_id: r.get(4)?,
+        session_id: r.get(5)?,
+        run_id: r.get(6)?,
+        work_id: r.get(7)?,
+        decision_id: r.get(8)?,
+        subject: r.get(9)?,
+        outcome: r.get(10)?,
+        data: from_json(r, 11)?,
+        source: r.get(12)?,
+        notify: r.get(13)?,
+        to_session: r.get(14)?,
+        delivered_at: r.get(15)?,
+        dedupe: r.get(16)?,
+    })
+}
+
+const FEED_COLS: &str = "id, at, seq, upd_seq, kind, verb, repo, branch, pr_url, person, actor_id, session_id, run_id, \
+     outcome, data, (SELECT group_concat(work_id, ',') FROM feed_work w WHERE w.feed_id = feed.id)";
+
+fn feed_row(r: &Row) -> rusqlite::Result<FeedRow> {
+    let works: Option<String> = r.get(15)?;
+    let mut works: Vec<String> = works.map(|w| w.split(',').map(str::to_string).collect()).unwrap_or_default();
+    works.sort();
+    Ok(FeedRow {
+        id: r.get(0)?,
+        at: r.get(1)?,
+        seq: r.get(2)?,
+        upd_seq: r.get(3)?,
+        kind: r.get(4)?,
+        verb: r.get(5)?,
+        repo: r.get(6)?,
+        branch: r.get(7)?,
+        pr_url: r.get(8)?,
+        person: r.get(9)?,
+        actor_id: r.get(10)?,
+        session_id: r.get(11)?,
+        run_id: r.get(12)?,
+        outcome: r.get(13)?,
+        data: from_json(r, 14)?,
+        works,
+    })
+}
+
+impl SqliteTx<'_> {
+    fn one<T>(&self, sql: &str, args: impl rusqlite::Params, f: fn(&Row) -> rusqlite::Result<T>) -> Result<Option<T>> {
+        Ok(self.c.query_row(sql, args, f).optional()?)
+    }
+
+    fn many<T>(&self, sql: &str, args: impl rusqlite::Params, f: fn(&Row) -> rusqlite::Result<T>) -> Result<Vec<T>> {
+        let mut stmt = self.c.prepare_cached(sql)?;
+        let rows = stmt.query_map(args, f)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<T>>>()?)
+    }
+
+    fn strings(&self, sql: &str, arg: &str) -> Result<Vec<String>> {
+        self.many(sql, [arg], |r| r.get(0))
+    }
+
+    fn max_num(&self, table: &str) -> Result<i64> {
+        Ok(self.c.query_row(&format!("SELECT COALESCE(MAX(num), 0) FROM {table}"), [], |r| r.get(0))?)
+    }
+
+    fn flake_hits(&self, num: i64) -> Result<Vec<FlakeHit>> {
+        self.many(
+            "SELECT run_ref, sha, at, provenance, recorded_by FROM flake_hit WHERE flake_num = ? ORDER BY at",
+            [num],
+            flake_hit_row,
+        )
+    }
+
+    fn set_run_domains(&self, run_id: &str, domains: &[String]) -> Result<()> {
+        self.c.execute("DELETE FROM run_domain WHERE run_id = ?", [run_id])?;
+        for d in domains {
+            self.c.execute("INSERT OR IGNORE INTO run_domain (run_id, domain) VALUES (?, ?)", [run_id, d])?;
+        }
+        Ok(())
+    }
+}
+
+impl Reader for SqliteTx<'_> {
+    fn meta(&self, key: &str) -> Result<Option<String>> {
+        self.one("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0))
+    }
+
+    fn meta_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        self.many("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key", [prefix], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+    }
+
+    fn actor(&self, id: &str) -> Result<Option<Actor>> {
+        self.one(&format!("SELECT {ACTOR_COLS} FROM actor WHERE id = ?"), [id], actor_row)
+    }
+
+    fn actor_by_gh(&self, login: &str) -> Result<Option<Actor>> {
+        self.one(&format!("SELECT {ACTOR_COLS} FROM actor WHERE gh_login = ? COLLATE NOCASE"), [login], actor_row)
+    }
+
+    fn actor_by_linear(&self, linear_id: &str) -> Result<Option<Actor>> {
+        self.one(&format!("SELECT {ACTOR_COLS} FROM actor WHERE linear_id = ?"), [linear_id], actor_row)
+    }
+
+    fn actors(&self) -> Result<Vec<Actor>> {
+        self.many(&format!("SELECT {ACTOR_COLS} FROM actor ORDER BY id"), [], actor_row)
+    }
+
+    fn work(&self, id: &str) -> Result<Option<Work>> {
+        self.one(&format!("SELECT {WORK_COLS} FROM work WHERE id = ?"), [id], work_row)
+    }
+
+    fn work_by_ext(&self, source: ExtSource, ext_ref: &str) -> Result<Option<Work>> {
+        self.one(
+            &format!("SELECT {WORK_COLS} FROM work WHERE ext_source = ? AND ext_ref = ?"),
+            params![source, ext_ref],
+            work_row,
+        )
+    }
+
+    fn works(&self, q: &WorkQuery) -> Result<Vec<Work>> {
+        let mut f = Filter::default();
+        let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
+        f.any_of("state", &states);
+        let horizons: Vec<&str> = q.horizons.iter().map(|h| h.as_str()).collect();
+        f.any_of("horizon", &horizons);
+        f.eq("repo", q.repo.as_deref());
+        f.eq("parent_id", q.parent_id.as_deref());
+        f.eq("accountable_id", q.accountable_id.as_deref());
+        if let Some(area) = &q.area {
+            f.raw("EXISTS (SELECT 1 FROM json_each(work.areas) WHERE value = ?)", [SqlValue::Text(area.clone())]);
+        }
+        let ids: Vec<&str> = q.ids.iter().map(String::as_str).collect();
+        f.any_of("id", &ids);
+        if let Some(t) = q.done_since {
+            f.raw("(state != 'done' OR state_since >= ?)", [SqlValue::Text(t.to_string())]);
+        }
+        let cols = if q.with_body { WORK_COLS.to_string() } else { WORK_COLS.replacen("body_md", "'' AS body_md", 1) };
+        let sql = format!("SELECT {cols} FROM work{} ORDER BY num{}", f.sql(), limit(q.limit));
+        self.many(&sql, params_from_iter(f.args), work_row)
+    }
+
+    fn max_work_num(&self) -> Result<i64> {
+        self.max_num("work")
+    }
+
+    fn deps(&self, work_id: &str) -> Result<Vec<String>> {
+        self.strings("SELECT blocked_by FROM work_dep WHERE work_id = ? ORDER BY blocked_by", work_id)
+    }
+
+    fn dependents(&self, work_id: &str) -> Result<Vec<String>> {
+        self.strings("SELECT work_id FROM work_dep WHERE blocked_by = ? ORDER BY work_id", work_id)
+    }
+
+    fn work_domains(&self, work_id: &str) -> Result<Vec<String>> {
+        self.strings("SELECT domain FROM work_domain WHERE work_id = ? ORDER BY domain", work_id)
+    }
+
+    fn proofs(&self, work_id: &str) -> Result<Vec<Proof>> {
+        self.many("SELECT n, text, evidence_id FROM proof WHERE work_id = ? ORDER BY n", [work_id], |r| {
+            Ok(Proof { n: r.get(0)?, text: r.get(1)?, evidence_id: r.get(2)? })
+        })
+    }
+
+    fn comments(&self, work_id: &str) -> Result<Vec<Comment>> {
+        self.many(
+            &format!(
+                "SELECT {COMMENT_COLS} FROM comment WHERE work_id = ? AND deleted_at IS NULL ORDER BY created_at, id"
+            ),
+            [work_id],
+            comment_row,
+        )
+    }
+
+    fn comment(&self, id: &str) -> Result<Option<Comment>> {
+        self.one(&format!("SELECT {COMMENT_COLS} FROM comment WHERE id = ?"), [id], comment_row)
+    }
+
+    fn thread_parents(&self) -> Result<Vec<String>> {
+        self.many("SELECT DISTINCT parent FROM gh_thread ORDER BY parent", [], |r| r.get(0))
+    }
+
+    fn pending_mirrors(&self) -> Result<Vec<Comment>> {
+        self.many(
+            &format!(
+                "SELECT {COMMENT_COLS} FROM comment WHERE mirror_state = 'pending' AND deleted_at IS NULL \
+                 ORDER BY created_at, id"
+            ),
+            [],
+            comment_row,
+        )
+    }
+
+    fn thread(&self, work_id: &str) -> Result<Vec<GhThread>> {
+        self.many(
+            &format!("SELECT {THREAD_COLS} FROM gh_thread WHERE work_id = ? ORDER BY created_at, id"),
+            [work_id],
+            thread_row,
+        )
+    }
+
+    fn session(&self, id: &str) -> Result<Option<Session>> {
+        self.one(&format!("SELECT {SESSION_COLS} FROM session WHERE id = ?"), [id], session_row)
+    }
+
+    fn sessions_since(&self, since: Ts) -> Result<Vec<Session>> {
+        self.many(
+            &format!(
+                "SELECT {SESSION_COLS} FROM session WHERE ended_at IS NULL OR last_seen_at >= ? \
+                 ORDER BY last_seen_at DESC, id"
+            ),
+            [since],
+            session_row,
+        )
+    }
+
+    fn live_sessions(&self) -> Result<Vec<Session>> {
+        self.many(
+            &format!("SELECT {SESSION_COLS} FROM session WHERE ended_at IS NULL ORDER BY last_seen_at DESC, id"),
+            [],
+            session_row,
+        )
+    }
+
+    fn run(&self, id: &str) -> Result<Option<Run>> {
+        self.one(&format!("SELECT {RUN_COLS} FROM run WHERE id = ?"), [id], run_row)
+    }
+
+    fn run_by_agent(&self, agent_id: &str) -> Result<Option<Run>> {
+        self.one(&format!("SELECT {RUN_COLS} FROM run WHERE agent_id = ?"), [agent_id], run_row)
+    }
+
+    fn runs(&self, q: &RunQuery) -> Result<Vec<Run>> {
+        let mut f = Filter::default();
+        f.eq("work_id", q.work_id.as_deref());
+        f.eq("session_id", q.session_id.as_deref());
+        f.eq("parent_run_id", q.parent_run_id.as_deref());
+        f.eq("kind", q.kind.map(|k| k.as_str()));
+        let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
+        f.any_of("exec_state", &states);
+        if let Some(t) = q.started_after {
+            f.raw("started_at >= ?", [SqlValue::Text(t.to_string())]);
+        }
+        if let Some(t) = q.seen_before {
+            f.raw("last_seen_at < ?", [SqlValue::Text(t.to_string())]);
+        }
+        if let Some(d) = &q.domain {
+            f.raw(
+                "EXISTS (SELECT 1 FROM run_domain d WHERE d.run_id = run.id AND d.domain = ?)",
+                [SqlValue::Text(d.clone())],
+            );
+        }
+        let sql = format!("SELECT {RUN_COLS} FROM run{} ORDER BY started_at, id{}", f.sql(), limit(q.limit));
+        self.many(&sql, params_from_iter(f.args), run_row)
+    }
+
+    fn decision(&self, id: &str) -> Result<Option<Decision>> {
+        self.one(&format!("SELECT {DECISION_COLS} FROM decision WHERE id = ?"), [id], decision_row)
+    }
+
+    fn decisions(&self, q: &DecisionQuery) -> Result<Vec<Decision>> {
+        let mut f = Filter::default();
+        let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
+        f.any_of("state", &states);
+        f.eq("work_id", q.work_id.as_deref());
+        f.eq("run_id", q.run_id.as_deref());
+        f.eq("gate_for", q.gate_for.map(|g| g.as_str()));
+        if q.gates_only {
+            f.raw("gate_for IS NOT NULL", []);
+        }
+        let kinds: Vec<&str> = q.kinds.iter().map(|k| k.as_str()).collect();
+        f.any_of("kind", &kinds);
+        let sql = format!("SELECT {DECISION_COLS} FROM decision{} ORDER BY num", f.sql());
+        self.many(&sql, params_from_iter(f.args), decision_row)
+    }
+
+    fn max_decision_num(&self) -> Result<i64> {
+        self.max_num("decision")
+    }
+
+    fn evidence(&self, work_id: &str) -> Result<Vec<Evidence>> {
+        self.many(
+            &format!("SELECT {EVIDENCE_COLS} FROM evidence WHERE work_id = ? AND superseded_by IS NULL ORDER BY created_at, id"),
+            [work_id],
+            evidence_row,
+        )
+    }
+
+    fn evidence_of_kind(&self, kind: EvidenceKind) -> Result<Vec<Evidence>> {
+        self.many(
+            &format!(
+                "SELECT {EVIDENCE_COLS} FROM evidence WHERE kind = ? AND superseded_by IS NULL ORDER BY created_at, id"
+            ),
+            [kind.as_str()],
+            evidence_row,
+        )
+    }
+
+    fn evidence_item(&self, id: &str) -> Result<Option<Evidence>> {
+        self.one(&format!("SELECT {EVIDENCE_COLS} FROM evidence WHERE id = ?"), [id], evidence_row)
+    }
+
+    fn pr(&self, url: &str) -> Result<Option<Pr>> {
+        self.one(&format!("SELECT {PR_SELECT} FROM pr WHERE url = ?"), [url], pr_row)
+    }
+
+    fn prs(&self, q: &PrQuery) -> Result<Vec<Pr>> {
+        let mut f = Filter::default();
+        let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
+        f.any_of("state", &states);
+        if let Some(w) = &q.work_id {
+            f.raw(
+                "(work_id = ? OR url IN (SELECT pr_url FROM pr_link WHERE work_id = ?))",
+                [SqlValue::Text(w.clone()), SqlValue::Text(w.clone())],
+            );
+        }
+        f.eq("author_id", q.author_id.as_deref());
+        f.eq("awaiting", q.awaiting.map(|a| a.as_str()));
+        f.eq("branch", q.branch.as_deref());
+        let sql = format!("SELECT {PR_SELECT} FROM pr{} ORDER BY repo, number", f.sql());
+        self.many(&sql, params_from_iter(f.args), pr_row)
+    }
+
+    fn prs_synced_at(&self) -> Result<Option<Ts>> {
+        Ok(self.c.query_row("SELECT MAX(synced_at) FROM pr", [], |r| r.get(0))?)
+    }
+
+    fn release(&self, id: &str) -> Result<Option<Release>> {
+        self.one(&format!("SELECT {RELEASE_COLS} FROM release WHERE id = ?"), [id], release_row)
+    }
+
+    fn releases(&self) -> Result<Vec<Release>> {
+        self.many(
+            &format!("SELECT {RELEASE_COLS} FROM release WHERE merged_into IS NULL ORDER BY num"),
+            [],
+            release_row,
+        )
+    }
+
+    fn max_release_num(&self) -> Result<i64> {
+        self.max_num("release")
+    }
+
+    fn mistake(&self, id: &str) -> Result<Option<Mistake>> {
+        self.one(&format!("SELECT {MISTAKE_COLS} FROM mistake WHERE id = ?"), [id], mistake_row)
+    }
+
+    fn mistakes(&self, q: &MistakeQuery) -> Result<Vec<Mistake>> {
+        let mut f = Filter::default();
+        let kinds: Vec<&str> = q.kinds.iter().map(|k| k.as_str()).collect();
+        f.any_of("kind", &kinds);
+        let provenances: Vec<&str> = q.provenances.iter().map(|p| p.as_str()).collect();
+        f.any_of("provenance", &provenances);
+        f.eq("repo", q.repo.as_deref());
+        f.eq("detected_by", q.detected_by.map(|d| d.as_str()));
+        if let Some(since) = q.since {
+            f.raw("at >= ?", [SqlValue::Text(since.to_string())]);
+        }
+        let sql = format!("SELECT {MISTAKE_COLS} FROM mistake{} ORDER BY at DESC, num DESC{}", f.sql(), limit(q.limit));
+        self.many(&sql, params_from_iter(f.args), mistake_row)
+    }
+
+    fn max_mistake_num(&self) -> Result<i64> {
+        self.max_num("mistake")
+    }
+
+    fn mistake_notes(&self, id: &str) -> Result<Vec<MistakeNote>> {
+        self.many(
+            "SELECT n, provenance, actor_id, at, text FROM mistake_note WHERE mistake_id = ? ORDER BY n",
+            [id],
+            mistake_note_row,
+        )
+    }
+
+    fn has_mistake_dedupe(&self, key: &str) -> Result<bool> {
+        Ok(self.c.query_row("SELECT count(*) FROM mistake WHERE dedupe = ?", [key], |r| r.get::<_, i64>(0))? > 0)
+    }
+
+    fn mistake_by_dedupe(&self, key: &str) -> Result<Option<Mistake>> {
+        self.one(&format!("SELECT {MISTAKE_COLS} FROM mistake WHERE dedupe = ?"), [key], mistake_row)
+    }
+
+    fn class_members(&self, class_id: &str) -> Result<Vec<Mistake>> {
+        self.many(
+            &format!("SELECT {MISTAKE_COLS} FROM mistake WHERE class_id = ? ORDER BY at DESC, num DESC"),
+            [class_id],
+            mistake_row,
+        )
+    }
+
+    fn mistake_class(&self, id: &str) -> Result<Option<MistakeClass>> {
+        self.one(&format!("SELECT {CLASS_COLS} FROM mistake_class WHERE id = ?"), [id], class_row)
+    }
+
+    fn mistake_class_by_rule(&self, rule: &str) -> Result<Option<MistakeClass>> {
+        self.one(&format!("SELECT {CLASS_COLS} FROM mistake_class WHERE rule = ?"), [rule], class_row)
+    }
+
+    fn mistake_classes(&self) -> Result<Vec<MistakeClass>> {
+        self.many(&format!("SELECT {CLASS_COLS} FROM mistake_class ORDER BY num"), [], class_row)
+    }
+
+    fn max_class_num(&self) -> Result<i64> {
+        self.max_num("mistake_class")
+    }
+
+    fn finding(&self, id: &str) -> Result<Option<Finding>> {
+        self.one(&format!("SELECT {FINDING_COLS} FROM finding WHERE id = ?"), [id], finding_row)
+    }
+
+    fn findings(&self, pr_url: Option<&str>) -> Result<Vec<Finding>> {
+        match pr_url {
+            Some(u) => self.many(
+                &format!("SELECT {FINDING_COLS} FROM finding WHERE pr_url = ? ORDER BY num"),
+                [u],
+                finding_row,
+            ),
+            None => self.many(&format!("SELECT {FINDING_COLS} FROM finding ORDER BY num"), [], finding_row),
+        }
+    }
+
+    fn max_finding_num(&self) -> Result<i64> {
+        self.max_num("finding")
+    }
+
+    fn flake(&self, id: &str) -> Result<Option<Flake>> {
+        let Some(num) = flake_num(id) else { return Ok(None) };
+        let mut f = self.one(
+            "SELECT num, repo, test, status, fix_ref, work_id, created_at, quarantine_ref FROM flake WHERE num = ?",
+            [num],
+            flake_row,
+        )?;
+        if let Some(f) = &mut f {
+            f.hits = self.flake_hits(num)?;
+        }
+        Ok(f)
+    }
+
+    fn flake_by_test(&self, repo: &str, test: &str) -> Result<Option<Flake>> {
+        let num: Option<i64> = self
+            .c
+            .query_row("SELECT num FROM flake WHERE repo = ? AND test = ?", [repo, test], |r| r.get(0))
+            .optional()?;
+        match num {
+            Some(n) => self.flake(&format!("FL-{n}")),
+            None => Ok(None),
+        }
+    }
+
+    fn flakes(&self) -> Result<Vec<Flake>> {
+        let mut out = self.many(
+            "SELECT num, repo, test, status, fix_ref, work_id, created_at, quarantine_ref FROM flake ORDER BY num",
+            [],
+            flake_row,
+        )?;
+        for f in &mut out {
+            f.hits = self.flake_hits(flake_num(&f.id).unwrap_or(0))?;
+        }
+        Ok(out)
+    }
+
+    fn lock(&self, domain: &str) -> Result<Option<Lock>> {
+        self.one(&format!("SELECT {LOCK_COLS} FROM lock WHERE domain = ?"), [domain], lock_row)
+    }
+
+    fn locks(&self) -> Result<Vec<Lock>> {
+        self.many(&format!("SELECT {LOCK_COLS} FROM lock ORDER BY domain"), [], lock_row)
+    }
+
+    fn latest_usage(&self, window: &str) -> Result<Option<UsageSample>> {
+        self.one(
+            "SELECT ts, window, pct, resets_at FROM usage_sample WHERE window = ? ORDER BY ts DESC LIMIT 1",
+            [window],
+            |r| Ok(UsageSample { ts: r.get(0)?, window: r.get(1)?, pct: r.get(2)?, resets_at: r.get(3)? }),
+        )
+    }
+
+    fn event(&self, seq: i64) -> Result<Option<Event>> {
+        self.one(&format!("SELECT {EVENT_COLS} FROM event WHERE seq = ?"), [seq], event_row)
+    }
+
+    fn events(&self, q: &EventQuery) -> Result<Vec<Event>> {
+        let mut f = Filter::default();
+        if let Some(s) = q.after_seq {
+            f.raw("seq > ?", [SqlValue::Integer(s)]);
+        }
+        if let Some(s) = q.before_seq {
+            f.raw("seq < ?", [SqlValue::Integer(s)]);
+        }
+        let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
+        f.any_of("type", &kinds);
+        f.eq("work_id", q.work_id.as_deref());
+        f.eq("run_id", q.run_id.as_deref());
+        f.eq("session_id", q.session_id.as_deref());
+        f.eq("decision_id", q.decision_id.as_deref());
+        f.eq("subject", q.subject.as_deref());
+        if q.no_run {
+            f.raw("run_id IS NULL", []);
+        }
+        if let Some(t) = q.since {
+            f.raw("ts >= ?", [SqlValue::Text(t.to_string())]);
+        }
+        if let Some(t) = q.until {
+            f.raw("ts < ?", [SqlValue::Text(t.to_string())]);
+        }
+        if let Some(s) = &q.inbox_for {
+            f.raw("notify = 1 AND delivered_at IS NULL AND to_session = ?", [SqlValue::Text(s.clone())]);
+        }
+        if q.undelivered {
+            f.raw("notify = 1 AND delivered_at IS NULL", []);
+        }
+        if let Some(s) = &q.to_session {
+            f.raw("notify = 1 AND to_session = ?", [SqlValue::Text(s.clone())]);
+        }
+        if let Some(t) = &q.text {
+            f.raw("instr(lower(json_extract(data, '$.text')), lower(?)) > 0", [SqlValue::Text(t.clone())]);
+        }
+        let replies: Vec<&str> = q.reply_to.iter().map(String::as_str).collect();
+        f.any_of("json_extract(data, '$.reply_to')", &replies);
+        let order = if q.newest_first { "DESC" } else { "ASC" };
+        let sql = format!("SELECT {EVENT_COLS} FROM event{} ORDER BY seq {order}{}", f.sql(), limit(q.limit));
+        self.many(&sql, params_from_iter(f.args), event_row)
+    }
+
+    fn issue(&self, reference: &str) -> Result<Option<GhIssue>> {
+        self.one(&format!("SELECT {ISSUE_COLS} FROM gh_issue WHERE ref = ?"), [reference], issue_row)
+    }
+
+    fn issues(&self, q: &IssueQuery) -> Result<Vec<GhIssue>> {
+        let mut f = Filter::default();
+        f.eq("work_id", q.work_id.as_deref());
+        f.eq("state", q.state.map(|s| s.as_str()));
+        let refs: Vec<&str> = q.refs.iter().map(String::as_str).collect();
+        f.any_of("ref", &refs);
+        let sql = format!("SELECT {ISSUE_COLS} FROM gh_issue{} ORDER BY updated_at DESC, ref", f.sql());
+        self.many(&sql, params_from_iter(f.args), issue_row)
+    }
+
+    fn issues_synced_at(&self) -> Result<Option<Ts>> {
+        Ok(self.c.query_row("SELECT MAX(synced_at) FROM gh_issue", [], |r| r.get(0))?)
+    }
+
+    fn deploy_by_url(&self, url: &str) -> Result<Option<Deploy>> {
+        self.one(&format!("SELECT {DEPLOY_COLS} FROM deploy WHERE url = ? LIMIT 1"), [url], deploy_row)
+    }
+
+    fn deploys(&self, repo: &str, sha: &str) -> Result<Vec<Deploy>> {
+        self.many(
+            &format!("SELECT {DEPLOY_COLS} FROM deploy WHERE repo = ? AND sha = ? ORDER BY created_at, id"),
+            [repo, sha],
+            deploy_row,
+        )
+    }
+
+    fn commit_tags(&self, repo: &str, sha: &str) -> Result<Option<CommitTags>> {
+        self.one("SELECT repo, sha, tags, checked_at FROM commit_tag WHERE repo = ? AND sha = ?", [repo, sha], |r| {
+            Ok(CommitTags { repo: r.get(0)?, sha: r.get(1)?, tags: from_json(r, 2)?, checked_at: r.get(3)? })
+        })
+    }
+
+    fn claim(&self, kind: ClaimKind, target: &str) -> Result<Option<Claim>> {
+        self.one(
+            "SELECT kind, target, session_id, how, claimed_at FROM claim WHERE kind = ? AND target = ?",
+            params![kind.as_str(), target],
+            claim_row,
+        )
+    }
+
+    fn claims(&self, session_id: Option<&str>) -> Result<Vec<Claim>> {
+        let mut f = Filter::default();
+        f.eq("session_id", session_id);
+        let sql = format!(
+            "SELECT kind, target, session_id, how, claimed_at FROM claim{} ORDER BY claimed_at, kind, target",
+            f.sql()
+        );
+        self.many(&sql, params_from_iter(f.args), claim_row)
+    }
+
+    fn issue_links(&self, work_id: Option<&str>) -> Result<Vec<IssueLink>> {
+        let mut f = Filter::default();
+        f.eq("work_id", work_id);
+        let sql =
+            format!("SELECT work_id, ref, linked_by, linked_at, written FROM issue_link{} ORDER BY linked_at", f.sql());
+        self.many(&sql, params_from_iter(f.args), issue_link_row)
+    }
+
+    fn area_claims(&self, session_id: Option<&str>) -> Result<Vec<AreaClaim>> {
+        let mut f = Filter::default();
+        f.eq("session_id", session_id);
+        let sql = format!("SELECT repo, glob, session_id, claimed_at FROM area_claim{} ORDER BY repo, glob", f.sql());
+        self.many(&sql, params_from_iter(f.args), |r| {
+            let glob: String = r.get(1)?;
+            Ok(AreaClaim {
+                repo: r.get(0)?,
+                glob: (!glob.is_empty()).then_some(glob),
+                session_id: r.get(2)?,
+                claimed_at: r.get(3)?,
+            })
+        })
+    }
+
+    fn hold(&self, id: &str) -> Result<Option<Hold>> {
+        let Some(num) = hold_num(id) else { return Ok(None) };
+        self.one(&format!("SELECT {HOLD_COLS} FROM hold WHERE num = ?"), [num], hold_row)
+    }
+
+    fn holds(&self, q: &HoldQuery) -> Result<Vec<Hold>> {
+        let mut f = Filter::default();
+        let kinds: Vec<&str> = q.kinds.iter().map(|k| k.as_str()).collect();
+        f.any_of("kind", &kinds);
+        f.eq("session_id", q.session_id.as_deref());
+        f.eq("repo", q.repo.as_deref());
+        if !q.released {
+            f.raw("released_at IS NULL", []);
+        }
+        let sql = format!("SELECT {HOLD_COLS} FROM hold{} ORDER BY num", f.sql());
+        self.many(&sql, params_from_iter(f.args), hold_row)
+    }
+
+    fn rules(&self, retired: bool) -> Result<Vec<Rule>> {
+        let filter = if retired { "" } else { " WHERE status != 'retired'" };
+        self.many(&format!("SELECT {RULE_COLS} FROM rule{filter} ORDER BY num"), [], rule_row)
+    }
+
+    fn mailbox(&self, name: &str) -> Result<Vec<i64>> {
+        self.many("SELECT seq FROM mailbox WHERE name = ? ORDER BY seq", [name], |r| r.get(0))
+    }
+
+    fn mailbox_names(&self) -> Result<Vec<(String, i64)>> {
+        self.many("SELECT name, count(*) FROM mailbox GROUP BY name ORDER BY name", [], |r| Ok((r.get(0)?, r.get(1)?)))
+    }
+
+    fn lock_waits(&self, domain: &str) -> Result<Vec<LockWait>> {
+        self.many(
+            &format!("SELECT {WAIT_COLS} FROM lock_wait WHERE domain = ? ORDER BY priority DESC, queued_at, pid"),
+            [domain],
+            wait_row,
+        )
+    }
+
+    fn run_cache(&self, key: &str) -> Result<Option<CachedRun>> {
+        self.one("SELECT key, tree, command, dir, ms, at FROM run_cache WHERE key = ?", [key], |r| {
+            Ok(CachedRun {
+                key: r.get(0)?,
+                tree: r.get(1)?,
+                command: r.get(2)?,
+                dir: r.get(3)?,
+                ms: r.get(4)?,
+                at: r.get(5)?,
+            })
+        })
+    }
+
+    fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>> {
+        let rows = self.many(
+            "SELECT e.work_id, e.ts FROM event e JOIN (SELECT max(seq) AS s FROM event WHERE work_id IS NOT NULL \
+             GROUP BY work_id) m ON e.seq = m.s",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Ts>(1)?)),
+        )?;
+        Ok(rows.into_iter().collect())
+    }
+
+    fn work_acted(&self) -> Result<std::collections::BTreeMap<String, (i64, Ts)>> {
+        let rows = self.many(
+            "SELECT e.work_id, e.seq, e.ts FROM event e JOIN (SELECT max(seq) AS s FROM event \
+             WHERE work_id IS NOT NULL AND source NOT IN ('sync', 'import') AND type NOT IN ('run.usage', \
+             'work.state_changed', 'work.stage_changed', 'claim.set', 'claim.released', 'hold.set', \
+             'hold.released') GROUP BY work_id) m \
+             ON e.seq = m.s",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, Ts>(2)?))),
+        )?;
+        Ok(rows.into_iter().collect())
+    }
+
+    fn feed_row(&self, id: &str) -> Result<Option<FeedRow>> {
+        self.one(&format!("SELECT {FEED_COLS} FROM feed WHERE id = ?"), [id], feed_row)
+    }
+
+    fn feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>> {
+        let mut f = Filter::default();
+        if let Some((at, id)) = &q.before {
+            let at = SqlValue::Text(at.to_string());
+            f.raw("(at < ? OR (at = ? AND id < ?))", [at.clone(), at, SqlValue::Text(id.clone())]);
+        }
+        if let Some(t) = q.since {
+            f.raw("at >= ?", [SqlValue::Text(t.to_string())]);
+        }
+        if let Some(s) = q.changed_after {
+            f.raw("upd_seq > ?", [SqlValue::Integer(s)]);
+        }
+        let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
+        f.any_of("kind", &kinds);
+        if let Some(w) = &q.work_id {
+            f.raw("id IN (SELECT feed_id FROM feed_work WHERE work_id = ?)", [SqlValue::Text(w.clone())]);
+        }
+        f.eq("repo", q.repo.as_deref());
+        f.eq("branch", q.branch.as_deref());
+        f.eq("person", q.person.as_deref());
+        f.eq("session_id", q.session_id.as_deref());
+        let sql = format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit));
+        self.many(&sql, params_from_iter(f.args), feed_row)
+    }
+
+    fn has_dedupe(&self, key: &str) -> Result<bool> {
+        Ok(self.one("SELECT 1 FROM event WHERE dedupe = ?", [key], |_| Ok(()))?.is_some())
+    }
+
+    fn last_seq(&self) -> Result<i64> {
+        Ok(self.c.query_row("SELECT COALESCE(MAX(seq), 0) FROM event", [], |r| r.get(0))?)
+    }
+}
+
+impl Tx for SqliteTx<'_> {
+    fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    fn delete_meta(&mut self, key: &str) -> Result<()> {
+        self.c.execute("DELETE FROM meta WHERE key = ?", [key])?;
+        Ok(())
+    }
+
+    fn insert_event(&mut self, ev: &NewEvent, id: &str, ts: Ts) -> Result<Option<Event>> {
+        let n = self.c.execute(
+            "INSERT INTO event (id, ts, type, actor_id, session_id, run_id, work_id, decision_id, subject, outcome, \
+             data, source, notify, to_session, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (dedupe) DO NOTHING",
+            params![
+                id,
+                ts,
+                ev.kind,
+                ev.actor_id,
+                ev.session_id,
+                ev.run_id,
+                ev.work_id,
+                ev.decision_id,
+                ev.subject,
+                ev.outcome,
+                json_text(&ev.data),
+                ev.source,
+                ev.notify,
+                ev.to_session,
+                ev.dedupe
+            ],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        self.event(self.c.last_insert_rowid())
+    }
+
+    fn set_delivered(&mut self, seqs: &[i64], session_id: &str, at: Ts) -> Result<Vec<i64>> {
+        let mut done = Vec::new();
+        for &seq in seqs {
+            let n = self.c.execute(
+                "UPDATE event SET delivered_at = ? WHERE seq = ? AND notify = 1 AND to_session = ? \
+                 AND delivered_at IS NULL",
+                params![at, seq, session_id],
+            )?;
+            if n > 0 {
+                done.push(seq);
+            }
+        }
+        Ok(done)
+    }
+
+    fn set_inbox_target(&mut self, seq: i64, session_id: &str) -> Result<()> {
+        self.c.execute("UPDATE event SET to_session = ? WHERE seq = ? AND notify = 1", params![session_id, seq])?;
+        Ok(())
+    }
+
+    fn merge_actor(&mut self, from: &str, into: &str) -> Result<()> {
+        self.c.execute("UPDATE pr SET author_id = ?2 WHERE author_id = ?1", params![from, into])?;
+        self.c.execute("UPDATE work SET accountable_id = ?2 WHERE accountable_id = ?1", params![from, into])?;
+        self.c.execute("DELETE FROM actor WHERE id = ?", [from])?;
+        Ok(())
+    }
+
+    fn upsert_actor(&mut self, a: &Actor) -> Result<()> {
+        self.c.execute(
+            &format!(
+                "INSERT INTO actor ({ACTOR_COLS}) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
+                 kind = excluded.kind, name = excluded.name, gh_login = excluded.gh_login, \
+                 linear_id = excluded.linear_id, is_self = excluded.is_self"
+            ),
+            params![a.id, a.kind, a.name, a.gh_login, a.linear_id, a.is_self],
+        )?;
+        Ok(())
+    }
+
+    fn insert_work(&mut self, w: &Work, num: i64) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO work (id, num, title, body_md, type, repo, areas, priority, risk, parent_id, accountable_id, \
+             created_by, created_at, ext_source, ext_ref, state, state_since, overridden, block_note, blocked, \
+             blocked_reasons, exec_summary, released_in, horizon, plan_rank, stage, stage_since, stage_cause) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                w.id,
+                num,
+                w.title,
+                w.body_md,
+                w.kind,
+                w.repo,
+                json_text(&w.areas),
+                w.priority,
+                w.risk,
+                w.parent_id,
+                w.accountable_id,
+                w.created_by,
+                w.created_at,
+                w.ext_source,
+                w.ext_ref,
+                w.state,
+                w.state_since,
+                w.overridden,
+                w.block_note,
+                w.blocked,
+                json_text(&w.blocked_reasons),
+                json_text(&w.exec_summary),
+                w.released_in,
+                w.horizon,
+                w.plan_rank,
+                w.stage,
+                w.stage_since,
+                w.stage_cause.as_ref().map(json_text)
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn update_work(&mut self, w: &Work) -> Result<()> {
+        self.c.execute(
+            "UPDATE work SET title = ?, body_md = ?, type = ?, repo = ?, areas = ?, priority = ?, risk = ?, \
+             parent_id = ?, accountable_id = ?, ext_source = ?, ext_ref = ?, state = ?, state_since = ?, \
+             overridden = ?, block_note = ?, blocked = ?, blocked_reasons = ?, exec_summary = ?, released_in = ?, \
+             horizon = ?, plan_rank = ?, stage = ?, stage_since = ?, stage_cause = ? WHERE id = ?",
+            params![
+                w.title,
+                w.body_md,
+                w.kind,
+                w.repo,
+                json_text(&w.areas),
+                w.priority,
+                w.risk,
+                w.parent_id,
+                w.accountable_id,
+                w.ext_source,
+                w.ext_ref,
+                w.state,
+                w.state_since,
+                w.overridden,
+                w.block_note,
+                w.blocked,
+                json_text(&w.blocked_reasons),
+                json_text(&w.exec_summary),
+                w.released_in,
+                w.horizon,
+                w.plan_rank,
+                w.stage,
+                w.stage_since,
+                w.stage_cause.as_ref().map(json_text),
+                w.id
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn set_deps(&mut self, work_id: &str, blocked_by: &[String]) -> Result<()> {
+        self.c.execute("DELETE FROM work_dep WHERE work_id = ?", [work_id])?;
+        for b in blocked_by {
+            self.c.execute("INSERT OR IGNORE INTO work_dep (work_id, blocked_by) VALUES (?, ?)", [work_id, b])?;
+        }
+        Ok(())
+    }
+
+    fn set_work_domains(&mut self, work_id: &str, domains: &[String]) -> Result<()> {
+        self.c.execute("DELETE FROM work_domain WHERE work_id = ?", [work_id])?;
+        for d in domains {
+            self.c.execute("INSERT OR IGNORE INTO work_domain (work_id, domain) VALUES (?, ?)", [work_id, d])?;
+        }
+        Ok(())
+    }
+
+    fn add_proof(&mut self, work_id: &str, text: &str) -> Result<u32> {
+        let n: u32 =
+            self.c.query_row("SELECT COALESCE(MAX(n), 0) + 1 FROM proof WHERE work_id = ?", [work_id], |r| r.get(0))?;
+        self.c.execute("INSERT INTO proof (work_id, n, text) VALUES (?, ?, ?)", params![work_id, n, text])?;
+        Ok(n)
+    }
+
+    fn set_proof_evidence(&mut self, work_id: &str, n: u32, evidence_id: Option<&str>) -> Result<()> {
+        self.c.execute(
+            "UPDATE proof SET evidence_id = ? WHERE work_id = ? AND n = ?",
+            params![evidence_id, work_id, n],
+        )?;
+        Ok(())
+    }
+
+    fn insert_comment(&mut self, c: &Comment) -> Result<()> {
+        write_comment(self.c, "INSERT", c)?;
+        Ok(())
+    }
+
+    fn update_comment(&mut self, c: &Comment) -> Result<()> {
+        write_comment(self.c, "INSERT OR REPLACE", c)?;
+        Ok(())
+    }
+
+    fn upsert_thread(&mut self, t: &GhThread) -> Result<()> {
+        self.c.execute(
+            &format!(
+                "INSERT INTO gh_thread ({THREAD_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (id) DO UPDATE SET work_id = excluded.work_id, parent = excluded.parent, \
+                 kind = excluded.kind, author = excluded.author, body_md = excluded.body_md, state = excluded.state, \
+                 path = excluded.path, line = excluded.line, url = excluded.url, created_at = excluded.created_at, \
+                 updated_at = excluded.updated_at, synced_at = excluded.synced_at"
+            ),
+            params![
+                t.id,
+                t.work_id,
+                t.parent,
+                t.kind.as_str(),
+                t.author,
+                t.body_md,
+                t.state,
+                t.path,
+                t.line,
+                t.url,
+                t.created_at,
+                t.updated_at,
+                t.synced_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn upsert_session(&mut self, s: &Session) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO session (id, cwd, started_at, last_seen_at, ended_at, end_reason, is_orchestrator, name) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
+                 cwd = excluded.cwd, last_seen_at = excluded.last_seen_at, ended_at = excluded.ended_at, \
+                 end_reason = excluded.end_reason, is_orchestrator = excluded.is_orchestrator, \
+                 name = COALESCE(excluded.name, session.name)",
+            params![s.id, s.cwd, s.started_at, s.last_seen_at, s.ended_at, s.end_reason, s.is_orchestrator, s.name],
+        )?;
+        Ok(())
+    }
+
+    fn touch_session(&mut self, id: &str, at: Ts) -> Result<()> {
+        self.c.execute("UPDATE session SET last_seen_at = MAX(last_seen_at, ?) WHERE id = ?", params![at, id])?;
+        Ok(())
+    }
+
+    fn set_orchestrator(&mut self, id: &str) -> Result<()> {
+        self.c.execute("UPDATE session SET is_orchestrator = (id = ?)", [id])?;
+        Ok(())
+    }
+
+    fn insert_run(&mut self, r: &Run) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO run (id, work_id, parent_run_id, resumes_run_id, session_id, agent_id, actor_id, kind, model, \
+             cc_version, cwd, branch, transcript_path, started_at, last_seen_at, exec_state, ended_at, end_reason, \
+             summary, resumed_by, tokens_in, tokens_out, cache_read, cache_write, tokens_exact) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                r.id,
+                r.work_id,
+                r.parent_run_id,
+                r.resumes_run_id,
+                r.session_id,
+                r.agent_id,
+                r.actor_id,
+                r.kind,
+                r.model,
+                r.cc_version,
+                r.cwd,
+                r.branch,
+                r.transcript_path,
+                r.started_at,
+                r.last_seen_at,
+                r.exec_state,
+                r.ended_at,
+                r.end_reason,
+                r.summary,
+                r.resumed_by,
+                r.tokens_in,
+                r.tokens_out,
+                r.cache_read,
+                r.cache_write,
+                r.tokens_exact
+            ],
+        )?;
+        self.set_run_domains(&r.id, &r.domains)
+    }
+
+    fn update_run(&mut self, r: &Run) -> Result<()> {
+        self.c.execute(
+            "UPDATE run SET work_id = ?, parent_run_id = ?, session_id = ?, agent_id = ?, actor_id = ?, kind = ?, model = ?, \
+             cc_version = ?, cwd = ?, branch = ?, transcript_path = ?, exec_state = ?, ended_at = ?, end_reason = ?, \
+             summary = ?, resumed_by = ?, tokens_in = ?, tokens_out = ?, cache_read = ?, cache_write = ?, \
+             tokens_exact = ? WHERE id = ?",
+            params![
+                r.work_id,
+                r.parent_run_id,
+                r.session_id,
+                r.agent_id,
+                r.actor_id,
+                r.kind,
+                r.model,
+                r.cc_version,
+                r.cwd,
+                r.branch,
+                r.transcript_path,
+                r.exec_state,
+                r.ended_at,
+                r.end_reason,
+                r.summary,
+                r.resumed_by,
+                r.tokens_in,
+                r.tokens_out,
+                r.cache_read,
+                r.cache_write,
+                r.tokens_exact,
+                r.id
+            ],
+        )?;
+        self.set_run_domains(&r.id, &r.domains)
+    }
+
+    fn touch_run(&mut self, id: &str, at: Ts) -> Result<()> {
+        self.c.execute("UPDATE run SET last_seen_at = MAX(last_seen_at, ?) WHERE id = ?", params![at, id])?;
+        Ok(())
+    }
+
+    fn insert_decision(&mut self, d: &Decision, num: i64) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO decision (id, num, kind, what, ask, unblocks, options, gate_for, work_id, run_id, \
+             asked_by_session, asked_by, opened_at, state, answer, answered_by, answered_at, closed_at, stage, \
+             reviewed_head) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                d.id,
+                num,
+                d.kind,
+                d.what,
+                d.ask,
+                d.unblocks,
+                json_text(&d.options),
+                d.gate_for,
+                d.work_id,
+                d.run_id,
+                d.asked_by_session,
+                d.asked_by,
+                d.opened_at,
+                d.state,
+                d.answer,
+                d.answered_by,
+                d.answered_at,
+                d.closed_at,
+                d.stage,
+                d.reviewed_head
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn update_decision(&mut self, d: &Decision) -> Result<()> {
+        self.c.execute(
+            "UPDATE decision SET state = ?, answer = ?, answered_by = ?, answered_grant = ?, answered_at = ?, \
+             closed_at = ?, stage = ?, reviewed_head = ?, answer_from = ? WHERE id = ?",
+            params![
+                d.state,
+                d.answer,
+                d.answered_by,
+                d.answered_grant,
+                d.answered_at,
+                d.closed_at,
+                d.stage,
+                d.reviewed_head,
+                d.answer_from.as_ref().map(json_text),
+                d.id
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn insert_evidence(&mut self, e: &Evidence) -> Result<()> {
+        self.c.execute(
+            &format!("INSERT INTO evidence ({EVIDENCE_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![
+                e.id,
+                e.work_id,
+                e.run_id,
+                e.proof_n,
+                e.kind,
+                e.revision,
+                e.reference,
+                e.body_md,
+                e.ok,
+                e.created_by,
+                e.created_at,
+                json_text(&e.flags)
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn upsert_pr(&mut self, p: &Pr) -> Result<()> {
+        self.c.execute(
+            &format!(
+                "INSERT INTO pr ({PR_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (url) DO UPDATE SET author_id = excluded.author_id, branch = excluded.branch, \
+                 work_id = excluded.work_id, title = excluded.title, state = excluded.state, review = excluded.review, \
+                 awaiting = excluded.awaiting, review_rounds = excluded.review_rounds, ci = excluded.ci, \
+                 checks = excluded.checks, head_sha = excluded.head_sha, merge_sha = excluded.merge_sha, \
+                 opened_at = excluded.opened_at, merged_at = excluded.merged_at, synced_at = excluded.synced_at, \
+                 base = excluded.base, detail = excluded.detail"
+            ),
+            params![
+                p.url,
+                p.repo,
+                p.number,
+                p.author_id,
+                p.branch,
+                p.work_id,
+                p.title,
+                p.state,
+                p.review,
+                p.awaiting,
+                p.review_rounds,
+                p.ci,
+                json_text(&p.checks),
+                p.head_sha,
+                p.merge_sha,
+                p.opened_at,
+                p.merged_at,
+                p.synced_at,
+                p.base,
+                json_text(&p.detail)
+            ],
+        )?;
+        self.c.execute("DELETE FROM pr_link WHERE pr_url = ?", [&p.url])?;
+        for w in p.work_id.iter().chain(&p.also_work) {
+            self.c.execute("INSERT OR IGNORE INTO pr_link (pr_url, work_id) VALUES (?, ?)", params![p.url, w])?;
+        }
+        Ok(())
+    }
+
+    fn insert_release(&mut self, r: &Release, num: i64) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO release (id, num, tags, recorded_at, verified_at, rollback) VALUES (?, ?, ?, ?, ?, ?)",
+            params![r.id, num, json_text(&r.tags), r.recorded_at, r.verified_at, json_text(&r.rollback)],
+        )?;
+        for w in &r.work_ids {
+            self.c.execute("INSERT OR IGNORE INTO release_work (release_id, work_id) VALUES (?, ?)", [&r.id, w])?;
+        }
+        Ok(())
+    }
+
+    fn update_release(&mut self, r: &Release) -> Result<()> {
+        self.c.execute(
+            "UPDATE release SET tags = ?, verified_at = ?, merged_into = ? WHERE id = ?",
+            params![json_text(&r.tags), r.verified_at, r.merged_into, r.id],
+        )?;
+        for w in &r.work_ids {
+            self.c.execute("INSERT OR IGNORE INTO release_work (release_id, work_id) VALUES (?, ?)", [&r.id, w])?;
+        }
+        Ok(())
+    }
+
+    fn insert_mistake(&mut self, m: &Mistake, num: i64, dedupe: Option<&str>) -> Result<()> {
+        self.c.execute(
+            &format!(
+                "INSERT INTO mistake ({MISTAKE_COLS}, num, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            ),
+            params![
+                m.id,
+                m.kind,
+                m.provenance,
+                m.signal,
+                m.at,
+                m.recorded_at,
+                m.recorded_by,
+                m.session_id,
+                m.run_id,
+                m.agent_id,
+                m.work_id,
+                m.repo,
+                m.cwd,
+                m.git_head,
+                m.git_branch,
+                m.tool,
+                m.tool_input,
+                m.exit_code,
+                m.is_error,
+                m.error_text,
+                json_text(&m.loaded),
+                m.context_tokens,
+                m.transcript_path,
+                m.transcript_ref,
+                m.detected_by,
+                m.fix_ref,
+                m.impact_ref,
+                m.outcome,
+                m.class_id,
+                m.caused_by,
+                json_text(&m.files),
+                m.leak,
+                m.should_catch_at,
+                num,
+                dedupe
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn update_mistake(&mut self, m: &Mistake) -> Result<()> {
+        self.c.execute(
+            "UPDATE mistake SET kind = ?, detected_by = ?, fix_ref = ?, impact_ref = ?, outcome = ?, class_id = ?, \
+             caused_by = ?, files = ?, leak = ?, should_catch_at = ? WHERE id = ?",
+            params![
+                m.kind,
+                m.detected_by,
+                m.fix_ref,
+                m.impact_ref,
+                m.outcome,
+                m.class_id,
+                m.caused_by,
+                json_text(&m.files),
+                m.leak,
+                m.should_catch_at,
+                m.id
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn put_mistake_class(&mut self, c: &MistakeClass) -> Result<()> {
+        let num: i64 = c.id.strip_prefix("MC-").and_then(|n| n.parse().ok()).unwrap_or(0);
+        self.c.execute(
+            &format!(
+                "INSERT INTO mistake_class ({CLASS_COLS}, num) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (id) DO UPDATE SET title = excluded.title, kind = excluded.kind, repo = excluded.repo, \
+                 scope = excluded.scope, rule = excluded.rule, level = excluded.level, \
+                 min_level = excluded.min_level, enforcement_ref = excluded.enforcement_ref, \
+                 proven_by = excluded.proven_by, status = excluded.status, work_id = excluded.work_id, \
+                 updated_at = excluded.updated_at, enforced_at = excluded.enforced_at"
+            ),
+            params![
+                c.id,
+                c.title,
+                c.kind,
+                c.repo,
+                c.scope,
+                c.rule,
+                c.level,
+                c.min_level,
+                c.enforcement_ref,
+                c.proven_by,
+                c.status,
+                c.work_id,
+                c.created_by,
+                c.created_at,
+                c.updated_at,
+                c.enforced_at,
+                num
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn put_finding(&mut self, f: &Finding) -> Result<()> {
+        let num: i64 = f.id.strip_prefix("F-").and_then(|n| n.parse().ok()).unwrap_or(0);
+        self.c.execute(
+            &format!(
+                "INSERT INTO finding ({FINDING_COLS}, num) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+                 ?, ?) \
+                 ON CONFLICT (id) DO UPDATE SET severity = excluded.severity, outcome = excluded.outcome, \
+                 rerun_ref = excluded.rerun_ref, rerun_exit = excluded.rerun_exit, mistake_id = excluded.mistake_id, \
+                 resolved_at = excluded.resolved_at"
+            ),
+            params![
+                f.id,
+                f.pr_url,
+                f.head,
+                f.severity,
+                f.asked,
+                f.title,
+                f.repro,
+                json_text(&f.files),
+                f.reviewer,
+                f.run_id,
+                f.outcome,
+                f.rerun_ref,
+                f.rerun_exit,
+                f.mistake_id,
+                f.created_by,
+                f.created_at,
+                f.resolved_at,
+                f.bug_class,
+                f.link,
+                f.tokens,
+                num
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn put_flake(&mut self, f: &Flake) -> Result<Flake> {
+        match flake_num(&f.id) {
+            Some(num) => {
+                self.c.execute(
+                    "UPDATE flake SET status = ?, fix_ref = ?, work_id = ?, quarantine_ref = ? WHERE num = ?",
+                    params![f.status, f.fix_ref, f.work_id, f.quarantine_ref, num],
+                )?;
+            }
+            None => {
+                self.c.execute(
+                    "INSERT INTO flake (repo, test, status, fix_ref, work_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    params![f.repo, f.test, f.status, f.fix_ref, f.work_id, f.created_at],
+                )?;
+            }
+        }
+        self.flake_by_test(&f.repo, &f.test)?.ok_or_else(|| Error::internal("flake not stored"))
+    }
+
+    fn add_flake_hit(&mut self, flake_id: &str, h: &FlakeHit) -> Result<bool> {
+        let num = flake_num(flake_id).ok_or_else(|| Error::internal("not a flake id"))?;
+        let n = self.c.execute(
+            "INSERT OR IGNORE INTO flake_hit (flake_num, run_ref, sha, at, provenance, recorded_by) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+            params![num, h.run_ref, h.sha, h.at, h.provenance, h.recorded_by],
+        )?;
+        Ok(n > 0)
+    }
+
+    fn add_mistake_note(&mut self, id: &str, note: &MistakeNote) -> Result<u32> {
+        let n: u32 =
+            self.c.query_row("SELECT COALESCE(MAX(n), 0) + 1 FROM mistake_note WHERE mistake_id = ?", [id], |r| {
+                r.get(0)
+            })?;
+        self.c.execute(
+            "INSERT INTO mistake_note (mistake_id, n, provenance, actor_id, at, text) VALUES (?, ?, ?, ?, ?, ?)",
+            params![id, n, note.provenance, note.actor_id, note.at, note.text],
+        )?;
+        Ok(n)
+    }
+
+    fn put_lock(&mut self, l: &Lock) -> Result<()> {
+        self.c.execute(
+            &format!(
+                "INSERT INTO lock ({LOCK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (domain) DO UPDATE SET \
+                 run_id = excluded.run_id, pid = excluded.pid, child_pid = excluded.child_pid, host = excluded.host, \
+                 command = excluded.command, \
+                 acquired_at = excluded.acquired_at, lease_until = excluded.lease_until, pr = excluded.pr"
+            ),
+            params![l.domain, l.run_id, l.pid, l.child_pid, l.host, l.command, l.acquired_at, l.lease_until, l.pr],
+        )?;
+        Ok(())
+    }
+
+    fn delete_lock(&mut self, domain: &str, pid: i64, host: &str) -> Result<bool> {
+        Ok(self.c.execute("DELETE FROM lock WHERE domain = ? AND pid = ? AND host = ?", params![domain, pid, host])?
+            > 0)
+    }
+
+    fn insert_usage(&mut self, s: &UsageSample) -> Result<()> {
+        self.c.execute(
+            "INSERT OR REPLACE INTO usage_sample (ts, window, pct, resets_at) VALUES (?, ?, ?, ?)",
+            params![s.ts, s.window, s.pct, s.resets_at],
+        )?;
+        Ok(())
+    }
+
+    fn upsert_issue(&mut self, i: &GhIssue) -> Result<()> {
+        self.c.execute(
+            &format!(
+                "INSERT INTO gh_issue ({ISSUE_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (ref) DO UPDATE \
+                 SET url = excluded.url, title = excluded.title, state = excluded.state, author = excluded.author, \
+                 assignees = excluded.assignees, labels = excluded.labels, work_id = excluded.work_id, \
+                 updated_at = excluded.updated_at, synced_at = excluded.synced_at"
+            ),
+            params![
+                i.reference,
+                i.url,
+                i.repo,
+                i.number,
+                i.title,
+                i.state.as_str(),
+                i.author,
+                json_text(&i.assignees),
+                json_text(&i.labels),
+                i.work_id,
+                i.updated_at,
+                i.synced_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn upsert_deploy(&mut self, d: &Deploy) -> Result<()> {
+        self.c.execute(
+            &format!(
+                "INSERT INTO deploy ({DEPLOY_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE \
+                 SET workflow = excluded.workflow, event = excluded.event, branch = excluded.branch, status = excluded.status, \
+                 conclusion = excluded.conclusion, url = excluded.url, created_at = excluded.created_at, \
+                 updated_at = excluded.updated_at, synced_at = excluded.synced_at"
+            ),
+            params![
+                d.id,
+                d.repo,
+                d.sha,
+                d.workflow,
+                d.event,
+                d.branch,
+                d.status,
+                d.conclusion,
+                d.url,
+                d.created_at,
+                d.updated_at,
+                d.synced_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn put_commit_tags(&mut self, t: &CommitTags) -> Result<()> {
+        self.c.execute(
+            "INSERT OR REPLACE INTO commit_tag (repo, sha, tags, checked_at) VALUES (?, ?, ?, ?)",
+            params![t.repo, t.sha, json_text(&t.tags), t.checked_at],
+        )?;
+        Ok(())
+    }
+
+    fn put_claim(&mut self, c: &Claim) -> Result<()> {
+        self.c.execute(
+            "INSERT OR REPLACE INTO claim (kind, target, session_id, how, claimed_at) VALUES (?, ?, ?, ?, ?)",
+            params![c.kind.as_str(), c.target, c.session_id, c.how.as_str(), c.claimed_at],
+        )?;
+        Ok(())
+    }
+
+    fn delete_claim(&mut self, kind: ClaimKind, target: &str) -> Result<bool> {
+        Ok(self.c.execute("DELETE FROM claim WHERE kind = ? AND target = ?", params![kind.as_str(), target])? > 0)
+    }
+
+    fn put_area_claim(&mut self, c: &AreaClaim) -> Result<()> {
+        self.c.execute(
+            "INSERT OR REPLACE INTO area_claim (repo, glob, session_id, claimed_at) VALUES (?, ?, ?, ?)",
+            params![c.repo, c.glob.as_deref().unwrap_or(""), c.session_id, c.claimed_at],
+        )?;
+        Ok(())
+    }
+
+    fn insert_hold(&mut self, h: &Hold) -> Result<Hold> {
+        self.c.execute(
+            "INSERT INTO hold (kind, repo, value, label, session_id, run_id, work_id, branch, host, held_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![h.kind, h.repo, h.value, h.label, h.session_id, h.run_id, h.work_id, h.branch, h.host, h.held_at],
+        )?;
+        Ok(Hold { id: format!("H-{}", self.c.last_insert_rowid()), ..h.clone() })
+    }
+
+    fn release_hold(&mut self, id: &str, at: Ts, why: &str) -> Result<bool> {
+        let Some(num) = hold_num(id) else { return Ok(false) };
+        let n = self.c.execute(
+            "UPDATE hold SET released_at = ?, released_why = ? WHERE num = ? AND released_at IS NULL",
+            params![at, why, num],
+        )?;
+        Ok(n > 0)
+    }
+
+    fn delete_area_claim(&mut self, repo: &str, glob: Option<&str>) -> Result<bool> {
+        Ok(self.c.execute("DELETE FROM area_claim WHERE repo = ? AND glob = ?", params![repo, glob.unwrap_or("")])? > 0)
+    }
+
+    fn put_issue_link(&mut self, l: &IssueLink) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO issue_link (work_id, ref, linked_by, linked_at, written) VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT (work_id, ref) DO UPDATE SET written = excluded.written",
+            params![l.work_id, l.reference, l.linked_by, l.linked_at, l.written],
+        )?;
+        Ok(())
+    }
+
+    fn delete_issue_link(&mut self, work_id: &str, reference: &str) -> Result<bool> {
+        Ok(self.c.execute("DELETE FROM issue_link WHERE work_id = ? AND ref = ?", params![work_id, reference])? > 0)
+    }
+
+    fn put_rule(&mut self, r: &Rule) -> Result<Rule> {
+        let words = serde_json::to_string(&r.when_words)?;
+        let num = r.id.strip_prefix("R-").and_then(|n| n.parse::<i64>().ok());
+        self.c.execute(
+            "INSERT INTO rule (num, status, scope, text, source, when_words, answer, gate, added_by, added_session, \
+             added_at, confirmed_by, confirmed_at, retired_at, retired_why) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+             ?, ?, ?) ON CONFLICT (num) DO UPDATE SET status = excluded.status, scope = excluded.scope, \
+             text = excluded.text, when_words = excluded.when_words, answer = excluded.answer, gate = excluded.gate, \
+             confirmed_by = excluded.confirmed_by, confirmed_at = excluded.confirmed_at, \
+             retired_at = excluded.retired_at, retired_why = excluded.retired_why",
+            params![
+                num, r.status, r.scope, r.text, r.source, words, r.answer, r.gate, r.added_by, r.added_session,
+                r.added_at, r.confirmed_by, r.confirmed_at, r.retired_at, r.retired_why
+            ],
+        )?;
+        let num = num.unwrap_or_else(|| self.c.last_insert_rowid());
+        Ok(Rule { id: format!("R-{num}"), ..r.clone() })
+    }
+
+    fn hold_mail(&mut self, seq: i64, name: &str, at: Ts) -> Result<()> {
+        self.c
+            .execute("INSERT OR IGNORE INTO mailbox (seq, name, held_at) VALUES (?, ?, ?)", params![seq, name, at])?;
+        Ok(())
+    }
+
+    fn take_mail(&mut self, name: &str) -> Result<Vec<i64>> {
+        let seqs = self.many("SELECT seq FROM mailbox WHERE name = ? ORDER BY seq", [name], |r| r.get(0))?;
+        self.c.execute("DELETE FROM mailbox WHERE name = ?", [name])?;
+        Ok(seqs)
+    }
+
+    fn put_lock_wait(&mut self, w: &LockWait) -> Result<()> {
+        self.c.execute(
+            &format!(
+                "INSERT INTO lock_wait ({WAIT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (domain, pid, host) \
+                 DO UPDATE SET seen_at = excluded.seen_at, priority = excluded.priority"
+            ),
+            params![w.domain, w.pid, w.host, w.run_id, w.session_id, w.priority, w.command, w.queued_at, w.seen_at],
+        )?;
+        Ok(())
+    }
+
+    fn delete_lock_wait(&mut self, domain: &str, pid: i64, host: &str) -> Result<()> {
+        self.c
+            .execute("DELETE FROM lock_wait WHERE domain = ? AND pid = ? AND host = ?", params![domain, pid, host])?;
+        Ok(())
+    }
+
+    fn put_run_cache(&mut self, c: &CachedRun) -> Result<()> {
+        self.c.execute(
+            "INSERT OR REPLACE INTO run_cache (key, tree, command, dir, ms, at) VALUES (?, ?, ?, ?, ?, ?)",
+            params![c.key, c.tree, c.command, c.dir, c.ms, c.at],
+        )?;
+        Ok(())
+    }
+
+    fn supersede_evidence(&mut self, id: &str, by: &str) -> Result<bool> {
+        Ok(self
+            .c
+            .execute("UPDATE evidence SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL", params![by, id])?
+            > 0)
+    }
+
+    fn set_session_rest(&mut self, id: &str, since: Option<Ts>, by: Option<&str>) -> Result<()> {
+        self.c.execute("UPDATE session SET rest_since = ?, rest_by = ? WHERE id = ?", params![since, by, id])?;
+        Ok(())
+    }
+
+    fn set_session_account(&mut self, id: &str, account: &str) -> Result<()> {
+        self.c.execute(
+            "UPDATE session SET account = ? WHERE id = ? AND account IS NOT ?",
+            params![account, id, account],
+        )?;
+        Ok(())
+    }
+
+    fn set_session_name(&mut self, id: &str, name: Option<&str>) -> Result<()> {
+        self.c.execute("UPDATE session SET name = ? WHERE id = ?", params![name, id])?;
+        Ok(())
+    }
+
+    fn put_feed(&mut self, row: &FeedRow) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO feed (id, at, seq, upd_seq, kind, verb, repo, branch, pr_url, person, actor_id, session_id, \
+             run_id, outcome, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
+             at = excluded.at, upd_seq = excluded.upd_seq, kind = excluded.kind, verb = excluded.verb, \
+             repo = excluded.repo, branch = excluded.branch, pr_url = excluded.pr_url, person = excluded.person, \
+             actor_id = excluded.actor_id, session_id = excluded.session_id, run_id = excluded.run_id, \
+             outcome = excluded.outcome, data = excluded.data",
+            params![
+                row.id,
+                row.at,
+                row.seq,
+                row.upd_seq,
+                row.kind,
+                row.verb,
+                row.repo,
+                row.branch,
+                row.pr_url,
+                row.person,
+                row.actor_id,
+                row.session_id,
+                row.run_id,
+                row.outcome,
+                row.data.to_string()
+            ],
+        )?;
+        for w in &row.works {
+            self.c.execute("INSERT OR IGNORE INTO feed_work (feed_id, work_id) VALUES (?, ?)", [&row.id, w])?;
+        }
+        Ok(())
+    }
+
+    fn delete_feed(&mut self, id: &str) -> Result<()> {
+        self.c.execute("DELETE FROM feed_work WHERE feed_id = ?", [id])?;
+        self.c.execute("DELETE FROM feed WHERE id = ?", [id])?;
+        Ok(())
+    }
+
+    fn reset_projections(&mut self) -> Result<()> {
+        self.c.execute_batch(
+            "DELETE FROM feed_work; DELETE FROM feed;
+             UPDATE work SET state = 'todo', state_since = NULL, overridden = 0, block_note = NULL, blocked = 0, \
+                 blocked_reasons = '[]', exec_summary = '{\"worst\":null,\"counts\":{}}', released_in = NULL, \
+                 horizon = 'now', plan_rank = NULL, stage = 'planned', stage_since = NULL, stage_cause = NULL;
+             UPDATE proof SET evidence_id = NULL;
+             UPDATE session SET ended_at = NULL, end_reason = NULL, is_orchestrator = 0;
+             UPDATE run SET work_id = NULL, kind = 'other', exec_state = 'running', ended_at = NULL, end_reason = NULL, summary = NULL, \
+                 resumed_by = NULL, tokens_in = 0, tokens_out = 0, cache_read = 0, cache_write = 0, tokens_exact = 0;
+             UPDATE decision SET state = 'open', answer = NULL, answered_by = NULL, answered_grant = NULL, answered_at = NULL, \
+                 closed_at = NULL, stage = NULL, reviewed_head = NULL, answer_from = NULL;",
+        )?;
+        Ok(())
+    }
+
+    fn projection_dump(&self) -> Result<Vec<String>> {
+        let queries = [
+            "SELECT json_array('work', id, state, state_since, overridden, block_note, blocked, blocked_reasons, \
+             exec_summary, released_in, horizon, plan_rank, stage, stage_since, stage_cause) FROM work ORDER BY id",
+            "SELECT json_array('proof', work_id, n, evidence_id) FROM proof ORDER BY work_id, n",
+            "SELECT json_array('session', id, ended_at, end_reason, is_orchestrator) FROM session ORDER BY id",
+            "SELECT json_array('run', id, work_id, kind, exec_state, ended_at, end_reason, summary, resumed_by, tokens_in, \
+             tokens_out, cache_read, cache_write, tokens_exact) FROM run ORDER BY id",
+            "SELECT json_array('decision', id, state, answer, answered_by, answered_at, closed_at, stage, reviewed_head, \
+             answer_from) FROM decision ORDER BY id",
+        ];
+        let mut out = Vec::new();
+        for q in queries {
+            out.extend(self.many(q, [], |r| r.get::<_, String>(0))?);
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cols(store: &SqliteStore, table: &str) -> Vec<String> {
+        store
+            .conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// An older database: the v8 tables, the v7 columns and the v6 columns and table dropped, the v5 ones below v5, the v4 column below v4, the v3
+    /// columns and tables below v3, and `base` for v1.
+    #[test]
+    fn v14_drops_work_fts() {
+        let dir = std::env::temp_dir().join(format!("loom-migrate-v14-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE VIRTUAL TABLE work_fts USING fts5 (id UNINDEXED, title, body_md);").unwrap();
+        conn.pragma_update(None, "user_version", 13).unwrap();
+        drop(conn);
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let left: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM sqlite_master WHERE name LIKE 'work_fts%'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v15_run_kinds_keep_runs_and_their_references() {
+        let dir = std::env::temp_dir().join(format!("loom-migrate-v15-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        let old = conn
+            .query_row("SELECT sql FROM sqlite_master WHERE name = 'run'", [], |r| r.get::<_, String>(0))
+            .unwrap()
+            .replace("'reviewer', 'research', 'qa', 'other'", "'reviewer', 'other'");
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF; DROP TABLE run; {old}; \
+             INSERT INTO run (id, actor_id, kind, started_at, last_seen_at) VALUES \
+               ('R1', 'agent:main', 'session', '2026-11-07T00:00:00.000Z', '2026-11-07T00:00:00.000Z'); \
+             INSERT INTO run (id, parent_run_id, actor_id, kind, started_at, last_seen_at) VALUES \
+               ('R2', 'R1', 'agent:x', 'builder', '2026-11-07T00:00:00.000Z', '2026-11-07T00:00:00.000Z'); \
+             INSERT INTO run_domain (run_id, domain) VALUES ('R2', 'heavy');"
+        ))
+        .unwrap();
+        conn.pragma_update(None, "user_version", 14).unwrap();
+        drop(conn);
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let kinds: Vec<String> = store
+            .conn
+            .prepare("SELECT kind FROM run ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|k| k.unwrap())
+            .collect();
+        assert_eq!(kinds, vec!["session", "builder"]);
+        store
+            .conn
+            .execute(
+                "INSERT INTO run (id, parent_run_id, actor_id, kind, started_at, last_seen_at) VALUES \
+                 ('R3', 'R1', 'agent:x', 'research', '2026-11-07T00:00:00.000Z', '2026-11-07T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        let refs: String =
+            store.conn.query_row("SELECT sql FROM sqlite_master WHERE name = 'run_domain'", [], |r| r.get(0)).unwrap();
+        assert!(refs.contains("REFERENCES run (id)"), "{refs}");
+        let fk: i64 = store.conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 0);
+        let idx: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'run' AND name LIKE 'run_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The v15 mistake table, as it was before v16 rebuilt it.
+    const MISTAKE_V15_TABLE: &str = "CREATE TABLE mistake (id TEXT PRIMARY KEY, num INTEGER NOT NULL UNIQUE, \
+        kind TEXT NOT NULL CHECK (kind IN ('tool_error', 'wrong_tool', 'hallucination', 'wrong_direction', \
+        'instruction_conflict', 'context_overload', 'process_skip', 'other')), provenance TEXT NOT NULL, signal TEXT, \
+        at TEXT NOT NULL, recorded_at TEXT NOT NULL, recorded_by TEXT NOT NULL, session_id TEXT, run_id TEXT, \
+        agent_id TEXT, work_id TEXT, repo TEXT, cwd TEXT, git_head TEXT, git_branch TEXT, tool TEXT, tool_input TEXT, \
+        exit_code INTEGER, is_error INTEGER, error_text TEXT, loaded TEXT NOT NULL DEFAULT '[]', context_tokens INTEGER, \
+        transcript_path TEXT, transcript_ref TEXT, detected_by TEXT, fix_ref TEXT, impact_ref TEXT, dedupe TEXT UNIQUE)";
+
+    #[test]
+    fn v16_derives_each_mistakes_outcome_from_its_facts_and_keeps_its_notes() {
+        let dir = std::env::temp_dir().join(format!("loom-migrate-v16-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        let t = "2026-11-06T10:00:00.000Z";
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF; DROP TABLE mistake; DROP TABLE mistake_class; {MISTAKE_V15_TABLE}; \
+             INSERT INTO pr (url, repo, number, state, merged_at, synced_at) VALUES \
+               ('https://github.com/o/app/pull/7', 'o/app', 7, 'merged', '2026-11-05T00:00:00.000Z', '{t}'), \
+               ('https://github.com/o/app/pull/8', 'o/app', 8, 'open', NULL, '{t}'); \
+             INSERT INTO deploy (id, repo, sha, workflow, status, conclusion, url, synced_at) VALUES \
+               ('CS1', 'o/app', 'abc', 'Build', 'completed', 'failure', 'https://github.com/o/app/actions/runs/9', '{t}'); \
+             INSERT INTO mistake (id, num, kind, provenance, signal, at, recorded_at, recorded_by, detected_by, \
+               impact_ref, dedupe) VALUES \
+               ('MK-1', 1, 'tool_error', 'observed', 'loom_guard', '{t}', '{t}', 'x', 'hook', NULL, 'tool:a'), \
+               ('MK-2', 2, 'hallucination', 'human', NULL, '{t}', '{t}', 'x', 'owner', NULL, NULL), \
+               ('MK-3', 3, 'process_skip', 'observed', 'flagged', '{t}', '{t}', 'x', 'ci', \
+                 'https://github.com/o/app/actions/runs/9', NULL), \
+               ('MK-4', 4, 'process_skip', 'human', NULL, '{t}', '{t}', 'x', 'reviewer', 'o/app#7', NULL), \
+               ('MK-5', 5, 'process_skip', 'human', NULL, '{t}', '{t}', 'x', 'reviewer', 'app#8', NULL), \
+               ('MK-6', 6, 'tool_error', 'observed', 'repeated_failure', '{t}', '{t}', 'x', 'hook', NULL, NULL); \
+             INSERT INTO mistake_note (mistake_id, n, provenance, actor_id, at, text) VALUES \
+               ('MK-2', 1, 'human', 'owner', '{t}', 'kept');"
+        ))
+        .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+        drop(conn);
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let outcomes: Vec<(String, String)> = store
+            .conn
+            .prepare("SELECT id, outcome FROM mistake ORDER BY num")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        let want = [
+            ("MK-1", "prevented"),
+            ("MK-2", "escaped"),
+            ("MK-3", "escaped"),
+            ("MK-4", "escaped"),
+            ("MK-5", "caught_before_merge"),
+            ("MK-6", "caught_before_merge"),
+        ];
+        assert_eq!(outcomes, want.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>());
+        let note: String = store.conn.query_row("SELECT text FROM mistake_note", [], |r| r.get(0)).unwrap();
+        assert_eq!(note, "kept");
+        let refs: String = store
+            .conn
+            .query_row("SELECT sql FROM sqlite_master WHERE name = 'mistake_note'", [], |r| r.get(0))
+            .unwrap();
+        assert!(refs.contains("REFERENCES mistake (id)"), "{refs}");
+        let fk: i64 = store.conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 0);
+        store
+            .conn
+            .execute(
+                "INSERT INTO mistake (id, num, kind, provenance, at, recorded_at, recorded_by, outcome) VALUES \
+                 ('MK-7', 7, 'code_defect', 'human', ?1, ?1, 'x', 'escaped')",
+                [t],
+            )
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v17_decision_kinds_keep_decisions_and_their_answers() {
+        let dir = std::env::temp_dir().join(format!("loom-migrate-v17-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        let old = conn
+            .query_row("SELECT sql FROM sqlite_master WHERE name = 'decision'", [], |r| r.get::<_, String>(0))
+            .unwrap()
+            .replace("'note', 'task'", "'note'");
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF; DROP TABLE decision; {old}; \
+             DROP TABLE mistake; DROP TABLE mistake_class; {MISTAKE_V15_TABLE}; \
+             INSERT INTO decision (id, num, kind, what, ask, unblocks, asked_by, opened_at, state, answer, \
+               answer_from) VALUES ('D-1', 1, 'command', 'Send it', 'Hello,\nthe text', 'CER-1', 'agent:main', \
+               '2026-11-07T00:00:00.000Z', 'answered', 'Sent', '{{\"via\":\"board\",\"actor\":\"owner\"}}');"
+        ))
+        .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+        drop(conn);
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let d = store.read(|r| r.decision("D-1")).unwrap().unwrap();
+        assert_eq!(
+            (d.kind, d.ask.as_str(), d.answer.as_deref()),
+            (DecisionKind::Command, "Hello,\nthe text", Some("Sent"))
+        );
+        assert_eq!(d.answer_from.map(|f| f.actor), Some("owner".to_string()));
+        let mistake: String =
+            store.conn.query_row("SELECT sql FROM sqlite_master WHERE name = 'mistake'", [], |r| r.get(0)).unwrap();
+        assert!(mistake.contains("code_defect"), "v16 ran on the way: {mistake}");
+        store
+            .conn
+            .execute(
+                "INSERT INTO decision (id, num, kind, what, ask, unblocks, asked_by, opened_at) VALUES \
+                 ('D-2', 2, 'task', 'Send it', 'body', 'CER-1', 'agent:main', '2026-11-07T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        let idx: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'decision_work'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(idx, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn migrated_from(version: i64) -> SqliteStore {
+        // Tests run in parallel and several start from the same version.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("loom-migrate-v{version}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE work DROP COLUMN horizon; ALTER TABLE work DROP COLUMN plan_rank; DROP TABLE area_claim; \
+             ALTER TABLE decision DROP COLUMN stage; ALTER TABLE decision DROP COLUMN reviewed_head; \
+             DROP TABLE mistake_note; DROP TABLE mistake; \
+             DROP INDEX event_work_type; DROP TABLE pr_link; ALTER TABLE work DROP COLUMN stage; \
+             ALTER TABLE work DROP COLUMN stage_since; ALTER TABLE work DROP COLUMN stage_cause; \
+             DROP TABLE feed_work; DROP TABLE feed;",
+        )
+        .unwrap();
+        if version < 5 {
+            conn.execute_batch(
+                "ALTER TABLE comment DROP COLUMN edited_at; ALTER TABLE comment DROP COLUMN deleted_at; \
+                 ALTER TABLE comment DROP COLUMN mirror_state; ALTER TABLE comment DROP COLUMN mirror_target; \
+                 ALTER TABLE comment DROP COLUMN mirror_url; ALTER TABLE comment DROP COLUMN mirror_error; \
+                 DROP TABLE gh_thread;",
+            )
+            .unwrap();
+        }
+        if version < 4 {
+            conn.execute_batch("ALTER TABLE decision DROP COLUMN answered_grant;").unwrap();
+        }
+        if version < 3 {
+            conn.execute_batch(
+                "ALTER TABLE pr DROP COLUMN detail; ALTER TABLE session DROP COLUMN name; DROP TABLE gh_issue; \
+                 DROP TABLE deploy; DROP TABLE commit_tag; DROP TABLE claim; DROP TABLE issue_link;",
+            )
+            .unwrap();
+        }
+        if version == 1 {
+            conn.execute_batch("ALTER TABLE pr DROP COLUMN base;").unwrap();
+        }
+        conn.pragma_update(None, "user_version", version).unwrap();
+        drop(conn);
+        SqliteStore::open(&path).unwrap()
+    }
+
+    #[test]
+    fn a_v15_database_gains_the_v18_evidence_kinds_rollbacks_and_borrowed_locks() {
+        let dir = std::env::temp_dir().join(format!("loom-migrate-v18-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE evidence; ALTER TABLE release DROP COLUMN rollback; ALTER TABLE lock DROP COLUMN pr;
+             CREATE TABLE evidence (id TEXT PRIMARY KEY, work_id TEXT NOT NULL REFERENCES work (id), run_id TEXT,
+               proof_n INTEGER, kind TEXT NOT NULL CHECK (kind IN ('test', 'ci', 'review', 'qa_deploy', 'qa_verified',
+               'release', 'screenshot', 'manual', 'deploy_audit')), revision TEXT, ref TEXT,
+               body_md TEXT NOT NULL DEFAULT '', ok INTEGER NOT NULL, created_by TEXT NOT NULL,
+               created_at TEXT NOT NULL, flags TEXT NOT NULL DEFAULT '[]');
+             INSERT INTO actor (id, kind) VALUES ('owner', 'human');
+             INSERT INTO work (id, num, title, type, created_by, created_at)
+               VALUES ('CER-1', 1, 't', 'feature', 'owner', '2026-11-03T10:00:00.000Z');
+             INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at, flags)
+               VALUES ('E1', 'CER-1', 'manual', 1, 'owner', '2026-11-03T10:00:00.000Z', '[\"ui_rubric\"]');
+             INSERT INTO release (id, num, tags, recorded_at) VALUES ('REL-1', 1, '{}', '2026-11-03T10:00:00.000Z');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+        drop(conn);
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let flags: String =
+            store.conn.query_row("SELECT flags FROM evidence WHERE id = 'E1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(flags, "[\"ui_rubric\"]", "flags survive the rebuild");
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at) VALUES \
+                 ('E2', 'CER-1', 'pre_merge_e2e', 1, 'owner', '2026-11-03T10:00:00.000Z'), \
+                 ('E3', 'CER-1', 'review_eval', 1, 'owner', '2026-11-03T10:00:00.000Z')",
+            )
+            .unwrap();
+        assert!(cols(&store, "lock").iter().any(|c| c == "pr"));
+        let rollback: String = store.conn.query_row("SELECT rollback FROM release", [], |r| r.get(0)).unwrap();
+        assert_eq!(rollback, "{}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_v4_database_an_older_binary_reopened_opens_again() {
+        let store = migrated_from(3);
+        let path = store.path().to_path_buf();
+        drop(store);
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        drop(conn);
+        let again = SqliteStore::open(&path).unwrap();
+        assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_v5_database_an_older_binary_reopened_opens_again() {
+        for older in [3, 4] {
+            let store = migrated_from(4);
+            let path = store.path().to_path_buf();
+            drop(store);
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "user_version", older).unwrap();
+            drop(conn);
+            let again = SqliteStore::open(&path).unwrap();
+            assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION, "v{older}");
+            assert!(cols(&again, "comment").iter().any(|c| c == "mirror_error"), "v{older}");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_v6_database_an_older_binary_reopened_opens_again() {
+        for older in [3, 4, 5] {
+            let store = migrated_from(5);
+            let path = store.path().to_path_buf();
+            drop(store);
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "user_version", older).unwrap();
+            drop(conn);
+            let again = SqliteStore::open(&path).unwrap();
+            assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION, "v{older}");
+            assert!(cols(&again, "work").iter().any(|c| c == "horizon"), "v{older}");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_v6_gate_the_sync_opened_waits_on_review_after_the_upgrade() {
+        let store = migrated_from(5);
+        let path = store.path().to_path_buf();
+        drop(store);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO decision (id, num, kind, what, ask, unblocks, gate_for, asked_by, opened_at) VALUES \
+             ('D-1', 1, 'approval', 'Merge gate: app#1 changes billing paths', 'a', 'u', 'merge', 'service:gh', '2026-11-03T10:00:00.000Z'), \
+             ('D-2', 2, 'approval', 'Approve the copy', 'a', 'u', 'merge', 'owner', '2026-11-03T10:00:00.000Z'), \
+             ('D-3', 3, 'decision', 'Pick a day', 'a', 'u', NULL, 'service:gh', '2026-11-03T10:00:00.000Z');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 6).unwrap();
+        drop(conn);
+        let mut again = SqliteStore::open(&path).unwrap();
+        let mut stage = |id: &str| again.read(|r| r.decision(id)).unwrap().unwrap().stage;
+        assert_eq!(stage("D-1"), Some(GateStage::AwaitingReview));
+        assert_eq!((stage("D-2"), stage("D-3")), (None, None), "only gates the sync opened have a stage");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_v9_database_gains_stages_and_asks_for_one_replay() {
+        let store = migrated_from(9);
+        let path = store.path().to_path_buf();
+        assert!(cols(&store, "work").iter().any(|c| c == "stage_cause"));
+        assert!(!cols(&store, "pr_link").is_empty());
+        let mut store = store;
+        assert_eq!(store.read(|r| r.meta(REPLAY_KEY)).unwrap().as_deref(), Some("v10"));
+        store.write(|tx| tx.set_meta(REPLAY_KEY, "")).unwrap();
+        drop(store);
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        drop(conn);
+        let mut again = SqliteStore::open(&path).unwrap();
+        assert_eq!(
+            again.read(|r| r.meta(REPLAY_KEY)).unwrap().as_deref(),
+            Some(""),
+            "the columns exist: no second replay"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_v11_database_gains_deploy_audits_flags_and_answer_provenance() {
+        let dir = std::env::temp_dir().join(format!("loom-migrate-v11-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE evidence; ALTER TABLE decision DROP COLUMN answer_from;
+             CREATE TABLE evidence (id TEXT PRIMARY KEY, work_id TEXT NOT NULL REFERENCES work (id), run_id TEXT,
+               proof_n INTEGER, kind TEXT NOT NULL CHECK (kind IN ('test', 'ci', 'review', 'qa_deploy', 'qa_verified',
+               'release', 'screenshot', 'manual')), revision TEXT, ref TEXT, body_md TEXT NOT NULL DEFAULT '',
+               ok INTEGER NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL);
+             CREATE INDEX evidence_work ON evidence (work_id, created_at);
+             INSERT INTO actor (id, kind) VALUES ('owner', 'human');
+             INSERT INTO work (id, num, title, type, created_by, created_at) VALUES ('CER-1', 1, 't', 'feature', 'owner',
+               '2026-11-03T10:00:00.000Z');
+             INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at) VALUES ('E1', 'CER-1', 'review', 1,
+               'agent:main', '2026-11-03T10:00:00.000Z');
+             INSERT INTO event (id, ts, type, actor_id, decision_id, data, source) VALUES ('V1',
+               '2026-11-03T10:00:00.000Z', 'decision.reviewed', 'agent:main', 'D-1',
+               '{\"head\": \"abcdef1234\", \"ok\": true, \"via\": \"evidence\", \"evidence\": \"E1\"}', 'cli');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 11).unwrap();
+        drop(conn);
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert!(cols(&store, "evidence").iter().any(|c| c == "flags"));
+        assert!(cols(&store, "decision").iter().any(|c| c == "answer_from"));
+        let e = store.read(|r| r.evidence_item("E1")).unwrap().unwrap();
+        assert_eq!((e.revision.as_deref(), e.flags.len()), (Some("abcdef1234"), 0), "kept, with the head its gate saw");
+        assert_eq!(store.read(|r| r.meta(REPLAY_KEY)).unwrap().as_deref(), Some("v13"));
+        store
+            .write(|tx| {
+                let mut audit = e.clone();
+                audit.id = "E2".into();
+                audit.kind = EvidenceKind::DeployAudit;
+                tx.insert_evidence(&audit)
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_v10_database_gains_the_feed_and_asks_for_one_replay() {
+        let dir = std::env::temp_dir().join(format!("loom-migrate-v10-feed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE feed_work; DROP TABLE feed;").unwrap();
+        conn.pragma_update(None, "user_version", 10).unwrap();
+        drop(conn);
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert!(!cols(&store, "feed").is_empty());
+        assert_eq!(store.read(|r| r.meta(REPLAY_KEY)).unwrap().as_deref(), Some("v11"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replay_records_the_stage_history_a_log_from_before_stages_lacks() {
+        use crate::domain::event::ty;
+        use crate::domain::ops;
+        let dir = std::env::temp_dir().join(format!("loom-stage-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = SqliteStore::open(&dir.join("loom.db")).unwrap();
+        let cfg = crate::config::Config::parse(crate::config::TEST_CONFIG, "test").unwrap();
+        let ctx = ops::Ctx {
+            cfg: &cfg,
+            now: "2026-11-03T10:00:00Z".parse().unwrap(),
+            actor: ops::self_actor(&cfg),
+            session_id: None,
+            run_id: None,
+            source: Source::Cli,
+            grant: None,
+            on_behalf_of: None,
+        };
+        store
+            .write(|tx| {
+                tx.upsert_actor(&ctx.actor)?;
+                let input = crate::domain::input::WorkCreate {
+                    title: "A".into(),
+                    kind: Some(WorkType::Feature),
+                    horizon: Some(Horizon::Now),
+                    ..Default::default()
+                };
+                let id = ops::work::create(tx, &ctx, &input)?.work.id;
+                ops::emit(tx, &ctx, ctx.event(ty::GIT_PUSH).work(Some(&id)).subject("cer-1-a"))?;
+                Ok(())
+            })
+            .unwrap();
+        let count = |store: &mut SqliteStore| {
+            store
+                .read(|r| r.events(&EventQuery { kinds: vec![ty::WORK_STAGE_CHANGED.into()], ..Default::default() }))
+                .unwrap()
+        };
+        assert_eq!(count(&mut store).len(), 1);
+        // A log from before stage changes were recorded.
+        store.conn.execute("DELETE FROM event WHERE type = 'work.stage_changed'", []).unwrap();
+        store.write(|tx| ops::rebuild::rebuild(tx, &ctx)).unwrap();
+        let replayed = count(&mut store);
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0].data["replayed"], true);
+        assert_eq!(replayed[0].data["to"], "building");
+        assert_eq!(replayed[0].ts.to_string(), "2026-11-03T10:00:00.000Z", "at the fact's time");
+        store.write(|tx| ops::rebuild::rebuild(tx, &ctx)).unwrap();
+        assert_eq!(count(&mut store).len(), 1, "a second replay finds the history it recorded");
+        let stage_lines =
+            store.read(|r| r.feed(&FeedQuery { kinds: vec!["stage".into()], ..Default::default() })).unwrap();
+        assert_eq!(stage_lines.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn older_databases_gain_the_new_columns_and_tables() {
+        for v in [1, 2, 3, 4, 5, 6, 7] {
+            let store = migrated_from(v);
+            assert!(cols(&store, "decision").iter().any(|c| c == "answered_grant"), "v{v}");
+            assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+            let pr = cols(&store, "pr");
+            assert!(pr.iter().any(|c| c == "base") && pr.iter().any(|c| c == "detail"), "v{v}: {pr:?}");
+            assert!(cols(&store, "session").iter().any(|c| c == "name"), "v{v}");
+            for t in ["gh_issue", "deploy", "commit_tag", "claim", "issue_link", "gh_thread"] {
+                assert!(!cols(&store, t).is_empty(), "v{v}: {t}");
+            }
+            assert!(cols(&store, "comment").iter().any(|c| c == "mirror_state"), "v{v}");
+            let work = cols(&store, "work");
+            assert!(work.iter().any(|c| c == "horizon") && work.iter().any(|c| c == "plan_rank"), "v{v}");
+            assert!(!cols(&store, "area_claim").is_empty(), "v{v}");
+            let decision = cols(&store, "decision");
+            assert!(decision.iter().any(|c| c == "stage") && decision.iter().any(|c| c == "reviewed_head"), "v{v}");
+            assert!(!cols(&store, "mistake").is_empty() && !cols(&store, "mistake_note").is_empty(), "v{v}");
+            let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+        }
+    }
+}

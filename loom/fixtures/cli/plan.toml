@@ -1,0 +1,20 @@
+[[item]]
+key = "core"
+title = "Alert scheduler"
+repo = "acme-cert-manager"
+type = "feature"
+risk = "medium"
+priority = "high"
+accountable = "owner"
+domains = ["schema"]
+proofs = ["A cert 14 days from expiry produces one alert row"]
+
+[[item]]
+key = "mail"
+title = "Alert email"
+repo = "acme-app"
+type = "feature"
+risk = "low"
+priority = "medium"
+blocked_by = ["core"]
+proofs = ["The QA inbox receives the alert"]

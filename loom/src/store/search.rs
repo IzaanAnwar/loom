@@ -1,0 +1,989 @@
+//! The search index (schema v12 `search_*`) on a connection of its own: the indexer writes it in short
+//! transactions, queries read it read-only, so neither waits on the board's database thread. It also reads the
+//! loom rows the indexer turns into docs.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
+use sha2::{Digest, Sha256};
+
+use crate::error::Result;
+use crate::search::model::{ChunkRow, DocRow, NewDoc, SourceRow};
+
+mod log;
+mod vectors;
+pub use log::{KEEP_DAYS, LogEntry, LogStats, REPHRASE_S};
+pub use vectors::{Near, Pending, Spread};
+
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub struct SearchDb {
+    conn: Connection,
+}
+
+impl SearchDb {
+    /// The database file this index lives in.
+    pub fn file(&self) -> Option<std::path::PathBuf> {
+        self.conn.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from)
+    }
+}
+
+/// What a lexical query keeps; empty means any.
+#[derive(Clone, Debug, Default)]
+pub struct Scope {
+    pub kinds: Vec<String>,
+    pub repo: Option<String>,
+    pub work_id: Option<String>,
+    /// Actor ids or session ids.
+    pub by: Vec<String>,
+    pub since: Option<String>,
+    pub skip_session: Option<String>,
+    pub skip_kinds_for_session: Vec<String>,
+}
+
+pub struct ChunkHit {
+    pub chunk_id: i64,
+    pub doc_id: i64,
+    /// bm25: lower is better.
+    pub bm25: f64,
+}
+
+/// A loom event the indexer turns into the docs it dirties.
+pub struct EventRef {
+    pub seq: i64,
+    pub ts: String,
+    pub kind: String,
+    pub actor_id: String,
+    pub session_id: Option<String>,
+    pub work_id: Option<String>,
+    pub decision_id: Option<String>,
+    pub subject: Option<String>,
+    /// Only for the types whose payload is the text (`msg.sent`, `work.handoff`, `work.commented`).
+    pub data: Option<String>,
+}
+
+pub struct WorkSrc {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub repo: Option<String>,
+    pub actor: Option<String>,
+    pub created_at: String,
+}
+
+pub struct CommentSrc {
+    pub id: String,
+    pub work_id: String,
+    pub actor: String,
+    pub body: String,
+    pub at: String,
+}
+
+pub struct EvidenceSrc {
+    pub id: String,
+    pub work_id: String,
+    pub kind: String,
+    pub reference: Option<String>,
+    pub body: String,
+    pub actor: String,
+    pub at: String,
+}
+
+pub struct DecisionSrc {
+    pub id: String,
+    pub what: String,
+    pub ask: String,
+    pub unblocks: String,
+    pub options: String,
+    pub answer: Option<String>,
+    pub work_id: Option<String>,
+    pub asked_by: String,
+    pub at: String,
+}
+
+pub struct MistakeSrc {
+    pub id: String,
+    pub kind: String,
+    pub provenance: String,
+    pub tool: Option<String>,
+    pub error: Option<String>,
+    pub work_id: Option<String>,
+    pub session_id: Option<String>,
+    pub repo: Option<String>,
+    pub at: String,
+    /// (provenance, text)
+    pub notes: Vec<(String, String)>,
+}
+
+pub struct PrSrc {
+    pub url: String,
+    pub repo: String,
+    pub number: i64,
+    pub title: Option<String>,
+    pub branch: Option<String>,
+    pub work_id: Option<String>,
+    pub author: Option<String>,
+    pub at: String,
+    /// (kind, author, body) of its thread: body, comments, reviews.
+    pub thread: Vec<(String, Option<String>, String)>,
+}
+
+pub struct CommitSrc {
+    pub sha: String,
+    pub parent: String,
+    pub subject: String,
+    pub work_id: Option<String>,
+    pub at: String,
+}
+
+pub struct SessionSrc {
+    pub id: String,
+    pub name: Option<String>,
+    pub cwd: Option<String>,
+    pub started_at: String,
+}
+
+pub struct RunSrc {
+    pub id: String,
+    pub agent_id: String,
+    pub kind: String,
+    pub work_id: Option<String>,
+    pub session_id: Option<String>,
+    pub ended: bool,
+}
+
+/// What a row shows besides its doc: the item's state and stage, a decision's answer, a PR's state.
+#[derive(Clone, Debug, Default)]
+pub struct Live {
+    pub state: Option<String>,
+    pub stage: Option<String>,
+    pub answer: Option<String>,
+    pub answered_at: Option<String>,
+}
+
+fn hash(doc: &NewDoc) -> String {
+    let mut h = Sha256::new();
+    for part in [doc.kind.as_str(), &doc.target, &doc.title, doc.work_id.as_deref().unwrap_or("")] {
+        h.update(part.as_bytes());
+        h.update([0]);
+    }
+    for c in &doc.chunks {
+        h.update(c.body.as_bytes());
+        h.update([0]);
+        h.update(format!("{:?}{:?}{:?}", c.src_line, c.src_from, c.src_len).as_bytes());
+    }
+    h.update(doc.refs.join(" ").as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn marks(n: usize) -> String {
+    vec!["?"; n].join(", ")
+}
+
+fn texts<'a>(v: impl IntoIterator<Item = &'a String>) -> Vec<SqlValue> {
+    v.into_iter().map(|s| SqlValue::Text(s.clone())).collect()
+}
+
+const DOC_COLS: &str = "id, key, kind, target, title, work_id, session_id, repo, actor_id, at";
+
+fn doc_row(r: &rusqlite::Row) -> rusqlite::Result<DocRow> {
+    Ok(DocRow {
+        id: r.get(0)?,
+        key: r.get(1)?,
+        kind: r.get(2)?,
+        target: r.get(3)?,
+        title: r.get(4)?,
+        work_id: r.get(5)?,
+        session_id: r.get(6)?,
+        repo: r.get(7)?,
+        actor_id: r.get(8)?,
+        at: r.get(9)?,
+    })
+}
+
+fn chunk_row(r: &rusqlite::Row) -> rusqlite::Result<ChunkRow> {
+    Ok(ChunkRow {
+        id: r.get(0)?,
+        doc_id: r.get(1)?,
+        n: r.get(2)?,
+        text: r.get(3)?,
+        src_line: r.get(4)?,
+        src_from: r.get(5)?,
+        src_len: r.get(6)?,
+    })
+}
+
+impl SearchDb {
+    /// The index on its own connection; `read_only` for queries. The schema is `SqliteStore::open`'s to migrate.
+    pub fn open(path: &Path, read_only: bool) -> Result<SearchDb> {
+        let flags = if read_only {
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        };
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        if !read_only {
+            conn.pragma_update(None, "foreign_keys", "ON")?;
+            conn.pragma_update(None, "synchronous", "NORMAL")?;
+        }
+        Ok(SearchDb { conn })
+    }
+
+    fn tx<T>(&mut self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Writes the docs whose text changed, in one transaction; returns how many changed.
+    pub fn put(&mut self, docs: &[NewDoc]) -> Result<usize> {
+        self.tx(|c| {
+            let mut changed = 0;
+            for doc in docs {
+                let h = hash(doc);
+                let old: Option<(i64, String)> = c
+                    .query_row("SELECT id, hash FROM search_doc WHERE key = ?", [&doc.key], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .optional()?;
+                if old.as_ref().is_some_and(|(_, oh)| *oh == h) {
+                    continue;
+                }
+                if let Some((id, _)) = old {
+                    drop_doc(c, id)?;
+                }
+                c.execute(
+                    "INSERT INTO search_doc (key, kind, target, title, work_id, session_id, repo, actor_id, at, hash) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![
+                        doc.key,
+                        doc.kind.as_str(),
+                        doc.target,
+                        doc.title,
+                        doc.work_id,
+                        doc.session_id,
+                        doc.repo,
+                        doc.actor_id,
+                        doc.at,
+                        h
+                    ],
+                )?;
+                let doc_id = c.last_insert_rowid();
+                for (n, ch) in doc.chunks.iter().enumerate() {
+                    c.execute(
+                        "INSERT INTO search_chunk (doc_id, n, text, src_line, src_from, src_len) VALUES (?, ?, ?, ?, ?, ?)",
+                        params![
+                            doc_id,
+                            n as i64,
+                            ch.keep.then_some(ch.body.as_str()),
+                            ch.src_line,
+                            ch.src_from,
+                            ch.src_len
+                        ],
+                    )?;
+                    let chunk_id = c.last_insert_rowid();
+                    c.execute(
+                        "INSERT INTO search_fts (rowid, title, body) VALUES (?, ?, ?)",
+                        params![chunk_id, doc.title, ch.body],
+                    )?;
+                }
+                for r in &doc.refs {
+                    c.execute("INSERT OR IGNORE INTO search_ref (ref, doc_id) VALUES (?, ?)", params![r, doc_id])?;
+                }
+                changed += 1;
+            }
+            Ok(changed)
+        })
+    }
+
+    pub fn remove(&mut self, keys: &[String]) -> Result<usize> {
+        self.tx(|c| {
+            let mut n = 0;
+            for k in keys {
+                if let Some(id) =
+                    c.query_row("SELECT id FROM search_doc WHERE key = ?", [k], |r| r.get(0)).optional()?
+                {
+                    drop_doc(c, id)?;
+                    n += 1;
+                }
+            }
+            Ok(n)
+        })
+    }
+
+    pub fn keys_with_prefix(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT key FROM search_doc WHERE key >= ?1 AND key < ?1 || x'f48fbfbf'")?;
+        let rows = st.query_map([prefix], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Docs a click on `target` (or with that key) opens: what `forget` deletes.
+    pub fn keys_for(&self, target: &str) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT key FROM search_doc WHERE key = ?1 OR target = ?1")?;
+        let rows = st.query_map([target], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
+        self.tx(|c| c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [key, value]))?;
+        Ok(())
+    }
+
+    pub fn source(&self, path: &str) -> Result<Option<SourceRow>> {
+        Ok(self
+            .conn
+            .query_row("SELECT path, size, mtime, done_off, done_line FROM search_source WHERE path = ?", [path], |r| {
+                Ok(SourceRow {
+                    path: r.get(0)?,
+                    size: r.get(1)?,
+                    mtime: r.get(2)?,
+                    done_off: r.get(3)?,
+                    done_line: r.get(4)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn sources(&self) -> Result<Vec<SourceRow>> {
+        let mut st = self.conn.prepare("SELECT path, size, mtime, done_off, done_line FROM search_source")?;
+        let rows = st.query_map([], |r| {
+            Ok(SourceRow {
+                path: r.get(0)?,
+                size: r.get(1)?,
+                mtime: r.get(2)?,
+                done_off: r.get(3)?,
+                done_line: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_source(&mut self, s: &SourceRow) -> Result<()> {
+        self.tx(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO search_source (path, size, mtime, done_off, done_line) VALUES (?, ?, ?, ?, ?)",
+                params![s.path, s.size, s.mtime, s.done_off, s.done_line],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The indexed file whose path ends with `/<suffix>`: a session's or subagent's transcript.
+    pub fn source_ending(&self, suffix: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT path FROM search_source WHERE path LIKE '%/' || ? LIMIT 1", [suffix], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn drop_source(&mut self, path: &str) -> Result<()> {
+        self.tx(|c| c.execute("DELETE FROM search_source WHERE path = ?", [path]))?;
+        Ok(())
+    }
+
+    /// Empties the index and its cursors (`loom search reindex`); the deny list stays.
+    pub fn clear(&mut self) -> Result<()> {
+        self.tx(|c| {
+            c.execute_batch(
+                "DELETE FROM search_ref; DELETE FROM search_chunk; DELETE FROM search_doc; DELETE FROM search_source; \
+                 DELETE FROM search_fts; \
+                 DELETE FROM meta WHERE key IN ('search.cursor', 'search.gh_thread_at', 'search.indexed_at');",
+            )
+        })
+    }
+
+    /// Chunks matching an FTS5 expression within `scope`, best first.
+    pub fn lexical(&self, expr: &str, scope: &Scope, limit: usize) -> Result<Vec<ChunkHit>> {
+        let mut sql = String::from(
+            "SELECT c.id, c.doc_id, bm25(search_fts, 3.0, 1.0) AS s FROM search_fts \
+             JOIN search_chunk c ON c.id = search_fts.rowid JOIN search_doc d ON d.id = c.doc_id \
+             WHERE search_fts MATCH ?",
+        );
+        let mut args = vec![SqlValue::Text(expr.to_string())];
+        scope_sql(scope, &mut sql, &mut args);
+        sql.push_str(" ORDER BY s LIMIT ?");
+        args.push(SqlValue::Integer(limit as i64));
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args), |r| {
+            Ok(ChunkHit { chunk_id: r.get(0)?, doc_id: r.get(1)?, bm25: r.get(2)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The rows (an item with its handoff, comments and evidence is one; any other doc is its own) with a chunk
+    /// matching `expr` within `scope`.
+    pub fn rows_matching(&self, expr: &str, scope: &Scope) -> Result<std::collections::HashSet<String>> {
+        let mut sql = String::from(
+            "SELECT DISTINCT CASE WHEN d.kind IN ('item', 'handoff', 'comment', 'evidence') AND d.work_id IS NOT NULL \
+             THEN 'work:' || d.work_id ELSE d.key END FROM search_fts \
+             JOIN search_chunk c ON c.id = search_fts.rowid JOIN search_doc d ON d.id = c.doc_id \
+             WHERE search_fts MATCH ?",
+        );
+        let mut args = vec![SqlValue::Text(expr.to_string())];
+        scope_sql(scope, &mut sql, &mut args);
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args), |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The newest docs within `scope`: a query of filters only.
+    pub fn recent(&self, scope: &Scope, limit: usize) -> Result<Vec<DocRow>> {
+        let mut sql = format!("SELECT {DOC_COLS} FROM search_doc d WHERE 1 = 1");
+        let mut args = Vec::new();
+        scope_sql(scope, &mut sql, &mut args);
+        sql.push_str(" ORDER BY d.at DESC LIMIT ?");
+        args.push(SqlValue::Integer(limit as i64));
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args), doc_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn docs(&self, ids: &[i64]) -> Result<Vec<DocRow>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut st =
+            self.conn.prepare(&format!("SELECT {DOC_COLS} FROM search_doc WHERE id IN ({})", marks(ids.len())))?;
+        let rows = st.query_map(params_from_iter(ids), doc_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn doc_by_key(&self, key: &str) -> Result<Option<DocRow>> {
+        Ok(self
+            .conn
+            .query_row(&format!("SELECT {DOC_COLS} FROM search_doc WHERE key = ?"), [key], doc_row)
+            .optional()?)
+    }
+
+    pub fn chunks(&self, ids: &[i64]) -> Result<Vec<ChunkRow>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut st = self.conn.prepare(&format!(
+            "SELECT id, doc_id, n, text, src_line, src_from, src_len FROM search_chunk WHERE id IN ({})",
+            marks(ids.len())
+        ))?;
+        let rows = st.query_map(params_from_iter(ids), chunk_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn chunks_of(&self, doc_id: i64) -> Result<Vec<ChunkRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, doc_id, n, text, src_line, src_from, src_len FROM search_chunk WHERE doc_id = ? ORDER BY n",
+        )?;
+        let rows = st.query_map([doc_id], chunk_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn refs(&self, doc_ids: &[i64]) -> Result<HashMap<i64, Vec<String>>> {
+        let mut out: HashMap<i64, Vec<String>> = HashMap::new();
+        if doc_ids.is_empty() {
+            return Ok(out);
+        }
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT doc_id, ref FROM search_ref WHERE doc_id IN ({})", marks(doc_ids.len())))?;
+        let rows = st.query_map(params_from_iter(doc_ids), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (d, r) = row?;
+            out.entry(d).or_default().push(r);
+        }
+        Ok(out)
+    }
+
+    /// Docs that mention `reference`, newest first.
+    pub fn mentions(&self, reference: &str, scope: &Scope, limit: usize) -> Result<Vec<DocRow>> {
+        let mut sql = format!(
+            "SELECT {} FROM search_ref r JOIN search_doc d ON d.id = r.doc_id WHERE r.ref = ?",
+            DOC_COLS.split(", ").map(|c| format!("d.{c}")).collect::<Vec<_>>().join(", ")
+        );
+        let mut args = vec![SqlValue::Text(reference.to_string())];
+        scope_sql(scope, &mut sql, &mut args);
+        sql.push_str(" ORDER BY d.at DESC LIMIT ?");
+        args.push(SqlValue::Integer(limit as i64));
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args), doc_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Indexed words starting with `first`: candidates for a "did you mean".
+    pub fn vocab(&self, first: char, min_docs: i64) -> Result<Vec<String>> {
+        let lo = first.to_string();
+        let hi = char::from_u32(first as u32 + 1).map(|c| c.to_string()).unwrap_or_else(|| "\u{10ffff}".into());
+        let mut st = self.conn.prepare("SELECT term FROM search_vocab WHERE term >= ? AND term < ? AND doc >= ?")?;
+        let rows = st.query_map(params![lo, hi, min_docs], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// (docs, chunks)
+    pub fn counts(&self) -> Result<(i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT (SELECT count(*) FROM search_doc), (SELECT count(*) FROM search_chunk)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    pub fn newest(&self, kind: &str, limit: usize) -> Result<Vec<DocRow>> {
+        let mut st =
+            self.conn.prepare(&format!("SELECT {DOC_COLS} FROM search_doc WHERE kind = ? ORDER BY at DESC LIMIT ?"))?;
+        let rows = st.query_map(params![kind, limit as i64], doc_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Items' state and stage, decisions' answers, PRs' state, by id or URL.
+    pub fn live(&self, work: &[String], decisions: &[String], prs: &[String]) -> Result<HashMap<String, Live>> {
+        let mut out = HashMap::new();
+        if !work.is_empty() {
+            let mut st =
+                self.conn.prepare(&format!("SELECT id, state, stage FROM work WHERE id IN ({})", marks(work.len())))?;
+            for row in st.query_map(params_from_iter(texts(work)), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })? {
+                let (id, state, stage) = row?;
+                out.insert(id, Live { state: Some(state), stage: Some(stage), ..Default::default() });
+            }
+        }
+        if !decisions.is_empty() {
+            let mut st = self.conn.prepare(&format!(
+                "SELECT id, state, answer, answered_at FROM decision WHERE id IN ({})",
+                marks(decisions.len())
+            ))?;
+            for row in st.query_map(params_from_iter(texts(decisions)), |r| {
+                Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })? {
+                let (id, state, answer, answered_at) = row?;
+                out.insert(id, Live { state: Some(state), answer, answered_at, ..Default::default() });
+            }
+        }
+        if !prs.is_empty() {
+            let mut st =
+                self.conn.prepare(&format!("SELECT url, state FROM pr WHERE url IN ({})", marks(prs.len())))?;
+            for row in st.query_map(params_from_iter(texts(prs)), |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
+                let (url, state) = row?;
+                out.insert(url, Live { state: Some(state), ..Default::default() });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The latest handoff note of each item, by item id: an item row's "where it stands".
+    pub fn handoff_lines(&self, work: &[String]) -> Result<HashMap<String, String>> {
+        let mut out = HashMap::new();
+        if work.is_empty() {
+            return Ok(out);
+        }
+        let mut st = self.conn.prepare(&format!(
+            "SELECT d.work_id, c.text FROM search_doc d JOIN search_chunk c ON c.doc_id = d.id AND c.n = 0 \
+             WHERE d.kind = 'handoff' AND d.work_id IN ({})",
+            marks(work.len())
+        ))?;
+        for row in st.query_map(params_from_iter(texts(work)), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })? {
+            let (w, t) = row?;
+            if let Some(t) = t {
+                out.insert(w, t);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn session_names(&self) -> Result<HashMap<String, String>> {
+        let mut st = self.conn.prepare("SELECT id, name FROM session WHERE name IS NOT NULL AND name != ''")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn actor_names(&self) -> Result<HashMap<String, String>> {
+        let mut st = self.conn.prepare("SELECT id, coalesce(name, id) FROM actor")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The thing an exact id names, as (key or target, title): `CER-n`, `D-n`, `M-n`, `MK-n`, `REL-n`, a PR, a sha.
+    pub fn exists(&self, table: Exists, id: &str) -> Result<Option<(String, String)>> {
+        let (sql, arg): (&str, String) = match table {
+            Exists::Work => ("SELECT id, title FROM work WHERE id = ?", id.to_string()),
+            Exists::Decision => ("SELECT id, what FROM decision WHERE id = ?", id.to_string()),
+            Exists::Mistake => {
+                ("SELECT id, kind || coalesce(' ' || tool, '') FROM mistake WHERE id = ?", id.to_string())
+            }
+            Exists::Release => ("SELECT id, coalesce(tags, '') FROM release WHERE id = ?", id.to_string()),
+            Exists::Message => (
+                "SELECT 'M-' || seq, substr(json_extract(data, '$.text'), 1, 120) FROM event \
+                 WHERE type = 'msg.sent' AND seq = ?",
+                id.trim_start_matches("M-").to_string(),
+            ),
+            Exists::Pr => ("SELECT url, coalesce(title, '') FROM pr WHERE url = ?", id.to_string()),
+            Exists::Commit => (
+                "SELECT substr(id, length(rtrim(id, '0123456789abcdef')) + 1), body_md FROM gh_thread \
+                 WHERE kind = 'commit' AND id LIKE 'commit:%:' || ?1 || '%' LIMIT 1",
+                id.to_string(),
+            ),
+            Exists::Session => (
+                "SELECT id, coalesce(name, id) FROM session WHERE id = ?1 OR lower(name) = lower(?1) \
+                 OR (length(?1) >= 8 AND id >= ?1 AND id < ?1 || 'g') LIMIT 1",
+                id.to_string(),
+            ),
+        };
+        Ok(self.conn.query_row(sql, [arg], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
+    // The loom rows the indexer reads.
+
+    pub fn last_seq(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT coalesce(max(seq), 0) FROM event", [], |r| r.get(0))?)
+    }
+
+    pub fn events_after(&self, seq: i64, limit: usize) -> Result<Vec<EventRef>> {
+        let mut st = self.conn.prepare(
+            "SELECT seq, ts, type, actor_id, session_id, work_id, decision_id, subject, \
+             CASE WHEN type IN ('msg.sent', 'work.handoff', 'work.commented') THEN data END \
+             FROM event WHERE seq > ? AND type NOT IN ('tool.bash', 'run.usage', 'msg.received', 'test.ran', \
+             'lock.acquired', 'lock.released', 'file.changed', 'job.started', 'job.ended') ORDER BY seq LIMIT ?",
+        )?;
+        let rows = st.query_map(params![seq, limit as i64], |r| {
+            Ok(EventRef {
+                seq: r.get(0)?,
+                ts: r.get(1)?,
+                kind: r.get(2)?,
+                actor_id: r.get(3)?,
+                session_id: r.get(4)?,
+                work_id: r.get(5)?,
+                decision_id: r.get(6)?,
+                subject: r.get(7)?,
+                data: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every id of a loom source, for the backfill.
+    pub fn all_ids(&self, table: AllIds) -> Result<Vec<String>> {
+        let sql = match table {
+            AllIds::Work => "SELECT id FROM work",
+            AllIds::Decision => "SELECT id FROM decision",
+            AllIds::Mistake => "SELECT id FROM mistake",
+            AllIds::Pr => "SELECT url FROM pr",
+            AllIds::Session => "SELECT id FROM session",
+            AllIds::Message => "SELECT seq FROM event WHERE type = 'msg.sent'",
+        };
+        let mut st = self.conn.prepare(sql)?;
+        let rows = st.query_map([], |r| match r.get_ref(0)? {
+            rusqlite::types::ValueRef::Integer(i) => Ok(i.to_string()),
+            v => Ok(v.as_str()?.to_string()),
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn work_src(&self, id: &str) -> Result<Option<WorkSrc>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, title, body_md, repo, coalesce(accountable_id, created_by), created_at FROM work WHERE id = ?",
+                [id],
+                |r| {
+                    Ok(WorkSrc {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        body: r.get(2)?,
+                        repo: r.get(3)?,
+                        actor: r.get(4)?,
+                        created_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// The latest `work.handoff` of an item: (body, actor, ts).
+    pub fn handoff_src(&self, work_id: &str) -> Result<Option<(String, String, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(data, '$.body_md'), actor_id, ts FROM event \
+                 WHERE work_id = ? AND type = 'work.handoff' ORDER BY seq DESC LIMIT 1",
+                [work_id],
+                |r| Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    /// Live comments of an item, and the ids of its deleted ones.
+    pub fn comment_src(&self, work_id: &str) -> Result<(Vec<CommentSrc>, Vec<String>)> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, work_id, actor_id, body_md, created_at, deleted_at FROM comment WHERE work_id = ?")?;
+        let rows = st.query_map([work_id], |r| {
+            Ok((
+                CommentSrc { id: r.get(0)?, work_id: r.get(1)?, actor: r.get(2)?, body: r.get(3)?, at: r.get(4)? },
+                r.get::<_, Option<String>>(5)?.is_some(),
+            ))
+        })?;
+        let (mut live, mut gone) = (Vec::new(), Vec::new());
+        for row in rows {
+            let (c, deleted) = row?;
+            if deleted { gone.push(c.id) } else { live.push(c) }
+        }
+        Ok((live, gone))
+    }
+
+    pub fn evidence_src(&self, work_id: &str) -> Result<Vec<EvidenceSrc>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, work_id, kind, ref, substr(body_md, 1, 1600), created_by, created_at FROM evidence WHERE work_id = ?",
+        )?;
+        let rows = st.query_map([work_id], |r| {
+            Ok(EvidenceSrc {
+                id: r.get(0)?,
+                work_id: r.get(1)?,
+                kind: r.get(2)?,
+                reference: r.get(3)?,
+                body: r.get(4)?,
+                actor: r.get(5)?,
+                at: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn decision_src(&self, id: &str) -> Result<Option<DecisionSrc>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, what, ask, unblocks, options, answer, work_id, asked_by, opened_at FROM decision WHERE id = ?",
+                [id],
+                |r| {
+                    Ok(DecisionSrc {
+                        id: r.get(0)?,
+                        what: r.get(1)?,
+                        ask: r.get(2)?,
+                        unblocks: r.get(3)?,
+                        options: r.get(4)?,
+                        answer: r.get(5)?,
+                        work_id: r.get(6)?,
+                        asked_by: r.get(7)?,
+                        at: r.get(8)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn mistake_src(&self, id: &str) -> Result<Option<MistakeSrc>> {
+        let m = self
+            .conn
+            .query_row(
+                "SELECT id, kind, provenance, tool, error_text, work_id, session_id, repo, at FROM mistake WHERE id = ?",
+                [id],
+                |r| {
+                    Ok(MistakeSrc {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        provenance: r.get(2)?,
+                        tool: r.get(3)?,
+                        error: r.get(4)?,
+                        work_id: r.get(5)?,
+                        session_id: r.get(6)?,
+                        repo: r.get(7)?,
+                        at: r.get(8)?,
+                        notes: Vec::new(),
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut m) = m else { return Ok(None) };
+        let mut st = self.conn.prepare("SELECT provenance, text FROM mistake_note WHERE mistake_id = ? ORDER BY n")?;
+        m.notes = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Some(m))
+    }
+
+    pub fn pr_src(&self, url: &str) -> Result<Option<PrSrc>> {
+        let pr = self
+            .conn
+            .query_row(
+                "SELECT url, repo, number, title, branch, work_id, author_id, coalesce(opened_at, synced_at) FROM pr \
+                 WHERE url = ?",
+                [url],
+                |r| {
+                    Ok(PrSrc {
+                        url: r.get(0)?,
+                        repo: r.get(1)?,
+                        number: r.get(2)?,
+                        title: r.get(3)?,
+                        branch: r.get(4)?,
+                        work_id: r.get(5)?,
+                        author: r.get(6)?,
+                        at: r.get(7)?,
+                        thread: Vec::new(),
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut pr) = pr else { return Ok(None) };
+        let mut st = self.conn.prepare(
+            "SELECT kind, author, body_md FROM gh_thread WHERE parent = ? AND kind != 'commit' AND body_md != '' \
+             ORDER BY created_at",
+        )?;
+        pr.thread = st.query_map([url], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Some(pr))
+    }
+
+    /// Threads synced after `after` (all when None): the PRs and commits they dirty, and the newest `synced_at`.
+    pub fn threads_since(&self, after: Option<&str>) -> Result<(Vec<String>, Vec<CommitSrc>, Option<String>)> {
+        let mut st = self.conn.prepare(
+            "SELECT t.kind, t.parent, t.id, t.body_md, coalesce(t.work_id, p.work_id), t.created_at, t.synced_at \
+             FROM gh_thread t LEFT JOIN pr p ON p.url = t.parent WHERE t.synced_at > ? ORDER BY t.synced_at",
+        )?;
+        let rows = st.query_map([after.unwrap_or("")], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })?;
+        let (mut prs, mut commits, mut newest) = (Vec::new(), Vec::new(), None);
+        for row in rows {
+            let (kind, parent, id, body, work_id, at, synced) = row?;
+            if kind == "commit" {
+                commits.push(CommitSrc { sha: id, parent, subject: body, work_id, at });
+            } else if parent.contains("/pull/") && !prs.contains(&parent) {
+                prs.push(parent);
+            }
+            newest = Some(synced);
+        }
+        Ok((prs, commits, newest))
+    }
+
+    /// `msg.sent` M-n: (seq, ts, actor, session, work, data).
+    pub fn message_src(&self, seq: i64) -> Result<Option<EventRef>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT seq, ts, type, actor_id, session_id, work_id, decision_id, subject, data FROM event \
+                 WHERE seq = ? AND type = 'msg.sent'",
+                [seq],
+                |r| {
+                    Ok(EventRef {
+                        seq: r.get(0)?,
+                        ts: r.get(1)?,
+                        kind: r.get(2)?,
+                        actor_id: r.get(3)?,
+                        session_id: r.get(4)?,
+                        work_id: r.get(5)?,
+                        decision_id: r.get(6)?,
+                        subject: r.get(7)?,
+                        data: r.get(8)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn session_src(&self, id: &str) -> Result<Option<SessionSrc>> {
+        Ok(self
+            .conn
+            .query_row("SELECT id, name, cwd, started_at FROM session WHERE id = ?", [id], |r| {
+                Ok(SessionSrc { id: r.get(0)?, name: r.get(1)?, cwd: r.get(2)?, started_at: r.get(3)? })
+            })
+            .optional()?)
+    }
+
+    pub fn run_by_agent(&self, agent_id: &str) -> Result<Option<RunSrc>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, agent_id, kind, work_id, session_id, ended_at IS NOT NULL FROM run WHERE agent_id = ?",
+                [agent_id],
+                |r| {
+                    Ok(RunSrc {
+                        id: r.get(0)?,
+                        agent_id: r.get(1)?,
+                        kind: r.get(2)?,
+                        work_id: r.get(3)?,
+                        session_id: r.get(4)?,
+                        ended: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+}
+
+pub enum Exists {
+    Work,
+    Decision,
+    Mistake,
+    Release,
+    Message,
+    Pr,
+    Commit,
+    Session,
+}
+
+pub enum AllIds {
+    Work,
+    Decision,
+    Mistake,
+    Pr,
+    Session,
+    Message,
+}
+
+fn drop_doc(c: &Connection, id: i64) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_chunk WHERE doc_id = ?)", [id])?;
+    c.execute("DELETE FROM search_chunk WHERE doc_id = ?", [id])?;
+    c.execute("DELETE FROM search_ref WHERE doc_id = ?", [id])?;
+    c.execute("DELETE FROM search_doc WHERE id = ?", [id])?;
+    Ok(())
+}
+
+fn scope_sql(scope: &Scope, sql: &mut String, args: &mut Vec<SqlValue>) {
+    if !scope.kinds.is_empty() {
+        sql.push_str(&format!(" AND d.kind IN ({})", marks(scope.kinds.len())));
+        args.extend(texts(&scope.kinds));
+    }
+    if let Some(repo) = &scope.repo {
+        sql.push_str(" AND d.repo = ?");
+        args.push(SqlValue::Text(repo.clone()));
+    }
+    if let Some(w) = &scope.work_id {
+        sql.push_str(" AND d.work_id = ?");
+        args.push(SqlValue::Text(w.clone()));
+    }
+    if !scope.by.is_empty() {
+        let m = marks(scope.by.len());
+        sql.push_str(&format!(" AND (d.actor_id IN ({m}) OR d.session_id IN ({m}))"));
+        args.extend(texts(&scope.by));
+        args.extend(texts(&scope.by));
+    }
+    if let Some(since) = &scope.since {
+        sql.push_str(" AND d.at >= ?");
+        args.push(SqlValue::Text(since.clone()));
+    }
+    if let Some(s) = &scope.skip_session {
+        sql.push_str(&format!(
+            " AND NOT (d.session_id IS ? AND d.kind IN ({}))",
+            marks(scope.skip_kinds_for_session.len().max(1))
+        ));
+        args.push(SqlValue::Text(s.clone()));
+        if scope.skip_kinds_for_session.is_empty() {
+            args.push(SqlValue::Text(String::new()));
+        } else {
+            args.extend(texts(&scope.skip_kinds_for_session));
+        }
+    }
+}

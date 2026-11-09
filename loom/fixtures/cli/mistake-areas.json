@@ -1,0 +1,24 @@
+[
+    {
+        "area": "ui",
+        "caught": 0,
+        "escaped": 2,
+        "flakes": 0,
+        "leaks": 0,
+        "line": "acme-app/ui: 2 escaped, 0 caught in 30 days",
+        "open_classes": [],
+        "repo": "acme-app"
+    },
+    {
+        "area": "-",
+        "caught": 2,
+        "escaped": 1,
+        "flakes": 1,
+        "leaks": 1,
+        "line": "acme-domains: 1 escaped, 2 caught in 30 days; open classes MC-2; 1 leaked; 1 open flaky test(s) in the repo",
+        "open_classes": [
+            "MC-2"
+        ],
+        "repo": "acme-domains"
+    }
+]

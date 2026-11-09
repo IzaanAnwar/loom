@@ -1,0 +1,221 @@
+{
+  "seq": 507,
+  "columns": [
+    {
+      "state": "backlog",
+      "cards": []
+    },
+    {
+      "state": "todo",
+      "cards": []
+    },
+    {
+      "state": "in_progress",
+      "cards": []
+    },
+    {
+      "state": "in_review",
+      "cards": [
+        {
+          "id": "CER-131",
+          "title": "Expiring-certificate alerts",
+          "type": "feature",
+          "repo": "acme-app",
+          "areas": [
+            "notifications"
+          ],
+          "priority": "high",
+          "risk": "medium",
+          "parent_id": "CER-130",
+          "accountable_id": "owner",
+          "created_by": "agent:main",
+          "created_at": "2026-11-03T09:00:00.000Z",
+          "ext_source": null,
+          "ext_ref": null,
+          "state": "in_review",
+          "stage": "in_pr",
+          "stage_since": "2026-11-03T11:00:00.000Z",
+          "horizon": "now",
+          "state_since": "2026-11-03T11:00:00.000Z",
+          "overridden": false,
+          "block_note": null,
+          "blocked": false,
+          "blocked_reasons": [],
+          "exec_summary": {
+            "worst": "running",
+            "counts": {
+              "running": 1,
+              "completed": 2
+            }
+          },
+          "released_in": null,
+          "proofs_done": 1,
+          "proofs_total": 3,
+          "decisions_open": 1,
+          "gates_open": 1,
+          "gates_waiting": 0,
+          "prs": [
+            {
+              "url": "https://github.com/acme/acme-app/pull/560",
+              "number": 560,
+              "state": "open",
+              "ci": "pending",
+              "review": "requested",
+              "review_rounds": 1
+            }
+          ],
+          "conflicts": [
+            "billing"
+          ]
+        }
+      ]
+    },
+    {
+      "state": "done",
+      "cards": []
+    }
+  ],
+  "team_prs": [
+    {
+      "url": "https://github.com/acme/acme-domains/pull/120",
+      "repo": "acme/acme-domains",
+      "number": 120,
+      "author_id": "cy",
+      "branch": "dnssec-ds-rollover",
+      "base": "patch-release",
+      "work_id": null,
+      "title": "DNSSEC DS rollover",
+      "state": "open",
+      "review": "requested",
+      "awaiting": "team",
+      "review_rounds": 0,
+      "ci": "success",
+      "checks": [],
+      "head_sha": "aa11bb22",
+      "merge_sha": null,
+      "opened_at": "2026-11-02T10:00:00.000Z",
+      "merged_at": null,
+      "synced_at": "2026-11-03T12:00:00.000Z"
+    }
+  ],
+  "gh_synced_at": "2026-11-03T12:00:00.000Z",
+  "needs_you": [
+    {
+      "id": "D-8",
+      "kind": "approval",
+      "what": "Billing change in the PR",
+      "ask": "Approve the merge",
+      "unblocks": "CER-131 merge",
+      "options": [],
+      "gate_for": "merge",
+      "work_id": "CER-131",
+      "run_id": null,
+      "asked_by_session": null,
+      "asked_by": "agent:main",
+      "opened_at": "2026-11-03T11:30:00.000Z",
+      "state": "open",
+      "answer": null,
+      "answered_by": null,
+      "answered_at": null,
+      "closed_at": null
+    }
+  ],
+  "waiting_on_review": 1,
+  "capacity": {
+    "at": "2026-11-03T12:00:00.000Z",
+    "limits": [
+      {
+        "name": "builders",
+        "load": 3,
+        "limit": 3,
+        "mode": "refuse",
+        "status": "full",
+        "detail": null
+      },
+      {
+        "name": "heavy",
+        "load": 1,
+        "limit": 1,
+        "mode": "wait",
+        "status": "full",
+        "detail": "pid 48211 since 09:30"
+      },
+      {
+        "name": "qa",
+        "load": 0,
+        "limit": 1,
+        "mode": "wait",
+        "status": "ok",
+        "detail": null
+      },
+      {
+        "name": "review.owner",
+        "load": 4,
+        "limit": 6,
+        "mode": "refuse",
+        "status": "ok",
+        "detail": "3 PRs, 1 approval or review decision"
+      },
+      {
+        "name": "review.team",
+        "load": 2,
+        "limit": 8,
+        "mode": "warn",
+        "status": "ok",
+        "detail": null
+      },
+      {
+        "name": "ci",
+        "load": 2,
+        "limit": null,
+        "mode": "show",
+        "status": "ok",
+        "detail": null
+      },
+      {
+        "name": "model.weekly",
+        "load": 72,
+        "limit": 85,
+        "mode": "refuse",
+        "status": "ok",
+        "detail": "72.5% of seven_day at 2026-11-03T12:00:00.000Z"
+      }
+    ],
+    "domains": [
+      {
+        "name": "billing",
+        "mode": "advisory",
+        "runs": [
+          "01JBXK3Q7Z0000000000000010",
+          "01JBXK3Q7Z0000000000000013"
+        ],
+        "lock": null,
+        "conflict": true
+      },
+      {
+        "name": "heavy",
+        "mode": "exclusive",
+        "runs": [],
+        "lock": {
+          "domain": "heavy",
+          "run_id": "01JBXK3Q7Z0000000000000010",
+          "pid": 48211, "child_pid": 48212,
+          "host": "owner-mbp",
+          "command": "mvn -pl domains test",
+          "acquired_at": "2026-11-03T09:30:00.000Z",
+          "lease_until": "2026-11-03T10:00:00.000Z"
+        },
+        "conflict": false
+      }
+    ],
+    "queued": [
+      {
+        "run_id": "01JBXK3Q7Z0000000000000020",
+        "work_id": "CER-140",
+        "kind": "builder",
+        "since": "2026-11-03T11:50:00.000Z"
+      }
+    ],
+    "line": "builders 3/3 · heavy 1/1 · qa 0/1 · owner reviews 4/6 · team reviews 2/8 · ci 2 · 7d 72%/85%"
+  }
+}

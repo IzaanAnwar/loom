@@ -1,0 +1,365 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::domain::event::ty;
+use crate::domain::model::*;
+use crate::error::{Error, Result};
+use crate::store::{DecisionQuery, PrQuery, Reader, RunQuery, Tx};
+
+use super::{Ctx, emit, live_states};
+
+const WEEKLY: &str = "seven_day";
+
+/// Capacity set at runtime (`loom capacity set`, the board's Settings), over loom.toml's defaults: the builder limit,
+/// heavy-style lease holders per exclusive domain, and builder pools for sessions on another account.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builders: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub holders: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pools: BTreeMap<String, PoolConfig>,
+}
+
+/// A builder pool: the sessions whose builders count here (by name, session id, or `account:<config dir>`), its
+/// limit, and the sessions in it that are never queued nor counted (an auditor).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PoolConfig {
+    pub sessions: Vec<String>,
+    pub builders: u32,
+    #[serde(default)]
+    pub exempt: Vec<String>,
+}
+
+const SETTINGS: &str = "capacity.settings";
+
+pub fn settings(r: &dyn Reader) -> Result<Settings> {
+    Ok(r.meta(SETTINGS)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
+/// The shared builder limit in force: the setting, else `[capacity] builders`.
+pub fn builders_limit(r: &dyn Reader, cfg: &crate::config::Config) -> Result<u32> {
+    Ok(settings(r)?.builders.unwrap_or(cfg.capacity.builders))
+}
+
+/// One change to the settings.
+#[derive(Clone, Debug)]
+pub enum Change {
+    Builders(u32),
+    Holders(String, u32),
+    Pool(String, PoolConfig),
+    RemovePool(String),
+}
+
+/// The owner changes a limit; it takes effect at the next admit, with no restart. Every change is a
+/// `capacity.set` event (who, when, what, why).
+pub fn set(tx: &mut dyn Tx, ctx: &Ctx, change: Change, why: Option<&str>) -> Result<Settings> {
+    let ctx = ctx.as_owner("capacity limits are the owner's: `loom capacity set` from a terminal, or the board")?;
+    let mut s = settings(&*tx)?;
+    let bad = |m: String| Err(Error::usage(m));
+    let data = match &change {
+        Change::Builders(n) => {
+            if !(1..=32).contains(n) {
+                return bad(format!("builders is 1 to 32, not {n}"));
+            }
+            s.builders = Some(*n);
+            json!({"builders": n})
+        }
+        Change::Holders(domain, n) => {
+            if ctx.cfg.domain.get(domain).map(|d| d.mode) != Some(DomainMode::Exclusive) {
+                return bad(format!("{domain} is not an exclusive domain in loom.toml"));
+            }
+            if !(1..=8).contains(n) {
+                return bad(format!("{domain} holders is 1 to 8, not {n}"));
+            }
+            s.holders.insert(domain.clone(), *n);
+            json!({"domain": domain, "holders": n})
+        }
+        Change::Pool(name, p) => {
+            let word = |w: &str| {
+                !w.is_empty() && w.len() <= 60 && w.chars().all(|c| c.is_alphanumeric() || "-_ .:".contains(c))
+            };
+            if !word(name) || p.sessions.is_empty() || !p.sessions.iter().chain(&p.exempt).all(|n| word(n)) {
+                return bad("a pool has a name and at least one session name (letters, digits, - and _)".into());
+            }
+            if !(1..=32).contains(&p.builders) {
+                return bad(format!("a pool's builders is 1 to 32, not {}", p.builders));
+            }
+            let lower = |v: &[String]| v.iter().map(|n| n.to_lowercase()).collect::<Vec<_>>();
+            let mine: Vec<String> = lower(&p.sessions).into_iter().chain(lower(&p.exempt)).collect();
+            if let Some((other, _)) = s
+                .pools
+                .iter()
+                .filter(|(n, _)| *n != name)
+                .find(|(_, o)| lower(&o.sessions).iter().chain(&lower(&o.exempt)).any(|n| mine.contains(n)))
+            {
+                return bad(format!("a session can be in one pool only; {other} already has one of these"));
+            }
+            s.pools.insert(name.clone(), p.clone());
+            json!({"pool": name, "sessions": p.sessions, "builders": p.builders, "exempt": p.exempt})
+        }
+        Change::RemovePool(name) => {
+            if s.pools.remove(name).is_none() {
+                return bad(format!("no pool {name}"));
+            }
+            json!({"pool": name, "removed": true})
+        }
+    };
+    tx.set_meta(SETTINGS, &serde_json::to_string(&s)?)?;
+    let mut data = data;
+    if let Some(w) = why.map(str::trim).filter(|w| !w.is_empty()) {
+        data["why"] = json!(w);
+    }
+    emit(tx, &ctx, ctx.event(ty::CAPACITY_SET).data(data))?;
+    Ok(s)
+}
+
+/// The builder pool a session's runs count against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pool {
+    /// The shared limit: every session no pool names.
+    Shared,
+    Named(String),
+    /// Exempt in its pool: never queued, never counted.
+    Exempt,
+}
+
+impl Pool {
+    pub fn limit(&self, r: &dyn Reader, cfg: &crate::config::Config) -> Result<Option<u32>> {
+        Ok(match self {
+            Pool::Shared => Some(builders_limit(r, cfg)?),
+            Pool::Named(n) => settings(r)?.pools.get(n).map(|p| p.builders),
+            Pool::Exempt => None,
+        })
+    }
+}
+
+/// The pool of the session `session_id`, by its name.
+pub fn pool_of(r: &dyn Reader, _cfg: &crate::config::Config, session_id: Option<&str>) -> Result<Pool> {
+    let pools = settings(r)?.pools;
+    if pools.is_empty() {
+        return Ok(Pool::Shared);
+    }
+    let Some(session) = session_id.map(|s| r.session(s)).transpose()?.flatten() else { return Ok(Pool::Shared) };
+    let is = |list: &[String]| list.iter().any(|n| member(n, &session));
+    Ok(match pools.iter().find(|(_, p)| is(&p.sessions) || is(&p.exempt)) {
+        Some((_, p)) if is(&p.exempt) => Pool::Exempt,
+        Some((n, _)) => Pool::Named(n.clone()),
+        None => Pool::Shared,
+    })
+}
+
+/// Whether a pool entry names the session: its name, its id (8+ characters of it), or `account:<config dir>`
+/// (`account:.claude-acstuff`), so a pool holds by identity, not only by a name a session gives itself.
+pub fn member(entry: &str, s: &Session) -> bool {
+    let entry = entry.trim();
+    if let Some(account) = entry.strip_prefix("account:") {
+        return s.account.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(account.trim_start_matches("~/")));
+    }
+    (entry.len() >= 8 && s.id.starts_with(entry)) || s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(entry))
+}
+
+/// Live builder runs counted against `pool`.
+pub fn live_in(r: &dyn Reader, cfg: &crate::config::Config, pool: &Pool) -> Result<Vec<Run>> {
+    let mut out = Vec::new();
+    for run in r.runs(&RunQuery { kind: Some(RunKind::Builder), states: live_states(), ..Default::default() })? {
+        if pool_of(r, cfg, run.session_id.as_deref())? == *pool {
+            out.push(run);
+        }
+    }
+    Ok(out)
+}
+
+fn count_live_builders(r: &dyn Reader, cfg: &crate::config::Config) -> Result<u32> {
+    Ok(live_in(r, cfg, &Pool::Shared)?.len() as u32)
+}
+
+/// The open PRs whose review the owner owes: one definition for capacity, Home and the KPIs.
+pub fn owner_review_prs(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Pr>> {
+    let prs =
+        r.prs(&PrQuery { states: vec![PrState::Open], awaiting: Some(PrAwaiting::Owner), ..Default::default() })?;
+    Ok(prs.into_iter().filter(|p| p.owes_owner_review(&ctx.cfg.me.id)).collect())
+}
+
+fn review_owner_load(r: &dyn Reader, ctx: &Ctx) -> Result<(u32, u32)> {
+    let prs = owner_review_prs(r, ctx)?;
+    let decisions = r.decisions(&DecisionQuery {
+        states: vec![DecisionState::Open],
+        kinds: vec![DecisionKind::Approval, DecisionKind::Review],
+        ..Default::default()
+    })?;
+    let decisions = decisions.iter().filter(|d| !d.waits_on_review()).count() as u32;
+    Ok((prs.len() as u32, decisions))
+}
+
+/// The weekly sample, unless it is older than `model.stale_after`.
+fn fresh_weekly(r: &dyn Reader, ctx: &Ctx) -> Result<(Option<UsageSample>, bool)> {
+    let s = r.latest_usage(WEEKLY)?;
+    let fresh = s.as_ref().is_some_and(|s| s.ts >= ctx.now.minus(ctx.cfg.usage_stale_after().unwrap_or_default()));
+    Ok((s, fresh))
+}
+
+/// The first full limit a new builder run would hit, as the capacity error to return.
+pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains: &[String]) -> Result<Option<Error>> {
+    let cap = &ctx.cfg.capacity;
+    let full = |limit: &str, load: f64, max: f64, msg: String| {
+        Some(Error::capacity(msg).with_details(json!({"limit": limit, "load": load, "max": max})))
+    };
+    let pool = pool_of(r, ctx.cfg, ctx.session_id.as_deref())?;
+    if let Some(max) = pool.limit(r, ctx.cfg)? {
+        let live = live_in(r, ctx.cfg, &pool)?.len() as u32;
+        if live >= max {
+            let msg = format!("builders {live}/{max}: finish a run first, or pass --queue");
+            return Ok(full("builders", live as f64, max as f64, msg));
+        }
+    }
+    let (sample, fresh) = fresh_weekly(r, ctx)?;
+    if let Some(s) = sample.filter(|s| fresh && s.pct >= cap.model.weekly_stop_pct) {
+        let msg = format!("the 7-day model window is at {}% (stop at {}%)", s.pct, cap.model.weekly_stop_pct);
+        return Ok(full("model.weekly", s.pct, cap.model.weekly_stop_pct, msg));
+    }
+    let (prs, decisions) = review_owner_load(r, ctx)?;
+    if prs + decisions >= cap.review.owner && work_state != Some(WorkState::InReview) {
+        let msg = format!(
+            "owner reviews {}/{}: finish before starting (fixes on in_review work still start)",
+            prs + decisions,
+            cap.review.owner
+        );
+        return Ok(full("review.owner", (prs + decisions) as f64, cap.review.owner as f64, msg));
+    }
+    for d in domains.iter().filter(|d| ctx.cfg.domain_mode(d) == DomainMode::Serialize) {
+        let holders = r.runs(&RunQuery { domain: Some(d.clone()), states: live_states(), ..Default::default() })?;
+        if !holders.is_empty() {
+            let msg = format!("domain {d} is serialized and {} holds it", holders[0].id);
+            return Ok(full(&format!("domain.{d}"), holders.len() as f64, 1.0, msg));
+        }
+    }
+    Ok(None)
+}
+
+fn limit(name: &str, load: u32, max: Option<u32>, mode: LimitMode, detail: Option<String>) -> Limit {
+    let status = match (max, mode) {
+        (None, _) | (_, LimitMode::Show) => LimitStatus::Ok,
+        (Some(m), LimitMode::Warn) if load >= m => LimitStatus::Warn,
+        (Some(m), _) if load >= m => LimitStatus::Full,
+        _ => LimitStatus::Ok,
+    };
+    Limit { name: name.to_string(), load, limit: max, mode, status, detail }
+}
+
+pub fn compute(r: &dyn Reader, ctx: &Ctx) -> Result<Capacity> {
+    let cap = &ctx.cfg.capacity;
+    let shared = builders_limit(r, ctx.cfg)?;
+    let mut limits = vec![limit("builders", count_live_builders(r, ctx.cfg)?, Some(shared), LimitMode::Refuse, None)];
+    for (name, p) in &settings(r)?.pools {
+        let live = live_in(r, ctx.cfg, &Pool::Named(name.clone()))?.len() as u32;
+        let detail = Some(format!("sessions {}", p.sessions.join(", ")));
+        limits.push(limit(&format!("pool:{name}"), live, Some(p.builders), LimitMode::Refuse, detail));
+    }
+    let mut domains = Vec::new();
+    for (name, d) in &ctx.cfg.domain {
+        let runs: Vec<String> = r
+            .runs(&RunQuery { domain: Some(name.clone()), states: live_states(), ..Default::default() })?
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        let held = super::lock::held(r, name, ctx.now)?;
+        let lock = held.first().cloned();
+        if d.mode == DomainMode::Exclusive {
+            let pids: Vec<String> = held.iter().map(|l| format!("pid {} since {}", l.pid, l.acquired_at)).collect();
+            let detail = (!pids.is_empty()).then(|| pids.join(", "));
+            let n = super::lock::holders(r, ctx.cfg, name)?;
+            limits.push(limit(name, held.len() as u32, Some(n), LimitMode::Wait, detail));
+        }
+        let conflict = d.mode != DomainMode::Exclusive && runs.len() > 1;
+        domains.push(DomainLoad { name: name.clone(), mode: d.mode, runs, lock, conflict });
+    }
+    let (prs, decisions) = review_owner_load(r, ctx)?;
+    let detail = Some(format!("{prs} PRs, {decisions} approval or review decisions"));
+    limits.push(limit("review.owner", prs + decisions, Some(cap.review.owner), LimitMode::Refuse, detail));
+    let team =
+        r.prs(&PrQuery { states: vec![PrState::Open], awaiting: Some(PrAwaiting::Team), ..Default::default() })?;
+    limits.push(limit("review.team", team.len() as u32, Some(cap.review.team), LimitMode::Warn, None));
+    let stale =
+        r.prs(&PrQuery { states: vec![PrState::Open], awaiting: Some(PrAwaiting::Stale), ..Default::default() })?;
+    let detail = Some(format!("no activity for {} days; not owner load", cap.review.stale_days));
+    limits.push(limit("review.stale", stale.len() as u32, None, LimitMode::Show, detail));
+    let ci = r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() })?;
+    let ci = ci.iter().filter(|p| p.ci == CiState::Pending).count() as u32;
+    limits.push(limit("ci", ci, None, LimitMode::Show, None));
+    let (sample, fresh) = fresh_weekly(r, ctx)?;
+    let stop = cap.model.weekly_stop_pct;
+    let mut model = limit(
+        "model.weekly",
+        sample.as_ref().map(|s| s.pct.floor() as u32).unwrap_or(0),
+        Some(stop as u32),
+        LimitMode::Refuse,
+        sample.as_ref().map(|s| format!("{}% of {} at {}", s.pct, s.window, s.ts)),
+    );
+    if !fresh {
+        model.status = LimitStatus::Unknown;
+    } else if sample.is_some_and(|s| s.pct >= stop) {
+        model.status = LimitStatus::Full;
+    }
+    limits.push(model);
+    let queued = r
+        .runs(&RunQuery { states: vec![ExecState::Queued], ..Default::default() })?
+        .into_iter()
+        .map(|r| QueuedRun { run_id: r.id, work_id: r.work_id, kind: r.kind, since: r.started_at })
+        .collect();
+    let line = line(&limits);
+    Ok(Capacity { at: ctx.now, limits, domains, queued, line })
+}
+
+fn line(limits: &[Limit]) -> String {
+    limits
+        .iter()
+        .map(|l| {
+            let name = match l.name.as_str() {
+                "review.owner" => "owner reviews",
+                "review.team" => "team reviews",
+                "review.stale" => "stale",
+                "model.weekly" => "7d",
+                n => n.strip_prefix("pool:").unwrap_or(n),
+            };
+            match (l.name.as_str(), l.limit, l.status) {
+                ("model.weekly", _, LimitStatus::Unknown) => "7d ?".to_string(),
+                ("model.weekly", Some(m), _) => format!("7d {}%/{m}%", l.load),
+                (_, Some(m), _) => format!("{name} {}/{m}", l.load),
+                (_, None, _) => format!("{name} {}", l.load),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    #[test]
+    fn a_pool_entry_names_a_session_by_name_id_or_account() {
+        let s = Session {
+            id: "5f0c8a2e-1111-4c2b".into(),
+            cwd: None,
+            started_at: "2026-11-08T00:00:00.000Z".parse().unwrap(),
+            last_seen_at: "2026-11-08T00:00:00.000Z".parse().unwrap(),
+            ended_at: None,
+            end_reason: None,
+            is_orchestrator: false,
+            name: Some("Yuki".into()),
+            account: Some(".claude-acstuff".into()),
+            rest_since: None,
+            rest_by: None,
+        };
+        assert!(member("yuki", &s));
+        assert!(member("5f0c8a2e", &s));
+        assert!(!member("5f0c", &s), "a short prefix could name anyone");
+        assert!(member("account:.claude-acstuff", &s));
+        assert!(!member("account:.claude-work", &s));
+        assert!(!member("Kaze", &s), "a name another session takes doesn't move this one");
+    }
+}

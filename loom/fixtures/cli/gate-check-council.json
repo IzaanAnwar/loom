@@ -1,0 +1,32 @@
+{
+  "work_id": "CER-1",
+  "pr": "https://github.com/acme/acme-app/pull/560",
+  "before": "merge",
+  "ok": false,
+  "open": [],
+  "council": {
+    "pr": "https://github.com/acme/acme-app/pull/560",
+    "label": "app#560",
+    "head": "bbbbbbb2222",
+    "when": "merge",
+    "checks": [
+      {
+        "id": "review",
+        "name": "Independent review on head",
+        "kind": "review_on_head",
+        "mark": "fail",
+        "why": "reviewed at aaaaaaa, head is now bbbbbbb"
+      },
+      {
+        "id": "ci",
+        "name": "CI green on head",
+        "kind": "ci_on_head",
+        "mark": "pass",
+        "why": "checks green on bbbbbbb",
+        "link": "https://github.com/acme/acme-app/pull/560/checks"
+      }
+    ],
+    "passed": false,
+    "needs_owner": false
+  }
+}

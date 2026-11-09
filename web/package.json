@@ -1,0 +1,32 @@
+{
+  "name": "loom-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && node scripts/check-contract.mjs && node scripts/check-contrast.mjs",
+    "lint": "eslint .",
+    "size": "node scripts/size.mjs",
+    "e2e": "vite build && cargo build --manifest-path ../loom/Cargo.toml && playwright test",
+    "perf": "vite build && cargo build --release --manifest-path ../loom/Cargo.toml && LOOM_BIN=../loom/target/release/loom playwright test -c playwright.perf.config.ts",
+    "demo": "cargo build --manifest-path ../loom/Cargo.toml && node scripts/demo.mjs"
+  },
+  "dependencies": {
+    "svelte-dnd-action": "^0.9.80"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.61.1",
+    "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "@types/node": "^26.6.6",
+    "eslint": "^10.14.0",
+    "eslint-plugin-svelte": "^3.23.1",
+    "globals": "^17.14.0",
+    "svelte": "^5.57.3",
+    "svelte-check": "^4.7.8",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.72.1",
+    "vite": "^8.3.5"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "at": "2026-11-03T12:00:00.000Z",
+  "limits": [
+    {"name": "builders", "load": 3, "limit": 3, "mode": "refuse", "status": "full", "detail": null},
+    {"name": "heavy", "load": 1, "limit": 1, "mode": "wait", "status": "full", "detail": "pid 48211 since 09:30"},
+    {"name": "qa", "load": 0, "limit": 1, "mode": "wait", "status": "ok", "detail": null},
+    {"name": "review.owner", "load": 4, "limit": 6, "mode": "refuse", "status": "ok",
+     "detail": "3 PRs, 1 approval or review decision"},
+    {"name": "review.team", "load": 2, "limit": 8, "mode": "warn", "status": "ok", "detail": null},
+    {"name": "ci", "load": 2, "limit": null, "mode": "show", "status": "ok", "detail": null},
+    {"name": "model.weekly", "load": 72, "limit": 85, "mode": "refuse", "status": "ok",
+     "detail": "72.5% of seven_day at 2026-11-03T12:00:00.000Z"}
+  ],
+  "domains": [
+    {"name": "billing", "mode": "advisory", "runs": ["01JBXK3Q7Z0000000000000010", "01JBXK3Q7Z0000000000000013"],
+     "lock": null, "conflict": true},
+    {"name": "heavy", "mode": "exclusive", "runs": [],
+     "lock": {"domain": "heavy", "run_id": "01JBXK3Q7Z0000000000000010", "pid": 48211, "child_pid": 48212, "host": "owner-mbp",
+              "command": "mvn -pl domains test", "acquired_at": "2026-11-03T09:30:00.000Z",
+              "lease_until": "2026-11-03T10:00:00.000Z"},
+     "conflict": false}
+  ],
+  "queued": [
+    {"run_id": "01JBXK3Q7Z0000000000000020", "work_id": "CER-140", "kind": "builder",
+     "since": "2026-11-03T11:50:00.000Z"}
+  ],
+  "line": "builders 3/3 · heavy 1/1 · qa 0/1 · owner reviews 4/6 · team reviews 2/8 · ci 2 · 7d 72%/85%"
+}

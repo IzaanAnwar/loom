@@ -1,0 +1,36 @@
+# make -C loom install: builds the web board (when web/ exists) and the binary, installs to ~/.local/bin.
+PREFIX ?= $(HOME)/.local
+WEB := ../web
+CARGO ?= cargo
+
+.PHONY: build web install test neutral clean
+
+build: web
+	$(CARGO) build --release --locked
+
+web:
+	@if [ -f $(WEB)/package.json ]; then pnpm -C $(WEB) install --frozen-lockfile && pnpm -C $(WEB) build; \
+	else echo "no $(WEB)/package.json yet: building without the web board"; fi
+
+# CER-285: a new loom without your config would start an empty database at the default path while yours sits
+# elsewhere. Import the config first (`loom config import FILE`), or FORCE=1.
+install: build
+	@p="$$(target/release/loom --json config path 2>/dev/null)"; \
+	if [ -z "$(FORCE)" ] && echo "$$p" | grep -q '"exists":false' && echo "$$p" | grep -q '"db_exists":false' && ! echo "$$p" | grep -q '"other_dbs":\[\]'; then \
+	  echo "make install: no loom config yet, but another loom database exists ($$p). Run \`target/release/loom config import <your config>\` first, or FORCE=1." >&2; exit 1; fi
+	install -d $(PREFIX)/bin
+	install -m 0755 target/release/loom $(PREFIX)/bin/loom
+	@# Records the install: loom's own merged PRs it contains are in prod (repos without QA finish here).
+	-@$(PREFIX)/bin/loom release installed --rev HEAD --dir .. >/dev/null 2>&1 || true
+	@# CER-246: every Claude config dir gets the plugin this binary was built with.
+	-@$(PREFIX)/bin/loom plugin update || true
+
+test: neutral
+	$(CARGO) test --locked
+
+# No org, product or person names in loom's code, tests or docs: they belong in the user's config.
+neutral:
+	../scripts/check-neutral.sh
+
+clean:
+	$(CARGO) clean

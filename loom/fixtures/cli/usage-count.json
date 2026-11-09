@@ -1,0 +1,8 @@
+{
+  "counted": [
+    {"run_id": "01JBXK3Q7Z0000000000000010", "tokens_in": 412, "tokens_out": 20513, "cache_read": 1290877, "cache_write": 33410, "model": "claude-sonnet-5-5", "exact": true}
+  ],
+  "skipped": [
+    {"run_id": "01JBXK3Q7Z0000000000000011", "why": "no transcript recorded"}
+  ]
+}

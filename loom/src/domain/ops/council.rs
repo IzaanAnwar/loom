@@ -1,0 +1,515 @@
+//! The council (`[[council.check]]` in loom.toml): checks computed from loom's facts for one PR at one head. Each
+//! result is recorded as a `council.checked` fact when it changes; a merge gate the sync opened passes on its own
+//! once every check that applies to its PR passes on the PR's current head and none needs the owner.
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::gate::{names_other_pr, same_sha, short};
+use super::{Ctx, emit};
+use crate::config::Config;
+use crate::domain::event::ty;
+use crate::domain::model::*;
+use crate::error::{Error, Result};
+use crate::gh::gate::glob_match;
+use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, Tx};
+
+pub const ACTOR: &str = "service:council";
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct CouncilConfig {
+    #[serde(default)]
+    pub check: Vec<CheckConfig>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckKind {
+    /// Passing review evidence on the PR's head, recorded by anyone but a builder run.
+    ReviewOnHead,
+    /// The head's checks green (or the repo runs none).
+    CiOnHead,
+    /// Passing evidence carrying `flag` (on the head unless `on_head = false`).
+    EvidenceFlag,
+    /// The PR's migration numbers appear in no other open or merged PR of the repo under another file name.
+    MigrationUnique,
+    /// A passing `deploy_audit` (templates/deploy-audit.md) on the head, or for a release after the last merge.
+    DeployAudit,
+    /// Always the owner's call: the gate reaches the owner, never passes on its own.
+    Owner,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum When {
+    #[default]
+    Merge,
+    Release,
+}
+
+/// One check. Its scope: every selector given must match (any value within one): `repos` (keys or names),
+/// `paths` (globs over the PR's changed files), `domains` (`[domain.X] paths`), `areas` and `types` of the item.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CheckConfig {
+    pub id: String,
+    pub kind: CheckKind,
+    pub name: Option<String>,
+    pub flag: Option<String>,
+    #[serde(default)]
+    pub when: When,
+    #[serde(default)]
+    pub repos: Vec<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub domains: Vec<String>,
+    #[serde(default)]
+    pub areas: Vec<String>,
+    #[serde(default)]
+    pub types: Vec<WorkType>,
+    #[serde(default = "yes")]
+    pub on_head: bool,
+    pub why: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl CouncilConfig {
+    pub fn validate(&self) -> Result<()> {
+        let mut seen = std::collections::BTreeSet::new();
+        for c in &self.check {
+            if c.id.trim().is_empty() || !seen.insert(c.id.as_str()) {
+                return Err(Error::usage(format!("council check ids must be unique and non-empty: {:?}", c.id)));
+            }
+            if c.kind == CheckKind::EvidenceFlag && c.flag.as_deref().is_none_or(|f| f.trim().is_empty()) {
+                return Err(Error::usage(format!("council check {} needs a `flag`", c.id)));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    Pass,
+    Fail,
+    /// Needs the owner whatever the facts say.
+    Owner,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CheckResult {
+    pub id: String,
+    pub name: String,
+    pub kind: CheckKind,
+    pub mark: Mark,
+    pub why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub pr: String,
+    pub label: String,
+    pub head: Option<String>,
+    pub when: When,
+    pub checks: Vec<CheckResult>,
+    /// Every check applies and passes, and there is at least one.
+    pub passed: bool,
+    pub needs_owner: bool,
+}
+
+fn repo_key(cfg: &Config, pr: &Pr) -> Option<String> {
+    cfg.gh.resolve(pr.repo.rsplit('/').next().unwrap_or(&pr.repo)).map(|(k, _)| k)
+}
+
+/// The files a check's paths and domains select, and whether the PR's list was cut short (then a path scope counts
+/// as matched: the unseen files could be anywhere).
+fn scoped_files<'a>(cfg: &Config, c: &CheckConfig, pr: &'a Pr) -> (Vec<&'a String>, bool) {
+    let mut globs: Vec<&String> = c.paths.iter().collect();
+    for d in &c.domains {
+        globs.extend(cfg.domain.get(d).map(|d| d.paths.iter()).into_iter().flatten());
+    }
+    let cut = pr.detail.changed_files.is_some_and(|n| n as usize > pr.detail.files.len());
+    let files = pr.detail.files.iter().filter(|f| globs.iter().any(|g| glob_match(g, f))).collect();
+    (files, cut)
+}
+
+pub fn applies(cfg: &Config, c: &CheckConfig, pr: &Pr, work: &Work) -> bool {
+    if !c.repos.is_empty() {
+        let name = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+        let key = repo_key(cfg, pr);
+        if !c.repos.iter().any(|r| r == name || key.as_deref() == Some(r.as_str())) {
+            return false;
+        }
+    }
+    if !c.paths.is_empty() || !c.domains.is_empty() {
+        let (files, cut) = scoped_files(cfg, c, pr);
+        if files.is_empty() && !cut {
+            return false;
+        }
+    }
+    if !c.areas.is_empty() && !c.areas.iter().any(|a| work.areas.contains(a)) {
+        return false;
+    }
+    c.types.is_empty() || c.types.contains(&work.kind)
+}
+
+/// Whether review evidence was recorded by someone other than a builder (four eyes): a reviewer, a session, a person.
+pub fn independent(r: &dyn Reader, e: &Evidence) -> Result<bool> {
+    Ok(match e.run_id.as_deref() {
+        Some(id) => r.run(id)?.is_none_or(|run| run.kind != RunKind::Builder),
+        None => true,
+    })
+}
+
+/// The PRs a review's ref names (URLs, `app#519`, `domains#847@0a653a08`), as loom resolves them.
+pub fn named_prs(cfg: &Config, e: &Evidence) -> Vec<String> {
+    let words = e.reference.as_deref().unwrap_or_default().split(|c: char| c.is_whitespace() || c == ',');
+    words.filter_map(|w| super::proof::pr_url(cfg, w.split('@').next().unwrap_or(w))).collect()
+}
+
+/// The heads a review evidence is for: its revision, and each `<PR>@<sha>` in its ref that names this PR (or a PR
+/// loom can't resolve), as agents write a review of several PRs (`domains#847@0a653a08 app#520@a45308ac`).
+fn reviewed_heads(cfg: &Config, e: &Evidence, pr: &Pr) -> Vec<String> {
+    let mut out: Vec<String> = e.revision.iter().cloned().collect();
+    for word in e.reference.as_deref().unwrap_or_default().split(|c: char| c.is_whitespace() || c == ',') {
+        let Some((target, sha)) = word.rsplit_once('@') else { continue };
+        let names = super::proof::pr_url(cfg, target).is_none_or(|u| u == pr.url);
+        if names && sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            out.push(sha.to_string());
+        }
+    }
+    out
+}
+
+/// The heads the council saw on the PR while it was open.
+fn seen_heads(r: &dyn Reader, pr: &Pr) -> Result<Vec<String>> {
+    let q = EventQuery {
+        kinds: vec![ty::COUNCIL_CHECKED.to_string()],
+        subject: Some(pr.url.clone()),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.iter().filter_map(|e| e.data.get("head").and_then(|h| h.as_str()).map(str::to_string)).collect())
+}
+
+/// The latest review evidence about `pr`, passing, independent and for `head` (or for an older head the PR only
+/// merged its base into since). A review is about the PR when its ref names it, or names no PR and its revision is
+/// one of the PR's heads, so another PR's review never stands in for this one's.
+pub fn review_on(
+    r: &dyn Reader,
+    cfg: &Config,
+    evidence: &[Evidence],
+    pr: &Pr,
+    head: Option<&str>,
+) -> Result<(bool, String, Option<String>)> {
+    let Some(head) = head else { return Ok((false, "no synced head".into(), None)) };
+    let seen = seen_heads(r, pr)?;
+    let clone = std::cell::OnceCell::new();
+    let clone = || clone.get_or_init(|| crate::gh::heads::PrClone::open(&cfg.gh, pr)).as_ref();
+    let mut about: Vec<(&Evidence, Vec<String>)> = Vec::new();
+    for e in evidence.iter().filter(|e| e.kind == EvidenceKind::Review) {
+        let named = named_prs(cfg, e);
+        if !named.is_empty() && !named.contains(&pr.url) {
+            continue;
+        }
+        let mut heads = reviewed_heads(cfg, e, pr);
+        if named.is_empty() {
+            heads.retain(|h| {
+                same_sha(h, head) || seen.iter().any(|s| same_sha(s, h)) || clone().is_some_and(|c| c.owns(h))
+            });
+        }
+        if !heads.is_empty() {
+            about.push((e, heads));
+        }
+    }
+    let at_head =
+        about.iter().rev().find(|(_, heads)| heads.iter().any(|h| same_sha(h, head))).map(|(e, _)| (*e, None));
+    let found = match at_head {
+        Some(f) => Some(f),
+        None => about.iter().rev().find_map(|(e, heads)| {
+            heads.iter().find(|h| clone().is_some_and(|c| c.carries(h))).map(|h| (*e, Some(h.as_str())))
+        }),
+    };
+    let at = |carried: Option<&str>| match carried {
+        Some(old) => {
+            format!("{} (head {} only merges {} in)", short(old), short(head), pr.base.as_deref().unwrap_or("its base"))
+        }
+        None => short(head).to_string(),
+    };
+    Ok(match found {
+        Some((e, c)) if !e.ok => (false, format!("the review of {} failed", at(c)), Some(e.id.clone())),
+        Some((e, c)) if !independent(r, e)? => {
+            (false, format!("the review of {} was recorded by its builder", at(c)), Some(e.id.clone()))
+        }
+        Some((e, c)) => (true, format!("reviewed at {} by {}", at(c), e.created_by), Some(e.id.clone())),
+        None => match about.iter().rev().find_map(|(_, heads)| heads.first().cloned()) {
+            Some(old) => (false, format!("reviewed at {}, head is now {}", short(&old), short(head)), None),
+            None => (false, format!("no review recorded for {}", short(head)), None),
+        },
+    })
+}
+
+pub fn ci_on(pr: &Pr) -> (bool, String) {
+    let at = pr.head_sha.as_deref().map(short).unwrap_or("its head");
+    match pr.ci {
+        CiState::Success => (true, format!("checks green on {at}")),
+        CiState::None => (true, "no checks run on this repo".into()),
+        CiState::Pending => (false, format!("checks still running on {at}")),
+        CiState::Failure => (false, format!("checks failed on {at}")),
+    }
+}
+
+/// A migration file's number: Flyway's `V140__x.sql`, golang-migrate's `000179_x.up.sql`, `0042_ds.sql`.
+pub fn migration_number(path: &str) -> Option<u64> {
+    let name = path.rsplit('/').next()?;
+    let digits = |s: &str| -> Option<u64> {
+        let d: String = s.chars().take_while(char::is_ascii_digit).collect();
+        (!d.is_empty() && s[d.len()..].starts_with('_')).then(|| d.parse().ok()).flatten()
+    };
+    match name.strip_prefix('V') {
+        Some(rest) => digits(rest),
+        None => digits(name),
+    }
+}
+
+fn migrations(cfg: &Config, c: &CheckConfig, pr: &Pr) -> Vec<(u64, String)> {
+    let files = if c.paths.is_empty() && c.domains.is_empty() {
+        let schema = CheckConfig { domains: vec!["schema".into()], ..c.clone() };
+        scoped_files(cfg, &schema, pr).0
+    } else {
+        scoped_files(cfg, c, pr).0
+    };
+    files.into_iter().filter_map(|f| migration_number(f).map(|n| (n, f.clone()))).collect()
+}
+
+fn migration_unique(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) -> Result<(bool, String)> {
+    let mine = migrations(cfg, c, pr);
+    if mine.is_empty() {
+        return Ok((true, "no numbered migration files".into()));
+    }
+    let q = PrQuery { states: vec![PrState::Open, PrState::Draft, PrState::Merged], ..Default::default() };
+    let mut clashes = Vec::new();
+    for other in r.prs(&q)?.iter().filter(|o| o.repo == pr.repo && o.url != pr.url) {
+        for (n, path) in migrations(cfg, c, other) {
+            if let Some((_, mine)) = mine.iter().find(|(m, p)| *m == n && *p != path) {
+                clashes.push(format!(
+                    "{} in {} ({}) is {} here",
+                    n,
+                    super::proof::label(cfg, other),
+                    other.state,
+                    mine
+                ));
+            }
+        }
+    }
+    let numbers: Vec<String> = mine.iter().map(|(n, _)| n.to_string()).collect();
+    Ok(match clashes.is_empty() {
+        true => (true, format!("migration {} unique in {}", numbers.join(", "), pr.repo)),
+        false => (false, format!("number taken: {}", clashes.join("; "))),
+    })
+}
+
+pub fn flagged(evidence: &[Evidence], c: &CheckConfig, pr: &Pr, head: Option<&str>) -> (bool, String, Option<String>) {
+    let flag = c.flag.as_deref().unwrap_or_default().replace('-', "_");
+    let latest = evidence.iter().rev().find(|e| {
+        e.flags.contains(&flag)
+            && !names_other_pr(e.reference.as_deref(), &pr.url)
+            && (!c.on_head || head.zip(e.revision.as_deref()).is_some_and(|(h, rev)| same_sha(rev, h)))
+    });
+    match latest {
+        Some(e) if e.ok => (true, format!("{flag}: {} evidence by {}", e.kind, e.created_by), Some(e.id.clone())),
+        Some(e) => (false, format!("{flag}: the latest {} evidence failed", e.kind), Some(e.id.clone())),
+        None if c.on_head => {
+            let at = head.map(short).unwrap_or("the head");
+            (false, format!("no evidence flagged {flag} on {at}"), None)
+        }
+        None => (false, format!("no evidence flagged {flag}"), None),
+    }
+}
+
+/// A passing deploy audit on the head (before a merge) or, for a release, one recorded after the PR merged.
+pub fn audited(evidence: &[Evidence], pr: &Pr, when: When) -> (bool, String, Option<String>) {
+    let latest = evidence.iter().rev().find(|e| e.kind == EvidenceKind::DeployAudit);
+    let fits = |e: &Evidence| match when {
+        When::Merge => pr.head_sha.as_deref().zip(e.revision.as_deref()).is_some_and(|(h, rev)| same_sha(rev, h)),
+        When::Release => pr.merged_at.is_none_or(|m| e.created_at >= m),
+    };
+    match latest {
+        Some(e) if e.ok && fits(e) => (true, format!("deploy audit by {}", e.created_by), Some(e.id.clone())),
+        Some(e) if !e.ok => (false, "the latest deploy audit failed".into(), Some(e.id.clone())),
+        Some(e) => (false, "the deploy audit is older than the change".into(), Some(e.id.clone())),
+        None => (false, "no deploy audit (templates/deploy-audit.md)".into(), None),
+    }
+}
+
+fn evidence_link(work_id: &str, id: Option<String>) -> Option<String> {
+    id.map(|id| format!("/work/{work_id}#evidence-{id}"))
+}
+
+/// The checks of `when` that apply to `pr` on `work`, each at the PR's current head.
+pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) -> Result<Verdict> {
+    let evidence = r.evidence(&work.id)?;
+    let head = pr.head_sha.as_deref();
+    let mut checks = Vec::new();
+    for c in cfg.council.check.iter().filter(|c| c.when == when && applies(cfg, c, pr, work)) {
+        let (ok, why, link) = match c.kind {
+            CheckKind::ReviewOnHead => {
+                let (ok, why, e) = review_on(r, cfg, &evidence, pr, head)?;
+                (ok, why, evidence_link(&work.id, e))
+            }
+            CheckKind::CiOnHead => {
+                let (ok, why) = ci_on(pr);
+                (ok, why, Some(format!("{}/checks", pr.url)))
+            }
+            CheckKind::EvidenceFlag => {
+                let (ok, why, e) = flagged(&evidence, c, pr, head);
+                (ok, why, evidence_link(&work.id, e))
+            }
+            CheckKind::MigrationUnique => {
+                let (ok, why) = migration_unique(r, cfg, c, pr)?;
+                (ok, why, Some(format!("{}/files", pr.url)))
+            }
+            CheckKind::DeployAudit => {
+                let (ok, why, e) = audited(&evidence, pr, when);
+                (ok, why, evidence_link(&work.id, e))
+            }
+            CheckKind::Owner => {
+                let why = c.why.clone().unwrap_or_else(|| "the owner decides this one".into());
+                checks.push(CheckResult {
+                    id: c.id.clone(),
+                    name: c.name.clone().unwrap_or_else(|| c.id.clone()),
+                    kind: c.kind,
+                    mark: Mark::Owner,
+                    why,
+                    link: None,
+                });
+                continue;
+            }
+        };
+        checks.push(CheckResult {
+            id: c.id.clone(),
+            name: c.name.clone().unwrap_or_else(|| c.id.clone()),
+            kind: c.kind,
+            mark: if ok { Mark::Pass } else { Mark::Fail },
+            why,
+            link,
+        });
+    }
+    let needs_owner = checks.iter().any(|c| c.mark == Mark::Owner);
+    let passed = !checks.is_empty() && checks.iter().all(|c| c.mark == Mark::Pass);
+    Ok(Verdict {
+        pr: pr.url.clone(),
+        label: super::proof::label(cfg, pr),
+        head: head.map(str::to_string),
+        when,
+        checks,
+        passed,
+        needs_owner,
+    })
+}
+
+fn council_actor() -> Actor {
+    Actor {
+        id: ACTOR.to_string(),
+        kind: ActorKind::Service,
+        name: Some("Council".to_string()),
+        gh_login: None,
+        linear_id: None,
+        is_self: false,
+    }
+}
+
+/// Records the merge council of each open PR on the item (only `pr` when given) as a `council.checked` fact when its
+/// result at the head changed, and passes the item's ready gates on a PR whose council passed with no owner check.
+pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, pr: Option<&str>) -> Result<()> {
+    if ctx.cfg.council.check.is_empty() {
+        return Ok(());
+    }
+    let Some(work) = tx.work(work_id)? else { return Ok(()) };
+    let q = PrQuery { work_id: Some(work_id.to_string()), states: vec![PrState::Open], ..Default::default() };
+    let prs: Vec<Pr> = tx.prs(&q)?.into_iter().filter(|p| pr.is_none_or(|u| u == p.url)).collect();
+    if prs.is_empty() {
+        return Ok(());
+    }
+    if tx.actor(ACTOR)?.is_none() {
+        tx.upsert_actor(&council_actor())?;
+    }
+    let council =
+        Ctx { actor: council_actor(), session_id: None, run_id: None, grant: None, on_behalf_of: None, ..ctx.clone() };
+    for p in prs {
+        let v = evaluate(&*tx, ctx.cfg, &p, &work, When::Merge)?;
+        // An owner rule passes the gate when nothing fails; it never stands in for an owner-only check.
+        let rule = super::rule::passing_gate(&*tx, ctx.cfg, GateFor::Merge, repo_key(ctx.cfg, &p).as_deref())?;
+        let by_rule = rule.as_ref().filter(|_| v.checks.iter().all(|c| c.mark == Mark::Pass));
+        if v.checks.is_empty() && by_rule.is_none() {
+            continue;
+        }
+        let marks: Vec<String> = v.checks.iter().map(|c| format!("{}={:?}", c.id, c.mark)).collect();
+        let key = format!("council:{}:{}:{}", p.url, v.head.as_deref().unwrap_or("-"), marks.join(","));
+        let ev = council.event(ty::COUNCIL_CHECKED).work(Some(work_id)).subject(p.url.clone()).dedupe(key);
+        let ev = ev.outcome(if v.passed { "ok" } else { "fail" }).data(serde_json::to_value(&v)?);
+        let recorded = if v.checks.is_empty() { None } else { emit(tx, &council, ev)? };
+        if !v.passed && by_rule.is_none() {
+            continue;
+        }
+        let gates = tx.decisions(&DecisionQuery {
+            work_id: Some(work_id.to_string()),
+            states: vec![DecisionState::Open],
+            gate_for: Some(GateFor::Merge),
+            ..Default::default()
+        })?;
+        for d in gates
+            .iter()
+            .filter(|d| d.stage == Some(GateStage::Ready) && super::gate::pr_of(&d.unblocks) == Some(p.url.as_str()))
+        {
+            let from = AnswerFrom {
+                via: AnswerVia::Council,
+                actor: ACTOR.to_string(),
+                session_id: None,
+                handle: None,
+                relayed: false,
+                context: match by_rule {
+                    Some(x) => Some(format!("{}: {}", x.id, x.text)),
+                    None => recorded.as_ref().map(|e| format!("event {}", e.seq)),
+                },
+                head: v.head.clone(),
+                replaced: None,
+                reason: None,
+            };
+            let checks: Vec<&str> = v.checks.iter().map(|c| c.id.as_str()).collect();
+            let data = json!({"answer": "Approve", "from": from, "checks": checks});
+            let ev = council.event(ty::DECISION_ANSWERED).decision(&d.id).work(d.work_id.as_deref());
+            emit(tx, &council, ev.outcome("ok").data(data))?;
+        }
+    }
+    Ok(())
+}
+
+/// Before a merge: the council at the PR's current head for each gate the council passed at an older head. A gate
+/// it passed stays passed only while the council still passes on the head being merged.
+pub fn recheck(r: &dyn Reader, cfg: &Config, pr_url: &str) -> Result<Option<Verdict>> {
+    let Some(pr) = r.pr(pr_url)? else { return Ok(None) };
+    let Some(work) = pr.work_id.as_deref().map(|w| r.work(w)).transpose()?.flatten() else { return Ok(None) };
+    let passed_by_council = r
+        .decisions(&DecisionQuery {
+            work_id: Some(work.id.clone()),
+            gate_for: Some(GateFor::Merge),
+            states: vec![DecisionState::Answered, DecisionState::Done],
+            ..Default::default()
+        })?
+        .into_iter()
+        .any(|d| {
+            super::gate::pr_of(&d.unblocks) == Some(pr_url)
+                && d.answer_from.as_ref().is_some_and(|f| f.via == AnswerVia::Council)
+        });
+    if !passed_by_council {
+        return Ok(None);
+    }
+    let v = evaluate(r, cfg, &pr, &work, When::Merge)?;
+    Ok((!v.checks.is_empty()).then_some(v))
+}

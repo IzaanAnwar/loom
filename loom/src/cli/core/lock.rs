@@ -1,0 +1,420 @@
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use clap::Subcommand;
+
+use crate::cli::app::{App, Caller, Out};
+use crate::clock::{self, parse_duration};
+use crate::config::Config;
+use crate::domain::model::Source;
+use crate::domain::ops::lock::{self, Claim};
+use crate::domain::ops::run;
+use crate::error::{Error, ErrorCode, Result};
+use crate::store::{Db, Store};
+
+const POLL: Duration = Duration::from_millis(250);
+const GUARD_POLL: Duration = Duration::from_secs(2);
+/// The domain whose runs wait for the machine (`[guard]`).
+const HEAVY: &str = "heavy";
+
+#[derive(Debug, Subcommand)]
+pub enum LockCmd {
+    /// Hold the domain's lease while the command runs; exits with the command's code. `release:<service>` is the
+    /// lease a prod tag for that service is cut under.
+    Run {
+        domain: String,
+        #[arg(long, default_value = "30m")]
+        ttl: String,
+        /// Give up waiting after this long (exit 3); default waits forever for the lease, and `[guard] wait` for
+        /// the machine before a heavy run.
+        #[arg(long)]
+        wait: Option<String>,
+        /// Release-blocking work: goes ahead of the queue (also when this session holds a release lease or its item
+        /// is urgent).
+        #[arg(long)]
+        release: bool,
+        /// Run even when this exact tree already passed this command (the result cache).
+        #[arg(long)]
+        fresh: bool,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    List,
+}
+
+pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
+    match cmd {
+        LockCmd::List => {
+            let locks = app.read(|r, _| lock::list(r))?;
+            let text: Vec<String> = locks
+                .iter()
+                .map(|l| {
+                    let cmd = l.command.as_deref().unwrap_or("");
+                    format!(
+                        "{:<8} pid {} on {} since {} until {}: {cmd}",
+                        l.domain, l.pid, l.host, l.acquired_at, l.lease_until
+                    )
+                })
+                .collect();
+            Out::new(&locks, if text.is_empty() { "No locks held.".to_string() } else { text.join("\n") })
+        }
+        LockCmd::Run { domain, ttl, wait, release, fresh, command } => {
+            let domain = lock::canonical(&app.cfg, &domain)?;
+            let ttl = parse_duration(&ttl)?;
+            let wait = wait.as_deref().map(parse_duration).transpose()?;
+            // Only test runs the domain names (`cargo test`, `go test`, …) are cached: a script may change things.
+            let is_test = app
+                .cfg
+                .domain
+                .get(HEAVY)
+                .is_some_and(|d| d.commands.iter().any(|p| crate::cli::hook::shell_matches(&command, p)));
+            let key = if domain == HEAVY && !fresh && is_test { tree_key(&command) } else { None };
+            if let Some(k) = &key
+                && let Some(hit) = app.read(|r, ctx| lock::cached(r, ctx, &k.key))?
+            {
+                eprintln!(
+                    "loom: passed on this exact tree ({}) at {} in {}s; not run again (`--fresh` runs it)",
+                    &hit.tree[..hit.tree.len().min(10)],
+                    hit.at,
+                    hit.ms / 1000
+                );
+                return Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: 0, raw: false });
+            }
+            let started = Instant::now();
+            let code = hold(app, &domain, ttl, wait, release, &command)?;
+            if code == 0
+                && let Some(k) = key
+            {
+                let c = crate::domain::model::CachedRun {
+                    key: k.key,
+                    tree: k.tree,
+                    command: crate::domain::mask::mask_command(&command.join(" ")),
+                    dir: k.dir,
+                    ms: started.elapsed().as_millis() as i64,
+                    at: app.clock.now(),
+                };
+                if let Err(e) = app.write(Source::Cli, |tx, _| lock::remember_pass(tx, &c)) {
+                    eprintln!("loom: could not remember the pass: {e}");
+                }
+            }
+            Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: code, raw: false })
+        }
+    }
+}
+
+fn hold(
+    app: &mut App,
+    domain: &str,
+    ttl: Duration,
+    wait: Option<Duration>,
+    release: bool,
+    command: &[String],
+) -> Result<i32> {
+    let pid = std::process::id() as i64;
+    let host = hostname();
+    let text = command.join(" ");
+    let claim = Claim { domain, ttl, pid, host: &host, command: &text };
+    let started = Instant::now();
+    let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
+    let mut said = None;
+    loop {
+        match app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &claim, priority, &holder_alive))? {
+            Ok(_) => break,
+            Err((l, place)) => {
+                let line = (place.position, place.of);
+                if said != Some(line) {
+                    let eta = place.eta_secs.map(|s| format!(", about {} min", s.div_ceil(60))).unwrap_or_default();
+                    let first = if place.priority > 0 { " (release-blocking: ahead of the rest)" } else { "" };
+                    eprintln!(
+                        "loom: waiting for {domain}: {} of {} in the queue{eta}{first}; pid {} holds a slot since {} (`loom coord` shows the queue)",
+                        place.position, place.of, l.pid, l.acquired_at
+                    );
+                    said = Some(line);
+                }
+                if wait.is_some_and(|w| started.elapsed() >= w) {
+                    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                    return Err(Error::new(ErrorCode::Timeout, format!("{domain} is still held by pid {}", l.pid)));
+                }
+                std::thread::sleep(POLL);
+            }
+        }
+    }
+    if domain == HEAVY
+        && let Err(e) = wait_for_machine(app, ttl, wait, pid, &host)
+    {
+        app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None))?;
+        return Err(e);
+    }
+    forward_signals();
+    let mut cmd = Command::new(&command[0]);
+    cmd.args(&command[1..]).process_group(0);
+    if domain == HEAVY
+        && std::env::var_os("CARGO_TARGET_DIR").is_none()
+        && let Some(dir) = app.read(|r, ctx| build_dir(r, ctx))?
+    {
+        eprintln!("loom: this worktree builds into {}", dir.display());
+        cmd.env("CARGO_TARGET_DIR", dir);
+    }
+    let child = cmd.spawn();
+    if let Ok(c) = &child {
+        let child_pid = c.id() as i64;
+        // Without the child pid a kill -9 of loom frees the lease early; the command still runs and releases.
+        if let Err(e) = app.write(Source::Cli, |tx, _| lock::set_child(tx, domain, pid, &host, child_pid)) {
+            eprintln!("loom: could not record the {domain} command's pid: {e}");
+        }
+    }
+    let (stop, stopped) = mpsc::channel::<()>();
+    let renewer = {
+        let (domain, host, path) = (domain.to_string(), host.clone(), app.db.path().to_path_buf());
+        let (cfg, caller) = (app.cfg.clone(), app.caller.clone());
+        std::thread::spawn(move || renew_until_stopped(&path, &cfg, &caller, &domain, ttl, pid, &host, stopped))
+    };
+    let code = match child {
+        Ok(mut c) => exit_code(wait_forwarding(&mut c)?),
+        Err(e) => {
+            eprintln!("loom: cannot run {}: {e}", command[0]);
+            127
+        }
+    };
+    drop(stop);
+    let _ = renewer.join();
+    app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, Some(code)))?;
+    Ok(code)
+}
+
+/// Holds the heavy lease, renewing it, while free memory, swap, disk or load is past `[guard]`; exit 3 once `wait`
+/// (default `[guard] wait`) runs out.
+fn wait_for_machine(app: &mut App, ttl: Duration, wait: Option<Duration>, pid: i64, host: &str) -> Result<()> {
+    let limit = wait.unwrap_or_else(|| crate::server::machine::guard_wait(&app.cfg.guard));
+    let started = Instant::now();
+    let mut said = String::new();
+    let mut cleaned = false;
+    loop {
+        let (facts, v) = crate::server::machine::health(&app.cfg);
+        if !cleaned {
+            cleaned = true;
+            super::clean::auto(app, facts.disk_free_bytes);
+        }
+        if v.ok {
+            if !said.is_empty() {
+                eprintln!("loom: the machine has room again; starting");
+            }
+            return Ok(());
+        }
+        if said != v.why {
+            eprintln!(
+                "loom: waiting for the machine before this heavy run: {} (`loom health` shows it; up to {}s)",
+                v.why,
+                limit.as_secs()
+            );
+            said = v.why.clone();
+        }
+        let left = limit.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Err(Error::new(
+                ErrorCode::Timeout,
+                format!("the machine is still past its limits: {}. Free memory or disk first, or wait", v.why),
+            )
+            .with_details(serde_json::json!({"limit": "machine", "verdict": v})));
+        }
+        std::thread::sleep(GUARD_POLL.min(left));
+        app.write(Source::Cli, |tx, ctx| lock::renew(tx, ctx, HEAVY, ttl, pid, host))?;
+    }
+}
+
+/// Renews every third of the lease from its own connection, so a long command keeps it, and heartbeats
+/// the caller's run: hooks see no tool call while the command runs.
+#[allow(clippy::too_many_arguments)]
+fn renew_until_stopped(
+    path: &std::path::Path,
+    cfg: &Config,
+    caller: &Caller,
+    domain: &str,
+    ttl: Duration,
+    pid: i64,
+    host: &str,
+    stopped: mpsc::Receiver<()>,
+) {
+    let lost_after = cfg.lost_after().unwrap_or(ttl);
+    let every = (ttl / 3).min(lost_after / 3).max(Duration::from_secs(1));
+    let (mut db, clock) = match (Db::open(path), clock::from_env()) {
+        (Ok(db), Ok(clock)) => (db, clock),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("loom: the {domain} lease will not be renewed: {e}");
+            return;
+        }
+    };
+    while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(every) {
+        let renewed = db.write(|tx| {
+            let ctx = caller.resolve(&*tx, cfg, clock.now(), Source::Cli)?;
+            if let Some(run_id) = ctx.run_id.clone() {
+                run::heartbeat(tx, &ctx, &run_id)?;
+            }
+            lock::renew(tx, &ctx, domain, ttl, pid, host)
+        });
+        match renewed {
+            Ok(true) => {}
+            Ok(false) => eprintln!("loom: the {domain} lease is no longer ours; another holder may start"),
+            Err(e) => eprintln!("loom: could not renew the {domain} lease: {e}"),
+        }
+    }
+}
+
+static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
+const SIGHUP: i32 = 1;
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
+
+unsafe extern "C" {
+    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// Only records the signal: anything more is not async-signal-safe.
+extern "C" fn remember_signal(sig: i32) {
+    PENDING_SIGNAL.store(sig, Ordering::SeqCst);
+}
+
+/// The command has its own process group, so Ctrl-C, TaskStop and a closed terminal reach only loom;
+/// loom passes them on.
+/// Installed before the spawn: exec resets the handlers in the child.
+pub(crate) fn forward_signals() {
+    // SAFETY: `remember_signal` only stores to an atomic, which is async-signal-safe.
+    unsafe {
+        signal(SIGHUP, remember_signal);
+        signal(SIGINT, remember_signal);
+        signal(SIGTERM, remember_signal);
+    }
+}
+
+/// A SIGHUP, SIGINT or SIGTERM loom got since the last call (after `forward_signals`), else 0.
+pub(crate) fn pending_signal() -> i32 {
+    PENDING_SIGNAL.swap(0, Ordering::SeqCst)
+}
+
+fn wait_forwarding(child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let sig = PENDING_SIGNAL.swap(0, Ordering::SeqCst);
+        if sig != 0 {
+            // SAFETY: plain kill(2) on the child's process group.
+            unsafe { kill(-(child.id() as i32), sig) };
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(unix)]
+fn exit_code(s: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
+}
+
+#[cfg(not(unix))]
+fn exit_code(s: std::process::ExitStatus) -> i32 {
+    s.code().unwrap_or(1)
+}
+
+/// The lease outlives a killed `loom`: its command runs in its own process group.
+pub(crate) fn holder_alive(l: &crate::domain::model::Lock) -> bool {
+    signal_zero(&l.pid.to_string()) || l.child_pid.is_some_and(|c| signal_zero(&format!("-{c}")))
+}
+
+fn signal_zero(target: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", "--", target])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+pub(crate) fn hostname() -> String {
+    Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "localhost".to_string())
+}
+
+/// Release-blocking work goes first: this session holds a release lease, or its run's item is urgent.
+fn release_blocking(r: &dyn crate::store::Reader, ctx: &crate::domain::ops::Ctx) -> Result<bool> {
+    if let Some(sid) = &ctx.session_id {
+        for l in lock::release_leases(r, ctx.now)? {
+            if l.session_id.as_deref() == Some(sid.as_str()) {
+                return Ok(true);
+            }
+        }
+    }
+    let item = ctx.run_id.as_deref().map(|id| r.run(id)).transpose()?.flatten().and_then(|run| run.work_id);
+    Ok(item
+        .map(|w| r.work(&w))
+        .transpose()?
+        .flatten()
+        .is_some_and(|w| w.priority == crate::domain::model::Priority::Urgent))
+}
+
+/// `<scheduler.target_root>/<worktree>`, so worktrees never share (and relink) one build folder.
+fn build_dir(r: &dyn crate::store::Reader, ctx: &crate::domain::ops::Ctx) -> Result<Option<std::path::PathBuf>> {
+    let root = crate::domain::ops::settings::get(r, ctx.cfg, "scheduler.target_root")?;
+    if root.trim().is_empty() {
+        return Ok(None);
+    }
+    let Some(top) = git(&["rev-parse", "--show-toplevel"], None) else { return Ok(None) };
+    let name = std::path::Path::new(&top).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let root = match root.strip_prefix("~/") {
+        Some(rest) => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+        None => std::path::PathBuf::from(root),
+    };
+    Ok((!name.is_empty()).then(|| root.join(name)))
+}
+
+fn git(args: &[&str], index: Option<&std::path::Path>) -> Option<String> {
+    let mut c = Command::new("git");
+    c.args(args).stderr(Stdio::null());
+    if let Some(i) = index {
+        c.env("GIT_INDEX_FILE", i);
+    }
+    let out = c.output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Environment that changes what a test run does, so it is part of the cache key.
+const KEYED_ENV: &[&str] =
+    &["DOCKER_HOST", "RUSTFLAGS", "GOFLAGS", "NODE_OPTIONS", "CI", "TESTCONTAINERS_RYUK_DISABLED"];
+
+pub struct TreeKey {
+    pub key: String,
+    pub tree: String,
+    pub dir: String,
+}
+
+/// The exact tree a command would run on: tracked and untracked (not ignored) files as they are now, hashed by
+/// git from a copy of the index (unchanged files aren't read again), plus the directory, command and test env.
+pub fn tree_key(command: &[String]) -> Option<TreeKey> {
+    use sha2::{Digest, Sha256};
+    let top = git(&["rev-parse", "--show-toplevel"], None)?;
+    let prefix = git(&["rev-parse", "--show-prefix"], None).unwrap_or_default();
+    let index = git(&["rev-parse", "--path-format=absolute", "--git-path", "index"], None)?;
+    let tmp = std::env::temp_dir().join(format!("loom-index-{}", std::process::id()));
+    std::fs::copy(&index, &tmp).ok()?;
+    let tree = git(&["-C", &top, "add", "-A", "--", "."], Some(&tmp))
+        .and_then(|_| git(&["-C", &top, "write-tree"], Some(&tmp)));
+    let _ = std::fs::remove_file(&tmp);
+    let tree = tree?;
+    let env: Vec<String> = KEYED_ENV.iter().map(|k| format!("{k}={}", std::env::var(k).unwrap_or_default())).collect();
+    let mut h = Sha256::new();
+    for part in [top.as_str(), prefix.as_str(), tree.as_str(), &command.join("\u{1f}"), &env.join("\n")] {
+        h.update(part.as_bytes());
+        h.update([0]);
+    }
+    let key = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Some(TreeKey { key, tree, dir: format!("{top}/{prefix}") })
+}

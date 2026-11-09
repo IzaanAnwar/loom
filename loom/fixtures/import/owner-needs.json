@@ -1,0 +1,5 @@
+[
+  {"id": "1793640921-20582", "what": "Restart Claude tabs on both accounts, then a 1-minute click check", "ask": "quit and reopen tabs; then cmd+click the status line links", "unblocks": "status line + band as the no-command entry point (0.8.1)", "since": "2026-11-02T17:35:21Z", "reply": "lets finish work then it woudl be easier to restart", "repliedAt": "2026-11-02T20:03:53Z"},
+  {"id": "1793640999-1", "what": "Pick the Linear freeze date", "ask": "Which day?", "unblocks": "WI-5 cutover", "since": "2026-11-03T08:00:00Z", "options": ["Today", "Tomorrow"], "gate": true},
+  {"id": "1793641000-2", "kind": "note", "what": "Use the calmer button colour", "ask": "", "unblocks": "", "since": "2026-11-03T09:00:00Z", "pr": "https://github.com/acme/acme-app/pull/600"}
+]

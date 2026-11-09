@@ -1,0 +1,13 @@
+//! Rules: derivations (pure), projection of events onto rows, and the operations every surface calls.
+
+pub mod derive;
+pub mod event;
+pub mod feed;
+pub mod health;
+pub mod input;
+pub mod kind;
+pub mod mask;
+pub mod model;
+pub mod ops;
+pub mod project;
+pub mod stage;

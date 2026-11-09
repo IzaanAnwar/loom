@@ -1,0 +1,80 @@
+//! The CLI's side of `search.sock`: a query's vector from `loom serve`, or why there is none (then search stays
+//! lexical and says so).
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use super::embed::{DIMS, Semantic, from_blob};
+
+pub const NAME: &str = "search.sock";
+pub const MAX_LINE: usize = 16 * 1024;
+/// The first query after a start loads the model (about a second cold).
+const READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// `<data dir>/search.sock`, next to loom.db.
+pub fn path(db: &Path) -> std::path::PathBuf {
+    db.parent().map(|d| d.join(NAME)).unwrap_or_else(|| std::path::PathBuf::from(NAME))
+}
+
+/// The CLI's meaning leg: query vectors from the serve on `db`'s socket.
+pub fn embed_for(db: &Path) -> super::engine::Embed {
+    let sock = path(db);
+    super::engine::Embed(std::sync::Arc::new(move |q: &str| query_vector(&sock, q)))
+}
+
+pub fn encode_err(state: Semantic, why: &str) -> String {
+    let state = serde_json::to_value(state).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    format!("err {state} {}\n", why.replace('\n', " "))
+}
+
+fn parse_state(s: &str) -> Semantic {
+    serde_json::from_value(serde_json::Value::String(s.to_string())).unwrap_or(Semantic::Failed)
+}
+
+/// Parses one reply line.
+pub fn decode(line: &str) -> Result<Vec<f32>, Semantic> {
+    let line = line.trim_end();
+    if let Some(hex) = line.strip_prefix("ok ") {
+        let bytes: Option<Vec<u8>> =
+            (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+        return bytes.as_deref().and_then(from_blob).filter(|v| v.len() == DIMS).ok_or(Semantic::Failed);
+    }
+    let state = line.strip_prefix("err ").and_then(|r| r.split_whitespace().next()).map(parse_state);
+    Err(state.unwrap_or(Semantic::Failed))
+}
+
+/// The query's vector from the serve listening on `sock`.
+pub fn query_vector(sock: &Path, q: &str) -> Result<Vec<f32>, Semantic> {
+    let mut s = UnixStream::connect(sock).map_err(|_| Semantic::NoServe)?;
+    let _ = s.set_read_timeout(Some(READ_TIMEOUT));
+    let _ = s.set_write_timeout(Some(READ_TIMEOUT));
+    let text: String = q.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).take(MAX_LINE / 4).collect();
+    s.write_all(format!("embed {text}\n").as_bytes()).map_err(|_| Semantic::NoServe)?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).map_err(|_| Semantic::Loading)?;
+    decode(&line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::embed::to_blob;
+
+    #[test]
+    fn replies_carry_a_vector_or_the_reason() {
+        let v: Vec<f32> = (0..DIMS).map(|i| i as f32 / 1000.0).collect();
+        let hex: String = to_blob(&v).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(decode(&format!("ok {hex}\n")).unwrap(), v);
+        assert_eq!(decode(&encode_err(Semantic::NoModel, "run setup")), Err(Semantic::NoModel));
+        assert_eq!(decode("ok 00ff"), Err(Semantic::Failed));
+        assert_eq!(decode("garbage"), Err(Semantic::Failed));
+    }
+
+    #[test]
+    fn without_a_serve_the_cli_is_told_so() {
+        let p = std::env::temp_dir().join(format!("loom-nosock-{}.sock", std::process::id()));
+        assert_eq!(query_vector(&p, "tld scope"), Err(Semantic::NoServe));
+    }
+}

@@ -1,0 +1,7 @@
+{
+  "body_md": "**Where:** PR #560 approved by Cy; CI e2e still running. Only the copy approval (D-1) is left.\n\n**Next:** once D-1 is answered, `scripts/merge-when-green.sh acme/acme-app 560`.\n\n**Gotchas:** the 3-day reminder copies the billing contact; QA SMTP takes ~2 min.\n\n**Resume:** worktree `.worktrees/app-cer-2`, branch `cer-2-expiry-alerts`, `loom work show CER-2 --brief`.",
+  "updated_at": "2026-11-04T11:54:48.738Z",
+  "updated_by": "agent:main",
+  "version": 1,
+  "work_id": "CER-2"
+}

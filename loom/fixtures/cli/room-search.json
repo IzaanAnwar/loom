@@ -1,0 +1,44 @@
+{
+  "artefacts": [
+    {
+      "at": "2026-11-05T09:10:00.000Z",
+      "by": "agent:general-purpose",
+      "by_handle": "acme-12/general-purpose-a7c1e0",
+      "bytes": 48213,
+      "ext": "png",
+      "id": "A-31",
+      "mime": "image/png",
+      "msg": "M-30",
+      "name": "qa-green-390.png",
+      "sha256": "9f2c4be1d3a55e7f0c8b1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f708",
+      "withheld": 0,
+      "work": "CER-1"
+    }
+  ],
+  "messages": [
+    {
+      "at": "2026-11-05T09:09:00.000Z",
+      "direction": "out",
+      "from_actor": "agent:general-purpose",
+      "from_agent": "a7c1e09b3f2d4411",
+      "from_name": "acme-12/general-purpose-a7c1e0",
+      "from_session": "42e9a6f4-aa9e-4aa4-843e-0b583344dd89",
+      "id": "M-30",
+      "kind": "fyi",
+      "recipients": ["42e9a6f4-aa9e-4aa4-843e-0b583344dd89"],
+      "text": "The QA deploy of cm is green; screenshot attached",
+      "to": "acme-12",
+      "work": "CER-1"
+    }
+  ],
+  "pins": [
+    {
+      "at": "2026-11-05T08:00:00.000Z",
+      "by": "owner",
+      "id": "P-12",
+      "kind": "credentials",
+      "text": "QA DB login: 1Password, vault Eng, item qa-db"
+    }
+  ],
+  "query": "qa"
+}

@@ -1,0 +1,23 @@
+[
+  {
+    "kind": "later_answer",
+    "decision": "D-1",
+    "what": "Tag landing v0.1.34",
+    "work_id": "CER-1",
+    "standing": "Approve",
+    "standing_from": {
+      "via": "board",
+      "actor": "owner"
+    },
+    "other_answer": "wait, hold it",
+    "other_from": {
+      "via": "session",
+      "actor": "agent:main",
+      "session_id": "s2",
+      "handle": "s2",
+      "relayed": true,
+      "context": "M-123"
+    },
+    "at": "2026-11-03T10:00:00.000Z"
+  }
+]

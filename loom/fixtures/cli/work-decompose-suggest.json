@@ -1,0 +1,15 @@
+{
+  "work_id": "CER-300",
+  "repo": "acme-engineering",
+  "lanes": [
+    {"key": "lane-1", "title": "Search tabs: web/src/routes/search", "files": ["web/src/routes/search/ResultTabs.svelte", "web/src/routes/search/SearchPage.svelte"], "paths": ["web/src/routes/search/**"], "owners": ["Ada Lovelace"], "items": ["CER-158", "CER-159"], "open": ["app#512 (Hikari)"]},
+    {"key": "lane-2", "title": "Search tabs: loom/src/search", "files": ["loom/src/search/query.rs"], "paths": ["loom/src/search/**"], "owners": [], "items": [], "open": []}
+  ],
+  "shared": [],
+  "coupled": [{"a": "lane-1", "b": "lane-2", "files": ["web/src/routes/search/SearchPage.svelte + loom/src/search/query.rs"], "advice": "lane-1 and lane-2 changed together before: agree the interface first"}],
+  "commits_read": 400,
+  "from": "the files its title and body name",
+  "free_slots": 2,
+  "fits": "2 lanes, 2 at once: they fit the 2 free builder slots now",
+  "plan": "[[item]]\nkey = \"lane-1\"\ntitle = \"Search tabs: web/src/routes/search\"\nrepo = \"acme-engineering\"\ntype = \"feature\"\npaths = [\"web/src/routes/search/**\"]\nproofs = []\n\n"
+}

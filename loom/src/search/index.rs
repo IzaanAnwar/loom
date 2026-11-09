@@ -1,0 +1,523 @@
+//! The indexer: `loom serve` runs it on a thread and a connection of its own. loom rows follow the event log
+//! (meta `search.cursor`) and `gh_thread` (`search.gh_thread_at`); transcripts and docs are looked at by size and
+//! mtime (`search_source`). Writes go in short transactions so hooks never wait long.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use super::docs;
+use super::embed::{Embedder, IDLE_UNLOAD, MODEL_ID, Passages, background_thread, to_blob};
+use super::engine;
+use super::model::{ChunkRow, DocRow, NewDoc, SourceRow};
+use super::sources::{self, Ctx};
+use super::transcript::{self, Log};
+use crate::clock::{Clock, Ts};
+use crate::config::Config;
+use crate::error::Result;
+use crate::gh::gate::glob_match;
+use crate::store::search::{AllIds, SearchDb};
+
+pub const CURSOR: &str = "search.cursor";
+pub const GH_THREAD_AT: &str = "search.gh_thread_at";
+pub const INDEXED_AT: &str = "search.indexed_at";
+pub const DENY: &str = "search.deny";
+const TITLE_PREFIX: &str = "search.ai_title:";
+/// A turn with no new line for this long is closed: its last text is its answer.
+pub const QUIET: Duration = Duration::from_secs(600);
+const BATCH_CHUNKS: usize = 32;
+const EVENT_PAGE: usize = 2000;
+const DOC_FILE_CAP: u64 = 2 * 1024 * 1024;
+const MAX_FILES: usize = 20_000;
+
+pub struct Indexer<'a> {
+    pub db: SearchDb,
+    ctx: Ctx<'a>,
+    deny: HashSet<String>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Pass {
+    pub docs: usize,
+    pub removed: usize,
+    pub files: usize,
+}
+
+impl std::ops::AddAssign for Pass {
+    fn add_assign(&mut self, o: Pass) {
+        self.docs += o.docs;
+        self.removed += o.removed;
+        self.files += o.files;
+    }
+}
+
+pub fn expand_home(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(rest),
+        None => PathBuf::from(p),
+    }
+}
+
+/// The paths a glob (`*` within a segment, `**` across) names, walking from its literal prefix.
+pub fn expand_glob(pattern: &str) -> Vec<PathBuf> {
+    let full = expand_home(pattern).display().to_string();
+    let segs: Vec<&str> = full.split('/').collect();
+    let lit = segs.iter().take_while(|s| !s.contains('*')).count();
+    let base = segs[..lit].join("/");
+    let base = if base.is_empty() { "/".to_string() } else { base };
+    if lit == segs.len() {
+        return if Path::new(&base).exists() { vec![PathBuf::from(base)] } else { Vec::new() };
+    }
+    let deep = segs[lit..].contains(&"**");
+    let mut out = Vec::new();
+    let mut stack = vec![(PathBuf::from(&base), 0usize)];
+    let max_depth = if deep { 12 } else { segs.len() - lit };
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let path = e.path();
+            let name = e.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let s = path.display().to_string();
+            if glob_match(&full, &s) {
+                out.push(path.clone());
+                if out.len() >= MAX_FILES {
+                    return out;
+                }
+            }
+            if depth + 1 < max_depth && e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn mtime(meta: &std::fs::Metadata) -> String {
+    let ms = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
+    Ts::from_unix_ms(ms.unwrap_or(0)).to_string()
+}
+
+impl<'a> Indexer<'a> {
+    pub fn new(db: SearchDb, cfg: &'a Config) -> Result<Indexer<'a>> {
+        let deny = db
+            .meta(DENY)?
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        Ok(Indexer { db, ctx: Ctx::new(cfg), deny })
+    }
+
+    /// Left out by `[search] exclude`, and always the files beside loom's database (the board's token) and the
+    /// user config directory, whatever the globs name.
+    fn excluded(&self, path: &str) -> bool {
+        let p = Path::new(path);
+        let real = |d: &Path| std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
+        let beside = |db: Option<PathBuf>| db.and_then(|d| d.parent().map(real));
+        let data = [beside(self.db.file()), beside(self.ctx.cfg.store.db_path().ok())];
+        let dir = p.parent().map(real);
+        if data.iter().flatten().any(|d| dir.as_deref() == Some(d.as_path())) {
+            return true;
+        }
+        if crate::config::Config::user_dir().is_some_and(|d| real(p).starts_with(real(&d))) {
+            return true;
+        }
+        self.ctx.cfg.search.exclude.iter().any(|g| glob_match(&expand_home(g).display().to_string(), path))
+    }
+
+    /// Writes docs in transactions of at most `BATCH_CHUNKS` chunks; denied keys and targets are left out.
+    fn put(&mut self, docs: Vec<NewDoc>) -> Result<usize> {
+        let mut changed = 0;
+        let mut batch: Vec<NewDoc> = Vec::new();
+        let mut chunks = 0;
+        for d in docs.into_iter().filter(|d| !self.deny.contains(&d.key) && !self.deny.contains(&d.target)) {
+            chunks += d.chunks.len();
+            batch.push(d);
+            if chunks >= BATCH_CHUNKS {
+                changed += self.db.put(&batch)?;
+                batch.clear();
+                chunks = 0;
+            }
+        }
+        if !batch.is_empty() {
+            changed += self.db.put(&batch)?;
+        }
+        Ok(changed)
+    }
+
+    /// loom's rows: everything on the first pass, then what the events since the cursor dirtied.
+    pub fn loom_pass(&mut self) -> Result<Pass> {
+        let cursor: i64 = self.db.meta(CURSOR)?.and_then(|c| c.parse().ok()).unwrap_or(0);
+        let mut dirty = Dirty::default();
+        let mut next = cursor;
+        if cursor == 0 {
+            next = self.db.last_seq()?;
+            dirty.work.extend(self.db.all_ids(AllIds::Work)?);
+            dirty.decisions.extend(self.db.all_ids(AllIds::Decision)?);
+            dirty.mistakes.extend(self.db.all_ids(AllIds::Mistake)?);
+            dirty.prs.extend(self.db.all_ids(AllIds::Pr)?);
+            dirty.sessions.extend(self.db.all_ids(AllIds::Session)?);
+            dirty.messages.extend(self.db.all_ids(AllIds::Message)?.iter().filter_map(|s| s.parse::<i64>().ok()));
+        } else {
+            loop {
+                let page = self.db.events_after(next, EVENT_PAGE)?;
+                let Some(last) = page.last().map(|e| e.seq) else { break };
+                for e in &page {
+                    dirty.add(e);
+                }
+                next = last;
+                if page.len() < EVENT_PAGE {
+                    break;
+                }
+            }
+        }
+        let mut pass = self.rebuild(dirty)?;
+        let since = self.db.meta(GH_THREAD_AT)?;
+        let (prs, commits, newest) = self.db.threads_since(since.as_deref())?;
+        let mut docs = Vec::new();
+        for url in prs {
+            docs.extend(sources::pr(&self.db, &self.ctx, &url)?);
+        }
+        docs.extend(commits.iter().map(|c| sources::commit(&self.ctx, c)));
+        pass.docs += self.put(docs)?;
+        if let Some(n) = newest {
+            self.db.set_meta(GH_THREAD_AT, &n)?;
+        }
+        if next != cursor {
+            self.db.set_meta(CURSOR, &next.to_string())?;
+        }
+        Ok(pass)
+    }
+
+    fn rebuild(&mut self, d: Dirty) -> Result<Pass> {
+        let mut pass = Pass::default();
+        let mut docs = Vec::new();
+        let mut gone = Vec::new();
+        for id in &d.work {
+            let (ds, g) = sources::work(&self.db, &self.ctx, id)?;
+            docs.extend(ds);
+            gone.extend(g);
+        }
+        for id in &d.decisions {
+            docs.extend(sources::decision(&self.db, &self.ctx, id)?);
+        }
+        for id in &d.mistakes {
+            docs.extend(sources::mistake(&self.db, &self.ctx, id)?);
+        }
+        for url in &d.prs {
+            docs.extend(sources::pr(&self.db, &self.ctx, url)?);
+        }
+        for seq in &d.messages {
+            docs.extend(sources::message(&self.db, &self.ctx, *seq)?);
+        }
+        for id in &d.sessions {
+            let titles: Vec<String> = self.db.meta(&format!("{TITLE_PREFIX}{id}"))?.into_iter().collect();
+            docs.extend(sources::session(&self.db, &self.ctx, id, &titles)?);
+        }
+        pass.docs += self.put(docs)?;
+        pass.removed += self.db.remove(&gone)?;
+        Ok(pass)
+    }
+
+    /// Transcripts and docs whose size or mtime moved; `now` decides which open turns are closed.
+    pub fn files_pass(&mut self, now: Ts) -> Result<Pass> {
+        let mut pass = Pass::default();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let roots: Vec<PathBuf> = self
+            .ctx
+            .cfg
+            .search
+            .transcripts
+            .clone()
+            .iter()
+            .flat_map(|g| expand_glob(g))
+            .filter(|p| p.is_dir())
+            .collect();
+        for root in roots {
+            let mains = expand_glob(&format!("{}/*.jsonl", root.display()));
+            let subs = expand_glob(&format!("{}/*/subagents/agent-*.jsonl", root.display()));
+            for (path, log) in
+                mains.into_iter().map(|p| (p, Log::Main)).chain(subs.into_iter().map(|p| (p, Log::Subagent)))
+            {
+                let s = path.display().to_string();
+                if self.excluded(&s) {
+                    continue;
+                }
+                seen.insert(s);
+                pass += self.transcript(&path, log, now)?;
+            }
+        }
+        let docs: Vec<PathBuf> = self.ctx.cfg.search.docs.clone().iter().flat_map(|g| expand_glob(g)).collect();
+        for path in docs {
+            let s = path.display().to_string();
+            let text =
+                path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e, "md" | "markdown" | "txt"));
+            if self.excluded(&s) || !path.is_file() || !text {
+                continue;
+            }
+            seen.insert(s);
+            pass += self.markdown(&path)?;
+        }
+        for src in self.db.sources()? {
+            if !seen.contains(&src.path) && !Path::new(&src.path).exists() {
+                if src.path.ends_with(".md") {
+                    let keys = self.db.keys_with_prefix(&format!("doc:{}#", src.path))?;
+                    pass.removed += self.db.remove(&keys)?;
+                }
+                self.db.drop_source(&src.path)?;
+            }
+        }
+        Ok(pass)
+    }
+
+    fn transcript(&mut self, path: &Path, log: Log, now: Ts) -> Result<Pass> {
+        let Ok(meta) = std::fs::metadata(path) else { return Ok(Pass::default()) };
+        let s = path.display().to_string();
+        let (size, mt) = (meta.len() as i64, mtime(&meta));
+        let old = self.db.source(&s)?;
+        let quiet = mt.parse::<Ts>().is_ok_and(|m| now.secs_since(m) >= QUIET.as_secs() as i64);
+        let (from_off, from_line) = match &old {
+            Some(o) if o.size == size && o.mtime == mt && (o.done_off >= size || !quiet) => return Ok(Pass::default()),
+            Some(o) if size >= o.done_off => (o.done_off, o.done_line),
+            _ => (0, 0),
+        };
+        let (session_id, agent_id) = match log {
+            Log::Main => (path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), None),
+            Log::Subagent => {
+                let session = path.parent().and_then(Path::parent).and_then(Path::file_name);
+                let agent = path.file_stem().map(|s| s.to_string_lossy().trim_start_matches("agent-").to_string());
+                (session.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), agent)
+            }
+        };
+        let run = match &agent_id {
+            Some(a) => self.db.run_by_agent(a)?,
+            None => None,
+        };
+        let src = transcript::Source {
+            path,
+            log,
+            session_id: &session_id,
+            agent_id: agent_id.as_deref(),
+            run: run.as_ref(),
+            from_off,
+            from_line,
+            quiet,
+        };
+        let scan = match transcript::scan(&self.ctx, &src) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("loom search: {s}: {e}");
+                return Ok(Pass::default());
+            }
+        };
+        let mut pass = Pass { files: 1, ..Default::default() };
+        pass.docs += self.put(scan.docs)?;
+        if let Some(t) = scan.titles.last() {
+            self.db.set_meta(&format!("{TITLE_PREFIX}{session_id}"), t)?;
+            let titles = vec![t.clone()];
+            let doc = sources::session(&self.db, &self.ctx, &session_id, &titles)?;
+            pass.docs += self.put(doc.into_iter().collect())?;
+        }
+        self.db.set_source(&SourceRow {
+            path: s,
+            size,
+            mtime: mt,
+            done_off: scan.done_off,
+            done_line: scan.done_line,
+        })?;
+        Ok(pass)
+    }
+
+    fn markdown(&mut self, path: &Path) -> Result<Pass> {
+        let Ok(meta) = std::fs::metadata(path) else { return Ok(Pass::default()) };
+        let s = path.display().to_string();
+        let (size, mt) = (meta.len() as i64, mtime(&meta));
+        if self.db.source(&s)?.is_some_and(|o| o.size == size && o.mtime == mt) {
+            return Ok(Pass::default());
+        }
+        let mut pass = Pass { files: 1, ..Default::default() };
+        let content =
+            if meta.len() <= DOC_FILE_CAP { std::fs::read_to_string(path).unwrap_or_default() } else { String::new() };
+        let new = docs::docs(&self.ctx, path, &content, &mt);
+        let keep: HashSet<String> = new.iter().map(|d| d.key.clone()).collect();
+        let stale: Vec<String> =
+            self.db.keys_with_prefix(&format!("doc:{s}#"))?.into_iter().filter(|k| !keep.contains(k)).collect();
+        pass.removed += self.db.remove(&stale)?;
+        pass.docs += self.put(new)?;
+        self.db.set_source(&SourceRow { path: s, size, mtime: mt, done_off: size, done_line: 0 })?;
+        Ok(pass)
+    }
+
+    pub fn mark(&mut self, now: Ts) -> Result<()> {
+        self.db.set_meta(INDEXED_AT, &now.to_string())
+    }
+
+    /// One loom pass and one file pass, then the `indexed_at` mark.
+    pub fn once(&mut self, now: Ts) -> Result<Pass> {
+        let mut pass = self.loom_pass()?;
+        pass += self.files_pass(now)?;
+        self.db.set_meta(INDEXED_AT, &now.to_string())?;
+        Ok(pass)
+    }
+}
+
+#[derive(Default)]
+struct Dirty {
+    work: BTreeSet<String>,
+    decisions: BTreeSet<String>,
+    mistakes: BTreeSet<String>,
+    prs: BTreeSet<String>,
+    messages: BTreeSet<i64>,
+    sessions: BTreeSet<String>,
+}
+
+impl Dirty {
+    fn add(&mut self, e: &crate::store::search::EventRef) {
+        if let Some(w) = &e.work_id {
+            self.work.insert(w.clone());
+        }
+        if let Some(d) = &e.decision_id {
+            self.decisions.insert(d.clone());
+        }
+        let subject = e.subject.clone().unwrap_or_default();
+        match e.kind.split('.').next().unwrap_or("") {
+            "decision" if subject.starts_with("D-") => {
+                self.decisions.insert(subject);
+            }
+            "mistake" if subject.starts_with("MK-") => {
+                self.mistakes.insert(subject);
+            }
+            "pr" if subject.contains("/pull/") => {
+                self.prs.insert(subject);
+            }
+            "msg" if e.kind == "msg.sent" => {
+                self.messages.insert(e.seq);
+            }
+            "session" => {
+                if let Some(s) = &e.session_id {
+                    self.sessions.insert(s.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Chunks shorter than this are found by their words only.
+const EMBED_MIN_CHARS: usize = 40;
+pub const MODEL_KEY: &str = "search.model";
+const EMBED_BATCH: usize = 8;
+/// Between backfill batches, so the backfill stays near one core at a low priority.
+const EMBED_PAUSE: Duration = Duration::from_millis(30);
+const INDEX_EVERY: Duration = Duration::from_secs(5);
+
+/// A doc's first chunk counts its title too, so an item with no body still has a meaning.
+fn worth_embedding(title: &str, body: &str, n: i64) -> bool {
+    let title = if n == 0 { title.trim().chars().count() } else { 0 };
+    body.trim().chars().count() + title >= EMBED_MIN_CHARS
+}
+
+/// The text a chunk is embedded as: its doc's title and kind as a header (not stored), then the chunk.
+pub fn embed_text(d: &DocRow, body: &str) -> String {
+    format!("{} · {}:\n{body}", d.title, d.kind)
+}
+
+/// Embeds up to one batch of waiting chunks, stepping aside while a query waits; returns how many it stored.
+pub fn embed_step(db: &mut SearchDb, e: &dyn Passages) -> Result<usize> {
+    if db.meta(MODEL_KEY)?.as_deref() != Some(MODEL_ID) {
+        db.reset_embeddings()?;
+        db.set_meta(MODEL_KEY, MODEL_ID)?;
+    }
+    let pending = db.pending_embed(EMBED_BATCH)?;
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let docs: HashMap<i64, DocRow> =
+        db.docs(&pending.iter().map(|p| p.doc_id).collect::<Vec<_>>())?.into_iter().map(|d| (d.id, d)).collect();
+    let chunks: HashMap<i64, ChunkRow> =
+        db.chunks(&pending.iter().map(|p| p.chunk_id).collect::<Vec<_>>())?.into_iter().map(|c| (c.id, c)).collect();
+    let mut out = Vec::with_capacity(pending.len());
+    for p in &pending {
+        while e.queries_waiting() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let body = match (docs.get(&p.doc_id), chunks.get(&p.chunk_id)) {
+            (Some(d), Some(c)) => engine::chunk_body(db, d, c)?.map(|b| (d, b)),
+            _ => None,
+        };
+        let n = chunks.get(&p.chunk_id).map(|c| c.n).unwrap_or(0);
+        let blob = match body {
+            Some((d, b)) if worth_embedding(&d.title, &b, n) => to_blob(&e.passage(&embed_text(d, &b))?),
+            _ => Vec::new(),
+        };
+        out.push((p.chunk_id, blob));
+    }
+    db.set_embeddings(&out)?;
+    Ok(out.len())
+}
+
+/// `loom serve`'s indexer thread, on a connection of its own at a low priority: loom rows every 5 s, files (unless
+/// `files` is false) every 10 s, and between passes the embedding backfill when the model is installed.
+pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embedder: Option<Arc<Embedder>>) {
+    background_thread();
+    let db = match SearchDb::open(&path, false) {
+        Ok(db) => db,
+        Err(e) => {
+            eprintln!("loom serve: search index: {}", e.message);
+            return;
+        }
+    };
+    let mut ix = match Indexer::new(db, &cfg) {
+        Ok(ix) => ix,
+        Err(e) => {
+            eprintln!("loom serve: search index: {}", e.message);
+            return;
+        }
+    };
+    let mut tick: u64 = 0;
+    let mut last: Option<Instant> = None;
+    let mut embed_error: Option<String> = None;
+    loop {
+        if last.is_none_or(|t| t.elapsed() >= INDEX_EVERY) {
+            last = Some(Instant::now());
+            let now = clock.now();
+            let r = if files && tick.is_multiple_of(2) {
+                ix.once(now)
+            } else {
+                ix.loom_pass().and_then(|p| ix.mark(now).map(|_| p))
+            };
+            if let Err(e) = r {
+                eprintln!("loom serve: search index: {}", e.message);
+            }
+            tick += 1;
+        }
+        let mut embedded = 0;
+        if let Some(e) = embedder.as_deref().filter(|e| e.available()) {
+            match embed_step(&mut ix.db, e) {
+                Ok(n) => {
+                    embedded = n;
+                    embed_error = None;
+                }
+                Err(err) if embed_error.as_deref() != Some(err.message.as_str()) => {
+                    eprintln!("loom serve: meaning search: {}", err.message);
+                    embed_error = Some(err.message);
+                }
+                Err(_) => {}
+            }
+        }
+        if embedded > 0 {
+            std::thread::sleep(EMBED_PAUSE);
+        } else {
+            if let Some(e) = &embedder {
+                e.unload_if_idle(IDLE_UNLOAD);
+            }
+            let wait = last.map(|t| INDEX_EVERY.saturating_sub(t.elapsed())).unwrap_or_default();
+            std::thread::sleep(wait.max(Duration::from_millis(200)));
+        }
+    }
+}

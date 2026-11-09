@@ -1,0 +1,36 @@
+{
+  "id": "D-124",
+  "html": "<p>Hello,</p>\n<ol>\n<li><strong>Sandbox .in registry.</strong> Is it expected to work?</li>\n</ol>",
+  "text": "Hello,\n\n1. Sandbox .in registry. Is it expected to work?",
+  "files": [
+    {
+      "id": "A-90211",
+      "name": "runbook.md",
+      "sha256": "9f2c1d0b6a7e4f3c2b1a0d9e8f7c6b5a4d3e2f1c0b9a8d7e6f5c4b3a2d1e0f9c",
+      "ext": "md",
+      "mime": "text/plain; charset=utf-8",
+      "bytes": 42,
+      "withheld": 0,
+      "work": "CER-192",
+      "decision": "D-124",
+      "by": "agent:main",
+      "by_handle": "Sora",
+      "at": "2026-11-07T06:06:22.716Z",
+      "html": "<h2>Steps</h2>\n<ul>\n<li>run <code>loom health</code></li>\n</ul>",
+      "text": "Steps\n\n- run loom health"
+    },
+    {
+      "id": "A-90212",
+      "name": "form.png",
+      "sha256": "0e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b8a9f0e1d",
+      "ext": "png",
+      "mime": "image/png",
+      "bytes": 48213,
+      "withheld": 0,
+      "work": "CER-192",
+      "decision": "D-124",
+      "by": "agent:main",
+      "at": "2026-11-07T06:06:22.716Z"
+    }
+  ]
+}

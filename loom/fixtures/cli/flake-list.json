@@ -1,0 +1,59 @@
+[
+    {
+        "created_at": "2026-11-07T09:00:00.000Z",
+        "fix_ref": null,
+        "hits": [
+            {
+                "at": "2026-11-07T09:00:00.000Z",
+                "provenance": "human",
+                "recorded_by": "owner",
+                "run_ref": "https://github.com/acme/acme-domains/actions/runs/42309440416",
+                "sha": "8f3a06b43fc387c86680ed52dd8610f9c6c21efe"
+            }
+        ],
+        "id": "FL-1",
+        "quarantine_ref": null,
+        "repo": "acme-domains",
+        "status": "open",
+        "test": "internal/claim TestARowClaimedByACrashedWorkerIsClaimedAgainAfterTheLease",
+        "work_id": null
+    },
+    {
+        "created_at": "2026-11-07T09:00:00.000Z",
+        "fix_ref": null,
+        "hits": [
+            {
+                "at": "2026-11-07T09:00:00.000Z",
+                "provenance": "human",
+                "recorded_by": "owner",
+                "run_ref": "https://github.com/acme/acme-domains/actions/runs/42309440416",
+                "sha": "8f3a06b43fc387c86680ed52dd8610f9c6c21efe"
+            }
+        ],
+        "id": "FL-3",
+        "quarantine_ref": "acme/acme-app#526",
+        "repo": "acme-app",
+        "status": "quarantined",
+        "test": "e2e certificate-priority.spec.ts:43",
+        "work_id": null
+    },
+    {
+        "created_at": "2026-11-05T12:00:00.000Z",
+        "fix_ref": "acme/acme-app#509",
+        "hits": [
+            {
+                "at": "2026-11-04T18:00:00.000Z",
+                "provenance": "observed",
+                "recorded_by": "service:gh",
+                "run_ref": "https://github.com/acme/acme-app/actions/runs/41781332434",
+                "sha": "6a3d5d409c2063de8d958d69c1083933b73a73a9"
+            }
+        ],
+        "id": "FL-2",
+        "quarantine_ref": null,
+        "repo": "acme-app",
+        "status": "fixed",
+        "test": "Playwright E2E",
+        "work_id": "CER-175"
+    }
+]

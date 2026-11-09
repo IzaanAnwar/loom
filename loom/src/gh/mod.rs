@@ -1,0 +1,269 @@
+//! WI-4: the GitHub evidence plane. `sync` snapshots PRs into `pr` and emits their lifecycle events,
+//! `gate` opens the policy gates, `release` reads shipped work from local clones.
+
+pub mod client;
+pub mod cmd;
+pub mod gate;
+pub mod heads;
+pub mod lineage;
+pub mod link;
+pub mod mirror;
+pub mod node;
+pub mod pipeline;
+pub mod release;
+pub mod snapshot;
+pub mod sync;
+pub mod thread;
+pub mod writeback;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::clock::Ts;
+use crate::domain::model::Pr;
+use crate::error::{Error, Result};
+
+/// `[gh]` in loom.toml.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct GhConfig {
+    #[serde(default)]
+    pub owner: String,
+    /// Release key (`release record --tag key=tag`) to repo name; every repo here is synced.
+    #[serde(default)]
+    pub repos: BTreeMap<String, String>,
+    /// The directory holding the local clones (`<clones>/<repo>`); a leading `~` is the home directory.
+    pub clones: Option<String>,
+    /// Clone directory names that differ from the repo name.
+    #[serde(default)]
+    pub clone_dirs: BTreeMap<String, String>,
+    /// Prefixes a repo's short name drops, stripped in this order (`["acme-"]`: `acme-billing` is `billing`).
+    #[serde(default)]
+    pub name_prefixes: Vec<String>,
+}
+
+impl GhConfig {
+    pub fn repo_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.repos.values().map(String::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// The release key and repo name for a key or a repo name.
+    pub fn resolve(&self, key_or_name: &str) -> Option<(String, String)> {
+        if let Some(name) = self.repos.get(key_or_name) {
+            return Some((key_or_name.to_string(), name.clone()));
+        }
+        self.repos.iter().find(|(_, n)| n.as_str() == key_or_name).map(|(k, n)| (k.clone(), n.clone()))
+    }
+
+    /// The release key and repo name for a key, a repo name, or its short name (`billing`): how people name a
+    /// service.
+    pub fn resolve_service(&self, s: &str) -> Option<(String, String)> {
+        self.resolve(s)
+            .or_else(|| self.repos.iter().find(|(_, n)| self.short_name(n) == s).map(|(k, n)| (k.clone(), n.clone())))
+    }
+
+    /// The repo name without its `name_prefixes`.
+    pub fn short_name<'a>(&self, name: &'a str) -> &'a str {
+        self.name_prefixes
+            .iter()
+            .fold(name, |n, p| if p.is_empty() { n } else { n.strip_prefix(p.as_str()).unwrap_or(n) })
+    }
+
+    /// A PR's URL from its URL, `owner/name#N`, or a `[gh.repos]` key or repo name with `#N` (`app#522`).
+    pub fn pr_url(&self, spec: &str) -> Result<String> {
+        let spec = spec.trim();
+        if spec.starts_with("https://") {
+            let (owner, name, n) = parse_pr_url(spec)?;
+            return Ok(format!("https://github.com/{owner}/{name}/pull/{n}"));
+        }
+        let bad = || {
+            Error::usage(format!(
+                "not a PR: {spec:?}; use its URL, owner/name#N, or a [gh.repos] key or repo name with #N (app#522)"
+            ))
+        };
+        let (repo, n) = spec.rsplit_once('#').ok_or_else(bad)?;
+        let n: i64 = n.parse().ok().filter(|n| *n > 0).ok_or_else(bad)?;
+        let (owner, name) = match repo.split_once('/') {
+            Some((owner, name)) if is_slug(owner) && is_slug(name) => (owner.to_string(), name.to_string()),
+            Some(_) => return Err(bad()),
+            None if is_slug(&self.owner) => match self.resolve_service(repo) {
+                Some((_, name)) => (self.owner.clone(), name),
+                None => return Err(Error::usage(format!("no repo {repo:?} in loom.toml [gh.repos]"))),
+            },
+            None => return Err(Error::usage("loom.toml [gh] owner is missing or not a GitHub name")),
+        };
+        Ok(format!("https://github.com/{owner}/{name}/pull/{n}"))
+    }
+
+    /// The configured repo a directory is in: a clone under `clones`, a git worktree of one (its `.git` file
+    /// names the clone), or a worktree named after the repo's key or short name (`landing-87-banner`).
+    pub fn repo_for_path(&self, path: &str) -> Option<String> {
+        let path = Path::new(path.trim_end_matches('/'));
+        let names = self.repo_names();
+        for name in &names {
+            if let Ok(dir) = self.clone_dir(name)
+                && path.starts_with(&dir)
+            {
+                return Some(name.to_string());
+            }
+        }
+        let parts: Vec<&str> = path.iter().filter_map(|p| p.to_str()).collect();
+        let at = parts.iter().position(|p| *p == ".worktrees")?;
+        let wt = *parts.get(at + 1)?;
+        let root: PathBuf = parts[..at + 2].iter().collect();
+        if let Ok(text) = std::fs::read_to_string(root.join(".git"))
+            && let Some(gitdir) = text.trim().strip_prefix("gitdir:")
+        {
+            let clone = Path::new(gitdir.trim()).ancestors().find(|a| a.file_name().is_some_and(|f| f == ".git"));
+            let dir = clone.and_then(|c| c.parent()).and_then(|p| p.file_name()).and_then(|f| f.to_str());
+            if let Some(dir) = dir
+                && let Some(name) =
+                    names.iter().find(|n| self.clone_dirs.get(**n).map(String::as_str).unwrap_or(n) == dir)
+            {
+                return Some(name.to_string());
+            }
+        }
+        let mut prefixes: Vec<(String, &str)> = Vec::new();
+        for (key, name) in &self.repos {
+            prefixes.extend([(key.clone(), name.as_str()), (self.short_name(name).to_string(), name.as_str())]);
+        }
+        prefixes.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
+        prefixes.into_iter().find(|(p, _)| wt == p || wt.starts_with(&format!("{p}-"))).map(|(_, n)| n.to_string())
+    }
+
+    pub fn clone_dir(&self, repo: &str) -> Result<PathBuf> {
+        let base = self.clones.as_deref().ok_or_else(|| Error::usage("loom.toml has no [gh] clones directory"))?;
+        let base = match base.strip_prefix("~/") {
+            Some(rest) => {
+                PathBuf::from(std::env::var_os("HOME").ok_or_else(|| Error::internal("HOME is not set"))?).join(rest)
+            }
+            None => PathBuf::from(base),
+        };
+        Ok(base.join(self.clone_dirs.get(repo).map(String::as_str).unwrap_or(repo)))
+    }
+}
+
+/// `sync gh --json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SyncReport {
+    pub at: Ts,
+    /// True when `--if-stale` found a sync newer than its limit and nothing was fetched.
+    pub skipped: bool,
+    pub repos: Vec<String>,
+    pub prs_seen: u32,
+    pub events: u32,
+    /// Policy gates this sync opened.
+    pub gates_opened: Vec<String>,
+    pub open_own: u32,
+    /// Other authors' open PRs: shown read-only.
+    pub open_team: u32,
+    pub awaiting_owner: u32,
+    pub awaiting_team: u32,
+    /// Open PRs that would wait on the owner but were idle past `review.stale_days`.
+    pub stale: u32,
+    /// `--pr`: the PR as stored, with whether the self actor wrote it.
+    pub pr: Option<SyncedPr>,
+    /// Repos GitHub could not read; the others were still synced.
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SyncedPr {
+    #[serde(flatten)]
+    pub pr: Pr,
+    pub own: bool,
+}
+
+/// `owner/name` and number from `https://github.com/owner/name/pull/N`.
+pub fn parse_pr_url(url: &str) -> Result<(String, String, i64)> {
+    let bad = || Error::usage(format!("not a GitHub PR URL: {url}"));
+    let rest = url.strip_prefix("https://github.com/").ok_or_else(bad)?;
+    let parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
+    match parts.as_slice() {
+        [owner, name, "pull", n] if is_slug(owner) && is_slug(name) => {
+            Ok((owner.to_string(), name.to_string(), n.parse().map_err(|_| bad())?))
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// GitHub owner and repo names; also what keeps config values out of the GraphQL text.
+pub fn is_slug(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The `ext_ref` of a GitHub issue imported as work (`ext_source = github`), as `import gh-issues` writes it.
+pub fn issue_ref(repo_full: &str, number: i64) -> String {
+    format!("{repo_full}#{number}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr_urls() {
+        assert_eq!(
+            parse_pr_url("https://github.com/acme/acme-app/pull/560").unwrap(),
+            ("acme".into(), "acme-app".into(), 560)
+        );
+        assert!(parse_pr_url("https://github.com/a/b/issues/1").is_err());
+        assert!(parse_pr_url("https://github.com/a/b\"){x}/pull/1").is_err());
+    }
+
+    #[test]
+    fn repos_resolve_by_key_or_name() {
+        let mut c = GhConfig { name_prefixes: vec!["acme-".into()], ..Default::default() };
+        c.repos.insert("cm".into(), "acme-cert-manager".into());
+        c.clones = Some("/src".into());
+        c.clone_dirs.insert("acme-deploy".into(), "acme-deploy-clone".into());
+        assert_eq!(c.resolve("cm").unwrap().1, "acme-cert-manager");
+        assert_eq!(c.resolve("acme-cert-manager").unwrap().0, "cm");
+        assert!(c.resolve("nope").is_none());
+        assert_eq!(c.clone_dir("acme-deploy").unwrap(), PathBuf::from("/src/acme-deploy-clone"));
+        assert_eq!(c.resolve_service("cert-manager").unwrap().0, "cm");
+        let two = GhConfig { name_prefixes: vec!["acme-".into(), "core-".into()], ..Default::default() };
+        assert_eq!(
+            (two.short_name("acme-core-api"), two.short_name("core-api"), two.short_name("api")),
+            ("api", "api", "api")
+        );
+        assert_eq!(GhConfig::default().short_name("acme-api"), "acme-api", "no prefixes: the name");
+    }
+
+    #[test]
+    fn a_pr_is_named_by_url_full_name_or_repo_key() {
+        let mut c = GhConfig { owner: "acme".into(), name_prefixes: vec!["acme-".into()], ..Default::default() };
+        c.repos.insert("app".into(), "acme-app".into());
+        let want = "https://github.com/acme/acme-app/pull/522";
+        for spec in [want, "https://github.com/acme/acme-app/pull/522/", "acme/acme-app#522"] {
+            assert_eq!(c.pr_url(spec).unwrap(), want, "{spec}");
+        }
+        for spec in ["app#522", "acme-app#522"] {
+            assert_eq!(c.pr_url(spec).unwrap(), want, "{spec}");
+        }
+        c.repos.insert("cm".into(), "acme-cert-manager".into());
+        assert_eq!(c.pr_url("cert-manager#5").unwrap(), "https://github.com/acme/acme-cert-manager/pull/5");
+        assert_eq!(c.pr_url("other/repo#7").unwrap(), "https://github.com/other/repo/pull/7");
+        for bad in ["app", "app#", "app#x", "app#0", "nope#1", "a/b\"){x}#1", "https://github.com/a/b/issues/1"] {
+            assert!(c.pr_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn directories_name_their_repo() {
+        let mut c = GhConfig::default();
+        c.repos.insert("cm".into(), "acme-cert-manager".into());
+        c.repos.insert("landing".into(), "acme-landing".into());
+        c.repos.insert("dns-infra".into(), "acme-dns-infra".into());
+        c.clones = Some("/src".into());
+        assert_eq!(c.repo_for_path("/src/acme-landing/app").as_deref(), Some("acme-landing"));
+        assert_eq!(c.repo_for_path("/src/.worktrees/landing-87-banner").as_deref(), Some("acme-landing"));
+        assert_eq!(c.repo_for_path("/src/.worktrees/cm-billing/src").as_deref(), Some("acme-cert-manager"));
+        assert_eq!(c.repo_for_path("/src/.worktrees/dns-infra-x").as_deref(), Some("acme-dns-infra"));
+        assert_eq!(c.repo_for_path("/elsewhere"), None);
+    }
+}

@@ -1,0 +1,57 @@
+use std::io::Write;
+use std::process::ExitCode;
+
+use clap::Parser;
+
+use loom::cli::{self, Cli, app::App};
+use loom::error::ErrorBody;
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            let hint = cli::usage_hint(&std::env::args().skip(1).collect::<Vec<_>>(), e.kind());
+            let _ = e.print();
+            if let Some(h) = hint {
+                eprintln!("\nhint: {h}");
+            }
+            return ExitCode::from(if e.use_stderr() { 2 } else { 0 });
+        }
+    };
+    let json = cli.json;
+    let result = match cli.cmd {
+        // CER-285: neither creates a database. A config command before the config is in place would make an empty
+        // one at the default path; a hook with no database fails open.
+        cli::Command::Config(c) => cli::core::config::run(c),
+        cli::Command::Hook(_) if !App::db_exists() || legacy_hook() => Ok(cli::app::Out::silent()),
+        cmd => App::open(json).and_then(|mut app| cli::dispatch(&mut app, cmd)),
+    };
+    let mut stdout = std::io::stdout().lock();
+    match result {
+        Ok(out) => {
+            if out.raw {
+                if !out.text.is_empty() {
+                    let _ = writeln!(stdout, "{}", out.text.trim_end());
+                }
+            } else if json {
+                if !out.json.is_null() {
+                    let _ = writeln!(stdout, "{}", out.json);
+                }
+            } else if !out.text.is_empty() {
+                let _ = writeln!(stdout, "{}", out.text.trim_end());
+            }
+            ExitCode::from(out.exit as u8)
+        }
+        Err(e) => {
+            if json {
+                let _ = writeln!(stdout, "{}", serde_json::json!(ErrorBody { error: e.clone() }));
+            }
+            eprintln!("loom: {}", e.message);
+            ExitCode::from(e.exit as u8)
+        }
+    }
+}
+
+fn legacy_hook() -> bool {
+    loom::config::Config::load().is_ok_and(|c| loom::cli::core::plugin::legacy_stands_down(&c))
+}

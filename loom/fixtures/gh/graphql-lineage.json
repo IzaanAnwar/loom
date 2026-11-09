@@ -1,0 +1,90 @@
+{
+  "data": {
+    "p0a": {
+      "nodes": [
+        {
+          "number": 31,
+          "title": "DNSSEC key rollover runbook",
+          "url": "https://github.com/acme/acme-dns-infra/issues/31",
+          "state": "OPEN",
+          "updatedAt": "2026-11-04T09:00:00Z",
+          "repository": { "nameWithOwner": "acme/acme-dns-infra" },
+          "author": { "login": "CyOtherLogin" },
+          "assignees": { "nodes": [{ "login": "CyOtherLogin" }] },
+          "labels": { "nodes": [{ "name": "dnssec" }] }
+        }
+      ]
+    },
+    "p0b": {
+      "nodes": [
+        {
+          "number": 31,
+          "title": "DNSSEC key rollover runbook",
+          "url": "https://github.com/acme/acme-dns-infra/issues/31",
+          "state": "OPEN",
+          "updatedAt": "2026-11-04T09:00:00Z",
+          "repository": { "nameWithOwner": "acme/acme-dns-infra" },
+          "author": { "login": "CyOtherLogin" },
+          "assignees": { "nodes": [] },
+          "labels": { "nodes": [] }
+        },
+        {
+          "number": 7,
+          "title": "PowerDNS 5.1.5 rollout",
+          "url": "https://github.com/acme/acme-dns-infra/issues/7",
+          "state": "CLOSED",
+          "updatedAt": "2026-11-03T09:00:00Z",
+          "repository": { "nameWithOwner": "acme/acme-dns-infra" },
+          "author": { "login": "owner-login" },
+          "assignees": { "nodes": [{ "login": "CyOtherLogin" }] },
+          "labels": { "nodes": [] }
+        }
+      ]
+    },
+    "c0": {
+      "nameWithOwner": "acme/acme-app",
+      "object": {
+        "oid": "m3rg3d0000",
+        "checkSuites": {
+          "nodes": [
+            {
+              "id": "CS_1",
+              "status": "COMPLETED",
+              "conclusion": "SUCCESS",
+              "createdAt": "2026-11-03T10:05:00Z",
+              "updatedAt": "2026-11-03T10:20:00Z",
+              "branch": { "name": "release" },
+              "workflowRun": {
+                "url": "https://github.com/acme/acme-app/actions/runs/101",
+                "event": "push",
+                "workflow": { "name": "Build and Deploy" }
+              }
+            },
+            {
+              "id": "CS_2",
+              "status": "IN_PROGRESS",
+              "conclusion": null,
+              "createdAt": "2026-11-04T08:00:00Z",
+              "updatedAt": "2026-11-04T08:01:00Z",
+              "branch": null,
+              "workflowRun": {
+                "url": "https://github.com/acme/acme-app/actions/runs/102",
+                "event": "push",
+                "workflow": { "name": "Build and Deploy" }
+              }
+            },
+            {
+              "id": "CS_3",
+              "status": "COMPLETED",
+              "conclusion": "NEUTRAL",
+              "createdAt": "2026-11-03T10:05:00Z",
+              "updatedAt": "2026-11-03T10:06:00Z",
+              "branch": { "name": "release" },
+              "workflowRun": null
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "source": "linear",
+  "created": ["CER-88", "CER-95", "CER-94", "CER-96", "CER-109"],
+  "unchanged": [],
+  "changed": [],
+  "skipped": ["CER-40: closed (Done)"],
+  "comments": 3,
+  "warnings": [
+    "CER-96: parent CER-60 is closed or not exported; left without a parent",
+    "CER-109: no type label; imported as feature"
+  ]
+}

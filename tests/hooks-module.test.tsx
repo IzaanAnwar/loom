@@ -1,0 +1,286 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+import { inboxPrompt, parseInbox, runFor, workRef } from '../hooks/loom-session'
+
+const NOW = Date.parse('2026-11-03T12:00:00Z')
+// loom/fixtures/cli/inbox.json
+const INBOX = [
+  { seq: 501, ts: '2026-11-03T11:20:00.000Z', type: 'decision.answered', actor_id: 'owner', work_id: 'CER-131', decision_id: 'D-7', text: 'D-7 answered by owner: Approve (Approve the new reminder email copy)', data: { answer: 'Approve' } },
+  { seq: 507, ts: '2026-11-03T11:25:00.000Z', type: 'work.commented', actor_id: 'owner', work_id: 'CER-131', decision_id: null, text: 'owner commented on CER-131: Use the existing mail template, not a new one.', data: {} },
+]
+const RUNS = [
+  { id: 'R-main', work_id: null, agent_id: null, kind: 'session', exec_state: 'running', branch: null, summary: null },
+  { id: 'R-ag1', work_id: 'CER-131', agent_id: 'ag-1', kind: 'builder', exec_state: 'running', branch: 'cer-131-x', summary: null },
+]
+
+// Stands for the engine and loom beneath the plugin; `inbox` is what `loom inbox` lists until acked.
+function world(on: On, opts: { hasLoom?: boolean } = {}) {
+  const loom: string[][] = []
+  const submitted: string[] = []
+  const store: Record<string, unknown> = {}
+  const state = { inbox: [...INBOX], ackWorks: true, drops: 0, slowMs: 0, sid: 'sid-1', inboxSession: undefined as string | undefined }
+  const clock = mock.clock(on, { now: NOW })
+  const out = (stdout: string, exitCode = 0) => ({
+    value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: '/repo' }))
+  on('session.id', () => ({ value: state.sid }))
+  on('session.usage', () => ({ value: { startedAt: NOW, rateLimits: [{ kind: 'seven_day', percentUsed: 72.5, resetsAt: '2026-11-07T09:00:00Z' }] } as never }))
+  on('ui.log', () => ({ value: undefined }))
+  const surfaces: string[] = []
+  on('command.register', (_, e) => {
+    surfaces.push(`/${e.name}`)
+    return { value: { command: e.name } }
+  })
+  on('ui.open', () => {
+    surfaces.push('pane')
+    return { value: { isPlaced: false } } as never
+  })
+  on('ui.notify', () => {
+    surfaces.push('notify')
+    return { value: undefined } as never
+  })
+  on('prompt.submit', (_, e) => {
+    if (state.drops > 0) {
+      state.drops -= 1
+      return { drop: 'the session is closing' }
+    }
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+  on('store.get', (_, e) => ({ value: store[e.key] }))
+  on('store.set', (_, e) => {
+    store[e.key] = JSON.parse(JSON.stringify(e.value))
+    return { value: undefined }
+  })
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'ag-1' }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('process.run', (_, e) => {
+    const script = String(e.argv[0]).split('/').pop()
+    const args = e.argv.slice(1).map(String)
+    if (script !== 'loom.sh') return out('', 2)
+    loom.push(args)
+    if (opts.hasLoom === false) return out('', 127)
+    if (args[1] === 'inbox') {
+      const isListed = state.inboxSession === undefined || args[3] === state.inboxSession
+      const listed = out(JSON.stringify(isListed ? state.inbox : []))
+      return state.slowMs > 0 ? clock.sleep(state.slowMs).then(() => listed) : listed
+    }
+    if (args[0] === 'inbox' && args[1] === 'ack' && state.ackWorks) {
+      state.inbox = state.inbox.filter(item => !args.includes(String(item.seq)))
+    }
+    if (args[1] === 'run' && args[2] === 'list') return out(JSON.stringify(RUNS))
+    return out('{}')
+  })
+  return { loom, submitted, store, state, clock, surfaces }
+}
+
+const start = ($: { session: { start: (e: { cwd: string; surface: 'terminal'; isInteractive: boolean }) => Promise<unknown> } }) =>
+  $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+
+test('helpers: inbox parsing and prompt, run lookup, the Work line', () => {
+  const items = parseInbox(JSON.stringify(INBOX))
+  expect(items.map(i => i.seq)).toEqual([501, 507])
+  expect(inboxPrompt(items)).toMatch(/^The owner acted in loom:\n- D-7 answered by owner: Approve/)
+  expect(inboxPrompt(items)).toMatch(/loom decide done <id>/)
+  const message = { seq: 520, type: 'msg.received', text: 'M-519 from session "landing": rebasing', decisionId: null, forSubagent: false }
+  expect(inboxPrompt([message])).toBe("1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again).")
+  expect(inboxPrompt([...items, message])).not.toContain('rebasing')
+  const freed = { seq: 9, type: 'capacity.freed', text: 'A builder slot is free and your queued start is next: CER-201.', decisionId: null, forSubagent: false, kind: 'fyi', fromSession: null, fromAgent: null }
+  expect(inboxPrompt([freed])).toBe('loom: A builder slot is free and your queued start is next: CER-201.')
+  const runs = [
+    { id: 'R0', agentId: null, kind: 'session', state: 'interrupted' },
+    { id: 'R1', agentId: null, kind: 'session', state: 'running' },
+    { id: 'R2', agentId: 'a', kind: 'builder', state: 'running' },
+  ]
+  expect(runFor(runs, undefined)).toBe('R1')
+  expect(runFor(runs, 'a')).toBe('R2')
+  expect(workRef('Build it.\nWork: CER-131\nRepo: x')).toBe('CER-131')
+  expect(workRef('No work line here, CER-9')).toBeUndefined()
+})
+
+test('an owner action in loom wakes the session once, also after a reload, and is acked', async ($, on) => {
+  const w = world(on)
+  w.state.ackWorks = false
+  await start($)
+  await w.clock.advance(3_000)
+  expect(w.submitted.length).toBe(1)
+  expect(w.submitted[0]).toMatch(/D-7 answered by owner: Approve/)
+  expect(w.submitted[0]).toMatch(/owner commented on CER-131/)
+  expect(w.loom).toContainEqual(['inbox', 'ack', '501', '507', '--session', 'sid-1'])
+  await w.clock.advance(3_000)
+  await start($)
+  await w.clock.advance(3_000)
+  expect(w.submitted.length).toBe(1)
+  w.state.ackWorks = true
+  w.state.inbox = [...INBOX, { ...INBOX[1]!, seq: 512, text: 'owner moved CER-131 to todo' }]
+  await w.clock.advance(3_000)
+  expect(w.submitted.length).toBe(2)
+  expect(w.submitted[1]).toBe('The owner acted in loom:\n- owner moved CER-131 to todo\nAct on each.')
+})
+
+test('the module adds no commands, panes or notifications', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await w.clock.advance(9_000)
+  expect(w.surfaces).toEqual([])
+})
+
+test('the 7-day usage window is sampled into loom', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await w.clock.settle()
+  expect(w.loom).toContainEqual(['usage', 'sample', '--window', 'seven_day', '--pct', '72.5', '--resets-at', '2026-11-07T09:00:00Z'])
+})
+
+test('a subagent spawned with a Work line is bound to it; turn tokens go to the right run', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await $.agent.spawn({
+    tool_use_id: 'toolu_1', prompt: 'Build the hooks.\nWork: CER-131\n', description: 'Builder', subagentType: 'general-purpose',
+    provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true, fork: false,
+  } as never)
+  await w.clock.settle()
+  expect(w.loom).toContainEqual(['run', 'bind', 'ag-1', '--work', 'CER-131'])
+  const usage = { model: 'claude-opus-5-5', input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 1000, cache_creation_input_tokens: 10 }
+  await $.turn.complete({ answer: 'done', durationMs: 5, isAborted: false, turnId: 't1', agentId: 'ag-1', usage, reason: 'answer' })
+  await $.turn.complete({ answer: 'ok', durationMs: 5, isAborted: false, turnId: 't2', usage, reason: 'answer' })
+  await w.clock.settle()
+  const counts = ['--in', '100', '--out', '20', '--cache-read', '1000', '--cache-write', '10', '--model', 'claude-opus-5-5']
+  expect(w.loom).toContainEqual(['usage', 'add', '--run', 'R-ag1', ...counts])
+  expect(w.loom).toContainEqual(['usage', 'add', '--run', 'R-main', ...counts])
+})
+
+test('without a loom binary the module stops asking it', async ($, on) => {
+  const w = world(on, { hasLoom: false })
+  await start($)
+  await w.clock.settle()
+  const calls = w.loom.length
+  await w.clock.advance(9_000)
+  expect(w.loom.length).toBe(calls)
+  expect(w.submitted).toEqual([])
+})
+
+test('a prompt that did not enter is not acked, and goes out on the next tick', async ($, on) => {
+  const w = world(on)
+  w.state.drops = 1
+  await start($)
+  await w.clock.advance(1_500)
+  expect(w.submitted).toEqual([])
+  expect(w.loom.some(c => c[0] === 'inbox' && c[1] === 'ack')).toBe(false)
+  await w.clock.advance(1_500)
+  expect(w.submitted.length).toBe(1)
+  expect(w.loom).toContainEqual(['inbox', 'ack', '501', '507', '--session', 'sid-1'])
+})
+
+test('ticks do not overlap while a loom call is slow', async ($, on) => {
+  const w = world(on)
+  w.state.slowMs = 10_000
+  await start($)
+  await w.clock.advance(9_000)
+  expect(w.loom.filter(c => c[1] === 'inbox').length).toBe(1)
+  w.state.slowMs = 0
+  await w.clock.advance(10_000)
+  expect(w.submitted.length).toBe(1)
+})
+
+const MAIL = [
+  { seq: 601, ts: '2026-11-03T11:30:00.000Z', type: 'msg.received', actor_id: 'agent:main', work_id: null, decision_id: null, text: 'M-600 request from "acme-a0": final heads?', data: { kind: 'request' } },
+  { seq: 603, ts: '2026-11-03T11:31:00.000Z', type: 'msg.received', actor_id: 'agent:main', work_id: null, decision_id: null, text: 'M-602 from "acme-a0": for the builder', data: { to_agent: 'ag-9' } },
+]
+const ARRIVED = "1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again)."
+
+test('room mail wakes an idle session, waits for a busy one\'s tool call, and never wakes it for a subagent', async ($, on) => {
+  const w = world(on)
+  w.state.inbox = [...MAIL]
+  await start($)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await w.clock.advance(3_000)
+  expect(w.submitted).toEqual([])
+  await $.turn.complete({ answer: 'ok', durationMs: 5, isAborted: false, turnId: 't1', reason: 'answer' })
+  await w.clock.advance(3_000)
+  expect(w.submitted).toEqual([ARRIVED])
+  expect(w.loom.some(c => c[0] === 'inbox' && c[1] === 'ack')).toBe(false)
+})
+
+test('mail a busy session leaves unread past the grace still gets its prompt', async ($, on) => {
+  const w = world(on)
+  w.state.inbox = [MAIL[0]!]
+  await start($)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await w.clock.advance(30_000)
+  expect(w.submitted).toEqual([])
+  await w.clock.advance(33_000)
+  expect(w.submitted).toEqual([ARRIVED])
+})
+
+const fromSub = (seq: number, kind: string) => ({
+  seq, ts: '2026-11-03T11:40:00.000Z', type: 'msg.received', actor_id: 'agent:general-purpose', work_id: null, decision_id: null,
+  text: `M-${seq - 1} ${kind} from "sid-1/general-purpose-ag1": which branch?`,
+  data: { kind, from_session: 'sid-1', from_agent: 'ag-1' },
+})
+
+test("its own subagent's request wakes an idle parent once; its fyi, ack and handoff don't", async ($, on) => {
+  const w = world(on)
+  w.state.inbox = [fromSub(701, 'fyi'), fromSub(703, 'ack'), fromSub(705, 'handoff')]
+  await start($)
+  await w.clock.advance(6_000)
+  expect(w.submitted).toEqual([])
+  w.state.inbox.push(fromSub(707, 'request'))
+  await w.clock.advance(1_500)
+  expect(w.submitted).toEqual([ARRIVED])
+  await w.clock.advance(9_000)
+  expect(w.submitted.length).toBe(1)
+})
+
+test("its own subagent's request doesn't wake a busy parent, even past the grace", async ($, on) => {
+  const w = world(on)
+  w.state.inbox = [fromSub(711, 'request')]
+  await start($)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await w.clock.advance(90_000)
+  expect(w.submitted).toEqual([])
+  await $.turn.complete({ answer: 'ok', durationMs: 5, isAborted: false, turnId: 't1', reason: 'answer' })
+  await w.clock.advance(1_500)
+  expect(w.submitted).toEqual([ARRIVED])
+})
+
+test('subagent requests wake at most once per gap; a burst is one wake', async ($, on) => {
+  const w = world(on)
+  w.state.inbox = [fromSub(721, 'request'), fromSub(723, 'request')]
+  await start($)
+  await w.clock.advance(1_500)
+  expect(w.submitted).toEqual(["2 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again)."])
+  w.state.inbox = [fromSub(725, 'request')]
+  await w.clock.advance(3_000)
+  expect(w.submitted.length).toBe(1)
+  await w.clock.advance(3_000)
+  expect(w.submitted.length).toBe(2)
+})
+
+test("another session's subagent still wakes an idle session with any message", async ($, on) => {
+  const w = world(on)
+  w.state.inbox = [{ ...fromSub(731, 'fyi'), data: { kind: 'fyi', from_session: 'sid-other', from_agent: 'ag-7' } }]
+  await start($)
+  await w.clock.advance(1_500)
+  expect(w.submitted).toEqual([ARRIVED])
+})
+
+test('after a /resume or /clear inside the process it polls the session it moved to, with no new session.start', async ($, on) => {
+  const w = world(on)
+  w.state.inboxSession = 'sid-2'
+  w.state.inbox = [...INBOX, MAIL[0]!]
+  await start($)
+  await w.clock.advance(3_000)
+  expect(w.submitted).toEqual([])
+  w.state.sid = 'sid-2'
+  await w.clock.advance(1_500)
+  expect(w.submitted.length).toBe(1)
+  expect(w.submitted[0]).toMatch(/D-7 answered by owner/)
+  expect(w.submitted[0]).toContain(ARRIVED)
+  expect(w.loom).toContainEqual(['--json', 'inbox', '--session', 'sid-2'])
+  expect(w.loom).toContainEqual(['inbox', 'ack', '501', '507', '--session', 'sid-2'])
+})

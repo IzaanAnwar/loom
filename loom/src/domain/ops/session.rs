@@ -1,0 +1,157 @@
+use serde_json::json;
+
+use crate::domain::event::ty;
+use crate::domain::input::RunStart;
+use crate::domain::model::*;
+use crate::error::{Error, Result};
+use crate::store::{Reader, RunQuery, Tx};
+
+use super::{Ctx, emit, live_states, run};
+
+/// `session.started` plus the session's run (reused on resume, clear and compact); also sweeps lost runs.
+/// A hook passes `dedupe`, so a re-fire changes nothing.
+pub fn start(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    id: &str,
+    cwd: Option<&str>,
+    how: &str,
+    dedupe: Option<&str>,
+) -> Result<(Session, Run)> {
+    if let Some(key) = dedupe
+        && tx.has_dedupe(key)?
+        && let Some(s) = tx.session(id)?
+    {
+        let q = RunQuery { session_id: Some(id.to_string()), kind: Some(RunKind::Session), ..Default::default() };
+        if let Some(r) = tx.runs(&q)?.pop() {
+            return Ok((s, r));
+        }
+    }
+    let existing = tx.session(id)?;
+    let s = Session {
+        name: None,
+        id: id.to_string(),
+        cwd: cwd.map(str::to_string).or_else(|| existing.as_ref().and_then(|e| e.cwd.clone())),
+        started_at: existing.as_ref().map(|e| e.started_at).unwrap_or(ctx.now),
+        last_seen_at: ctx.now,
+        ended_at: existing.as_ref().and_then(|e| e.ended_at),
+        end_reason: existing.as_ref().and_then(|e| e.end_reason.clone()),
+        is_orchestrator: existing.as_ref().is_some_and(|e| e.is_orchestrator),
+        account: existing.as_ref().and_then(|e| e.account.clone()),
+        rest_since: existing.as_ref().and_then(|e| e.rest_since),
+        rest_by: existing.as_ref().and_then(|e| e.rest_by.clone()),
+    };
+    tx.upsert_session(&s)?;
+    let mut ev = ctx.event(ty::SESSION_STARTED).session(Some(id)).data(json!({"cwd": cwd, "how": how}));
+    if let Some(key) = dedupe {
+        ev = ev.dedupe(key);
+    }
+    emit(tx, ctx, ev)?;
+    let live = tx.runs(&RunQuery {
+        session_id: Some(id.to_string()),
+        kind: Some(RunKind::Session),
+        states: live_states(),
+        ..Default::default()
+    })?;
+    let session_run = match live.into_iter().last() {
+        Some(r) => {
+            tx.touch_run(&r.id, ctx.now)?;
+            r
+        }
+        None => {
+            let input = RunStart {
+                kind: RunKind::Session,
+                work_id: None,
+                domains: vec![],
+                queue: false,
+                enforce: false,
+                session_id: Some(id.to_string()),
+                agent_id: None,
+                parent_run_id: None,
+                model: None,
+                cc_version: None,
+                cwd: cwd.map(str::to_string),
+                branch: None,
+                transcript_path: None,
+                promote: None,
+            };
+            let run_ctx = Ctx { run_id: None, ..ctx.clone() };
+            run::start(tx, &run_ctx, &input)?.map_err(|e| Error::internal(format!("session run: {e}")))?
+        }
+    };
+    run::sweep(tx, ctx)?;
+    Ok((tx.session(id)?.expect("just written"), session_run))
+}
+
+/// `session.ended`: the session run completes and its other live runs become interrupted.
+pub fn end(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: &str, dedupe: Option<&str>) -> Result<Session> {
+    let s = tx.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
+    if let Some(key) = dedupe
+        && tx.has_dedupe(key)?
+    {
+        return Ok(s);
+    }
+    let mut ev = ctx.event(ty::SESSION_ENDED).session(Some(id)).run(None).data(json!({"reason": reason}));
+    if let Some(key) = dedupe {
+        ev = ev.dedupe(key);
+    }
+    emit(tx, ctx, ev)?;
+    Ok(tx.session(id)?.expect("exists"))
+}
+
+pub fn claim_orchestrator(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Session> {
+    tx.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
+    emit(tx, ctx, ctx.event(ty::SESSION_ORCHESTRATOR).session(Some(id)))?;
+    super::msg::deliver_held(tx, ctx, "orchestrator", id)?;
+    Ok(tx.session(id)?.expect("exists"))
+}
+
+pub fn list(r: &dyn Reader) -> Result<Vec<Session>> {
+    r.live_sessions()
+}
+
+/// The owner puts a session to rest (CER-257): broadcasts wait as a digest, and only direct and owner messages,
+/// or new work for it, wake it. An agent never rests a session, its own included.
+pub fn rest(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Session> {
+    let ctx =
+        ctx.as_owner("only the owner puts a session to rest: `loom session rest <name>` in a terminal, or the board")?;
+    let s = tx.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
+    if s.rest_since.is_none() {
+        tx.set_session_rest(id, Some(ctx.now), Some(&ctx.actor.id))?;
+        emit(tx, &ctx, ctx.event(ty::SESSION_RESTED).session(Some(id)))?;
+    }
+    Ok(tx.session(id)?.expect("exists"))
+}
+
+/// Wakes a resting session: the owner (`session wake`), or new work for it (a handoff, a claim on an item).
+/// Its held broadcasts arrive as one digest.
+pub fn wake(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: &str) -> Result<Session> {
+    let s = tx.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
+    if s.rest_since.is_some() {
+        tx.set_session_rest(id, None, None)?;
+        emit(tx, ctx, ctx.event(ty::SESSION_WOKE).session(Some(id)).data(json!({"why": why})))?;
+        super::msg::deliver_held(tx, ctx, &super::msg::rest_box(id), id)?;
+    }
+    Ok(tx.session(id)?.expect("exists"))
+}
+
+/// Records which Claude config dir a session runs under, from its transcript path (`~/.claude-work/projects/…`).
+pub fn note_account(tx: &mut dyn Tx, id: &str, transcript: Option<&str>) -> Result<()> {
+    let Some(dir) = transcript.and_then(|t| t.split_once("/projects/")).map(|(d, _)| d) else { return Ok(()) };
+    let account = dir.rsplit('/').next().unwrap_or(dir);
+    if account.starts_with(".claude") {
+        tx.set_session_account(id, account)?;
+    }
+    Ok(())
+}
+
+/// Registers the calling session when its hooks never did (a config dir running an old plugin): its messages,
+/// name and brief work instead of failing with "no session".
+pub fn ensure(tx: &mut dyn Tx, ctx: &Ctx) -> Result<()> {
+    if let Some(id) = ctx.session_id.as_deref()
+        && tx.session(id)?.is_none()
+    {
+        start(tx, ctx, id, None, "registered by a loom call (its hooks never ran: `loom plugin status`)", None)?;
+    }
+    Ok(())
+}

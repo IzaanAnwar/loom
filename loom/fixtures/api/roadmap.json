@@ -1,0 +1,362 @@
+{
+  "at": "2026-11-03T10:00:00.000Z",
+  "changes": [
+    {
+      "actor_id": "agent:main",
+      "data": {
+        "gate_for": null,
+        "kind": "approval",
+        "plan": {
+          "item": [
+            {
+              "accountable": "owner",
+              "areas": [],
+              "blocked_by": [],
+              "body": "",
+              "domains": [
+                "schema"
+              ],
+              "key": "core",
+              "priority": "high",
+              "proofs": [
+                "A cert 14 days from expiry produces one alert row"
+              ],
+              "repo": "acme-cert-manager",
+              "risk": "medium",
+              "title": "Alert scheduler",
+              "type": "feature"
+            },
+            {
+              "accountable": null,
+              "areas": [],
+              "blocked_by": [
+                "core"
+              ],
+              "body": "",
+              "domains": [],
+              "key": "mail",
+              "priority": "medium",
+              "proofs": [
+                "The QA inbox receives the alert"
+              ],
+              "repo": "acme-app",
+              "risk": "low",
+              "title": "Alert email",
+              "type": "feature"
+            }
+          ]
+        },
+        "plan_sha256": "83018e4baceeb6a52ea9dc1d4f967a8c0d40308eaeb57cc996aae25f71f372b2"
+      },
+      "decision_id": "D-1",
+      "dedupe": null,
+      "delivered_at": null,
+      "id": "01M6GDKW803Q9Q8Y4FN8R901V1",
+      "notify": false,
+      "outcome": null,
+      "run_id": "01M6GDKW800Z0ESRC9BMZPQEHB",
+      "seq": 11,
+      "session_id": "s1",
+      "source": "cli",
+      "subject": null,
+      "to_session": null,
+      "ts": "2026-11-03T10:00:00.000Z",
+      "type": "decision.asked",
+      "work_id": "CER-4"
+    },
+    {
+      "actor_id": "agent:main",
+      "data": {
+        "horizon": "next",
+        "state": "todo",
+        "title": "Domain transfer lock"
+      },
+      "decision_id": null,
+      "dedupe": null,
+      "delivered_at": null,
+      "id": "01M6GDKW806ZDBC6FDG52J0KS5",
+      "notify": false,
+      "outcome": null,
+      "run_id": null,
+      "seq": 10,
+      "session_id": null,
+      "source": "cli",
+      "subject": null,
+      "to_session": null,
+      "ts": "2026-11-03T10:00:00.000Z",
+      "type": "work.created",
+      "work_id": "CER-4"
+    },
+    {
+      "actor_id": "agent:main",
+      "data": {
+        "horizon": "next",
+        "state": "todo",
+        "title": "Reminder email template"
+      },
+      "decision_id": null,
+      "dedupe": null,
+      "delivered_at": null,
+      "id": "01M6GDKW80551VN0CQPF7X7ATN",
+      "notify": false,
+      "outcome": null,
+      "run_id": null,
+      "seq": 5,
+      "session_id": null,
+      "source": "cli",
+      "subject": null,
+      "to_session": null,
+      "ts": "2026-11-03T10:00:00.000Z",
+      "type": "work.created",
+      "work_id": "CER-3"
+    }
+  ],
+  "epics": [
+    {
+      "card": {
+        "accountable_id": "owner",
+        "areas": [],
+        "block_note": null,
+        "blocked": false,
+        "blocked_reasons": [],
+        "conflicts": [],
+        "created_at": "2026-11-03T10:00:00.000Z",
+        "created_by": "agent:main",
+        "decisions_open": 0,
+        "exec_summary": {
+          "counts": {},
+          "worst": null
+        },
+        "ext_ref": null,
+        "ext_source": null,
+        "gates_open": 0,
+        "gates_waiting": 0,
+        "horizon": "now",
+        "id": "CER-1",
+        "overridden": false,
+        "parent_id": null,
+        "priority": "high",
+        "proofs_done": 0,
+        "proofs_total": 1,
+        "prs": [],
+        "released_in": null,
+        "repo": "acme-app",
+        "risk": "medium",
+        "stage": "planned",
+        "stage_since": "2026-11-03T10:00:00.000Z",
+        "state": "todo",
+        "state_since": "2026-11-03T10:00:00.000Z",
+        "title": "Certificate renewal reminders",
+        "touched_at": "2026-11-03T10:00:00.000Z",
+        "type": "feature"
+      },
+      "children": [
+        {
+          "accountable_id": "owner",
+          "areas": [],
+          "block_note": null,
+          "blocked": false,
+          "blocked_reasons": [],
+          "conflicts": [],
+          "created_at": "2026-11-03T10:00:00.000Z",
+          "created_by": "agent:main",
+          "decisions_open": 0,
+          "exec_summary": {
+            "counts": {
+              "running": 1
+            },
+            "worst": "running"
+          },
+          "ext_ref": null,
+          "ext_source": null,
+          "gates_open": 0,
+          "gates_waiting": 0,
+          "horizon": "now",
+          "id": "CER-2",
+          "overridden": false,
+          "parent_id": "CER-1",
+          "priority": "none",
+          "proofs_done": 0,
+          "proofs_total": 0,
+          "prs": [
+            {
+              "ci": "success",
+              "number": 212,
+              "review": "approved",
+              "review_rounds": 1,
+              "state": "merged",
+              "url": "https://github.com/acme/acme-cert-manager/pull/212"
+            }
+          ],
+          "released_in": null,
+          "repo": "acme-cert-manager",
+          "risk": "medium",
+          "stage": "building",
+          "stage_since": "2026-11-03T10:00:00.000Z",
+          "state": "in_progress",
+          "state_since": "2026-11-03T10:00:00.000Z",
+          "title": "Reminder schedule in cert-manager",
+          "touched_at": "2026-11-03T10:00:00.000Z",
+          "type": "feature"
+        },
+        {
+          "accountable_id": "owner",
+          "areas": [],
+          "block_note": null,
+          "blocked": false,
+          "blocked_reasons": [],
+          "conflicts": [],
+          "created_at": "2026-11-03T10:00:00.000Z",
+          "created_by": "agent:main",
+          "decisions_open": 0,
+          "exec_summary": {
+            "counts": {},
+            "worst": null
+          },
+          "ext_ref": null,
+          "ext_source": null,
+          "gates_open": 0,
+          "gates_waiting": 0,
+          "horizon": "next",
+          "id": "CER-3",
+          "overridden": false,
+          "parent_id": "CER-1",
+          "priority": "none",
+          "proofs_done": 0,
+          "proofs_total": 0,
+          "prs": [],
+          "released_in": null,
+          "repo": "acme-notifier",
+          "risk": "medium",
+          "stage": "planned",
+          "stage_since": "2026-11-03T10:00:00.000Z",
+          "state": "todo",
+          "state_since": "2026-11-03T10:00:00.000Z",
+          "title": "Reminder email template",
+          "touched_at": "2026-11-03T10:00:00.000Z",
+          "type": "feature"
+        }
+      ],
+      "progress": {
+        "by_stage": {
+          "building": 1,
+          "planned": 1
+        },
+        "by_state": {
+          "in_progress": 1,
+          "todo": 1
+        },
+        "children": 2,
+        "moved_at": "2026-11-03T10:00:00.000Z",
+        "proofs_met": 0,
+        "proofs_total": 1,
+        "proposed": 1,
+        "prs_merged": 1,
+        "prs_open": 0,
+        "released": 0,
+        "shipped": 0,
+        "stage": "building",
+        "stuck": 0
+      },
+      "proposal": null
+    },
+    {
+      "card": {
+        "accountable_id": "owner",
+        "areas": [],
+        "block_note": null,
+        "blocked": false,
+        "blocked_reasons": [],
+        "conflicts": [],
+        "created_at": "2026-11-03T10:00:00.000Z",
+        "created_by": "agent:main",
+        "decisions_open": 1,
+        "exec_summary": {
+          "counts": {},
+          "worst": null
+        },
+        "ext_ref": null,
+        "ext_source": null,
+        "gates_open": 0,
+        "gates_waiting": 0,
+        "horizon": "next",
+        "id": "CER-4",
+        "overridden": false,
+        "parent_id": null,
+        "priority": "none",
+        "proofs_done": 0,
+        "proofs_total": 0,
+        "prs": [],
+        "released_in": null,
+        "repo": "acme-domains",
+        "risk": "medium",
+        "stage": "planned",
+        "stage_since": "2026-11-03T10:00:00.000Z",
+        "state": "todo",
+        "state_since": "2026-11-03T10:00:00.000Z",
+        "title": "Domain transfer lock",
+        "touched_at": "2026-11-03T10:00:00.000Z",
+        "type": "feature"
+      },
+      "children": [],
+      "progress": {
+        "by_stage": {},
+        "by_state": {},
+        "children": 0,
+        "moved_at": "2026-11-03T10:00:00.000Z",
+        "proofs_met": 0,
+        "proofs_total": 0,
+        "proposed": 0,
+        "prs_merged": 0,
+        "prs_open": 0,
+        "released": 0,
+        "shipped": 0,
+        "stage": "building",
+        "stuck": 0
+      },
+      "proposal": {
+        "asked_by": "agent:main",
+        "decision_id": "D-1",
+        "items": [
+          {
+            "accountable_id": "owner",
+            "blocked_by": [],
+            "domains": [
+              "schema"
+            ],
+            "id": "CER-5",
+            "key": "core",
+            "priority": "high",
+            "proofs": [
+              "A cert 14 days from expiry produces one alert row"
+            ],
+            "repo": "acme-cert-manager",
+            "risk": "medium",
+            "title": "Alert scheduler",
+            "type": "feature"
+          },
+          {
+            "accountable_id": "owner",
+            "blocked_by": [
+              "CER-5"
+            ],
+            "domains": [],
+            "id": "CER-6",
+            "key": "mail",
+            "priority": "medium",
+            "proofs": [
+              "The QA inbox receives the alert"
+            ],
+            "repo": "acme-app",
+            "risk": "low",
+            "title": "Alert email",
+            "type": "feature"
+          }
+        ],
+        "opened_at": "2026-11-03T10:00:00.000Z"
+      }
+    }
+  ],
+  "seen_seq": 0,
+  "seq": 11
+}

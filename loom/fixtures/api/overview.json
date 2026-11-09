@@ -1,0 +1,236 @@
+{
+  "at": "2026-11-03T10:00:00.000Z",
+  "counts": {
+    "done": 1,
+    "merged": 1,
+    "released": 1,
+    "shipped": 1,
+    "started": 1,
+    "verified": 0
+  },
+  "epics": [
+    {
+      "card": {
+        "accountable_id": "owner",
+        "areas": [],
+        "block_note": null,
+        "blocked": false,
+        "blocked_reasons": [],
+        "conflicts": [],
+        "created_at": "2026-11-03T10:00:00.000Z",
+        "created_by": "agent:main",
+        "decisions_open": 0,
+        "exec_summary": {
+          "counts": {},
+          "worst": null
+        },
+        "ext_ref": null,
+        "ext_source": null,
+        "gates_open": 0,
+        "gates_waiting": 0,
+        "horizon": "now",
+        "id": "CER-1",
+        "overridden": false,
+        "parent_id": null,
+        "priority": "high",
+        "proofs_done": 0,
+        "proofs_total": 1,
+        "prs": [],
+        "released_in": null,
+        "repo": "acme-app",
+        "risk": "medium",
+        "stage": "planned",
+        "stage_since": "2026-11-03T10:00:00.000Z",
+        "state": "todo",
+        "state_since": "2026-11-03T10:00:00.000Z",
+        "title": "Certificate renewal reminders",
+        "touched_at": "2026-11-03T10:00:00.000Z",
+        "type": "feature"
+      },
+      "children": [],
+      "progress": {
+        "by_stage": {
+          "building": 1,
+          "planned": 1
+        },
+        "by_state": {
+          "in_progress": 1,
+          "todo": 1
+        },
+        "children": 2,
+        "moved_at": "2026-11-03T10:00:00.000Z",
+        "proofs_met": 0,
+        "proofs_total": 1,
+        "proposed": 1,
+        "prs_merged": 1,
+        "prs_open": 0,
+        "released": 0,
+        "shipped": 0,
+        "stage": "building",
+        "stuck": 0
+      },
+      "proposal": null
+    }
+  ],
+  "moved": [
+    {
+      "actor_id": "agent:main",
+      "data": {
+        "cause_seq": 6,
+        "from": "todo",
+        "to": "in_progress"
+      },
+      "decision_id": null,
+      "dedupe": null,
+      "delivered_at": null,
+      "id": "01M6GDKW80TDQZNTFX9FDTA2JX",
+      "notify": false,
+      "outcome": null,
+      "run_id": "01M6GDKW80RK1SW5B230MB1DTN",
+      "seq": 7,
+      "session_id": "s1",
+      "source": "cli",
+      "subject": null,
+      "to_session": null,
+      "ts": "2026-11-03T10:00:00.000Z",
+      "type": "work.state_changed",
+      "work_id": "CER-2"
+    },
+    {
+      "actor_id": "agent:main",
+      "data": {
+        "horizon": "next",
+        "state": "todo",
+        "title": "Reminder email template"
+      },
+      "decision_id": null,
+      "dedupe": null,
+      "delivered_at": null,
+      "id": "01M6GDKW806QGM7ZSKVCN1NPC2",
+      "notify": false,
+      "outcome": null,
+      "run_id": null,
+      "seq": 5,
+      "session_id": null,
+      "source": "cli",
+      "subject": null,
+      "to_session": null,
+      "ts": "2026-11-03T10:00:00.000Z",
+      "type": "work.created",
+      "work_id": "CER-3"
+    },
+    {
+      "actor_id": "agent:main",
+      "data": {
+        "horizon": "now",
+        "state": "todo",
+        "title": "Reminder schedule in cert-manager"
+      },
+      "decision_id": null,
+      "dedupe": null,
+      "delivered_at": null,
+      "id": "01M6GDKW80GMTFGNF081SHZA20",
+      "notify": false,
+      "outcome": null,
+      "run_id": null,
+      "seq": 4,
+      "session_id": null,
+      "source": "cli",
+      "subject": null,
+      "to_session": null,
+      "ts": "2026-11-03T10:00:00.000Z",
+      "type": "work.created",
+      "work_id": "CER-2"
+    },
+    {
+      "actor_id": "agent:main",
+      "data": {
+        "horizon": "now",
+        "state": "todo",
+        "title": "Certificate renewal reminders"
+      },
+      "decision_id": null,
+      "dedupe": null,
+      "delivered_at": null,
+      "id": "01M6GDKW80F1X606X246YY64BQ",
+      "notify": false,
+      "outcome": null,
+      "run_id": null,
+      "seq": 3,
+      "session_id": null,
+      "source": "cli",
+      "subject": null,
+      "to_session": null,
+      "ts": "2026-11-03T10:00:00.000Z",
+      "type": "work.created",
+      "work_id": "CER-1"
+    }
+  ],
+  "seq": 9,
+  "ships": {
+    "done_unreleased": [],
+    "ready_to_merge": [],
+    "services": [
+      {
+        "key": "app",
+        "merged": [],
+        "tag": null
+      },
+      {
+        "key": "cm",
+        "merged": [
+          {
+            "pr": {
+              "author_id": "owner",
+              "awaiting": "none",
+              "base": "release",
+              "branch": "cer-2-reminders",
+              "checks": [],
+              "ci": "success",
+              "head_sha": "4f1c2ab",
+              "merge_sha": "9e8d7c6",
+              "merged_at": "2026-11-03T10:00:00.000Z",
+              "number": 212,
+              "opened_at": "2026-11-03T10:00:00.000Z",
+              "repo": "acme/acme-cert-manager",
+              "review": "approved",
+              "review_rounds": 1,
+              "state": "merged",
+              "synced_at": "2026-11-03T10:00:00.000Z",
+              "title": "Reminder schedule",
+              "url": "https://github.com/acme/acme-cert-manager/pull/212",
+              "work_id": "CER-2"
+            },
+            "work": {
+              "id": "CER-2",
+              "stage": "planned",
+              "state": "in_progress",
+              "title": "Reminder schedule in cert-manager"
+            }
+          }
+        ],
+        "tag": null
+      }
+    ]
+  },
+  "works": {
+    "CER-1": {
+      "id": "CER-1",
+      "stage": "planned",
+      "state": "todo",
+      "title": "Certificate renewal reminders"
+    },
+    "CER-2": {
+      "id": "CER-2",
+      "stage": "planned",
+      "state": "in_progress",
+      "title": "Reminder schedule in cert-manager"
+    },
+    "CER-3": {
+      "id": "CER-3",
+      "stage": "planned",
+      "state": "todo",
+      "title": "Reminder email template"
+    }
+  }
+}

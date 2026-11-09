@@ -1,0 +1,760 @@
+//! Applies one event to the projection columns. `emit` calls it live; `rebuild` replays every event.
+//! It reads only rows and events that precede the event, so a replay lands on the same columns.
+
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
+use super::derive::{self, ExecSignal};
+use super::event::ty;
+use super::model::*;
+use super::stage::{self, Facts, PrFact, Settled, Step};
+use crate::config::Config;
+use crate::error::{Error, Result};
+use crate::store::{DecisionQuery, EventQuery, RunQuery, Tx, WorkQuery};
+
+pub struct StateChange {
+    pub work_id: String,
+    pub from: WorkState,
+    pub to: WorkState,
+}
+
+pub struct StageChange {
+    pub work_id: String,
+    pub from: Stage,
+    pub to: Stage,
+}
+
+#[derive(Default)]
+pub struct Applied {
+    pub changes: Vec<StateChange>,
+    pub stages: Vec<StageChange>,
+    /// Work items whose blocked reasons or run summary may have moved.
+    pub touched: BTreeSet<String>,
+    /// A run stopped holding a capacity slot.
+    pub freed_slot: bool,
+    /// Parents being rolled up, so a cycle in parent links can't recurse.
+    pub rolling: BTreeSet<String>,
+}
+
+fn data_str<'a>(ev: &'a Event, key: &str) -> Option<&'a str> {
+    ev.data.get(key).and_then(Value::as_str)
+}
+
+pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
+    let mut a = Applied::default();
+    if let Some(w) = &ev.work_id {
+        a.touched.insert(w.clone());
+    }
+    match ev.kind.as_str() {
+        ty::WORK_CREATED => {
+            let state: WorkState = data_str(ev, "state").unwrap_or("todo").parse()?;
+            let mut w = work(tx, work_id(ev)?)?;
+            if w.state != state {
+                a.changes.push(StateChange { work_id: w.id.clone(), from: w.state, to: state });
+                w.state = state;
+            }
+            w.state_since = Some(ev.ts);
+            w.stage = Stage::Planned;
+            w.stage_since = Some(ev.ts);
+            w.stage_cause = Some(cause(ev));
+            let parent = w.parent_id.clone();
+            tx.update_work(&w)?;
+            if let Some(p) = parent.filter(|p| p != &w.id) {
+                restage(tx, cfg, &mut a, &p, ev, Step::Fact, Some((&w.id, Stage::Cancelled)))?;
+            }
+            // Items from before horizons (schema v6) stay where they were: on the board.
+            let horizon = data_str(ev, "horizon").map(str::parse).transpose()?.unwrap_or(Horizon::Now);
+            set_horizon(tx, work_id(ev)?, horizon, None)?;
+        }
+        ty::WORK_PLANNED => {
+            let to: Horizon =
+                data_str(ev, "to").ok_or_else(|| Error::internal("work.planned without data.to"))?.parse()?;
+            set_horizon(tx, work_id(ev)?, to, ev.data.get("rank").and_then(Value::as_f64))?;
+        }
+        ty::WORK_MOVED => {
+            let to: WorkState =
+                data_str(ev, "to").ok_or_else(|| Error::internal("work.moved without data.to"))?.parse()?;
+            let imported = ev.source == Source::Import;
+            restage(tx, cfg, &mut a, work_id(ev)?, ev, Step::Moved { to, imported }, None)?;
+        }
+        ty::WORK_CANCELLED => restage(tx, cfg, &mut a, work_id(ev)?, ev, Step::Cancelled, None)?,
+        ty::WORK_EDITED => {
+            let fields = ev.data.get("fields").and_then(Value::as_array);
+            if fields.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("parent_id"))) {
+                let w = work(tx, work_id(ev)?)?;
+                for p in [data_str(ev, "old_parent").map(str::to_string), w.parent_id].into_iter().flatten() {
+                    if tx.work(&p)?.is_some() {
+                        restage(tx, cfg, &mut a, &p, ev, Step::Fact, None)?;
+                    }
+                }
+            }
+        }
+        ty::GIT_PUSH | ty::GIT_COMMIT | ty::WORKTREE_ADDED => {
+            if let Some(w) = ev.work_id.as_deref() {
+                restage(tx, cfg, &mut a, w, ev, Step::Activity, None)?;
+            }
+        }
+        ty::INSTALL_RECORDED => restage(tx, cfg, &mut a, work_id(ev)?, ev, Step::Fact, None)?,
+        ty::WORK_BLOCKED | ty::WORK_UNBLOCKED => {
+            let mut w = work(tx, work_id(ev)?)?;
+            w.block_note = (ev.kind == ty::WORK_BLOCKED).then(|| data_str(ev, "reason").unwrap_or("").to_string());
+            tx.update_work(&w)?;
+        }
+        ty::EVIDENCE_ADDED => {
+            if matches!(data_str(ev, "kind"), Some("qa_verified" | "qa_deploy")) {
+                restage(tx, cfg, &mut a, work_id(ev)?, ev, Step::Fact, None)?;
+            }
+            if let (Some(n), Some(id), Some("ok")) =
+                (ev.data.get("proof_n").and_then(Value::as_u64), &ev.subject, ev.outcome.as_deref())
+            {
+                tx.set_proof_evidence(work_id(ev)?, n as u32, Some(id))?;
+            }
+        }
+        ty::ISSUE_CLOSED | ty::ISSUE_REOPENED => {
+            let w = work(tx, work_id(ev)?)?;
+            if ev.source == Source::Sync && w.ext_source == Some(ExtSource::Github) {
+                let step = if ev.kind == ty::ISSUE_CLOSED { Step::Fact } else { Step::Reopened };
+                restage(tx, cfg, &mut a, &w.id, ev, step, None)?;
+            }
+        }
+        ty::PR_OPENED | ty::PR_MERGED | ty::PR_CLOSED | ty::PR_UNLINKED => {
+            if let Some(w) = ev.work_id.as_deref() {
+                restage(tx, cfg, &mut a, w, ev, Step::Fact, None)?;
+            }
+        }
+        ty::RELEASE_RECORDED | ty::RELEASE_AMENDED => {
+            for id in ev.data.get("work_ids").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(mut w) = id.as_str().map(|id| tx.work(id)).transpose()?.flatten() {
+                    w.released_in = ev.subject.clone();
+                    tx.update_work(&w)?;
+                    restage(tx, cfg, &mut a, &w.id, ev, Step::Fact, None)?;
+                    a.touched.insert(w.id);
+                }
+            }
+        }
+        ty::RELEASE_MERGED => {
+            let into = data_str(ev, "into").map(str::to_string);
+            for id in ev.data.get("work_ids").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(mut w) = id.as_str().map(|id| tx.work(id)).transpose()?.flatten()
+                    && w.released_in == ev.subject
+                {
+                    w.released_in = into.clone();
+                    tx.update_work(&w)?;
+                    a.touched.insert(w.id);
+                }
+            }
+        }
+
+        ty::SESSION_STARTED => {
+            if let Some(mut s) = session(tx, ev)? {
+                s.ended_at = None;
+                s.end_reason = None;
+                tx.upsert_session(&s)?;
+            }
+        }
+        ty::SESSION_ENDED => {
+            let Some(mut s) = session(tx, ev)? else { return Ok(a) };
+            let reason = data_str(ev, "reason").unwrap_or("ended").to_string();
+            s.ended_at = Some(ev.ts);
+            s.end_reason = Some(reason.clone());
+            tx.upsert_session(&s)?;
+            let live = ExecState::ALL.iter().copied().filter(|s| s.is_live()).collect();
+            for run in tx.runs(&RunQuery { session_id: Some(s.id.clone()), states: live, ..Default::default() })? {
+                let sig = if run.kind == RunKind::Session {
+                    ExecSignal::Ended(RunOutcome::Completed)
+                } else {
+                    ExecSignal::SessionEnded
+                };
+                let why = format!("session ended: {reason}");
+                exec(tx, &mut a, &run.id, sig, |r| {
+                    r.ended_at = Some(ev.ts);
+                    r.end_reason = Some(why);
+                })?;
+            }
+        }
+        ty::SESSION_ORCHESTRATOR => {
+            if let Some(id) = &ev.session_id {
+                tx.set_orchestrator(id)?;
+            }
+        }
+
+        ty::RUN_STARTED => {
+            set_run_work(tx, &mut a, run_id(ev)?, ev.work_id.as_deref())?;
+            set_run_kind(tx, run_id(ev)?, ev)?;
+            exec(tx, &mut a, run_id(ev)?, ExecSignal::Started, |r| {
+                r.ended_at = None;
+                r.end_reason = None;
+            })?;
+            run_work_started(tx, cfg, &mut a, ev)?;
+        }
+        ty::RUN_QUEUED => {
+            set_run_work(tx, &mut a, run_id(ev)?, ev.work_id.as_deref())?;
+            set_run_kind(tx, run_id(ev)?, ev)?;
+            exec(tx, &mut a, run_id(ev)?, ExecSignal::Queued, |_| {})?;
+        }
+        ty::RUN_BOUND => {
+            if let (Some(rid), Some(wid)) = (&ev.run_id, &ev.work_id) {
+                set_run_work(tx, &mut a, rid, Some(wid))?;
+                let mut r = run(tx, rid)?;
+                if r.kind == RunKind::Other
+                    && let Some(kind) = data_str(ev, "kind").and_then(|k| k.parse::<RunKind>().ok())
+                {
+                    r.kind = kind;
+                    tx.update_run(&r)?;
+                }
+                if r.exec_state.is_live() {
+                    run_work_started(tx, cfg, &mut a, ev)?;
+                }
+            }
+        }
+        ty::RUN_CHECK_STARTED => exec(tx, &mut a, run_id(ev)?, ExecSignal::CheckStarted, |_| {})?,
+        ty::RUN_CHECK_FINISHED => exec(tx, &mut a, run_id(ev)?, ExecSignal::CheckFinished, |_| {})?,
+        ty::RUN_ERROR => exec(tx, &mut a, run_id(ev)?, ExecSignal::Error, |r| {
+            r.end_reason = data_str(ev, "kind").map(str::to_string);
+        })?,
+        ty::RUN_ENDED => {
+            let outcome: RunOutcome = ev.outcome.as_deref().unwrap_or("completed").parse()?;
+            let summary = data_str(ev, "summary").map(str::to_string);
+            let transcript = data_str(ev, "transcript_path").map(str::to_string);
+            exec(tx, &mut a, run_id(ev)?, ExecSignal::Ended(outcome), |r| {
+                r.ended_at = Some(ev.ts);
+                r.end_reason = Some(outcome.to_string());
+                if summary.is_some() {
+                    r.summary = summary;
+                }
+                if transcript.is_some() {
+                    r.transcript_path = transcript;
+                }
+            })?;
+        }
+        ty::RUN_LOST => {
+            let why = data_str(ev, "reason").unwrap_or("no heartbeat").to_string();
+            exec(tx, &mut a, run_id(ev)?, ExecSignal::Lost, |r| {
+                r.ended_at = Some(ev.ts);
+                r.end_reason = Some(why);
+            })?;
+        }
+        ty::RUN_REVIVED => exec(tx, &mut a, run_id(ev)?, ExecSignal::Revived, |r| {
+            r.ended_at = None;
+            r.end_reason = None;
+        })?,
+        ty::RUN_RESUMED => {
+            let mut r = run(tx, run_id(ev)?)?;
+            r.resumed_by = data_str(ev, "child_run_id").map(str::to_string);
+            tx.update_run(&r)?;
+            if let Some(w) = r.work_id {
+                a.touched.insert(w);
+            }
+        }
+        ty::RUN_USAGE => {
+            let mut r = run(tx, run_id(ev)?)?;
+            let n = |k: &str| ev.data.get(k).and_then(Value::as_i64).unwrap_or(0);
+            let exact = ev.data.get("exact").and_then(Value::as_bool) == Some(true);
+            if exact {
+                (r.tokens_in, r.tokens_out, r.cache_read, r.cache_write) =
+                    (n("tokens_in"), n("tokens_out"), n("cache_read"), n("cache_write"));
+                r.tokens_exact = true;
+            } else if !r.tokens_exact {
+                r.tokens_in += n("tokens_in");
+                r.tokens_out += n("tokens_out");
+                r.cache_read += n("cache_read");
+                r.cache_write += n("cache_write");
+            }
+            if (exact || !r.tokens_exact)
+                && let Some(m) = data_str(ev, "model")
+            {
+                r.model = Some(m.to_string());
+            }
+            tx.update_run(&r)?;
+        }
+
+        ty::DECISION_ASKED => {
+            let mut d = decision(tx, ev)?;
+            let stage = initial_stage(&ev.actor_id, d.gate_for);
+            if d.stage != stage {
+                d.stage = stage;
+                tx.update_decision(&d)?;
+            }
+            if let Some(rid) = &d.run_id {
+                exec(tx, &mut a, rid, ExecSignal::AskedOwner, |_| {})?;
+            }
+        }
+        ty::DECISION_REVIEWED => {
+            let mut d = decision(tx, ev)?;
+            d.reviewed_head = data_str(ev, "head").map(str::to_string);
+            tx.update_decision(&d)?;
+        }
+        ty::DECISION_STAGED => {
+            let mut d = decision(tx, ev)?;
+            d.stage = data_str(ev, "to").and_then(|s| s.parse().ok());
+            tx.update_decision(&d)?;
+        }
+        ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED | ty::DECISION_DONE | ty::DECISION_DROPPED => {
+            let mut d = decision(tx, ev)?;
+            match ev.kind.as_str() {
+                ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED => {
+                    d.state = DecisionState::Answered;
+                    d.answer = data_str(ev, "answer").map(str::to_string);
+                    d.answered_by = Some(ev.actor_id.clone());
+                    d.answered_grant =
+                        data_str(ev, "grant").filter(|_| ev.actor_id.starts_with("agent:")).map(str::to_string);
+                    d.answered_at = Some(ev.ts);
+                    d.closed_at = None;
+                    d.answer_from = Some(answer_from(tx, ev)?);
+                }
+                ty::DECISION_DONE => {
+                    d.state = DecisionState::Done;
+                    d.closed_at = Some(ev.ts);
+                }
+                _ => {
+                    d.state = DecisionState::Dropped;
+                    d.closed_at = Some(ev.ts);
+                }
+            }
+            tx.update_decision(&d)?;
+            if let Some(w) = &d.work_id {
+                a.touched.insert(w.clone());
+            }
+            if let Some(rid) = &d.run_id {
+                let still_open = tx
+                    .decisions(&DecisionQuery {
+                        run_id: Some(rid.clone()),
+                        states: vec![DecisionState::Open],
+                        ..Default::default()
+                    })?
+                    .iter()
+                    .any(|o| o.opened_at <= ev.ts);
+                if !still_open {
+                    exec(tx, &mut a, rid, ExecSignal::OwnerAnswered, |_| {})?;
+                }
+            }
+        }
+        _ => {}
+    }
+    super::feed::project(tx, cfg, ev)?;
+    Ok(a)
+}
+
+/// An answer's provenance: what its event says (v13), else what its envelope shows (who, which surface, which session).
+pub fn answer_from(tx: &dyn Tx, ev: &Event) -> Result<AnswerFrom> {
+    if let Some(from) = ev.data.get("from").and_then(|f| serde_json::from_value::<AnswerFrom>(f.clone()).ok()) {
+        return Ok(from);
+    }
+    let via = match ev.source {
+        Source::Ui => AnswerVia::Board,
+        Source::Import => AnswerVia::Import,
+        _ if ev.actor_id == super::ops::council::ACTOR => AnswerVia::Council,
+        _ if ev.actor_id == super::ops::rule::ACTOR => AnswerVia::Rule,
+        _ if ev.actor_id.starts_with("agent:") || ev.actor_id.starts_with("service:") => AnswerVia::Session,
+        _ => AnswerVia::Terminal,
+    };
+    let handle = match ev.session_id.as_deref() {
+        Some(s) => tx.session(s)?.and_then(|s| s.name),
+        None => None,
+    };
+    Ok(AnswerFrom {
+        via,
+        actor: ev.actor_id.clone(),
+        session_id: ev.session_id.clone(),
+        handle,
+        relayed: false,
+        context: None,
+        head: None,
+        replaced: None,
+        reason: None,
+    })
+}
+
+/// A gate the sync opens starts out waiting on review; every other decision is the owner's as soon as it is asked.
+pub fn initial_stage(asked_by: &str, gate_for: Option<GateFor>) -> Option<GateStage> {
+    (gate_for.is_some() && asked_by == crate::gh::sync::ACTOR).then_some(GateStage::AwaitingReview)
+}
+
+fn work_id(ev: &Event) -> Result<&str> {
+    ev.work_id.as_deref().ok_or_else(|| Error::internal(format!("{} without a work id", ev.kind)))
+}
+
+fn run_id(ev: &Event) -> Result<&str> {
+    ev.run_id.as_deref().ok_or_else(|| Error::internal(format!("{} without a run id", ev.kind)))
+}
+
+fn work(tx: &dyn Tx, id: &str) -> Result<Work> {
+    tx.work(id)?.ok_or_else(|| Error::internal(format!("event for missing work {id}")))
+}
+
+fn run(tx: &dyn Tx, id: &str) -> Result<Run> {
+    tx.run(id)?.ok_or_else(|| Error::internal(format!("event for missing run {id}")))
+}
+
+fn session(tx: &dyn Tx, ev: &Event) -> Result<Option<Session>> {
+    ev.session_id.as_deref().map(|id| tx.session(id)).transpose().map(Option::flatten)
+}
+
+fn decision(tx: &dyn Tx, ev: &Event) -> Result<Decision> {
+    let id = ev.decision_id.as_deref().ok_or_else(|| Error::internal(format!("{} without a decision", ev.kind)))?;
+    tx.decision(id)?.ok_or_else(|| Error::internal(format!("event for missing decision {id}")))
+}
+
+/// Work in progress or further along stays on now whatever was planned.
+fn set_horizon(tx: &mut dyn Tx, id: &str, horizon: Horizon, rank: Option<f64>) -> Result<()> {
+    let mut w = work(tx, id)?;
+    let horizon = if derive::always_now(w.state) { Horizon::Now } else { horizon };
+    if w.horizon != horizon || w.plan_rank != rank {
+        w.horizon = horizon;
+        w.plan_rank = rank;
+        tx.update_work(&w)?;
+    }
+    Ok(())
+}
+
+/// `run.work_id` follows run.started, run.queued and run.bound, so a replay binds as the live run did.
+fn set_run_work(tx: &mut dyn Tx, a: &mut Applied, id: &str, work: Option<&str>) -> Result<()> {
+    let mut r = run(tx, id)?;
+    if r.work_id.as_deref() == work {
+        return Ok(());
+    }
+    if let Some(old) = std::mem::replace(&mut r.work_id, work.map(str::to_string)) {
+        a.touched.insert(old);
+    }
+    tx.update_run(&r)
+}
+
+/// The kind the run started or queued as; a bind may change `other` later.
+fn set_run_kind(tx: &mut dyn Tx, id: &str, ev: &Event) -> Result<()> {
+    let Some(kind) = data_str(ev, "kind").and_then(|k| k.parse::<RunKind>().ok()) else { return Ok(()) };
+    let mut r = run(tx, id)?;
+    if r.kind != kind {
+        r.kind = kind;
+        tx.update_run(&r)?;
+    }
+    Ok(())
+}
+
+/// A run on an item is building it; a session's own run counts once something binds it to the item.
+fn run_work_started(tx: &mut dyn Tx, cfg: &Config, a: &mut Applied, ev: &Event) -> Result<()> {
+    let r = run(tx, run_id(ev)?)?;
+    if let Some(wid) = &r.work_id {
+        a.touched.insert(wid.clone());
+        if r.kind != RunKind::Session || ev.kind == ty::RUN_BOUND {
+            restage(tx, cfg, a, wid, ev, Step::Activity, None)?;
+        }
+    }
+    Ok(())
+}
+
+fn exec(tx: &mut dyn Tx, a: &mut Applied, id: &str, sig: ExecSignal, edit: impl FnOnce(&mut Run)) -> Result<()> {
+    let mut r = run(tx, id)?;
+    let Some(next) = derive::exec_state(r.exec_state, sig) else { return Ok(()) };
+    if r.kind == RunKind::Builder && r.exec_state.is_live() && !next.is_live() {
+        a.freed_slot = true;
+    }
+    r.exec_state = next;
+    edit(&mut r);
+    tx.update_run(&r)?;
+    if let Some(w) = &r.work_id {
+        a.touched.insert(w.clone());
+    }
+    Ok(())
+}
+
+/// Recomputes the columns that depend on other rows: blocked reasons and the run summary.
+pub fn refresh_work(tx: &mut dyn Tx, id: &str) -> Result<()> {
+    let Some(mut w) = tx.work(id)? else { return Ok(()) };
+    let mut deps = Vec::new();
+    for d in tx.deps(id)? {
+        if let Some(dw) = tx.work(&d)? {
+            deps.push(WorkRef::from(&dw));
+        }
+    }
+    let gates = tx.decisions(&DecisionQuery {
+        work_id: Some(id.to_string()),
+        states: vec![DecisionState::Open],
+        gates_only: true,
+        ..Default::default()
+    })?;
+    let after = crate::domain::ops::work::ordered_after(&*tx, id)?;
+    let reasons = derive::blocked_reasons(&deps, after.as_deref(), &gates, w.block_note.as_deref());
+    let runs = tx.runs(&RunQuery { work_id: Some(id.to_string()), ..Default::default() })?;
+    let summary = derive::exec_summary(runs.iter().filter(|r| r.kind != RunKind::Session));
+    if reasons != w.blocked_reasons || summary != w.exec_summary || w.blocked == reasons.is_empty() {
+        w.blocked = !reasons.is_empty();
+        w.blocked_reasons = reasons;
+        w.exec_summary = summary;
+        tx.update_work(&w)?;
+    }
+    Ok(())
+}
+
+/// The events an item's stage is derived from (release events name their items in data, so they are read apart).
+const FACT_KINDS: [&str; 14] = [
+    ty::RUN_STARTED,
+    ty::RUN_BOUND,
+    ty::GIT_PUSH,
+    ty::GIT_COMMIT,
+    ty::WORKTREE_ADDED,
+    ty::PR_OPENED,
+    ty::PR_MERGED,
+    ty::PR_CLOSED,
+    ty::PR_UNLINKED,
+    ty::EVIDENCE_ADDED,
+    ty::INSTALL_RECORDED,
+    ty::WORK_MOVED,
+    ty::ISSUE_CLOSED,
+    ty::ISSUE_REOPENED,
+];
+
+fn cause(ev: &Event) -> StageCause {
+    StageCause {
+        seq: ev.seq,
+        kind: ev.kind.clone(),
+        actor: ev.actor_id.clone(),
+        source: ev.source,
+        session: ev.session_id.clone(),
+        reason: data_str(ev, "reason").map(str::to_string),
+        accepted: ev.data.get("accepted").and_then(Value::as_bool) == Some(true),
+        ..Default::default()
+    }
+}
+
+/// An item's facts read once; `facts(upto)` evaluates them as of a seq.
+struct Gathered {
+    work: Work,
+    events: Vec<Event>,
+    releases: Vec<Event>,
+    prs: Vec<Pr>,
+    evidence: Vec<Evidence>,
+    children: Vec<Work>,
+}
+
+fn gather(tx: &dyn Tx, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result<Gathered> {
+    let work = work(tx, id)?;
+    let events = tx.events(&EventQuery {
+        kinds: FACT_KINDS.iter().map(|k| k.to_string()).collect(),
+        work_id: Some(id.to_string()),
+        before_seq: Some(upto + 1),
+        ..Default::default()
+    })?;
+    let releases = tx
+        .events(&EventQuery {
+            kinds: vec![ty::RELEASE_RECORDED.to_string(), ty::RELEASE_AMENDED.to_string()],
+            before_seq: Some(upto + 1),
+            ..Default::default()
+        })?
+        .into_iter()
+        .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
+        .collect();
+    let mut prs = Vec::new();
+    for url in events.iter().filter(|e| e.kind.starts_with("pr.")).filter_map(|e| e.subject.as_deref()) {
+        if !prs.iter().any(|p: &Pr| p.url == url)
+            && let Some(p) = tx.pr(url)?
+        {
+            prs.push(p);
+        }
+    }
+    let children = tx
+        .works(&WorkQuery { parent_id: Some(id.to_string()), ..Default::default() })?
+        .into_iter()
+        // A replay sees every row: children created after this event don't count yet.
+        .filter(|c| c.id != id && c.created_at <= upto_ts)
+        .collect();
+    Ok(Gathered { evidence: tx.evidence(id)?, work, events, releases, prs, children })
+}
+
+const OPEN_STATES: [&str; 4] = ["backlog", "todo", "in_progress", "in_review"];
+
+impl Gathered {
+    /// The facts as of `upto`; `child` replaces one child's stage (its stage before the change being applied).
+    fn facts(&self, cfg: &Config, upto: i64, child: Option<(&str, Stage)>) -> Facts {
+        let evs: Vec<&Event> = self.events.iter().filter(|e| e.seq <= upto).collect();
+        // The owner's latest move back to an open state: terminal evidence before it no longer counts.
+        let cutoff = evs
+            .iter()
+            .filter(|e| e.kind == ty::WORK_MOVED && e.source != Source::Import)
+            .filter(|e| data_str(e, "to").is_some_and(|t| OPEN_STATES.contains(&t)))
+            .map(|e| e.seq)
+            .max()
+            .unwrap_or(0);
+        let counts = |e: &Event| e.seq > cutoff;
+        let mut f = Facts {
+            activity: evs.iter().any(|e| match e.kind.as_str() {
+                ty::RUN_STARTED => data_str(e, "kind") != Some("session"),
+                ty::RUN_BOUND | ty::GIT_PUSH | ty::GIT_COMMIT | ty::WORKTREE_ADDED => true,
+                _ => false,
+            }),
+            released: self.releases.iter().filter(|e| e.seq <= upto && counts(e)).map(|e| e.seq).max(),
+            ..Default::default()
+        };
+        let deployed_ids: BTreeSet<&str> = evs
+            .iter()
+            .filter(|e| e.kind == ty::EVIDENCE_ADDED && data_str(e, "kind") == Some("qa_deploy"))
+            .filter_map(|e| e.subject.as_deref())
+            .collect();
+        let deploys: Vec<Evidence> =
+            self.evidence.iter().filter(|x| deployed_ids.contains(x.id.as_str())).cloned().collect();
+        let installed: BTreeSet<&str> = evs
+            .iter()
+            .filter(|e| e.kind == ty::INSTALL_RECORDED && counts(e))
+            .flat_map(|e| e.data.get("prs").and_then(Value::as_array).into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect();
+        let mut issue_closed = false;
+        for e in &evs {
+            match e.kind.as_str() {
+                // Its facts so far leave the item; a later `work link` brings new ones.
+                ty::PR_UNLINKED => f.prs.retain(|p| Some(p.url.as_str()) != e.subject.as_deref()),
+                ty::PR_OPENED | ty::PR_MERGED | ty::PR_CLOSED => {
+                    let Some(url) = e.subject.as_deref() else { continue };
+                    // A promotion (release into patch-release) carries merges already counted: no fact of its own.
+                    if self.prs.iter().any(|p| p.url == url && crate::kpi::insights::is_promotion(p)) {
+                        continue;
+                    }
+                    let i = match f.prs.iter().position(|p| p.url == url) {
+                        Some(i) => i,
+                        None => {
+                            let row = self.prs.iter().find(|p| p.url == url);
+                            f.prs.push(PrFact {
+                                url: url.to_string(),
+                                state: PrState::Open,
+                                merged_seq: None,
+                                needs_qa: row.is_none_or(|p| crate::domain::ops::evidence::needs_qa_deploy(cfg, p)),
+                                deployed: false,
+                                installed: installed.contains(url),
+                                revert: row.and_then(|p| p.title.as_deref()).is_some_and(|t| revert_of(t).is_some()),
+                                reverted: false,
+                            });
+                            f.prs.len() - 1
+                        }
+                    };
+                    let p = &mut f.prs[i];
+                    match e.kind.as_str() {
+                        ty::PR_MERGED => {
+                            p.state = PrState::Merged;
+                            p.merged_seq = Some(e.seq);
+                            let sha = data_str(e, "merge_sha")
+                                .map(str::to_string)
+                                .or_else(|| self.prs.iter().find(|r| r.url == url).and_then(|r| r.merge_sha.clone()));
+                            p.deployed =
+                                sha.is_some_and(|sha| crate::domain::ops::evidence::has_qa_deploy(&deploys, &sha));
+                        }
+                        ty::PR_CLOSED if p.state != PrState::Merged => p.state = PrState::Closed,
+                        _ => {}
+                    }
+                }
+                ty::EVIDENCE_ADDED if data_str(e, "kind") == Some("qa_verified") && counts(e) => {
+                    f.qa.push((e.seq, e.outcome.as_deref() == Some("ok")));
+                }
+                ty::ISSUE_CLOSED if e.source == Source::Sync => issue_closed = counts(e),
+                ty::ISSUE_REOPENED if e.source == Source::Sync => issue_closed = false,
+                _ => {}
+            }
+        }
+        f.issue_done = issue_closed && self.work.ext_source == Some(ExtSource::Github);
+        // A merged revert undoes the PR it names: by its quoted title, or GitHub's `revert-<n>-` branch.
+        let rows = &self.prs;
+        let reverts: Vec<Revert> =
+            f.prs
+                .iter()
+                .filter(|p| p.revert && p.state == PrState::Merged)
+                .filter_map(|p| rows.iter().find(|r| r.url == p.url))
+                .map(|r| {
+                    let title = r.title.as_deref().and_then(revert_of).map(str::to_string);
+                    let num = r.branch.as_deref().and_then(|b| b.strip_prefix("revert-")).and_then(|b| {
+                        b.split('-').next().and_then(|n| n.parse::<i64>().ok()).map(|n| (r.repo.clone(), n))
+                    });
+                    (title, num)
+                })
+                .collect();
+        for p in f.prs.iter_mut().filter(|p| !p.revert) {
+            let Some(row) = rows.iter().find(|r| r.url == p.url) else { continue };
+            p.reverted = reverts.iter().any(|(title, num)| {
+                title.as_deref().is_some_and(|t| row.title.as_deref() == Some(t))
+                    || num.as_ref().is_some_and(|(repo, n)| *repo == row.repo && *n == row.number)
+            });
+        }
+        for c in &self.children {
+            let stage = match child {
+                Some((id, before)) if id == c.id => before,
+                _ => c.stage,
+            };
+            f.children.push(stage);
+            f.child_unverified |= stage == Stage::InProd && c.state != WorkState::Done;
+        }
+        f
+    }
+}
+
+/// What a merged revert names: the title it quotes, and the repo and number of GitHub's `revert-<n>-` branch.
+type Revert = (Option<String>, Option<(String, i64)>);
+
+/// The title a `Revert "…"` PR reverts.
+pub fn revert_of(title: &str) -> Option<&str> {
+    title.strip_prefix("Revert \"").map(|t| t.strip_suffix('"').unwrap_or(t))
+}
+
+/// Folds one event into an item's stage (and the state it reads as), then rolls the change up to its parents.
+fn restage(
+    tx: &mut dyn Tx,
+    cfg: &Config,
+    a: &mut Applied,
+    id: &str,
+    ev: &Event,
+    step: Step,
+    child: Option<(&str, Stage)>,
+) -> Result<()> {
+    let g = gather(tx, id, ev.seq, ev.ts)?;
+    let before: Settled = stage::settle(&g.facts(cfg, ev.seq - 1, child));
+    let after: Settled = stage::settle(&g.facts(cfg, ev.seq, None));
+    let mut w = g.work;
+    let next = stage::step(w.stage, before, after, step);
+    let moved = matches!(step, Step::Moved { imported: false, .. })
+        || matches!(step, Step::Moved { to: WorkState::Done | WorkState::Cancelled, imported: true });
+    // A stage an owner's move set, and the facts haven't moved since.
+    let held = next == w.stage && w.stage_cause.as_ref().is_some_and(|c| c.kind == ty::WORK_MOVED && c.overrides);
+    let state = match step {
+        Step::Moved { to, .. } if moved => to,
+        _ if held => w.state,
+        _ => stage::state_of(next, after.unverified, w.state),
+    };
+    let from = (w.stage, w.state);
+    if next != w.stage || moved {
+        let mut c = cause(ev);
+        c.overrides = moved && next != after.stage;
+        if child.is_some() {
+            c.via = ev.work_id.clone().filter(|w| w != id);
+        }
+        w.stage_cause = Some(c);
+    } else if let Step::Moved { to, imported: true } = step
+        && next == Stage::Planned
+    {
+        w.stage_cause = Some(StageCause { imported: Some(to), ..cause(ev) });
+    }
+    if next != w.stage {
+        a.stages.push(StageChange { work_id: w.id.clone(), from: w.stage, to: next });
+        w.stage = next;
+        w.stage_since = Some(ev.ts);
+    }
+    if state != w.state {
+        a.changes.push(StateChange { work_id: w.id.clone(), from: w.state, to: state });
+        w.state = state;
+        w.state_since = Some(ev.ts);
+        if derive::always_now(state) {
+            w.horizon = Horizon::Now;
+        }
+    }
+    w.overridden = w.stage_cause.as_ref().is_some_and(|c| c.kind == ty::WORK_MOVED && c.overrides);
+    let parent = w.parent_id.clone();
+    let changed = (w.stage, w.state) != from;
+    tx.update_work(&w)?;
+    a.touched.insert(w.id.clone());
+    if changed
+        && let Some(p) = parent
+        && p != id
+        && !a.rolling.contains(&p)
+    {
+        a.rolling.insert(p.clone());
+        restage(tx, cfg, a, &p, ev, Step::Fact, Some((id, from.0)))?;
+        a.rolling.remove(&p);
+    }
+    Ok(())
+}

@@ -1,0 +1,43 @@
+[
+  {
+    "pr": "https://github.com/acme/acme-app/pull/571",
+    "label": "app#571",
+    "head": "ccccccc3333",
+    "when": "merge",
+    "checks": [
+      {
+        "id": "review",
+        "name": "Independent review on head",
+        "kind": "review_on_head",
+        "mark": "pass",
+        "why": "reviewed at ccccccc by agent:main",
+        "link": "/work/CER-2#evidence-01M6GDQHE06N0MSXHK5P1W400J"
+      },
+      {
+        "id": "ci",
+        "name": "CI green on head",
+        "kind": "ci_on_head",
+        "mark": "pass",
+        "why": "checks green on ccccccc",
+        "link": "https://github.com/acme/acme-app/pull/571/checks"
+      },
+      {
+        "id": "ui-rubric",
+        "name": "UI rubric and competitor check",
+        "kind": "evidence_flag",
+        "mark": "pass",
+        "why": "ui_rubric: screenshot evidence by agent:main",
+        "link": "/work/CER-2#evidence-01M6GDQHE0Z759ASQY6D7FYAYD"
+      },
+      {
+        "id": "money-ui",
+        "name": "Money or pricing UI",
+        "kind": "owner",
+        "mark": "owner",
+        "why": "money and pricing UI is the owner's call (owner rule, 2026-11-06)"
+      }
+    ],
+    "passed": false,
+    "needs_owner": true
+  }
+]

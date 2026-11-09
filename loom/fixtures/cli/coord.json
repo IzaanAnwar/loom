@@ -1,0 +1,28 @@
+{
+  "at": "2026-11-07T10:00:00.000Z",
+  "overlaps": [
+    {
+      "repo": "acme-app",
+      "a": {"branch": "cer-159-tabs", "base": "release", "pr": "https://github.com/acme/acme-app/pull/512", "pr_label": "app#512", "work_id": "CER-159", "session_id": "sid-2", "holder": "Hikari"},
+      "b": {"branch": "cer-168-tabs", "base": "release", "pr": null, "pr_label": null, "work_id": "CER-168", "session_id": "sid-1", "holder": "Kaze"},
+      "files": ["web/src/routes/search/result-tabs.tsx"]
+    }
+  ],
+  "topics": [
+    {"id": "H-3", "kind": "topic", "value": "CER-88 audit", "session_id": "sid-2", "work_id": "CER-88", "held_at": "2026-11-07T09:10:00.000Z", "holder": "Hikari"}
+  ],
+  "reservations": [
+    {"id": "H-4", "kind": "migration", "repo": "acme-domains", "value": "180", "label": "000180", "session_id": "sid-1", "branch": "cer-12-ds", "held_at": "2026-11-07T09:20:00.000Z", "holder": "Kaze"},
+    {"id": "H-5", "kind": "port", "value": "7301", "label": "app dev server", "session_id": "sid-1", "host": "mac", "held_at": "2026-11-07T09:30:00.000Z", "holder": "Kaze"}
+  ],
+  "processes": [
+    {"pid": 5173, "name": "node", "ports": [5173], "cwd": "/Users/owner/Work/acme/acme-app/web", "rss_bytes": 220000000, "hold": null, "session_id": "sid-1", "holder": "Kaze", "alive": true, "stop_hint": "Kaze has been idle 3h: stop it with `kill 5173`"}
+  ],
+  "queue": [
+    {"run_id": "01JQUEUED0000000000000000", "work_id": "CER-201", "session_id": "sid-2", "session": "Hikari", "since": "2026-11-07T09:50:00.000Z", "position": 1, "eta_secs": 1500}
+  ],
+  "builders": 3,
+  "builders_limit": 3,
+  "typical_builder_secs": 3600,
+  "qa": null
+}

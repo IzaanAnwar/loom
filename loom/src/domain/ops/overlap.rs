@@ -1,0 +1,371 @@
+//! File overlaps across open branches (CER-200). CER-168 and CER-159 both changed result-tabs.tsx in two sessions and
+//! nobody knew until the second rebase. GitHub says "conflicts" only once a merge can't apply, per PR; Graphite
+//! stacks a branch on another so their overlap is expected. loom warns earlier and across sessions: two open branches
+//! of one repo changing the same file (from the PR files sync stores, and from a worktree's own diff once the hooks
+//! see a commit or push there), unless one is stacked on the other, both are one person's or one session's own
+//! series, or a PR has gone stale. A branch whose PR merged or closed takes no part. Both sessions hear it once per
+//! set of files, in the room; the board shows every overlap that holds now.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use super::claim::{self, CLAIM_TTL};
+use super::{Ctx, emit};
+use crate::clock::Ts;
+use crate::domain::event::ty;
+use crate::domain::model::*;
+use crate::error::Result;
+use crate::gh::gate::glob_match;
+use crate::store::{PrQuery, Reader, Tx};
+
+const LOCAL: &str = "files.";
+const ACTOR: &str = "service:loom";
+/// Files named in a warning; the rest is a count.
+const NAMED: usize = 3;
+
+/// What a worktree's branch changes against its base, as the hooks last read it (meta `files.<repo>.<branch>`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LocalBranch {
+    pub repo: String,
+    pub branch: String,
+    pub base: Option<String>,
+    pub files: Vec<String>,
+    pub session_id: Option<String>,
+    pub head: Option<String>,
+    pub at: Ts,
+}
+
+/// One open branch and who has it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Side {
+    pub branch: String,
+    pub base: Option<String>,
+    pub pr: Option<String>,
+    pub pr_label: Option<String>,
+    pub work_id: Option<String>,
+    pub session_id: Option<String>,
+    /// The session's room handle, or the teammate who opened the PR.
+    pub holder: Option<String>,
+    #[serde(skip)]
+    pub files: BTreeSet<String>,
+}
+
+impl Side {
+    fn label(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        parts.extend(self.pr_label.clone());
+        parts.extend(self.work_id.clone());
+        match parts.is_empty() {
+            true => self.branch.clone(),
+            false => format!("{} ({})", self.branch, parts.join(", ")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Overlap {
+    pub repo: String,
+    pub a: Side,
+    pub b: Side,
+    pub files: Vec<String>,
+}
+
+pub fn record_local(tx: &mut dyn Tx, b: &LocalBranch) -> Result<()> {
+    tx.set_meta(&format!("{LOCAL}{}.{}", b.repo, b.branch), &serde_json::to_string(b)?)
+}
+
+/// A worktree's branch whose PR merged or closed is done with: its record is from before the merge, or its head is
+/// the head that merged. New commits on the branch after that are new work.
+fn merged_away(l: &LocalBranch, pr: &Pr) -> bool {
+    let finished = match pr.state {
+        PrState::Merged => pr.merged_at,
+        PrState::Closed => pr.detail.updated_at.or(Some(pr.synced_at)),
+        _ => return false,
+    };
+    l.branch == pr.branch.as_deref().unwrap_or_default()
+        && super::hold::repo_is(&pr.repo, short_repo(&l.repo))
+        && (l.head.is_some() && l.head == pr.head_sha || finished.is_some_and(|at| l.at <= at))
+}
+
+fn finished_prs(r: &dyn Reader, branch: &str) -> Result<Vec<Pr>> {
+    r.prs(&PrQuery {
+        states: vec![PrState::Merged, PrState::Closed],
+        branch: Some(branch.to_string()),
+        ..Default::default()
+    })
+}
+
+/// A merged or closed PR retires the worktree records of its branch, as it releases the branch's holds.
+pub fn retire_pr(tx: &mut dyn Tx, url: &str) -> Result<u32> {
+    let Some(pr) = tx.pr(url)? else { return Ok(0) };
+    let mut n = 0;
+    for (k, v) in tx.meta_prefix(LOCAL)? {
+        if serde_json::from_str::<LocalBranch>(&v).is_ok_and(|l| merged_away(&l, &pr)) {
+            tx.delete_meta(&k)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+fn ignored(cfg: &crate::config::Config, f: &str) -> bool {
+    cfg.coord.overlap_ignore.iter().any(|g| glob_match(g, f))
+}
+
+fn short_repo(repo: &str) -> &str {
+    repo.rsplit('/').next().unwrap_or(repo)
+}
+
+fn holder(r: &dyn Reader, session: Option<&str>, pr: Option<&Pr>) -> Result<Option<String>> {
+    if let Some(s) = session {
+        return Ok(Some(super::msg::handle(r, &super::msg::Member::main(s))?));
+    }
+    let Some(pr) = pr else { return Ok(None) };
+    if let Some(a) = pr.author_id.as_deref().map(|a| r.actor(a)).transpose()?.flatten() {
+        return Ok(a.name.or(a.gh_login).or(Some(a.id)));
+    }
+    Ok(pr.detail.author_login.clone())
+}
+
+/// Every open branch with files: open and draft PRs, and worktree diffs whose session was alive in the last 12 h.
+pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
+    let mut by_repo: BTreeMap<String, BTreeMap<String, Side>> = BTreeMap::new();
+    let prs = r.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })?;
+    for pr in &prs {
+        let Some(branch) = pr.branch.clone().filter(|b| !claim::SHARED_BRANCHES.contains(&b.as_str())) else {
+            continue;
+        };
+        let idle_since =
+            ctx.now.minus(std::time::Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400));
+        if pr.awaiting == PrAwaiting::Stale
+            || pr.detail.updated_at.or(pr.opened_at).is_some_and(|t| t < idle_since)
+            || pr.detail.changed_files.is_some_and(|n| n as usize > pr.detail.files.len())
+        {
+            continue;
+        }
+        let owner = claim::owner(r, ctx.now, ClaimKind::Pr, &pr.url)?;
+        let session = owner.map(|o| o.claim.session_id);
+        let side = Side {
+            branch: branch.clone(),
+            base: pr.base.clone(),
+            pr: Some(pr.url.clone()),
+            pr_label: Some(super::proof::label(ctx.cfg, pr)),
+            work_id: pr.work_id.clone(),
+            holder: holder(r, session.as_deref(), Some(pr))?,
+            session_id: session,
+            files: pr.detail.files.iter().filter(|f| !ignored(ctx.cfg, f)).cloned().collect(),
+        };
+        by_repo.entry(short_repo(&pr.repo).to_string()).or_default().insert(branch, side);
+    }
+    for (_, v) in r.meta_prefix(LOCAL)? {
+        let Ok(l) = serde_json::from_str::<LocalBranch>(&v) else { continue };
+        if ctx.now.secs_since(l.at) >= CLAIM_TTL.as_secs() as i64 {
+            continue;
+        }
+        if let Some(s) = &l.session_id
+            && claim::session_live(r, s, ctx.now)?.is_none()
+        {
+            continue;
+        }
+        if finished_prs(r, &l.branch)?.iter().any(|pr| merged_away(&l, pr)) {
+            continue;
+        }
+        let files: BTreeSet<String> = l.files.iter().filter(|f| !ignored(ctx.cfg, f)).cloned().collect();
+        let repo = by_repo.entry(short_repo(&l.repo).to_string()).or_default();
+        match repo.get_mut(&l.branch) {
+            Some(side) => {
+                side.files.extend(files);
+                if side.session_id.is_none() {
+                    side.session_id = l.session_id.clone();
+                    side.holder = holder(r, l.session_id.as_deref(), None)?.or(side.holder.take());
+                }
+            }
+            None => {
+                let work_id = crate::gh::link::work_from_branch(&l.branch, &ctx.cfg.work.prefix);
+                let side = Side {
+                    branch: l.branch.clone(),
+                    base: l.base.clone(),
+                    pr: None,
+                    pr_label: None,
+                    work_id,
+                    holder: holder(r, l.session_id.as_deref(), None)?,
+                    session_id: l.session_id.clone(),
+                    files,
+                };
+                repo.insert(l.branch.clone(), side);
+            }
+        }
+    }
+    Ok(by_repo.into_iter().map(|(k, v)| (k, v.into_values().collect())).collect())
+}
+
+fn stacked(a: &Side, b: &Side) -> bool {
+    a.base.as_deref() == Some(b.branch.as_str()) || b.base.as_deref() == Some(a.branch.as_str())
+}
+
+/// One person's or one session's own branches: a series they cut, not a collision.
+fn same_holder(a: &Side, b: &Side) -> bool {
+    match (&a.session_id, &b.session_id) {
+        (Some(x), Some(y)) => x == y,
+        (None, None) => a.holder.is_some() && a.holder == b.holder,
+        _ => false,
+    }
+}
+
+/// Every pair of open branches of one repo that change a file in common, files sorted.
+pub fn find(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Overlap>> {
+    let mut out = Vec::new();
+    for (repo, sides) in sides(r, ctx)? {
+        for (i, a) in sides.iter().enumerate() {
+            for b in &sides[i + 1..] {
+                if stacked(a, b) || same_holder(a, b) {
+                    continue;
+                }
+                let files: Vec<String> = a.files.intersection(&b.files).cloned().collect();
+                if !files.is_empty() {
+                    out.push(Overlap { repo: repo.clone(), a: a.clone(), b: b.clone(), files });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Overlaps touching `session`'s branches.
+pub fn for_session(r: &dyn Reader, ctx: &Ctx, session: &str) -> Result<Vec<Overlap>> {
+    Ok(find(r, ctx)?
+        .into_iter()
+        .filter(|o| o.a.session_id.as_deref() == Some(session) || o.b.session_id.as_deref() == Some(session))
+        .collect())
+}
+
+fn named(files: &[String]) -> String {
+    let shown = files.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+    match files.len().saturating_sub(NAMED) {
+        0 => shown,
+        n => format!("{shown} (+{n} more)"),
+    }
+}
+
+/// The warning `mine` reads about `other`.
+pub fn text(o: &Overlap, mine: &Side, other: &Side) -> String {
+    let who = other.holder.as_deref().map(|h| format!("{h}'s ")).unwrap_or_default();
+    let ask = match (&other.session_id, &other.holder) {
+        (Some(_), Some(h)) => format!("`loom room say --to {h} \"...\"`"),
+        _ => "the PR".to_string(),
+    };
+    format!(
+        "loom: overlap in {}: your branch {} and {who}{} both change {}. Agree who lands first and rebase the other \
+         ({ask}).",
+        o.repo,
+        mine.label(),
+        other.label(),
+        named(&o.files)
+    )
+}
+
+fn key(o: &Overlap) -> String {
+    let (x, y) = if o.a.branch <= o.b.branch { (&o.a, &o.b) } else { (&o.b, &o.a) };
+    let digest = Sha256::digest(o.files.join("\n").as_bytes());
+    let hex: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    format!("overlap:{}:{}|{}:{hex}", o.repo, x.branch, y.branch)
+}
+
+fn service() -> Actor {
+    Actor {
+        id: ACTOR.to_string(),
+        kind: ActorKind::Service,
+        name: Some("loom".to_string()),
+        gh_login: None,
+        linear_id: None,
+        is_self: false,
+    }
+}
+
+/// Records each overlap not seen with these files before (`overlap.found`) and tells each session side in the room.
+/// Returns the new ones.
+pub fn warn(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Overlap>> {
+    let found = find(&*tx, ctx)?;
+    let mut fresh = Vec::new();
+    for o in found.into_iter().filter(|o| o.a.session_id.is_some() || o.b.session_id.is_some()) {
+        let k = key(&o);
+        if tx.has_dedupe(&k)? {
+            continue;
+        }
+        if tx.actor(ACTOR)?.is_none() {
+            tx.upsert_actor(&service())?;
+        }
+        let loom =
+            Ctx { actor: service(), session_id: None, run_id: None, grant: None, on_behalf_of: None, ..ctx.clone() };
+        let data = json!({
+            "a": {"branch": o.a.branch, "pr": o.a.pr, "work": o.a.work_id, "session": o.a.session_id},
+            "b": {"branch": o.b.branch, "pr": o.b.pr, "work": o.b.work_id, "session": o.b.session_id},
+            "files": o.files,
+        });
+        let ev = loom.event(ty::OVERLAP_FOUND).subject(o.repo.clone()).data(data).dedupe(k);
+        if emit(tx, &loom, ev)?.is_none() {
+            continue;
+        }
+        let mut told = BTreeSet::new();
+        for (mine, other) in [(&o.a, &o.b), (&o.b, &o.a)] {
+            let Some(s) = mine.session_id.clone() else { continue };
+            if !told.insert(s.clone()) {
+                continue;
+            }
+            let post = super::msg::Post {
+                to: Some(s),
+                text: text(&o, mine, other),
+                work: mine.work_id.clone().filter(|w| tx.work(w).ok().flatten().is_some()),
+                ..Default::default()
+            };
+            super::msg::post(tx, &loom, &post)?;
+        }
+        fresh.push(o);
+    }
+    Ok(fresh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn side(branch: &str, base: &str, holder: &str) -> Side {
+        Side {
+            branch: branch.into(),
+            base: Some(base.into()),
+            pr: None,
+            pr_label: None,
+            work_id: None,
+            session_id: Some(holder.into()),
+            holder: Some(holder.into()),
+            files: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn a_stack_is_not_an_overlap_and_the_text_names_both() {
+        assert!(stacked(&side("cer-2-b", "cer-1-a", "Kaze"), &side("cer-1-a", "release", "Kaze")));
+        assert!(!stacked(&side("cer-2-b", "release", "Kaze"), &side("cer-1-a", "release", "Hikari")));
+        let teammate = |b: &str, who: &str| Side { session_id: None, ..side(b, "release", who) };
+        assert!(same_holder(&teammate("feat/mail-1", "Cy"), &teammate("feat/mail-2", "Cy")), "her own series");
+        assert!(!same_holder(&teammate("feat/mail-1", "Cy"), &teammate("feat/rdds", "Ana")));
+        assert!(same_holder(&side("cer-1-a", "release", "Kaze"), &side("cer-2-b", "release", "Kaze")));
+        assert!(
+            !same_holder(&teammate("feat/x", "Kaze"), &side("cer-2-b", "release", "Kaze")),
+            "a session and a person"
+        );
+        let files: Vec<String> = ["a.tsx", "b.ts", "c.ts", "d.ts"].iter().map(|s| s.to_string()).collect();
+        let (a, b) = (side("cer-168-tabs", "release", "Kaze"), side("cer-159-tabs", "release", "Hikari"));
+        let o = Overlap { repo: "acme-app".into(), a: a.clone(), b: b.clone(), files };
+        let t = text(&o, &a, &b);
+        assert!(
+            t.contains("your branch cer-168-tabs and Hikari's cer-159-tabs both change a.tsx, b.ts, c.ts (+1 more)"),
+            "{t}"
+        );
+        assert!(t.contains("loom room say --to Hikari"), "{t}");
+        assert_eq!(key(&o), key(&Overlap { a: b, b: a, ..o.clone() }), "one key per pair whatever the order");
+    }
+}

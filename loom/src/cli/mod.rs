@@ -1,0 +1,293 @@
+pub mod ancestry;
+pub mod app;
+pub mod core;
+pub mod hook;
+pub mod import;
+pub mod kpi;
+pub mod pr;
+pub mod release;
+pub mod search;
+pub mod sync;
+pub mod transcript;
+
+use clap::{Parser, Subcommand};
+
+use crate::error::Result;
+use crate::server;
+use app::{App, Out};
+
+/// What an agent most often types instead, and the command it meant: (parent, word, did you mean).
+const SYNONYMS: &[(&str, &str, &str)] = &[
+    ("", "ls", "did you mean `loom work list`?"),
+    ("", "show", "did you mean `loom work show CER-n`?"),
+    ("", "new", "did you mean `loom work new \"<title>\" --repo R --type T`?"),
+    ("", "create", "did you mean `loom work new \"<title>\" --repo R --type T`?"),
+    ("", "releases", "did you mean `loom release list`?"),
+    ("work", "create", "did you mean `loom work new`?"),
+    ("work", "add", "did you mean `loom work new`?"),
+    ("work", "view", "did you mean `loom work show CER-n`?"),
+    ("work", "get", "did you mean `loom work show CER-n`?"),
+    ("work", "update", "did you mean `loom work edit CER-n`?"),
+    ("work", "set", "did you mean `loom work edit CER-n`?"),
+    ("work", "close", "did you mean `loom work cancel CER-n --reason \"why\"`?"),
+    ("work", "ls", "did you mean `loom work list`?"),
+    ("work", "after", "did you mean `loom work order CER-a --after CER-b`?"),
+    ("release", "ls", "did you mean `loom release list`?"),
+    ("release", "show", "did you mean `loom release list` or `loom release rollback <service|REL-n>`?"),
+    ("pr", "ls", "did you mean `loom pr list`?"),
+    ("decide", "get", "did you mean `loom decide show D-n`?"),
+    ("decide", "view", "did you mean `loom decide show D-n`?"),
+    ("decide", "ls", "did you mean `loom decide list`?"),
+    ("room", "send", "did you mean `loom room say \"...\"`?"),
+    ("", "msg", "`loom msg` is gone: `loom room say --to <name> \"...\"` (or `room ask` for a question)"),
+    ("room", "list", "did you mean `loom room who`?"),
+    ("review", "profile", "did you mean `loom review show <repo>`?"),
+    ("qa", "lock", "did you mean `loom qa borrow <pr> --for 45m`?"),
+];
+
+/// An example of the command that failed to parse, for the flags agents most often miss.
+pub fn usage_hint(args: &[String], kind: clap::error::ErrorKind) -> Option<&'static str> {
+    use clap::error::ErrorKind as K;
+    if !matches!(kind, K::MissingRequiredArgument | K::UnknownArgument | K::InvalidSubcommand | K::TooManyValues) {
+        return None;
+    }
+    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
+    let has = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
+    if kind == K::InvalidSubcommand {
+        let first = words.first().copied().unwrap_or_default();
+        if let Some((_, _, s)) = SYNONYMS.iter().find(|(p, w, _)| {
+            (p.is_empty() && *w == first) || (!p.is_empty() && *p == first && words.get(1) == Some(w))
+        }) {
+            return Some(s);
+        }
+    }
+    if has("work", "cancel") {
+        Some("loom work cancel CER-n --reason \"why it is cancelled\"")
+    } else if has("work", "plan") {
+        Some("loom work plan CER-n --horizon now|next|later [--rank 1]")
+    } else if has("work", "block") {
+        Some("loom work block CER-n --reason \"what it waits on\"")
+    } else if has("work", "unlink") {
+        Some("loom work unlink CER-n <owner/repo#n|key#n|PR URL> --reason \"why the PR doesn't deliver it\"")
+    } else if has("work", "link") {
+        Some("loom work link CER-n https://github.com/<owner>/<repo>/pull/<n>")
+    } else if has("room", "say") || has("room", "ask") {
+        Some("loom room say --to <name>|all|repo:NAME \"...\" (a subagent may leave out --to: it reaches its parent)")
+    } else if has("claim", "topic") {
+        Some("loom claim topic \"CER-88 audit\" [--work CER-88]")
+    } else if has("reserve", "migration") {
+        Some("loom reserve migration <repo key or name> [--branch B]")
+    } else if has("room", "reply") {
+        Some("loom room reply --to M-n \"...\"")
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Parser)]
+#[command(name = "loom", version, about = "Work and run tracker for coding agents and the people who run them")]
+pub struct Cli {
+    /// Machine-readable output (see CONTRACT.md).
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub cmd: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Work items: create, find, show, edit, block, move, decompose.
+    #[command(subcommand)]
+    Work(core::work::WorkCmd),
+    /// Comment on a work item, or edit or delete a comment.
+    Comment(core::work::CommentCmd),
+    /// Agent runs: start, stop, list, resume, bind.
+    #[command(subcommand)]
+    Run(core::run::RunCmd),
+    /// Epics with their children and progress, now then next then later.
+    Roadmap(core::work::RoadmapArgs),
+    /// Runnable work by priority and age, within capacity.
+    Next(core::run::NextArgs),
+    /// Every commit, PR, CI run, deploy, release, stage change, evidence and decision, newest first.
+    Feed(core::feed::FeedArgs),
+    /// The team's weekly flow: merged, verified, shipped, time per stage.
+    Progress(core::feed::ProgressArgs),
+    /// The manager's five questions in sentences: needs me, shipped, blocked, where work waits, the trend.
+    Today,
+    /// Per service: what merged since its last prod tag, each item's proof matrix, the tag order, ready or not.
+    Train(core::train::TrainArgs),
+    /// The council's checks for a PR or every PR on an item, at each one's current head.
+    Council(core::train::CouncilArgs),
+    /// Review profiles per repo and a PR's reviewer brief: `loom review brief app#526`.
+    #[command(subcommand)]
+    Review(core::review::ReviewCmd),
+    /// Evidence against a work item and its proofs.
+    #[command(subcommand)]
+    Evidence(core::evidence::EvidenceCmd),
+    /// Decisions, approvals and gates for the owner.
+    #[command(subcommand)]
+    Decide(core::decide::DecideCmd),
+    /// What waits on you now, oldest first; `now away|back` says where your questions go first.
+    Now(core::rule::NowArgs),
+    /// Owner rules as data: add, list, confirm, retire, seed (from a memory index).
+    #[command(subcommand)]
+    Rule(core::rule::RuleCmd),
+    /// Runtime settings (limits and policies) with where each value came from: list, set.
+    #[command(subcommand)]
+    Setting(core::rule::SettingCmd),
+    /// Exit 5 while a gate is open.
+    #[command(subcommand)]
+    Gate(core::gate::GateCmd),
+    /// Full access for agents: the owner grants, revokes, anyone reads it.
+    #[command(subcommand)]
+    Grant(core::grant::GrantCmd),
+    /// Claim a topic you are on ("CER-88 audit"), list topics, drop a hold: `loom claim topic "<text>"`.
+    #[command(subcommand)]
+    Claim(core::coord::ClaimCmd),
+    /// Shared numbers handed out once: the next migration number of a repo, a free port.
+    #[command(subcommand)]
+    Reserve(core::coord::ReserveCmd),
+    /// Free memory, swap, disk and load against the heavy-run limits, and the long-lived processes.
+    Health(core::coord::HealthArgs),
+    /// Free disk from what is safe to remove: merged worktrees, orphaned build folders, idle caches (`--apply`).
+    Clean(core::clean::CleanArgs),
+    /// What sessions share now: file overlaps, topics, reservations, processes and the builder queue.
+    Coord(core::coord::CoordArgs),
+    /// Leases on exclusive domains (heavy, qa).
+    #[command(subcommand)]
+    Lock(core::lock::LockCmd),
+    /// The shared QA slot: a PR borrows it for its pre-merge E2E (`loom qa borrow app#526 --for 45m`), then returns it.
+    #[command(subcommand)]
+    Qa(core::qa::QaCmd),
+    /// Owner actions waiting for a session.
+    Inbox(core::inbox::InboxArgs),
+    /// What this session owns, what changed since it last looked, answers, deaths, messages and neighbours.
+    Brief(core::msg::BriefArgs),
+    /// The room: who is here, and typed messages (say, ask, reply, handoff, ack) between sessions and subagents.
+    #[command(subcommand)]
+    Room(core::room::RoomCmd),
+    /// The mistake history: what went wrong, as hooks saw it or people wrote it (add, note, list, stats, show), and
+    /// its classes (classes, class) and per-area counts (areas).
+    #[command(subcommand)]
+    Mistake(core::mistake::MistakeCmd),
+    /// Review findings: a blocker needs a repro, a rerun settles it (add, list, resolve).
+    #[command(subcommand)]
+    Finding(core::finding::FindingCmd),
+    /// Flaky tests: failed, then passed on a rerun of the same commit (add, list, fixed).
+    #[command(subcommand)]
+    Flake(core::flake::FlakeCmd),
+    /// Rate-limit samples and run tokens.
+    #[command(subcommand)]
+    Usage(core::usage::UsageCmd),
+    /// Claude Code sessions.
+    #[command(subcommand)]
+    Session(core::session::SessionCmd),
+    /// Counts for the status line.
+    Status(core::status::StatusArgs),
+    /// Load against every limit; `capacity set builders 4`, `capacity set heavy 2`, `capacity pool set|rm` change them.
+    Capacity(core::status::CapacityArgs),
+    /// Recreate every projection column from the event log.
+    Rebuild,
+    /// The user's config: path, show, get, set, unset, edit, import, init (a starter from gh and git).
+    #[command(subcommand)]
+    Config(core::config::ConfigCmd),
+    /// Check the database and config.
+    Doctor,
+    /// The loom plugin in every Claude config dir: status, update (the install runs it).
+    #[command(subcommand)]
+    Plugin(core::plugin::PluginCmd),
+    /// Prod releases and the work they shipped.
+    #[command(subcommand)]
+    Release(release::ReleaseCmd),
+    /// Claude Code hook handlers (read the hook JSON on stdin).
+    #[command(subcommand)]
+    Hook(hook::HookCmd),
+    /// Pull PR state from GitHub.
+    #[command(subcommand)]
+    Sync(sync::SyncCmd),
+    /// The synced PRs (read-only; `sync gh` fills them).
+    #[command(subcommand)]
+    Pr(pr::PrCmd),
+    /// Delivery, quality, agent and load KPIs.
+    Kpi(kpi::KpiArgs),
+    /// Search items, sessions, PRs, commits, the room and docs: `loom search "words" [--json] [--explain]`.
+    Search(search::SearchArgs),
+    /// Serve the web board on 127.0.0.1.
+    Serve(server::ServeArgs),
+    /// Open the web board, starting the server if needed.
+    Ui(server::UiArgs),
+    /// One-time import from Linear, GitHub issues and owner-needs files.
+    #[command(subcommand)]
+    Import(import::ImportCmd),
+}
+
+pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
+    use Command as C;
+    match cmd {
+        C::Work(c) => core::work::run(app, c),
+        C::Comment(a) => core::work::comment(app, a),
+        C::Run(c) => core::run::run(app, c),
+        C::Roadmap(a) => core::work::roadmap(app, a),
+        C::Next(a) => core::run::next(app, a),
+        C::Feed(a) => core::feed::feed(app, a),
+        C::Progress(a) => core::feed::progress(app, a),
+        C::Today => core::feed::today(app),
+        C::Train(a) => core::train::train(app, a),
+        C::Council(a) => core::train::council(app, a),
+        C::Review(c) => core::review::run(app, c),
+        C::Evidence(c) => core::evidence::run(app, c),
+        C::Decide(c) => core::decide::run(app, c),
+        C::Now(a) => core::rule::now(app, a),
+        C::Rule(c) => core::rule::run(app, c),
+        C::Setting(c) => core::rule::setting(app, c),
+        C::Gate(c) => core::gate::run(app, c),
+        C::Grant(c) => core::grant::run(app, c),
+        C::Claim(c) => core::coord::claim(app, c),
+        C::Reserve(c) => core::coord::reserve(app, c),
+        C::Health(a) => core::coord::health(app, a),
+        C::Coord(a) => core::coord::coord(app, a),
+        C::Clean(a) => core::clean::run_cmd(app, a),
+        C::Lock(c) => core::lock::run(app, c),
+        C::Qa(c) => core::qa::run(app, c),
+        C::Inbox(a) => core::inbox::run(app, a),
+        C::Brief(a) => core::msg::brief(app, a),
+        C::Room(c) => core::room::run(app, c),
+        C::Mistake(c) => core::mistake::run(app, c),
+        C::Finding(c) => core::finding::run(app, c),
+        C::Flake(c) => core::flake::run(app, c),
+        C::Usage(c) => core::usage::run(app, c),
+        C::Session(c) => core::session::run(app, c),
+        C::Status(a) => core::status::status(app, a),
+        C::Capacity(a) => core::status::capacity(app, a),
+        C::Rebuild => core::status::rebuild(app),
+        C::Doctor => core::status::doctor(app),
+        C::Config(c) => core::config::run(c),
+        C::Plugin(c) => core::plugin::run(app, c),
+        C::Release(c) => release::run(app, c),
+        C::Hook(c) => hook::run(app, c),
+        C::Sync(c) => sync::run(app, c),
+        C::Pr(c) => pr::run(app, c),
+        C::Kpi(a) => kpi::run(app, a),
+        C::Search(a) => search::run(app, a),
+        C::Serve(a) => server::serve(app, a),
+        C::Ui(a) => server::ui(app, a),
+        C::Import(c) => import::run(app, c),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn did_you_mean_for_the_words_agents_guess() {
+        let hint = |a: &[&str]| {
+            let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            usage_hint(&args, clap::error::ErrorKind::InvalidSubcommand)
+        };
+        assert_eq!(hint(&["work", "view", "CER-1"]), Some("did you mean `loom work show CER-n`?"));
+        assert_eq!(hint(&["--json", "release", "ls"]), Some("did you mean `loom release list`?"));
+        assert_eq!(hint(&["ls"]), Some("did you mean `loom work list`?"));
+        assert_eq!(hint(&["work", "frobnicate"]), None);
+    }
+}

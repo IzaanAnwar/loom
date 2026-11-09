@@ -1,0 +1,1 @@
+{"number": 12, "title": "Landing page shows the old price", "body": "The hero still says $25.", "labels": [{"name": "bug"}, {"name": "ui"}], "assignees": [{"login": "owner-login"}], "createdAt": "2026-10-20T08:00:00Z", "state": "CLOSED", "stateReason": "NOT_PLANNED"}

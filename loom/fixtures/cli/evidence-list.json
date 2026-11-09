@@ -1,0 +1,31 @@
+[
+  {
+    "id": "01JBXK3Q7Z0000000000000030",
+    "work_id": "CER-131",
+    "run_id": "01JBXK3Q7Z0000000000000010",
+    "proof_n": 2,
+    "kind": "qa_verified",
+    "revision": "3f9a2c1",
+    "ref": "https://github.com/acme/acme-app/actions/runs/1",
+    "body_md": "Revision: 3f9a2c1\nEnvironment: QA (qa.acme.example)\nChecks: created a cert expiring in 14 days and ran the alert job\nResult: one email arrived with the right domain\nEvidence: https://github.com/acme/acme-app/actions/runs/1\nAccepted by: owner\n",
+    "ok": true,
+    "created_by": "agent:builder",
+    "created_at": "2026-11-03T12:00:00.000Z"
+  },
+  {
+    "id": "01JBXK3Q7Z0000000000000031",
+    "work_id": "CER-131",
+    "run_id": "01JBXK3Q7Z0000000000000010",
+    "proof_n": null,
+    "kind": "test",
+    "revision": "9f8e7d6c",
+    "ref": "https://github.com/acme/acme-app/pull/560",
+    "body_md": "The new test fails on release and passes on the PR head.",
+    "ok": true,
+    "created_by": "agent:builder",
+    "created_at": "2026-11-03T12:00:00.000Z",
+    "flags": [
+      "fails_without_fix"
+    ]
+  }
+]

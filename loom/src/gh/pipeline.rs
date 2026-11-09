@@ -1,0 +1,783 @@
+//! One whole GitHub sync, in three steps so the server can keep its database thread free while `gh` runs:
+//! `plan` reads what to ask, `fetch` asks GitHub and the clones (no database), `apply` writes the rows, the
+//! events and the sync's health in one transaction. A failed fetch is recorded, never silent.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{SyncReport, client, cmd, lineage, sync, thread};
+use crate::clock::Ts;
+use crate::config::Config;
+use crate::domain::event::ty;
+use crate::domain::input::EvidenceAdd;
+use crate::domain::model::*;
+use crate::domain::ops::{self, Ctx};
+use crate::error::Result;
+use crate::store::{PrQuery, Reader, Tx, WorkQuery};
+
+pub const HEALTH_KEY: &str = "sync.gh";
+/// Set by hooks after a push, a PR create or a merge; the server syncs soon after.
+pub const REQUESTED_KEY: &str = "sync.requested_at";
+
+/// Search lags GitHub by seconds to a minute, so each sync looks back past the previous one.
+pub const OVERLAP: Duration = Duration::from_secs(10 * 60);
+/// How far back the first sync looks for merged and closed PRs.
+pub const FIRST_LOOKBACK: Duration = Duration::from_secs(14 * 86_400);
+/// Merged PRs whose deploys and tags are followed until their work is released.
+const FOLLOW_MERGED: Duration = Duration::from_secs(14 * 86_400);
+const FOLLOW_MAX: usize = 30;
+const LINKED_MAX: usize = 40;
+const TAGS_RECHECK: Duration = Duration::from_secs(10 * 60);
+
+/// The sync's own record, shown on every panel that shows synced data.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncHealth {
+    pub attempt_at: Option<Ts>,
+    /// The last sync whose PR read succeeded: the age every GitHub panel shows.
+    pub ok_at: Option<Ts>,
+    pub full_at: Option<Ts>,
+    /// The last failure, kept until a later sync succeeds.
+    pub error: Option<String>,
+    pub error_at: Option<Ts>,
+    /// Parts of the last sync that failed while the rest succeeded (a repo, the lineage call, a clone).
+    pub warnings: Vec<String>,
+}
+
+impl SyncHealth {
+    pub fn read(r: &dyn Reader) -> Result<SyncHealth> {
+        Ok(r.meta(HEALTH_KEY)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+    }
+
+    pub fn failing(&self) -> bool {
+        self.error_at.is_some_and(|e| self.ok_at.is_none_or(|ok| e > ok))
+    }
+
+    /// A warning with its cause and fix once the last success is `stale_after` old: a failing call says why, a
+    /// serve that stopped trying (not running, or stuck) says so. None before the first success.
+    pub fn stalled(&self, now: Ts, stale_after: Duration) -> Option<String> {
+        let age = now.secs_since(self.ok_at?);
+        if age < stale_after.as_secs() as i64 {
+            return None;
+        }
+        let tried = self.attempt_at.map(|t| now.secs_since(t));
+        let (cause, fix) = match &self.error {
+            Some(e) if self.failing() && e.contains("sign-in") => {
+                ("gh is not signed in to GitHub".to_string(), "`gh auth status`, then `gh auth login`".to_string())
+            }
+            Some(e) if self.failing() && e.contains("no answer within") => (
+                "a gh call hung and was stopped at its deadline".to_string(),
+                "check the network, then `loom sync gh`".to_string(),
+            ),
+            Some(e) if self.failing() => (clip(e, 160), "`loom sync gh` to retry now".to_string()),
+            _ if tried.is_none_or(|t| t >= stale_after.as_secs() as i64) => (
+                format!(
+                    "loom serve has not tried to sync for {} (not running, or stuck)",
+                    tried.map_or("ever".to_string(), minutes)
+                ),
+                "`loom ui` starts it; `loom sync gh` syncs once now".to_string(),
+            ),
+            _ => ("the last syncs read no PRs".to_string(), "`loom sync gh` to see the error".to_string()),
+        };
+        Some(format!(
+            "GitHub sync stalled: the last success was {} ago, so PR heads, CI and reviews may be stale. Cause: {cause}. \
+             Fix: {fix}.",
+            minutes(age)
+        ))
+    }
+}
+
+/// `SyncHealth::stalled` against the `sync.stale_after` setting in force.
+pub fn stale_warning(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Option<String>> {
+    let after = ops::settings::duration(r, cfg, STALE_KEY)?;
+    Ok(SyncHealth::read(r)?.stalled(now, after))
+}
+
+pub const STALE_KEY: &str = "sync.stale_after";
+
+fn clip(s: &str, n: usize) -> String {
+    let one = s.lines().next().unwrap_or(s).trim();
+    if one.chars().count() > n { format!("{}…", one.chars().take(n).collect::<String>()) } else { one.to_string() }
+}
+
+fn minutes(secs: i64) -> String {
+    match secs.max(0) / 60 {
+        m @ 0..60 => format!("{m}m"),
+        m => format!("{}h{:02}m", m / 60, m % 60),
+    }
+}
+
+/// What one sync asks for.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub full: bool,
+    pub prs_query: String,
+    pub lineage: lineage::Ask,
+    pub lineage_query: Option<String>,
+    /// (owner/name, sha, clone dir) whose containing tags are read.
+    pub tags: Vec<(String, String, PathBuf)>,
+    /// One thread call per repo with linked issues or PRs whose activity is new.
+    pub threads: Vec<thread::RepoAsk>,
+    /// Per repo with a clone, the merges that still need a passing QA deploy (`undeployed_merges`): a passing
+    /// deploy of a later commit that contains one deploys it too.
+    pub undeployed: Vec<Undeployed>,
+    /// Which runs deploy QA, for `contained`.
+    pub deploy: crate::config::DeployConfig,
+    /// The deadline of each `gh` call.
+    pub gh_timeout: Duration,
+}
+
+#[derive(Clone, Debug)]
+pub struct Undeployed {
+    pub repo: String,
+    /// The `[gh.repos]` key.
+    pub key: Option<String>,
+    pub dir: PathBuf,
+    pub merges: Vec<Merge>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Merge {
+    pub sha: String,
+    pub base: Option<String>,
+}
+
+pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
+    let health = SyncHealth::read(r)?;
+    let full_every = cfg.sync_full_every()?;
+    let full = health.full_at.is_none_or(|t| now.secs_since(t) >= full_every.as_secs() as i64);
+    let since = sync::last_synced(r)?.map(|t| t.minus(OVERLAP)).unwrap_or_else(|| now.minus(FIRST_LOOKBACK));
+    let prs_query = client::repos_query(&cfg.gh, since)?;
+
+    let people = cfg.people().iter().filter_map(|p| p.gh_login.clone()).collect();
+    let mut linked: Vec<String> = r.issue_links(None)?.into_iter().map(|l| l.reference).collect();
+    let open = r.works(&WorkQuery {
+        states: vec![WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview],
+        ..Default::default()
+    })?;
+    linked.extend(open.iter().filter(|w| w.ext_source == Some(ExtSource::Github)).filter_map(|w| w.ext_ref.clone()));
+    linked.sort();
+    linked.dedup();
+    linked.truncate(LINKED_MAX);
+
+    let clone_of = |name: &str| cfg.gh.clone_dir(name).ok().filter(|d| d.join(".git").exists());
+    let mut commits = Vec::new();
+    let mut tags = Vec::new();
+    for p in followed(r, now)? {
+        let Some(sha) = p.merge_sha.clone() else { continue };
+        let done = r.deploys(&p.repo, &sha)?;
+        if full || done.is_empty() || done.iter().any(|d| d.status != "completed") {
+            commits.push((p.repo.clone(), sha.clone()));
+        }
+        let stale =
+            r.commit_tags(&p.repo, &sha)?.is_none_or(|t| now.secs_since(t.checked_at) >= TAGS_RECHECK.as_secs() as i64);
+        if stale && let Some(dir) = clone_of(p.repo.rsplit('/').next().unwrap_or(&p.repo)) {
+            tags.push((p.repo.clone(), sha, dir));
+        }
+    }
+    // Every sync re-reads the runs of each undeployed merge and of its base branch since it merged, so a run
+    // that an older loom (or config) didn't count is counted now.
+    let mut undeployed: Vec<Undeployed> = Vec::new();
+    let mut branches: Vec<lineage::BranchAsk> = Vec::new();
+    for p in undeployed_merges(r, cfg, now)? {
+        let (Some(sha), Some(merged_at)) = (p.merge_sha.clone(), p.merged_at) else { continue };
+        if !commits.iter().any(|(repo, s)| *repo == p.repo && *s == sha) {
+            commits.push((p.repo.clone(), sha.clone()));
+        }
+        let name = p.repo.rsplit('/').next().unwrap_or(&p.repo);
+        let Some(dir) = clone_of(name) else { continue };
+        if let Some(base) = &p.base {
+            match branches.iter_mut().find(|b| b.repo == p.repo && b.branch == *base) {
+                Some(b) => b.since = b.since.min(merged_at),
+                None => {
+                    branches.push(lineage::BranchAsk { repo: p.repo.clone(), branch: base.clone(), since: merged_at })
+                }
+            }
+        }
+        let merge = Merge { sha, base: p.base.clone() };
+        match undeployed.iter_mut().find(|u| u.repo == p.repo) {
+            Some(u) => u.merges.push(merge),
+            None => undeployed.push(Undeployed {
+                repo: p.repo.clone(),
+                key: cfg.gh.resolve(name).map(|(k, _)| k),
+                dir,
+                merges: vec![merge],
+            }),
+        }
+    }
+    // The branches PRs merge into, for the commits pushed to them directly (the feed); since the last sync.
+    let pushed_since = health.ok_at.map(|t| t.minus(OVERLAP)).unwrap_or_else(|| now.minus(OVERLAP));
+    for p in r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })? {
+        let (Some(base), Some(merged)) = (p.base.clone(), p.merged_at) else { continue };
+        if now.secs_since(merged) > FOLLOW_MERGED.as_secs() as i64 {
+            continue;
+        }
+        if !branches.iter().any(|b| b.repo == p.repo && b.branch == base) {
+            branches.push(lineage::BranchAsk { repo: p.repo.clone(), branch: base, since: pushed_since });
+        }
+    }
+    let since = if full { None } else { health.ok_at.map(|t| t.minus(OVERLAP)) };
+    let jobs = cfg.deploy.jobs();
+    let lineage = lineage::Ask { people, since, linked, commits, all_issues: true, branches, jobs };
+    let lineage_query = lineage::query(&cfg.gh, &lineage)?;
+    let threads = thread_asks(r, now, full)?;
+    let gh_timeout = cmd::timeout(r, cfg);
+    Ok(Plan {
+        full,
+        prs_query,
+        lineage,
+        lineage_query,
+        tags,
+        threads,
+        undeployed,
+        deploy: cfg.deploy.clone(),
+        gh_timeout,
+    })
+}
+
+/// Of the newest `FOLLOW_MAX` merged PRs on work in the last `FOLLOW_MERGED`, released or not, those that must
+/// reach QA and have no passing qa_deploy for their merge commit yet.
+fn undeployed_merges(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Vec<Pr>> {
+    let after = now.minus(FOLLOW_MERGED);
+    let mut prs: Vec<Pr> = r
+        .prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })?
+        .into_iter()
+        .filter(|p| p.work_id.is_some() && p.merged_at.is_some_and(|m| m >= after))
+        .collect();
+    prs.sort_by_key(|p| std::cmp::Reverse(p.merged_at));
+    let mut out = Vec::new();
+    // The newest that still miss a deploy, not the newest of all: an item linked late to an older merge is
+    // followed too (CER-170).
+    for p in prs {
+        if out.len() >= FOLLOW_MAX {
+            break;
+        }
+        let Some(sha) = &p.merge_sha else { continue };
+        if !ops::evidence::needs_qa_deploy(cfg, &p) {
+            continue;
+        }
+        let mut missing = false;
+        for work in p.work_id.iter().chain(&p.also_work) {
+            missing |= !ops::evidence::has_qa_deploy(&r.evidence(work)?, sha);
+        }
+        if missing {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+type Dated = Vec<(Option<Ts>, thread::Item)>;
+
+/// Closed and merged PRs keep their thread followed this long after their last activity.
+const THREAD_FOLLOW: Duration = Duration::from_secs(30 * 86_400);
+
+/// The issues linked to work and the PRs on work whose GitHub activity is newer than the last thread sync, or
+/// whose thread was never read (all of them on a full sync), grouped by repo, newest first, at most `thread::ITEMS_PER_REPO` each.
+fn thread_asks(r: &dyn Reader, now: Ts, full: bool) -> Result<Vec<thread::RepoAsk>> {
+    let since: Option<Ts> = if full {
+        None
+    } else {
+        r.meta(thread::SYNCED_KEY)?.and_then(|v| v.parse().ok()).map(|t: Ts| t.minus(OVERLAP))
+    };
+    let seen: std::collections::BTreeSet<String> = r.thread_parents()?.into_iter().collect();
+    let fresh = |parent: &str, at: Option<Ts>| match (since, at) {
+        (Some(s), Some(at)) => at >= s || !seen.contains(parent),
+        _ => true,
+    };
+    let mut repos: std::collections::BTreeMap<String, (Dated, Dated)> = Default::default();
+
+    let mut issues: Vec<(String, String)> =
+        r.issue_links(None)?.into_iter().map(|l| (l.reference, l.work_id)).collect();
+    for i in r.issues(&Default::default())? {
+        if let Some(w) = i.work_id {
+            issues.push((i.reference, w));
+        }
+    }
+    let open = r.works(&WorkQuery {
+        states: vec![WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview],
+        ..Default::default()
+    })?;
+    issues.extend(
+        open.into_iter()
+            .filter(|w| w.ext_source == Some(ExtSource::Github))
+            .filter_map(|w| w.ext_ref.map(|e| (e, w.id))),
+    );
+    issues.sort();
+    issues.dedup_by(|a, b| a.0 == b.0);
+    for (reference, work_id) in issues {
+        let Some((repo, n)) = reference.split_once('#') else { continue };
+        let Ok(number) = n.parse::<i64>() else { continue };
+        let at = r.issue(&reference)?.map(|i| i.updated_at);
+        if fresh(&reference, at) {
+            let item = thread::Item { number, work_id, parent: reference.clone() };
+            repos.entry(repo.to_string()).or_default().0.push((at, item));
+        }
+    }
+
+    let cutoff = now.minus(THREAD_FOLLOW);
+    for p in r.prs(&PrQuery::default())? {
+        let Some(work_id) = p.work_id.clone() else { continue };
+        let at = p.detail.updated_at.or(p.merged_at).or(p.opened_at);
+        let active = matches!(p.state, PrState::Open | PrState::Draft) || at.is_none_or(|t| t >= cutoff);
+        if active && fresh(&p.url, p.detail.updated_at) {
+            let item = thread::Item { number: p.number, work_id, parent: p.url.clone() };
+            repos.entry(p.repo.clone()).or_default().1.push((at, item));
+        }
+    }
+
+    let newest = |v: &mut Dated| {
+        v.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        v.drain(..).map(|(_, i)| i).collect::<Vec<_>>()
+    };
+    let mut out = Vec::new();
+    for (repo, (mut issues, mut prs)) in repos {
+        let Some((owner, name)) = repo.split_once('/') else { continue };
+        let mut prs = newest(&mut prs);
+        prs.truncate(thread::ITEMS_PER_REPO);
+        let mut issues = newest(&mut issues);
+        issues.truncate(thread::ITEMS_PER_REPO - prs.len().min(thread::ITEMS_PER_REPO / 2));
+        let ask = thread::RepoAsk { owner: owner.into(), name: name.into(), issues, prs };
+        if thread::query(&ask).is_some() {
+            out.push(ask);
+        }
+    }
+    Ok(out)
+}
+
+/// Merged PRs on work items not yet released, newest first.
+fn followed(r: &dyn Reader, now: Ts) -> Result<Vec<Pr>> {
+    let after = now.minus(FOLLOW_MERGED);
+    let mut prs: Vec<Pr> = r
+        .prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })?
+        .into_iter()
+        .filter(|p| p.work_id.is_some() && p.merged_at.is_some_and(|m| m >= after))
+        .collect();
+    let mut keep = Vec::new();
+    for p in prs.drain(..) {
+        let released = match &p.work_id {
+            Some(w) => r.work(w)?.is_some_and(|w| w.released_in.is_some()),
+            None => true,
+        };
+        if !released {
+            keep.push(p);
+        }
+    }
+    keep.sort_by_key(|p| std::cmp::Reverse(p.merged_at));
+    keep.truncate(FOLLOW_MAX);
+    Ok(keep)
+}
+
+/// What GitHub and the clones answered. Errors are kept as text: they are recorded, not raised.
+pub struct Fetched {
+    pub at: Ts,
+    pub prs: std::result::Result<super::node::Response, String>,
+    pub lineage: Option<std::result::Result<lineage::Response, String>>,
+    pub tags: Vec<(String, String, std::result::Result<Vec<String>, String>)>,
+    pub threads: Vec<(thread::RepoAsk, std::result::Result<thread::Response, String>)>,
+    /// (owner/name, sha with a passing run, the plan's undeployed merges it contains).
+    pub contained: Vec<(String, String, std::result::Result<Vec<String>, String>)>,
+}
+
+pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
+    let t = plan.gh_timeout;
+    let prs = client::run(&plan.prs_query, t).map_err(|e| e.message);
+    let lineage = plan.lineage_query.as_deref().map(|q| lineage::run(q, t).map_err(|e| e.message));
+    let tags = plan
+        .tags
+        .iter()
+        .map(|(repo, sha, dir)| (repo.clone(), sha.clone(), lineage::tags_containing(dir, sha).map_err(|e| e.message)))
+        .collect();
+    let threads = plan
+        .threads
+        .iter()
+        .filter_map(|a| thread::query(a).map(|q| (a.clone(), thread::run(&q, t).map_err(|e| e.message))))
+        .collect();
+    let contained = match &lineage {
+        Some(Ok(resp)) => contained(plan, resp, at),
+        _ => Vec::new(),
+    };
+    Fetched { at, prs, lineage, tags, threads, contained }
+}
+
+/// For each commit read (merge commits, then branch commits newest first) with a passing run that deploys QA for
+/// one of its repo's undeployed merges, which of those merges it contains. A merge found in one commit isn't
+/// looked for in the next.
+pub fn contained(
+    plan: &Plan,
+    resp: &lineage::Response,
+    at: Ts,
+) -> Vec<(String, String, std::result::Result<Vec<String>, String>)> {
+    let rows = lineage::parse(resp, &plan.lineage, at);
+    let mut left: Vec<(&Undeployed, Vec<&Merge>)> =
+        plan.undeployed.iter().map(|u| (u, u.merges.iter().collect())).collect();
+    let mut out = Vec::new();
+    for ((repo, sha), runs) in rows.deploys.iter().chain(&rows.heads) {
+        let Some((u, merges)) = left.iter_mut().find(|(u, _)| u.repo == *repo) else { continue };
+        let deploys = |m: &Merge| {
+            runs.iter().any(|d| {
+                d.passed()
+                    && plan.deploy.deploys_qa_for(u.key.as_deref(), &d.workflow, d.branch.as_deref(), m.base.as_deref())
+            })
+        };
+        let asked: Vec<&str> = merges.iter().filter(|m| m.sha != *sha && deploys(m)).map(|m| m.sha.as_str()).collect();
+        if asked.is_empty() {
+            continue;
+        }
+        let found = lineage::merges_contained(&u.dir, sha, &asked).map_err(|e| e.message);
+        if let Ok(found) = &found {
+            merges.retain(|m| !found.contains(&m.sha));
+        }
+        out.push((repo.clone(), sha.clone(), found));
+    }
+    out
+}
+
+/// `sync gh --json` for a whole sync.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SyncAll {
+    /// None when the PR read failed (see `health.error`).
+    pub prs: Option<SyncReport>,
+    pub full: bool,
+    pub issues: u32,
+    pub deploys: u32,
+    pub tags: u32,
+    /// GitHub comments, reviews and commits this sync stored.
+    #[serde(default)]
+    pub thread: u32,
+    /// qa_deploy evidence this sync recorded, by evidence id.
+    pub qa_deploys: Vec<String>,
+    pub health: SyncHealth,
+}
+
+pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<SyncAll> {
+    let mut health = SyncHealth::read(&*tx)?;
+    let was_failing = health.failing();
+    health.attempt_at = Some(caller.now);
+    health.warnings.clear();
+    let mut out = SyncAll {
+        prs: None,
+        full: plan.full,
+        issues: 0,
+        deploys: 0,
+        tags: 0,
+        thread: 0,
+        qa_deploys: Vec::new(),
+        health: SyncHealth::default(),
+    };
+
+    ops::people::reconcile(tx, caller.cfg)?;
+    match &f.prs {
+        Ok(resp) => {
+            let report = sync::apply(tx, caller, resp, f.at, None)?;
+            health.warnings.extend(report.errors.iter().map(|e| format!("GitHub: {e}")));
+            out.prs = Some(report);
+        }
+        Err(e) => {
+            health.error = Some(e.clone());
+            health.error_at = Some(caller.now);
+        }
+    }
+    let ctx = sync_ctx(tx, caller)?;
+    match &f.lineage {
+        Some(Ok(resp)) => {
+            health.warnings.extend(resp.errors.iter().map(|e| format!("GitHub lineage: {}", e.message)));
+            let rows = lineage::parse(resp, &plan.lineage, f.at);
+            for mut issue in rows.issues {
+                issue.work_id = issue_work(&*tx, &issue)?;
+                tx.upsert_issue(&issue)?;
+                out.issues += 1;
+            }
+            let contained = |repo: &str, sha: &str| {
+                f.contained
+                    .iter()
+                    .find(|(r, s, _)| r == repo && s == sha)
+                    .and_then(|(_, _, found)| found.as_ref().ok())
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+            };
+            for ((repo, sha), runs) in rows.deploys {
+                for d in runs {
+                    let finished = d.status == "completed";
+                    let failed_before = ops::flake::failed_run(&*tx, &d)?;
+                    tx.upsert_deploy(&d)?;
+                    out.deploys += 1;
+                    if let Some(failed) = failed_before.filter(|_| d.passed()) {
+                        ops::flake::rerun_passed(tx, &ctx, &d, &failed)?;
+                    }
+                    if finished {
+                        out.qa_deploys.extend(record_deploy(tx, &ctx, &repo, &sha, &d)?);
+                        out.qa_deploys.extend(record_contained(tx, &ctx, &repo, &sha, &d, contained(&repo, &sha))?);
+                    }
+                }
+            }
+            for c in &rows.direct {
+                ops::emit(tx, &ctx, direct_commit(&ctx, c))?;
+            }
+            // Branch commits only credit the merges they contain; their runs aren't stored or announced.
+            for ((repo, sha), runs) in rows.heads {
+                for d in runs.iter().filter(|d| d.passed()) {
+                    out.qa_deploys.extend(record_contained(tx, &ctx, &repo, &sha, d, contained(&repo, &sha))?);
+                }
+            }
+        }
+        Some(Err(e)) => health.warnings.push(format!("GitHub lineage: {e}")),
+        None => {}
+    }
+    for (repo, sha, found) in &f.contained {
+        if let Err(e) = found {
+            health.warnings.push(format!("merges in {repo}@{}: {e}", &sha[..sha.len().min(7)]));
+        }
+    }
+    for (repo, sha, tags) in f.tags {
+        match tags {
+            Ok(tags) => {
+                tx.put_commit_tags(&CommitTags { repo, sha, tags, checked_at: caller.now })?;
+                out.tags += 1;
+            }
+            Err(e) => health.warnings.push(format!("tags of {repo}@{}: {e}", &sha[..sha.len().min(7)])),
+        }
+    }
+    let mut threads_ok = true;
+    for (ask, resp) in &f.threads {
+        let repo = format!("{}/{}", ask.owner, ask.name);
+        match resp {
+            Ok(resp) => {
+                health.warnings.extend(resp.errors.iter().map(|e| format!("GitHub thread of {repo}: {}", e.message)));
+                for row in thread::parse(resp, ask, f.at) {
+                    tx.upsert_thread(&row)?;
+                    out.thread += 1;
+                }
+            }
+            Err(e) => {
+                threads_ok = false;
+                health.warnings.push(format!("GitHub thread of {repo}: {e}"));
+            }
+        }
+    }
+    if threads_ok && !f.threads.is_empty() {
+        tx.set_meta(thread::SYNCED_KEY, &f.at.to_string())?;
+    }
+    if out.prs.is_some() {
+        ops::overlap::warn(tx, &ctx)?;
+        health.ok_at = Some(caller.now);
+        if plan.full {
+            health.full_at = Some(caller.now);
+        }
+        if was_failing {
+            ops::emit(tx, &ctx, ctx.event(ty::SYNC_RECOVERED).data(json!({"error": health.error})))?;
+        }
+        health.error = None;
+    } else if !was_failing {
+        let ev = ctx.event(ty::SYNC_FAILED).outcome("fail").data(json!({"error": health.error}));
+        ops::emit(tx, &ctx, ev)?;
+    }
+    tx.set_meta(HEALTH_KEY, &serde_json::to_string(&health)?)?;
+    out.health = health;
+    Ok(out)
+}
+
+/// A commit pushed straight to a base branch, as the feed reads commits (`commit.seen`, no PR).
+fn direct_commit(ctx: &Ctx, c: &lineage::DirectCommit) -> crate::domain::event::NewEvent {
+    let person = c.login.as_deref().and_then(|l| ops::people::by_login(ctx.cfg, l)).map(|p| p.id.clone());
+    ctx.event(ty::COMMIT_SEEN)
+        .subject(format!("{}@{}", c.repo, c.sha))
+        .data(json!({"repo": c.repo, "sha": c.sha, "branch": c.branch, "pr": null, "number": null,
+                     "message": c.message, "login": c.login, "name": c.name, "person": person, "at": c.at}))
+        .dedupe(format!("{}:{}:{}", ty::COMMIT_SEEN, c.repo, c.sha))
+}
+
+/// A sync that failed before it could fetch (a bad config, the database): recorded like a failed fetch.
+pub fn record_failure(tx: &mut dyn Tx, caller: &Ctx, error: &str) -> Result<SyncHealth> {
+    let mut health = SyncHealth::read(&*tx)?;
+    let was_failing = health.failing();
+    health.attempt_at = Some(caller.now);
+    health.error = Some(error.to_string());
+    health.error_at = Some(caller.now);
+    if !was_failing {
+        let ctx = sync_ctx(tx, caller)?;
+        ops::emit(tx, &ctx, ctx.event(ty::SYNC_FAILED).outcome("fail").data(json!({"error": error})))?;
+    }
+    tx.set_meta(HEALTH_KEY, &serde_json::to_string(&health)?)?;
+    Ok(health)
+}
+
+fn sync_ctx<'a>(tx: &dyn Tx, caller: &Ctx<'a>) -> Result<Ctx<'a>> {
+    Ok(Ctx {
+        cfg: caller.cfg,
+        now: caller.now,
+        actor: ops::actor_for(tx, sync::ACTOR)?,
+        session_id: None,
+        run_id: None,
+        source: Source::Sync,
+        grant: None,
+        on_behalf_of: None,
+    })
+}
+
+/// An issue belongs to the work item that links it or imported it.
+fn issue_work(r: &dyn Reader, i: &GhIssue) -> Result<Option<String>> {
+    if let Some(l) = r.issue_links(None)?.into_iter().find(|l| l.reference == i.reference) {
+        return Ok(Some(l.work_id));
+    }
+    Ok(r.work_by_ext(ExtSource::Github, &i.reference)?.map(|w| w.id))
+}
+
+/// A finished run on a merge commit: one `deploy.finished` event, and for a passing QA workflow on the PR's base
+/// branch or a QA tag (`[deploy.qa_tags]`), `qa_deploy` evidence on its work item (once per run).
+fn record_deploy(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, sha: &str, d: &Deploy) -> Result<Option<String>> {
+    let pr = tx
+        .prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })?
+        .into_iter()
+        .find(|p| p.repo == repo && p.merge_sha.as_deref() == Some(sha));
+    let work = pr.as_ref().and_then(|p| p.work_id.clone());
+    let ev = ctx
+        .event(ty::DEPLOY_FINISHED)
+        .work(work.as_deref())
+        .subject(d.url.clone().unwrap_or_else(|| d.id.clone()))
+        .outcome(if d.passed() { "ok" } else { "fail" })
+        .data(json!({"repo": repo, "sha": sha, "workflow": d.workflow, "branch": d.branch,
+                     "conclusion": d.conclusion, "pr": pr.as_ref().map(|p| &p.url)}))
+        .dedupe(format!("{}:{}", ty::DEPLOY_FINISHED, d.id));
+    ops::emit(tx, ctx, ev)?;
+    let (Some(pr), Some(_)) = (pr, work) else { return Ok(None) };
+    let key = ctx.cfg.gh.resolve(repo.rsplit('/').next().unwrap_or(repo)).map(|(k, _)| k);
+    let qa = ctx.cfg.deploy.deploys_qa_for(key.as_deref(), &d.workflow, d.branch.as_deref(), pr.base.as_deref());
+    if !d.passed() || !qa {
+        return Ok(None);
+    }
+    let body = format!(
+        "`{}` passed on `{}` ({} after {}).",
+        d.workflow,
+        &sha[..sha.len().min(10)],
+        d.branch.as_deref().unwrap_or("-"),
+        pr.url
+    );
+    let mut first = None;
+    for work in pr.work_id.iter().chain(&pr.also_work) {
+        let id = add_qa_deploy(tx, ctx, work, sha, d, body.clone())?;
+        first = first.or(id);
+    }
+    Ok(first)
+}
+
+/// A passing QA deploy at `sha` also deploys the earlier merges it contains: `qa_deploy` on the work item of each
+/// such PR it deploys QA for (on the PR's base branch or a QA tag) that has none for its merge commit yet.
+fn record_contained(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    repo: &str,
+    sha: &str,
+    d: &Deploy,
+    merges: &[String],
+) -> Result<Vec<String>> {
+    let key = ctx.cfg.gh.resolve(repo.rsplit('/').next().unwrap_or(repo)).map(|(k, _)| k);
+    if merges.is_empty() || !d.passed() || !ctx.cfg.deploy.is_qa_deploy(key.as_deref(), &d.workflow) {
+        return Ok(Vec::new());
+    }
+    let prs: Vec<Pr> = tx
+        .prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })?
+        .into_iter()
+        .filter(|p| p.repo == repo)
+        .collect();
+    let ran_on = d.branch.as_deref().unwrap_or("-");
+    let head = match prs.iter().find(|p| p.merge_sha.as_deref() == Some(sha)) {
+        Some(p) => format!("{ran_on} after {}", p.url),
+        None => ran_on.to_string(),
+    };
+    let mut out = Vec::new();
+    for p in &prs {
+        let Some(merge) = &p.merge_sha else { continue };
+        let qa = ctx.cfg.deploy.deploys_qa_for(key.as_deref(), &d.workflow, d.branch.as_deref(), p.base.as_deref());
+        if !merges.contains(merge) || !qa {
+            continue;
+        }
+        for work in p.work_id.iter().chain(&p.also_work) {
+            if ops::evidence::has_qa_deploy(&tx.evidence(work)?, merge) {
+                continue;
+            }
+            let body = format!(
+                "`{}` passed on `{}` ({head}), which contains `{}` from {}.",
+                d.workflow,
+                &sha[..sha.len().min(10)],
+                &merge[..merge.len().min(10)],
+                p.url
+            );
+            out.extend(add_qa_deploy(tx, ctx, work, merge, d, body)?);
+        }
+    }
+    Ok(out)
+}
+
+/// Once per run and revision on the item.
+fn add_qa_deploy(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    work: &str,
+    revision: &str,
+    d: &Deploy,
+    body_md: String,
+) -> Result<Option<String>> {
+    let reference = d.url.clone().unwrap_or_else(|| d.id.clone());
+    let seen = tx.evidence(work)?.iter().any(|e| {
+        e.kind == EvidenceKind::QaDeploy
+            && e.reference.as_deref() == Some(&reference)
+            && e.revision.as_deref() == Some(revision)
+    });
+    if seen {
+        return Ok(None);
+    }
+    let input = EvidenceAdd {
+        work_id: work.to_string(),
+        kind: EvidenceKind::QaDeploy,
+        proof_n: None,
+        revision: Some(revision.to_string()),
+        reference: Some(reference),
+        body_md,
+        ok: true,
+        flags: vec![],
+    };
+    Ok(Some(ops::evidence::add(tx, ctx, &input)?.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_sync_says_its_cause_and_fix() {
+        let now: Ts = "2026-11-07T12:00:00Z".parse().unwrap();
+        let ago = |mins: u64| Some(now.minus(Duration::from_secs(mins * 60)));
+        let fifteen = Duration::from_secs(900);
+        let ok = |mins: u64| SyncHealth { ok_at: ago(mins), attempt_at: ago(mins), ..Default::default() };
+        assert_eq!(SyncHealth::default().stalled(now, fifteen), None, "never synced");
+        assert_eq!(ok(14).stalled(now, fifteen), None, "under the setting");
+        let w = ok(135).stalled(now, fifteen).unwrap();
+        assert!(
+            w.contains("2h15m ago") && w.contains("has not tried to sync for 2h15m") && w.contains("`loom ui`"),
+            "{w}"
+        );
+        let failing = |e: &str| SyncHealth { error: Some(e.into()), error_at: ago(1), attempt_at: ago(1), ..ok(40) };
+        let hung = failing(&cmd::Failure::Timeout(Duration::from_secs(60)).text("gh api graphql"));
+        assert!(hung.stalled(now, fifteen).unwrap().contains("hung and was stopped"));
+        let auth = failing(&cmd::Failure::Auth("HTTP 401".into()).text("gh api graphql"));
+        assert!(auth.stalled(now, fifteen).unwrap().contains("`gh auth login`"));
+        assert!(failing("gh: HTTP 502").stalled(now, fifteen).unwrap().contains("Cause: gh: HTTP 502"));
+        assert_eq!(ok(40).stalled(now, Duration::from_secs(3600)), None, "the setting moves the threshold");
+    }
+
+    #[test]
+    fn failing_means_the_last_error_is_newer_than_the_last_success() {
+        let t = |s: &str| Some(s.parse::<Ts>().unwrap());
+        let mut h = SyncHealth { ok_at: t("2026-11-04T10:00:00Z"), ..Default::default() };
+        assert!(!h.failing());
+        h.error_at = t("2026-11-04T10:02:00Z");
+        assert!(h.failing());
+        h.ok_at = t("2026-11-04T10:04:00Z");
+        assert!(!h.failing());
+        assert!(SyncHealth { error_at: t("2026-11-04T10:00:00Z"), ..Default::default() }.failing());
+    }
+}

@@ -1,0 +1,16 @@
+[
+  {
+    "id": "v-review",
+    "name": "In review, app",
+    "filters": { "repo": "acme-app", "state": "in_review" },
+    "group": "repo",
+    "layout": "board"
+  },
+  {
+    "id": "v-mine",
+    "name": "My urgent work",
+    "filters": { "person": "owner", "priority": "urgent" },
+    "group": "priority",
+    "layout": "list"
+  }
+]

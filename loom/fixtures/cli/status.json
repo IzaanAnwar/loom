@@ -1,0 +1,16 @@
+{
+  "at": "2026-11-03T12:00:00.000Z",
+  "builders_live": 2,
+  "builders_limit": 3,
+  "queued": 1,
+  "decisions_open": 3,
+  "gates_open": 1,
+  "gates_waiting": 2,
+  "runs_lost": 1,
+  "runs_interrupted": 0,
+  "review_owner": 4,
+  "model_weekly_pct": 72.5,
+  "full_access": null,
+  "sync_stalled": "GitHub sync stalled: the last success was 2h10m ago and loom serve syncs every 2m, so PR heads, CI and reviews may be stale. Run `loom sync gh` now, and check that `loom serve` runs (a Keychain prompt can block it).",
+  "line": "builders 2/3 · queued 1 · needs you 3 · gates 1 · waiting on review 2 · lost 1 · 7d 72% · GitHub sync stalled"
+}

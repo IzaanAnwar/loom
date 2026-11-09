@@ -1,0 +1,403 @@
+//! WI-3: `loom serve` and the web board.
+
+mod api;
+mod assets;
+mod auth;
+mod background;
+mod embed;
+mod login;
+pub mod machine;
+mod markdown;
+mod owner;
+mod reexec;
+mod search;
+mod stream;
+mod token;
+mod worker;
+
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::{HeaderValue, header};
+use axum::middleware;
+use axum::response::Response;
+use axum::routing::{any, get, post};
+use clap::Args;
+use serde_json::json;
+
+use crate::cli::app::{App, Out};
+use crate::domain::model::Source;
+use crate::domain::ops;
+use crate::error::{Error, Result};
+use crate::store::Store;
+
+pub const DEFAULT_PORT: u16 = 7878;
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
+const SWEEPER: &str = "service:loom";
+
+#[derive(Debug, Args)]
+pub struct ServeArgs {
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    pub port: u16,
+    /// Listen on a non-loopback address (the token is still required).
+    #[arg(long)]
+    pub bind: Option<String>,
+    /// Don't sync GitHub in the background (tests; `loom sync gh` still works).
+    #[arg(long)]
+    pub no_sync: bool,
+    /// The board says it shows demo data (`pnpm demo` starts it so), and links out to GitHub nowhere.
+    #[arg(long)]
+    pub demo: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct UiArgs {
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    pub port: u16,
+    /// Print the one-time sign-in link instead of opening a browser.
+    #[arg(long)]
+    pub print_url: bool,
+}
+
+/// Set on every response, so `loom ui` sends the token only to a loom server.
+const MARKER: (&str, &str) = ("x-loom", "1");
+
+#[derive(Clone)]
+pub struct Shared {
+    db: worker::DbHandle,
+    hub: stream::Hub,
+    auth: Arc<auth::Auth>,
+    demo: bool,
+    search: search::SearchHandle,
+    /// v3: slow reads (the train, an item's proof matrix) kept until a fact they read changes.
+    facts: Arc<api::FactCache>,
+}
+
+/// 127.0.0.1 unless `--bind` names another address.
+pub fn listen_addr(args: &ServeArgs) -> Result<SocketAddr> {
+    let ip = match &args.bind {
+        None => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        Some(b) => b.parse().map_err(|_| Error::usage(format!("--bind takes an IP address, not {b:?}")))?,
+    };
+    Ok(SocketAddr::new(ip, args.port))
+}
+
+fn log_path(app: &App) -> PathBuf {
+    app.db.path().parent().map(|d| d.join("serve.log")).unwrap_or_else(|| PathBuf::from("serve.log"))
+}
+
+/// The same signals that make a CLI caller an agent: an agent starts the board only under full access, never
+/// in the way `agent_refusal` names, and that use is recorded.
+fn owner_or_granted(app: &mut App, what: &str, agent_refusal: Option<&str>) -> Result<()> {
+    let agent = app.caller.has_env_signal()
+        || (app.caller.check_ancestors && crate::cli::ancestry::agent_ancestor(&app.cfg.agent.ancestors));
+    if !agent {
+        return Ok(());
+    }
+    app.write(Source::Cli, |tx, ctx| {
+        let owner = ctx.as_owner(&format!(
+            "`loom {what}` is the owner's; run it in your own terminal, not from an agent session"
+        ))?;
+        if let Some(refusal) = agent_refusal {
+            return Err(Error::refused(refusal));
+        }
+        ops::grant::used(tx, &owner, what)
+    })
+}
+
+pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
+    let addr = listen_addr(&args)?;
+    let wide = (!addr.ip().is_loopback())
+        .then_some("an agent's `loom serve` listens on 127.0.0.1 only, even under full access");
+    owner_or_granted(app, "serve", wide)?;
+    let listener =
+        std::net::TcpListener::bind(addr).map_err(|e| Error::refused(format!("cannot listen on {addr}: {e}")))?;
+    listener.set_nonblocking(true)?;
+    let local = listener.local_addr()?;
+    // A re-exec hands the token over (read before any thread starts: it clears its variable). Otherwise search
+    // starts first: the Keychain read can wait on a prompt (a new binary is a new signature), and the index must not.
+    let handed = token::inherited();
+    let search = search::start(app.db.path().to_path_buf(), app.cfg.clone(), !args.no_sync)?;
+    let token = match handed {
+        Some(t) => t,
+        None => token::load_or_create(app.db.path())?,
+    };
+
+    let (db, jobs) = worker::channel();
+    let state = Shared {
+        db,
+        hub: stream::start_poller()?,
+        auth: Arc::new(auth::Auth::new(token.clone(), local.port(), Some(addr.ip()))),
+        demo: args.demo,
+        search,
+        facts: Arc::default(),
+    };
+    let sweeper = state.db.clone();
+    let syncer = (!args.no_sync).then(|| state.db.clone());
+    let interval = app.cfg.sync_interval()?;
+    let router = router(state);
+    std::thread::Builder::new().name("loom-http".into()).spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
+        let result = rt.map_err(|e| e.to_string()).and_then(|rt| {
+            rt.block_on(async move {
+                tokio::spawn(sweep_lost_runs(sweeper));
+                if let Some(db) = syncer.filter(|_| !interval.is_zero()) {
+                    tokio::spawn(background::sync_github(db, interval));
+                }
+                let l = tokio::net::TcpListener::from_std(listener)?;
+                axum::serve(l, router).await
+            })
+            .map_err(|e| e.to_string())
+        });
+        if let Err(e) = result {
+            eprintln!("loom serve: {e}");
+            std::process::exit(1);
+        }
+    })?;
+
+    if !addr.ip().is_loopback() {
+        eprintln!("loom serve: listening on {local}, reachable beyond this machine; the token is still required");
+    }
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "loom serve: http://{local} (open the board with `loom ui`)");
+    let _ = out.flush();
+    drop(out);
+
+    reexec::watch(token)?;
+    worker::run_jobs(app, jobs);
+    Out::new(&json!({ "stopped": true }), "loom serve: stopped")
+}
+
+/// Marks silent runs lost while the board is open, so a crashed builder shows without a CLI call.
+async fn sweep_lost_runs(db: worker::DbHandle) {
+    let mut tick = tokio::time::interval(SWEEP_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        if let Err(e) = db.write_as(SWEEPER, Source::Sync, ops::run::sweep).await {
+            eprintln!("loom serve: lost-run sweep: {}", e.message);
+        }
+    }
+}
+
+fn router(state: Shared) -> Router {
+    Router::new()
+        .route("/api/board", get(api::board))
+        .route("/api/coord", get(api::coord))
+        .route("/api/work", post(api::create))
+        .route("/api/work/{id}", get(api::show).patch(api::edit))
+        .route("/api/work/{id}/move", post(api::move_work))
+        .route("/api/work/{id}/plan", post(api::plan_work))
+        .route("/api/work/{id}/handoff", get(api::get_handoff).put(api::put_handoff))
+        .route("/api/planned", get(api::planned))
+        .route("/api/roadmap", get(api::roadmap))
+        .route("/api/roadmap/seen", post(api::roadmap_seen))
+        .route("/api/work/{id}/decompose", post(api::decompose))
+        .route("/api/overview", get(api::overview))
+        .route("/api/today", get(api::today))
+        .route("/api/planned/issues", post(api::plan_issue))
+        .route("/api/planned/issues/park", post(api::park_issues))
+        .route("/api/sessions/{id}", get(api::session))
+        .route("/api/sessions/{id}/messages", post(api::message_session))
+        .route("/api/areas/release", post(api::release_area))
+        .route("/api/work/{id}/comments", post(api::comment))
+        .route("/api/comments/{id}", axum::routing::patch(api::edit_comment).delete(api::delete_comment))
+        .route("/api/directory", get(api::directory))
+        .route("/api/room", get(api::room))
+        .route("/api/room/messages", post(api::room_post))
+        .route("/api/room/messages/{id}", get(api::room_message))
+        .route("/api/room/channels", get(api::room_channels))
+        .route("/api/room/stream", get(api::room_stream))
+        .route("/api/room/read", post(api::room_read))
+        .route("/api/room/search", get(api::room_search))
+        .route("/api/room/threads", get(api::room_threads))
+        .route("/api/room/threads/{id}", get(api::room_thread))
+        .route("/api/room/digest", get(api::room_digest))
+        .route("/api/room/pins", get(api::pins).post(api::add_pin))
+        .route("/api/room/pins/{id}/remove", post(api::remove_pin))
+        .route("/api/artefacts", get(api::artefacts))
+        .route("/api/artefacts/{id}/file", get(api::artefact_file))
+        .route("/api/mistakes", get(api::mistakes))
+        .route("/api/learning", get(api::learning))
+        .route("/api/mistakes/{id}/notes", post(api::note_mistake))
+        .route("/api/views", get(api::views).put(api::put_views))
+        .route("/api/insights", get(api::insights))
+        .route("/api/events", get(api::events))
+        .route("/api/feed", get(api::feed))
+        .route("/api/progress", get(api::progress))
+        .route("/api/team", get(api::team))
+        .route("/api/stream", get(stream::sse))
+        .route("/api/decisions", get(api::decisions))
+        .route("/api/decisions/conflicts", get(api::conflicts))
+        .route("/api/decisions/{id}/answer", post(api::answer))
+        .route("/api/decisions/{id}/supersede", post(api::supersede))
+        .route("/api/train", get(api::train))
+        .route("/api/review", get(api::review))
+        .route("/api/settings", get(api::settings))
+        .route("/api/now", get(owner::now))
+        .route("/api/cards", get(owner::cards))
+        .route("/api/now/presence", post(owner::presence))
+        .route("/api/rules", get(owner::rules).post(owner::add_rule))
+        .route("/api/rules/{id}/confirm", post(owner::confirm_rule))
+        .route("/api/rules/{id}/retire", post(owner::retire_rule))
+        .route("/api/settings/runtime", get(owner::runtime_settings))
+        .route("/api/settings/runtime/{key}", post(owner::set_setting))
+        .route("/api/capacity", post(api::set_capacity))
+        .route("/api/review/{repo}", axum::routing::put(api::put_review))
+        .route("/api/decisions/{id}/done", post(api::done))
+        .route("/api/decisions/{id}/drop", post(api::drop))
+        .route("/api/agents", get(api::agents))
+        .route("/api/home", get(api::home))
+        .route("/api/sync", get(api::sync_health).post(api::sync_now))
+        .route("/api/work/{id}/prs/link", post(api::link_pr))
+        .route("/api/work/{id}/prs/dismiss", post(api::dismiss_pr))
+        .route("/api/work/{id}/issues", post(api::link_issue))
+        .route("/api/work/{id}/issues/unlink", post(api::unlink_issue))
+        .route("/api/claims/release", post(api::release_claim))
+        .route("/api/sessions/{id}/name", post(api::name_session))
+        .route("/api/runs/{id}", get(api::run))
+        .route("/api/decisions/{id}", get(api::decision))
+        .route("/api/decisions/{id}/task", get(api::task))
+        .route("/api/releases", get(api::releases))
+        .route("/api/capacity", get(api::capacity))
+        .route("/api/kpi", get(api::kpi))
+        .route("/api/status", get(api::status))
+        .route("/api/preview", post(api::preview))
+        .route("/api/search", get(api::search))
+        .route("/api/search/preview", get(api::search_preview))
+        .route("/api/search/recent", get(api::search_recent))
+        .route("/api/search/related", get(api::search_related))
+        .route("/api/search/log", post(api::search_log).delete(api::search_log_clear))
+        .route("/api/search/stats", get(api::search_stats))
+        .route("/api/search/mark", post(api::search_mark))
+        .route("/api/{*rest}", any(api::not_found))
+        .route("/login", get(auth::login))
+        .route("/login/probe", get(auth::probe))
+        .fallback(assets::serve)
+        .layer(middleware::from_fn_with_state(state.clone(), auth::guard))
+        .layer(middleware::map_response(security_headers))
+        .with_state(state)
+}
+
+async fn security_headers(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+             connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+        ),
+    );
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(MARKER.0, HeaderValue::from_static(MARKER.1));
+    res
+}
+
+/// Starts the server if needed and opens the board in the browser.
+pub fn ui(app: &mut App, args: UiArgs) -> Result<Out> {
+    let link = args.print_url.then_some(
+        "an agent can't take the sign-in link, even under full access: whoever signs in with it acts as the owner \
+         on the board, unattributed. Open the board with `loom ui`; agents act through `loom` commands",
+    );
+    owner_or_granted(app, "ui", link)?;
+    let port = args.port;
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let token = token::load_or_create(app.db.path())?;
+    let started = !listening(addr);
+    if !started && !proves_token(addr, &token) {
+        return Err(Error::refused(format!(
+            "port {port} is in use by something that can't prove it is this loom serve; stop it or pass --port"
+        )));
+    }
+    if started {
+        let log_path = log_path(app);
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.args(["serve", "--port", &port.to_string()]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        cmd.spawn()?;
+        if !(0..50).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            listening(addr) && proves_token(addr, &token)
+        }) {
+            return Err(Error::internal(format!("loom serve did not start; see {}", log_path.display())));
+        }
+    }
+    let now = app.clock.now();
+    let code = app.db.write(|tx| login::issue(tx, port, now))?;
+    let link = format!("http://{addr}/login?c={code}");
+    if args.print_url {
+        return Out::new(&json!({ "url": link, "started": started }), link);
+    }
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let status = Command::new(opener).arg(&link).status()?;
+    if !status.success() {
+        return Err(Error::internal(format!("{opener} failed; run `loom ui --print-url` and open the link yourself")));
+    }
+    let url = format!("http://{addr}/");
+    let text =
+        if started { format!("loom: started the server; board at {url}") } else { format!("loom: board at {url}") };
+    Out::new(&json!({ "url": url, "started": started }), text)
+}
+
+fn listening(addr: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+}
+
+/// Sends a fresh nonce to `/login/probe`; only a server holding the token answers with the right HMAC
+/// for this port. The `x-loom` marker alone is just a liveness hint (the Work panel uses it).
+fn proves_token(addr: SocketAddr, token: &str) -> bool {
+    let Ok(nonce) = token::random_hex(16) else { return false };
+    let probe = || -> std::io::Result<String> {
+        let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500))?;
+        s.set_read_timeout(Some(Duration::from_secs(2)))?;
+        write!(s, "GET /login/probe?n={nonce} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")?;
+        let mut head = Vec::new();
+        s.take(16 * 1024).read_to_end(&mut head)?;
+        Ok(String::from_utf8_lossy(&head).into_owned())
+    };
+    let want = login::proof(token, &nonce, &addr.to_string());
+    probe().is_ok_and(|reply| {
+        let head = reply.split("\r\n\r\n").next().unwrap_or_default();
+        head.lines().skip(1).any(|l| {
+            l.split_once(':')
+                .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("x-loom-proof") && auth::same(v.trim(), &want))
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_and_ui_default_to_port_7878() {
+        use clap::Parser;
+        let port = |args: &[&str]| match crate::cli::Cli::try_parse_from(args).unwrap().cmd {
+            crate::cli::Command::Serve(a) => a.port,
+            crate::cli::Command::Ui(a) => a.port,
+            _ => unreachable!(),
+        };
+        assert_eq!((port(&["loom", "serve"]), port(&["loom", "ui"])), (7878, 7878));
+    }
+
+    #[test]
+    fn loopback_unless_bind_is_given() {
+        let a = listen_addr(&ServeArgs { port: 7878, bind: None, no_sync: false, demo: false }).unwrap();
+        assert!(a.ip().is_loopback());
+        let b =
+            listen_addr(&ServeArgs { port: 7878, bind: Some("0.0.0.0".into()), no_sync: false, demo: false }).unwrap();
+        assert!(b.ip().is_unspecified());
+        assert!(
+            listen_addr(&ServeArgs { port: 7878, bind: Some("example.com".into()), no_sync: false, demo: false })
+                .is_err()
+        );
+    }
+}

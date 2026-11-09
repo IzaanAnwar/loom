@@ -1,0 +1,433 @@
+{
+  "at": "2026-11-04T12:14:19.541Z",
+  "issues": [
+    {
+      "assignees": [
+        "CyOtherLogin"
+      ],
+      "author": "CyOtherLogin",
+      "labels": [
+        "dnssec"
+      ],
+      "number": 31,
+      "ref": "acme/acme-dns-infra#31",
+      "repo": "acme/acme-dns-infra",
+      "state": "open",
+      "synced_at": "2026-11-04T12:13:56.287Z",
+      "title": "DNSSEC key rollover runbook",
+      "updated_at": "2026-11-04T07:08:48.000Z",
+      "url": "https://github.com/acme/acme-dns-infra/issues/31",
+      "work_id": null
+    },
+    {
+      "assignees": [],
+      "author": "a-customer",
+      "labels": [
+        "bug"
+      ],
+      "number": 92,
+      "ref": "acme/acme-landing#92",
+      "repo": "acme/acme-landing",
+      "state": "open",
+      "synced_at": "2026-11-04T12:13:56.287Z",
+      "title": "Footer overlaps the cookie banner on iPad",
+      "updated_at": "2026-11-04T05:28:48.000Z",
+      "url": "https://github.com/acme/acme-landing/issues/92",
+      "work_id": null
+    },
+    {
+      "assignees": [],
+      "author": "support-bot",
+      "labels": [
+        "enhancement"
+      ],
+      "number": 571,
+      "ref": "acme/acme-app#571",
+      "repo": "acme/acme-app",
+      "state": "open",
+      "synced_at": "2026-11-04T12:13:56.287Z",
+      "title": "Alert emails should name the certificate SANs",
+      "updated_at": "2026-11-02T12:08:48.000Z",
+      "url": "https://github.com/acme/acme-app/issues/571",
+      "work_id": null
+    },
+    {
+      "assignees": [],
+      "author": "ana-gh",
+      "labels": [
+        "bug"
+      ],
+      "number": 130,
+      "ref": "acme/acme-domains#130",
+      "repo": "acme/acme-domains",
+      "state": "open",
+      "synced_at": "2026-11-04T12:13:56.287Z",
+      "title": "Transfer-out lock shows the wrong date",
+      "updated_at": "2026-11-01T12:08:48.000Z",
+      "url": "https://github.com/acme/acme-domains/issues/130",
+      "work_id": null
+    }
+  ],
+  "issues_synced_at": "2026-11-04T12:13:56.287Z",
+  "later": [
+    {
+      "accountable_id": "owner",
+      "areas": [
+        "dns"
+      ],
+      "block_note": null,
+      "blocked": false,
+      "blocked_reasons": [],
+      "conflicts": [],
+      "created_at": "2026-08-21T12:08:48.738Z",
+      "created_by": "owner",
+      "decisions_open": 0,
+      "exec_summary": {
+        "counts": {},
+        "worst": null
+      },
+      "ext_ref": null,
+      "ext_source": null,
+      "gates_open": 0,
+      "gates_waiting": 0,
+      "horizon": "later",
+      "id": "CER-20",
+      "overridden": false,
+      "parent_id": null,
+      "priority": "low",
+      "proofs_done": 0,
+      "proofs_total": 0,
+      "prs": [],
+      "released_in": null,
+      "repo": "acme-dns-infra",
+      "risk": "medium",
+      "stage": "planned",
+      "stage_since": "2026-08-21T12:08:48.738Z",
+      "stale": true,
+      "state": "backlog",
+      "state_since": "2026-08-21T12:08:48.738Z",
+      "title": "IPv6 for the DNS edge",
+      "touched_at": "2026-08-21T12:08:48.738Z",
+      "type": "feature"
+    },
+    {
+      "accountable_id": "owner",
+      "areas": [
+        "docs"
+      ],
+      "block_note": null,
+      "blocked": false,
+      "blocked_reasons": [],
+      "conflicts": [],
+      "created_at": "2026-08-06T12:08:48.738Z",
+      "created_by": "owner",
+      "decisions_open": 0,
+      "exec_summary": {
+        "counts": {},
+        "worst": null
+      },
+      "ext_ref": null,
+      "ext_source": null,
+      "gates_open": 0,
+      "gates_waiting": 0,
+      "horizon": "later",
+      "id": "CER-21",
+      "overridden": false,
+      "parent_id": null,
+      "priority": "none",
+      "proofs_done": 0,
+      "proofs_total": 0,
+      "prs": [],
+      "released_in": null,
+      "repo": "acme-landing",
+      "risk": "medium",
+      "stage": "planned",
+      "stage_since": "2026-08-06T12:08:48.738Z",
+      "stale": true,
+      "state": "backlog",
+      "state_since": "2026-08-06T12:08:48.738Z",
+      "title": "Translate the landing page",
+      "touched_at": "2026-08-06T12:08:48.738Z",
+      "type": "feature"
+    },
+    {
+      "accountable_id": "owner",
+      "areas": [
+        "notifications"
+      ],
+      "block_note": null,
+      "blocked": false,
+      "blocked_reasons": [],
+      "conflicts": [],
+      "created_at": "2026-10-15T12:08:48.738Z",
+      "created_by": "owner",
+      "decisions_open": 0,
+      "exec_summary": {
+        "counts": {},
+        "worst": null
+      },
+      "ext_ref": null,
+      "ext_source": null,
+      "gates_open": 0,
+      "gates_waiting": 0,
+      "horizon": "later",
+      "id": "CER-19",
+      "overridden": false,
+      "parent_id": null,
+      "priority": "none",
+      "proofs_done": 0,
+      "proofs_total": 0,
+      "prs": [],
+      "released_in": null,
+      "repo": "acme-app",
+      "risk": "medium",
+      "stage": "planned",
+      "stage_since": "2026-10-15T12:08:48.738Z",
+      "state": "backlog",
+      "state_since": "2026-10-15T12:08:48.738Z",
+      "title": "Dark-mode alert emails",
+      "touched_at": "2026-10-15T12:08:48.738Z",
+      "type": "feature"
+    }
+  ],
+  "next": [
+    {
+      "accountable_id": "owner",
+      "areas": [
+        "auth"
+      ],
+      "block_note": null,
+      "blocked": false,
+      "blocked_reasons": [],
+      "conflicts": [],
+      "created_at": "2026-10-23T12:08:48.738Z",
+      "created_by": "owner",
+      "decisions_open": 0,
+      "exec_summary": {
+        "counts": {},
+        "worst": null
+      },
+      "ext_ref": null,
+      "ext_source": null,
+      "gates_open": 0,
+      "gates_waiting": 0,
+      "horizon": "next",
+      "id": "CER-16",
+      "overridden": false,
+      "parent_id": null,
+      "plan_rank": 1.0,
+      "priority": "high",
+      "proofs_done": 0,
+      "proofs_total": 0,
+      "prs": [],
+      "released_in": null,
+      "repo": "acme-app",
+      "risk": "medium",
+      "stage": "planned",
+      "stage_since": "2026-10-23T12:08:48.738Z",
+      "state": "backlog",
+      "state_since": "2026-10-23T12:08:48.738Z",
+      "title": "SAML single sign-on for teams",
+      "touched_at": "2026-11-02T12:08:48.738Z",
+      "type": "feature"
+    },
+    {
+      "accountable_id": "owner",
+      "areas": [
+        "notifications"
+      ],
+      "block_note": null,
+      "blocked": false,
+      "blocked_reasons": [],
+      "conflicts": [],
+      "created_at": "2026-10-26T12:08:48.738Z",
+      "created_by": "owner",
+      "decisions_open": 0,
+      "exec_summary": {
+        "counts": {},
+        "worst": null
+      },
+      "ext_ref": null,
+      "ext_source": null,
+      "gates_open": 0,
+      "gates_waiting": 0,
+      "horizon": "next",
+      "id": "CER-15",
+      "overridden": false,
+      "parent_id": null,
+      "plan_rank": 2.0,
+      "priority": "medium",
+      "proofs_done": 0,
+      "proofs_total": 0,
+      "prs": [],
+      "released_in": null,
+      "repo": "acme-app",
+      "risk": "medium",
+      "stage": "planned",
+      "stage_since": "2026-10-26T12:08:48.738Z",
+      "state": "backlog",
+      "state_since": "2026-10-26T12:08:48.738Z",
+      "title": "Export alerts to CSV",
+      "touched_at": "2026-11-02T12:08:48.738Z",
+      "type": "feature"
+    },
+    {
+      "accountable_id": "owner",
+      "areas": [
+        "api"
+      ],
+      "block_note": null,
+      "blocked": false,
+      "blocked_reasons": [],
+      "conflicts": [],
+      "created_at": "2026-11-01T12:08:48.738Z",
+      "created_by": "owner",
+      "decisions_open": 0,
+      "exec_summary": {
+        "counts": {},
+        "worst": null
+      },
+      "ext_ref": null,
+      "ext_source": null,
+      "gates_open": 0,
+      "gates_waiting": 0,
+      "horizon": "next",
+      "id": "CER-18",
+      "overridden": false,
+      "parent_id": null,
+      "priority": "low",
+      "proofs_done": 0,
+      "proofs_total": 0,
+      "prs": [],
+      "released_in": null,
+      "repo": "acme-rdap",
+      "risk": "medium",
+      "stage": "planned",
+      "stage_since": "2026-11-01T12:08:48.738Z",
+      "state": "todo",
+      "state_since": "2026-11-01T12:08:48.738Z",
+      "title": "Rate-limit RDAP lookups per account",
+      "touched_at": "2026-11-01T12:08:48.738Z",
+      "type": "feature"
+    },
+    {
+      "accountable_id": "owner",
+      "areas": [
+        "notifications"
+      ],
+      "block_note": null,
+      "blocked": false,
+      "blocked_reasons": [],
+      "conflicts": [],
+      "created_at": "2026-10-29T12:08:48.738Z",
+      "created_by": "owner",
+      "decisions_open": 0,
+      "exec_summary": {
+        "counts": {},
+        "worst": null
+      },
+      "ext_ref": null,
+      "ext_source": null,
+      "gates_open": 0,
+      "gates_waiting": 0,
+      "horizon": "next",
+      "id": "CER-17",
+      "overridden": false,
+      "parent_id": null,
+      "priority": "none",
+      "proofs_done": 0,
+      "proofs_total": 0,
+      "prs": [],
+      "released_in": null,
+      "repo": "acme-cert-manager",
+      "risk": "medium",
+      "stage": "planned",
+      "stage_since": "2026-10-29T12:08:48.738Z",
+      "state": "backlog",
+      "state_since": "2026-10-29T12:08:48.738Z",
+      "title": "Webhook on certificate renewal",
+      "touched_at": "2026-10-29T12:08:48.738Z",
+      "type": "feature"
+    }
+  ],
+  "now_off_board": [
+    {
+      "accountable_id": "owner",
+      "areas": [
+        "import"
+      ],
+      "block_note": null,
+      "blocked": false,
+      "blocked_reasons": [],
+      "conflicts": [],
+      "created_at": "2026-10-05T12:08:48.738Z",
+      "created_by": "owner",
+      "decisions_open": 0,
+      "exec_summary": {
+        "counts": {},
+        "worst": null
+      },
+      "ext_ref": null,
+      "ext_source": null,
+      "gates_open": 0,
+      "gates_waiting": 0,
+      "horizon": "now",
+      "id": "CER-22",
+      "overridden": false,
+      "parent_id": null,
+      "priority": "none",
+      "proofs_done": 0,
+      "proofs_total": 0,
+      "prs": [],
+      "released_in": null,
+      "repo": "acme-app",
+      "risk": "medium",
+      "stage": "planned",
+      "stage_since": "2026-10-05T12:08:48.738Z",
+      "state": "backlog",
+      "state_since": "2026-10-05T12:08:48.738Z",
+      "title": "Certificate inventory import from CSV",
+      "touched_at": "2026-10-05T12:08:48.738Z",
+      "type": "feature"
+    }
+  ],
+  "stale_issues": [],
+  "free_slots": 2,
+  "fits": {
+    "CER-16": {
+      "size": 1,
+      "deps": [],
+      "fits": true
+    },
+    "CER-15": {
+      "size": 1,
+      "deps": [],
+      "fits": true
+    },
+    "CER-18": {
+      "size": 1,
+      "deps": [],
+      "fits": true
+    },
+    "CER-17": {
+      "size": 1,
+      "deps": [],
+      "fits": true
+    },
+    "CER-20": {
+      "size": 1,
+      "deps": [],
+      "fits": true
+    },
+    "CER-21": {
+      "size": 1,
+      "deps": [],
+      "fits": true
+    },
+    "CER-19": {
+      "size": 1,
+      "deps": [],
+      "fits": true
+    }
+  }
+}

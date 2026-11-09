@@ -1,0 +1,70 @@
+import { expect, test } from '@playwright/test';
+import { seeded, signIn } from './loom';
+
+const s = seeded();
+const STALE =
+  'GitHub sync stalled: the last success was 35m ago, so PR heads, CI and reviews may be stale. Cause: a gh call hung and was stopped at its deadline. Fix: check the network, then `loom sync gh`.';
+
+test.beforeEach(async ({ page }) => {
+  await page.goto(signIn());
+});
+
+// CER-284: staleness says its cause and fix on Home and on Now.
+test('a stale sync shows its cause and fix on Home and Now', async ({ page }) => {
+  await page.route('**/api/home', async (route) => {
+    const home = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...home, sync_stalled: STALE } });
+  });
+  await page.route('**/api/now', async (route) => {
+    const now = await (await route.fetch()).json();
+    const conflict = { kind: 'same_question', decision: 'D-7', other: 'D-8', what: 'Ship landing', standing: 'Ship', other_answer: 'Wait', at: '2026-11-03T11:00:00.000Z' };
+    await route.fulfill({ json: { ...now, sync_stalled: STALE, needs: { ...now.needs, conflicts: [conflict], count: now.needs.count + 1 } } });
+  });
+  await page.goto('/');
+  await expect(page.locator('[data-sync="stalled"]').first()).toContainText('Cause: a gh call hung');
+  await page.goto('/now');
+  await expect(page.locator('[data-page="now"] [data-sync="stalled"]')).toContainText('Fix: check the network');
+  await expect(page.locator('[data-conflicts]')).toContainText('“Ship” or “Wait”', { timeout: 5000 });
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+// CER-284: a session's subagents show under it with their own item, on Home and in the room.
+test('subagents show under their session with their item', async ({ page }) => {
+  await page.route('**/api/cards', async (route) => {
+    const cards = await (await route.fetch()).json();
+    cards[0] = {
+      ...cards[0],
+      status: 'working',
+      subagents: 1,
+      subs: [{ handle: `${cards[0].handle}/builder-1`, kind: 'builder', status: 'working', item: { id: s.alerts, title: 'Expiring-certificate alerts', stage: 'building' }, doing: `running the app tests for ${s.alerts}` }],
+    };
+    await route.fulfill({ json: cards });
+  });
+  await page.goto('/');
+  await expect(page.locator('.sessions .sub')).toContainText(`running the app tests for ${s.alerts}`);
+  await page.goto('/room');
+  await expect(page.locator('.presence .sublist')).toContainText(s.alerts);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+// CER-275: a teammate's PR that names the item by number is proposed, with Link and "Not this item".
+test('a proposed PR link waits on the item page for the owner', async ({ page }) => {
+  const url = 'https://github.com/acme/rdap/pull/27';
+  let linked = '';
+  await page.route(`**/api/work/${s.retry}`, async (route) => {
+    const view = await (await route.fetch()).json();
+    view.proposed_prs = linked ? [] : [{ url, work_id: s.retry, repo: 'acme/rdap', number: 27, author: 'ana-gh', branch: `${s.retry.toLowerCase()}-rdap-cache`, at: '2026-11-03T11:00:00.000Z' }];
+    await route.fulfill({ json: view });
+  });
+  await page.route(`**/api/work/${s.retry}/prs/dismiss`, async (route) => {
+    linked = 'dismissed';
+    await route.fulfill({ json: {} });
+  });
+  await page.goto(`/work/${s.retry}`);
+  const box = page.locator('[data-proposed]');
+  await expect(box).toContainText('rdap#27');
+  await expect(box).toContainText('by ana-gh');
+  await box.getByRole('button', { name: 'Not this item' }).click();
+  await expect(box).toHaveCount(0);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});

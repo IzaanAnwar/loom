@@ -1,0 +1,28 @@
+[
+  {
+    "claimed_at": "2026-11-04T08:18:48.738Z",
+    "glob": "loom/**",
+    "lapses_at": "2026-11-05T12:05:48.738Z",
+    "live": true,
+    "repo": "acme-engineering",
+    "session_id": "demo-0001-loom-builder",
+    "session_name": "loom builder"
+  },
+  {
+    "claimed_at": "2026-11-04T11:00:48.738Z",
+    "lapses_at": "2026-11-05T12:07:48.738Z",
+    "live": true,
+    "repo": "acme-landing",
+    "session_id": "demo-0002-landing-navbar",
+    "session_name": "landing navbar"
+  },
+  {
+    "claimed_at": "2026-11-04T08:58:48.738Z",
+    "glob": "src/billing/**",
+    "lapses_at": "2026-11-05T12:13:51.832Z",
+    "live": true,
+    "repo": "acme-cert-manager",
+    "session_id": "demo-0003-cm-billing",
+    "session_name": "cm billing"
+  }
+]

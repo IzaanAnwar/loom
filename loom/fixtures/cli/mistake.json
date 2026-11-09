@@ -1,0 +1,56 @@
+{
+    "agent_id": null,
+    "at": "2026-11-05T15:01:15.467Z",
+    "caught_at": null,
+    "caused_by": "acme/acme-app#498",
+    "class_id": "MC-1",
+    "context_tokens": 161203,
+    "cwd": "/Users/owner/Work/acme/acme-app",
+    "detected_by": "ci",
+    "error_text": "FAIL src/app/(main)/threat-center/email-security/[id]/page.test.tsx\n  ReferenceError: React is not defined",
+    "exit_code": null,
+    "files": [
+        "src/app/(main)/threat-center/email-security/[id]/page.tsx"
+    ],
+    "fix_ref": "acme/acme-app#640",
+    "git_branch": "patch-release",
+    "git_head": null,
+    "id": "MK-1",
+    "impact_ref": "https://github.com/acme/acme-app/actions/runs/42046749025",
+    "is_error": false,
+    "kind": "process_skip",
+    "leak": false,
+    "loaded": [
+        "instructions:/Users/owner/Work/acme/acme-app/AGENTS.md"
+    ],
+    "notes": [
+        {
+            "actor_id": "owner",
+            "at": "2026-11-05T16:00:00.000Z",
+            "n": 1,
+            "provenance": "human",
+            "text": "App builders now run the full prod quality gate locally."
+        },
+        {
+            "actor_id": "agent:main",
+            "at": "2026-11-05T16:00:00.000Z",
+            "n": 2,
+            "provenance": "agent_claim",
+            "text": "Local jest config injects React; the prod gate does not."
+        }
+    ],
+    "outcome": "escaped",
+    "provenance": "observed",
+    "recorded_at": "2026-11-05T16:00:00.000Z",
+    "recorded_by": "owner",
+    "repo": "acme-app",
+    "run_id": null,
+    "session_id": "e2e-session-0001",
+    "should_catch_at": "ci",
+    "signal": "flagged",
+    "tool": "Bash",
+    "tool_input": "{\"command\":\"gh run view 42046749025 -R acme/acme-app --log-failed\",\"description\":\"Read the failed test\"}",
+    "transcript_path": "/Users/owner/.claude/projects/-Users-owner-Work-acme/42e9a6f4.jsonl",
+    "transcript_ref": "toolu_012bz7FLrNNDBAUyADmFasWa line 2",
+    "work_id": null
+}

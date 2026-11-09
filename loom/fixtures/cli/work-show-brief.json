@@ -1,0 +1,36 @@
+{
+  "blockers": [],
+  "decisions": [],
+  "exec": null,
+  "id": "CER-1",
+  "next": "next: fix the failing checks: `gh pr checks 412`",
+  "next_step": {
+    "command": "gh pr checks 412",
+    "owes": "agent",
+    "what": "fix the failing checks"
+  },
+  "outcome": "Expiry alerts",
+  "priority": "none",
+  "proofs": [],
+  "prs": [
+    {
+      "ci": "failure",
+      "review": "changes_requested",
+      "state": "open",
+      "url": "https://github.com/acme/acme-app/pull/412"
+    }
+  ],
+  "recent": [
+    "2026-11-03T09:00 cy approved acme-app#412: Looks right now.",
+    "2026-11-03T09:40 owner commented on acme-app#412: QA deploy is green; screenshots of the email are attached.",
+    "2026-11-03T10:00 agent:main created the item",
+    "2026-11-03T10:00 owner linked acme-app#31",
+    "2026-11-03T10:05 owner commented: Ship the 3-day reminder too."
+  ],
+  "repo": "acme-app",
+  "standing": {
+    "stage": "planned"
+  },
+  "state": "todo",
+  "title": "Expiry alerts"
+}

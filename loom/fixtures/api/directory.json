@@ -1,0 +1,40 @@
+{
+  "people": [
+    {
+      "gh_login": "owner-login",
+      "id": "owner",
+      "is_self": true,
+      "kind": "human",
+      "linear_id": null,
+      "name": "Owner"
+    },
+    {
+      "gh_login": "ana-gh",
+      "id": "ana",
+      "is_self": false,
+      "kind": "human",
+      "linear_id": null,
+      "name": "Ana"
+    },
+    {
+      "gh_login": "CyOtherLogin",
+      "id": "cy",
+      "is_self": false,
+      "kind": "human",
+      "linear_id": null,
+      "name": "Cy"
+    }
+  ],
+  "self": "owner",
+  "sessions": [
+    {
+      "cwd": "/tmp",
+      "end_reason": null,
+      "ended_at": null,
+      "id": "s1",
+      "is_orchestrator": false,
+      "last_seen_at": "2026-11-03T10:00:00.000Z",
+      "started_at": "2026-11-03T10:00:00.000Z"
+    }
+  ]
+}

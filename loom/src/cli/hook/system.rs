@@ -1,0 +1,195 @@
+//! The processes and files hooks look at: the Claude Code process, `gh`, transcripts.
+
+use std::io::{Read, Seek, SeekFrom};
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
+
+const GH_TIMEOUT_STEPS: u32 = 100;
+const GH_STEP: Duration = Duration::from_millis(50);
+const TRANSCRIPT_TAIL: u64 = 256 * 1024;
+const MAX_ANCESTORS: usize = 8;
+
+/// The Claude Code process this hook runs under and its command name: `CLAUDE_PID` when Claude Code exports it,
+/// else the nearest ancestor named `claude`.
+pub fn claude_process() -> Option<(i64, String)> {
+    if let Some(pid) = std::env::var("CLAUDE_PID").ok().and_then(|p| p.trim().parse::<i64>().ok()) {
+        return command_name(pid).map(|comm| (pid, comm));
+    }
+    let mut pid = i64::from(std::os::unix::process::parent_id());
+    for _ in 0..MAX_ANCESTORS {
+        let out = ps(&["-o", "ppid=,comm=", "-p", &pid.to_string()])?;
+        let (ppid, comm) = out.trim().split_once(char::is_whitespace)?;
+        let comm = comm.trim();
+        if comm.rsplit('/').next() == Some("claude") {
+            return Some((pid, comm.to_string()));
+        }
+        pid = ppid.trim().parse().ok()?;
+        if pid <= 1 {
+            return None;
+        }
+    }
+    None
+}
+
+/// The command name of a live process; `None` when no such process runs.
+pub fn command_name(pid: i64) -> Option<String> {
+    ps(&["-o", "comm=", "-p", &pid.to_string()]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Whether `pid` still runs `comm`. A `ps` that can't run counts as alive, so nothing is ended on a guess.
+pub fn still_running(pid: i64, comm: &str) -> bool {
+    match Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output() {
+        Ok(out) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == comm,
+        Err(_) => true,
+    }
+}
+
+fn ps(args: &[&str]) -> Option<String> {
+    let out = Command::new("ps").args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn hostname() -> String {
+    Command::new("uname")
+        .arg("-n")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "localhost".to_string())
+}
+
+/// `gh <args>` in `cwd`, its stdout when it exits 0 within 5 s.
+pub fn gh(args: &[&str], cwd: Option<&str>) -> Option<String> {
+    let mut cmd = Command::new("gh");
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(dir) = cwd.filter(|d| std::path::Path::new(d).is_dir()) {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd.spawn().ok()?;
+    for _ in 0..GH_TIMEOUT_STEPS {
+        if let Some(status) = child.try_wait().ok()? {
+            let mut out = String::new();
+            child.stdout.take()?.read_to_string(&mut out).ok()?;
+            return status.success().then_some(out);
+        }
+        sleep(GH_STEP);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+/// The last assistant text in a transcript (JSON lines), read from its tail.
+pub fn last_assistant_text(path: &str) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    text.lines().rev().find_map(|line| {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        if v.get("type")?.as_str()? != "assistant" {
+            return None;
+        }
+        let parts: Vec<&str> = v
+            .pointer("/message/content")?
+            .as_array()?
+            .iter()
+            .filter(|c| c.get("type").and_then(|t| t.as_str()) == Some("text"))
+            .filter_map(|c| c.get("text").and_then(|t| t.as_str()))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n"))
+    })
+}
+
+/// Where Claude Code keeps a subagent's transcript, next to its session's: `<session>/subagents/agent-<id>.jsonl`.
+pub fn subagent_transcript(session_transcript: &str, agent_id: &str) -> String {
+    let base = session_transcript.strip_suffix(".jsonl").unwrap_or(session_transcript);
+    format!("{base}/subagents/agent-{agent_id}.jsonl")
+}
+
+/// The files the branch checked out in `dir` changes against where it forked from the remote's main line
+/// (`origin/HEAD`, else `origin/release`, else `origin/main`); `None` when git can't tell.
+pub fn changed_files(dir: &str) -> Option<Vec<String>> {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let base = ["origin/HEAD", "origin/release", "origin/main"]
+        .iter()
+        .find_map(|b| git(&["merge-base", "HEAD", b]).filter(|s| !s.is_empty()))?;
+    let files = git(&["diff", "--name-only", &format!("{base}...HEAD")])?;
+    Some(files.lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
+}
+
+/// The branch checked out in `dir`, the remote line it forked from most recently (`origin/release`, `origin/main`,
+/// `origin/HEAD`: the fewest commits ahead), the files it changes against it, and its head.
+pub fn branch_files(dir: &str) -> Option<(String, String, Vec<String>, String)> {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD")?;
+    let head = git(&["rev-parse", "HEAD"])?;
+    let (base, _) = ["origin/release", "origin/main", "origin/HEAD"]
+        .iter()
+        .filter_map(|b| {
+            let ahead: u64 = git(&["rev-list", "--count", &format!("{b}..HEAD")])?.parse().ok()?;
+            Some((*b, ahead))
+        })
+        .min_by_key(|(_, n)| *n)?;
+    let files = git(&["diff", "--name-only", &format!("{base}...HEAD")])?;
+    let files = files.lines().map(str::to_string).filter(|l| !l.is_empty()).collect();
+    Some((branch, base.trim_start_matches("origin/").to_string(), files, head))
+}
+
+/// The GitHub `owner/name` of the `origin` remote of the clone at `dir`.
+pub fn origin_repo(dir: &str) -> Option<String> {
+    let out =
+        Command::new("git").args(["-C", dir, "remote", "get-url", "origin"]).stderr(Stdio::null()).output().ok()?;
+    let url = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches(".git").to_string();
+    let rest = url.strip_prefix("https://github.com/").or_else(|| url.strip_prefix("git@github.com:"))?;
+    (rest.split('/').count() == 2).then(|| rest.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subagent_transcripts_sit_under_the_session() {
+        assert_eq!(subagent_transcript("/p/x/sid.jsonl", "a1b2"), "/p/x/sid/subagents/agent-a1b2.jsonl");
+    }
+
+    #[test]
+    fn last_assistant_text_skips_tool_turns() {
+        let dir = std::env::temp_dir().join(format!("loom-hook-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let lines = [
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Needs you\n1. x"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}"#,
+            r#"{"type":"user","message":{"content":"ok"}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        assert_eq!(last_assistant_text(path.to_str().unwrap()).as_deref(), Some("Needs you\n1. x"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

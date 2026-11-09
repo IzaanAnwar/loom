@@ -1,0 +1,104 @@
+//! The server syncs GitHub on its own: on `[sync] interval`, and within seconds of a hook asking (a push, a PR
+//! created, a merge). `gh` runs off the database thread; each step's result is written as `service:gh`.
+
+use std::time::{Duration, Instant};
+
+use super::worker::DbHandle;
+use crate::clock::Ts;
+use crate::domain::model::Source;
+use crate::domain::ops;
+use crate::gh::{cmd, mirror, pipeline, sync::ACTOR, writeback};
+
+const ESCALATE_EVERY: Duration = Duration::from_secs(60);
+const POLL: Duration = Duration::from_secs(5);
+const FIRST_AFTER: Duration = Duration::from_secs(3);
+
+pub async fn sync_github(db: DbHandle, interval: Duration) {
+    tokio::time::sleep(FIRST_AFTER).await;
+    let mut last: Option<Instant> = None;
+    let mut escalated: Option<Instant> = None;
+    loop {
+        let due = last.is_none_or(|t| t.elapsed() >= interval) || requested(&db).await;
+        if due {
+            last = Some(Instant::now());
+            if let Err(e) = sync_once(&db).await {
+                eprintln!("loom serve: GitHub sync: {e}");
+            }
+        }
+        if let Err(e) = post_mirrors(&db).await {
+            eprintln!("loom serve: posting comments to GitHub: {e}");
+        }
+        if escalated.is_none_or(|t| t.elapsed() >= ESCALATE_EVERY) {
+            escalated = Some(Instant::now());
+            if let Err(e) = db.write_as(ACTOR, Source::Sync, |tx, ctx| ops::room::escalate(tx, ctx)).await {
+                eprintln!("loom serve: escalating unanswered requests: {}", e.message);
+            }
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Comments asked to go to GitHub too: posted within one poll, each once.
+async fn post_mirrors(db: &DbHandle) -> Result<(), String> {
+    let (jobs, t) = db
+        .read(|r, ctx| Ok((ops::comment::pending_mirrors(r)?, cmd::timeout(r, ctx.cfg))))
+        .await
+        .map_err(|e| e.message)?;
+    for job in jobs {
+        let result = {
+            let job = job.clone();
+            tokio::task::spawn_blocking(move || mirror::perform(&job, t)).await.map_err(|e| e.to_string())?
+        };
+        db.write_as(ACTOR, Source::Sync, move |tx, ctx| ops::comment::record_mirror(tx, ctx, &job, &result))
+            .await
+            .map_err(|e| e.message)?;
+    }
+    Ok(())
+}
+
+/// A hook's request newer than the last attempt.
+async fn requested(db: &DbHandle) -> bool {
+    db.read(|r, _| {
+        let asked: Option<Ts> = r.meta(pipeline::REQUESTED_KEY)?.and_then(|v| v.parse().ok());
+        let tried = pipeline::SyncHealth::read(r)?.attempt_at;
+        Ok(asked.is_some_and(|a| tried.is_none_or(|t| a > t)))
+    })
+    .await
+    .unwrap_or(false)
+}
+
+async fn sync_once(db: &DbHandle) -> Result<(), String> {
+    let planned = db.read(|r, ctx| Ok((pipeline::plan(r, ctx.cfg, ctx.now)?, ctx.now))).await;
+    let (plan, at) = match planned {
+        Ok(p) => p,
+        Err(e) => {
+            let msg = e.message.clone();
+            let _ = db.write_as(ACTOR, Source::Sync, move |tx, ctx| pipeline::record_failure(tx, ctx, &msg)).await;
+            return Err(e.message);
+        }
+    };
+    let plan_timeout = plan.gh_timeout;
+    let fetched = {
+        let plan = plan.clone();
+        tokio::task::spawn_blocking(move || pipeline::fetch(&plan, at)).await.map_err(|e| e.to_string())?
+    };
+    let all = db
+        .write_as(ACTOR, Source::Sync, move |tx, ctx| pipeline::apply(tx, ctx, &plan, fetched))
+        .await
+        .map_err(|e| e.message)?;
+    if let Some(e) = all.health.error.filter(|_| all.prs.is_none()) {
+        return Err(e);
+    }
+    let t = plan_timeout;
+    let writes = db.read(|r, _| writeback::plan(r)).await.map_err(|e| e.message)?;
+    for w in writes {
+        let result = {
+            let w = w.clone();
+            tokio::task::spawn_blocking(move || writeback::perform(&w, t)).await.map_err(|e| e.to_string())?
+        };
+        db.write_as(ACTOR, Source::Sync, move |tx, ctx| writeback::record(tx, ctx, &w, &result))
+            .await
+            .map_err(|e| e.message)?;
+    }
+    Ok(())
+}

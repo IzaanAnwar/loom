@@ -1,0 +1,4 @@
+[
+  {"number": 12, "title": "Landing page shows the old price", "body": "The hero still says $25.", "labels": [{"name": "bug"}, {"name": "ui"}], "assignees": [{"login": "owner-login"}], "createdAt": "2026-10-20T08:00:00Z", "state": "OPEN", "stateReason": null},
+  {"number": 14, "title": "Add a pricing FAQ", "body": "", "labels": [{"name": "enhancement"}], "assignees": [{"login": "CyOtherLogin"}], "createdAt": "2026-10-22T08:00:00Z", "state": "OPEN", "stateReason": null}
+]

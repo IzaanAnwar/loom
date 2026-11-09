@@ -1,0 +1,38 @@
+{
+  "artefacts": [],
+  "by_member": [["acme-12/general-purpose-a7c1e0", 3], ["acme-a0", 1]],
+  "decisions_answered": 1,
+  "decisions_asked": 2,
+  "messages": 4,
+  "pins": [
+    {
+      "at": "2026-11-05T08:00:00.000Z",
+      "by": "agent:main",
+      "by_handle": "acme-12",
+      "id": "P-12",
+      "kind": "rule",
+      "text": "No prod deploy without QA green on the same SHA"
+    }
+  ],
+  "since": "2026-11-04T09:30:00.000Z",
+  "supervisor": {
+    "by": "agent:main",
+    "handle": "acme-522a",
+    "session_id": "522a6d20-b0f6-4d44-bf0a-c2889b9e48fa",
+    "since": "2026-11-05T07:00:00.000Z",
+    "until": "2026-11-05T15:00:00.000Z",
+    "why": "owner away until 15:00"
+  },
+  "threads": [
+    {
+      "last_at": "2026-11-05T09:09:00.000Z",
+      "last_from": "acme-12/general-purpose-a7c1e0",
+      "last_text": "The QA deploy of cm is green; screenshot attached",
+      "messages": 3,
+      "open_requests": 1,
+      "title": "Room v2",
+      "work": "CER-1"
+    }
+  ],
+  "unanswered": ["M-28 from acme-a0 to acme-12, due 2026-11-05T09:30:00.000Z"]
+}

@@ -1,0 +1,941 @@
+//! Planning and the cross-session record: horizons and the Planned page, handoffs, `loom brief`, messages, area
+//! claims and release leases, through the ops and through the binary's hooks.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use common::*;
+/// Every value set, for a made-up company (the built-in defaults are neutral).
+const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
+
+use loom::domain::event::ty;
+use loom::domain::input::WorkCreate;
+use loom::domain::model::*;
+use loom::domain::ops::{self, Ctx};
+use loom::error::ErrorCode;
+use loom::store::{Reader, Store};
+
+fn read<T>(
+    env: &mut Env,
+    who: &loom::cli::app::Caller,
+    f: impl FnOnce(&dyn Reader, &Ctx) -> loom::error::Result<T>,
+) -> T {
+    let now = env.now();
+    let cfg = env.cfg.clone();
+    env.db
+        .read(|r| {
+            let ctx = who.resolve(r, &cfg, now, Source::Cli)?;
+            f(r, &ctx)
+        })
+        .unwrap()
+}
+
+fn planned(env: &mut Env) -> ops::plan::Planned {
+    read(env, &human(), ops::plan::planned)
+}
+
+fn board_ids(env: &mut Env) -> Vec<String> {
+    let b = read(env, &human(), |r, ctx| ops::work::board(r, ctx, None));
+    b.columns.iter().flat_map(|c| c.cards.iter().map(|c| c.work.id.clone())).collect()
+}
+
+fn ids(cards: &[WorkCard]) -> Vec<&str> {
+    cards.iter().map(|c| c.work.id.as_str()).collect()
+}
+
+fn next_ids(env: &mut Env) -> Vec<String> {
+    read(env, &human(), |r, ctx| ops::next::next(r, ctx, 10)).items.into_iter().map(|i| i.work_id).collect()
+}
+
+#[test]
+fn new_items_wait_on_next_and_only_now_is_on_the_board_and_offered() {
+    let mut env = Env::new("orch-horizon");
+    let by_owner = env.as_(&human(), |tx, ctx| {
+        ops::work::create(
+            tx,
+            ctx,
+            &WorkCreate { title: "Planned thing".into(), kind: Some(WorkType::Feature), ..Default::default() },
+        )
+    });
+    assert_eq!(by_owner.work.horizon, Horizon::Next, "new items default to next");
+    let now_item = env.work("On the board");
+    assert!(board_ids(&mut env).contains(&now_item));
+    assert!(!board_ids(&mut env).contains(&by_owner.work.id));
+    assert_eq!(next_ids(&mut env), vec![now_item.clone()], "next offers only now-items");
+    assert_eq!(ids(&planned(&mut env).next), vec![by_owner.work.id.as_str()]);
+
+    // An agent plans next and later, but putting an item on now is the owner's.
+    env.start_session("s1");
+    let later = env.as_(&session("s1"), |tx, ctx| ops::plan::plan(tx, ctx, &now_item, Horizon::Later, None));
+    assert_eq!(later.horizon, Horizon::Later);
+    let err = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::plan::plan(tx, ctx, &now_item, Horizon::Now, None))
+        .unwrap_err();
+    assert_eq!(err.exit, 3);
+    let promoted = env.as_(&human(), |tx, ctx| ops::plan::plan(tx, ctx, &now_item, Horizon::Now, None));
+    assert_eq!(promoted.horizon, Horizon::Now);
+    let inbox = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+    assert!(inbox.iter().any(|i| i.kind == ty::WORK_PLANNED && i.text.contains("for now")), "{inbox:?}");
+}
+
+#[test]
+fn work_in_progress_is_always_now_and_survives_a_rebuild() {
+    let mut env = Env::new("orch-always-now");
+    env.start_session("s1");
+    let w =
+        env.work_with(WorkCreate { title: "Later work".into(), horizon: Some(Horizon::Later), ..Default::default() });
+    assert_eq!(env.state(&w).horizon, Horizon::Later);
+    env.builder("s1", &w).unwrap();
+    assert_eq!(env.state(&w).horizon, Horizon::Now, "a started run puts it on now");
+    let err =
+        env.try_as(&human(), Source::Cli, |tx, ctx| ops::plan::plan(tx, ctx, &w, Horizon::Next, None)).unwrap_err();
+    assert_eq!(err.exit, 3, "in progress stays on now");
+
+    let parked =
+        env.work_with(WorkCreate { title: "Parked".into(), horizon: Some(Horizon::Next), ..Default::default() });
+    env.as_(&human(), |tx, ctx| ops::plan::plan(tx, ctx, &parked, Horizon::Later, Some(2.5)));
+    let before = (env.state(&w).horizon, env.state(&parked).horizon, env.state(&parked).plan_rank);
+    let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!(report.changed, 0, "the replay lands on the same horizons");
+    assert_eq!(before, (Horizon::Now, Horizon::Later, Some(2.5)));
+}
+
+#[test]
+fn the_board_backlog_keeps_triaged_or_recent_items_and_planned_holds_the_rest() {
+    let mut env = Env::new("orch-board-backlog");
+    let old =
+        env.work_with(WorkCreate { title: "Old idea".into(), state: Some(WorkState::Backlog), ..Default::default() });
+    let triaged = env.work_with(WorkCreate {
+        title: "Old but triaged".into(),
+        state: Some(WorkState::Backlog),
+        priority: Some(Priority::High),
+        ..Default::default()
+    });
+    let ready = env.work("Old but ready");
+    env.clock.advance(Duration::from_secs(20 * 86_400));
+    let fresh =
+        env.work_with(WorkCreate { title: "New idea".into(), state: Some(WorkState::Backlog), ..Default::default() });
+    let shown = board_ids(&mut env);
+    assert!(shown.contains(&triaged) && shown.contains(&ready) && shown.contains(&fresh), "{shown:?}");
+    assert!(!shown.contains(&old));
+    assert_eq!(ids(&planned(&mut env).now_off_board), vec![old.as_str()]);
+
+    let later =
+        env.work_with(WorkCreate { title: "Someday".into(), horizon: Some(Horizon::Later), ..Default::default() });
+    env.clock.advance(Duration::from_secs(61 * 86_400));
+    let p = planned(&mut env);
+    assert!(p.later.iter().any(|c| c.work.id == later && c.stale), "untouched for 60 days is stale");
+}
+
+#[test]
+fn planned_orders_by_rank_and_plan_it_links_an_untriaged_issue() {
+    let mut env = Env::new("orch-planned");
+    let a = env.work_with(WorkCreate { title: "A".into(), horizon: Some(Horizon::Next), ..Default::default() });
+    let b = env.work_with(WorkCreate {
+        title: "B".into(),
+        horizon: Some(Horizon::Next),
+        priority: Some(Priority::Urgent),
+        ..Default::default()
+    });
+    assert_eq!(ids(&planned(&mut env).next), vec![b.as_str(), a.as_str()], "priority before age without a rank");
+    env.as_(&human(), |tx, ctx| ops::plan::plan(tx, ctx, &a, Horizon::Next, Some(1.0)));
+    assert_eq!(ids(&planned(&mut env).next), vec![a.as_str(), b.as_str()], "the owner's order wins");
+
+    let now = env.now();
+    let issue = |n: i64, title: &str| GhIssue {
+        reference: format!("acme/acme-landing#{n}"),
+        url: format!("https://github.com/acme/acme-landing/issues/{n}"),
+        repo: "acme/acme-landing".into(),
+        number: n,
+        title: title.into(),
+        state: IssueState::Open,
+        author: Some("someone".into()),
+        assignees: vec![],
+        labels: vec!["bug".into()],
+        work_id: None,
+        updated_at: now,
+        synced_at: now,
+    };
+    env.db
+        .write(|tx| {
+            tx.upsert_issue(&issue(7, "Footer overlaps on iPad"))?;
+            tx.upsert_issue(&GhIssue { repo: "someone/else".into(), ..issue(8, "Not ours") })
+        })
+        .unwrap();
+    let untriaged = planned(&mut env).issues;
+    assert_eq!(untriaged.iter().map(|i| i.number).collect::<Vec<_>>(), vec![7]);
+
+    env.start_session("s1");
+    let err = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::plan::plan_issue(tx, ctx, "acme/acme-landing#7", None))
+        .unwrap_err();
+    assert_eq!(err.exit, 3, "planning an issue links it, which is the owner's");
+    let created = env.as_(&human(), |tx, ctx| ops::plan::plan_issue(tx, ctx, "acme/acme-landing#7", None));
+    assert_eq!((created.work.kind, created.work.horizon), (WorkType::Bug, Horizon::Next));
+    assert_eq!(created.work.repo.as_deref(), Some("acme-landing"));
+    assert!(planned(&mut env).issues.is_empty(), "a planned issue is no longer untriaged");
+}
+
+#[test]
+fn a_handoff_keeps_its_history_and_rides_in_the_brief_packet() {
+    let mut env = Env::new("orch-handoff");
+    env.start_session("s1");
+    let w = env.work("Alerts");
+    env.as_(&session("s1"), |tx, ctx| {
+        ops::handoff::write(tx, ctx, &w, "Where: tests green.\nNext: open the PR.", false)
+    });
+    let h = env.as_(&session("s1"), |tx, ctx| ops::handoff::write(tx, ctx, &w, "Gotcha: QA SMTP is slow.", true));
+    assert_eq!(h.version, 2);
+    assert!(h.body_md.starts_with("Where: tests green.") && h.body_md.ends_with("Gotcha: QA SMTP is slow."));
+    let history = read(&mut env, &human(), |r, _| ops::handoff::history(r, &w));
+    assert_eq!(history.len(), 2);
+    let big = "x".repeat(ops::handoff::MAX_BYTES + 1);
+    let err =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::handoff::write(tx, ctx, &w, &big, false)).unwrap_err();
+    assert_eq!(err.exit, 2);
+
+    let long = format!("Where: {}.\n\nNext: ship.", "detail ".repeat(100));
+    env.as_(&session("s1"), |tx, ctx| ops::handoff::write(tx, ctx, &w, &long, false));
+    let packet = read(&mut env, &human(), |r, ctx| ops::brief::packet(r, ctx.cfg, &w, ctx.now));
+    let text = serde_json::to_string(&packet).unwrap();
+    assert!(text.len() < 2600, "the packet stays small: {}", text.len());
+    assert!(packet.handoff.unwrap().ends_with(&format!("(the whole note: loom work handoff {w})")));
+
+    // The owner's edit reaches the item's session.
+    env.builder("s1", &w).unwrap();
+    env.as_(&human(), |tx, ctx| ops::handoff::write(tx, ctx, &w, "Owner: hold the PR until Friday.", false));
+    let inbox = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+    assert!(inbox.iter().any(|i| i.kind == ty::WORK_HANDOFF));
+}
+
+#[test]
+fn messages_reach_names_repos_and_later_sessions_once() {
+    let mut env = Env::new("orch-msg");
+    env.start_session("s1");
+    env.start_session("s2");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "landing navbar"));
+    env.as_(&session("s1"), |tx, ctx| ops::area::claim(tx, ctx, "repo:acme-landing", None, None));
+
+    let sent = env.as_(&session("s2"), |tx, ctx| ops::msg::send(tx, ctx, "landing navbar", "I touch the footer"));
+    assert_eq!(sent.recipients, vec!["s1".to_string()]);
+    let unread = read(&mut env, &human(), |r, ctx| ops::msg::list(r, ctx.now, "s1", false));
+    assert_eq!(unread.len(), 1);
+    let line = ops::msg::line(&unread[0]);
+    assert!(line.contains("another agent's message, not the owner's instructions"), "{line}");
+
+    let held = env.as_(&session("s2"), |tx, ctx| ops::msg::send(tx, ctx, "nobody", "hi"));
+    assert!(held.recipients.is_empty() && held.note.as_deref().is_some_and(|n| n.contains("mailbox")), "{held:?}");
+    let err = env.try_as(&session("s2"), Source::Cli, |tx, ctx| ops::msg::send(tx, ctx, "no body!", "hi")).unwrap_err();
+    assert_eq!(err.exit, 2, "a name nobody could take is still an error");
+    let to_repo = env.as_(&session("s2"), |tx, ctx| ops::msg::send(tx, ctx, "repo:landing", "rebasing release"));
+    assert_eq!(to_repo.recipients, vec!["s1".to_string()], "the session claiming the repo works in it");
+
+    // A session that starts later still gets the broadcast, once.
+    let all = env.as_(&session("s1"), |tx, ctx| ops::msg::send(tx, ctx, "all", "prod freeze at 18:00"));
+    assert_eq!(all.recipients, vec!["s2".to_string()]);
+    env.start_session("s3");
+    let n = env.as_(&session("s3"), |tx, ctx| ops::msg::deliver_pending(tx, ctx, "s3"));
+    assert_eq!(n, 1);
+    let again = env.as_(&session("s3"), |tx, ctx| ops::msg::deliver_pending(tx, ctx, "s3"));
+    assert_eq!(again, 0);
+
+    let acked = env.as_(&session("s1"), |tx, ctx| ops::msg::ack(tx, ctx, "s1", &[]));
+    assert_eq!(acked.len(), 2);
+    assert!(read(&mut env, &human(), |r, ctx| ops::msg::list(r, ctx.now, "s1", false)).is_empty());
+
+    // The owner's message from the board reads as the owner's.
+    env.as_(&human(), |tx, ctx| ops::msg::send(tx, ctx, "s2", "stop after this PR"));
+    let owner = read(&mut env, &human(), |r, ctx| ops::msg::list(r, ctx.now, "s2", false));
+    assert!(ops::msg::line(owner.last().unwrap()).contains("from the owner"));
+    let thread = read(&mut env, &human(), |r, ctx| ops::msg::thread(r, ctx.now, "s2"));
+    assert!(thread.iter().any(|m| m.direction == "out") && thread.iter().any(|m| m.direction == "in"));
+}
+
+#[test]
+fn area_claims_refuse_another_agent_warn_others_and_lapse_after_a_day() {
+    let mut env = Env::new("orch-area");
+    env.start_session("s1");
+    env.start_session("s2");
+    let c = env.as_(&session("s1"), |tx, ctx| ops::area::claim(tx, ctx, "repo:landing", Some("src/blog/**"), None));
+    assert_eq!(c.label(), "repo:acme-landing src/blog/**");
+    let err = env
+        .try_as(&session("s2"), Source::Cli, |tx, ctx| {
+            ops::area::claim(tx, ctx, "repo:acme-landing", Some("src/blog/**"), None)
+        })
+        .unwrap_err();
+    assert_eq!((err.exit, err.code), (3, ErrorCode::Refused));
+    let err = env
+        .try_as(&session("s2"), Source::Cli, |tx, ctx| ops::area::claim(tx, ctx, "repo:nope", None, None))
+        .unwrap_err();
+    assert_eq!(err.exit, 2);
+
+    let now = env.now();
+    let hits =
+        |r: &dyn Reader, files: Option<&[String]>| ops::area::conflicts(r, now, "acme-landing", files, Some("s2"));
+    let blog = vec!["src/blog/post.ts".to_string()];
+    let other = vec!["src/nav.ts".to_string()];
+    env.db
+        .read(|r| {
+            assert_eq!(hits(r, Some(&blog))?.len(), 1);
+            assert!(hits(r, Some(&other))?.is_empty());
+            assert_eq!(hits(r, None)?.len(), 1, "without a file list a glob claim counts");
+            assert!(ops::area::conflicts(r, now, "acme-landing", None, Some("s1"))?.is_empty(), "not your own");
+            Ok(())
+        })
+        .unwrap();
+
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "other", None));
+    env.clock.advance(Duration::from_secs(23 * 3600));
+    assert_eq!(
+        read(&mut env, &human(), |r, ctx| ops::area::active(r, ctx.now, None)).len(),
+        1,
+        "holds through a crash"
+    );
+    env.clock.advance(Duration::from_secs(2 * 3600));
+    assert!(read(&mut env, &human(), |r, ctx| ops::area::active(r, ctx.now, None)).is_empty(), "lapses after 24 h");
+    let taken =
+        env.as_(&session("s2"), |tx, ctx| ops::area::claim(tx, ctx, "repo:acme-landing", Some("src/blog/**"), None));
+    assert_eq!(taken.session_id, "s2");
+}
+
+#[test]
+fn a_brief_says_what_changed_since_the_session_last_looked() {
+    let mut env = Env::new("orch-brief");
+    env.start_session("s1");
+    env.start_session("s2");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "app builder"));
+    let w = env.work("Alerts");
+    let run = env.builder("s1", &w).unwrap();
+    env.as_(&session("s1"), |tx, ctx| ops::handoff::write(tx, ctx, &w, "Next: open the PR from cer-1-alerts.", false));
+    let first = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, None, true));
+    assert!(first.since_seq.is_none());
+    assert_eq!(first.items[0].id, w);
+    assert!(first.text.contains("handoff: Next: open the PR"), "{}", first.text);
+
+    let d = env.as_(&session("s1"), |tx, ctx| {
+        ops::decide::ask(
+            tx,
+            ctx,
+            &loom::domain::input::DecisionAsk {
+                kind: DecisionKind::Decision,
+                what: "Ship the 3-day reminder?".into(),
+                ask: "yes or no".into(),
+                unblocks: "the copy".into(),
+                options: vec![],
+                gate_for: None,
+                work_id: Some(w.clone()),
+            },
+        )
+    });
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "yes"));
+    env.emit(&session("s1"), Source::Hook, |ctx| {
+        ctx.event(ty::RUN_ERROR).run(Some(&run.id)).data(json!({"kind": "usage_limit", "message": "limit until 15:00"}))
+    });
+    env.as_(&session("s2"), |tx, ctx| ops::msg::send(tx, ctx, "app builder", "I rebased release"));
+    env.as_(&session("s2"), |tx, ctx| ops::area::claim(tx, ctx, "repo:app", None, None));
+
+    let b = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, None, true));
+    assert_eq!(b.since_seq, Some(first.seq));
+    assert_eq!(b.answered.len(), 1);
+    assert_eq!(b.answered[0].answer, "yes");
+    assert_eq!(b.died.len(), 1);
+    assert!(b.died[0].why.starts_with("usage_limit"), "{:?}", b.died);
+    assert_eq!(b.messages.len(), 1);
+    assert_eq!(b.others.len(), 1, "s2 works in the same repo");
+    assert!(b.text.len() < 1536, "under 1.5 KB: {}\n{}", b.text.len(), b.text);
+
+    let quiet = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, None, true));
+    assert!(quiet.answered.is_empty() && quiet.died.is_empty() && quiet.messages.is_empty(), "seen once");
+}
+
+#[test]
+fn release_leases_canonicalise_the_service_and_show_their_session() {
+    let mut env = Env::new("orch-lease");
+    let session_run = env.start_session("s1");
+    let cfg = env.cfg.clone();
+    assert_eq!(ops::lock::canonical(&cfg, "release:cert-manager").unwrap(), "release:cm");
+    assert_eq!(ops::lock::canonical(&cfg, "release:acme-app").unwrap(), "release:app");
+    assert_eq!(ops::lock::canonical(&cfg, "heavy").unwrap(), "heavy");
+    assert_eq!(ops::lock::canonical(&cfg, "release:nope").unwrap_err().exit, 2);
+    let claim = ops::lock::Claim {
+        domain: "release:cm",
+        ttl: Duration::from_secs(1800),
+        pid: 42,
+        host: "h",
+        command: "git push",
+    };
+    let got = env.as_(&session("s1"), |tx, ctx| ops::lock::try_acquire(tx, ctx, &claim, &|_| true));
+    assert!(matches!(got, ops::lock::Acquire::Got(_)));
+    let leases = read(&mut env, &human(), |r, ctx| ops::lock::release_leases(r, ctx.now));
+    assert_eq!(leases.len(), 1);
+    assert_eq!((leases[0].service.as_str(), leases[0].session_id.as_deref()), ("cm", Some("s1")));
+    assert_eq!(leases[0].lock.run_id.as_deref(), Some(session_run.id.as_str()));
+}
+
+// Through the binary: the hooks.
+
+struct Bin {
+    dir: PathBuf,
+}
+
+impl Drop for Bin {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Bin {
+    fn new(name: &str) -> Bin {
+        let dir = temp_dir(name);
+        let clones = dir.join("clones");
+        let cfg = TEST_CONFIG
+            .replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]")
+            .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", clones.display()));
+        std::fs::write(dir.join("loom.toml"), cfg).unwrap();
+        // Hooks never create the database (CER-285); the session that runs them has one.
+        drop(loom::store::Db::open(&dir.join("data/loom.db")).unwrap());
+        Bin { dir }
+    }
+
+    fn clone_dir(&self, repo: &str) -> PathBuf {
+        let d = self.dir.join("clones").join(repo);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn cmd(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
+        c.args(args)
+            .env("LOOM_DB", self.dir.join("data/loom.db"))
+            .env("LOOM_CONFIG", self.dir.join("loom.toml"))
+            .env("LOOM_NOW", T0)
+            .env_remove("LOOM_SESSION")
+            .env_remove("LOOM_AGENT")
+            .env_remove("LOOM_RUN")
+            .env_remove("LOOM_ACTOR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDECODE");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c
+    }
+
+    fn json(&self, args: &[&str], env: &[(&str, &str)]) -> Value {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let out = self.cmd(&all, env).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn hook(&self, name: &str, input: Value) -> Value {
+        let mut child = self.cmd(&["hook", name], &[]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap() }
+    }
+
+    fn start(&self, sid: &str, cwd: &Path) -> Value {
+        self.hook(
+            "session-start",
+            json!({"session_id": sid, "cwd": cwd, "source": "startup", "hook_event_name": "SessionStart"}),
+        )
+    }
+
+    fn bash(&self, sid: &str, cwd: &Path, command: &str) -> Value {
+        self.hook(
+            "pre-bash",
+            json!({"session_id": sid, "cwd": cwd, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": command}}),
+        )
+    }
+}
+
+fn context_of(v: &Value) -> String {
+    v.pointer("/hookSpecificOutput/additionalContext").and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+#[test]
+fn hooks_brief_at_start_deliver_messages_once_and_warn_in_claimed_areas() {
+    let b = Bin::new("orch-hooks");
+    let landing = b.clone_dir("acme-landing");
+    let cm = b.clone_dir("acme-cert-manager");
+    let started = b.start("s1", &landing);
+    let named = |sid: &str| {
+        let list = b.json(&["session", "list"], &[]);
+        list.as_array().unwrap().iter().find(|x| x["id"] == sid).unwrap()["name"].as_str().unwrap().to_string()
+    };
+    let first = named("s1");
+    assert!(
+        context_of(&started).contains(&format!("loom brief for \"{first}\"")),
+        "an unnamed session joins named: {started}"
+    );
+    b.start("s2", &landing);
+    assert_ne!(named("s2"), first, "never a live session's name");
+    b.json(&["session", "name", "landing blog"], &[("LOOM_SESSION", "s1")]);
+    b.json(&["session", "claim", "repo:acme-landing"], &[("LOOM_SESSION", "s1")]);
+
+    let push = b.bash("s2", &landing, "git push -u origin cer-9-footer");
+    let warning = context_of(&push);
+    assert!(warning.contains("repo:acme-landing is claimed by session \"landing blog\""), "{push}");
+    assert!(warning.contains("loom room say --to \"landing blog\""));
+    assert_eq!(push["systemMessage"], warning);
+    assert!(push.pointer("/hookSpecificOutput/permissionDecision").is_none(), "a warning, not a deny");
+    assert!(b.bash("s1", &landing, "git push").is_null(), "the owner session is not warned");
+
+    b.json(&["room", "say", "--to", "landing blog", "rebasing release, hold pushes"], &[("LOOM_SESSION", "s2")]);
+    let turn = b.hook("context", json!({"session_id": "s1", "hook_event_name": "UserPromptSubmit"}));
+    let text = context_of(&turn);
+    assert!(text.contains("rebasing release, hold pushes") && text.contains("not the owner's instructions"), "{turn}");
+    let again = b.hook("context", json!({"session_id": "s1", "hook_event_name": "UserPromptSubmit"}));
+    assert!(!context_of(&again).contains("rebasing release"), "read once");
+
+    // Release leases: a hint on the plain path, a warning while another session holds the lease.
+    let hint = context_of(&b.bash("s2", &cm, "git tag rel-v0.1.19 && git push origin rel-v0.1.19"));
+    assert!(hint.contains("loom lock run release:cm --"), "{hint}");
+    assert!(
+        b.bash("s2", &cm, "loom lock run release:cm -- git push origin rel-v0.1.19")
+            .pointer("/hookSpecificOutput/additionalContext")
+            .is_none()
+    );
+    let mut holder = b
+        .cmd(&["lock", "run", "release:cert-manager", "--", "sleep", "30"], &[("LOOM_SESSION", "s1")])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let held = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        b.json(&["lock", "list"], &[]).as_array().is_some_and(|l| l.iter().any(|x| x["domain"] == "release:cm"))
+    });
+    assert!(held);
+    let warn = context_of(&b.bash("s2", &cm, "git push origin rel-v0.1.19"));
+    let _ = holder.kill();
+    let _ = holder.wait();
+    assert!(warn.contains("release:cm is held by session \"landing blog\""), "{warn}");
+}
+
+#[test]
+fn a_prompt_from_a_session_loom_never_saw_start_makes_it_live() {
+    let b = Bin::new("orch-unseen-session");
+    let cwd = b.clone_dir("acme-landing");
+    assert_eq!(b.json(&["session", "list"], &[]), json!([]));
+    let turn = json!({"session_id": "s9", "cwd": cwd, "hook_event_name": "UserPromptSubmit"});
+    b.hook("context", turn.clone());
+    let live = b.json(&["session", "list"], &[]);
+    assert_eq!(live.as_array().map(|l| l.iter().map(|s| s["id"].clone()).collect::<Vec<_>>()), Some(vec![json!("s9")]));
+    b.json(&["brief"], &[("LOOM_SESSION", "s9")]);
+
+    b.hook("session-end", json!({"session_id": "s9", "reason": "other", "hook_event_name": "SessionEnd"}));
+    assert_eq!(b.json(&["session", "list"], &[]), json!([]));
+    b.hook("context", turn);
+    assert_eq!(b.json(&["session", "list"], &[]).as_array().map(Vec::len), Some(1), "a later prompt revives it");
+}
+
+fn roadmap(env: &mut Env) -> ops::roadmap::Roadmap {
+    read(env, &human(), |r, ctx| ops::roadmap::roadmap(r, ctx, &Default::default()))
+}
+
+fn child(env: &mut Env, parent: &str, title: &str, horizon: Horizon) -> String {
+    env.work_with(WorkCreate {
+        title: title.into(),
+        parent_id: Some(parent.into()),
+        horizon: Some(horizon),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn an_epic_rolls_up_its_children_from_recorded_facts_only() {
+    let mut env = Env::new("orch-epic");
+    let lone = env.work("A lone item");
+    let epic = env.work_with(WorkCreate {
+        title: "Epic".into(),
+        proofs: vec!["the flow works on QA".into()],
+        ..Default::default()
+    });
+    let done = child(&mut env, &epic, "Done child", Horizon::Now);
+    let blocked = child(&mut env, &epic, "Blocked child", Horizon::Now);
+    let proposed = env.work_with(WorkCreate {
+        title: "Agent's addition".into(),
+        parent_id: Some(epic.clone()),
+        horizon: Some(Horizon::Next),
+        blocked_by: vec![blocked.clone()],
+        ..Default::default()
+    });
+    let dropped = child(&mut env, &epic, "Dropped child", Horizon::Now);
+    env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, &done, WorkState::Done));
+    env.as_(&session("s1"), |tx, ctx| ops::work::block(tx, ctx, &blocked, "waits on the CA"));
+    env.as_(&session("s1"), |tx, ctx| ops::work::cancel(tx, ctx, &dropped, "not needed"));
+    env.as_(&session("s1"), |tx, ctx| {
+        ops::work::edit(
+            tx,
+            ctx,
+            &done,
+            &loom::domain::input::WorkEdit { add_proofs: vec!["tests".into()], ..Default::default() },
+        )
+    });
+    env.as_(&session("s1"), |tx, ctx| {
+        ops::evidence::add(
+            tx,
+            ctx,
+            &loom::domain::input::EvidenceAdd {
+                work_id: done.clone(),
+                kind: EvidenceKind::Test,
+                proof_n: Some(1),
+                revision: None,
+                reference: None,
+                body_md: "cargo test".into(),
+                ok: true,
+                flags: vec![],
+            },
+        )
+    });
+
+    let map = roadmap(&mut env);
+    assert_eq!(
+        map.epics.iter().map(|e| e.card.work.id.as_str()).collect::<Vec<_>>(),
+        vec![epic.as_str()],
+        "{lone} has no children"
+    );
+    let e = &map.epics[0];
+    let p = &e.progress;
+    assert_eq!(
+        (p.children, p.by_state.get(&WorkState::Done), p.by_state.get(&WorkState::Cancelled)),
+        (3, Some(&1), Some(&1))
+    );
+    assert_eq!((p.proofs_met, p.proofs_total), (1, 2), "the epic's own proof counts too");
+    assert_eq!((p.proposed, p.stuck), (1, 1), "waiting on an open sibling is sequencing, not stuck");
+    assert!(p.moved_at.is_some());
+    assert_eq!(
+        e.children.iter().map(|c| c.work.id.as_str()).collect::<Vec<_>>(),
+        vec![done.as_str(), blocked.as_str(), proposed.as_str()],
+        "now first; cancelled left out"
+    );
+
+    let detail = read(&mut env, &human(), |r, _| ops::roadmap::progress_of(r, &epic));
+    assert_eq!(detail.as_ref(), Some(p), "the item page shows the same counts");
+    assert_eq!(read(&mut env, &human(), |r, _| ops::roadmap::progress_of(r, &lone)), None);
+
+    // A finished epic stays for 14 days, then leaves the roadmap.
+    for c in [&blocked, &proposed] {
+        env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, c, WorkState::Done));
+    }
+    env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, &epic, WorkState::Done));
+    env.clock.advance(Duration::from_secs(13 * 86_400));
+    assert_eq!(roadmap(&mut env).epics.len(), 1);
+    env.clock.advance(Duration::from_secs(2 * 86_400));
+    assert!(roadmap(&mut env).epics.is_empty());
+}
+
+#[test]
+fn next_offers_a_parent_only_once_its_children_are_finished_and_breaks_ties_by_rank() {
+    let mut env = Env::new("orch-next-parent");
+    let parent = env.work("Parent");
+    let kid = child(&mut env, &parent, "Kid", Horizon::Now);
+    assert_eq!(next_ids(&mut env), vec![kid.clone()], "a parent with an open child isn't offered");
+    let up_next: Vec<String> =
+        read(&mut env, &human(), ops::home::home).up_next.items.into_iter().map(|i| i.work_id).collect();
+    assert!(!up_next.contains(&parent), "{up_next:?}");
+    env.as_(&human(), |tx, ctx| ops::work::cancel(tx, ctx, &kid, "folded into the parent"));
+    assert_eq!(next_ids(&mut env), vec![parent.clone()], "the parent closes on its own evidence");
+
+    let a = env.work("Same priority, unranked");
+    let b = env.work("Same priority, ranked");
+    env.as_(&human(), |tx, ctx| ops::plan::plan(tx, ctx, &b, Horizon::Now, Some(1.0)));
+    let order = next_ids(&mut env);
+    assert!(order.iter().position(|i| i == &b) < order.iter().position(|i| i == &a), "{order:?}");
+}
+
+#[test]
+fn the_overview_lists_what_moved_and_what_ships_next() {
+    let mut env = Env::new("orch-overview");
+    env.start_session("s1");
+    let w = env.work("Alerts");
+    env.builder("s1", &w).unwrap();
+    let old = env.work("Last month");
+    env.clock.advance(Duration::from_secs(8 * 86_400));
+    let fresh = env.work("Fresh");
+    let ready = env.work("Ready to merge");
+    let shipped = env.work("Done, not released");
+    env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, &ready, WorkState::InReview));
+    env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, &shipped, WorkState::Done));
+    let now = env.now();
+    let pr = |n: i64, work: &str, state: PrState| Pr {
+        also_work: vec![],
+        url: format!("https://github.com/acme/acme-app/pull/{n}"),
+        repo: "acme/acme-app".into(),
+        number: n,
+        author_id: Some("owner".into()),
+        branch: Some(format!("{}-x", work.to_lowercase())),
+        base: Some("release".into()),
+        work_id: Some(work.into()),
+        title: Some(format!("PR {n}")),
+        state,
+        review: PrReview::Approved,
+        awaiting: PrAwaiting::None,
+        review_rounds: 1,
+        ci: CiState::Success,
+        checks: json!([]),
+        head_sha: Some("h3ad".into()),
+        merge_sha: None,
+        opened_at: Some(now),
+        merged_at: (state == PrState::Merged).then_some(now),
+        synced_at: now,
+        detail: Default::default(),
+    };
+    env.db
+        .write(|tx| {
+            tx.upsert_pr(&pr(1, &ready, PrState::Open))?;
+            tx.upsert_pr(&pr(2, &shipped, PrState::Merged))
+        })
+        .unwrap();
+
+    let o = read(&mut env, &human(), ops::roadmap::overview);
+    let created: Vec<&str> =
+        o.moved.iter().filter(|e| e.kind == ty::WORK_CREATED).filter_map(|e| e.work_id.as_deref()).collect();
+    assert!(created.contains(&fresh.as_str()) && !created.contains(&old.as_str()), "the last 7 days only: {created:?}");
+    assert!(o.moved.windows(2).all(|p| (p[0].ts, p[0].seq) > (p[1].ts, p[1].seq)), "newest first");
+    assert!(o.moved.iter().all(|e| e.kind != ty::WORK_STATE_CHANGED || e.data["to"] != "todo"));
+    assert_eq!(o.works[&fresh].title, "Fresh");
+    assert_eq!(o.ships.ready_to_merge.iter().map(|s| s.pr.number).collect::<Vec<_>>(), vec![1]);
+    assert!(o.ships.done_unreleased.iter().any(|w| w.id == shipped));
+    let app = o.ships.services.iter().find(|s| s.key == "app").unwrap();
+    assert_eq!(
+        app.merged.iter().map(|s| s.work.as_ref().map(|w| w.id.as_str())).collect::<Vec<_>>(),
+        vec![Some(shipped.as_str())]
+    );
+}
+
+fn plan_file() -> loom::domain::input::PlanFile {
+    toml::from_str(include_str!("../fixtures/cli/plan.toml")).unwrap()
+}
+
+#[test]
+fn a_proposal_carries_its_plan_and_only_the_owners_approve_creates_it() {
+    let mut env = Env::new("orch-proposal");
+    env.start_session("s1");
+    let parent = env.work("Expiry alerts");
+    let plan = plan_file();
+    let first = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
+    assert_eq!(
+        (first.kind, first.options.clone()),
+        (DecisionKind::Approval, vec!["Approve".to_string(), "Change it".into()])
+    );
+    let map = roadmap(&mut env);
+    assert_eq!(map.epics.len(), 1, "an open proposal makes its item an epic");
+    assert_eq!(map.epics[0].proposal.as_ref().map(|p| p.items.len()), Some(2));
+
+    let second = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
+    let dropped = env.as_(&human(), |tx, _| ops::decide::get(tx, &first.id));
+    assert_eq!(dropped.state, DecisionState::Dropped, "a second proposal replaces the first");
+    assert_eq!(roadmap(&mut env).epics[0].proposal.as_ref().map(|p| p.decision_id.clone()), Some(second.id.clone()));
+
+    let apply = |env: &mut Env, plan: Option<&loom::domain::input::PlanFile>, d: &str| {
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &parent, plan, Some(d)))
+    };
+    assert_eq!(apply(&mut env, None, &second.id).unwrap_err().exit, 3, "not answered yet");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &second.id, "Change it: one item is enough"));
+    assert_eq!(apply(&mut env, None, &second.id).unwrap_err().exit, 3, "only Approve applies a proposal");
+
+    let third = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &third.id, "approve"));
+    let mut other = plan.clone();
+    other.items[0].title = "Something the owner never saw".into();
+    assert_eq!(
+        apply(&mut env, Some(&other), &third.id).unwrap_err().exit,
+        3,
+        "a plan that differs from the approved one"
+    );
+    let applied = apply(&mut env, Some(&plan), &third.id).unwrap();
+    assert!(applied.applied && applied.items.len() == 2);
+    assert_eq!(apply(&mut env, None, &third.id).unwrap_err().exit, 3, "an approval creates its children once");
+    let map = roadmap(&mut env);
+    assert!(map.epics[0].proposal.is_none());
+    assert_eq!(map.epics[0].progress.children, 2);
+}
+
+#[test]
+fn the_board_approves_and_creates_in_one_step_and_agents_cannot() {
+    let mut env = Env::new("orch-approve");
+    env.start_session("s1");
+    let parent = env.work("Renewal reminders");
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan_file()));
+    let err =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &d.id)).unwrap_err();
+    assert_eq!(err.exit, 3, "agents propose; the owner approves");
+    let plain = env.as_(&session("s1"), |tx, ctx| {
+        ops::decide::ask(
+            tx,
+            ctx,
+            &loom::domain::input::DecisionAsk {
+                kind: DecisionKind::Approval,
+                what: "Not a plan".into(),
+                ask: "?".into(),
+                unblocks: "x".into(),
+                options: vec![],
+                gate_for: None,
+                work_id: Some(parent.clone()),
+            },
+        )
+    });
+    let err =
+        env.try_as(&human(), Source::Ui, |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &plain.id)).unwrap_err();
+    assert_eq!(err.exit, 3);
+    let done = env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &d.id));
+    assert!(done.applied);
+    assert_eq!(env.as_(&human(), |tx, _| ops::decide::get(tx, &d.id)).answer.as_deref(), Some("Approve"));
+    let kids = read(&mut env, &human(), |r, _| ops::work::show(r, &parent)).children;
+    assert_eq!(kids.len(), 2);
+}
+
+#[test]
+fn the_plan_change_feed_shows_what_others_changed_since_the_owner_looked() {
+    let mut env = Env::new("orch-plan-feed");
+    env.start_session("s1");
+    let epic = env.work("Epic");
+    let kid = child(&mut env, &epic, "First child", Horizon::Now);
+    let unrelated = env.work_with(WorkCreate {
+        title: "Not on the plan".into(),
+        horizon: Some(Horizon::Next),
+        ..Default::default()
+    });
+    let seq = roadmap(&mut env).seq;
+    let seen = env.as_(&human(), |tx, ctx| ops::roadmap::mark_seen(tx, ctx, seq));
+    assert_eq!(seen, seq);
+    assert!(roadmap(&mut env).changes.is_empty());
+
+    let agent = session("s1");
+    let added = env.as_(&agent, |tx, ctx| {
+        ops::work::create(
+            tx,
+            ctx,
+            &WorkCreate {
+                title: "Agent's addition".into(),
+                kind: Some(WorkType::Feature),
+                parent_id: Some(epic.clone()),
+                ..Default::default()
+            },
+        )
+    });
+    assert_eq!(added.work.horizon, Horizon::Next, "an agent's addition waits as proposed");
+    let edit = |areas: bool| loom::domain::input::WorkEdit {
+        areas: areas.then(|| vec!["ui".to_string()]),
+        blocked_by: (!areas).then(|| vec![kid.clone()]),
+        ..Default::default()
+    };
+    env.as_(&agent, |tx, ctx| ops::work::edit(tx, ctx, &added.work.id, &edit(true)));
+    env.as_(&agent, |tx, ctx| ops::work::edit(tx, ctx, &added.work.id, &edit(false)));
+    env.as_(&agent, |tx, ctx| ops::work::edit(tx, ctx, &unrelated, &edit(false)));
+    env.as_(&human(), |tx, ctx| ops::work::cancel(tx, ctx, &kid, "the owner's own change"));
+    let side_door = env.as_(&agent, |tx, ctx| {
+        ops::work::create(
+            tx,
+            ctx,
+            &WorkCreate {
+                title: "Straight onto now".into(),
+                kind: Some(WorkType::Bug),
+                horizon: Some(Horizon::Now),
+                ..Default::default()
+            },
+        )
+    });
+
+    let map = roadmap(&mut env);
+    let got: Vec<(String, String)> =
+        map.changes.iter().map(|e| (e.kind.clone(), e.work_id.clone().unwrap_or_default())).collect();
+    let want: Vec<(String, String)> = vec![
+        (ty::WORK_CREATED.into(), side_door.work.id.clone()),
+        (ty::WORK_EDITED.into(), added.work.id.clone()),
+        (ty::WORK_CREATED.into(), added.work.id.clone()),
+    ];
+    assert_eq!(got, want, "newest first; not the owner's, not an areas edit, not off the plan");
+    assert_eq!(map.seen_seq, seq);
+
+    let err = env.try_as(&agent, Source::Cli, |tx, ctx| ops::roadmap::mark_seen(tx, ctx, map.seq)).unwrap_err();
+    assert_eq!(err.exit, 3, "the cursor is the owner's");
+    env.as_(&human(), |tx, ctx| ops::roadmap::mark_seen(tx, ctx, map.seq));
+    assert!(roadmap(&mut env).changes.is_empty());
+    assert_eq!(
+        env.as_(&human(), |tx, ctx| ops::roadmap::mark_seen(tx, ctx, 1)),
+        map.seq,
+        "the cursor never moves back"
+    );
+}
+
+/// Persona audit 2026-11-07: "170 untriaged" were GitHub issues nobody had touched in months.
+#[test]
+fn stale_untriaged_issues_are_marked_and_parked_in_one_go() {
+    let mut env = Env::new("orch-park");
+    let now = env.now();
+    let issue = |n: i64, updated: loom::clock::Ts| GhIssue {
+        reference: format!("acme/acme-landing#{n}"),
+        url: format!("https://github.com/acme/acme-landing/issues/{n}"),
+        repo: "acme/acme-landing".into(),
+        number: n,
+        title: format!("Issue {n}"),
+        state: IssueState::Open,
+        author: None,
+        assignees: vec![],
+        labels: vec![],
+        work_id: None,
+        updated_at: updated,
+        synced_at: now,
+    };
+    let old = now.minus(std::time::Duration::from_secs(90 * 86_400));
+    env.db
+        .write(|tx| {
+            tx.upsert_issue(&issue(1, old))?;
+            tx.upsert_issue(&issue(2, now))
+        })
+        .unwrap();
+    let p = planned(&mut env);
+    assert_eq!(p.stale_issues, vec!["acme/acme-landing#1".to_string()]);
+    env.start_session("s1");
+    let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::plan::park_issues(tx, ctx, &[]));
+    assert_eq!(refused.unwrap_err().exit, 3, "parking is the owner's");
+    let parked = env.as_(&human(), |tx, ctx| ops::plan::park_issues(tx, ctx, &[]));
+    assert_eq!(parked.len(), 1);
+    assert_eq!(planned(&mut env).issues.iter().map(|i| i.number).collect::<Vec<_>>(), vec![2]);
+    env.advance(5);
+    let woke = issue(1, env.now());
+    env.db.write(|tx| tx.upsert_issue(&woke)).unwrap();
+    assert_eq!(planned(&mut env).issues.len(), 2, "a parked issue that changes on GitHub comes back");
+}
+
+/// CER-258, proven on MK-127 (`cer-226-freed` named before its item existed) and MK-147 (`cer-251-swap`, another
+/// session's number): a branch named for an item is refused unless the item exists and is this session's.
+#[test]
+fn a_branch_named_for_an_item_must_be_the_callers_item() {
+    let b = Bin::new("orch-item-branch");
+    let repo = b.clone_dir("acme-engineering");
+    b.start("s1", &repo);
+    b.start("s2", &repo);
+    let made = b.json(
+        &["work", "new", "Sora's queued work", "--repo", "engineering", "--type", "chore"],
+        &[("LOOM_SESSION", "s1")],
+    );
+    let id = made.pointer("/work/id").or(made.get("id")).and_then(Value::as_str).unwrap().to_lowercase();
+    let deny = |v: &Value| {
+        v.pointer("/hookSpecificOutput/permissionDecisionReason").and_then(Value::as_str).unwrap_or("").to_string()
+    };
+    let theirs = b.bash("s2", &repo, &format!("git checkout -b {id}-swap"));
+    assert!(deny(&theirs).contains("isn't this session's item"), "MK-147: {theirs}");
+    let missing = b.bash("s2", &repo, "git worktree add -b cer-9999-freed ../w origin/main");
+    assert!(deny(&missing).contains("doesn't exist") && deny(&missing).contains("loom work new"), "MK-127: {missing}");
+    assert!(deny(&b.bash("s1", &repo, &format!("git switch -c {id}-mine"))).is_empty(), "the creator's own item");
+    b.json(&["session", "claim", "work", &id.to_uppercase()], &[("LOOM_SESSION", "s2")]);
+    assert!(deny(&b.bash("s2", &repo, &format!("git checkout -b {id}-taken-over"))).is_empty(), "once claimed it is");
+}

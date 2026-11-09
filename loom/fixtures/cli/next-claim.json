@@ -1,0 +1,23 @@
+{
+  "claimed": {
+    "claimed_at": "2026-11-03T10:05:00.000Z",
+    "how": "explicit",
+    "kind": "work",
+    "session_id": "s1",
+    "target": "CER-1"
+  },
+  "free_slots": 3,
+  "held_by": null,
+  "items": [
+    {
+      "created_at": "2026-11-03T10:00:00.000Z",
+      "priority": "none",
+      "reason": "ready",
+      "risk": "medium",
+      "run_id": null,
+      "state": "todo",
+      "title": "Expiry alerts",
+      "work_id": "CER-1"
+    }
+  ]
+}

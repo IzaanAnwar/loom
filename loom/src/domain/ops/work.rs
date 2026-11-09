@@ -1,0 +1,756 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::json;
+
+use crate::clock::Ts;
+use crate::domain::derive;
+use crate::domain::event::ty;
+use crate::domain::input::{MoveRequest, PlanFile, WorkCreate, WorkEdit};
+use crate::domain::model::*;
+use crate::error::{Error, Result};
+use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx, WorkQuery};
+
+use super::{Ctx, capacity, emit, live_states, need_work};
+
+const SIMILAR_AT: f64 = 0.5;
+const BOARD_DONE_FOR: std::time::Duration = std::time::Duration::from_secs(14 * 86_400);
+
+pub fn create(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate) -> Result<WorkCreated> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err(Error::usage("a work item needs a title"));
+    }
+    let kind = input.kind.ok_or_else(|| Error::usage("a work item needs a type"))?;
+    let state = input.state.unwrap_or(WorkState::Todo);
+    if !matches!(state, WorkState::Backlog | WorkState::Todo) {
+        return Err(Error::usage("a new work item starts in backlog or todo"));
+    }
+    if let (Some(src), Some(r)) = (input.ext_source, input.ext_ref.as_deref())
+        && let Some(w) = tx.work_by_ext(src, r)?
+    {
+        return Err(Error::usage(format!("{src} {r} is already {}", w.id)));
+    }
+    let (id, num) = new_work_id(tx, ctx, input)?;
+    if let Some(p) = &input.parent_id {
+        need_work(tx, p)?;
+    }
+    for b in &input.blocked_by {
+        need_work(tx, b)?;
+    }
+    let accountable = input.accountable_id.clone().unwrap_or_else(|| ctx.cfg.me.id.clone());
+    need_actor(tx, ctx, &accountable)?;
+    let similar = similar(tx, title, None)?;
+    let horizon = input.horizon.unwrap_or(Horizon::Next);
+    let w = Work {
+        id: id.clone(),
+        title: title.to_string(),
+        body_md: input.body_md.clone(),
+        kind,
+        repo: input.repo.clone(),
+        areas: input.areas.clone(),
+        priority: input.priority.unwrap_or(Priority::None),
+        risk: input.risk.unwrap_or(Risk::Medium),
+        parent_id: input.parent_id.clone(),
+        accountable_id: Some(accountable),
+        created_by: ctx.actor.id.clone(),
+        created_at: ctx.now,
+        ext_source: input.ext_source,
+        ext_ref: input.ext_ref.clone(),
+        state,
+        state_since: None,
+        stage: Stage::Planned,
+        stage_since: None,
+        stage_cause: None,
+        overridden: false,
+        block_note: None,
+        blocked: false,
+        blocked_reasons: vec![],
+        exec_summary: ExecSummary::default(),
+        released_in: None,
+        horizon,
+        plan_rank: None,
+    };
+    tx.insert_work(&w, num)?;
+    tx.set_deps(&id, &input.blocked_by)?;
+    tx.set_work_domains(&id, &input.domains)?;
+    for p in &input.proofs {
+        tx.add_proof(&id, p)?;
+    }
+    let mut ev =
+        ctx.event(ty::WORK_CREATED).work(Some(&id)).data(json!({"state": state, "title": w.title, "horizon": horizon}));
+    if ctx.notifies() {
+        ev = ev.notify(None);
+    }
+    emit(tx, ctx, ev)?;
+    Ok(WorkCreated { work: need_work(tx, &id)?, similar })
+}
+
+/// A Linear import keeps its CER-n; everything else continues the numbering.
+fn new_work_id(r: &dyn Reader, ctx: &Ctx, input: &WorkCreate) -> Result<(String, i64)> {
+    let prefix = &ctx.cfg.work.prefix;
+    if let (Some(ExtSource::Linear), Some(ext)) = (input.ext_source, input.ext_ref.as_deref()) {
+        let num = ext
+            .strip_prefix(prefix.as_str())
+            .and_then(|s| s.strip_prefix('-'))
+            .and_then(|n| n.parse::<i64>().ok())
+            .ok_or_else(|| Error::usage(format!("Linear ref {ext} is not {prefix}-<n>")))?;
+        if r.work(ext)?.is_some() {
+            return Err(Error::usage(format!("{ext} already exists")));
+        }
+        return Ok((ext.to_string(), num));
+    }
+    let num = r.max_work_num()? + 1;
+    Ok((format!("{prefix}-{num}"), num))
+}
+
+fn need_actor(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
+    if tx.actor(id)?.is_some() {
+        return Ok(());
+    }
+    if id == ctx.cfg.me.id {
+        return tx.upsert_actor(&super::self_actor(ctx.cfg));
+    }
+    Err(Error::usage(format!("no actor {id}")))
+}
+
+fn tokens(s: &str) -> BTreeSet<String> {
+    s.split(|c: char| !c.is_alphanumeric()).filter(|t| t.len() >= 3).map(str::to_lowercase).collect()
+}
+
+/// Items whose title shares at least half its words with `title` (Jaccard): `work new`'s check when meaning search is
+/// off. A scan of the titles, no index.
+fn similar(r: &dyn Reader, title: &str, except: Option<&str>) -> Result<Vec<SimilarWork>> {
+    let mine = tokens(title);
+    if mine.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut out = Vec::new();
+    for w in r.works(&WorkQuery::default())? {
+        if Some(w.id.as_str()) == except {
+            continue;
+        }
+        let theirs = tokens(&w.title);
+        let union = mine.union(&theirs).count();
+        let score = if union == 0 { 0.0 } else { mine.intersection(&theirs).count() as f64 / union as f64 };
+        if score >= SIMILAR_AT {
+            out.push(SimilarWork { id: w.id, title: w.title, state: w.state, score: (score * 100.0).round() / 100.0 });
+        }
+    }
+    out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    out.truncate(5);
+    Ok(out)
+}
+
+pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Work> {
+    let mut w = need_work(tx, id)?;
+    let old_parent = w.parent_id.clone();
+    let mut fields = Vec::new();
+    macro_rules! set {
+        ($field:ident, $name:literal, $value:expr) => {
+            if let Some(v) = $value {
+                w.$field = v;
+                fields.push($name);
+            }
+        };
+    }
+    set!(title, "title", input.title.clone().filter(|t| !t.trim().is_empty()));
+    set!(body_md, "body_md", input.body_md.clone());
+    set!(kind, "type", input.kind);
+    set!(repo, "repo", cleared(&input.repo));
+    set!(areas, "areas", input.areas.clone());
+    set!(priority, "priority", input.priority);
+    set!(risk, "risk", input.risk);
+    let parent = cleared(&input.parent_id);
+    if let Some(Some(p)) = &parent {
+        if p == id {
+            return Err(Error::usage("a work item can't be its own parent"));
+        }
+        need_work(tx, p)?;
+    }
+    set!(parent_id, "parent_id", parent);
+    let accountable = cleared(&input.accountable_id).map(|a| a.or_else(|| Some(ctx.cfg.me.id.clone())));
+    if let Some(Some(a)) = &accountable {
+        need_actor(tx, ctx, a)?;
+    }
+    set!(accountable_id, "accountable_id", accountable);
+    tx.update_work(&w)?;
+    if let Some(deps) = &input.blocked_by {
+        for b in deps {
+            need_work(tx, b)?;
+            if b == id || reaches(tx, b, id)? {
+                return Err(Error::usage(format!("{id} blocked by {b} would make a cycle")));
+            }
+        }
+        tx.set_deps(id, deps)?;
+        fields.push("blocked_by");
+    }
+    if let Some(d) = &input.domains {
+        tx.set_work_domains(id, d)?;
+        fields.push("domains");
+    }
+    for p in &input.add_proofs {
+        tx.add_proof(id, p)?;
+    }
+    if !input.add_proofs.is_empty() {
+        fields.push("proofs");
+    }
+    if fields.is_empty() {
+        return Ok(w);
+    }
+    let mut data = json!({"fields": fields});
+    if fields.contains(&"parent_id")
+        && let Some(p) = &old_parent
+    {
+        data["old_parent"] = p.as_str().into();
+    }
+    let mut ev = ctx.event(ty::WORK_EDITED).work(Some(id)).data(data);
+    if ctx.notifies() {
+        ev = ev.notify(None);
+    }
+    emit(tx, ctx, ev)?;
+    need_work(tx, id)
+}
+
+/// An edit's clearable field: unchanged, cleared (null or blank), or set.
+fn cleared(v: &Option<Option<String>>) -> Option<Option<String>> {
+    v.as_ref().map(|v| v.as_ref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+}
+
+/// Whether `from` is (transitively) blocked by `target`.
+fn reaches(r: &dyn Reader, from: &str, target: &str) -> Result<bool> {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![from.to_string()];
+    while let Some(cur) = stack.pop() {
+        if cur == target {
+            return Ok(true);
+        }
+        if seen.insert(cur.clone()) {
+            stack.extend(r.deps(&cur)?);
+        }
+    }
+    Ok(false)
+}
+
+/// An owner's move that accepts whatever it moves to (imports replaying history, tests); see `move_with`.
+pub fn move_to(tx: &mut dyn Tx, ctx: &Ctx, id: &str, to: WorkState) -> Result<Work> {
+    let reason = if ctx.source == Source::Import { "imported" } else { "the owner's move" };
+    move_with(tx, ctx, id, &MoveRequest { to, reason: Some(reason.to_string()), accept: true })
+}
+
+/// An owner's move wins until a later fact moves the item again, and carries who, from which session and why. An
+/// agent may only move backlog ↔ todo, unless the owner granted full access; then it must say why. Done needs
+/// evidence (a verified or shipped stage, or passing QA-verified evidence) unless the owner accepts it as done.
+pub fn move_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, req: &MoveRequest) -> Result<Work> {
+    let w = need_work(tx, id)?;
+    let to = req.to;
+    let reason = req.reason.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    let owner_ctx;
+    let ctx = if ctx.is_human() || derive::agent_may_move(w.state, to) {
+        ctx
+    } else {
+        let why = match to {
+            WorkState::Done => "done needs passing qa_verified evidence: loom evidence add --kind qa_verified",
+            WorkState::Cancelled => "use loom work cancel --reason",
+            _ => "it is derived from runs, PRs and evidence",
+        };
+        owner_ctx = ctx.as_owner(&format!("an agent can't move {id} from {} to {to}: {why}", w.state))?;
+        if reason.is_none() {
+            return Err(Error::usage(format!("say why an agent moves {id} to {to}: --reason")));
+        }
+        &owner_ctx
+    };
+    let accepted = to == WorkState::Done && !w.stage.is_terminal() && !has_passing_qa(tx, id)?;
+    if accepted && req.accept && reason.is_none() {
+        return Err(Error::usage(format!("say why {id} is accepted as done without evidence: --reason")));
+    }
+    if accepted && !req.accept {
+        return Err(Error::refused(format!(
+            "{id} has no evidence it is done (stage {}): record passing QA-verified evidence, or accept it as done              without evidence (`--accept --reason`, or Accept as done on the board)",
+            w.stage
+        )));
+    }
+    let mut data = json!({"from": w.state, "to": to, "stage": w.stage});
+    if let Some(r) = reason {
+        data["reason"] = r.into();
+    }
+    if accepted {
+        data["accepted"] = true.into();
+    }
+    let mut ev = ctx.event(ty::WORK_MOVED).work(Some(id)).data(data);
+    if ctx.notifies() {
+        ev = ev.notify(None);
+    }
+    emit(tx, ctx, ev)?;
+    need_work(tx, id)
+}
+
+fn has_passing_qa(r: &dyn Reader, id: &str) -> Result<bool> {
+    let evidence = r.evidence(id)?;
+    Ok(evidence.iter().rev().find(|e| e.kind == EvidenceKind::QaVerified).is_some_and(|e| e.ok))
+}
+
+pub fn block(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: &str) -> Result<Work> {
+    need_work(tx, id)?;
+    let mut ev = ctx.event(ty::WORK_BLOCKED).work(Some(id)).data(json!({"reason": reason}));
+    if ctx.notifies() {
+        ev = ev.notify(None);
+    }
+    emit(tx, ctx, ev)?;
+    need_work(tx, id)
+}
+
+pub fn unblock(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>) -> Result<Work> {
+    let w = need_work(tx, id)?;
+    if w.block_note.is_none() {
+        return Ok(w);
+    }
+    emit(tx, ctx, ctx.event(ty::WORK_UNBLOCKED).work(Some(id)).data(json!({"reason": reason})))?;
+    need_work(tx, id)
+}
+
+pub fn cancel(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: &str) -> Result<Work> {
+    need_work(tx, id)?;
+    let mut ev = ctx.event(ty::WORK_CANCELLED).work(Some(id)).data(json!({"reason": reason}));
+    if ctx.notifies() {
+        ev = ev.notify(None);
+    }
+    emit(tx, ctx, ev)?;
+    need_work(tx, id)
+}
+
+pub fn comment(tx: &mut dyn Tx, ctx: &Ctx, id: &str, body_md: &str) -> Result<Comment> {
+    super::comment::add(tx, ctx, id, body_md, false)
+}
+
+fn refs(r: &dyn Reader, ids: &[String]) -> Result<Vec<WorkRef>> {
+    let mut out = Vec::new();
+    for id in ids {
+        if let Some(w) = r.work(id)? {
+            out.push(WorkRef::from(&w));
+        }
+    }
+    Ok(out)
+}
+
+pub fn show(r: &dyn Reader, id: &str) -> Result<WorkDetail> {
+    let work = need_work(r, id)?;
+    let children: Vec<String> = r
+        .works(&WorkQuery { parent_id: Some(id.to_string()), ..Default::default() })?
+        .into_iter()
+        .map(|w| w.id)
+        .collect();
+    let runs = r.runs(&RunQuery { work_id: Some(id.to_string()), ..Default::default() })?;
+    let mut nodes = Vec::new();
+    for run in &runs {
+        let mut tail = r.events(&EventQuery {
+            run_id: Some(run.id.clone()),
+            newest_first: true,
+            limit: Some(5),
+            ..Default::default()
+        })?;
+        tail.reverse();
+        nodes.push(RunNode { run: run.clone(), children: vec![], tail });
+    }
+    let mut events = r.events(&EventQuery {
+        work_id: Some(id.to_string()),
+        newest_first: true,
+        limit: Some(30),
+        ..Default::default()
+    })?;
+    events.reverse();
+    Ok(WorkDetail {
+        blocked_by: refs(r, &r.deps(id)?)?,
+        blocks: refs(r, &r.dependents(id)?)?,
+        children: refs(r, &children)?,
+        domains: r.work_domains(id)?,
+        proofs: r.proofs(id)?,
+        runs: run_tree(nodes),
+        evidence: r.evidence(id)?,
+        decisions: r.decisions(&DecisionQuery { work_id: Some(id.to_string()), ..Default::default() })?,
+        prs: r.prs(&PrQuery { work_id: Some(id.to_string()), ..Default::default() })?,
+        comments: r.comments(id)?,
+        events,
+        standing: super::standing::of(r, &work)?,
+        proposed_prs: crate::gh::sync::proposed_links(r, Some(id))?,
+        work,
+        matrix: None,
+        next: None,
+    })
+}
+
+/// Nests each run under its parent when the parent is in the set; the rest are roots.
+fn run_tree(nodes: Vec<RunNode>) -> Vec<RunNode> {
+    let ids: BTreeSet<String> = nodes.iter().map(|n| n.run.id.clone()).collect();
+    let mut by_parent: BTreeMap<String, Vec<RunNode>> = BTreeMap::new();
+    let mut roots = Vec::new();
+    for n in nodes {
+        match n.run.parent_run_id.clone().filter(|p| ids.contains(p)) {
+            Some(p) => by_parent.entry(p).or_default().push(n),
+            None => roots.push(n),
+        }
+    }
+    fn attach(mut n: RunNode, by_parent: &mut BTreeMap<String, Vec<RunNode>>) -> RunNode {
+        let kids = by_parent.remove(&n.run.id).unwrap_or_default();
+        n.children = kids.into_iter().map(|k| attach(k, by_parent)).collect();
+        n
+    }
+    roots.into_iter().map(|n| attach(n, &mut by_parent)).collect()
+}
+
+pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
+    let mut claims: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for run in r.runs(&RunQuery { states: live_states(), ..Default::default() })? {
+        if let Some(w) = &run.work_id {
+            for d in &run.domains {
+                claims.entry(d.clone()).or_default().insert(w.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for work in r.works(q)? {
+        let proofs = r.proofs(&work.id)?;
+        let open = r.decisions(&DecisionQuery {
+            work_id: Some(work.id.clone()),
+            states: vec![DecisionState::Open],
+            ..Default::default()
+        })?;
+        let full_prs = r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })?;
+        let prs = full_prs
+            .iter()
+            .cloned()
+            .map(|p| PrChip {
+                url: p.url,
+                number: p.number,
+                state: p.state,
+                ci: p.ci,
+                review: p.review,
+                review_rounds: p.review_rounds,
+            })
+            .collect();
+        let conflicts = claims
+            .iter()
+            .filter(|(_, works)| works.contains(&work.id) && works.len() > 1)
+            .map(|(d, _)| d.clone())
+            .collect();
+        let round = if work.stage == Stage::InPr {
+            let open: Vec<&Pr> =
+                full_prs.iter().filter(|p| matches!(p.state, PrState::Open | PrState::Draft)).collect();
+            let first = open.iter().filter_map(|p| p.opened_at).min();
+            let reviews = r
+                .evidence(&work.id)?
+                .iter()
+                .filter(|e| e.kind == EvidenceKind::Review && first.is_none_or(|f| e.created_at >= f))
+                .count() as u32;
+            open.iter().map(|p| p.review_rounds).max().unwrap_or(0).max(reviews)
+        } else {
+            0
+        };
+        out.push(WorkCard {
+            round,
+            unverified: super::standing::unverified(&work),
+            paused: super::standing::paused(r, &work)?,
+            frozen: work.stage_cause.as_ref().and_then(|c| c.imported),
+            acted_at: None,
+            proofs_done: proofs.iter().filter(|p| p.evidence_id.is_some()).count() as u32,
+            proofs_total: proofs.len() as u32,
+            decisions_open: open.len() as u32,
+            gates_open: open.iter().filter(|d| d.gate_for.is_some()).count() as u32,
+            gates_waiting: open.iter().filter(|d| d.waits_on_review()).count() as u32,
+            prs,
+            conflicts,
+            owner: None,
+            worked_by: Vec::new(),
+            touched_at: None,
+            stale: false,
+            work,
+        });
+    }
+    Ok(out)
+}
+
+/// `loom work find`: items holding any of the words, title words counting double, most first. `loom search` finds by
+/// meaning across everything; this stays a plain scan that needs no index or server.
+pub fn find(r: &dyn Reader, q: &str, limit: usize) -> Result<Vec<FindHit>> {
+    let want = tokens(q);
+    if want.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut scored = Vec::new();
+    for w in r.works(&WorkQuery { with_body: true, ..Default::default() })? {
+        let (title, body) = (tokens(&w.title), tokens(&w.body_md));
+        let score: usize =
+            want.iter().map(|t| 2 * usize::from(title.contains(t)) + usize::from(body.contains(t))).sum();
+        if score > 0 {
+            scored.push((score, w));
+        }
+    }
+    let num = |id: &str| id.rsplit('-').next().and_then(|n| n.parse::<i64>().ok()).unwrap_or(0);
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| num(&b.1.id).cmp(&num(&a.1.id))));
+    Ok(scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, w)| FindHit { id: w.id, title: w.title, state: w.state, repo: w.repo })
+        .collect())
+}
+
+/// The children a plan would create under `parent`, with the ids they would get now.
+pub(super) fn plan_items(r: &dyn Reader, ctx: &Ctx, parent: &Work, plan: &PlanFile) -> Result<Vec<PlanItem>> {
+    if plan.items.is_empty() {
+        return Err(Error::usage("the plan has no [[item]]"));
+    }
+    let mut ids = BTreeMap::new();
+    for (num, item) in (r.max_work_num()? + 1..).zip(&plan.items) {
+        if ids.insert(item.key.clone(), format!("{}-{num}", ctx.cfg.work.prefix)).is_some() {
+            return Err(Error::usage(format!("plan key {} is used twice", item.key)));
+        }
+    }
+    let mut items = Vec::new();
+    for item in &plan.items {
+        let mut blocked_by = Vec::new();
+        for b in &item.blocked_by {
+            match ids.get(b) {
+                Some(id) => blocked_by.push(id.clone()),
+                None => {
+                    need_work(r, b).map_err(|_| {
+                        Error::usage(format!("{}: blocked_by {b} is neither a plan key nor a work item", item.key))
+                    })?;
+                    blocked_by.push(b.clone());
+                }
+            }
+        }
+        items.push(PlanItem {
+            key: item.key.clone(),
+            id: ids[&item.key].clone(),
+            title: item.title.clone(),
+            repo: item.repo.clone().or(parent.repo.clone()),
+            kind: item.kind.unwrap_or(parent.kind),
+            risk: item.risk.unwrap_or(Risk::Medium),
+            priority: item.priority.unwrap_or(parent.priority),
+            accountable_id: item.accountable.clone().or(parent.accountable_id.clone()),
+            blocked_by,
+            domains: item.domains.clone(),
+            proofs: item.proofs.clone(),
+        });
+    }
+    Ok(items)
+}
+
+/// Dry run unless `approved_by` names an answered decision; then creates every child in this transaction. A
+/// proposal decision carries its plan: `plan` may be left out, and one that differs from it is refused.
+pub fn decompose(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    parent_id: &str,
+    plan: Option<&PlanFile>,
+    approved_by: Option<&str>,
+) -> Result<Decomposition> {
+    let parent = need_work(tx, parent_id)?;
+    let stored = approved_by.map(|a| super::proposal::stored(tx, a)).transpose()?.flatten();
+    let plan = match (&stored, plan) {
+        (Some((p, sha)), given) => {
+            if let Some(g) = given
+                && super::proposal::sha256(g)? != *sha
+            {
+                return Err(Error::refused(format!(
+                    "this plan file differs from the plan {} proposed; leave out --plan to create the approved one, \
+                     or propose the new plan with --propose",
+                    approved_by.unwrap_or_default()
+                )));
+            }
+            p
+        }
+        (None, Some(p)) => p,
+        (None, None) => {
+            return Err(Error::usage("--plan plan.toml is needed: only a proposal's decision carries its plan"));
+        }
+    };
+    let items = plan_items(tx, ctx, &parent, plan)?;
+    let Some(approval) = approved_by else {
+        return Ok(Decomposition { parent_id: parent_id.to_string(), applied: false, approved_by: None, items });
+    };
+    let d = super::need_decision(tx, approval)?;
+    let human = d
+        .answered_by
+        .as_deref()
+        .map(|a| super::actor_for(tx, a))
+        .transpose()?
+        .is_some_and(|a| a.kind == ActorKind::Human);
+    if !matches!(d.state, DecisionState::Answered | DecisionState::Done) || !(human || d.answered_grant.is_some()) {
+        return Err(Error::refused(format!("{approval} is not answered by the owner yet")));
+    }
+    if d.work_id.as_deref() != Some(parent_id) {
+        return Err(Error::refused(format!("{approval} is not a decision on {parent_id}")));
+    }
+    let approve = super::proposal::APPROVE;
+    if stored.is_some() && !d.answer.as_deref().is_some_and(|a| a.trim().eq_ignore_ascii_case(approve)) {
+        return Err(Error::refused(format!(
+            "{approval} was answered {:?}, not {approve}: change the plan and propose it again",
+            d.answer.as_deref().unwrap_or_default()
+        )));
+    }
+    let applied = tx.events(&EventQuery {
+        kinds: vec![ty::WORK_DECOMPOSED.to_string()],
+        work_id: Some(parent_id.to_string()),
+        ..Default::default()
+    })?;
+    if applied.iter().any(|e| e.data.get("approved_by").and_then(|a| a.as_str()) == Some(approval)) {
+        return Err(Error::refused(format!("{approval} is already applied: its children exist under {parent_id}")));
+    }
+    for (item, plan_item) in items.iter().zip(&plan.items) {
+        let created = create(
+            tx,
+            ctx,
+            &WorkCreate {
+                title: item.title.clone(),
+                body_md: plan_item.body.clone(),
+                kind: Some(item.kind),
+                repo: item.repo.clone(),
+                areas: plan_item.areas.clone(),
+                priority: Some(item.priority),
+                risk: Some(item.risk),
+                parent_id: Some(parent_id.to_string()),
+                accountable_id: item.accountable_id.clone(),
+                state: Some(WorkState::Todo),
+                // The owner approved the plan, so its children are planned where the parent is.
+                horizon: Some(parent.horizon),
+                blocked_by: vec![],
+                domains: item.domains.clone(),
+                proofs: item.proofs.clone(),
+                ..Default::default()
+            },
+        )?;
+        if created.work.id != item.id {
+            return Err(Error::internal(format!("planned {} but created {}", item.id, created.work.id)));
+        }
+    }
+    for item in &items {
+        if !item.blocked_by.is_empty() {
+            tx.set_deps(&item.id, &item.blocked_by)?;
+            super::project::refresh_work(tx, &item.id)?;
+        }
+    }
+    let children: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    emit(
+        tx,
+        ctx,
+        ctx.event(ty::WORK_DECOMPOSED)
+            .work(Some(parent_id))
+            .data(json!({"children": children, "approved_by": approval})),
+    )?;
+    Ok(Decomposition {
+        parent_id: parent_id.to_string(),
+        applied: true,
+        approved_by: Some(approval.to_string()),
+        items,
+    })
+}
+
+/// `/api/board`. The Done column holds items done since `done_since`, by default the last 14 days.
+pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board> {
+    let since = done_since.unwrap_or_else(|| ctx.now.minus(BOARD_DONE_FOR));
+    let shown = [WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview, WorkState::Done];
+    let q = WorkQuery {
+        states: shown.to_vec(),
+        horizons: vec![Horizon::Now],
+        done_since: Some(since),
+        ..Default::default()
+    };
+    let touched = r.work_touched()?;
+    let acted = r.work_acted()?;
+    // Who works on each item now, from the session cards' facts: an item in hand shows as active before any PR.
+    let mut working: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for s in super::cards::cards(r, ctx)?.into_iter().filter(|s| s.status == "working" || s.status == "waiting") {
+        for (handle, item) in std::iter::once((s.handle.clone(), s.item.as_ref().map(|w| w.id.clone())))
+            .chain(s.subs.iter().map(|x| (x.handle.clone(), x.item.as_ref().map(|w| w.id.clone()))))
+        {
+            if let Some(id) = item {
+                let v = working.entry(id).or_default();
+                if !v.contains(&handle) {
+                    v.push(handle);
+                }
+            }
+        }
+    }
+    let mut cards = Vec::new();
+    for mut c in list(r, &q)? {
+        c.touched_at = touched.get(&c.work.id).copied();
+        c.worked_by = working.remove(&c.work.id).unwrap_or_default();
+        set_acted(&mut c, &acted);
+        if c.work.state == WorkState::Backlog && !super::plan::on_board(r, ctx, &c)? {
+            continue;
+        }
+        c.owner = super::claim::owner(r, ctx.now, ClaimKind::Work, &c.work.id)?;
+        cards.push(c);
+    }
+    let columns = shown
+        .iter()
+        .map(|&state| BoardColumn { state, cards: cards.iter().filter(|c| c.work.state == state).cloned().collect() })
+        .collect();
+    let team_prs = r
+        .prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })?
+        .into_iter()
+        .filter(|p| p.author_id.as_deref() != Some(ctx.cfg.me.id.as_str()))
+        .map(Pr::listed)
+        .collect();
+    let open = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
+    let waiting_on_review = open.iter().filter(|d| d.waits_on_review()).count() as u32;
+    Ok(Board {
+        seq: r.last_seq()?,
+        columns,
+        team_prs,
+        gh_synced_at: r.prs_synced_at()?,
+        needs_you: open.into_iter().filter(|d| !d.waits_on_review()).collect(),
+        waiting_on_review,
+        capacity: capacity::compute(r, ctx)?,
+        sync: Some(crate::gh::pipeline::SyncHealth::read(r)?),
+    })
+}
+
+/// The card's last real act, and whether an imported state still has nothing behind it.
+pub fn set_acted(c: &mut WorkCard, acted: &BTreeMap<String, (i64, Ts)>) {
+    let last = acted.get(&c.work.id).copied();
+    c.acted_at = last.map(|(_, at)| at);
+    if let (Some(cause), Some((seq, _))) = (&c.work.stage_cause, last)
+        && seq > cause.seq
+    {
+        c.frozen = None;
+    }
+}
+
+/// The item `id` is ordered after (`work order --after`), if any: the latest `work.ordered` says.
+pub fn ordered_after(r: &dyn Reader, id: &str) -> Result<Option<String>> {
+    let evs = r.events(&EventQuery {
+        kinds: vec![ty::WORK_ORDERED.to_string()],
+        work_id: Some(id.to_string()),
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    })?;
+    Ok(evs.first().and_then(|e| e.data.get("after").and_then(|a| a.as_str()).map(str::to_string)))
+}
+
+/// Holds `id` until `after` merges ("hold until X"): a dependency that clears at merge, not at ship. None clears it.
+pub fn order(tx: &mut dyn Tx, ctx: &Ctx, id: &str, after: Option<&str>) -> Result<Work> {
+    need_work(tx, id)?;
+    let current = ordered_after(tx, id)?;
+    let mut deps = tx.deps(id)?;
+    if let Some(prev) = current.as_deref() {
+        deps.retain(|d| d != prev);
+    }
+    if let Some(a) = after {
+        need_work(tx, a)?;
+        if a == id || reaches(tx, a, id)? {
+            return Err(Error::usage(format!("{id} after {a} would make a cycle")));
+        }
+        if !deps.iter().any(|d| d == a) {
+            deps.push(a.to_string());
+        }
+    }
+    if current.as_deref() == after {
+        return need_work(tx, id);
+    }
+    tx.set_deps(id, &deps)?;
+    emit(tx, ctx, ctx.event(ty::WORK_ORDERED).work(Some(id)).data(json!({"after": after})))?;
+    super::project::refresh_work(tx, id)?;
+    need_work(tx, id)
+}

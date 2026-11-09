@@ -1,0 +1,10 @@
+[
+  {"seq": 501, "ts": "2026-11-03T11:20:00.000Z", "type": "decision.answered", "actor_id": "owner",
+   "work_id": "CER-131", "decision_id": "D-7",
+   "text": "D-7 answered by owner: Approve (Approve the new reminder email copy)",
+   "data": {"answer": "Approve"}},
+  {"seq": 507, "ts": "2026-11-03T11:25:00.000Z", "type": "work.commented", "actor_id": "owner",
+   "work_id": "CER-131", "decision_id": null,
+   "text": "owner commented on CER-131: Use the existing mail template, not a new one.",
+   "data": {"comment_id": "01JBXK3Q7Z0000000000000003"}}
+]

@@ -1,0 +1,5 @@
+[
+  {"id": "5f0c8a2e-1111-4c2b-9d3e-000000000001", "cwd": "/Users/owner/Work/acme",
+   "started_at": "2026-11-03T08:00:00.000Z", "last_seen_at": "2026-11-03T12:00:00.000Z", "ended_at": null,
+   "end_reason": null, "is_orchestrator": true}
+]

@@ -1,0 +1,258 @@
+//! Event types and the builder for new events. CONTRACT.md lists each type's links, data and effect.
+
+use serde_json::{Value, json};
+
+use super::model::Source;
+
+pub mod ty {
+    pub const SESSION_STARTED: &str = "session.started";
+    pub const SESSION_ENDED: &str = "session.ended";
+    pub const SESSION_ORCHESTRATOR: &str = "session.orchestrator_claimed";
+    pub const SESSION_PROCESS: &str = "session.process";
+
+    pub const RUN_STARTED: &str = "run.started";
+    pub const RUN_QUEUED: &str = "run.queued";
+    pub const RUN_REFUSED: &str = "run.refused";
+    pub const RUN_BOUND: &str = "run.bound";
+    pub const RUN_CHECK_STARTED: &str = "run.check_started";
+    pub const RUN_CHECK_FINISHED: &str = "run.check_finished";
+    pub const RUN_ERROR: &str = "run.error";
+    pub const RUN_ENDED: &str = "run.ended";
+    pub const RUN_LOST: &str = "run.lost";
+    pub const RUN_REVIVED: &str = "run.revived";
+    pub const RUN_RESUMED: &str = "run.resumed";
+    pub const RUN_USAGE: &str = "run.usage";
+    pub const CAPACITY_FREED: &str = "capacity.freed";
+    /// The owner changed a capacity setting (data: what, the new value, why).
+    pub const CAPACITY_SET: &str = "capacity.set";
+    /// The owner changed a runtime setting (subject: its key; data: the value, null for the default, and why).
+    pub const SETTING_SET: &str = "setting.set";
+    pub const DOMAIN_CONFLICT: &str = "domain.conflict";
+
+    pub const WORK_CREATED: &str = "work.created";
+    pub const WORK_EDITED: &str = "work.edited";
+    pub const WORK_MOVED: &str = "work.moved";
+    pub const WORK_STATE_CHANGED: &str = "work.state_changed";
+    pub const WORK_STAGE_CHANGED: &str = "work.stage_changed";
+    pub const WORK_BLOCKED: &str = "work.blocked";
+    pub const WORK_UNBLOCKED: &str = "work.unblocked";
+    pub const WORK_CANCELLED: &str = "work.cancelled";
+    pub const WORK_COMMENTED: &str = "work.commented";
+    pub const WORK_DECOMPOSED: &str = "work.decomposed";
+    pub const WORK_PLANNED: &str = "work.planned";
+    pub const WORK_HANDOFF: &str = "work.handoff";
+    /// CER-242: `work order --after` (data `after`, null when cleared).
+    pub const WORK_ORDERED: &str = "work.ordered";
+
+    pub const MSG_SENT: &str = "msg.sent";
+    pub const MSG_RECEIVED: &str = "msg.received";
+    pub const PIN_ADDED: &str = "pin.added";
+    pub const PIN_REMOVED: &str = "pin.removed";
+    pub const ARTEFACT_ADDED: &str = "artefact.added";
+    pub const SUPERVISOR_SET: &str = "room.supervisor_set";
+    pub const SUPERVISOR_CLEARED: &str = "room.supervisor_cleared";
+
+    pub const AREA_CLAIMED: &str = "area.claimed";
+    pub const AREA_RELEASED: &str = "area.released";
+    pub const COMMENT_EDITED: &str = "comment.edited";
+    pub const COMMENT_DELETED: &str = "comment.deleted";
+    pub const COMMENT_MIRRORED: &str = "comment.mirrored";
+    pub const COMMENT_MIRROR_FAILED: &str = "comment.mirror_failed";
+
+    pub const EVIDENCE_ADDED: &str = "evidence.added";
+    /// A wrong evidence entry replaced by a new one (subject: the old id; data: by).
+    pub const EVIDENCE_SUPERSEDED: &str = "evidence.superseded";
+
+    pub const DECISION_ASKED: &str = "decision.asked";
+    pub const DECISION_ANSWERED: &str = "decision.answered";
+    pub const DECISION_DONE: &str = "decision.done";
+    pub const DECISION_DROPPED: &str = "decision.dropped";
+    pub const DECISION_REVIEWED: &str = "decision.reviewed";
+    pub const DECISION_STAGED: &str = "decision.staged";
+    /// A standing answer replaced (v13): `{answer, replaced, reason, from}`.
+    pub const DECISION_SUPERSEDED: &str = "decision.superseded";
+    /// An answer that disagreed with the standing one (v13): `{answer, standing, from}`; refused, kept as a fact.
+    pub const DECISION_CONFLICT: &str = "decision.conflict";
+    /// Another session asked the same question while it was open or just answered: it waits on this decision too.
+    pub const DECISION_JOINED: &str = "decision.joined";
+    /// A joined session told the answer (an inbox item).
+    pub const DECISION_SHARED: &str = "decision.shared";
+    /// The owner said they are away (questions wait for the Now page first) or back.
+    pub const OWNER_PRESENCE: &str = "owner.presence";
+    pub const RULE_ADDED: &str = "rule.added";
+    pub const RULE_CONFIRMED: &str = "rule.confirmed";
+    pub const RULE_RETIRED: &str = "rule.retired";
+    /// One PR head's council result (v13), recorded when it changes.
+    pub const COUNCIL_CHECKED: &str = "council.checked";
+    /// CER-233: the owner's board edit of a repo's review profile (subject: the repo key).
+    pub const REVIEW_PROFILE_SET: &str = "review.profile_set";
+
+    pub const LOCK_ACQUIRED: &str = "lock.acquired";
+    pub const LOCK_RELEASED: &str = "lock.released";
+    pub const LOCK_RECLAIMED: &str = "lock.reclaimed";
+
+    pub const PR_LINKED: &str = "pr.linked";
+    pub const PR_OPENED: &str = "pr.opened";
+    pub const PR_UPDATED: &str = "pr.updated";
+    pub const PR_MERGED: &str = "pr.merged";
+    pub const PR_CLOSED: &str = "pr.closed";
+    /// `work unlink`: the PR no longer delivers the item, and sync never links that pair again.
+    pub const PR_UNLINKED: &str = "pr.unlinked";
+    pub const PR_LINK_PROPOSED: &str = "pr.link_proposed";
+    pub const PR_LINK_DISMISSED: &str = "pr.link_dismissed";
+    /// The finished checks on a PR head (v11): one per head and result, so a PR keeps its CI history.
+    pub const PR_CI: &str = "pr.ci";
+    /// A commit GitHub has on a PR head (v11), whoever pushed it.
+    pub const COMMIT_SEEN: &str = "commit.seen";
+
+    pub const ISSUE_CLOSED: &str = "issue.closed";
+    pub const ISSUE_REOPENED: &str = "issue.reopened";
+    pub const ISSUE_LINKED: &str = "issue.linked";
+    pub const ISSUE_UNLINKED: &str = "issue.unlinked";
+    /// The owner parked untriaged issues (`refs` in data): off the Planned page until they change on GitHub.
+    pub const ISSUE_PARKED: &str = "issue.parked";
+    pub const ISSUE_WRITTEN: &str = "issue.written";
+    pub const ISSUE_WRITE_FAILED: &str = "issue.write_failed";
+
+    pub const DEPLOY_FINISHED: &str = "deploy.finished";
+    pub const SYNC_FAILED: &str = "sync.failed";
+    pub const SYNC_RECOVERED: &str = "sync.recovered";
+
+    pub const SESSION_NAMED: &str = "session.named";
+    /// The owner put a session to rest (CER-257), and it woke (data: why).
+    pub const SESSION_RESTED: &str = "session.rested";
+    pub const SESSION_WOKE: &str = "session.woke";
+    /// An unanswered request escalated (subject: its M-n; data: to whom).
+    pub const MSG_ESCALATED: &str = "msg.escalated";
+    pub const CLAIM_SET: &str = "claim.set";
+    pub const CLAIM_RELEASED: &str = "claim.released";
+    pub const HOLD_SET: &str = "hold.set";
+    pub const HOLD_RELEASED: &str = "hold.released";
+    pub const OVERLAP_FOUND: &str = "overlap.found";
+
+    pub const RELEASE_RECORDED: &str = "release.recorded";
+    pub const RELEASE_VERIFIED: &str = "release.verified";
+    pub const RELEASE_AMENDED: &str = "release.amended";
+    pub const RELEASE_MERGED: &str = "release.merged";
+    /// CER-242: the owner acknowledged a merged PR that names no item (subject its URL, data `reason`).
+    pub const TRAIN_ACKED: &str = "train.acked";
+    pub const INSTALL_RECORDED: &str = "install.recorded";
+
+    pub const GRANT_GIVEN: &str = "grant.given";
+    pub const GRANT_REVOKED: &str = "grant.revoked";
+    pub const GRANT_USED: &str = "grant.used";
+
+    pub const TOOL_BASH: &str = "tool.bash";
+    pub const FILE_CHANGED: &str = "file.changed";
+    pub const GIT_COMMIT: &str = "git.commit";
+    pub const GIT_PUSH: &str = "git.push";
+    pub const WORKTREE_ADDED: &str = "worktree.added";
+    pub const TEST_RAN: &str = "test.ran";
+    pub const JOB_STARTED: &str = "job.started";
+    pub const JOB_ENDED: &str = "job.ended";
+    pub const SKILL_INVOKED: &str = "skill.invoked";
+    pub const INSTRUCTIONS_LOADED: &str = "instructions.loaded";
+    pub const INSTRUCTIONS_READ: &str = "instructions.read";
+
+    pub const MISTAKE_RECORDED: &str = "mistake.recorded";
+    pub const MISTAKE_NOTED: &str = "mistake.noted";
+    pub const CLASS_CREATED: &str = "mistake_class.created";
+    pub const CLASS_CHANGED: &str = "mistake_class.changed";
+    pub const FINDING_ADDED: &str = "finding.added";
+    pub const FINDING_RESOLVED: &str = "finding.resolved";
+    pub const FLAKE_SEEN: &str = "flake.seen";
+    pub const FLAKE_CHANGED: &str = "flake.changed";
+}
+
+/// An event before it is written; `ops::emit` assigns id, ts and seq.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewEvent {
+    pub kind: String,
+    pub actor_id: String,
+    pub source: Source,
+    pub session_id: Option<String>,
+    pub run_id: Option<String>,
+    pub work_id: Option<String>,
+    pub decision_id: Option<String>,
+    pub subject: Option<String>,
+    pub outcome: Option<String>,
+    pub data: Value,
+    pub notify: bool,
+    pub to_session: Option<String>,
+    pub dedupe: Option<String>,
+}
+
+impl NewEvent {
+    pub fn new(kind: &str, actor_id: &str, source: Source) -> NewEvent {
+        NewEvent {
+            kind: kind.to_string(),
+            actor_id: actor_id.to_string(),
+            source,
+            session_id: None,
+            run_id: None,
+            work_id: None,
+            decision_id: None,
+            subject: None,
+            outcome: None,
+            data: json!({}),
+            notify: false,
+            to_session: None,
+            dedupe: None,
+        }
+    }
+
+    pub fn session(mut self, id: Option<&str>) -> Self {
+        self.session_id = id.map(str::to_string);
+        self
+    }
+
+    pub fn run(mut self, id: Option<&str>) -> Self {
+        self.run_id = id.map(str::to_string);
+        self
+    }
+
+    pub fn work(mut self, id: Option<&str>) -> Self {
+        self.work_id = id.map(str::to_string);
+        self
+    }
+
+    pub fn decision(mut self, id: &str) -> Self {
+        self.decision_id = Some(id.to_string());
+        self
+    }
+
+    pub fn subject(mut self, s: impl Into<String>) -> Self {
+        self.subject = Some(s.into());
+        self
+    }
+
+    pub fn outcome(mut self, s: impl Into<String>) -> Self {
+        self.outcome = Some(s.into());
+        self
+    }
+
+    pub fn data(mut self, data: Value) -> Self {
+        self.data = data;
+        self
+    }
+
+    /// Adds `extra`'s keys to the data object.
+    pub fn data_merge(mut self, extra: Value) -> Self {
+        if let (Some(d), Some(x)) = (self.data.as_object_mut(), extra.as_object()) {
+            d.extend(x.clone());
+        }
+        self
+    }
+
+    pub fn dedupe(mut self, key: impl Into<String>) -> Self {
+        self.dedupe = Some(key.into());
+        self
+    }
+
+    /// An owner-inbox item; `ops::emit` routes it when `to_session` is unset.
+    pub fn notify(mut self, to_session: Option<&str>) -> Self {
+        self.notify = true;
+        self.to_session = to_session.map(str::to_string);
+        self
+    }
+}

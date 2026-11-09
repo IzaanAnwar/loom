@@ -1,0 +1,619 @@
+//! `release record`: the shipped work is every work item linked from `git log <prev>..<tag>` in the local
+//! clone. Git is only read (`git -C`); a missing tag is fetched, and no branch is ever touched.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{GhConfig, link};
+use crate::clock::Ts;
+use crate::domain::event::ty;
+use crate::domain::model::{Pr, PrState, Release, Rollback};
+use crate::domain::ops::{self, Ctx};
+use crate::error::{Error, Result};
+use crate::store::{EventQuery, PrQuery, Reader, Tx};
+
+/// One `--tag key=tag` (or `key=prev..tag`) resolved against a clone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shipped {
+    pub key: String,
+    pub repo: String,
+    pub tag: String,
+    pub prev: String,
+    pub commits: u32,
+    /// PR numbers named by merge or squash commit subjects.
+    pub prs: Vec<i64>,
+    pub work_ids: Vec<String>,
+}
+
+/// `release record --json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReleaseRecorded {
+    pub release: Release,
+    /// True when a release already holds these tags: nothing new was recorded, and work the range links that the
+    /// release missed was added to it (`added`).
+    pub existing: bool,
+    pub shipped: Vec<Shipped>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+}
+
+/// What a range of commits says about the work it carries, before the store is asked which items exist.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Range {
+    pub commits: u32,
+    pub prs: Vec<i64>,
+    pub branches: Vec<String>,
+    pub text: String,
+}
+
+pub struct TagArg {
+    pub key: String,
+    pub repo: String,
+    pub prev: Option<String>,
+    pub tag: String,
+}
+
+pub fn parse_tag_arg(cfg: &GhConfig, arg: &str) -> Result<TagArg> {
+    let (key, spec) = arg.split_once('=').ok_or_else(|| Error::usage(format!("--tag wants key=tag: {arg}")))?;
+    let (key, repo) = cfg
+        .resolve(key)
+        .ok_or_else(|| Error::usage(format!("unknown repo {key:?}; use a key or name from loom.toml [gh.repos]")))?;
+    let (prev, tag) = match spec.split_once("..") {
+        Some((p, t)) => (Some(p.to_string()), t.to_string()),
+        None => (None, spec.to_string()),
+    };
+    for t in prev.iter().chain(std::iter::once(&tag)) {
+        if !is_tag_name(t) {
+            return Err(Error::usage(format!("not a tag name: {t:?}")));
+        }
+    }
+    Ok(TagArg { key, repo, prev, tag })
+}
+
+fn is_tag_name(t: &str) -> bool {
+    !t.is_empty()
+        && !t.starts_with('-')
+        && !t.contains("..")
+        && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '+'))
+}
+
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|e| Error::internal(format!("cannot run git: {e}")))?;
+    if !out.status.success() {
+        return Err(Error::internal(format!(
+            "git {} in {}: {}",
+            args.join(" "),
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn ensure_tag(dir: &Path, tag: &str) -> Result<()> {
+    let refname = format!("refs/tags/{tag}");
+    if git(dir, &["rev-parse", "--verify", "--quiet", &refname]).is_ok() {
+        return Ok(());
+    }
+    git(dir, &["fetch", "--quiet", "origin", &format!("{refname}:{refname}")])?;
+    Ok(())
+}
+
+/// The version parts after the tag's prefix: `rel-v0.3.19` is (`rel-v`, [0, 3, 19]).
+fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
+    let start = tag.char_indices().rev().take_while(|(_, c)| c.is_ascii_digit() || *c == '.').last()?.0;
+    let start = start + tag[start..].find(|c: char| c.is_ascii_digit())?;
+    let parts: Option<Vec<u64>> = tag[start..].split('.').map(|p| p.parse().ok()).collect();
+    Some((&tag[..start], parts?))
+}
+
+/// The highest tag with the same prefix and a lower version, so `rel-v0.3.19` follows `rel-v0.3.18`
+/// and pre-release tags (`v1.2.0-rc1`) never count. `read_range` asks it of the tags recorded as released
+/// first: a tag that failed and never deployed is not where the next release starts.
+pub fn prev_tag(tags: &[&str], tag: &str) -> Option<String> {
+    let (prefix, v) = version(tag)?;
+    tags.iter()
+        .filter_map(|t| version(t).filter(|(p, tv)| *p == prefix && *tv < v).map(|(_, tv)| (tv, *t)))
+        .max()
+        .map(|(_, t)| t.to_string())
+}
+
+/// The range `prev..tag`: `prev` is the one given, else the newest lower tag recorded as released for this key
+/// (`released`), else the highest lower tag in the clone.
+pub fn read_range(dir: &Path, arg: &TagArg, released: &[&str]) -> Result<(String, Range)> {
+    if !dir.join(".git").exists() {
+        return Err(Error::usage(format!("no git clone at {}", dir.display())));
+    }
+    ensure_tag(dir, &arg.tag)?;
+    let prev = match arg.prev.clone().or_else(|| prev_tag(released, &arg.tag)) {
+        Some(p) => {
+            ensure_tag(dir, &p)?;
+            p
+        }
+        None => {
+            let list = git(dir, &["tag", "--list"])?;
+            let tags: Vec<&str> = list.lines().collect();
+            prev_tag(&tags, &arg.tag).ok_or_else(|| {
+                Error::usage(format!(
+                    "no earlier tag than {} in {}; pass {}=<prev>..{}",
+                    arg.tag, arg.repo, arg.key, arg.tag
+                ))
+            })?
+        }
+    };
+    let log = git(dir, &["log", "--format=%s%x1f%b%x1e", &format!("refs/tags/{prev}..refs/tags/{}", arg.tag)])?;
+    Ok((prev, parse_log(&log)))
+}
+
+/// `%s\x1f%b\x1e` records: merge subjects name the PR and branch, squash subjects end in `(#N)`.
+pub fn parse_log(log: &str) -> Range {
+    let mut r = Range::default();
+    for rec in log.split('\x1e').map(str::trim).filter(|s| !s.is_empty()) {
+        r.commits += 1;
+        let (subject, body) = rec.split_once('\x1f').unwrap_or((rec, ""));
+        if let Some(rest) = subject.strip_prefix("Merge pull request #") {
+            let num: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(n) = num.parse() {
+                r.prs.push(n);
+            }
+            if let Some((_, from)) = rest.split_once(" from ") {
+                let branch = from.split_once('/').map(|(_, b)| b).unwrap_or(from).trim();
+                r.branches.push(branch.to_string());
+            }
+        } else if let Some(open) = subject.rfind("(#")
+            && subject.ends_with(')')
+            && let Ok(n) = subject[open + 2..subject.len() - 1].parse()
+        {
+            r.prs.push(n);
+        }
+        r.text.push_str(subject);
+        r.text.push('\n');
+        r.text.push_str(body);
+        r.text.push('\n');
+    }
+    r.prs.sort_unstable();
+    r.prs.dedup();
+    r
+}
+
+/// Work items the range links to that exist, in id order.
+pub fn shipped_work(r: &dyn Reader, prefix: &str, owner: &str, repo: &str, range: &Range) -> Result<Vec<String>> {
+    let mut ids: Vec<String> = Vec::new();
+    for n in &range.prs {
+        if let Some(p) = r.pr(&format!("https://github.com/{owner}/{repo}/pull/{n}"))? {
+            ids.extend(p.work_id.into_iter().chain(p.also_work));
+        }
+    }
+    ids.extend(range.branches.iter().filter_map(|b| link::work_from_branch(b, prefix)));
+    ids.extend(link::work_from_text(&range.text, prefix, link::SHIPPED_KEYWORDS));
+    let mut out = Vec::new();
+    for id in ids {
+        if !out.contains(&id) && r.work(&id)?.is_some() {
+            out.push(id);
+        }
+    }
+    out.sort_by_key(|id: &String| id.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()));
+    Ok(out)
+}
+
+/// A tag is recorded once. Tags that all sit in one release add the range's work that release missed (a re-record
+/// with a corrected `prev..tag`); a tag already in another release, beside new ones, is refused.
+pub fn record(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[Range]) -> Result<ReleaseRecorded> {
+    for (s, range) in shipped.iter_mut().zip(ranges) {
+        s.work_ids = shipped_work(tx, &ctx.cfg.work.prefix, &ctx.cfg.gh.owner, &s.repo, range)?;
+    }
+    let tags: BTreeMap<String, String> = shipped.iter().map(|s| (s.key.clone(), s.tag.clone())).collect();
+    let mut work_ids: Vec<String> = Vec::new();
+    for id in shipped.iter().flat_map(|s| &s.work_ids) {
+        if !work_ids.contains(id) {
+            work_ids.push(id.clone());
+        }
+    }
+    let releases = tx.releases()?;
+    let holder = |key: &str, tag: &str| releases.iter().find(|r| r.tags.get(key).is_some_and(|t| t == tag));
+    let held: Vec<(&String, &String, Option<&Release>)> = tags.iter().map(|(k, t)| (k, t, holder(k, t))).collect();
+    if let Some((_, _, Some(first))) = held.first()
+        && held.iter().all(|(_, _, r)| r.is_some_and(|r| r.id == first.id))
+    {
+        let mut release = (*first).clone();
+        let added: Vec<String> = work_ids.into_iter().filter(|w| !release.work_ids.contains(w)).collect();
+        if !added.is_empty() {
+            release.work_ids.extend(added.iter().cloned());
+            release.work_ids.sort();
+            tx.update_release(&release)?;
+            ops::emit(
+                tx,
+                ctx,
+                ctx.event(ty::RELEASE_AMENDED).subject(release.id.as_str()).data(json!({"work_ids": added})),
+            )?;
+        }
+        return Ok(ReleaseRecorded { release, existing: true, shipped, added });
+    }
+    if let Some((k, t, Some(r))) = held.iter().find(|(_, _, r)| r.is_some()) {
+        return Err(Error::usage(format!(
+            "{k} {t} is already recorded in {id}; record the other tags without it, or re-record {k}=<prev>..{t} \
+             alone to add work {id} missed",
+            id = r.id
+        )));
+    }
+    let num = tx.max_release_num()? + 1;
+    let rollback: BTreeMap<String, Rollback> = shipped
+        .iter()
+        .filter_map(|s| {
+            let steps = ctx.cfg.rollback_steps(&s.key, &s.prev, &s.tag)?;
+            Some((s.key.clone(), Rollback { prev: s.prev.clone(), steps }))
+        })
+        .collect();
+    let release = Release {
+        id: format!("REL-{num}"),
+        tags: tags.clone(),
+        recorded_at: ctx.now,
+        verified_at: None,
+        work_ids: work_ids.clone(),
+        merged_into: None,
+        rollback: rollback.clone(),
+    };
+    tx.insert_release(&release, num)?;
+    let key: Vec<String> = tags.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    ops::emit(
+        tx,
+        ctx,
+        ctx.event(ty::RELEASE_RECORDED)
+            .subject(release.id.as_str())
+            .data(json!({"tags": tags, "work_ids": work_ids, "rollback": rollback}))
+            .dedupe(format!("{}:{}", ty::RELEASE_RECORDED, key.join(","))),
+    )?;
+    Ok(ReleaseRecorded { release, existing: false, shipped, added: Vec::new() })
+}
+
+/// `release merge`: a release recorded twice over the same tags folds into the one that holds them all. Its work
+/// joins that release, and listings, KPIs and `release status` no longer see it.
+pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Release> {
+    let mut dup = tx.release(from)?.ok_or_else(|| Error::not_found("release", from))?;
+    let mut keep = tx.release(into)?.ok_or_else(|| Error::not_found("release", into))?;
+    if from == into || dup.merged_into.is_some() || keep.merged_into.is_some() {
+        return Err(Error::usage(format!("{from} cannot merge into {into}: the same release, or one already merged")));
+    }
+    if let Some((k, t)) = dup.tags.iter().find(|(k, t)| keep.tags.get(*k) != Some(*t)) {
+        return Err(Error::usage(format!(
+            "{into} does not hold {k} {t}; a release merges only into one holding all its tags"
+        )));
+    }
+    for w in &dup.work_ids {
+        if !keep.work_ids.contains(w) {
+            keep.work_ids.push(w.clone());
+        }
+    }
+    keep.work_ids.sort();
+    tx.update_release(&keep)?;
+    dup.merged_into = Some(keep.id.clone());
+    tx.update_release(&dup)?;
+    ops::emit(
+        tx,
+        ctx,
+        ctx.event(ty::RELEASE_MERGED)
+            .subject(from)
+            .data(json!({"into": into, "work_ids": dup.work_ids}))
+            .dedupe(format!("{}:{from}", ty::RELEASE_MERGED)),
+    )?;
+    Ok(keep)
+}
+
+/// The first verification stamps `verified_at` (the release row is this module's snapshot); a repeat is a no-op.
+pub fn verify(tx: &mut dyn Tx, ctx: &Ctx, id: &str, body_md: &str) -> Result<Release> {
+    let mut release = tx.release(id)?.ok_or_else(|| Error::not_found("release", id))?;
+    let ev = ctx
+        .event(ty::RELEASE_VERIFIED)
+        .subject(id)
+        .data(json!({ "body_md": body_md }))
+        .dedupe(format!("{}:{id}", ty::RELEASE_VERIFIED));
+    if ops::emit(tx, ctx, ev)?.is_some() {
+        release.verified_at = Some(ctx.now);
+        tx.update_release(&release)?;
+    }
+    Ok(release)
+}
+
+/// One release key's prod state: its newest recorded tag, the tag before, and what merged into each branch
+/// of its repo that the tag does not carry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ServiceStatus {
+    pub key: String,
+    pub repo: Option<String>,
+    pub tag: Option<String>,
+    pub release_id: Option<String>,
+    /// When `release record` ran, which can be long after the tag was cut.
+    pub recorded_at: Option<Ts>,
+    pub verified_at: Option<Ts>,
+    pub before: Option<String>,
+    /// Base branch (`release`, `patch-release`, `main`) to its merged PRs the tag does not contain, newest first:
+    /// by git ancestry in the local clone, else those merged after the release was recorded.
+    /// `unknown` holds PRs synced before loom read base branches.
+    pub merged_since: BTreeMap<String, Vec<Pr>>,
+    /// A repo that ships by install (no prod tag): its latest recorded install; `merged_since` is then what that
+    /// install did not carry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<InstallMark>,
+    /// Every merged PR the tag does not contain, before `merged_since` is cut to the newest.
+    #[serde(skip)]
+    pub unshipped: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InstallMark {
+    pub sha: String,
+    pub at: Ts,
+}
+
+/// PRs listed per branch; the count of older ones is not needed to see what is waiting for prod.
+const MERGED_SHOWN: usize = 30;
+
+/// How far before its tag a release with no earlier tag looks for merges the tag lacks.
+const FIRST_LOOKBACK: Duration = Duration::from_secs(60 * 24 * 3600);
+
+/// The prod tag's commit in a local clone, and the time merges it could lack start from: the commit of the tag
+/// before, else `FIRST_LOOKBACK` before this one.
+struct TagInClone {
+    dir: PathBuf,
+    sha: String,
+    from: Ts,
+}
+
+impl TagInClone {
+    fn find(cfg: &GhConfig, name: &str, tag: &str, before: Option<&str>) -> Option<TagInClone> {
+        let dir = cfg.clone_dir(name).ok().filter(|d| d.join(".git").exists())?;
+        let sha = tag_commit(&dir, tag)?;
+        let from = match before.and_then(|b| tag_commit(&dir, b)).and_then(|c| commit_time(&dir, &c)) {
+            Some(t) => t,
+            None => commit_time(&dir, &sha)?.minus(FIRST_LOOKBACK),
+        };
+        Some(TagInClone { dir, sha, from })
+    }
+
+    fn lacks(&self, p: &Pr, merge: &str) -> bool {
+        p.merged_at.is_some_and(|m| m > self.from) && !contains(&self.dir, &self.sha, Some(merge))
+    }
+}
+
+/// A tag missing from the clone is fetched once per process: status is read on every page load.
+fn tag_commit(dir: &Path, tag: &str) -> Option<String> {
+    static FETCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let rev = format!("refs/tags/{tag}^{{commit}}");
+    let sha = || git(dir, &["rev-parse", "--verify", "--quiet", &rev]).ok().map(|s| s.trim().to_string());
+    if let Some(s) = sha() {
+        return Some(s);
+    }
+    if FETCHED.lock().is_ok_and(|mut f| f.insert(format!("{}\0{tag}", dir.display()))) {
+        ensure_tag(dir, tag).ok()?;
+        return sha();
+    }
+    None
+}
+
+fn commit_time(dir: &Path, sha: &str) -> Option<Ts> {
+    let secs: i64 = git(dir, &["log", "-1", "--format=%ct", sha]).ok()?.trim().parse().ok()?;
+    Some(Ts::from_unix_ms(secs * 1000))
+}
+
+/// `release status`: one row per `[gh.repos]` key and any key a release recorded, in key order.
+pub fn status(r: &dyn Reader, cfg: &GhConfig) -> Result<Vec<ServiceStatus>> {
+    let mut releases = r.releases()?;
+    releases.sort_by_key(|r| std::cmp::Reverse(r.recorded_at));
+    let merged = r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })?;
+    let mut installs: BTreeMap<String, InstallMark> = BTreeMap::new();
+    let mut installed_prs: BTreeSet<String> = BTreeSet::new();
+    for e in r.events(&EventQuery { kinds: vec![ty::INSTALL_RECORDED.to_string()], ..Default::default() })? {
+        let (Some(repo), Some(sha)) =
+            (e.data.get("repo").and_then(|v| v.as_str()), e.data.get("sha").and_then(|v| v.as_str()))
+        else {
+            continue;
+        };
+        installs.insert(repo.to_string(), InstallMark { sha: sha.to_string(), at: e.ts });
+        let prs = e.data.get("prs").and_then(|v| v.as_array()).into_iter().flatten();
+        installed_prs.extend(prs.filter_map(|u| u.as_str().map(str::to_string)));
+    }
+    let mut keys: Vec<&String> = cfg.repos.keys().chain(releases.iter().flat_map(|r| r.tags.keys())).collect();
+    keys.sort();
+    keys.dedup();
+    Ok(keys
+        .into_iter()
+        .map(|key| {
+            let repo = cfg.repos.get(key).cloned();
+            let mut tagged = releases.iter().filter_map(|r| r.tags.get(key).map(|t| (r, t)));
+            let latest = tagged.next();
+            let before = tagged.map(|(_, t)| t).find(|t| Some(*t) != latest.map(|(_, l)| l)).cloned();
+            let since = latest.map(|(r, _)| r.recorded_at);
+            let installed = match (latest, repo.as_deref()) {
+                (None, Some(name)) => installs.get(&format!("{}/{name}", cfg.owner)).cloned(),
+                _ => None,
+            };
+            let in_clone = latest
+                .zip(repo.as_deref())
+                .and_then(|((_, tag), name)| TagInClone::find(cfg, name, tag, before.as_deref()));
+            let unshipped = |p: &Pr| match (&in_clone, p.merge_sha.as_deref()) {
+                _ if installed.is_some() => p.merged_at.is_some() && !installed_prs.contains(&p.url),
+                (Some(c), Some(m)) => c.lacks(p, m),
+                _ => p.merged_at.is_some_and(|m| since.is_none_or(|s| m > s)),
+            };
+            let mut merged_since: BTreeMap<String, Vec<Pr>> = BTreeMap::new();
+            let mut all = BTreeSet::new();
+            for p in merged
+                .iter()
+                .filter(|p| repo.as_deref().is_some_and(|name| p.repo.rsplit('/').next() == Some(name)) && unshipped(p))
+            {
+                all.insert(p.url.clone());
+                merged_since.entry(p.base.clone().unwrap_or_else(|| "unknown".into())).or_default().push(p.clone());
+            }
+            for prs in merged_since.values_mut() {
+                prs.sort_by_key(|p| std::cmp::Reverse(p.merged_at));
+                prs.truncate(MERGED_SHOWN);
+            }
+            ServiceStatus {
+                key: key.clone(),
+                repo,
+                tag: latest.map(|(_, t)| t.clone()),
+                release_id: latest.map(|(r, _)| r.id.clone()),
+                recorded_at: since,
+                verified_at: latest.and_then(|(r, _)| r.verified_at),
+                before,
+                merged_since,
+                installed,
+                unshipped: all,
+            }
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previous_tag_by_version_and_prefix() {
+        let tags = ["rel-v0.3.9", "rel-v0.3.18", "rel-v0.3.19", "ent-v0.3.18", "rel-v0.3.20-rc1", "v0.1.2"];
+        assert_eq!(prev_tag(&tags, "rel-v0.3.19").as_deref(), Some("rel-v0.3.18"));
+        assert_eq!(prev_tag(&tags, "rel-v0.3.18").as_deref(), Some("rel-v0.3.9"));
+        assert_eq!(prev_tag(&tags, "rel-v0.3.9"), None);
+        assert_eq!(prev_tag(&["dns.v0.1.14", "dnsdev.v0.1.55"], "dns.v0.1.15").as_deref(), Some("dns.v0.1.14"));
+    }
+
+    #[test]
+    fn log_records_name_prs_branches_and_lines() {
+        let log = "Merge pull request #19 from acme/cer-110-loom-contract\x1fContract\x1e\n\
+                   feat: thing (#21)\x1fCloses CER-7\x1e\nchore: tidy\x1f\x1e";
+        let r = parse_log(log);
+        assert_eq!(r.commits, 3);
+        assert_eq!(r.prs, vec![19, 21]);
+        assert_eq!(r.branches, vec!["cer-110-loom-contract"]);
+        assert!(r.text.contains("Closes CER-7"));
+    }
+
+    #[test]
+    fn tag_args() {
+        let mut c = GhConfig::default();
+        c.repos.insert("cm".into(), "acme-cert-manager".into());
+        let a = parse_tag_arg(&c, "cm=rel-v0.1.16..rel-v0.1.17").unwrap();
+        assert_eq!((a.prev.as_deref(), a.tag.as_str()), (Some("rel-v0.1.16"), "rel-v0.1.17"));
+        assert!(parse_tag_arg(&c, "cm=--upload-pack=x").is_err());
+        assert!(parse_tag_arg(&c, "zz=v1").is_err());
+    }
+}
+
+/// `release installed`: the items an install shipped and the PRs that carried them.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Installed {
+    pub repo: String,
+    pub sha: String,
+    pub prs: Vec<String>,
+    pub work_ids: Vec<String>,
+}
+
+pub fn rev_parse(dir: &Path, rev: &str) -> Result<String> {
+    Ok(git(dir, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?.trim().to_string())
+}
+
+/// Whether `head` contains the merge commit `merge` (false when the clone doesn't have it).
+pub fn contains(dir: &Path, head: &str, merge: Option<&str>) -> bool {
+    let Some(m) = merge else { return false };
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["merge-base", "--is-ancestor", m, head])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Merged PRs on items in `repo` (owner/name) that no install has named yet.
+pub fn not_installed(r: &dyn Reader, repo: &str) -> Result<Vec<Pr>> {
+    let mut out = Vec::new();
+    for p in r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })? {
+        if p.repo != repo || p.merge_sha.is_none() || p.work_id.is_none() {
+            continue;
+        }
+        let mut done = true;
+        for w in p.work_id.iter().chain(&p.also_work) {
+            let q = EventQuery {
+                kinds: vec![ty::INSTALL_RECORDED.to_string()],
+                work_id: Some(w.clone()),
+                ..Default::default()
+            };
+            done &= r
+                .events(&q)?
+                .iter()
+                .any(|e| e.data.get("prs").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|u| u == &p.url)));
+        }
+        if !done {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+/// One `install.recorded` per item the installed PRs deliver, naming those PRs.
+pub fn installed(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, sha: &str, prs: &[Pr]) -> Result<Installed> {
+    let mut by_work: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for p in prs {
+        for w in p.work_id.iter().chain(&p.also_work) {
+            by_work.entry(w.clone()).or_default().push(p.url.clone());
+        }
+    }
+    for (w, urls) in &by_work {
+        let ev = ctx
+            .event(ty::INSTALL_RECORDED)
+            .work(Some(w))
+            .subject(format!("{repo}@{sha}"))
+            .data(serde_json::json!({"repo": repo, "sha": sha, "prs": urls}))
+            .dedupe(format!("{}:{repo}:{sha}:{w}", ty::INSTALL_RECORDED));
+        ops::emit(tx, ctx, ev)?;
+    }
+    Ok(Installed {
+        repo: repo.to_string(),
+        sha: sha.to_string(),
+        prs: prs.iter().map(|p| p.url.clone()).collect(),
+        work_ids: by_work.into_keys().collect(),
+    })
+}
+
+/// `release rollback`: a release and the services' rollback steps it stored.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RollbackFound {
+    pub release: Release,
+    pub services: BTreeMap<String, Rollback>,
+    /// Services in the release recorded with no `[rollback]` steps.
+    pub missing: Vec<String>,
+}
+
+/// The rollback of a release (`REL-n`, every service in it), or of a service's latest release.
+pub fn rollback_for(r: &dyn Reader, cfg: &crate::config::Config, target: &str) -> Result<RollbackFound> {
+    let releases = r.releases()?;
+    let (release, only) = if target.starts_with("REL-") {
+        let rel = releases.into_iter().find(|x| x.id == target).ok_or_else(|| Error::not_found("release", target))?;
+        (rel, None)
+    } else {
+        let (key, _) = cfg
+            .gh
+            .resolve_service(target)
+            .ok_or_else(|| Error::usage(format!("{target} is not a release id or a [gh.repos] service")))?;
+        let rel = releases
+            .into_iter()
+            .rev()
+            .find(|x| x.tags.contains_key(&key))
+            .ok_or_else(|| Error::usage(format!("{key} has no recorded release")))?;
+        (rel, Some(key))
+    };
+    let keys: Vec<&String> = release.tags.keys().filter(|k| only.as_ref().is_none_or(|o| o == *k)).collect();
+    let services = keys.iter().filter_map(|k| release.rollback.get(*k).map(|r| ((*k).clone(), r.clone()))).collect();
+    let missing = keys.into_iter().filter(|k| !release.rollback.contains_key(*k)).cloned().collect();
+    Ok(RollbackFound { release, services, missing })
+}

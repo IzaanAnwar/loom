@@ -1,0 +1,378 @@
+//! What loom reads from a Claude Code transcript (JSON lines): for a mistake record, one tool call and its result,
+//! the context size the harness reported, and the instruction files and skills loaded before it; for `usage count`,
+//! each API response's token usage and model. Only those fields are parsed; assistant text, thinking and prompts
+//! are skipped and never stored.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::clock::Ts;
+use crate::domain::model::TokenUsage;
+use crate::domain::ops::mistake::TEXT_CAP;
+
+const TAIL: u64 = 512 * 1024;
+const INSTRUCTION_FILES: [&str; 5] = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "SKILL.md", "MEMORY.md"];
+
+/// The context the harness reported on an assistant message: input plus cache reads and writes.
+fn context_tokens(v: &Value) -> Option<i64> {
+    let u = v.pointer("/message/usage")?;
+    let n = |k: &str| u.get(k).and_then(Value::as_i64).unwrap_or(0);
+    let total = n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
+    (total > 0).then_some(total)
+}
+
+/// The newest context size and model in the transcript's tail.
+pub fn tail_usage(path: &str) -> (Option<i64>, Option<String>) {
+    let read = || -> Option<String> {
+        let mut f = std::fs::File::open(path).ok()?;
+        let len = f.metadata().ok()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).ok()?;
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    };
+    let Some(text) = read() else { return (None, None) };
+    text.lines()
+        .rev()
+        .filter(|l| l.contains("\"usage\""))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find_map(|v| {
+            let tokens = context_tokens(&v)?;
+            Some((Some(tokens), v.pointer("/message/model").and_then(Value::as_str).map(str::to_string)))
+        })
+        .unwrap_or((None, None))
+}
+
+/// The fields of a transcript line `usage_between` reads; serde skips the rest (content above all) unparsed.
+#[derive(Deserialize)]
+struct UsageLine {
+    timestamp: Option<String>,
+    #[serde(rename = "requestId")]
+    request_id: Option<String>,
+    message: Option<UsageMessage>,
+}
+
+#[derive(Deserialize)]
+struct UsageMessage {
+    id: Option<String>,
+    model: Option<String>,
+    usage: Option<ApiUsage>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct ApiUsage {
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read_input_tokens: i64,
+    cache_creation_input_tokens: i64,
+}
+
+/// The tokens of every API response in the transcript written in `[from, to]`. A response with several content
+/// blocks is several lines carrying the same message id and usage; it counts once. The model is the one with the
+/// most tokens.
+pub fn usage_between(path: &str, from: Option<Ts>, to: Option<Ts>) -> std::io::Result<TokenUsage> {
+    let f = std::fs::File::open(path)?;
+    let mut by_message: HashMap<String, (ApiUsage, Option<String>)> = HashMap::new();
+    for (i, line) in BufReader::new(f).lines().enumerate() {
+        let line = line?;
+        if !line.contains("\"usage\"") {
+            continue;
+        }
+        let Ok(UsageLine { timestamp, request_id, message: Some(m) }) = serde_json::from_str::<UsageLine>(&line) else {
+            continue;
+        };
+        let Some(u) = m.usage else { continue };
+        let at: Option<Ts> = timestamp.and_then(|t| t.parse().ok());
+        if at.is_some_and(|t| from.is_some_and(|f| t < f) || to.is_some_and(|e| t > e)) {
+            continue;
+        }
+        let id = m.id.or(request_id).unwrap_or_else(|| format!("line:{i}"));
+        by_message.insert(id, (u, m.model.filter(|m| !m.starts_with('<'))));
+    }
+    let mut total = TokenUsage::default();
+    let mut per_model: HashMap<String, i64> = HashMap::new();
+    for (u, model) in by_message.into_values() {
+        total.tokens_in += u.input_tokens;
+        total.tokens_out += u.output_tokens;
+        total.cache_read += u.cache_read_input_tokens;
+        total.cache_write += u.cache_creation_input_tokens;
+        if let Some(m) = model {
+            *per_model.entry(m).or_default() +=
+                u.input_tokens + u.output_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens;
+        }
+    }
+    total.model = per_model.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|(m, _)| m);
+    Ok(total)
+}
+
+/// Instruction files a Read of `path` loads, as `instructions:<path>`.
+pub fn instruction_file(path: &str) -> bool {
+    INSTRUCTION_FILES.contains(&path.rsplit('/').next().unwrap_or(path))
+}
+
+/// One tool call as the transcript holds it.
+#[derive(Debug, Default)]
+pub struct Call {
+    pub line: usize,
+    pub tool: String,
+    pub input: Value,
+    pub at: Option<Ts>,
+    pub session_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub cwd: Option<String>,
+    pub git_branch: Option<String>,
+    pub context_tokens: Option<i64>,
+    pub is_error: Option<bool>,
+    /// The result's text, cut to `TEXT_CAP` around the first `around` match when one is given.
+    pub result: Option<String>,
+    pub exit_code: Option<i64>,
+    /// `instructions:<path>` and `skill:<name>`, in the order they were loaded before the call.
+    pub loaded: Vec<String>,
+}
+
+fn push(loaded: &mut Vec<String>, item: String) {
+    if !loaded.contains(&item) {
+        loaded.push(item);
+    }
+}
+
+fn result_text(part: &Value) -> String {
+    match part.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => {
+            items.iter().filter_map(|i| i.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
+        }
+        _ => String::new(),
+    }
+}
+
+/// `TEXT_CAP` bytes of `text`, starting a little before the first `around`, on character boundaries.
+fn excerpt(text: &str, around: Option<&str>) -> String {
+    let start = around.and_then(|a| text.find(a)).map_or(0, |at| at.saturating_sub(TEXT_CAP / 4));
+    let mut start = start.min(text.len());
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (start + TEXT_CAP).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.push_str(&text[start..end]);
+    if end < text.len() {
+        out.push('…');
+    }
+    out
+}
+
+fn note_loaded(v: &Value, loaded: &mut Vec<String>) {
+    if let Some(a) = v.get("attachment")
+        && matches!(a.get("type").and_then(Value::as_str), Some("instructions" | "nested_memory"))
+    {
+        let files = a.get("files").and_then(Value::as_array).cloned().unwrap_or_else(|| vec![a.clone()]);
+        for f in files {
+            if let Some(p) = f.get("path").and_then(Value::as_str) {
+                push(loaded, format!("instructions:{p}"));
+            }
+        }
+    }
+    let Some(parts) = v.pointer("/message/content").and_then(Value::as_array) else { return };
+    for p in parts.iter().filter(|p| p.get("type").and_then(Value::as_str) == Some("tool_use")) {
+        let input = p.get("input").cloned().unwrap_or(Value::Null);
+        match p.get("name").and_then(Value::as_str) {
+            Some("Skill") => {
+                if let Some(s) = input.get("skill").and_then(Value::as_str) {
+                    push(loaded, format!("skill:{s}"));
+                }
+            }
+            Some("Read") => {
+                if let Some(path) = input.get("file_path").and_then(Value::as_str).filter(|p| instruction_file(p)) {
+                    push(loaded, format!("instructions:{path}"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A call moved to the background says where Claude Code writes its output; that file holds what it printed.
+fn background_output(result: &str) -> Option<String> {
+    let rest = result.split_once("Output is being written to: ")?.1;
+    let path = rest.split_whitespace().next()?.trim_end_matches('.');
+    std::fs::read_to_string(path).ok()
+}
+
+/// The tool call `tool_use_id` in the transcript at `path`, with its result and what was loaded before it. `None`
+/// when the file has no such call.
+pub fn find_call(path: &str, tool_use_id: &str, around: Option<&str>) -> std::io::Result<Option<Call>> {
+    let f = std::fs::File::open(path)?;
+    let mut call: Option<Call> = None;
+    let mut loaded = Vec::new();
+    for (i, line) in BufReader::new(f).lines().enumerate() {
+        let line = line?;
+        let mentions = line.contains(tool_use_id);
+        let maybe_loaded = call.is_none()
+            && (line.contains("\"Skill\"")
+                || line.contains("\"instructions\"")
+                || line.contains("nested_memory")
+                || (line.contains("\"Read\"") && INSTRUCTION_FILES.iter().any(|f| line.contains(f))));
+        if !mentions && !maybe_loaded {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let parts = v.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
+        if mentions
+            && call.is_none()
+            && let Some(p) = parts.iter().find(|p| {
+                p.get("type").and_then(Value::as_str) == Some("tool_use")
+                    && p.get("id").and_then(Value::as_str) == Some(tool_use_id)
+            })
+        {
+            let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+            call = Some(Call {
+                line: i + 1,
+                tool: p.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+                input: p.get("input").cloned().unwrap_or(Value::Null),
+                at: s("timestamp").and_then(|t| t.parse().ok()),
+                session_id: s("sessionId"),
+                agent_id: s("agentId"),
+                cwd: s("cwd"),
+                git_branch: s("gitBranch"),
+                context_tokens: context_tokens(&v),
+                loaded: std::mem::take(&mut loaded),
+                ..Default::default()
+            });
+            continue;
+        }
+        if let Some(c) = call.as_mut()
+            && mentions
+            && let Some(p) = parts.iter().find(|p| {
+                p.get("type").and_then(Value::as_str) == Some("tool_result")
+                    && p.get("tool_use_id").and_then(Value::as_str) == Some(tool_use_id)
+            })
+        {
+            let text = result_text(p);
+            let is_error = p.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+            c.is_error = Some(is_error);
+            c.exit_code = text
+                .strip_prefix("Exit code ")
+                .and_then(|r| r.split(|ch: char| !ch.is_ascii_digit()).next())
+                .and_then(|n| n.parse().ok());
+            let text = match background_output(&text) {
+                Some(out) => format!("{text}\n--- background output ---\n{out}"),
+                None => text,
+            };
+            c.result = Some(excerpt(&text, around));
+            break;
+        }
+        if call.is_none() {
+            note_loaded(&v, &mut loaded);
+        }
+    }
+    Ok(call)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(lines: &[Value]) -> String {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("loom-transcript-{}-{n}.jsonl", std::process::id()));
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(&path, text.join("\n")).unwrap();
+        path.display().to_string()
+    }
+
+    #[test]
+    fn a_call_with_its_result_and_what_was_loaded() {
+        let path = write(&[
+            serde_json::json!({"type": "attachment", "attachment": {"type": "instructions", "files": [
+                {"path": "/r/app/CLAUDE.md", "type": "Project", "content": "secret rules"}]}}),
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "thinking", "thinking": "private"},
+                {"type": "tool_use", "id": "t0", "name": "Skill", "input": {"skill": "loom-work"}}]}}),
+            serde_json::json!({"type": "assistant", "sessionId": "s1", "cwd": "/r/app", "gitBranch": "main",
+                "timestamp": "2026-11-05T10:00:00.000Z",
+                "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 90_000}, "content": [
+                {"type": "text", "text": "I will run it"},
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "loom lock run release:docs -- x"}}]}}),
+            serde_json::json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "Exit code 2\nunknown service docs"}]}}),
+        ]);
+        let c = find_call(&path, "t1", None).unwrap().unwrap();
+        assert_eq!((c.line, c.tool.as_str()), (3, "Bash"));
+        assert_eq!(c.input["command"], "loom lock run release:docs -- x");
+        assert_eq!(c.context_tokens, Some(90_010));
+        assert_eq!((c.is_error, c.exit_code), (Some(true), Some(2)));
+        assert_eq!(c.result.as_deref(), Some("Exit code 2\nunknown service docs"));
+        assert_eq!(c.loaded, vec!["instructions:/r/app/CLAUDE.md", "skill:loom-work"]);
+        assert_eq!((c.session_id.as_deref(), c.git_branch.as_deref()), (Some("s1"), Some("main")));
+        assert!(find_call(&path, "t9", None).unwrap().is_none());
+        assert_eq!(tail_usage(&path).0, Some(90_010));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_background_call_carries_its_output_file() {
+        let out = std::env::temp_dir().join(format!("loom-bg-{}.output", std::process::id()));
+        std::fs::write(&out, "loom: release:docs: not a service\n").unwrap();
+        let path = write(&[
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "loom lock run release:docs -- x"}}]}}),
+            serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1",
+                "content": format!("Command running in background with ID: x. Output is being written to: {}. You will be notified", out.display())}]}}),
+        ]);
+        let c = find_call(&path, "b1", Some("not a service")).unwrap().unwrap();
+        assert!(c.result.unwrap().contains("loom: release:docs: not a service"));
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(out);
+    }
+
+    #[test]
+    fn usage_counts_each_response_once_inside_the_window() {
+        let line = |id: &str, at: &str, model: &str, usage: Value| {
+            serde_json::json!({"type": "assistant", "timestamp": at, "requestId": format!("req-{id}"),
+                "message": {"id": id, "model": model, "usage": usage, "content": [{"type": "text", "text": "x"}]}})
+        };
+        let big = serde_json::json!({"input_tokens": 2, "output_tokens": 300, "cache_read_input_tokens": 40_000,
+            "cache_creation_input_tokens": 500});
+        let path = write(&[
+            line("m0", "2026-11-05T09:00:00.000Z", "claude-opus-5-5", big.clone()),
+            line("m1", "2026-11-05T10:00:00.000Z", "claude-sonnet-5-5", big.clone()),
+            line("m1", "2026-11-05T10:00:01.000Z", "claude-sonnet-5-5", big.clone()),
+            line("m1", "2026-11-05T10:00:02.000Z", "claude-sonnet-5-5", big.clone()),
+            line(
+                "m2",
+                "2026-11-05T10:05:00.000Z",
+                "claude-sonnet-5-5",
+                serde_json::json!({"input_tokens": 1, "output_tokens": 20, "cache_read_input_tokens": 40_500}),
+            ),
+            line("m3", "2026-11-05T10:06:00.000Z", "<synthetic>", serde_json::json!({"input_tokens": 0})),
+        ]);
+        let from = Some("2026-11-05T09:30:00Z".parse().unwrap());
+        let u = usage_between(&path, from, None).unwrap();
+        assert_eq!((u.tokens_in, u.tokens_out, u.cache_read, u.cache_write), (3, 320, 80_500, 500));
+        assert_eq!(u.model.as_deref(), Some("claude-sonnet-5-5"));
+        let all = usage_between(&path, None, Some("2026-11-05T09:30:00Z".parse().unwrap())).unwrap();
+        assert_eq!((all.tokens_out, all.model.as_deref()), (300, Some("claude-opus-5-5")));
+        assert!(usage_between("/nonexistent/loom.jsonl", None, None).is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn excerpt_centres_on_the_match() {
+        let text = format!("{}React is not defined{}", "a".repeat(10_000), "b".repeat(10_000));
+        let e = excerpt(&text, Some("React is not defined"));
+        assert!(e.contains("React is not defined") && e.starts_with('…') && e.ends_with('…'));
+        assert!(e.len() <= TEXT_CAP + 2 * '…'.len_utf8());
+    }
+}

@@ -1,0 +1,343 @@
+//! A GraphQL PR node as loom's `pr` row plus the facts its events carry. Pure: no store access.
+
+use serde_json::{Value, json};
+
+use super::node::{CheckContext, PrNode};
+use crate::clock::Ts;
+use crate::domain::model::*;
+
+/// What one PR looks like now, before it is compared with the stored row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub pr: Pr,
+    pub own: bool,
+    pub closed_at: Option<Ts>,
+    pub reviews: Vec<Review>,
+    /// "Review round N" headings in the body.
+    pub body_rounds: u32,
+    pub failed_checks: Vec<String>,
+    /// The first 100 changed paths.
+    pub files: Vec<String>,
+    /// How many files the PR changes; more than `files` holds means the list is cut short.
+    pub changed_files: Option<u32>,
+    /// The head's last commits, oldest first.
+    pub commits: Vec<SeenCommit>,
+    /// The checks on the head once they all finished.
+    pub ci_run: Option<CiRun>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeenCommit {
+    pub sha: String,
+    pub message: String,
+    /// The GitHub login, when the commit's email maps to a user.
+    pub login: Option<String>,
+    pub name: Option<String>,
+    pub at: Option<Ts>,
+}
+
+/// The finished checks on one head: what `pr.ci` records, once per head and result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CiRun {
+    pub head: String,
+    pub ok: bool,
+    pub total: u32,
+    pub passed: u32,
+    /// Names of the checks that didn't pass.
+    pub failed: Vec<String>,
+    /// Every check's name and whether it passed, for the E2E count.
+    pub checks: Vec<(String, bool)>,
+    /// When the last check finished.
+    pub at: Option<Ts>,
+}
+
+/// A submitted GitHub review by someone other than the author.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Review {
+    pub id: String,
+    pub state: PrReview,
+    pub at: Ts,
+}
+
+pub struct Who<'a> {
+    pub self_login: Option<&'a str>,
+    pub author_id: Option<String>,
+    pub work_id: Option<String>,
+    /// A PR last active before this is stale.
+    pub stale_before: Option<Ts>,
+}
+
+pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
+    let login = n.author.as_ref().map(|a| a.login.clone());
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let own = matches!((login.as_deref(), who.self_login), (Some(a), Some(s)) if same(a, s));
+    let state = match n.state.as_str() {
+        "MERGED" => PrState::Merged,
+        "CLOSED" => PrState::Closed,
+        _ if n.is_draft => PrState::Draft,
+        _ => PrState::Open,
+    };
+    let reviews: Vec<Review> = n
+        .reviews
+        .iter()
+        .filter(|r| r.author.as_ref().map(|a| a.login.as_str()) != login.as_deref())
+        .filter_map(|r| Some(Review { id: r.id.clone(), state: review_state(&r.state)?, at: r.submitted_at? }))
+        .collect();
+    let requested: Vec<String> = n
+        .review_requests
+        .iter()
+        .filter_map(|r| r.requested_reviewer.as_ref())
+        .filter_map(|r| r.login.clone().or_else(|| r.slug.clone().map(|s| format!("team:{s}"))))
+        .collect();
+    let body_rounds = review_rounds_in(n.body.as_deref().unwrap_or_default());
+    let decided = reviews.iter().filter(|r| matches!(r.state, PrReview::Approved | PrReview::ChangesRequested)).count();
+    let review = match n.review_decision.as_deref() {
+        Some("APPROVED") => PrReview::Approved,
+        Some("CHANGES_REQUESTED") => PrReview::ChangesRequested,
+        _ if !requested.is_empty() || n.review_decision.as_deref() == Some("REVIEW_REQUIRED") => PrReview::Requested,
+        _ if !reviews.is_empty() => PrReview::Commented,
+        _ => PrReview::None,
+    };
+    let commit = n.commits.iter().next().map(|c| &c.commit);
+    let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
+    let ci = match rollup.map(|r| r.state.as_str()) {
+        None => CiState::None,
+        Some("SUCCESS") => CiState::Success,
+        Some("FAILURE" | "ERROR") => CiState::Failure,
+        Some(_) => CiState::Pending,
+    };
+    let contexts: Vec<&CheckContext> = rollup.map(|r| r.contexts.iter().collect()).unwrap_or_default();
+    let checks: Vec<Value> = contexts.iter().map(|c| check_json(c)).collect();
+    let failed_checks = contexts
+        .iter()
+        .filter(|c| {
+            matches!(c.conclusion.as_deref(), Some("FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE"))
+                || matches!(c.state.as_deref(), Some("FAILURE" | "ERROR"))
+        })
+        .filter_map(|c| c.name.clone().or_else(|| c.context.clone()))
+        .collect();
+    let stale = matches!((n.updated_at, who.stale_before), (Some(u), Some(b)) if u < b);
+    let awaiting = awaiting(state, own, &requested, who.self_login, stale);
+    let mut latest: Vec<ReviewBy> = Vec::new();
+    for r in n.reviews.iter() {
+        let Some(by) = r.author.as_ref().map(|a| a.login.clone()) else { continue };
+        if Some(by.as_str()) == login.as_deref() {
+            continue;
+        }
+        let (Some(at), Some(state)) = (r.submitted_at, review_state(&r.state)) else { continue };
+        match latest.iter_mut().find(|x| x.login == by) {
+            None => latest.push(ReviewBy { login: by, state, at }),
+            Some(x) => {
+                // As on GitHub, a later comment doesn't undo an approval or a change request.
+                let comment_after_verdict = state == PrReview::Commented && x.state != PrReview::Commented;
+                if at >= x.at && !comment_after_verdict {
+                    *x = ReviewBy { login: by, state, at };
+                }
+            }
+        }
+    }
+    let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
+    let files: Vec<String> = n.files.as_ref().map(|f| f.iter().map(|p| p.path.clone()).collect()).unwrap_or_default();
+    let detail = PrDetail {
+        reviews: latest,
+        requested: requested.clone(),
+        mergeable: lower(&n.mergeable),
+        merge_state: lower(&n.merge_state_status),
+        updated_at: n.updated_at,
+        issues: n
+            .closing_issues_references
+            .iter()
+            .map(|i| super::issue_ref(&i.repository.name_with_owner, i.number))
+            .collect(),
+        author_login: login.clone(),
+        files: files.clone(),
+        changed_files: n.changed_files,
+        commits: n.recent.as_ref().map(|h| h.total_count),
+        named: Vec::new(),
+    };
+    let pr = Pr {
+        also_work: Vec::new(),
+        url: n.url.clone(),
+        repo: repo.to_string(),
+        number: n.number,
+        author_id: who.author_id,
+        branch: Some(n.head_ref_name.clone()),
+        base: n.base_ref_name.clone(),
+        work_id: who.work_id,
+        title: Some(n.title.clone()),
+        state,
+        review,
+        awaiting,
+        review_rounds: body_rounds.max(decided as u32),
+        ci,
+        checks: Value::Array(checks),
+        head_sha: n.head_ref_oid.clone().or_else(|| commit.map(|c| c.oid.clone())),
+        merge_sha: n.merge_commit.as_ref().map(|m| m.oid.clone()),
+        opened_at: Some(n.created_at),
+        merged_at: n.merged_at,
+        synced_at: now,
+        detail,
+    };
+    let commits = n
+        .recent
+        .iter()
+        .flat_map(|h| h.nodes.iter().flatten())
+        .map(|c| SeenCommit {
+            sha: c.commit.oid.clone(),
+            message: c.commit.message_headline.clone(),
+            login: c.commit.author.as_ref().and_then(|a| a.user.as_ref()).map(|u| u.login.clone()),
+            name: c.commit.author.as_ref().and_then(|a| a.name.clone()),
+            at: c.commit.committed_date,
+        })
+        .collect();
+    let ci_run = match (&pr.head_sha, ci) {
+        (Some(head), CiState::Success | CiState::Failure) if !contexts.is_empty() => {
+            let checks: Vec<(String, bool)> = contexts
+                .iter()
+                .map(|c| {
+                    let name = c.name.clone().or_else(|| c.context.clone()).unwrap_or_default();
+                    let ok = matches!(c.conclusion.as_deref(), Some("SUCCESS" | "NEUTRAL" | "SKIPPED"))
+                        || c.state.as_deref() == Some("SUCCESS");
+                    (name, ok)
+                })
+                .collect();
+            Some(CiRun {
+                head: head.clone(),
+                ok: ci == CiState::Success,
+                total: checks.len() as u32,
+                passed: checks.iter().filter(|(_, ok)| *ok).count() as u32,
+                failed: checks.iter().filter(|(_, ok)| !*ok).map(|(n, _)| n.clone()).collect(),
+                checks,
+                at: contexts.iter().filter_map(|c| c.completed_at.or(c.created_at)).max(),
+            })
+        }
+        _ => None,
+    };
+    Snapshot {
+        pr,
+        own,
+        closed_at: n.closed_at,
+        reviews,
+        body_rounds,
+        failed_checks,
+        files,
+        changed_files: n.changed_files,
+        commits,
+        ci_run,
+    }
+}
+
+fn review_state(s: &str) -> Option<PrReview> {
+    match s {
+        "APPROVED" => Some(PrReview::Approved),
+        "CHANGES_REQUESTED" => Some(PrReview::ChangesRequested),
+        "COMMENTED" | "DISMISSED" => Some(PrReview::Commented),
+        _ => None,
+    }
+}
+
+/// Who an open PR waits on, for the review limits. The self actor's PRs (the agents write as the owner)
+/// wait on the owner unless only others were asked to review; another author's PR waits on the owner when
+/// the owner was asked, on the team when anyone else was, and on nobody otherwise. A PR that would wait on the
+/// owner but has been idle past `review.stale_days` is `Stale`.
+pub fn awaiting(state: PrState, own: bool, requested: &[String], self_login: Option<&str>, stale: bool) -> PrAwaiting {
+    if state != PrState::Open {
+        return PrAwaiting::None;
+    }
+    let is_self = |r: &String| self_login.is_some_and(|s| r.eq_ignore_ascii_case(s));
+    let asks_self = requested.iter().any(is_self);
+    let asks_others = requested.iter().any(|r| !is_self(r));
+    match (own, asks_self, asks_others) {
+        (true, false, true) => PrAwaiting::Team,
+        (true, _, _) | (false, true, _) if stale => PrAwaiting::Stale,
+        (true, _, _) | (false, true, _) => PrAwaiting::Owner,
+        (false, false, true) => PrAwaiting::Team,
+        (false, false, false) => PrAwaiting::None,
+    }
+}
+
+/// The highest "Review round N" heading, or the number of such headings when that is larger
+/// (the convention of templates/pr.md and pr-metrics.sh).
+pub fn review_rounds_in(body: &str) -> u32 {
+    let mut count = 0;
+    let mut highest = 0;
+    for line in body.lines() {
+        let t = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+        if t.get(..12).is_some_and(|h| h.eq_ignore_ascii_case("review round")) {
+            count += 1;
+            let n: String = t[12..].trim_start().chars().take_while(char::is_ascii_digit).collect();
+            highest = highest.max(n.parse().unwrap_or(0));
+        }
+    }
+    count.max(highest)
+}
+
+fn check_json(c: &CheckContext) -> Value {
+    let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
+    match (&c.name, &c.context) {
+        (Some(name), _) => json!({
+            "name": name,
+            "status": lower(&c.status),
+            "conclusion": lower(&c.conclusion),
+            "started_at": c.started_at,
+            "completed_at": c.completed_at,
+            "url": c.details_url,
+        }),
+        (None, ctx) => {
+            let state = c.state.as_deref().unwrap_or("PENDING");
+            let done = matches!(state, "SUCCESS" | "FAILURE" | "ERROR");
+            json!({
+                "name": ctx.clone().unwrap_or_default(),
+                "status": if done { "completed" } else { "in_progress" },
+                "conclusion": if done { Some(state.to_ascii_lowercase()) } else { None },
+                "started_at": c.created_at,
+                "completed_at": Value::Null,
+                "url": c.target_url,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_and_merged_prs_keep_their_changed_files() {
+        let repos: Value = serde_json::from_str(include_str!("../../fixtures/gh/graphql-repos.json")).unwrap();
+        let mut node = repos.pointer("/data/open/nodes/0").unwrap().clone();
+        let now: Ts = "2026-11-04T12:00:00Z".parse().unwrap();
+        let who = || Who { self_login: None, author_id: None, work_id: None, stale_before: None };
+        let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now);
+        assert_eq!(open.files.len(), 2, "the gates still read them");
+        assert_eq!(open.pr.detail.files.len(), 2, "the council reads an open PR's paths (migration numbers)");
+        node["state"] = "MERGED".into();
+        let merged = snapshot("r", &serde_json::from_value(node).unwrap(), who(), now);
+        assert_eq!(merged.pr.detail.files, vec!["internal/dnssec/rollover.go", "migrations/0042_ds.sql"]);
+        assert_eq!(merged.pr.detail.changed_files, Some(2));
+    }
+
+    #[test]
+    fn rounds_from_headings() {
+        assert_eq!(review_rounds_in("x\n### Review round 1\n...\n### Review round 3\n"), 3);
+        assert_eq!(review_rounds_in("## review round\n## Review round\n"), 2);
+        assert_eq!(review_rounds_in("no reviews"), 0);
+    }
+
+    #[test]
+    fn awaiting_follows_who_was_asked() {
+        let me = Some("owner-login");
+        let ask = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(awaiting(PrState::Open, true, &[], me, false), PrAwaiting::Owner);
+        assert_eq!(awaiting(PrState::Open, true, &ask(&["CyOtherLogin"]), me, false), PrAwaiting::Team);
+        assert_eq!(awaiting(PrState::Open, false, &ask(&["Owner-Login"]), me, false), PrAwaiting::Owner);
+        assert_eq!(awaiting(PrState::Open, false, &ask(&["team:backend"]), me, false), PrAwaiting::Team);
+        assert_eq!(awaiting(PrState::Open, false, &[], me, false), PrAwaiting::None);
+        assert_eq!(awaiting(PrState::Draft, true, &[], me, false), PrAwaiting::None);
+        assert_eq!(awaiting(PrState::Merged, true, &[], me, false), PrAwaiting::None);
+        assert_eq!(awaiting(PrState::Open, true, &[], me, true), PrAwaiting::Stale);
+        assert_eq!(awaiting(PrState::Open, false, &ask(&["owner-login"]), me, true), PrAwaiting::Stale);
+        assert_eq!(awaiting(PrState::Open, false, &ask(&["team:backend"]), me, true), PrAwaiting::Team);
+        assert_eq!(awaiting(PrState::Draft, true, &[], me, true), PrAwaiting::None);
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "refused",
+    "exit": 3,
+    "message": "Done refused: 'Revision:' must be the deployed commit SHA",
+    "details": {"problems": ["'Revision:' must be the deployed commit SHA"]}
+  }
+}

@@ -1,0 +1,156 @@
+{
+  "at": "2026-11-03T10:00:00.000Z",
+  "changes": [],
+  "epics": [
+    {
+      "card": {
+        "accountable_id": "owner",
+        "areas": [],
+        "block_note": null,
+        "blocked": false,
+        "blocked_reasons": [],
+        "conflicts": [],
+        "created_at": "2026-11-03T10:00:00.000Z",
+        "created_by": "agent:main",
+        "decisions_open": 0,
+        "exec_summary": {
+          "counts": {},
+          "worst": null
+        },
+        "ext_ref": null,
+        "ext_source": null,
+        "gates_open": 0,
+        "gates_waiting": 0,
+        "horizon": "now",
+        "id": "CER-1",
+        "overridden": false,
+        "parent_id": null,
+        "priority": "high",
+        "proofs_done": 0,
+        "proofs_total": 1,
+        "prs": [],
+        "released_in": null,
+        "repo": "acme-app",
+        "risk": "medium",
+        "stage": "planned",
+        "stage_since": "2026-11-03T10:00:00.000Z",
+        "state": "todo",
+        "state_since": "2026-11-03T10:00:00.000Z",
+        "title": "Certificate renewal reminders",
+        "touched_at": "2026-11-03T10:00:00.000Z",
+        "type": "feature"
+      },
+      "children": [
+        {
+          "accountable_id": "owner",
+          "areas": [],
+          "block_note": null,
+          "blocked": false,
+          "blocked_reasons": [],
+          "conflicts": [],
+          "created_at": "2026-11-03T10:00:00.000Z",
+          "created_by": "agent:main",
+          "decisions_open": 0,
+          "exec_summary": {
+            "counts": {
+              "running": 1
+            },
+            "worst": "running"
+          },
+          "ext_ref": null,
+          "ext_source": null,
+          "gates_open": 0,
+          "gates_waiting": 0,
+          "horizon": "now",
+          "id": "CER-2",
+          "overridden": false,
+          "parent_id": "CER-1",
+          "priority": "none",
+          "proofs_done": 0,
+          "proofs_total": 0,
+          "prs": [
+            {
+              "ci": "success",
+              "number": 212,
+              "review": "approved",
+              "review_rounds": 1,
+              "state": "merged",
+              "url": "https://github.com/acme/acme-cert-manager/pull/212"
+            }
+          ],
+          "released_in": null,
+          "repo": "acme-cert-manager",
+          "risk": "medium",
+          "stage": "building",
+          "stage_since": "2026-11-03T10:00:00.000Z",
+          "state": "in_progress",
+          "state_since": "2026-11-03T10:00:00.000Z",
+          "title": "Reminder schedule in cert-manager",
+          "touched_at": "2026-11-03T10:00:00.000Z",
+          "type": "feature"
+        },
+        {
+          "accountable_id": "owner",
+          "areas": [],
+          "block_note": null,
+          "blocked": false,
+          "blocked_reasons": [],
+          "conflicts": [],
+          "created_at": "2026-11-03T10:00:00.000Z",
+          "created_by": "agent:main",
+          "decisions_open": 0,
+          "exec_summary": {
+            "counts": {},
+            "worst": null
+          },
+          "ext_ref": null,
+          "ext_source": null,
+          "gates_open": 0,
+          "gates_waiting": 0,
+          "horizon": "next",
+          "id": "CER-3",
+          "overridden": false,
+          "parent_id": "CER-1",
+          "priority": "none",
+          "proofs_done": 0,
+          "proofs_total": 0,
+          "prs": [],
+          "released_in": null,
+          "repo": "acme-notifier",
+          "risk": "medium",
+          "stage": "planned",
+          "stage_since": "2026-11-03T10:00:00.000Z",
+          "state": "todo",
+          "state_since": "2026-11-03T10:00:00.000Z",
+          "title": "Reminder email template",
+          "touched_at": "2026-11-03T10:00:00.000Z",
+          "type": "feature"
+        }
+      ],
+      "progress": {
+        "by_stage": {
+          "building": 1,
+          "planned": 1
+        },
+        "by_state": {
+          "in_progress": 1,
+          "todo": 1
+        },
+        "children": 2,
+        "moved_at": "2026-11-03T10:00:00.000Z",
+        "proofs_met": 0,
+        "proofs_total": 1,
+        "proposed": 1,
+        "prs_merged": 1,
+        "prs_open": 0,
+        "released": 0,
+        "shipped": 0,
+        "stage": "building",
+        "stuck": 0
+      },
+      "proposal": null
+    }
+  ],
+  "seen_seq": 0,
+  "seq": 9
+}

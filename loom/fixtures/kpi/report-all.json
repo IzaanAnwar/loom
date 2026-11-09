@@ -1,0 +1,393 @@
+{
+  "at": "2026-11-03T12:00:00.000Z",
+  "by": null,
+  "kpis": [
+    {
+      "class": "delivery",
+      "groups": [],
+      "id": "lead_time_merged",
+      "label": "Lead time, created to merged",
+      "reason": null,
+      "shown": true,
+      "stat": "median",
+      "total": {
+        "key": "all",
+        "n": 2,
+        "p90": 280800.0,
+        "value": 241200.0
+      },
+      "unit": "seconds"
+    },
+    {
+      "class": "delivery",
+      "groups": [],
+      "id": "lead_time_done",
+      "label": "Lead time, created to QA done",
+      "reason": null,
+      "shown": true,
+      "stat": "median",
+      "total": {
+        "key": "all",
+        "n": 2,
+        "p90": 291600.0,
+        "value": 275400.0
+      },
+      "unit": "seconds"
+    },
+    {
+      "class": "delivery",
+      "groups": [],
+      "id": "cycle_todo",
+      "label": "Time in todo",
+      "reason": null,
+      "shown": true,
+      "stat": "median",
+      "total": {
+        "key": "all",
+        "n": 3,
+        "p90": 86400.0,
+        "value": 3600.0
+      },
+      "unit": "seconds"
+    },
+    {
+      "class": "delivery",
+      "groups": [],
+      "id": "cycle_in_progress",
+      "label": "Time in progress",
+      "reason": null,
+      "shown": true,
+      "stat": "median",
+      "total": {
+        "key": "all",
+        "n": 4,
+        "p90": 176400.0,
+        "value": 127800.0
+      },
+      "unit": "seconds"
+    },
+    {
+      "class": "delivery",
+      "groups": [],
+      "id": "cycle_in_review",
+      "label": "Time in review",
+      "reason": null,
+      "shown": true,
+      "stat": "median",
+      "total": {
+        "key": "all",
+        "n": 3,
+        "p90": 118800.0,
+        "value": 86400.0
+      },
+      "unit": "seconds"
+    },
+    {
+      "class": "delivery",
+      "groups": [],
+      "id": "review_wait",
+      "label": "Review wait, ready to first review",
+      "reason": null,
+      "shown": true,
+      "stat": "median",
+      "total": {
+        "key": "all",
+        "n": 4,
+        "p90": 97200.0,
+        "value": 7200.0
+      },
+      "unit": "seconds"
+    },
+    {
+      "class": "delivery",
+      "groups": [],
+      "id": "ci_duration",
+      "label": "CI duration on the merged head",
+      "reason": null,
+      "shown": true,
+      "stat": "median",
+      "total": {
+        "key": "all",
+        "n": 3,
+        "p90": 1800.0,
+        "value": 720.0
+      },
+      "unit": "seconds"
+    },
+    {
+      "class": "quality",
+      "groups": [],
+      "id": "reopened",
+      "label": "Done items reopened",
+      "reason": null,
+      "shown": true,
+      "stat": "count",
+      "total": {
+        "key": "all",
+        "n": 1,
+        "p90": null,
+        "value": 1.0
+      },
+      "unit": "count"
+    },
+    {
+      "class": "quality",
+      "groups": [],
+      "id": "e2e_failures",
+      "label": "E2E check failures per merged PR",
+      "reason": null,
+      "shown": true,
+      "stat": "mean",
+      "total": {
+        "key": "all",
+        "n": 3,
+        "p90": null,
+        "value": 0.667
+      },
+      "unit": "per_item"
+    },
+    {
+      "class": "agent",
+      "groups": [],
+      "id": "retry_rate",
+      "label": "Runs retrying a failed, lost, killed or interrupted run",
+      "reason": null,
+      "shown": true,
+      "stat": "mean",
+      "total": {
+        "key": "all",
+        "n": 7,
+        "p90": null,
+        "value": 0.286
+      },
+      "unit": "ratio"
+    },
+    {
+      "class": "agent",
+      "groups": [],
+      "id": "escalations_per_run",
+      "label": "Decisions asked per run",
+      "reason": null,
+      "shown": true,
+      "stat": "mean",
+      "total": {
+        "key": "all",
+        "n": 7,
+        "p90": null,
+        "value": 0.286
+      },
+      "unit": "per_item"
+    },
+    {
+      "class": "agent",
+      "groups": [],
+      "id": "runs_lost",
+      "label": "Runs lost",
+      "reason": null,
+      "shown": true,
+      "stat": "count",
+      "total": {
+        "key": "all",
+        "n": 1,
+        "p90": null,
+        "value": 1.0
+      },
+      "unit": "count"
+    },
+    {
+      "class": "agent",
+      "groups": [],
+      "id": "runs_killed",
+      "label": "Runs killed",
+      "reason": null,
+      "shown": true,
+      "stat": "count",
+      "total": {
+        "key": "all",
+        "n": 1,
+        "p90": null,
+        "value": 1.0
+      },
+      "unit": "count"
+    },
+    {
+      "class": "agent",
+      "groups": [],
+      "id": "runs_interrupted",
+      "label": "Runs interrupted",
+      "reason": null,
+      "shown": true,
+      "stat": "count",
+      "total": {
+        "key": "all",
+        "n": 0,
+        "p90": null,
+        "value": 0.0
+      },
+      "unit": "count"
+    },
+    {
+      "class": "human_load",
+      "groups": [],
+      "id": "decisions_open",
+      "label": "Decisions open",
+      "reason": null,
+      "shown": true,
+      "stat": "count",
+      "total": {
+        "key": "all",
+        "n": 2,
+        "p90": null,
+        "value": 2.0
+      },
+      "unit": "count"
+    },
+    {
+      "class": "human_load",
+      "groups": [],
+      "id": "decision_answer_time",
+      "label": "Time to answer a decision",
+      "reason": null,
+      "shown": true,
+      "stat": "median",
+      "total": {
+        "key": "all",
+        "n": 1,
+        "p90": 7200.0,
+        "value": 7200.0
+      },
+      "unit": "seconds"
+    },
+    {
+      "class": "human_load",
+      "groups": [],
+      "id": "decision_oldest_wait",
+      "label": "Oldest open decision",
+      "reason": null,
+      "shown": true,
+      "stat": "max",
+      "total": {
+        "key": "all",
+        "n": 2,
+        "p90": null,
+        "value": 93600.0
+      },
+      "unit": "seconds"
+    },
+    {
+      "class": "human_load",
+      "groups": [],
+      "id": "gates_waiting",
+      "label": "Gates waiting",
+      "reason": null,
+      "shown": true,
+      "stat": "count",
+      "total": {
+        "key": "all",
+        "n": 1,
+        "p90": null,
+        "value": 1.0
+      },
+      "unit": "count"
+    },
+    {
+      "class": "human_load",
+      "groups": [],
+      "id": "owner_review_queue",
+      "label": "Owner review queue",
+      "reason": null,
+      "shown": true,
+      "stat": "count",
+      "total": {
+        "key": "all",
+        "n": 1,
+        "p90": null,
+        "value": 1.0
+      },
+      "unit": "count"
+    },
+    {
+      "class": "economics",
+      "groups": [],
+      "id": "tokens_per_run",
+      "label": "Tokens per run",
+      "reason": null,
+      "shown": true,
+      "stat": "median",
+      "total": {
+        "key": "all",
+        "n": 5,
+        "p90": 120000.0,
+        "value": 75000.0
+      },
+      "unit": "tokens"
+    },
+    {
+      "class": "economics",
+      "groups": [],
+      "id": "tokens_per_merged_item",
+      "label": "Tokens per merged item",
+      "reason": null,
+      "shown": true,
+      "stat": "mean",
+      "total": {
+        "key": "all",
+        "n": 2,
+        "p90": null,
+        "value": 195000.0
+      },
+      "unit": "tokens"
+    },
+    {
+      "class": "delivery",
+      "groups": [],
+      "id": "lead_time_prod",
+      "label": "Lead time, created to prod",
+      "reason": "Shows once 3 releases exist (1 so far).",
+      "shown": false,
+      "stat": "median",
+      "total": {
+        "key": "all",
+        "n": 0,
+        "p90": null,
+        "value": null
+      },
+      "unit": "seconds"
+    },
+    {
+      "class": "delivery",
+      "groups": [],
+      "id": "releases_per_week",
+      "label": "Releases per week",
+      "reason": "Shows once 3 releases exist (1 so far).",
+      "shown": false,
+      "stat": "per_week",
+      "total": {
+        "key": "all",
+        "n": 0,
+        "p90": null,
+        "value": null
+      },
+      "unit": "per_week"
+    },
+    {
+      "class": "quality",
+      "groups": [],
+      "id": "change_failure_rate",
+      "label": "Releases followed by a revert",
+      "reason": "Shows once 5 releases exist (1 so far).",
+      "shown": false,
+      "stat": "mean",
+      "total": {
+        "key": "all",
+        "n": 0,
+        "p90": null,
+        "value": null
+      },
+      "unit": "ratio"
+    }
+  ],
+  "releases": 1,
+  "since": "2026-10-04T12:00:00.000Z",
+  "window": "30d"
+}

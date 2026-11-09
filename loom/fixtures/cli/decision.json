@@ -1,0 +1,27 @@
+{
+  "id": "D-7",
+  "kind": "approval",
+  "what": "Approve the new reminder email copy",
+  "ask": "Approve the screenshot in the PR, or say what to change",
+  "unblocks": "CER-131 merge",
+  "options": [
+    "Approve",
+    "Change the copy"
+  ],
+  "gate_for": "merge",
+  "work_id": "CER-131",
+  "run_id": "01JBXK3Q7Z0000000000000010",
+  "asked_by_session": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
+  "asked_by": "agent:builder",
+  "opened_at": "2026-11-03T11:00:00.000Z",
+  "state": "answered",
+  "answer": "Approve",
+  "answered_by": "owner",
+  "answered_at": "2026-11-03T11:20:00.000Z",
+  "closed_at": null,
+  "answer_from": {
+    "via": "board",
+    "actor": "owner",
+    "context": "https://github.com/acme/acme-app/pull/560"
+  }
+}

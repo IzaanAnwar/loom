@@ -1,0 +1,124 @@
+//! `loom feed` and `loom progress`: the board's Feed and Progress pages in the terminal.
+
+use clap::Args;
+
+use crate::cli::app::{App, Out};
+use crate::domain::ops::{feed, progress};
+use crate::error::{Error, Result};
+
+#[derive(Args, Debug)]
+pub struct FeedArgs {
+    #[arg(long)]
+    pub work: Option<String>,
+    /// A `[gh.repos]` key (app), a repo name or owner/name.
+    #[arg(long)]
+    pub repo: Option<String>,
+    #[arg(long)]
+    pub person: Option<String>,
+    /// A session id.
+    #[arg(long)]
+    pub session: Option<String>,
+    /// push, pr, ci, deploy, release, stage, evidence, decision, room (comma-separated).
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// The `next` cursor of a previous page.
+    #[arg(long)]
+    pub before: Option<String>,
+    /// Only lines since then: a duration back from now (`2h`, `1d`) or an RFC 3339 time.
+    #[arg(long)]
+    pub since: Option<String>,
+    #[arg(long, default_value_t = 30)]
+    pub limit: usize,
+}
+
+pub fn feed(app: &mut App, a: FeedArgs) -> Result<Out> {
+    let f = feed::FeedFilter {
+        work: a.work,
+        repo: a.repo,
+        person: a.person,
+        session: a.session,
+        kind: a.kind,
+        before: a.before,
+        changed_after: None,
+        limit: Some(a.limit),
+    };
+    let now = app.clock.now();
+    let since = a
+        .since
+        .as_deref()
+        .map(|s| match crate::clock::parse_duration(s) {
+            Ok(d) => Ok(now.minus(d)),
+            Err(_) => s
+                .parse::<crate::clock::Ts>()
+                .map_err(|_| Error::usage(format!("--since {s:?}: a duration (2h) or an RFC 3339 time"))),
+        })
+        .transpose()?;
+    let mut page = app.read(|r, ctx| feed::page(r, ctx, &f))?;
+    if let Some(t) = since {
+        let before = page.rows.len();
+        page.rows.retain(|l| l.at >= t);
+        if page.rows.len() < before {
+            page.next = None;
+        }
+    }
+    let mut lines: Vec<String> = page
+        .rows
+        .iter()
+        .map(|l| {
+            let items: Vec<&str> = l.works.iter().map(|w| w.id.as_str()).collect();
+            let items = if items.is_empty() { String::new() } else { format!(" [{}]", items.join(", ")) };
+            format!("{} {}{items}", l.at, l.text)
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push("Nothing in the feed for that filter.".into());
+    }
+    if let Some(next) = &page.next {
+        lines.push(format!("more: loom feed --before '{next}'"));
+    }
+    Out::new(&page, lines.join("\n"))
+}
+
+#[derive(Args, Debug)]
+pub struct ProgressArgs {
+    /// How many weeks, this one included (1 to 26).
+    #[arg(long, default_value_t = progress::WEEKS)]
+    pub weeks: u32,
+}
+
+pub fn today(app: &mut App) -> Result<Out> {
+    let t = app.read(|r, ctx| crate::domain::ops::today::today(r, ctx))?;
+    Out::new(&t, t.answers.iter().map(|a| a.text.clone()).collect::<Vec<_>>().join("\n"))
+}
+
+pub fn progress(app: &mut App, a: ProgressArgs) -> Result<Out> {
+    let p = app.read(|r, ctx| progress::progress(r, ctx, Some(a.weeks)))?;
+    let mut t = vec!["week        merged verified shipped started releases commits".to_string()];
+    for w in &p.weeks {
+        let day = w.start.to_string();
+        t.push(format!(
+            "{:<11} {:>6} {:>8} {:>7} {:>7} {:>8} {:>7}",
+            &day[..10],
+            w.merged,
+            w.verified,
+            w.shipped,
+            w.started,
+            w.releases,
+            w.commits
+        ));
+    }
+    t.push(String::new());
+    for s in &p.stages {
+        let h = |v: Option<f64>| v.map(|v| format!("{v:.1}h")).unwrap_or_else(|| "-".into());
+        t.push(format!(
+            "{:<12} median {} · p90 {} · n {} · waiting {} (oldest {})",
+            s.stage.as_str(),
+            h(s.median_h),
+            h(s.p90_h),
+            s.n,
+            s.waiting,
+            h(s.oldest_h)
+        ));
+    }
+    Out::new(&p, t.join("\n"))
+}

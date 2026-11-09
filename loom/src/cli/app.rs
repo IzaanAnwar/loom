@@ -1,0 +1,253 @@
+use std::io::Read;
+use std::path::Path;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::cli::ancestry;
+use crate::clock::{self, Clock, Ts};
+use crate::config::Config;
+use crate::domain::model::{ActorKind, ExecState, RunKind, Source};
+use crate::domain::ops::{self, Ctx};
+use crate::error::{Error, Result};
+use crate::store::{Db, Reader, RunQuery, Store, Tx};
+
+/// Who runs a `loom` command, from its environment (and, in a Bash tool call, the call in flight).
+#[derive(Clone, Debug, Default)]
+pub struct Caller {
+    /// `LOOM_SESSION`: the Claude Code session id.
+    pub session_id: Option<String>,
+    /// `LOOM_AGENT`: the subagent's agent id; its run is the caller's run.
+    pub agent_id: Option<String>,
+    /// `LOOM_RUN`: an explicit run id, ahead of `LOOM_AGENT`.
+    pub run_id: Option<String>,
+    /// `LOOM_ACTOR`: an explicit actor id, ahead of everything else; never a human inside an agent session.
+    pub actor_id: Option<String>,
+    /// `CLAUDE_CODE_SESSION_ID`: Claude Code sets it for every Bash tool process, so the caller is an agent
+    /// whatever the LOOM_* variables say.
+    pub claude_session: Option<String>,
+    /// `CLAUDECODE`: also set inside Claude Code; an agent signal even without a session id.
+    pub in_claude: bool,
+    /// Look for an `[agent] ancestors` process above this one. The CLI does; the server and library
+    /// callers build their own context.
+    pub check_ancestors: bool,
+}
+
+impl Caller {
+    pub fn from_env() -> Caller {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        Caller {
+            session_id: var("LOOM_SESSION"),
+            agent_id: var("LOOM_AGENT"),
+            run_id: var("LOOM_RUN"),
+            actor_id: var("LOOM_ACTOR"),
+            claude_session: var("CLAUDE_CODE_SESSION_ID"),
+            in_claude: var("CLAUDECODE").is_some(),
+            check_ancestors: true,
+        }
+    }
+
+    /// LOOM_SESSION, LOOM_AGENT, CLAUDE_CODE_SESSION_ID or CLAUDECODE: an agent without the process tree.
+    pub fn has_env_signal(&self) -> bool {
+        self.session_id.is_some() || self.claude_session.is_some() || self.agent_id.is_some() || self.in_claude
+    }
+
+    /// The caller's actor, session and run, as recorded in the database right now. Inside an agent
+    /// session the actor is never a human: the web UI is the owner's channel there.
+    pub fn resolve<'a>(&self, r: &dyn Reader, cfg: &'a Config, now: Ts, source: Source) -> Result<Ctx<'a>> {
+        let session_id = self.session_id.clone().or_else(|| self.claude_session.clone());
+        let in_agent = session_id.is_some()
+            || self.agent_id.is_some()
+            || self.in_claude
+            || (self.check_ancestors && ancestry::agent_ancestor(&cfg.agent.ancestors));
+        let run = if let Some(id) = &self.run_id {
+            Some(ops::need_run(r, id)?)
+        } else if let Some(a) = &self.agent_id {
+            r.run_by_agent(a)?
+        } else if let Some(s) = &session_id {
+            let live: Vec<ExecState> = ops::live_states();
+            r.runs(&RunQuery {
+                session_id: Some(s.clone()),
+                kind: Some(RunKind::Session),
+                states: live,
+                ..Default::default()
+            })?
+            .pop()
+        } else {
+            None
+        };
+        let mut actor = match (&self.actor_id, &run, &session_id) {
+            (Some(a), _, _) => ops::actor_for(r, a)?,
+            (None, Some(run), _) => ops::actor_for(r, &run.actor_id)?,
+            (None, None, Some(_)) => ops::actor_for(r, "agent:main")?,
+            (None, None, None) => r.actor(&cfg.me.id)?.unwrap_or_else(|| ops::self_actor(cfg)),
+        };
+        if in_agent && actor.kind == ActorKind::Human {
+            if let Some(a) = &self.actor_id {
+                return Err(Error::refused(format!("LOOM_ACTOR={a} names a human, but this runs in an agent session")));
+            }
+            actor = ops::actor_for(r, "agent:main")?;
+        }
+        let grant = if actor.kind == ActorKind::Agent { ops::grant::active(r, now)?.map(|g| g.id) } else { None };
+        Ok(Ctx {
+            cfg,
+            now,
+            actor,
+            session_id: session_id.or_else(|| run.as_ref().and_then(|r| r.session_id.clone())),
+            run_id: run.map(|r| r.id),
+            source,
+            grant,
+            on_behalf_of: None,
+        })
+    }
+}
+
+pub struct App {
+    pub db: Db,
+    pub cfg: Config,
+    pub clock: Box<dyn Clock>,
+    pub caller: Caller,
+    pub json: bool,
+}
+
+impl App {
+    /// Whether the database the config names exists; a config that doesn't load counts as no.
+    pub fn db_exists() -> bool {
+        Config::load().and_then(|c| c.store.db_path()).is_ok_and(|p| p.is_file())
+    }
+
+    pub fn open(json: bool) -> Result<App> {
+        let cfg = Config::load()?;
+        let db = Db::open(&cfg.store.db_path()?)?;
+        let mut caller = Caller::from_env();
+        if caller.check_ancestors && !caller.has_env_signal() {
+            ancestry::agent_ancestor(&cfg.agent.ancestors);
+        }
+        let mut db = db;
+        attribute_agent(&mut db, &mut caller)?;
+        let mut app = App { db, cfg, clock: clock::from_env()?, caller, json };
+        app.ensure_self()?;
+        app.replay_if_pending()?;
+        Ok(app)
+    }
+
+    /// A migration that derives new columns from the whole log (v10's stages) asks for one replay; the first
+    /// process to open the database runs it, then retires the claims that finished work left behind.
+    fn replay_if_pending(&mut self) -> Result<()> {
+        let pending = |r: &dyn Reader| Ok(r.meta(crate::store::REPLAY_KEY)?.is_some_and(|v| !v.is_empty()));
+        if !self.db.read(pending)? {
+            return Ok(());
+        }
+        let App { db, cfg, clock, .. } = self;
+        db.write(|tx| {
+            if !pending(&*tx)? {
+                return Ok(());
+            }
+            let ctx = ops::Ctx {
+                cfg,
+                now: clock.now(),
+                actor: ops::self_actor(cfg),
+                session_id: None,
+                run_id: None,
+                source: Source::Cli,
+                grant: None,
+                on_behalf_of: None,
+            };
+            ops::rebuild::rebuild(tx, &ctx)?;
+            ops::claim::retire_finished(tx, &ctx)?;
+            Ok(())
+        })
+    }
+
+    fn ensure_self(&mut self) -> Result<()> {
+        let id = self.cfg.me.id.clone();
+        if self.db.read(|r| r.actor(&id))?.is_none() {
+            let me = ops::self_actor(&self.cfg);
+            self.db.write(|tx| tx.upsert_actor(&me))?;
+        }
+        Ok(())
+    }
+
+    /// One write transaction with the caller resolved inside it.
+    pub fn write<T>(&mut self, source: Source, f: impl FnOnce(&mut dyn Tx, &Ctx) -> Result<T>) -> Result<T> {
+        let App { db, cfg, caller, clock, .. } = self;
+        db.write(|tx| {
+            let ctx = caller.resolve(&*tx, cfg, clock.now(), source)?;
+            f(tx, &ctx)
+        })
+    }
+
+    pub fn read<T>(&mut self, f: impl FnOnce(&dyn Reader, &Ctx) -> Result<T>) -> Result<T> {
+        let App { db, cfg, caller, clock, .. } = self;
+        db.read(|r| {
+            let ctx = caller.resolve(r, cfg, clock.now(), Source::Cli)?;
+            f(r, &ctx)
+        })
+    }
+
+    /// The session a command acts for: `--session`, else `LOOM_SESSION` or the Bash tool's session.
+    pub fn session(&self, flag: Option<String>) -> Result<String> {
+        flag.or_else(|| self.caller.session_id.clone())
+            .ok_or_else(|| Error::usage("no session: pass --session or set LOOM_SESSION"))
+    }
+}
+
+/// Inside a Bash tool call Claude Code names the session (`CLAUDE_CODE_SESSION_ID`) but not the subagent: the call
+/// in flight whose command this process or an ancestor shell runs does (`ops::call`). The command is never rewritten to say so.
+fn attribute_agent(db: &mut Db, caller: &mut Caller) -> Result<()> {
+    if caller.session_id.is_some() || caller.agent_id.is_some() || caller.run_id.is_some() {
+        return Ok(());
+    }
+    let Some(session) = caller.claude_session.clone() else { return Ok(()) };
+    let calls = db.read(|r| ops::call::in_flight(r, Some(&session)))?;
+    if calls.iter().any(|c| c.calls_loom && c.agent.is_some()) {
+        let stop = std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok());
+        let mut lines = vec![std::env::args().collect::<Vec<_>>().join(" ")];
+        lines.extend(ancestry::ancestor_commands(stop));
+        if let Some(agent) = ops::call::attribute(&calls, &lines) {
+            caller.agent_id = agent;
+        }
+    }
+    caller.session_id = Some(session);
+    Ok(())
+}
+
+/// A file's text; "-" reads stdin.
+pub fn read_text(path: &Path) -> Result<String> {
+    if path == Path::new("-") {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        return Ok(s);
+    }
+    std::fs::read_to_string(path).map_err(|e| Error::usage(format!("cannot read {}: {e}", path.display())))
+}
+
+/// What a command prints: `json` under `--json`, else `text`; then exits with `exit`.
+pub struct Out {
+    pub json: Value,
+    pub text: String,
+    pub exit: i32,
+    /// Print `text` with or without `--json` (JSON Lines output).
+    pub raw: bool,
+}
+
+impl Out {
+    pub fn new<T: Serialize>(value: &T, text: impl Into<String>) -> Result<Out> {
+        Ok(Out { json: serde_json::to_value(value)?, text: text.into(), exit: 0, raw: false })
+    }
+
+    /// Nothing at all, in either mode.
+    pub fn silent() -> Out {
+        Out { json: Value::Null, text: String::new(), exit: 0, raw: false }
+    }
+
+    /// Output that is the same in both modes, such as JSON Lines.
+    pub fn raw(text: String) -> Out {
+        Out { json: Value::Null, text, exit: 0, raw: true }
+    }
+
+    pub fn exit(mut self, code: i32) -> Out {
+        self.exit = code;
+        self
+    }
+}

@@ -1,0 +1,5 @@
+[
+  {"domain": "heavy", "run_id": "01JBXK3Q7Z0000000000000010", "pid": 48211, "child_pid": 48212, "host": "owner-mbp",
+   "command": "mvn -pl domains test", "acquired_at": "2026-11-03T09:30:00.000Z",
+   "lease_until": "2026-11-03T10:00:00.000Z"}
+]

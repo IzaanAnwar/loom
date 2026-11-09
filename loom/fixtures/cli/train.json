@@ -1,0 +1,364 @@
+{
+  "at": "2026-11-03T10:02:00.000Z",
+  "order": [
+    "domains",
+    "app"
+  ],
+  "cycle": [],
+  "services": [
+    {
+      "key": "agent",
+      "repo": "acme-agent",
+      "tag": null,
+      "tagged_at": null,
+      "items": [],
+      "untracked": [],
+      "after": [],
+      "state": "empty",
+      "reasons": [],
+      "rollback": {
+        "to": null,
+        "steps": [],
+        "notes": []
+      }
+    },
+    {
+      "key": "app",
+      "repo": "acme-app",
+      "tag": null,
+      "tagged_at": null,
+      "items": [
+        {
+          "id": "CER-2",
+          "title": "Checkout uses it",
+          "stage": "qa_verified",
+          "prs": [
+            {
+              "url": "https://github.com/acme/acme-app/pull/501",
+              "label": "app#501",
+              "title": "change 501",
+              "base": "release",
+              "merged_at": "2026-11-03T10:02:00.000Z",
+              "author": null
+            }
+          ],
+          "matrix": {
+            "work_id": "CER-2",
+            "cells": [
+              {
+                "key": "review",
+                "label": "Independent review on head",
+                "mark": "yes",
+                "text": "every PR reviewed at its head",
+                "links": [
+                  {
+                    "label": "review of app#501",
+                    "url": "/work/CER-2#evidence-01M6GDQHE0TQQWA9P93ZHWP7A2"
+                  }
+                ]
+              },
+              {
+                "key": "ci",
+                "label": "CI green on head",
+                "mark": "yes",
+                "text": "green on every head",
+                "links": [
+                  {
+                    "label": "app#501 checks",
+                    "url": "https://github.com/acme/acme-app/pull/501/checks"
+                  }
+                ]
+              },
+              {
+                "key": "qa_deploy",
+                "label": "QA deploy contains the merge",
+                "mark": "yes",
+                "text": "every merge deployed to QA",
+                "links": [
+                  {
+                    "label": "QA deploy",
+                    "url": "https://github.com/x/y/actions/runs/1"
+                  }
+                ]
+              },
+              {
+                "key": "qa_verified",
+                "label": "QA verified",
+                "mark": "yes",
+                "text": "verified by agent:main",
+                "links": [
+                  {
+                    "label": "verification",
+                    "url": "/work/CER-2#evidence-01M6GDQHE0J0Q8KES19Q9CW0TQ"
+                  }
+                ]
+              },
+              {
+                "key": "deploy_audit",
+                "label": "Deploy-time audit",
+                "mark": "na",
+                "text": "not required: no council audit check applies"
+              },
+              {
+                "key": "rollout",
+                "label": "Rollout order",
+                "mark": "no",
+                "text": "not in prod yet: domains#813 (merged)",
+                "links": [
+                  {
+                    "label": "domains#813",
+                    "url": "https://github.com/acme/acme-domains/pull/813"
+                  }
+                ]
+              }
+            ],
+            "deps": [
+              {
+                "label": "domains#813",
+                "url": "https://github.com/acme/acme-domains/pull/813",
+                "service": "domains",
+                "in_prod": false,
+                "state": "merged"
+              }
+            ],
+            "council": [],
+            "ready": false
+          },
+          "next": {
+            "what": "QA verify",
+            "owes": "agent",
+            "command": "loom evidence add --work CER-2 --kind qa_verified -f verification.md"
+          }
+        }
+      ],
+      "untracked": [],
+      "after": [
+        "domains"
+      ],
+      "state": "ready_after",
+      "reasons": [],
+      "rollback": {
+        "to": null,
+        "steps": [],
+        "notes": []
+      }
+    },
+    {
+      "key": "cm",
+      "repo": "acme-cert-manager",
+      "tag": null,
+      "tagged_at": null,
+      "items": [],
+      "untracked": [],
+      "after": [],
+      "state": "empty",
+      "reasons": [],
+      "rollback": {
+        "to": null,
+        "steps": [],
+        "notes": []
+      }
+    },
+    {
+      "key": "dns-infra",
+      "repo": "acme-dns-infra",
+      "tag": null,
+      "tagged_at": null,
+      "items": [],
+      "untracked": [],
+      "after": [],
+      "state": "empty",
+      "reasons": [],
+      "rollback": {
+        "to": null,
+        "steps": [],
+        "notes": []
+      }
+    },
+    {
+      "key": "docs",
+      "repo": "acme-docs",
+      "tag": null,
+      "tagged_at": null,
+      "items": [],
+      "untracked": [],
+      "after": [],
+      "state": "empty",
+      "reasons": [],
+      "rollback": {
+        "to": null,
+        "steps": [],
+        "notes": []
+      }
+    },
+    {
+      "key": "domains",
+      "repo": "acme-domains",
+      "tag": null,
+      "tagged_at": null,
+      "items": [
+        {
+          "id": "CER-1",
+          "title": "Registrar API",
+          "stage": "qa_verified",
+          "prs": [
+            {
+              "url": "https://github.com/acme/acme-domains/pull/813",
+              "label": "domains#813",
+              "title": "change 813",
+              "base": "release",
+              "merged_at": "2026-11-03T10:01:00.000Z",
+              "author": null
+            }
+          ],
+          "matrix": {
+            "work_id": "CER-1",
+            "cells": [
+              {
+                "key": "review",
+                "label": "Independent review on head",
+                "mark": "yes",
+                "text": "every PR reviewed at its head",
+                "links": [
+                  {
+                    "label": "review of domains#813",
+                    "url": "/work/CER-1#evidence-01M6GDNPV04FAQA9FFAKT8C25E"
+                  }
+                ]
+              },
+              {
+                "key": "ci",
+                "label": "CI green on head",
+                "mark": "yes",
+                "text": "green on every head",
+                "links": [
+                  {
+                    "label": "domains#813 checks",
+                    "url": "https://github.com/acme/acme-domains/pull/813/checks"
+                  }
+                ]
+              },
+              {
+                "key": "qa_deploy",
+                "label": "QA deploy contains the merge",
+                "mark": "yes",
+                "text": "every merge deployed to QA",
+                "links": [
+                  {
+                    "label": "QA deploy",
+                    "url": "https://github.com/x/y/actions/runs/1"
+                  }
+                ]
+              },
+              {
+                "key": "qa_verified",
+                "label": "QA verified",
+                "mark": "yes",
+                "text": "verified by agent:main",
+                "links": [
+                  {
+                    "label": "verification",
+                    "url": "/work/CER-1#evidence-01M6GDNPV06FQ826PQAACSM1P0"
+                  }
+                ]
+              },
+              {
+                "key": "deploy_audit",
+                "label": "Deploy-time audit",
+                "mark": "na",
+                "text": "not required: no council audit check applies"
+              },
+              {
+                "key": "rollout",
+                "label": "Rollout order",
+                "mark": "na",
+                "text": "depends on nothing"
+              }
+            ],
+            "deps": [],
+            "council": [],
+            "ready": true
+          },
+          "next": {
+            "what": "QA verify",
+            "owes": "agent",
+            "command": "loom evidence add --work CER-1 --kind qa_verified -f verification.md"
+          }
+        }
+      ],
+      "untracked": [],
+      "after": [],
+      "state": "ready",
+      "reasons": [],
+      "rollback": {
+        "to": null,
+        "steps": [],
+        "notes": []
+      }
+    },
+    {
+      "key": "infra",
+      "repo": "acme-infra",
+      "tag": null,
+      "tagged_at": null,
+      "items": [],
+      "untracked": [],
+      "after": [],
+      "state": "empty",
+      "reasons": [],
+      "rollback": {
+        "to": null,
+        "steps": [],
+        "notes": []
+      }
+    },
+    {
+      "key": "landing",
+      "repo": "acme-landing",
+      "tag": null,
+      "tagged_at": null,
+      "items": [],
+      "untracked": [],
+      "after": [],
+      "state": "empty",
+      "reasons": [],
+      "rollback": {
+        "to": null,
+        "steps": [],
+        "notes": []
+      }
+    },
+    {
+      "key": "notifier",
+      "repo": "acme-notifier",
+      "tag": null,
+      "tagged_at": null,
+      "items": [],
+      "untracked": [],
+      "after": [],
+      "state": "empty",
+      "reasons": [],
+      "rollback": {
+        "to": null,
+        "steps": [],
+        "notes": []
+      }
+    },
+    {
+      "key": "rdap",
+      "repo": "acme-rdap",
+      "tag": null,
+      "tagged_at": null,
+      "items": [],
+      "untracked": [],
+      "after": [],
+      "state": "empty",
+      "reasons": [],
+      "rollback": {
+        "to": null,
+        "steps": [],
+        "notes": []
+      }
+    }
+  ]
+}

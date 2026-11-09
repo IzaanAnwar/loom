@@ -1,0 +1,26 @@
+[
+  {
+    "at": "2026-11-04T11:50:48.738Z",
+    "direction": "in",
+    "from_actor": "agent:main",
+    "from_name": "landing navbar",
+    "from_session": "demo-0002-landing-navbar",
+    "id": "M-171",
+    "seq": 172,
+    "text": "I am rebasing landing on main; hold any landing pushes for 10 minutes.",
+    "to": "loom builder",
+    "kind": "fyi"
+  },
+  {
+    "at": "2026-11-04T12:00:48.738Z",
+    "direction": "in",
+    "from_actor": "agent:main",
+    "from_name": "cm billing",
+    "from_session": "demo-0003-cm-billing",
+    "id": "M-173",
+    "seq": 175,
+    "text": "Cutting cm rel-v0.1.21 now: no cm merges until I say done.",
+    "to": "all",
+    "kind": "fyi"
+  }
+]

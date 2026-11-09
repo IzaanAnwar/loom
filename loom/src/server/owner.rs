@@ -1,0 +1,108 @@
+//! v3's owner surfaces: the Now page (the cockpit's queue and where questions go first), owner rules and the
+//! runtime settings.
+
+use axum::Json;
+use axum::extract::{Path, State};
+use serde::Deserialize;
+
+use super::Shared;
+use super::api::{ApiResult, Body};
+use crate::clock::parse_duration;
+use crate::domain::model::*;
+use crate::domain::ops;
+use crate::error::Error;
+
+pub async fn now(State(s): State<Shared>) -> ApiResult<Json<ops::cockpit::Now>> {
+    Ok(Json(s.db.read(ops::cockpit::now).await?))
+}
+
+#[derive(Deserialize)]
+pub struct PresenceEdit {
+    /// `12h`; absent: back at the desk.
+    pub away_for: Option<String>,
+}
+
+pub async fn presence(State(s): State<Shared>, Body(req): Body<PresenceEdit>) -> ApiResult<Json<ops::cockpit::Now>> {
+    let away = req.away_for.as_deref().map(parse_duration).transpose()?;
+    Ok(Json(
+        s.db.write(move |tx, ctx| {
+            ops::cockpit::set_away(tx, ctx, away.map(|d| ctx.now.plus(d)))?;
+            ops::cockpit::now(&*tx, ctx)
+        })
+        .await?,
+    ))
+}
+
+pub async fn rules(State(s): State<Shared>) -> ApiResult<Json<Vec<Rule>>> {
+    Ok(Json(s.db.read(|r, _| ops::rule::list(r, true)).await?))
+}
+
+#[derive(Deserialize)]
+pub struct RuleNew {
+    pub text: String,
+    pub source: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub when_words: Vec<String>,
+    pub answer: Option<String>,
+    pub gate: Option<GateFor>,
+}
+
+pub async fn add_rule(State(s): State<Shared>, Body(req): Body<RuleNew>) -> ApiResult<Json<Rule>> {
+    let n = ops::rule::NewRule {
+        text: req.text,
+        source: req.source,
+        scope: req.scope,
+        when_words: req.when_words,
+        answer: req.answer,
+        gate: req.gate,
+        proposed: false,
+    };
+    Ok(Json(s.db.write(move |tx, ctx| ops::rule::add(tx, ctx, &n)).await?))
+}
+
+pub async fn confirm_rule(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<Rule>> {
+    Ok(Json(s.db.write(move |tx, ctx| ops::rule::confirm(tx, ctx, &id)).await?))
+}
+
+#[derive(Deserialize)]
+pub struct Why {
+    pub why: String,
+}
+
+pub async fn retire_rule(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+    Body(req): Body<Why>,
+) -> ApiResult<Json<Rule>> {
+    Ok(Json(s.db.write(move |tx, ctx| ops::rule::retire(tx, ctx, &id, &req.why)).await?))
+}
+
+pub async fn runtime_settings(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::settings::Setting>>> {
+    Ok(Json(s.db.read(|r, ctx| ops::settings::list(r, ctx.cfg)).await?))
+}
+
+#[derive(Deserialize)]
+pub struct SettingEdit {
+    /// Absent: back to loom.toml's default.
+    pub value: Option<String>,
+    pub why: Option<String>,
+}
+
+pub async fn set_setting(
+    State(s): State<Shared>,
+    Path(key): Path<String>,
+    Body(req): Body<SettingEdit>,
+) -> ApiResult<Json<ops::settings::Setting>> {
+    if key.len() > 64 {
+        return Err(Error::usage("no such setting").into());
+    }
+    Ok(Json(
+        s.db.write(move |tx, ctx| ops::settings::set(tx, ctx, &key, req.value.as_deref(), req.why.as_deref())).await?,
+    ))
+}
+
+pub async fn cards(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::cards::Card>>> {
+    Ok(Json(s.db.read(ops::cards::cards).await?))
+}

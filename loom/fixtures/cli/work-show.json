@@ -1,0 +1,365 @@
+{
+  "blocked_by": [
+    {
+      "id": "CER-129",
+      "stage": "planned",
+      "state": "in_review",
+      "title": "Mail provider client"
+    }
+  ],
+  "blocks": [
+    {
+      "id": "CER-134",
+      "stage": "planned",
+      "state": "todo",
+      "title": "Alert settings page"
+    }
+  ],
+  "children": [],
+  "comments": [
+    {
+      "actor_id": "owner",
+      "body_md": "Use the existing mail template, not a new one.",
+      "created_at": "2026-11-03T10:30:00.000Z",
+      "id": "01JBXK3Q7Z0000000000000003",
+      "work_id": "CER-131"
+    }
+  ],
+  "decisions": [
+    {
+      "answer": "Approve",
+      "answered_at": "2026-11-03T11:20:00.000Z",
+      "answered_by": "owner",
+      "ask": "Approve the screenshot in the PR, or say what to change",
+      "asked_by": "agent:builder",
+      "asked_by_session": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
+      "closed_at": null,
+      "gate_for": "merge",
+      "id": "D-7",
+      "kind": "approval",
+      "opened_at": "2026-11-03T11:00:00.000Z",
+      "options": [
+        "Approve",
+        "Change the copy"
+      ],
+      "run_id": "01JBXK3Q7Z0000000000000010",
+      "state": "answered",
+      "unblocks": "CER-131 merge",
+      "what": "Approve the new reminder email copy",
+      "work_id": "CER-131"
+    }
+  ],
+  "domains": [
+    "billing"
+  ],
+  "events": [
+    {
+      "actor_id": "agent:builder",
+      "data": {
+        "gate_for": "merge",
+        "kind": "approval"
+      },
+      "decision_id": "D-7",
+      "dedupe": null,
+      "delivered_at": null,
+      "id": "01JBXK3Q7Z0000000000000500",
+      "notify": false,
+      "outcome": null,
+      "run_id": "01JBXK3Q7Z0000000000000010",
+      "seq": 500,
+      "session_id": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
+      "source": "cli",
+      "subject": null,
+      "to_session": null,
+      "ts": "2026-11-03T11:00:00.000Z",
+      "type": "decision.asked",
+      "work_id": "CER-131"
+    },
+    {
+      "actor_id": "owner",
+      "data": {
+        "answer": "Approve"
+      },
+      "decision_id": "D-7",
+      "dedupe": null,
+      "delivered_at": "2026-11-03T11:20:03.100Z",
+      "id": "01JBXK3Q7Z0000000000000501",
+      "notify": true,
+      "outcome": "ok",
+      "run_id": null,
+      "seq": 501,
+      "session_id": null,
+      "source": "ui",
+      "subject": null,
+      "to_session": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
+      "ts": "2026-11-03T11:20:00.000Z",
+      "type": "decision.answered",
+      "work_id": "CER-131"
+    }
+  ],
+  "evidence": [
+    {
+      "body_md": "Revision: 3f9a2c1\nEnvironment: QA (qa.acme.example)\nChecks: created a cert expiring in 14 days and ran the alert job\nResult: one email arrived with the right domain\nEvidence: https://github.com/acme/acme-app/actions/runs/1\nAccepted by: owner\n",
+      "created_at": "2026-11-03T12:00:00.000Z",
+      "created_by": "agent:builder",
+      "id": "01JBXK3Q7Z0000000000000030",
+      "kind": "qa_verified",
+      "ok": true,
+      "proof_n": 2,
+      "ref": "https://github.com/acme/acme-app/actions/runs/1",
+      "revision": "3f9a2c1",
+      "run_id": "01JBXK3Q7Z0000000000000010",
+      "work_id": "CER-131"
+    }
+  ],
+  "matrix": {
+    "cells": [
+      {
+        "key": "review",
+        "label": "Independent review on head",
+        "links": [
+          {
+            "label": "review of app#602",
+            "url": "/work/CER-131#evidence-01M6GDSC10HKCA4HG0ZF6G2X3E"
+          }
+        ],
+        "mark": "yes",
+        "text": "every PR reviewed at its head"
+      },
+      {
+        "key": "ci",
+        "label": "CI green on head",
+        "links": [
+          {
+            "label": "app#602 checks",
+            "url": "https://github.com/acme/acme-app/pull/602/checks"
+          }
+        ],
+        "mark": "yes",
+        "text": "green on every head"
+      },
+      {
+        "key": "qa_deploy",
+        "label": "QA deploy contains the merge",
+        "links": [
+          {
+            "label": "QA deploy",
+            "url": "https://github.com/x/y/actions/runs/1"
+          }
+        ],
+        "mark": "yes",
+        "text": "every merge deployed to QA"
+      },
+      {
+        "key": "qa_verified",
+        "label": "QA verified",
+        "links": [
+          {
+            "label": "verification",
+            "url": "/work/CER-131#evidence-01M6GDSC10NRHTMN3H0AH9YXTJ"
+          }
+        ],
+        "mark": "yes",
+        "text": "verified by agent:main"
+      },
+      {
+        "key": "deploy_audit",
+        "label": "Deploy-time audit",
+        "mark": "na",
+        "text": "not required: no council audit check applies"
+      },
+      {
+        "key": "rollout",
+        "label": "Rollout order",
+        "mark": "na",
+        "text": "depends on nothing"
+      }
+    ],
+    "council": [],
+    "deps": [],
+    "ready": true,
+    "work_id": "CER-131"
+  },
+  "proofs": [
+    {
+      "evidence_id": null,
+      "n": 1,
+      "text": "Unit tests for the 14-day window"
+    },
+    {
+      "evidence_id": "01JBXK3Q7Z0000000000000030",
+      "n": 2,
+      "text": "QA inbox receives the alert"
+    }
+  ],
+  "prs": [
+    {
+      "author_id": "owner",
+      "awaiting": "owner",
+      "base": "release",
+      "branch": "cer-131-expiry-alerts",
+      "checks": [
+        {
+          "conclusion": null,
+          "name": "build",
+          "status": "in_progress"
+        }
+      ],
+      "ci": "pending",
+      "head_sha": "3f9a2c1d0e",
+      "merge_sha": null,
+      "merged_at": null,
+      "number": 560,
+      "opened_at": "2026-11-03T11:00:00.000Z",
+      "repo": "acme/acme-app",
+      "review": "requested",
+      "review_rounds": 1,
+      "state": "open",
+      "synced_at": "2026-11-03T12:00:00.000Z",
+      "title": "feat: expiring-certificate alerts",
+      "url": "https://github.com/acme/acme-app/pull/560",
+      "work_id": "CER-131"
+    }
+  ],
+  "runs": [
+    {
+      "actor_id": "agent:builder",
+      "agent_id": "a1b2c3d4",
+      "branch": "cer-131-expiry-alerts",
+      "cache_read": 1083105,
+      "cache_write": 30086,
+      "cc_version": "2.4.1",
+      "children": [],
+      "cwd": "/Users/owner/Work/acme/.worktrees/cer-131-expiry-alerts",
+      "domains": [
+        "billing"
+      ],
+      "end_reason": null,
+      "ended_at": null,
+      "exec_state": "running",
+      "id": "01JBXK3Q7Z0000000000000010",
+      "kind": "builder",
+      "last_seen_at": "2026-11-03T09:40:12.345Z",
+      "model": "claude-opus-5-5",
+      "parent_run_id": null,
+      "resumed_by": null,
+      "resumes_run_id": null,
+      "session_id": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
+      "started_at": "2026-11-03T09:05:00.000Z",
+      "summary": null,
+      "tail": [
+        {
+          "actor_id": "agent:builder",
+          "data": {
+            "gate_for": "merge",
+            "kind": "approval"
+          },
+          "decision_id": "D-7",
+          "dedupe": null,
+          "delivered_at": null,
+          "id": "01JBXK3Q7Z0000000000000500",
+          "notify": false,
+          "outcome": null,
+          "run_id": "01JBXK3Q7Z0000000000000010",
+          "seq": 500,
+          "session_id": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
+          "source": "cli",
+          "subject": null,
+          "to_session": null,
+          "ts": "2026-11-03T11:00:00.000Z",
+          "type": "decision.asked",
+          "work_id": "CER-131"
+        }
+      ],
+      "tokens_exact": false,
+      "tokens_in": 120345,
+      "tokens_out": 18022,
+      "transcript_path": "/Users/owner/.claude/projects/x/5f0c8a2e/subagents/a1b2c3d4.jsonl",
+      "work_id": "CER-131"
+    },
+    {
+      "actor_id": "agent:builder",
+      "agent_id": "e5f6a7b8",
+      "branch": "cer-133-dns-retry",
+      "cache_read": 451899,
+      "cache_write": 12552,
+      "cc_version": "2.4.1",
+      "children": [],
+      "cwd": "/Users/owner/Work/acme/.worktrees/cer-133-dns-retry",
+      "domains": [],
+      "end_reason": "no heartbeat for 15m",
+      "ended_at": "2026-11-03T08:36:00.000Z",
+      "exec_state": "lost",
+      "id": "01JBXK3Q7Z0000000000000011",
+      "kind": "builder",
+      "last_seen_at": "2026-11-03T08:20:00.000Z",
+      "model": "claude-opus-5-5",
+      "parent_run_id": "01JBXK3Q7Z0000000000000001",
+      "resumed_by": null,
+      "resumes_run_id": null,
+      "session_id": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
+      "started_at": "2026-11-03T08:00:00.000Z",
+      "summary": null,
+      "tail": [],
+      "tokens_exact": false,
+      "tokens_in": 50211,
+      "tokens_out": 7310,
+      "transcript_path": "/Users/owner/.claude/projects/x/5f0c8a2e/subagents/e5f6a7b8.jsonl",
+      "work_id": "CER-131"
+    }
+  ],
+  "standing": {
+    "stage": "planned"
+  },
+  "work": {
+    "accountable_id": "owner",
+    "areas": [
+      "notifications"
+    ],
+    "block_note": null,
+    "blocked": true,
+    "blocked_reasons": [
+      {
+        "kind": "dep",
+        "stage": "planned",
+        "state": "in_review",
+        "work_id": "CER-129"
+      },
+      {
+        "decision_id": "D-7",
+        "gate_for": "merge",
+        "kind": "gate"
+      },
+      {
+        "kind": "note",
+        "text": "waiting for the SMTP credentials"
+      }
+    ],
+    "body_md": "## Outcome\nOwners get an email 14 days before a certificate expires.\n",
+    "created_at": "2026-11-03T09:00:00.000Z",
+    "created_by": "agent:main",
+    "exec_summary": {
+      "counts": {
+        "lost": 1,
+        "running": 1
+      },
+      "worst": "lost"
+    },
+    "ext_ref": null,
+    "ext_source": null,
+    "horizon": "now",
+    "id": "CER-131",
+    "overridden": false,
+    "parent_id": "CER-130",
+    "priority": "high",
+    "released_in": null,
+    "repo": "acme-app",
+    "risk": "medium",
+    "stage": "building",
+    "stage_since": "2026-11-03T09:05:00.000Z",
+    "state": "in_progress",
+    "state_since": "2026-11-03T09:05:00.000Z",
+    "title": "Expiring-certificate alerts",
+    "type": "feature"
+  }
+}

@@ -1,0 +1,80 @@
+//! Human-readable lines for the default (non `--json`) output.
+
+use crate::domain::model::*;
+
+pub fn work_line(w: &Work) -> String {
+    line(w, false)
+}
+
+pub fn card_line(c: &WorkCard) -> String {
+    line(&c.work, c.paused)
+}
+
+/// The item's stage, never its coarse state: an unverified prod item reads "in prod, QA unverified".
+fn line(w: &Work, paused: bool) -> String {
+    use crate::domain::ops::standing::{self, Standing};
+    let blocked = if w.blocked { " [blocked]" } else { "" };
+    let over = if w.overridden { " (owner override)" } else { "" };
+    let horizon = if w.horizon == Horizon::Now { String::new() } else { format!(" ({})", w.horizon) };
+    let stage = Standing { stage: w.stage, paused, unverified: standing::unverified(w), children: None }.label();
+    format!("{:<8} {:<12} {}{horizon}{over}{blocked}", w.id, stage, w.title)
+}
+
+pub fn run_line(r: &Run) -> String {
+    let work = r.work_id.as_deref().unwrap_or("-");
+    let branch = r.branch.as_deref().map(|b| format!(" {b}")).unwrap_or_default();
+    format!("{} {:<8} {:<14} {:<8}{branch}", r.id, r.kind.as_str(), r.exec_state.as_str(), work)
+}
+
+pub fn decision_line(d: &Decision) -> String {
+    let mut gate = d.gate_for.map(|g| format!(" [gate {g}]")).unwrap_or_default();
+    if d.waits_on_review() {
+        gate.push_str(" [waiting on review]");
+    }
+    let answer = d.answer.as_deref().map(|a| format!(" → {a}")).unwrap_or_default();
+    let from =
+        d.answer_from.as_ref().map(|f| format!(" ({})", crate::domain::ops::decide::describe(f))).unwrap_or_default();
+    format!("{:<6} {:<9} {}{gate}{answer}{from}", d.id, d.state.as_str(), d.what)
+}
+
+/// The proof matrix as one line per cell, links after it.
+pub fn matrix_lines(m: &crate::domain::ops::proof::Matrix) -> Vec<String> {
+    let verdict = if m.ready { "ready to ship" } else { "not ready" };
+    let mut t = vec![format!("proof matrix ({verdict}):")];
+    for c in &m.cells {
+        let links: Vec<&str> = c.links.iter().map(|l| l.url.as_str()).collect();
+        let links = if links.is_empty() { String::new() } else { format!("  {}", links.join(" ")) };
+        t.push(format!("  {:<3} {:<28} {}{links}", c.mark.symbol(), c.label, c.text));
+    }
+    for v in &m.council {
+        t.extend(council_lines(v));
+    }
+    t
+}
+
+pub fn council_lines(v: &crate::domain::ops::council::Verdict) -> Vec<String> {
+    use crate::domain::ops::council::{Mark, When};
+    let when = if v.when == When::Merge { "merge" } else { "release" };
+    let head = v.head.as_deref().map(|h| &h[..h.len().min(7)]).unwrap_or("-");
+    let verdict = if v.passed {
+        "passes"
+    } else if v.needs_owner {
+        "needs the owner"
+    } else {
+        "not yet"
+    };
+    let mut t = vec![format!("  council ({when}) {} at {head}: {verdict}", v.label)];
+    for c in &v.checks {
+        let mark = match c.mark {
+            Mark::Pass => "✓",
+            Mark::Fail => "✗",
+            Mark::Owner => "owner",
+        };
+        t.push(format!("    {mark:<5} {:<22} {}", c.name, c.why));
+    }
+    t
+}
+
+pub fn lines<T>(items: &[T], f: fn(&T) -> String, empty: &str) -> String {
+    if items.is_empty() { empty.to_string() } else { items.iter().map(f).collect::<Vec<_>>().join("\n") }
+}

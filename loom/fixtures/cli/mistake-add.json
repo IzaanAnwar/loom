@@ -1,0 +1,50 @@
+{
+    "agent_id": null,
+    "at": "2026-11-07T09:00:00.000Z",
+    "caught_at": null,
+    "caused_by": "acme/acme-app#498",
+    "class_id": "MC-1",
+    "context_tokens": null,
+    "cwd": null,
+    "detected_by": "ci",
+    "error_text": null,
+    "exit_code": null,
+    "files": [
+        "src/app/(main)/threat-center/email-security/[id]/page.tsx"
+    ],
+    "fix_ref": null,
+    "git_branch": null,
+    "git_head": null,
+    "id": "MK-1",
+    "impact_ref": "https://github.com/acme/acme-app/actions/runs/42046749025",
+    "is_error": null,
+    "joined": {
+        "class_id": "MC-1",
+        "leak": false
+    },
+    "kind": "code_defect",
+    "leak": false,
+    "loaded": [],
+    "notes": [
+        {
+            "actor_id": "owner",
+            "at": "2026-11-07T09:00:00.000Z",
+            "n": 1,
+            "provenance": "human",
+            "text": "Tag rel-v0.3.31 failed the prod quality gate on a missing React import."
+        }
+    ],
+    "outcome": "escaped",
+    "provenance": "human",
+    "recorded_at": "2026-11-07T09:00:00.000Z",
+    "recorded_by": "owner",
+    "repo": "acme-app",
+    "run_id": null,
+    "session_id": null,
+    "should_catch_at": null,
+    "tool": null,
+    "tool_input": null,
+    "transcript_path": null,
+    "transcript_ref": null,
+    "work_id": "CER-1"
+}

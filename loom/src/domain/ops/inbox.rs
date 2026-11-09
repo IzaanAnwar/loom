@@ -1,0 +1,107 @@
+use serde_json::Value;
+
+use crate::domain::event::ty;
+use crate::domain::model::*;
+use crate::error::Result;
+use crate::store::{EventQuery, Tx};
+
+use super::Ctx;
+
+/// Undelivered owner actions for the session, oldest first; also a liveness touch for the session.
+pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxItem>> {
+    tx.touch_session(session_id, ctx.now)?;
+    let events = tx.events(&EventQuery { inbox_for: Some(session_id.to_string()), ..Default::default() })?;
+    let mut out = Vec::new();
+    let mut stale = Vec::new();
+    for e in events {
+        if e.kind == ty::CAPACITY_FREED && super::queue::notice_stale(&*tx, ctx.now, e.subject.as_deref())? {
+            stale.push(e.seq);
+            continue;
+        }
+        let what = match &e.decision_id {
+            Some(d) => tx.decision(d)?.map(|d| d.what).unwrap_or_default(),
+            None => String::new(),
+        };
+        out.push(InboxItem {
+            seq: e.seq,
+            ts: e.ts,
+            text: text(&e, &what),
+            kind: e.kind,
+            actor_id: e.actor_id,
+            work_id: e.work_id,
+            decision_id: e.decision_id,
+            data: e.data,
+        });
+    }
+    if !stale.is_empty() {
+        tx.set_delivered(&stale, session_id, ctx.now)?;
+    }
+    Ok(out)
+}
+
+fn text(e: &Event, what: &str) -> String {
+    let s = |k: &str| e.data.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let who = &e.actor_id;
+    let work = e.work_id.as_deref().unwrap_or("?");
+    let d = e.decision_id.as_deref().unwrap_or("?");
+    match e.kind.as_str() {
+        ty::DECISION_ANSWERED => format!("{d} answered by {who}: {} ({what})", s("answer")),
+        ty::DECISION_SHARED => format!("{d}, the question you also asked, is answered: {} ({what})", s("answer")),
+        ty::DECISION_DONE => format!("{d} marked done by {who} ({what})"),
+        ty::DECISION_DROPPED => format!("{d} dropped by {who} ({what})"),
+        ty::WORK_CREATED => format!("{who} created {work}: {}", s("title")),
+        ty::WORK_COMMENTED => format!("{who} commented on {work}: {}", s("excerpt")),
+        ty::WORK_MOVED => format!("{who} moved {work} from {} to {}", s("from"), s("to")),
+        ty::WORK_EDITED => {
+            let fields: Vec<&str> = e
+                .data
+                .get("fields")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            format!("{who} edited {work} ({})", fields.join(", "))
+        }
+        ty::WORK_BLOCKED => format!("{who} blocked {work}: {}", s("reason")),
+        ty::WORK_CANCELLED => format!("{who} cancelled {work}: {}", s("reason")),
+        ty::CAPACITY_FREED => {
+            let what = e.data.get("headline").and_then(Value::as_str).map(|h| format!(" ({h})")).unwrap_or_default();
+            format!("A builder slot is free and your queued start is next: {work}{what}. Spawn that builder again now.")
+        }
+        ty::RUN_ENDED if e.data.get("left_queue").is_some() => {
+            let what = e.data.get("headline").and_then(Value::as_str).map(|h| format!(" ({h})")).unwrap_or_default();
+            format!(
+                "Your queued builder start for {work}{what} {}. Spawn it again if it is still wanted.",
+                s("summary")
+            )
+        }
+        ty::WORK_PLANNED => format!("{who} planned {work} for {} (was {})", s("to"), s("from")),
+        ty::WORK_HANDOFF => format!("{who} edited the handoff on {work}: `loom work handoff {work}`"),
+        ty::MSG_RECEIVED => super::msg::line(&super::msg::incoming(e)),
+        other => format!("{other} by {who}"),
+    }
+}
+
+pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str, seqs: &[i64]) -> Result<InboxAck> {
+    Ok(InboxAck { acked: tx.set_delivered(seqs, session_id, ctx.now)? })
+}
+
+/// Retargets undelivered items whose session ended, went silent for `runs.lost_after`, or was never set.
+pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<InboxAdopt> {
+    let silent_since = ctx.now.minus(ctx.cfg.lost_after()?);
+    let pending = tx.events(&EventQuery { undelivered: true, ..Default::default() })?;
+    let mut adopted = Vec::new();
+    for e in pending.into_iter().filter(|e| e.kind != ty::MSG_RECEIVED) {
+        let dead = match e.to_session.as_deref() {
+            None => true,
+            Some(s) if s == session_id => false,
+            Some(s) => tx.session(s)?.is_none_or(|s| s.ended_at.is_some() || s.last_seen_at < silent_since),
+        };
+        if dead {
+            tx.set_inbox_target(e.seq, session_id)?;
+            adopted.push(e.seq);
+        }
+    }
+    Ok(InboxAdopt { session_id: session_id.to_string(), adopted })
+}

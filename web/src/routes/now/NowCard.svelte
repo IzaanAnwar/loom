@@ -1,0 +1,148 @@
+<script lang="ts">
+  import type { NowCard } from '../../lib/types';
+  import { api } from '../../lib/api';
+  import { live } from '../../lib/live.svelte';
+  import { clock } from '../../lib/clock.svelte';
+  import { agoText } from '../../lib/format';
+  import { decisionPath, link } from '../../lib/router.svelte';
+
+  let { card, onanswered }: { card: NowCard; onanswered?: () => void } = $props();
+
+  let other = $state('');
+  let busy = $state(false);
+  let error = $state('');
+
+  async function send(answer: string) {
+    if (!answer.trim() || busy) return;
+    busy = true;
+    error = '';
+    const ok = await live.resolveDecision(card.id, () => api.answer(card.id, answer.trim()), card.work_id);
+    busy = false;
+    if (ok) {
+      other = '';
+      onanswered?.();
+    } else {
+      error = 'Not sent. Try again.';
+    }
+  }
+</script>
+
+<article class="card" data-now={card.id} aria-labelledby="q-{card.id}">
+  <p class="context">{card.context}</p>
+  <h3 id="q-{card.id}">{card.ask}</h3>
+  {#if card.also_waiting.length}
+    <p class="waiting">Also waiting: {card.also_waiting.join(', ')}</p>
+  {/if}
+  {#if card.options.length}
+    <div class="options" role="group" aria-label="Answers">
+      {#each card.options as o, i (o)}
+        <button class="option" class:first={i === 0} disabled={busy} onclick={() => send(o)}>
+          <span class="label">{o}</span>
+          {#if card.descriptions[i]}<span class="desc">{card.descriptions[i]}</span>{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+  <form class="other" onsubmit={(e) => { e.preventDefault(); void send(other); }}>
+    <label class="sr" for="other-{card.id}">Answer in your own words</label>
+    <input id="other-{card.id}" bind:value={other} placeholder={card.options.length ? 'Or say something else…' : 'Your answer…'} disabled={busy} />
+    <button class="btn small" type="submit" disabled={busy || !other.trim()}>Send</button>
+  </form>
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  <footer>
+    <a href={decisionPath(card.id)} onclick={link}>{card.id}</a>
+    <span>·</span>
+    <span>asked {agoText(card.opened_at, clock.now)}</span>
+    {#if card.from_pop_up}<span>· its turn waits on you</span>{/if}
+  </footer>
+</article>
+
+<style>
+  .card {
+    display: grid;
+    gap: 10px;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    min-width: 0;
+  }
+  .context {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  h3 {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .waiting {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+  .options {
+    display: grid;
+    gap: 6px;
+  }
+  .option {
+    display: grid;
+    gap: 2px;
+    text-align: left;
+    padding: 10px 12px;
+    min-height: 44px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--control-bg);
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+  }
+  .option:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
+  .option.first {
+    border-color: var(--accent);
+  }
+  .option .label {
+    font-weight: 600;
+  }
+  .option .desc {
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .other {
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+  }
+  .other input {
+    flex: 1;
+    min-width: 0;
+    min-height: 36px;
+  }
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+  .error {
+    margin: 0;
+    color: var(--danger-ink, var(--text));
+    font-size: var(--text-sm);
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+</style>

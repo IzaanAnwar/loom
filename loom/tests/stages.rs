@@ -1,0 +1,660 @@
+//! CER-196: an item's stage follows what really happened to it, moves back when reality does, rolls up to its
+//! epic, and every surface reads it from complete queries.
+
+mod common;
+
+use common::*;
+use loom::domain::event::{NewEvent, ty};
+use loom::domain::input::{EvidenceAdd, MoveRequest};
+use loom::domain::model::*;
+use loom::domain::ops;
+use loom::error::ErrorCode;
+use loom::store::{PrQuery, Store, WorkQuery};
+use serde_json::json;
+
+const APP: &str = "acme/acme-app";
+const ENG: &str = "acme/acme-engineering";
+
+fn sync() -> loom::cli::app::Caller {
+    loom::cli::app::Caller { actor_id: Some("service:gh".into()), ..Default::default() }
+}
+
+fn url(repo: &str, n: i64) -> String {
+    format!("https://github.com/{repo}/pull/{n}")
+}
+
+fn sha(n: i64) -> String {
+    format!("{n:0>10}abcdef")
+}
+
+/// A PR row as the sync writes it, and the lifecycle events the sync emits for each item it links.
+fn pr(env: &mut Env, repo: &str, n: i64, works: &[&str], state: PrState, title: &str) {
+    let at = env.now();
+    let row = Pr {
+        url: url(repo, n),
+        repo: repo.into(),
+        number: n,
+        author_id: Some("owner".into()),
+        branch: Some(format!("{}-b{n}", works[0].to_lowercase())),
+        base: Some("release".into()),
+        work_id: Some(works[0].into()),
+        also_work: works[1..].iter().map(|w| w.to_string()).collect(),
+        title: Some(title.into()),
+        state,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::Success,
+        checks: json!([]),
+        head_sha: Some("h".into()),
+        merge_sha: (state == PrState::Merged).then(|| sha(n)),
+        opened_at: Some(at),
+        merged_at: (state == PrState::Merged).then_some(at),
+        synced_at: at,
+        detail: PrDetail { files: vec!["src/x.rs".into()], changed_files: Some(1), ..Default::default() },
+    };
+    env.as_(&sync(), |tx, _| tx.upsert_pr(&row));
+    for w in works {
+        let u = row.url.clone();
+        let ev = |kind: &str| NewEvent::new(kind, "service:gh", Source::Sync).work(Some(w)).subject(u.as_str());
+        env.emit(&sync(), Source::Sync, |_| ev(ty::PR_OPENED).dedupe(format!("o:{u}:{w}")));
+        match state {
+            PrState::Merged => {
+                env.emit(&sync(), Source::Sync, |_| {
+                    ev(ty::PR_MERGED).data(json!({"merge_sha": sha(n)})).dedupe(format!("m:{u}:{w}"))
+                });
+            }
+            PrState::Closed => {
+                env.emit(&sync(), Source::Sync, |_| ev(ty::PR_CLOSED).dedupe(format!("c:{u}:{w}")));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn evidence(env: &mut Env, work: &str, kind: EvidenceKind, revision: &str, ok: bool) {
+    let body = if kind == EvidenceKind::QaVerified { qa_body(revision) } else { "run".into() };
+    let input = EvidenceAdd {
+        work_id: work.into(),
+        kind,
+        proof_n: None,
+        revision: Some(revision.into()),
+        reference: Some("https://example.test/run/1".into()),
+        body_md: body,
+        ok,
+        flags: vec![],
+    };
+    env.as_(&sync(), |tx, ctx| ops::evidence::add(tx, ctx, &input));
+}
+
+fn release(env: &mut Env, works: &[&str]) {
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-1").data(json!({"tags": {"app": "v1"}, "work_ids": works}))
+    });
+}
+
+fn stage(env: &mut Env, id: &str) -> (Stage, WorkState) {
+    let w = env.state(id);
+    (w.stage, w.state)
+}
+
+fn card(env: &mut Env, id: &str) -> WorkCard {
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let board = env
+        .db
+        .read(|r| {
+            let ctx = loom::cli::app::Caller::default().resolve(r, &cfg, now, Source::Cli)?;
+            ops::work::board(r, &ctx, None)
+        })
+        .unwrap();
+    board.columns.into_iter().flat_map(|c| c.cards).find(|c| c.work.id == id).expect("on the board")
+}
+
+#[test]
+fn an_item_walks_every_stage_from_its_facts() {
+    let mut env = Env::new("stages-walk");
+    let w = env.work("Alerts");
+    assert_eq!(stage(&mut env, &w), (Stage::Planned, WorkState::Todo));
+    env.builder("s1", &w).unwrap();
+    assert_eq!(stage(&mut env, &w), (Stage::Building, WorkState::InProgress));
+    pr(&mut env, APP, 1, &[&w], PrState::Open, "Alerts");
+    assert_eq!(stage(&mut env, &w), (Stage::InPr, WorkState::InReview));
+    evidence(&mut env, &w, EvidenceKind::Review, "h", true);
+    evidence(&mut env, &w, EvidenceKind::Review, "h", false);
+    assert_eq!(card(&mut env, &w).round, 2, "review rounds on the open PR");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "Alerts");
+    assert_eq!(stage(&mut env, &w), (Stage::Merged, WorkState::InReview));
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    assert_eq!(stage(&mut env, &w), (Stage::OnQa, WorkState::InReview));
+    evidence(&mut env, &w, EvidenceKind::QaVerified, &sha(1), true);
+    assert_eq!(stage(&mut env, &w), (Stage::QaVerified, WorkState::Done));
+    release(&mut env, &[&w]);
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
+    assert!(!card(&mut env, &w).unverified);
+
+    let detail = env.db.read(|r| ops::work::show(r, &w)).unwrap();
+    let stages: Vec<String> = detail
+        .events
+        .iter()
+        .filter(|e| e.kind == ty::WORK_STAGE_CHANGED)
+        .map(|e| e.data["to"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(stages, ["building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod"]);
+}
+
+#[test]
+fn stages_move_back_when_reality_does() {
+    let mut env = Env::new("stages-back");
+    let w = env.work("Alerts");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "CER-1: alerts");
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    evidence(&mut env, &w, EvidenceKind::QaVerified, &sha(1), true);
+    assert_eq!(stage(&mut env, &w), (Stage::QaVerified, WorkState::Done));
+
+    // A new fix PR after the merge: back in PR; closing it unmerged returns to where the merge was.
+    pr(&mut env, APP, 2, &[&w], PrState::Open, "CER-1: fix");
+    assert_eq!(stage(&mut env, &w), (Stage::InPr, WorkState::InReview));
+    pr(&mut env, APP, 2, &[&w], PrState::Closed, "CER-1: fix");
+    assert_eq!(stage(&mut env, &w), (Stage::QaVerified, WorkState::Done));
+
+    // QA fails on what is deployed: building again.
+    evidence(&mut env, &w, EvidenceKind::QaVerified, &sha(1), false);
+    assert_eq!(stage(&mut env, &w), (Stage::Building, WorkState::InProgress));
+
+    // A revert of the only merge undoes it.
+    let r = env.work("Reverted");
+    pr(&mut env, APP, 3, &[&r], PrState::Merged, "CER-2: thing");
+    assert_eq!(stage(&mut env, &r).0, Stage::Merged);
+    pr(&mut env, APP, 4, &[&r], PrState::Merged, "Revert \"CER-2: thing\"");
+    assert_eq!(stage(&mut env, &r), (Stage::Building, WorkState::InProgress));
+}
+
+#[test]
+fn a_promotion_merge_is_no_new_fact() {
+    let mut env = Env::new("stages-promotion");
+    let w = env.work("Promoted");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    evidence(&mut env, &w, EvidenceKind::QaVerified, &sha(1), true);
+    pr(&mut env, APP, 3, &[&w], PrState::Merged, "Merge release into patch-release");
+    let mut row3 = env.db.read(|r| r.pr(&url(APP, 3))).unwrap().unwrap();
+    row3.branch = Some("release".into());
+    env.as_(&sync(), |tx, _| tx.upsert_pr(&row3));
+    // The row says what the PR is; a replay reads it as of every event.
+    env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!(
+        stage(&mut env, &w),
+        (Stage::QaVerified, WorkState::Done),
+        "release → patch-release delivers nothing new"
+    );
+}
+
+#[test]
+fn a_closed_pr_with_no_merge_is_building_again() {
+    let mut env = Env::new("stages-closed");
+    let w = env.work("Try");
+    pr(&mut env, APP, 1, &[&w], PrState::Open, "Try");
+    pr(&mut env, APP, 1, &[&w], PrState::Closed, "Try");
+    assert_eq!(stage(&mut env, &w), (Stage::Building, WorkState::InProgress));
+}
+
+#[test]
+fn in_prod_without_qa_verification_stays_in_review_and_says_so() {
+    let mut env = Env::new("stages-unverified");
+    let w = env.work("Shipped blind");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    release(&mut env, &[&w]);
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::InReview));
+    assert!(card(&mut env, &w).unverified);
+}
+
+#[test]
+fn a_repo_without_qa_is_done_once_merged_and_installed() {
+    let mut env = Env::new("stages-install");
+    let w = env.work_with(loom::domain::input::WorkCreate {
+        title: "loom thing".into(),
+        repo: Some("acme-engineering".into()),
+        ..Default::default()
+    });
+    pr(&mut env, ENG, 7, &[&w], PrState::Merged, "loom thing");
+    assert_eq!(stage(&mut env, &w), (Stage::Merged, WorkState::InReview));
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let candidates = env.db.read(|r| loom::gh::release::not_installed(r, ENG)).unwrap();
+    assert_eq!(candidates.len(), 1);
+    let ctx_caller = human();
+    env.db
+        .write(|tx| {
+            let ctx = ctx_caller.resolve(&*tx, &cfg, now, Source::Cli)?;
+            loom::gh::release::installed(tx, &ctx, ENG, "abc", &candidates)
+        })
+        .unwrap();
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
+    assert!(env.db.read(|r| loom::gh::release::not_installed(r, ENG)).unwrap().is_empty(), "installed once");
+}
+
+#[test]
+fn an_epic_rolls_up_from_its_children() {
+    let mut env = Env::new("stages-rollup");
+    let epic = env.work("Epic");
+    let child = |env: &mut Env, t: &str| {
+        env.work_with(loom::domain::input::WorkCreate {
+            title: t.into(),
+            parent_id: Some(epic.clone()),
+            repo: Some("acme-engineering".into()),
+            ..Default::default()
+        })
+    };
+    let a = child(&mut env, "A");
+    let b = child(&mut env, "B");
+    assert_eq!(stage(&mut env, &epic).0, Stage::Planned);
+    env.builder("s1", &a).unwrap();
+    assert_eq!(stage(&mut env, &epic), (Stage::Building, WorkState::InProgress));
+    pr(&mut env, ENG, 1, &[&a], PrState::Merged, "A");
+    pr(&mut env, ENG, 2, &[&b], PrState::Merged, "B");
+    assert_eq!(stage(&mut env, &epic), (Stage::Merged, WorkState::InReview));
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let prs = env.db.read(|r| loom::gh::release::not_installed(r, ENG)).unwrap();
+    env.db
+        .write(|tx| {
+            let ctx = human().resolve(&*tx, &cfg, now, Source::Cli)?;
+            loom::gh::release::installed(tx, &ctx, ENG, "abc", &prs)
+        })
+        .unwrap();
+    assert_eq!(stage(&mut env, &epic), (Stage::InProd, WorkState::Done), "both children shipped");
+    let progress = env.db.read(|r| ops::roadmap::progress_of(r, &epic)).unwrap().unwrap();
+    assert_eq!((progress.stage, progress.by_stage.get(&Stage::InProd).copied()), (Stage::InProd, Some(2)));
+
+    // A new child that hasn't started holds the epic back to building.
+    let _c = child(&mut env, "C");
+    assert_eq!(stage(&mut env, &epic), (Stage::Building, WorkState::InProgress));
+}
+
+#[test]
+fn a_pr_naming_several_items_moves_each() {
+    let mut env = Env::new("stages-multi");
+    let a = env.work("A");
+    let b = env.work("B");
+    let c = env.work("C");
+    pr(&mut env, APP, 1, &[&a, &b], PrState::Merged, "CER-1/2: both");
+    assert_eq!(stage(&mut env, &a).0, Stage::Merged);
+    assert_eq!(stage(&mut env, &b).0, Stage::Merged);
+    let on_b = env.db.read(|r| r.prs(&PrQuery { work_id: Some(b.clone()), ..Default::default() })).unwrap();
+    assert_eq!(on_b.len(), 1, "the item sees the PR it shares");
+    assert_eq!(on_b[0].also_work, vec![b.clone()]);
+
+    // An explicit link adds a third item with the same facts.
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let p = env
+        .db
+        .write(|tx| {
+            let ctx = human().resolve(&*tx, &cfg, now, Source::Cli)?;
+            loom::gh::sync::link_pr(tx, &ctx, &c, &url(APP, 1))
+        })
+        .unwrap();
+    assert!(p.also_work.contains(&c));
+    assert_eq!(stage(&mut env, &c).0, Stage::Merged);
+}
+
+#[test]
+fn session_work_binds_through_its_branch() {
+    let mut env = Env::new("stages-session");
+    let w = env.work("Session work");
+    let s = env.start_session("s1");
+    let branch = format!("{}-session-fix", w.to_lowercase());
+    let ev = env
+        .emit(&session("s1"), Source::Hook, |ctx| ctx.event(ty::GIT_PUSH).run(Some(&s.id)).subject(branch.as_str()))
+        .unwrap();
+    assert_eq!(ev.work_id.as_deref(), Some(w.as_str()), "the push names its item by branch");
+    assert_eq!(stage(&mut env, &w), (Stage::Building, WorkState::InProgress));
+    let other = env.work("Commit mention");
+    let ev = env
+        .emit(&session("s1"), Source::Hook, |ctx| {
+            ctx.event(ty::GIT_COMMIT)
+                .run(Some(&s.id))
+                .subject("abc1234")
+                .data(json!({"branch": "main", "message": format!("{other}: fix the thing")}))
+        })
+        .unwrap();
+    assert_eq!(ev.work_id.as_deref(), Some(other.as_str()), "a commit subject naming the item");
+    assert_eq!(stage(&mut env, &other).0, Stage::Building);
+}
+
+#[test]
+fn claims_retire_when_their_pr_finishes_or_their_item_is_done() {
+    let mut env = Env::new("stages-claims");
+    let w = env.work("Claimed");
+    env.start_session("s1");
+    pr(&mut env, APP, 1, &[&w], PrState::Open, "x");
+    let u = url(APP, 1);
+    let branch = format!("{}-b1", w.to_lowercase());
+    for (kind, target) in
+        [(ClaimKind::Pr, u.as_str()), (ClaimKind::Branch, branch.as_str()), (ClaimKind::Work, w.as_str())]
+    {
+        env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, kind, target, ClaimHow::Explicit, None));
+    }
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    let left: Vec<ClaimKind> = env.db.read(|r| r.claims(Some("s1"))).unwrap().into_iter().map(|c| c.kind).collect();
+    assert_eq!(left, vec![ClaimKind::Work], "the merged PR's claims retired");
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    evidence(&mut env, &w, EvidenceKind::QaVerified, &sha(1), true);
+    assert!(env.db.read(|r| r.claims(Some("s1"))).unwrap().is_empty(), "the done item's claim retired");
+}
+
+#[test]
+fn an_imported_state_nothing_backs_needs_a_look() {
+    let mut env = Env::new("stages-frozen");
+    let w = env.work("Imported");
+    let importer = loom::cli::app::Caller { actor_id: Some("owner".into()), ..Default::default() };
+    env.emit(&importer, Source::Import, |ctx| {
+        ctx.event(ty::WORK_MOVED).work(Some(&w)).data(json!({"from": "todo", "to": "in_progress"}))
+    });
+    assert_eq!(stage(&mut env, &w), (Stage::Planned, WorkState::Todo), "an imported open state is not a fact");
+    assert_eq!(card(&mut env, &w).frozen, Some(WorkState::InProgress));
+    env.builder("s1", &w).unwrap();
+    assert_eq!(card(&mut env, &w).frozen, None);
+    assert_eq!(stage(&mut env, &w).0, Stage::Building);
+}
+
+#[test]
+fn an_owner_move_says_who_and_why_and_done_needs_evidence_or_acceptance() {
+    let mut env = Env::new("stages-override");
+    let w = env.work("Override");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    let to_done = |accept: bool, reason: Option<&str>| MoveRequest {
+        to: WorkState::Done,
+        reason: reason.map(str::to_string),
+        accept,
+    };
+    let refused = env.try_as(&human(), Source::Ui, |tx, ctx| ops::work::move_with(tx, ctx, &w, &to_done(false, None)));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Refused, "done without evidence");
+    let no_reason = env.try_as(&human(), Source::Ui, |tx, ctx| ops::work::move_with(tx, ctx, &w, &to_done(true, None)));
+    assert!(no_reason.is_err(), "accepting needs a reason");
+    let agent = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+        ops::work::move_with(tx, ctx, &w, &to_done(true, Some("trust me")))
+    });
+    assert_eq!(agent.unwrap_err().code, ErrorCode::Refused, "an agent without full access");
+
+    env.as_(&human(), |tx, ctx| ops::work::move_with(tx, ctx, &w, &to_done(true, Some("checked on prod by hand"))));
+    let moved = env.state(&w);
+    let cause = moved.stage_cause.clone().unwrap();
+    assert_eq!((moved.stage, moved.state, moved.overridden), (Stage::QaVerified, WorkState::Done, true));
+    assert_eq!((cause.actor.as_str(), cause.accepted, cause.overrides), ("owner", true, true));
+    assert_eq!(cause.reason.as_deref(), Some("checked on prod by hand"));
+
+    // A later fact moves it again: the override lapses.
+    pr(&mut env, APP, 2, &[&w], PrState::Open, "follow-up");
+    let w2 = env.state(&w);
+    assert_eq!((w2.stage, w2.state, w2.overridden), (Stage::InPr, WorkState::InReview, false));
+
+    // A move in agreement with the facts is no override.
+    let p = env.work("Agree");
+    pr(&mut env, APP, 3, &[&p], PrState::Open, "x");
+    env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, &p, WorkState::InReview));
+    assert!(!env.state(&p).overridden);
+}
+
+#[test]
+fn rebuild_lands_on_the_live_stages() {
+    let mut env = Env::new("stages-rebuild");
+    let epic = env.work("Epic");
+    let a = env.work_with(loom::domain::input::WorkCreate {
+        title: "A".into(),
+        parent_id: Some(epic.clone()),
+        ..Default::default()
+    });
+    env.builder("s1", &a).unwrap();
+    pr(&mut env, APP, 1, &[&a], PrState::Merged, "A");
+    evidence(&mut env, &a, EvidenceKind::QaDeploy, &sha(1), true);
+    let b = env.work("B");
+    pr(&mut env, APP, 2, &[&b], PrState::Open, "B");
+    pr(&mut env, APP, 2, &[&b], PrState::Closed, "B");
+    env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, &b, WorkState::Done));
+    let before: Vec<(Stage, WorkState)> = [&epic, &a, &b].iter().map(|id| stage(&mut env, id)).collect();
+    let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!(report.changed, 0, "a replay lands where the live projection did");
+    let after: Vec<(Stage, WorkState)> = [&epic, &a, &b].iter().map(|id| stage(&mut env, id)).collect();
+    assert_eq!(before, after);
+    assert_eq!(after[0].0, Stage::OnQa);
+}
+
+#[test]
+fn the_overview_counts_every_record_not_a_capped_list() {
+    let mut env = Env::new("stages-overview");
+    let w = env.work("Busy");
+    for n in 1..=320 {
+        pr(&mut env, APP, n, &[&w], PrState::Merged, "x");
+    }
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let o = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::roadmap::overview(r, &ctx)
+        })
+        .unwrap();
+    assert_eq!(o.counts.merged, 320);
+    assert!(o.moved.len() > 300, "the list isn't capped either");
+}
+
+#[test]
+fn staleness_counts_acts_not_sync() {
+    let mut env = Env::new("stages-acted");
+    let w = env.work("Quiet");
+    env.builder("s1", &w).unwrap();
+    let acted = env.now();
+    env.advance(60);
+    pr(&mut env, APP, 1, &[&w], PrState::Open, "x");
+    env.emit(&sync(), Source::Sync, |_| {
+        NewEvent::new(ty::PR_UPDATED, "service:gh", Source::Sync).work(Some(&w)).subject(url(APP, 1))
+    });
+    let c = card(&mut env, &w);
+    assert_eq!(c.acted_at, Some(acted));
+    assert!(c.touched_at > Some(acted));
+    let _ = env.db.read(|r| r.works(&WorkQuery::default())).unwrap();
+}
+
+/// Persona audit 2026-11-07: CER-179 stayed blocked by CER-174 after CER-174 reached prod, because the
+/// blocker's coarse state (in review until QA verification) was read instead of its stage.
+#[test]
+fn a_blocker_in_prod_frees_what_waits_on_it() {
+    let mut env = Env::new("stages-dep-prod");
+    let a = env.work("Shipped first");
+    let b = env.work_with(loom::domain::input::WorkCreate {
+        title: "Waits on it".into(),
+        blocked_by: vec![a.clone()],
+        ..Default::default()
+    });
+    pr(&mut env, APP, 1, &[&a], PrState::Merged, "x");
+    assert!(env.state(&b).blocked, "a merged blocker still blocks");
+    release(&mut env, &[&a]);
+    assert_eq!(stage(&mut env, &a), (Stage::InProd, WorkState::InReview));
+    let waiting = env.state(&b);
+    assert!(!waiting.blocked, "{:?}", waiting.blocked_reasons);
+    let line = loom::cli::core::text::work_line(&env.state(&a));
+    assert!(line.contains("in prod, QA unverified"), "{line}");
+    assert!(!line.contains("in_review"), "{line}");
+}
+
+/// Persona audit 2026-11-07: CER-150 shipped, yet showed building because its child CER-156 was still planned.
+#[test]
+fn a_shipped_parent_is_not_held_back_by_a_child_nobody_started() {
+    let mut env = Env::new("stages-parent-shipped");
+    let parent = env.work("Shipped parent");
+    pr(&mut env, APP, 1, &[&parent], PrState::Merged, "x");
+    release(&mut env, &[&parent]);
+    assert_eq!(stage(&mut env, &parent).0, Stage::InProd);
+    env.work_with(loom::domain::input::WorkCreate {
+        title: "Later follow-up".into(),
+        parent_id: Some(parent.clone()),
+        ..Default::default()
+    });
+    assert_eq!(stage(&mut env, &parent).0, Stage::InProd);
+    let detail = env.db.read(|r| ops::work::show(r, &parent)).unwrap();
+    assert_eq!(detail.standing.children, Some((0, 1)));
+    assert!(detail.standing.label().contains("0 of 1 children shipped"), "{}", detail.standing.label());
+    let progress = env.db.read(|r| ops::roadmap::progress_of(r, &parent)).unwrap().unwrap();
+    assert_eq!((progress.shipped, progress.children), (0, 1));
+}
+
+/// Persona audit 2026-11-07: CER-201 showed building while its handoff said it was paused.
+#[test]
+fn a_paused_item_says_paused_until_a_run_picks_it_up() {
+    let mut env = Env::new("stages-paused");
+    env.start_session("s1");
+    let w = env.work("Held for the release");
+    let run = env.builder("s1", &w).unwrap();
+    env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    assert!(!card(&mut env, &w).paused);
+    env.as_(&session("s1"), |tx, ctx| {
+        ops::handoff::write(tx, ctx, &w, "PAUSED 2026-11-07 on the owner's word; resume from the branch", false)
+    });
+    assert!(card(&mut env, &w).paused);
+    let detail = env.db.read(|r| ops::work::show(r, &w)).unwrap();
+    assert_eq!(detail.standing.label(), "building, paused");
+    env.builder("s1", &w).unwrap();
+    assert!(!card(&mut env, &w).paused, "a live run is building it again");
+}
+
+fn next_line(env: &mut Env, id: &str) -> String {
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    env.db
+        .read(|r| {
+            let mut d = ops::work::show(r, id)?;
+            ops::proof::fill(r, &cfg, now, &mut d)?;
+            Ok(d.next.unwrap().line())
+        })
+        .unwrap()
+}
+
+/// Persona audit 2026-11-07: an agent read the brief and still had to work out what moves its item.
+#[test]
+fn every_item_names_its_next_step_and_who_owns_it() {
+    let mut env = Env::new("stages-next");
+    env.start_session("s1");
+    let w = env.work("Alerts");
+    assert_eq!(next_line(&mut env, &w), format!("next: start it: `loom run start --work {w}`"));
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    assert!(next_line(&mut env, &w).starts_with("waits on the QA deploy"), "{}", next_line(&mut env, &w));
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    assert_eq!(
+        next_line(&mut env, &w),
+        format!("next: QA verify: `loom evidence add --work {w} --kind qa_verified -f verification.md`")
+    );
+
+    let after = env.work_with(loom::domain::input::WorkCreate {
+        title: "After".into(),
+        blocked_by: vec![w.clone()],
+        ..Default::default()
+    });
+    assert_eq!(next_line(&mut env, &after), format!("waits on {w} reaching prod"));
+
+    let ask = loom::domain::input::DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Approve the copy".into(),
+        ask: "Approve".into(),
+        unblocks: "merge".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    assert_eq!(
+        next_line(&mut env, &w),
+        format!("waits on {}: Approve the copy (owner): `loom decide wait {}`", d.id, d.id)
+    );
+
+    env.builder("s1", &w).unwrap();
+    let b = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, Some("s1"), false));
+    assert!(b.text.contains(&format!("{} decision on {w}, waiting on the owner", d.id)), "{}", b.text);
+    assert!(b.text.contains(&format!("waits on {}: Approve the copy (owner)", d.id)), "{}", b.text);
+}
+
+/// Persona audit 2026-11-07: "shipped" read 85 on the Overview, 65 on Progress and 45 on Insights, and each
+/// merge showed twice under Moved. One definition (`kpi::metrics`) for one window now.
+#[test]
+fn overview_progress_insights_and_today_count_alike() {
+    let mut env = Env::new("stages-metrics");
+    let a = env.work("Shipped");
+    let b = env.work("Cleaned up");
+    let c = env.work("Merged only");
+    pr(&mut env, APP, 1, &[&a], PrState::Merged, "a");
+    release(&mut env, &[&a]);
+    env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, &b, WorkState::Done));
+    pr(&mut env, APP, 2, &[&c], PrState::Merged, "c");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let (o, p, i, t) = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            Ok((
+                ops::roadmap::overview(r, &ctx)?,
+                ops::progress::progress(r, &ctx, Some(2))?,
+                loom::kpi::insights::query(r, &cfg, now, Some("30d"))?,
+                ops::today::today(r, &ctx)?,
+            ))
+        })
+        .unwrap();
+    let (pw, iw) = (p.weeks.last().unwrap(), i.weeks.last().unwrap());
+    assert_eq!((o.counts.shipped, pw.shipped, iw.released, t.this_week.shipped), (1, 1, 1, 1));
+    assert_eq!((o.counts.merged, pw.merged, iw.merged_prs, t.this_week.merged), (2, 2, 2, 2));
+    assert_eq!(o.counts.done, 1, "the backlog-to-done clean-up is not delivered work");
+    let merge = |e: &&Event| e.kind == ty::PR_MERGED || e.data.get("to").and_then(|t| t.as_str()) == Some("merged");
+    let merges_of_c = o.moved.iter().filter(|e| e.work_id.as_deref() == Some(c.as_str())).filter(merge).count();
+    assert_eq!(merges_of_c, 1, "a merge that moved the stage is one move: {:?}", o.moved);
+    let shipped = &t.answers.iter().find(|x| x.question == ops::today::Question::Shipped).unwrap().text;
+    assert!(shipped.starts_with(&format!("1 item reached prod this week ({a}); 2 PRs merged")), "{shipped}");
+}
+
+/// Persona audit 2026-11-07: Team credited every agent PR to the owner and Agents showed "Main agent" four times.
+#[test]
+fn team_and_agents_are_session_first() {
+    let mut env = Env::new("stages-team");
+    env.start_session("s1");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Kaze"));
+    let w = env.work("Alerts");
+    let run = env.builder("s1", &w).unwrap();
+    env.as_(&session("s1"), |tx, ctx| ops::handoff::write(tx, ctx, &w, "Tests green. Next: open the PR.", false));
+    let url = url(APP, 7);
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &url, ClaimHow::Auto, None));
+    pr(&mut env, APP, 7, &[&w], PrState::Merged, "x");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let (team, home, agent) = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            let run = r.run(&run.id)?.unwrap();
+            Ok((ops::progress::team(r, &ctx)?, ops::home::home(r, &ctx)?, ops::home::agent(r, &ctx, run)?))
+        })
+        .unwrap();
+    assert_eq!(agent.name, "Kaze/builder-1");
+    let kaze = &team.sessions[0];
+    assert_eq!((kaze.name.as_str(), kaze.merged_count), ("Kaze", 1));
+    let me = team.people.iter().find(|p| p.is_self).unwrap();
+    assert_eq!(me.merged_count, 0, "the session's merge is not the owner's");
+    let lane = home.live.sessions.iter().find(|s| s.session.id == "s1").unwrap();
+    let on = lane.now.as_ref().unwrap();
+    assert_eq!((on.work.id.as_str(), on.stage.as_str()), (w.as_str(), "merged"));
+    assert_eq!(on.summary.as_deref(), Some("Tests green. Next: open the PR."));
+}
+
+/// Persona audit 2026-11-07: interrupted-run alarms stayed on items already in prod.
+#[test]
+fn an_interrupted_run_on_a_shipped_item_raises_no_alarm() {
+    let mut env = Env::new("stages-moot");
+    env.start_session("s1");
+    let w = env.work("Shipped anyway");
+    let run = env.builder("s1", &w).unwrap();
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "logout", None));
+    let listed = |env: &mut Env| {
+        let (cfg, now) = (env.cfg.clone(), env.now());
+        env.db
+            .read(|r| ops::home::agents(r, &human().resolve(r, &cfg, now, Source::Cli)?))
+            .unwrap()
+            .iter()
+            .any(|a| a.run.id == run.id)
+    };
+    assert!(listed(&mut env), "an interrupted run on open work is listed");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    release(&mut env, &[&w]);
+    assert!(!listed(&mut env), "its item is in prod");
+}

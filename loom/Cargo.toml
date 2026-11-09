@@ -1,0 +1,27 @@
+[package]
+name = "loom"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ammonia = "4.2.4"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "json"] }
+clap = { version = "4.6.7", features = ["derive"] }
+futures-util = { version = "0.3.34", default-features = false }
+libc = "0.2.177"
+mime_guess = "2.0.5"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+rust-embed = { version = "8.13.0", features = ["debug-embed"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = { version = "0.11.1", default-features = false }
+time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "sync", "time"] }
+toml = "1.1.8"
+ulid = "3.0.0"
+unicode-normalization = "0.1.26"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3.7.0", default-features = false }

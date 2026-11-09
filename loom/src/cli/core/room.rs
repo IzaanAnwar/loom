@@ -1,0 +1,614 @@
+use std::time::{Duration, Instant};
+
+use clap::Subcommand;
+use serde_json::json;
+
+use crate::cli::app::{App, Out};
+use crate::clock::{Ts, parse_duration};
+use crate::domain::model::Source;
+use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
+use crate::domain::ops::pin::PinKind;
+use crate::domain::ops::{artefact, channel, pin, room, run};
+use crate::error::{Error, ErrorCode, Result};
+
+const POLL: Duration = Duration::from_millis(250);
+const HEARTBEAT: Duration = Duration::from_secs(60);
+
+/// The loom room: every live session and its subagents, who can address each other by name.
+#[derive(Debug, Subcommand)]
+pub enum RoomCmd {
+    /// Who is here: busy, idle or quiet, the item each works on, its last action, what it waits on and owes.
+    Who,
+    /// The board's channels (all, owner, repo:NAME, items with talk) with the owner's unread and open counts.
+    Channels,
+    /// One channel's top-level messages, a page at a time, with reply counts; `--before` pages back.
+    Stream {
+        #[arg(default_value = "all")]
+        channel: String,
+        #[arg(long)]
+        before: Option<i64>,
+    },
+    /// Tell a member something (fyi).
+    Say {
+        /// A session name, id or 6+ character id prefix; session/subagent; parent; repo:NAME; all. A subagent
+        /// without it reaches its parent session.
+        #[arg(long)]
+        to: Option<String>,
+        text: String,
+        /// The work item it is about (its thread).
+        #[arg(long)]
+        work: Option<String>,
+        /// A screenshot or text file to attach (kept by loom; see `room attach`).
+        #[arg(long)]
+        attach: Option<std::path::PathBuf>,
+    },
+    /// Ask a member something that needs a reply; --wait blocks until it arrives.
+    Ask {
+        /// As for `say`; a subagent without it asks its parent session.
+        #[arg(long)]
+        to: Option<String>,
+        text: String,
+        #[arg(long)]
+        work: Option<String>,
+        /// When the reply is needed: a duration from now (30m) or an RFC 3339 time.
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        wait: bool,
+        /// How long --wait waits; keep it under the Bash tool's timeout, or run it in the background.
+        #[arg(long, default_value = "5m")]
+        timeout: String,
+    },
+    /// Answer a request (or any message): it goes to whoever sent M-n.
+    Reply {
+        /// The message answered (M-n).
+        #[arg(long)]
+        to: String,
+        text: String,
+    },
+    /// Hand a work item to a member; its ack moves the item's claims (item, PRs, branches) to it.
+    Handoff {
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        work: String,
+        #[arg(long = "branch")]
+        branches: Vec<String>,
+        #[arg(long = "pr")]
+        prs: Vec<String>,
+        /// Where the handoff ledger is (a file path).
+        #[arg(long)]
+        ledger: Option<String>,
+        text: String,
+    },
+    /// Acknowledge M-n; for a handoff this accepts it and moves its claims to this session.
+    Ack { id: String, text: Option<String> },
+    /// Block until M-n gets a reply.
+    Wait {
+        id: String,
+        #[arg(long, default_value = "5m")]
+        timeout: String,
+    },
+    /// Unread messages in full, marked seen; with ids, those (read or not). With none unread, the ones the hooks
+    /// already showed you in the last 30 minutes.
+    Read { ids: Vec<String> },
+    /// One message with its receipts (delivered, seen) and replies.
+    Show { id: String },
+    /// Every message about a work item, with its pins and artefacts.
+    Thread { work: String },
+    /// Search every message (all of history), pin and artefact for some text.
+    Search {
+        text: String,
+        /// Only this item's thread.
+        #[arg(long)]
+        work: Option<String>,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Pin a short fact for everyone (or on one item): an owner rule, where credentials live (never the value),
+    /// a release owner, a frozen branch.
+    Pin {
+        text: String,
+        #[arg(long, value_enum, default_value = "note")]
+        kind: PinKind,
+        #[arg(long)]
+        work: Option<String>,
+    },
+    /// Take a pin down.
+    Unpin {
+        id: String,
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// The pins in place: global ones, or one item's with --work.
+    Pins {
+        #[arg(long)]
+        work: Option<String>,
+    },
+    /// Attach a screenshot or a text file to an item or a message; loom keeps it, with credential-looking lines
+    /// of text withheld.
+    Attach {
+        file: std::path::PathBuf,
+        #[arg(long)]
+        work: Option<String>,
+        /// The message it belongs to (M-n).
+        #[arg(long)]
+        msg: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Copy an artefact (A-n) out of loom, to --out or the current directory under its name.
+    Artefact {
+        id: String,
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Artefacts: all, or one item's.
+    Artefacts {
+        #[arg(long)]
+        work: Option<String>,
+    },
+    /// "Owner away, supervisor X": owner-bound questions also go to that session. `--clear` ends it.
+    Supervisor {
+        session: Option<String>,
+        /// How long: a duration (8h) or an RFC 3339 time.
+        #[arg(long)]
+        until: Option<String>,
+        #[arg(long)]
+        why: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Ask the owner to paste a secret into a session; loom never carries the secret itself.
+    Secret {
+        /// The session that needs it.
+        #[arg(long = "for")]
+        for_session: String,
+        /// What it is ("the QA DB password"), never its value.
+        what: String,
+        #[arg(long)]
+        why: Option<String>,
+        #[arg(long)]
+        work: Option<String>,
+    },
+}
+
+fn by(s: Option<&str>, now: Ts) -> Result<Option<Ts>> {
+    let Some(s) = s else { return Ok(None) };
+    Ok(Some(match parse_duration(s) {
+        Ok(d) => now.plus(d),
+        Err(_) => s
+            .parse()
+            .map_err(|_| Error::usage(format!("--by takes a duration (30m) or an RFC 3339 time, not {s:?}")))?,
+    }))
+}
+
+fn sent_line(s: &Sent) -> String {
+    let reached = match (s.for_owner, s.recipients.len()) {
+        (true, 0) => "in the owner's inbox on the board".to_string(),
+        (true, n) => format!("in the owner's inbox on the board, and the supervisor ({n} member(s))"),
+        (false, 0) => "no live member got it yet; it waits for one to start or take the name".to_string(),
+        (false, n) => format!("{n} member(s)"),
+    };
+    match &s.note {
+        Some(n) => format!("{} to {}: {reached}\nloom: {n}", s.id, s.to),
+        None => format!("{} to {}: {reached}", s.id, s.to),
+    }
+}
+
+fn post(app: &mut App, p: Post) -> Result<Sent> {
+    app.write(Source::Cli, |tx, ctx| msg::post(tx, ctx, &p))
+}
+
+/// Polls until `id` has a reply; the caller's run keeps its heartbeat meanwhile.
+fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Message> {
+    let started = Instant::now();
+    let mut beat = Instant::now();
+    loop {
+        let has = app.read(|r, _| Ok(!room::replies(r, &msg::original(r, id)?)?.is_empty()))?;
+        if has && let Some(m) = app.write(Source::Cli, |tx, ctx| room::take_reply(tx, ctx, id))? {
+            return Ok(m);
+        }
+        if started.elapsed() >= timeout {
+            return Err(Error::new(
+                ErrorCode::Timeout,
+                format!(
+                    "no reply to {id} after {}s; `loom room wait {id}` waits again, and the reply also reaches you \
+                     after a tool call",
+                    timeout.as_secs()
+                ),
+            ));
+        }
+        if beat.elapsed() >= HEARTBEAT {
+            beat = Instant::now();
+            app.write(Source::Cli, |tx, ctx| match ctx.run_id.clone() {
+                Some(run_id) => run::heartbeat(tx, ctx, &run_id),
+                None => Ok(()),
+            })?;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+fn member_line(m: &room::RoomMember) -> String {
+    let indent = if m.parent.is_some() { "  └ " } else { "" };
+    let id = if m.parent.is_none() {
+        format!(" ({})", m.session_id.chars().take(8).collect::<String>())
+    } else {
+        String::new()
+    };
+    let mut parts = vec![format!("{indent}{}{id} {}", m.handle, m.status)];
+    if let Some(s) = m.since {
+        parts[0].push_str(&format!(" since {s}"));
+    }
+    if m.is_orchestrator {
+        parts.push("orchestrator".into());
+    }
+    if !m.work.is_empty() {
+        parts.push(m.work.join(", "));
+    }
+    if let Some(r) = &m.running {
+        parts.push(format!("running since {}: {}", r.since, r.command));
+    } else if let Some(d) = &m.doing {
+        parts.push(format!("last: {d}"));
+    }
+    if !m.waiting_on.is_empty() {
+        parts.push(format!("waiting on: {}", m.waiting_on.join("; ")));
+    }
+    if !m.owes.is_empty() {
+        parts.push(format!("owes: {}", m.owes.join("; ")));
+    }
+    if m.unread > 0 {
+        parts.push(format!("{} unread", m.unread));
+    }
+    parts.join(" · ")
+}
+
+fn message_line(m: &Message) -> String {
+    let from = m.from_name.clone().unwrap_or_else(|| m.from_actor.clone());
+    let re = m.reply_to.as_ref().map(|r| format!(" re {r}")).unwrap_or_default();
+    format!("{} {} {} {from} → {}{re}: {}", m.id, m.at, m.kind.as_str(), m.to, m.text)
+}
+
+pub(super) fn store_file(app: &App, path: &std::path::Path) -> Result<artefact::Stored> {
+    let content = std::fs::read(path).map_err(|e| Error::usage(format!("cannot read {}: {e}", path.display())))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    artefact::store(&artefact::dir(app.db.path()), name, &content)
+}
+
+fn pin_line(p: &pin::Pin) -> String {
+    let on = p.work.as_ref().map(|w| format!(" on {w}")).unwrap_or_default();
+    format!("{} [{}{on}] {} ({}, {})", p.id, p.kind.as_str(), p.text, p.by_handle.as_deref().unwrap_or(&p.by), p.at)
+}
+
+fn artefact_line(a: &artefact::Artefact) -> String {
+    let mut s = format!("{} {} ({}, {} bytes)", a.id, a.name, a.stored.mime, a.stored.bytes);
+    if let Some(w) = &a.work {
+        s.push_str(&format!(" on {w}"));
+    }
+    if let Some(m) = &a.msg {
+        s.push_str(&format!(" with {m}"));
+    }
+    if a.stored.withheld > 0 {
+        s.push_str(&format!("; {} line(s) withheld as credential-like", a.stored.withheld));
+    }
+    s.push_str(&format!("; `loom room artefact {}` copies it out", a.id));
+    s
+}
+
+fn supervisor_line(s: &room::Supervisor) -> String {
+    let until = s.until.map(|u| format!(" until {u}")).unwrap_or_default();
+    format!(
+        "\"{}\" supervises since {}{until} (set by {}): owner questions also go to it; gates stay the owner's",
+        s.handle, s.since, s.by
+    )
+}
+
+pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
+    match cmd {
+        RoomCmd::Who => {
+            let room = app.read(|r, ctx| room::who(r, ctx, false))?;
+            let parent =
+                room.members.iter().find(|m| room.me.as_ref() == Some(&m.handle)).and_then(|m| m.parent.clone());
+            let mut lines = vec![match (&room.me, parent) {
+                (Some(me), Some(p)) => format!(
+                    "loom room: you are \"{me}\"; your parent is \"{p}\" (no --to reaches it); {} member(s) here",
+                    room.members.len()
+                ),
+                (Some(me), None) => format!("loom room: you are \"{me}\"; {} member(s) here", room.members.len()),
+                (None, _) => format!("loom room: {} member(s) here", room.members.len()),
+            }];
+            if let Some(s) = &room.supervisor {
+                lines.push(supervisor_line(s));
+            }
+            lines.extend(room.members.iter().map(member_line));
+            Out::new(&room, lines.join("\n"))
+        }
+        RoomCmd::Channels => {
+            let list = app.read(channel::channels)?;
+            let lines: Vec<String> = list
+                .iter()
+                .map(|c| {
+                    let unread = if c.unread > 0 { format!(" · {} unread", c.unread) } else { String::new() };
+                    let open = if c.open > 0 { format!(" · {} open", c.open) } else { String::new() };
+                    format!("{}  {} · {} message(s){unread}{open}", c.id, c.label, c.messages)
+                })
+                .collect();
+            Out::new(&list, lines.join("\n"))
+        }
+        RoomCmd::Stream { channel: id, before } => {
+            let page = app.read(|r, ctx| channel::stream(r, ctx, &id, before))?;
+            let mut lines: Vec<String> = page
+                .posts
+                .iter()
+                .map(|p| {
+                    let thread = if p.replies > 0 { format!(" ({} replies)", p.replies) } else { String::new() };
+                    format!("{}{thread}", message_line(&p.message))
+                })
+                .collect();
+            if lines.is_empty() {
+                lines.push(format!("No messages in {id}."));
+            }
+            if let Some(b) = page.before {
+                lines.push(format!("older: `loom room stream {id} --before {b}`"));
+            }
+            Out::new(&page, lines.join("\n"))
+        }
+        RoomCmd::Say { to, text, work, attach } => {
+            let stored = match &attach {
+                Some(path) => Some(store_file(app, path)?),
+                None => None,
+            };
+            let (s, a) = app.write(Source::Cli, |tx, ctx| {
+                let s = msg::post(tx, ctx, &Post { to, text, work: work.clone(), ..Default::default() })?;
+                let a = match (&stored, &attach) {
+                    (Some(st), Some(path)) => {
+                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                        Some(artefact::record(
+                            tx,
+                            ctx,
+                            name,
+                            st,
+                            &artefact::On { work: work.as_deref(), msg: Some(&s.id), decision: None },
+                            None,
+                        )?)
+                    }
+                    _ => None,
+                };
+                Ok((s, a))
+            })?;
+            let line = sent_line(&s);
+            match &a {
+                Some(a) => Out::new(&json!({"sent": s, "artefact": a}), format!("{line}\n{}", artefact_line(a))),
+                None => Out::new(&s, line),
+            }
+        }
+        RoomCmd::Ask { to, text, work, by: deadline, wait: block, timeout } => {
+            let timeout = parse_duration(&timeout)?;
+            let s = app.write(Source::Cli, |tx, ctx| {
+                let by = by(deadline.as_deref(), ctx.now)?;
+                msg::post(tx, ctx, &Post { kind: Kind::Request, to, text, work, by, ..Default::default() })
+            })?;
+            if !block {
+                let line = format!("{}; `loom room wait {}` blocks for the reply", sent_line(&s), s.id);
+                return Out::new(&s, line);
+            }
+            let reply = wait(app, &s.id, timeout)?;
+            let line = msg::line(&reply);
+            Out::new(&json!({"asked": s, "reply": reply}), line)
+        }
+        RoomCmd::Reply { to, text } => {
+            let s = post(app, Post { kind: Kind::Reply, reply_to: Some(to), text, ..Default::default() })?;
+            let line = sent_line(&s);
+            Out::new(&s, line)
+        }
+        RoomCmd::Handoff { to, work, branches, prs, ledger, text } => {
+            let detail = serde_json::to_value(HandoffDetail { branches, prs, ledger })?;
+            let s = post(
+                app,
+                Post {
+                    kind: Kind::Handoff,
+                    to: Some(to),
+                    text,
+                    work: Some(work),
+                    detail: Some(detail),
+                    ..Default::default()
+                },
+            )?;
+            let line = format!("{}; its claims move when the receiver runs `loom room ack {}`", sent_line(&s), s.id);
+            Out::new(&s, line)
+        }
+        RoomCmd::Ack { id, text } => {
+            let a = app.write(Source::Cli, |tx, ctx| room::ack(tx, ctx, &id, text.as_deref()))?;
+            let mut line = sent_line(&a.sent);
+            if let Some(t) = &a.transfer {
+                line.push_str(&format!("; moved {} claim(s) to this session", t.moved.len()));
+                for k in &t.kept {
+                    line.push_str(&format!(
+                        "\n  kept: {} {} is held by live session {}",
+                        k.claim.kind.as_str(),
+                        k.claim.target,
+                        k.session_name.clone().unwrap_or_else(|| k.claim.session_id.clone())
+                    ));
+                }
+            }
+            Out::new(&a, line)
+        }
+        RoomCmd::Wait { id, timeout } => {
+            let reply = wait(app, &id, parse_duration(&timeout)?)?;
+            let line = msg::line(&reply);
+            Out::new(&reply, line)
+        }
+        RoomCmd::Read { ids } => {
+            let list = app.write(Source::Cli, |tx, ctx| {
+                let me = msg::me(&*tx, ctx)?.ok_or_else(|| Error::usage("read from inside a session"))?;
+                let list: Vec<Message> = if ids.is_empty() {
+                    msg::deliver_pending(tx, ctx, &me.session)?;
+                    msg::list_for(&*tx, ctx.now, &me, false)?
+                } else {
+                    let all = msg::list_for(&*tx, ctx.now, &me, true)?;
+                    let mut picked: Vec<Message> = all.into_iter().filter(|m| ids.contains(&m.id)).collect();
+                    for id in &ids {
+                        if !picked.iter().any(|m| &m.id == id) {
+                            picked.push(msg::outgoing(&msg::original(&*tx, id)?));
+                        }
+                    }
+                    picked
+                };
+                msg::mark_seen(tx, ctx, &me, &list.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
+                Ok(list)
+            })?;
+            if list.is_empty() && ids.is_empty() {
+                let seen = app.read(|r, ctx| match msg::me(r, ctx)? {
+                    Some(me) => msg::recently_seen(r, ctx.now, &me),
+                    None => Ok(Vec::new()),
+                })?;
+                let text = if seen.is_empty() {
+                    "No unread messages.".to_string()
+                } else {
+                    let mut t = vec![format!(
+                        "No unread messages. Already put in your context in the last {} min (by a hook after a tool \
+                         call or with your prompt):",
+                        msg::RECENT.as_secs() / 60
+                    )];
+                    t.extend(seen.iter().map(msg::line));
+                    t.join("\n")
+                };
+                return Out::new(&seen, text);
+            }
+            let text = list.iter().map(msg::line).collect::<Vec<_>>().join("\n");
+            Out::new(&list, text)
+        }
+        RoomCmd::Show { id } => {
+            let v = app.read(|r, _| room::show(r, &id))?;
+            let mut lines = vec![message_line(&v.message)];
+            for rc in &v.receipts {
+                let seen = rc.seen_at.map(|s| format!("seen {s}")).unwrap_or_else(|| "not seen yet".into());
+                lines.push(format!("  {} delivered {} · {seen}", rc.to, rc.delivered_at));
+            }
+            lines.extend(v.replies.iter().map(|m| format!("  ↳ {}", message_line(m))));
+            Out::new(&v, lines.join("\n"))
+        }
+        RoomCmd::Thread { work } => {
+            let (list, pins, files) = app.read(|r, _| {
+                let id = crate::domain::ops::need_work(r, &work)?.id;
+                Ok((room::thread(r, &id)?, pin::list(r, Some(&id), false)?, artefact::list(r, Some(&id))?))
+            })?;
+            let mut lines: Vec<String> = pins.iter().map(pin_line).collect();
+            lines.extend(files.iter().map(artefact_line));
+            if list.is_empty() {
+                lines.push(format!("No messages about {work}."));
+            }
+            lines.extend(list.iter().map(message_line));
+            Out::new(&list, lines.join("\n"))
+        }
+        RoomCmd::Search { text, work, limit } => {
+            let found = app.read(|r, _| room::search(r, &text, work.as_deref(), limit.min(room::SEARCH_LIMIT)))?;
+            let mut lines: Vec<String> = found.pins.iter().map(pin_line).collect();
+            lines.extend(found.artefacts.iter().map(artefact_line));
+            lines.extend(found.messages.iter().map(message_line));
+            if lines.is_empty() {
+                lines.push(format!("Nothing in the room mentions {text:?}."));
+            }
+            Out::new(&found, lines.join("\n"))
+        }
+        RoomCmd::Pin { text, kind: PinKind::Rule, work: None } => {
+            let n = crate::domain::ops::rule::NewRule {
+                text: text.clone(),
+                source: text,
+                scope: "all".into(),
+                ..Default::default()
+            };
+            let r = app.write(Source::Cli, |tx, ctx| crate::domain::ops::rule::add(tx, ctx, &n))?;
+            let line = format!("owner rules are rules now: recorded {}", crate::domain::ops::rule::line(&r));
+            Out::new(&r, line)
+        }
+        RoomCmd::Pin { text, kind, work } => {
+            let p = app.write(Source::Cli, |tx, ctx| pin::add(tx, ctx, kind, &text, work.as_deref()))?;
+            let line = format!("pinned {}", pin_line(&p));
+            Out::new(&p, line)
+        }
+        RoomCmd::Unpin { id, why } => {
+            let p = app.write(Source::Cli, |tx, ctx| pin::remove(tx, ctx, &id, why.as_deref()))?;
+            let line = format!("unpinned {}", pin_line(&p));
+            Out::new(&p, line)
+        }
+        RoomCmd::Pins { work } => {
+            let pins = app.read(|r, _| {
+                Ok(match &work {
+                    Some(w) => pin::list(r, Some(&crate::domain::ops::need_work(r, w)?.id), true)?,
+                    None => pin::list(r, None, true)?.into_iter().filter(|p| p.work.is_none()).collect(),
+                })
+            })?;
+            let text = if pins.is_empty() {
+                "No pins. Pin with `loom room pin \"...\" --kind rule|credentials|release-owner|frozen-branch`.".into()
+            } else {
+                pins.iter().map(pin_line).collect::<Vec<_>>().join("\n")
+            };
+            Out::new(&pins, text)
+        }
+        RoomCmd::Attach { file, work, msg: message, note } => {
+            let stored = store_file(app, &file)?;
+            let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+            let a = app.write(Source::Cli, |tx, ctx| {
+                let on = artefact::On { work: work.as_deref(), msg: message.as_deref(), decision: None };
+                artefact::record(tx, ctx, &name, &stored, &on, note.as_deref())
+            })?;
+            let line = artefact_line(&a);
+            Out::new(&a, line)
+        }
+        RoomCmd::Artefact { id, out } => {
+            let a = app.read(|r, _| artefact::get(r, &id))?;
+            let from = artefact::file(&artefact::dir(app.db.path()), &a.stored);
+            let to = out.unwrap_or_else(|| std::path::PathBuf::from(&a.name));
+            std::fs::copy(&from, &to).map_err(|e| Error::usage(format!("cannot write {}: {e}", to.display())))?;
+            let line = format!("{} copied to {}", a.id, to.display());
+            Out::new(&json!({"artefact": a, "path": to.display().to_string()}), line)
+        }
+        RoomCmd::Artefacts { work } => {
+            let list = app.read(|r, _| artefact::list(r, work.as_deref()))?;
+            let text = if list.is_empty() {
+                "No artefacts.".to_string()
+            } else {
+                list.iter().map(artefact_line).collect::<Vec<_>>().join("\n")
+            };
+            Out::new(&list, text)
+        }
+        RoomCmd::Supervisor { session, until, why, clear } => {
+            if clear {
+                let was = app.write(Source::Cli, |tx, ctx| room::clear_supervisor(tx, ctx))?;
+                let line = match &was {
+                    Some(s) => format!("\"{}\" no longer supervises; owner questions go to the owner only", s.handle),
+                    None => "No supervisor was set.".to_string(),
+                };
+                return Out::new(&was, line);
+            }
+            let Some(session) = session else {
+                let sup = app.read(|r, ctx| room::supervisor(r, ctx.now))?;
+                let line = match &sup {
+                    Some(s) => supervisor_line(s),
+                    None => {
+                        "No supervisor: owner questions go to the owner. Set one with `loom room supervisor <session> \
+                             [--until 8h]`."
+                            .to_string()
+                    }
+                };
+                return Out::new(&sup, line);
+            };
+            let sup = app.write(Source::Cli, |tx, ctx| {
+                let until = by(until.as_deref(), ctx.now)?;
+                room::set_supervisor(tx, ctx, &session, until, why.as_deref())
+            })?;
+            let line = supervisor_line(&sup);
+            Out::new(&sup, line)
+        }
+        RoomCmd::Secret { for_session, what, why, work } => {
+            let (d, s) = app.write(Source::Cli, |tx, ctx| {
+                room::secret(tx, ctx, &for_session, &what, why.as_deref(), work.as_deref())
+            })?;
+            let line =
+                format!("{}: the owner is asked to paste it into {} ({}); {}", d.id, s.to, d.what, sent_line(&s));
+            Out::new(&json!({"decision": d, "sent": s}), line)
+        }
+    }
+}

@@ -1,0 +1,280 @@
+//! The operations the CLI, hooks, server, sync and import call. Each takes the open transaction and a
+//! `Ctx`; every write goes through `emit`, which appends the event and applies its projection in that
+//! same transaction.
+
+pub mod area;
+pub mod artefact;
+pub mod bind;
+pub mod brief;
+pub mod briefing;
+pub mod call;
+pub mod capacity;
+pub mod cards;
+pub mod channel;
+pub mod claim;
+pub mod cockpit;
+pub mod comment;
+pub mod coord;
+pub mod council;
+pub mod decide;
+pub mod directory;
+pub mod evidence;
+pub mod feed;
+pub mod finding;
+pub mod flake;
+pub mod gate;
+pub mod grant;
+pub mod handoff;
+pub mod hold;
+pub mod home;
+pub mod inbox;
+pub mod issue;
+pub mod lanes;
+pub mod learning;
+pub mod lineage;
+pub mod lock;
+pub mod mistake;
+pub mod msg;
+pub mod names;
+pub mod next;
+pub mod next_step;
+pub mod overlap;
+pub mod people;
+pub mod pin;
+pub mod plan;
+pub mod process;
+pub mod progress;
+pub mod proof;
+pub mod proposal;
+pub mod queue;
+pub mod rebuild;
+pub mod reserve;
+pub mod review;
+pub mod reviewer;
+pub mod roadmap;
+pub mod room;
+pub mod rule;
+pub mod run;
+pub mod session;
+pub mod settings;
+pub mod standing;
+pub mod status;
+pub mod thread;
+pub mod today;
+pub mod topic;
+pub mod train;
+pub mod usage;
+pub mod views;
+pub mod work;
+
+use std::collections::BTreeSet;
+use std::time::{Duration, UNIX_EPOCH};
+
+use serde_json::json;
+use ulid::Ulid;
+
+use crate::clock::Ts;
+use crate::config::Config;
+use crate::domain::event::{NewEvent, ty};
+use crate::domain::mask::mask_command;
+use crate::domain::model::*;
+use crate::domain::project;
+use crate::error::{Error, Result};
+use crate::store::{Reader, RunQuery, Tx};
+
+/// Who is acting, when, and through which surface.
+#[derive(Clone)]
+pub struct Ctx<'a> {
+    pub cfg: &'a Config,
+    pub now: Ts,
+    pub actor: Actor,
+    pub session_id: Option<String>,
+    pub run_id: Option<String>,
+    pub source: Source,
+    /// The active full-access grant, resolved only for an agent caller.
+    pub grant: Option<String>,
+    /// Set by `as_owner` under a grant: every event this context emits carries `on_behalf_of` and `grant`.
+    pub on_behalf_of: Option<String>,
+}
+
+impl<'a> Ctx<'a> {
+    /// A new event attributed to this caller.
+    pub fn event(&self, kind: &str) -> NewEvent {
+        NewEvent::new(kind, &self.actor.id, self.source).session(self.session_id.as_deref()).run(self.run_id.as_deref())
+    }
+
+    pub fn is_human(&self) -> bool {
+        self.actor.kind == ActorKind::Human
+    }
+
+    /// The context for an owner-only action: a human caller's as it is, an agent caller's under full access
+    /// marked as acting on the owner's behalf; any other caller is refused with `refusal`.
+    pub fn as_owner(&self, refusal: &str) -> Result<Ctx<'a>> {
+        if self.is_human() {
+            return Ok(self.clone());
+        }
+        if self.grant.is_some() && self.actor.kind == ActorKind::Agent {
+            return Ok(Ctx { on_behalf_of: Some(self.cfg.me.id.clone()), ..self.clone() });
+        }
+        Err(Error::refused(format!(
+            "{refusal} (or the owner grants agents full access from a terminal: `loom grant full-access`)"
+        )))
+    }
+
+    /// An owner action other sessions should hear about (imports replay history, so they don't).
+    pub fn notifies(&self) -> bool {
+        self.is_human() && self.source != Source::Import
+    }
+}
+
+/// An operation that commits its records even when it refuses: the outer error rolls back,
+/// the inner one is the refusal to report after commit.
+pub type Outcome<T> = std::result::Result<T, Error>;
+
+/// The human loom acts as when no agent or session is calling (`[self]` in loom.toml); the server's actor.
+pub fn self_actor(cfg: &Config) -> Actor {
+    Actor {
+        id: cfg.me.id.clone(),
+        kind: ActorKind::Human,
+        name: cfg.me.name.clone(),
+        gh_login: cfg.me.gh_login.clone(),
+        linear_id: None,
+        is_self: true,
+    }
+}
+
+/// An actor for an id that may have no row: `agent:*` and `service:*` by prefix, else human.
+pub fn actor_for(r: &dyn Reader, id: &str) -> Result<Actor> {
+    if let Some(a) = r.actor(id)? {
+        return Ok(a);
+    }
+    let kind = match id.split_once(':').map(|(p, _)| p) {
+        Some("agent") => ActorKind::Agent,
+        Some("service") => ActorKind::Service,
+        _ => ActorKind::Human,
+    };
+    Ok(Actor { id: id.to_string(), kind, name: None, gh_login: None, linear_id: None, is_self: false })
+}
+
+pub fn new_id(at: Ts) -> String {
+    Ulid::from_datetime(UNIX_EPOCH + Duration::from_millis(at.unix_ms().max(0) as u64)).to_string()
+}
+
+/// Appends `ev`, routes it to an inbox when it notifies, and applies its projection.
+/// Returns `None` when the dedupe key was already used.
+pub fn emit(tx: &mut dyn Tx, ctx: &Ctx, mut ev: NewEvent) -> Result<Option<Event>> {
+    if ev.kind == ty::TOOL_BASH {
+        ev.subject = ev.subject.map(|s| mask_command(&s));
+    }
+    if let Some(cmd) = ev.data.get("command").and_then(serde_json::Value::as_str).map(mask_command) {
+        ev.data["command"] = cmd.into();
+    }
+    if let (Some(owner), Some(grant)) = (&ctx.on_behalf_of, &ctx.grant) {
+        if !ev.data.is_object() {
+            ev.data = json!({});
+        }
+        ev.data["on_behalf_of"] = owner.as_str().into();
+        ev.data["grant"] = grant.as_str().into();
+    }
+    if ev.notify && ev.to_session.is_none() {
+        ev.to_session = route(tx, &ev)?;
+    }
+    if ev.work_id.is_none() {
+        ev.work_id = bind::git_work(tx, ctx.cfg, &ev)?;
+    }
+    let Some(event) = tx.insert_event(&ev, &new_id(ctx.now), ctx.now)? else { return Ok(None) };
+    let applied = project::apply(tx, ctx.cfg, &event)?;
+    after_apply(tx, ctx, &event, applied)?;
+    Ok(Some(event))
+}
+
+fn after_apply(tx: &mut dyn Tx, ctx: &Ctx, cause: &Event, applied: project::Applied) -> Result<()> {
+    let mut refresh: BTreeSet<String> = applied.touched;
+    for c in &applied.changes {
+        let changed = NewEvent::new(ty::WORK_STATE_CHANGED, &cause.actor_id, cause.source)
+            .session(cause.session_id.as_deref())
+            .run(cause.run_id.as_deref())
+            .work(Some(&c.work_id))
+            .data(json!({"from": c.from, "to": c.to, "cause_seq": cause.seq}));
+        tx.insert_event(&changed, &new_id(ctx.now), ctx.now)?;
+        refresh.insert(c.work_id.clone());
+        refresh.extend(tx.dependents(&c.work_id)?);
+    }
+    for c in &applied.stages {
+        let changed = NewEvent::new(ty::WORK_STAGE_CHANGED, &cause.actor_id, cause.source)
+            .session(cause.session_id.as_deref())
+            .run(cause.run_id.as_deref())
+            .work(Some(&c.work_id))
+            .data(json!({"from": c.from, "to": c.to, "cause_seq": cause.seq}));
+        if let Some(e) = tx.insert_event(&changed, &new_id(ctx.now), ctx.now)? {
+            crate::domain::feed::project(tx, ctx.cfg, &e)?;
+        }
+        if c.to.is_terminal() {
+            claim::retire_work(tx, ctx, &c.work_id, cause.seq)?;
+            gate::close_shipped(tx, ctx, &c.work_id)?;
+        }
+        refresh.extend(tx.dependents(&c.work_id)?);
+    }
+    if cause.kind == ty::DECISION_ANSWERED
+        && let Some(d) = cause.decision_id.as_deref().map(|id| tx.decision(id)).transpose()?.flatten()
+    {
+        cockpit::share_answer(tx, ctx, &d)?;
+    }
+    if cause.kind == ty::DEPLOY_FINISHED && cause.outcome.as_deref() == Some("fail") {
+        mistake::from_deploy(tx, ctx, cause)?;
+    }
+    if matches!(cause.kind.as_str(), ty::PR_MERGED | ty::PR_CLOSED)
+        && let Some(url) = cause.subject.as_deref()
+    {
+        claim::retire_pr(tx, ctx, url, cause.seq)?;
+        hold::retire_pr(tx, ctx, url)?;
+        overlap::retire_pr(tx, url)?;
+    }
+    for id in &refresh {
+        project::refresh_work(tx, id)?;
+    }
+    if applied.freed_slot {
+        queue::reserve_next(tx, ctx, None, format!("freed:{}", cause.seq))?;
+    }
+    Ok(())
+}
+
+/// The decision's asker; else the session of the work item's latest live run; else the orchestrator;
+/// else the most recent live session.
+fn route(r: &dyn Reader, ev: &NewEvent) -> Result<Option<String>> {
+    if let Some(d) = ev.decision_id.as_deref().map(|id| r.decision(id)).transpose()?.flatten()
+        && d.asked_by_session.is_some()
+    {
+        return Ok(d.asked_by_session);
+    }
+    if let Some(w) = &ev.work_id {
+        let live: Vec<ExecState> = ExecState::ALL.iter().copied().filter(|s| s.is_live()).collect();
+        let runs = r.runs(&RunQuery { work_id: Some(w.clone()), states: live, ..Default::default() })?;
+        if let Some(s) = runs.iter().rev().find_map(|r| r.session_id.clone()) {
+            return Ok(Some(s));
+        }
+    }
+    orchestrator_or_latest(r)
+}
+
+pub(super) fn orchestrator_or_latest(r: &dyn Reader) -> Result<Option<String>> {
+    let live = r.live_sessions()?;
+    Ok(live.iter().find(|s| s.is_orchestrator).or(live.first()).map(|s| s.id.clone()))
+}
+
+/// The live runs, i.e. those holding a capacity slot.
+pub fn live_states() -> Vec<ExecState> {
+    ExecState::ALL.iter().copied().filter(|s| s.is_live()).collect()
+}
+
+pub fn need_work(r: &dyn Reader, id: &str) -> Result<Work> {
+    r.work(id)?.ok_or_else(|| Error::not_found("work item", id))
+}
+
+pub fn need_run(r: &dyn Reader, id: &str) -> Result<Run> {
+    r.run(id)?.ok_or_else(|| Error::not_found("run", id))
+}
+
+pub fn need_decision(r: &dyn Reader, id: &str) -> Result<Decision> {
+    r.decision(id)?.ok_or_else(|| Error::not_found("decision", id))
+}

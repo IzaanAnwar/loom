@@ -1,0 +1,425 @@
+# A complete config for tests (every key set): a made-up company, its repos, owner and team.
+# loom configuration. Built into the binary; LOOM_CONFIG=<file>, else $XDG_CONFIG_HOME/loom/loom.toml (or
+# ~/.config/loom/loom.toml) when it exists, replaces it.
+
+[work]
+prefix = "CER"
+
+# The human loom acts as when no agent or session is calling.
+[self]
+id = "owner"
+name = "Owner"
+gh_login = "owner-login"
+# Commits authored from the owner's personal account.
+aliases = ["OwnerAlias"]
+
+# Teammates: their open PRs and issues are synced, shown as their own lane, and review requests to `[self]` from
+# them are owner load. One person per entry: `gh_login` is their GitHub login, `aliases` any other login they
+# use; sync folds every login's PRs into the one person.
+[team]
+members = [
+  { id = "ana", name = "Ana", gh_login = "ana-gh" },
+  { id = "bo", name = "Bo", gh_login = "bo-gh" },
+  { id = "cy", name = "Cy", gh_login = "cy-gh" },
+]
+
+# `loom serve` syncs GitHub on this interval and soon after a hook sees a push, a PR created or a merge.
+[sync]
+interval = "2m"
+full_every = "30m"
+
+# The QA deploy per repo key: a successful run of one of these workflows (exact names) on a PR's base branch (or a
+# [deploy.qa_tags] tag), on its merge commit or a later one that contains it. loom records it as qa_deploy evidence,
+# and refuses QA-verified evidence before it. Repos not listed don't deploy to QA.
+[deploy.repos]
+agent = ["Build and Deploy"]
+app = ["Build and Deploy"]
+cm = ["Build and Deploy"]
+dns-infra = ["Terraform Deploy"]
+docs = ["Build and deploy documentation"]
+domains = ["CI"]
+infra = ["Terraform Deploy"]
+# `workflow/job` names one job of a run (CER-170): landing deploys QA in the `qa` job of its CI run on main;
+# `Deploy` runs on its v* prod tags, which the feed shows as prod deploys.
+landing = ["CI/qa", "Deploy"]
+notifier = ["Build and Deploy"]
+rdap = ["CI"]
+
+# Repos whose QA deploy runs on a tag push: a passing run above on one of these tags (globs) deploys QA, for the
+# merge it ran on and every merge that commit contains.
+[deploy.qa_tags]
+dns-infra = ["dnsdev.v*"]
+infra = ["pre.v*"]
+
+# Changed paths with no QA environment, per repo key (globs as in [domain.*] paths): a merge that changes only
+# these needs no QA deploy. ["**"] would say the same of the whole repo, like leaving it out of [deploy.repos].
+[deploy.no_qa]
+# Every repo ("*"): review guides, the PR template, agent instructions and tests are never deployed, so a merge of
+# only these needs no QA deploy and keeps an item's QA verification (CER-272).
+"*" = [
+  "REVIEW.md", "AGENTS.md", "CLAUDE.md", ".github/pull_request_template.md",
+  "**/*_test.go", "**/testdata/**", "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx",
+  "**/src/test/**", "e2e/**", "tests/e2e/**",
+]
+# The landing site and its Front Door exist in rel-prod only (modules/frontdoor also serves preprod).
+infra = ["modules/landing_site/**", "tests/landing_site_*", "docs/**"]
+# Engineering notes in services; the docs site's own docs/ is its product, so `docs` lists none.
+agent = ["docs/**"]
+app = ["docs/**"]
+cm = ["docs/**"]
+dns-infra = ["docs/**"]
+domains = ["docs/**"]
+notifier = ["docs/**"]
+rdap = ["docs/**"]
+
+# A caller with one of these processes among its ancestors is an agent, whatever its environment says.
+[agent]
+ancestors = ["claude"]
+
+[runs]
+lost_after = "15m"
+
+# Checked by `run start` and `next`; shown on the board strip as load against the limit.
+[capacity]
+builders = 4
+review.owner = 6
+review.team = 8
+# PRs with no activity (commits, reviews, comments) for this many days are "stale", not owner load.
+review.stale_days = 14
+model.weekly_stop_pct = 85
+model.stale_after = "1h"
+retry.max_failures = 3
+retry.window = "24h"
+
+# CER-200: `loom lock run heavy` waits (up to `wait`, then exit 3) while the machine is past one of these, instead of
+# piling a build on a laptop that is already swapping; `loom health` and the board's machine strip show the same.
+[guard]
+min_free_memory_pct = 15
+max_swap_gb = 6
+swap_counts_below_free_pct = 30
+min_disk_gb = 10
+max_load_1m = 20
+wait = "20m"
+# The lock directory builders take with `mkdir` around heavy test runs (see the briefs).
+shared_heavy_lock = "~/Work/acme/.worktrees/.heavy-test.lock"
+
+# CER-200: what sessions share besides items and PRs. Two open branches changing one file warn both sessions, except
+# for these files; `loom reserve port` hands out ports from `ports`; a registered process whose session has been idle
+# or gone for `process_idle` gets a stop hint; a queued builder start with no session leaves the queue after
+# `queue_ttl` (one with a session waits while the session is live).
+[coord]
+overlap_ignore = [
+  "**/Cargo.lock", "**/pnpm-lock.yaml", "**/package-lock.json", "**/yarn.lock", "**/go.sum",
+  ".claude-plugin/*.json", "**/CHANGELOG.md",
+]
+ports = "7300-7399"
+process_idle = "2h"
+queue_ttl = "2h"
+prod_tags = ["rel-v*", "rel.v*"]
+
+# mode: advisory (conflict badge), serialize (queue), exclusive (a `lock run` lease, one holder).
+[domain.heavy]
+mode = "exclusive"
+# Two heavy runs at once (owner, 2026-11-05); each still starts only while `[guard]` allows it.
+holders = 2
+# PreToolUse denies these unless run as `loom lock run heavy -- <command>`: the program, then words in order;
+# `!x` means no argument starts with x.
+commands = [
+  "cargo test", "cargo nextest",
+  "mvn test !-DskipTests !-Dmaven.test.skip", "mvn verify !-DskipTests !-Dmaven.test.skip",
+  "mvn install !-DskipTests !-Dmaven.test.skip", "mvn package !-DskipTests !-Dmaven.test.skip",
+  "mvnw test !-DskipTests !-Dmaven.test.skip", "mvnw verify !-DskipTests !-Dmaven.test.skip",
+  "mvnw install !-DskipTests !-Dmaven.test.skip", "mvnw package !-DskipTests !-Dmaven.test.skip",
+  "playwright test", "pnpm exec playwright", "pnpm playwright", "pnpm build", "make e2e", "make test",
+]
+
+[domain.qa]
+mode = "exclusive"
+
+# CER-232: a PR borrows the QA slot (`loom qa borrow <pr> --for 45m`) to deploy its image and run its area's E2E before
+# merge. `loom qa e2e <pr>` dispatches the repo's own E2E workflow on the PR's branch; only repos that have one.
+[qa.e2e.app]
+workflow = "e2e.yml"
+inputs = { environment = "qa", playwright_project = "all" }
+
+# `paths` (globs: `*` within a segment, `**` across) put a PR's changed files in the domain, for the gates.
+[domain.billing]
+mode = "advisory"
+paths = ["**/billing/**", "**/payment/**", "**/payments/**", "**/stripe/**"]
+
+[domain.auth]
+mode = "advisory"
+paths = ["**/auth/**", "**/security/**"]
+
+[domain.schema]
+mode = "advisory"
+paths = ["**/db/migration/**", "**/migrations/**", "**/*.sql"]
+
+# Policy gates: `loom sync gh` opens an owner approval on the work item of each of the self actor's open
+# PRs that needs one; `loom gate check --before merge` (run by merge-when-green.sh) exits 5 until it is closed.
+[gate.merge]
+domains = ["billing", "auth", "schema"]
+areas = ["ui"]
+risk = "high"
+
+# The council (CER-199): checks loom computes from its own facts for each PR at its current head. A merge gate the
+# sync opened passes on its own once every merge check that applies to its PR passes and none is the owner's; release
+# checks feed the proof matrix and `loom train`. A check applies when every selector it gives matches (repos: keys
+# or names; paths: globs over the changed files; domains: [domain.X] paths; areas and types of the item).
+[[council.check]]
+id = "review"
+name = "Independent review on head"
+kind = "review_on_head"
+
+[[council.check]]
+id = "ci"
+name = "CI green on head"
+kind = "ci_on_head"
+
+[[council.check]]
+id = "fails-without-fix"
+name = "A test that fails without the fix"
+kind = "evidence_flag"
+flag = "fails_without_fix"
+types = ["bug"]
+
+[[council.check]]
+id = "old-clients"
+name = "Old clients noted"
+kind = "evidence_flag"
+flag = "old_client_compat"
+on_head = false
+paths = ["**/*.proto", "**/api/**", "**/openapi*"]
+
+[[council.check]]
+id = "migration-number"
+name = "Migration number unique"
+kind = "migration_unique"
+domains = ["schema"]
+
+[[council.check]]
+id = "deploy-audit"
+name = "Deploy-time audit"
+kind = "deploy_audit"
+when = "release"
+domains = ["schema", "billing"]
+
+[[council.check]]
+id = "ui-rubric"
+name = "UI rubric and competitor check"
+kind = "evidence_flag"
+flag = "ui_rubric"
+areas = ["ui"]
+# n/a unless the PR changes UI files (v3: 21 noise fails were items tagged ui whose PR changed no UI).
+paths = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css", "**/*.scss", "**/*.html"]
+
+# CER-224: a change a plain revert can't undo (a migration, a backfill, a registrar, CA or Stripe side effect) needs a
+# rollback note before merge: evidence flagged rollback_note saying how it is undone (expand/contract, a flag, a
+# compensating step). The train shows these per pending release.
+[[council.check]]
+id = "rollback-note"
+name = "Rollback note"
+kind = "evidence_flag"
+flag = "rollback_note"
+on_head = false
+domains = ["schema"]
+paths = ["**/backfill*", "**/stripe/**", "**/registrar/**", "**/epp/**", "**/openprovider/**", "**/namesilo/**", "**/sectigo/**", "**/digicert/**"]
+
+[[council.check]]
+id = "money-ui"
+name = "Money or pricing UI"
+kind = "owner"
+areas = ["ui"]
+paths = ["**/pricing/**", "**/billing/**", "**/checkout/**", "**/payment/**", "**/payments/**"]
+why = "money and pricing UI is the owner's call (owner rule, 2026-11-06)"
+
+# Review tiers (CER-233): `loom review brief <pr>` sets a PR's tier from its changed files, never from its author.
+# The highest file wins; a file no tier names is medium; low needs every file to be low. Globs as in [domain.*] paths.
+# low: docs and pure wording. medium: ordinary code, UI state logic, and copy that states a price, term, legal duty or
+# capability. high: money, auth, schema, concurrency and CI.
+[review.high]
+domains = ["billing", "auth", "schema"]
+paths = [
+  ".github/workflows/**", ".github/actions/**", "**/Dockerfile", "**/checkout/**",
+  "**/scheduler/**", "**/queue/**", "**/lock/**", "**/locks/**", "**/concurren*/**",
+]
+
+[review.medium]
+paths = ["**/pricing/**", "**/legal/**", "**/terms*", "**/privacy*", "**/*pricing*", "**/faq*"]
+
+[review.low]
+paths = ["**/*.md", "docs/**", "**/*.txt", "LICENSE*", "**/.gitignore"]
+
+[review.external]
+command = ""
+model = ""
+timeout = "30m"
+
+# CER-224: how each service goes back to its previous prod tag, in order. `release record` stores these per service
+# with {prev} (the tag the release replaced) and {tag} (its own) filled in; `loom train` and the board show the count,
+# `loom release rollback <service|REL-n>` the steps. loom never runs them: prod steps are the owner's call.
+# From briefs/reports/cer-224-rollback-research.md.
+[rollback]
+cm = [
+  "If the canary is still rolling out, `kubectl argo rollouts abort` the cm rollout",
+  "acme-deploy-clone main: apps/cm/values/rel-prod.yaml image.tag and env.APP_VERSION back to their {prev} values",
+  "apps/cm/rel-prod/prod.yaml targetRevision: {prev}",
+  "Push to gitops main and watch Argo sync it (selfHeal reverts a kubectl undo, so go through gitops)",
+]
+app = [
+  "If the canary is still rolling out, `kubectl argo rollouts abort` the app rollout",
+  "acme-deploy-clone main: apps/app/values/rel-prod.yaml image.tag and env.APP_VERSION back to their {prev} values",
+  "apps/app/rel-prod/prod.yaml targetRevision: {prev}",
+  "Push to gitops main and watch Argo sync it (selfHeal reverts a kubectl undo, so go through gitops)",
+]
+domains = [
+  "If the canary is still rolling out, `kubectl argo rollouts abort` the domains rollout",
+  "acme-deploy-clone main: apps/domains/values/rel-prod.yaml image.tag and env.APP_VERSION back to their {prev} values (all three images: the API, the EPP gateway and the receiver)",
+  "apps/domains/rel-prod/prod.yaml targetRevision: {prev}",
+  "Push to gitops main and watch Argo sync it (selfHeal reverts a kubectl undo, so go through gitops)",
+]
+notifier = [
+  "If the canary is still rolling out, `kubectl argo rollouts abort` the notifier rollout",
+  "acme-deploy-clone main: apps/notifier/values/rel-prod.yaml image.tag and env.APP_VERSION back to their {prev} values",
+  "apps/notifier/rel-prod/prod.yaml targetRevision: {prev}",
+  "Push to gitops main and watch Argo sync it (selfHeal reverts a kubectl undo, so go through gitops)",
+]
+agent = [
+  "If the canary is still rolling out, `kubectl argo rollouts abort` the agent rollout",
+  "acme-deploy-clone main: apps/agent/values/rel-prod.yaml image.tag and env.APP_VERSION back to their {prev} values",
+  "apps/agent/rel-prod/prod.yaml targetRevision: {prev}",
+  "Push to gitops main and watch Argo sync it (selfHeal reverts a kubectl undo, so go through gitops)",
+]
+docs = [
+  "If the canary is still rolling out, `kubectl argo rollouts abort` the docs rollout",
+  "acme-deploy-clone main: apps/docs/values/rel-prod.yaml image.tag and env.APP_VERSION back to their {prev} values",
+  "apps/docs/rel-prod/prod.yaml targetRevision: {prev}",
+  "Push to gitops main and watch Argo sync it (selfHeal reverts a kubectl undo, so go through gitops)",
+]
+landing = [
+  "Actions → Deploy → Run workflow on {prev} (a full rebuild, up to 45 min)",
+]
+infra = [
+  "Revert the PRs that {tag} added on main",
+  "Tag the revert rel.v<next> and wait for the Terraform apply (state is not rolled back)",
+]
+
+# `loom sync gh`: one GraphQL call covers every repo below, all authors. Keys name the repo in
+# `loom release record --tag key=tag`; the local clones are at <clones>/<repo> (or <clones>/<clone_dirs.repo>).
+[gh]
+owner = "acme"
+clones = "~/Work/acme"
+# `acme-cert-manager` is `cert-manager`.
+name_prefixes = ["acme-"]
+
+[gh.repos]
+agent = "acme-agent"
+app = "acme-app"
+cm = "acme-cert-manager"
+dns-infra = "acme-dns-infra"
+docs = "acme-docs"
+domains = "acme-domains"
+engineering = "acme-engineering"
+gitops = "acme-deploy"
+infra = "acme-infra"
+landing = "acme-landing"
+notifier = "acme-notifier"
+rdap = "acme-rdap"
+
+[gh.clone_dirs]
+acme-deploy = "acme-deploy-clone"
+
+[kpi]
+# Check names (case-insensitive substrings) counted as E2E failures.
+e2e_checks = ["e2e"]
+
+# The mistake history (CER-152): hooks record guard blocks, permission and hook denials, and a tool failing three
+# times in a row. false switches that off; `loom mistake add` still records.
+[mistakes]
+auto = true
+
+# The layers a change passes through, earliest first (CER-201). A mistake was caught at the first layer whose given
+# selectors all match its facts: detected_by, signals, merged (after the PR merged, or on a run after a merge) and refs
+# (globs over the branch or tag its run was on). `should_catch_at` names the earliest layer that could have caught it;
+# a mistake caught later than that is the layer's leak.
+[[layer]]
+id = "pre_pr"
+name = "pre-PR"
+detected_by = ["self"]
+merged = false
+
+[[layer]]
+id = "ai_review"
+name = "AI review"
+detected_by = ["reviewer"]
+merged = false
+
+[[layer]]
+id = "security"
+name = "security review"
+signals = ["security_review"]
+
+[[layer]]
+id = "ci"
+name = "CI"
+detected_by = ["ci"]
+merged = false
+
+[[layer]]
+id = "council"
+name = "council"
+signals = ["council"]
+
+[[layer]]
+id = "qa"
+name = "QA"
+merged = true
+refs = ["release", "main", "patch-release", "pre.*"]
+
+[[layer]]
+id = "release"
+name = "release"
+merged = true
+refs = ["rel-v*", "rel.v*", "v*", "docs-v*"]
+
+[[layer]]
+id = "prod"
+name = "prod"
+signals = ["prod_incident"]
+
+# Search (CER-158): `loom serve` indexes loom's rows, the owner's prompts and the agents' final answers and reports
+# from these transcript directories, and these Markdown docs (by section, text read from the file when shown).
+[search]
+transcripts = ["~/.claude-work/projects/*"]
+docs = ["~/Work/acme/briefs/**/*.md", "~/.claude-work/projects/*/memory/*.md"]
+# The search design and its eval set would match their own test queries.
+exclude = ["**/briefs/reports/cer-158-*", "**/loom/tests/search-eval.toml"]
+# The board's "this was the one" key (⌥M on a result) appends the query and that row to this eval file.
+eval_file = "~/Work/acme/acme-engineering/loom/tests/search-eval.toml"
+
+# v3: defaults for the runtime settings. `loom setting set <key> <value>` (or the board's Settings) changes one in
+# force at the next read, recorded with who and why; `loom setting list` shows each value and where it came from.
+[settings]
+"cards.fresh_for" = "30m"
+"sync.gh_timeout" = "60s"
+"sync.stale_after" = "15m"
+"room.window" = "7d"
+"room.page" = "50"
+"cockpit.merge_window" = "10m"
+"cockpit.similar_pct" = "45"
+"cockpit.hold" = "30m"
+"cockpit.away_after" = "20m"
+"delivery.escalate_after" = "30m"
+"scheduler.cache_ttl" = "24h"
+"scheduler.target_root" = "~/Work/acme/.worktrees/.loom-target"
+"clean.auto_below_gb" = "12"
+"clean.worktrees" = "~/Work/acme/.worktrees"
+"rules.loom_repo" = "engineering"
+"clean.build_idle" = "3d"
+
+# The database every Acme session uses today.
+[plugin]
+legacy = ["acme-engineering@acme-internal"]
+
+[store]
+path = "~/.local/share/acme/loom.db"

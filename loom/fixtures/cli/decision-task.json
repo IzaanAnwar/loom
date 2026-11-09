@@ -1,0 +1,27 @@
+{
+  "id": "D-124",
+  "kind": "task",
+  "what": "Send these questions to OpenProvider support (copy and paste)",
+  "ask": "Hello,\n\nWe are adding more TLDs through our reseller account and have a few questions.\n\n1. **Sandbox .in registry.** Is the sandbox .in registry expected to work?\n2. **Zero transfer prices.** Does `transfer_price` 0 mean the transfer is free?\n\nThank you.",
+  "unblocks": "CER-192: sandbox .in, and whether a $0 transfer price means free",
+  "options": [
+    "Sent",
+    "Done",
+    "Not now"
+  ],
+  "gate_for": null,
+  "work_id": "CER-192",
+  "run_id": "01M6T4KK32DPGTK55ARM50GZZK",
+  "asked_by_session": "522a6d20-b0f6-4d44-bf0a-c2889b9e48fa",
+  "asked_by": "agent:main",
+  "opened_at": "2026-11-07T06:06:22.716Z",
+  "state": "answered",
+  "answer": "Sent — through the reseller support form",
+  "answered_by": "owner",
+  "answered_at": "2026-11-07T06:13:57.576Z",
+  "closed_at": null,
+  "answer_from": {
+    "via": "board",
+    "actor": "owner"
+  }
+}

@@ -1,0 +1,48 @@
+[
+  {
+    "id": "D-7",
+    "kind": "approval",
+    "what": "Approve the new reminder email copy",
+    "ask": "Approve the screenshot in the PR, or say what to change",
+    "unblocks": "CER-131 merge",
+    "options": [
+      "Approve",
+      "Change the copy"
+    ],
+    "gate_for": "merge",
+    "work_id": "CER-131",
+    "run_id": "01JBXK3Q7Z0000000000000010",
+    "asked_by_session": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
+    "asked_by": "agent:builder",
+    "opened_at": "2026-11-03T11:00:00.000Z",
+    "state": "answered",
+    "answer": "Approve",
+    "answered_by": "owner",
+    "answered_at": "2026-11-03T11:20:00.000Z",
+    "closed_at": null
+  },
+  {
+    "id": "D-9",
+    "kind": "approval",
+    "what": "Merge gate: acme-app#560 changes billing paths",
+    "ask": "Approve the billing change before merge (first match: src/lib/payments/price.ts)",
+    "unblocks": "CER-131 merge (https://github.com/acme/acme-app/pull/560)",
+    "options": [
+      "Approve",
+      "Hold"
+    ],
+    "gate_for": "merge",
+    "work_id": "CER-131",
+    "run_id": null,
+    "asked_by_session": null,
+    "asked_by": "service:gh",
+    "opened_at": "2026-11-03T11:05:00.000Z",
+    "state": "open",
+    "answer": null,
+    "answered_by": null,
+    "answered_at": null,
+    "closed_at": null,
+    "stage": "awaiting_review",
+    "reviewed_head": "3f9a2c1d0e"
+  }
+]

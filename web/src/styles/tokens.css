@@ -1,0 +1,207 @@
+/* loom's design tokens: one neutral grey scale, one accent, hairlines, 6px radii, a 4px grid.
+   Components read only these names. Status colours are always paired with an icon and a word. */
+:root {
+  color-scheme: light;
+
+  --font: 'Inter', 'Inter Variable', -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, 'Segoe UI', sans-serif;
+  --mono: 'Berkeley Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 20px;
+  --leading: 1.4;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s8: 32px;
+
+  --radius: 6px;
+  --radius-sm: 4px;
+  --radius-pill: 9999px;
+  --row: 36px;
+  --control: 28px;
+
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --fast: 120ms;
+  --medium: 160ms;
+  --slow: 180ms;
+
+  /* neutral scale, lightest to darkest */
+  --g0: #ffffff;
+  --g1: #fbfbfc;
+  --g2: #f5f5f6;
+  --g3: #eeeef0;
+  --g4: #e6e6e9;
+  --g5: #dcdce0;
+  --g6: #c8c8ce;
+  --g7: #9c9ca5;
+  --g8: #6e6e78;
+  --g9: #3f3f46;
+  --g10: #1c1c20;
+
+  --accent: #4655d0;
+  --accent-hover: #3f4ec8;
+  --accent-soft: rgb(70 85 208 / 0.1);
+  --accent-ink: #3a47b8;
+  --on-accent: #ffffff;
+
+  --red: #d4483f;
+  --red-soft: rgb(212 72 63 / 0.1);
+  --red-ink: #b5352d;
+  --amber: #c98a0c;
+  --amber-soft: rgb(201 138 12 / 0.12);
+  --amber-ink: #855800;
+  --green: #2c9a64;
+  --green-soft: rgb(44 154 100 / 0.11);
+  --green-ink: #1b6e45;
+  --yellow: #d8a11a;
+  --violet: #8a5cd6;
+
+  --surface-app: var(--g1);
+  --surface-side: var(--g2);
+  --surface: var(--g0);
+  --surface-raised: var(--g0);
+  --surface-sunken: var(--g2);
+  --surface-hover: rgb(28 28 32 / 0.045);
+  --surface-active: rgb(28 28 32 / 0.075);
+  --text: var(--g10);
+  --text-2: #55555f;
+  --text-3: #63636c;
+  --line: var(--g4);
+  --line-strong: var(--g5);
+  --shadow-float: 0 0 0 1px rgb(0 0 0 / 0.06), 0 4px 12px rgb(0 0 0 / 0.08), 0 16px 40px rgb(0 0 0 / 0.1);
+  --shadow-card-drag: 0 0 0 1px rgb(0 0 0 / 0.06), 0 8px 24px rgb(0 0 0 / 0.14);
+  --scrim: rgb(20 20 24 / 0.24);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --g0: #0e0e10;
+  --g1: #111113;
+  --g2: #161618;
+  --g3: #1c1c1f;
+  --g4: #242428;
+  --g5: #2e2e33;
+  --g6: #3c3c43;
+  --g7: #6c6c76;
+  --g8: #9d9da7;
+  --g9: #c9c9d0;
+  --g10: #ececf0;
+
+  --accent: #7a86f0;
+  --accent-hover: #8b96f4;
+  --accent-soft: rgb(122 134 240 / 0.15);
+  --accent-ink: #a9b1f7;
+  --on-accent: #0e0e10;
+  --red: #ec6b62;
+  --red-soft: rgb(236 107 98 / 0.14);
+  --red-ink: #f29890;
+  --amber: #e3a630;
+  --amber-soft: rgb(227 166 48 / 0.14);
+  --amber-ink: #f0c36b;
+  --green: #45bf83;
+  --green-soft: rgb(69 191 131 / 0.14);
+  --green-ink: #79d6a6;
+  --yellow: #e9b741;
+  --violet: #a988ea;
+
+  --surface-app: var(--g1);
+  --surface-side: var(--g0);
+  --surface: var(--g2);
+  --surface-raised: var(--g3);
+  --surface-sunken: var(--g0);
+  --surface-hover: rgb(255 255 255 / 0.045);
+  --surface-active: rgb(255 255 255 / 0.08);
+  --text: var(--g10);
+  --text-2: var(--g8);
+  --text-3: #93939d;
+  --line: var(--g4);
+  --line-strong: var(--g5);
+  --shadow-float: 0 0 0 1px rgb(255 255 255 / 0.06), 0 8px 24px rgb(0 0 0 / 0.5), 0 24px 48px rgb(0 0 0 / 0.4);
+  --shadow-card-drag: 0 0 0 1px rgb(255 255 255 / 0.08), 0 10px 28px rgb(0 0 0 / 0.55);
+  --scrim: rgb(0 0 0 / 0.45);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --g0: #0e0e10;
+    --g1: #111113;
+    --g2: #161618;
+    --g3: #1c1c1f;
+    --g4: #242428;
+    --g5: #2e2e33;
+    --g6: #3c3c43;
+    --g7: #6c6c76;
+    --g8: #9d9da7;
+    --g9: #c9c9d0;
+    --g10: #ececf0;
+
+    --accent: #7a86f0;
+    --accent-hover: #8b96f4;
+    --accent-soft: rgb(122 134 240 / 0.15);
+    --accent-ink: #a9b1f7;
+    --on-accent: #0e0e10;
+    --red: #ec6b62;
+    --red-soft: rgb(236 107 98 / 0.14);
+    --red-ink: #f29890;
+    --amber: #e3a630;
+    --amber-soft: rgb(227 166 48 / 0.14);
+    --amber-ink: #f0c36b;
+    --green: #45bf83;
+    --green-soft: rgb(69 191 131 / 0.14);
+    --green-ink: #79d6a6;
+    --yellow: #e9b741;
+    --violet: #a988ea;
+
+    --surface-app: var(--g1);
+    --surface-side: var(--g0);
+    --surface: var(--g2);
+    --surface-raised: var(--g3);
+    --surface-sunken: var(--g0);
+    --surface-hover: rgb(255 255 255 / 0.045);
+    --surface-active: rgb(255 255 255 / 0.08);
+    --text: var(--g10);
+    --text-2: var(--g8);
+    --text-3: #93939d;
+    --line: var(--g4);
+    --line-strong: var(--g5);
+    --shadow-float: 0 0 0 1px rgb(255 255 255 / 0.06), 0 8px 24px rgb(0 0 0 / 0.5), 0 24px 48px rgb(0 0 0 / 0.4);
+    --shadow-card-drag: 0 0 0 1px rgb(255 255 255 / 0.08), 0 10px 28px rgb(0 0 0 / 0.55);
+    --scrim: rgb(0 0 0 / 0.45);
+  }
+}
+
+/* The names the older components use, mapped onto the scale above. */
+:root {
+  --bg: var(--surface-app);
+  --card: var(--surface);
+  --fg: var(--text);
+  --muted: var(--text-2);
+  --primary: var(--accent);
+  --primary-hover: var(--accent-hover);
+  --on-primary: var(--on-accent);
+  --brand: var(--accent);
+  --soft: var(--accent-soft);
+  --soft-ink: var(--accent-ink);
+  --border: var(--line-strong);
+  --divider: var(--line);
+  --control-bg: var(--surface-sunken);
+  --control-border: var(--line-strong);
+  --hover: var(--surface-hover);
+  --critical: var(--red);
+  --critical-soft: var(--red-soft);
+  --critical-ink: var(--red-ink);
+  --warning: var(--amber);
+  --warning-soft: var(--amber-soft);
+  --warning-ink: var(--amber-ink);
+  --success: var(--green);
+  --success-soft: var(--green-soft);
+  --success-ink: var(--green-ink);
+  --overlay-shadow: var(--shadow-float);
+}

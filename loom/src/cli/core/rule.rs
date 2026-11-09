@@ -1,0 +1,203 @@
+use clap::Subcommand;
+
+use crate::cli::app::{App, Out};
+use crate::domain::model::*;
+use crate::domain::ops::{cockpit, rule, settings};
+use crate::error::Result;
+use crate::store::DecisionQuery;
+
+#[derive(Debug, Subcommand)]
+pub enum RuleCmd {
+    /// Record an owner rule, in the owner's words (`--source`). The owner's is in force at once; an agent's is
+    /// proposed until the owner confirms it. `--when` words plus `--answer` let it answer the questions it covers;
+    /// `--gate merge` passes merge gates in its scope once nothing fails.
+    Add {
+        text: String,
+        #[arg(long)]
+        source: String,
+        /// all, loom, or repo:<key>.
+        #[arg(long, default_value = "all")]
+        scope: String,
+        #[arg(long = "when", num_args = 1..)]
+        when_words: Vec<String>,
+        #[arg(long)]
+        answer: Option<String>,
+        #[arg(long)]
+        gate: Option<GateFor>,
+    },
+    /// The rules in force and proposed (`--all` adds retired ones).
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    /// The owner puts a proposed rule in force.
+    Confirm { id: String },
+    /// Retire a rule that no longer holds.
+    Retire {
+        id: String,
+        #[arg(long)]
+        why: String,
+    },
+    /// Propose rules from a memory index (`- [title](file) — rule` lines), one per title, near-duplicates dropped;
+    /// prints them unless `--apply`, which records each as proposed for the owner to confirm on the Rules page.
+    Seed {
+        file: std::path::PathBuf,
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+pub fn run(app: &mut App, cmd: RuleCmd) -> Result<Out> {
+    match cmd {
+        RuleCmd::Add { text, source, scope, when_words, answer, gate } => {
+            let n = rule::NewRule { text, source, scope, when_words, answer, gate, proposed: false };
+            let r = app.write(Source::Cli, |tx, ctx| rule::add(tx, ctx, &n))?;
+            let next = if r.status == RuleStatus::Proposed {
+                format!("\nnext: the owner confirms it on the board's Rules page or with `loom rule confirm {}`", r.id)
+            } else {
+                String::new()
+            };
+            Out::new(&r, format!("{}{next}", rule::line(&r)))
+        }
+        RuleCmd::List { all } => {
+            let rules = app.read(|r, _| rule::list(r, all))?;
+            let text = if rules.is_empty() {
+                "No rules yet. next: `loom rule add \"<rule>\" --source \"<the owner's words>\"`".to_string()
+            } else {
+                rules.iter().map(rule::line).collect::<Vec<_>>().join("\n")
+            };
+            Out::new(&rules, text)
+        }
+        RuleCmd::Confirm { id } => {
+            let r = app.write(Source::Cli, |tx, ctx| rule::confirm(tx, ctx, &id))?;
+            Out::new(&r, rule::line(&r))
+        }
+        RuleCmd::Retire { id, why } => {
+            let r = app.write(Source::Cli, |tx, ctx| rule::retire(tx, ctx, &id, &why))?;
+            Out::new(&r, format!("{} retired: {why}", r.id))
+        }
+        RuleCmd::Seed { file, apply } => {
+            let md = crate::cli::app::read_text(&file)?;
+            let proposed = rule::from_memory(&md);
+            if !apply {
+                let lines: Vec<String> = proposed.iter().map(|n| format!("- {}", n.text)).collect();
+                let text = format!(
+                    "{} rule(s) from {}; `--apply` records them:\n{}",
+                    lines.len(),
+                    file.display(),
+                    lines.join("\n")
+                );
+                let texts: Vec<&str> = proposed.iter().map(|n| n.text.as_str()).collect();
+                return Out::new(&texts, text);
+            }
+            let added = app.write(Source::Cli, |tx, ctx| {
+                let mut out = Vec::new();
+                for n in &proposed {
+                    match rule::add(tx, ctx, n) {
+                        Ok(r) => out.push(r),
+                        Err(e) if e.code == crate::error::ErrorCode::Refused => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(out)
+            })?;
+            Out::new(&added, format!("{} rule(s) recorded; the rest were already there.", added.len()))
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SettingCmd {
+    /// Every runtime setting, its value and where it came from.
+    List,
+    /// Change one (the owner's); `--default` goes back to loom.toml's.
+    Set {
+        key: String,
+        value: Option<String>,
+        #[arg(long)]
+        default: bool,
+        #[arg(long)]
+        why: Option<String>,
+    },
+}
+
+pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
+    match cmd {
+        SettingCmd::List => {
+            let all = app.read(|r, ctx| settings::list(r, ctx.cfg))?;
+            let text: Vec<String> = all.iter().map(setting_line).collect();
+            Out::new(&all, text.join("\n"))
+        }
+        SettingCmd::Set { key, value, default, why } => {
+            if value.is_none() && !default {
+                return Err(crate::error::Error::usage("give a value, or --default to go back to loom.toml's"));
+            }
+            let value = if default { None } else { value };
+            let s = app.write(Source::Cli, |tx, ctx| settings::set(tx, ctx, &key, value.as_deref(), why.as_deref()))?;
+            Out::new(&s, setting_line(&s))
+        }
+    }
+}
+
+fn setting_line(s: &settings::Setting) -> String {
+    let from = match (&s.set_by, s.set_at) {
+        (Some(by), Some(at)) => {
+            format!("set by {by} {at}{}", s.why.as_ref().map(|w| format!(": {w}")).unwrap_or_default())
+        }
+        _ => "default".into(),
+    };
+    format!("{:<26} {:<12} {from}", s.key, s.value)
+}
+
+#[derive(Debug, clap::Args)]
+pub struct NowArgs {
+    #[command(subcommand)]
+    pub cmd: Option<NowCmd>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NowCmd {
+    /// You are away: a session's question waits for your answer on the Now page (up to `cockpit.hold`) before
+    /// its terminal pop-up shows.
+    Away {
+        #[arg(long = "for", default_value = "12h")]
+        duration: String,
+    },
+    /// You are back at the terminal: questions pop up at once again.
+    Back,
+}
+
+/// `loom now`: what waits on the owner, the cockpit's queue, oldest first.
+pub fn now(app: &mut App, a: NowArgs) -> Result<Out> {
+    match a.cmd {
+        Some(NowCmd::Away { duration }) => {
+            let until = app.clock.now().plus(crate::clock::parse_duration(&duration)?);
+            let p = app.write(Source::Cli, |tx, ctx| cockpit::set_away(tx, ctx, Some(until)))?;
+            Out::new(&p, format!("Away until {until}: questions wait for the Now page first."))
+        }
+        Some(NowCmd::Back) => {
+            let p = app.write(Source::Cli, |tx, ctx| cockpit::set_away(tx, ctx, None))?;
+            Out::new(&p, "Back: questions pop up in the terminal at once.")
+        }
+        None => {
+            let (away, open) = app.read(|r, ctx| {
+                let q = DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
+                let open: Vec<Decision> = r.decisions(&q)?.into_iter().filter(|d| !d.waits_on_review()).collect();
+                Ok((cockpit::owner_away(r, ctx)?, open))
+            })?;
+            let mut lines = vec![format!(
+                "{} waiting on you{}",
+                open.len(),
+                if away { " · you are away: questions wait here first" } else { "" }
+            )];
+            lines.extend(open.iter().map(|d| {
+                let opts = if d.options.is_empty() { String::new() } else { format!(" [{}]", d.options.join(" / ")) };
+                format!("{}  {}{opts}", d.id, d.what)
+            }));
+            if !open.is_empty() {
+                lines.push("next: `loom decide answer D-n \"<answer>\"` or the board's Now page".into());
+            }
+            Out::new(&serde_json::json!({"away": away, "open": open}), lines.join("\n"))
+        }
+    }
+}

@@ -1,0 +1,511 @@
+use std::collections::BTreeSet;
+
+use serde_json::json;
+
+use crate::domain::event::ty;
+use crate::domain::input::DecisionAsk;
+use crate::domain::model::*;
+use crate::error::{Error, Result};
+use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
+
+use super::{Ctx, Outcome, emit, need_decision, need_work};
+
+/// `GET /api/decisions/:id/task`: an owner task as the board shows it, its body rendered (`html`) and as the plain
+/// text its Copy button puts on the clipboard (`text`), and its attachments, text ones rendered the same way.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TaskView {
+    pub id: String,
+    pub html: String,
+    pub text: String,
+    pub files: Vec<TaskFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TaskFile {
+    #[serde(flatten)]
+    pub artefact: super::artefact::Artefact,
+    /// Unset for an image, and for a text file too long to show inline (it downloads instead).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// The answers a task takes when its asker names none.
+pub const TASK_OPTIONS: [&str; 3] = ["Sent", "Done", "Not now"];
+
+pub fn ask(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk) -> Result<Decision> {
+    ask_with(tx, ctx, input, json!({}))
+}
+
+/// `ask`, with more fields on its `decision.asked` data (a plan proposal's plan and hash).
+pub fn ask_with(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: serde_json::Value) -> Result<Decision> {
+    for (name, v) in [("what", &input.what), ("ask", &input.ask), ("unblocks", &input.unblocks)] {
+        if v.trim().is_empty() {
+            return Err(Error::usage(format!("a decision needs `{name}`")));
+        }
+    }
+    if let Some(w) = &input.work_id {
+        need_work(tx, w)?;
+    }
+    let mut options = input.options.clone();
+    if input.kind == DecisionKind::Task {
+        // The body is copied out of the board and pasted elsewhere, so it is held to what a message may carry.
+        if let Some(what) = crate::domain::mask::credential_in(&input.ask) {
+            return Err(Error::refused(format!(
+                "the task's body looks like it carries a credential ({what}); name where it lives instead"
+            )));
+        }
+        if options.is_empty() {
+            options = TASK_OPTIONS.iter().map(|o| o.to_string()).collect();
+        }
+    }
+    let num = tx.max_decision_num()? + 1;
+    let d = Decision {
+        id: format!("D-{num}"),
+        kind: input.kind,
+        what: input.what.trim().to_string(),
+        ask: input.ask.trim().to_string(),
+        unblocks: input.unblocks.trim().to_string(),
+        options,
+        gate_for: input.gate_for,
+        work_id: input.work_id.clone(),
+        run_id: ctx.run_id.clone(),
+        asked_by_session: ctx.session_id.clone(),
+        asked_by: ctx.actor.id.clone(),
+        opened_at: ctx.now,
+        state: DecisionState::Open,
+        answer: None,
+        answered_by: None,
+        answered_grant: None,
+        answered_at: None,
+        closed_at: None,
+        stage: crate::domain::project::initial_stage(&ctx.actor.id, input.gate_for),
+        reviewed_head: None,
+        answer_from: None,
+    };
+    tx.insert_decision(&d, num)?;
+    let ev = ctx.event(ty::DECISION_ASKED).decision(&d.id).work(d.work_id.as_deref());
+    let mut data = json!({"kind": d.kind, "gate_for": d.gate_for});
+    if let (Some(data), Some(extra)) = (data.as_object_mut(), extra.as_object()) {
+        data.extend(extra.clone());
+    }
+    emit(tx, ctx, ev.data(data))?;
+    let d = need_decision(tx, &d.id)?;
+    super::room::route_to_supervisor(tx, ctx, &d)?;
+    Ok(d)
+}
+
+/// A gate is passed only by the owner, or by an agent under full access on the owner's behalf.
+fn guard_gate<'a>(ctx: &Ctx<'a>, d: &Decision, verb: &str) -> Result<Ctx<'a>> {
+    match d.gate_for {
+        Some(gate) => ctx.as_owner(&format!("{} is a {} gate; only the owner can {verb} it", d.id, gate)),
+        None => Ok(ctx.clone()),
+    }
+}
+
+/// Tells the asking session, unless it is the one acting.
+fn owner_event(ctx: &Ctx, d: &Decision, kind: &str) -> crate::domain::event::NewEvent {
+    let ev = ctx.event(kind).decision(&d.id).work(d.work_id.as_deref());
+    let asker = d.asked_by_session.as_deref();
+    if ctx.source != Source::Import && asker.is_some() && asker != ctx.session_id.as_deref() {
+        ev.notify(asker)
+    } else {
+        ev
+    }
+}
+
+/// How an answer reached loom beyond who gave it: an agent relaying the owner's words, and where they were said.
+#[derive(Clone, Debug, Default)]
+pub struct How {
+    pub relayed: bool,
+    pub context: Option<String>,
+}
+
+pub fn answer(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str) -> Result<Decision> {
+    answer_with(tx, ctx, id, answer, &How::default())?
+}
+
+/// The provenance an answer by this caller carries: the surface, the session and its room handle, the context.
+pub fn from_caller(tx: &dyn Reader, ctx: &Ctx, how: &How) -> Result<AnswerFrom> {
+    let via = match ctx.source {
+        Source::Ui => AnswerVia::Board,
+        Source::Import => AnswerVia::Import,
+        _ if ctx.actor.id == super::council::ACTOR => AnswerVia::Council,
+        _ if ctx.actor.id == super::rule::ACTOR => AnswerVia::Rule,
+        _ if ctx.is_human() => AnswerVia::Terminal,
+        _ => AnswerVia::Session,
+    };
+    let handle = match super::msg::me(tx, ctx)? {
+        Some(m) => Some(super::msg::handle(tx, &m)?),
+        None => None,
+    };
+    let context = how.context.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+    if context.as_ref().is_some_and(|c| c.len() > 300) {
+        return Err(Error::usage("a context is a link or an id (M-n, a URL), at most 300 characters"));
+    }
+    Ok(AnswerFrom {
+        via,
+        actor: ctx.actor.id.clone(),
+        session_id: ctx.session_id.clone(),
+        handle,
+        relayed: how.relayed && !ctx.is_human(),
+        context,
+        head: None,
+        replaced: None,
+        reason: None,
+    })
+}
+
+/// Yes or no, when an answer says one: "Approve", "ok, go" are yes; "Hold", "wait" are no.
+pub fn polarity(answer: &str) -> Option<bool> {
+    let first: String = answer.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    let word = first.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'');
+    const YES: [&str; 13] =
+        ["approve", "approved", "yes", "y", "ok", "okay", "go", "ship", "proceed", "lgtm", "accept", "merge", "sure"];
+    const NO: [&str; 12] =
+        ["hold", "wait", "no", "n", "stop", "reject", "rejected", "block", "don't", "dont", "pause", "later"];
+    if YES.contains(&word) {
+        Some(true)
+    } else if NO.contains(&word) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn normalized(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Two answers that say the same thing: the same yes or no, else the same words.
+pub fn same_answer(a: &str, b: &str) -> bool {
+    match (polarity(a), polarity(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => normalized(a) == normalized(b),
+    }
+}
+
+/// `same_answer`, or both pick the same one of the decision's options ("Yes, update the wording (Recommended)"
+/// and "Update wording, owner via Hikari" say one thing).
+pub fn same_answer_to(options: &[String], a: &str, b: &str) -> bool {
+    same_answer(a, b) || pick(options, a).is_some_and(|i| pick(options, b) == Some(i))
+}
+
+/// The one option an answer names: every word of the option that carries meaning is in the answer, and their
+/// yes or no don't disagree.
+fn pick(options: &[String], answer: &str) -> Option<usize> {
+    const FILLER: [&str; 9] = ["recommended", "the", "a", "an", "it", "yes", "no", "to", "and"];
+    let said: BTreeSet<String> = normalized(answer).split(' ').map(str::to_string).collect();
+    let hits: Vec<usize> = options
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| !matches!((polarity(o), polarity(answer)), (Some(x), Some(y)) if x != y))
+        .filter(|(_, o)| {
+            let words: Vec<String> =
+                normalized(o).split(' ').filter(|w| !FILLER.contains(w)).map(str::to_string).collect();
+            !words.is_empty() && words.iter().all(|w| said.contains(w))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    (hits.len() == 1).then(|| hits[0])
+}
+
+/// Answers an open decision. A second answer to one already answered is the same answer (nothing changes) or a
+/// conflict: recorded as a `decision.conflict` fact whoever gives it, and refused with the supersede command.
+pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How) -> Result<Outcome<Decision>> {
+    let d = need_decision(tx, id)?;
+    if answer.trim().is_empty() {
+        return Err(Error::usage("an empty answer"));
+    }
+    if d.state != DecisionState::Open {
+        let standing = d.answer.clone().unwrap_or_default();
+        if d.state != DecisionState::Dropped && d.answer.is_some() && same_answer_to(&d.options, &standing, answer) {
+            return Ok(Ok(d));
+        }
+        if d.state == DecisionState::Dropped || d.answer.is_none() {
+            return Ok(Err(Error::refused(format!("{id} is already {}", d.state))));
+        }
+        let from = from_caller(&*tx, ctx, how)?;
+        let data = json!({"answer": answer.trim(), "standing": standing, "standing_from": d.answer_from, "from": from});
+        emit(tx, ctx, ctx.event(ty::DECISION_CONFLICT).decision(&d.id).work(d.work_id.as_deref()).data(data))?;
+        let by = d.answer_from.as_ref().map(describe).unwrap_or_else(|| d.answered_by.clone().unwrap_or_default());
+        return Ok(Err(Error::refused(format!(
+            "{id} is already answered \"{standing}\" ({by}); \"{}\" disagrees and is recorded as a conflict. If the \
+             owner changed their mind: `loom decide supersede {id} --answer \"{}\" --reason \"...\"`",
+            answer.trim(),
+            answer.trim()
+        ))));
+    }
+    let ctx = &guard_gate(ctx, &d, "answer")?;
+    let from = from_caller(&*tx, ctx, how)?;
+    let data = json!({"answer": answer.trim(), "from": from});
+    emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_ANSWERED).outcome("ok").data(data))?;
+    Ok(Ok(need_decision(tx, id)?))
+}
+
+/// "owner on the board", "agent:main in Kaze (relaying the owner)", "the council at abc1234".
+pub fn describe(f: &AnswerFrom) -> String {
+    let who = match f.via {
+        AnswerVia::Board => format!("{} on the board", f.actor),
+        AnswerVia::Terminal => format!("{} in a terminal", f.actor),
+        AnswerVia::Council => match f.head.as_deref() {
+            Some(h) => format!("the council at {}", super::gate::short(h)),
+            None => "the council".to_string(),
+        },
+        AnswerVia::Import => format!("{} (imported)", f.actor),
+        AnswerVia::Rule => "an owner rule".to_string(),
+        AnswerVia::Session => {
+            let place = f.handle.clone().or_else(|| f.session_id.as_deref().map(|s| s.chars().take(8).collect()));
+            match place {
+                Some(p) => format!("{} in {p}", f.actor),
+                None => f.actor.clone(),
+            }
+        }
+    };
+    let relayed = if f.relayed { " relaying the owner" } else { "" };
+    match f.context.as_deref() {
+        Some(c) => format!("{who}{relayed}, context {c}"),
+        None => format!("{who}{relayed}"),
+    }
+}
+
+/// Replaces the standing answer of an answered (or closed) decision, keeping the old one in the log: a decision
+/// answered by mistake (the wrong session, the wrong number) or overtaken by the owner's later word. A gate's is the
+/// owner's. An agent replaces another agent's answer, or the owner's only when relaying the owner with a context.
+pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &str, how: &How) -> Result<Decision> {
+    let d = need_decision(tx, id)?;
+    let ctx = &guard_gate(ctx, &d, "supersede")?;
+    match d.state {
+        DecisionState::Open => return Err(Error::usage(format!("{id} is open: answer it with `loom decide answer`"))),
+        DecisionState::Dropped => return Err(Error::refused(format!("{id} was dropped; ask again instead"))),
+        _ => {}
+    }
+    if answer.trim().is_empty() || reason.trim().is_empty() {
+        return Err(Error::usage("supersede needs --answer and --reason"));
+    }
+    let owners = d.answer_from.as_ref().is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal))
+        || d.answered_by.as_deref().is_some_and(|a| a == ctx.cfg.me.id);
+    if owners && !ctx.is_human() && ctx.on_behalf_of.is_none() && !(how.relayed && how.context.is_some()) {
+        return Err(Error::refused(format!(
+            "{id} carries the owner's answer; an agent replaces it only relaying the owner's later word: add \
+             --relayed --context <M-n or link where the owner said it>"
+        )));
+    }
+    let mut from = from_caller(&*tx, ctx, how)?;
+    from.replaced = d.answer.clone();
+    from.reason = Some(reason.trim().to_string());
+    let data = json!({"answer": answer.trim(), "replaced": d.answer, "reason": reason.trim(), "from": from});
+    emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_SUPERSEDED).outcome("ok").data(data))?;
+    need_decision(tx, id)
+}
+
+/// Two places that disagree about one question: an answer given after the standing one that says otherwise, or two
+/// decisions on the same item asking the same thing whose standing answers differ.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Conflict {
+    pub kind: ConflictKind,
+    pub decision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+    pub what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<String>,
+    pub standing: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing_from: Option<AnswerFrom>,
+    pub other_answer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_from: Option<AnswerFrom>,
+    pub at: crate::clock::Ts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictKind {
+    /// A later answer disagreed with the standing one (refused and recorded).
+    LaterAnswer,
+    /// The same question on the same item answered differently in two decisions.
+    SameQuestion,
+}
+
+const CONFLICT_DAYS: u64 = 30;
+
+/// The open conflicts: a recorded `decision.conflict` until the decision is superseded or dropped after it, and
+/// standing answers that disagree on the same question. Newest first.
+pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>> {
+    let since = now.minus(std::time::Duration::from_secs(CONFLICT_DAYS * 86_400));
+    let events = r.events(&EventQuery {
+        kinds: vec![ty::DECISION_CONFLICT.into(), ty::DECISION_SUPERSEDED.into(), ty::DECISION_DROPPED.into()],
+        since: Some(since),
+        ..Default::default()
+    })?;
+    let mut out = Vec::new();
+    for (i, ev) in events.iter().enumerate().filter(|(_, e)| e.kind == ty::DECISION_CONFLICT) {
+        let Some(id) = ev.decision_id.as_deref() else { continue };
+        let settled =
+            events[i + 1..].iter().any(|e| e.kind != ty::DECISION_CONFLICT && e.decision_id.as_deref() == Some(id));
+        let Some(d) = r.decision(id)?.filter(|_| !settled) else { continue };
+        let later = ev.data["answer"].as_str().unwrap_or_default();
+        if d.answer.as_deref().is_some_and(|a| same_answer_to(&d.options, a, later)) {
+            continue;
+        }
+        out.push(Conflict {
+            kind: ConflictKind::LaterAnswer,
+            decision: d.id.clone(),
+            other: None,
+            what: d.what.clone(),
+            work_id: d.work_id.clone(),
+            standing: d.answer.clone().unwrap_or_default(),
+            standing_from: d.answer_from.clone(),
+            other_answer: ev.data["answer"].as_str().unwrap_or_default().to_string(),
+            other_from: serde_json::from_value(ev.data["from"].clone()).ok(),
+            at: ev.ts,
+        });
+    }
+    let answered = r.decisions(&DecisionQuery {
+        states: vec![DecisionState::Answered, DecisionState::Done],
+        ..Default::default()
+    })?;
+    let recent: Vec<&Decision> = answered.iter().filter(|d| d.answered_at.is_some_and(|a| a >= since)).collect();
+    for (i, a) in recent.iter().enumerate() {
+        for b in &recent[i + 1..] {
+            let same_question = a.work_id == b.work_id && normalized(&a.what) == normalized(&b.what);
+            let (Some(x), Some(y)) = (a.answer.as_deref(), b.answer.as_deref()) else { continue };
+            if !same_question || same_answer_to(&a.options, x, y) {
+                continue;
+            }
+            let (first, second) = if a.answered_at <= b.answered_at { (a, b) } else { (b, a) };
+            out.push(Conflict {
+                kind: ConflictKind::SameQuestion,
+                decision: second.id.clone(),
+                other: Some(first.id.clone()),
+                what: second.what.clone(),
+                work_id: second.work_id.clone(),
+                standing: second.answer.clone().unwrap_or_default(),
+                standing_from: second.answer_from.clone(),
+                other_answer: first.answer.clone().unwrap_or_default(),
+                other_from: first.answer_from.clone(),
+                at: second.answered_at.unwrap_or(second.opened_at),
+            });
+        }
+    }
+    out.sort_by_key(|c| std::cmp::Reverse(c.at));
+    Ok(out)
+}
+
+/// A decision's answers oldest first: the first answer and each one that replaced it, with where each came from.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AnswerStep {
+    pub answer: String,
+    pub by: String,
+    pub at: crate::clock::Ts,
+    pub from: AnswerFrom,
+    pub kind: String,
+}
+
+pub fn history(r: &dyn Reader, id: &str) -> Result<Vec<AnswerStep>> {
+    let events = r.events(&EventQuery {
+        decision_id: Some(id.to_string()),
+        kinds: vec![ty::DECISION_ANSWERED.into(), ty::DECISION_SUPERSEDED.into(), ty::DECISION_CONFLICT.into()],
+        ..Default::default()
+    })?;
+    let mut out = Vec::new();
+    for ev in events {
+        let from = match serde_json::from_value::<AnswerFrom>(ev.data["from"].clone()) {
+            Ok(f) => f,
+            Err(_) => AnswerFrom {
+                via: if ev.source == Source::Ui { AnswerVia::Board } else { AnswerVia::Session },
+                actor: ev.actor_id.clone(),
+                session_id: ev.session_id.clone(),
+                handle: None,
+                relayed: false,
+                context: None,
+                head: None,
+                replaced: None,
+                reason: None,
+            },
+        };
+        let kind = match ev.kind.as_str() {
+            ty::DECISION_SUPERSEDED => "superseded",
+            ty::DECISION_CONFLICT => "conflict",
+            _ => "answered",
+        };
+        out.push(AnswerStep {
+            answer: ev.data["answer"].as_str().unwrap_or_default().to_string(),
+            by: ev.actor_id.clone(),
+            at: ev.ts,
+            from,
+            kind: kind.to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// The orchestrator's word that this gate's PR passed review at its current head (`loom decide ready`): the
+/// gate reaches the owner once that head's checks are green too.
+pub fn ready(tx: &mut dyn Tx, ctx: &Ctx, id: &str, note: Option<&str>) -> Result<Decision> {
+    let d = need_decision(tx, id)?;
+    if d.state != DecisionState::Open {
+        return Err(Error::refused(format!("{id} is already {}", d.state)));
+    }
+    let (Some(_), Some(work), Some(url)) = (d.stage, d.work_id.as_deref(), super::gate::pr_of(&d.unblocks)) else {
+        return Err(Error::refused(format!("{id} is not a gate the sync opened; it is the owner's already")));
+    };
+    let Some(head) = tx.pr(url)?.and_then(|p| p.head_sha) else {
+        return Err(Error::refused(format!("{url} has no synced head yet; run `loom sync gh --pr {url}` first")));
+    };
+    let data = json!({"via": "manual", "note": note.map(str::trim).filter(|n| !n.is_empty())});
+    super::gate::reviewed(tx, ctx, &d, url, Some(&head), true, data)?;
+    super::gate::restage(tx, ctx, work, Some(url))?;
+    need_decision(tx, id)
+}
+
+pub fn done(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
+    let d = need_decision(tx, id)?;
+    let ctx = &guard_gate(ctx, &d, "close")?;
+    if !matches!(d.state, DecisionState::Open | DecisionState::Answered) {
+        return Ok(d);
+    }
+    emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_DONE))?;
+    need_decision(tx, id)
+}
+
+pub fn drop(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>) -> Result<Decision> {
+    let d = need_decision(tx, id)?;
+    let ctx = &guard_gate(ctx, &d, "drop")?;
+    if !matches!(d.state, DecisionState::Open | DecisionState::Answered) {
+        return Ok(d);
+    }
+    emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_DROPPED).data(json!({"reason": reason})))?;
+    need_decision(tx, id)
+}
+
+pub fn get(r: &dyn Reader, id: &str) -> Result<Decision> {
+    need_decision(r, id)
+}
+
+pub fn list(r: &dyn Reader, q: &DecisionQuery) -> Result<Vec<Decision>> {
+    r.decisions(q)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// D-110, 2026-11-07: two sessions relayed the owner's one answer in their own words; the board showed a conflict.
+    #[test]
+    fn answers_that_pick_the_same_option_agree() {
+        let options = vec!["Yes, update the wording (Recommended)".to_string(), "No, leave it".to_string()];
+        let relayed = "Update wording (owner via AskUserQuestion to Hikari, 2026-11-07; also relayed via Sora M-89182)";
+        assert!(same_answer_to(&options, &options[0], relayed));
+        assert!(!same_answer_to(&options, &options[0], "No, leave it as it is"));
+        assert!(!same_answer_to(&[], "Update the copy", "Keep the copy"));
+    }
+}

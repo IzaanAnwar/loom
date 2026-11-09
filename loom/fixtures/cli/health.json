@@ -1,0 +1,10 @@
+{
+  "ok": false,
+  "checks": [
+    {"name": "memory", "value": 12.0, "limit": 15.0, "ok": false, "text": "free memory 12% (needs 15%)"},
+    {"name": "swap", "value": 3.1, "limit": 6.0, "ok": true, "text": "swap used 3.1 GB (limit 6 GB)"},
+    {"name": "disk", "value": 23.0, "limit": 10.0, "ok": true, "text": "free disk 23 GB (needs 10 GB)"},
+    {"name": "load", "value": 1.9, "limit": 20.0, "ok": true, "text": "1-min load 1.9 (limit 20)"}
+  ],
+  "why": "free memory 12% (needs 15%)"
+}

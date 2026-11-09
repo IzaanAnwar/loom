@@ -1,0 +1,2 @@
+{"db": "/Users/owner/.local/share/acme/loom.db", "config": "built-in loom.toml", "schema_version": 1,
+ "journal_mode": "wal", "integrity": "ok", "events": 1520, "problems": []}

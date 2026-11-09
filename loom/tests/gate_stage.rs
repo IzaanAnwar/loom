@@ -1,0 +1,275 @@
+//! Gates the sync opens reach the owner only once ready: green checks and a passing review on the PR's head.
+
+mod common;
+
+use common::*;
+use loom::cli::hook::text;
+use loom::domain::input::{DecisionAsk, EvidenceAdd};
+use loom::domain::model::*;
+use loom::domain::ops;
+use loom::error::ErrorCode;
+use loom::gh::node::Response;
+use loom::store::{DecisionQuery, Store};
+use serde_json::json;
+
+const PR: &str = "https://github.com/acme/acme-app/pull/560";
+
+/// These cover gate stages on their own; with the council on, a gate also waits on its checks and passes itself
+/// (tests/train.rs).
+fn quiet_council(name: &str) -> Env {
+    let mut env = Env::new(name);
+    env.cfg.council.check.clear();
+    env
+}
+
+/// One sync of the owner's open PR on `work`, changing a billing path, at `head` with checks `rollup`.
+fn sync(env: &mut Env, work: &str, head: &str, rollup: &str) {
+    env.advance(1);
+    let node = json!({
+        "repository": {"nameWithOwner": "acme/acme-app"},
+        "number": 560, "title": "feat: invoices", "url": PR, "state": "OPEN", "isDraft": false,
+        "createdAt": "2026-11-03T09:00:00Z", "mergedAt": null, "closedAt": null, "body": "",
+        "headRefName": format!("{}-invoices", work.to_lowercase()), "headRefOid": head, "baseRefName": "release",
+        "author": {"login": "owner-login", "__typename": "User"}, "mergeCommit": null, "reviewDecision": null,
+        "reviews": {"nodes": []},
+        "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": rollup, "contexts": {"nodes": []}}}}]},
+        "reviewRequests": {"nodes": []}, "closingIssuesReferences": {"nodes": []},
+        "files": {"nodes": [{"path": "src/lib/payments/invoice.ts"}]},
+        "updatedAt": env.now().to_string(), "changedFiles": 1
+    });
+    let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
+    let at = env.now();
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
+}
+
+fn gates(env: &mut Env, work: &str) -> Vec<Decision> {
+    let q = DecisionQuery { work_id: Some(work.into()), gates_only: true, ..Default::default() };
+    env.db.read(|r| r.decisions(&q)).unwrap()
+}
+
+fn gate(env: &mut Env, work: &str) -> Decision {
+    let all = gates(env, work);
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.into_iter().next().unwrap()
+}
+
+fn review(env: &mut Env, work: &str, ok: bool, revision: Option<&str>) {
+    let input = EvidenceAdd {
+        work_id: work.into(),
+        kind: EvidenceKind::Review,
+        proof_n: None,
+        revision: revision.map(str::to_string),
+        reference: Some(PR.into()),
+        body_md: "two reviewers, no findings".into(),
+        ok,
+        flags: vec![],
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
+}
+
+fn staged_whys(env: &mut Env, work: &str) -> Vec<String> {
+    let thread = env.db.read(|r| ops::thread::for_work(r, work)).unwrap();
+    thread.into_iter().filter(|e| e.kind == "gate_staged").map(|e| e.title).collect()
+}
+
+fn home(env: &mut Env) -> ops::home::Home {
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    env.db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::home::home(r, &ctx)
+        })
+        .unwrap()
+}
+
+fn status(env: &mut Env) -> Status {
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    env.db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::status::status(r, &ctx)
+        })
+        .unwrap()
+}
+
+fn open_decisions(env: &mut Env) -> Vec<Decision> {
+    let q = DecisionQuery { states: vec![DecisionState::Open, DecisionState::Answered], ..Default::default() };
+    env.db.read(|r| r.decisions(&q)).unwrap()
+}
+
+#[test]
+fn a_gate_the_sync_opens_waits_on_review_and_stays_off_the_owners_surfaces() {
+    let mut env = quiet_council("gate-stage-open");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "aaaaaaa1111", "SUCCESS");
+    let d = gate(&mut env, &w);
+    assert_eq!(d.stage, Some(GateStage::AwaitingReview));
+    assert!(d.waits_on_review());
+
+    let h = home(&mut env);
+    assert!(h.needs_me.decisions.is_empty(), "{:?}", h.needs_me.decisions);
+    assert_eq!(h.needs_me.waiting_on_review, 1);
+    let row = h.up_next.items.iter().find(|i| i.work_id == w).expect("the item is up next as waiting on review");
+    assert_eq!((row.status.as_str(), row.why.as_str()), ("review", format!("waiting on review: {}", d.id).as_str()));
+
+    let s = status(&mut env);
+    assert_eq!((s.decisions_open, s.gates_open, s.gates_waiting), (0, 0, 1));
+    assert!(s.line.contains("waiting on review 1") && !s.line.contains("needs you"), "{}", s.line);
+
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let board = env.db.read(|r| ops::work::board(r, &human().resolve(r, &cfg, now, Source::Cli)?, None)).unwrap();
+    assert!(board.needs_you.is_empty());
+    assert_eq!(board.waiting_on_review, 1);
+
+    let all = open_decisions(&mut env);
+    assert_eq!(text::owner_actionable(&all).count(), 0, "the Stop hook has nothing to make the turn list");
+    let context = text::decisions(&all);
+    assert!(context.starts_with(&format!("1 approval waiting on review ({})", d.id)), "{context}");
+    assert!(!context.contains("These items need the owner"), "{context}");
+
+    let check =
+        env.try_as(&human(), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(PR), GateFor::Merge));
+    assert!(!check.unwrap().ok, "a gate waiting on review still holds the merge");
+}
+
+#[test]
+fn review_evidence_and_green_checks_make_it_ready() {
+    let mut env = quiet_council("gate-stage-evidence");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "bbbbbbb2222", "PENDING");
+    review(&mut env, &w, true, None);
+    let d = gate(&mut env, &w);
+    assert_eq!(d.reviewed_head.as_deref(), Some("bbbbbbb2222"), "a review without a revision is for the synced head");
+    assert_eq!(d.stage, Some(GateStage::AwaitingReview), "checks are still running");
+
+    sync(&mut env, &w, "bbbbbbb2222", "SUCCESS");
+    let d = gate(&mut env, &w);
+    assert_eq!(d.stage, Some(GateStage::Ready));
+    assert_eq!(
+        staged_whys(&mut env, &w),
+        vec![format!("{}: ready for the owner: reviewed at bbbbbbb, checks green", d.id)]
+    );
+    let h = home(&mut env);
+    assert_eq!(h.needs_me.decisions.iter().map(|r| r.decision.id.clone()).collect::<Vec<_>>(), vec![d.id.clone()]);
+    assert_eq!(h.needs_me.waiting_on_review, 0);
+    let all = open_decisions(&mut env);
+    assert!(text::decisions(&all).starts_with("These items need the owner (1 open)."));
+
+    review(&mut env, &w, false, None);
+    let d = gate(&mut env, &w);
+    assert_eq!((d.stage, d.reviewed_head), (Some(GateStage::AwaitingReview), None), "a failing review takes it back");
+}
+
+#[test]
+fn review_evidence_for_the_head_before_the_gate_opens_counts() {
+    let mut env = quiet_council("gate-stage-early-evidence");
+    let w = env.work("Invoices");
+    review(&mut env, &w, true, Some("ccccccc3333"));
+    sync(&mut env, &w, "ccccccc3333", "SUCCESS");
+    assert_eq!(gate(&mut env, &w).stage, Some(GateStage::Ready));
+
+    let mut other = quiet_council("gate-stage-early-evidence-old");
+    let w = other.work("Invoices");
+    review(&mut other, &w, true, Some("0000000old"));
+    sync(&mut other, &w, "ccccccc3333", "SUCCESS");
+    assert_eq!(gate(&mut other, &w).stage, Some(GateStage::AwaitingReview), "a review of another head doesn't");
+}
+
+#[test]
+fn decide_ready_marks_one_gate_reviewed() {
+    let mut env = quiet_council("gate-stage-manual");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "ddddddd4444", "SUCCESS");
+    let d = gate(&mut env, &w);
+    let out = env.as_(&session("s1"), |tx, ctx| ops::decide::ready(tx, ctx, &d.id, Some("sol loop clean")));
+    assert_eq!(out.stage, Some(GateStage::Ready));
+    let thread = env.db.read(|r| ops::thread::for_work(r, &w)).unwrap();
+    let marked = thread.iter().find(|e| e.kind == "gate_reviewed").expect("the manual review is on the thread");
+    assert_eq!(marked.title, format!("marked {} reviewed at ddddddd", d.id));
+    assert_eq!(marked.body_md.as_deref(), Some("sol loop clean"));
+
+    let again = env.as_(&session("s1"), |tx, ctx| ops::decide::ready(tx, ctx, &d.id, None));
+    assert_eq!(again.stage, Some(GateStage::Ready), "running it twice changes nothing");
+    assert_eq!(staged_whys(&mut env, &w).len(), 1);
+
+    let manual = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Approve the copy".into(),
+        ask: "Approve".into(),
+        unblocks: "the merge".into(),
+        options: vec![],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w.clone()),
+    };
+    let m = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &manual));
+    assert_eq!(m.stage, None, "a gate an agent asks for is the owner's at once");
+    let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::ready(tx, ctx, &m.id, None));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Refused);
+}
+
+#[test]
+fn decide_ready_waits_for_green_checks() {
+    let mut env = quiet_council("gate-stage-manual-red");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "eeeeeee5555", "FAILURE");
+    let d = gate(&mut env, &w);
+    let out = env.as_(&session("s1"), |tx, ctx| ops::decide::ready(tx, ctx, &d.id, None));
+    assert_eq!(out.stage, Some(GateStage::AwaitingReview));
+    sync(&mut env, &w, "eeeeeee5555", "SUCCESS");
+    assert_eq!(gate(&mut env, &w).stage, Some(GateStage::Ready));
+}
+
+#[test]
+fn new_commits_reset_a_ready_gate() {
+    let mut env = quiet_council("gate-stage-reset");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "fffffff6666", "SUCCESS");
+    review(&mut env, &w, true, None);
+    let d = gate(&mut env, &w);
+    assert_eq!(d.stage, Some(GateStage::Ready));
+
+    sync(&mut env, &w, "9999999aaaa", "PENDING");
+    let d = gate(&mut env, &w);
+    assert_eq!(d.stage, Some(GateStage::AwaitingReview));
+    let whys = staged_whys(&mut env, &w);
+    assert_eq!(
+        whys.last().unwrap(),
+        &format!(
+            "{}: back to waiting on review: new commits on acme-app#560 (9999999) since the review at \
+             fffffff; checks pending on 9999999",
+            d.id
+        )
+    );
+    assert_eq!(home(&mut env).needs_me.waiting_on_review, 1);
+
+    sync(&mut env, &w, "9999999aaaa", "SUCCESS");
+    assert_eq!(gate(&mut env, &w).stage, Some(GateStage::AwaitingReview), "green checks alone don't do it");
+    review(&mut env, &w, true, None);
+    assert_eq!(gate(&mut env, &w).stage, Some(GateStage::Ready));
+}
+
+#[test]
+fn the_owner_can_answer_a_gate_still_waiting_on_review() {
+    let mut env = quiet_council("gate-stage-early-answer");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "PENDING");
+    let d = gate(&mut env, &w);
+    let answered = env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Approve"));
+    assert_eq!((answered.state, answered.answered_by.as_deref()), (DecisionState::Answered, Some("owner")));
+    let check =
+        env.try_as(&human(), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(PR), GateFor::Merge));
+    assert!(check.unwrap().ok, "the owner's answer passes it");
+    assert_eq!(home(&mut env).needs_me.waiting_on_review, 0);
+}
+
+#[test]
+fn rebuild_replays_the_stages() {
+    let mut env = quiet_council("gate-stage-rebuild");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "abcdef01234", "SUCCESS");
+    review(&mut env, &w, true, None);
+    let before = gate(&mut env, &w);
+    let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!(report.changed, 0, "{report:?}");
+    assert_eq!(gate(&mut env, &w), before);
+}

@@ -1,0 +1,230 @@
+//! WI-4: releases.
+
+use std::path::PathBuf;
+
+use clap::Subcommand;
+
+use crate::cli::app::{App, Out};
+use crate::domain::model::Source;
+use crate::error::{Error, Result};
+use crate::gh::release::{self, Shipped};
+
+#[derive(Debug, Subcommand)]
+pub enum ReleaseCmd {
+    /// Record a prod release; the shipped work comes from `git log <prev>..<tag>` in local clones.
+    Record {
+        /// key=tag, e.g. cm=rel-v0.1.18 (repeatable). The previous tag is the newest lower one recorded as
+        /// released for the key, else the highest lower version with the same prefix; key=prev..tag names it.
+        /// A tag is recorded once: re-recording a release's tags adds the work it missed.
+        #[arg(long = "tag", required = true)]
+        tags: Vec<String>,
+    },
+    /// The recorded releases, newest first: tags, when, verified or not, the items shipped.
+    List {
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Fold a duplicate release into the one that holds all its tags; its work joins that release.
+    Merge {
+        id: String,
+        #[arg(long)]
+        into: String,
+    },
+    /// Per service: the tag in prod and the PRs merged into release, patch-release and main since. No GitHub
+    /// call: it reads the last `sync gh` and the recorded releases.
+    Status,
+    /// Record an install of a repo with no QA environment (loom itself: `make -C loom install` runs it): every
+    /// merged PR whose merge commit the installed revision contains is in prod, so its items are done.
+    Installed {
+        /// The `[gh.repos]` key or repo name; default the `rules.loom_repo` setting (loom's own repo).
+        #[arg(long)]
+        repo: Option<String>,
+        /// The revision installed.
+        #[arg(long, default_value = "HEAD")]
+        rev: String,
+        /// The checkout it was built from (default: the repo's clone under `[gh] clones`).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// The steps that roll a service back to the tag its last release replaced (or every service of a release):
+    /// from `[rollback]`, stored when the release was recorded. loom never runs them.
+    Rollback {
+        /// A `[gh.repos]` key or repo name, or a release id (REL-n).
+        target: String,
+    },
+    /// Record the post-release checks (markdown) against a release.
+    Verify {
+        id: String,
+        #[arg(short = 'f', long)]
+        file: PathBuf,
+    },
+}
+
+pub fn run(app: &mut App, cmd: ReleaseCmd) -> Result<Out> {
+    match cmd {
+        ReleaseCmd::Record { tags } => {
+            let mut shipped = Vec::new();
+            let mut ranges = Vec::new();
+            let recorded = app.read(|r, _| r.releases())?;
+            for arg in &tags {
+                let t = release::parse_tag_arg(&app.cfg.gh, arg)?;
+                if shipped.iter().any(|s: &Shipped| s.key == t.key) {
+                    return Err(Error::usage(format!("{} is tagged twice", t.key)));
+                }
+                let released: Vec<&str> =
+                    recorded.iter().filter_map(|r| r.tags.get(&t.key)).map(String::as_str).collect();
+                let (prev, range) = release::read_range(&app.cfg.gh.clone_dir(&t.repo)?, &t, &released)?;
+                shipped.push(Shipped {
+                    key: t.key,
+                    repo: t.repo,
+                    tag: t.tag,
+                    prev,
+                    commits: range.commits,
+                    prs: range.prs.clone(),
+                    work_ids: Vec::new(),
+                });
+                ranges.push(range);
+            }
+            let rec = app.write(Source::Cli, |tx, ctx| release::record(tx, ctx, shipped, &ranges))?;
+            let mut text = format!(
+                "{} {}: {}",
+                rec.release.id,
+                match (rec.existing, rec.added.is_empty()) {
+                    (false, _) => "recorded".to_string(),
+                    (true, true) => "was already recorded".to_string(),
+                    (true, false) => format!("was already recorded; added {}", rec.added.join(", ")),
+                },
+                if rec.release.work_ids.is_empty() {
+                    "no linked work".to_string()
+                } else {
+                    rec.release.work_ids.join(", ")
+                }
+            );
+            for s in &rec.shipped {
+                let back = match rec.release.rollback.get(&s.key) {
+                    Some(r) => format!("rollback {} step{}", r.steps.len(), if r.steps.len() == 1 { "" } else { "s" }),
+                    None => format!("no rollback steps: add [rollback] {} to loom.toml", s.key),
+                };
+                text.push_str(&format!(
+                    "\n  {} {}..{}: {} commits, {} PRs; {back}",
+                    s.key,
+                    s.prev,
+                    s.tag,
+                    s.commits,
+                    s.prs.len()
+                ));
+            }
+            if !rec.release.rollback.is_empty() {
+                text.push_str(&format!("\n`loom release rollback {}` prints the steps.", rec.release.id));
+            }
+            Out::new(&rec, text)
+        }
+        ReleaseCmd::List { limit } => {
+            let mut all = app.read(|r, _| r.releases())?;
+            all.sort_by_key(|r| std::cmp::Reverse(r.recorded_at));
+            all.truncate(limit);
+            let text: Vec<String> = all
+                .iter()
+                .map(|r| {
+                    let tags: Vec<String> = r.tags.iter().map(|(k, t)| format!("{k}={t}")).collect();
+                    let verified = if r.verified_at.is_some() { "verified" } else { "NOT VERIFIED" };
+                    format!("{} {} {} {verified}: {}", r.id, r.recorded_at, tags.join(" "), r.work_ids.join(", "))
+                })
+                .collect();
+            let text = if text.is_empty() { "No release recorded.".to_string() } else { text.join("\n") };
+            Out::new(&all, text)
+        }
+        ReleaseCmd::Merge { id, into } => {
+            let rel = app.write(Source::Cli, |tx, ctx| release::merge(tx, ctx, &id, &into))?;
+            Out::new(&rel, format!("{id} merged into {}: {}", rel.id, rel.work_ids.join(", ")))
+        }
+        ReleaseCmd::Status => {
+            let gh = app.cfg.gh.clone();
+            let rows = app.read(|r, _| release::status(r, &gh))?;
+            let text = rows.iter().map(status_line).collect::<Vec<_>>().join("\n");
+            Out::new(&rows, text)
+        }
+        ReleaseCmd::Installed { repo, rev, dir } => {
+            let repo = match repo {
+                Some(r) => r,
+                None => app
+                    .read(|r, ctx| crate::domain::ops::settings::get(r, ctx.cfg, "rules.loom_repo"))?
+                    .trim()
+                    .to_string(),
+            };
+            if repo.is_empty() {
+                return Err(Error::usage(
+                    "which repo is loom's? `--repo <key>`, or `loom setting set rules.loom_repo <key>`",
+                ));
+            }
+            let (_, name) = app
+                .cfg
+                .gh
+                .resolve(&repo)
+                .ok_or_else(|| Error::usage(format!("{repo} is not a [gh.repos] key or repo")))?;
+            let dir = match dir {
+                Some(d) => d,
+                None => app.cfg.gh.clone_dir(&name)?,
+            };
+            let full = format!("{}/{name}", app.cfg.gh.owner);
+            let sha = release::rev_parse(&dir, &rev)?;
+            let candidates = app.read(|r, _| release::not_installed(r, &full))?;
+            let contained: Vec<_> =
+                candidates.into_iter().filter(|p| release::contains(&dir, &sha, p.merge_sha.as_deref())).collect();
+            let rec = app.write(Source::Cli, |tx, ctx| release::installed(tx, ctx, &full, &sha, &contained))?;
+            let text = if rec.work_ids.is_empty() {
+                format!("{name}@{}: nothing new installed", &sha[..sha.len().min(10)])
+            } else {
+                format!("{name}@{}: installed {}", &sha[..sha.len().min(10)], rec.work_ids.join(", "))
+            };
+            Out::new(&rec, text)
+        }
+        ReleaseCmd::Rollback { target } => {
+            let found = app.read(|r, ctx| release::rollback_for(r, ctx.cfg, &target))?;
+            let text = rollback_text(&found);
+            Out::new(&found, text)
+        }
+        ReleaseCmd::Verify { id, file } => {
+            let body = std::fs::read_to_string(&file)
+                .map_err(|e| Error::usage(format!("cannot read {}: {e}", file.display())))?;
+            let rel = app.write(Source::Cli, |tx, ctx| release::verify(tx, ctx, &id, &body))?;
+            Out::new(&rel, format!("{} verified", rel.id))
+        }
+    }
+}
+
+/// `app  rel-v0.3.16 (REL-2, not verified)  release: #640 #641  patch-release: #650`
+fn status_line(s: &release::ServiceStatus) -> String {
+    let prod = match (&s.tag, &s.release_id, &s.installed) {
+        (Some(tag), Some(id), _) => match s.verified_at {
+            Some(_) => format!("{tag} ({id}, verified)"),
+            None => format!("{tag} ({id}, NOT VERIFIED: fill templates/release.md, `loom release verify {id} -f F`)"),
+        },
+        (_, _, Some(i)) => format!("installed {} at {}", &i.sha[..i.sha.len().min(10)], i.at),
+        _ => "no release recorded".to_string(),
+    };
+    let merged: Vec<String> = s
+        .merged_since
+        .iter()
+        .map(|(base, prs)| {
+            let nums: Vec<String> = prs.iter().map(|p| format!("#{}", p.number)).collect();
+            format!("{base}: {}", nums.join(" "))
+        })
+        .collect();
+    let merged = if merged.is_empty() { "nothing merged since".to_string() } else { merged.join("  ") };
+    format!("{:<12} {prod}  {merged}", s.key)
+}
+
+fn rollback_text(found: &release::RollbackFound) -> String {
+    let mut out = Vec::new();
+    for (key, r) in &found.services {
+        let tag = found.release.tags.get(key).map(String::as_str).unwrap_or("?");
+        out.push(format!("{key}: {tag} back to {} ({}), {} steps:", r.prev, found.release.id, r.steps.len()));
+        out.extend(r.steps.iter().enumerate().map(|(i, s)| format!("  {}. {s}", i + 1)));
+    }
+    for key in &found.missing {
+        out.push(format!("{key}: no steps were recorded; add [rollback] {key} to loom.toml for the next release"));
+    }
+    out.push("loom only shows these: a person runs them, with the owner's go for prod.".to_string());
+    out.join("\n")
+}

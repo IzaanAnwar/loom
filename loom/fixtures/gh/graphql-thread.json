@@ -1,0 +1,127 @@
+{
+  "data": {
+    "repo": {
+      "i31": {
+        "id": "I_kwDOissue31",
+        "url": "https://github.com/acme/acme-app/issues/31",
+        "body": "Owners miss certificate expiries. Send an email 14 days before, then 3 days before.",
+        "createdAt": "2026-11-01T09:00:00Z",
+        "updatedAt": "2026-11-03T08:10:00Z",
+        "author": { "login": "cy-gh" },
+        "comments": {
+          "nodes": [
+            {
+              "id": "IC_kwDOc1",
+              "url": "https://github.com/acme/acme-app/issues/31#issuecomment-1",
+              "body": "The 3-day reminder should go to the billing contact too.",
+              "createdAt": "2026-11-01T11:00:00Z",
+              "updatedAt": "2026-11-01T11:00:00Z",
+              "author": { "login": "cy-gh" }
+            },
+            {
+              "id": "IC_kwDOc2",
+              "url": "https://github.com/acme/acme-app/issues/31#issuecomment-2",
+              "body": "Agreed. Tracking it in loom as CER-1.",
+              "createdAt": "2026-11-01T12:30:00Z",
+              "updatedAt": "2026-11-01T12:30:00Z",
+              "author": { "login": "owner-login" }
+            }
+          ]
+        }
+      },
+      "p412": {
+        "id": "PR_kwDOpr412",
+        "url": "https://github.com/acme/acme-app/pull/412",
+        "body": "Work: CER-1\n\nAdds the 14-day expiry window and the reminder job.",
+        "createdAt": "2026-11-02T10:00:00Z",
+        "updatedAt": "2026-11-03T09:40:00Z",
+        "author": { "login": "owner-login" },
+        "comments": {
+          "nodes": [
+            {
+              "id": "IC_kwDOpc1",
+              "url": "https://github.com/acme/acme-app/pull/412#issuecomment-3",
+              "body": "QA deploy is green; screenshots of the email are attached.",
+              "createdAt": "2026-11-03T09:40:00Z",
+              "updatedAt": "2026-11-03T09:40:00Z",
+              "author": { "login": "owner-login" }
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "id": "PRR_kwDOr1",
+              "url": "https://github.com/acme/acme-app/pull/412#pullrequestreview-1",
+              "body": "The window is off by one day at midnight UTC.",
+              "state": "CHANGES_REQUESTED",
+              "submittedAt": "2026-11-02T15:00:00Z",
+              "createdAt": "2026-11-02T14:55:00Z",
+              "updatedAt": "2026-11-02T15:00:00Z",
+              "author": { "login": "cy-gh" },
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOrc1",
+                    "url": "https://github.com/acme/acme-app/pull/412#discussion_r1",
+                    "body": "This should be `<=`, or an expiry at 00:00 is missed.",
+                    "path": "src/alerts/window.rs",
+                    "line": 42,
+                    "originalLine": 40,
+                    "createdAt": "2026-11-02T14:58:00Z",
+                    "updatedAt": "2026-11-02T14:58:00Z",
+                    "author": { "login": "cy-gh" }
+                  },
+                  {
+                    "id": "PRRC_kwDOrc2",
+                    "url": "https://github.com/acme/acme-app/pull/412#discussion_r2",
+                    "body": "A test for the boundary, please.",
+                    "path": "src/alerts/window_test.rs",
+                    "line": null,
+                    "originalLine": 12,
+                    "createdAt": "2026-11-02T14:59:00Z",
+                    "updatedAt": "2026-11-02T14:59:00Z",
+                    "author": { "login": "cy-gh" }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PRR_kwDOr2",
+              "url": "https://github.com/acme/acme-app/pull/412#pullrequestreview-2",
+              "body": "Looks right now.",
+              "state": "APPROVED",
+              "submittedAt": "2026-11-03T09:00:00Z",
+              "createdAt": "2026-11-03T09:00:00Z",
+              "updatedAt": "2026-11-03T09:00:00Z",
+              "author": { "login": "cy-gh" },
+              "comments": { "nodes": [] }
+            }
+          ]
+        },
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "oid": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+                "url": "https://github.com/acme/acme-app/commit/a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+                "messageHeadline": "feat(alerts): 14-day expiry window (CER-1)",
+                "committedDate": "2026-11-02T09:50:00Z",
+                "author": { "name": "loom builder", "user": { "login": "owner-login" } }
+              }
+            },
+            {
+              "commit": {
+                "oid": "b2c3d4e5f60718293a4b5c6d7e8f901234567890",
+                "url": "https://github.com/acme/acme-app/commit/b2c3d4e5f60718293a4b5c6d7e8f901234567890",
+                "messageHeadline": "fix(alerts): include midnight in the window (CER-1)",
+                "committedDate": "2026-11-02T17:20:00Z",
+                "author": { "name": "loom builder", "user": null }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

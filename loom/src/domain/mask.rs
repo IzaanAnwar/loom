@@ -1,0 +1,508 @@
+//! The one secret masker for anything loom stores from a command line: `tool.bash` subjects, lock
+//! commands and `data.command`. Hooks call `mask_command` too, so every surface masks the same way.
+
+pub const MASK: &str = "***";
+const SECRET_WORDS: [&str; 7] = ["token", "password", "passwd", "secret", "key", "auth", "credential"];
+const TOKEN_PREFIXES: [&str; 12] = [
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "sk_live_",
+    "sk_test_",
+    "rk_live_",
+    "xoxb-",
+    "xoxp-",
+    "glpat-",
+];
+
+/// `NAME=***` for every environment assignment; the value of a secret-named flag, property or header;
+/// a password glued to `-p` after a mysql-family program in the same command (so also under timeout,
+/// docker exec, kubectl exec, xargs and the like); known token prefixes; URL credentials; and the word after
+/// `Bearer`. Words follow shell quoting, so a quoted value with spaces is masked whole.
+pub fn mask_command(cmd: &str) -> String {
+    mask(cmd, false)
+}
+
+#[derive(PartialEq)]
+enum Pending {
+    None,
+    /// The next word (after an auth scheme such as Basic) is a secret.
+    Word,
+    /// The rest of this quoted header is a secret.
+    Rest,
+    /// The rest was masked; drop what follows.
+    Masked,
+}
+
+fn mask(cmd: &str, nested: bool) -> String {
+    let mut out = String::with_capacity(cmd.len());
+    let mut pending = Pending::None;
+    let mut after_mysql = false;
+    for piece in split_words(cmd) {
+        let w = match piece {
+            Piece::Space(_) if pending == Pending::Masked => continue,
+            Piece::Space(s) => {
+                out.push_str(s);
+                continue;
+            }
+            Piece::Word(w) => w,
+        };
+        match pending {
+            Pending::Masked => continue,
+            Pending::Word | Pending::Rest if is_auth_scheme(w) => out.push_str(w),
+            Pending::Word => {
+                out.push_str(MASK);
+                pending = Pending::None;
+            }
+            Pending::Rest => {
+                out.push_str(MASK);
+                pending = Pending::Masked;
+            }
+            Pending::None => {
+                let glued_scheme = w.split_once(':').is_some_and(|(n, v)| is_auth_scheme(v) && is_secret_header(n));
+                if glued_scheme || is_secret_header(w.strip_suffix(':').unwrap_or("")) {
+                    out.push_str(w);
+                    pending = if nested { Pending::Rest } else { Pending::Word };
+                    continue;
+                }
+                let (masked, next) = if after_mysql && w.starts_with("-p") && w.len() > 2 {
+                    (format!("-p{MASK}{}", trailing_punct(w)), false)
+                } else {
+                    mask_word(w)
+                };
+                if next {
+                    pending = Pending::Word;
+                }
+                out.push_str(&masked);
+                after_mysql |= MYSQL_FAMILY.contains(&w.rsplit('/').next().unwrap_or(w));
+            }
+        }
+        if matches!(w, "|" | "||" | "&&" | "&") || w.ends_with(';') {
+            after_mysql = false;
+        }
+    }
+    out
+}
+
+const MYSQL_FAMILY: [&str; 9] = [
+    "mysql",
+    "mysqldump",
+    "mysqladmin",
+    "mysqlimport",
+    "mysqlshow",
+    "mysqlcheck",
+    "mariadb",
+    "mariadb-dump",
+    "mariadb-admin",
+];
+
+fn is_auth_scheme(w: &str) -> bool {
+    ["bearer", "basic", "token", "digest"].iter().any(|s| w.eq_ignore_ascii_case(s))
+}
+
+/// `X-Api-Key`, `Authorization`, `Cookie`: a header name whose value is a secret.
+fn is_secret_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && (is_secret_name(name) || lower.contains("cookie") || lower.contains("session"))
+}
+
+fn trailing_punct(w: &str) -> &str {
+    &w[w.trim_end_matches([';', '&', '|', ')']).len()..]
+}
+
+enum Piece<'a> {
+    Space(&'a str),
+    Word(&'a str),
+}
+
+/// Splits on whitespace outside quotes; a backslash escapes the next character except inside single quotes.
+fn split_words(cmd: &str) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
+    let (mut start, mut quote, mut escaped, mut in_word) = (0, None, false, false);
+    for (i, c) in cmd.char_indices() {
+        let space = c.is_whitespace() && quote.is_none() && !escaped;
+        if space == in_word {
+            if i > start {
+                pieces.push(if in_word { Piece::Word(&cmd[start..i]) } else { Piece::Space(&cmd[start..i]) });
+            }
+            start = i;
+            in_word = !space;
+        }
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            quote = Some(c);
+        }
+    }
+    if cmd.len() > start {
+        pieces.push(if in_word { Piece::Word(&cmd[start..]) } else { Piece::Space(&cmd[start..]) });
+    }
+    pieces
+}
+
+/// The masked word, and whether the next word is a secret value.
+fn mask_word(word: &str) -> (String, bool) {
+    if let Some(q) = word.chars().next().filter(|c| matches!(c, '\'' | '"'))
+        && word.len() >= 2
+        && word.ends_with(q)
+    {
+        return (format!("{q}{}{q}", mask(&word[1..word.len() - 1], true)), false);
+    }
+    if word.eq_ignore_ascii_case("bearer") || is_secret_flag(word) {
+        return (word.to_string(), true);
+    }
+    if let Some((key, value)) = word.split_once('=')
+        && !value.is_empty()
+        && (is_env_name(key) || is_secret_name(key))
+    {
+        return (format!("{key}={MASK}{}", trailing_punct(value)), false);
+    }
+    if let Some((name, value)) = word.split_once(':')
+        && !value.is_empty()
+        && !value.starts_with("//")
+        && is_secret_header(name)
+    {
+        return (format!("{name}:{MASK}{}", trailing_punct(value)), false);
+    }
+    (mask_tokens(&mask_url_credentials(word)), false)
+}
+
+fn is_env_name(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_secret_name(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    SECRET_WORDS.iter().any(|w| k.contains(w))
+}
+
+fn is_secret_flag(word: &str) -> bool {
+    word.starts_with('-') && !word.contains('=') && is_secret_name(word)
+}
+
+fn mask_url_credentials(word: &str) -> String {
+    match (word.find("://"), word.find('@')) {
+        (Some(scheme), Some(at)) if at > scheme + 3 && word[scheme + 3..at].contains(':') => {
+            format!("{}{MASK}{}", &word[..scheme + 3], &word[at..])
+        }
+        _ => word.to_string(),
+    }
+}
+
+fn mask_tokens(word: &str) -> String {
+    let mut out = word.to_string();
+    for prefix in TOKEN_PREFIXES {
+        while let Some(at) = out.find(prefix).filter(|&at| !out[at + prefix.len()..].starts_with(MASK)) {
+            let start = at + prefix.len();
+            let len = out[start..]
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                .unwrap_or(out.len() - start);
+            if len == 0 {
+                break;
+            }
+            out.replace_range(start..start + len, MASK);
+        }
+    }
+    if let Some(at) = out.find("AKIA") {
+        let id = &out[at + 4..];
+        if id.len() >= 16 && id[..16].chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+            out.replace_range(at + 4..at + 20, MASK);
+        }
+    }
+    out
+}
+
+/// Words that name a secret in prose. Narrower than `SECRET_WORDS`: "author" and "primary key" are not secrets.
+const PROSE_SECRET_WORDS: [&str; 9] =
+    ["password", "passwd", "passphrase", "secret", "token", "apikey", "api_key", "api-key", "credential"];
+
+/// What makes `text` look like it carries a credential, if anything: a known token format, a private key, URL
+/// credentials, a JWT, or a secret-named key followed by a value that looks generated (`password: Hunter22`).
+/// Prose about secrets ("the token is in the Keychain") passes.
+pub fn credential_in(text: &str) -> Option<&'static str> {
+    if text.contains("PRIVATE KEY-----") {
+        return Some("a private key");
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for (i, raw) in words.iter().enumerate() {
+        let w = raw.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')'));
+        if TOKEN_PREFIXES.iter().any(|p| w.find(p).is_some_and(|at| token_run(&w[at + p.len()..]) >= 10))
+            || w.find("AKIA").is_some_and(|at| {
+                let id = &w[at + 4..];
+                id.len() >= 16 && id[..16].chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            })
+        {
+            return Some("an access token");
+        }
+        if mask_url_credentials(w) != w {
+            return Some("a password in a URL");
+        }
+        if w.starts_with("eyJ") && w.matches('.').count() == 2 && w.len() >= 40 {
+            return Some("a JWT");
+        }
+        if raw.eq_ignore_ascii_case("bearer") && words.get(i + 1).is_some_and(|v| generated(v)) {
+            return Some("a bearer token");
+        }
+        let lower = w.to_ascii_lowercase();
+        let value = if let Some((key, value)) = w.split_once(['=', ':']) {
+            prose_secret(key)
+                .then_some(value)
+                .filter(|v| !v.is_empty())
+                .or_else(|| (prose_secret(key) && value.is_empty()).then(|| words.get(i + 1).copied()).flatten())
+        } else if prose_secret(&lower) {
+            match words.get(i + 1) {
+                Some(&"is" | &"was" | &"=") => words.get(i + 2).copied(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let key = w.split_once(['=', ':']).map(|(k, _)| k).unwrap_or(w);
+        let short = SHORT_SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str());
+        // `PASS: <path>` is a test verdict; a short key needs a password-looking value and not upper case.
+        let looks = |v: &str| if short { key != key.to_ascii_uppercase() && pair_secret(v) } else { generated(v) };
+        if value.is_some_and(looks) {
+            return Some("a secret-named value");
+        }
+    }
+    text.lines().find_map(credential_pair).or_else(|| stacked_login(text))
+}
+
+const PAIR_ARROWS: [&str; 3] = ["->", "→", "/"];
+const PAIR_WORDS: [&str; 6] = ["login", "creds", "credentials", "user", "username", "admin"];
+
+/// A login pasted as a pair: `<name> -> <value>`, `<name> / <value>`, or a login word followed later on the
+/// line by a value. The value must look like a password (`pair_secret`), so `main -> release` passes.
+fn credential_pair(line: &str) -> Option<&'static str> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 && PAIR_ARROWS.contains(w) && words.get(i + 1).is_some_and(|v| pair_secret(v)) {
+            return Some("a login and password");
+        }
+    }
+    let login = words.iter().position(|w| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
+        PAIR_WORDS.contains(&w.as_str())
+    })?;
+    words[login + 1..].iter().any(|v| pair_secret(v)).then_some("a login and password")
+}
+
+/// `text` with each line that carries a credential replaced by `[withheld: looks like …]`: what `credential_in`
+/// flags on the line itself, and a password stacked under its login (`stacked_login`).
+pub fn withhold_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::with_capacity(lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        let stacked = || {
+            let t = line.trim();
+            !t.is_empty() && !t.contains(char::is_whitespace) && pair_secret(t) && {
+                let above = lines[..i].iter().rev().filter(|l| !l.trim().is_empty()).take(3).copied();
+                let window: Vec<&str> = above.collect::<Vec<_>>().into_iter().rev().chain([*line]).collect();
+                stacked_login(&window.join("\n")).is_some()
+            }
+        };
+        match credential_in(line) {
+            Some(what) => out.push(format!("[withheld: looks like {what}]")),
+            None if stacked() => out.push("[withheld: looks like a login and password]".to_string()),
+            None => out.push(line.to_string()),
+        }
+    }
+    out.join("\n")
+}
+
+/// A password alone on its line under a login: one of the 3 lines above is a single word (the user name) or
+/// names a login or a secret.
+fn stacked_login(text: &str) -> Option<&'static str> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines.iter().enumerate().find_map(|(i, line)| {
+        let alone = !line.contains(char::is_whitespace) && pair_secret(line);
+        let under_login = lines[i.saturating_sub(3)..i].iter().any(|above| {
+            !above.contains(char::is_whitespace)
+                || above.split_whitespace().any(|w| {
+                    let w = w.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
+                    PAIR_WORDS.contains(&w.as_str()) || prose_secret(&w)
+                })
+        });
+        (alone && under_login).then_some("a login and password")
+    })
+}
+
+/// A price such as `$12.36` or `US$9`.
+fn price(v: &str) -> bool {
+    v.split_once('$').is_some_and(|(cur, amount)| {
+        cur.len() <= 3
+            && cur.chars().all(|c| c.is_ascii_uppercase())
+            && amount.starts_with(|c: char| c.is_ascii_digit())
+            && amount.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+    })
+}
+
+/// `generated` plus one of `!@#$%^&*` inside it; not Markdown emphasis, an email, a path, a shell expansion,
+/// a price or a `repo#123` ref.
+fn pair_secret(v: &str) -> bool {
+    let v = v.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | ':' | '.' | '(' | ')' | '*' | '_'));
+    if !generated(v) || v.contains('/') || v.contains("${") || v.contains("$(") || price(v) {
+        return false;
+    }
+    if v.split_once('@').is_some_and(|(user, host)| !user.is_empty() && host.contains('.')) {
+        return false;
+    }
+    if v.split_once('#').is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+        return false;
+    }
+    let inner: Vec<char> = v.chars().collect();
+    inner[1..inner.len() - 1].iter().any(|c| "!@#$%^&*".contains(*c))
+}
+
+/// Short names a password goes by, matched whole (`pass` inside "bypass" or "passed" is not one).
+const SHORT_SECRET_KEYS: [&str; 4] = ["pass", "pwd", "pw", "pin"];
+
+fn prose_secret(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    !k.is_empty() && (PROSE_SECRET_WORDS.iter().any(|w| k.contains(w)) || SHORT_SECRET_KEYS.contains(&k.as_str()))
+}
+
+fn token_run(s: &str) -> usize {
+    s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(s.len())
+}
+
+/// A value that looks generated rather than a word: 8+ characters, no placeholder, letters mixed with digits,
+/// symbols or capitals inside it.
+fn generated(v: &str) -> bool {
+    let v = v.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '.' | '(' | ')'));
+    if v.chars().count() < 8 || v.starts_with(['$', '<', '*', '{', '[']) || v.contains("***") {
+        return false;
+    }
+    let letters = v.chars().any(|c| c.is_alphabetic());
+    let digits = v.chars().any(|c| c.is_ascii_digit());
+    let symbols = v.chars().any(|c| !c.is_alphanumeric());
+    let inner_caps = v.chars().skip(1).any(|c| c.is_uppercase());
+    letters && (digits || symbols || inner_caps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{credential_in, mask_command, withhold_lines};
+
+    #[test]
+    fn masks() {
+        let cases = [
+            ("FOO_TOKEN=abc make e2e", "FOO_TOKEN=*** make e2e"),
+            ("export A=1 B=2; cargo test", "export A=*** B=***; cargo test"),
+            ("mvn -Ddb.password=hunter2 -Dskip=true test", "mvn -Ddb.password=*** -Dskip=true test"),
+            ("gh auth login --with-token ghp_abc123XYZ", "gh auth login --with-token ***"),
+            ("git push https://x-access-token:ghs_abc@github.com/o/r", "git push https://***@github.com/o/r"),
+            ("echo ghp_abc123XYZ", "echo ghp_***"),
+            ("tool --api-key s3cr3t --verbose", "tool --api-key *** --verbose"),
+            ("curl -H 'Authorization: Bearer abc.def' x", "curl -H 'Authorization: Bearer ***' x"),
+            ("git clone https://me:pw@github.com/o/r", "git clone https://***@github.com/o/r"),
+            ("echo AKIAABCDEFGHIJKLMNOP done", "echo AKIA*** done"),
+            ("stripe --api-key=sk_live_123 charges", "stripe --api-key=*** charges"),
+            ("ls -la /tmp", "ls -la /tmp"),
+            ("git commit -m 'a=b and c'", "git commit -m 'a=*** and c'"),
+            ("export DB_PASSWORD='p a s s'; psql", "export DB_PASSWORD=***; psql"),
+            (r#"TOKEN="a \"b\" c" make"#, "TOKEN=*** make"),
+            ("tool --password \"x y\" --verbose", "tool --password *** --verbose"),
+            ("a  b\tc", "a  b\tc"),
+            ("curl -H \"X-Api-Key: abc\" x", "curl -H \"X-Api-Key: ***\" x"),
+            ("curl -H 'Authorization: Basic dXNlcjpw' x", "curl -H 'Authorization: Basic ***' x"),
+            ("curl -H \"Cookie: sid=abc; theme=dark\" x", "curl -H \"Cookie: ***\" x"),
+            ("curl -H X-Api-Key:abc x", "curl -H X-Api-Key:*** x"),
+            ("curl -H \"Authorization:Bearer zzz999\" x", "curl -H \"Authorization:Bearer ***\" x"),
+            ("curl -H Authorization:Bearer zzz999 x", "curl -H Authorization:Bearer *** x"),
+            ("curl https://example.test/a:b", "curl https://example.test/a:b"),
+            ("mysql -uroot -psecret db", "mysql -uroot -p*** db"),
+            ("mysqldump -p'se cret' db", "mysqldump -p*** db"),
+            ("env MYSQL_PWD=x mysql -pfoo", "env MYSQL_PWD=*** mysql -p***"),
+            ("cd x && mysql -ps; mkdir -p d", "cd x && mysql -p***; mkdir -p d"),
+            ("timeout 5 mysql -phunter2 db", "timeout 5 mysql -p*** db"),
+            ("docker exec -it db mysql -uroot -phunter2", "docker exec -it db mysql -uroot -p***"),
+            ("kubectl exec pod -- mysql -p'x y'", "kubectl exec pod -- mysql -p***"),
+            ("xargs -n1 mysqldump -phunter2", "xargs -n1 mysqldump -p***"),
+            ("caffeinate -i stdbuf -oL /usr/bin/mysql -phunter2", "caffeinate -i stdbuf -oL /usr/bin/mysql -p***"),
+            ("mkdir -p dir && mvn -pl domains && ssh -p 22 h", "mkdir -p dir && mvn -pl domains && ssh -p 22 h"),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(mask_command(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn credentials_in_messages() {
+        for text in [
+            "the password: Hunter22!",
+            "use token=ab12CD34ef56 for it",
+            "password is s3cr3t-value",
+            "here: ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "AKIAABCDEFGHIJKLMNOP works",
+            "psql postgres://app:pa55word@db/app",
+            "Authorization: Bearer abc123DEF456ghi",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "API_KEY=\"sk-proj-Zx81\"",
+            "qa-admin@example.test -> Fake9!pass",
+            "super admin: owner@example.test / Fake9!pass",
+            "login for QA owner@example.test Fake9#pass",
+            "creds are below\nqa-user → Fake9!pass",
+            "user -> Fake%Value7",
+            "the QA super admin is\n\n  qa_owner\n  Fakepass@12345\n",
+            "password for staging:\nFake9!pass",
+            "user = qa_owner\npass = Fakeco@12345",
+            "pwd: Fake9#Pass",
+        ] {
+            assert!(credential_in(text).is_some(), "{text}");
+        }
+        for text in [
+            "the password reset flow is broken",
+            "the token is in the Keychain; ask the owner",
+            "author: CyOtherLogin",
+            "Primary key: work_id",
+            "rotate the secret after the release",
+            "password: <ask the owner>",
+            "token=$GH_TOKEN in the env",
+            "tokens: 12.4M this week",
+            "send me the final heads for cer-137-loom-room",
+            "main -> release -> rel",
+            "CER-158 -> merged",
+            "admin merged acme-engineering#52 today",
+            "user code@example.com asked for it",
+            "admin -> /Users/owner/Work/acme/briefs",
+            "cd loom && make install -> done",
+            "the user said Thanks2!",
+            "login page / sign-up page",
+            "**Owns / touches:** the app's renew flow",
+            "* all sessions for the user are **revoked**.",
+            "the creds come from 'U=${DB_URL#jdbc:}; psql",
+            "admin price is\nUS$12.36",
+            "deploy\nmain\nrelease",
+            "bypass = Allowed1 for the hook",
+            "tests passed: 12/12",
+            "pin = 4",
+            "PASS: /Users/x/reports/cer-1.md",
+            "PASS: cer-158-search all green",
+        ] {
+            assert_eq!(credential_in(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn withholds_lines() {
+        let text = "the QA super admin is\n\n  qa_owner\n  Fakepass@12345\nthen log in\nuser -> Fake9!pass";
+        assert_eq!(
+            withhold_lines(text),
+            "the QA super admin is\n\n  qa_owner\n[withheld: looks like a login and password]\nthen log in\n\
+             [withheld: looks like a login and password]"
+        );
+        assert_eq!(withhold_lines("plain\ntext"), "plain\ntext");
+    }
+}

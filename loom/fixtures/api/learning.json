@@ -1,0 +1,329 @@
+{
+    "areas": [
+        {
+            "area": "ui",
+            "caught": 0,
+            "escaped": 2,
+            "flakes": 0,
+            "leaks": 0,
+            "line": "acme-app/ui: 2 escaped, 0 caught in 30 days",
+            "open_classes": [],
+            "repo": "acme-app"
+        },
+        {
+            "area": "-",
+            "caught": 2,
+            "escaped": 1,
+            "flakes": 1,
+            "leaks": 1,
+            "line": "acme-domains: 1 escaped, 2 caught in 30 days; open classes MC-2; 1 leaked; 1 open flaky test(s) in the repo",
+            "open_classes": [
+                "MC-2"
+            ],
+            "repo": "acme-domains"
+        }
+    ],
+    "classes": [
+        {
+            "caught": 2,
+            "count": 3,
+            "created_at": "2026-11-07T09:00:00.000Z",
+            "created_by": "owner",
+            "enforced_at": "2026-11-07T09:00:00.000Z",
+            "enforcement_ref": "loom/src/domain/ops/reserve.rs",
+            "escaped": 1,
+            "id": "MC-2",
+            "kind": "code_defect",
+            "last_seen": "2026-11-07T09:00:00.000Z",
+            "leaks": [
+                "MK-14"
+            ],
+            "level": "test",
+            "min_level": "lint",
+            "prevented": 0,
+            "proven_by": null,
+            "repo": "acme-domains",
+            "rule": null,
+            "scope": null,
+            "status": "open",
+            "title": "migration number reused across open PRs",
+            "updated_at": "2026-11-07T09:00:00.000Z",
+            "work_id": null
+        },
+        {
+            "caught": 0,
+            "count": 2,
+            "created_at": "2026-11-07T09:00:00.000Z",
+            "created_by": "owner",
+            "enforced_at": "2026-11-07T09:00:00.000Z",
+            "enforcement_ref": "acme/acme-app#640",
+            "escaped": 2,
+            "id": "MC-1",
+            "kind": "code_defect",
+            "last_seen": "2026-11-07T09:00:00.000Z",
+            "leaks": [],
+            "level": "lint",
+            "min_level": "none",
+            "prevented": 0,
+            "proven_by": "MK-1",
+            "repo": "acme-app",
+            "rule": null,
+            "scope": null,
+            "status": "enforced",
+            "title": "a missing import that only the prod build catches",
+            "updated_at": "2026-11-07T09:00:00.000Z",
+            "work_id": "CER-2"
+        },
+        {
+            "caught": 0,
+            "count": 0,
+            "created_at": "2026-11-07T09:00:00.000Z",
+            "created_by": "owner",
+            "enforced_at": null,
+            "enforcement_ref": null,
+            "escaped": 0,
+            "id": "MC-3",
+            "kind": "tool_error",
+            "last_seen": "2026-11-07T09:00:00.000Z",
+            "leaks": [],
+            "level": "none",
+            "min_level": "none",
+            "prevented": 9,
+            "proven_by": null,
+            "repo": "acme-engineering",
+            "rule": "guard:loom_guard: Write to loom only through …",
+            "scope": null,
+            "status": "open",
+            "title": "no supported way to back up loom's database",
+            "updated_at": "2026-11-07T09:00:00.000Z",
+            "work_id": null
+        }
+    ],
+    "flakes": [
+        {
+            "created_at": "2026-11-07T09:00:00.000Z",
+            "fix_ref": null,
+            "hits": [
+                {
+                    "at": "2026-11-07T09:00:00.000Z",
+                    "provenance": "human",
+                    "recorded_by": "owner",
+                    "run_ref": "https://github.com/acme/acme-domains/actions/runs/42309440416",
+                    "sha": "8f3a06b43fc387c86680ed52dd8610f9c6c21efe"
+                }
+            ],
+            "id": "FL-1",
+            "quarantine_ref": null,
+            "repo": "acme-domains",
+            "status": "open",
+            "test": "internal/claim TestARowClaimedByACrashedWorkerIsClaimedAgainAfterTheLease",
+            "work_id": null
+        },
+        {
+            "created_at": "2026-11-07T09:00:00.000Z",
+            "fix_ref": null,
+            "hits": [
+                {
+                    "at": "2026-11-07T09:00:00.000Z",
+                    "provenance": "human",
+                    "recorded_by": "owner",
+                    "run_ref": "https://github.com/acme/acme-domains/actions/runs/42309440416",
+                    "sha": "8f3a06b43fc387c86680ed52dd8610f9c6c21efe"
+                }
+            ],
+            "id": "FL-3",
+            "quarantine_ref": "acme/acme-app#526",
+            "repo": "acme-app",
+            "status": "quarantined",
+            "test": "e2e certificate-priority.spec.ts:43",
+            "work_id": null
+        },
+        {
+            "created_at": "2026-11-05T12:00:00.000Z",
+            "fix_ref": "acme/acme-app#509",
+            "hits": [
+                {
+                    "at": "2026-11-04T18:00:00.000Z",
+                    "provenance": "observed",
+                    "recorded_by": "service:gh",
+                    "run_ref": "https://github.com/acme/acme-app/actions/runs/41781332434",
+                    "sha": "6a3d5d409c2063de8d958d69c1083933b73a73a9"
+                }
+            ],
+            "id": "FL-2",
+            "quarantine_ref": null,
+            "repo": "acme-app",
+            "status": "fixed",
+            "test": "Playwright E2E",
+            "work_id": "CER-175"
+        }
+    ],
+    "guards": [
+        {
+            "class_id": "MC-3",
+            "example": "MK-112",
+            "hits": 9,
+            "key": "loom_guard: Write to loom only through …",
+            "last_at": "2026-11-07T04:12:00.000Z",
+            "missing_lever": true,
+            "recent": 9,
+            "signal": "loom_guard"
+        }
+    ],
+    "layers": [
+        {
+            "caught": [
+                0,
+                2
+            ],
+            "id": "pre_pr",
+            "leaks": [],
+            "missing": false,
+            "name": "pre-PR",
+            "total": 2
+        },
+        {
+            "caught": [
+                0,
+                1
+            ],
+            "id": "ai_review",
+            "leaks": [],
+            "missing": false,
+            "name": "AI review",
+            "total": 1
+        },
+        {
+            "caught": [
+                0,
+                0
+            ],
+            "id": "security",
+            "leaks": [],
+            "missing": true,
+            "name": "security review",
+            "total": 0
+        },
+        {
+            "caught": [
+                0,
+                1
+            ],
+            "id": "ci",
+            "leaks": [
+                "MK-130"
+            ],
+            "missing": false,
+            "name": "CI",
+            "total": 1
+        },
+        {
+            "caught": [
+                0,
+                0
+            ],
+            "id": "council",
+            "leaks": [],
+            "missing": true,
+            "name": "council",
+            "total": 0
+        },
+        {
+            "caught": [
+                0,
+                3
+            ],
+            "id": "qa",
+            "leaks": [],
+            "missing": false,
+            "name": "QA",
+            "total": 3
+        },
+        {
+            "caught": [
+                0,
+                1
+            ],
+            "id": "release",
+            "leaks": [],
+            "missing": false,
+            "name": "release",
+            "total": 1
+        },
+        {
+            "caught": [
+                0,
+                0
+            ],
+            "id": "prod",
+            "leaks": [],
+            "missing": true,
+            "name": "prod",
+            "total": 0
+        },
+        {
+            "caught": [
+                0,
+                2
+            ],
+            "id": "unplaced",
+            "leaks": [],
+            "missing": false,
+            "name": "no layer",
+            "total": 2
+        }
+    ],
+    "reviews": {
+        "by_outcome": [
+            {
+                "key": "fixed",
+                "n": 1
+            },
+            {
+                "key": "open",
+                "n": 1
+            }
+        ],
+        "by_reviewer": [
+            {
+                "blockers": 4,
+                "false_blocker_rate": 0.25,
+                "reviewer": "claude-opus-5-5",
+                "unproven": 1
+            }
+        ],
+        "by_severity": [
+            {
+                "key": "blocker",
+                "n": 1
+            },
+            {
+                "key": "nit",
+                "n": 1
+            }
+        ],
+        "downgraded": 1,
+        "escaped_with_pr": 3,
+        "findings": 2,
+        "missed": [
+            {
+                "head": "c943b5f307d456dfefa46bc0723a70836e71a7a7",
+                "mistake_id": "MK-59",
+                "pr_url": "https://github.com/acme/acme-domains/pull/828",
+                "review": "01M6PQ2W0J3P1T5A6SS1T0V9QH"
+            }
+        ]
+    },
+    "weeks": [
+        {
+            "caught": 0,
+            "escaped": 0,
+            "start": "2026-10-26T00:00:00.000Z"
+        },
+        {
+            "caught": 4,
+            "escaped": 6,
+            "start": "2026-11-02T00:00:00.000Z"
+        }
+    ]
+}

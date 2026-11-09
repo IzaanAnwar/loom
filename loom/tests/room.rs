@@ -1,0 +1,432 @@
+mod common;
+
+use common::*;
+use loom::cli::app::Caller;
+use loom::domain::model::*;
+use loom::domain::ops::msg::{HandoffDetail, Kind, Member, Post};
+use loom::domain::ops::{self, msg, room};
+use loom::store::{Reader, Store};
+
+fn read<T>(env: &mut Env, f: impl FnOnce(&dyn Reader, &ops::Ctx) -> loom::error::Result<T>) -> T {
+    let (now, cfg) = (env.now(), env.cfg.clone());
+    env.db.read(|r| f(r, &human().resolve(r, &cfg, now, Source::Cli)?)).unwrap()
+}
+
+fn two_sessions(name: &str) -> Env {
+    let mut env = Env::new(name);
+    env.start_session("s1");
+    env.start_session("s2");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-12"));
+    env.as_(&session("s2"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-a0"));
+    env
+}
+
+fn ask(env: &mut Env, from: &Caller, to: &str, text: &str) -> String {
+    let p = Post { kind: Kind::Request, to: Some(to.into()), text: text.into(), ..Default::default() };
+    env.as_(from, |tx, ctx| msg::post(tx, ctx, &p)).id
+}
+
+#[test]
+fn a_reply_answers_its_request_and_reaches_the_asker() {
+    let mut env = two_sessions("room-reply");
+    let id = ask(&mut env, &session("s1"), "acme-a0", "send me the final heads");
+    let unread = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
+    assert_eq!(unread[0].kind, Kind::Request);
+    assert!(msg::line(&unread[0]).contains(&format!("loom room reply --to {id}")), "{}", msg::line(&unread[0]));
+
+    let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
+    let s1 = who.members.iter().find(|m| m.handle == "acme-12").unwrap();
+    assert!(s1.waiting_on.iter().any(|w| w.starts_with(&format!("reply to {id}"))), "{:?}", s1.waiting_on);
+    let s2 = who.members.iter().find(|m| m.handle == "acme-a0").unwrap();
+    assert_eq!(s2.owes.len(), 1);
+
+    let reply = Post {
+        kind: Kind::Reply,
+        reply_to: Some(id.clone()),
+        text: "app 3f2a1c, cm 9e0b7d".into(),
+        ..Default::default()
+    };
+    let sent = env.as_(&session("s2"), |tx, ctx| msg::post(tx, ctx, &reply));
+    assert_eq!(sent.recipients, vec!["s1".to_string()], "a reply goes to whoever asked");
+    let got = env.as_(&session("s1"), |tx, ctx| room::take_reply(tx, ctx, &id)).unwrap();
+    assert_eq!(got.text, "app 3f2a1c, cm 9e0b7d");
+    assert_eq!(got.reply_to.as_deref(), Some(id.as_str()));
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false)).is_empty(), "the waiter saw it");
+    let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
+    assert!(who.members.iter().all(|m| m.waiting_on.is_empty() && m.owes.is_empty()));
+
+    let view = read(&mut env, |r, _| room::show(r, &id));
+    assert_eq!(view.replies.len(), 1);
+    assert_eq!(view.receipts.len(), 1);
+    assert!(view.receipts[0].seen_at.is_none(), "s2 hasn't been shown it yet");
+}
+
+#[test]
+fn a_subagent_is_addressable_and_its_mail_falls_back_to_its_session() {
+    let mut env = two_sessions("room-agent");
+    let w = env.work("room");
+    let run = env.subagent("s2", "ag-77aa88bb", &w);
+    let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
+    let handle = &who.members.iter().find(|m| m.agent_id.as_deref() == Some("ag-77aa88bb")).unwrap().handle;
+    assert_eq!(handle, "acme-a0/builder-1");
+    let by_name = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, "acme-a0/builder-1", "by its name"));
+    assert_eq!(by_name.recipients, vec!["s2/ag-77aa88bb".to_string()]);
+
+    let id = ask(&mut env, &session("s1"), "acme-a0/builder", "which test fails?");
+    let sub = Member { session: "s2".into(), agent: Some("ag-77aa88bb".into()) };
+    assert_eq!(read(&mut env, |r, ctx| msg::list_for(r, ctx.now, &sub, false)).len(), 2, "by name and by type");
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false)).is_empty(), "not the main agent's");
+
+    // The subagent answers the other session directly, and speaks to its parent.
+    let reply = Post { kind: Kind::Reply, reply_to: Some(id.clone()), text: "room::ack".into(), ..Default::default() };
+    let sent = env.as_(&agent("s2", "ag-77aa88bb"), |tx, ctx| msg::post(tx, ctx, &reply));
+    assert_eq!(sent.recipients, vec!["s1".to_string()]);
+    let up = env.as_(&agent("s2", "ag-77aa88bb"), |tx, ctx| msg::send(tx, ctx, "parent", "halfway"));
+    assert_eq!(up.recipients, vec!["s2".to_string()], "a subagent reaches its own session");
+    let from = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false));
+    assert_eq!(from[0].from_name.as_deref(), Some("acme-a0/builder-1"));
+
+    // A message that reached the subagent after it finished is its session's.
+    let late = ask(&mut env, &session("s1"), "acme-a0/builder", "and now?");
+    env.as_(&session("s2"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    let main = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
+    assert!(main.iter().any(|m| m.id == late), "{main:?}");
+
+    // A finished subagent is still addressable: it reads the message when resumed, and the sender is told so.
+    let sent = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, "acme-a0/builder", "hello?"));
+    assert_eq!(sent.recipients, vec!["s2/ag-77aa88bb".to_string()]);
+    let note = sent.note.unwrap();
+    assert!(note.contains("isn't running") && note.contains("ag-77aa88bb"), "{note}");
+    assert_eq!(
+        read(&mut env, |r, ctx| msg::list_for(r, ctx.now, &sub, false)).iter().filter(|m| m.id == sent.id).count(),
+        1
+    );
+}
+
+#[test]
+fn a_reply_to_ones_own_idle_subagent_waits_for_it_and_says_how_to_wake_it() {
+    let mut env = two_sessions("room-idle-agent");
+    let w = env.work("room");
+    let run = env.subagent("s1", "ag-11bb22cc", &w);
+    let asked = ask(&mut env, &agent("s1", "ag-11bb22cc"), "parent", "which branch?");
+    env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    let reply = Post { kind: Kind::Reply, reply_to: Some(asked), text: "cer-1-x".into(), ..Default::default() };
+    let sent = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &reply));
+    assert_eq!(sent.recipients, vec!["s1/ag-11bb22cc".to_string()], "not lost: it waits for the subagent");
+    assert!(sent.note.as_deref().unwrap().contains("SendMessage"), "{:?}", sent.note);
+    let main = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false));
+    assert!(main.iter().all(|m| m.id != sent.id), "the parent doesn't read its own reply back: {main:?}");
+    let sub = Member { session: "s1".into(), agent: Some("ag-11bb22cc".into()) };
+    let waiting = read(&mut env, |r, ctx| msg::list_for(r, ctx.now, &sub, false));
+    assert!(waiting.iter().any(|m| m.id == sent.id), "the resumed subagent reads it after a tool call");
+}
+
+#[test]
+fn a_subagent_without_to_reaches_its_parent_and_is_told_when_it_goes_elsewhere() {
+    let mut env = two_sessions("room-parent");
+    let w = env.work("room");
+    env.subagent("s2", "ag-55dd66ee", &w);
+    let me = agent("s2", "ag-55dd66ee");
+    let up = env.as_(&me, |tx, ctx| msg::post(tx, ctx, &Post { text: "round 2 pushed".into(), ..Default::default() }));
+    assert_eq!(up.recipients, vec!["s2".to_string()]);
+    assert_eq!(up.to, "acme-a0", "labelled by name, not id");
+    assert!(up.note.is_none());
+    let by_name = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "acme-a0", "same parent by name"));
+    assert!(by_name.note.is_none());
+    let away = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "acme-12", "builder update"));
+    assert_eq!(away.recipients, vec!["s1".to_string()], "still delivered");
+    assert!(away.note.as_deref().unwrap().contains("past your parent session \"acme-a0\""), "{:?}", away.note);
+    let err = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| {
+            msg::post(tx, ctx, &Post { text: "hi".into(), ..Default::default() })
+        })
+        .unwrap_err();
+    assert!(err.message.contains("--to all"), "a main agent is told how to address: {}", err.message);
+}
+
+#[test]
+fn read_shows_what_the_hooks_already_put_in_context() {
+    let mut env = two_sessions("room-recent");
+    let id = ask(&mut env, &session("s1"), "acme-a0", "status?");
+    env.as_(&session("s2"), |tx, ctx| msg::ack(tx, ctx, "s2", &[]));
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false)).is_empty(), "marked read by the hook");
+    let seen = read(&mut env, |r, ctx| msg::recently_seen(r, ctx.now, &Member::main("s2")));
+    assert_eq!(seen.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec![id.as_str()]);
+    env.advance(31);
+    assert!(read(&mut env, |r, ctx| msg::recently_seen(r, ctx.now, &Member::main("s2"))).is_empty());
+}
+
+#[test]
+fn search_finds_messages_pins_and_artefacts_and_pins_refuse_secrets() {
+    let mut env = two_sessions("room-search");
+    let w = env.work("search");
+    let p = Post {
+        to: Some("acme-a0".into()),
+        text: "The QA deploy of cm is GREEN now".into(),
+        work: Some(w.clone()),
+        ..Default::default()
+    };
+    let sent = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &p));
+    env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, "acme-a0", "unrelated"));
+    let rule = env.as_(&session("s1"), |tx, ctx| {
+        ops::pin::add(tx, ctx, ops::pin::PinKind::Rule, "No prod deploy without QA green", None)
+    });
+    let on = env.as_(&session("s1"), |tx, ctx| {
+        ops::pin::add(tx, ctx, ops::pin::PinKind::Credentials, "QA DB login: 1Password vault Eng, item qa-db", Some(&w))
+    });
+    let found = read(&mut env, |r, _| room::search(r, "qa", None, 50));
+    assert_eq!(found.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec![sent.id.as_str()]);
+    assert_eq!(found.pins.len(), 2);
+    assert_eq!(read(&mut env, |r, _| room::search(r, "green", Some(&w), 50)).messages.len(), 1);
+    assert!(read(&mut env, |r, _| room::search(r, "unrelated", Some(&w), 50)).messages.is_empty());
+
+    let item = read(&mut env, |r, _| ops::pin::list(r, Some(&w), false));
+    assert_eq!(item.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec![on.id.as_str()]);
+    env.as_(&session("s1"), |tx, ctx| ops::pin::remove(tx, ctx, &rule.id, None));
+    assert_eq!(read(&mut env, |r, _| ops::pin::list(r, None, true)).len(), 1, "unpinned");
+    let err = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| {
+            ops::pin::add(tx, ctx, ops::pin::PinKind::Credentials, "QA db password: Pa55w0rd!x", None)
+        })
+        .unwrap_err();
+    assert_eq!(err.exit, 3, "a location, never the value");
+
+    let threads = read(&mut env, |r, ctx| room::threads(r, ctx.now.minus(std::time::Duration::from_secs(3600))));
+    assert_eq!((threads.len(), threads[0].messages), (1, 1));
+    let digest = read(&mut env, |r, ctx| room::digest(r, ctx.now, ctx.now.minus(std::time::Duration::from_secs(3600))));
+    assert_eq!((digest.messages, digest.pins.len()), (2, 1));
+}
+
+#[test]
+fn a_supervisor_takes_the_owners_questions_while_the_owner_is_away() {
+    let mut env = two_sessions("room-supervisor");
+    let away = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge?"));
+    assert!(away.for_owner && away.recipients.is_empty(), "no supervisor: only the owner's inbox: {away:?}");
+    env.as_(&session("s1"), |tx, ctx| room::set_supervisor(tx, ctx, "acme-12", None, Some("owner asked")));
+    let to_owner = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge?"));
+    assert_eq!((to_owner.recipients, to_owner.for_owner), (vec!["s1".to_string()], true));
+    let ask = loom::domain::input::DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "Ship the cm fix first?".into(),
+        ask: "yes or no".into(),
+        unblocks: "CER-9".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: None,
+    };
+    let d = env.as_(&session("s2"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    let inbox = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false));
+    let routed = inbox.iter().find(|m| m.text.starts_with(&d.id)).expect("the supervisor got the question");
+    assert_eq!(routed.kind, Kind::Request);
+    assert_eq!(routed.from_session.as_deref(), Some("s2"), "its reply reaches the asker");
+    let own = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false)).iter().all(|m| !m.text.starts_with(&own.id)));
+    assert!(read(&mut env, |r, ctx| room::who(r, ctx, false)).supervisor.is_some());
+    env.as_(&session("s1"), |tx, ctx| room::clear_supervisor(tx, ctx));
+    assert!(read(&mut env, |r, ctx| room::supervisor(r, ctx.now)).is_none());
+}
+
+#[test]
+fn an_accepted_handoff_moves_every_claim_once() {
+    let mut env = two_sessions("room-handoff");
+    env.start_session("s3");
+    let w = env.work("handed over");
+    for (kind, target) in [
+        (ClaimKind::Work, w.as_str()),
+        (ClaimKind::Branch, "cer-1-room"),
+        (ClaimKind::Pr, "https://github.com/a/b/pull/9"),
+    ] {
+        env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, kind, target, ClaimHow::Auto, None));
+    }
+    env.as_(&session("s3"), |tx, ctx| {
+        ops::claim::claim(tx, ctx, ClaimKind::Branch, "cer-1-other", ClaimHow::Auto, None)
+    });
+    let detail = HandoffDetail {
+        branches: vec!["cer-1-room".into(), "cer-1-other".into(), "main".into()],
+        prs: vec!["https://github.com/a/b/pull/9".into()],
+        ledger: Some("/tmp/ledger.md".into()),
+    };
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("acme-a0".into()),
+        text: "yours from here".into(),
+        work: Some(w.clone()),
+        detail: Some(serde_json::to_value(detail).unwrap()),
+        ..Default::default()
+    };
+    let id = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &p)).id;
+
+    let err = env.try_as(&session("s3"), Source::Cli, |tx, ctx| room::ack(tx, ctx, &id, None)).unwrap_err();
+    assert_eq!(err.exit, 3, "only a recipient accepts");
+    let acked = env.as_(&session("s2"), |tx, ctx| room::ack(tx, ctx, &id, None));
+    let t = acked.transfer.unwrap();
+    assert_eq!(t.moved.len(), 3, "{t:?}");
+    assert_eq!(t.kept.len(), 1, "a third live session's claim stays");
+    assert_eq!(acked.sent.recipients, vec!["s1".to_string()]);
+    for (kind, target) in [
+        (ClaimKind::Work, w.as_str()),
+        (ClaimKind::Branch, "cer-1-room"),
+        (ClaimKind::Pr, "https://github.com/a/b/pull/9"),
+    ] {
+        let owner = read(&mut env, |r, ctx| ops::claim::owner(r, ctx.now, kind, target)).unwrap();
+        assert_eq!(owner.claim.session_id, "s2", "{target}");
+    }
+    let again = env.try_as(&session("s2"), Source::Cli, |tx, ctx| room::ack(tx, ctx, &id, None)).unwrap_err();
+    assert_eq!(again.exit, 3);
+    assert!(again.message.contains("already accepted"), "{}", again.message);
+    let thread = read(&mut env, |r, _| room::thread(r, &w));
+    assert_eq!(thread.iter().map(|m| m.kind).collect::<Vec<_>>(), vec![Kind::Handoff, Kind::Ack]);
+}
+
+#[test]
+fn credentials_are_refused_and_the_owner_is_asked_to_paste_them() {
+    let mut env = two_sessions("room-secret");
+    let err = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| msg::send(tx, ctx, "acme-a0", "QA db password: Pa55w0rd!x"))
+        .unwrap_err();
+    assert_eq!(err.exit, 3);
+    assert!(err.message.contains("loom room secret"), "{}", err.message);
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false)).is_empty(), "nothing was sent");
+
+    let (d, sent) = env.as_(&session("s1"), |tx, ctx| {
+        room::secret(tx, ctx, "acme-a0", "the QA DB password", Some("the QA migration check"), None)
+    });
+    assert_eq!(d.kind, DecisionKind::Command);
+    assert!(d.what.contains("acme-a0"), "{}", d.what);
+    assert_eq!(sent.recipients, vec!["s2".to_string()]);
+    let bad = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+        room::secret(tx, ctx, "acme-a0", "token=ab12CD34ef56", None, None)
+    });
+    assert_eq!(bad.unwrap_err().exit, 2, "the name of a secret, never its value");
+}
+
+#[test]
+fn presence_shows_busy_idle_and_quiet_members() {
+    let mut env = two_sessions("room-presence");
+    env.as_(&session("s1"), |tx, ctx| room::set_presence(tx, "s1", "busy", ctx.now));
+    env.as_(&session("s2"), |tx, ctx| room::set_presence(tx, "s2", "idle", ctx.now));
+    let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
+    let status = |h: &str| who.members.iter().find(|m| m.handle == h).unwrap().status.clone();
+    assert_eq!(status("acme-12"), "busy");
+    assert_eq!(status("acme-a0"), "idle");
+    env.advance(24 * 60);
+    let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
+    assert!(who.members.iter().all(|m| m.status == "quiet"), "{:?}", who.members);
+}
+
+/// Persona audit 2026-11-07: `room who` kept eight owed messages from a sub-agent that had finished long before.
+#[test]
+fn a_question_from_a_subagent_that_is_gone_is_owed_to_nobody() {
+    let mut env = two_sessions("room-gone-asker");
+    let w = env.work("room");
+    let run = env.subagent("s2", "ag-11bb22cc", &w);
+    ask(&mut env, &agent("s2", "ag-11bb22cc"), "acme-12", "which head?");
+    let owes = |env: &mut Env| {
+        let who = read(env, |r, ctx| room::who(r, ctx, false));
+        who.members.iter().find(|m| m.handle == "acme-12").unwrap().owes.len()
+    };
+    assert_eq!(owes(&mut env), 1);
+    env.as_(&session("s2"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    assert_eq!(owes(&mut env), 0, "nobody waits on the answer any more");
+}
+
+fn say(env: &mut Env, from: &Caller, p: Post) -> String {
+    env.as_(from, |tx, ctx| msg::post(tx, ctx, &p)).id
+}
+
+#[test]
+fn channels_count_the_owners_unread_per_item_repo_and_owner_and_esc_marks_them_read() {
+    use loom::domain::ops::channel;
+    let mut env = two_sessions("room-channels");
+    let w = env.work("Slack-grade room");
+    let about =
+        |text: &str| Post { to: Some("all".into()), text: text.into(), work: Some(w.clone()), ..Default::default() };
+    let first = say(&mut env, &session("s1"), about("screens are in"));
+    say(
+        &mut env,
+        &session("s2"),
+        Post { kind: Kind::Reply, reply_to: Some(first.clone()), text: "looks good".into(), ..Default::default() },
+    );
+    say(
+        &mut env,
+        &session("s2"),
+        Post { to: Some("owner".into()), text: "the QA login expired".into(), ..Default::default() },
+    );
+    say(&mut env, &human(), about("merge when green"));
+
+    let list = read(&mut env, |r, ctx| channel::channels(r, ctx));
+    let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids[..2], ["all", "owner"], "{ids:?}");
+    let get = |id: &str| list.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id} in {ids:?}")).clone();
+    assert_eq!((get("all").messages, get("all").unread), (3, 3), "the reply is unread, the owner's own word isn't");
+    assert_eq!((get(&w).messages, get(&w).unread), (2, 2), "the reply counts in its root's channel");
+    assert_eq!(get(&w).label, "Slack-grade room");
+    assert_eq!(get("repo:acme-app").messages, 2);
+    assert_eq!((get("owner").messages, get("owner").unread), (1, 1));
+
+    env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, &w, None));
+    let list = read(&mut env, |r, ctx| channel::channels(r, ctx));
+    assert_eq!(list.iter().find(|c| c.id == w).unwrap().unread, 0);
+    assert_eq!(list.iter().find(|c| c.id == "all").unwrap().unread, 3, "reading one channel leaves the others");
+    env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, "all", None));
+    assert!(read(&mut env, |r, ctx| channel::channels(r, ctx)).iter().all(|c| c.unread == 0), "Esc on All reads all");
+    env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, "all", Some(1)));
+    assert!(
+        read(&mut env, |r, ctx| channel::channels(r, ctx)).iter().all(|c| c.unread == 0),
+        "a cursor never moves back"
+    );
+}
+
+#[test]
+fn a_stream_pages_top_level_messages_with_reply_counts_open_requests_and_ref_cards() {
+    use loom::domain::ops::{channel, settings};
+    let mut env = two_sessions("room-stream");
+    let w = env.work("Paged stream");
+    env.as_(&human(), |tx, ctx| settings::set(tx, ctx, "room.page", Some("3"), None));
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        ids.push(say(
+            &mut env,
+            &session("s1"),
+            Post {
+                to: Some("all".into()),
+                text: format!("note {i} on {w}"),
+                work: Some(w.clone()),
+                ..Default::default()
+            },
+        ));
+    }
+    let asked = ask(&mut env, &session("s2"), "acme-12", "which head did QA take?");
+    say(
+        &mut env,
+        &session("s2"),
+        Post { kind: Kind::Reply, reply_to: Some(ids[4].clone()), text: "seen".into(), ..Default::default() },
+    );
+    say(
+        &mut env,
+        &session("s1"),
+        Post { kind: Kind::Reply, reply_to: Some(ids[4].clone()), text: "thanks".into(), ..Default::default() },
+    );
+
+    let page = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", None));
+    let got: Vec<&str> = page.posts.iter().map(|p| p.message.id.as_str()).collect();
+    assert_eq!(got, [ids[3].as_str(), ids[4].as_str(), asked.as_str()], "newest page, oldest first, no replies inline");
+    assert_eq!(page.posts[1].replies, 2);
+    assert_eq!(page.posts[1].repliers, ["acme-a0", "acme-12"]);
+    assert!(page.posts[2].open);
+    assert_eq!(page.waiting.iter().map(|p| p.message.id.as_str()).collect::<Vec<_>>(), [asked.as_str()]);
+    let card = &page.refs[&w];
+    assert_eq!((card.kind, card.title.as_str()), ("work", "Paged stream"));
+
+    let older = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", page.before));
+    assert_eq!(
+        older.posts.iter().map(|p| p.message.id.as_str()).collect::<Vec<_>>(),
+        [ids[0].as_str(), ids[1].as_str(), ids[2].as_str()]
+    );
+    let last = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", older.before));
+    assert!(last.posts.is_empty() && last.before.is_none(), "{:?}", last.before);
+
+    let item = read(&mut env, |r, ctx| channel::stream(r, ctx, &w, None));
+    assert!(item.posts.iter().all(|p| p.message.work.as_deref() == Some(w.as_str())));
+    assert!(item.waiting.is_empty(), "the request isn't about the item");
+}

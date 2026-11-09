@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "capacity",
+    "exit": 4,
+    "message": "builders 3/3: finish a run first, or pass --queue",
+    "details": {"limit": "builders", "load": 3, "max": 3}
+  }
+}

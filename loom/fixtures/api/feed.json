@@ -1,0 +1,115 @@
+{
+  "at": "2026-11-07T10:00:00.000Z",
+  "filters": {
+    "people": [
+      {
+        "id": "owner",
+        "name": "Owner"
+      },
+      {
+        "id": "ana",
+        "name": "Ana"
+      }
+    ],
+    "repos": [
+      "app",
+      "cm",
+      "engineering"
+    ],
+    "sessions": [
+      {
+        "id": "s-kaze",
+        "name": "Kaze"
+      }
+    ]
+  },
+  "next": "2026-11-07T09:31:00.000Z|push:770",
+  "rows": [
+    {
+      "at": "2026-11-07T09:58:00.000Z",
+      "branch": "cer-12-invoices",
+      "id": "pr:https://github.com/acme/acme-app/pull/9504:merged",
+      "kind": "pr",
+      "outcome": null,
+      "person": "owner",
+      "pr": {
+        "number": 9504,
+        "state": "merged",
+        "title": "CER-12: invoices",
+        "url": "https://github.com/acme/acme-app/pull/9504"
+      },
+      "repo": "app",
+      "run_id": "R1",
+      "session_id": "s-kaze",
+      "text": "app #9504 merged into release → QA deploy ✓ → E2E run ✓: CER-12: invoices",
+      "upd_seq": 811,
+      "url": "https://github.com/acme/acme-app/pull/9504",
+      "verb": "merged",
+      "who": "Kaze/builder-2",
+      "works": [
+        {
+          "id": "CER-12",
+          "stage": "planned",
+          "state": "in_review",
+          "title": "Invoices list"
+        }
+      ]
+    },
+    {
+      "at": "2026-11-07T09:40:00.000Z",
+      "branch": "cer-12-invoices",
+      "id": "ci:https://github.com/acme/acme-app/pull/9504:c3c3c3c:success",
+      "kind": "ci",
+      "outcome": "ok",
+      "person": "owner",
+      "pr": {
+        "number": 9504,
+        "state": "merged",
+        "title": "CER-12: invoices",
+        "url": "https://github.com/acme/acme-app/pull/9504"
+      },
+      "repo": "app",
+      "run_id": null,
+      "session_id": null,
+      "text": "CI passed on app #9504 at c3c3c3c: 23/23 checks · E2E 17/17",
+      "upd_seq": 790,
+      "url": "https://github.com/acme/acme-app/pull/9504/checks",
+      "verb": "passed",
+      "who": "Owner",
+      "works": [
+        {
+          "id": "CER-12",
+          "stage": "planned",
+          "state": "in_review",
+          "title": "Invoices list"
+        }
+      ]
+    },
+    {
+      "at": "2026-11-07T09:31:00.000Z",
+      "branch": "cer-12-invoices",
+      "id": "push:770",
+      "kind": "push",
+      "outcome": "ok",
+      "person": "owner",
+      "pr": null,
+      "repo": "app",
+      "run_id": "R1",
+      "session_id": "s-kaze",
+      "text": "Kaze/builder-2 pushed 3 commits to cer-12-invoices",
+      "upd_seq": 788,
+      "url": "/runs/R1",
+      "verb": "pushed",
+      "who": "Kaze/builder-2",
+      "works": [
+        {
+          "id": "CER-12",
+          "stage": "planned",
+          "state": "in_review",
+          "title": "Invoices list"
+        }
+      ]
+    }
+  ],
+  "seq": 812
+}

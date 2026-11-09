@@ -1,0 +1,8 @@
+{
+  "name": "loom",
+  "version": "0.17.0",
+  "description": "Work and run tracking for coding agents: planning, execution, review and evidence skills, with hooks that record sessions, runs and owner decisions in loom",
+  "author": {
+    "name": "loom"
+  }
+}

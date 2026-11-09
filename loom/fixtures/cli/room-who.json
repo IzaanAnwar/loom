@@ -1,0 +1,61 @@
+{
+  "me": "acme-12",
+  "members": [
+    {
+      "claims": 0,
+      "doing": "run.started (2026-11-05T09:00:00.000Z)",
+      "handle": "acme-a0",
+      "is_orchestrator": false,
+      "kind": "session",
+      "last_seen_at": "2026-11-05T09:00:00.000Z",
+      "owes": [],
+      "run_id": "01M6NEZEM02RVY934YGR3X6TSH",
+      "session_id": "16abd0c7-1111-4c2b-9d3e-000000000002",
+      "since": "2026-11-05T09:00:00.000Z",
+      "status": "idle",
+      "unread": 0,
+      "waiting_on": [
+        "reply to M-14 from acme-12, due 2026-11-05T09:30:00.000Z"
+      ],
+      "work": []
+    },
+    {
+      "claims": 1,
+      "doing": "work.created (2026-11-05T09:00:00.000Z)",
+      "handle": "acme-12",
+      "is_orchestrator": false,
+      "kind": "session",
+      "last_seen_at": "2026-11-05T09:00:00.000Z",
+      "owes": [
+        "M-14 from acme-a0, due 2026-11-05T09:30:00.000Z"
+      ],
+      "run_id": "01M6NEZEM05XFNJ7CPP2Z9RVWF",
+      "session_id": "42e9a6f4-aa9e-4aa4-843e-0b583344dd89",
+      "since": "2026-11-05T09:00:00.000Z",
+      "status": "busy",
+      "unread": 1,
+      "waiting_on": [],
+      "work": [
+        "CER-1"
+      ]
+    },
+    {
+      "agent_id": "a7c1e09b3f2d4411",
+      "claims": 0,
+      "doing": "run.started (2026-11-05T09:00:00.000Z)",
+      "handle": "acme-12/general-purpose-a7c1e0",
+      "is_orchestrator": false,
+      "kind": "other",
+      "last_seen_at": "2026-11-05T09:00:00.000Z",
+      "owes": [],
+      "parent": "acme-12",
+      "run_id": "01M6NEZEM0BB6NPQ2HSQX7XW19",
+      "session_id": "42e9a6f4-aa9e-4aa4-843e-0b583344dd89",
+      "since": "2026-11-05T09:00:00.000Z",
+      "status": "busy",
+      "unread": 0,
+      "waiting_on": [],
+      "work": []
+    }
+  ]
+}

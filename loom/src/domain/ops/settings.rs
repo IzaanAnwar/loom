@@ -1,0 +1,251 @@
+//! Runtime settings (v3): limits and policies the owner changes without a reinstall. loom.toml's `[settings]` holds
+//! the defaults; a change is stored in meta and recorded as a `setting.set` event (who, when, the value, why), so
+//! every value in force says where it came from.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::json;
+
+use crate::clock::{Ts, parse_duration};
+use crate::domain::event::ty;
+use crate::error::{Error, Result};
+use crate::store::{EventQuery, Reader, Tx};
+
+use super::{Ctx, emit};
+
+const STORED: &str = "settings";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Duration,
+    Count,
+    Text,
+    Flag,
+}
+
+pub struct Spec {
+    pub key: &'static str,
+    pub kind: Kind,
+    /// Used when loom.toml has no default for the key.
+    pub fallback: &'static str,
+    pub about: &'static str,
+}
+
+pub const SPECS: &[Spec] = &[
+    Spec {
+        key: "cards.fresh_for",
+        kind: Kind::Duration,
+        fallback: "30m",
+        about: "A session card names the item its facts of this long name, and shows requests this recent as waits",
+    },
+    Spec {
+        key: "sync.gh_timeout",
+        kind: Kind::Duration,
+        fallback: "60s",
+        about: "Each gh call loom makes is stopped after this long and recorded as a failed sync",
+    },
+    Spec {
+        key: "sync.stale_after",
+        kind: Kind::Duration,
+        fallback: "15m",
+        about: "GitHub data older than this shows as stale, with its cause and fix, in the brief, Home, Now and status",
+    },
+    Spec {
+        key: "room.window",
+        kind: Kind::Duration,
+        fallback: "7d",
+        about: "The room lists a channel per repo and item with messages this recent, and counts open requests in it",
+    },
+    Spec {
+        key: "room.page",
+        kind: Kind::Count,
+        fallback: "50",
+        about: "Top-level messages one page of a room channel shows",
+    },
+    Spec {
+        key: "cockpit.merge_window",
+        kind: Kind::Duration,
+        fallback: "10m",
+        about: "The same question from another session within this window joins the open decision",
+    },
+    Spec {
+        key: "cockpit.distinct_words",
+        kind: Kind::Text,
+        fallback: "qa,prod,production,staging,preprod,dev",
+        about: "Environment words: two asks naming different ones are two questions, however alike their wording",
+    },
+    Spec {
+        key: "cockpit.similar_pct",
+        kind: Kind::Count,
+        fallback: "45",
+        about: "A reworded question with the same options joins an open one at this likeness: shared words in percent, +20 for a shared item",
+    },
+    Spec {
+        key: "cockpit.hold",
+        kind: Kind::Duration,
+        fallback: "30m",
+        about: "While you are away, a session's question waits this long for your answer on the Now page",
+    },
+    Spec {
+        key: "cockpit.away_after",
+        kind: Kind::Duration,
+        fallback: "20m",
+        about: "With no prompt from you in a terminal for this long, you count as away",
+    },
+    Spec {
+        key: "delivery.escalate_after",
+        kind: Kind::Duration,
+        fallback: "30m",
+        about: "A request with no reply by then (or past its --by) escalates to the orchestrator, then to you",
+    },
+    Spec {
+        key: "scheduler.cache_ttl",
+        kind: Kind::Duration,
+        fallback: "24h",
+        about: "A passing heavy run on the same tree and command is reused for this long",
+    },
+    Spec {
+        key: "scheduler.target_root",
+        kind: Kind::Text,
+        fallback: "",
+        about: "Each worktree's cargo builds go to <root>/<worktree> unless CARGO_TARGET_DIR is set; empty is off",
+    },
+    Spec {
+        key: "clean.auto_below_gb",
+        kind: Kind::Count,
+        fallback: "12",
+        about: "Below this much free disk, `loom clean` runs on its own before a heavy run and tells the room",
+    },
+    Spec {
+        key: "clean.worktrees",
+        kind: Kind::Text,
+        fallback: "",
+        about: "Where builders' worktrees live; `loom clean` removes the merged, unchanged, unclaimed ones",
+    },
+    Spec {
+        key: "clean.build_idle",
+        kind: Kind::Duration,
+        fallback: "3d",
+        about: "A build folder untouched this long whose worktree is gone is removed by `loom clean`",
+    },
+];
+
+pub fn spec(key: &str) -> Result<&'static Spec> {
+    SPECS.iter().find(|s| s.key == key).ok_or_else(|| {
+        let known: Vec<&str> = SPECS.iter().map(|s| s.key).collect();
+        Error::usage(format!("no setting {key}; settings are {}", known.join(", ")))
+    })
+}
+
+/// Where a value in force came from.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Setting {
+    pub key: String,
+    pub kind: Kind,
+    pub value: String,
+    pub default: String,
+    pub about: String,
+    /// `default` (loom.toml or built in) or `set`.
+    pub from: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_at: Option<Ts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
+    Ok(r.meta(STORED)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
+fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
+    cfg.settings.get(s.key).cloned().unwrap_or_else(|| s.fallback.to_string())
+}
+
+/// The value in force for `key`.
+pub fn get(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<String> {
+    let s = spec(key)?;
+    Ok(stored(r)?.remove(key).unwrap_or_else(|| default_of(cfg, s)))
+}
+
+pub fn duration(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<Duration> {
+    let v = get(r, cfg, key)?;
+    parse_duration(&v).or_else(|_| parse_duration(spec(key)?.fallback))
+}
+
+pub fn count(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<u64> {
+    let v = get(r, cfg, key)?;
+    Ok(v.trim().parse().unwrap_or_else(|_| spec(key).ok().and_then(|s| s.fallback.parse().ok()).unwrap_or(0)))
+}
+
+fn check(s: &Spec, value: &str) -> Result<String> {
+    let v = value.trim();
+    match s.kind {
+        Kind::Duration => {
+            parse_duration(v)?;
+        }
+        Kind::Count => {
+            v.parse::<u64>().map_err(|_| Error::usage(format!("{} is a whole number, not {v:?}", s.key)))?;
+        }
+        Kind::Flag => {
+            if !matches!(v, "on" | "off") {
+                return Err(Error::usage(format!("{} is on or off", s.key)));
+            }
+        }
+        Kind::Text => {
+            if v.len() > 300 || v.contains('\n') {
+                return Err(Error::usage(format!("{} is one line of at most 300 characters", s.key)));
+            }
+        }
+    }
+    Ok(v.to_string())
+}
+
+/// The owner changes a setting (`None` goes back to the default); in force at the next read.
+pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
+    let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
+    let s = spec(key)?;
+    let mut all = stored(&*tx)?;
+    let value = value.map(|v| check(s, v)).transpose()?;
+    match &value {
+        Some(v) => all.insert(key.to_string(), v.clone()),
+        None => all.remove(key),
+    };
+    tx.set_meta(STORED, &serde_json::to_string(&all)?)?;
+    let mut data = json!({"key": key, "value": value});
+    if let Some(w) = why.map(str::trim).filter(|w| !w.is_empty()) {
+        data["why"] = json!(w);
+    }
+    emit(tx, &ctx, ctx.event(ty::SETTING_SET).subject(key).data(data))?;
+    Ok(list(&*tx, ctx.cfg)?.into_iter().find(|x| x.key == key).expect("a known key"))
+}
+
+/// Every setting with its value and provenance.
+pub fn list(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<Setting>> {
+    let all = stored(r)?;
+    let changes = r.events(&EventQuery { kinds: vec![ty::SETTING_SET.into()], ..Default::default() })?;
+    Ok(SPECS
+        .iter()
+        .map(|s| {
+            let last = changes.iter().rev().find(|e| e.subject.as_deref() == Some(s.key));
+            let value = all.get(s.key).cloned();
+            Setting {
+                key: s.key.into(),
+                kind: s.kind,
+                default: default_of(cfg, s),
+                about: s.about.into(),
+                from: if value.is_some() { "set" } else { "default" }.into(),
+                set_by: last.filter(|_| value.is_some()).map(|e| e.actor_id.clone()),
+                set_at: last.filter(|_| value.is_some()).map(|e| e.ts),
+                why: last
+                    .filter(|_| value.is_some())
+                    .and_then(|e| e.data.get("why").and_then(|w| w.as_str()).map(str::to_string)),
+                value: value.unwrap_or_else(|| default_of(cfg, s)),
+            }
+        })
+        .collect())
+}

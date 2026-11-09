@@ -1,0 +1,237 @@
+//! The GraphQL response shapes `client` asks for.
+
+use serde::Deserialize;
+
+use crate::clock::Ts;
+
+#[derive(Debug, Deserialize)]
+pub struct Response {
+    pub data: Option<Data>,
+    #[serde(default)]
+    pub errors: Vec<GqlError>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GqlError {
+    pub message: String,
+}
+
+/// `open` and `done` answer the sync of every repo; `r0` answers `--pr`.
+#[derive(Debug, Default, Deserialize)]
+pub struct Data {
+    pub open: Option<Nodes<SearchPr>>,
+    pub done: Option<Nodes<SearchPr>>,
+    pub r0: Option<RepoNode>,
+}
+
+impl Data {
+    /// Every PR with its `owner/name`.
+    pub fn prs(&self) -> Vec<(&str, &PrNode)> {
+        let mut out: Vec<(&str, &PrNode)> = self
+            .open
+            .iter()
+            .chain(self.done.iter())
+            .flat_map(|n| n.iter())
+            .map(|s| (s.repository.name_with_owner.as_str(), &s.pr))
+            .collect();
+        if let Some(r) = &self.r0 {
+            out.extend(r.pull_request.iter().map(|p| (r.name_with_owner.as_str(), p)));
+        }
+        out
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchPr {
+    pub repository: RepoName,
+    #[serde(flatten)]
+    pub pr: PrNode,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoNode {
+    pub name_with_owner: String,
+    pub pull_request: Option<PrNode>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Nodes<T> {
+    #[serde(default = "Vec::new")]
+    pub nodes: Vec<Option<T>>,
+}
+
+impl<T> Default for Nodes<T> {
+    fn default() -> Self {
+        Nodes { nodes: Vec::new() }
+    }
+}
+
+impl<T> Nodes<T> {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.nodes.iter().flatten()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrNode {
+    pub number: i64,
+    pub title: String,
+    pub url: String,
+    /// OPEN, CLOSED or MERGED.
+    pub state: String,
+    pub is_draft: bool,
+    pub created_at: Ts,
+    /// Moves on commits, reviews and comments: the activity `review.stale_days` measures.
+    pub updated_at: Option<Ts>,
+    pub merged_at: Option<Ts>,
+    pub closed_at: Option<Ts>,
+    pub body: Option<String>,
+    pub head_ref_name: String,
+    pub head_ref_oid: Option<String>,
+    pub base_ref_name: Option<String>,
+    pub author: Option<Login>,
+    pub merge_commit: Option<Oid>,
+    pub review_decision: Option<String>,
+    /// MERGEABLE, CONFLICTING or UNKNOWN.
+    pub mergeable: Option<String>,
+    /// CLEAN, BEHIND, BLOCKED, DIRTY, UNSTABLE, HAS_HOOKS, DRAFT or UNKNOWN.
+    pub merge_state_status: Option<String>,
+    #[serde(default)]
+    pub review_requests: Nodes<ReviewRequest>,
+    #[serde(default)]
+    pub reviews: Nodes<ReviewNode>,
+    #[serde(default)]
+    pub closing_issues_references: Nodes<IssueNode>,
+    /// `files` holds the first 100 of `changed_files`.
+    pub files: Option<Nodes<FileNode>>,
+    pub changed_files: Option<u32>,
+    #[serde(default)]
+    pub commits: Nodes<CommitNode>,
+    /// The head's last 10 commits, oldest first, and how many the PR has.
+    pub recent: Option<History>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct History {
+    pub total_count: u32,
+    #[serde(default)]
+    pub nodes: Vec<Option<HistoryNode>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HistoryNode {
+    pub commit: HistoryCommit,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCommit {
+    pub oid: String,
+    #[serde(default)]
+    pub message_headline: String,
+    pub committed_date: Option<Ts>,
+    pub author: Option<GitAuthor>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GitAuthor {
+    pub name: Option<String>,
+    pub user: Option<UserLogin>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UserLogin {
+    pub login: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Login {
+    pub login: String,
+    #[serde(rename = "__typename", default)]
+    pub typename: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Oid {
+    pub oid: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewRequest {
+    pub requested_reviewer: Option<Reviewer>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Reviewer {
+    pub login: Option<String>,
+    pub slug: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewNode {
+    pub id: String,
+    /// APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED or PENDING.
+    pub state: String,
+    pub submitted_at: Option<Ts>,
+    pub author: Option<Login>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueNode {
+    pub number: i64,
+    pub repository: RepoName,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoName {
+    pub name_with_owner: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileNode {
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommitNode {
+    pub commit: Commit,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Commit {
+    pub oid: String,
+    pub status_check_rollup: Option<Rollup>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Rollup {
+    /// SUCCESS, FAILURE, ERROR, PENDING or EXPECTED.
+    pub state: String,
+    #[serde(default)]
+    pub contexts: Nodes<CheckContext>,
+}
+
+/// A CheckRun (name, status, conclusion) or a StatusContext (context, state).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckContext {
+    pub name: Option<String>,
+    pub status: Option<String>,
+    pub conclusion: Option<String>,
+    pub started_at: Option<Ts>,
+    pub completed_at: Option<Ts>,
+    pub details_url: Option<String>,
+    pub context: Option<String>,
+    pub state: Option<String>,
+    pub created_at: Option<Ts>,
+    pub target_url: Option<String>,
+}

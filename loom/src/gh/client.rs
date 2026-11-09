@@ -1,0 +1,95 @@
+//! The PR `gh api graphql` call of each sync. Read-only; the one GitHub write is `writeback`.
+
+use super::node::Response;
+use super::{GhConfig, is_slug};
+use crate::clock::Ts;
+use crate::error::{Error, Result};
+
+const OPEN_LIMIT: u32 = 100;
+const DONE_LIMIT: u32 = 30;
+const PR_FIELDS: &str =
+    "number title url state isDraft createdAt updatedAt mergedAt closedAt body headRefName headRefOid baseRefName
+    author { login __typename } mergeCommit { oid } reviewDecision mergeable mergeStateStatus
+    closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
+    reviews(first: 50) { nodes { id state submittedAt author { login } } }
+    commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 50) { nodes {
+      ... on CheckRun { name status conclusion startedAt completedAt detailsUrl }
+      ... on StatusContext { context state createdAt targetUrl } } } } } } }
+    recent: commits(last: 10) { totalCount nodes { commit { oid messageHeadline committedDate
+      author { name user { login } } } } }
+    changedFiles files(first: 100) { nodes { path } }";
+
+const OPEN_FIELDS: &str = "reviewRequests(first: 20) { nodes { requestedReviewer {
+      ... on User { login } ... on Team { slug } ... on Bot { login } } } }";
+
+fn fragments() -> String {
+    format!("fragment pr on PullRequest {{ {PR_FIELDS} }}\nfragment openPr on PullRequest {{ ...pr {OPEN_FIELDS} }}")
+}
+
+/// Two searches over every configured repo in one call: the open PRs with their review requests,
+/// and the PRs closed or merged since `done_since` (which is how a merge is seen). One `repository` alias
+/// per repo made GitHub time out (HTTP 502) at eleven repos; the searches answer in about six seconds.
+/// What a sync says before the user's config names a GitHub owner and repos.
+pub const NOT_SET_UP: &str = "no GitHub repos to sync yet: run `loom config init` in a clone (or `loom config set gh.owner <org>` and `loom config set gh.repos.<key> <repo>`)";
+
+pub fn repos_query(cfg: &GhConfig, done_since: Ts) -> Result<String> {
+    if cfg.owner.is_empty() || cfg.repos.is_empty() {
+        return Err(Error::usage(NOT_SET_UP));
+    }
+    if !is_slug(&cfg.owner) {
+        return Err(Error::usage("loom.toml [gh] owner is not a GitHub name"));
+    }
+    let names = cfg.repo_names();
+    if let Some(bad) = names.iter().find(|n| !is_slug(n)) {
+        return Err(Error::usage(format!("not a GitHub repo name in loom.toml: {bad:?}")));
+    }
+    let repos: Vec<String> = names.iter().map(|n| format!("repo:{}/{n}", cfg.owner)).collect();
+    let repos = repos.join(" ");
+    let since = done_since.to_string();
+    let since = since.split('.').next().unwrap_or(&since);
+    Ok(format!(
+        "query {{\n  open: search(query: \"is:pr is:open sort:updated-desc {repos}\", type: ISSUE, first: {OPEN_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner }} ...openPr }} }} }}\n  \
+         done: search(query: \"is:pr is:closed sort:updated-desc updated:>={since}Z {repos}\", type: ISSUE, first: {DONE_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner }} ...pr }} }} }}\n}}\n{}",
+        fragments()
+    ))
+}
+
+pub fn pr_query(owner: &str, name: &str, number: i64) -> String {
+    format!(
+        "query {{ r0: repository(owner: \"{owner}\", name: \"{name}\") {{ nameWithOwner pullRequest(number: {number}) {{ ...openPr }} }} }}\n{}",
+        fragments()
+    )
+}
+
+pub fn run(query: &str, deadline: std::time::Duration) -> Result<Response> {
+    let body = super::cmd::graphql(query, deadline).map_err(Error::internal)?;
+    match serde_json::from_slice::<Response>(&body) {
+        Ok(r) if r.data.is_some() => Ok(r),
+        Ok(r) if !r.errors.is_empty() => Err(Error::internal(format!(
+            "gh graphql: {}",
+            r.errors.iter().map(|e| e.message.as_str()).collect::<Vec<_>>().join("; ")
+        ))),
+        _ => Err(Error::internal(format!(
+            "gh api graphql: not a GraphQL answer: {}",
+            String::from_utf8_lossy(&body).chars().take(200).collect::<String>()
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_searches_every_repo_and_refuses_unsafe_names() {
+        let mut c = GhConfig { owner: "acme".into(), ..Default::default() };
+        c.repos.insert("app".into(), "acme-app".into());
+        c.repos.insert("cm".into(), "acme-cert-manager".into());
+        let since: Ts = "2026-11-03T10:00:00.250Z".parse().unwrap();
+        let q = repos_query(&c, since).unwrap();
+        assert!(q.contains("\"is:pr is:open sort:updated-desc repo:acme/acme-app repo:acme/acme-cert-manager\""));
+        assert!(q.contains("is:pr is:closed sort:updated-desc updated:>=2026-11-03T10:00:00Z repo:"));
+        c.repos.insert("x".into(), "a\") { evil }".into());
+        assert!(repos_query(&c, since).is_err());
+    }
+}

@@ -1,0 +1,919 @@
+//! CER-200: sessions don't collide. The builder queue, topic claims, reservations, file overlaps, processes and the
+//! machine guard, through the ops and through the binary's hooks.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+
+use common::*;
+/// Every value set, for a made-up company (the built-in defaults are neutral).
+const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
+
+use loom::domain::event::ty;
+use loom::domain::input::RunStart;
+use loom::domain::model::*;
+use loom::domain::ops::queue::{Admit, Spawn};
+use loom::domain::ops::{self, Ctx};
+use loom::store::{HoldQuery, Reader, Store};
+
+fn read<T>(env: &mut Env, f: impl FnOnce(&dyn Reader, &Ctx) -> loom::error::Result<T>) -> T {
+    let now = env.now();
+    let cfg = env.cfg.clone();
+    env.db.read(|r| f(r, &human().resolve(r, &cfg, now, Source::Cli)?)).unwrap()
+}
+
+fn spawn(sid: &str, kind: RunKind, work: Option<&str>) -> Spawn {
+    Spawn {
+        session_id: Some(sid.into()),
+        kind,
+        work_id: work.map(str::to_string),
+        headline: Some("Build it".into()),
+        agent_type: Some("general-purpose".into()),
+        queued_run: None,
+        at: None,
+        reserved: false,
+    }
+}
+
+fn admit(env: &mut Env, sid: &str, tool: &str, s: &Spawn) -> Admit {
+    env.as_(&session(sid), |tx, ctx| ops::queue::admit(tx, ctx, tool, s))
+}
+
+fn place(a: Admit) -> ops::queue::Place {
+    match a {
+        Admit::Queued(p) => p,
+        Admit::Go => panic!("expected a queued start"),
+    }
+}
+
+/// Three finished builder runs of an hour each: the typical builder run is an hour.
+fn hour_long_history(env: &mut Env) {
+    for n in 0..3 {
+        let w = env.work(&format!("done {n}"));
+        let r = env.builder("s0", &w).unwrap();
+        env.advance(60);
+        env.as_(&session("s0"), |tx, ctx| ops::run::stop(tx, ctx, &r.id, RunOutcome::Completed, None));
+    }
+}
+
+#[test]
+fn the_builder_limit_queues_with_place_and_eta_and_only_builders_count() {
+    let mut env = Env::new("coord-queue");
+    for s in ["s0", "s1", "s2"] {
+        env.start_session(s);
+    }
+    hour_long_history(&mut env);
+    let live: Vec<String> = (0..3).map(|n| env.work(&format!("live {n}"))).collect();
+    for w in &live {
+        env.builder("s0", w).unwrap();
+    }
+    env.advance(20);
+    let w1 = env.work("queued one");
+    let w2 = env.work("queued two");
+
+    let p = place(admit(&mut env, "s1", "t1", &spawn("s1", RunKind::Builder, Some(&w1))));
+    assert_eq!((p.position, p.of, p.live, p.limit), (1, 1, 3, 3));
+    assert_eq!(p.typical_secs, Some(3600));
+    assert_eq!(p.eta_secs, Some(40 * 60), "the oldest live builder has 40 minutes left");
+    env.advance(1);
+    let again = place(admit(&mut env, "s1", "t1b", &spawn("s1", RunKind::Builder, Some(&w1))));
+    assert_eq!((again.run_id.clone(), again.position), (p.run_id.clone(), 1), "asking again keeps its place");
+    let p2 = place(admit(&mut env, "s2", "t2", &spawn("s2", RunKind::Builder, Some(&w2))));
+    assert_eq!((p2.position, p2.of), (2, 2));
+    assert_eq!(p2.eta_secs, Some(39 * 60), "three live builders free three slots at once");
+
+    for k in [RunKind::Reviewer, RunKind::Research, RunKind::Qa] {
+        assert!(matches!(admit(&mut env, "s2", &format!("r-{k}"), &spawn("s2", k, Some(&w2))), Admit::Go), "{k}");
+    }
+
+    for k in [RunKind::Reviewer, RunKind::Research, RunKind::Qa] {
+        let input = RunStart { kind: k, enforce: false, ..start(&w2) };
+        let r = env.as_(&session("s2"), |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap();
+        env.as_(&session("s2"), |tx, ctx| ops::run::stop(tx, ctx, &r.id, RunOutcome::Completed, None));
+    }
+    let inbox = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+    assert!(!inbox.iter().any(|i| i.kind == ty::CAPACITY_FREED), "a non-builder run ending frees no builder slot");
+
+    let first = read(&mut env, |r, _| {
+        r.runs(&loom::store::RunQuery {
+            kind: Some(RunKind::Builder),
+            states: ops::live_states(),
+            ..Default::default()
+        })
+    })[0]
+        .clone();
+    env.as_(&session("s0"), |tx, ctx| ops::run::stop(tx, ctx, &first.id, RunOutcome::Completed, None));
+    let inbox = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+    let freed = inbox.iter().find(|i| i.kind == ty::CAPACITY_FREED).expect("the head of the queue hears it");
+    assert!(freed.text.contains(&w1) && freed.text.contains("Spawn that builder again"), "{}", freed.text);
+
+    assert!(
+        matches!(admit(&mut env, "s2", "t2c", &spawn("s2", RunKind::Builder, Some(&w2))), Admit::Queued(_)),
+        "not its turn"
+    );
+    assert!(matches!(admit(&mut env, "s1", "t1c", &spawn("s1", RunKind::Builder, Some(&w1))), Admit::Go));
+    let held = env.as_(&session("s1"), |tx, ctx| ops::queue::take(tx, ctx.now, "s1", Some("general-purpose")));
+    let held = held.expect("the start let through holds its slot until SubagentStart");
+    assert_eq!(held.queued_run.as_deref(), Some(p.run_id.as_str()));
+    let mut input = start(&w1);
+    input.agent_id = Some("ag-1".into());
+    input.enforce = false;
+    input.promote = held.queued_run.clone();
+    let run = env.as_(&session("s1"), |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap();
+    assert_eq!(run.id, p.run_id, "the queued run is the one that starts");
+    assert_eq!(run.exec_state, ExecState::Running);
+}
+
+#[test]
+fn a_start_let_through_holds_its_slot_and_a_dead_session_leaves_the_queue() {
+    let mut env = Env::new("coord-pending");
+    for s in ["s0", "s1", "s2"] {
+        env.start_session(s);
+    }
+    let a = env.work("a");
+    let b = env.work("b");
+    env.builder("s0", &a).unwrap();
+    env.builder("s0", &b).unwrap();
+    let c = env.work("c");
+    assert!(matches!(admit(&mut env, "s1", "t1", &spawn("s1", RunKind::Builder, Some(&c))), Admit::Go));
+    let p = place(admit(&mut env, "s2", "t2", &spawn("s2", RunKind::Builder, None)));
+    assert_eq!((p.live, p.eta_secs), (3, None), "the pending start counts; no history, no ETA");
+
+    env.as_(&session("s2"), |tx, ctx| ops::session::end(tx, ctx, "s2", "other", None));
+    env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
+    assert_eq!(env.run(&p.run_id).exec_state, ExecState::Killed, "an ended session's start leaves the queue");
+    env.advance(3);
+    env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
+    let left = read(&mut env, |r, _| r.meta_prefix("spawn."));
+    assert!(left.is_empty(), "a pending start nobody recorded stops holding a slot: {left:?}");
+}
+
+#[test]
+fn a_second_session_on_the_same_audit_is_warned_and_topics_retire() {
+    let mut env = Env::new("coord-topic");
+    env.start_session("s1");
+    env.start_session("s2");
+    let w = env.work_with(loom::domain::input::WorkCreate { title: "Email security".into(), ..Default::default() });
+    let first =
+        env.as_(&session("s1"), |tx, ctx| ops::topic::claim(tx, ctx, &format!("{w} audit"), None, None, &|_, _| None));
+    assert!(first.clashes.is_empty());
+    assert_eq!(first.hold.work_id.as_deref(), Some(w.as_str()), "a topic naming an item is on it");
+    let second = env.as_(&session("s2"), |tx, ctx| {
+        ops::topic::claim(tx, ctx, &format!("Audit {w} DKIM in prod data"), None, None, &|_, _| None)
+    });
+    assert_eq!(second.clashes.len(), 1);
+    assert_eq!(second.clashes[0].why, format!("both {w} audit"));
+    let warning = ops::topic::warning(&second.hold.value, &second.clashes).unwrap();
+    assert!(warning.contains("is on \"") && warning.contains("loom room ask"), "{warning}");
+    let fix =
+        env.as_(&session("s2"), |tx, ctx| ops::topic::claim(tx, ctx, &format!("{w} fix"), None, None, &|_, _| None));
+    assert!(fix.clashes.is_empty(), "the same item, other work");
+    let again =
+        env.as_(&session("s1"), |tx, ctx| ops::topic::claim(tx, ctx, &format!("{w} audit"), None, None, &|_, _| None));
+    assert_eq!(again.hold.id, first.hold.id, "claiming it again is the same claim");
+
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "other", None));
+    let live = read(&mut env, |r, ctx| {
+        ops::hold::live(r, ctx.now, &HoldQuery { kinds: vec![HoldKind::Topic], ..Default::default() })
+    });
+    assert!(live.iter().all(|h| h.session_id.as_deref() == Some("s2")), "an ended session's topics retire");
+    env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
+    let released = read(&mut env, |r, _| r.hold(&first.hold.id)).unwrap();
+    assert_eq!(released.released_why.as_deref(), Some("its session ended or went silent"));
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::hold::release(tx, ctx, &second.hold.id, None));
+    assert!(err.is_err(), "only its session or the owner drops a live hold");
+}
+
+fn pr(n: i64, branch: &str, base: &str, files: &[&str]) -> Pr {
+    Pr {
+        also_work: vec![],
+        url: format!("https://github.com/acme/acme-app/pull/{n}"),
+        repo: "acme/acme-app".into(),
+        number: n,
+        author_id: Some("owner".into()),
+        branch: Some(branch.into()),
+        base: Some(base.into()),
+        work_id: None,
+        title: Some(format!("PR {n}")),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::Pending,
+        checks: json!([]),
+        head_sha: Some(format!("{n:040}")),
+        merge_sha: None,
+        opened_at: None,
+        merged_at: None,
+        synced_at: T0.parse().unwrap(),
+        detail: PrDetail {
+            files: files.iter().map(|f| f.to_string()).collect(),
+            changed_files: Some(files.len() as u32),
+            ..Default::default()
+        },
+    }
+}
+
+fn taken(n: u64, path: &str, source: &str) -> ops::reserve::Taken {
+    ops::reserve::Taken { number: n, path: path.into(), source: source.into() }
+}
+
+#[test]
+fn migration_numbers_are_handed_out_once_and_released_by_the_merge() {
+    let mut env = Env::new("coord-reserve");
+    env.start_session("s1");
+    env.start_session("s2");
+    let mig = "src/main/resources/db/migration";
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr(504, "cer-9-x", "release", &[&format!("{mig}/V141__a.sql")])));
+    let repo = "acme-app";
+    let git = vec![taken(140, &format!("{mig}/V140__b.sql"), "origin/release")];
+    let r1 = env.as_(&session("s1"), |tx, ctx| {
+        ops::reserve::migration(tx, ctx, repo, Some("cer-10-y"), git.clone(), vec!["origin/release".into()], false)
+    });
+    assert_eq!((r1.number, r1.file_prefix.as_str()), (142, "V142"));
+    assert_eq!(r1.above.as_ref().map(|t| t.source.as_str()), Some("app#504"));
+    let r2 = env.as_(&session("s2"), |tx, ctx| {
+        ops::reserve::migration(tx, ctx, repo, Some("cer-11-z"), git.clone(), vec![], false)
+    });
+    assert_eq!(r2.number, 143, "above the other session's reservation");
+    let again = env.as_(&session("s1"), |tx, ctx| {
+        ops::reserve::migration(tx, ctx, repo, Some("cer-10-y"), git.clone(), vec![], false)
+    });
+    assert!(again.again && again.number == 142, "the branch's own number again");
+
+    let mut merged = pr(510, "cer-10-y", "release", &[&format!("{mig}/V142__c.sql")]);
+    merged.state = PrState::Merged;
+    env.as_(&human(), |tx, _| tx.upsert_pr(&merged));
+    let gh = loom::cli::app::Caller { actor_id: Some("service:gh".into()), ..Default::default() };
+    env.as_(&human(), |tx, _| {
+        tx.upsert_actor(&Actor {
+            id: "service:gh".into(),
+            kind: ActorKind::Service,
+            name: None,
+            gh_login: None,
+            linear_id: None,
+            is_self: false,
+        })
+    });
+    env.emit(&gh, Source::Sync, |ctx| ctx.event(ty::PR_MERGED).subject(merged.url.clone()));
+    let h = read(&mut env, |r, _| r.hold(&r1.hold.id)).unwrap();
+    assert_eq!(h.released_why.as_deref(), Some(format!("{} merged", merged.url).as_str()));
+
+    let goose = vec![taken(179, "migrations/000179_ds.up.sql", "origin/main")];
+    let r3 =
+        env.as_(&session("s2"), |tx, ctx| ops::reserve::migration(tx, ctx, "acme-domains", None, goose, vec![], false));
+    assert_eq!(r3.file_prefix, "000180", "the repo's own form");
+}
+
+#[test]
+fn ports_are_reserved_once() {
+    let mut env = Env::new("coord-port");
+    env.start_session("s1");
+    env.start_session("s2");
+    let busy = |p: u16| p != 7300;
+    let a = env.as_(&session("s1"), |tx, ctx| ops::reserve::port(tx, ctx, Some("app dev"), "h", &busy));
+    let b = env.as_(&session("s2"), |tx, ctx| ops::reserve::port(tx, ctx, None, "h", &busy));
+    assert_eq!((a.value.as_str(), b.value.as_str()), ("7301", "7302"), "a listening port and a held one are skipped");
+}
+
+#[test]
+fn overlapping_branches_warn_both_sessions_once() {
+    let mut env = Env::new("coord-overlap");
+    env.start_session("s1");
+    env.start_session("s2");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, Some("s1"), "Kaze"));
+    env.as_(&session("s2"), |tx, ctx| ops::claim::name_session(tx, ctx, Some("s2"), "Hikari"));
+    let tabs = "web/src/lib/result-tabs.tsx";
+    let a = pr(168, "cer-168-tabs", "release", &[tabs, "pnpm-lock.yaml", "web/a.ts"]);
+    let b = pr(159, "cer-159-tabs", "release", &[tabs, "pnpm-lock.yaml"]);
+    let stacked = pr(170, "cer-170-on-168", "cer-168-tabs", &[tabs]);
+    env.as_(&human(), |tx, _| {
+        for p in [&a, &b, &stacked] {
+            tx.upsert_pr(p)?;
+        }
+        Ok(())
+    });
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &a.url, ClaimHow::Auto, None));
+    env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &b.url, ClaimHow::Auto, None));
+
+    let found = read(&mut env, ops::overlap::find);
+    let pairs: Vec<(String, String)> = found.iter().map(|o| (o.a.branch.clone(), o.b.branch.clone())).collect();
+    assert_eq!(found.len(), 2, "{pairs:?}");
+    assert!(
+        !pairs
+            .iter()
+            .any(|(x, y)| (x == "cer-168-tabs" && y == "cer-170-on-168")
+                || (y == "cer-168-tabs" && x == "cer-170-on-168")),
+        "a stack is no overlap"
+    );
+    assert!(found.iter().all(|o| o.files == vec![tabs.to_string()]), "the lockfile is ignored");
+
+    let fresh = env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx));
+    assert_eq!(fresh.len(), 2, "both overlaps have a session on one side");
+    for (sid, other) in [("s1", "Hikari's cer-159-tabs"), ("s2", "Kaze's cer-168-tabs")] {
+        let inbox = env.as_(&session(sid), |tx, ctx| ops::inbox::list(tx, ctx, sid));
+        let msg = inbox.iter().find(|i| i.text.contains(other)).unwrap_or_else(|| panic!("{sid}: {inbox:?}"));
+        assert!(msg.text.contains("overlap in acme-app") && msg.text.contains(tabs), "{}", msg.text);
+    }
+    assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per set of files");
+
+    env.as_(&human(), |tx, _| {
+        ops::overlap::record_local(
+            tx,
+            &ops::overlap::LocalBranch {
+                repo: "acme-app".into(),
+                branch: "cer-171-local".into(),
+                base: Some("release".into()),
+                files: vec!["web/a.ts".into()],
+                session_id: Some("s2".into()),
+                head: None,
+                at: T0.parse().unwrap(),
+            },
+        )
+    });
+    let fresh = env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx));
+    assert_eq!(fresh.len(), 1, "a worktree's own diff counts before it has a PR");
+    assert_eq!(fresh[0].files, vec!["web/a.ts".to_string()]);
+    assert_eq!(fresh[0].b.work_id.as_deref(), Some("CER-171"));
+}
+
+#[test]
+fn a_merged_branch_takes_no_part_in_overlaps() {
+    let mut env = Env::new("coord-overlap-merged");
+    env.start_session("s1");
+    let file = "internal/email/security.go";
+    let open = pr(862, "ana-dmarc", "release", &[file]);
+    // Raijin's branch merged at 1e0ab576; its worktree record from before the merge is still there.
+    let mut merged = pr(853, "cer-208-email-security-truth", "release", &[file]);
+    merged.state = PrState::Merged;
+    merged.head_sha = Some("h853".into());
+    let at: loom::clock::Ts = T0.parse().unwrap();
+    merged.merged_at = Some(at.plus(std::time::Duration::from_secs(600)));
+    env.as_(&human(), |tx, _| {
+        tx.upsert_pr(&open)?;
+        tx.upsert_pr(&merged)
+    });
+    let local = |head: &str, at: loom::clock::Ts| ops::overlap::LocalBranch {
+        repo: "acme-app".into(),
+        branch: "cer-208-email-security-truth".into(),
+        base: Some("release".into()),
+        files: vec![file.into()],
+        session_id: Some("s1".into()),
+        head: Some(head.into()),
+        at,
+    };
+    env.as_(&human(), |tx, _| ops::overlap::record_local(tx, &local("h852", at)));
+    assert!(read(&mut env, ops::overlap::find).is_empty(), "recorded before the merge");
+    env.advance(30);
+    env.as_(&human(), |tx, ctx| ops::overlap::record_local(tx, &local("h853", ctx.now)));
+    assert!(read(&mut env, ops::overlap::find).is_empty(), "the head that merged");
+    assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty());
+
+    env.as_(&human(), |tx, _| {
+        tx.upsert_actor(&Actor {
+            id: "service:gh".into(),
+            kind: ActorKind::Service,
+            name: None,
+            gh_login: None,
+            linear_id: None,
+            is_self: false,
+        })
+    });
+    let gh = loom::cli::app::Caller { actor_id: Some("service:gh".into()), ..Default::default() };
+    env.emit(&gh, Source::Sync, |ctx| ctx.event(ty::PR_MERGED).subject(merged.url.clone()));
+    assert!(read(&mut env, |r, _| r.meta_prefix("files.")).is_empty(), "the merge retires the record");
+
+    // New commits on the branch after the merge are new work.
+    env.advance(5);
+    env.as_(&human(), |tx, ctx| ops::overlap::record_local(tx, &local("h900", ctx.now)));
+    assert_eq!(read(&mut env, ops::overlap::find).len(), 1);
+}
+
+#[test]
+fn processes_show_their_owner_and_a_stop_hint_once_idle_or_gone() {
+    let mut env = Env::new("coord-proc");
+    env.start_session("s1");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, Some("s1"), "Kaze"));
+    let clones = env.dir.join("clones");
+    let dev = clones.join("acme-app/web").display().to_string();
+    env.as_(&human(), |tx, ctx| {
+        let mut s = tx.session("s1")?.unwrap();
+        s.cwd = Some(clones.join("acme-app").display().to_string());
+        tx.upsert_session(&s)?;
+        ops::room::set_presence(tx, "s1", "idle", ctx.now)
+    });
+    let reg = env.as_(&session("s1"), |tx, ctx| ops::reserve::process(tx, ctx, 4242, "app dev server", None, "h"));
+    let listeners = vec![
+        loom::host::Proc {
+            pid: 5173,
+            command: "node".into(),
+            ports: vec![5173],
+            cwd: Some(dev.clone()),
+            rss_bytes: Some(1),
+        },
+        loom::host::Proc {
+            pid: 9,
+            command: "ControlCe".into(),
+            ports: vec![7000],
+            cwd: Some("/".into()),
+            rss_bytes: None,
+        },
+    ];
+    let orb =
+        vec![loom::host::Proc { pid: 77, command: "OrbStack".into(), rss_bytes: Some(2 << 30), ..Default::default() }];
+    let alive = |p: u32| p != 999;
+    let view = |env: &mut Env| {
+        read(env, |r, ctx| {
+            ops::process::view(
+                r,
+                ctx,
+                &ops::process::Seen { listeners: &listeners, orbstack: &orb, host: "h", alive: &alive },
+            )
+        })
+    };
+    let v = view(&mut env);
+    let names: Vec<&str> = v.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, vec!["app dev server", "node", "OrbStack"], "a listener outside the clones is not ours");
+    assert_eq!(v[1].holder.as_deref(), Some("Kaze"), "found by its directory");
+    assert!(v.iter().take(2).all(|p| p.stop_hint.is_none()), "a session idle for a moment");
+    assert!(v[2].stop_hint.as_deref().unwrap().contains("orb stop"));
+    env.advance(150);
+    let v = view(&mut env);
+    assert!(v[0].stop_hint.as_deref().unwrap().starts_with("Kaze has been idle 2h"), "{:?}", v[0].stop_hint);
+    assert!(v[0].stop_hint.as_deref().unwrap().contains(&format!("loom claim drop {}", reg.id)));
+    let again = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::reserve::process(tx, ctx, 4242, "x", None, "h"));
+    assert_eq!(again.unwrap().id, reg.id);
+}
+
+struct Bin {
+    dir: PathBuf,
+}
+
+impl Drop for Bin {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Bin {
+    fn new(name: &str, builders: u32) -> Bin {
+        let dir = temp_dir(name);
+        let cfg = TEST_CONFIG
+            .replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]")
+            .replace("builders = 4", &format!("builders = {builders}"))
+            .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", dir.join("clones").display()))
+            .replace("\"~/Work/acme/.worktrees/.loom-target\"", &format!("\"{}\"", dir.join("builds").display()))
+            .replace("\"~/Work/acme/.worktrees\"", &format!("\"{}\"", dir.join("worktrees").display()));
+        std::fs::write(dir.join("loom.toml"), cfg).unwrap();
+        // Hooks never create the database (CER-285); the session that runs them has one.
+        drop(loom::store::Db::open(&dir.join("data/loom.db")).unwrap());
+        Bin { dir }
+    }
+
+    fn cmd(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
+        c.args(args)
+            .env("LOOM_DB", self.dir.join("data/loom.db"))
+            .env("LOOM_CONFIG", self.dir.join("loom.toml"))
+            .env("LOOM_NOW", T0)
+            .env_remove("LOOM_SESSION")
+            .env_remove("LOOM_AGENT")
+            .env_remove("LOOM_RUN")
+            .env_remove("LOOM_ACTOR")
+            .env_remove("LOOM_HOST_FACTS")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDECODE");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c
+    }
+
+    fn json(&self, args: &[&str], env: &[(&str, &str)]) -> (i32, Value, String) {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let out = self.cmd(&all, env).output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        (out.status.code().unwrap_or(-1), v, String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+
+    fn hook(&self, name: &str, input: Value) -> Value {
+        let mut child = self.cmd(&["hook", name], &[]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap() }
+    }
+
+    fn agent(&self, tool: &str, prompt: &str, ty: &str) -> Value {
+        self.hook(
+            "pre-agent",
+            json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "PreToolUse", "tool_name": "Agent",
+                   "tool_use_id": tool, "tool_input": {"prompt": prompt, "subagent_type": ty, "description": "x"}}),
+        )
+    }
+
+    fn subagent(&self, agent: &str, ty: &str) {
+        self.hook(
+            "subagent-start",
+            json!({"session_id": "s1", "agent_id": agent, "agent_type": ty, "hook_event_name": "SubagentStart"}),
+        );
+    }
+
+    fn facts(&self, free: f64) -> String {
+        self.facts_disk(free, 50)
+    }
+
+    fn facts_disk(&self, free: f64, disk_gb: u64) -> String {
+        let p = self.dir.join(format!("facts-{free}-{disk_gb}.json"));
+        let f = json!({"free_memory_pct": free, "swap_used_bytes": 1u64 << 30, "disk_free_bytes": disk_gb << 30, "load_1m": 2.0});
+        std::fs::write(&p, f.to_string()).unwrap();
+        p.display().to_string()
+    }
+}
+
+#[test]
+fn hooks_enforce_the_builder_limit_where_agents_start_and_record_kinds() {
+    let b = Bin::new("coord-hooks", 1);
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
+    let (_, w, _) = b.json(
+        &["work", "new", "Coordination", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"],
+        &[],
+    );
+    let id = w["work"]["id"].as_str().unwrap().to_string();
+
+    let go = b.agent("t1", &format!("Work: {id}\nBuild the queue"), "general-purpose");
+    assert!(go.is_null(), "a builder within the limit starts: {go}");
+    b.subagent("a1", "general-purpose");
+    let (_, runs, _) = b.json(&["run", "list", "--live"], &[]);
+    let a1 = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == "a1").unwrap().clone();
+    assert_eq!((a1["kind"].as_str(), a1["work_id"].as_str()), (Some("builder"), Some(id.as_str())));
+
+    let refused = b.agent("t2", &format!("Work: {id}\nFix the board strip"), "general-purpose");
+    let out = &refused["hookSpecificOutput"];
+    assert_eq!(out["permissionDecision"], "deny", "{refused}");
+    let why = out["permissionDecisionReason"].as_str().unwrap();
+    assert!(why.contains("builders 1/1") && why.contains("place 1 of 1") && why.contains("Kind: reviewer"), "{why}");
+
+    let review = b.agent("t3", &format!("Work: {id}\nReview the queue PR at its head"), "general-purpose");
+    assert!(review.is_null(), "a reviewer doesn't count: {review}");
+    b.subagent("a3", "general-purpose");
+    let research = b.agent("t4", "Find where the gate opens", "Explore");
+    assert!(research.is_null());
+    b.subagent("a4", "Explore");
+    let (_, runs, _) = b.json(&["run", "list", "--live"], &[]);
+    let kind = |a: &str| {
+        runs.as_array().unwrap().iter().find(|r| r["agent_id"] == a).unwrap()["kind"].as_str().unwrap().to_string()
+    };
+    assert_eq!((kind("a3"), kind("a4")), ("reviewer".to_string(), "research".to_string()));
+
+    let (_, coord, _) = b.json(&["coord"], &[]);
+    assert_eq!(coord["queue"].as_array().unwrap().len(), 1, "{coord}");
+    let topics: BTreeSet<String> =
+        coord["topics"].as_array().unwrap().iter().map(|t| t["value"].as_str().unwrap().to_string()).collect();
+    assert!(topics.contains(&format!("{id}: Review the queue PR at its head")), "{topics:?}");
+
+    b.hook(
+        "session-start",
+        json!({"session_id": "s2", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
+    let dup = b.hook(
+        "pre-agent",
+        json!({"session_id": "s2", "cwd": "/w", "hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_use_id": "t9",
+               "tool_input": {"prompt": format!("Work: {id}\nRe-review the queue PR"), "subagent_type": "general-purpose"}}),
+    );
+    let ctx = dup["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default();
+    assert!(ctx.contains("looks like work already running"), "a second session on the same review is warned: {dup}");
+}
+
+#[test]
+fn a_heavy_run_waits_for_the_machine_and_health_says_why() {
+    let b = Bin::new("coord-guard", 3);
+    let low = b.facts(10.0);
+    let out =
+        b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low)]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("free memory 10% (needs 15%)"), "{err}");
+    let (_, locks, _) = b.json(&["lock", "list"], &[]);
+    assert_eq!(locks, json!([]), "the lease goes back when it gives up");
+
+    let ok = b.facts(60.0);
+    let out = b.cmd(&["lock", "run", "heavy", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let (code, h, _) = b.json(&["health"], &[("LOOM_HOST_FACTS", &low)]);
+    assert_eq!(code, 3);
+    assert_eq!(h["verdict"]["ok"], false);
+    assert_eq!(h["verdict"]["why"], "free memory 10% (needs 15%)");
+    let (code, _, _) = b.json(&["health"], &[("LOOM_HOST_FACTS", &ok)]);
+    assert_eq!(code, 0);
+}
+
+/// The heavy lock admits `holders = 2` runs; each one still starts only while the machine has room.
+#[test]
+fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
+    let b = Bin::new("coord-holders", 3);
+    let (ok, low_disk) = (b.facts(60.0), b.facts_disk(60.0, 5));
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let until_held = |b: &Bin, n: usize| {
+        let t = std::time::Instant::now();
+        while held(b) < n {
+            assert!(t.elapsed().as_secs() < 3, "{n} leases never held");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    let first = b
+        .cmd(&["lock", "run", "heavy", "--wait", "6s", "--", "sleep", "4"], &[("LOOM_HOST_FACTS", &ok)])
+        .spawn()
+        .unwrap();
+    until_held(&b, 1);
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("free disk 5 GB (needs 10 GB)"), "{err}");
+    assert_eq!(held(&b), 1, "the second lease goes back when the guard holds it");
+
+    let second = b
+        .cmd(&["lock", "run", "heavy", "--wait", "6s", "--", "sleep", "4"], &[("LOOM_HOST_FACTS", &ok)])
+        .spawn()
+        .unwrap();
+    until_held(&b, 2);
+    let out =
+        b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "a third waits: {err}");
+    assert!(err.contains("waiting for heavy"), "{err}");
+    let out = b.cmd(&["health"], &[("LOOM_HOST_FACTS", &ok)]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("heavy 2/2"));
+    let (_, cap, _) = b.json(&["capacity"], &[]);
+    assert!(cap["line"].as_str().unwrap().contains("heavy 2/2"), "{cap}");
+    for mut c in [first, second] {
+        assert!(c.wait().unwrap().success());
+    }
+    assert_eq!(held(&b), 0);
+}
+
+#[test]
+fn reserve_migration_reads_the_clone_and_claim_topic_warns_through_the_binary() {
+    let b = Bin::new("coord-bin", 3);
+    let clone = b.dir.join("clones/acme-domains");
+    std::fs::create_dir_all(clone.join("migrations")).unwrap();
+    std::fs::write(clone.join("migrations/000179_ds.up.sql"), "select 1;").unwrap();
+    let git = |args: &[&str]| {
+        let s = Command::new("git").arg("-C").arg(&clone).args(args).output().unwrap();
+        assert!(s.status.success(), "{args:?}: {}", String::from_utf8_lossy(&s.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.email=t@t", "-c", "user.name=t", "add", "."]);
+    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "first"]);
+    git(&["update-ref", "refs/remotes/origin/release", "HEAD"]);
+    let s1 = [("LOOM_SESSION", "s1")];
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
+    let (code, r, err) = b.json(&["reserve", "migration", "domains", "--branch", "cer-12-ds"], &s1);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!((r["number"].as_u64(), r["file_prefix"].as_str()), (Some(180), Some("000180")));
+    assert_eq!(r["above"]["source"], "origin/release");
+    let (_, list, _) = b.json(&["reserve", "list"], &[]);
+    assert_eq!(list[0]["branch"], "cer-12-ds");
+
+    b.hook(
+        "session-start",
+        json!({"session_id": "s2", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
+    let (code, _, _) = b.json(&["claim", "topic", "trademark scan fix"], &s1);
+    assert_eq!(code, 0);
+    let (_, c, err) = b.json(&["claim", "topic", "fix the trademark scan"], &[("LOOM_SESSION", "s2")]);
+    assert_eq!(c["clashes"][0]["why"], "same words", "{c}");
+    assert!(err.contains("looks like work already running"), "{err}");
+    let id = c["hold"]["id"].as_str().unwrap();
+    let (code, _, _) = b.json(&["claim", "drop", id], &s1);
+    assert_eq!(code, 3, "another live session's topic");
+    let (code, d, _) = b.json(&["claim", "drop", id], &[("LOOM_SESSION", "s2")]);
+    assert_eq!((code, d["released_why"].as_str()), (0, Some("released")));
+}
+
+/// CER-219 (M-96369): a slot notice sent while a start waited is dropped once that start runs, and a queued start
+/// whose session already runs a builder on its item is not told a slot is free.
+#[test]
+fn a_start_that_runs_or_was_superseded_hears_no_slot_notice() {
+    let mut env = Env::new("coord-stale-notice");
+    for s in ["s0", "s1"] {
+        env.start_session(s);
+    }
+    let live: Vec<Run> = (0..3)
+        .map(|n| {
+            let w = env.work(&format!("live {n}"));
+            env.builder("s0", &w).unwrap()
+        })
+        .collect();
+    let w1 = env.work("queued");
+    let p = place(admit(&mut env, "s1", "t1", &spawn("s1", RunKind::Builder, Some(&w1))));
+    env.as_(&session("s0"), |tx, ctx| ops::run::stop(tx, ctx, &live[0].id, RunOutcome::Completed, None));
+    assert!(matches!(admit(&mut env, "s1", "t1b", &spawn("s1", RunKind::Builder, Some(&w1))), Admit::Go));
+    let held = env.as_(&session("s1"), |tx, ctx| ops::queue::take(tx, ctx.now, "s1", Some("general-purpose")));
+    let mut input = start(&w1);
+    input.agent_id = Some("ag-1".into());
+    input.enforce = false;
+    input.promote = held.unwrap().queued_run;
+    let run = env.as_(&session("s1"), |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap();
+    assert_eq!(run.id, p.run_id);
+    let inbox = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+    assert!(!inbox.iter().any(|i| i.kind == ty::CAPACITY_FREED), "its start already runs: {inbox:?}");
+
+    let w2 = env.work("again");
+    let q = place(admit(&mut env, "s1", "t2", &spawn("s1", RunKind::Builder, Some(&w2))));
+    let mut other = run.clone();
+    other.id = "01RUNNINGONW2".into();
+    other.agent_id = Some("ag-2".into());
+    other.work_id = Some(w2.clone());
+    env.as_(&human(), |tx, _| tx.insert_run(&other));
+    env.as_(&session("s0"), |tx, ctx| ops::run::stop(tx, ctx, &live[1].id, RunOutcome::Completed, None));
+    let inbox = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+    assert!(!inbox.iter().any(|i| i.kind == ty::CAPACITY_FREED), "a builder already runs on {w2}: {inbox:?}");
+    assert_eq!(env.run(&q.run_id).exec_state, ExecState::Queued);
+}
+
+/// M-109276: a session waiting for its slot notice asks nothing meanwhile, so its queued start must not time out;
+/// when a start does leave the queue, its session hears why.
+#[test]
+fn a_queued_start_waits_while_its_session_lives_and_its_session_hears_when_it_leaves() {
+    let mut env = Env::new("coord-queue-live");
+    for s in ["s0", "s1"] {
+        env.start_session(s);
+    }
+    for n in 0..3 {
+        let w = env.work(&format!("live {n}"));
+        env.builder("s0", &w).unwrap();
+    }
+    let waits = env.work("waits");
+    let p = place(admit(&mut env, "s1", "t1", &spawn("s1", RunKind::Builder, Some(&waits))));
+    let dropped = env.work("dropped");
+    let q = place(admit(&mut env, "s1", "t2", &spawn("s1", RunKind::Builder, Some(&dropped))));
+    env.advance(3 * 60);
+    env.as_(&human(), |tx, ctx| ops::queue::expire(tx, ctx));
+    assert_eq!(env.run(&p.run_id).exec_state, ExecState::Queued, "past queue_ttl, its session is still live");
+    assert_eq!(read(&mut env, ops::queue::view).len(), 2);
+
+    env.as_(&human(), |tx, ctx| ops::work::cancel(tx, ctx, &dropped, "not needed"));
+    env.as_(&human(), |tx, ctx| ops::queue::expire(tx, ctx));
+    assert_eq!(env.run(&q.run_id).exec_state, ExecState::Killed, "its item is cancelled");
+    assert_eq!(env.run(&p.run_id).exec_state, ExecState::Queued);
+
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "other", None));
+    env.as_(&human(), |tx, ctx| ops::queue::expire(tx, ctx));
+    assert_eq!(env.run(&p.run_id).exec_state, ExecState::Killed, "its session ended");
+    let inbox = env.as_(&human(), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+    let notes: Vec<&str> = inbox.iter().filter(|i| i.kind == ty::RUN_ENDED).map(|i| i.text.as_str()).collect();
+    assert_eq!(notes.len(), 2, "{inbox:?}");
+    assert!(notes[0].contains(&format!("{dropped} (Build it) left the queue: {dropped} is cancelled")), "{}", notes[0]);
+    assert!(notes[1].contains("left the queue: its session ended or went silent"), "{}", notes[1]);
+}
+
+/// M-109698: a freed slot is held for the start at the head of the queue, so another session's spawn can't take it
+/// first; unused for 10 minutes it passes to the next start, whose session is told.
+#[test]
+fn a_freed_slot_waits_for_the_head_of_the_queue_then_passes_on() {
+    let mut env = Env::new("coord-reserved-slot");
+    for s in ["s0", "s1", "s2", "s3"] {
+        env.start_session(s);
+    }
+    let live: Vec<Run> = (0..3)
+        .map(|n| {
+            let w = env.work(&format!("live {n}"));
+            env.builder("s0", &w).unwrap()
+        })
+        .collect();
+    let (w1, w2) = (env.work("head"), env.work("second"));
+    let p1 = place(admit(&mut env, "s1", "t1", &spawn("s1", RunKind::Builder, Some(&w1))));
+    env.advance(1);
+    let p2 = place(admit(&mut env, "s2", "t2", &spawn("s2", RunKind::Builder, Some(&w2))));
+    env.as_(&session("s0"), |tx, ctx| ops::run::stop(tx, ctx, &live[0].id, RunOutcome::Completed, None));
+    let freed = |env: &mut Env, sid: &str| {
+        let inbox = env.as_(&session(sid), |tx, ctx| ops::inbox::list(tx, ctx, sid));
+        inbox.into_iter().filter(|i| i.kind == ty::CAPACITY_FREED).count()
+    };
+    assert_eq!(freed(&mut env, "s1"), 1);
+
+    let w3 = env.work("newcomer");
+    env.advance(1);
+    let p3 = place(admit(&mut env, "s3", "t3", &spawn("s3", RunKind::Builder, Some(&w3))));
+    assert_eq!(p3.live, 3, "the slot is held for the head");
+    assert!(matches!(admit(&mut env, "s2", "t2b", &spawn("s2", RunKind::Builder, Some(&w2))), Admit::Queued(_)));
+    assert!(matches!(admit(&mut env, "s1", "t1b", &spawn("s1", RunKind::Builder, Some(&w1))), Admit::Go));
+    let held = env.as_(&session("s1"), |tx, ctx| ops::queue::take(tx, ctx.now, "s1", Some("general-purpose")));
+    let mut input = start(&w1);
+    input.agent_id = Some("ag-1".into());
+    input.enforce = false;
+    input.promote = held.unwrap().queued_run;
+    let run = env.as_(&session("s1"), |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap();
+    assert_eq!(run.id, p1.run_id);
+
+    // The next slot is held for s2, which doesn't spawn: after 10 minutes it passes to s3.
+    env.as_(&session("s0"), |tx, ctx| ops::run::stop(tx, ctx, &live[1].id, RunOutcome::Completed, None));
+    assert_eq!(freed(&mut env, "s2"), 1);
+    assert_eq!(freed(&mut env, "s3"), 0);
+    env.advance(11);
+    env.as_(&human(), |tx, ctx| ops::queue::expire(tx, ctx));
+    assert_eq!(freed(&mut env, "s3"), 1, "the slot passed on");
+    assert_eq!(freed(&mut env, "s2"), 0, "its notice is stale now");
+    assert!(matches!(admit(&mut env, "s2", "t2c", &spawn("s2", RunKind::Builder, Some(&w2))), Admit::Queued(_)));
+    assert!(matches!(admit(&mut env, "s3", "t3b", &spawn("s3", RunKind::Builder, Some(&w3))), Admit::Go));
+    assert_eq!(env.run(&p2.run_id).exec_state, ExecState::Queued, "it keeps its place");
+}
+
+/// Persona audit 2026-11-07: most of 24 overlaps were against teammates' PRs idle since September.
+#[test]
+fn a_pr_idle_past_the_stale_days_is_no_overlap() {
+    let mut env = Env::new("coord-overlap-idle");
+    let file = "web/src/lib/result-tabs.tsx";
+    let mut idle = pr(90, "old-tabs", "release", &[file]);
+    idle.detail.updated_at = Some(env.now().minus(std::time::Duration::from_secs(15 * 86_400)));
+    let mut fresh = pr(91, "new-tabs", "release", &[file]);
+    fresh.detail.updated_at = Some(env.now());
+    env.as_(&human(), |tx, _| {
+        tx.upsert_pr(&idle)?;
+        tx.upsert_pr(&fresh)
+    });
+    assert!(read(&mut env, ops::overlap::find).is_empty());
+    let mut woke = idle.clone();
+    woke.detail.updated_at = Some(env.now());
+    env.as_(&human(), |tx, _| tx.upsert_pr(&woke));
+    assert_eq!(read(&mut env, ops::overlap::find).len(), 1, "it counts again once it moves");
+}
+
+/// Owner 2026-11-07: limits are runtime settings over loom.toml's defaults, in force at the next admit; a pool's
+/// sessions count against its own limit, and an exempt session never queues.
+#[test]
+fn capacity_settings_override_the_defaults_and_pools_admit_by_their_own_limit() {
+    use ops::capacity::{Change, PoolConfig};
+    let mut env = Env::new("coord-pools");
+    for (s, name) in [("s0", None), ("yk", Some("Yuki")), ("nt", Some("Natsu"))] {
+        env.start_session(s);
+        if let Some(n) = name {
+            env.as_(&session(s), |tx, ctx| ops::claim::name_session(tx, ctx, None, n));
+        }
+    }
+    for n in 0..3 {
+        let w = env.work(&format!("shared {n}"));
+        env.builder("s0", &w).unwrap();
+    }
+    let full = env.work("shared waits");
+    assert!(matches!(admit(&mut env, "s0", "t0", &spawn("s0", RunKind::Builder, Some(&full))), Admit::Queued(_)));
+    let err = env
+        .try_as(&session("s0"), Source::Cli, |tx, ctx| ops::capacity::set(tx, ctx, Change::Builders(4), None))
+        .unwrap_err();
+    assert_eq!(err.exit, 3, "an agent doesn't raise the limits");
+    env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::Builders(4), Some("more room")));
+    assert!(
+        matches!(admit(&mut env, "s0", "t0", &spawn("s0", RunKind::Builder, Some(&full))), Admit::Go),
+        "no restart"
+    );
+    let set = read(&mut env, |r, _| {
+        r.events(&loom::store::EventQuery { kinds: vec![ty::CAPACITY_SET.into()], ..Default::default() })
+    });
+    assert_eq!(set[0].data["why"], "more room");
+    env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::Builders(3), None));
+
+    let pool = PoolConfig { sessions: vec!["Yuki".into(), "Natsu".into()], builders: 1, exempt: vec!["Natsu".into()] };
+    env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::Pool("second-account".into(), pool), None));
+    let take = |env: &mut Env, sid: &str| {
+        env.as_(&session(sid), |tx, ctx| ops::queue::take(tx, ctx.now, sid, Some("general-purpose")));
+    };
+    let y1 = env.work("yuki one");
+    assert!(matches!(admit(&mut env, "yk", "t1", &spawn("yk", RunKind::Builder, Some(&y1))), Admit::Go), "own pool");
+    take(&mut env, "yk");
+    env.subagent("yk", "ag-y1", &y1);
+    let y2 = env.work("yuki two");
+    let p = place(admit(&mut env, "yk", "t2", &spawn("yk", RunKind::Builder, Some(&y2))));
+    assert_eq!((p.live, p.limit), (1, 1), "queued at its pool's limit");
+
+    for n in 0..3 {
+        let w = env.work(&format!("audit {n}"));
+        assert!(matches!(admit(&mut env, "nt", &format!("a{n}"), &spawn("nt", RunKind::Builder, Some(&w))), Admit::Go));
+        take(&mut env, "nt");
+        env.subagent("nt", &format!("ag-n{n}"), &w);
+    }
+    let cap = read(&mut env, ops::capacity::compute);
+    let load = |name: &str| cap.limits.iter().find(|l| l.name == name).map(|l| (l.load, l.limit));
+    assert_eq!(load("builders"), Some((3, Some(3))), "the exempt and pooled builders aren't the shared pool's");
+    assert_eq!(load("pool:second-account"), Some((1, Some(1))));
+    assert!(cap.line.contains("second-account 1/1"), "{}", cap.line);
+
+    env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::Holders("heavy".into(), 3), None));
+    assert_eq!(read(&mut env, |r, ctx| ops::lock::holders(r, ctx.cfg, "heavy")), 3);
+}

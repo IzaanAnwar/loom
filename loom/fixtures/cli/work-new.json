@@ -1,0 +1,39 @@
+{
+  "work": {
+    "id": "CER-132",
+    "title": "Renewal reminder emails",
+    "type": "feature",
+    "repo": "acme-app",
+    "areas": [],
+    "priority": "none",
+    "risk": "medium",
+    "parent_id": null,
+    "accountable_id": "owner",
+    "created_by": "agent:main",
+    "created_at": "2026-11-03T09:10:00.000Z",
+    "ext_source": null,
+    "ext_ref": null,
+    "state": "todo",
+    "stage": "planned",
+    "stage_since": "2026-11-03T09:10:00.000Z",
+    "horizon": "now",
+    "state_since": "2026-11-03T09:10:00.000Z",
+    "overridden": false,
+    "block_note": null,
+    "blocked": false,
+    "blocked_reasons": [],
+    "exec_summary": {
+      "worst": null,
+      "counts": {}
+    },
+    "released_in": null
+  },
+  "similar": [
+    {
+      "id": "CER-131",
+      "title": "Expiring-certificate alerts",
+      "state": "in_progress",
+      "score": 0.5
+    }
+  ]
+}

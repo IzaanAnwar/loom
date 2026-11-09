@@ -1,0 +1,75 @@
+{
+    "by_context": [
+        {
+            "key": "under 50k",
+            "n": 0
+        },
+        {
+            "key": "50k-150k",
+            "n": 0
+        },
+        {
+            "key": "over 150k",
+            "n": 1
+        }
+    ],
+    "by_detected_by": [
+        {
+            "key": "ci",
+            "n": 1
+        }
+    ],
+    "by_kind": [
+        {
+            "key": "process_skip",
+            "n": 1
+        }
+    ],
+    "by_loaded": [
+        {
+            "key": "acme-app/AGENTS.md",
+            "n": 1
+        }
+    ],
+    "by_repo": [
+        {
+            "key": "acme-app",
+            "n": 1
+        }
+    ],
+    "by_signal": [
+        {
+            "key": "flagged",
+            "n": 1
+        }
+    ],
+    "by_source": [
+        {
+            "key": "agents_md",
+            "n": 1
+        }
+    ],
+    "by_tool": [
+        {
+            "key": "Bash",
+            "n": 1
+        }
+    ],
+    "caught_before_merge": 0,
+    "claims_left_out": 0,
+    "escaped": 1,
+    "guards": [
+        {
+            "class_id": "MC-3",
+            "example": "MK-112",
+            "hits": 9,
+            "key": "loom_guard: Write to loom only through …",
+            "last_at": "2026-11-07T04:12:00.000Z",
+            "missing_lever": true,
+            "recent": 9,
+            "signal": "loom_guard"
+        }
+    ],
+    "prevented": 9,
+    "total": 1
+}

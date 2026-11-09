@@ -1,0 +1,49 @@
+{
+  "at": "2026-11-07T10:00:00.000Z",
+  "days": 14,
+  "people": [
+    {
+      "id": "ana",
+      "logins": [
+        "ana-gh"
+      ],
+      "merged": [
+        {
+          "author_id": "ana",
+          "awaiting": "none",
+          "base": "release",
+          "branch": "fix-rdap-cache",
+          "checks": [],
+          "ci": "success",
+          "detail": {
+            "author_login": "ana-gh",
+            "issues": [],
+            "merge_state": null,
+            "mergeable": null,
+            "requested": [],
+            "reviews": [],
+            "updated_at": null
+          },
+          "head_sha": "abc1234",
+          "merge_sha": "def5678",
+          "merged_at": "2026-11-06T08:00:00.000Z",
+          "number": 9812,
+          "opened_at": "2026-11-05T08:00:00.000Z",
+          "repo": "acme/acme-domains",
+          "review": "approved",
+          "review_rounds": 1,
+          "state": "merged",
+          "synced_at": "2026-11-07T09:59:00.000Z",
+          "title": "fix(rdap): cache misses",
+          "url": "https://github.com/acme/acme-domains/pull/9812",
+          "work_id": null
+        }
+      ],
+      "merged_count": 1,
+      "name": "Ana",
+      "open_count": 2,
+      "self": false
+    }
+  ],
+  "sessions": []
+}
