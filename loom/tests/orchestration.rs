@@ -952,3 +952,46 @@ fn a_branch_named_for_an_item_must_be_the_callers_item() {
     b.json(&["session", "claim", "work", &id.to_uppercase()], &[("LOOM_SESSION", "s2")]);
     assert!(deny(&b.bash("s2", &repo, &format!("git checkout -b {id}-taken-over"))).is_empty(), "once claimed it is");
 }
+
+/// CER-308 (Yuki 12): a merge warns about a path claim only when the PR's own diff touches it, not because its
+/// branch update merged in someone else's change.
+#[test]
+fn a_merge_warns_only_when_its_own_diff_lands_in_a_path_claim() {
+    let b = Bin::new("orch-merge-area");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    b.json(&["session", "name", "landing blog"], &[("LOOM_SESSION", "s1")]);
+    b.json(&["session", "claim", "repo:acme-landing", "src/blog/**"], &[("LOOM_SESSION", "s1")]);
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    for (n, file) in [(131, "src/nav.ts"), (132, "src/blog/post.ts")] {
+        let pr = Pr {
+            url: format!("https://github.com/acme/acme-landing/pull/{n}"),
+            repo: "acme/acme-landing".into(),
+            number: n,
+            author_id: Some("owner".into()),
+            branch: Some(format!("cer-9-x{n}")),
+            base: Some("main".into()),
+            work_id: None,
+            also_work: vec![],
+            title: Some("change".into()),
+            state: PrState::Open,
+            review: PrReview::None,
+            awaiting: PrAwaiting::None,
+            review_rounds: 0,
+            ci: CiState::Success,
+            checks: json!([]),
+            head_sha: Some("aaaaaaa1310".into()),
+            merge_sha: None,
+            opened_at: None,
+            merged_at: None,
+            synced_at: "2026-11-03T10:00:00Z".parse().unwrap(),
+            detail: PrDetail { files: vec![file.into()], changed_files: Some(1), ..Default::default() },
+        };
+        db.write(|tx| tx.upsert_pr(&pr)).unwrap();
+    }
+    let merge =
+        |n: i64| context_of(&b.bash("s2", &landing, &format!("scripts/merge-when-green.sh acme/acme-landing {n}")));
+    assert!(!merge(131).contains("is claimed by session"), "its own diff is outside the claim");
+    assert!(merge(132).contains("repo:acme-landing src/blog/** is claimed"), "{}", merge(132));
+}

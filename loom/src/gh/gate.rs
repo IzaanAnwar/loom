@@ -12,7 +12,7 @@ pub struct GateConfig {
     pub merge: MergeGates,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct MergeGates {
     /// Changed paths in these domains (`[domain.X] paths`) need owner approval.
     #[serde(default)]
@@ -22,6 +22,20 @@ pub struct MergeGates {
     pub areas: Vec<String>,
     /// Work at or above this risk needs owner approval.
     pub risk: Option<Risk>,
+    /// Long-lived branches a PR's own change is judged against too: a file a PR shows only because its base is
+    /// behind one of these (the change is already there) opens no gate.
+    #[serde(default = "default_trunks")]
+    pub trunks: Vec<String>,
+}
+
+fn default_trunks() -> Vec<String> {
+    vec!["main".into(), "release".into()]
+}
+
+impl Default for MergeGates {
+    fn default() -> MergeGates {
+        MergeGates { domains: Vec::new(), areas: Vec::new(), risk: None, trunks: default_trunks() }
+    }
 }
 
 /// One gate a PR needs. `what` is stable, so a rerun finds the decision it opened before.
@@ -29,6 +43,8 @@ pub struct MergeGates {
 pub struct Need {
     pub what: String,
     pub ask: String,
+    /// The domain whose paths it is for; none for an area or risk gate.
+    pub domain: Option<String>,
 }
 
 /// `changed` is the PR's file count; when `files` is shorter (GitHub lists 100), every domain is gated,
@@ -49,18 +65,24 @@ pub fn merge_needs(cfg: &Config, work: &Work, pr_label: &str, files: &[String], 
             ),
             (None, false) => continue,
         };
-        needs.push(Need { what: format!("Merge gate: {pr_label} changes {domain} paths"), ask });
+        needs.push(Need {
+            what: format!("Merge gate: {pr_label} changes {domain} paths"),
+            ask,
+            domain: Some(domain.clone()),
+        });
     }
     if let Some(area) = g.areas.iter().find(|a| work.areas.contains(a)) {
         needs.push(Need {
             what: format!("Merge gate: {pr_label} needs screenshot approval ({area})"),
             ask: "Approve the screenshots before merge".to_string(),
+            domain: None,
         });
     }
     if g.risk.is_some_and(|min| work.risk >= min) {
         needs.push(Need {
             what: format!("Merge gate: {pr_label} is {} risk", work.risk),
             ask: format!("Approve merging {} risk work", work.risk),
+            domain: None,
         });
     }
     needs

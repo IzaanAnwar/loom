@@ -636,6 +636,15 @@ fn branch_refusal(r: &dyn Reader, ctx: &Ctx, branch: &str, id: &str) -> Result<O
     )))
 }
 
+/// The files a merged PR changes as the last sync read them (GitHub's diff against the merge base, so a branch
+/// update that merged the base in adds none: CER-308), when the list is whole.
+fn merged_files(r: &dyn Reader, url: &str) -> Result<Option<Vec<String>>> {
+    let whole = |p: &Pr| {
+        !p.detail.files.is_empty() && p.detail.changed_files.is_none_or(|n| n as usize <= p.detail.files.len())
+    };
+    Ok(r.pr(url)?.filter(whole).map(|p| p.detail.files))
+}
+
 /// Warnings for a command that runs into another session's area claim or release lease. Nothing is refused.
 fn coordination(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: &str, sid: &str) -> Result<Vec<String>> {
     let repo_of = |explicit: Option<&str>, dir: Option<&str>| -> Option<String> {
@@ -653,8 +662,12 @@ fn coordination(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: &str, sid: &str) 
     for t in coord::touches(command, cwd) {
         let Some(repo) = repo_of(t.repo.as_deref(), t.dir.as_deref()) else { continue };
         let mut hits = ops::area::conflicts(r, ctx.now, &repo, None, Some(sid))?;
-        if t.what != "merge" && hits.iter().any(|h| h.claim.glob.is_some()) {
-            let files = system::changed_files(t.dir.as_deref().unwrap_or(cwd));
+        if hits.iter().any(|h| h.claim.glob.is_some()) {
+            let files = match (t.what, t.pr.as_deref()) {
+                ("merge", Some(url)) => merged_files(r, url)?,
+                ("merge", None) => None,
+                _ => system::changed_files(t.dir.as_deref().unwrap_or(cwd)),
+            };
             hits = ops::area::conflicts(r, ctx.now, &repo, files.as_deref(), Some(sid))?;
         }
         for h in hits {

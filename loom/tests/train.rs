@@ -27,13 +27,18 @@ fn url(repo: &str, n: i64) -> String {
 
 /// One sync of the owner's open PR as GitHub returns it.
 fn open_pr(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &str, files: &[&str]) {
+    open_pr_into(env, repo, n, work, head, rollup, files, "release");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_pr_into(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &str, files: &[&str], base: &str) {
     env.advance(1);
     let files: Vec<_> = files.iter().map(|f| json!({"path": f})).collect();
     let node = json!({
         "repository": {"nameWithOwner": repo},
         "number": n, "title": format!("{work}: change"), "url": url(repo, n), "state": "OPEN", "isDraft": false,
         "createdAt": "2026-11-03T09:00:00Z", "mergedAt": null, "closedAt": null, "body": "",
-        "headRefName": format!("{}-change-{n}", work.to_lowercase()), "headRefOid": head, "baseRefName": "release",
+        "headRefName": format!("{}-change-{n}", work.to_lowercase()), "headRefOid": head, "baseRefName": base,
         "author": {"login": "owner-login", "__typename": "User"}, "mergeCommit": null, "reviewDecision": null,
         "reviews": {"nodes": []},
         "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": rollup, "contexts": {"nodes": []}}}}]},
@@ -731,7 +736,9 @@ impl AppClone {
     }
 
     fn commit(&self, file: &str, body: &str, msg: &str) -> String {
-        std::fs::write(self.dir.join(file), body).unwrap();
+        let path = self.dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
         git(&self.dir, &["add", file], None);
         git(&self.dir, &["commit", "-q", "-m", msg], None);
         self.head()
@@ -926,4 +933,164 @@ fn rollback_steps_are_recorded_per_release_and_shown_per_pending_tag() {
     merged_pr(&mut env, APP, 601, Some(&copy), "6016011aaaa", "6016011ffff", &["src/x.ts"]);
     let t = the_train(&mut env);
     assert!(service(&t, "app").rollback.notes.is_empty(), "a plain revert undoes it");
+}
+
+fn council_only(env: &mut Env, ids: &[&str]) {
+    env.cfg.council.check.retain(|c| ids.contains(&c.id.as_str()));
+}
+
+fn open_gate(env: &mut Env, work: &str) -> Decision {
+    gates(env, work).into_iter().find(|d| d.state == DecisionState::Open).expect("an open gate")
+}
+
+/// CER-308 (Sora 4): "update branch" merges the base into a reviewed PR; its gate stays ready (the same patch).
+#[test]
+fn a_gate_stays_ready_over_an_update_branch_merge() {
+    let mut env = Env::new("train-gate-carry");
+    env.cfg.council.check.clear();
+    let c = AppClone::new(&env);
+    c.checkout(&["-b", "cer-1-x"]);
+    let reviewed = c.commit("src/lib/payments/a.ts", "one\n", "the change");
+    c.checkout(&["release"]);
+    c.commit("c.ts", "elsewhere\n", "another PR on release");
+    c.checkout(&["cer-1-x"]);
+    let updated = c.merge("release", "Merge branch 'release' into cer-1-x");
+    c.push();
+    let w = env.work("Carry");
+    open_pr(&mut env, APP, 519, &w, &reviewed, "SUCCESS", &["src/lib/payments/a.ts"]);
+    review(&mut env, &w, &reviewed);
+    assert_eq!(open_gate(&mut env, &w).stage, Some(GateStage::Ready));
+    open_pr(&mut env, APP, 519, &w, &updated, "SUCCESS", &["src/lib/payments/a.ts"]);
+    assert_eq!(open_gate(&mut env, &w).stage, Some(GateStage::Ready), "the review still holds");
+}
+
+/// CER-308 (Sora 3): a grouped PR's review recorded on its second item counts for the gate on its first.
+#[test]
+fn review_on_a_grouped_prs_other_item_counts_for_its_gate() {
+    let mut env = Env::new("train-gate-grouped");
+    council_only(&mut env, &["review", "ci", "rollback-note"]);
+    let (first, second) = (env.work("Primary"), env.work("Secondary"));
+    let pr = url(APP, 530);
+    open_pr(&mut env, APP, 530, &first, "aaaaaaa5300", "SUCCESS", &["src/lib/payments/x.ts"]);
+    env.as_(&human(), |tx, ctx| loom::gh::sync::link_pr(tx, ctx, &second, &pr));
+    let input = EvidenceAdd {
+        work_id: second.clone(),
+        kind: EvidenceKind::Review,
+        proof_n: None,
+        revision: Some("aaaaaaa5300".into()),
+        reference: Some(pr.clone()),
+        body_md: "reviewed".into(),
+        ok: true,
+        flags: vec![],
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
+    let g = gates(&mut env, &first).remove(0);
+    assert_eq!(g.state, DecisionState::Answered, "the council passed it on the second item's review: {g:?}");
+}
+
+/// CER-308 (Hikari 2): an honest self-rubric that failed sends the gate to the owner instead of holding it.
+#[test]
+fn a_failed_rubric_sends_the_gate_to_the_owner() {
+    let mut env = Env::new("train-gate-rubric");
+    let ui =
+        env.work_with(WorkCreate { title: "Settings page".into(), areas: vec!["ui".into()], ..Default::default() });
+    open_pr(&mut env, APP, 572, &ui, "ccccccc5720", "SUCCESS", &["src/routes/settings/page.svelte"]);
+    review(&mut env, &ui, "ccccccc5720");
+    let input = EvidenceAdd {
+        work_id: ui.clone(),
+        kind: EvidenceKind::Screenshot,
+        proof_n: None,
+        revision: Some("ccccccc5720".into()),
+        reference: None,
+        body_md: "7/8: the empty state has no next step".into(),
+        ok: false,
+        flags: vec!["ui_rubric".into()],
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
+    let g = open_gate(&mut env, &ui);
+    assert_eq!(g.stage, Some(GateStage::Ready), "{g:?}");
+    assert!(needs_me(&mut env).decisions.iter().any(|d| d.decision.id == g.id));
+}
+
+/// CER-308 (Hikari 1, Sora 3): a gate check names the failing council check and the command that clears it.
+#[test]
+fn a_gate_check_names_the_failing_check_and_its_command() {
+    let mut env = Env::new("train-gate-remedy");
+    let bug = env.work_with(WorkCreate { title: "Refund bug".into(), kind: Some(WorkType::Bug), ..Default::default() });
+    let pr = url(APP, 573);
+    open_pr(&mut env, APP, 573, &bug, "aaaaaaa5730", "SUCCESS", &["src/lib/payments/refund.ts"]);
+    review(&mut env, &bug, "aaaaaaa5730");
+    let check = gate_check(&mut env, &pr);
+    assert!(!check.ok);
+    let w = &check.waiting[0];
+    assert_eq!(w.stage, GateStage::AwaitingReview);
+    let c = w.failing.iter().find(|c| c.id == "fails-without-fix").expect("the failing check");
+    let fix = c.fix.as_deref().unwrap();
+    assert!(fix.contains(&format!("loom evidence add --work {bug} --kind manual --flag fails_without_fix")), "{fix}");
+    let text = loom::cli::core::gate::closed_by(&check);
+    assert!(text.contains("to clear A test that fails without the fix: `loom evidence add"), "{text}");
+}
+
+/// CER-308 (Yuki 13): a new migration at or below the target branch's highest is refused before merge.
+#[test]
+fn a_migration_below_the_targets_highest_fails() {
+    let mut env = Env::new("train-migration-max");
+    let a = env.work("Orders table");
+    merged_pr(&mut env, DOMAINS, 790, None, "aaaaaaa7900", "bbbbbbb7900", &["internal/db/migrations/000199_x.up.sql"]);
+    open_pr(&mut env, DOMAINS, 801, &a, "ccccccc8010", "SUCCESS", &["internal/db/migrations/000197_orders.up.sql"]);
+    let cfg = env.cfg.clone();
+    let eval = |env: &mut Env, n: i64| {
+        env.db
+            .read(|r| {
+                council::evaluate(
+                    r,
+                    &cfg,
+                    &r.pr(&url(DOMAINS, n))?.unwrap(),
+                    &ops::need_work(r, &a)?,
+                    council::When::Merge,
+                )
+            })
+            .unwrap()
+    };
+    let v = eval(&mut env, 801);
+    let c = v.checks.iter().find(|c| c.id == "migration-number").unwrap();
+    assert_eq!(c.mark, council::Mark::Fail);
+    assert!(
+        c.why.contains("000197_orders.up.sql at or below release's highest migration 199 (domains#790)"),
+        "{}",
+        c.why
+    );
+    open_pr(&mut env, DOMAINS, 801, &a, "ccccccc8011", "SUCCESS", &["internal/db/migrations/000200_orders.up.sql"]);
+    let v = eval(&mut env, 801);
+    assert_eq!(v.checks.iter().find(|c| c.id == "migration-number").unwrap().mark, council::Mark::Pass);
+}
+
+/// CER-308 (Raijin 5): a PR into a branch behind release shows release's files too; only its own change gates, and
+/// a gate those files opened is dropped once the clone shows it.
+#[test]
+fn gate_paths_are_the_prs_own_change_not_a_stale_bases() {
+    let mut env = Env::new("train-gate-own-files");
+    env.cfg.council.check.clear();
+    let c = AppClone::new(&env);
+    c.checkout(&["-b", "patch-release"]);
+    c.checkout(&["release"]);
+    c.commit("src/lib/payments/audit.ts", "audited\n", "a billing change already on release");
+    c.checkout(&["-b", "cer-1-x"]);
+    let head = c.commit("a.ts", "one\nTWO\nthree\n", "the change");
+    c.push();
+    let w = env.work("Own change");
+    let files = ["a.ts", "src/lib/payments/audit.ts"];
+    let clone = c.dir.clone();
+    let away = clone.with_extension("away");
+    std::fs::rename(&clone, &away).unwrap();
+    open_pr_into(&mut env, APP, 590, &w, &head, "SUCCESS", &files, "patch-release");
+    assert_eq!(
+        open_gate(&mut env, &w).what,
+        "Merge gate: acme-app#590 changes billing paths",
+        "no clone: GitHub's list"
+    );
+    std::fs::rename(&away, &clone).unwrap();
+    open_pr_into(&mut env, APP, 590, &w, &head, "SUCCESS", &files, "patch-release");
+    let open: Vec<Decision> = gates(&mut env, &w).into_iter().filter(|d| d.state == DecisionState::Open).collect();
+    assert!(open.is_empty(), "the billing file is release's, not this PR's: {open:?}");
 }

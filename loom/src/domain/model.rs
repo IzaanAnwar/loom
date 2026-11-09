@@ -781,6 +781,11 @@ impl Decision {
     pub fn waits_on_review(&self) -> bool {
         self.state == DecisionState::Open && self.stage == Some(GateStage::AwaitingReview)
     }
+
+    /// The PR a sync-opened gate is for.
+    pub fn gate_pr(&self) -> Option<String> {
+        self.stage.and(crate::domain::ops::gate::pr_of(&self.unblocks)).map(str::to_string)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1464,6 +1469,9 @@ pub struct GateCheck {
     /// Before a merge whose gate the council passed: the council at the head being merged (not ok unless it passes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub council: Option<crate::domain::ops::council::Verdict>,
+    /// Each open gate the sync opened: why it still waits on review, and what clears each failing check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<crate::domain::ops::gate::Waiting>,
 }
 
 /// `status --json`; `status --line` prints `line`.

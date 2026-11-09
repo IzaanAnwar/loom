@@ -115,6 +115,29 @@ impl PrClone {
         }
     }
 
+    /// The files the PR's own change touches: its diff against where it forked from the base, less the files it
+    /// doesn't change against where it forked from each of `trunks` (CER-308: a PR into a stale branch carries
+    /// commits already on a trunk, whose files aren't this PR's change). None when git can't tell.
+    pub fn own_files(&self, trunks: &[String]) -> Option<Vec<String>> {
+        let d = &self.dir;
+        let changed = |against: &str| -> Option<BTreeSet<String>> {
+            let fork = git(d, &["merge-base", against, &self.head]).ok()?;
+            let list = git(d, &["diff", "--no-ext-diff", "--name-only", fork.trim(), &self.head]).ok()?;
+            Some(list.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+        };
+        let mut files = changed(&self.base)?;
+        for t in trunks.iter().filter(|t| **t != self.base_branch) {
+            let r = format!("refs/remotes/origin/{t}");
+            if git(d, &["rev-parse", "--verify", "--quiet", &r]).is_err() {
+                continue;
+            }
+            if let Some(other) = changed(&r) {
+                files.retain(|f| other.contains(f));
+            }
+        }
+        Some(files.into_iter().collect())
+    }
+
     /// The newest commit of the head's history that is not a merge of the base into it: the head itself unless
     /// "update branch" merges sit on top.
     pub fn own_tip(&self) -> String {

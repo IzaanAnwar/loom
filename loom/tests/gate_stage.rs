@@ -170,7 +170,7 @@ fn review_evidence_for_the_head_before_the_gate_opens_counts() {
 
     let mut other = quiet_council("gate-stage-early-evidence-old");
     let w = other.work("Invoices");
-    review(&mut other, &w, true, Some("0000000old"));
+    review(&mut other, &w, true, Some("0000000a1d"));
     sync(&mut other, &w, "ccccccc3333", "SUCCESS");
     assert_eq!(gate(&mut other, &w).stage, Some(GateStage::AwaitingReview), "a review of another head doesn't");
 }

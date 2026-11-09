@@ -16,7 +16,7 @@ ln -s "$LOOM_BIN" "$t/bin/loom"
 sed -e "s#^clones = .*#clones = \"$t/clones\"#" -e 's#^ancestors = .*#ancestors = []#' "$r/loom/fixtures/test-loom.toml" >"$t/loom.toml"
 export PATH="$t/bin:$PATH" LOOM_DB="$t/loom.db" LOOM_CONFIG="$t/loom.toml" LOOM_NOW="2026-11-03T12:00:00Z"
 unset LOOM_SESSION LOOM_AGENT LOOM_RUN LOOM_ACTOR CLAUDE_CODE_SESSION_ID CLAUDECODE
-export FAKE_LOG="$t/gh.log" FAKE_DIR="$t" MWG_TIMEOUT_MIN=1
+export FAKE_LOG="$t/gh.log" FAKE_DIR="$t" MWG_TIMEOUT_SEC=4 MWG_POLL_SEC=1
 ok() { echo "ok   $1"; }; bad() { echo "FAIL $1" >&2; exit 1; }
 chk() { [[ "$2" == "$3" ]] && ok "$1" || bad "$1 (got '$2', want '$3')"; }
 q() { sqlite3 "$LOOM_DB" "$1"; }

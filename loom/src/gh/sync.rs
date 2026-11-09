@@ -691,19 +691,36 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
     };
     let Some(work) = tx.work(work_id)? else { return Ok(()) };
     let label = format!("{}#{}", s.pr.repo.rsplit('/').next().unwrap_or(&s.pr.repo), s.pr.number);
-    let needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files);
+    let gh_needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files);
+    let needs = match gh_needs.iter().any(|n| n.domain.is_some()) {
+        true => match crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr)
+            .and_then(|c| c.own_files(&ctx.cfg.gate.merge.trunks))
+        {
+            Some(own) => gate::merge_needs(ctx.cfg, &work, &label, &own, Some(own.len() as u32)),
+            None => gh_needs,
+        },
+        false => gh_needs,
+    };
+    let gates = tx.decisions(&DecisionQuery {
+        work_id: Some(work_id.to_string()),
+        gate_for: Some(GateFor::Merge),
+        ..Default::default()
+    })?;
+    for d in gates.iter().filter(|d| {
+        d.state == DecisionState::Open
+            && d.answer.is_none()
+            && ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str())
+            && d.what.starts_with(&format!("Merge gate: {label} changes "))
+            && !needs.iter().any(|n| n.what == d.what)
+    }) {
+        let reason = "the PR's own change no longer touches these paths (judged against its fork point)";
+        let ev = ctx.event(ty::DECISION_DROPPED).decision(&d.id).work(Some(work_id));
+        ops::emit(tx, ctx, ev.data(json!({"reason": reason})))?;
+    }
     if needs.is_empty() {
         return Ok(());
     }
-    let asked: Vec<String> = tx
-        .decisions(&DecisionQuery {
-            work_id: Some(work_id.to_string()),
-            gate_for: Some(GateFor::Merge),
-            ..Default::default()
-        })?
-        .into_iter()
-        .map(|d| d.what)
-        .collect();
+    let asked: Vec<String> = gates.into_iter().map(|d| d.what).collect();
     for need in needs.into_iter().filter(|n| !asked.contains(&n.what)) {
         let d = ops::decide::ask(
             tx,
