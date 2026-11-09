@@ -127,6 +127,10 @@ pub fn name_session(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, name: &st
     if name.is_empty() || name.chars().count() > 60 {
         return Err(Error::usage("a session name is 1 to 60 characters"));
     }
+    // A name lands in prompts and in other sessions' context: one line of plain characters (CER-311).
+    if !name.chars().all(|c| c.is_alphanumeric() || " -_.".contains(c)) {
+        return Err(Error::usage("a session name is letters, digits, spaces, '-', '_' and '.' only"));
+    }
     tx.set_session_name(id, Some(name))?;
     emit(tx, ctx, ctx.event(ty::SESSION_NAMED).session(Some(id)).subject(name))?;
     super::msg::deliver_held(tx, ctx, name, id)?;

@@ -872,6 +872,12 @@ pub fn digest(r: &dyn Reader, now: Ts, since: Ts) -> Result<Digest> {
     })
 }
 
+/// A label someone else chose, as one plain line for a text loom writes.
+fn one_line(s: &str) -> String {
+    let flat: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    flat.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect()
+}
+
 /// What one `chase` pass did.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Chased {
@@ -908,7 +914,7 @@ pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
                     "{} from {} is still waiting for your reply (sent {}): answer with `loom room reply --to {} \"...\"`, \
                      or say you can't",
                     o.id,
-                    o.from_label,
+                    one_line(&o.from_label),
                     super::cards::ago(ctx.now, o.at),
                     o.id
                 );
@@ -945,8 +951,8 @@ pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
             "{} from {} to {} has had no reply since {}, also after loom sent it again: it needs someone to answer or \
              reroute it",
             o.id,
-            o.from_label,
-            o.to_label,
+            one_line(&o.from_label),
+            one_line(&o.to_label),
             super::cards::ago(ctx.now, o.at)
         );
         let p = msg::Post { kind: Kind::Fyi, to: Some(to.clone()), text, ..Default::default() };
@@ -1007,7 +1013,7 @@ pub fn not_answering(
                 session_id: session,
                 name: msg::handle(r, &m)?,
                 request: o.id.clone(),
-                from: o.from_label.clone(),
+                from: one_line(&o.from_label),
                 since: o.at,
                 why,
             });
