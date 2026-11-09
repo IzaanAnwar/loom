@@ -33,7 +33,8 @@ fn ancestor(dir: &Path, a: &str, b: &str) -> bool {
     git(dir, &["merge-base", "--is-ancestor", a, b]).is_ok()
 }
 
-/// `git diff from to` as one stable patch id; an empty diff is `Some("")`.
+/// `git diff from to` as one patch id, whitespace kept (`--verbatim`: review S2, a respaced line is a change); an
+/// empty diff is `Some("")`.
 fn patch_id(dir: &Path, from: &str, to: &str) -> Option<String> {
     let diff = Command::new("git").arg("-C").arg(dir).args(["diff", "--no-ext-diff", from, to]).output().ok()?;
     if !diff.status.success() {
@@ -42,7 +43,7 @@ fn patch_id(dir: &Path, from: &str, to: &str) -> Option<String> {
     let mut child = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["patch-id", "--stable"])
+        .args(["patch-id", "--verbatim"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

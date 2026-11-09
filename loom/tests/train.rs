@@ -1120,3 +1120,29 @@ fn a_dropped_gate_reopens_when_the_change_touches_the_path_again() {
     assert_eq!(g.what, "Merge gate: acme-app#591 changes billing paths");
     assert!(!gate_check(&mut env, &url(APP, 591)).ok, "the merge is held again");
 }
+
+/// Review S2: a merge that only respaces the PR's own lines is still a change of its own (patch ids fold
+/// whitespace), so the review doesn't carry.
+#[test]
+fn a_merge_that_respaces_the_prs_own_lines_does_not_carry_the_review() {
+    let mut env = Env::new("train-carry-space");
+    let c = AppClone::new(&env);
+    c.checkout(&["-b", "cer-1-x"]);
+    let reviewed = c.commit("a.ts", "one\nif (a && b) ok()\nthree\n", "the change");
+    c.checkout(&["release"]);
+    c.commit("c.ts", "elsewhere\n", "another PR on release");
+    c.checkout(&["cer-1-x"]);
+    git(&c.dir, &["merge", "-q", "--no-ff", "--no-commit", "release"], None);
+    std::fs::write(c.dir.join("a.ts"), "one\nif (a &&b) ok()\nthree\n").unwrap();
+    git(&c.dir, &["add", "a.ts"], None);
+    git(&c.dir, &["commit", "-q", "-m", "Merge branch 'release' into cer-1-x"], None);
+    let updated = c.head();
+    c.push();
+
+    let w = env.work("Carry");
+    open_pr(&mut env, APP, 519, &w, &reviewed, "SUCCESS", &["a.ts"]);
+    review(&mut env, &w, &reviewed);
+    open_pr(&mut env, APP, 519, &w, &updated, "SUCCESS", &["a.ts"]);
+    let cell = mark(&matrix(&mut env, &w), proof::CellKey::Review).clone();
+    assert_eq!(cell.mark, No, "the merge respaced the PR's diff: {}", cell.text);
+}
