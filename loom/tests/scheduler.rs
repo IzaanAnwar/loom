@@ -118,6 +118,26 @@ mod evidence {
         }
     }
 
+    /// CER-308 (Yuki 4, Sora 5): a ULID typed for a SHA is refused even before loom knows a commit, and a short SHA
+    /// is stored as the full head it names.
+    #[test]
+    fn a_revision_is_a_sha_and_a_short_one_is_stored_in_full() {
+        let mut env = Env::new("evidence-short-sha");
+        let w = env.work("Reviewed work");
+        let typo = env.try_as(&human(), Source::Cli, |tx, ctx| evidence::add(tx, ctx, &review(&w, "01M6VYQTM3X7")));
+        assert_eq!(typo.unwrap_err().exit, 2);
+        let full = "abcdef1234567890abcdef1234567890abcdef12";
+        let wid = w.clone();
+        env.emit(&human(), Source::Hook, |ctx| {
+            NewEvent::new("git.commit", &ctx.actor.id, Source::Hook)
+                .work(Some(&wid))
+                .subject(full)
+                .data(serde_json::json!({}))
+        });
+        let e = env.as_(&human(), |tx, ctx| evidence::add(tx, ctx, &review(&w, "ABCDEF1")));
+        assert_eq!(e.revision.as_deref(), Some(full));
+    }
+
     #[test]
     fn a_revision_must_be_a_commit_of_the_item_and_a_wrong_entry_is_superseded() {
         let mut env = Env::new("evidence-revision");

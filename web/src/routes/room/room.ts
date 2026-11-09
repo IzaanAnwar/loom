@@ -20,13 +20,25 @@ export function sender(m: Message): string {
   return m.from_name ?? (m.from_session ? m.from_session.slice(0, 8) : m.from_actor);
 }
 
-export const GLYPH: Record<MessageKind, { glyph: string; label: string }> = {
-  fyi: { glyph: '', label: 'note' },
-  request: { glyph: '?', label: 'asks' },
-  reply: { glyph: '↩', label: 'replies' },
-  handoff: { glyph: '⇄', label: 'hands off' },
-  ack: { glyph: '✓', label: 'accepts' },
+/** A message's kind as a plain word on its header; a note needs none. */
+export const KIND_WORD: Record<MessageKind, string> = {
+  fyi: '',
+  request: 'question',
+  reply: 'reply',
+  handoff: 'handoff',
+  ack: 'accepted',
 };
+
+/** For each post, the ids the posts above it in the channel already showed (and the item channel's own id), so a
+ *  post's link row leaves them out. */
+export function shownBefore(posts: Message[], refs: Record<string, RoomRef>, own?: string): Set<string>[] {
+  const seen = new Set<string>(own ? [own] : []);
+  return posts.map((p) => {
+    const before = new Set(seen);
+    for (const r of refsIn(p.text, refs)) seen.add(r.id);
+    return before;
+  });
+}
 
 /** Whether `p` continues the block `prev` started: same sender, close in time, and neither is a request. */
 export function continues(prev: StreamPost | undefined, p: StreamPost): boolean {

@@ -100,10 +100,20 @@ pub struct AddArgs {
     pub fields: Fields,
 }
 
+fn detected_by(s: &str) -> std::result::Result<DetectedBy, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "agent" | "self" | "me" => Ok(DetectedBy::Agent),
+        other => other.parse().map_err(|_| {
+            let all: Vec<&str> = DetectedBy::ALL.iter().map(|d| d.as_str()).collect();
+            format!("{other:?} is not who caught it: one of {} (or agent for self)", all.join(", "))
+        }),
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct Fields {
-    /// Who caught it.
-    #[arg(long)]
+    /// Who caught it: owner, reviewer, ci, hook, or self (also `agent`: the agent that made it).
+    #[arg(long, value_parser = detected_by)]
     pub detected_by: Option<DetectedBy>,
     /// What changed so it can't happen again: a commit, a PR (repo#N or URL) or a file.
     #[arg(long)]

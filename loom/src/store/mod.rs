@@ -59,6 +59,8 @@ pub struct RunQuery {
     pub seen_before: Option<Ts>,
     pub domain: Option<String>,
     pub limit: Option<usize>,
+    /// Newest start first (with `limit`, the latest runs).
+    pub newest_first: bool,
 }
 
 /// Holds (v15): live only (not released) unless `released` is set.

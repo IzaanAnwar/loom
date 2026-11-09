@@ -62,8 +62,22 @@ impl GhConfig {
     /// The release key and repo name for a key, a repo name, or its short name (`billing`): how people name a
     /// service.
     pub fn resolve_service(&self, s: &str) -> Option<(String, String)> {
-        self.resolve(s)
-            .or_else(|| self.repos.iter().find(|(_, n)| self.short_name(n) == s).map(|(k, n)| (k.clone(), n.clone())))
+        self.resolve(s).or_else(|| {
+            self.repos.iter().find(|(_, n)| self.short_names(n).contains(&s)).map(|(k, n)| (k.clone(), n.clone()))
+        })
+    }
+
+    /// The repo name after each `name_prefixes` strip in turn (`acme-pki-docs`: `pki-docs`, `docs`).
+    fn short_names<'a>(&self, name: &'a str) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        let mut n = name;
+        for p in self.name_prefixes.iter().filter(|p| !p.is_empty()) {
+            if let Some(rest) = n.strip_prefix(p.as_str()) {
+                n = rest;
+                out.push(n);
+            }
+        }
+        out
     }
 
     /// The repo name without its `name_prefixes`.

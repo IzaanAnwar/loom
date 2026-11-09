@@ -439,7 +439,7 @@ fn scoped(r: &dyn Reader, cfg: &Config, facts: &Facts, work: &Work, service: Opt
             .iter()
             .filter_map(|p| {
                 let when = if p.state == PrState::Merged { When::Release } else { When::Merge };
-                let (ok, why, _) = council::audited(&evidence, p, when);
+                let (ok, why, _) = council::audited(cfg, &evidence, p, when);
                 (!ok).then(|| format!("{}: {why}", label(cfg, p)))
             })
             .collect();

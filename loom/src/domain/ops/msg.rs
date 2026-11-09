@@ -380,7 +380,12 @@ pub struct Post {
 fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
     Ok(match to {
         To::All => true,
-        To::Repo(repo) => area::session_repos(r, ctx.cfg, s)?.iter().any(|x| x == repo),
+        To::Repo(repo) => {
+            // A repo is named by its key, full name or short name; all three reach the same sessions.
+            let name = |x: &str| ctx.cfg.gh.resolve_service(x).map(|(_, n)| n).unwrap_or_else(|| x.to_string());
+            let want = name(repo);
+            area::session_repos(r, ctx.cfg, s)?.iter().any(|x| name(x) == want)
+        }
         To::Session(x) => s.id == *x || s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(x)),
         To::Agent(_) | To::Owner(_) | To::Mailbox(_) => false,
     })
@@ -426,7 +431,11 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         return Err(Error::usage("a message needs text"));
     }
     if text.chars().count() > MAX_CHARS {
-        return Err(Error::usage(format!("a message is at most {MAX_CHARS} characters; put the detail in a handoff")));
+        return Err(Error::usage(format!(
+            "a message is at most {MAX_CHARS} characters ({} given): send a short one and attach the detail as a file \
+             (`loom room attach <file> --msg M-n`), or put work context in the item's handoff (`loom work handoff`)",
+            text.chars().count()
+        )));
     }
     if let Some(what) = credential_in(text) {
         return Err(Error::refused(format!(

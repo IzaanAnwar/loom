@@ -49,7 +49,7 @@ test('a card shows its agents, proofs and priority; the peek panel carries the r
 
 test('a decision is answered inline and routed to the asking session', async ({ page }) => {
   const item = page.locator('.needs').locator(`[data-now="${s.decision}"]`);
-  await item.getByRole('button', { name: 'Approve', exact: true }).click();
+  await item.getByRole('button', { name: /^Approve the email/ }).click();
   await expect(item).toBeHidden();
   const d = loom<{ state: string; answer: string; answered_by: string }>(['decide', 'show', s.decision]);
   expect(d).toMatchObject({ state: 'answered', answer: 'Approve', answered_by: 'owner' });
@@ -291,7 +291,8 @@ test('only the newest feed line is announced to screen readers', async ({ page }
   await expect(page.locator('[data-page="feed"] [aria-live]')).toHaveCount(1);
   const latest = page.locator('[data-page="feed"] [data-latest]');
   await expect(latest).toHaveAttribute('aria-live', 'polite');
-  loom(['evidence', 'add', '--work', s.retry, '--kind', 'review'], { LOOM_NOW: '2026-11-03T12:30:00Z' });
+  // CER-308: a review names the head it read.
+  loom(['evidence', 'add', '--work', s.retry, '--kind', 'review', '--revision', '3f2a1c9'], { LOOM_NOW: '2026-11-03T12:30:00Z' });
   await expect(latest).toContainText(`review on ${s.retry}`, { timeout: 2500 });
   loom(['usage', 'add', '--run', s.builder, '--in', '1', '--out', '1']);
   await page.waitForTimeout(500);

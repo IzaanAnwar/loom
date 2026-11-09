@@ -31,6 +31,9 @@ pub struct Home {
     /// `SyncHealth::stalled`: the sync's last success is so old that PR data may be stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_stalled: Option<String>,
+    /// Sessions loom can't reach and sessions not answering a request, each with the cause and the fix.
+    #[serde(default)]
+    pub reach: super::reach::Reach,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,6 +195,7 @@ pub fn home(r: &dyn Reader, ctx: &Ctx) -> Result<Home> {
         live: live(r, ctx)?,
         up_next: up_next(r, ctx)?,
         sync_stalled: crate::gh::pipeline::stale_warning(r, ctx.cfg, ctx.now)?,
+        reach: super::reach::reach(r, ctx)?,
         sync,
     })
 }

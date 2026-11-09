@@ -66,10 +66,16 @@ pub const SPECS: &[Spec] = &[
         about: "Top-level messages one page of a room channel shows",
     },
     Spec {
-        key: "cockpit.merge_window",
+        key: "cockpit.recent_window",
         kind: Kind::Duration,
-        fallback: "10m",
-        about: "The same question from another session within this window joins the open decision",
+        fallback: "24h",
+        about: "A new question matching one answered this recently is not asked again: the same question takes its answer, a similar one is refused with it",
+    },
+    Spec {
+        key: "cockpit.min_question_words",
+        kind: Kind::Count,
+        fallback: "30",
+        about: "A question for you through the pop-up needs at least this many words, so it carries its context",
     },
     Spec {
         key: "cockpit.distinct_words",
@@ -81,7 +87,7 @@ pub const SPECS: &[Spec] = &[
         key: "cockpit.similar_pct",
         kind: Kind::Count,
         fallback: "45",
-        about: "A reworded question with the same options joins an open one at this likeness: shared words in percent, +20 for a shared item",
+        about: "A new question this alike an open or recently answered one is the same need: shared words in percent, +20 for a shared item or for naming its asker",
     },
     Spec {
         key: "cockpit.hold",
@@ -96,10 +102,22 @@ pub const SPECS: &[Spec] = &[
         about: "With no prompt from you in a terminal for this long, you count as away",
     },
     Spec {
+        key: "delivery.reply_by",
+        kind: Kind::Duration,
+        fallback: "10m",
+        about: "A request with no reply this long after it was sent (or past its --by) is sent again once, waking its recipient",
+    },
+    Spec {
         key: "delivery.escalate_after",
         kind: Kind::Duration,
-        fallback: "30m",
-        about: "A request with no reply by then (or past its --by) escalates to the orchestrator, then to you",
+        fallback: "10m",
+        about: "A request still unanswered this long after it was sent again goes to the supervisor, and Home and Now show who isn't answering",
+    },
+    Spec {
+        key: "delivery.unreachable_after",
+        kind: Kind::Duration,
+        fallback: "5m",
+        about: "A session whose wake module (the plugin's hooks module) is silent this long shows as unreachable on Home and Now, with the cause and the fix",
     },
     Spec {
         key: "scheduler.cache_ttl",

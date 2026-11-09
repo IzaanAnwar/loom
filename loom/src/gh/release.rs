@@ -41,6 +41,17 @@ pub struct ReleaseRecorded {
     pub shipped: Vec<Shipped>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<String>,
+    /// Tags given beside new ones that an earlier release already held: re-recorded into that release.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amended: Vec<Amended>,
+}
+
+/// A re-recorded tag's release and the work it added.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Amended {
+    pub release: String,
+    pub tags: Vec<String>,
+    pub added: Vec<String>,
 }
 
 /// What a range of commits says about the work it carries, before the store is asked which items exist.
@@ -208,8 +219,46 @@ pub fn shipped_work(r: &dyn Reader, prefix: &str, owner: &str, repo: &str, range
 }
 
 /// A tag is recorded once. Tags that all sit in one release add the range's work that release missed (a re-record
-/// with a corrected `prev..tag`); a tag already in another release, beside new ones, is refused.
-pub fn record(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[Range]) -> Result<ReleaseRecorded> {
+/// with a corrected `prev..tag`); a tag already in a release, beside new ones, is re-recorded into that release and
+/// the new tags make a release of their own (CER-308).
+pub fn record(tx: &mut dyn Tx, ctx: &Ctx, shipped: Vec<Shipped>, ranges: &[Range]) -> Result<ReleaseRecorded> {
+    let releases = tx.releases()?;
+    let holder =
+        |s: &Shipped| releases.iter().find(|r| r.tags.get(&s.key).is_some_and(|t| *t == s.tag)).map(|r| r.id.clone());
+    let holders: Vec<Option<String>> = shipped.iter().map(holder).collect();
+    if holders.iter().all(Option::is_none) || holders.iter().all(|h| h.is_some() && *h == holders[0]) {
+        return record_one(tx, ctx, shipped, ranges);
+    }
+    let mut fresh = (Vec::new(), Vec::new());
+    let mut held: BTreeMap<String, (Vec<Shipped>, Vec<Range>)> = BTreeMap::new();
+    for ((s, range), h) in shipped.into_iter().zip(ranges.iter().cloned()).zip(holders) {
+        let (ss, rs) = match h {
+            Some(id) => held.entry(id).or_default(),
+            None => &mut fresh,
+        };
+        ss.push(s);
+        rs.push(range);
+    }
+    let mut amended = Vec::new();
+    let mut last = None;
+    for (id, (ss, rs)) in held {
+        let tags = ss.iter().map(|s| format!("{}={}", s.key, s.tag)).collect();
+        let rec = record_one(tx, ctx, ss, &rs)?;
+        amended.push(Amended { release: id, tags, added: rec.added.clone() });
+        last = Some(rec);
+    }
+    let mut rec = match last {
+        Some(rec) if fresh.0.is_empty() => {
+            amended.pop();
+            rec
+        }
+        _ => record_one(tx, ctx, fresh.0, &fresh.1)?,
+    };
+    rec.amended = amended;
+    Ok(rec)
+}
+
+fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[Range]) -> Result<ReleaseRecorded> {
     for (s, range) in shipped.iter_mut().zip(ranges) {
         s.work_ids = shipped_work(tx, &ctx.cfg.work.prefix, &ctx.cfg.gh.owner, &s.repo, range)?;
     }
@@ -238,7 +287,7 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
                 ctx.event(ty::RELEASE_AMENDED).subject(release.id.as_str()).data(json!({"work_ids": added})),
             )?;
         }
-        return Ok(ReleaseRecorded { release, existing: true, shipped, added });
+        return Ok(ReleaseRecorded { release, existing: true, shipped, added, amended: Vec::new() });
     }
     if let Some((k, t, Some(r))) = held.iter().find(|(_, _, r)| r.is_some()) {
         return Err(Error::usage(format!(
@@ -274,7 +323,7 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
             .data(json!({"tags": tags, "work_ids": work_ids, "rollback": rollback}))
             .dedupe(format!("{}:{}", ty::RELEASE_RECORDED, key.join(","))),
     )?;
-    Ok(ReleaseRecorded { release, existing: false, shipped, added: Vec::new() })
+    Ok(ReleaseRecorded { release, existing: false, shipped, added: Vec::new(), amended: Vec::new() })
 }
 
 /// `release merge`: a release recorded twice over the same tags folds into the one that holds them all. Its work

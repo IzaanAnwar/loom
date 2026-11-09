@@ -30,21 +30,37 @@ case "$*" in
   "--json gate check --pr "*)
     if [[ -n "${FAKE_CLAIM:-}" ]]; then echo "{\"ok\":false,\"claimed_by\":{\"session_id\":\"$FAKE_CLAIM\",\"session_name\":\"landing navbar\"}}"
     else echo '{"ok":true}'; fi
+    # FAKE_OPENS: the gate is open for that many checks, then passes.
+    if [[ -f "$FAKE_DIR/opens" ]]; then
+      n="$(cat "$FAKE_DIR/opens")"; (( n > 0 )) || exit 0; echo $((n - 1)) >"$FAKE_DIR/opens"; exit 5
+    fi
     exit "$FAKE_GATE";;
+  "gate check --pr "*) echo "Open merge gates:"; echo "  to clear Rollback note: loom evidence add --flag rollback_note"; exit 5;;
   *) echo "unexpected loom $*" >&2; exit 1;;
 esac
 LOOM
 chmod +x "$t/bin/gh" "$t/bin/loom"
-export PATH="$t/bin:$PATH" FAKE_LOG="$t/log" MWG_TIMEOUT_MIN=1
+export PATH="$t/bin:$PATH" FAKE_LOG="$t/log" FAKE_DIR="$t" MWG_TIMEOUT_SEC=3 MWG_POLL_SEC=1
 M="$r/scripts/merge-when-green.sh"
 ok() { echo "ok   $1"; }; bad() { echo "FAIL $1" >&2; cat "$t/log" >&2; exit 1; }
 chk() { [[ "$2" == "$3" ]] && ok "$1" || bad "$1 (got '$2', want '$3')"; }
 mwg() { : >"$t/log"; code=0; "$M" acme/w 42 >"$t/out" 2>"$t/err" || code=$?; }
 
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=5 mwg
-chk "an open gate exits 5" "$code" 5
+chk "a gate still open at the timeout exits 5" "$code" 5
 chk "an open gate does not merge" "$(grep -c 'gh pr merge' "$t/log" || true)" 0
 grep -q 'merge gate is open' "$t/err" && ok "says the gate is open" || bad "gate message"
+grep -q 'to clear Rollback note: loom evidence add' "$t/err" && ok "names the failing check and its command" || bad "no remedy: $(cat "$t/err")"
+chk "prints the same reasons once" "$(grep -c 'merge gate is open' "$t/err")" 1
+chk "waits and checks again" "$(( $(grep -c 'loom --json gate check' "$t/log") > 1 ))" 1
+
+# CER-308 (Sora 4): an open gate is waited on, not an exit: it merges once the gate passes.
+echo 2 >"$t/opens"
+# A long timeout: it merges as soon as the gate passes, so a loaded machine can't make it time out first.
+FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 MWG_TIMEOUT_SEC=60 mwg
+rm -f "$t/opens"
+chk "a gate that passes while waiting merges" "$code" 0
+chk "after waiting" "$(grep -c 'gh pr merge' "$t/log")" 1
 
 FAKE_OWN=false FAKE_AUTHOR=cy FAKE_GATE=0 mwg
 chk "another author's PR exits 4" "$code" 4

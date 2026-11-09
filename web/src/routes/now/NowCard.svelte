@@ -29,6 +29,8 @@
 
 <article class="card" data-now={card.id} aria-labelledby="q-{card.id}">
   <p class="context">{card.context}</p>
+  {#if card.situation}<p class="part" data-part="situation"><span class="tag">Now</span>{card.situation}</p>{/if}
+  {#if card.why}<p class="part" data-part="why"><span class="tag">Why it matters</span>{card.why}</p>{/if}
   <h3 id="q-{card.id}">{card.ask}</h3>
   {#if card.also_waiting.length}
     <p class="waiting">Also waiting: {card.also_waiting.join(', ')}</p>
@@ -54,6 +56,7 @@
     <span>·</span>
     <span>asked {agoText(card.opened_at, clock.now)}</span>
     {#if card.from_pop_up}<span>· its turn waits on you</span>{/if}
+    {#if card.reworded}<span>· reworded {card.reworded === 1 ? 'once' : `${card.reworded} times`} for you</span>{/if}
   </footer>
 </article>
 
@@ -72,6 +75,18 @@
     font-size: var(--text-sm);
     color: var(--text-muted);
     overflow-wrap: anywhere;
+  }
+  .part {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .part .tag {
+    display: block;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--text-muted);
   }
   h3 {
     margin: 0;

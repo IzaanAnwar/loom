@@ -12,9 +12,11 @@ Merges PR (merge commit) only when every check passed on a head that contains th
   - Refuses a PR another author wrote (exit 4): theirs are read-only here.
   - Refuses a PR another live Claude Code session claims (exit 5): it pushed the branch or created the PR. The
     owner releases the claim with `loom session release pr URL`.
-  - Runs `loom sync gh --pr` and `loom gate check --before merge` first and again just before merging; exits 5
-    while a gate is open (the owner approves it in loom), or when the PR has no loom work item to hang gates on. After the merge, `loom sync gh --pr` records it
-    (`pr.merged`, once: the minute sync reuses its dedupe key).
+  - Runs `loom sync gh --pr` and `loom gate check --before merge` first and again just before merging. While a
+    gate is open it waits (the owner approves it in loom, or the review and checks it waits on land), printing
+    what it waits on and the command that clears each failing check whenever that changes; exits 5 when the gate
+    is still open at the timeout, or when the PR has no loom work item to hang gates on. After the merge,
+    `loom sync gh --pr` records it (`pr.merged`, once: the minute sync reuses its dedupe key).
   - GITHUB_ISSUE_URL (work still tracked in a GitHub issue): after the merge,
     closes that GitHub issue if it is still open.
   - No checks on the PR: exits 3 unless --no-ci is given (run the repo's local checks first).
@@ -22,10 +24,11 @@ Merges PR (merge commit) only when every check passed on a head that contains th
   - After the merge, deletes the PR's branch, unless --keep-branch is given or the branch is long-lived: main,
     master, release, patch-release, develop, release/*, hotfix/*, the default branch, a protected branch, a
     fork's branch, or the base of another open PR. The reason a branch is kept is printed.
-  - Gives up after MWG_TIMEOUT_MIN minutes (default 90); re-run to keep waiting.
+  - Gives up after MWG_TIMEOUT_MIN minutes (default 90, or MWG_TIMEOUT_SEC seconds); re-run to keep waiting.
+    Polls every MWG_POLL_SEC seconds (default 30).
 Safe to re-run: an already merged PR exits 0 after finishing any missing branch delete or issue close.
 Exit codes: 0 merged · 1 failing check, conflict, blocked, draft, closed, timeout, gh/API or loom error
-  · 2 bad arguments · 3 no CI without --no-ci · 4 another author's PR · 5 gate open.
+  · 2 bad arguments · 3 no CI without --no-ci · 4 another author's PR · 5 gate still open at the timeout.
 Needs gh, jq and loom.
 EOF
 }
@@ -97,15 +100,19 @@ gate() {
   }
   checked="$(loom --json gate check --pr "$url" --before merge)" || code=$?
   case "$code" in
-    0) ;;
+    0) gate_open=false;;
     5)
       claimed="$(jq -r '.claimed_by // empty | "\(.session_id)\(if .session_name then " (\(.session_name))" else "" end)"' <<<"$checked" 2>/dev/null || true)"
       if [[ -n "$claimed" ]]; then
         echo "$repo#$pr belongs to another live session, $claimed; not merging. The owner can release it: loom session release pr $url" >&2
-      else
-        echo "A merge gate is open for $repo#$pr (loom decide list); not merging." >&2
+        exit 5
       fi
-      exit 5;;
+      gate_open=true
+      why="$(loom gate check --pr "$url" --before merge 2>/dev/null || true)"
+      if [[ "$why" != "$shown_gate" ]]; then
+        printf 'A merge gate is open for %s#%s; waiting for it:\n%s\n' "$repo" "$pr" "$why" >&2
+        shown_gate="$why"
+      fi;;
     *) echo "loom gate check failed ($code); not merging." >&2; exit 1;;
   esac
 }
@@ -132,8 +139,9 @@ check_behind() {
   [[ "$behind" =~ ^[0-9]+$ ]] || { echo "Could not compare $head with $base; not merging." >&2; exit 1; }
 }
 
-gated=false shown_notice=''
-deadline=$(( $(date +%s) + ${MWG_TIMEOUT_MIN:-90} * 60 ))
+gated=false gate_open=false shown_gate='' shown_notice=''
+poll="${MWG_POLL_SEC:-30}"
+deadline=$(( $(date +%s) + ${MWG_TIMEOUT_SEC:-$(( ${MWG_TIMEOUT_MIN:-90} * 60 ))} ))
 while (( $(date +%s) < deadline )); do
   info="$(gh pr view "$pr" -R "$repo" --json state,isDraft,mergeStateStatus,baseRefName,headRefOid \
     --jq '"\(.state) \(.isDraft) \(.mergeStateStatus) \(.baseRefName) \(.headRefOid)"')"
@@ -143,13 +151,14 @@ while (( $(date +%s) < deadline )); do
     CLOSED) echo "$repo#$pr is closed without merging." >&2; exit 1;;
   esac
   [[ "$draft" == false ]] || { echo "$repo#$pr is a draft; not merging." >&2; exit 1; }
-  $gated || { gate; gated=true; }
+  if ! $gated || $gate_open; then gate; gated=true; fi
+  if $gate_open; then sleep "$poll"; continue; fi
 
   check_behind
   if (( behind > 0 )); then
     echo "Behind $base; updating the branch and waiting for checks on the new head."
-    gh pr update-branch "$pr" -R "$repo" >/dev/null
-    sleep 30; continue
+    gh pr update-branch "$pr" -R "$repo" >/dev/null || { echo "Could not update $repo#$pr from $base (a conflict?); not merging." >&2; exit 1; }
+    sleep "$poll"; continue
   fi
 
   checks="$(gh pr checks "$pr" -R "$repo" --json name,bucket 2>&1)" || true
@@ -186,8 +195,13 @@ while (( $(date +%s) < deadline )); do
   check_behind
   (( behind == 0 )) || continue
   gate
+  if $gate_open; then sleep "$poll"; continue; fi
   gh pr merge "$pr" -R "$repo" --merge --match-head-commit "$head" >/dev/null
   finish; exit 0
 done
+if $gate_open; then
+  echo "A merge gate is still open for $repo#$pr at the timeout; not merging. Re-run to keep waiting." >&2
+  exit 5
+fi
 echo "Timed out waiting for $repo#$pr; re-run to keep waiting." >&2
 exit 1

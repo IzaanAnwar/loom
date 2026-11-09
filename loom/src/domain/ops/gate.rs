@@ -49,7 +49,11 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, work_id: Option<&str>, pr: Option<&str>,
         _ => None,
     };
     let ok = open.is_empty() && claimed_by.is_none() && council.as_ref().is_none_or(|v| v.passed);
-    Ok(GateCheck { work_id: work, pr: pr.map(str::to_string), before, ok, open, claimed_by, council })
+    let waiting = match (before, pr) {
+        (GateFor::Merge, Some(url)) => waiting_on(r, ctx, &open, url)?,
+        _ => Vec::new(),
+    };
+    Ok(GateCheck { work_id: work, pr: pr.map(str::to_string), before, ok, open, claimed_by, council, waiting })
 }
 
 /// Two spellings of one commit: equal, or one a prefix (7 or more characters) of the other.
@@ -82,41 +86,66 @@ fn staged(r: &dyn Reader, work_id: &str) -> Result<Vec<(Decision, String)>> {
     .collect())
 }
 
-/// The latest review evidence about the PR says it passed at `head`.
-fn evidence_passes(r: &dyn Reader, work_id: &str, url: &str, head: &str) -> Result<bool> {
-    let latest = r
-        .evidence(work_id)?
-        .into_iter()
-        .rfind(|e| e.kind == EvidenceKind::Review && !names_other_pr(e.reference.as_deref(), url));
-    Ok(latest.is_some_and(|e| e.ok && e.revision.as_deref().is_some_and(|rev| same_sha(rev, head))))
+/// A review of `reviewed` holds on the PR's head: the same commit, or a head that only merged its base in since
+/// (the same patch, CER-308: "update branch" no longer sends a reviewed gate back).
+fn covers(cfg: &crate::config::Config, pr: &Pr, reviewed: &str, head: &str) -> bool {
+    same_sha(reviewed, head) || crate::gh::heads::PrClone::open(&cfg.gh, pr).is_some_and(|c| c.carries(reviewed))
 }
 
-/// Records a review of each staged gate's PR on the item (only `pr`'s when it names one) and restages them. A
-/// passing review is for `head`, else the PR's synced head; a failing one clears what an earlier review recorded.
-pub fn record_review(
-    tx: &mut dyn Tx,
-    ctx: &Ctx,
-    work_id: &str,
-    pr: Option<&str>,
-    ok: bool,
-    head: Option<&str>,
-    data: serde_json::Value,
-) -> Result<()> {
-    for (d, url) in staged(&*tx, work_id)? {
-        if names_other_pr(pr, &url) {
-            continue;
+/// The latest review evidence about the PR, on any item it delivers, says it passed at `head` (or a head it
+/// carries to).
+fn evidence_passes(r: &dyn Reader, ctx: &Ctx, work_id: &str, pr: &Pr, head: &str) -> Result<bool> {
+    let latest = super::council::pr_evidence(r, pr, work_id)?
+        .into_iter()
+        .rfind(|e| e.kind == EvidenceKind::Review && !super::council::about_other_pr(ctx.cfg, e, &pr.url));
+    Ok(latest.is_some_and(|e| e.ok && e.revision.as_deref().is_some_and(|rev| covers(ctx.cfg, pr, rev, head))))
+}
+
+/// Records review evidence on each staged gate of the PRs it names (all the item's when it names none) and restages
+/// them, and the same for the gates of the other items those PRs deliver (a grouped PR's gate sits on its first
+/// item). A passing review is for the head it names; a failing one clears what an earlier review recorded.
+pub fn record_review(tx: &mut dyn Tx, ctx: &Ctx, e: &Evidence, data: serde_json::Value) -> Result<()> {
+    let named = super::council::named_prs(ctx.cfg, e);
+    let mut items: Vec<(String, Option<String>)> = Vec::new();
+    let q = crate::store::PrQuery {
+        work_id: Some(e.work_id.clone()),
+        states: vec![PrState::Open, PrState::Draft],
+        ..Default::default()
+    };
+    for p in tx.prs(&q)?.into_iter().filter(|p| named.is_empty() || named.contains(&p.url)) {
+        for w in p.work_id.iter().chain(&p.also_work).filter(|w| **w != e.work_id) {
+            items.push((w.clone(), Some(p.url.clone())));
         }
-        let head = match (ok, head) {
-            (false, _) => None,
-            (true, Some(h)) => Some(h.to_string()),
-            (true, None) => match tx.pr(&url)?.and_then(|p| p.head_sha) {
-                Some(h) => Some(h),
-                None => continue,
-            },
-        };
-        reviewed(tx, ctx, &d, &url, head.as_deref(), ok, data.clone())?;
     }
-    restage(tx, ctx, work_id, None)
+    items.push((e.work_id.clone(), None));
+    for (work, only) in items {
+        for (d, url) in staged(&*tx, &work)? {
+            if only.as_deref().is_some_and(|u| u != url) || (!named.is_empty() && !named.contains(&url)) {
+                continue;
+            }
+            // A passing review is for the head it names, never the PR's current one (review S7).
+            let head = match e.ok {
+                false => None,
+                true => match head_for(ctx.cfg, e, &url) {
+                    Some(h) => Some(h),
+                    None => continue,
+                },
+            };
+            reviewed(tx, ctx, &d, &url, head.as_deref(), e.ok, data.clone())?;
+        }
+        restage(tx, ctx, &work, None)?;
+    }
+    Ok(())
+}
+
+/// The head a review read on the PR at `url`: its `<pr>@<sha>` for that PR, else its revision.
+fn head_for(cfg: &crate::config::Config, e: &Evidence, url: &str) -> Option<String> {
+    let annotated = super::evidence::annotated_heads(e.reference.as_deref());
+    annotated
+        .iter()
+        .find(|(target, _)| super::proof::pr_url(cfg, target).as_deref() == Some(url))
+        .map(|(_, sha)| sha.clone())
+        .or_else(|| e.revision.clone())
 }
 
 /// One gate's `decision.reviewed`: the head its review was for, none when the review failed.
@@ -138,13 +167,13 @@ pub fn reviewed(
 
 /// The council's merge checks on the PR's head that fail (the owner's own checks don't: those are what the owner
 /// decides once the gate is ready).
-fn council_failing(r: &dyn Reader, ctx: &Ctx, pr: &Pr, work_id: &str) -> Result<Vec<String>> {
+pub fn council_failing(r: &dyn Reader, ctx: &Ctx, pr: &Pr, work_id: &str) -> Result<Vec<super::council::CheckResult>> {
     if ctx.cfg.council.check.is_empty() {
         return Ok(Vec::new());
     }
     let Some(work) = r.work(work_id)? else { return Ok(Vec::new()) };
     let v = super::council::evaluate(r, ctx.cfg, pr, &work, super::council::When::Merge)?;
-    Ok(v.checks.into_iter().filter(|c| c.mark == super::council::Mark::Fail).map(|c| c.name).collect())
+    Ok(v.checks.into_iter().filter(|c| c.mark == super::council::Mark::Fail).collect())
 }
 
 /// Moves each open sync-opened gate on the item (only those for `pr` when given) to the stage its PR earns:
@@ -157,45 +186,78 @@ pub fn restage(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, pr: Option<&str>) -> R
             continue;
         }
         let Some(p) = tx.pr(&url)?.filter(|p| p.state == PrState::Open) else { continue };
-        let label = format!("{}#{}", p.repo.rsplit('/').next().unwrap_or(&p.repo), p.number);
-        let head = p.head_sha.as_deref();
-        let reviewed_here = |h: &str| d.reviewed_head.as_deref().is_some_and(|r| same_sha(r, h));
-        let reviewed = match head {
-            Some(h) => reviewed_here(h) || evidence_passes(&*tx, work_id, &url, h)?,
-            None => false,
-        };
-        let green = matches!(p.ci, CiState::Success | CiState::None);
-        let failing = council_failing(&*tx, ctx, &p, work_id)?;
-        let to = if reviewed && green && failing.is_empty() { GateStage::Ready } else { GateStage::AwaitingReview };
-        if d.stage == Some(to) {
+        let w = waiting(&*tx, ctx, &d, &p, work_id)?;
+        if d.stage == Some(w.stage) {
             continue;
         }
-        let at = head.map(short).unwrap_or("its head");
-        let why = if to == GateStage::Ready {
-            let checks = if p.ci == CiState::Success { "checks green" } else { "no checks" };
-            format!("ready for the owner: reviewed at {at}, {checks}")
-        } else {
-            let mut why = Vec::new();
-            match d.reviewed_head.as_deref() {
-                Some(old) if !reviewed => {
-                    why.push(format!("new commits on {label} ({at}) since the review at {}", short(old)))
-                }
-                None if !reviewed => why.push(format!("no passing review for {at}")),
-                _ => {}
-            }
-            if !green {
-                why.push(format!("checks {} on {at}", p.ci));
-            }
-            if !failing.is_empty() {
-                why.push(format!("council: {}", failing.join(", ")));
-            }
-            format!("back to waiting on review: {}", why.join("; "))
+        let why = match w.stage {
+            GateStage::Ready => format!("ready for the owner: {}", w.why.join("; ")),
+            _ => format!("back to waiting on review: {}", w.why.join("; ")),
         };
-        let data = json!({"from": d.stage, "to": to, "why": why, "head": head});
+        let data = json!({"from": d.stage, "to": w.stage, "why": why, "head": p.head_sha});
         let ev = ctx.event(ty::DECISION_STAGED).decision(&d.id).work(Some(work_id)).subject(url.clone());
         emit(tx, ctx, ev.data(data))?;
     }
     super::council::settle(tx, ctx, work_id, pr)
+}
+
+/// Where a sync-opened gate stands on its PR's current head, and why: the stage it earns, the reasons, and the
+/// council checks that fail with what clears each.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Waiting {
+    pub decision: String,
+    pub stage: GateStage,
+    pub why: Vec<String>,
+    pub failing: Vec<super::council::CheckResult>,
+}
+
+pub fn waiting(r: &dyn Reader, ctx: &Ctx, d: &Decision, p: &Pr, work_id: &str) -> Result<Waiting> {
+    let label = format!("{}#{}", p.repo.rsplit('/').next().unwrap_or(&p.repo), p.number);
+    let head = p.head_sha.as_deref();
+    let reviewed_here = |h: &str| d.reviewed_head.as_deref().is_some_and(|rv| covers(ctx.cfg, p, rv, h));
+    let reviewed = match head {
+        Some(h) => reviewed_here(h) || evidence_passes(r, ctx, work_id, p, h)?,
+        None => false,
+    };
+    let green = matches!(p.ci, CiState::Success | CiState::None);
+    let failing = council_failing(r, ctx, p, work_id)?;
+    let stage = if reviewed && green && failing.is_empty() { GateStage::Ready } else { GateStage::AwaitingReview };
+    let at = head.map(short).unwrap_or("its head");
+    let mut why = Vec::new();
+    if stage == GateStage::Ready {
+        let checks = if p.ci == CiState::Success { "checks green" } else { "no checks" };
+        why.push(format!("reviewed at {at}, {checks}"));
+    } else {
+        match d.reviewed_head.as_deref() {
+            Some(old) if !reviewed => why.push(format!("new commits on {label} ({at}) since the review at {}", short(old))),
+            None if !reviewed => why.push(format!(
+                "no passing review for {at}: `loom evidence add --work {work_id} --kind review --revision {at} --ref {label}`, \
+                 or `loom decide ready {}`",
+                d.id
+            )),
+            _ => {}
+        }
+        if !green {
+            why.push(format!("checks {} on {at}", p.ci));
+        }
+        if !failing.is_empty() {
+            let checks: Vec<String> = failing.iter().map(|c| format!("{} ({})", c.name, c.why)).collect();
+            why.push(format!("council: {}", checks.join(", ")));
+        }
+    }
+    Ok(Waiting { decision: d.id.clone(), stage, why, failing })
+}
+
+/// The open sync-opened gates of `pr`, each with where it stands.
+pub fn waiting_on(r: &dyn Reader, ctx: &Ctx, open: &[Decision], url: &str) -> Result<Vec<Waiting>> {
+    let Some(p) = r.pr(url)? else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    for d in open.iter().filter(|d| d.stage.is_some() && pr_of(&d.unblocks) == Some(url)) {
+        if let Some(w) = d.work_id.as_deref() {
+            out.push(waiting(r, ctx, d, &p, w)?);
+        }
+    }
+    Ok(out)
 }
 
 /// An item past the point its gates guard: in prod or cancelled. Its open gates are moot.

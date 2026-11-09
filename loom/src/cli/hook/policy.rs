@@ -342,7 +342,17 @@ pub fn item_branches(command: &str, prefix: &str) -> Vec<(String, String)> {
             },
             _ => None,
         };
+        // A local branch for an existing remote one (`git switch -c cer-24-x origin/cer-24-x`) checks out work that
+        // is already named, often a teammate's from another tracker: it names nothing new (CER-308).
+        let tracks = |b: &str| {
+            args.iter().any(|a| {
+                let remote =
+                    a.strip_prefix("refs/remotes/").unwrap_or(a).strip_suffix(b).and_then(|r| r.strip_suffix('/'));
+                remote.is_some_and(|r| !r.is_empty() && !r.contains(['/', '.']))
+            })
+        };
         if let Some(b) = named
+            && !tracks(&b)
             && let Some(id) = item(&b)
         {
             out.push((b, id));
@@ -595,6 +605,11 @@ mod tests {
         assert!(got("git branch -d cer-12-x").is_empty());
         assert!(got("git checkout -b feat/cer-12").is_empty());
         assert!(got("git checkout -b cerberus-1").is_empty());
+        // CER-308 (Sora 7): a local branch for a teammate's existing remote branch names nothing new.
+        assert!(got("git switch -c cer-24-dns origin/cer-24-dns").is_empty());
+        assert!(got("git worktree add -b cer-24-dns ../w refs/remotes/origin/cer-24-dns").is_empty());
+        assert_eq!(got("git worktree add ../wt/cer-24-dns"), vec!["CER-24"], "a path is not a remote branch");
+        assert_eq!(got("git switch -c cer-24-dns origin/main"), vec!["CER-24"]);
     }
 
     #[test]

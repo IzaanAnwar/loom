@@ -8,6 +8,8 @@ export type PropertyKind = 'status' | 'priority' | 'assignee' | 'label';
 class Ui {
   palette = $state(false);
   help = $state(false);
+  /** The phone navigation menu is open: it takes Esc before any page does. */
+  nav = $state(false);
   /** The new-item drawer; `horizon` defaults to now (the board), the Planned page asks for next. */
   create = $state<{ state: 'backlog' | 'todo'; parent?: string; horizon?: Horizon } | null>(null);
   /** The property menu for `s`, `p`, `a` and `l`: which property, on which item. */
@@ -39,7 +41,7 @@ class Ui {
 
   /** Any overlay that owns the keyboard. */
   get modal(): boolean {
-    return this.palette || !!this.preview || !!this.create || !!this.menu || !!this.accept || !!document.querySelector('dialog[open]');
+    return this.palette || this.nav || !!this.preview || !!this.create || !!this.menu || !!this.accept || !!document.querySelector('dialog[open]');
   }
 }
 

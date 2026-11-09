@@ -30,8 +30,8 @@ pub async fn sync_github(db: DbHandle, interval: Duration) {
         }
         if escalated.is_none_or(|t| t.elapsed() >= ESCALATE_EVERY) {
             escalated = Some(Instant::now());
-            if let Err(e) = db.write_as(ACTOR, Source::Sync, |tx, ctx| ops::room::escalate(tx, ctx)).await {
-                eprintln!("loom serve: escalating unanswered requests: {}", e.message);
+            if let Err(e) = db.write_as(ACTOR, Source::Sync, |tx, ctx| ops::reach::sweep(tx, ctx)).await {
+                eprintln!("loom serve: chasing unanswered requests and unreachable sessions: {}", e.message);
             }
         }
         tokio::time::sleep(POLL).await;

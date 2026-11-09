@@ -15,13 +15,26 @@ pub const RELEASE: &str = "release:";
 
 /// The lock domain as stored: `release:<service>` becomes `release:<key>` whether the service is named by its
 /// key (`cm`), repo name or short name (`cert-manager`); other domains are as given.
+/// A service released to one of `[coord] release_envs` too has a lease per env: `release:<service>-<env>`.
 pub fn canonical(cfg: &crate::config::Config, domain: &str) -> Result<String> {
     let Some(service) = domain.strip_prefix(RELEASE) else { return Ok(domain.to_string()) };
-    let (key, _) = cfg.gh.resolve_service(service).ok_or_else(|| {
-        let keys: Vec<&str> = cfg.gh.repos.keys().map(String::as_str).collect();
-        Error::usage(format!("release:{service}: not a service in loom.toml [gh.repos] ({})", keys.join(", ")))
-    })?;
-    Ok(format!("{RELEASE}{key}"))
+    if let Some((key, _)) = cfg.gh.resolve_service(service) {
+        return Ok(format!("{RELEASE}{key}"));
+    }
+    let per_env = cfg.coord.release_envs.iter().find_map(|env| {
+        let base = service.strip_suffix(env.as_str())?.strip_suffix('-')?;
+        cfg.gh.resolve_service(base).map(|(key, _)| format!("{RELEASE}{key}-{env}"))
+    });
+    per_env.ok_or_else(|| {
+        let mut names: Vec<String> = cfg.gh.repos.keys().map(|k| format!("{RELEASE}{k}")).collect();
+        if let (Some(env), Some(k)) = (cfg.coord.release_envs.first(), cfg.gh.repos.keys().next()) {
+            names.push(format!("or {RELEASE}<service>-{env} ({RELEASE}{k}-{env})"));
+        }
+        Error::usage(format!(
+            "release:{service}: not a service in loom.toml [gh.repos] (key, repo name or short name); valid: {}",
+            names.join(", ")
+        ))
+    })
 }
 
 /// A release lease and who holds it.

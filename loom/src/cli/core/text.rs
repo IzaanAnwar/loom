@@ -71,6 +71,9 @@ pub fn council_lines(v: &crate::domain::ops::council::Verdict) -> Vec<String> {
             Mark::Owner => "owner",
         };
         t.push(format!("    {mark:<5} {:<22} {}", c.name, c.why));
+        if let Some(fix) = c.fix.as_deref().filter(|_| c.mark == Mark::Fail) {
+            t.push(format!("          to clear: {fix}"));
+        }
     }
     t
 }

@@ -7,7 +7,7 @@ use crate::cli::app::{App, Out};
 use crate::clock::parse_duration;
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
-use crate::domain::ops::{artefact, decide, run};
+use crate::domain::ops::{artefact, decide, question, run};
 use crate::error::{Error, ErrorCode, Result};
 use crate::store::DecisionQuery;
 
@@ -16,27 +16,61 @@ const HEARTBEAT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Subcommand)]
 pub enum DecideCmd {
-    /// Ask the owner; the answer reaches this session's inbox. A task (`--kind task`) is text the owner sends or
-    /// reads: its body shows in full on the board with a Copy button, and it is answered Sent, Done or Not now.
-    /// With `--body-file` the body comes from the file: give only <WHAT> <UNBLOCKS>.
+    /// Ask the owner; the answer reaches this session as a message. An agent's question carries four parts or is
+    /// refused (exit 2): <WHAT> it is and where it comes from (its item, PR or "from <session>", or --work),
+    /// --situation now, why it matters (<UNBLOCKS> or --why), and what each option does (one --does after each
+    /// --option). With `--body-file`, a decision's parts can come as labelled sections instead: `What:`,
+    /// `Situation:`, `Why it matters:`, `Question:` and `Options:` with `- <label>: <what it does>` lines. A question
+    /// matching an open or recently answered decision is not asked again (exit 3 names it; `--distinct-from D-n`
+    /// says it is another question). A task (`--kind task`) is text the owner sends or reads: its body shows in full
+    /// on the board with a Copy button, and it is answered Sent, Done or Not now. A file without sections (and a
+    /// task's) is the ask: with <WHAT> <UNBLOCKS> it is the ask, with <WHAT> <ASK> <UNBLOCKS> it follows the ask.
     Ask {
-        what: String,
-        ask: String,
+        what: Option<String>,
+        ask: Option<String>,
         unblocks: Option<String>,
         #[arg(long = "option")]
         options: Vec<String>,
+        /// What the --option before it does in practice, once per option, in the same order.
+        #[arg(long = "does")]
+        does: Vec<String>,
+        /// The situation now, in plain words.
+        #[arg(long)]
+        situation: Option<String>,
+        /// Why it matters: what breaks or waits (the same as <UNBLOCKS>).
+        #[arg(long)]
+        why: Option<String>,
+        /// This is another question than D-n, though it looks alike (recorded).
+        #[arg(long = "distinct-from")]
+        distinct_from: Vec<String>,
         #[arg(long)]
         gate: Option<GateFor>,
         #[arg(long, default_value = "decision")]
         kind: DecisionKind,
         #[arg(long)]
         work: Option<String>,
-        /// A task's body (Markdown), read from this file.
+        /// A task's body (Markdown), or a decision's labelled sections, read from this file.
         #[arg(long)]
         body_file: Option<std::path::PathBuf>,
         /// A file shown inside the task on the board (Markdown rendered, images inline); kept as an artefact.
         #[arg(long = "attach")]
         attach: Vec<std::path::PathBuf>,
+    },
+    /// Improve an open question in place instead of asking a copy: its what, its question, the situation, why it
+    /// matters, or what each option does (one --does per option, in order). The options and any answer stay; the
+    /// old text stays in its history (`decide show`). Any session may.
+    Reword {
+        id: String,
+        #[arg(long)]
+        what: Option<String>,
+        #[arg(long)]
+        ask: Option<String>,
+        #[arg(long)]
+        situation: Option<String>,
+        #[arg(long)]
+        why: Option<String>,
+        #[arg(long = "does")]
+        does: Vec<String>,
     },
     /// Block until the decision is answered, done or dropped (exit 3 on timeout).
     Wait {
@@ -46,13 +80,18 @@ pub enum DecideCmd {
     },
     /// Answer it. From an agent, `--relayed` says the owner gave this answer in the session, `--context` where
     /// (an `M-n`, a URL). An answer that disagrees with a standing one is recorded as a conflict and refused.
+    /// With `--from D-m`, the owner answered the same question as D-m: D-n takes that answer, marked as copied.
+    /// Another session's question takes only the owner's words, relayed with --relayed --context.
     Answer {
         id: String,
-        answer: String,
+        answer: Option<String>,
         #[arg(long)]
         relayed: bool,
+        /// Where the owner said it: an id (M-n), a link or a short note.
         #[arg(long)]
         context: Option<String>,
+        #[arg(long = "from")]
+        twin: Option<String>,
     },
     /// Replace the standing answer (answered by mistake, or the owner changed their mind); the old one stays in the log.
     Supersede {
@@ -82,6 +121,11 @@ pub enum DecideCmd {
         id: String,
         #[arg(long)]
         reason: Option<String>,
+        /// Another session's question: the owner said to drop it (with --context, where they said it).
+        #[arg(long)]
+        relayed: bool,
+        #[arg(long)]
+        context: Option<String>,
     },
     List {
         /// Include answered, done and dropped.
@@ -100,26 +144,73 @@ fn one(d: Decision) -> Result<Out> {
     Out::new(&d, line)
 }
 
+/// A `--body-file`'s text into the parts. A decision's file may carry labelled sections (`question::parse_sections`);
+/// a file without them, and a task's file, is the ask, with the same arity as without it (CER-308): with
+/// <WHAT> <UNBLOCKS> the file is the ask, with <WHAT> <ASK> <UNBLOCKS> it follows the ask.
+fn body_into(parts: &mut question::Parts, body: &str, kind: DecisionKind) {
+    if kind != DecisionKind::Task {
+        let before =
+            (parts.what.clone(), parts.ask.clone(), parts.why.clone(), parts.situation.clone(), parts.options.len());
+        question::parse_sections(body, parts);
+        let after =
+            (parts.what.clone(), parts.ask.clone(), parts.why.clone(), parts.situation.clone(), parts.options.len());
+        if before != after {
+            return;
+        }
+    }
+    let body = body.trim_end();
+    if parts.why.trim().is_empty() {
+        parts.why = std::mem::take(&mut parts.ask);
+        parts.ask = body.to_string();
+    } else {
+        parts.ask = format!("{}\n\n{body}", parts.ask.trim_end());
+    }
+}
+
 pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
     match cmd {
-        DecideCmd::Ask { what, ask, unblocks, options, gate, kind, work, body_file, attach } => {
-            if kind != DecisionKind::Task && (body_file.is_some() || !attach.is_empty()) {
-                return Err(Error::usage("--body-file and --attach are for a task: add --kind task"));
+        DecideCmd::Ask {
+            what,
+            ask,
+            unblocks,
+            options,
+            does,
+            situation,
+            why,
+            distinct_from,
+            gate,
+            kind,
+            work,
+            body_file,
+            attach,
+        } => {
+            if kind != DecisionKind::Task && !attach.is_empty() {
+                return Err(Error::usage(
+                    "--attach is for a task (add --kind task); a decision carries a file's text with --body-file",
+                ));
             }
-            let (ask, unblocks) = match (body_file, unblocks) {
-                (Some(path), None) => {
-                    let body = std::fs::read_to_string(&path)
-                        .map_err(|e| Error::usage(format!("cannot read {}: {e}", path.display())))?;
-                    (body, ask)
-                }
-                (Some(_), Some(_)) => {
-                    return Err(Error::usage(
-                        "with --body-file the body comes from the file: give only <WHAT> <UNBLOCKS>",
-                    ));
-                }
-                (None, Some(unblocks)) => (ask, unblocks),
-                (None, None) => return Err(Error::usage("a decision needs <WHAT> <ASK> <UNBLOCKS>")),
+            let read = |path: &std::path::Path| {
+                std::fs::read_to_string(path).map_err(|e| Error::usage(format!("cannot read {}: {e}", path.display())))
             };
+            let mut parts = question::Parts {
+                what: what.unwrap_or_default(),
+                ask: ask.unwrap_or_default(),
+                why: why.or(unblocks).unwrap_or_default(),
+                situation,
+                options,
+                does,
+                work: work.clone(),
+            };
+            if let Some(path) = body_file {
+                body_into(&mut parts, &read(&path)?, kind);
+            }
+            let incomplete = parts.what.trim().is_empty() || parts.ask.trim().is_empty() || parts.why.trim().is_empty();
+            // An agent's missing parts are named one by one (`decide::ask_owner`); anyone else gets the usage.
+            if incomplete
+                && (kind == DecisionKind::Task || app.read(|_, ctx| Ok(ctx.actor.kind != ActorKind::Agent))?)
+            {
+                return Err(Error::usage("a decision needs <WHAT> <ASK> <UNBLOCKS>"));
+            }
             let files = attach
                 .iter()
                 .map(|p| {
@@ -127,21 +218,55 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                     Ok((name, super::room::store_file(app, p)?))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let input = DecisionAsk { kind, what, ask, unblocks, options, gate_for: gate, work_id: work };
-            one(app.write(Source::Cli, |tx, ctx| {
-                let d = decide::ask(tx, ctx, &input)?;
-                for (name, stored) in &files {
-                    let on = artefact::On { work: d.work_id.as_deref(), msg: None, decision: Some(&d.id) };
-                    artefact::record(tx, ctx, name, stored, &on, None)?;
+            let input = DecisionAsk {
+                kind,
+                what: parts.what.clone(),
+                ask: parts.ask.clone(),
+                unblocks: parts.why.clone(),
+                options: parts.options.clone(),
+                gate_for: gate,
+                work_id: work,
+            };
+            let extra = decide::AskContext {
+                situation: parts.situation.clone(),
+                does: parts.does.clone(),
+                distinct_from: distinct_from.iter().map(|d| d.trim().to_uppercase()).collect(),
+            };
+            let asked = app.write(Source::Cli, |tx, ctx| {
+                let asked = decide::ask_owner(tx, ctx, &input, &extra)?;
+                if let decide::Asked::New(d) = &asked {
+                    for (name, stored) in &files {
+                        let on = artefact::On { work: d.work_id.as_deref(), msg: None, decision: Some(&d.id) };
+                        artefact::record(tx, ctx, name, stored, &on, None)?;
+                    }
                 }
-                Ok(d)
-            })?)
+                Ok(asked)
+            })?;
+            match asked {
+                decide::Asked::New(d) => one(d),
+                decide::Asked::Refused(_, why) => Err(Error::refused(why)),
+                decide::Asked::Existing(d, line) => {
+                    let text = format!("{}\nNot asked again: {line}.", text::decision_line(&d));
+                    Out::new(&d, text)
+                }
+            }
+        }
+        DecideCmd::Reword { id, what, ask, situation, why, does } => {
+            let w = question::Reword { what, ask, why, situation, does };
+            one(app.write(Source::Cli, |tx, ctx| question::reword(tx, ctx, &id, &w))?)
         }
         DecideCmd::Wait { id, timeout } => one(wait(app, &id, parse_duration(&timeout)?)?),
-        DecideCmd::Answer { id, answer, relayed, context } => {
-            let how = decide::How { relayed, context };
-            one(app.write(Source::Cli, |tx, ctx| decide::answer_with(tx, ctx, &id, &answer, &how))??)
-        }
+        DecideCmd::Answer { id, answer, relayed, context, twin } => match (answer, twin) {
+            (None, Some(twin)) => {
+                let how = decide::How { relayed, context };
+                one(app.write(Source::Cli, |tx, ctx| decide::answer_from_twin(tx, ctx, &id, &twin, &how))?)
+            }
+            (Some(answer), None) => {
+                let how = decide::How { relayed, context };
+                one(app.write(Source::Cli, |tx, ctx| decide::answer_with(tx, ctx, &id, &answer, &how))??)
+            }
+            _ => Err(Error::usage("give the answer, or --from D-m to copy the owner's answer to the same question")),
+        },
         DecideCmd::Supersede { id, answer, reason, relayed, context } => {
             let how = decide::How { relayed, context };
             one(app.write(Source::Cli, |tx, ctx| decide::supersede(tx, ctx, &id, &answer, &reason, &how))?)
@@ -167,11 +292,31 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             Out::new(&cs, if lines.is_empty() { "No conflicting answers.".to_string() } else { lines.join("\n") })
         }
         DecideCmd::Ready { id, note } => {
-            one(app.write(Source::Cli, |tx, ctx| decide::ready(tx, ctx, &id, note.as_deref()))?)
+            if let Some(url) = app.read(|r, _| Ok(decide::get(r, &id)?.gate_pr()))?
+                && let Err(e) = crate::cli::sync::sync_pr(app, &url)
+            {
+                eprintln!("loom: could not sync {url} ({}); using the head loom has", e.message);
+            }
+            let d = app.write(Source::Cli, |tx, ctx| decide::ready(tx, ctx, &id, note.as_deref()))?;
+            let mut line = text::decision_line(&d);
+            if d.waits_on_review()
+                && let Some(url) = d.gate_pr()
+            {
+                let ws =
+                    app.read(|r, ctx| crate::domain::ops::gate::waiting_on(r, ctx, std::slice::from_ref(&d), &url))?;
+                for w in ws {
+                    line.push_str(&format!("\nstill waiting on review: {}", w.why.join("; ")));
+                    for c in w.failing {
+                        line.push_str(&format!("\n  to clear {}: {}", c.name, c.fix.unwrap_or_default()));
+                    }
+                }
+            }
+            Out::new(&d, line)
         }
         DecideCmd::Done { id } => one(app.write(Source::Cli, |tx, ctx| decide::done(tx, ctx, &id))?),
-        DecideCmd::Drop { id, reason } => {
-            one(app.write(Source::Cli, |tx, ctx| decide::drop(tx, ctx, &id, reason.as_deref()))?)
+        DecideCmd::Drop { id, reason, relayed, context } => {
+            let how = decide::How { relayed, context };
+            one(app.write(Source::Cli, |tx, ctx| decide::drop_with(tx, ctx, &id, reason.as_deref(), &how))?)
         }
         DecideCmd::List { all, work } => {
             let states = if all { vec![] } else { vec![DecisionState::Open] };
@@ -180,17 +325,33 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             Out::new(&ds, text::lines(&ds, text::decision_line, "No open decisions."))
         }
         DecideCmd::Show { id } => {
-            let (d, steps, files) =
-                app.read(|r, _| Ok((decide::get(r, &id)?, decide::history(r, &id)?, artefact::of_decision(r, &id)?)))?;
+            let (d, steps, files, brief) = app.read(|r, _| {
+                Ok((
+                    decide::get(r, &id)?,
+                    decide::history(r, &id)?,
+                    artefact::of_decision(r, &id)?,
+                    question::brief(r, &id)?,
+                ))
+            })?;
             let mut t = vec![text::decision_line(&d)];
             if d.kind == DecisionKind::Task {
                 t.push(d.ask.clone());
             } else {
-                t.push(format!("  ask: {}", d.ask));
-                t.push(format!("  unblocks: {}", d.unblocks));
-                if !d.options.is_empty() {
-                    t.push(format!("  options: {}", d.options.join(" · ")));
+                if let Some(s) = &brief.situation {
+                    t.push(format!("  situation: {s}"));
                 }
+                t.push(format!("  why it matters: {}", d.unblocks));
+                t.push(format!("  ask: {}", d.ask));
+                for (i, o) in d.options.iter().enumerate() {
+                    match brief.descriptions.get(i).filter(|x| !x.is_empty()) {
+                        Some(does) => t.push(format!("  option {o}: {does}")),
+                        None => t.push(format!("  option {o}")),
+                    }
+                }
+            }
+            for w in &brief.rewordings {
+                let was = w.before.get("ask").and_then(|v| v.as_str()).unwrap_or_default();
+                t.push(format!("  {} reworded by {}; it asked: {was}", w.at, w.by));
             }
             if d.kind == DecisionKind::Task {
                 t.extend(

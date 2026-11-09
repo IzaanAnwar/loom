@@ -3,14 +3,14 @@
 //! stacks a branch on another so their overlap is expected. loom warns earlier and across sessions: two open branches
 //! of one repo changing the same file (from the PR files sync stores, and from a worktree's own diff once the hooks
 //! see a commit or push there), unless one is stacked on the other, both are one person's or one session's own
-//! series, or a PR has gone stale. A branch whose PR merged or closed takes no part. Both sessions hear it once per
-//! set of files, in the room; the board shows every overlap that holds now.
+//! series, one already contains the other, or a PR has been idle past `[coord] overlap_idle`. A branch whose PR
+//! merged or closed takes no part. Both sessions hear it once per pair, in the room; the board shows every overlap
+//! that holds now.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use super::claim::{self, CLAIM_TTL};
 use super::{Ctx, emit};
@@ -51,6 +51,8 @@ pub struct Side {
     pub holder: Option<String>,
     #[serde(skip)]
     pub files: BTreeSet<String>,
+    #[serde(skip)]
+    pub head: Option<String>,
 }
 
 impl Side {
@@ -138,8 +140,7 @@ pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
         let Some(branch) = pr.branch.clone().filter(|b| !claim::SHARED_BRANCHES.contains(&b.as_str())) else {
             continue;
         };
-        let idle_since =
-            ctx.now.minus(std::time::Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400));
+        let idle_since = ctx.now.minus(ctx.cfg.coord.overlap_idle()?);
         if pr.awaiting == PrAwaiting::Stale
             || pr.detail.updated_at.or(pr.opened_at).is_some_and(|t| t < idle_since)
             || pr.detail.changed_files.is_some_and(|n| n as usize > pr.detail.files.len())
@@ -157,6 +158,7 @@ pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
             holder: holder(r, session.as_deref(), Some(pr))?,
             session_id: session,
             files: pr.detail.files.iter().filter(|f| !ignored(ctx.cfg, f)).cloned().collect(),
+            head: pr.head_sha.clone(),
         };
         by_repo.entry(short_repo(&pr.repo).to_string()).or_default().insert(branch, side);
     }
@@ -178,6 +180,9 @@ pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
         match repo.get_mut(&l.branch) {
             Some(side) => {
                 side.files.extend(files);
+                if l.head.is_some() {
+                    side.head = l.head.clone();
+                }
                 if side.session_id.is_none() {
                     side.session_id = l.session_id.clone();
                     side.holder = holder(r, l.session_id.as_deref(), None)?.or(side.holder.take());
@@ -194,6 +199,7 @@ pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
                     holder: holder(r, l.session_id.as_deref(), None)?,
                     session_id: l.session_id.clone(),
                     files,
+                    head: l.head.clone(),
                 };
                 repo.insert(l.branch.clone(), side);
             }
@@ -215,6 +221,15 @@ fn same_holder(a: &Side, b: &Side) -> bool {
     }
 }
 
+/// One branch already holds the other's head (a combined branch and a branch it merged in): by design, not a
+/// collision (CER-308). Read from the repo's clone; without it, or without both heads, no.
+fn contains(cfg: &crate::config::Config, repo: &str, a: &Side, b: &Side) -> bool {
+    let (Some(ha), Some(hb)) = (a.head.as_deref(), b.head.as_deref()) else { return false };
+    let Ok(dir) = cfg.gh.clone_dir(repo) else { return false };
+    let ancestor = |x: &str, y: &str| crate::gh::release::git(&dir, &["merge-base", "--is-ancestor", x, y]).is_ok();
+    ancestor(hb, ha) || ancestor(ha, hb)
+}
+
 /// Every pair of open branches of one repo that change a file in common, files sorted.
 pub fn find(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Overlap>> {
     let mut out = Vec::new();
@@ -225,7 +240,7 @@ pub fn find(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Overlap>> {
                     continue;
                 }
                 let files: Vec<String> = a.files.intersection(&b.files).cloned().collect();
-                if !files.is_empty() {
+                if !files.is_empty() && !contains(ctx.cfg, &repo, a, b) {
                     out.push(Overlap { repo: repo.clone(), a: a.clone(), b: b.clone(), files });
                 }
             }
@@ -267,11 +282,10 @@ pub fn text(o: &Overlap, mine: &Side, other: &Side) -> String {
     )
 }
 
+/// One notice per pair of branches: a file more in common later is on the board, not a new message (CER-308).
 fn key(o: &Overlap) -> String {
     let (x, y) = if o.a.branch <= o.b.branch { (&o.a, &o.b) } else { (&o.b, &o.a) };
-    let digest = Sha256::digest(o.files.join("\n").as_bytes());
-    let hex: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
-    format!("overlap:{}:{}|{}:{hex}", o.repo, x.branch, y.branch)
+    format!("overlap:{}:{}|{}", o.repo, x.branch, y.branch)
 }
 
 fn service() -> Actor {
@@ -342,6 +356,7 @@ mod tests {
             session_id: Some(holder.into()),
             holder: Some(holder.into()),
             files: BTreeSet::new(),
+            head: None,
         }
     }
 

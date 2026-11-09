@@ -361,7 +361,8 @@ fn channels_count_the_owners_unread_per_item_repo_and_owner_and_esc_marks_them_r
     assert_eq!((get("all").messages, get("all").unread), (3, 3), "the reply is unread, the owner's own word isn't");
     assert_eq!((get(&w).messages, get(&w).unread), (2, 2), "the reply counts in its root's channel");
     assert_eq!(get(&w).label, "Slack-grade room");
-    assert_eq!(get("repo:acme-app").messages, 2);
+    assert_eq!(get("repo:app").messages, 2, "a repo's channel is its configured short name");
+    assert!(!ids.contains(&"repo:acme-app"), "and only that: {ids:?}");
     assert_eq!((get("owner").messages, get("owner").unread), (1, 1));
 
     env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, &w, None));
@@ -429,4 +430,52 @@ fn a_stream_pages_top_level_messages_with_reply_counts_open_requests_and_ref_car
     let item = read(&mut env, |r, ctx| channel::stream(r, ctx, &w, None));
     assert!(item.posts.iter().all(|p| p.message.work.as_deref() == Some(w.as_str())));
     assert!(item.waiting.is_empty(), "the request isn't about the item");
+}
+
+/// CER-306: `room who` showed "running since <morning>: <old command>" for a live session whose call was cut off
+/// (no PostToolUse). A call counts as running only while the member did nothing since it began, and the newest wins.
+#[test]
+fn a_call_the_member_moved_on_from_is_not_running() {
+    let mut env = Env::new("room-running");
+    let run = env.start_session("s1");
+    let call = |id: &str, cmd: &str, at| ops::call::Call {
+        tool_use_id: id.into(),
+        session: "s1".into(),
+        agent: None,
+        command: cmd.into(),
+        calls_loom: false,
+        at,
+    };
+    let morning = env.now();
+    env.as_(&session("s1"), |tx, _| ops::call::start(tx, &call("tu-old", "cargo test --workspace", morning)));
+    env.advance(5);
+    let who = |env: &mut Env| {
+        let (now, cfg) = (env.now(), env.cfg.clone());
+        env.db.read(|r| ops::room::who(r, &session("s1").resolve(r, &cfg, now, Source::Cli)?, false)).unwrap()
+    };
+    let running = |env: &mut Env| who(env).members[0].running.clone().map(|r| r.command);
+    assert_eq!(running(&mut env).as_deref(), Some("cargo test --workspace"), "still running: nothing since");
+    env.emit(&session("s1"), Source::Hook, |ctx| {
+        ctx.event(loom::domain::event::ty::TOOL_BASH).run(Some(&run.id)).subject("ls".to_string())
+    });
+    env.advance(60);
+    assert_eq!(running(&mut env), None, "the session acted since: the old call is not what it runs");
+    let now = env.now();
+    env.as_(&session("s1"), |tx, _| ops::call::start(tx, &call("tu-new", "pnpm build", now)));
+    env.advance(1);
+    assert_eq!(running(&mut env).as_deref(), Some("pnpm build"), "the newest call is");
+}
+
+/// CER-308 (Yoru 8): a message over the cap says how to send the detail to a session, not only "a handoff".
+#[test]
+fn a_long_message_points_at_an_attachment() {
+    let mut env = two_sessions("room-long");
+    let p = Post { kind: Kind::Fyi, to: Some("acme-a0".into()), text: "x".repeat(4001), ..Default::default() };
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &p)).unwrap_err();
+    assert_eq!(err.exit, 2);
+    assert!(
+        err.message.contains("loom room attach <file> --msg M-n") && err.message.contains("4001 given"),
+        "{}",
+        err.message
+    );
 }

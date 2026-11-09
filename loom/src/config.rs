@@ -359,6 +359,21 @@ pub struct CoordConfig {
     /// Prod release tags (globs): cutting or pushing one outside `loom lock run release:<service>` warns.
     #[serde(default)]
     pub prod_tags: Vec<String>,
+    /// Environments a service is also released to, each under its own lease `release:<service>-<env>`, so a
+    /// preprod tag doesn't wait on a prod one.
+    #[serde(default = "default_release_envs")]
+    pub release_envs: Vec<String>,
+    /// A PR with no activity for this long takes no part in overlaps.
+    #[serde(default = "default_overlap_idle")]
+    overlap_idle: String,
+}
+
+fn default_overlap_idle() -> String {
+    "7d".into()
+}
+
+fn default_release_envs() -> Vec<String> {
+    vec!["preprod".into()]
 }
 
 fn default_ports() -> String {
@@ -379,6 +394,8 @@ impl Default for CoordConfig {
             process_idle: default_idle(),
             queue_ttl: default_queue_ttl(),
             prod_tags: Vec::new(),
+            release_envs: default_release_envs(),
+            overlap_idle: default_overlap_idle(),
         }
     }
 }
@@ -401,6 +418,10 @@ impl CoordConfig {
     pub fn queue_ttl(&self) -> Result<Duration> {
         parse_duration(&self.queue_ttl)
     }
+
+    pub fn overlap_idle(&self) -> Result<Duration> {
+        parse_duration(&self.overlap_idle)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -417,6 +438,14 @@ impl Default for AgentConfig {
 #[derive(Clone, Debug, Deserialize)]
 pub struct RunsConfig {
     lost_after: String,
+    /// A run with a Bash call in flight this young is alive however long the call takes (a long test run, a
+    /// backgrounded command it waits on): it is never marked lost meanwhile.
+    #[serde(default = "default_call_alive")]
+    call_alive: String,
+}
+
+fn default_call_alive() -> String {
+    "2h".into()
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -582,6 +611,10 @@ impl Config {
 
     pub fn lost_after(&self) -> Result<Duration> {
         parse_duration(&self.runs.lost_after)
+    }
+
+    pub fn call_alive(&self) -> Result<Duration> {
+        parse_duration(&self.runs.call_alive)
     }
 
     pub fn usage_stale_after(&self) -> Result<Duration> {

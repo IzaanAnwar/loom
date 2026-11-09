@@ -4,7 +4,7 @@ use common::*;
 use loom::domain::model::*;
 use loom::domain::ops::cockpit::{Asked, Question};
 use loom::domain::ops::{self, cockpit, rule, settings};
-use loom::store::{EventQuery, Reader, Store};
+use loom::store::{Reader, Store};
 use serde_json::json;
 
 fn question(text: &str, opts: &[&str]) -> Question {
@@ -25,8 +25,10 @@ fn ask(env: &mut Env, sid: &str, q: &Question, tool: &str) -> Asked {
     env.as_(&session(sid), |tx, ctx| cockpit::ask(tx, ctx, std::slice::from_ref(q), Some(tool))).remove(0)
 }
 
+/// CER-306: another session asking the same open question is refused (nothing new is created) and waits on it;
+/// the owner's answer reaches it as a room message, and the same question asked later takes that answer.
 #[test]
-fn the_same_question_from_two_sessions_is_one_decision_and_its_answer_reaches_both() {
+fn the_same_question_from_another_session_is_refused_and_its_answer_reaches_it() {
     let mut env = Env::new("cockpit-merge");
     env.start_session("s1");
     env.start_session("s2");
@@ -34,25 +36,34 @@ fn the_same_question_from_two_sessions_is_one_decision_and_its_answer_reaches_bo
     let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
     env.advance(2);
     let same = question("free disk is 9 GB -- clean the go cache", &["Leave it", "Clean it"]);
-    assert_eq!(ask(&mut env, "s2", &same, "tu-2"), Asked::Joined { decision: decision.clone() });
-    let d = read(&mut env, |r, _| ops::need_decision(r, &decision));
-    assert_eq!(d.options, vec!["Clean it", "Leave it"]);
-    assert_eq!(d.asked_by_session.as_deref(), Some("s1"));
+    match ask(&mut env, "s2", &same, "tu-2") {
+        Asked::Refused { decision: d, reason } => {
+            assert_eq!(d, decision);
+            assert!(reason.contains(&format!("loom decide wait {decision}")), "{reason}");
+            assert!(reason.contains(&format!("loom decide reword {decision}")), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let all = read(&mut env, |r, _| ops::decide::list(r, &Default::default()));
+    assert_eq!(all.len(), 1, "nothing new");
+    // The asker's own pop-up showing it again joins it.
+    assert_eq!(ask(&mut env, "s1", &q, "tu-1b"), Asked::Joined { decision: decision.clone() });
 
-    // The owner answers in s1's pop-up: recorded as the owner's, through the terminal, and s2 hears it.
+    // The owner answers in s1's pop-up: recorded as the owner's, through the terminal, and s2 hears it as a message.
     let response = json!({"questions": [{"question": q.question}], "answers": {q.question.clone(): "Clean it"}});
     let done = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response));
     assert_eq!(done, vec![decision.clone()]);
     let d = read(&mut env, |r, _| ops::need_decision(r, &decision));
     assert_eq!(d.answer.as_deref(), Some("Clean it"));
-    assert_eq!(d.answered_by.as_deref(), Some(env.cfg.me.id.as_str()));
     assert_eq!(d.answer_from.as_ref().map(|f| f.via), Some(AnswerVia::Terminal));
-    let s2 = read(&mut env, |r, _| r.events(&EventQuery { inbox_for: Some("s2".into()), ..Default::default() }));
-    assert!(s2.iter().any(|e| e.kind == "decision.shared" && e.data["answer"] == "Clean it"), "{s2:?}");
+    let now = env.now();
+    let mail = env.db.read(|r| ops::msg::list(r, now, "s2", false)).unwrap();
+    assert!(mail.iter().any(|m| m.text.contains(&decision) && m.text.contains("Clean it")), "{mail:?}");
+    assert!(env.db.read(|r| ops::msg::list(r, now, "s1", false)).unwrap().is_empty(), "the asker hears in its inbox");
 
-    // A third session asking it inside the window gets the answer without a pop-up.
+    // A third session asking it within the recent window gets the answer without a pop-up.
     env.start_session("s3");
-    env.advance(1);
+    env.advance(60);
     match ask(&mut env, "s3", &q, "tu-3") {
         Asked::Answered { decision: d3, answer, .. } => {
             assert_eq!((d3, answer.as_str()), (decision.clone(), "Clean it"))
@@ -60,7 +71,7 @@ fn the_same_question_from_two_sessions_is_one_decision_and_its_answer_reaches_bo
         other => panic!("{other:?}"),
     }
     // Past the window it is a new question.
-    env.advance(30);
+    env.advance(25 * 60);
     assert!(matches!(ask(&mut env, "s3", &q, "tu-4"), Asked::Opened { .. }));
 }
 
@@ -226,8 +237,10 @@ mod delivery {
         assert!(unread(&mut env, "s2").contains(&"landing v0.1.35 is on QA".to_string()), "the held digest arrives");
     }
 
+    /// CER-311: an unanswered ask is sent again once past its reply-by (waking the recipient through its inbox),
+    /// then escalates once, and Home and Now name who isn't answering.
     #[test]
-    fn an_ack_is_only_for_a_handoff_and_an_unanswered_ask_escalates_once() {
+    fn an_ack_is_only_for_a_handoff_and_an_unanswered_ask_is_chased_then_escalates_once() {
         let mut env = Env::new("delivery-escalate");
         env.start_session("s1");
         env.start_session("s2");
@@ -236,14 +249,63 @@ mod delivery {
         let acked = env.try_as(&common::session("s2"), Source::Cli, |tx, ctx| room::ack(tx, ctx, &fyi.id, None));
         assert!(acked.unwrap_err().message.contains("receipt"));
         let ask = say(&mut env, "s1", "Yuki", Kind::Request, "which head did QA run?");
-        env.advance(10);
-        assert_eq!(env.as_(&human(), |tx, ctx| room::escalate(tx, ctx)), 0, "not yet due");
-        env.advance(25);
-        assert_eq!(env.as_(&human(), |tx, ctx| room::escalate(tx, ctx)), 1);
-        assert_eq!(env.as_(&human(), |tx, ctx| room::escalate(tx, ctx)), 0, "once");
+        // The asker stays live (its module polls), or nobody waits on the reply.
+        let chase = |env: &mut Env| {
+            env.as_(&common::session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+            env.as_(&human(), |tx, ctx| room::chase(tx, ctx))
+        };
+        env.advance(9);
+        assert_eq!(chase(&mut env), room::Chased::default(), "not yet due");
+        env.advance(2);
+        assert_eq!(chase(&mut env).resent, 1);
+        let inbox = env.as_(&common::session("s2"), |tx, ctx| ops::inbox::list(tx, ctx, "s2"));
+        let chased: Vec<_> = inbox.iter().filter(|i| i.kind == "msg.chased").collect();
+        assert_eq!(chased.len(), 1, "{inbox:?}");
+        assert!(chased[0].text.contains(&ask.id) && chased[0].text.contains("loom room reply"), "{}", chased[0].text);
+        assert_eq!(chase(&mut env), room::Chased::default(), "sent again once");
+        env.advance(8);
+        assert_eq!(chase(&mut env).escalated, 0, "escalates only escalate_after past the chase");
+        env.advance(2);
+        assert_eq!(chase(&mut env).escalated, 1);
+        assert_eq!(chase(&mut env), room::Chased::default(), "once");
         let now = env.now();
         let owner = env.db.read(|r| msg::for_owner(r, now)).unwrap();
-        assert!(owner.iter().any(|m| m.text.contains(&ask.id)), "with no orchestrator it reaches the owner");
+        assert!(
+            owner.iter().any(|m| m.text.contains(&ask.id)),
+            "with no supervisor or orchestrator it reaches the owner"
+        );
+        let shown = read(&mut env, |r, ctx| ops::cockpit::now(r, ctx)).reach.not_answering;
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!((shown[0].name.as_str(), shown[0].request.as_str()), ("Yuki", ask.id.as_str()));
+        assert!(!shown[0].why.is_empty());
+        say_reply(&mut env, "s2", &ask.id);
+        assert!(read(&mut env, |r, ctx| ops::home::home(r, ctx)).reach.not_answering.is_empty(), "answered");
+    }
+
+    /// CER-311 review: after a long sleep one sweep sends the ask again; the escalation still waits
+    /// `escalate_after` from that resend, not from the original reply-by.
+    #[test]
+    fn after_a_sleep_the_escalation_waits_from_the_chase() {
+        let mut env = Env::new("delivery-sleep");
+        env.start_session("s1");
+        env.start_session("s2");
+        env.as_(&common::session("s2"), |tx, ctx| claim::name_session(tx, ctx, None, "Yuki"));
+        say(&mut env, "s1", "Yuki", Kind::Request, "which head did QA run?");
+        let chase = |env: &mut Env| {
+            env.as_(&common::session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+            env.as_(&human(), |tx, ctx| room::chase(tx, ctx))
+        };
+        env.advance(60);
+        assert_eq!(chase(&mut env).resent, 1);
+        env.advance(1);
+        assert_eq!(chase(&mut env).escalated, 0, "a minute after the resend is too soon");
+        env.advance(9);
+        assert_eq!(chase(&mut env).escalated, 1);
+    }
+
+    fn say_reply(env: &mut Env, from: &str, to: &str) {
+        let p = Post { kind: Kind::Fyi, reply_to: Some(to.into()), text: "abc123".into(), ..Default::default() };
+        env.as_(&common::session(from), |tx, ctx| msg::post(tx, ctx, &p));
     }
 }
 
@@ -254,22 +316,27 @@ fn another_agents_answer_never_stands_in_for_the_owners() {
     env.start_session("s2");
     let q = question("Ship landing v0.1.36 to prod?", &["Ship it", "Hold"]);
     let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!() };
-    env.as_(&session("s2"), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Ship it"));
+    let how = ops::decide::How { relayed: false, context: None };
+    let refused = env
+        .try_as(&session("s2"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &decision, "Ship it", &how));
+    assert!(refused.is_err(), "a session doesn't answer another session's question");
+    let how = ops::decide::How { relayed: true, context: Some("the owner said so in s2".into()) };
+    env.as_(&session("s2"), |tx, ctx| ops::decide::answer_with(tx, ctx, &decision, "Ship it", &how)).unwrap();
     let qs = vec![q.clone()];
     let opened = vec![Asked::Opened { decision: decision.clone() }];
     assert!(read(&mut env, |r, _| cockpit::answers_for(r, &qs, &opened)).is_none(), "the pop-up still asks the owner");
     env.advance(1);
     assert!(
-        matches!(ask(&mut env, "s1", &q, "tu-2"), Asked::Joined { .. } | Asked::Opened { .. }),
-        "not answered for the owner"
+        matches!(ask(&mut env, "s1", &q, "tu-2"), Asked::Refused { .. }),
+        "not answered for the owner: a relayed answer is shown, not taken"
     );
 }
 
 /// CER-273, on 2026-11-09's real copies: D-176/D-177/D-179/D-182 were one question in four wordings, D-178/D-180
-/// one, D-194/D-195 one. A reworded copy with the same options joins the open decision; a different question
-/// with the same options doesn't; one answer reaches every asker.
+/// one, D-194/D-195 one. CER-306: a copy from another session is refused naming the open decision; a different
+/// question with the same options isn't; one answer reaches every session that waited.
 #[test]
-fn a_reworded_copy_of_an_open_question_joins_it() {
+fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
     let mut env = Env::new("cockpit-reworded");
     for s in ["yuki", "sora", "hikari"] {
         env.start_session(s);
@@ -291,7 +358,10 @@ fn a_reworded_copy_of_an_open_question_joins_it() {
         ),
         &rise,
     );
-    assert_eq!(ask(&mut env, "sora", &d177, "tu-177"), Asked::Joined { decision: decision.clone() }, "it names it");
+    assert!(
+        matches!(ask(&mut env, "sora", &d177, "tu-177"), Asked::Refused { decision: d, .. } if d == decision),
+        "it names it"
+    );
     env.advance(21);
     let d182 = question(
         "Supplier price rises (CER-212): if a person REJECTED a supplier's price rise for an ending, or the system \
@@ -299,11 +369,10 @@ fn a_reworded_copy_of_an_open_question_joins_it() {
          back to $10.50), should the new price be applied without a person?",
         &["Keep as recorded", "Never without a person (Recommended)"],
     );
-    // Review round 2: D-176 says "round 4" and D-182 doesn't, and differing numbers make two questions, so the
-    // fourth wording is its own decision now (the rule stays strict; a number is often the whole question).
+    // CER-306: D-182 names the same item with the same options, so it is the same need though it drops "round 4".
     assert!(
-        matches!(ask(&mut env, "sora", &d182, "tu-182"), Asked::Opened { .. }),
-        "D-182 names numbers D-176 doesn't"
+        matches!(ask(&mut env, "sora", &d182, "tu-182"), Asked::Refused { decision: d, .. } if d == decision),
+        "the same item and options"
     );
 
     let customer = ["Yes, QA test customer (Recommended)", "No, I'll run them"];
@@ -326,20 +395,18 @@ fn a_reworded_copy_of_an_open_question_joins_it() {
         ),
         &customer,
     );
-    assert_eq!(ask(&mut env, "hikari", &d180, "tu-180"), Asked::Joined { decision: qa.clone() });
+    assert!(matches!(ask(&mut env, "hikari", &d180, "tu-180"), Asked::Refused { decision: d, .. } if d == qa));
 
-    // One answer in Yuki's pop-up reaches Sora, who asked twice in other words.
+    // One answer in Yuki's pop-up reaches Sora, who was refused twice and waits, as a message.
     let response = json!({"questions": [{"question": d176.question}], "answers": {d176.question.clone(): "Never without a person (Recommended)"}});
     env.as_(&session("yuki"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-176", &response));
-    let sora = read(&mut env, |r, _| r.events(&EventQuery { inbox_for: Some("sora".into()), ..Default::default() }));
-    assert!(
-        sora.iter().any(|e| e.kind == "decision.shared" && e.decision_id.as_deref() == Some(decision.as_str())),
-        "{sora:?}"
-    );
+    let now = env.now();
+    let sora = env.db.read(|r| ops::msg::list(r, now, "sora", false)).unwrap();
+    assert!(sora.iter().any(|m| m.text.starts_with(&format!("{decision} is answered"))), "{sora:?}");
 }
 
-/// CER-273: the Stop check asks a session to present only the owner items it asked or joined, or whose askers are
-/// all gone.
+/// CER-273, CER-306: the Stop check asks a session to present only the owner items it asked or joined; one whose
+/// askers are all gone goes to the orchestrator only.
 #[test]
 fn a_session_presents_only_its_own_owner_items() {
     let mut env = Env::new("cockpit-present");
@@ -365,12 +432,16 @@ fn a_session_presents_only_its_own_owner_items() {
     };
     assert_eq!(present(&mut env, "s1"), std::slice::from_ref(&d1));
     assert_eq!(present(&mut env, "s2"), std::slice::from_ref(&d2));
+    env.start_session("s3");
     env.as_(&human(), |tx, ctx| ops::session::end(tx, ctx, "s2", "exit", None));
-    assert_eq!(present(&mut env, "s1"), [d1, d2], "an item whose asker is gone falls to whoever is here");
+    assert!(present(&mut env, "s3").is_empty(), "another session's question never");
+    env.as_(&session("s3"), |tx, ctx| ops::session::claim_orchestrator(tx, ctx, "s3"));
+    assert_eq!(present(&mut env, "s3"), std::slice::from_ref(&d2), "one whose asker is gone: the orchestrator alone");
+    assert_eq!(present(&mut env, "s1"), std::slice::from_ref(&d1));
 }
 
-/// CER-273 review: alike wording about another item or environment is another question, and a near match never
-/// reuses an answer; only the same question does.
+/// CER-273 review (the F1 pairs): alike wording about another item or environment is another question, and a near
+/// match never reuses an answer; only the same question does (CER-306: it is refused, showing the answer).
 #[test]
 fn a_near_match_never_answers_and_other_items_or_environments_are_other_questions() {
     let mut env = Env::new("cockpit-near");
@@ -388,9 +459,8 @@ fn a_near_match_never_answers_and_other_items_or_environments_are_other_question
         ("Approve the merge?", "Approve merge of CER-14?"),
     ];
     for (i, (a, b)) in pairs.iter().enumerate() {
-        let Asked::Opened { .. } = ask(&mut env, "yuki", &question(a, &yes), &format!("tu-a{i}")) else {
-            panic!("{a}")
-        };
+        let got = ask(&mut env, "yuki", &question(a, &yes), &format!("tu-a{i}"));
+        assert!(matches!(got, Asked::Opened { .. }), "{a}: {got:?}");
         env.advance(1);
         assert!(matches!(ask(&mut env, "sora", &question(b, &yes), &format!("tu-b{i}")), Asked::Opened { .. }), "{b}");
     }
@@ -403,11 +473,542 @@ fn a_near_match_never_answers_and_other_items_or_environments_are_other_question
     env.advance(1);
     let reworded = question("Free disk is 9 GB on this laptop: should the build caches be cleaned now?", &yes);
     match ask(&mut env, "sora", &reworded, "tu-disk-2") {
-        Asked::Opened { decision: d } => assert_ne!(d, decision),
-        other => panic!("a reworded copy of an answered question must reach the owner, got {other:?}"),
+        Asked::Refused { decision: d, reason } => {
+            assert_eq!(d, decision);
+            assert!(reason.contains("Yes (Recommended)"), "the answer is shown, not taken: {reason}");
+        }
+        other => panic!("a reworded copy of an answered question is refused with its answer, got {other:?}"),
     }
     assert!(
         matches!(ask(&mut env, "sora", &first, "tu-disk-3"), Asked::Answered { .. }),
         "the same question inside the window reuses the answer"
     );
+}
+
+/// CER-306, on 2026-11-09's real copies (ids, names and times as they were; company names neutral): replayed in
+/// order with the owner's answers at their times, every later copy is refused, naming the decision it repeats, and
+/// the questions that were different still open.
+#[test]
+fn todays_copies_are_refused_and_different_questions_still_open() {
+    use loom::domain::input::DecisionAsk;
+    use loom::domain::ops::reask::{self, NewAsk};
+
+    #[derive(serde::Deserialize)]
+    struct Rec {
+        id: String,
+        kind: DecisionKind,
+        gate: Option<GateFor>,
+        session: Option<String>,
+        asker: String,
+        work: Option<String>,
+        what: String,
+        ask: String,
+        unblocks: String,
+        options: Vec<String>,
+        descriptions: Vec<String>,
+        pop_up: bool,
+        opened_at: String,
+        answered_at: Option<String>,
+        answer: Option<String>,
+    }
+    let recs: Vec<Rec> = serde_json::from_str(include_str!("../fixtures/cockpit/copies-2026-11-09.json")).unwrap();
+    // The first of each need, the questions that were different, and the one follow-up this rule lets through.
+    let first = ["D-163", "D-181", "D-205", "D-220", "D-228", "D-229", "D-232", "D-249", "D-250"];
+    // D-243 is a follow-up; D-183 names gate D-181 but cites another item (CER-264 against the gate's CER-263), and
+    // a scope conflict always wins over a name (review r2 S1).
+    let let_through = ["D-243", "D-183"];
+
+    let mut env = Env::new("cockpit-replay");
+    for _ in 0..10 {
+        env.work("an item");
+    }
+    let mut sessions: Vec<&str> = recs.iter().filter_map(|r| r.session.as_deref()).collect();
+    sessions.sort();
+    sessions.dedup();
+    for s in &sessions {
+        env.start_session(s);
+        env.as_(&session(s), |tx, ctx| ops::claim::name_session(tx, ctx, None, s));
+    }
+    let t0: loom::clock::Ts = recs[0].opened_at.parse().unwrap();
+    let base = env.now();
+    let at = |t: &str| {
+        base.plus(std::time::Duration::from_secs(t.parse::<loom::clock::Ts>().unwrap().secs_since(t0) as u64))
+    };
+    let mut steps: Vec<(loom::clock::Ts, bool, usize)> = Vec::new();
+    for (i, r) in recs.iter().enumerate() {
+        steps.push((at(&r.opened_at), false, i));
+        if let Some(a) = &r.answered_at {
+            steps.push((at(a), true, i));
+        }
+    }
+    steps.sort_by_key(|(t, answer, i)| (*t, *answer, *i));
+    let mut ids: std::collections::BTreeMap<String, String> = Default::default();
+    let mut outcome: Vec<String> = Vec::new();
+    for (t, answering, i) in steps {
+        let r = &recs[i];
+        let now = env.now();
+        if t > now {
+            env.clock.advance(std::time::Duration::from_secs(t.secs_since(now) as u64));
+        }
+        let who = match (&r.session, r.asker.starts_with("service:")) {
+            (Some(s), _) => session(s),
+            (None, _) => loom::cli::app::Caller { actor_id: Some(r.asker.clone()), ..Default::default() },
+        };
+        if answering {
+            if let (Some(id), Some(a)) = (ids.get(&r.id), &r.answer) {
+                let d = read(&mut env, |rd, _| ops::need_decision(rd, id));
+                if d.state == DecisionState::Open {
+                    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, id, a));
+                }
+            }
+            continue;
+        }
+        // The texts name the real ids; the replay's decisions get new ones, so each named id is mapped.
+        let local = |t: &str| {
+            let mut t = t.to_string();
+            for (real, mine) in &ids {
+                t = t.replace(&format!("{real}/"), &format!("{mine}/")).replace(real.as_str(), mine);
+            }
+            t
+        };
+        let (what, text) = (local(&r.what), local(&r.ask));
+        if first.contains(&r.id.as_str()) || let_through.contains(&r.id.as_str()) {
+            let new = NewAsk {
+                question: text.clone(),
+                text: format!("{what}\n{text}"),
+                options: r.options.clone(),
+                work: r.work.clone(),
+                distinct_from: vec![],
+            };
+            let found = env.try_as(&who, Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &new)).unwrap();
+            assert!(
+                found.is_none(),
+                "{} is its own question, matched {:?}",
+                r.id,
+                found.map(|m| (m.decision.id, m.how))
+            );
+            let input = DecisionAsk {
+                kind: r.kind,
+                what,
+                ask: text,
+                unblocks: r.unblocks.clone(),
+                options: r.options.clone(),
+                gate_for: r.gate,
+                work_id: r.work.clone(),
+            };
+            let extra = json!({"via": if r.pop_up { "ask_tool" } else { "cli" }, "descriptions": r.descriptions});
+            let d = env.as_(&who, |tx, ctx| ops::decide::ask_with(tx, ctx, &input, extra));
+            ids.insert(r.id.clone(), d.id);
+            continue;
+        }
+        let new = NewAsk {
+            question: text.clone(),
+            text: format!("{what}\n{text}"),
+            options: r.options.clone(),
+            work: r.work.clone(),
+            distinct_from: vec![],
+        };
+        let verdict = env
+            .try_as(&who, Source::Hook, |tx, ctx| {
+                Ok(match reask::find(&*tx, ctx, &new)? {
+                    Some(m) => match cockpit::verdict(&*tx, ctx, &m, r.pop_up)? {
+                        cockpit::Verdict::Refuse(why) => Some((m.decision.id.clone(), why)),
+                        _ => None,
+                    },
+                    None => None,
+                })
+            })
+            .unwrap();
+        let Some((repeats, why)) = verdict else { panic!("{} ({:?}) was not refused", r.id, r.session) };
+        let real = ids.iter().find(|(_, mine)| **mine == repeats).map(|(real, _)| real.clone()).unwrap();
+        assert!(why.contains(&repeats), "{why}");
+        outcome.push(format!("{}->{real}", r.id));
+    }
+    assert_eq!(
+        outcome,
+        [
+            "D-164->D-163",
+            "D-166->D-163",
+            "D-168->D-163",
+            "D-206->D-205",
+            "D-221->D-220",
+            "D-222->D-220",
+            "D-223->D-220",
+            "D-225->D-220",
+            "D-226->D-220",
+            "D-230->D-229",
+            "D-231->D-228",
+            "D-233->D-232",
+            "D-234->D-228",
+            "D-237->D-228",
+            "D-240->D-228",
+            "D-244->D-228",
+            "D-251->D-249",
+            "D-252->D-250",
+            "D-253->D-250",
+        ]
+    );
+}
+
+/// Review r1 S1: the same item with Approve/Hold asked for QA and then for prod is two questions, and the QA answer
+/// never answers prod; the same generic words on two items are two questions too.
+#[test]
+fn another_scope_is_another_question_and_never_takes_its_answer() {
+    use loom::domain::input::DecisionAsk;
+    use loom::domain::ops::reask::{self, NewAsk};
+    let mut env = Env::new("cockpit-scope");
+    env.start_session("s1");
+    env.start_session("s2");
+    let w12 = env.work("Billing fix");
+    let w13 = env.work("Search fix");
+    let qa = question(
+        &format!("From Kaze, {w12}: the billing fix is reviewed and green. Deploy it to QA now?"),
+        &["Approve", "Hold"],
+    );
+    let Asked::Opened { decision } = ask(&mut env, "s1", &qa, "tu-qa") else { panic!("opened") };
+    let response = json!({"answers": {qa.question.clone(): "Approve"}});
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-qa", &response));
+    env.advance(1);
+    let prod = question(
+        &format!("From Kaze, {w12}: the billing fix is reviewed and green. Deploy it to prod now?"),
+        &["Approve", "Hold"],
+    );
+    match ask(&mut env, "s2", &prod, "tu-prod") {
+        Asked::Opened { decision: d } => assert_ne!(d, decision),
+        other => panic!("prod is another question than QA, got {other:?}"),
+    }
+
+    let generic = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "Merge".into(),
+        ask: "Approve the merge?".into(),
+        unblocks: "the merge".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: None,
+        work_id: Some(w12.clone()),
+    };
+    let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &generic));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Approve"));
+    let on_13 = NewAsk {
+        question: "Approve the merge?".into(),
+        text: "Merge\nApprove the merge?".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        work: Some(w13.clone()),
+        distinct_from: vec![],
+    };
+    let found = env.try_as(&session("s2"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &on_13)).unwrap();
+    assert!(found.is_none(), "the same words on {w13} are not {w12}'s question: {:?}", found.map(|m| m.decision.id));
+}
+
+/// Review r1 S4: an item whose asker is gone has one presenter even with no orchestrator: the live session holding
+/// its item, else the orchestrator, else the live session that started first.
+#[test]
+fn an_orphaned_item_has_one_live_presenter_without_an_orchestrator() {
+    let mut env = Env::new("cockpit-orphan");
+    env.start_session("s1");
+    env.advance(1);
+    env.start_session("s2");
+    env.advance(1);
+    env.start_session("s3");
+    let Asked::Opened { decision } =
+        ask(&mut env, "s2", &question("From Sora: ship landing v0.1.40 now?", &["Ship", "Wait"]), "tu-1")
+    else {
+        panic!()
+    };
+    env.as_(&human(), |tx, ctx| ops::session::end(tx, ctx, "s2", "exit", None));
+    let present = |env: &mut Env, s: &str| {
+        let all = read(env, |r, _| ops::decide::list(r, &Default::default()));
+        let now = env.now();
+        env.db.read(|r| cockpit::to_present(r, now, s, all)).unwrap().into_iter().map(|d| d.id).collect::<Vec<_>>()
+    };
+    assert_eq!(present(&mut env, "s1"), std::slice::from_ref(&decision), "the session that started first");
+    assert!(present(&mut env, "s3").is_empty(), "and only it");
+}
+
+/// Review r1 S7: the candidates are loaded once and bounded: only the newest `reask::CANDIDATES` answered in the
+/// window are compared, so the scan never grows with a busy day.
+#[test]
+fn the_answered_decisions_compared_are_bounded() {
+    use loom::domain::input::DecisionAsk;
+    use loom::domain::ops::reask::{self, NewAsk};
+    let mut env = Env::new("cockpit-bounded");
+    env.start_session("s1");
+    let input = |n: usize| DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: format!("From Kaze: question {n}"),
+        ask: format!("Question number {n} about the cache?"),
+        unblocks: "the run".into(),
+        options: vec!["Yes".into(), "No".into()],
+        gate_for: None,
+        work_id: None,
+    };
+    let first = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input(0)));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &first.id, "Yes"));
+    for n in 1..=reask::CANDIDATES {
+        let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input(n)));
+        env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Yes"));
+    }
+    let again = NewAsk {
+        question: "Question number 0 about the cache?".into(),
+        text: "From Kaze: question 0\nQuestion number 0 about the cache?".into(),
+        options: vec!["Yes".into(), "No".into()],
+        work: None,
+        distinct_from: vec![],
+    };
+    let found = env.try_as(&session("s1"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &again)).unwrap();
+    assert!(found.is_none(), "the oldest answer is past the bound");
+}
+
+/// Review r2 S1: a scope conflict always wins, even when the ask names the decision, and a named reference only ever
+/// refuses: a prod question citing the session's own open QA decision never joins it (the prod answer would answer
+/// QA), and the same words naming an answered decision never take its answer.
+#[test]
+fn a_named_decision_is_only_ever_refused_and_never_across_scopes() {
+    let mut env = Env::new("cockpit-named-scope");
+    env.start_session("s1");
+    env.start_session("s2");
+    let w = env.work("Billing fix");
+    let qa = question(
+        &format!("From Kaze, {w}: the billing fix is reviewed and green. Deploy it to QA now?"),
+        &["Approve", "Hold"],
+    );
+    let Asked::Opened { decision: qa_id } = ask(&mut env, "s1", &qa, "tu-qa") else { panic!("opened") };
+    let prod = question(
+        &format!(
+            "From Kaze, {w}: {qa_id} was the QA deploy. The billing fix is reviewed and green. Deploy it to prod now?"
+        ),
+        &["Approve", "Hold"],
+    );
+    match ask(&mut env, "s1", &prod, "tu-prod") {
+        Asked::Opened { decision } => assert_ne!(decision, qa_id),
+        other => panic!("prod citing the QA decision is another question, got {other:?}"),
+    }
+
+    let other =
+        question(&format!("From Kaze, {w}: the cache is 9 GB. Clean the build cache now?"), &["Clean", "Leave"]);
+    let Asked::Opened { decision: cache } = ask(&mut env, "s1", &other, "tu-cache") else { panic!("opened") };
+    let response = json!({"answers": {other.question.clone(): "Clean"}});
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-cache", &response));
+    let named_same = question(&format!("{} (see {cache})", other.question), &["Clean", "Leave"]);
+    match ask(&mut env, "s2", &named_same, "tu-named") {
+        Asked::Refused { decision, .. } => assert_eq!(decision, cache),
+        other => panic!("a named reference refuses, never takes the answer: {other:?}"),
+    }
+    let exact_named = question(
+        &other.question.replace("Clean the build cache", &format!("{cache}: clean the build cache")),
+        &["Clean", "Leave"],
+    );
+    assert!(
+        matches!(ask(&mut env, "s1", &exact_named, "tu-own"), Asked::Refused { .. }),
+        "not even its own asker joins by name"
+    );
+}
+
+/// Review r2 S6: a pop-up's header is part of its context, and a rewording must leave a question that meets the
+/// context rules on its own: "From Sora" plus 29 words passes; `--what Ship --ask "Ship?"` is refused.
+#[test]
+fn a_reworded_pop_up_meets_the_context_rules_on_its_own() {
+    let mut env = Env::new("cockpit-reword-header");
+    env.start_session("s1");
+    env.start_session("s2");
+    let words29 = "the landing site is reviewed and green and the release notes are written so the tag can go out today \
+                   unless you want the pricing page held until monday";
+    assert_eq!(words29.split_whitespace().count(), 29);
+    let q = Question {
+        question: words29.into(),
+        header: Some("From Sora".into()),
+        options: vec![("Ship".into(), "tags it now".into()), ("Wait".into(), "holds it until Monday".into())],
+        multi: false,
+    };
+    let min = env.db.read(|r| ops::question::min_words(r, &env.cfg)).unwrap();
+    assert!(ops::question::pop_up_gaps(&env.cfg.work.prefix, min, &q).is_empty(), "it passes the pre-ask check");
+    let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
+    let w = ops::question::Reword { what: Some("Ship".into()), ask: Some("Ship?".into()), ..Default::default() };
+    let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::question::reword(tx, ctx, &decision, &w));
+    assert!(r.is_err(), "a rewording that leaves no context is refused");
+    let better = format!("{words29}, when the new prices go live?");
+    let w = ops::question::Reword { ask: Some(better), ..Default::default() };
+    let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::question::reword(tx, ctx, &decision, &w));
+    assert!(r.is_ok(), "one that keeps the header's origin and the words is recorded: {:?}", r.err());
+}
+
+/// Review r3: overlapping but different scopes never join. One session asks a question on CER-1/2, then the same
+/// words and options on CER-1/3: the second is refused pointing at the first, so its terminal answer can't answer the
+/// first, and a later CER-1/2 ask doesn't take it.
+#[test]
+fn overlapping_scopes_are_refused_never_joined() {
+    let mut env = Env::new("cockpit-overlap");
+    env.start_session("s1");
+    let opts = ["Ship (Recommended)", "Hold"];
+    let text = "From Kaze: the billing fixes are reviewed and green on QA, and the release notes are written. Ship them to prod now?";
+    let on = |items: &str| Question {
+        question: text.into(),
+        header: Some(items.into()),
+        options: opts.iter().map(|o| (o.to_string(), format!("{o}, explained"))).collect(),
+        multi: false,
+    };
+    let first = on("CER-1/2");
+    let Asked::Opened { decision } = ask(&mut env, "s1", &first, "tu-12") else { panic!("opened") };
+    let second = on("CER-1/3");
+    match ask(&mut env, "s1", &second, "tu-13") {
+        Asked::Refused { decision: d, reason } => {
+            assert_eq!(d, decision);
+            assert!(reason.contains(&decision), "{reason}");
+        }
+        other => panic!("CER-1/3 is not CER-1/2's question; got {other:?}"),
+    }
+    let response = json!({"answers": {text: "Ship (Recommended)"}});
+    let answered = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-13", &response));
+    assert!(answered.is_empty(), "the refused pop-up answers nothing");
+    assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Open);
+}
+
+/// Final review F1: the same item with the same options in other words is another question. "Approve the plan?"
+/// answered Approve, then "Drop the old table?" (Approve/Hold, same item, within the window) never takes that
+/// answer: it is refused naming D-n and its answer, and `--distinct-from` (or "distinct from D-n") asks it. Both the
+/// pop-up and the CLI.
+#[test]
+fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
+    use loom::domain::input::DecisionAsk;
+    use loom::domain::ops::decide::{AskContext, Asked as CliAsked};
+    let mut env = Env::new("cockpit-same-item");
+    for s in ["s1", "s2", "s3"] {
+        env.start_session(s);
+    }
+    let w = env.work("Schema cleanup");
+    let opts = ["Approve", "Hold"];
+    let plan = question(&format!("{w}: Approve the plan?"), &opts);
+    let Asked::Opened { decision } = ask(&mut env, "s1", &plan, "tu-1") else { panic!("opened") };
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Approve"));
+    env.advance(30);
+
+    let drop = question(&format!("{w}: Drop the old table?"), &opts);
+    match ask(&mut env, "s2", &drop, "tu-2") {
+        Asked::Refused { decision: d, reason } => {
+            assert_eq!(d, decision);
+            assert!(reason.contains("Approve") && reason.contains(&format!("distinct from {decision}")), "{reason}");
+            assert!(!reason.contains("Act on that answer") && reason.contains("not yours"), "{reason}");
+        }
+        other => panic!("the pop-up took another question's answer: {other:?}"),
+    }
+
+    let input = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: format!("From Sora, {w}: the old table"),
+        ask: "Drop the old table now?".into(),
+        unblocks: "the cleanup".into(),
+        options: opts.iter().map(|o| o.to_string()).collect(),
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let extra = AskContext {
+        situation: Some("the new table is live".into()),
+        does: vec!["drops it".into(), "keeps it".into()],
+        distinct_from: vec![],
+    };
+    match env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra)) {
+        CliAsked::Refused(d, why) => {
+            assert_eq!(d.id, decision);
+            assert!(why.contains("Approve") && why.contains(&format!("--distinct-from {decision}")), "{why}");
+            assert!(!why.contains("Act on that answer") && why.contains("not yours"), "{why}");
+        }
+        CliAsked::Existing(d, line) => panic!("the CLI took {}'s answer: {line}", d.id),
+        CliAsked::New(d) => panic!("{} was asked though D-n matched", d.id),
+    }
+    let extra = AskContext { distinct_from: vec![decision.clone()], ..extra };
+    assert!(matches!(
+        env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra)),
+        CliAsked::New(_)
+    ));
+}
+
+/// Final review F2: sessions that waited on a decision hear when it is dropped or its answer changes, not only when
+/// it is answered.
+#[test]
+fn waiters_hear_when_a_decision_is_dropped_or_its_answer_changes() {
+    let mut env = Env::new("cockpit-waiters-told");
+    env.start_session("s1");
+    env.start_session("s2");
+    let mail = |env: &mut Env| {
+        let now = env.now();
+        env.db.read(|r| ops::msg::list(r, now, "s2", true)).unwrap().into_iter().map(|m| m.text).collect::<Vec<_>>()
+    };
+    let q = question("Free disk is 9 GB. Clean the Go cache?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
+    assert!(matches!(ask(&mut env, "s2", &q, "tu-2"), Asked::Refused { .. }), "s2 waits on it");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Clean it"));
+    let how = ops::decide::How::default();
+    env.as_(&human(), |tx, ctx| ops::decide::supersede(tx, ctx, &decision, "Leave it", "the build needs it", &how));
+    let want = format!("{decision} has a new answer: `loom decide show {decision}`; ask again if you still need it.");
+    assert!(mail(&mut env).contains(&want), "{:?}", mail(&mut env));
+
+    let q2 = question("Free disk is 8 GB. Clean the npm cache?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision: d2 } = ask(&mut env, "s1", &q2, "tu-3") else { panic!("opened") };
+    assert!(matches!(ask(&mut env, "s2", &q2, "tu-4"), Asked::Refused { .. }));
+    env.as_(&session("s1"), |tx, ctx| ops::decide::drop(tx, ctx, &d2, Some("not needed")));
+    let want = format!("{d2} was dropped: `loom decide show {d2}`; ask again if you still need it.");
+    assert!(mail(&mut env).contains(&want), "{:?}", mail(&mut env));
+}
+
+/// Final review F3: an agent doesn't replace another session's answer, drop its open question or reword it. The
+/// asker and those waiting on it, the orchestrator and the supervisor may reword; drop and supersede need the
+/// owner's word relayed with where it was said.
+#[test]
+fn another_session_cant_supersede_drop_or_reword_a_question_it_has_no_part_in() {
+    use loom::domain::ops::decide::How;
+    use loom::domain::ops::question::Reword;
+    let mut env = Env::new("cockpit-guard-relay");
+    for s in ["s1", "s2", "s3", "s4"] {
+        env.start_session(s);
+    }
+    let q = question("Free disk is 9 GB. Clean the Go cache?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
+    let tried =
+        |env: &mut Env, sid: &str, f: &dyn Fn(&mut dyn loom::store::Tx, &ops::Ctx) -> loom::error::Result<()>| {
+            let r = env.try_as(&session(sid), Source::Cli, |tx, ctx| f(tx, ctx));
+            if let Err(e) = &r {
+                eprintln!("{sid}: {}", e.message);
+            }
+            r.is_ok()
+        };
+    let reword = Reword {
+        what: Some("From Kaze: the Go build cache on this laptop".into()),
+        ask: Some(
+            "Free disk on this laptop fell to 9 GB this morning and builds start failing below 8 GB. Should loom clean \
+             the Go build cache now, which frees about 6 GB and makes the next build slower, or leave it as it is?"
+                .into(),
+        ),
+        why: Some("builders stop when the disk fills".into()),
+        situation: Some("free disk fell to 9 GB this morning".into()),
+        does: vec![],
+    };
+    let rw = |id: String, w: Reword| {
+        move |tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx| ops::question::reword(tx, ctx, &id, &w).map(|_| ())
+    };
+    assert!(!tried(&mut env, "s3", &rw(decision.clone(), reword.clone())), "an unrelated session doesn't reword it");
+    let dropped = |id: String, how: How| {
+        move |tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx| {
+            ops::decide::drop_with(tx, ctx, &id, Some("no"), &how).map(|_| ())
+        }
+    };
+    assert!(!tried(&mut env, "s3", &dropped(decision.clone(), How::default())), "nor drops it");
+
+    assert!(matches!(ask(&mut env, "s2", &q, "tu-2"), Asked::Refused { .. }), "s2 waits on it");
+    assert!(tried(&mut env, "s2", &rw(decision.clone(), reword.clone())), "a waiting session may reword it");
+    env.as_(&human(), |tx, ctx| ops::session::claim_orchestrator(tx, ctx, "s4"));
+    assert!(tried(&mut env, "s4", &rw(decision.clone(), reword.clone())), "the orchestrator may reword it");
+
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Clean it"));
+    let sup = |id: String, how: How| {
+        move |tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx| {
+            ops::decide::supersede(tx, ctx, &id, "Leave it", "the build needs it", &how).map(|_| ())
+        }
+    };
+    assert!(!tried(&mut env, "s3", &sup(decision.clone(), How::default())), "nor replaces its answer");
+    let relayed = How { relayed: true, context: Some("the owner said so in M-12".into()) };
+    assert!(tried(&mut env, "s3", &sup(decision.clone(), relayed.clone())), "unless relaying the owner");
+
+    let q2 = question("Free disk is 8 GB. Clean the npm cache?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision: d2 } = ask(&mut env, "s1", &q2, "tu-3") else { panic!("opened") };
+    assert!(tried(&mut env, "s3", &dropped(d2.clone(), relayed)), "a relayed drop goes through");
 }

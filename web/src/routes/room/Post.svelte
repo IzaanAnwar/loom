@@ -4,7 +4,7 @@
   import { decisionPath, link, workPath } from '../../lib/router.svelte';
   import { STAGE_LABEL } from '../../lib/stages';
   import type { Message, RoomRef, Stage } from '../../lib/types';
-  import { GLYPH, isOwner, pieces, refsIn, sender } from './room';
+  import { KIND_WORD, isOwner, pieces, refsIn, sender } from './room';
 
   let {
     m,
@@ -14,6 +14,7 @@
     repliers = [],
     lastReplyAt,
     open = false,
+    hide,
     onthread,
   }: {
     m: Message;
@@ -23,14 +24,17 @@
     repliers?: string[];
     lastReplyAt?: string;
     open?: boolean;
+    /** Ids the channel already showed above: no link chip for them here. */
+    hide?: Set<string>;
     onthread?: () => void;
   } = $props();
 
-  const LONG = 600;
+  // Past about three lines a message shows its first three with "Show more" (CER-309: walls of agent text).
+  const LONG = 280;
   let expanded = $state(false);
-  const long = $derived(m.text.length > LONG || m.text.split('\n').length > 10);
-  const cards = $derived(refsIn(m.text, refs).slice(0, 3));
-  const g = $derived(GLYPH[m.kind]);
+  const long = $derived(m.text.length > LONG || m.text.split('\n').length > 3);
+  const chips = $derived(refsIn(m.text, refs).filter((r) => !hide?.has(r.id)).slice(0, 4));
+  const word = $derived(KIND_WORD[m.kind]);
 
   function href(r: RoomRef): string {
     if (r.kind === 'work') return workPath(r.id);
@@ -40,14 +44,14 @@
   }
   const external = (r: RoomRef) => r.kind === 'pr' || r.kind === 'artefact';
   const stateLabel = (r: RoomRef) => (r.kind === 'work' && r.state ? (STAGE_LABEL[r.state as Stage] ?? r.state) : (r.state ?? ''));
-  const short = (r: RoomRef) => (r.kind === 'pr' ? r.title.split(' ')[0] : r.id);
+  const short = (r: RoomRef) => (r.kind === 'pr' ? (r.title.split(' ')[0].split('/').pop() ?? r.id) : r.id);
 </script>
 
 <article class="post" class:cont={!head} class:mine={isOwner(m)} class:open data-post={m.id} data-msg={m.id} tabindex="-1">
   {#if head}
     <header>
-      <strong class="from">{sender(m)}</strong>
-      {#if g.glyph}<span class="glyph {m.kind}" title={g.label} aria-label={g.label}>{g.glyph}</span>{/if}
+      <strong class="from" title={sender(m)}>{'who' in m && m.who ? m.who : sender(m)}</strong>
+      {#if word}<span class="kind {m.kind}">{word}</span>{/if}
       {#if m.to !== 'all'}<span class="to">to {m.to === 'owner' ? 'you' : m.to}</span>{/if}
       <time datetime={m.at} title={new Date(m.at).toLocaleString()}>{ago(m.at, clock.now)}</time>
     </header>
@@ -59,19 +63,16 @@
       {:else}{p.text}{/if}
     {/each}
   </p>
-  {#if long}<button class="more" onclick={() => (expanded = !expanded)}>{expanded ? 'Show less' : 'Show more'}</button>{/if}
-  {#if cards.length}
-    <ul class="cards">
-      {#each cards as r (r.id)}
-        <li class="card">
-          {#if r.image}<img src={r.image} alt="" loading="lazy" width="40" height="28" />{/if}
-          <span class="cid">{short(r)}</span>
-          <span class="ctitle">{r.kind === 'pr' ? r.title.split(' ').slice(1).join(' ') : r.title}</span>
-          {#if stateLabel(r)}<span class="cstate">{stateLabel(r)}</span>{/if}
-          {#if r.proofs}<span class="cstate">{r.proofs}</span>{/if}
-        </li>
+  {#if long}<button class="more" onclick={() => (expanded = !expanded)} aria-expanded={expanded}>{expanded ? 'Show less' : 'Show more'}</button>{/if}
+  {#if chips.length}
+    <p class="chips" aria-label="Linked">
+      {#each chips as r (r.id)}
+        <a class="chip" href={href(r)} onclick={external(r) ? undefined : link} target={external(r) ? '_blank' : undefined} rel={external(r) ? 'noopener' : undefined} title={r.title}>
+          {#if r.image}<img src={r.image} alt="" loading="lazy" width="20" height="14" />{/if}
+          <span class="cid">{short(r)}</span>{#if stateLabel(r)}<span class="cstate">{stateLabel(r)}</span>{/if}
+        </a>
       {/each}
-    </ul>
+    </p>
   {/if}
   {#if onthread && (replies || open)}
     <button class="thread" onclick={onthread}>
@@ -117,22 +118,19 @@
   .mine .from {
     color: var(--accent-ink);
   }
-  .glyph {
-    display: inline-grid;
-    place-items: center;
-    width: 16px;
-    height: 16px;
+  .kind {
+    padding: 0 6px;
     border-radius: var(--radius-pill);
     background: var(--surface-sunken);
     color: var(--text-2);
-    font-size: 11px;
-    font-weight: 700;
+    font-size: var(--text-xs);
+    line-height: 18px;
   }
-  .glyph.request {
+  .kind.request {
     background: var(--amber-soft);
     color: var(--amber-ink);
   }
-  .glyph.handoff {
+  .kind.handoff {
     background: var(--accent-soft);
     color: var(--accent-ink);
   }
@@ -150,8 +148,8 @@
   }
   .clamp {
     display: -webkit-box;
-    -webkit-line-clamp: 8;
-    line-clamp: 8;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
@@ -179,39 +177,37 @@
   .thread span {
     color: var(--text-3);
   }
-  .cards {
-    display: grid;
-    gap: 4px;
-    margin: 4px 0 2px;
-    padding: 0;
-    list-style: none;
-    max-width: 560px;
-  }
-  .card {
+  .chips {
     display: flex;
+    flex-wrap: wrap;
+    gap: 4px var(--s2);
+    margin: 2px 0;
+    min-width: 0;
+  }
+  .chip {
+    display: inline-flex;
     align-items: center;
-    gap: var(--s2);
-    min-height: 28px;
-    padding: 2px var(--s2);
+    gap: 6px;
+    max-width: 100%;
+    padding: 0 var(--s2);
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
-    background: var(--surface);
+    color: var(--text-2);
     font-size: var(--text-xs);
-    min-width: 0;
+    line-height: 22px;
+    text-decoration: none;
   }
-  .card img {
+  .chip:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .chip img {
     flex: none;
     object-fit: cover;
-    border-radius: 3px;
+    border-radius: 2px;
   }
   .cid {
-    flex: none;
     font-family: var(--mono);
-    color: var(--text-2);
-  }
-  .ctitle {
-    flex: 1;
-    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

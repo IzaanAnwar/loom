@@ -494,6 +494,30 @@ export interface Coord {
   guard: { min_free_memory_pct: number; max_swap_gb: number; min_disk_gb: number; max_load_1m: number; wait: string };
 }
 
+/** CER-311: a session loom can't reach, with the cause and the fix. */
+export interface Unreachable {
+  session_id: string;
+  name: string;
+  cause: 'usage_limit' | 'api_error' | 'no_wake_module' | 'wake_module_stopped' | 'silent' | string;
+  since: string;
+  why: string;
+  fix: string;
+  resets_at?: string;
+}
+/** CER-311: a request sent again and escalated that its recipient still hasn't answered. */
+export interface NotAnswering {
+  session_id: string;
+  name: string;
+  request: string;
+  from: string;
+  since: string;
+  why: string;
+}
+export interface Reach {
+  unreachable: Unreachable[];
+  not_answering: NotAnswering[];
+}
+
 export interface Home {
   at: string;
   seq: number;
@@ -503,6 +527,7 @@ export interface Home {
   sync: SyncHealth;
   /** The sync's last success is so old that PR data may be stale (`loom serve` stuck or not running). */
   sync_stalled?: string;
+  reach?: Reach;
   machine: Machine;
   /** `loom serve --demo`: demo data, not the owner's board. */
   demo?: boolean;
@@ -1265,6 +1290,8 @@ export interface StreamPost extends Message {
   last_reply_at?: string;
   repliers?: string[];
   open: boolean;
+  /** The sender in plain words ("Kaze builder"). */
+  who: string;
 }
 
 /** An item, decision, PR or file a message mentions, as one line. */
@@ -1946,6 +1973,12 @@ export interface PlanFit {
 /** v3 `/api/now`: the owner cockpit's queue. */
 export interface NowCard extends DecisionRow {
   descriptions: string[];
+  /** The situation now, in the asker's words (CER-306); a pop-up's question carries its own. */
+  situation?: string;
+  /** Why it matters: what breaks or waits. */
+  why: string;
+  /** How often another session improved the question in place (`loom decide reword`). */
+  reworded: number;
   from_pop_up: boolean;
   also_waiting: string[];
   context: string;
@@ -1957,6 +1990,7 @@ export interface Now {
   needs: Home['needs_me'] & { count: number };
   /** The GitHub sync is stale: why, and the command that fixes it. */
   sync_stalled?: string;
+  reach?: Reach;
 }
 
 /** v3 `/api/cards`: a live session in plain words. */

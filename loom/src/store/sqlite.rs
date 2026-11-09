@@ -1299,7 +1299,8 @@ impl Reader for SqliteTx<'_> {
                 [SqlValue::Text(d.clone())],
             );
         }
-        let sql = format!("SELECT {RUN_COLS} FROM run{} ORDER BY started_at, id{}", f.sql(), limit(q.limit));
+        let order = if q.newest_first { "started_at DESC, id DESC" } else { "started_at, id" };
+        let sql = format!("SELECT {RUN_COLS} FROM run{} ORDER BY {order}{}", f.sql(), limit(q.limit));
         self.many(&sql, params_from_iter(f.args), run_row)
     }
 
@@ -2120,9 +2121,13 @@ impl Tx for SqliteTx<'_> {
 
     fn update_decision(&mut self, d: &Decision) -> Result<()> {
         self.c.execute(
-            "UPDATE decision SET state = ?, answer = ?, answered_by = ?, answered_grant = ?, answered_at = ?, \
-             closed_at = ?, stage = ?, reviewed_head = ?, answer_from = ? WHERE id = ?",
+            "UPDATE decision SET what = ?, ask = ?, unblocks = ?, state = ?, answer = ?, answered_by = ?, \
+             answered_grant = ?, answered_at = ?, closed_at = ?, stage = ?, reviewed_head = ?, answer_from = ? \
+             WHERE id = ?",
             params![
+                d.what,
+                d.ask,
+                d.unblocks,
                 d.state,
                 d.answer,
                 d.answered_by,

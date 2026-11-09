@@ -13,12 +13,13 @@ test('home answers needs you, then what needs attention, then the sessions, then
     ['Needs you', 'Needs attention', 'Sessions', 'Today'].map(async (name) => (await page.getByRole('heading', { name, exact: true }).boundingBox())!.y),
   );
   expect([...order].sort((a, b) => a - b)).toEqual(order);
-  const d = loom<{ id: string }>(['decide', 'ask', 'Pick the digest day', 'Monday or Friday?', `${s.retry} build`, '--option', 'Monday', '--work', s.retry], { LOOM_SESSION: SESSION }).id;
+  const d = loom<{ id: string }>(['decide', 'ask', 'Pick the digest day', 'Monday or Friday?', `${s.retry} build`, '--situation', 'The weekly digest has no day yet',
+    '--option', 'Monday', '--does', 'the digest goes out at the start of the week', '--work', s.retry], { LOOM_SESSION: SESSION }).id;
   const card = page.locator(`.needs [data-now="${d}"]`);
   await expect(card).toContainText('Monday or Friday?');
   await expect(page.locator('.sessions')).toContainText('Waiting on you');
   await expect(page.locator('[data-machine]')).toContainText('Machine');
-  await card.getByRole('button', { name: 'Monday' }).click();
+  await card.getByRole('button', { name: /^Monday/ }).click();
   await expect(card).toHaveCount(0);
   expect(loom<{ answer: string }>(['decide', 'show', d]).answer).toBe('Monday');
   await page.goto('/board');
@@ -118,16 +119,21 @@ test('a gate waiting on review is a quiet count on Needs you, and the owner can 
 });
 
 test('the Now page answers a question in one tap, and the away switch is the owner\'s', async ({ page }) => {
-  const d = loom<{ id: string }>(['decide', 'ask', 'Clean the Go cache?', 'Free disk is 9 GB. Clean it?', 'the heavy run', '--option', 'Clean it', '--option', 'Leave it', '--work', s.retry], { LOOM_SESSION: SESSION }).id;
+  const d = loom<{ id: string }>(['decide', 'ask', 'Clean the Go cache?', 'Free disk is 9 GB. Clean it?', 'the heavy run waits for 10 GB',
+    '--situation', 'The Go module cache holds 4 GB a rebuild downloads again',
+    '--option', 'Clean it', '--does', 'frees 4 GB now', '--option', 'Leave it', '--does', 'the heavy run keeps waiting', '--work', s.retry], { LOOM_SESSION: SESSION }).id;
   await page.goto('/now');
   const card = page.locator(`[data-now="${d}"]`);
   await expect(card).toContainText('Free disk is 9 GB. Clean it?');
-  await expect(card).toContainText('unblocks the heavy run');
+  // CER-306: the context comes first, then the options with what each does.
+  await expect(card.locator('[data-part="situation"]')).toContainText('The Go module cache holds 4 GB');
+  await expect(card.locator('[data-part="why"]')).toContainText('the heavy run waits for 10 GB');
+  await expect(card.getByRole('button', { name: /Leave it/ })).toContainText('the heavy run keeps waiting');
   await page.getByRole('button', { name: "I'm away" }).click();
   await expect(page.getByRole('button', { name: 'Away: questions come here first' })).toBeVisible();
   expect(loom<{ away: boolean }>(['now']).away).toBe(true);
   await page.getByRole('button', { name: 'Away: questions come here first' }).click();
-  await card.getByRole('button', { name: 'Leave it' }).click();
+  await card.getByRole('button', { name: /^Leave it/ }).click();
   await expect(card).toHaveCount(0);
   expect(loom<{ answer: string }>(['decide', 'show', d]).answer).toBe('Leave it');
 });

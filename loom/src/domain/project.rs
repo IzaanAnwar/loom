@@ -285,6 +285,15 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
             d.reviewed_head = data_str(ev, "head").map(str::to_string);
             tx.update_decision(&d)?;
         }
+        ty::DECISION_REWORDED => {
+            let mut d = decision(tx, ev)?;
+            for (field, key) in [(&mut d.what, "what"), (&mut d.ask, "ask"), (&mut d.unblocks, "unblocks")] {
+                if let Some(v) = data_str(ev, key) {
+                    *field = v.to_string();
+                }
+            }
+            tx.update_decision(&d)?;
+        }
         ty::DECISION_STAGED => {
             let mut d = decision(tx, ev)?;
             d.stage = data_str(ev, "to").and_then(|s| s.parse().ok());

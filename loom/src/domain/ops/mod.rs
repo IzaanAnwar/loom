@@ -46,7 +46,10 @@ pub mod process;
 pub mod progress;
 pub mod proof;
 pub mod proposal;
+pub mod question;
 pub mod queue;
+pub mod reach;
+pub mod reask;
 pub mod rebuild;
 pub mod reserve;
 pub mod review;
@@ -215,10 +218,14 @@ fn after_apply(tx: &mut dyn Tx, ctx: &Ctx, cause: &Event, applied: project::Appl
         }
         refresh.extend(tx.dependents(&c.work_id)?);
     }
-    if cause.kind == ty::DECISION_ANSWERED
+    if matches!(cause.kind.as_str(), ty::DECISION_ANSWERED | ty::DECISION_DROPPED | ty::DECISION_SUPERSEDED)
         && let Some(d) = cause.decision_id.as_deref().map(|id| tx.decision(id)).transpose()?.flatten()
     {
-        cockpit::share_answer(tx, ctx, &d)?;
+        if cause.kind == ty::DECISION_ANSWERED {
+            cockpit::share_answer(tx, ctx, &d)?;
+        } else {
+            cockpit::tell_waiters(tx, ctx, &d, cause)?;
+        }
     }
     if cause.kind == ty::DEPLOY_FINISHED && cause.outcome.as_deref() == Some("fail") {
         mistake::from_deploy(tx, ctx, cause)?;

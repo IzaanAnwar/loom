@@ -70,6 +70,10 @@ pub struct CheckConfig {
     #[serde(default = "yes")]
     pub on_head: bool,
     pub why: Option<String>,
+    /// An evidence_flag check whose latest flagged evidence failed (an honest self-check that didn't pass) needs
+    /// the owner instead of failing: the gate reaches the owner with the failure shown (CER-308).
+    #[serde(default = "yes")]
+    pub owner_on_fail: bool,
 }
 
 fn yes() -> bool {
@@ -109,6 +113,9 @@ pub struct CheckResult {
     pub why: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// What clears it: the command to run, or who acts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -314,11 +321,60 @@ fn migration_unique(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) -> R
     })
 }
 
-pub fn flagged(evidence: &[Evidence], c: &CheckConfig, pr: &Pr, head: Option<&str>) -> (bool, String, Option<String>) {
+/// The PR's new migration files must number above every migration its target branch already has (goose and Flyway
+/// don't run older numbers out of order): the base branch in the local clone, and the PRs merged into it. A file
+/// the base already has (edited in place) isn't judged, but still counts toward the highest. The refusal, or none.
+fn migration_above_base(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) -> Result<Option<String>> {
+    let mine = migrations(cfg, c, pr);
+    let Some(base) = pr.base.as_deref().filter(|_| !mine.is_empty()) else { return Ok(None) };
+    let mut theirs: Vec<(u64, String, String)> = Vec::new();
+    let name = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+    if let Ok(dir) = cfg.gh.clone_dir(name)
+        && let Ok(list) = crate::gh::release::git(&dir, &["ls-tree", "-r", "--name-only", &format!("origin/{base}")])
+    {
+        let files = Pr {
+            detail: PrDetail { files: list.lines().map(str::to_string).collect(), ..Default::default() },
+            ..pr.clone()
+        };
+        theirs.extend(migrations(cfg, c, &files).into_iter().map(|(n, p)| (n, p, format!("origin/{base}"))));
+    }
+    let q = PrQuery { states: vec![PrState::Merged], ..Default::default() };
+    for other in r.prs(&q)?.iter().filter(|o| o.repo == pr.repo && o.url != pr.url && o.base.as_deref() == Some(base)) {
+        let label = super::proof::label(cfg, other);
+        theirs.extend(migrations(cfg, c, other).into_iter().map(|(n, p)| (n, p, label.clone())));
+    }
+    let on_base = |path: &str| theirs.iter().any(|(_, p, _)| p == path);
+    // Every target migration counts, an edited one too (review S3); only the files the target has are exempt.
+    let Some((top, _, from)) = theirs.iter().max_by_key(|(n, _, _)| *n) else {
+        return Ok(None);
+    };
+    let low: Vec<String> = mine
+        .iter()
+        .filter(|(n, p)| n <= top && !on_base(p))
+        .map(|(_, p)| p.rsplit('/').next().unwrap_or(p).to_string())
+        .collect();
+    Ok((!low.is_empty()).then(|| {
+        format!("{} at or below {base}'s highest migration {top} ({from}); it would run out of order", low.join(", "))
+    }))
+}
+
+/// Evidence whose ref names a PR and not `url`, a short `repo#n` too (review S4): it is about another PR.
+pub fn about_other_pr(cfg: &Config, e: &Evidence, url: &str) -> bool {
+    let named = named_prs(cfg, e);
+    (!named.is_empty() && !named.iter().any(|n| n == url)) || names_other_pr(e.reference.as_deref(), url)
+}
+
+pub fn flagged(
+    cfg: &Config,
+    evidence: &[Evidence],
+    c: &CheckConfig,
+    pr: &Pr,
+    head: Option<&str>,
+) -> (bool, String, Option<String>) {
     let flag = c.flag.as_deref().unwrap_or_default().replace('-', "_");
     let latest = evidence.iter().rev().find(|e| {
         e.flags.contains(&flag)
-            && !names_other_pr(e.reference.as_deref(), &pr.url)
+            && !about_other_pr(cfg, e, &pr.url)
             && (!c.on_head || head.zip(e.revision.as_deref()).is_some_and(|(h, rev)| same_sha(rev, h)))
     });
     match latest {
@@ -333,8 +389,9 @@ pub fn flagged(evidence: &[Evidence], c: &CheckConfig, pr: &Pr, head: Option<&st
 }
 
 /// A passing deploy audit on the head (before a merge) or, for a release, one recorded after the PR merged.
-pub fn audited(evidence: &[Evidence], pr: &Pr, when: When) -> (bool, String, Option<String>) {
-    let latest = evidence.iter().rev().find(|e| e.kind == EvidenceKind::DeployAudit);
+pub fn audited(cfg: &Config, evidence: &[Evidence], pr: &Pr, when: When) -> (bool, String, Option<String>) {
+    let latest =
+        evidence.iter().rev().find(|e| e.kind == EvidenceKind::DeployAudit && !about_other_pr(cfg, e, &pr.url));
     let fits = |e: &Evidence| match when {
         When::Merge => pr.head_sha.as_deref().zip(e.revision.as_deref()).is_some_and(|(h, rev)| same_sha(rev, h)),
         When::Release => pr.merged_at.is_none_or(|m| e.created_at >= m),
@@ -351,9 +408,55 @@ fn evidence_link(work_id: &str, id: Option<String>) -> Option<String> {
     id.map(|id| format!("/work/{work_id}#evidence-{id}"))
 }
 
+/// The evidence of every item `pr` delivers, `work` first: a grouped PR's review or flag recorded on another of its
+/// items counts for it (CER-308). Oldest first within each item.
+pub fn pr_evidence(r: &dyn Reader, pr: &Pr, work: &str) -> Result<Vec<Evidence>> {
+    let mut items = vec![work.to_string()];
+    for w in pr.work_id.iter().chain(&pr.also_work) {
+        if !items.contains(w) {
+            items.push(w.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for w in &items {
+        out.extend(r.evidence(w)?);
+    }
+    out.sort_by_key(|e| e.created_at);
+    Ok(out)
+}
+
+/// The command or step that clears a failing check of `pr` on `work`.
+fn fix_for(cfg: &Config, c: &CheckConfig, pr: &Pr, work: &str) -> String {
+    let label = super::proof::label(cfg, pr);
+    let head = pr.head_sha.as_deref().map(short).unwrap_or("<head>");
+    match c.kind {
+        CheckKind::ReviewOnHead => format!(
+            "a reviewer (not the builder) records `loom evidence add --work {work} --kind review --revision {head} --ref {label}`"
+        ),
+        CheckKind::CiOnHead => format!("the checks pass on {head}: `gh pr checks {}`", pr.url),
+        CheckKind::EvidenceFlag => {
+            let flag = c.flag.as_deref().unwrap_or_default().replace('-', "_");
+            let rev = if c.on_head { format!(" --revision {head}") } else { String::new() };
+            format!(
+                "`loom evidence add --work {work} --kind manual --flag {flag}{rev} --ref {label} --note \"<what shows it>\"`"
+            )
+        }
+        CheckKind::MigrationUnique => {
+            format!(
+                "renumber the migration above the target's highest: `loom reserve migration {}`",
+                repo_key(cfg, pr).unwrap_or_else(|| pr.repo.clone())
+            )
+        }
+        CheckKind::DeployAudit => {
+            format!("`loom evidence add --work {work} --kind deploy_audit --file <filled templates/deploy-audit.md>`")
+        }
+        CheckKind::Owner => format!("the owner answers the gate (`loom decide list --work {work}`)"),
+    }
+}
+
 /// The checks of `when` that apply to `pr` on `work`, each at the PR's current head.
 pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) -> Result<Verdict> {
-    let evidence = r.evidence(&work.id)?;
+    let evidence = pr_evidence(r, pr, &work.id)?;
     let head = pr.head_sha.as_deref();
     let mut checks = Vec::new();
     for c in cfg.council.check.iter().filter(|c| c.when == when && applies(cfg, c, pr, work)) {
@@ -367,15 +470,19 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
                 (ok, why, Some(format!("{}/checks", pr.url)))
             }
             CheckKind::EvidenceFlag => {
-                let (ok, why, e) = flagged(&evidence, c, pr, head);
+                let (ok, why, e) = flagged(cfg, &evidence, c, pr, head);
                 (ok, why, evidence_link(&work.id, e))
             }
             CheckKind::MigrationUnique => {
                 let (ok, why) = migration_unique(r, cfg, c, pr)?;
+                let (ok, why) = match (ok, migration_above_base(r, cfg, c, pr)?) {
+                    (true, Some(low)) => (false, low),
+                    (ok, _) => (ok, why),
+                };
                 (ok, why, Some(format!("{}/files", pr.url)))
             }
             CheckKind::DeployAudit => {
-                let (ok, why, e) = audited(&evidence, pr, when);
+                let (ok, why, e) = audited(cfg, &evidence, pr, when);
                 (ok, why, evidence_link(&work.id, e))
             }
             CheckKind::Owner => {
@@ -387,17 +494,26 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
                     mark: Mark::Owner,
                     why,
                     link: None,
+                    fix: Some(fix_for(cfg, c, pr, &work.id)),
                 });
                 continue;
             }
         };
+        let honest_fail = c.kind == CheckKind::EvidenceFlag && c.owner_on_fail && !ok && link.is_some();
+        let mark = match (ok, honest_fail) {
+            (true, _) => Mark::Pass,
+            (false, true) => Mark::Owner,
+            (false, false) => Mark::Fail,
+        };
+        let why = if honest_fail { format!("{why}: the owner decides") } else { why };
         checks.push(CheckResult {
             id: c.id.clone(),
             name: c.name.clone().unwrap_or_else(|| c.id.clone()),
             kind: c.kind,
-            mark: if ok { Mark::Pass } else { Mark::Fail },
+            mark,
             why,
             link,
+            fix: (mark != Mark::Pass).then(|| fix_for(cfg, c, pr, &work.id)),
         });
     }
     let needs_owner = checks.iter().any(|c| c.mark == Mark::Owner);

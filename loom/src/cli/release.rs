@@ -114,6 +114,18 @@ pub fn run(app: &mut App, cmd: ReleaseCmd) -> Result<Out> {
                     s.prs.len()
                 ));
             }
+            for a in &rec.amended {
+                let added = if a.added.is_empty() {
+                    "nothing missed".to_string()
+                } else {
+                    format!("added {}", a.added.join(", "))
+                };
+                text.push_str(&format!(
+                    "\n  {} already held {}: re-recorded there, {added}",
+                    a.release,
+                    a.tags.join(", ")
+                ));
+            }
             if !rec.release.rollback.is_empty() {
                 text.push_str(&format!("\n`loom release rollback {}` prints the steps.", rec.release.id));
             }

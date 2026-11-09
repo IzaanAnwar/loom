@@ -96,6 +96,101 @@ pub fn ask_with(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: serde_js
     Ok(d)
 }
 
+/// The asker's word that a new decision is another question than `ids` (`--distinct-from`), kept as an event.
+pub fn record_distinct(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let ev = ctx.event(ty::DECISION_DISTINCT).decision(&d.id).work(d.work_id.as_deref());
+    emit(tx, ctx, ev.data(json!({"distinct_from": ids})))?;
+    Ok(())
+}
+
+/// What `decide ask` adds to the decision (CER-306): the situation, each option's description, and the decisions
+/// the asker says this is not.
+#[derive(Clone, Debug, Default)]
+pub struct AskContext {
+    pub situation: Option<String>,
+    pub does: Vec<String>,
+    pub distinct_from: Vec<String>,
+}
+
+/// What `decide ask` did: a new decision, the one that already asks this (the asker's own, or the same question
+/// the owner answered) with a line saying so, or a refusal naming the decision it repeats. A refusal is a value, not
+/// an error, so the record that the asker waits on that decision commits with it (review r1 S3).
+pub enum Asked {
+    New(Decision),
+    Existing(Decision, String),
+    Refused(Decision, String),
+}
+
+/// `decide ask` (CER-306). An agent's question carries its four parts (what and where from, the situation, why it
+/// matters, what each option does) or is refused (usage, exit 2) naming what is missing. A question matching an
+/// open or recently answered decision is not asked again: the same question the owner answered (same words, options
+/// and scope) hands back that decision; the asker's own open one is handed back; any other match is
+/// `Refused` naming it, and the asker waits on it (the caller reports exit 3 once that is committed). Tasks and notes
+/// are messages, not questions.
+pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<Asked> {
+    let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
+    let agent = ctx.actor.kind == ActorKind::Agent;
+    if agent && question {
+        let parts = super::question::Parts {
+            what: input.what.clone(),
+            ask: input.ask.clone(),
+            why: input.unblocks.clone(),
+            situation: extra.situation.clone(),
+            options: input.options.clone(),
+            does: extra.does.clone(),
+            work: input.work_id.clone(),
+        };
+        let gaps = super::question::gaps(&ctx.cfg.work.prefix, &parts);
+        if !gaps.is_empty() {
+            return Err(Error::usage(super::question::missing_text(&gaps)));
+        }
+    }
+    if agent && question {
+        let new = super::reask::NewAsk {
+            question: input.ask.clone(),
+            text: format!("{}\n{}", input.what, input.ask),
+            options: input.options.clone(),
+            work: input.work_id.clone().or(super::cockpit::session_work(&*tx, ctx)?),
+            distinct_from: extra.distinct_from.clone(),
+        };
+        if let Some(m) = super::reask::find(&*tx, ctx, &new)? {
+            match super::cockpit::verdict(&*tx, ctx, &m, false)? {
+                super::cockpit::Verdict::Reuse(answer) => {
+                    let line = format!("{} already asks this and the owner answered \"{answer}\"", m.decision.id);
+                    return Ok(Asked::Existing(m.decision, line));
+                }
+                super::cockpit::Verdict::Join => {
+                    let line = format!(
+                        "you already asked this as {}; wait on it: `loom decide wait {}`",
+                        m.decision.id, m.decision.id
+                    );
+                    return Ok(Asked::Existing(m.decision, line));
+                }
+                super::cockpit::Verdict::Refuse(why) => {
+                    super::cockpit::wait_on(tx, ctx, &m.decision)?;
+                    return Ok(Asked::Refused(m.decision, why));
+                }
+            }
+        }
+    }
+    let mut data = json!({});
+    if let Some(s) = extra.situation.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        data["situation"] = s.into();
+    }
+    if !extra.does.is_empty() {
+        data["descriptions"] = json!(extra.does.iter().map(|d| d.trim()).collect::<Vec<_>>());
+    }
+    if let Some(h) = super::reask::handle_of(&*tx, ctx.session_id.as_deref())? {
+        data["handle"] = h.into();
+    }
+    let d = ask_with(tx, ctx, input, data)?;
+    record_distinct(tx, ctx, &d, &extra.distinct_from)?;
+    Ok(Asked::New(d))
+}
+
 /// A gate is passed only by the owner, or by an agent under full access on the owner's behalf.
 fn guard_gate<'a>(ctx: &Ctx<'a>, d: &Decision, verb: &str) -> Result<Ctx<'a>> {
     match d.gate_for {
@@ -114,6 +209,8 @@ fn owner_event(ctx: &Ctx, d: &Decision, kind: &str) -> crate::domain::event::New
         ev
     }
 }
+
+const CONTEXT_CHARS: usize = 500;
 
 /// How an answer reached loom beyond who gave it: an agent relaying the owner's words, and where they were said.
 #[derive(Clone, Debug, Default)]
@@ -141,8 +238,11 @@ pub fn from_caller(tx: &dyn Reader, ctx: &Ctx, how: &How) -> Result<AnswerFrom> 
         None => None,
     };
     let context = how.context.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
-    if context.as_ref().is_some_and(|c| c.len() > 300) {
-        return Err(Error::usage("a context is a link or an id (M-n, a URL), at most 300 characters"));
+    if context.as_ref().is_some_and(|c| c.chars().count() > CONTEXT_CHARS) {
+        return Err(Error::usage(format!(
+            "a context says where the owner said it: an id (M-n), a link or a short note, at most {CONTEXT_CHARS} \
+             characters"
+        )));
     }
     Ok(AnswerFrom {
         via,
@@ -244,10 +344,75 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
         ))));
     }
     let ctx = &guard_gate(ctx, &d, "answer")?;
+    guard_relay(&*tx, ctx, &d, how)?;
     let from = from_caller(&*tx, ctx, how)?;
     let data = json!({"answer": answer.trim(), "from": from});
     emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_ANSWERED).outcome("ok").data(data))?;
     Ok(Ok(need_decision(tx, id)?))
+}
+
+/// The owner's rule (CER-306): a session asks and answers its own questions. Another session's question is the
+/// owner's to answer; an agent answers it only relaying the owner's words, saying where they were said.
+fn guard_relay(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()> {
+    if ctx.actor.kind != ActorKind::Agent || ctx.grant.is_some() || d.asked_by_session.is_none() {
+        return Ok(());
+    }
+    let said_where = how.context.as_deref().is_some_and(|c| !c.trim().is_empty());
+    if super::cockpit::asked_or_joined(r, d, ctx.session_id.as_deref())? || (how.relayed && said_where) {
+        return Ok(());
+    }
+    let asker = super::reask::handle_of(r, d.asked_by_session.as_deref())?.unwrap_or_else(|| "another session".into());
+    Err(Error::refused(format!(
+        "{} is {asker}'s question: only the owner answers it (the board's Now page, or a terminal). If the owner gave \
+         you the answer, relay their words: `loom decide answer {id} \"<the owner's words>\" --relayed --context \
+         \"<where they said it>\"`. If the owner answered the same question as another decision: `loom decide answer \
+         {id} --from D-n`.",
+        d.id,
+        id = d.id
+    )))
+}
+
+/// `decide answer D-n --from D-m` (CER-306): the owner answered the same question as D-m; D-n takes that answer,
+/// marked as copied from its twin. Only when the two are one question (`reask::twins`), D-m's answer is the owner's
+/// (or relayed with where they said it), the caller may answer D-n (`guard_relay`), and D-n has none yet: a twin's
+/// answer never overrides one D-n already has, and records no conflict.
+pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &How) -> Result<Decision> {
+    let d = need_decision(&*tx, id)?;
+    let t = need_decision(&*tx, twin)?;
+    let ctx = &guard_gate(ctx, &d, "answer")?;
+    guard_relay(&*tx, ctx, &d, how)?;
+    let (Some(answer), Some(source)) = (t.answer.clone(), t.answer_from.clone()) else {
+        return Err(Error::refused(format!("{twin} has no answer to copy")));
+    };
+    // Only the owner's word travels (review r1 S2): their own answer, or one relayed with where they said it.
+    let owners = t.answered_by.as_deref() == Some(ctx.cfg.me.id.as_str())
+        || (source.relayed && source.context.as_deref().is_some_and(|c| !c.trim().is_empty()));
+    if !owners {
+        return Err(Error::refused(format!(
+            "{twin}'s answer \"{answer}\" is not the owner's ({}); only the owner's answer is copied",
+            describe(&source)
+        )));
+    }
+    if d.state != DecisionState::Open {
+        return match &d.answer {
+            Some(a) if same_answer_to(&d.options, a, &answer) => Ok(d),
+            Some(a) => Err(Error::refused(format!("{id} already has its own answer \"{a}\"; nothing copied"))),
+            None => Err(Error::refused(format!("{id} is already {}", d.state))),
+        };
+    }
+    if !super::reask::twins(&*tx, ctx, &d, &t)? {
+        return Err(Error::refused(format!(
+            "{id} and {twin} don't look like the same question; relay the owner's words instead: `loom decide answer \
+             {id} \"<the owner's words>\" --relayed --context \"<where they said it>\"`"
+        )));
+    }
+    let mut from = source;
+    from.context = Some(format!("copied from {twin}, the same question"));
+    from.relayed = !ctx.is_human();
+    from.session_id = ctx.session_id.clone();
+    let data = json!({"answer": answer, "from": from, "duplicate_of": twin});
+    emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_ANSWERED).outcome("ok").data(data))?;
+    need_decision(&*tx, id)
 }
 
 /// "owner on the board", "agent:main in Kaze (relaying the owner)", "the council at abc1234".
@@ -282,6 +447,7 @@ pub fn describe(f: &AnswerFrom) -> String {
 pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &str, how: &How) -> Result<Decision> {
     let d = need_decision(tx, id)?;
     let ctx = &guard_gate(ctx, &d, "supersede")?;
+    guard_relay(&*tx, ctx, &d, how)?;
     match d.state {
         DecisionState::Open => return Err(Error::usage(format!("{id} is open: answer it with `loom decide answer`"))),
         DecisionState::Dropped => return Err(Error::refused(format!("{id} was dropped; ask again instead"))),
@@ -337,8 +503,9 @@ pub enum ConflictKind {
 
 const CONFLICT_DAYS: u64 = 30;
 
-/// The open conflicts: a recorded `decision.conflict` until the decision is superseded or dropped after it, and
-/// standing answers that disagree on the same question. Newest first.
+/// The open conflicts: a recorded `decision.conflict` on a decision still answered (not yet acted on) until it is
+/// superseded or dropped, and standing answers that disagree on the same question while one is not acted on yet.
+/// Newest first.
 pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>> {
     let since = now.minus(std::time::Duration::from_secs(CONFLICT_DAYS * 86_400));
     let events = r.events(&EventQuery {
@@ -351,7 +518,8 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
         let Some(id) = ev.decision_id.as_deref() else { continue };
         let settled =
             events[i + 1..].iter().any(|e| e.kind != ty::DECISION_CONFLICT && e.decision_id.as_deref() == Some(id));
-        let Some(d) = r.decision(id)?.filter(|_| !settled) else { continue };
+        // A closed decision was acted on: its old disagreement is history, not something for the owner (CER-306).
+        let Some(d) = r.decision(id)?.filter(|d| !settled && d.state == DecisionState::Answered) else { continue };
         let later = ev.data["answer"].as_str().unwrap_or_default();
         if d.answer.as_deref().is_some_and(|a| same_answer_to(&d.options, a, later)) {
             continue;
@@ -376,6 +544,9 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
     let recent: Vec<&Decision> = answered.iter().filter(|d| d.answered_at.is_some_and(|a| a >= since)).collect();
     for (i, a) in recent.iter().enumerate() {
         for b in &recent[i + 1..] {
+            if a.state == DecisionState::Done && b.state == DecisionState::Done {
+                continue;
+            }
             let same_question = a.work_id == b.work_id && normalized(&a.what) == normalized(&b.what);
             let (Some(x), Some(y)) = (a.answer.as_deref(), b.answer.as_deref()) else { continue };
             if !same_question || same_answer_to(&a.options, x, y) {
@@ -473,15 +644,53 @@ pub fn done(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
     if !matches!(d.state, DecisionState::Open | DecisionState::Answered) {
         return Ok(d);
     }
+    // CER-306: closing a question nobody answered loses it (D-246/247/248 were closed so).
+    if d.state == DecisionState::Open && d.kind != DecisionKind::Note && ctx.actor.kind == ActorKind::Agent {
+        return Err(Error::refused(format!(
+            "{id} has no answer, so it isn't done: record the owner's answer first (`loom decide answer {id} \"...\" \
+             --relayed --context \"...\"`), or drop it with why (`loom decide drop {id} --reason \"...\"`)"
+        )));
+    }
     emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_DONE))?;
     need_decision(tx, id)
 }
 
 pub fn drop(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>) -> Result<Decision> {
+    drop_with(tx, ctx, id, reason, &How::default())
+}
+
+/// A newer plan replaces the item's earlier ones, whoever proposed them: loom's own step, not a session hiding
+/// another's question.
+pub(super) fn drop_replaced(tx: &mut dyn Tx, ctx: &Ctx, id: &str, by: &str) -> Result<Decision> {
+    let d = need_decision(tx, id)?;
+    if !matches!(d.state, DecisionState::Open | DecisionState::Answered) {
+        return Ok(d);
+    }
+    let ctx = &guard_gate(ctx, &d, "drop")?;
+    emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_DROPPED).data(json!({"reason": format!("replaced by {by}")})))?;
+    need_decision(tx, id)
+}
+
+/// Drops a decision. An agent drops only a question its session asked or joined, unless it relays the owner's word
+/// with where it was said (final review F3): one session never hides another's open question.
+pub fn drop_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>, how: &How) -> Result<Decision> {
     let d = need_decision(tx, id)?;
     let ctx = &guard_gate(ctx, &d, "drop")?;
     if !matches!(d.state, DecisionState::Open | DecisionState::Answered) {
         return Ok(d);
+    }
+    if ctx.actor.kind == ActorKind::Agent
+        && ctx.grant.is_none()
+        && d.asked_by_session.is_some()
+        && !super::cockpit::asked_or_joined(&*tx, &d, ctx.session_id.as_deref())?
+        && !(how.relayed && how.context.as_deref().is_some_and(|c| !c.trim().is_empty()))
+    {
+        let asker =
+            super::reask::handle_of(&*tx, d.asked_by_session.as_deref())?.unwrap_or_else(|| "another session".into());
+        return Err(Error::refused(format!(
+            "{id} is {asker}'s question: only its asker, or the owner, drops it. If the owner said to drop it: `loom \
+             decide drop {id} --reason \"...\" --relayed --context \"<where they said it>\"`"
+        )));
     }
     emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_DROPPED).data(json!({"reason": reason})))?;
     need_decision(tx, id)

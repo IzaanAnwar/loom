@@ -13,6 +13,8 @@ pub struct Touch {
     pub repo: Option<String>,
     /// The directory it runs in (`git -C`, an earlier `cd`), when not the hook's cwd.
     pub dir: Option<String>,
+    /// The PR a merge is of, when the command names it.
+    pub pr: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,16 +62,18 @@ pub fn touches(command: &str, cwd: &str) -> Vec<Touch> {
     for (s, dir) in walk(&simples, cwd) {
         let here = |d: Option<String>| d.or_else(|| (dir != cwd).then(|| dir.clone()));
         if let Some(("push", _)) = shell::git_sub(&s.words) {
-            out.push(Touch { what: "push", repo: None, dir: here(git_dir(&s.words, Some(&dir))) });
+            out.push(Touch { what: "push", repo: None, dir: here(git_dir(&s.words, Some(&dir))), pr: None });
         } else if let Some((sub @ ("create" | "merge"), args)) = shell::gh_pr_sub(&s.words) {
-            let repo = shell::pr_ref(args).and_then(|p| p.repo).or_else(|| flag_repo(args));
+            let pr_ref = shell::pr_ref(args);
+            let repo = pr_ref.as_ref().and_then(|p| p.repo.clone()).or_else(|| flag_repo(args));
             let what = if sub == "create" { "open a PR" } else { "merge" };
-            out.push(Touch { what, repo, dir: here(None) });
+            let pr = pr_ref.and_then(|p| p.url).filter(|_| sub == "merge");
+            out.push(Touch { what, repo, dir: here(None), pr });
         }
     }
     for url in super::policy::merges(command) {
         if let Ok((owner, name, _)) = crate::gh::parse_pr_url(&url) {
-            out.push(Touch { what: "merge", repo: Some(format!("{owner}/{name}")), dir: None });
+            out.push(Touch { what: "merge", repo: Some(format!("{owner}/{name}")), dir: None, pr: Some(url.clone()) });
         }
     }
     out
@@ -131,11 +135,12 @@ mod tests {
     #[test]
     fn pushes_prs_and_merges_are_touches() {
         let t = touches("cd ../app && git push -u origin cer-1-x", "/w/landing");
-        assert_eq!(t, vec![Touch { what: "push", repo: None, dir: Some("/w/landing/../app".into()) }]);
+        assert_eq!(t, vec![Touch { what: "push", repo: None, dir: Some("/w/landing/../app".into()), pr: None }]);
         let t = touches("gh pr create -R acme/acme-landing --fill", "/w");
         assert_eq!(t[0].repo.as_deref(), Some("acme/acme-landing"));
         let t = touches("scripts/merge-when-green.sh acme/acme-landing 87", "/w");
-        assert_eq!(t, vec![Touch { what: "merge", repo: Some("acme/acme-landing".into()), dir: None }]);
+        let url = Some("https://github.com/acme/acme-landing/pull/87".to_string());
+        assert_eq!(t, vec![Touch { what: "merge", repo: Some("acme/acme-landing".into()), dir: None, pr: url }]);
         assert!(touches("git status && git log", "/w").is_empty());
     }
 

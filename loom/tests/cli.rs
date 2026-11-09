@@ -178,8 +178,9 @@ fn a_builder_over_the_limit_exits_4_and_queues_in_order() {
 fn decide_wait_returns_on_the_answer_and_inbox_lists_it_once() {
     let cli = Cli::new("cli-decide");
     let d = {
-        let mut c =
-            cli.cmd(T0, &["--json", "decide", "ask", "Ship it?", "Yes or no", "the release", "--option", "Yes"]);
+        let mut c = cli
+            .cmd(T0, &["--json", "decide", "ask", "Ship it? (CER-1)", "Yes or no", "the release", "--option", "Yes"]);
+        c.args(["--situation", "the release is green", "--does", "ships the release now"]);
         let out = c.env("LOOM_SESSION", "s1").output().unwrap();
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         v["id"].as_str().unwrap().to_string()
@@ -246,10 +247,14 @@ fn a_task_carries_its_body_and_attachments_and_takes_sent_done_or_not_now() {
     let named = cli
         .ok(T0, &["decide", "ask", "Read the runbook", "Steps below", "CER-1", "--kind", "task", "--option", "Read"]);
     assert_eq!(named["options"], serde_json::json!(["Read"]));
-    let not_task = cli.json(T0, &["decide", "ask", "Approve", "CER-1", "--body-file", b]);
-    assert_eq!((not_task.0, not_task.1["error"]["code"].as_str()), (2, Some("usage")));
-    let both = cli.json(T0, &["decide", "ask", "Send", "the ask", "CER-1", "--kind", "task", "--body-file", b]);
-    assert_eq!(both.0, 2, "{}", both.1);
+    // CER-308 (Hikari 6, Yoru 7): --body-file works for any kind, with the same three positionals or two.
+    let not_task = cli.ok(T0, &["decide", "ask", "Approve", "CER-1", "--body-file", b, "--kind", "approval"]);
+    assert_eq!((not_task["kind"].as_str(), not_task["ask"].as_str()), (Some("approval"), d["ask"].as_str()));
+    let both = cli.ok(T0, &["decide", "ask", "Send", "the ask", "CER-1", "--kind", "task", "--body-file", b]);
+    assert_eq!(both["ask"], "the ask\n\nHello,\n\n1. **Which value?**\n2. Is KYC needed?");
+    assert_eq!(both["unblocks"], "CER-1");
+    let attach = cli.json(T0, &["decide", "ask", "Approve", "the ask", "CER-1", "--attach", r]);
+    assert_eq!((attach.0, attach.1["error"]["code"].as_str()), (2, Some("usage")));
     assert_eq!(cli.json(T0, &["decide", "ask", "Send", "CER-1", "--kind", "task"]).0, 2);
     let secret = cli.json(
         T0,
@@ -877,4 +882,326 @@ fn a_fresh_machine_gets_its_config_from_discovery_and_agents_cant_change_the_own
     assert_eq!(bad.status.code(), Some(2), "a value the config can't parse is refused");
     assert!(!std::fs::read_to_string(&file).unwrap().contains("soon"));
     assert_eq!(fresh(&["config", "init"], true).status.code(), Some(2), "init never overwrites without --force");
+}
+
+/// CER-306 through the binary (`PROOF_BIN` runs the same proof against another build, to show it fails there):
+/// an agent's owner question carries its context or is refused naming what is missing; a copy from another session
+/// is refused naming the open decision; that session improves the original with `decide reword` instead, and may not
+/// answer it without the owner's words; an unanswered question can't be closed; a twin takes its answer with --from.
+#[test]
+fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
+    let cli = Cli::new("cli-owner-questions");
+    let bin = std::env::var_os("PROOF_BIN").map(PathBuf::from).unwrap_or(PathBuf::from(env!("CARGO_BIN_EXE_loom")));
+    let as_session = |sid: &str, args: &[&str]| -> (i32, Value, String) {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let out = cli.cmd_with(&bin, T0, &all).env("LOOM_SESSION", sid).output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        (out.status.code().unwrap(), v, String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let w = cli.work("HSTS for the site", "high");
+
+    // 1. Context is required: the refusal names each missing part.
+    let (code, _, out) = as_session(
+        "s-hikari",
+        &["decide", "ask", "HSTS scope", "Which scope?", "--option", "Two names", "--option", "All"],
+    );
+    assert_eq!(code, 2, "{out}");
+    for part in ["where it comes from", "situation now", "why it matters", "what each option does"] {
+        assert!(out.contains(part), "{part}: {out}");
+    }
+    let full = [
+        "decide",
+        "ask",
+        "From Hikari: HSTS scope for the site",
+        "Which names should HSTS cover now?",
+        "the site's security PR waits on it",
+        "--work",
+        &w,
+        "--situation",
+        "HSTS makes browsers always use HTTPS; one subdomain is HTTP-only by design",
+        "--option",
+        "Just the two names (Recommended)",
+        "--does",
+        "adds the header to api and the site; nothing breaks",
+        "--option",
+        "All subdomains",
+        "--does",
+        "also covers the HTTP-only one, which then stops working",
+    ];
+    let (code, d, out) = as_session("s-hikari", &full);
+    assert_eq!(code, 0, "{out}");
+    let id = d["id"].as_str().unwrap().to_string();
+
+    // 3. Another session's copy is refused, naming the open decision and the commands to use instead.
+    let copy = format!("{id} (from Hikari): HSTS makes browsers always use HTTPS. Cover just the two names?");
+    let (code, _, out) = as_session(
+        "s-sora",
+        &[
+            "decide",
+            "ask",
+            "HSTS scope",
+            &copy,
+            "Sora's report waits on it",
+            "--situation",
+            "the same as Hikari's",
+            "--option",
+            "Just those two",
+            "--does",
+            "the header on two names",
+            "--option",
+            "All",
+            "--does",
+            "every name",
+        ],
+    );
+    assert_eq!(code, 3, "{out}");
+    for cmd in [format!("loom decide show {id}"), format!("loom decide wait {id}"), format!("loom decide reword {id}")]
+    {
+        assert!(out.contains(&cmd), "{cmd}: {out}");
+    }
+    let listed = cli.ok(T0, &["decide", "list"]);
+    assert_eq!(listed.as_array().unwrap().len(), 1, "nothing new was created");
+    // The asker asking it again gets its own decision back, not a second one.
+    let (code, again, out) = as_session("s-hikari", &full);
+    assert_eq!((code, again["id"].as_str()), (0, Some(id.as_str())), "{out}");
+
+    // 2. Improve, don't re-ask: any session rewords the open question; labels stay, the old text stays in its history.
+    let (code, d, out) = as_session(
+        "s-sora",
+        &["decide", "reword", &id, "--ask", "Which names should HSTS cover now: the two that can take it, or all?"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(d["options"], serde_json::json!(["Just the two names (Recommended)", "All subdomains"]));
+    let shown = String::from_utf8(cli.run(T0, &["decide", "show", &id]).stdout).unwrap();
+    assert!(shown.contains("reworded by") && shown.contains("it asked: Which names should HSTS cover now?"), "{shown}");
+    assert!(shown.contains("option All subdomains: also covers the HTTP-only one"), "{shown}");
+    let (code, _, out) = as_session("s-sora", &["decide", "reword", &id, "--does", "only one"]);
+    assert_eq!(code, 2, "one --does per option: {out}");
+
+    // The owner's rule: a session doesn't answer another's question, except relaying the owner's words.
+    let (code, _, out) = as_session("s-sora", &["decide", "answer", &id, "Just the two names"]);
+    assert_eq!(code, 3, "{out}");
+    let (code, _, out) = as_session(
+        "s-sora",
+        &["decide", "answer", &id, "Just the two names", "--relayed", "--context", "the owner said so in Sora's chat"],
+    );
+    assert_eq!(code, 0, "a plain-text context: {out}");
+
+    // An unanswered question isn't done.
+    let other = [
+        "decide",
+        "ask",
+        "From Hikari: the HSTS max-age",
+        "How long should browsers remember it?",
+        "the header waits",
+        "--work",
+        &w,
+        "--situation",
+        "the header needs a max-age",
+        "--option",
+        "One year",
+        "--does",
+        "the usual value; hard to undo",
+        "--option",
+        "One day",
+        "--does",
+        "easy to undo while testing",
+    ];
+    let (code, d2, out) = as_session("s-hikari", &other);
+    assert_eq!(code, 0, "a different question still opens: {out}");
+    let id2 = d2["id"].as_str().unwrap().to_string();
+    let (code, _, out) = as_session("s-hikari", &["decide", "done", &id2]);
+    assert_eq!(code, 3, "{out}");
+
+    // A copy the asker says is distinct opens (recorded).
+    let twin = format!("{id} again, for the API only: which names should HSTS cover now on the API?");
+    let (code, d3, out) = as_session(
+        "s-yuki",
+        &[
+            "decide",
+            "ask",
+            "From Yuki: HSTS on the API",
+            &twin,
+            "the API deploy waits",
+            "--situation",
+            "the API has its own ingress",
+            "--option",
+            "Just the two names",
+            "--does",
+            "api and the site",
+            "--option",
+            "All subdomains",
+            "--does",
+            "every name",
+            "--work",
+            &w,
+            "--distinct-from",
+            &id,
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let id3 = d3["id"].as_str().unwrap().to_string();
+    // Final review F1: the same item and options in other words is not the same question, so `--from` doesn't copy
+    // the owner's answer into it; only a copy with the same words would take it.
+    let (code, _, out) = as_session("s-yuki", &["decide", "answer", &id3, "--from", &id]);
+    assert_ne!(code, 0, "{out}");
+    let (_, shown, _) = as_session("s-yuki", &["decide", "show", &id3]);
+    assert!(shown["answer"].is_null(), "{shown}");
+}
+
+/// Review r1: an agent session's `loom --json ...`, with the exit code and the raw output.
+fn as_session(cli: &Cli, sid: &str, args: &[&str]) -> (i32, Value, String) {
+    let mut all = vec!["--json"];
+    all.extend_from_slice(args);
+    let out = cli.cmd(T0, &all).env("LOOM_SESSION", sid).output().unwrap();
+    let v = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    (out.status.code().unwrap(), v, String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A full owner question from Hikari on `w`, with its context; `extra` adds flags.
+fn hsts_ask<'a>(w: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut v = vec![
+        "decide",
+        "ask",
+        "From Hikari: HSTS scope for the site",
+        "Which names should HSTS cover now?",
+        "the site's security PR waits on it",
+        "--work",
+        w,
+        "--situation",
+        "one subdomain is HTTP-only by design",
+        "--option",
+        "Just the two names",
+        "--does",
+        "adds the header to two names",
+        "--option",
+        "All subdomains",
+        "--does",
+        "also covers the HTTP-only one, which then breaks",
+    ];
+    v.extend_from_slice(extra);
+    v
+}
+
+/// Review r1 S2: `--from` copies only the owner's answer (or a relayed one), only between the same question or the
+/// same item and options, and only for a session that may answer the target.
+#[test]
+fn answer_from_copies_only_an_owner_answer_into_a_question_you_may_answer() {
+    let cli = Cli::new("cli-from-twin");
+    let w = cli.work("HSTS", "high");
+    let (code, d1, out) = as_session(&cli, "s-hikari", &hsts_ask(&w, &[]));
+    assert_eq!(code, 0, "{out}");
+    let d1 = d1["id"].as_str().unwrap().to_string();
+    let (code, d2, out) = as_session(&cli, "s-yuki", &hsts_ask(&w, &["--distinct-from", &d1]));
+    assert_eq!(code, 0, "{out}");
+    let d2 = d2["id"].as_str().unwrap().to_string();
+    // Hikari answers its own question itself: an agent's answer, not the owner's.
+    let (code, _, out) = as_session(&cli, "s-hikari", &["decide", "answer", &d1, "Just the two names"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, _, out) = as_session(&cli, "s-yuki", &["decide", "answer", &d2, "--from", &d1]);
+    assert_eq!(code, 3, "an agent's answer is never copied as the owner's: {out}");
+    // The owner's answer is copied, but only by a session that may answer the target.
+    cli.ok(T0, &["decide", "supersede", &d1, "--answer", "Just the two names", "--reason", "the owner's word"]);
+    let (code, _, out) = as_session(&cli, "s-sora", &["decide", "answer", &d2, "--from", &d1]);
+    assert_eq!(code, 3, "Sora may not answer Yuki's question: {out}");
+    let (code, d, out) = as_session(&cli, "s-yuki", &["decide", "answer", &d2, "--from", &d1]);
+    assert_eq!((code, d["answer"].as_str()), (0, Some("Just the two names")), "{out}");
+}
+
+/// Review r1 S3: a refused CLI ask still records that its session waits on the decision it repeats.
+#[test]
+fn a_refused_ask_still_waits_on_the_decision_it_repeats() {
+    let cli = Cli::new("cli-refused-waits");
+    let w = cli.work("HSTS", "high");
+    let (code, d1, out) = as_session(&cli, "s-hikari", &hsts_ask(&w, &[]));
+    assert_eq!(code, 0, "{out}");
+    let d1 = d1["id"].as_str().unwrap().to_string();
+    let (code, _, out) = as_session(&cli, "s-sora", &hsts_ask(&w, &[]));
+    assert_eq!(code, 3, "{out}");
+    let mut db = Db::open(&cli.db()).unwrap();
+    let q = EventQuery { kinds: vec!["decision.waiting".into()], decision_id: Some(d1.clone()), ..Default::default() };
+    let waiting = db.read(|r| r.events(&q)).unwrap();
+    assert_eq!(waiting.iter().filter_map(|e| e.session_id.as_deref()).collect::<Vec<_>>(), ["s-sora"]);
+}
+
+/// Review r1 S5: relaying the owner needs a context that says where; blank is none.
+#[test]
+fn a_relay_with_a_blank_context_is_refused() {
+    let cli = Cli::new("cli-blank-relay");
+    let w = cli.work("HSTS", "high");
+    let (code, d1, out) = as_session(&cli, "s-hikari", &hsts_ask(&w, &[]));
+    assert_eq!(code, 0, "{out}");
+    let d1 = d1["id"].as_str().unwrap().to_string();
+    let (code, _, out) =
+        as_session(&cli, "s-sora", &["decide", "answer", &d1, "Just the two names", "--relayed", "--context", "  "]);
+    assert_eq!(code, 3, "{out}");
+}
+
+/// Review r1 S6: a rewording can't take the context away (blank option descriptions, the origin).
+#[test]
+fn a_rewording_keeps_the_question_s_context() {
+    let cli = Cli::new("cli-reword-context");
+    let (code, d1, out) = as_session(
+        &cli,
+        "s-hikari",
+        &[
+            "decide",
+            "ask",
+            "From Hikari: HSTS scope for the site",
+            "Which names should HSTS cover now?",
+            "the site's security PR waits on it",
+            "--situation",
+            "one subdomain is HTTP-only by design",
+            "--option",
+            "Two names",
+            "--does",
+            "two names",
+            "--option",
+            "All",
+            "--does",
+            "every name",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let d1 = d1["id"].as_str().unwrap().to_string();
+    let (code, _, out) = as_session(&cli, "s-hikari", &["decide", "reword", &d1, "--does", " ", "--does", " "]);
+    assert_eq!(code, 2, "blank descriptions: {out}");
+    let (code, _, out) = as_session(&cli, "s-hikari", &["decide", "reword", &d1, "--what", "HSTS scope"]);
+    assert_eq!(code, 2, "the origin dropped: {out}");
+    assert!(out.contains("where it comes from"), "{out}");
+    let (code, _, out) =
+        as_session(&cli, "s-hikari", &["decide", "reword", &d1, "--what", "From Hikari (CER-1): HSTS scope"]);
+    assert_eq!(code, 0, "{out}");
+}
+
+/// CER-308 (Raijin 7): `work list --search` filters the list by words in the title or body.
+#[test]
+fn work_list_searches_titles_and_bodies() {
+    let cli = Cli::new("cli-list-search");
+    let alerts = cli.work("Expiry alerts by email", "high");
+    cli.work("Billing page", "medium");
+    let hits = cli.ok(T0, &["work", "list", "--search", "alerts"]);
+    let ids: Vec<&str> = hits.as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec![alerts.as_str()]);
+    assert_eq!(cli.ok(T0, &["work", "list", "--search", "nothing-like-this"]), serde_json::json!([]));
+    assert_eq!(cli.ok(T0, &["work", "list", "--search", "alerts", "--state", "done"]), serde_json::json!([]));
+}
+
+/// CER-308 (Yuki 16): a Testcontainers run is refused while Docker is down, instead of failing as broken tests.
+#[test]
+fn a_heavy_maven_run_is_refused_while_docker_is_down() {
+    let cli = Cli::new("cli-docker-preflight");
+    let bin = cli.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let docker = bin.join("docker");
+    std::fs::write(&docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///x.sock' >&2\nexit 1\n")
+        .unwrap();
+    std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let out = cli.cmd(T0, &["lock", "run", "heavy", "--", "mvn", "-B", "test"]).env("PATH", &path).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("Docker isn't running (Cannot connect to the Docker daemon"), "{err}");
+    assert!(heavy_held(&cli).is_none(), "refused before taking the lease");
 }

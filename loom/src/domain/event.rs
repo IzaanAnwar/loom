@@ -77,6 +77,13 @@ pub mod ty {
     pub const DECISION_JOINED: &str = "decision.joined";
     /// A joined session told the answer (an inbox item).
     pub const DECISION_SHARED: &str = "decision.shared";
+    /// An open question's words or context improved in place (CER-306): `{what, ask, unblocks, situation?,
+    /// descriptions?, handle, before}`.
+    pub const DECISION_REWORDED: &str = "decision.reworded";
+    /// A session's ask was refused as a copy of this decision: it waits on this answer, which reaches it as a message.
+    pub const DECISION_WAITING: &str = "decision.waiting";
+    /// A new ask its asker says is another question than the decisions in `data.distinct_from` (the override).
+    pub const DECISION_DISTINCT: &str = "decision.distinct";
     /// The owner said they are away (questions wait for the Now page first) or back.
     pub const OWNER_PRESENCE: &str = "owner.presence";
     pub const RULE_ADDED: &str = "rule.added";
@@ -124,6 +131,11 @@ pub mod ty {
     pub const SESSION_WOKE: &str = "session.woke";
     /// An unanswered request escalated (subject: its M-n; data: to whom).
     pub const MSG_ESCALATED: &str = "msg.escalated";
+    /// A request still unanswered past its reply-by, sent again once to a recipient session's inbox (subject: its
+    /// M-n), which wakes it (CER-311).
+    pub const MSG_CHASED: &str = "msg.chased";
+    /// A session loom can't reach, told once to the supervisor and the owner (subject: the session; data: cause).
+    pub const SESSION_UNREACHABLE: &str = "session.unreachable";
     pub const CLAIM_SET: &str = "claim.set";
     pub const CLAIM_RELEASED: &str = "claim.released";
     pub const HOLD_SET: &str = "hold.set";

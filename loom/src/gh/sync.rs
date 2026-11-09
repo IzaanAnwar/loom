@@ -684,6 +684,21 @@ fn changed_fields(o: &Pr, n: &Pr) -> Vec<&'static str> {
     c
 }
 
+/// Why sync drops a domain gate the PR's own change no longer needs.
+const MOOT_GATE: &str = "the PR's own change no longer touches these paths (judged against its fork point)";
+
+/// The gate's latest drop was sync's, as moot.
+fn dropped_as_moot(r: &dyn crate::store::Reader, id: &str) -> Result<bool> {
+    let q = crate::store::EventQuery {
+        decision_id: Some(id.to_string()),
+        kinds: vec![ty::DECISION_DROPPED.into()],
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.first().is_some_and(|e| e.data.get("reason").and_then(|v| v.as_str()) == Some(MOOT_GATE)))
+}
+
 /// Gates apply to the self actor's open PRs on a work item; other authors' PRs are read-only here.
 fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport) -> Result<()> {
     let (Some(work_id), true, PrState::Open) = (s.pr.work_id.as_deref(), s.own, s.pr.state) else {
@@ -691,19 +706,42 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
     };
     let Some(work) = tx.work(work_id)? else { return Ok(()) };
     let label = format!("{}#{}", s.pr.repo.rsplit('/').next().unwrap_or(&s.pr.repo), s.pr.number);
-    let needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files);
+    let gh_needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files);
+    let needs = match gh_needs.iter().any(|n| n.domain.is_some()) {
+        true => match crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr)
+            .and_then(|c| c.own_files(&ctx.cfg.gate.merge.trunks))
+        {
+            Some(own) => gate::merge_needs(ctx.cfg, &work, &label, &own, Some(own.len() as u32)),
+            None => gh_needs,
+        },
+        false => gh_needs,
+    };
+    let gates = tx.decisions(&DecisionQuery {
+        work_id: Some(work_id.to_string()),
+        gate_for: Some(GateFor::Merge),
+        ..Default::default()
+    })?;
+    for d in gates.iter().filter(|d| {
+        d.state == DecisionState::Open
+            && d.answer.is_none()
+            && ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str())
+            && d.what.starts_with(&format!("Merge gate: {label} changes "))
+            && !needs.iter().any(|n| n.what == d.what)
+    }) {
+        let ev = ctx.event(ty::DECISION_DROPPED).decision(&d.id).work(Some(work_id));
+        ops::emit(tx, ctx, ev.data(json!({"reason": MOOT_GATE})))?;
+    }
     if needs.is_empty() {
         return Ok(());
     }
-    let asked: Vec<String> = tx
-        .decisions(&DecisionQuery {
-            work_id: Some(work_id.to_string()),
-            gate_for: Some(GateFor::Merge),
-            ..Default::default()
-        })?
-        .into_iter()
-        .map(|d| d.what)
-        .collect();
+    // A gate dropped as moot opens again once the PR's change needs it again (review S1).
+    let mut asked: Vec<String> = Vec::new();
+    for d in gates {
+        let moot = d.state == DecisionState::Dropped && dropped_as_moot(&*tx, &d.id)?;
+        if !moot {
+            asked.push(d.what);
+        }
+    }
     for need in needs.into_iter().filter(|n| !asked.contains(&n.what)) {
         let d = ops::decide::ask(
             tx,
