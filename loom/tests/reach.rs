@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use loom::domain::event::ty;
 use loom::domain::model::*;
 use loom::domain::ops::{self, reach};
 use loom::store::Store;
@@ -175,4 +176,73 @@ fn one_outage_is_told_once_through_failed_retries() {
     }
     fail(&mut env, 9);
     assert_eq!(told(&mut env), 2);
+}
+
+fn told(env: &mut Env) -> usize {
+    let now = env.now();
+    env.db.read(|r| ops::msg::for_owner(r, now)).unwrap().iter().filter(|m| m.text.contains("can't be reached")).count()
+}
+
+fn tool_call(env: &mut Env, sid: &str, run: &str) {
+    let ev =
+        |ctx: &ops::Ctx| ctx.event(ty::TOOL_BASH).session(Some(sid)).run(Some(run)).subject("cargo test").outcome("ok");
+    env.as_(&session(sid), |tx, ctx| ops::emit(tx, ctx, ev(ctx)).map(|_| ()));
+}
+
+fn minutes(env: &mut Env, n: u32, each: &mut dyn FnMut(&mut Env)) {
+    for _ in 0..n {
+        env.advance(1);
+        each(env);
+        poll(env, "s1");
+        poll(env, "s2");
+        env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    }
+}
+
+/// CER-311 review r3: a subagent's tool call is not the session recovering. The main loop failed, a child ran a
+/// command while it stalled, the main retry starts much later: the episode stays, and the retry's failure is the same
+/// outage.
+#[test]
+fn a_subagents_call_during_the_outage_is_not_recovery() {
+    let mut env = Env::new("reach-child");
+    let main = env.start_session("s1");
+    env.start_session("s2");
+    let w = env.work("Child keeps going");
+    let child = env.builder("s1", &w).unwrap();
+    poll(&mut env, "s1");
+    poll(&mut env, "s2");
+    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded", None));
+    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    assert_eq!(told(&mut env), 1);
+    minutes(&mut env, 1, &mut |env| tool_call(env, "s1", &child.id));
+    minutes(&mut env, 9, &mut |_| {});
+    // The resume prompt's turn starts; a sweep runs before it fails.
+    env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
+    env.as_(&session("s1"), |tx, ctx| ops::room::set_presence(tx, "s1", "busy", ctx.now));
+    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded again", None));
+    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    assert_eq!(told(&mut env), 1, "the child's call didn't end the outage");
+}
+
+/// CER-311 review r3: a busy main loop that succeeds every minute recovers once `unreachable_after` has passed
+/// since its first success, so its next outage is told again.
+#[test]
+fn a_busy_recovered_session_ends_its_outage() {
+    let mut env = Env::new("reach-busy");
+    let main = env.start_session("s1");
+    env.start_session("s2");
+    poll(&mut env, "s1");
+    poll(&mut env, "s2");
+    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded", None));
+    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    assert_eq!(told(&mut env), 1);
+    env.advance(1);
+    env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
+    env.as_(&session("s1"), |tx, ctx| ops::room::set_presence(tx, "s1", "busy", ctx.now));
+    let id = main.id.clone();
+    minutes(&mut env, 7, &mut |env| tool_call(env, "s1", &id));
+    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded later", None));
+    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    assert_eq!(told(&mut env), 2, "a new outage after a sustained recovery is told");
 }

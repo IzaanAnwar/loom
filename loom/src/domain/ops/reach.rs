@@ -17,6 +17,9 @@ const WAKE: &str = "wake.";
 /// An outage the owner was told about: `<since>`, kept until the session has been reachable and error-free for
 /// `delivery.unreachable_after`, so failed automatic retries don't start a new one (CER-311 review).
 const EPISODE: &str = "reach.episode.";
+/// When the session began doing well again during an episode: the first success after its last error, kept so
+/// later successes don't push it on (CER-311 review); dropped when it errs again.
+const RECOVERED: &str = "reach.recovered.";
 /// The heartbeat is written at most this often, though the module polls every few seconds.
 const BEAT_EVERY_SECS: i64 = 30;
 
@@ -32,32 +35,45 @@ fn episode(r: &dyn Reader, session: &str) -> Result<Option<Ts>> {
     Ok(r.meta(&format!("{EPISODE}{session}"))?.and_then(|v| v.parse().ok()))
 }
 
-/// When the session last did well after `since`: a turn that ended normally (the Stop hook sets it idle; a
-/// StopFailure doesn't) or a tool call of its main loop.
-fn succeeded_after(r: &dyn Reader, session: &str, since: Option<Ts>) -> Result<Option<Ts>> {
-    let idle = super::room::presence(r, session)?.filter(|(state, _)| state == "idle").map(|(_, t)| t);
-    let q = EventQuery {
+/// The session's main run: its latest session-kind run.
+fn main_run(r: &dyn Reader, session: &str) -> Result<Option<Run>> {
+    let q = RunQuery {
         session_id: Some(session.to_string()),
-        kinds: vec![ty::TOOL_BASH.into(), ty::FILE_CHANGED.into()],
+        kind: Some(RunKind::Session),
         newest_first: true,
-        limit: 1.into(),
+        limit: Some(1),
         ..Default::default()
     };
-    let main = |e: &Event| e.data.get("from_agent").is_none() && e.data.get("agent_id").is_none();
-    let tool = r.events(&q)?.into_iter().find(main).map(|e| e.ts);
-    Ok(idle.into_iter().chain(tool).filter(|t| since.is_none_or(|s| *t > s)).max())
+    Ok(r.runs(&q)?.pop())
 }
 
-/// The newest run error of the session, any run.
-fn last_error(r: &dyn Reader, session: &str) -> Result<Option<Ts>> {
+/// The newest error of the session's main run (a subagent's error is not the session's outage).
+fn last_error(r: &dyn Reader, main: &Run) -> Result<Option<Event>> {
     let q = EventQuery {
-        session_id: Some(session.to_string()),
+        run_id: Some(main.id.clone()),
         kinds: vec![ty::RUN_ERROR.into()],
         newest_first: true,
         limit: Some(1),
         ..Default::default()
     };
-    Ok(r.events(&q)?.pop().map(|e| e.ts))
+    Ok(r.events(&q)?.pop())
+}
+
+/// When the main loop first did well after `err`: its first tool call (an event of the main run itself; a
+/// subagent's calls are its own run's), or the end of a turn that ended normally (the Stop hook sets it idle; a
+/// StopFailure doesn't).
+fn first_success_after(r: &dyn Reader, session: &str, main: &Run, err: Option<&Event>) -> Result<Option<Ts>> {
+    let q = EventQuery {
+        run_id: Some(main.id.clone()),
+        kinds: vec![ty::TOOL_BASH.into(), ty::FILE_CHANGED.into()],
+        after_seq: err.map(|e| e.seq),
+        limit: Some(1),
+        ..Default::default()
+    };
+    let tool = r.events(&q)?.first().map(|e| e.ts);
+    let idle = super::room::presence(r, session)?.filter(|(state, _)| state == "idle").map(|(_, t)| t);
+    let idle = idle.filter(|t| err.is_none_or(|e| *t > e.ts));
+    Ok(tool.into_iter().chain(idle).min())
 }
 
 pub fn last_beat(r: &dyn Reader, session: &str) -> Result<Option<Ts>> {
@@ -221,6 +237,37 @@ pub fn reach(r: &dyn Reader, ctx: &Ctx) -> Result<Reach> {
     Ok(Reach { unreachable, not_answering })
 }
 
+/// Whether an episode is over: the session is reachable and has been doing well, with no error of its main run,
+/// for `after` seconds since it first did well after its last error. That start is stored once seen, so a busy
+/// session's later successes don't keep pushing it on; an error, or being unreachable again, drops it.
+fn episode_over(tx: &mut dyn Tx, sid: &str, unreachable: bool, now: Ts, after: i64) -> Result<bool> {
+    let key = format!("{RECOVERED}{sid}");
+    let main = main_run(&*tx, sid)?;
+    if unreachable || main.is_none() {
+        tx.delete_meta(&key)?;
+        return Ok(!unreachable);
+    }
+    let main = main.expect("checked");
+    let err = last_error(&*tx, &main)?;
+    let stored: Option<Ts> = tx.meta(&key)?.and_then(|v| v.parse().ok());
+    let began = match stored.filter(|b| err.as_ref().is_none_or(|e| *b > e.ts)) {
+        Some(b) => Some(b),
+        None => {
+            let first = first_success_after(&*tx, sid, &main, err.as_ref())?;
+            match first {
+                Some(t) => tx.set_meta(&key, &t.to_string())?,
+                None => tx.delete_meta(&key)?,
+            }
+            first
+        }
+    };
+    let over = began.is_some_and(|b| now.secs_since(b) >= after);
+    if over {
+        tx.delete_meta(&key)?;
+    }
+    Ok(over)
+}
+
 /// What one sweep did.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Swept {
@@ -247,10 +294,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
     let now_out = unreachable(&*tx, ctx)?;
     for (key, _) in tx.meta_prefix(EPISODE)? {
         let Some(sid) = key.strip_prefix(EPISODE) else { continue };
-        // Recovered only when it has done well since its last error, for `unreachable_after` since then: a sweep
-        // while a resume prompt's turn is still running (or about to fail again) keeps the episode.
-        let calm = succeeded_after(&*tx, sid, last_error(&*tx, sid)?)?.is_some_and(|t| ctx.now.secs_since(t) >= after);
-        if !now_out.iter().any(|u| u.session_id == sid) && calm {
+        if episode_over(tx, sid, now_out.iter().any(|u| u.session_id == sid), ctx.now, after)? {
             tx.delete_meta(&key)?;
         }
     }
