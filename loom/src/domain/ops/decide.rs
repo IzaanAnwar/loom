@@ -447,6 +447,7 @@ pub fn describe(f: &AnswerFrom) -> String {
 pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &str, how: &How) -> Result<Decision> {
     let d = need_decision(tx, id)?;
     let ctx = &guard_gate(ctx, &d, "supersede")?;
+    guard_relay(&*tx, ctx, &d, how)?;
     match d.state {
         DecisionState::Open => return Err(Error::usage(format!("{id} is open: answer it with `loom decide answer`"))),
         DecisionState::Dropped => return Err(Error::refused(format!("{id} was dropped; ask again instead"))),
@@ -655,10 +656,41 @@ pub fn done(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
 }
 
 pub fn drop(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>) -> Result<Decision> {
+    drop_with(tx, ctx, id, reason, &How::default())
+}
+
+/// A newer plan replaces the item's earlier ones, whoever proposed them: loom's own step, not a session hiding
+/// another's question.
+pub(super) fn drop_replaced(tx: &mut dyn Tx, ctx: &Ctx, id: &str, by: &str) -> Result<Decision> {
+    let d = need_decision(tx, id)?;
+    if !matches!(d.state, DecisionState::Open | DecisionState::Answered) {
+        return Ok(d);
+    }
+    let ctx = &guard_gate(ctx, &d, "drop")?;
+    emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_DROPPED).data(json!({"reason": format!("replaced by {by}")})))?;
+    need_decision(tx, id)
+}
+
+/// Drops a decision. An agent drops only a question its session asked or joined, unless it relays the owner's word
+/// with where it was said (final review F3): one session never hides another's open question.
+pub fn drop_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>, how: &How) -> Result<Decision> {
     let d = need_decision(tx, id)?;
     let ctx = &guard_gate(ctx, &d, "drop")?;
     if !matches!(d.state, DecisionState::Open | DecisionState::Answered) {
         return Ok(d);
+    }
+    if ctx.actor.kind == ActorKind::Agent
+        && ctx.grant.is_none()
+        && d.asked_by_session.is_some()
+        && !super::cockpit::asked_or_joined(&*tx, &d, ctx.session_id.as_deref())?
+        && !(how.relayed && how.context.as_deref().is_some_and(|c| !c.trim().is_empty()))
+    {
+        let asker =
+            super::reask::handle_of(&*tx, d.asked_by_session.as_deref())?.unwrap_or_else(|| "another session".into());
+        return Err(Error::refused(format!(
+            "{id} is {asker}'s question: only its asker, or the owner, drops it. If the owner said to drop it: `loom \
+             decide drop {id} --reason \"...\" --relayed --context \"<where they said it>\"`"
+        )));
     }
     emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_DROPPED).data(json!({"reason": reason})))?;
     need_decision(tx, id)

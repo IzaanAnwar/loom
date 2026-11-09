@@ -235,10 +235,37 @@ pub struct Reword {
     pub does: Vec<String>,
 }
 
+fn may_reword(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
+    if ctx.actor.kind != ActorKind::Agent || ctx.grant.is_some() {
+        return Ok(true);
+    }
+    let Some(me) = ctx.session_id.as_deref() else { return Ok(false) };
+    if super::cockpit::asked_or_joined(r, d, Some(me))? {
+        return Ok(true);
+    }
+    let waits = r.events(&EventQuery {
+        kinds: vec![ty::DECISION_WAITING.into()],
+        decision_id: Some(d.id.clone()),
+        session_id: Some(me.to_string()),
+        limit: Some(1),
+        ..Default::default()
+    })?;
+    let lead = r.session(me)?.is_some_and(|s| s.is_orchestrator)
+        || super::room::supervisor(r, ctx.now)?.is_some_and(|s| s.session_id == me);
+    Ok(!waits.is_empty() || lead)
+}
+
 /// Improves an open question's words and context in place (CER-306): what a supervisor does instead of asking a
-/// copy. Any session may; the old text stays in the decision's history (`decision.reworded`).
+/// copy. Its asker, a session that joined or waits on it, the orchestrator or the supervisor may (final review F3:
+/// not any session); the old text stays in the decision's history (`decision.reworded`).
 pub fn reword(tx: &mut dyn Tx, ctx: &Ctx, id: &str, w: &Reword) -> Result<Decision> {
     let d = need_decision(&*tx, id)?;
+    if !may_reword(&*tx, ctx, &d)? {
+        return Err(Error::refused(format!(
+            "{id} isn't this session's question: its asker, a session waiting on it, the orchestrator or the \
+             supervisor rewords it. Tell them what to improve: `loom room say --to <who> \"...\"`"
+        )));
+    }
     if d.state != DecisionState::Open {
         return Err(Error::refused(format!("{id} is {}: only an open question is reworded", d.state)));
     }

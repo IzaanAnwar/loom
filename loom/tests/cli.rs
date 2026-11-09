@@ -1165,13 +1165,13 @@ fn a_rewording_keeps_the_question_s_context() {
     );
     assert_eq!(code, 0, "{out}");
     let d1 = d1["id"].as_str().unwrap().to_string();
-    let (code, _, out) = as_session(&cli, "s-sora", &["decide", "reword", &d1, "--does", " ", "--does", " "]);
+    let (code, _, out) = as_session(&cli, "s-hikari", &["decide", "reword", &d1, "--does", " ", "--does", " "]);
     assert_eq!(code, 2, "blank descriptions: {out}");
-    let (code, _, out) = as_session(&cli, "s-sora", &["decide", "reword", &d1, "--what", "HSTS scope"]);
+    let (code, _, out) = as_session(&cli, "s-hikari", &["decide", "reword", &d1, "--what", "HSTS scope"]);
     assert_eq!(code, 2, "the origin dropped: {out}");
     assert!(out.contains("where it comes from"), "{out}");
     let (code, _, out) =
-        as_session(&cli, "s-sora", &["decide", "reword", &d1, "--what", "From Hikari (CER-1): HSTS scope"]);
+        as_session(&cli, "s-hikari", &["decide", "reword", &d1, "--what", "From Hikari (CER-1): HSTS scope"]);
     assert_eq!(code, 0, "{out}");
 }
 

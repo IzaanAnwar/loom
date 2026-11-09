@@ -121,6 +121,11 @@ pub enum DecideCmd {
         id: String,
         #[arg(long)]
         reason: Option<String>,
+        /// Another session's question: the owner said to drop it (with --context, where they said it).
+        #[arg(long)]
+        relayed: bool,
+        #[arg(long)]
+        context: Option<String>,
     },
     List {
         /// Include answered, done and dropped.
@@ -309,8 +314,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             Out::new(&d, line)
         }
         DecideCmd::Done { id } => one(app.write(Source::Cli, |tx, ctx| decide::done(tx, ctx, &id))?),
-        DecideCmd::Drop { id, reason } => {
-            one(app.write(Source::Cli, |tx, ctx| decide::drop(tx, ctx, &id, reason.as_deref()))?)
+        DecideCmd::Drop { id, reason, relayed, context } => {
+            let how = decide::How { relayed, context };
+            one(app.write(Source::Cli, |tx, ctx| decide::drop_with(tx, ctx, &id, reason.as_deref(), &how))?)
         }
         DecideCmd::List { all, work } => {
             let states = if all { vec![] } else { vec![DecisionState::Open] };

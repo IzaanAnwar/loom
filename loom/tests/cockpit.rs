@@ -824,11 +824,11 @@ fn a_reworded_pop_up_meets_the_context_rules_on_its_own() {
     assert!(ops::question::pop_up_gaps(&env.cfg.work.prefix, min, &q).is_empty(), "it passes the pre-ask check");
     let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
     let w = ops::question::Reword { what: Some("Ship".into()), ask: Some("Ship?".into()), ..Default::default() };
-    let r = env.try_as(&session("s2"), Source::Cli, |tx, ctx| ops::question::reword(tx, ctx, &decision, &w));
+    let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::question::reword(tx, ctx, &decision, &w));
     assert!(r.is_err(), "a rewording that leaves no context is refused");
     let better = format!("{words29}, when the new prices go live?");
     let w = ops::question::Reword { ask: Some(better), ..Default::default() };
-    let r = env.try_as(&session("s2"), Source::Cli, |tx, ctx| ops::question::reword(tx, ctx, &decision, &w));
+    let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::question::reword(tx, ctx, &decision, &w));
     assert!(r.is_ok(), "one that keeps the header's origin and the words is recorded: {:?}", r.err());
 }
 
@@ -946,4 +946,67 @@ fn waiters_hear_when_a_decision_is_dropped_or_its_answer_changes() {
     env.as_(&session("s1"), |tx, ctx| ops::decide::drop(tx, ctx, &d2, Some("not needed")));
     let want = format!("{d2} was dropped: `loom decide show {d2}`; ask again if you still need it.");
     assert!(mail(&mut env).contains(&want), "{:?}", mail(&mut env));
+}
+
+/// Final review F3: an agent doesn't replace another session's answer, drop its open question or reword it. The
+/// asker and those waiting on it, the orchestrator and the supervisor may reword; drop and supersede need the
+/// owner's word relayed with where it was said.
+#[test]
+fn another_session_cant_supersede_drop_or_reword_a_question_it_has_no_part_in() {
+    use loom::domain::ops::decide::How;
+    use loom::domain::ops::question::Reword;
+    let mut env = Env::new("cockpit-guard-relay");
+    for s in ["s1", "s2", "s3", "s4"] {
+        env.start_session(s);
+    }
+    let q = question("Free disk is 9 GB. Clean the Go cache?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
+    let tried =
+        |env: &mut Env, sid: &str, f: &dyn Fn(&mut dyn loom::store::Tx, &ops::Ctx) -> loom::error::Result<()>| {
+            let r = env.try_as(&session(sid), Source::Cli, |tx, ctx| f(tx, ctx));
+            if let Err(e) = &r {
+                eprintln!("{sid}: {}", e.message);
+            }
+            r.is_ok()
+        };
+    let reword = Reword {
+        what: Some("From Kaze: the Go build cache on this laptop".into()),
+        ask: Some(
+            "Free disk on this laptop fell to 9 GB this morning and builds start failing below 8 GB. Should loom clean \
+             the Go build cache now, which frees about 6 GB and makes the next build slower, or leave it as it is?"
+                .into(),
+        ),
+        why: Some("builders stop when the disk fills".into()),
+        situation: Some("free disk fell to 9 GB this morning".into()),
+        does: vec![],
+    };
+    let rw = |id: String, w: Reword| {
+        move |tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx| ops::question::reword(tx, ctx, &id, &w).map(|_| ())
+    };
+    assert!(!tried(&mut env, "s3", &rw(decision.clone(), reword.clone())), "an unrelated session doesn't reword it");
+    let dropped = |id: String, how: How| {
+        move |tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx| {
+            ops::decide::drop_with(tx, ctx, &id, Some("no"), &how).map(|_| ())
+        }
+    };
+    assert!(!tried(&mut env, "s3", &dropped(decision.clone(), How::default())), "nor drops it");
+
+    assert!(matches!(ask(&mut env, "s2", &q, "tu-2"), Asked::Refused { .. }), "s2 waits on it");
+    assert!(tried(&mut env, "s2", &rw(decision.clone(), reword.clone())), "a waiting session may reword it");
+    env.as_(&human(), |tx, ctx| ops::session::claim_orchestrator(tx, ctx, "s4"));
+    assert!(tried(&mut env, "s4", &rw(decision.clone(), reword.clone())), "the orchestrator may reword it");
+
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Clean it"));
+    let sup = |id: String, how: How| {
+        move |tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx| {
+            ops::decide::supersede(tx, ctx, &id, "Leave it", "the build needs it", &how).map(|_| ())
+        }
+    };
+    assert!(!tried(&mut env, "s3", &sup(decision.clone(), How::default())), "nor replaces its answer");
+    let relayed = How { relayed: true, context: Some("the owner said so in M-12".into()) };
+    assert!(tried(&mut env, "s3", &sup(decision.clone(), relayed.clone())), "unless relaying the owner");
+
+    let q2 = question("Free disk is 8 GB. Clean the npm cache?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision: d2 } = ask(&mut env, "s1", &q2, "tu-3") else { panic!("opened") };
+    assert!(tried(&mut env, "s3", &dropped(d2.clone(), relayed)), "a relayed drop goes through");
 }

@@ -72,7 +72,7 @@ pub fn propose(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, plan: &PlanFile) -> 
         json!({"plan": plan, "plan_sha256": sha256(plan)?}),
     )?;
     for id in earlier {
-        decide::drop(tx, ctx, &id, Some(&format!("replaced by {}", d.id)))?;
+        decide::drop_replaced(tx, ctx, &id, &d.id)?;
     }
     Ok(d)
 }
