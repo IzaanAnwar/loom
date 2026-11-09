@@ -520,3 +520,16 @@ test('an interrupted turn cancels automatic recovery', async ($, on) => {
   await w.clock.advance(3_600_000)
   expect(w.submitted.length).toBe(1)
 })
+
+// Final review F5: a reword notice is loom's note about a still-open question, never under "The owner acted in
+// loom:" and never with the `decide done` footer.
+test('a reworded question is a loom note, not an owner action to close', () => {
+  const reworded = parseInbox(JSON.stringify([
+    { seq: 950, ts: '2026-11-03T11:20:00.000Z', type: 'decision.reworded', actor_id: 'agent:main', work_id: null, decision_id: 'D-12', text: 'D-12 reworded', data: {} },
+  ]))
+  expect(inboxPrompt(reworded)).toBe('loom: D-12 was reworded by another session; it is still open: `loom decide show D-12`')
+  const dropped = parseInbox(JSON.stringify([
+    { seq: 951, ts: '2026-11-03T11:20:00.000Z', type: 'decision.dropped', actor_id: 'owner', work_id: null, decision_id: 'D-13', text: 'D-13 dropped', data: {} },
+  ]))
+  expect(inboxPrompt(dropped)).toBe('The owner acted in loom:\n- D-13 was dropped: `loom decide show D-13`\nAct on each.')
+})

@@ -103,13 +103,18 @@ export function wakeFor(items: InboxItem[], w: WakeState): InboxItem[] {
 
 // loom's own notes (a builder slot freed for this session's queued start, a request still waiting for this
 // session's reply), not the owner's actions.
-const LOOM_NOTES = new Set(['capacity.freed', 'msg.chased'])
+// A question reworded by another session is loom's note too: it is still open, so nothing is the owner's to act on.
+const LOOM_NOTES = new Set(['capacity.freed', 'msg.chased', 'decision.reworded'])
 const isLoomNote = (item: InboxItem): boolean => LOOM_NOTES.has(item.type)
 
 const resumeLine = (agentId: string, what: string): string =>
   `- ${what} (agent ${agentId}): SendMessage to "${agentId}" with "continue where you stopped"`
 
 const noteLine = (item: InboxItem): string => {
+  if (item.type === 'decision.reworded') {
+    const d = item.decisionId ?? 'a question you asked'
+    return `loom: ${d} was reworded by another session; it is still open: \`loom decide show ${d}\``
+  }
   if (item.type === 'capacity.freed') {
     return `loom: a builder slot is free and your queued start${item.workId ? ` for ${item.workId}` : ''} is next. Spawn that builder again now.`
   }
@@ -152,7 +157,7 @@ export function inboxPrompt(items: InboxItem[]): string {
   const messages = rest.filter(item => isMessage(item) && !item.forSubagent).length
   const lines: string[] = notes.map(noteLine)
   if (owner.length > 0) {
-    const answered = owner.some(item => item.decisionId !== null)
+    const answered = owner.some(item => item.decisionId !== null && (item.type === 'decision.answered' || item.type === 'decision.shared'))
     lines.push(
       'The owner acted in loom:',
       ...owner.map(ownerLine),
