@@ -672,3 +672,37 @@ fn an_orphaned_item_has_one_live_presenter_without_an_orchestrator() {
     assert_eq!(present(&mut env, "s1"), std::slice::from_ref(&decision), "the session that started first");
     assert!(present(&mut env, "s3").is_empty(), "and only it");
 }
+
+/// Review r1 S7: the candidates are loaded once and bounded: only the newest `reask::CANDIDATES` answered in the
+/// window are compared, so the scan never grows with a busy day.
+#[test]
+fn the_answered_decisions_compared_are_bounded() {
+    use loom::domain::input::DecisionAsk;
+    use loom::domain::ops::reask::{self, NewAsk};
+    let mut env = Env::new("cockpit-bounded");
+    env.start_session("s1");
+    let input = |n: usize| DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: format!("From Kaze: question {n}"),
+        ask: format!("Question number {n} about the cache?"),
+        unblocks: "the run".into(),
+        options: vec!["Yes".into(), "No".into()],
+        gate_for: None,
+        work_id: None,
+    };
+    let first = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input(0)));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &first.id, "Yes"));
+    for n in 1..=reask::CANDIDATES {
+        let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input(n)));
+        env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Yes"));
+    }
+    let again = NewAsk {
+        question: "Question number 0 about the cache?".into(),
+        text: "From Kaze: question 0\nQuestion number 0 about the cache?".into(),
+        options: vec!["Yes".into(), "No".into()],
+        work: None,
+        distinct_from: vec![],
+    };
+    let found = env.try_as(&session("s1"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &again)).unwrap();
+    assert!(found.is_none(), "the oldest answer is past the bound");
+}

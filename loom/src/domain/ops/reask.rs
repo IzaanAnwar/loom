@@ -270,8 +270,11 @@ pub struct NewAsk {
     pub distinct_from: Vec<String>,
 }
 
-/// The decisions a new ask is compared with: open ones (gates too), and those answered within the recent window.
-/// Tasks and notes are messages, not questions.
+/// How many answered decisions an ask is compared with at most: the newest in the recent window (review r1 S7).
+pub const CANDIDATES: usize = 500;
+
+/// The decisions a new ask is compared with, loaded once: open ones (gates too), and the newest `CANDIDATES`
+/// answered within the recent window (the event type and time index). Tasks and notes are messages, not questions.
 fn candidates(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
     let window = settings::duration(r, ctx.cfg, RECENT_KEY)?;
     let mut out: Vec<Decision> =
@@ -279,6 +282,8 @@ fn candidates(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
     let answered = r.events(&EventQuery {
         kinds: vec![ty::DECISION_ANSWERED.into(), ty::DECISION_SUPERSEDED.into()],
         since: Some(ctx.now.minus(window)),
+        newest_first: true,
+        limit: Some(CANDIDATES),
         ..Default::default()
     })?;
     let mut seen: BTreeSet<String> = out.iter().map(|d| d.id.clone()).collect();
@@ -324,11 +329,22 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         handle: mine.as_deref(),
     };
     let mut best: Option<Match> = None;
+    let mut handles: std::collections::BTreeMap<String, Option<String>> = Default::default();
     for d in candidates(r, ctx)? {
         if ask.distinct_from.iter().any(|x| x.eq_ignore_ascii_case(&d.id)) {
             continue;
         }
-        let asker = handle_of(r, d.asked_by_session.as_deref())?;
+        let asker = match d.asked_by_session.as_deref() {
+            Some(s) => match handles.get(s) {
+                Some(h) => h.clone(),
+                None => {
+                    let h = handle_of(r, Some(s))?;
+                    handles.insert(s.to_string(), h.clone());
+                    h
+                }
+            },
+            None => None,
+        };
         let said = format!("{}\n{}", d.what, d.ask);
         let other = Side {
             text: &said,
