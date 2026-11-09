@@ -182,7 +182,7 @@ db "delete from meta where key like 'call.%'"
 LOOM_ACTOR=service:gh "$LOOM_BIN" decide ask "Merge gate: w#12 changes billing paths" "Approve" \
   "merge (https://github.com/acme/w/pull/12)" --kind approval --gate merge >/dev/null
 out="$(hook context user-prompt-submit | jq -r .hookSpecificOutput.additionalContext)"
-has "another session's gate is only counted" "1 more owner item belongs to other sessions" "$out"
+has "a gate nobody holds falls to the one live session, counted while it waits on review" "1 approval waiting on review" "$out"
 chk "nothing is listed for the owner yet" "$(grep -c 'These items need the owner' <<<"$out" || true)" 0
 chk "Stop doesn't ask to list a gate waiting on review" "$(hook stop stop-without-block)" ""
 chk "an agent's question without its context is refused" "$(LOOM_SESSION=$S1 "$LOOM_BIN" decide ask "Approve it" "yes or no" "CER merge" --option Yes --option No >/dev/null 2>&1; echo $?)" 2

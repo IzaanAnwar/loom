@@ -381,10 +381,12 @@ fn a_session_presents_only_its_own_owner_items() {
     };
     assert_eq!(present(&mut env, "s1"), std::slice::from_ref(&d1));
     assert_eq!(present(&mut env, "s2"), std::slice::from_ref(&d2));
+    env.start_session("s3");
     env.as_(&human(), |tx, ctx| ops::session::end(tx, ctx, "s2", "exit", None));
-    assert_eq!(present(&mut env, "s1"), std::slice::from_ref(&d1), "another session's question never");
-    env.as_(&session("s1"), |tx, ctx| ops::session::claim_orchestrator(tx, ctx, "s1"));
-    assert_eq!(present(&mut env, "s1"), [d1, d2], "one whose asker is gone falls to the orchestrator alone");
+    assert!(present(&mut env, "s3").is_empty(), "another session's question never");
+    env.as_(&session("s3"), |tx, ctx| ops::session::claim_orchestrator(tx, ctx, "s3"));
+    assert_eq!(present(&mut env, "s3"), std::slice::from_ref(&d2), "one whose asker is gone: the orchestrator alone");
+    assert_eq!(present(&mut env, "s1"), std::slice::from_ref(&d1));
 }
 
 /// CER-273 review (the F1 pairs): alike wording about another item or environment is another question, and a near
@@ -644,4 +646,29 @@ fn another_scope_is_another_question_and_never_takes_its_answer() {
     };
     let found = env.try_as(&session("s2"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &on_13)).unwrap();
     assert!(found.is_none(), "the same words on {w13} are not {w12}'s question: {:?}", found.map(|m| m.decision.id));
+}
+
+/// Review r1 S4: an item whose asker is gone has one presenter even with no orchestrator: the live session holding
+/// its item, else the orchestrator, else the live session that started first.
+#[test]
+fn an_orphaned_item_has_one_live_presenter_without_an_orchestrator() {
+    let mut env = Env::new("cockpit-orphan");
+    env.start_session("s1");
+    env.advance(1);
+    env.start_session("s2");
+    env.advance(1);
+    env.start_session("s3");
+    let Asked::Opened { decision } =
+        ask(&mut env, "s2", &question("From Sora: ship landing v0.1.40 now?", &["Ship", "Wait"]), "tu-1")
+    else {
+        panic!()
+    };
+    env.as_(&human(), |tx, ctx| ops::session::end(tx, ctx, "s2", "exit", None));
+    let present = |env: &mut Env, s: &str| {
+        let all = read(env, |r, _| ops::decide::list(r, &Default::default()));
+        let now = env.now();
+        env.db.read(|r| cockpit::to_present(r, now, s, all)).unwrap().into_iter().map(|d| d.id).collect::<Vec<_>>()
+    };
+    assert_eq!(present(&mut env, "s1"), std::slice::from_ref(&decision), "the session that started first");
+    assert!(present(&mut env, "s3").is_empty(), "and only it");
 }

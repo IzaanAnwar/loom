@@ -277,24 +277,36 @@ fn askers(r: &dyn Reader, now: Ts, d: &Decision, with_joined: bool) -> Result<Ve
 }
 
 /// The owner items that are `session`'s to present or close (CER-306): open ones it asked or joined, answered ones
-/// it asked, and those on an item it holds that nobody asked. One whose sessions are all gone goes to the
-/// orchestrator alone. Every session presenting every item made each one re-ask the others' questions. Returns the
-/// session's items and how many of `all` are other sessions'.
+/// it asked, and those on an item it holds that nobody asked. One whose sessions are all gone has one live presenter
+/// (review r1 S4): the live session holding its item, else the orchestrator, else the live session that started
+/// first. Every session presenting every item made each one re-ask the others' questions. Returns the session's
+/// items and how many of `all` are other sessions'.
 pub fn own_items(r: &dyn Reader, now: Ts, session: &str, all: Vec<Decision>) -> Result<(Vec<Decision>, usize)> {
-    let orchestrator = r.session(session)?.is_some_and(|s| s.is_orchestrator);
+    let mut live = Vec::new();
+    for s in r.live_sessions()? {
+        if super::claim::session_live(r, &s.id, now)?.is_some() {
+            live.push(s);
+        }
+    }
+    let standby = live
+        .iter()
+        .find(|s| s.is_orchestrator)
+        .or_else(|| live.iter().min_by(|a, b| a.started_at.cmp(&b.started_at).then(a.id.cmp(&b.id))))
+        .map(|s| s.id.clone());
+    let is_live = |s: &str| live.iter().any(|x| x.id == s);
     let (mut mine, mut others) = (Vec::new(), 0);
     for d in all {
         let askers = askers(r, now, &d, d.state == DecisionState::Open)?;
         let own = if askers.iter().any(|s| s == session) {
             true
-        } else if orchestrator {
-            let mut live = false;
-            for s in &askers {
-                live |= super::claim::session_live(r, s, now)?.is_some();
-            }
-            !live
-        } else {
+        } else if askers.iter().any(|s| is_live(s)) {
             false
+        } else {
+            let holder = match d.work_id.as_deref() {
+                Some(w) => super::claim::owner(r, now, ClaimKind::Work, w)?.map(|o| o.claim.session_id),
+                None => None,
+            };
+            holder.filter(|h| is_live(h)).or_else(|| standby.clone()).as_deref() == Some(session)
         };
         if own {
             mine.push(d);
