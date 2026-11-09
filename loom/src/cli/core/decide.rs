@@ -227,6 +227,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             })?;
             match asked {
                 decide::Asked::New(d) => one(d),
+                decide::Asked::Refused(_, why) => Err(Error::refused(why)),
                 decide::Asked::Existing(d, line) => {
                     let text = format!("{}\nNot asked again: {line}.", text::decision_line(&d));
                     Out::new(&d, text)

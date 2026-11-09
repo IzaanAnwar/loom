@@ -1102,3 +1102,19 @@ fn answer_from_copies_only_an_owner_answer_into_a_question_you_may_answer() {
     let (code, d, out) = as_session(&cli, "s-yuki", &["decide", "answer", &d2, "--from", &d1]);
     assert_eq!((code, d["answer"].as_str()), (0, Some("Just the two names")), "{out}");
 }
+
+/// Review r1 S3: a refused CLI ask still records that its session waits on the decision it repeats.
+#[test]
+fn a_refused_ask_still_waits_on_the_decision_it_repeats() {
+    let cli = Cli::new("cli-refused-waits");
+    let w = cli.work("HSTS", "high");
+    let (code, d1, out) = as_session(&cli, "s-hikari", &hsts_ask(&w, &[]));
+    assert_eq!(code, 0, "{out}");
+    let d1 = d1["id"].as_str().unwrap().to_string();
+    let (code, _, out) = as_session(&cli, "s-sora", &hsts_ask(&w, &[]));
+    assert_eq!(code, 3, "{out}");
+    let mut db = Db::open(&cli.db()).unwrap();
+    let q = EventQuery { kinds: vec!["decision.waiting".into()], decision_id: Some(d1.clone()), ..Default::default() };
+    let waiting = db.read(|r| r.events(&q)).unwrap();
+    assert_eq!(waiting.iter().filter_map(|e| e.session_id.as_deref()).collect::<Vec<_>>(), ["s-sora"]);
+}

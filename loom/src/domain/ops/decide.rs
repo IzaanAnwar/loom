@@ -115,18 +115,21 @@ pub struct AskContext {
     pub distinct_from: Vec<String>,
 }
 
-/// What `decide ask` did: a new decision, or the one that already asks this (the asker's own, or the same question
-/// the owner answered), with a line saying so.
+/// What `decide ask` did: a new decision, the one that already asks this (the asker's own, or the same question
+/// the owner answered) with a line saying so, or a refusal naming the decision it repeats. A refusal is a value, not
+/// an error, so the record that the asker waits on that decision commits with it (review r1 S3).
 pub enum Asked {
     New(Decision),
     Existing(Decision, String),
+    Refused(Decision, String),
 }
 
 /// `decide ask` (CER-306). An agent's question carries its four parts (what and where from, the situation, why it
 /// matters, what each option does) or is refused (usage, exit 2) naming what is missing. A question matching an
 /// open or recently answered decision is not asked again: the same question the owner answered, or the same item
 /// with the same options, hands back that decision; the asker's own open one is handed back; any other match is
-/// refused (exit 3) naming it, and the asker waits on it. Tasks and notes are messages, not questions.
+/// `Refused` naming it, and the asker waits on it (the caller reports exit 3 once that is committed). Tasks and notes
+/// are messages, not questions.
 pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<Asked> {
     let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
     let agent = ctx.actor.kind == ActorKind::Agent;
@@ -168,7 +171,7 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
                 }
                 super::cockpit::Verdict::Refuse(why) => {
                     super::cockpit::wait_on(tx, ctx, &m.decision)?;
-                    return Err(Error::refused(why));
+                    return Ok(Asked::Refused(m.decision, why));
                 }
             }
         }
