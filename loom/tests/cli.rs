@@ -1010,7 +1010,8 @@ fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
     let (code, _, out) = as_session("s-hikari", &["decide", "done", &id2]);
     assert_eq!(code, 3, "{out}");
 
-    // A copy the asker says is distinct opens (recorded), and takes its twin's answer with --from.
+    // A copy the asker says is distinct opens (recorded), and takes its twin's answer with --from: the same item and
+    // options, and the owner's answer relayed with where it was said.
     let twin = format!("{id} again, for the API only: which names should HSTS cover now on the API?");
     let (code, d3, out) = as_session(
         "s-yuki",
@@ -1027,9 +1028,11 @@ fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
             "--does",
             "api and the site",
             "--option",
-            "All",
+            "All subdomains",
             "--does",
             "every name",
+            "--work",
+            &w,
             "--distinct-from",
             &id,
         ],
@@ -1039,4 +1042,63 @@ fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
     let (code, d3, out) = as_session("s-yuki", &["decide", "answer", &id3, "--from", &id]);
     assert_eq!((code, d3["answer"].as_str()), (0, Some("Just the two names")), "{out}");
     assert!(d3["answer_from"]["context"].as_str().unwrap_or_default().contains(&format!("copied from {id}")), "{d3}");
+}
+
+/// Review r1: an agent session's `loom --json ...`, with the exit code and the raw output.
+fn as_session(cli: &Cli, sid: &str, args: &[&str]) -> (i32, Value, String) {
+    let mut all = vec!["--json"];
+    all.extend_from_slice(args);
+    let out = cli.cmd(T0, &all).env("LOOM_SESSION", sid).output().unwrap();
+    let v = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    (out.status.code().unwrap(), v, String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A full owner question from Hikari on `w`, with its context; `extra` adds flags.
+fn hsts_ask<'a>(w: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut v = vec![
+        "decide",
+        "ask",
+        "From Hikari: HSTS scope for the site",
+        "Which names should HSTS cover now?",
+        "the site's security PR waits on it",
+        "--work",
+        w,
+        "--situation",
+        "one subdomain is HTTP-only by design",
+        "--option",
+        "Just the two names",
+        "--does",
+        "adds the header to two names",
+        "--option",
+        "All subdomains",
+        "--does",
+        "also covers the HTTP-only one, which then breaks",
+    ];
+    v.extend_from_slice(extra);
+    v
+}
+
+/// Review r1 S2: `--from` copies only the owner's answer (or a relayed one), only between the same question or the
+/// same item and options, and only for a session that may answer the target.
+#[test]
+fn answer_from_copies_only_an_owner_answer_into_a_question_you_may_answer() {
+    let cli = Cli::new("cli-from-twin");
+    let w = cli.work("HSTS", "high");
+    let (code, d1, out) = as_session(&cli, "s-hikari", &hsts_ask(&w, &[]));
+    assert_eq!(code, 0, "{out}");
+    let d1 = d1["id"].as_str().unwrap().to_string();
+    let (code, d2, out) = as_session(&cli, "s-yuki", &hsts_ask(&w, &["--distinct-from", &d1]));
+    assert_eq!(code, 0, "{out}");
+    let d2 = d2["id"].as_str().unwrap().to_string();
+    // Hikari answers its own question itself: an agent's answer, not the owner's.
+    let (code, _, out) = as_session(&cli, "s-hikari", &["decide", "answer", &d1, "Just the two names"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, _, out) = as_session(&cli, "s-yuki", &["decide", "answer", &d2, "--from", &d1]);
+    assert_eq!(code, 3, "an agent's answer is never copied as the owner's: {out}");
+    // The owner's answer is copied, but only by a session that may answer the target.
+    cli.ok(T0, &["decide", "supersede", &d1, "--answer", "Just the two names", "--reason", "the owner's word"]);
+    let (code, _, out) = as_session(&cli, "s-sora", &["decide", "answer", &d2, "--from", &d1]);
+    assert_eq!(code, 3, "Sora may not answer Yuki's question: {out}");
+    let (code, d, out) = as_session(&cli, "s-yuki", &["decide", "answer", &d2, "--from", &d1]);
+    assert_eq!((code, d["answer"].as_str()), (0, Some("Just the two names")), "{out}");
 }

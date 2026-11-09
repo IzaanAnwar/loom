@@ -371,25 +371,17 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
     Ok(best)
 }
 
-/// Whether two decisions ask one thing, by the same rules as a new ask (their states aside): what `decide answer
-/// --from` checks before it copies an answer.
+/// Whether two decisions are one question, strictly (review r1 S2): the same words and options, or the same item and
+/// options, about the same scope. What `decide answer --from` checks before it copies an answer; a named or merely
+/// alike decision is not enough.
 pub fn twins(r: &dyn Reader, ctx: &Ctx, a: &Decision, b: &Decision) -> Result<bool> {
-    let min = settings::count(r, ctx.cfg, SIMILAR_KEY)?;
     let distinct = distinct_words(r, ctx)?;
     let prefix = &ctx.cfg.work.prefix;
-    let (ha, hb) = (handle_of(r, a.asked_by_session.as_deref())?, handle_of(r, b.asked_by_session.as_deref())?);
-    let side = |d: &'_ Decision, h: Option<&'_ str>| -> (String, Vec<String>, Option<String>, Option<String>) {
-        (format!("{}\n{}", d.what, d.ask), d.options.clone(), d.work_id.clone(), h.map(str::to_string))
-    };
-    let (sa, sb) = (side(a, ha.as_deref()), side(b, hb.as_deref()));
-    let x = Side { text: &sa.0, question: &a.ask, options: &sa.1, work: sa.2.as_deref(), handle: sa.3.as_deref() };
-    let y = Side { text: &sb.0, question: &b.ask, options: &sb.1, work: sb.2.as_deref(), handle: sb.3.as_deref() };
-    Ok(same_question(&a.ask, &a.options, &b.ask, &b.options)
-        || names_decision(&a.ask, &b.id)
-        || names_decision(&b.ask, &a.id)
-        || same_item_and_labels(x, y, &scope(prefix, &distinct, x), &scope(prefix, &distinct, y))
-        || likeness(prefix, &distinct, x, y) >= min
-        || likeness(prefix, &distinct, y, x) >= min)
+    let (ta, tb) = (format!("{}\n{}", a.what, a.ask), format!("{}\n{}", b.what, b.ask));
+    let x = Side { text: &ta, question: &a.ask, options: &a.options, work: a.work_id.as_deref(), handle: None };
+    let y = Side { text: &tb, question: &b.ask, options: &b.options, work: b.work_id.as_deref(), handle: None };
+    let (sx, sy) = (scope(prefix, &distinct, x), scope(prefix, &distinct, y));
+    Ok(sx == sy && (same_question(&a.ask, &a.options, &b.ask, &b.options) || same_item_and_labels(x, y, &sx, &sy)))
 }
 
 /// "distinct from D-12" (or "distinct from D-12/D-13") in a pop-up's text: the asker's word that it is another

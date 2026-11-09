@@ -369,15 +369,26 @@ fn guard_relay(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()>
 }
 
 /// `decide answer D-n --from D-m` (CER-306): the owner answered the same question as D-m; D-n takes that answer,
-/// marked as copied from its twin. Only when the two ask one thing (`reask::twins`), D-m holds an answer, and D-n
-/// has none yet: a twin's answer never overrides one D-n already has, and records no conflict.
-pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str) -> Result<Decision> {
+/// marked as copied from its twin. Only when the two are one question (`reask::twins`), D-m's answer is the owner's
+/// (or relayed with where they said it), the caller may answer D-n (`guard_relay`), and D-n has none yet: a twin's
+/// answer never overrides one D-n already has, and records no conflict.
+pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &How) -> Result<Decision> {
     let d = need_decision(&*tx, id)?;
     let t = need_decision(&*tx, twin)?;
     let ctx = &guard_gate(ctx, &d, "answer")?;
+    guard_relay(&*tx, ctx, &d, how)?;
     let (Some(answer), Some(source)) = (t.answer.clone(), t.answer_from.clone()) else {
         return Err(Error::refused(format!("{twin} has no answer to copy")));
     };
+    // Only the owner's word travels (review r1 S2): their own answer, or one relayed with where they said it.
+    let owners = t.answered_by.as_deref() == Some(ctx.cfg.me.id.as_str())
+        || (source.relayed && source.context.as_deref().is_some_and(|c| !c.trim().is_empty()));
+    if !owners {
+        return Err(Error::refused(format!(
+            "{twin}'s answer \"{answer}\" is not the owner's ({}); only the owner's answer is copied",
+            describe(&source)
+        )));
+    }
     if d.state != DecisionState::Open {
         return match &d.answer {
             Some(a) if same_answer_to(&d.options, a, &answer) => Ok(d),

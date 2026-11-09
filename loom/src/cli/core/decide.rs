@@ -239,7 +239,10 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         }
         DecideCmd::Wait { id, timeout } => one(wait(app, &id, parse_duration(&timeout)?)?),
         DecideCmd::Answer { id, answer, relayed, context, twin } => match (answer, twin) {
-            (None, Some(twin)) => one(app.write(Source::Cli, |tx, ctx| decide::answer_from_twin(tx, ctx, &id, &twin))?),
+            (None, Some(twin)) => {
+                let how = decide::How { relayed, context };
+                one(app.write(Source::Cli, |tx, ctx| decide::answer_from_twin(tx, ctx, &id, &twin, &how))?)
+            }
             (Some(answer), None) => {
                 let how = decide::How { relayed, context };
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_with(tx, ctx, &id, &answer, &how))??)
