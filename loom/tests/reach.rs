@@ -1,0 +1,97 @@
+//! CER-311: sessions loom can't reach show with the cause and the fix, and are told once.
+
+mod common;
+
+use common::*;
+use loom::domain::model::*;
+use loom::domain::ops::{self, reach};
+use loom::store::Store;
+
+fn poll(env: &mut Env, sid: &str) {
+    env.as_(&session(sid), |tx, ctx| ops::inbox::list(tx, ctx, sid));
+}
+
+fn unreachable(env: &mut Env) -> Vec<reach::Unreachable> {
+    let (now, cfg) = (env.now(), env.cfg.clone());
+    env.db.read(|r| reach::unreachable(r, &human().resolve(r, &cfg, now, Source::Cli)?)).unwrap()
+}
+
+fn causes(env: &mut Env) -> Vec<(String, String)> {
+    unreachable(env).into_iter().map(|u| (u.session_id, u.cause)).collect()
+}
+
+#[test]
+fn an_old_plugin_session_is_unreachable_and_told_once() {
+    let mut env = Env::new("reach-old-plugin");
+    env.start_session("old");
+    env.start_session("new");
+    poll(&mut env, "new");
+    assert!(causes(&mut env).is_empty(), "too new to tell");
+    for _ in 0..6 {
+        env.advance(1);
+        poll(&mut env, "new");
+        env.as_(&session("old"), |tx, ctx| {
+            tx.touch_session("old", ctx.now)?;
+            Ok(())
+        });
+    }
+    let shown = unreachable(&mut env);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].cause, "no_wake_module");
+    assert!(
+        shown[0].fix.contains("loom plugin update") && shown[0].fix.contains("claude --resume old"),
+        "{}",
+        shown[0].fix
+    );
+
+    let swept = env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    assert_eq!(swept.reported, vec!["old".to_string()]);
+    env.advance(1);
+    poll(&mut env, "new");
+    assert!(env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx)).reported.is_empty(), "told once");
+    let now = env.now();
+    let owner = env.db.read(|r| ops::msg::for_owner(r, now)).unwrap();
+    assert_eq!(owner.iter().filter(|m| m.text.contains("can't be reached")).count(), 1, "{owner:?}");
+    let home = {
+        let cfg = env.cfg.clone();
+        env.db.read(|r| ops::home::home(r, &human().resolve(r, &cfg, now, Source::Cli)?)).unwrap()
+    };
+    assert_eq!(home.reach.unreachable.len(), 1, "Home shows it");
+}
+
+#[test]
+fn a_session_stopped_on_a_usage_limit_shows_the_reset_and_that_loom_resumes_it() {
+    let mut env = Env::new("reach-usage");
+    let main = env.start_session("s1");
+    poll(&mut env, "s1");
+    let resets = env.now().plus(std::time::Duration::from_secs(3600));
+    env.as_(&session("s1"), |tx, ctx| ops::usage::sample(tx, ctx, "five_hour", 100.0, Some(resets)));
+    env.as_(&session("s1"), |tx, ctx| {
+        ops::run::error(tx, ctx, &main.id, "usage_limit", "You have hit your limit", None)
+    });
+    let shown = unreachable(&mut env);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].cause, "usage_limit");
+    assert_eq!(shown[0].resets_at, Some(resets));
+    assert!(shown[0].fix.starts_with("nothing: loom sends it a resume prompt"), "{}", shown[0].fix);
+    // Its module stopped too: the fix is a person typing `continue`.
+    env.advance(6);
+    let shown = unreachable(&mut env);
+    assert!(shown[0].fix.contains("type `continue`"), "{}", shown[0].fix);
+    // The resume prompt's turn revives the run: reachable again.
+    poll(&mut env, "s1");
+    env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
+    assert!(causes(&mut env).is_empty());
+}
+
+#[test]
+fn a_silent_session_shows_as_silent_and_nothing_is_told_while_no_module_beats() {
+    let mut env = Env::new("reach-silent");
+    env.start_session("s1");
+    poll(&mut env, "s1");
+    env.advance(6);
+    assert_eq!(causes(&mut env), vec![("s1".to_string(), "silent".to_string())]);
+    assert!(env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx)).reported.is_empty(), "the machine may be waking");
+    let s = env.db.read(|r| r.session("s1")).unwrap().unwrap();
+    assert!(s.ended_at.is_none());
+}

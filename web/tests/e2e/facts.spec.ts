@@ -70,3 +70,25 @@ test('a proposed PR link waits on the item page for the owner', async ({ page })
   await expect(box).toHaveCount(0);
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
+
+// CER-311: an unreachable session and one not answering show on Home and Now with the cause and the fix.
+test('unreachable and not-answering sessions show their cause and fix on Home and Now', async ({ page }) => {
+  const reach = {
+    unreachable: [
+      { session_id: 'sid-old', name: 'Sora', cause: 'no_wake_module', since: '2026-11-03T18:05:00.000Z', why: 'it runs a loom plugin without the wake module (an old plugin), so nothing can wake it', fix: '`loom plugin update`, then restart it: `/exit` and `claude --resume sid-old`' },
+    ],
+    not_answering: [
+      { session_id: 'sid-yuki', name: 'Yuki', request: 'M-40', from: 'Kaze', since: '2026-11-03T18:05:00.000Z', why: 'it was woken with the request again and hasn\'t replied' },
+    ],
+  };
+  await page.route('**/api/home', async (route) => route.fulfill({ json: { ...(await (await route.fetch()).json()), reach } }));
+  await page.route('**/api/now', async (route) => route.fulfill({ json: { ...(await (await route.fetch()).json()), reach } }));
+  for (const path of ['/', '/now']) {
+    await page.goto(path);
+    const box = page.locator('[data-reach]');
+    await expect(box.locator('[data-unreachable="no_wake_module"]')).toContainText("Sora can't be reached");
+    await expect(box.locator('[data-unreachable="no_wake_module"]')).toContainText('Fix: `loom plugin update`');
+    await expect(box.locator('[data-not-answering="M-40"]')).toContainText("Yuki isn't answering (since");
+  }
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});

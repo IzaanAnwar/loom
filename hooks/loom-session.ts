@@ -11,6 +11,11 @@ const BUSY_GRACE_MS = 60_000
 // A subagent asking its parent wakes it no more often than this; asks inside the gap go with the next wake.
 export const ASK_WAKE_GAP_MS = 5_000
 const USAGE_POLL_MS = 300_000
+// After a turn ends on an API error, a resume prompt goes out this long later, doubling per failed try up to the cap;
+// after a usage limit, once the limit's reset time has passed (plus the margin).
+export const RESUME_FIRST_MS = 60_000
+export const RESUME_MAX_MS = 30 * 60_000
+const RESET_MARGIN_MS = 60_000
 const KEPT_SENT = 500
 const KEPT_SESSIONS = 20
 const NO_LOOM = 127
@@ -27,6 +32,8 @@ export type InboxItem = {
   kind: string
   fromSession: string | null
   fromAgent: string | null
+  // A message or answer for one of this session's subagents that isn't running: only the parent can resume it.
+  stoppedAgent: string | null
 }
 export type RunRow = { id: string; kind: string; state: string; agentId: string | null }
 
@@ -51,6 +58,7 @@ export function parseInbox(json: string): InboxItem[] {
         kind: str(data.kind) || 'fyi',
         fromSession: str(data.from_session) || null,
         fromAgent: str(data.from_agent) || null,
+        stoppedAgent: str(row.stopped_agent) || null,
       }
     })
 }
@@ -72,20 +80,27 @@ export function wakeFor(items: InboxItem[], w: WakeState): InboxItem[] {
   const isAskGap = w.askWokeAt !== undefined && w.now - w.askWokeAt < ASK_WAKE_GAP_MS
   return items.filter(item => {
     if (!isMessage(item)) return true
-    if (item.forSubagent) return false
+    if (item.forSubagent) return item.stoppedAgent !== null && !w.isBusy
     if (item.fromAgent !== null && item.fromSession === w.sessionId) return item.kind === 'request' && !w.isBusy && !isAskGap
     if (!w.isBusy) return true
     return w.now - (w.firstSeen.get(item.seq) ?? w.now) >= BUSY_GRACE_MS
   })
 }
 
-// loom's own notes (a builder slot freed for this session's queued start), not the owner's actions.
-const isLoomNote = (item: InboxItem): boolean => item.type === 'capacity.freed'
+// loom's own notes (a builder slot freed for this session's queued start, a request still waiting for this
+// session's reply), not the owner's actions.
+const LOOM_NOTES = new Set(['capacity.freed', 'msg.chased'])
+const isLoomNote = (item: InboxItem): boolean => LOOM_NOTES.has(item.type)
+
+const resumeLine = (agentId: string, what: string): string =>
+  `- ${what} (agent ${agentId}): SendMessage to "${agentId}" with "continue where you stopped"`
 
 export function inboxPrompt(items: InboxItem[]): string {
-  const owner = items.filter(item => !isMessage(item) && !isLoomNote(item))
-  const notes = items.filter(isLoomNote)
-  const messages = items.length - owner.length - notes.length
+  const forStopped = items.filter(item => item.stoppedAgent !== null && item.stoppedAgent !== undefined)
+  const rest = items.filter(item => !forStopped.includes(item))
+  const owner = rest.filter(item => !isMessage(item) && !isLoomNote(item))
+  const notes = rest.filter(isLoomNote)
+  const messages = rest.filter(item => isMessage(item) && !item.forSubagent).length
   const lines: string[] = notes.map(item => `loom: ${item.text}`)
   if (owner.length > 0) {
     const answered = owner.some(item => item.decisionId !== null)
@@ -98,7 +113,40 @@ export function inboxPrompt(items: InboxItem[]): string {
   if (messages > 0) {
     lines.push(`${messages} loom message(s) arrived for this session; the prompt hook put them in this turn's context (\`loom room read\` shows them again).`)
   }
+  if (forStopped.length > 0) {
+    lines.push(
+      'For your subagents that aren\'t running (only you can resume them):',
+      ...forStopped.map(item => `- ${item.text}\n  ${resumeLine(item.stoppedAgent!, 'resume it').slice(2)}`),
+    )
+  }
   return lines.join('\n')
+}
+
+export type StoppedAgent = { agentId: string; what: string }
+export type Resume = { cause: 'usage' | 'api'; agents: StoppedAgent[] }
+
+// The prompt that restarts a session whose turn (or subagents) ended on an API or usage error.
+export function resumePrompt(r: Resume): string {
+  const lines = [
+    r.cause === 'usage'
+      ? 'loom: usage is back, continue where you stopped.'
+      : 'loom: your last turn ended on an API error; it may have passed, so continue where you stopped.',
+  ]
+  if (r.agents.length > 0) {
+    lines.push('These subagents stopped on an error; resume each with SendMessage:', ...r.agents.map(a => resumeLine(a.agentId, a.what)))
+  }
+  return lines.join('\n')
+}
+
+export const resumeDelay = (tries: number): number => Math.min(RESUME_FIRST_MS * 2 ** tries, RESUME_MAX_MS)
+
+// The latest reset among windows used up now: a resume prompt before it would hit the same limit.
+export function limitedUntil(limits: readonly SessionRateLimit[], now: number): number | undefined {
+  const resets = limits
+    .filter(limit => limit.percentUsed >= 100 && limit.resetsAt !== undefined)
+    .map(limit => Date.parse(limit.resetsAt!))
+    .filter(t => Number.isFinite(t) && t > now)
+  return resets.length > 0 ? Math.max(...resets) : undefined
 }
 
 // `loom run list --json`.
@@ -127,12 +175,12 @@ export const usageArgs = (runId: string, u: TurnUsage): string[] => [
   ...(u.model ? ['--model', u.model] : []),
 ]
 
-const sevenDay = (limits: readonly SessionRateLimit[]): SessionRateLimit | undefined =>
-  limits.find(limit => limit.kind === 'seven_day')
+const SAMPLED = new Set(['five_hour', 'seven_day'])
 
 type Loom = (args: readonly string[]) => Promise<ProcessRunResult>
 type Engine = {
   bindRun: (agentId: string, workId: string, parentAgentId: string | undefined) => Promise<void>
+  turnEnded: (agentId: string | undefined, isError: boolean) => Promise<void>
   addUsage: (agentId: string | undefined, usage: TurnUsage) => Promise<void>
   after: (fn: () => Promise<unknown>) => void
 }
@@ -144,6 +192,11 @@ export const register: Register = on => {
   let isTurnRunning = false
   let askWokeAt: number | undefined
   const firstSeen = new Map<number, number>()
+  // The main loop's last turn ended on an error: when the next resume prompt may go, and how many went already.
+  let stopped: { tries: number; nextAt: number; wasLimited: boolean } | undefined
+  // Subagents whose last turn ended on an error, until a turn of theirs starts again; `told` once a prompt named them.
+  const stoppedAgents = new Map<string, { what: string; at: number; told: boolean }>()
+  const spawned = new Map<string, string>()
 
   on('session.start', async ($, e, next) => {
     const soft = async <T,>(work: () => Promise<T>): Promise<T | undefined> => {
@@ -164,6 +217,8 @@ export const register: Register = on => {
       sessionId = id
       firstSeen.clear()
       askWokeAt = undefined
+      stopped = undefined
+      stoppedAgents.clear()
     }
     let hasLoom = true
     // LOOM_SESSION attributes the session's own calls to its main agent.
@@ -226,9 +281,35 @@ export const register: Register = on => {
 
     const sampleUsage = async () => {
       if (!hasLoom) return
-      const week = sevenDay((await $.session.usage()).rateLimits)
-      if (week === undefined) return
-      await loom(['usage', 'sample', '--window', 'seven_day', '--pct', String(week.percentUsed), ...(week.resetsAt ? ['--resets-at', week.resetsAt] : [])])
+      for (const limit of (await $.session.usage()).rateLimits.filter(l => SAMPLED.has(l.kind))) {
+        await loom(['usage', 'sample', '--window', limit.kind, '--pct', String(limit.percentUsed), ...(limit.resetsAt ? ['--resets-at', limit.resetsAt] : [])])
+      }
+    }
+
+    // A turn that ended on an API or usage error leaves the session idle with nobody to prompt it: once the limit
+    // has reset, or after the backoff, a resume prompt goes in, naming the subagents that stopped the same way.
+    const resume = async () => {
+      if (isTurnRunning) return
+      const now = await $.clock.now()
+      const due = stopped !== undefined
+        ? now >= stopped.nextAt
+        : [...stoppedAgents.values()].some(a => !a.told && now >= a.at + RESUME_FIRST_MS)
+      if (!due) return
+      const limits = (await soft(() => $.session.usage()))?.rateLimits ?? []
+      const until = limitedUntil(limits, now)
+      if (until !== undefined) {
+        if (stopped !== undefined) Object.assign(stopped, { nextAt: until + RESET_MARGIN_MS, wasLimited: true })
+        return
+      }
+      const wasLimited = stopped?.wasLimited === true || limits.some(limit => limit.percentUsed >= 100)
+      const agents = [...stoppedAgents.entries()].map(([agentId, a]) => ({ agentId, what: a.what }))
+      const entered = await soft(() => $.prompt.submit({ text: resumePrompt({ cause: wasLimited ? 'usage' : 'api', agents }) }))
+      if (entered === undefined || entered.drop !== undefined) return
+      for (const a of stoppedAgents.values()) a.told = true
+      if (stopped !== undefined) {
+        stopped.tries += 1
+        stopped.nextAt = now + resumeDelay(stopped.tries)
+      }
     }
 
     engine = {
@@ -236,6 +317,15 @@ export const register: Register = on => {
         if (!hasLoom) return
         const parent = parentAgentId === undefined ? undefined : runFor(await sessionRuns(), parentAgentId)
         await loom(['run', 'bind', agentId, '--work', workId, ...(parent ? ['--parent', parent] : [])])
+      },
+      turnEnded: async (agentId, isError) => {
+        const now = await $.clock.now()
+        if (agentId === undefined) {
+          stopped = isError ? { tries: stopped?.tries ?? 0, nextAt: now + resumeDelay(stopped?.tries ?? 0), wasLimited: stopped?.wasLimited ?? false } : undefined
+          return
+        }
+        if (isError) stoppedAgents.set(agentId, { what: spawned.get(agentId) ?? 'subagent', at: now, told: false })
+        else stoppedAgents.delete(agentId)
       },
       addUsage: async (agentId, usage) => {
         if (!hasLoom) return
@@ -249,6 +339,7 @@ export const register: Register = on => {
     timers = [
       $.clock.every(INBOX_POLL_MS, () => void soft(syncInbox)),
       $.clock.every(USAGE_POLL_MS, () => void soft(sampleUsage)),
+      $.clock.every(INBOX_POLL_MS, () => void soft(resume)),
     ]
     $.clock.after(0, () => void soft(sampleUsage))
     return next(e)
@@ -258,6 +349,7 @@ export const register: Register = on => {
     const started = await next(e)
     const workId = workRef(e.prompt)
     const agentId = started.agentId
+    if (agentId) spawned.set(agentId, e.description ? `${e.subagentType ?? 'subagent'} "${e.description}"` : 'subagent')
     const eng = engine
     if (workId && agentId && eng) eng.after(() => eng.bindRun(agentId, workId, e.parentAgentId))
     return started
@@ -265,6 +357,7 @@ export const register: Register = on => {
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) isTurnRunning = true
+    else stoppedAgents.delete(e.agentId)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -273,6 +366,7 @@ export const register: Register = on => {
     const done = await next(e)
     const eng = engine
     const usage = e.usage
+    if (eng && !e.isAborted) await eng.turnEnded(e.agentId, e.reason === 'error')
     if (usage && eng) eng.after(() => eng.addUsage(e.agentId, usage))
     return done
   }).catch(($, e, next) => next(e))

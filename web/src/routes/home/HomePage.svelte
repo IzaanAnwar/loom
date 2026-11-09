@@ -13,6 +13,7 @@
   import SessionCards from './SessionCards.svelte';
   import NowCard from '../now/NowCard.svelte';
   import AgentLine from './AgentLine.svelte';
+  import Reach from '../shared/Reach.svelte';
   import { link } from '../../lib/router.svelte';
 
   // Mark's manager Home, top to bottom: what needs you, what is on fire, who is working on what, then the week.
@@ -72,6 +73,7 @@
           {/if}
         {/if}
       </section>
+      <Reach reach={live.home.reach} />
       {#if live.home.live.attention.length}
         <section class="block attention" aria-labelledby="stopped-h">
           <header><h2 id="stopped-h">Stopped agents</h2><span class="count">{live.home.live.attention.length}</span></header>

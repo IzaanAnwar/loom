@@ -131,6 +131,11 @@ pub mod ty {
     pub const SESSION_WOKE: &str = "session.woke";
     /// An unanswered request escalated (subject: its M-n; data: to whom).
     pub const MSG_ESCALATED: &str = "msg.escalated";
+    /// A request still unanswered past its reply-by, sent again once to a recipient session's inbox (subject: its
+    /// M-n), which wakes it (CER-311).
+    pub const MSG_CHASED: &str = "msg.chased";
+    /// A session loom can't reach, told once to the supervisor and the owner (subject: the session; data: cause).
+    pub const SESSION_UNREACHABLE: &str = "session.unreachable";
     pub const CLAIM_SET: &str = "claim.set";
     pub const CLAIM_RELEASED: &str = "claim.released";
     pub const HOLD_SET: &str = "hold.set";

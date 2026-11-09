@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { inboxPrompt, parseInbox, runFor, workRef } from '../hooks/loom-session'
+import { inboxPrompt, limitedUntil, parseInbox, resumeDelay, runFor, workRef } from '../hooks/loom-session'
 
 const NOW = Date.parse('2026-11-03T12:00:00Z')
 // loom/fixtures/cli/inbox.json
@@ -19,7 +19,10 @@ function world(on: On, opts: { hasLoom?: boolean } = {}) {
   const loom: string[][] = []
   const submitted: string[] = []
   const store: Record<string, unknown> = {}
-  const state = { inbox: [...INBOX], ackWorks: true, drops: 0, slowMs: 0, sid: 'sid-1', inboxSession: undefined as string | undefined }
+  const state = {
+    inbox: [...INBOX], ackWorks: true, drops: 0, slowMs: 0, sid: 'sid-1', inboxSession: undefined as string | undefined,
+    limits: [{ kind: 'seven_day', percentUsed: 72.5, resetsAt: '2026-11-07T09:00:00Z' }] as { kind: string; percentUsed: number; resetsAt?: string }[],
+  }
   const clock = mock.clock(on, { now: NOW })
   const out = (stdout: string, exitCode = 0) => ({
     value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
@@ -27,7 +30,7 @@ function world(on: On, opts: { hasLoom?: boolean } = {}) {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: '/repo' }))
   on('session.id', () => ({ value: state.sid }))
-  on('session.usage', () => ({ value: { startedAt: NOW, rateLimits: [{ kind: 'seven_day', percentUsed: 72.5, resetsAt: '2026-11-07T09:00:00Z' }] } as never }))
+  on('session.usage', () => ({ value: { startedAt: NOW, rateLimits: state.limits } as never }))
   on('ui.log', () => ({ value: undefined }))
   const surfaces: string[] = []
   on('command.register', (_, e) => {
@@ -283,4 +286,96 @@ test('after a /resume or /clear inside the process it polls the session it moved
   expect(w.submitted[0]).toContain(ARRIVED)
   expect(w.loom).toContainEqual(['--json', 'inbox', '--session', 'sid-2'])
   expect(w.loom).toContainEqual(['inbox', 'ack', '501', '507', '--session', 'sid-2'])
+})
+
+const API_RESUME = 'loom: your last turn ended on an API error; it may have passed, so continue where you stopped.'
+const idle = (w: ReturnType<typeof world>) => {
+  w.state.inbox = []
+}
+
+test('helpers: the resume backoff and the limit reset', () => {
+  expect([0, 1, 2, 10].map(resumeDelay)).toEqual([60_000, 120_000, 240_000, 1_800_000])
+  const limits = [
+    { kind: 'five_hour', percentUsed: 100, resetsAt: '2026-11-03T14:00:00Z' },
+    { kind: 'seven_day', percentUsed: 80, resetsAt: '2026-11-07T09:00:00Z' },
+  ]
+  expect(limitedUntil(limits, NOW)).toBe(Date.parse('2026-11-03T14:00:00Z'))
+  expect(limitedUntil(limits, Date.parse('2026-11-03T15:00:00Z'))).toBeUndefined()
+  expect(limitedUntil([{ kind: 'five_hour', percentUsed: 99 }], NOW)).toBeUndefined()
+})
+
+test('a turn that ended on an API error is resumed after the backoff, doubling while it keeps failing', async ($, on) => {
+  const w = world(on)
+  idle(w)
+  await start($)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 5, isAborted: false, turnId: 't1', reason: 'error' })
+  await w.clock.advance(45_000)
+  expect(w.submitted).toEqual([])
+  await w.clock.advance(18_000)
+  expect(w.submitted).toEqual([API_RESUME])
+  await $.turn.start({ text: API_RESUME, turnId: 't2' })
+  await $.turn.complete({ answer: '', durationMs: 5, isAborted: false, turnId: 't2', reason: 'error' })
+  await w.clock.advance(90_000)
+  expect(w.submitted.length).toBe(1)
+  await w.clock.advance(33_000)
+  expect(w.submitted.length).toBe(2)
+  await $.turn.start({ text: API_RESUME, turnId: 't3' })
+  await $.turn.complete({ answer: 'back at it', durationMs: 5, isAborted: false, turnId: 't3', reason: 'answer' })
+  await w.clock.advance(3_600_000)
+  expect(w.submitted.length).toBe(2)
+})
+
+test('after a usage limit the resume waits for the reset time', async ($, on) => {
+  const w = world(on)
+  idle(w)
+  w.state.limits = [{ kind: 'five_hour', percentUsed: 100, resetsAt: '2026-11-03T13:00:00Z' }]
+  await start($)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 5, isAborted: false, turnId: 't1', reason: 'error' })
+  await w.clock.advance(55 * 60_000)
+  expect(w.submitted).toEqual([])
+  w.state.limits = [{ kind: 'five_hour', percentUsed: 3, resetsAt: '2026-11-03T18:00:00Z' }]
+  await w.clock.advance(7 * 60_000)
+  expect(w.submitted).toEqual(['loom: usage is back, continue where you stopped.'])
+  expect(w.loom).toContainEqual(['usage', 'sample', '--window', 'five_hour', '--pct', '100', '--resets-at', '2026-11-03T13:00:00Z'])
+})
+
+test('the resume prompt names subagents that stopped on an error, with the SendMessage to send, once', async ($, on) => {
+  const w = world(on)
+  idle(w)
+  await start($)
+  await $.agent.spawn({
+    tool_use_id: 'toolu_1', prompt: 'Build.\nWork: CER-131\n', description: 'Build the hooks', subagentType: 'general-purpose',
+    provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true, fork: false,
+  } as never)
+  await $.turn.complete({ answer: '', durationMs: 5, isAborted: false, turnId: 's1', agentId: 'ag-1', reason: 'error' })
+  await w.clock.advance(30_000)
+  expect(w.submitted).toEqual([])
+  await w.clock.advance(33_000)
+  expect(w.submitted.length).toBe(1)
+  expect(w.submitted[0]).toContain('SendMessage to "ag-1" with "continue where you stopped"')
+  expect(w.submitted[0]).toContain('general-purpose "Build the hooks"')
+  await w.clock.advance(600_000)
+  expect(w.submitted.length).toBe(1)
+})
+
+const forStopped = { seq: 801, ts: '2026-11-03T11:50:00.000Z', type: 'msg.received', actor_id: 'loom', work_id: null, decision_id: null, stopped_agent: 'ag-4', text: 'M-800 from loom: D-9 is answered: Clean it', data: { to_agent: 'ag-4' } }
+
+test('mail for a subagent that is not running wakes its idle parent with the SendMessage', async ($, on) => {
+  const w = world(on)
+  w.state.inbox = [forStopped as never]
+  await start($)
+  await w.clock.advance(1_500)
+  expect(w.submitted.length).toBe(1)
+  expect(w.submitted[0]).toContain('SendMessage to "ag-4"')
+})
+
+test('a request still waiting for this session is chased with a loom note that wakes it, busy or idle', async ($, on) => {
+  const w = world(on)
+  w.state.inbox = [{ seq: 811, ts: '2026-11-03T11:55:00.000Z', type: 'msg.chased', actor_id: 'loom', work_id: null, decision_id: null, text: 'M-600 from "acme-a0" has waited 10m for your reply', data: {} } as never]
+  await start($)
+  await w.clock.advance(1_500)
+  expect(w.submitted).toEqual(['loom: M-600 from "acme-a0" has waited 10m for your reply'])
+  expect(w.loom).toContainEqual(['inbox', 'ack', '811', '--session', 'sid-1'])
 })

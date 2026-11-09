@@ -7,9 +7,11 @@ use crate::store::{EventQuery, Tx};
 
 use super::Ctx;
 
-/// Undelivered owner actions for the session, oldest first; also a liveness touch for the session.
+/// Undelivered owner actions for the session, oldest first; also a liveness touch for the session, and the wake
+/// module's heartbeat (the hooks module polls this every few seconds; `ops::reach`).
 pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxItem>> {
     tx.touch_session(session_id, ctx.now)?;
+    super::reach::heartbeat(tx, session_id, ctx.now)?;
     let events = tx.events(&EventQuery { inbox_for: Some(session_id.to_string()), ..Default::default() })?;
     let mut out = Vec::new();
     let mut stale = Vec::new();
@@ -18,10 +20,12 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
             stale.push(e.seq);
             continue;
         }
-        let what = match &e.decision_id {
-            Some(d) => tx.decision(d)?.map(|d| d.what).unwrap_or_default(),
-            None => String::new(),
+        let decision = match &e.decision_id {
+            Some(d) => tx.decision(d)?,
+            None => None,
         };
+        let what = decision.as_ref().map(|d| d.what.clone()).unwrap_or_default();
+        let stopped_agent = stopped_agent(&*tx, &e, decision.as_ref())?;
         out.push(InboxItem {
             seq: e.seq,
             ts: e.ts,
@@ -31,12 +35,27 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
             work_id: e.work_id,
             decision_id: e.decision_id,
             data: e.data,
+            stopped_agent,
         });
     }
     if !stale.is_empty() {
         tx.set_delivered(&stale, session_id, ctx.now)?;
     }
     Ok(out)
+}
+
+/// The subagent an item is for (a message or chase to it, or the answer to its question), when it isn't running.
+fn stopped_agent(r: &dyn crate::store::Reader, e: &Event, decision: Option<&Decision>) -> Result<Option<String>> {
+    let agent = match e.data.get("to_agent").and_then(Value::as_str) {
+        Some(a) => Some(a.to_string()),
+        None => match decision.and_then(|d| d.run_id.as_deref()) {
+            Some(run) => r.run(run)?.filter(|run| run.kind != RunKind::Session).and_then(|run| run.agent_id),
+            None => None,
+        },
+    };
+    let Some(agent) = agent else { return Ok(None) };
+    let live = r.run_by_agent(&agent)?.is_some_and(|run| run.exec_state.is_live());
+    Ok((!live).then_some(agent))
 }
 
 fn text(e: &Event, what: &str) -> String {
@@ -79,6 +98,7 @@ fn text(e: &Event, what: &str) -> String {
         ty::WORK_PLANNED => format!("{who} planned {work} for {} (was {})", s("to"), s("from")),
         ty::WORK_HANDOFF => format!("{who} edited the handoff on {work}: `loom work handoff {work}`"),
         ty::MSG_RECEIVED => super::msg::line(&super::msg::incoming(e)),
+        ty::MSG_CHASED => s("text"),
         other => format!("{other} by {who}"),
     }
 }

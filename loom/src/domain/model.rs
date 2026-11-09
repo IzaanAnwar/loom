@@ -1369,6 +1369,10 @@ pub struct InboxItem {
     /// One line the hooks module puts in the prompt it submits.
     pub text: String,
     pub data: Value,
+    /// The agent id of this session's subagent the item is for when that subagent isn't running: only its parent
+    /// can resume it (SendMessage), so the item wakes the parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_agent: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
