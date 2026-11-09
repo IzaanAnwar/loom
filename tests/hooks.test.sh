@@ -178,6 +178,10 @@ wait "$asker"
 chk "the subagent's --wait returns the reply" "$(jq -r '.reply.reply_to + " " + .reply.text' "$t/ask.out")" "$asked the full proposal"
 db "delete from meta where key like 'call.%'"
 
+# Final review F4: the always-on policy teaches the ask agents can run: all four parts, not three positionals alone.
+policy_ask="$(grep -o 'loom decide ask "[^`]*`, with `--option "<label>" --does' "$r/hooks/core-policy.md" || true)"
+has "the policy's decide ask carries --situation" '--situation "<the situation now>"' "$policy_ask"
+has "and a --does per option" '--does' "$policy_ask"
 # Decisions in context and the Stop check
 LOOM_ACTOR=service:gh "$LOOM_BIN" decide ask "Merge gate: w#12 changes billing paths" "Approve" \
   "merge (https://github.com/acme/w/pull/12)" --kind approval --gate merge >/dev/null
