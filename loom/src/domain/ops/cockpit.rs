@@ -1,6 +1,7 @@
 //! The owner cockpit (v3): every question an agent puts to the owner through Claude Code's AskUserQuestion is a
-//! loom decision, the same question from several sessions is one decision with many waiters, and the answer
-//! reaches every waiter whether it was given in the pop-up or on the board's Now page.
+//! loom decision. One need is one decision (CER-306): a question repeating an open or recently answered one is not
+//! asked again (`reask`), and the answer reaches every session that asked, joined or waits on it, whether it was
+//! given in the pop-up or on the board's Now page.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -13,6 +14,7 @@ use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
 
+use super::reask::{self, Match, NewAsk};
 use super::{Ctx, emit, need_decision, settings};
 
 /// One question of an AskUserQuestion call, as Claude Code sends it.
@@ -65,6 +67,10 @@ impl Question {
         let digest = Sha256::digest(format!("{}\n{}", norm(&self.question), labels.join("|")).as_bytes());
         digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
     }
+
+    fn labels(&self) -> Vec<String> {
+        self.options.iter().map(|(l, _)| l.clone()).collect()
+    }
 }
 
 /// What loom did with one question.
@@ -73,22 +79,29 @@ impl Question {
 pub enum Asked {
     /// A new decision.
     Opened { decision: String },
-    /// Another session asked the same question first; this session waits on its decision too.
+    /// This session's own open decision, shown again in the pop-up (it asked it with `decide ask`, or before).
     Joined { decision: String },
-    /// Already answered (by the owner, a rule, or for a session that asked first): the pop-up isn't needed.
+    /// Already answered by the owner or a rule, to the same question: the pop-up isn't needed.
     Answered { decision: String, answer: String, by: String },
+    /// Not asked: it repeats another session's open decision, a gate, or one answered recently. Nothing was
+    /// created; `reason` names the decision and the next step. When one question of a call is refused, only the
+    /// refusals are returned.
+    Refused { decision: String, reason: String },
 }
 
 impl Asked {
     pub fn decision(&self) -> &str {
         match self {
-            Asked::Opened { decision } | Asked::Joined { decision } | Asked::Answered { decision, .. } => decision,
+            Asked::Opened { decision }
+            | Asked::Joined { decision }
+            | Asked::Answered { decision, .. }
+            | Asked::Refused { decision, .. } => decision,
         }
     }
 }
 
 /// The item the session's live main run (or the given run) is on.
-fn session_work(r: &dyn Reader, ctx: &Ctx) -> Result<Option<String>> {
+pub fn session_work(r: &dyn Reader, ctx: &Ctx) -> Result<Option<String>> {
     if let Some(w) = ctx.run_id.as_deref().map(|id| r.run(id)).transpose()?.flatten().and_then(|r| r.work_id) {
         return Ok(Some(w));
     }
@@ -97,8 +110,14 @@ fn session_work(r: &dyn Reader, ctx: &Ctx) -> Result<Option<String>> {
     Ok(runs.iter().rev().find_map(|r| r.work_id.clone()))
 }
 
-/// The asks (opened or joined) of the last `since`, newest first: (decision, session, tool use, key, opened).
-type AskRow = (String, Option<String>, Option<String>, String, bool);
+/// The pop-up asks (opened or joined) of the last day, newest first.
+struct AskRow {
+    decision: String,
+    session: Option<String>,
+    tool_use: Option<String>,
+    question: Option<String>,
+    opened: bool,
+}
 
 fn recent_asks(r: &dyn Reader, since: Ts) -> Result<Vec<AskRow>> {
     let q = EventQuery {
@@ -110,262 +129,186 @@ fn recent_asks(r: &dyn Reader, since: Ts) -> Result<Vec<AskRow>> {
     };
     Ok(r.events(&q)?
         .into_iter()
+        .filter(|e| e.data.get("ask_key").is_some())
         .filter_map(|e| {
-            let key = e.data.get("ask_key").and_then(Value::as_str)?.to_string();
-            let tool = e.data.get("tool_use_id").and_then(Value::as_str).map(str::to_string);
-            let opened = e.kind == ty::DECISION_ASKED;
-            Some((e.decision_id?, e.session_id, tool, key, opened))
+            Some(AskRow {
+                decision: e.decision_id.clone()?,
+                session: e.session_id.clone(),
+                tool_use: e.data.get("tool_use_id").and_then(Value::as_str).map(str::to_string),
+                question: e.data.get("question").and_then(Value::as_str).map(str::to_string),
+                opened: e.kind == ty::DECISION_ASKED,
+            })
         })
         .collect())
 }
 
-/// Records each question of one AskUserQuestion call (PreToolUse). A rule that answers it, or an earlier answer
-/// to the same question inside the merge window, answers it without the pop-up.
+/// Whether `session` asked `d` or joined it: its own question, which it may show the owner again.
+pub fn asked_or_joined(r: &dyn Reader, d: &Decision, session: Option<&str>) -> Result<bool> {
+    let Some(s) = session else { return Ok(false) };
+    if d.asked_by_session.as_deref() == Some(s) {
+        return Ok(true);
+    }
+    let joined = r.events(&EventQuery {
+        kinds: vec![ty::DECISION_JOINED.into()],
+        decision_id: Some(d.id.clone()),
+        session_id: Some(s.to_string()),
+        limit: Some(1),
+        ..Default::default()
+    })?;
+    Ok(!joined.is_empty())
+}
+
+/// What a matched ask does: take the owner's answer, show the session's own open question again, or be refused.
+pub enum Verdict {
+    Reuse(String),
+    Join,
+    Refuse(String),
+}
+
+pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool) -> Result<Verdict> {
+    let d = &m.decision;
+    if m.reuses_answer() {
+        return Ok(Verdict::Reuse(reask::owner_answer(d).unwrap_or_default()));
+    }
+    let own = asked_or_joined(r, d, ctx.session_id.as_deref())?;
+    if d.state == DecisionState::Open && own && d.gate_for.is_none() {
+        return Ok(Verdict::Join);
+    }
+    let handle = reask::handle_of(r, d.asked_by_session.as_deref())?;
+    Ok(Verdict::Refuse(reask::refusal(m, handle.as_deref(), ctx.now, pop_up)))
+}
+
+/// The session waits on `d`'s answer (its ask was refused as a copy): the answer reaches it as a message.
+pub fn wait_on(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
+    let Some(s) = ctx.session_id.clone() else { return Ok(()) };
+    let ev = ctx.event(ty::DECISION_WAITING).decision(&d.id).work(d.work_id.as_deref());
+    emit(tx, ctx, ev.dedupe(format!("waiting:{}:{s}", d.id)))?;
+    Ok(())
+}
+
+/// Records each question of one AskUserQuestion call (PreToolUse). A question repeating another session's open
+/// decision, a gate, or one answered recently is refused (and nothing of the call is recorded); the same question
+/// the owner answered takes that answer; this session's own open question is shown again; an owner rule answers what
+/// it covers; anything else is a new decision.
 pub fn ask(tx: &mut dyn Tx, ctx: &Ctx, questions: &[Question], tool_use_id: Option<&str>) -> Result<Vec<Asked>> {
-    let window = settings::duration(&*tx, ctx.cfg, "cockpit.merge_window")?;
-    let recent = recent_asks(&*tx, ctx.now.minus(window))?;
     let work = session_work(&*tx, ctx)?;
     let handle = match super::msg::me(&*tx, ctx)? {
         Some(m) => super::msg::handle(&*tx, &m)?,
         None => "a session".into(),
     };
-    let mut out = Vec::new();
+    let mut found = Vec::new();
     for q in questions {
-        let key = q.key();
-        // Only the same question reuses an answer; a reworded one only joins a decision still open (reworded()).
-        let same = match recent.iter().find(|(_, _, _, k, _)| *k == key).map(|(d, ..)| d.clone()) {
-            Some(d) => Some(d),
-            None => reworded(&*tx, ctx, q, &recent)?,
+        let text = format!("{}\n{}", q.header.as_deref().unwrap_or(""), q.question);
+        let new = NewAsk {
+            question: q.question.clone(),
+            text,
+            options: q.labels(),
+            work: work.clone(),
+            distinct_from: reask::distinct_from_text(&q.question),
         };
-        if let Some(d) = same.map(|d| need_decision(&*tx, &d)).transpose()? {
-            match (d.state, owner_answer(&d)) {
-                (DecisionState::Answered | DecisionState::Done, Some(a)) => {
-                    let by = d.answer_from.as_ref().map(super::decide::describe).unwrap_or_default();
-                    join(tx, ctx, &d, tool_use_id, &key)?;
-                    out.push(Asked::Answered { decision: d.id, answer: a, by });
-                    continue;
-                }
-                (DecisionState::Open, _) => {
-                    let mine = recent.iter().any(|(id, s, ..)| *id == d.id && *s == ctx.session_id);
-                    if !mine || tool_use_id.is_some() {
-                        join(tx, ctx, &d, tool_use_id, &key)?;
-                    }
-                    out.push(Asked::Joined { decision: d.id });
-                    continue;
-                }
-                _ => {}
-            }
+        let m = reask::find(&*tx, ctx, &new)?;
+        let v = match &m {
+            Some(m) => Some(verdict(&*tx, ctx, m, true)?),
+            None => None,
+        };
+        found.push((q, new.distinct_from, m, v));
+    }
+    let refused: Vec<(Decision, String)> = found
+        .iter()
+        .filter_map(|(_, _, m, v)| match (m, v) {
+            (Some(m), Some(Verdict::Refuse(why))) => Some((m.decision.clone(), why.clone())),
+            _ => None,
+        })
+        .collect();
+    if !refused.is_empty() {
+        for (d, _) in &refused {
+            wait_on(tx, ctx, d)?;
         }
+        return Ok(refused.into_iter().map(|(d, reason)| Asked::Refused { decision: d.id, reason }).collect());
+    }
+    let mut out = Vec::new();
+    for (q, distinct, m, v) in found {
+        let key = q.key();
+        match (m, v) {
+            (Some(m), Some(Verdict::Reuse(answer))) => {
+                let by = m.decision.answer_from.as_ref().map(super::decide::describe).unwrap_or_default();
+                join(tx, ctx, &m.decision, tool_use_id, &key, &q.question)?;
+                out.push(Asked::Answered { decision: m.decision.id, answer, by });
+                continue;
+            }
+            (Some(m), Some(Verdict::Join)) => {
+                join(tx, ctx, &m.decision, tool_use_id, &key, &q.question)?;
+                out.push(Asked::Joined { decision: m.decision.id });
+                continue;
+            }
+            _ => {}
+        }
+        let d = open(tx, ctx, q, &key, tool_use_id, work.as_deref(), &handle)?;
+        super::decide::record_distinct(tx, ctx, &d, &distinct)?;
         if let Some((rule, answer)) = super::rule::answering(&*tx, ctx, q, work.as_deref())? {
-            let d = open(tx, ctx, q, &key, tool_use_id, work.as_deref(), &handle)?;
             let d = super::rule::answer_by(tx, ctx, &d, &rule, &answer)?;
             out.push(Asked::Answered { decision: d.id, answer, by: format!("rule {}", rule.id) });
             continue;
         }
-        let d = open(tx, ctx, q, &key, tool_use_id, work.as_deref(), &handle)?;
         out.push(Asked::Opened { decision: d.id });
     }
     Ok(out)
 }
 
-const SIMILAR_KEY: &str = "cockpit.similar_pct";
-const STOP: &[&str] = &[
-    "the", "and", "for", "this", "that", "with", "from", "are", "was", "will", "you", "your", "not", "does", "can",
-    "its", "our", "all", "any", "has", "have", "but", "now", "who", "how", "what", "when", "which", "then", "than",
-];
-
-/// The words of an ask, ids (`CER-12`), amounts and short words kept.
-fn words(t: &str) -> std::collections::BTreeSet<String> {
-    t.to_lowercase()
-        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '$' | '.' | '-' | '#')))
-        .map(|w| w.trim_matches(|c| c == '.' || c == '-'))
-        .filter(|w| !w.is_empty() && !STOP.contains(w))
-        .map(str::to_string)
-        .collect()
-}
-
-/// What tells two asks apart, by kind: item ids (a `CER-1/2/3` list is three), PRs (`app#526`), versions
-/// (`v1.2.3`), environment words (`cockpit.distinct_words`), and plain numbers and amounts (`$5`).
-fn identity(prefix: &str, distinct: &[String], t: &str) -> [std::collections::BTreeSet<String>; 5] {
-    let mut out: [std::collections::BTreeSet<String>; 5] = Default::default();
-    let item = format!("{}-", prefix.to_lowercase());
-    let lower = t.to_lowercase();
-    for raw in lower.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | '?' | ':' | ';' | '!' | '"')) {
-        let w = raw.trim_matches(|c: char| c == '.' || c == '\'' || c == '`');
-        if let Some(list) = w.strip_prefix(&item) {
-            out[0].extend(
-                list.split('/')
-                    .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-                    .map(|n| format!("{item}{n}")),
-            );
-        } else if w
-            .split_once('#')
-            .is_some_and(|(r, n)| !r.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-        {
-            out[1].insert(w.to_string());
-        } else if w
-            .strip_prefix('v')
-            .is_some_and(|v| v.contains('.') && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
-        {
-            out[2].insert(w.to_string());
-        }
-    }
-    for w in lower.split(|c: char| !c.is_alphanumeric()) {
-        if distinct.iter().any(|d| d == w) {
-            out[3].insert(w.to_string());
-        }
-    }
-    for w in lower.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '#' | '$') || c.is_alphabetic())) {
-        let w = w.trim_matches('.');
-        let n = w.strip_prefix('$').unwrap_or(w);
-        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '.') && n.chars().any(|c| c.is_ascii_digit()) {
-            out[4].insert(w.to_string());
-        }
-    }
-    out
-}
-
-fn labels(options: &[String]) -> Vec<String> {
-    let mut l: Vec<String> = options
-        .iter()
-        .map(|o| {
-            o.to_lowercase()
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect();
-    l.sort();
-    l
-}
-
-/// How alike two asks with the same options are: the share of words they have in common, plus 20 points when they
-/// name the same item. 100 when one names the other's id.
-/// Two asks naming different items, PRs, versions or environments (or only different numbers) are two questions: 0.
-pub fn likeness(
-    prefix: &str,
-    distinct: &[String],
-    a: &str,
-    a_work: Option<&str>,
-    b: &str,
-    b_id: &str,
-    b_work: Option<&str>,
-) -> u64 {
-    let item = format!("{prefix}-");
-    let named = |t: &str, w: Option<&str>| {
-        let mut ids: std::collections::BTreeSet<String> = t
-            .split(|c: char| !(c.is_alphanumeric() || c == '-'))
-            .filter(|x| x.starts_with(&item))
-            .map(str::to_string)
-            .collect();
-        ids.extend(w.map(str::to_string));
-        ids
-    };
-    if a.split(|c: char| !(c.is_alphanumeric() || c == '-')).any(|w| w == b_id) {
-        return 100;
-    }
-    let (mut ia, mut ib) = (identity(prefix, distinct, a), identity(prefix, distinct, b));
-    // A session's item counts as named: "Approve the merge?" from the session on CER-12 is about CER-12.
-    ia[0].extend(a_work.map(str::to_lowercase));
-    ib[0].extend(b_work.map(str::to_lowercase));
-    for (k, (x, y)) in ia.iter().zip(&ib).enumerate() {
-        // Ids, PRs, versions and environments differ even when one side names none; numbers only when both have some.
-        let differ = if k == 4 { !x.is_empty() && !y.is_empty() && x != y } else { x != y };
-        if differ {
-            return 0;
-        }
-    }
-    let (wa, wb) = (words(a), words(b));
-    let union = wa.union(&wb).count().max(1);
-    let mut score = (100 * wa.intersection(&wb).count() / union) as u64;
-    if !named(a, a_work).is_disjoint(&named(b, b_work)) {
-        score += 20;
-    }
-    score
-}
-
-/// A reworded copy (CER-273): a still open question with the same options and an ask alike enough
-/// (`cockpit.similar_pct`). Never an answered one: a near match must not answer for the owner. Few decisions are open at once, so this stays a scan.
-fn reworded(r: &dyn Reader, ctx: &Ctx, q: &Question, recent: &[AskRow]) -> Result<Option<String>> {
-    let want = labels(&q.options.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>());
-    if want.is_empty() {
-        return Ok(None);
-    }
-    let min = settings::count(r, ctx.cfg, SIMILAR_KEY)?;
-    let distinct: Vec<String> = settings::get(r, ctx.cfg, "cockpit.distinct_words")?
-        .split(',')
-        .map(|w| w.trim().to_lowercase())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let work = session_work(r, ctx)?;
-    let mut ids: Vec<String> = r
-        .decisions(&crate::store::DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?
-        .into_iter()
-        .filter(|d| d.kind == DecisionKind::Decision && d.gate_for.is_none())
-        .map(|d| d.id)
-        .collect();
-    for (id, ..) in recent {
-        if !ids.contains(id) {
-            ids.push(id.clone());
-        }
-    }
-    let mut best: Option<(u64, String)> = None;
-    for id in ids {
-        let Some(d) = r.decision(&id)? else { continue };
-        if d.state != DecisionState::Open || labels(&d.options) != want {
-            continue;
-        }
-        let score = likeness(
-            &ctx.cfg.work.prefix,
-            &distinct,
-            &q.question,
-            work.as_deref(),
-            &d.ask,
-            &d.id,
-            d.work_id.as_deref(),
-        );
-        if score >= min && best.as_ref().is_none_or(|(b, _)| score > *b) {
-            best = Some((score, d.id));
-        }
-    }
-    Ok(best.map(|(_, id)| id))
-}
-
-/// The owner items a session's turn must present (CER-273): those it asked or joined, a gate on an item it owns,
-/// and any whose askers are all gone. Every session presenting every item made each re-ask the others' questions.
-pub fn to_present(r: &dyn Reader, now: Ts, session: &str, open: Vec<Decision>) -> Result<Vec<Decision>> {
-    let mut out = Vec::new();
-    for d in open {
-        let mut askers: Vec<String> = d.asked_by_session.clone().into_iter().collect();
+/// The sessions an owner item belongs to: whoever asked or joined it; for one nobody asked (a gate the sync opened,
+/// an owner note), the session holding its item.
+fn askers(r: &dyn Reader, now: Ts, d: &Decision, with_joined: bool) -> Result<Vec<String>> {
+    let mut out: Vec<String> = d.asked_by_session.clone().into_iter().collect();
+    if with_joined {
         let joined = r.events(&EventQuery {
             kinds: vec![ty::DECISION_JOINED.into()],
             decision_id: Some(d.id.clone()),
             ..Default::default()
         })?;
-        askers.extend(joined.into_iter().filter_map(|e| e.session_id));
-        if askers.is_empty()
-            && let Some(w) = d.work_id.as_deref()
-            && let Some(o) = super::claim::owner(r, now, ClaimKind::Work, w)?
-        {
-            askers.push(o.claim.session_id);
-        }
-        if askers.iter().any(|s| s == session) {
-            out.push(d);
-            continue;
-        }
-        let mut live = false;
-        for s in &askers {
-            if super::claim::session_live(r, s, now)?.is_some() {
-                live = true;
-                break;
-            }
-        }
-        if !live {
-            out.push(d);
-        }
+        out.extend(joined.into_iter().filter_map(|e| e.session_id));
+    }
+    if out.is_empty()
+        && let Some(w) = d.work_id.as_deref()
+        && let Some(o) = super::claim::owner(r, now, ClaimKind::Work, w)?
+    {
+        out.push(o.claim.session_id);
     }
     Ok(out)
+}
+
+/// The owner items that are `session`'s to present or close (CER-306): open ones it asked or joined, answered ones
+/// it asked, and those on an item it holds that nobody asked. One whose sessions are all gone goes to the
+/// orchestrator alone. Every session presenting every item made each one re-ask the others' questions. Returns the
+/// session's items and how many of `all` are other sessions'.
+pub fn own_items(r: &dyn Reader, now: Ts, session: &str, all: Vec<Decision>) -> Result<(Vec<Decision>, usize)> {
+    let orchestrator = r.session(session)?.is_some_and(|s| s.is_orchestrator);
+    let (mut mine, mut others) = (Vec::new(), 0);
+    for d in all {
+        let askers = askers(r, now, &d, d.state == DecisionState::Open)?;
+        let own = if askers.iter().any(|s| s == session) {
+            true
+        } else if orchestrator {
+            let mut live = false;
+            for s in &askers {
+                live |= super::claim::session_live(r, s, now)?.is_some();
+            }
+            !live
+        } else {
+            false
+        };
+        if own {
+            mine.push(d);
+        } else {
+            others += 1;
+        }
+    }
+    Ok((mine, others))
+}
+
+/// The open owner items a session's turn must present: `own_items`, open only.
+pub fn to_present(r: &dyn Reader, now: Ts, session: &str, open: Vec<Decision>) -> Result<Vec<Decision>> {
+    let open = open.into_iter().filter(|d| d.state == DecisionState::Open).collect();
+    Ok(own_items(r, now, session, open)?.0)
 }
 
 fn open(
@@ -386,21 +329,21 @@ fn open(
             Some(w) => format!("{handle}'s next step on {w}"),
             None => format!("{handle}'s next step"),
         },
-        options: q.options.iter().map(|(l, _)| l.clone()).collect(),
+        options: q.labels(),
         gate_for: None,
         work_id: work.map(str::to_string),
     };
     let descriptions: Vec<&str> = q.options.iter().map(|(_, d)| d.as_str()).collect();
     let extra = json!({
         "via": "ask_tool", "ask_key": key, "tool_use_id": tool_use_id, "descriptions": descriptions,
-        "multi": q.multi, "handle": handle,
+        "multi": q.multi, "handle": handle, "question": q.question,
     });
     super::decide::ask_with(tx, ctx, &input, extra)
 }
 
-fn join(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, tool_use_id: Option<&str>, key: &str) -> Result<()> {
+fn join(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, tool_use_id: Option<&str>, key: &str, question: &str) -> Result<()> {
     let ev = ctx.event(ty::DECISION_JOINED).decision(&d.id).work(d.work_id.as_deref());
-    emit(tx, ctx, ev.data(json!({"ask_key": key, "tool_use_id": tool_use_id})))?;
+    emit(tx, ctx, ev.data(json!({"ask_key": key, "tool_use_id": tool_use_id, "question": question})))?;
     Ok(())
 }
 
@@ -415,24 +358,17 @@ fn clip(s: &str, n: usize) -> String {
 /// the terminal, unless the board or a rule answered it first. Only decisions this call asked or joined.
 pub fn answered_in_terminal(tx: &mut dyn Tx, ctx: &Ctx, tool_use_id: &str, response: &Value) -> Result<Vec<String>> {
     let asks = recent_asks(&*tx, ctx.now.minus(std::time::Duration::from_secs(86_400)))?;
+    let this_call: Vec<&AskRow> =
+        asks.iter().filter(|a| a.tool_use.as_deref() == Some(tool_use_id) && a.session == ctx.session_id).collect();
     let Some(answers) = response.get("answers").and_then(Value::as_object).filter(|a| !a.is_empty()) else {
         // Closed without an answer: the questions this call opened are moot; the agent asks again if it must.
-        for (id, ..) in asks
-            .iter()
-            .filter(|(_, s, t, _, opened)| *opened && t.as_deref() == Some(tool_use_id) && *s == ctx.session_id)
-        {
-            if need_decision(&*tx, id)?.state == DecisionState::Open {
-                super::decide::drop(tx, ctx, id, Some("the pop-up closed without an answer"))?;
+        for a in this_call.iter().filter(|a| a.opened) {
+            if need_decision(&*tx, &a.decision)?.state == DecisionState::Open {
+                super::decide::drop(tx, ctx, &a.decision, Some("the pop-up closed without an answer"))?;
             }
         }
         return Ok(vec![]);
     };
-    let mut mine: Vec<Decision> = Vec::new();
-    for (id, ..) in asks.iter().filter(|(_, s, t, ..)| t.as_deref() == Some(tool_use_id) && *s == ctx.session_id) {
-        if !mine.iter().any(|d| &d.id == id) {
-            mine.push(need_decision(&*tx, id)?);
-        }
-    }
     let mut done = Vec::new();
     for (text, answer) in answers {
         let answer = match answer {
@@ -443,9 +379,18 @@ pub fn answered_in_terminal(tx: &mut dyn Tx, ctx: &Ctx, tool_use_id: &str, respo
         if answer.is_empty() {
             continue;
         }
-        let Some(id) = mine.iter().find(|d| d.ask == text.trim()).map(|d| d.id.clone()) else { continue };
+        // The pop-up's words: a joined question may word the decision differently.
+        let mut id = None;
+        for a in &this_call {
+            let d = need_decision(&*tx, &a.decision)?;
+            if a.question.as_deref().map(str::trim) == Some(text.trim()) || d.ask == text.trim() {
+                id = Some(d.id);
+                break;
+            }
+        }
+        let Some(id) = id else { continue };
         let d = need_decision(&*tx, &id)?;
-        if d.state != DecisionState::Open || d.gate_for.is_some() {
+        if d.state != DecisionState::Open || d.gate_for.is_some() || done.contains(&d.id) {
             continue;
         }
         let owner = Ctx { actor: super::self_actor(ctx.cfg), on_behalf_of: None, grant: None, ..ctx.clone() };
@@ -471,31 +416,44 @@ pub fn answered_in_terminal(tx: &mut dyn Tx, ctx: &Ctx, tool_use_id: &str, respo
     Ok(done)
 }
 
-/// The answer a pop-up may take without asking: the owner's (on the board or in a terminal) or an owner rule's.
-/// Another agent's answer to the owner's question never stands in for the owner.
-fn owner_answer(d: &Decision) -> Option<String> {
-    let from = d.answer_from.as_ref()?;
-    matches!(from.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Rule).then(|| d.answer.clone()).flatten()
-}
-
-/// Tells every other session waiting on `d` its answer (the asker hears through the answer itself).
+/// Tells every session that joined or waits on `d` its answer, as a room message from loom, so it reaches the
+/// session after its next tool call or prompt without it checking (CER-306). The answering session knows.
 pub fn share_answer(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
     let Some(answer) = &d.answer else { return Ok(()) };
     let q = EventQuery {
-        kinds: vec![ty::DECISION_JOINED.into()],
+        kinds: vec![ty::DECISION_JOINED.into(), ty::DECISION_WAITING.into()],
         decision_id: Some(d.id.clone()),
         since: Some(d.opened_at),
-        limit: Some(50),
+        limit: Some(200),
         ..Default::default()
     };
+    // The asker hears through the answer itself (an inbox item the plugin delivers as a prompt).
+    let sessions: Vec<String> = tx.events(&q)?.into_iter().filter_map(|e| e.session_id).collect();
+    let by = d.answer_from.as_ref().map(super::decide::describe).unwrap_or_else(|| "the owner".into());
     let mut told = std::collections::BTreeSet::new();
-    for e in tx.events(&q)? {
-        let Some(s) = e.session_id.clone() else { continue };
-        if Some(&s) == d.asked_by_session.as_ref() || Some(&s) == ctx.session_id.as_ref() || !told.insert(s.clone()) {
+    for s in sessions {
+        if Some(&s) == ctx.session_id.as_ref() || Some(&s) == d.asked_by_session.as_ref() || !told.insert(s.clone()) {
             continue;
         }
-        let ev = ctx.event(ty::DECISION_SHARED).decision(&d.id).work(d.work_id.as_deref()).notify(Some(&s));
-        emit(tx, ctx, ev.data(json!({"answer": answer})).dedupe(format!("shared:{}:{s}", d.id)))?;
+        let ev = ctx.event(ty::DECISION_SHARED).decision(&d.id).work(d.work_id.as_deref()).subject(s.clone());
+        let fresh = emit(tx, ctx, ev.data(json!({"answer": answer})).dedupe(format!("shared:{}:{s}", d.id)))?;
+        if fresh.is_none() || tx.session(&s)?.is_none() {
+            continue;
+        }
+        let close = "You asked the same or waited on it: act on the answer; its asker closes it.";
+        let text = format!("{} is answered: \"{answer}\" ({by}). It was: {}. {close}", d.id, d.what);
+        let text: String = text.chars().take(super::msg::MAX_CHARS).collect();
+        let post = super::msg::Post {
+            kind: super::msg::Kind::Fyi,
+            to: Some(s.clone()),
+            text,
+            work: d.work_id.clone(),
+            ..Default::default()
+        };
+        let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
+        if let Err(e) = super::msg::post(tx, &loom, &post) {
+            eprintln!("loom: {}'s answer not sent to {s}: {}", d.id, e.message);
+        }
     }
     Ok(())
 }
@@ -564,7 +522,7 @@ pub fn answers_for(
     let mut out = serde_json::Map::new();
     for (q, a) in questions.iter().zip(asked) {
         let d = need_decision(r, a.decision())?;
-        match (&d.state, owner_answer(&d)) {
+        match (&d.state, reask::owner_answer(&d)) {
             (DecisionState::Answered | DecisionState::Done, Some(ans)) => {
                 out.insert(q.question.clone(), Value::String(ans));
             }
@@ -631,6 +589,13 @@ pub struct Card {
     pub row: super::home::DecisionRow,
     /// Each option's description, as the asking agent wrote it (empty when it wrote none).
     pub descriptions: Vec<String>,
+    /// The situation now, in the asker's words (`decide ask --situation`); a pop-up's question carries its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub situation: Option<String>,
+    /// Why it matters: what breaks or waits.
+    pub why: String,
+    /// How many times another session improved the question's words in place (`decide reword`).
+    pub reworded: usize,
     /// Asked through AskUserQuestion (the session's turn waits on it) rather than `loom decide ask`.
     pub from_pop_up: bool,
     /// Sessions that asked the same question and wait on this answer, besides the asker.
@@ -657,21 +622,15 @@ pub fn now(r: &dyn Reader, ctx: &Ctx) -> Result<Now> {
     let mut cards = Vec::new();
     for row in &needs.decisions {
         let d = &row.decision;
-        let asked = r.events(&EventQuery {
+        let brief = super::question::brief(r, &d.id)?;
+        let joined = r.events(&EventQuery {
             decision_id: Some(d.id.clone()),
-            kinds: vec![ty::DECISION_ASKED.into(), ty::DECISION_JOINED.into()],
-            limit: Some(20),
+            kinds: vec![ty::DECISION_JOINED.into(), ty::DECISION_WAITING.into()],
+            limit: Some(50),
             ..Default::default()
         })?;
-        let first = asked.iter().find(|e| e.kind == ty::DECISION_ASKED);
-        let data = first.map(|e| e.data.clone()).unwrap_or_default();
-        let descriptions = data
-            .get("descriptions")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().map(|v| v.as_str().unwrap_or("").to_string()).collect())
-            .unwrap_or_default();
         let mut also_waiting = Vec::new();
-        for e in asked.iter().filter(|e| e.kind == ty::DECISION_JOINED) {
+        for e in &joined {
             let Some(s) = e.session_id.as_deref().filter(|s| Some(*s) != d.asked_by_session.as_deref()) else {
                 continue;
             };
@@ -681,26 +640,24 @@ pub fn now(r: &dyn Reader, ctx: &Ctx) -> Result<Now> {
                 also_waiting.push(name);
             }
         }
-        let who = data
-            .get("handle")
-            .and_then(Value::as_str)
-            .map(str::to_string)
+        let who = brief
+            .handle
+            .clone()
             .or_else(|| row.session_name.clone())
             .unwrap_or_else(|| if d.asked_by.starts_with("service:") { "loom".into() } else { "An agent".into() });
         let on = match &row.work {
             Some(w) => format!(" on {} \u{201c}{}\u{201d} ({})", w.id, w.title, w.stage.words()),
             None => String::new(),
         };
-        let waits = if data.get("via").and_then(Value::as_str) == Some("ask_tool") {
-            " and its turn waits on your answer"
-        } else {
-            ""
-        };
-        let context = format!("{who} asks{on}{waits}. It unblocks {}.", d.unblocks.trim_end_matches('.'));
+        let waits = if brief.from_pop_up { " and its turn waits on your answer" } else { "" };
+        let context = format!("{who} asks{on}{waits}.");
         cards.push(Card {
             row: row.clone(),
-            descriptions,
-            from_pop_up: data.get("via").and_then(Value::as_str) == Some("ask_tool"),
+            descriptions: brief.descriptions.clone(),
+            situation: brief.situation.clone(),
+            why: d.unblocks.trim_end_matches('.').to_string(),
+            reworded: brief.rewordings.len(),
+            from_pop_up: brief.from_pop_up,
             also_waiting,
             context,
         });

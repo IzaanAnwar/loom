@@ -154,6 +154,32 @@ fn open_and_answered(r: &dyn Reader) -> Result<Vec<Decision>> {
     )
 }
 
+/// The owner items a session is shown (CER-306): its own, with their context, and how many are other sessions'.
+struct Shown {
+    mine: Vec<Decision>,
+    briefs: text::Briefs,
+    others: usize,
+}
+
+fn shown(r: &dyn Reader, now: crate::clock::Ts, session: Option<&str>) -> Result<Shown> {
+    let all = open_and_answered(r)?;
+    let (mine, others) = match session {
+        Some(sid) => ops::cockpit::own_items(r, now, sid, all)?,
+        None => (all, 0),
+    };
+    let mut briefs = text::Briefs::new();
+    for d in &mine {
+        briefs.insert(d.id.clone(), ops::question::brief(r, &d.id)?);
+    }
+    Ok(Shown { mine, briefs, others })
+}
+
+impl Shown {
+    fn text(&self) -> String {
+        text::decisions_for(&self.mine, &self.briefs, self.others)
+    }
+}
+
 fn session_start(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let me = system::claude_process();
@@ -182,8 +208,8 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
         }
         let adopted = ops::inbox::adopt(tx, ctx, sid)?;
         let brief = ops::briefing::brief(tx, ctx, Some(sid), true)?;
-        let shown = open_and_answered(&*tx)?;
-        remember_reminder(tx, sid, &shown)?;
+        let mine = shown(&*tx, ctx.now, Some(sid))?.mine;
+        remember_reminder(tx, sid, &mine)?;
         Ok((adopted, brief.text))
     })?;
     let (adopted, brief) = adopted;
@@ -191,7 +217,7 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
         let room = text::room_join(&ops::room::who(r, ctx, false)?);
         let mut parts = vec![format!("loom: {}", ops::capacity::compute(r, ctx)?.line), room, brief];
         parts.extend(crate::cli::core::plugin::stale_note());
-        parts.push(text::decisions(&open_and_answered(r)?));
+        parts.push(shown(r, ctx.now, Some(sid))?.text());
         if !adopted.adopted.is_empty() {
             parts.push(format!(
                 "{} owner action(s) for sessions that have ended now come to this session.",
@@ -349,14 +375,14 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
             }
             None => Vec::new(),
         };
-        let decisions = open_and_answered(&*tx)?;
+        let decisions = shown(&*tx, ctx.now, input.session_id.as_deref())?;
         let repeated = match input.session_id.as_deref() {
-            Some(sid) if input.agent_id.is_none() => remember_reminder(tx, sid, &decisions)?,
+            Some(sid) if input.agent_id.is_none() => remember_reminder(tx, sid, &decisions.mine)?,
             _ => false,
         };
         Ok((decisions, messages, repeated))
     })?;
-    let reminder = if repeated { text::decisions_unchanged(&decisions) } else { text::decisions(&decisions) };
+    let reminder = if repeated { text::decisions_unchanged(&decisions.mine) } else { decisions.text() };
     let parts: Vec<String> = [text::messages(&messages), reminder].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
 }
@@ -480,12 +506,36 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
     if questions.is_empty() || input.session_id.is_none() {
         return Ok(silent());
     }
+    // CER-306: a question without its context is sent back before anything is recorded.
+    let min = app.read(|r, ctx| ops::question::min_words(r, ctx.cfg))?;
+    let prefix = app.cfg.work.prefix.clone();
+    let gaps: Vec<String> = questions
+        .iter()
+        .flat_map(|q| {
+            ops::question::pop_up_gaps(&prefix, min, q)
+                .into_iter()
+                .map(|g| format!("\"{}\": {g}", clip(&q.question, 60)))
+        })
+        .collect();
+    if !gaps.is_empty() {
+        return Ok(guard_block(app, input, ops::question::pop_up_refusal(&gaps)));
+    }
     let tool_use = input.tool_use_id.clone();
     let (asked, away, hold) = app.write(Source::Hook, |tx, ctx| {
         let asked = ops::cockpit::ask(tx, ctx, &questions, tool_use.as_deref())?;
         let away = ops::cockpit::owner_away(&*tx, ctx)?;
         Ok((asked, away, ops::settings::duration(&*tx, ctx.cfg, "cockpit.hold")?.min(Duration::from_secs(1800))))
     })?;
+    let refused: Vec<&str> = asked
+        .iter()
+        .filter_map(|a| match a {
+            ops::cockpit::Asked::Refused { reason, .. } => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !refused.is_empty() {
+        return Ok(guard_block(app, input, format!("loom: {}", refused.join("\n"))));
+    }
     let ids: Vec<&str> = asked.iter().map(|a| a.decision()).collect();
     let started = std::time::Instant::now();
     loop {
@@ -941,13 +991,10 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     if input.stop_hook_active {
         return Ok(silent());
     }
-    let open = app.read(|r, ctx| {
-        let all = open_and_answered(r)?;
-        let open: Vec<Decision> = text::owner_actionable(&all).cloned().collect();
-        match input.session_id.as_deref() {
-            Some(sid) => ops::cockpit::to_present(r, ctx.now, sid, open),
-            None => Ok(open),
-        }
+    let (open, briefs) = app.read(|r, ctx| {
+        let s = shown(r, ctx.now, input.session_id.as_deref())?;
+        let open: Vec<Decision> = text::owner_actionable(&s.mine).cloned().collect();
+        Ok((open, s.briefs))
     })?;
     if open.is_empty() {
         return Ok(silent());
@@ -960,7 +1007,7 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     if last.to_ascii_lowercase().contains("needs you") {
         return Ok(silent());
     }
-    Ok(reply(json!({"decision": "block", "reason": text::stop_reason(&open)})))
+    Ok(reply(json!({"decision": "block", "reason": text::stop_reason_for(&open, &briefs)})))
 }
 
 fn stop_failure(app: &mut App, input: &Input) -> Result<Out> {

@@ -205,6 +205,7 @@ fn board_writes_are_the_owners_and_can_answer_a_gate() {
     let id = work["work"]["id"].as_str().unwrap().to_string();
     let mut ask = loom(&dir, T0);
     ask.env("LOOM_SESSION", "agent-session-1").args(["--json", "decide", "ask", "Approve billing", "Approve", "merge"]);
+    ask.args(["--situation", "the billing PR is reviewed and green"]);
     let out = ask.args(["--kind", "approval", "--gate", "merge", "--work", &id]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     let gate: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();

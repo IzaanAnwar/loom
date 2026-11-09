@@ -178,8 +178,9 @@ fn a_builder_over_the_limit_exits_4_and_queues_in_order() {
 fn decide_wait_returns_on_the_answer_and_inbox_lists_it_once() {
     let cli = Cli::new("cli-decide");
     let d = {
-        let mut c =
-            cli.cmd(T0, &["--json", "decide", "ask", "Ship it?", "Yes or no", "the release", "--option", "Yes"]);
+        let mut c = cli
+            .cmd(T0, &["--json", "decide", "ask", "Ship it? (CER-1)", "Yes or no", "the release", "--option", "Yes"]);
+        c.args(["--situation", "the release is green", "--does", "ships the release now"]);
         let out = c.env("LOOM_SESSION", "s1").output().unwrap();
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         v["id"].as_str().unwrap().to_string()
@@ -877,4 +878,165 @@ fn a_fresh_machine_gets_its_config_from_discovery_and_agents_cant_change_the_own
     assert_eq!(bad.status.code(), Some(2), "a value the config can't parse is refused");
     assert!(!std::fs::read_to_string(&file).unwrap().contains("soon"));
     assert_eq!(fresh(&["config", "init"], true).status.code(), Some(2), "init never overwrites without --force");
+}
+
+/// CER-306 through the binary (`PROOF_BIN` runs the same proof against another build, to show it fails there):
+/// an agent's owner question carries its context or is refused naming what is missing; a copy from another session
+/// is refused naming the open decision; that session improves the original with `decide reword` instead, and may not
+/// answer it without the owner's words; an unanswered question can't be closed; a twin takes its answer with --from.
+#[test]
+fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
+    let cli = Cli::new("cli-owner-questions");
+    let bin = std::env::var_os("PROOF_BIN").map(PathBuf::from).unwrap_or(PathBuf::from(env!("CARGO_BIN_EXE_loom")));
+    let as_session = |sid: &str, args: &[&str]| -> (i32, Value, String) {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let out = cli.cmd_with(&bin, T0, &all).env("LOOM_SESSION", sid).output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        (out.status.code().unwrap(), v, String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let w = cli.work("HSTS for the site", "high");
+
+    // 1. Context is required: the refusal names each missing part.
+    let (code, _, out) = as_session(
+        "s-hikari",
+        &["decide", "ask", "HSTS scope", "Which scope?", "--option", "Two names", "--option", "All"],
+    );
+    assert_eq!(code, 2, "{out}");
+    for part in ["where it comes from", "situation now", "why it matters", "what each option does"] {
+        assert!(out.contains(part), "{part}: {out}");
+    }
+    let full = [
+        "decide",
+        "ask",
+        "From Hikari: HSTS scope for the site",
+        "Which names should HSTS cover now?",
+        "the site's security PR waits on it",
+        "--work",
+        &w,
+        "--situation",
+        "HSTS makes browsers always use HTTPS; one subdomain is HTTP-only by design",
+        "--option",
+        "Just the two names (Recommended)",
+        "--does",
+        "adds the header to api and the site; nothing breaks",
+        "--option",
+        "All subdomains",
+        "--does",
+        "also covers the HTTP-only one, which then stops working",
+    ];
+    let (code, d, out) = as_session("s-hikari", &full);
+    assert_eq!(code, 0, "{out}");
+    let id = d["id"].as_str().unwrap().to_string();
+
+    // 3. Another session's copy is refused, naming the open decision and the commands to use instead.
+    let copy = format!("{id} (from Hikari): HSTS makes browsers always use HTTPS. Cover just the two names?");
+    let (code, _, out) = as_session(
+        "s-sora",
+        &[
+            "decide",
+            "ask",
+            "HSTS scope",
+            &copy,
+            "Sora's report waits on it",
+            "--situation",
+            "the same as Hikari's",
+            "--option",
+            "Just those two",
+            "--does",
+            "the header on two names",
+            "--option",
+            "All",
+            "--does",
+            "every name",
+        ],
+    );
+    assert_eq!(code, 3, "{out}");
+    for cmd in [format!("loom decide show {id}"), format!("loom decide wait {id}"), format!("loom decide reword {id}")]
+    {
+        assert!(out.contains(&cmd), "{cmd}: {out}");
+    }
+    let listed = cli.ok(T0, &["decide", "list"]);
+    assert_eq!(listed.as_array().unwrap().len(), 1, "nothing new was created");
+    // The asker asking it again gets its own decision back, not a second one.
+    let (code, again, out) = as_session("s-hikari", &full);
+    assert_eq!((code, again["id"].as_str()), (0, Some(id.as_str())), "{out}");
+
+    // 2. Improve, don't re-ask: any session rewords the open question; labels stay, the old text stays in its history.
+    let (code, d, out) = as_session(
+        "s-sora",
+        &["decide", "reword", &id, "--ask", "Which names should HSTS cover now: the two that can take it, or all?"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(d["options"], serde_json::json!(["Just the two names (Recommended)", "All subdomains"]));
+    let shown = String::from_utf8(cli.run(T0, &["decide", "show", &id]).stdout).unwrap();
+    assert!(shown.contains("reworded by") && shown.contains("it asked: Which names should HSTS cover now?"), "{shown}");
+    assert!(shown.contains("option All subdomains: also covers the HTTP-only one"), "{shown}");
+    let (code, _, out) = as_session("s-sora", &["decide", "reword", &id, "--does", "only one"]);
+    assert_eq!(code, 2, "one --does per option: {out}");
+
+    // The owner's rule: a session doesn't answer another's question, except relaying the owner's words.
+    let (code, _, out) = as_session("s-sora", &["decide", "answer", &id, "Just the two names"]);
+    assert_eq!(code, 3, "{out}");
+    let (code, _, out) = as_session(
+        "s-sora",
+        &["decide", "answer", &id, "Just the two names", "--relayed", "--context", "the owner said so in Sora's chat"],
+    );
+    assert_eq!(code, 0, "a plain-text context: {out}");
+
+    // An unanswered question isn't done.
+    let other = [
+        "decide",
+        "ask",
+        "From Hikari: the HSTS max-age",
+        "How long should browsers remember it?",
+        "the header waits",
+        "--work",
+        &w,
+        "--situation",
+        "the header needs a max-age",
+        "--option",
+        "One year",
+        "--does",
+        "the usual value; hard to undo",
+        "--option",
+        "One day",
+        "--does",
+        "easy to undo while testing",
+    ];
+    let (code, d2, out) = as_session("s-hikari", &other);
+    assert_eq!(code, 0, "a different question still opens: {out}");
+    let id2 = d2["id"].as_str().unwrap().to_string();
+    let (code, _, out) = as_session("s-hikari", &["decide", "done", &id2]);
+    assert_eq!(code, 3, "{out}");
+
+    // A copy the asker says is distinct opens (recorded), and takes its twin's answer with --from.
+    let twin = format!("{id} again, for the API only: which names should HSTS cover now on the API?");
+    let (code, d3, out) = as_session(
+        "s-yuki",
+        &[
+            "decide",
+            "ask",
+            "From Yuki: HSTS on the API",
+            &twin,
+            "the API deploy waits",
+            "--situation",
+            "the API has its own ingress",
+            "--option",
+            "Just the two names",
+            "--does",
+            "api and the site",
+            "--option",
+            "All",
+            "--does",
+            "every name",
+            "--distinct-from",
+            &id,
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let id3 = d3["id"].as_str().unwrap().to_string();
+    let (code, d3, out) = as_session("s-yuki", &["decide", "answer", &id3, "--from", &id]);
+    assert_eq!((code, d3["answer"].as_str()), (0, Some("Just the two names")), "{out}");
+    assert!(d3["answer_from"]["context"].as_str().unwrap_or_default().contains(&format!("copied from {id}")), "{d3}");
 }

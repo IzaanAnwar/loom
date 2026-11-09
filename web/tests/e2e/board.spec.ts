@@ -49,7 +49,7 @@ test('a card shows its agents, proofs and priority; the peek panel carries the r
 
 test('a decision is answered inline and routed to the asking session', async ({ page }) => {
   const item = page.locator('.needs').locator(`[data-now="${s.decision}"]`);
-  await item.getByRole('button', { name: 'Approve', exact: true }).click();
+  await item.getByRole('button', { name: /^Approve the email/ }).click();
   await expect(item).toBeHidden();
   const d = loom<{ state: string; answer: string; answered_by: string }>(['decide', 'show', s.decision]);
   expect(d).toMatchObject({ state: 'answered', answer: 'Approve', answered_by: 'owner' });

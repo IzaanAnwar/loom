@@ -66,10 +66,16 @@ pub const SPECS: &[Spec] = &[
         about: "Top-level messages one page of a room channel shows",
     },
     Spec {
-        key: "cockpit.merge_window",
+        key: "cockpit.recent_window",
         kind: Kind::Duration,
-        fallback: "10m",
-        about: "The same question from another session within this window joins the open decision",
+        fallback: "24h",
+        about: "A new question matching one answered this recently is not asked again: the same question takes its answer, a similar one is refused with it",
+    },
+    Spec {
+        key: "cockpit.min_question_words",
+        kind: Kind::Count,
+        fallback: "30",
+        about: "A question for you through the pop-up needs at least this many words, so it carries its context",
     },
     Spec {
         key: "cockpit.distinct_words",
@@ -81,7 +87,7 @@ pub const SPECS: &[Spec] = &[
         key: "cockpit.similar_pct",
         kind: Kind::Count,
         fallback: "45",
-        about: "A reworded question with the same options joins an open one at this likeness: shared words in percent, +20 for a shared item",
+        about: "A new question this alike an open or recently answered one is the same need: shared words in percent, +20 for a shared item or for naming its asker",
     },
     Spec {
         key: "cockpit.hold",

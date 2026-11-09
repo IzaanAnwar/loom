@@ -50,7 +50,8 @@ export default async function setup() {
   ).id;
   const decision = loom<{ id: string }>(
     ['decide', 'ask', 'Approve the reminder email copy', 'Approve it, or say what to change', `${alerts} merge`,
-      '--kind', 'approval', '--option', 'Approve', '--option', 'Change the copy', '--work', alerts],
+      '--kind', 'approval', '--situation', 'The 14-day reminder email is written and tested',
+      '--option', 'Approve', '--does', 'the email ships with the alerts', '--option', 'Change the copy', '--does', 'the builder rewrites it first', '--work', alerts],
     { ...s, LOOM_AGENT: 'agent-b1' },
   ).id;
 

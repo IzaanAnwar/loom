@@ -521,7 +521,8 @@ fn answers_keep_their_provenance_and_conflicts_are_caught() {
     let a = ask(&mut env, "Tag landing v0.1.35", Some(&w), None);
     let b = ask(&mut env, "tag landing  v0.1.35.", Some(&w), None);
     env.as_(&human(), |tx, ctx| decide::answer(tx, ctx, &a.id, "Approve"));
-    env.as_(&session("s2"), |tx, ctx| decide::answer(tx, ctx, &b.id, "Wait"));
+    let relayed = decide::How { relayed: true, context: Some("the owner, in s2".into()) };
+    env.as_(&session("s2"), |tx, ctx| decide::answer_with(tx, ctx, &b.id, "Wait", &relayed)).unwrap();
     let cs = env.db.read(|r| decide::conflicts(r, T0.parse().unwrap())).unwrap();
     assert_eq!(cs.len(), 1);
     assert_eq!(

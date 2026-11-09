@@ -15,16 +15,38 @@ on the board (D-n)\", never a file path; the owner copies it and answers there."
 /// How many lines of a task's body the hooks show; the board shows the rest.
 const TASK_LINES: usize = 2;
 
-fn line(d: &Decision) -> String {
-    let ask = if d.kind == DecisionKind::Task { task_preview(d) } else { d.ask.clone() };
-    let mut s = format!("[{}] {} | {ask}", d.id, d.what);
+/// Each decision's context as last worded (`ops::question::brief`), by id.
+pub type Briefs = std::collections::BTreeMap<String, crate::domain::ops::question::Brief>;
+
+/// One owner item, its context first (CER-306): what and where from, the situation, why it matters, the question,
+/// then each option with what it does.
+fn line(d: &Decision, briefs: &Briefs) -> String {
+    let brief = briefs.get(&d.id);
+    let mut s = format!("[{}] {}", d.id, d.what);
+    if d.kind == DecisionKind::Task {
+        let _ = write!(s, " | {}", task_preview(d));
+    } else {
+        if let Some(sit) = brief.and_then(|b| b.situation.as_deref()) {
+            let _ = write!(s, " | situation: {sit}");
+        }
+        let _ = write!(s, " | why it matters: {} | ask: {}", d.unblocks, d.ask);
+    }
     if !d.options.is_empty() {
-        let _ = write!(s, " | options: {}", d.options.join(" / "));
+        let opts: Vec<String> = d
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, o)| match brief.and_then(|b| b.descriptions.get(i)).filter(|x| !x.is_empty()) {
+                Some(does) => format!("{o} ({does})"),
+                None => o.clone(),
+            })
+            .collect();
+        let _ = write!(s, " | options: {}", opts.join(" / "));
     }
     if let Some(g) = d.gate_for {
         let _ = write!(s, " | gate before {g}");
     }
-    let _ = write!(s, " | unblocks: {} | waiting since {}", d.unblocks, d.opened_at);
+    let _ = write!(s, " | waiting since {}", d.opened_at);
     s
 }
 
@@ -42,6 +64,11 @@ fn task_preview(d: &Decision) -> String {
 /// Open items the owner can act on, answers waiting for the asking agent, the owner's notes, and a count of the
 /// gates still waiting on review; empty when there are none.
 pub fn decisions(all: &[Decision]) -> String {
+    decisions_for(all, &Briefs::new(), 0)
+}
+
+/// `decisions` for one session: its own items with their context, and one line counting the other sessions'.
+pub fn decisions_for(all: &[Decision], briefs: &Briefs, others: usize) -> String {
     let open: Vec<&Decision> = owner_actionable(all).collect();
     let waiting: Vec<&str> = all.iter().filter(|d| d.waits_on_review()).map(|d| d.id.as_str()).collect();
     let answered: Vec<&Decision> = all.iter().filter(|d| d.state == DecisionState::Answered).collect();
@@ -54,7 +81,7 @@ pub fn decisions(all: &[Decision]) -> String {
             s.push_str(TASK_RULE);
         }
         for (i, d) in open.iter().enumerate() {
-            let _ = write!(s, "\n{}. {}", i + 1, line(d));
+            let _ = write!(s, "\n{}. {}", i + 1, line(d, briefs));
         }
         parts.push(s);
     }
@@ -91,7 +118,20 @@ pub fn decisions(all: &[Decision]) -> String {
         }
         parts.push(s);
     }
+    if others > 0 {
+        parts.push(others_line(others));
+    }
     parts.join("\n\n")
+}
+
+/// The other sessions' owner items, counted: theirs to present and close, on the board's Now page.
+pub fn others_line(n: usize) -> String {
+    format!(
+        "{n} more owner item{} belong{} to other sessions: not yours to present, ask again or close (the board's Now \
+         page has them).",
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "s" } else { "" }
+    )
 }
 
 /// What identifies the owner items a session was shown: each id with its state and gate stage. Empty with none.
@@ -227,13 +267,17 @@ pub fn owner_actionable(all: &[Decision]) -> impl Iterator<Item = &Decision> {
 }
 
 pub fn stop_reason(open: &[Decision]) -> String {
+    stop_reason_for(open, &Briefs::new())
+}
+
+pub fn stop_reason_for(open: &[Decision], briefs: &Briefs) -> String {
     let mut s = format!(
         "{} item(s) are waiting on the owner but your message has no \"Needs you\" block. Add it (numbered; what to do, \
          exact command/link/question, what it unblocks, since when) and ask decisions with AskUserQuestion. Open items:",
         open.len()
     );
     for (i, d) in open.iter().enumerate() {
-        let _ = write!(s, "\n{}. {}", i + 1, line(d));
+        let _ = write!(s, "\n{}. {}", i + 1, line(d, briefs));
     }
     s
 }
@@ -329,8 +373,8 @@ mod tests {
         let text = decisions(&all);
         assert!(text.starts_with("These items need the owner (1 open)."));
         assert!(text.contains(
-            "\n1. [D-1] what D-1 | ask | options: Approve / Change | gate before merge | unblocks: CER-1 merge | \
-             waiting since 2026-11-03T11:00:00.000Z"
+            "\n1. [D-1] what D-1 | why it matters: CER-1 merge | ask: ask | options: Approve / Change | gate before \
+             merge | waiting since 2026-11-03T11:00:00.000Z"
         ));
         assert!(text.contains("- [D-2] what D-2: owner answered \"Approve\""));
         assert!(text.contains("Notes from the owner to the agents (1)"));

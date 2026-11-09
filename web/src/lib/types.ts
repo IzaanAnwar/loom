@@ -1946,6 +1946,12 @@ export interface PlanFit {
 /** v3 `/api/now`: the owner cockpit's queue. */
 export interface NowCard extends DecisionRow {
   descriptions: string[];
+  /** The situation now, in the asker's words (CER-306); a pop-up's question carries its own. */
+  situation?: string;
+  /** Why it matters: what breaks or waits. */
+  why: string;
+  /** How often another session improved the question in place (`loom decide reword`). */
+  reworded: number;
   from_pop_up: boolean;
   also_waiting: string[];
   context: string;

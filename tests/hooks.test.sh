@@ -182,13 +182,16 @@ db "delete from meta where key like 'call.%'"
 LOOM_ACTOR=service:gh "$LOOM_BIN" decide ask "Merge gate: w#12 changes billing paths" "Approve" \
   "merge (https://github.com/acme/w/pull/12)" --kind approval --gate merge >/dev/null
 out="$(hook context user-prompt-submit | jq -r .hookSpecificOutput.additionalContext)"
-has "a gate waiting on review is only counted" "1 approval waiting on review" "$out"
+has "another session's gate is only counted" "1 more owner item belongs to other sessions" "$out"
 chk "nothing is listed for the owner yet" "$(grep -c 'These items need the owner' <<<"$out" || true)" 0
 chk "Stop doesn't ask to list a gate waiting on review" "$(hook stop stop-without-block)" ""
-LOOM_SESSION=$S1 "$LOOM_BIN" decide ask "Approve it" "yes or no" "CER merge" --option Yes --option No >/dev/null
+chk "an agent's question without its context is refused" "$(LOOM_SESSION=$S1 "$LOOM_BIN" decide ask "Approve it" "yes or no" "CER merge" --option Yes --option No >/dev/null 2>&1; echo $?)" 2
+LOOM_SESSION=$S1 "$LOOM_BIN" decide ask "From Kaze, CER-7: approve it" "yes or no" "CER merge" --situation "CI is green" \
+  --option Yes --does "merges it now" --option No --does "it waits" >/dev/null
 out="$(hook context user-prompt-submit | jq -r .hookSpecificOutput.additionalContext)"
 has "prompt context lists the open item" "These items need the owner (1 open)" "$out"
-has "prompt context lists the options" "options: Yes / No" "$out"
+has "its context first" "| situation: CI is green | why it matters: CER merge | ask: yes or no |" "$out"
+has "then each option with what it does" "options: Yes (merges it now) / No (it waits)" "$out"
 out="$(hook context user-prompt-submit | jq -r .hookSpecificOutput.additionalContext)"
 has "the same items next prompt: one line" "owner items unchanged since your last prompt (open for the owner: D-2" "$out"
 chk "and not the list again" "$(grep -c 'These items need the owner' <<<"$out" || true)" 0
@@ -228,25 +231,33 @@ has "with its transcript" "transcript /Users/owner/.claude/projects/-repo/$S1/su
 has "with how to resume" "loom run resume" "$out"
 chk "the completed reviewer is not listed" "$(grep -c "$A2" <<<"$out" || true)" 0
 
-# The owner cockpit: AskUserQuestion becomes a loom decision; the same question from another session joins it; the
-# pop-up's answer is the owner's (via the terminal); a later ask of it is answered without the pop-up.
-ask_in() { jq -nc --arg s "$1" --arg tu "$2" '{session_id: $s, cwd: "/repo", hook_event_name: "PreToolUse",
-  tool_name: "AskUserQuestion", tool_use_id: $tu, tool_input: {questions: [{question: "Free disk is 9 GB. Clean the Go cache?",
-  header: "Disk", multiSelect: false, options: [{label: "Clean it", description: "frees 4 GB"}, {label: "Leave it"}]}]}}'; }
+# The owner cockpit: AskUserQuestion becomes a loom decision; a question without its context is sent back; the same
+# question from another session is refused and waits on it; the pop-up's answer is the owner's (via the terminal)
+# and reaches the waiting session as a message; a later ask of it is answered without the pop-up.
+Q="From Kaze, CER-7: free disk is 9 GB on the laptop and the heavy test runs need 10 GB, so builds wait until there is room. The Go module cache holds 4 GB that a rebuild downloads again. Clean the Go cache?"
+ask_in() { jq -nc --arg s "$1" --arg tu "$2" --arg q "${3:-$Q}" '{session_id: $s, cwd: "/repo", hook_event_name: "PreToolUse",
+  tool_name: "AskUserQuestion", tool_use_id: $tu, tool_input: {questions: [{question: $q,
+  header: "Disk", multiSelect: false, options: [{label: "Clean it", description: "frees 4 GB; the next build downloads it again"}, {label: "Leave it", description: "builds keep waiting for disk"}]}]}}'; }
 hook session-start session-start-next >/dev/null
+out="$(ask_in "$S2" tu-ask-0 "Clean the Go cache?" | "$H" pre-ask)"
+chk "a question without its context is sent back" "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" deny
+has "naming what is missing" "where it comes from" "$(reason "$out")"
+chk "and nothing is recorded" "$(db "select count(*) from decision where ask = 'Clean the Go cache?'")" 0
 out="$(ask_in "$S2" tu-ask-1 | "$H" pre-ask | jq -r .hookSpecificOutput.additionalContext)"
-qid="$(db "select id from decision where ask like 'Free disk is 9 GB%' order by num desc limit 1")"
+qid="$(db "select id from decision where ask like 'From Kaze, CER-7: free disk%' order by num desc limit 1")"
 has "the question is a decision" "loom recorded this as $qid" "$out"
 chk "with its options" "$(db "select options from decision where id='$qid'")" '["Clean it","Leave it"]'
-ask_in "$S1" tu-ask-2 | "$H" pre-ask >/dev/null
-chk "the same question from another session joins it" "$(db "select count(*) from event where type='decision.joined' and decision_id='$qid'")" 1
-ask_in "$S2" tu-ask-1 | jq '.hook_event_name = "PostToolUse" | .tool_response = {answers: {"Free disk is 9 GB. Clean the Go cache?": "Clean it"}}' | "$H" post-tool >/dev/null
+out="$(ask_in "$S1" tu-ask-2 | "$H" pre-ask)"
+chk "the same question from another session is refused" "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" deny
+has "naming the open decision" "loom decide wait $qid" "$(reason "$out")"
+chk "and that session waits on it" "$(db "select count(*) from event where type='decision.waiting' and decision_id='$qid'")" 1
+ask_in "$S2" tu-ask-1 | jq --arg q "$Q" '.hook_event_name = "PostToolUse" | .tool_response = {answers: {($q): "Clean it"}}' | "$H" post-tool >/dev/null
 chk "the pop-up's answer is recorded" "$(db "select answer from decision where id='$qid'")" "Clean it"
 chk "as the owner's, through the terminal" "$(db "select json_extract(answer_from, '$.via') from decision where id='$qid'")" terminal
-chk "and the joined session is told" "$(db "select count(*) from event where type='decision.shared' and decision_id='$qid'")" 1
+chk "and the waiting session gets it as a message" "$(db "select count(*) from event where type='msg.received' and to_session='$S1' and json_extract(data, '$.text') like '$qid is answered%'")" 1
 out="$(ask_in "$S2" tu-ask-3 | "$H" pre-ask)"
 chk "asked again: answered without the pop-up" "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" allow
-chk "with the answer" "$(jq -r '.hookSpecificOutput.updatedInput.answers["Free disk is 9 GB. Clean the Go cache?"]' <<<"$out")" "Clean it"
+chk "with the answer" "$(jq -r --arg q "$Q" '.hookSpecificOutput.updatedInput.answers[$q]' <<<"$out")" "Clean it"
 chk "an agent can't run a hook handler by hand" "$(jq --arg c "echo '{}' | loom hook post-tool" '.tool_input.command = $c' "$F/pre-bash-loom.json" | "$H" pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
 
 # SessionEnd

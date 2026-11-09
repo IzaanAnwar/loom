@@ -2120,9 +2120,13 @@ impl Tx for SqliteTx<'_> {
 
     fn update_decision(&mut self, d: &Decision) -> Result<()> {
         self.c.execute(
-            "UPDATE decision SET state = ?, answer = ?, answered_by = ?, answered_grant = ?, answered_at = ?, \
-             closed_at = ?, stage = ?, reviewed_head = ?, answer_from = ? WHERE id = ?",
+            "UPDATE decision SET what = ?, ask = ?, unblocks = ?, state = ?, answer = ?, answered_by = ?, \
+             answered_grant = ?, answered_at = ?, closed_at = ?, stage = ?, reviewed_head = ?, answer_from = ? \
+             WHERE id = ?",
             params![
+                d.what,
+                d.ask,
+                d.unblocks,
                 d.state,
                 d.answer,
                 d.answered_by,
