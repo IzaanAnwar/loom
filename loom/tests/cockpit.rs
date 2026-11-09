@@ -887,6 +887,7 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
         Asked::Refused { decision: d, reason } => {
             assert_eq!(d, decision);
             assert!(reason.contains("Approve") && reason.contains(&format!("distinct from {decision}")), "{reason}");
+            assert!(!reason.contains("Act on that answer") && reason.contains("not yours"), "{reason}");
         }
         other => panic!("the pop-up took another question's answer: {other:?}"),
     }
@@ -909,6 +910,7 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
         CliAsked::Refused(d, why) => {
             assert_eq!(d.id, decision);
             assert!(why.contains("Approve") && why.contains(&format!("--distinct-from {decision}")), "{why}");
+            assert!(!why.contains("Act on that answer") && why.contains("not yours"), "{why}");
         }
         CliAsked::Existing(d, line) => panic!("the CLI took {}'s answer: {line}", d.id),
         CliAsked::New(d) => panic!("{} was asked though D-n matched", d.id),

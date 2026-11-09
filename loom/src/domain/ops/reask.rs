@@ -454,8 +454,8 @@ pub fn refusal(m: &Match, handle: Option<&str>, now: crate::clock::Ts, pop_up: b
             id = d.id,
         ),
         _ => format!(
-            "Not asked: {} {why} and the owner answered it {}: \"{}\". Act on that answer (`loom decide show {}`). If \
-             yours is a different question, {override_hint}.",
+            "Not asked: {} {why} and the owner answered it {}: \"{}\". That answer is for that question, not yours: \
+             read it (`loom decide show {}`). If yours is a different question, {override_hint}.",
             d.id,
             d.answered_at.map(|t| super::cards::ago(now, t)).unwrap_or_default(),
             d.answer.as_deref().unwrap_or_default(),
