@@ -1200,3 +1200,39 @@ fn a_flag_naming_another_pr_by_short_ref_doesnt_count() {
     let check = gate_check(&mut env, &pr);
     assert!(check.waiting[0].failing.iter().any(|c| c.id == "old-clients"), "{:?}", check.waiting);
 }
+
+/// Review S2 (round 2): a merge that moves the reviewed edit into an identical block elsewhere keeps the patch id
+/// (positions don't count) but not the tree; the review doesn't carry.
+#[test]
+fn a_merge_that_moves_the_reviewed_edit_does_not_carry_the_review() {
+    let mut env = Env::new("train-carry-moved");
+    let c = AppClone::new(&env);
+    let block = |strict_first: bool, strict_second: bool| {
+        let call = |strict: bool| if strict { "    check_strict();" } else { "    check();" };
+        format!(
+            "fn authorize() {{\n  pad\n  pad\n  pad\n{}\n  pad\n  pad\n  pad\n}}\nfn refund() {{\n  pad\n  pad\n  pad\n{}\n  pad\n  pad\n  pad\n}}\n",
+            call(strict_first),
+            call(strict_second)
+        )
+    };
+    c.commit("pay.rs", &block(false, false), "two checks");
+    c.push();
+    c.checkout(&["-b", "cer-1-x"]);
+    let reviewed = c.commit("pay.rs", &block(true, false), "authorize checks strictly");
+    c.checkout(&["release"]);
+    c.commit("c.ts", "elsewhere\n", "another PR on release");
+    c.checkout(&["cer-1-x"]);
+    git(&c.dir, &["merge", "-q", "--no-ff", "--no-commit", "release"], None);
+    std::fs::write(c.dir.join("pay.rs"), block(false, true)).unwrap();
+    git(&c.dir, &["add", "pay.rs"], None);
+    git(&c.dir, &["commit", "-q", "-m", "Merge branch 'release' into cer-1-x"], None);
+    let updated = c.head();
+    c.push();
+
+    let w = env.work("Carry");
+    open_pr(&mut env, APP, 519, &w, &reviewed, "SUCCESS", &["pay.rs"]);
+    review(&mut env, &w, &reviewed);
+    open_pr(&mut env, APP, 519, &w, &updated, "SUCCESS", &["pay.rs"]);
+    let cell = mark(&matrix(&mut env, &w), proof::CellKey::Review).clone();
+    assert_eq!(cell.mark, No, "the merge moved the reviewed edit: {}", cell.text);
+}
