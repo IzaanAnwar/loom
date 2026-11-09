@@ -46,7 +46,7 @@ fn pr(env: &mut Env, repo: &str, n: i64, works: &[&str], state: PrState, title: 
         review_rounds: 0,
         ci: CiState::Success,
         checks: json!([]),
-        head_sha: Some("h".into()),
+        head_sha: Some("aaaaaaa0001".into()),
         merge_sha: (state == PrState::Merged).then(|| sha(n)),
         opened_at: Some(at),
         merged_at: (state == PrState::Merged).then_some(at),
@@ -119,8 +119,8 @@ fn an_item_walks_every_stage_from_its_facts() {
     assert_eq!(stage(&mut env, &w), (Stage::Building, WorkState::InProgress));
     pr(&mut env, APP, 1, &[&w], PrState::Open, "Alerts");
     assert_eq!(stage(&mut env, &w), (Stage::InPr, WorkState::InReview));
-    evidence(&mut env, &w, EvidenceKind::Review, "h", true);
-    evidence(&mut env, &w, EvidenceKind::Review, "h", false);
+    evidence(&mut env, &w, EvidenceKind::Review, "aaaaaaa0001", true);
+    evidence(&mut env, &w, EvidenceKind::Review, "aaaaaaa0001", false);
     assert_eq!(card(&mut env, &w).round, 2, "review rounds on the open PR");
     pr(&mut env, APP, 1, &[&w], PrState::Merged, "Alerts");
     assert_eq!(stage(&mut env, &w), (Stage::Merged, WorkState::InReview));
