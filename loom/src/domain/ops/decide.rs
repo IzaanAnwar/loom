@@ -487,8 +487,9 @@ pub enum ConflictKind {
 
 const CONFLICT_DAYS: u64 = 30;
 
-/// The open conflicts: a recorded `decision.conflict` until the decision is superseded or dropped after it, and
-/// standing answers that disagree on the same question. Newest first.
+/// The open conflicts: a recorded `decision.conflict` on a decision still answered (not yet acted on) until it is
+/// superseded or dropped, and standing answers that disagree on the same question while one is not acted on yet.
+/// Newest first.
 pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>> {
     let since = now.minus(std::time::Duration::from_secs(CONFLICT_DAYS * 86_400));
     let events = r.events(&EventQuery {
@@ -501,7 +502,8 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
         let Some(id) = ev.decision_id.as_deref() else { continue };
         let settled =
             events[i + 1..].iter().any(|e| e.kind != ty::DECISION_CONFLICT && e.decision_id.as_deref() == Some(id));
-        let Some(d) = r.decision(id)?.filter(|_| !settled) else { continue };
+        // A closed decision was acted on: its old disagreement is history, not something for the owner (CER-306).
+        let Some(d) = r.decision(id)?.filter(|d| !settled && d.state == DecisionState::Answered) else { continue };
         let later = ev.data["answer"].as_str().unwrap_or_default();
         if d.answer.as_deref().is_some_and(|a| same_answer_to(&d.options, a, later)) {
             continue;
@@ -526,6 +528,9 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
     let recent: Vec<&Decision> = answered.iter().filter(|d| d.answered_at.is_some_and(|a| a >= since)).collect();
     for (i, a) in recent.iter().enumerate() {
         for b in &recent[i + 1..] {
+            if a.state == DecisionState::Done && b.state == DecisionState::Done {
+                continue;
+            }
             let same_question = a.work_id == b.work_id && normalized(&a.what) == normalized(&b.what);
             let (Some(x), Some(y)) = (a.answer.as_deref(), b.answer.as_deref()) else { continue };
             if !same_question || same_answer_to(&a.options, x, y) {

@@ -77,7 +77,8 @@
           {#each now.needs.conflicts as c (`${c.decision}-${c.at}`)}
             <li>
               <span class="who">{c.decision}{c.other ? ` and ${c.other}` : ''} · {agoText(c.at, clock.now)}</span>
-              <a href={decisionPath(c.decision)} onclick={link}>{c.what}: “{c.standing}” or “{c.other_answer}”?</a>
+              <a href={decisionPath(c.decision)} onclick={link}>{c.what}</a>
+              <span class="pair">Answered “{c.standing}” and “{c.other_answer}”: open it to say which stands.</span>
             </li>
           {/each}
         </ul>
@@ -135,6 +136,9 @@
     gap: 2px;
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+  .pair {
+    font-size: var(--text-sm);
   }
   .who,
   .quiet {

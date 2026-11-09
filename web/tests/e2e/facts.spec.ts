@@ -22,9 +22,11 @@ test('a stale sync shows its cause and fix on Home and Now', async ({ page }) =>
   });
   await page.goto('/');
   await expect(page.locator('[data-sync="stalled"]').first()).toContainText('Cause: a gh call hung');
+  // CER-306: what the cards don't show is counted once, in words ("27 more" under no cards read as garbage).
+  await expect(page.locator('.needs [data-needs-rest]')).toHaveText(/^\d+ (more waiting on you|waiting on you: reviews, messages or answers that disagree)$/);
   await page.goto('/now');
   await expect(page.locator('[data-page="now"] [data-sync="stalled"]')).toContainText('Fix: check the network');
-  await expect(page.locator('[data-conflicts]')).toContainText('“Ship” or “Wait”', { timeout: 5000 });
+  await expect(page.locator('[data-conflicts]')).toContainText('Answered “Ship” and “Wait”', { timeout: 5000 });
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 

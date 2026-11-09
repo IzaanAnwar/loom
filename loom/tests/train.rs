@@ -529,6 +529,10 @@ fn answers_keep_their_provenance_and_conflicts_are_caught() {
         (cs[0].kind, cs[0].decision.as_str(), cs[0].other.as_deref()),
         (decide::ConflictKind::SameQuestion, b.id.as_str(), Some(a.id.as_str()))
     );
+    // CER-306: once both were acted on, the old disagreement is history, not a "Needs you" item.
+    env.as_(&human(), |tx, ctx| decide::done(tx, ctx, &a.id));
+    env.as_(&human(), |tx, ctx| decide::done(tx, ctx, &b.id));
+    assert!(env.db.read(|r| decide::conflicts(r, T0.parse().unwrap())).unwrap().is_empty(), "closed: not listed");
 
     let g = ask(&mut env, "Merge gate", Some(&w), Some(GateFor::Merge));
     env.as_(&human(), |tx, ctx| decide::answer(tx, ctx, &g.id, "Approve"));

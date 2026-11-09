@@ -25,6 +25,9 @@
   void live.start();
 
   const NEEDS_SHOWN = 3;
+  // What the cards above don't show: the rest of the questions, then reviews, messages and disagreeing answers.
+  const shown = $derived(Math.min(NEEDS_SHOWN, now?.cards.length ?? 0));
+  const rest = $derived((now?.needs.count ?? 0) - shown);
   const m = $derived(live.home?.machine);
   const machine = $derived.by(() => {
     if (!m) return '';
@@ -64,8 +67,8 @@
           {#if now.needs.waiting_on_review}
             <p class="quiet" data-waiting-review>{now.needs.waiting_on_review} approval{now.needs.waiting_on_review === 1 ? '' : 's'} waiting on review</p>
           {/if}
-          {#if now.needs.count > NEEDS_SHOWN}
-            <a href="/now" onclick={link}>{now.needs.count - Math.min(NEEDS_SHOWN, now.cards.length)} more waiting on you</a>
+          {#if rest > 0}
+            <a href="/now" onclick={link} data-needs-rest>{shown ? `${rest} more waiting on you` : `${rest} waiting on you: reviews, messages or answers that disagree`}</a>
           {/if}
         {/if}
       </section>
