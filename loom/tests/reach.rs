@@ -149,8 +149,24 @@ fn one_outage_is_told_once_through_failed_retries() {
     let since = unreachable(&mut env)[0].since;
     assert!(env.now().secs_since(since) >= 6 * 60, "the board shows when the outage began");
 
-    // Recovered and calm for longer than unreachable_after: a later outage is a new one.
+    // Stalled longer than unreachable_after, then a retry's turn starts and a sweep runs before it fails: the
+    // error is old, but nothing has succeeded since, so it is the same outage.
+    for _ in 0..8 {
+        env.advance(1);
+        poll(&mut env, "s1");
+        poll(&mut env, "s2");
+        env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    }
     env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
+    env.as_(&session("s1"), |tx, ctx| ops::room::set_presence(tx, "s1", "busy", ctx.now));
+    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    fail(&mut env, 5);
+    assert_eq!(told(&mut env), 1, "a retry after a long stall is still the same outage");
+
+    // A turn that ends well, then calm for longer than unreachable_after: a later outage is a new one.
+    env.advance(1);
+    env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
+    env.as_(&session("s1"), |tx, ctx| ops::room::set_presence(tx, "s1", "idle", ctx.now));
     for _ in 0..6 {
         env.advance(1);
         poll(&mut env, "s1");

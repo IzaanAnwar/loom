@@ -32,6 +32,22 @@ fn episode(r: &dyn Reader, session: &str) -> Result<Option<Ts>> {
     Ok(r.meta(&format!("{EPISODE}{session}"))?.and_then(|v| v.parse().ok()))
 }
 
+/// When the session last did well after `since`: a turn that ended normally (the Stop hook sets it idle; a
+/// StopFailure doesn't) or a tool call of its main loop.
+fn succeeded_after(r: &dyn Reader, session: &str, since: Option<Ts>) -> Result<Option<Ts>> {
+    let idle = super::room::presence(r, session)?.filter(|(state, _)| state == "idle").map(|(_, t)| t);
+    let q = EventQuery {
+        session_id: Some(session.to_string()),
+        kinds: vec![ty::TOOL_BASH.into(), ty::FILE_CHANGED.into()],
+        newest_first: true,
+        limit: 1.into(),
+        ..Default::default()
+    };
+    let main = |e: &Event| e.data.get("from_agent").is_none() && e.data.get("agent_id").is_none();
+    let tool = r.events(&q)?.into_iter().find(main).map(|e| e.ts);
+    Ok(idle.into_iter().chain(tool).filter(|t| since.is_none_or(|s| *t > s)).max())
+}
+
 /// The newest run error of the session, any run.
 fn last_error(r: &dyn Reader, session: &str) -> Result<Option<Ts>> {
     let q = EventQuery {
@@ -231,7 +247,9 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
     let now_out = unreachable(&*tx, ctx)?;
     for (key, _) in tx.meta_prefix(EPISODE)? {
         let Some(sid) = key.strip_prefix(EPISODE) else { continue };
-        let calm = last_error(&*tx, sid)?.is_none_or(|t| ctx.now.secs_since(t) >= after);
+        // Recovered only when it has done well since its last error, for `unreachable_after` since then: a sweep
+        // while a resume prompt's turn is still running (or about to fail again) keeps the episode.
+        let calm = succeeded_after(&*tx, sid, last_error(&*tx, sid)?)?.is_some_and(|t| ctx.now.secs_since(t) >= after);
         if !now_out.iter().any(|u| u.session_id == sid) && calm {
             tx.delete_meta(&key)?;
         }
