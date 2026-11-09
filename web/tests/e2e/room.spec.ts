@@ -29,7 +29,7 @@ test('the room shows who is here, an open request as a waiting strip, and its th
   await expect(page.locator(`.presence [data-member="${names.get(PEER)}"]`)).toBeVisible();
   const post = page.locator(`.stream [data-post="${asked.id}"]`);
   await expect(post).toContainText('Send me the final heads');
-  await expect(post.getByTitle('asks')).toBeVisible();
+  await expect(post.locator('.kind.request')).toHaveText('question');
   await expect(page.locator(`[data-waiting="${asked.id}"]`)).toContainText('waiting');
 
   loom(['room', 'reply', '--to', asked.id, 'app 3f2a1c'], { LOOM_SESSION: SESSION });
@@ -58,7 +58,9 @@ test('an item has its own channel at /room/CER-n; the owner writes, pins and sea
   await expect(page).toHaveURL(`/room/${work}`);
   const stream = page.locator('.stream');
   await expect(stream).toContainText('QA deploy is green');
-  await expect(stream.locator('.card').first()).toContainText('Room thread');
+  // The item's own id is a link in the text; its channel shows no chip for it.
+  await expect(stream.locator('a.ref').first()).toHaveText(work);
+  await expect(stream.locator('.chip')).toHaveCount(0);
 
   const box = page.locator('#room-text');
   await box.fill('First line');
@@ -115,11 +117,54 @@ test('on a phone the channels and people are sheets', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/room');
   await expect(page.locator('.channels')).toBeHidden();
-  await page.getByRole('button', { name: 'Channels' }).click();
+  await page.getByRole('button', { name: /^Channels/ }).click();
   await expect(page.locator('.channels')).toBeVisible();
   await page.locator('.channels [data-channel="owner"]').click();
   await expect(page).toHaveURL('/room/owner');
   await expect(page.locator('.channels')).toBeHidden();
   await page.getByRole('button', { name: 'Who is here' }).click();
   await expect(page.locator('.presence')).toBeVisible();
+});
+
+// CER-309: at phone width nothing runs off the screen, the nav folds into a menu, and a repo named two ways is one
+// channel under its short name.
+test('at 390 the room has no horizontal scroll, the nav is a menu, and each repo is one channel', async ({ page }) => {
+  loom(['room', 'say', '--to', 'repo:acme-engineering', 'full name'], { LOOM_SESSION: SESSION });
+  loom(['room', 'say', '--to', 'repo:engineering', 'short name'], { LOOM_SESSION: SESSION });
+  const long = 'A long agent update. '.repeat(30);
+  loom(['room', 'say', '--to', 'all', long], { LOOM_SESSION: SESSION });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/room');
+  await expect(page.locator('.stream')).toContainText('A long agent update');
+  const over = await page.evaluate(() => {
+    const vw = document.documentElement.clientWidth;
+    const out = [...document.querySelectorAll<HTMLElement>('body *')].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.right > vw + 1 && el.checkVisibility({ visibilityProperty: true });
+    });
+    return { page: document.documentElement.scrollWidth - vw, elements: out.map((e) => `${e.tagName}.${e.className}`).slice(0, 5) };
+  });
+  expect(over).toEqual({ page: 0, elements: [] });
+  await expect(page.getByRole('link', { name: 'Board' })).toBeHidden();
+  await page.getByRole('button', { name: /^Menu/ }).click();
+  await expect(page.getByRole('link', { name: 'Board' })).toBeVisible();
+  await page.getByRole('link', { name: 'Board' }).click();
+  await expect(page).toHaveURL(/\/board/);
+  await expect(page.getByRole('link', { name: 'Board' })).toBeHidden();
+
+  const channels = loom<{ id: string; label: string; kind: string }[]>(['room', 'channels']).filter((c) => c.kind === 'repo');
+  const labels = channels.map((c) => c.label);
+  expect(new Set(labels).size).toBe(labels.length);
+  expect(labels).toContain('engineering');
+  expect(labels).not.toContain('acme-engineering');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/room/repo:engineering');
+  await expect(page.locator('.stream')).toContainText('full name');
+  await expect(page.locator('.stream')).toContainText('short name');
+  // A long message shows three lines and "Show more".
+  await page.goto('/room');
+  const post = page.locator('.stream [data-post]').filter({ hasText: 'A long agent update' }).last();
+  await expect(post.getByRole('button', { name: 'Show more' })).toBeVisible();
+  const lines = await post.locator('.text').evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
+  expect(lines).toBe(3);
 });

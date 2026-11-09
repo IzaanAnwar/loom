@@ -16,7 +16,7 @@
   import Post from './Post.svelte';
   import Presence from './Presence.svelte';
   import ThreadPane from './ThreadPane.svelte';
-  import { channelOf, channelPath, continues, isOwner, seqOf, sender, waited, type Draft } from './room';
+  import { channelOf, channelPath, continues, isOwner, seqOf, sender, shownBefore, waited, type Draft } from './room';
 
   /** The room in three panes: channels (All, Needs you, repos, items), the channel's stream with threads folded
    *  to "3 replies", and who is here. Every section loads on its own; new messages append from the event stream. */
@@ -32,6 +32,7 @@
   let readMark = $state(0);
   let sheet = $state<'channels' | 'people' | null>(null);
   let pinsOpen = $state(false);
+  let allWaits = $state(false);
   let query = $state('');
   let found = $state<RoomFound | null>(null);
   let scroller: HTMLElement | undefined = $state();
@@ -47,6 +48,7 @@
   const items = $derived((channels ?? []).filter((c) => c.kind === 'item').map((c) => ({ id: c.id, title: c.label })));
   const unreadTotal = $derived((channels ?? []).filter((c) => c.kind !== 'all').reduce((n, c) => n + c.unread, 0));
   const shownPins = $derived(pins.filter((p) => !p.work || p.work === channel));
+  const hidden = $derived(shownBefore(posts, page?.refs ?? {}, current?.kind === 'item' ? channel : undefined));
   const firstNew = $derived(posts.find((p) => seqOf(p) > readMark && !isOwner(p))?.id);
 
   async function loadChannels() {
@@ -255,8 +257,8 @@
 {#snippet stream()}
   <div class="stream-col">
     <header class="ch-head">
-      <button class="btn ghost small sheet-btn" onclick={() => (sheet = 'channels')} aria-label="Channels">
-        <Icon name="list" size={13} />{#if unreadTotal}<span class="dotn">{unreadTotal}</span>{/if}
+      <button class="btn ghost small sheet-btn" onclick={() => (sheet = 'channels')} aria-label={unreadTotal ? `Channels, ${unreadTotal} unread` : 'Channels'}>
+        <Icon name="list" size={13} /><span>Channels</span>{#if unreadTotal}<span class="dotn" title="{unreadTotal} unread">{unreadTotal} unread</span>{/if}
       </button>
       <h2 title={title}>{title}</h2>
       {#if current?.stage}<span class="stage">{STAGE_LABEL[current.stage]}</span>{/if}
@@ -264,7 +266,7 @@
       {#if shownPins.length}
         <button class="btn ghost small" onclick={() => (pinsOpen = !pinsOpen)} aria-expanded={pinsOpen}>Pinned {shownPins.length}</button>
       {/if}
-      <button class="btn ghost small people-btn" onclick={() => (sheet = 'people')} aria-label="Who is here"><Icon name="team" size={13} /></button>
+      <button class="btn ghost small people-btn" onclick={() => (sheet = 'people')} aria-label="Who is here"><Icon name="team" size={13} /><span>People</span></button>
     </header>
     {#if pinsOpen && shownPins.length}
       <ul class="pins">
@@ -277,17 +279,19 @@
       </ul>
     {/if}
     {#if page?.waiting.length && !found}
-      <ul class="waiting" aria-label="Waiting for a reply">
-        {#each page.waiting.slice(-3) as w (w.id)}
+      <ul class="waiting" aria-label="Waiting for a reply" data-waits>
+        {#each allWaits ? page.waiting : page.waiting.slice(0, 3) as w (w.id)}
           <li>
-            <button onclick={() => openThread(w.id)} data-waiting={w.id}>
+            <button onclick={() => openThread(w.id)} data-waiting={w.id} title={w.text}>
               <span class="wt">waiting {waited(w.at, clock.now)}</span>
-              <strong>{sender(w)}</strong>
+              <strong class="ww">{w.who || sender(w)}</strong>
               <span class="wx">{w.text}</span>
             </button>
           </li>
         {/each}
-        {#if page.waiting.length > 3}<li class="wmore">+{page.waiting.length - 3} more waiting</li>{/if}
+        {#if page.waiting.length > 3}
+          <li class="wmore"><button onclick={() => (allWaits = !allWaits)} aria-expanded={allWaits}>{allWaits ? 'Fewer' : `All waits (${page.waiting.length})`}</button></li>
+        {/if}
       </ul>
     {/if}
     <div class="stream" bind:this={scroller} onscroll={() => {
@@ -318,6 +322,7 @@
             repliers={p.repliers}
             lastReplyAt={p.last_reply_at}
             open={p.open}
+            hide={hidden[i]}
             onthread={() => openThread(p.id)}
           />
         {:else}
@@ -468,7 +473,12 @@
     padding: var(--s1) var(--s3);
     list-style: none;
     border-bottom: 1px solid var(--line);
-    background: var(--amber-soft);
+    background: var(--surface);
+    max-height: 40vh;
+    overflow-y: auto;
+  }
+  .waiting li {
+    min-width: 0;
   }
   .waiting button {
     display: flex;
@@ -487,8 +497,16 @@
   }
   .wt {
     flex: none;
+    min-width: 10ch;
     color: var(--amber-ink);
-    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .ww {
+    flex: none;
+    max-width: 40%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .wx {
     min-width: 0;
@@ -496,10 +514,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .wmore {
-    padding: 0 var(--s1) 2px;
-    color: var(--amber-ink);
-    font-size: var(--text-xs);
+  .wmore button {
+    color: var(--accent-ink);
   }
   .stream {
     flex: 1;

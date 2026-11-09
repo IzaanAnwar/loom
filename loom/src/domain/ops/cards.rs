@@ -109,8 +109,23 @@ pub fn plain(action: &str) -> String {
         "decision.asked" => "asking you".into(),
         "worktree.added" => "setting up a worktree".into(),
         "" => "starting".into(),
+        "make" => "running make".into(),
+        "du" | "df" => "checking disk space".into(),
+        "python" | "python3" | "node" | "bash" | "sh" | "zsh" => "running a script".into(),
+        "sqlite3" => "reading the database".into(),
+        "docker" => "working with containers".into(),
+        "claude" => "running Claude Code".into(),
         _ if first.contains('.') && !first.contains('/') => "working".into(),
-        _ => "running a command".into(),
+        // CER-309: "running a command" said nothing; the program's name does.
+        _ => match first
+            .rsplit('/')
+            .next()
+            .and_then(|p| p.split('.').next())
+            .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)))
+        {
+            Some(p) => format!("running {p}"),
+            None => "running a command".into(),
+        },
     }
 }
 
@@ -555,7 +570,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
         let eta = match (builder, typical) {
             (Some(since), Some(t)) if status == "working" => match t.checked_sub(ctx.now.secs_since(since) as u64) {
                 Some(left) if left >= 60 => Some(mins(left)),
-                _ => Some("running long".into()),
+                _ => Some("past its usual time".into()),
             },
             _ => None,
         };
@@ -656,7 +671,9 @@ mod tests {
         assert_eq!(plain("loom lock run heavy -- cargo test --locked"), "running the Rust tests");
         assert_eq!(plain("git push -u origin cer-1-x"), "pushing");
         assert_eq!(plain("file.changed loom/src/domain/ops/cards.rs"), "editing cards.rs");
-        assert_eq!(plain("cd /x && make"), "running a command");
+        assert_eq!(plain("cd /x && make"), "running make");
+        assert_eq!(plain("./scripts/merge-when-green.sh 71"), "running merge-when-green");
+        assert_eq!(plain("/opt/bin/terraformer apply"), "running terraformer");
         assert_eq!(plain("cd /w/loom && export A=1; cargo test --locked 2>&1 | tail -5"), "running the Rust tests");
         assert_eq!(plain("cd /r && git status | head"), "reading git history");
         assert_eq!(past("running the Rust tests"), "ran the Rust tests");

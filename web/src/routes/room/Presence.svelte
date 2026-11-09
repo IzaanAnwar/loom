@@ -16,7 +16,7 @@
 </script>
 
 <section class="presence" aria-label="Who is here">
-  <h3>{cards ? `${here} here` : 'Who is here'}</h3>
+  <h3>{cards ? `${here} ${here === 1 ? 'session' : 'sessions'} here` : 'Who is here'}</h3>
   {#if !cards}
     <ul aria-hidden="true">{#each [0, 1, 2] as i (i)}<li class="skel"></li>{/each}</ul>
   {:else}

@@ -1290,6 +1290,8 @@ export interface StreamPost extends Message {
   last_reply_at?: string;
   repliers?: string[];
   open: boolean;
+  /** The sender in plain words ("Kaze builder"). */
+  who: string;
 }
 
 /** An item, decision, PR or file a message mentions, as one line. */

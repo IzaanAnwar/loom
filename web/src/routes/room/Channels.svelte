@@ -16,6 +16,7 @@
       class="ch"
       class:on={c.id === current}
       class:unread={c.unread > 0}
+      class:item={c.kind === 'item'}
       href={channelPath(c.id)}
       onclick={(e) => (link(e), onpick?.())}
       data-channel={c.id}
@@ -24,7 +25,7 @@
     >
       {#if c.kind === 'item'}<span class="id">{c.id}</span>{:else if c.kind === 'repo'}<span class="hash" aria-hidden="true">#</span>{/if}
       <span class="label">{c.label}</span>
-      {#if c.open}<span class="open" title="{c.open} waiting for a reply" aria-label="{c.open} waiting">{c.open}?</span>{/if}
+      {#if c.open}<span class="open" title="{c.open} {c.open === 1 ? 'question' : 'questions'} waiting for a reply">{c.open} waiting</span>{/if}
       {#if c.unread}<span class="badge" aria-label="{c.unread} unread">{c.unread}</span>{/if}
     </a>
   </li>
@@ -67,6 +68,9 @@
     padding: 0;
     list-style: none;
   }
+  .list li {
+    min-width: 0;
+  }
   .ch {
     display: flex;
     align-items: center;
@@ -92,6 +96,7 @@
   }
   .id {
     flex: none;
+    min-width: 7ch;
     color: var(--text-3);
     font-family: var(--mono);
     font-size: var(--text-xs);
@@ -105,6 +110,21 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* Item titles wrap to two lines; the whole title is on hover. */
+  .ch.item {
+    align-items: baseline;
+    padding-top: 5px;
+    padding-bottom: 5px;
+  }
+  .ch.item .label {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
   }
   .open {
     flex: none;
