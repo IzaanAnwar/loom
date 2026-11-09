@@ -1236,3 +1236,35 @@ fn a_merge_that_moves_the_reviewed_edit_does_not_carry_the_review() {
     let cell = mark(&matrix(&mut env, &w), proof::CellKey::Review).clone();
     assert_eq!(cell.mark, No, "the merge moved the reviewed edit: {}", cell.text);
 }
+
+/// Review S7: a review annotated with the head it read (`--ref <pr>@<old sha>`, no --revision) is for that head,
+/// never the PR's current one; a review naming no head at all is refused.
+#[test]
+fn a_review_is_for_the_head_it_names_never_the_current_one() {
+    let mut env = Env::new("train-review-annotated");
+    env.cfg.council.check.clear();
+    let w = env.work("Annotated");
+    let pr = url(APP, 532);
+    open_pr(&mut env, APP, 532, &w, "aaaaaaa5320", "SUCCESS", &["src/lib/payments/x.ts"]);
+    let wid = w.clone();
+    env.emit(&human(), Source::Hook, |ctx| {
+        NewEvent::new("git.commit", &ctx.actor.id, Source::Hook).work(Some(&wid)).subject("aaaaaaa5320").data(json!({}))
+    });
+    open_pr(&mut env, APP, 532, &w, "bbbbbbb5320", "SUCCESS", &["src/lib/payments/x.ts"]);
+    let input = |reference: &str| EvidenceAdd {
+        work_id: w.clone(),
+        kind: EvidenceKind::Review,
+        proof_n: None,
+        revision: None,
+        reference: Some(reference.into()),
+        body_md: "reviewed".into(),
+        ok: true,
+        flags: vec![],
+    };
+    let e = env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input(&format!("{pr}@aaaaaaa5320"))));
+    assert_eq!(e.revision.as_deref(), Some("aaaaaaa5320"), "the annotated head is kept");
+    assert_eq!(open_gate(&mut env, &w).stage, Some(GateStage::AwaitingReview), "the old head's review");
+    let bare = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &input(&pr)));
+    assert_eq!(bare.unwrap_err().exit, 2, "a review names the head it read");
+    assert_eq!(open_gate(&mut env, &w).stage, Some(GateStage::AwaitingReview));
+}

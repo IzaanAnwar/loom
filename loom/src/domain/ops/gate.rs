@@ -101,59 +101,51 @@ fn evidence_passes(r: &dyn Reader, ctx: &Ctx, work_id: &str, pr: &Pr, head: &str
     Ok(latest.is_some_and(|e| e.ok && e.revision.as_deref().is_some_and(|rev| covers(ctx.cfg, pr, rev, head))))
 }
 
-/// Records a review of each staged gate's PR on the item (only `pr`'s when it names one) and restages them, and the
-/// same for the gates of the other items those PRs deliver (a grouped PR's gate sits on its first item). A passing
-/// review is for `head`, else the PR's synced head; a failing one clears what an earlier review recorded.
-pub fn record_review(
-    tx: &mut dyn Tx,
-    ctx: &Ctx,
-    work_id: &str,
-    pr: Option<&str>,
-    ok: bool,
-    head: Option<&str>,
-    data: serde_json::Value,
-) -> Result<()> {
-    let mut others: Vec<(String, String)> = Vec::new();
+/// Records review evidence on each staged gate of the PRs it names (all the item's when it names none) and restages
+/// them, and the same for the gates of the other items those PRs deliver (a grouped PR's gate sits on its first
+/// item). A passing review is for the head it names; a failing one clears what an earlier review recorded.
+pub fn record_review(tx: &mut dyn Tx, ctx: &Ctx, e: &Evidence, data: serde_json::Value) -> Result<()> {
+    let named = super::council::named_prs(ctx.cfg, e);
+    let mut items: Vec<(String, Option<String>)> = Vec::new();
     let q = crate::store::PrQuery {
-        work_id: Some(work_id.to_string()),
+        work_id: Some(e.work_id.clone()),
         states: vec![PrState::Open, PrState::Draft],
         ..Default::default()
     };
-    for p in tx.prs(&q)?.into_iter().filter(|p| !names_other_pr(pr, &p.url)) {
-        for w in p.work_id.iter().chain(&p.also_work).filter(|w| w.as_str() != work_id) {
-            others.push((w.clone(), p.url.clone()));
+    for p in tx.prs(&q)?.into_iter().filter(|p| named.is_empty() || named.contains(&p.url)) {
+        for w in p.work_id.iter().chain(&p.also_work).filter(|w| **w != e.work_id) {
+            items.push((w.clone(), Some(p.url.clone())));
         }
     }
-    for (other, url) in others {
-        record_review_on(tx, ctx, &other, Some(&url), ok, head, data.clone())?;
+    items.push((e.work_id.clone(), None));
+    for (work, only) in items {
+        for (d, url) in staged(&*tx, &work)? {
+            if only.as_deref().is_some_and(|u| u != url) || (!named.is_empty() && !named.contains(&url)) {
+                continue;
+            }
+            // A passing review is for the head it names, never the PR's current one (review S7).
+            let head = match e.ok {
+                false => None,
+                true => match head_for(ctx.cfg, e, &url) {
+                    Some(h) => Some(h),
+                    None => continue,
+                },
+            };
+            reviewed(tx, ctx, &d, &url, head.as_deref(), e.ok, data.clone())?;
+        }
+        restage(tx, ctx, &work, None)?;
     }
-    record_review_on(tx, ctx, work_id, pr, ok, head, data)
+    Ok(())
 }
 
-fn record_review_on(
-    tx: &mut dyn Tx,
-    ctx: &Ctx,
-    work_id: &str,
-    pr: Option<&str>,
-    ok: bool,
-    head: Option<&str>,
-    data: serde_json::Value,
-) -> Result<()> {
-    for (d, url) in staged(&*tx, work_id)? {
-        if names_other_pr(pr, &url) {
-            continue;
-        }
-        let head = match (ok, head) {
-            (false, _) => None,
-            (true, Some(h)) => Some(h.to_string()),
-            (true, None) => match tx.pr(&url)?.and_then(|p| p.head_sha) {
-                Some(h) => Some(h),
-                None => continue,
-            },
-        };
-        reviewed(tx, ctx, &d, &url, head.as_deref(), ok, data.clone())?;
-    }
-    restage(tx, ctx, work_id, None)
+/// The head a review read on the PR at `url`: its `<pr>@<sha>` for that PR, else its revision.
+fn head_for(cfg: &crate::config::Config, e: &Evidence, url: &str) -> Option<String> {
+    let annotated = super::evidence::annotated_heads(e.reference.as_deref());
+    annotated
+        .iter()
+        .find(|(target, _)| super::proof::pr_url(cfg, target).as_deref() == Some(url))
+        .map(|(_, sha)| sha.clone())
+        .or_else(|| e.revision.clone())
 }
 
 /// One gate's `decision.reviewed`: the head its review was for, none when the review failed.

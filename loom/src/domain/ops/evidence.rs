@@ -106,7 +106,16 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         revision = revision.or_else(|| field(&input.body_md, "Revision"));
     }
     if input.kind == EvidenceKind::Review && revision.is_none() {
-        revision = reviewed_head(tx, ctx, &input.work_id, input.reference.as_deref())?;
+        let annotated = annotated_heads(input.reference.as_deref());
+        if annotated.is_empty() && input.ok {
+            return Err(Error::usage(
+                "a review names the head it read: --revision <sha>, or --ref <pr>@<sha> (each PR of several: \
+                 `app#519@<sha> domains#847@<sha>`); loom never assumes the PR's current head",
+            ));
+        }
+        if let [(_, sha)] = annotated.as_slice() {
+            revision = Some(sha.clone());
+        }
     }
     if input.kind == EvidenceKind::QaVerified {
         let problems = verification_problems(&input.body_md);
@@ -158,12 +167,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
     emit(tx, ctx, ev)?;
     if e.kind == EvidenceKind::Review {
         let data = json!({"via": "evidence", "evidence": e.id});
-        let named = super::council::named_prs(ctx.cfg, &e);
-        let pr = match named.as_slice() {
-            [one] => Some(one.as_str()),
-            _ => e.reference.as_deref(),
-        };
-        super::gate::record_review(tx, ctx, &e.work_id, pr, e.ok, e.revision.as_deref(), data)?;
+        super::gate::record_review(tx, ctx, &e, data)?;
     } else if !e.flags.is_empty() {
         super::gate::restage(tx, ctx, &e.work_id, None)?;
     }
@@ -189,30 +193,15 @@ fn flags(given: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// A review recorded without `--revision` is for the head it names (`--ref`), else the item's only open PR's
-/// head, as synced when it was recorded: the proof matrix and the council read it against the current head.
-fn reviewed_head(
-    tx: &dyn crate::store::Reader,
-    ctx: &Ctx,
-    work_id: &str,
-    reference: Option<&str>,
-) -> Result<Option<String>> {
-    if let Some(url) = reference.and_then(|r| super::proof::pr_url(ctx.cfg, r)) {
-        return Ok(tx.pr(&url)?.and_then(|p| p.head_sha));
-    }
-    if reference.is_some_and(|r| !r.trim().is_empty()) {
-        return Ok(None);
-    }
-    let q = crate::store::PrQuery {
-        work_id: Some(work_id.to_string()),
-        states: vec![PrState::Open, PrState::Draft],
-        ..Default::default()
-    };
-    let open = tx.prs(&q)?;
-    Ok(match open.as_slice() {
-        [only] => only.head_sha.clone(),
-        _ => None,
-    })
+/// The `<pr>@<sha>` words of a review's ref: each PR it names with the head read (review S7).
+pub fn annotated_heads(reference: Option<&str>) -> Vec<(String, String)> {
+    reference
+        .unwrap_or_default()
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter_map(|w| w.rsplit_once('@'))
+        .filter(|(target, sha)| !target.is_empty() && is_sha(&sha.to_lowercase()))
+        .map(|(target, sha)| (target.to_string(), sha.to_lowercase()))
+        .collect()
 }
 
 /// The deploy audit template's rules (templates/deploy-audit.md): every field filled, Revision a SHA, and what was

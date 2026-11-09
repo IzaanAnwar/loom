@@ -137,9 +137,21 @@ fn review_evidence_and_green_checks_make_it_ready() {
     let mut env = quiet_council("gate-stage-evidence");
     let w = env.work("Invoices");
     sync(&mut env, &w, "bbbbbbb2222", "PENDING");
-    review(&mut env, &w, true, None);
+    let bare = EvidenceAdd {
+        work_id: w.clone(),
+        kind: EvidenceKind::Review,
+        proof_n: None,
+        revision: None,
+        reference: Some(PR.into()),
+        body_md: "reviewed".into(),
+        ok: true,
+        flags: vec![],
+    };
+    let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &bare));
+    assert_eq!(refused.unwrap_err().exit, 2, "a passing review names the head it read (review S7)");
+    review(&mut env, &w, true, Some("bbbbbbb2222"));
     let d = gate(&mut env, &w);
-    assert_eq!(d.reviewed_head.as_deref(), Some("bbbbbbb2222"), "a review without a revision is for the synced head");
+    assert_eq!(d.reviewed_head.as_deref(), Some("bbbbbbb2222"));
     assert_eq!(d.stage, Some(GateStage::AwaitingReview), "checks are still running");
 
     sync(&mut env, &w, "bbbbbbb2222", "SUCCESS");
@@ -224,7 +236,7 @@ fn new_commits_reset_a_ready_gate() {
     let mut env = quiet_council("gate-stage-reset");
     let w = env.work("Invoices");
     sync(&mut env, &w, "fffffff6666", "SUCCESS");
-    review(&mut env, &w, true, None);
+    review(&mut env, &w, true, Some("fffffff6666"));
     let d = gate(&mut env, &w);
     assert_eq!(d.stage, Some(GateStage::Ready));
 
@@ -244,7 +256,7 @@ fn new_commits_reset_a_ready_gate() {
 
     sync(&mut env, &w, "9999999aaaa", "SUCCESS");
     assert_eq!(gate(&mut env, &w).stage, Some(GateStage::AwaitingReview), "green checks alone don't do it");
-    review(&mut env, &w, true, None);
+    review(&mut env, &w, true, Some("9999999aaaa"));
     assert_eq!(gate(&mut env, &w).stage, Some(GateStage::Ready));
 }
 
@@ -267,7 +279,7 @@ fn rebuild_replays_the_stages() {
     let mut env = quiet_council("gate-stage-rebuild");
     let w = env.work("Invoices");
     sync(&mut env, &w, "abcdef01234", "SUCCESS");
-    review(&mut env, &w, true, None);
+    review(&mut env, &w, true, Some("abcdef01234"));
     let before = gate(&mut env, &w);
     let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
     assert_eq!(report.changed, 0, "{report:?}");
