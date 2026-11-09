@@ -780,3 +780,34 @@ fn a_reworded_pop_up_meets_the_context_rules_on_its_own() {
     let r = env.try_as(&session("s2"), Source::Cli, |tx, ctx| ops::question::reword(tx, ctx, &decision, &w));
     assert!(r.is_ok(), "one that keeps the header's origin and the words is recorded: {:?}", r.err());
 }
+
+/// Review r3: overlapping but different scopes never join. One session asks a question on CER-1/2, then the same
+/// words and options on CER-1/3: the second is refused pointing at the first, so its terminal answer can't answer the
+/// first, and a later CER-1/2 ask doesn't take it.
+#[test]
+fn overlapping_scopes_are_refused_never_joined() {
+    let mut env = Env::new("cockpit-overlap");
+    env.start_session("s1");
+    let opts = ["Ship (Recommended)", "Hold"];
+    let text = "From Kaze: the billing fixes are reviewed and green on QA, and the release notes are written. Ship them to prod now?";
+    let on = |items: &str| Question {
+        question: text.into(),
+        header: Some(items.into()),
+        options: opts.iter().map(|o| (o.to_string(), format!("{o}, explained"))).collect(),
+        multi: false,
+    };
+    let first = on("CER-1/2");
+    let Asked::Opened { decision } = ask(&mut env, "s1", &first, "tu-12") else { panic!("opened") };
+    let second = on("CER-1/3");
+    match ask(&mut env, "s1", &second, "tu-13") {
+        Asked::Refused { decision: d, reason } => {
+            assert_eq!(d, decision);
+            assert!(reason.contains(&decision), "{reason}");
+        }
+        other => panic!("CER-1/3 is not CER-1/2's question; got {other:?}"),
+    }
+    let response = json!({"answers": {text: "Ship (Recommended)"}});
+    let answered = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-13", &response));
+    assert!(answered.is_empty(), "the refused pop-up answers nothing");
+    assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Open);
+}
