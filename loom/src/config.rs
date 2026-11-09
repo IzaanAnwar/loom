@@ -359,6 +359,14 @@ pub struct CoordConfig {
     /// Prod release tags (globs): cutting or pushing one outside `loom lock run release:<service>` warns.
     #[serde(default)]
     pub prod_tags: Vec<String>,
+    /// Environments a service is also released to, each under its own lease `release:<service>-<env>`, so a
+    /// preprod tag doesn't wait on a prod one.
+    #[serde(default = "default_release_envs")]
+    pub release_envs: Vec<String>,
+}
+
+fn default_release_envs() -> Vec<String> {
+    vec!["preprod".into()]
 }
 
 fn default_ports() -> String {
@@ -379,6 +387,7 @@ impl Default for CoordConfig {
             process_idle: default_idle(),
             queue_ttl: default_queue_ttl(),
             prod_tags: Vec::new(),
+            release_envs: default_release_envs(),
         }
     }
 }

@@ -246,10 +246,14 @@ fn a_task_carries_its_body_and_attachments_and_takes_sent_done_or_not_now() {
     let named = cli
         .ok(T0, &["decide", "ask", "Read the runbook", "Steps below", "CER-1", "--kind", "task", "--option", "Read"]);
     assert_eq!(named["options"], serde_json::json!(["Read"]));
-    let not_task = cli.json(T0, &["decide", "ask", "Approve", "CER-1", "--body-file", b]);
-    assert_eq!((not_task.0, not_task.1["error"]["code"].as_str()), (2, Some("usage")));
-    let both = cli.json(T0, &["decide", "ask", "Send", "the ask", "CER-1", "--kind", "task", "--body-file", b]);
-    assert_eq!(both.0, 2, "{}", both.1);
+    // CER-308 (Hikari 6, Yoru 7): --body-file works for any kind, with the same three positionals or two.
+    let not_task = cli.ok(T0, &["decide", "ask", "Approve", "CER-1", "--body-file", b, "--kind", "approval"]);
+    assert_eq!((not_task["kind"].as_str(), not_task["ask"].as_str()), (Some("approval"), d["ask"].as_str()));
+    let both = cli.ok(T0, &["decide", "ask", "Send", "the ask", "CER-1", "--kind", "task", "--body-file", b]);
+    assert_eq!(both["ask"], "the ask\n\nHello,\n\n1. **Which value?**\n2. Is KYC needed?");
+    assert_eq!(both["unblocks"], "CER-1");
+    let attach = cli.json(T0, &["decide", "ask", "Approve", "the ask", "CER-1", "--attach", r]);
+    assert_eq!((attach.0, attach.1["error"]["code"].as_str()), (2, Some("usage")));
     assert_eq!(cli.json(T0, &["decide", "ask", "Send", "CER-1", "--kind", "task"]).0, 2);
     let secret = cli.json(
         T0,
@@ -877,4 +881,17 @@ fn a_fresh_machine_gets_its_config_from_discovery_and_agents_cant_change_the_own
     assert_eq!(bad.status.code(), Some(2), "a value the config can't parse is refused");
     assert!(!std::fs::read_to_string(&file).unwrap().contains("soon"));
     assert_eq!(fresh(&["config", "init"], true).status.code(), Some(2), "init never overwrites without --force");
+}
+
+/// CER-308 (Raijin 7): `work list --search` filters the list by words in the title or body.
+#[test]
+fn work_list_searches_titles_and_bodies() {
+    let cli = Cli::new("cli-list-search");
+    let alerts = cli.work("Expiry alerts by email", "high");
+    cli.work("Billing page", "medium");
+    let hits = cli.ok(T0, &["work", "list", "--search", "alerts"]);
+    let ids: Vec<&str> = hits.as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec![alerts.as_str()]);
+    assert_eq!(cli.ok(T0, &["work", "list", "--search", "nothing-like-this"]), serde_json::json!([]));
+    assert_eq!(cli.ok(T0, &["work", "list", "--search", "alerts", "--state", "done"]), serde_json::json!([]));
 }

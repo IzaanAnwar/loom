@@ -362,6 +362,19 @@ fn release_leases_canonicalise_the_service_and_show_their_session() {
     assert_eq!(ops::lock::canonical(&cfg, "release:acme-app").unwrap(), "release:app");
     assert_eq!(ops::lock::canonical(&cfg, "heavy").unwrap(), "heavy");
     assert_eq!(ops::lock::canonical(&cfg, "release:nope").unwrap_err().exit, 2);
+    // CER-308 (Yuki 11, Yoru 4): a name with only some prefixes stripped, a per-env lease, and the valid names.
+    let mut cfg2 = cfg.clone();
+    cfg2.gh.repos.insert("docs".into(), "acme-pki-docs".into());
+    cfg2.gh.name_prefixes = vec!["acme-".into(), "pki-".into()];
+    assert_eq!(ops::lock::canonical(&cfg2, "release:pki-docs").unwrap(), "release:docs");
+    assert_eq!(ops::lock::canonical(&cfg2, "release:acme-pki-docs").unwrap(), "release:docs");
+    assert_eq!(ops::lock::canonical(&cfg2, "release:cm-preprod").unwrap(), "release:cm-preprod");
+    assert_eq!(ops::lock::canonical(&cfg2, "release:cert-manager-preprod").unwrap(), "release:cm-preprod");
+    let err = ops::lock::canonical(&cfg2, "release:cm-staging").unwrap_err().message;
+    assert!(
+        err.contains("valid: release:") && err.contains("release:app,") && err.contains("release:<service>-preprod"),
+        "{err}"
+    );
     let claim = ops::lock::Claim {
         domain: "release:cm",
         ttl: Duration::from_secs(1800),

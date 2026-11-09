@@ -196,6 +196,9 @@ pub struct ListArgs {
     pub all: bool,
     #[arg(long)]
     pub limit: Option<usize>,
+    /// Only items whose title or body has these words (as `work find`), with the other filters applied.
+    #[arg(long)]
+    pub search: Option<String>,
 }
 
 /// Lists given on the command line replace the stored list; `--repo ""`, `--parent ""` and
@@ -351,7 +354,7 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             } else {
                 vec![WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview]
             };
-            let q = WorkQuery {
+            let mut q = WorkQuery {
                 states,
                 horizons: a.horizons,
                 repo: a.repo,
@@ -360,7 +363,15 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                 limit: a.limit,
                 ..Default::default()
             };
-            let cards = app.read(|r, _| work::list(r, &q))?;
+            let cards = app.read(|r, _| {
+                if let Some(text) = a.search.as_deref() {
+                    q.ids = work::find(r, text, usize::MAX)?.into_iter().map(|h| h.id).collect();
+                    if q.ids.is_empty() {
+                        return Ok(vec![]);
+                    }
+                }
+                work::list(r, &q)
+            })?;
             Out::new(&cards, text::lines(&cards, text::card_line, "No work items."))
         }
         WorkCmd::Edit(a) => {

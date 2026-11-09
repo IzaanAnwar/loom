@@ -18,7 +18,8 @@ const HEARTBEAT: Duration = Duration::from_secs(60);
 pub enum DecideCmd {
     /// Ask the owner; the answer reaches this session's inbox. A task (`--kind task`) is text the owner sends or
     /// reads: its body shows in full on the board with a Copy button, and it is answered Sent, Done or Not now.
-    /// With `--body-file` the body comes from the file: give only <WHAT> <UNBLOCKS>.
+    /// With `--body-file` (any kind) the ask comes from the file: give <WHAT> <UNBLOCKS>, or <WHAT> <ASK> <UNBLOCKS>
+    /// and the file follows the ask.
     Ask {
         what: String,
         ask: String,
@@ -31,7 +32,7 @@ pub enum DecideCmd {
         kind: DecisionKind,
         #[arg(long)]
         work: Option<String>,
-        /// A task's body (Markdown), read from this file.
+        /// The body (Markdown), read from this file.
         #[arg(long)]
         body_file: Option<std::path::PathBuf>,
         /// A file shown inside the task on the board (Markdown rendered, images inline); kept as an artefact.
@@ -95,6 +96,24 @@ pub enum DecideCmd {
     },
 }
 
+/// The ask and what it unblocks from the positionals and `--body-file` (CER-308: the same arity with or without it).
+fn ask_text(ask: String, unblocks: Option<String>, body_file: Option<&std::path::Path>) -> Result<(String, String)> {
+    let body = body_file
+        .map(|p| std::fs::read_to_string(p).map_err(|e| Error::usage(format!("cannot read {}: {e}", p.display()))))
+        .transpose()?;
+    Ok(match (body, unblocks) {
+        (Some(body), None) => (body, ask),
+        (Some(body), Some(unblocks)) => (format!("{}\n\n{}", ask.trim_end(), body.trim_end()), unblocks),
+        (None, Some(unblocks)) => (ask, unblocks),
+        (None, None) => {
+            return Err(Error::usage(
+                "a decision needs <WHAT> <ASK> <UNBLOCKS> (with --body-file, <WHAT> <UNBLOCKS> also works: the file is \
+                 the ask)",
+            ));
+        }
+    })
+}
+
 fn one(d: Decision) -> Result<Out> {
     let line = text::decision_line(&d);
     Out::new(&d, line)
@@ -103,23 +122,12 @@ fn one(d: Decision) -> Result<Out> {
 pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
     match cmd {
         DecideCmd::Ask { what, ask, unblocks, options, gate, kind, work, body_file, attach } => {
-            if kind != DecisionKind::Task && (body_file.is_some() || !attach.is_empty()) {
-                return Err(Error::usage("--body-file and --attach are for a task: add --kind task"));
+            if kind != DecisionKind::Task && !attach.is_empty() {
+                return Err(Error::usage(
+                    "--attach is for a task (add --kind task); a decision carries a file's text with --body-file",
+                ));
             }
-            let (ask, unblocks) = match (body_file, unblocks) {
-                (Some(path), None) => {
-                    let body = std::fs::read_to_string(&path)
-                        .map_err(|e| Error::usage(format!("cannot read {}: {e}", path.display())))?;
-                    (body, ask)
-                }
-                (Some(_), Some(_)) => {
-                    return Err(Error::usage(
-                        "with --body-file the body comes from the file: give only <WHAT> <UNBLOCKS>",
-                    ));
-                }
-                (None, Some(unblocks)) => (ask, unblocks),
-                (None, None) => return Err(Error::usage("a decision needs <WHAT> <ASK> <UNBLOCKS>")),
-            };
+            let (ask, unblocks) = ask_text(ask, unblocks, body_file.as_deref())?;
             let files = attach
                 .iter()
                 .map(|p| {

@@ -426,7 +426,11 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         return Err(Error::usage("a message needs text"));
     }
     if text.chars().count() > MAX_CHARS {
-        return Err(Error::usage(format!("a message is at most {MAX_CHARS} characters; put the detail in a handoff")));
+        return Err(Error::usage(format!(
+            "a message is at most {MAX_CHARS} characters ({} given): send a short one and attach the detail as a file \
+             (`loom room attach <file> --msg M-n`), or put work context in the item's handoff (`loom work handoff`)",
+            text.chars().count()
+        )));
     }
     if let Some(what) = credential_in(text) {
         return Err(Error::refused(format!(

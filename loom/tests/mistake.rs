@@ -250,11 +250,28 @@ fn a_flagged_call_is_recorded_from_its_transcript_and_notes_carry_their_writer()
 #[test]
 fn agents_claims_stay_out_of_the_default_reads() {
     let b = Bin::new("mistake-claims", true);
+    // CER-308 (Yoru 5, Sora 11, Hikari 7): a wrong claim said in text needs no tool call, but a link that shows it.
+    let (code, err) =
+        b.json(&["mistake", "add", "--kind", "hallucination", "-m", "I reported a deploy"], &[("LOOM_SESSION", SID)]);
+    assert_eq!(code, 2);
+    assert!(err.to_string().contains("--impact <link that shows it>"), "{err}");
     let claim = b.ok(
-        &["mistake", "add", "--kind", "hallucination", "-m", "I reported a deploy that never ran"],
+        &[
+            "mistake",
+            "add",
+            "--kind",
+            "hallucination",
+            "-m",
+            "I reported a deploy that never ran",
+            "--impact",
+            "M-179010",
+            "--detected-by",
+            "agent",
+        ],
         &[("LOOM_SESSION", SID)],
     );
     assert_eq!(claim["provenance"], "agent_claim");
+    assert_eq!((claim["impact_ref"].as_str(), claim["detected_by"].as_str()), (Some("M-179010"), Some("self")));
     let human = b.ok(&["mistake", "add", "--kind", "process_skip", "-m", "merged before the final review"], &[]);
     assert_eq!(human["provenance"], "human");
     let list = b.ok(&["mistake", "list"], &[]);

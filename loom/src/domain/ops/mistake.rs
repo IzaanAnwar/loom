@@ -130,7 +130,7 @@ fn ref_kind(v: &str) -> Option<RefKind> {
         return Some(RefKind::Commit);
     }
     if let Some((prefix, n)) = v.split_once('-')
-        && ["CER", "REL", "D", "MK"].contains(&prefix)
+        && ["CER", "REL", "D", "MK", "M"].contains(&prefix)
         && !n.is_empty()
         && n.chars().all(|c| c.is_ascii_digit())
     {
@@ -176,7 +176,7 @@ pub fn impact_ref(v: &str) -> Result<String> {
         "--impact",
         v,
         &[RefKind::Url, RefKind::Pr, RefKind::Commit, RefKind::LoomId, RefKind::Ulid],
-        "a run or evidence id, a PR (repo#N or its URL), REL-n, CER-n, D-n, a commit or a URL",
+        "a run or evidence id, a PR (repo#N or its URL), REL-n, CER-n, D-n, M-n, a commit or a URL",
     )
 }
 
@@ -801,10 +801,12 @@ pub fn add(
     let mut m = match observed {
         Some(m) => m,
         None => {
-            if note.is_none() {
+            if note.is_none() || (!ctx.is_human() && a.impact.is_none()) {
                 return Err(Error::usage(
-                    "without --tool-use the record is your statement: pass -m with what happened (it is stored as yours, \
-                     human or agent_claim)",
+                    "without --tool-use the record is a note: pass -m \"<what was wrong>\" and --impact <link that shows \
+                     it> (the M-n or D-n where it was said, a PR as repo#N, CER-n, a commit or a URL), e.g. `loom \
+                     mistake add --kind hallucination -m \"reported a deploy that never ran\" --impact M-123 \
+                     --detected-by owner`. It is stored as yours (human, or agent_claim from an agent)",
                 ));
             }
             let at = a.at.unwrap_or(ctx.now);
