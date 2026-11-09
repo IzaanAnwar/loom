@@ -67,10 +67,8 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
         }
         LockCmd::Run { domain, ttl, wait, release, fresh, no_docker_check, command } => {
             let domain = lock::canonical(&app.cfg, &domain)?;
-            let needs_docker = domain == HEAVY
-                && !no_docker_check
-                && app.cfg.guard.docker_commands.iter().any(|p| crate::cli::hook::shell_matches(&command, p));
-            if let Some(why) = needs_docker.then(docker_down).flatten() {
+            let docker = domain == HEAVY && !no_docker_check && needs_docker(&app.cfg.guard.docker_commands, &command);
+            if let Some(why) = docker.then(docker_down).flatten() {
                 return Err(Error::refused(format!(
                     "Docker isn't running ({why}), and `{}` needs it for Testcontainers: its tests would fail as if \
                      broken. Start Docker (and set DOCKER_HOST if it isn't the default socket), then run again; \
@@ -119,6 +117,11 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
             Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: code, raw: false })
         }
     }
+}
+
+/// The command matches `[guard] docker_commands`.
+fn needs_docker(patterns: &[String], command: &[String]) -> bool {
+    patterns.iter().any(|p| crate::cli::hook::shell_matches(command, p))
 }
 
 /// Why Docker can't serve a Testcontainers run (`docker info` fails or hangs), or None when it answers.
@@ -488,4 +491,23 @@ pub fn tree_key(command: &[String]) -> Option<TreeKey> {
     }
     let key = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     Some(TreeKey { key, tree, dir: format!("{top}/{prefix}") })
+}
+
+#[cfg(test)]
+mod docker_tests {
+    use super::needs_docker;
+
+    fn cmd(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    /// Review S6: `./mvnw` and `./gradlew` patterns match those wrappers.
+    #[test]
+    fn wrapper_patterns_match() {
+        let patterns = crate::domain::health::GuardConfig::default().docker_commands;
+        assert!(needs_docker(&patterns, &cmd("mvn -B -ntp clean test")));
+        assert!(needs_docker(&patterns, &cmd("./mvnw verify")));
+        assert!(needs_docker(&patterns, &cmd("./gradlew test")));
+        assert!(!needs_docker(&patterns, &cmd("cargo test")));
+    }
 }
