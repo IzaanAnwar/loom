@@ -9,7 +9,7 @@
       "name": "loom",
       "source": "./",
       "description": "Agent-first execution protocol with loom work tracking and GitHub delivery",
-      "version": "0.17.0"
+      "version": "0.18.0"
     }
   ]
 }
