@@ -286,3 +286,25 @@ fn a_quiet_edit_still_makes_its_repo_the_one_edited_last() {
     let after = b.start("compact");
     assert!(after.contains("acme-api's rules") && !after.contains("acme-web"), "acme-api was edited last: {after}");
 }
+
+#[test]
+fn concurrent_edits_in_different_repos_all_keep_their_marks() {
+    let b = Bin::new("rules-race");
+    b.start("startup");
+    let repos: Vec<PathBuf> = (0..8).map(|i| b.repo2(&format!("acme-r{i}"))).collect();
+    let children: Vec<_> = repos
+        .iter()
+        .map(|r| {
+            let input = json!({"session_id": SID, "cwd": b.dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",
+                               "tool_use_id": "e", "tool_input": {"file_path": r.join("src/a.ts")}});
+            let mut c = b.cmd(&["hook", "pre-read"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            c.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+            c
+        })
+        .collect();
+    for c in children {
+        c.wait_with_output().unwrap();
+    }
+    let again: Vec<String> = repos.iter().map(|r| b.edit_at(&r.join("src/b.ts"))).collect();
+    assert!(again.iter().all(String::is_empty), "every first edit was recorded: {again:?}");
+}

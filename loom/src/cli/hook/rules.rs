@@ -100,6 +100,28 @@ fn edited_file(input: &Input) -> Option<&str> {
     ["file_path", "notebook_path"].iter().find_map(|k| input.tool_input.get(*k).and_then(|v| v.as_str()))
 }
 
+/// Loads the member's state, changes it and saves it in one write transaction, so hooks running side by side never
+/// lose each other's marks. Saves only when something changed.
+fn update<T>(app: &mut App, key: &str, f: impl FnOnce(&mut State) -> T) -> Result<T> {
+    app.write(Source::Hook, |tx, _| {
+        let before = load(&*tx, key)?;
+        let mut st = before.clone();
+        let out = f(&mut st);
+        if st != before {
+            save(tx, key, &st)?;
+        }
+        Ok(out)
+    })
+}
+
+/// Records the rules files `text` names for the report check.
+fn note(app: &mut App, key: &str, repo: &str, text: &str, ui: bool) -> Result<()> {
+    if repo_rules::named_files(text).is_empty() {
+        return Ok(());
+    }
+    update(app, key, |st| st.note(repo, text, ui))
+}
+
 /// PreToolUse on Edit, Write, MultiEdit and NotebookEdit: the repo's rules on the member's first edit in it this
 /// window, else the advice for a repo area not advised yet. One meta read when there is nothing new.
 pub fn on_edit(app: &mut App, input: &Input) -> Result<Option<String>> {
@@ -111,14 +133,24 @@ pub fn on_edit(app: &mut App, input: &Input) -> Result<Option<String>> {
     let top = rel.split_once('/').map(|(d, _)| d).unwrap_or("");
     let ext = rel.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     let area = format!("{root_s}\t{top}\t{ext}");
-    let (mut st, cap) = app.read(|r, ctx| Ok((load(r, &key)?, cap(r, ctx.cfg))))?;
-    let first = !st.shown.contains(&root_s);
-    if !first && st.advised.contains(&area) {
-        if st.edited.last() != Some(&root_s) {
-            st.edited.retain(|r| r != &root_s);
-            st.edited.push(root_s);
-            app.write(Source::Hook, |tx, _| save(tx, &key, &st))?;
+    let (st, cap) = app.read(|r, ctx| Ok((load(r, &key)?, cap(r, ctx.cfg))))?;
+    if st.shown.contains(&root_s) && st.advised.contains(&area) && st.edited.last() == Some(&root_s) {
+        return Ok(None);
+    }
+    let (first, new_area) = update(app, &key, |st| {
+        let first = !st.shown.contains(&root_s);
+        let new_area = !st.advised.contains(&area);
+        if first {
+            st.shown.push(root_s.clone());
         }
+        if new_area {
+            st.advised.push(area.clone());
+        }
+        st.edited.retain(|r| r != &root_s);
+        st.edited.push(root_s.clone());
+        (first, new_area)
+    })?;
+    if !first && !new_area {
         return Ok(None);
     }
     let tree = RepoTree::at(&root);
@@ -129,14 +161,7 @@ pub fn on_edit(app: &mut App, input: &Input) -> Result<Option<String>> {
     } else {
         repo_rules::advice(&rules, &rel, &lines, cap).unwrap_or_default()
     };
-    if first {
-        st.shown.push(root_s.clone());
-    }
-    st.advised.push(area);
-    st.edited.retain(|r| r != &root_s);
-    st.edited.push(root_s.clone());
-    st.note(&rules.name, &text, repo_rules::is_ui(&rel));
-    app.write(Source::Hook, |tx, _| save(tx, &key, &st))?;
+    note(app, &key, &rules.name, &text, repo_rules::is_ui(&rel))?;
     Ok(Some(text).filter(|t| !t.is_empty()))
 }
 
@@ -144,26 +169,31 @@ pub fn on_edit(app: &mut App, input: &Input) -> Result<Option<String>> {
 /// per repo per window.
 pub fn on_commit(app: &mut App, input: &Input, dirs: &[String]) -> Result<Option<String>> {
     let Some(key) = member_key(input) else { return Ok(None) };
-    let (mut st, cap) = app.read(|r, ctx| Ok((load(r, &key)?, cap(r, ctx.cfg))))?;
+    let cap = app.read(|r, ctx| Ok(cap(r, ctx.cfg)))?;
     let mut out = Vec::new();
     for dir in dirs {
         let Some(root) = repo_rules::repo_root(Path::new(dir)) else { continue };
         let root_s = root.display().to_string();
         let area = format!("{root_s}\tcommit");
-        if st.advised.contains(&area) {
+        let new_area = update(app, &key, |st| {
+            let new = !st.advised.contains(&area);
+            if new {
+                st.advised.push(area.clone());
+            }
+            new
+        })?;
+        if !new_area {
             continue;
         }
-        st.advised.push(area);
         let tree = RepoTree::at(&root);
         let rules = repo_rules::load(&tree, &repo_name(app, &root));
         let staged = system::staged_files(&root_s).unwrap_or_default();
         let staged: Vec<String> = staged.into_iter().take(STAGED_MAX).collect();
         if let Some(text) = repo_rules::commit_advice(&rules, &repo_rules::path_lines(&tree, &staged), cap) {
-            st.note(&rules.name, &text, false);
+            note(app, &key, &rules.name, &text, false)?;
             out.push(text);
         }
     }
-    app.write(Source::Hook, |tx, _| save(tx, &key, &st))?;
     Ok(Some(out.join("\n")).filter(|t| !t.is_empty()))
 }
 
@@ -196,12 +226,8 @@ pub fn reinject(app: &mut App, input: &Input, root: &str) -> String {
     let Some(key) = member_key(input) else { return String::new() };
     let cap = app.read(|r, ctx| Ok(cap(r, ctx.cfg))).unwrap_or(1500);
     let (text, name) = packet_at(app, Path::new(root), cap);
-    if !repo_rules::named_files(&text).is_empty() {
-        let _ = app.write(Source::Hook, |tx, _| {
-            let mut st = load(&*tx, &key)?;
-            st.note(&name, &text, false);
-            save(tx, &key, &st)
-        });
+    if let Err(e) = note(app, &key, &name, &text, false) {
+        eprintln!("loom hook: rules: {}", e.message);
     }
     text
 }
@@ -213,25 +239,20 @@ pub fn on_session_start(app: &mut App, input: &Input, how: &str) -> Result<Optio
         return Ok(None);
     }
     let Some(key) = member_key(input) else { return Ok(None) };
-    let (mut st, cap) = app.read(|r, ctx| Ok((load(r, &key)?, cap(r, ctx.cfg))))?;
-    st.open_window();
-    let root = match st.edited.last() {
-        Some(r) => Some(r.clone()),
-        None if how == "compact" => {
-            input.cwd.as_deref().and_then(|c| repo_rules::repo_root(Path::new(c))).map(|p| p.display().to_string())
-        }
-        None => None,
-    };
-    let text = match root.filter(|_| how == "compact") {
-        Some(r) => {
-            let (text, name) = packet_at(app, Path::new(&r), cap);
+    let cap = app.read(|r, ctx| Ok(cap(r, ctx.cfg)))?;
+    let cwd_root =
+        input.cwd.as_deref().and_then(|c| repo_rules::repo_root(Path::new(c))).map(|p| p.display().to_string());
+    let root = update(app, &key, |st| {
+        st.open_window();
+        let root = st.edited.last().cloned().or(cwd_root).filter(|_| how == "compact");
+        if let Some(r) = &root {
             st.shown.push(r.clone());
-            st.note(&name, &text, false);
-            text
         }
-        None => String::new(),
-    };
-    app.write(Source::Hook, |tx, _| save(tx, &key, &st))?;
+        root
+    })?;
+    let Some(root) = root else { return Ok(None) };
+    let (text, name) = packet_at(app, Path::new(&root), cap);
+    note(app, &key, &name, &text, false)?;
     Ok(Some(text).filter(|t| !t.is_empty()))
 }
 
