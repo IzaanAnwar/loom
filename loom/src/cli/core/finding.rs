@@ -134,7 +134,7 @@ pub fn run(app: &mut App, cmd: FindingCmd) -> Result<Out> {
             let r = app.write(Source::Cli, |tx, ctx| finding::resolve(tx, ctx, &a.id, a.outcome, rerun, &class))?;
             let mut text = format!("Settled {}.", line(&r.finding));
             if let Some(m) = &r.mistake {
-                text.push_str(&format!("\nRecorded {} (code_defect, {}).", m.mistake.id, m.mistake.outcome));
+                text.push_str(&format!("\nRecorded {} ({}, {}).", m.mistake.id, m.mistake.kind, m.mistake.outcome));
             }
             Out::new(&r, text)
         }
