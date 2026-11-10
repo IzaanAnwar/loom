@@ -270,9 +270,49 @@ pub fn say(tx: &mut dyn Tx, ctx: &Ctx, text: &str, work: Option<&str>, files: Ve
     )
 }
 
-/// The owner's messages by desk thread for a top-level stream's filter: ids of messages that are private.
-pub fn private_ids(cfg: &Config, sent: &[Event]) -> BTreeSet<String> {
-    threads_by_msg(cfg, sent).into_keys().collect()
+/// Desk threads already worked out, by `msg.sent` seq, so a stream classifies each message once.
+pub type Memo = BTreeMap<i64, Option<String>>;
+/// How far up a reply chain `classify` reads before it stops (a chain this deep is not a conversation).
+const PARENTS_MAX: usize = 32;
+
+/// The desk thread a message is in, read on its own however old it is: a reply follows its parents, so one to a
+/// private message is private too (review S2: a recent-ids set leaked older desk messages into All).
+pub fn classify(r: &dyn Reader, cfg: &Config, e: &Event, memo: &mut Memo) -> Result<Option<String>> {
+    if let Some(d) = memo.get(&e.seq) {
+        return Ok(d.clone());
+    }
+    let mut chain = vec![e.clone()];
+    let mut known: BTreeMap<String, String> = BTreeMap::new();
+    loop {
+        let cur = chain.last().expect("the chain starts with the message");
+        if str_of(cur, "desk").is_some() {
+            break;
+        }
+        let Some(parent) = str_of(cur, "reply_to").map(str::to_string) else { break };
+        let Some(seq) = parent.strip_prefix("M-").and_then(|n| n.parse::<i64>().ok()) else { break };
+        if let Some(d) = memo.get(&seq) {
+            if let Some(d) = d {
+                known.insert(parent, d.clone());
+            }
+            break;
+        }
+        if chain.len() >= PARENTS_MAX {
+            break;
+        }
+        match r.event(seq)?.filter(|p| p.kind == ty::MSG_SENT) {
+            Some(p) => chain.push(p),
+            None => break,
+        }
+    }
+    let mut out = None;
+    for ev in chain.iter().rev() {
+        out = thread_of(cfg, ev, &known);
+        memo.insert(ev.seq, out.clone());
+        if let Some(d) = &out {
+            known.insert(format!("M-{}", ev.seq), d.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// The newest `msg.sent` seq, for a read cursor that marks everything.

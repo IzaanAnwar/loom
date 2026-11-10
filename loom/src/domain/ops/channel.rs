@@ -210,7 +210,7 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
     let sent = window(r, ctx)?;
     let read = cursors(r)?;
     let open = open_ids(&sent);
-    let private = super::desk::private_ids(ctx.cfg, &sent);
+    let mut desks = super::desk::Memo::default();
     let mut works = Works::default();
     let mut by: BTreeMap<String, Channel> = BTreeMap::new();
     for (id, label, kind) in [(ALL, "All", "all"), (OWNER, "Needs you", "owner")] {
@@ -220,9 +220,12 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
     for e in &sent {
         let m = msg::outgoing(e);
         let waits = open.contains(&m.id) && asker_live(r, ctx, &m)?;
-        let (chans, top) = match reply_to(e) {
-            Some(parent) => (root_of.get(parent).cloned().unwrap_or_else(|| vec![ALL.to_string()]), false),
-            None => (channels_of(r, ctx, &mut works, e, &m, private.contains(&m.id))?, true),
+        let private = super::desk::classify(r, ctx.cfg, e, &mut desks)?.is_some();
+        let (chans, top) = match (reply_to(e), root_of.get(reply_to(e).unwrap_or_default())) {
+            (Some(_), Some(root)) => (root.clone(), false),
+            (Some(_), None) if private => (channels_of(r, ctx, &mut works, e, &m, true)?, false),
+            (Some(_), None) => (vec![ALL.to_string()], false),
+            (None, _) => (channels_of(r, ctx, &mut works, e, &m, private)?, true),
         };
         root_of.insert(m.id.clone(), chans.clone());
         for c in &chans {
@@ -341,7 +344,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
         return Err(Error::usage("a desk thread is read with `loom desk read`, or /api/room/desk"));
     }
     let sent = window(r, ctx)?;
-    let private = super::desk::private_ids(ctx.cfg, &sent);
+    let mut desks = super::desk::Memo::default();
     let mut notices_hidden = 0;
     let page = settings::count(r, ctx.cfg, "room.page")?.clamp(1, 500) as usize;
     let mut works = Works::default();
@@ -370,7 +373,8 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
                 continue;
             }
             let m = msg::outgoing(&e);
-            if in_spec(r, ctx, &mut works, &e, &m, &spec, private.contains(&m.id))? {
+            let private = super::desk::classify(r, ctx.cfg, &e, &mut desks)?.is_some();
+            if in_spec(r, ctx, &mut works, &e, &m, &spec, private)? {
                 if !notices && is_notice(&e) {
                     notices_hidden += 1;
                     continue;
@@ -392,7 +396,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
     let mut waiting = Vec::new();
     for e in sent.iter().filter(|e| reply_to(e).is_none()) {
         let m = msg::outgoing(e);
-        let private = private.contains(&m.id);
+        let private = super::desk::classify(r, ctx.cfg, e, &mut desks)?.is_some();
         if open.contains(&m.id) && asker_live(r, ctx, &m)? && in_spec(r, ctx, &mut works, e, &m, &spec, private)? {
             waiting.push((e.clone(), m));
         }

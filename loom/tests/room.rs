@@ -481,3 +481,32 @@ fn a_long_message_points_at_an_attachment() {
         err.message
     );
 }
+
+// CER-316 review S2: privacy is a message's own, not a recent-ids set: a desk message older than the room window
+// never shows in All, and a reply to it, inside the window, stays private too.
+#[test]
+fn an_old_desk_message_and_a_new_reply_to_it_stay_out_of_the_agents_channels() {
+    use loom::domain::ops::{channel, desk, settings};
+    let mut env = two_sessions("room-old-desk");
+    env.as_(&human(), |tx, ctx| settings::set(tx, ctx, "room.window", Some("1h"), None));
+    let old = env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "an old private word", None, vec![])).id;
+    let to_s1 = say(
+        &mut env,
+        &human(),
+        Post { to: Some("s1".into()), text: "owner to s1, privately".into(), ..Default::default() },
+    );
+    env.advance(120);
+    say(
+        &mut env,
+        &session("s1"),
+        Post { kind: Kind::Reply, reply_to: Some(to_s1.clone()), text: "late reply".into(), ..Default::default() },
+    );
+    say(&mut env, &session("s2"), Post { to: Some("all".into()), text: "public and new".into(), ..Default::default() });
+
+    let all = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", None, true));
+    let texts: Vec<&str> = all.posts.iter().map(|p| p.message.text.as_str()).collect();
+    assert_eq!(texts, ["public and new"], "{old} and {to_s1} are the owner's desk");
+    let channels = read(&mut env, |r, ctx| channel::channels(r, ctx));
+    let all = channels.iter().find(|c| c.id == "all").unwrap();
+    assert_eq!((all.messages, all.unread), (1, 1), "the late reply to a private message isn't agents' talk");
+}
