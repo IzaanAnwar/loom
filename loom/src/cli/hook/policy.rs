@@ -128,7 +128,7 @@ pub fn read_denied(tool: &str, input: &serde_json::Value, paths: &Paths, cwd: &s
     targets.extend(["file_path", "notebook_path"].iter().filter_map(|k| field(k)).map(|p| paths.resolve(cwd, p)));
     let pattern = if tool == "Glob" { field("pattern") } else { field("glob") };
     targets.extend(pattern.map(|p| paths.resolve(&base, p)));
-    targets.iter().any(|t| paths.is_guarded(t))
+    targets.iter().any(|t| paths.is_guarded(t) && !(tool == "Read" && paths.is_artefact_file(t)))
 }
 
 /// A word of any command that names loom's data directory or a path in it other than the database, from the
@@ -716,6 +716,33 @@ mod tests {
         ));
         assert!(!denied("Grep", serde_json::json!({"pattern": "serve.token", "path": "loom/src"})));
         assert!(!denied("Glob", serde_json::json!({"pattern": "**/*.rs"})));
+    }
+
+    #[test]
+    fn a_kept_file_is_read_only_through_read_by_its_exact_name() {
+        let paths = Paths::new("/Users/me/.local/share/acme", "/Users/me");
+        let cwd = "/Users/me/Work/acme-engineering";
+        let denied = |tool: &str, input: serde_json::Value| read_denied(tool, &input, &paths, cwd);
+        let hash = "ab".repeat(32);
+        let kept = format!("/Users/me/.local/share/acme/artefacts/{hash}.png");
+        assert!(!denied("Read", serde_json::json!({ "file_path": kept })));
+        assert!(!denied(
+            "Read",
+            serde_json::json!({ "file_path": format!("~/.local/share/acme/artefacts/{hash}.md") })
+        ));
+        for bad in [
+            format!("/Users/me/.local/share/acme/artefacts/{hash}.sh"),
+            format!("/Users/me/.local/share/acme/artefacts/{}.png", "ab".repeat(31)),
+            format!("/Users/me/.local/share/acme/artefacts/{hash}.png/../../serve.token"),
+            "/Users/me/.local/share/acme/artefacts/*.png".to_string(),
+            "/Users/me/.local/share/acme/artefacts".to_string(),
+            format!("/Users/me/.local/share/acme/artefacts/x/{hash}.png"),
+        ] {
+            assert!(denied("Read", serde_json::json!({ "file_path": bad })), "{bad}");
+        }
+        assert!(denied("Write", serde_json::json!({ "file_path": kept })));
+        assert!(denied("Edit", serde_json::json!({ "file_path": kept })));
+        assert!(denied("Grep", serde_json::json!({"pattern": ".", "path": kept})));
     }
 
     #[test]

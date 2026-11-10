@@ -58,6 +58,17 @@ impl Paths {
             || self.config_dir.as_ref().is_some_and(|d| within(&parts, d, None))
     }
 
+    /// A file loom keeps for a message or a task (`<data dir>/artefacts/<sha256>.<ext>`, CER-316): the receiving
+    /// session reads it with the Read tool. Only that exact shape, with no glob characters, and nothing beside it.
+    pub fn is_artefact_file(&self, path: &str) -> bool {
+        let parts = components(path);
+        let n = self.data_dir.len();
+        parts.len() == n + 2
+            && parts[..n] == self.data_dir[..]
+            && parts[n] == "artefacts"
+            && crate::domain::ops::artefact::is_kept_name(&parts[n + 1])
+    }
+
     /// A command word that names a guarded path, as itself, after `=` (`--file=…`) or `@` (curl's `-d @file`), or
     /// with a redirection's `<` and `>` taken off.
     pub fn guarded_word(&self, cwd: &str, word: &str) -> bool {

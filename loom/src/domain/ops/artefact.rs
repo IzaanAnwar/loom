@@ -74,6 +74,14 @@ pub fn file(dir: &Path, s: &Stored) -> PathBuf {
     dir.join(format!("{}.{}", s.sha256, s.ext))
 }
 
+/// A file name loom gives what it keeps: `<sha256 hex>.<an allowed extension>`, nothing else.
+pub fn is_kept_name(name: &str) -> bool {
+    let Some((hash, ext)) = name.split_once('.') else { return false };
+    hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && (IMAGES.iter().any(|(e, _)| *e == ext) || TEXT.contains(&ext))
+}
+
 fn kind_of(name: &str) -> Result<(String, &'static str, bool)> {
     let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if let Some((_, mime)) = IMAGES.iter().find(|(e, _)| *e == ext) {
@@ -90,6 +98,39 @@ fn kind_of(name: &str) -> Result<(String, &'static str, bool)> {
     )))
 }
 
+/// An image's first bytes match its extension, so nothing else is kept under an image's name.
+fn looks_like(ext: &str, b: &[u8]) -> bool {
+    match ext {
+        "png" => b.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => b.starts_with(&[0xff, 0xd8, 0xff]),
+        "gif" => b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a"),
+        "webp" => b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+/// A file `store` kept, named by its hash and extension (what an upload hands back): it must be there, a regular
+/// file, under the size cap.
+pub fn kept(dir: &Path, sha256: &str, ext: &str) -> Result<Stored> {
+    let name = format!("{sha256}.{ext}");
+    if !is_kept_name(&name) {
+        return Err(Error::usage(format!("{name:?} is not a file loom keeps")));
+    }
+    let (_, mime, _) = kind_of(&name)?;
+    let path = dir.join(&name);
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| Error::not_found("uploaded file", &name))?;
+    if !meta.is_file() || meta.len() as usize > MAX_BYTES {
+        return Err(Error::refused(format!("{name:?} is not a regular file under the size cap")));
+    }
+    Ok(Stored {
+        sha256: sha256.to_string(),
+        ext: ext.to_string(),
+        mime: mime.to_string(),
+        bytes: meta.len() as usize,
+        withheld: 0,
+    })
+}
+
 /// Writes `content` (scrubbed when it is text) under `dir`; the same content is stored once.
 pub fn store(dir: &Path, name: &str, content: &[u8]) -> Result<Stored> {
     if content.is_empty() {
@@ -99,6 +140,9 @@ pub fn store(dir: &Path, name: &str, content: &[u8]) -> Result<Stored> {
         return Err(Error::usage(format!("{name:?} is over {} MB", MAX_BYTES / (1024 * 1024))));
     }
     let (ext, mime, is_text) = kind_of(name)?;
+    if !is_text && !looks_like(&ext, content) {
+        return Err(Error::usage(format!("{name:?} isn't a {ext} image")));
+    }
     let (bytes, withheld) = if is_text {
         let text = std::str::from_utf8(content).map_err(|_| Error::usage(format!("{name:?} isn't UTF-8 text")))?;
         let scrubbed = mistake::scrub(text, usize::MAX);
@@ -233,6 +277,11 @@ mod tests {
         assert_eq!((png.mime.as_str(), png.withheld), ("image/png", 0));
         assert_eq!(store(&dir, "again.png", b"\x89PNG\r\n\x1a\nxx").unwrap().sha256, png.sha256, "stored once");
         assert!(store(&dir, "blob.pdf", b"%PDF").is_err());
+        assert!(store(&dir, "page.png", b"<html><script>x</script>").is_err(), "an image's bytes must be one");
+        assert_eq!(super::kept(&dir, &png.sha256, "png").unwrap().bytes, png.bytes);
+        assert!(super::kept(&dir, &png.sha256, "sh").is_err());
+        assert!(super::kept(&dir, "../serve", "png").is_err());
+        assert!(super::kept(&dir, &"0".repeat(64), "png").is_err(), "never uploaded");
         assert!(store(&dir, "key.bin", b"x").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }

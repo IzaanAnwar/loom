@@ -1,8 +1,12 @@
 <script lang="ts">
+  import { api } from '../../lib/api';
+  import type { Uploaded } from '../../lib/types';
+  import Icon from '../../lib/icons/Icon.svelte';
   import { COMMANDS, parse, wordAt, type Draft } from './room';
 
   /** The docked composer: Enter or ⌘↵ sends, Shift+Enter adds a line; `@` completes members, `#` items, and a
-   *  leading `/` offers the CLI's verbs. */
+   *  leading `/` offers the CLI's verbs. Images and text files paste, drop or attach (CER-316): each uploads at
+   *  once, is kept by loom by its content hash, and reaches the session as a path it reads. */
   let {
     id,
     label,
@@ -10,6 +14,8 @@
     members,
     items,
     commands = true,
+    attach = true,
+    target,
     onsend,
   }: {
     id: string;
@@ -18,8 +24,66 @@
     members: string[];
     items: { id: string; title: string }[];
     commands?: boolean;
-    onsend: (d: Draft) => Promise<string | null>;
+    attach?: boolean;
+    /** Who it goes to, in words ("Kaze, privately"). */
+    target?: string;
+    onsend: (d: Draft, files: Uploaded[]) => Promise<string | null>;
   } = $props();
+
+  /** What loom keeps: images and text it can scrub; anything else is refused before it uploads. */
+  const ACCEPT = '.png,.jpg,.jpeg,.gif,.webp,.md,.txt,.log,.json,.jsonl,.csv,.yaml,.yml,.toml,.diff,.patch,.sql';
+  const MAX = 10 * 1024 * 1024;
+  interface Pending {
+    key: number;
+    name: string;
+    preview?: string;
+    up?: Uploaded;
+    error?: string;
+  }
+  let files = $state<Pending[]>([]);
+  let dragging = $state(false);
+  let picker: HTMLInputElement | undefined = $state();
+  let nextKey = 0;
+  const uploading = $derived(files.some((f) => !f.up && !f.error));
+
+  function add(list: FileList | File[] | null | undefined) {
+    for (const file of list ?? []) {
+      const key = nextKey++;
+      const named = file.name || `pasted-${key}.${(file.type.split('/')[1] ?? 'png').replace('jpeg', 'jpg')}`;
+      const ext = `.${named.split('.').pop()!.toLowerCase()}`;
+      if (!ACCEPT.split(',').includes(ext)) {
+        files = [...files, { key, name: named, error: 'loom keeps images and text files only' }];
+        continue;
+      }
+      if (file.size > MAX) {
+        files = [...files, { key, name: named, error: 'over 10 MB' }];
+        continue;
+      }
+      const preview = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+      files = [...files, { key, name: named, preview }];
+      const body = file.name ? file : new File([file], named, { type: file.type });
+      api
+        .upload(body)
+        .then((up) => (files = files.map((f) => (f.key === key ? { ...f, up } : f))))
+        .catch((e: Error) => (files = files.map((f) => (f.key === key ? { ...f, error: e.message } : f))));
+    }
+  }
+  function remove(key: number) {
+    const f = files.find((x) => x.key === key);
+    if (f?.preview) URL.revokeObjectURL(f.preview);
+    files = files.filter((x) => x.key !== key);
+  }
+  function paste(e: ClipboardEvent) {
+    if (!attach || !e.clipboardData?.files.length) return;
+    e.preventDefault();
+    add(e.clipboardData.files);
+  }
+  function drop(e: DragEvent) {
+    dragging = false;
+    if (!attach || !e.dataTransfer?.files.length) return;
+    e.preventDefault();
+    add(e.dataTransfer.files);
+  }
 
   let text = $state('');
   let note = $state<string | null>(null);
@@ -66,16 +130,23 @@
   }
 
   async function send() {
-    const d = parse(text);
+    const ready = files.flatMap((f) => (f.up ? [f.up] : []));
+    const d = parse(text.trim() || !ready.length ? text : `Sent ${ready.length === 1 ? 'a file' : `${ready.length} files`}`);
     if ('error' in d) {
       note = d.error;
+      return;
+    }
+    if (uploading) {
+      note = 'Wait for the files to finish uploading.';
       return;
     }
     sending = true;
     note = null;
     try {
-      note = await onsend(d);
+      note = await onsend(d, ready);
       text = '';
+      for (const f of files) if (f.preview) URL.revokeObjectURL(f.preview);
+      files = [];
     } catch (e) {
       note = (e as Error).message;
     } finally {
@@ -116,7 +187,33 @@
   }
 </script>
 
-<form class="composer" onsubmit={(e) => (e.preventDefault(), void send())} aria-label={label}>
+<form
+  class="composer"
+  class:dragging
+  onsubmit={(e) => (e.preventDefault(), void send())}
+  aria-label={label}
+  ondragover={(e) => {
+    if (attach && e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+      dragging = true;
+    }
+  }}
+  ondragleave={() => (dragging = false)}
+  ondrop={drop}
+>
+  {#if target}<p class="target">To <strong>{target}</strong></p>{/if}
+  {#if files.length}
+    <ul class="files" aria-label="Attached files">
+      {#each files as f (f.key)}
+        <li class="file" class:err={!!f.error} data-file={f.name}>
+          {#if f.preview}<img src={f.preview} alt="" width="28" height="28" />{:else}<span class="ficon" aria-hidden="true"><Icon name="edit" size={12} /></span>{/if}
+          <span class="fname" title={f.name}>{f.name}</span>
+          <span class="fstate">{f.error ?? (f.up ? 'ready' : 'uploading…')}</span>
+          <button type="button" class="btn ghost icon small" onclick={() => remove(f.key)} aria-label="Remove {f.name}"><Icon name="close" size={11} /></button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
   {#if options.length}
     <ul class="pop" role="listbox" id="{id}-options" aria-label="Suggestions">
       {#each options as o, i (o.value)}
@@ -141,10 +238,15 @@
     oninput={sync}
     onclick={sync}
     onkeyup={(e) => (e.key.startsWith('Arrow') ? sync() : undefined)}
+    onpaste={paste}
   ></textarea>
   <div class="row">
-    {#if note}<span class="note" role="status">{note}</span>{:else}<span class="keys">Enter sends · Shift+Enter new line{commands ? ' · / for commands' : ''}</span>{/if}
-    <button class="btn primary small" disabled={sending || !text.trim()}>Send</button>
+    {#if attach}
+      <input bind:this={picker} class="sr" type="file" multiple accept={ACCEPT} onchange={(e) => { add((e.currentTarget as HTMLInputElement).files); (e.currentTarget as HTMLInputElement).value = ''; }} tabindex="-1" aria-hidden="true" data-attach-input />
+      <button type="button" class="btn ghost icon small" onclick={() => picker?.click()} aria-label="Attach a file" title="Attach an image or a text file (or paste, or drop)"><Icon name="plus" size={13} /></button>
+    {/if}
+    {#if note}<span class="note" role="status">{note}</span>{:else}<span class="keys">Enter sends · Shift+Enter new line · @ a session · # an item{commands ? ' · / commands' : ''}</span>{/if}
+    <button class="btn primary small" disabled={sending || uploading || (!text.trim() && !files.some((f) => f.up))}>Send</button>
   </div>
 </form>
 
@@ -160,6 +262,76 @@
   }
   .composer:focus-within {
     border-color: var(--accent);
+  }
+  .composer.dragging {
+    border-style: dashed;
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .target {
+    margin: 0;
+    color: var(--text-3);
+    font-size: var(--text-xs);
+  }
+  .target strong {
+    color: var(--text-2);
+    font-weight: 600;
+  }
+  .files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .file {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 2px 2px 2px 4px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    font-size: var(--text-xs);
+    min-width: 0;
+  }
+  .file.err {
+    border-color: var(--red);
+  }
+  .file img {
+    width: 28px;
+    height: 28px;
+    object-fit: cover;
+    border-radius: 3px;
+  }
+  .ficon {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    color: var(--text-3);
+  }
+  .fname {
+    min-width: 0;
+    max-width: 22ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fstate {
+    color: var(--text-3);
+  }
+  .file.err .fstate {
+    color: var(--red-ink);
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
   }
   textarea {
     width: 100%;
@@ -185,6 +357,7 @@
   }
   .keys,
   .note {
+    flex: 1;
     min-width: 0;
     color: var(--text-3);
     font-size: var(--text-xs);
