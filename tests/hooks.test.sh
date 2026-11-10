@@ -182,6 +182,12 @@ db "delete from meta where key like 'call.%'"
 policy_ask="$(grep -o 'loom decide ask "[^`]*`, with `--option "<label>" --does' "$r/hooks/core-policy.md" || true)"
 has "the policy's decide ask carries --situation" '--situation "<the situation now>"' "$policy_ask"
 has "and a --does per option" '--does' "$policy_ask"
+# CER-317: every compaction is told to name where a secret lives, never to copy its value.
+precompact="$(jq -r '.hooks.PreCompact[0].hooks[0].command' "$r/hooks/hooks.json")"
+out="$(CLAUDE_PLUGIN_ROOT="$r" bash -c "$precompact")"
+has "PreCompact tells the summarizer not to copy a secret's value" "never copy a secret's value" "$out"
+has "and to name where it lives" "the environment variable, the Key Vault entry or the file path" "$out"
+chk "PreCompact stays short" "$(( ${#out} < 400 ))" 1
 # Decisions in context and the Stop check
 LOOM_ACTOR=service:gh "$LOOM_BIN" decide ask "Merge gate: w#12 changes billing paths" "Approve" \
   "merge (https://github.com/acme/w/pull/12)" --kind approval --gate merge >/dev/null

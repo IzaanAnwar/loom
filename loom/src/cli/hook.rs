@@ -1,6 +1,7 @@
 //! WI-2: Claude Code hooks. Each reads the hook's stdin JSON and fails open: any error lets the call through,
 //! and only PreToolUse's deny on a positive match stops anything.
 
+mod compact;
 mod coord;
 mod mistake;
 mod paths;
@@ -228,6 +229,10 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
         parts.push(text::resumable(&runs, more));
         Ok(parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"))
     })?;
+    let text = match (how == "compact").then(|| compact::check(app, input)).flatten() {
+        Some(warning) => format!("{warning}\n\n{text}"),
+        None => text,
+    };
     Ok(added_context(input, "SessionStart", text))
 }
 

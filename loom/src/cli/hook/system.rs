@@ -8,6 +8,8 @@ use std::time::Duration;
 const GH_TIMEOUT_STEPS: u32 = 100;
 const GH_STEP: Duration = Duration::from_millis(50);
 const TRANSCRIPT_TAIL: u64 = 256 * 1024;
+/// A compaction summary sits behind the files Claude Code restores after it, which can be large.
+const SUMMARY_TAIL: u64 = 4 * 1024 * 1024;
 const MAX_ANCESTORS: usize = 8;
 
 /// The Claude Code process this hook runs under and its command name: `CLAUDE_PID` when Claude Code exports it,
@@ -83,25 +85,49 @@ pub fn gh(args: &[&str], cwd: Option<&str>) -> Option<String> {
 
 /// The last assistant text in a transcript (JSON lines), read from its tail.
 pub fn last_assistant_text(path: &str) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL))).ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
+    let text = tail_lines(path, TRANSCRIPT_TAIL)?;
     text.lines().rev().find_map(|line| {
         let v: serde_json::Value = serde_json::from_str(line).ok()?;
         if v.get("type")?.as_str()? != "assistant" {
             return None;
         }
-        let parts: Vec<&str> = v
-            .pointer("/message/content")?
-            .as_array()?
-            .iter()
-            .filter(|c| c.get("type").and_then(|t| t.as_str()) == Some("text"))
-            .filter_map(|c| c.get("text").and_then(|t| t.as_str()))
-            .collect();
-        (!parts.is_empty()).then(|| parts.join("\n"))
+        content_text(v.pointer("/message/content")?)
+    })
+}
+
+fn tail_lines(path: &str, tail: u64) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(tail))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The text of a message's content: a string, or its text blocks joined.
+fn content_text(content: &serde_json::Value) -> Option<String> {
+    if let Some(s) = content.as_str() {
+        return Some(s.to_string());
+    }
+    let parts: Vec<&str> = content
+        .as_array()?
+        .iter()
+        .filter(|c| c.get("type").and_then(|t| t.as_str()) == Some("text"))
+        .filter_map(|c| c.get("text").and_then(|t| t.as_str()))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// The newest compaction summary in a transcript: the message's uuid and its text.
+pub fn compact_summary(path: &str) -> Option<(String, String)> {
+    let text = tail_lines(path, SUMMARY_TAIL)?;
+    text.lines().rev().filter(|l| l.contains("\"isCompactSummary\"")).find_map(|line| {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        if v.get("isCompactSummary")?.as_bool() != Some(true) {
+            return None;
+        }
+        let uuid = v.get("uuid").and_then(|u| u.as_str()).unwrap_or_default().to_string();
+        Some((uuid, content_text(v.pointer("/message/content")?)?))
     })
 }
 

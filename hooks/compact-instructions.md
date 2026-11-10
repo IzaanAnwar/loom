@@ -1,0 +1,1 @@
+Secrets in this summary: never copy a secret's value (an API key, token, password, private key, cookie or a URL with credentials), even where the conversation says to keep something verbatim. Name where the secret lives instead: the environment variable, the Key Vault entry or the file path.

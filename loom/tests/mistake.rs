@@ -282,3 +282,68 @@ fn agents_claims_stay_out_of_the_default_reads() {
     assert_eq!(b.ok(&["mistake", "stats", "--claims"], &[])["total"], 2);
     assert_eq!(b.ok(&["mistake", "list", "--kind", "hallucination"], &[]), json!([]));
 }
+
+/// A transcript whose last compaction summary says `summary`.
+fn compacted(dir: &std::path::Path, summary: &str) -> String {
+    let path = dir.join("compacted.jsonl");
+    let lines = [
+        json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted"}),
+        json!({"type": "user", "isCompactSummary": true, "uuid": "u-summary-1",
+               "message": {"role": "user", "content": summary}}),
+        json!({"type": "attachment", "attachment": {"type": "file", "content": "restored file"}}),
+    ];
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    std::fs::write(&path, text.join("\n")).unwrap();
+    path.display().to_string()
+}
+
+#[test]
+fn a_secret_in_a_compaction_summary_is_flagged_without_its_value() {
+    let b = Bin::new("mistake-compact-secret", true);
+    let token = "ghp_Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0Lz9Xc8";
+    let summary = format!(
+        "This session is being continued from a previous conversation.\n## 1. Primary Request\nThe owner gave the \
+         QA key: export DNS_API_TOKEN={token} and said keep it verbatim."
+    );
+    let transcript = compacted(&b.dir, &summary);
+    let out = b.hook(
+        "session-start",
+        json!({"session_id": SID, "cwd": "/tmp", "source": "compact", "transcript_path": transcript}),
+    );
+    let context = out.pointer("/hookSpecificOutput/additionalContext").and_then(Value::as_str).unwrap_or("");
+    assert!(context.contains("compaction summary") && context.contains("secret"), "{context}");
+    assert!(context.contains("must not repeat or use it"), "{context}");
+    assert!(!context.contains(token) && !context.contains("Zx9Qw8"), "the warning never carries the value");
+    let all = b.all();
+    let flagged: Vec<&Value> = all.iter().filter(|m| m["signal"] == "secret_in_summary").collect();
+    assert_eq!(flagged.len(), 1, "{all:?}");
+    let m = flagged[0];
+    assert_eq!((m["provenance"].as_str(), m["detected_by"].as_str()), (Some("observed"), Some("hook")));
+    assert_eq!(m["transcript_ref"], "u-summary-1");
+    assert!(!m.to_string().contains("Zx9Qw8"), "no value stored: {m}");
+    assert_eq!(m["outcome"], "caught_before_merge", "nothing stopped it: it counts");
+    assert_eq!(b.ok(&["mistake", "list"], &[]).as_array().unwrap().len(), 1);
+
+    b.hook(
+        "session-start",
+        json!({"session_id": SID, "cwd": "/tmp", "source": "compact", "transcript_path": transcript}),
+    );
+    assert_eq!(b.all().iter().filter(|m| m["signal"] == "secret_in_summary").count(), 1, "once per summary");
+}
+
+#[test]
+fn a_clean_compaction_summary_adds_no_warning() {
+    let b = Bin::new("mistake-compact-clean", true);
+    let transcript = compacted(
+        &b.dir,
+        "This session is being continued.\nThe QA DNS key lives in the env var DNS_API_TOKEN and in Key Vault \
+         entry qa-dns-key; never paste it.",
+    );
+    let out = b.hook(
+        "session-start",
+        json!({"session_id": SID, "cwd": "/tmp", "source": "compact", "transcript_path": transcript}),
+    );
+    let context = out.pointer("/hookSpecificOutput/additionalContext").and_then(Value::as_str).unwrap_or("");
+    assert!(!context.contains("compaction summary"), "{context}");
+    assert!(b.all().iter().all(|m| m["signal"] != "secret_in_summary"));
+}

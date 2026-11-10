@@ -256,12 +256,15 @@ pub struct OutcomeFacts {
 
 /// The signals a hook records when a guard, a permission check or a hook stopped the call.
 pub const GUARD_SIGNALS: [&str; 4] = ["loom_guard", "permission_denied", "hook_denied", "user_denied"];
+/// What a hook sees after it happened, so nothing stopped it: a third failure in a row, a secret a compaction
+/// summary kept (CER-317).
+pub const SEEN_AFTER: [&str; 2] = ["repeated_failure", "secret_in_summary"];
 
 impl Outcome {
     pub fn derive(m: &Mistake, f: &OutcomeFacts) -> Outcome {
         let signal = m.signal.as_deref().unwrap_or("");
         let guarded = m.provenance == Provenance::Observed && GUARD_SIGNALS.contains(&signal);
-        if guarded || (m.detected_by == Some(DetectedBy::Hook) && signal != "repeated_failure") {
+        if guarded || (m.detected_by == Some(DetectedBy::Hook) && !SEEN_AFTER.contains(&signal)) {
             return Outcome::Prevented;
         }
         let after_merge = f.merged_before || (m.detected_by == Some(DetectedBy::Ci) && f.ran_after_merge);
