@@ -466,24 +466,28 @@ fn accepted(m: &Message) -> bool {
 
 /// Replies and acks to `orig`, oldest first.
 pub fn replies(r: &dyn Reader, orig: &Event) -> Result<Vec<Message>> {
+    Ok(replies_of(r, orig)?.iter().map(msg::outgoing).collect())
+}
+
+fn replies_of(r: &dyn Reader, orig: &Event) -> Result<Vec<Event>> {
     let id = format!("M-{}", orig.seq);
     Ok(r.events(&EventQuery {
         kinds: vec![ty::MSG_SENT.to_string()],
         after_seq: Some(orig.seq),
         ..Default::default()
     })?
-    .iter()
+    .into_iter()
     .filter(|e| e.data.get("reply_to").and_then(Value::as_str) == Some(id.as_str()))
-    .map(msg::outgoing)
     .collect())
 }
 
 /// The first reply or ack to `M-n` from someone other than the caller, if one arrived; it is marked seen for the
 /// caller, so its hooks don't show it again.
 pub fn take_reply(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Option<Message>> {
-    let orig = msg::original(&*tx, id)?;
+    let mut desks = super::desk::Memo::default();
+    let orig = readable(&*tx, ctx, id, &mut desks)?;
     let me = msg::me(&*tx, ctx)?;
-    let Some(reply) = replies(&*tx, &orig)?.into_iter().next() else { return Ok(None) };
+    let Some(reply) = readable_replies(&*tx, ctx, &orig, &mut desks)?.into_iter().next() else { return Ok(None) };
     if let Some(m) = &me {
         msg::mark_seen(tx, ctx, m, std::slice::from_ref(&reply.id))?;
     }
@@ -506,8 +510,11 @@ pub struct MessageView {
     pub replies: Vec<Message>,
 }
 
-pub fn show(r: &dyn Reader, id: &str) -> Result<MessageView> {
-    let orig = msg::original(r, id)?;
+/// One message, its receipts and the replies the caller may read; a message the caller may not read is not found
+/// (another session's desk thread, an unresolved ancestry).
+pub fn show(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<MessageView> {
+    let mut desks = super::desk::Memo::default();
+    let orig = readable(r, ctx, id, &mut desks)?;
     let subject = format!("M-{}", orig.seq);
     let mut receipts = Vec::new();
     for e in r.events(&EventQuery {
@@ -519,16 +526,49 @@ pub fn show(r: &dyn Reader, id: &str) -> Result<MessageView> {
         let m = Member { session, agent: e.data.get("to_agent").and_then(Value::as_str).map(str::to_string) };
         receipts.push(Receipt { to: msg::handle(r, &m)?, delivered_at: e.ts, seen_at: e.delivered_at });
     }
-    Ok(MessageView { message: msg::outgoing(&orig), receipts, replies: replies(r, &orig)? })
+    let replies = readable_replies(r, ctx, &orig, &mut desks)?;
+    Ok(MessageView { message: msg::outgoing(&orig), receipts, replies })
 }
 
-/// A work item's thread: every message about it, oldest first.
-pub fn thread(r: &dyn Reader, work: &str) -> Result<Vec<Message>> {
+/// `M-n`'s `msg.sent`, when the caller may read it (`desk::visible`); otherwise not found, as if it weren't there.
+pub fn readable(r: &dyn Reader, ctx: &Ctx, id: &str, desks: &mut super::desk::Memo) -> Result<Event> {
+    let orig = msg::original(r, id)?;
+    if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &orig, desks)?.as_deref()) {
+        Ok(orig)
+    } else {
+        Err(Error::not_found("message", id))
+    }
+}
+
+/// The replies to `orig` the caller may read, oldest first.
+pub fn readable_replies(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    orig: &Event,
+    desks: &mut super::desk::Memo,
+) -> Result<Vec<Message>> {
+    let mut out = Vec::new();
+    for reply in replies_of(r, orig)? {
+        if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &reply, desks)?.as_deref()) {
+            out.push(msg::outgoing(&reply));
+        }
+    }
+    Ok(out)
+}
+
+/// A work item's thread: every message about it the caller may read, oldest first.
+pub fn thread(r: &dyn Reader, ctx: &Ctx, work: &str) -> Result<Vec<Message>> {
     let work = super::need_work(r, work)?.id;
-    Ok(r.events(&EventQuery { kinds: vec![ty::MSG_SENT.to_string()], work_id: Some(work), ..Default::default() })?
-        .iter()
-        .map(msg::outgoing)
-        .collect())
+    let mut desks = super::desk::Memo::default();
+    let mut out = Vec::new();
+    for e in
+        r.events(&EventQuery { kinds: vec![ty::MSG_SENT.to_string()], work_id: Some(work), ..Default::default() })?
+    {
+        if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &e, &mut desks)?.as_deref()) {
+            out.push(msg::outgoing(&e));
+        }
+    }
+    Ok(out)
 }
 
 /// `loom room secret`: the owner is asked (a command decision) to paste `what` into a session themselves, and
@@ -746,7 +786,12 @@ pub struct Found {
 pub const SEARCH_LIMIT: usize = 100;
 
 /// Messages whose text holds `q` (any case), newest first; with `work`, only that item's thread.
-pub fn search(r: &dyn Reader, q: &str, work: Option<&str>, limit: usize) -> Result<Found> {
+/// Messages matching `q` that the caller may read (`desk::visible`), newest first: visibility is judged before the
+/// limit, over at most `SEARCH_SCAN` matches.
+const SEARCH_SCAN: usize = 2000;
+const SEARCH_BATCH: usize = 200;
+
+pub fn search(r: &dyn Reader, ctx: &Ctx, q: &str, work: Option<&str>, limit: usize) -> Result<Found> {
     let q = q.trim();
     if q.chars().count() < 2 {
         return Err(Error::usage("search for at least 2 characters"));
@@ -755,18 +800,34 @@ pub fn search(r: &dyn Reader, q: &str, work: Option<&str>, limit: usize) -> Resu
         Some(w) => Some(super::need_work(r, w)?.id),
         None => None,
     };
-    let messages = r
-        .events(&EventQuery {
+    let mut messages = Vec::new();
+    let mut memo = super::desk::Memo::default();
+    let (mut cursor, mut scanned) = (None, 0);
+    'scan: while messages.len() < limit && scanned < SEARCH_SCAN {
+        let batch = r.events(&EventQuery {
             kinds: vec![ty::MSG_SENT.into()],
             work_id: work.clone(),
             text: Some(q.to_string()),
+            before_seq: cursor,
             newest_first: true,
-            limit: Some(limit),
+            limit: Some(SEARCH_BATCH),
             ..Default::default()
-        })?
-        .iter()
-        .map(msg::outgoing)
-        .collect();
+        })?;
+        scanned += batch.len();
+        let dry = batch.len() < SEARCH_BATCH;
+        for e in &batch {
+            cursor = Some(e.seq);
+            if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, e, &mut memo)?.as_deref()) {
+                messages.push(msg::outgoing(e));
+                if messages.len() == limit {
+                    break 'scan;
+                }
+            }
+        }
+        if dry {
+            break;
+        }
+    }
     let has = |s: &str| s.to_lowercase().contains(&q.to_lowercase());
     let pins = pin::list(r, None, true)?
         .into_iter()

@@ -1270,6 +1270,107 @@ export interface Message {
   recipients?: string[];
   seq?: number;
   acked_at?: string;
+  /** Files sent with it (CER-316), each with the local path the receiving session reads. */
+  files?: MsgFile[];
+  /** `board` when the owner wrote it on the board. */
+  via?: string;
+  /** The desk thread it is in: a session id, or `all`. */
+  desk?: string;
+}
+
+export interface MsgFile {
+  id: string;
+  name: string;
+  mime: string;
+  bytes: number;
+  path: string;
+}
+
+/** A thread on the owner's desk (`GET /api/room/desk`). */
+export interface DeskThread {
+  id: string;
+  desk: string;
+  label: string;
+  live: boolean;
+  messages: number;
+  unread: number;
+  open: number;
+  last_at?: string;
+  last?: string;
+  last_from_owner: boolean;
+  work?: string;
+}
+
+/** One page of a desk thread (`GET /api/room/desk/:id`). */
+export interface DeskPage {
+  id: string;
+  desk: string;
+  label: string;
+  live: boolean;
+  messages: Message[];
+  before?: number;
+  refs: Record<string, RoomRef>;
+  read_upto: number;
+}
+
+/** What an upload kept (`POST /api/room/uploads`). */
+export interface Uploaded {
+  name: string;
+  sha256: string;
+  ext: string;
+  mime: string;
+  bytes: number;
+  withheld: number;
+}
+
+export interface StatusPr {
+  label: string;
+  url: string;
+  state: 'draft' | 'open' | 'merged' | 'closed';
+  ci: 'none' | 'pending' | 'success' | 'failure';
+}
+
+/** One item's status card (`GET /api/room/status/:id`). */
+export interface ItemStatus {
+  id: string;
+  title: string;
+  stage: Stage;
+  repo?: string;
+  prs: StatusPr[];
+  cells: ProofCell[];
+  prod?: string;
+  working: string[];
+  blocked: boolean;
+  changes: FeedLine[];
+  changed: number;
+  seen_upto: number;
+}
+
+export interface TaskCheck {
+  passed: boolean;
+  note: string;
+  by: string;
+  at: string;
+}
+
+/** A decision answered or closed lately, with its live state. */
+export interface Settled {
+  id: string;
+  kind: DecisionKind;
+  what: string;
+  state: DecisionState;
+  answer?: string;
+  work_id?: string;
+  at: string;
+  check?: TaskCheck;
+}
+
+/** The owner's view of the room (`GET /api/room/owner`). */
+export interface OwnerRoom {
+  now: Now;
+  settled: Settled[];
+  desk: DeskThread[];
+  seen_upto: number;
 }
 
 /** A room channel (`GET /api/room/channels`, `loom room channels --json`). */
@@ -1312,6 +1413,8 @@ export interface StreamPage {
   waiting: StreamPost[];
   refs: Record<string, RoomRef>;
   read_upto: number;
+  /** loom's own notices left out of this page (quiet by default). */
+  notices_hidden: number;
 }
 
 export interface Receipt {
@@ -1982,6 +2085,12 @@ export interface NowCard extends DecisionRow {
   from_pop_up: boolean;
   also_waiting: string[];
   context: string;
+  /** A task's values, each with its own Copy (CER-316). */
+  fields?: { name: string; value: string }[];
+  /** The text before and after the change it is about. */
+  diff?: { before: string; after: string };
+  /** How the asker checks the task once the owner says Done. */
+  verify?: string;
 }
 export interface Now {
   away: boolean;

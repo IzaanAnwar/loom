@@ -132,6 +132,8 @@
   }
   section {
     display: grid;
+    /* A row's unbroken title must not size the column (its min-content would push the page sideways). */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--s2);
     min-width: 0;
   }
@@ -186,8 +188,18 @@
     white-space: nowrap;
   }
   .when {
+    flex: none;
     color: var(--text-3);
     font-size: var(--text-xs);
+  }
+  /* A long session name or item id gives way before the row runs off a phone (CER-316's e2e found it). */
+  .row .faint {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 35%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .empty {
     margin: 0;

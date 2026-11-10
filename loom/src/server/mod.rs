@@ -4,6 +4,7 @@ mod api;
 mod assets;
 mod auth;
 mod background;
+mod desk;
 mod embed;
 mod login;
 pub mod machine;
@@ -115,6 +116,8 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
     let wide = (!addr.ip().is_loopback())
         .then_some("an agent's `loom serve` listens on 127.0.0.1 only, even under full access");
     owner_or_granted(app, "serve", wide)?;
+    // The board is the owner's, whoever started the server (an agent only under full access).
+    app.db.set_viewer(None);
     let listener =
         std::net::TcpListener::bind(addr).map_err(|e| Error::refused(format!("cannot listen on {addr}: {e}")))?;
     listener.set_nonblocking(true)?;
@@ -219,6 +222,16 @@ fn router(state: Shared) -> Router {
         .route("/api/room/threads/{id}", get(api::room_thread))
         .route("/api/room/digest", get(api::room_digest))
         .route("/api/room/pins", get(api::pins).post(api::add_pin))
+        .route("/api/room/owner", get(desk::overview))
+        .route("/api/room/owner/seen", post(desk::seen))
+        .route("/api/room/items", get(desk::items))
+        .route("/api/room/status/{id}", get(desk::status))
+        .route("/api/room/desk", get(desk::threads))
+        .route("/api/room/desk/{id}", get(desk::thread))
+        .route(
+            "/api/room/uploads",
+            post(desk::upload).layer(axum::extract::DefaultBodyLimit::max(ops::artefact::MAX_BYTES + 1)),
+        )
         .route("/api/room/pins/{id}/remove", post(api::remove_pin))
         .route("/api/artefacts", get(api::artefacts))
         .route("/api/artefacts/{id}/file", get(api::artefact_file))

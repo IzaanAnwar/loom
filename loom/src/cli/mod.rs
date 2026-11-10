@@ -166,6 +166,9 @@ pub enum Command {
     /// The room: who is here, and typed messages (say, ask, reply, handoff, ack) between sessions and subagents.
     #[command(subcommand)]
     Room(core::room::RoomCmd),
+    /// The owner's desk: `loom desk say "..."` writes to the owner privately; their answer comes back as theirs.
+    #[command(subcommand)]
+    Desk(core::desk::DeskCmd),
     /// The mistake history: what went wrong, as hooks saw it or people wrote it (add, note, list, stats, show), and
     /// its classes (classes, class) and per-area counts (areas).
     #[command(subcommand)]
@@ -252,6 +255,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Inbox(a) => core::inbox::run(app, a),
         C::Brief(a) => core::msg::brief(app, a),
         C::Room(c) => core::room::run(app, c),
+        C::Desk(c) => core::desk::run(app, c),
         C::Mistake(c) => core::mistake::run(app, c),
         C::Finding(c) => core::finding::run(app, c),
         C::Flake(c) => core::flake::run(app, c),

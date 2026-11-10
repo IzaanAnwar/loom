@@ -25,7 +25,7 @@ test('the room shows who is here, an open request as a waiting strip, and its th
   const names = startPeer();
   const asked = loom<{ id: string }>(['room', 'ask', '--to', SESSION, 'Send me the final heads', '--by', '30m'], { LOOM_SESSION: PEER });
 
-  await page.goto('/room');
+  await page.goto('/room/all');
   await expect(page.locator(`.presence [data-member="${names.get(PEER)}"]`)).toBeVisible();
   const post = page.locator(`.stream [data-post="${asked.id}"]`);
   await expect(post).toContainText('Send me the final heads');
@@ -134,7 +134,7 @@ test('at 390 the room has no horizontal scroll, the nav is a menu, and each repo
   const long = 'A long agent update. '.repeat(30);
   loom(['room', 'say', '--to', 'all', long], { LOOM_SESSION: SESSION });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/room');
+  await page.goto('/room/all');
   await expect(page.locator('.stream')).toContainText('A long agent update');
   const over = await page.evaluate(() => {
     const vw = document.documentElement.clientWidth;
@@ -162,7 +162,7 @@ test('at 390 the room has no horizontal scroll, the nav is a menu, and each repo
   await expect(page.locator('.stream')).toContainText('full name');
   await expect(page.locator('.stream')).toContainText('short name');
   // A long message shows three lines and "Show more".
-  await page.goto('/room');
+  await page.goto('/room/all');
   const post = page.locator('.stream [data-post]').filter({ hasText: 'A long agent update' }).last();
   await expect(post.getByRole('button', { name: 'Show more' })).toBeVisible();
   const lines = await post.locator('.text').evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
@@ -175,7 +175,7 @@ test('the strip drops an ended asker live, Esc closes the phone menu first, and 
   const names = startPeer();
   const asked = loom<{ id: string }>(['room', 'ask', '--to', SESSION, 'Is the QA deploy done?'], { LOOM_SESSION: PEER });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/room');
+  await page.goto('/room/all');
   await expect(page.locator(`[data-waiting="${asked.id}"]`)).toBeVisible();
   const reads: string[] = [];
   page.on('request', (r) => r.url().endsWith('/api/room/read') && reads.push(r.url()));

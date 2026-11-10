@@ -4,6 +4,7 @@ pub mod clean;
 pub mod config;
 pub mod coord;
 pub mod decide;
+pub mod desk;
 pub mod evidence;
 pub mod feed;
 pub mod finding;

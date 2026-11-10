@@ -181,6 +181,38 @@ pub struct Brief {
     pub handle: Option<String>,
     /// Each rewording, oldest first: who, when, and the text it replaced.
     pub rewordings: Vec<Rewording>,
+    /// A task's structured values (a DNS record's name, type and value), each with its own Copy (CER-316).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Field>,
+    /// The text before and after the change an approval is about, shown side by side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<Diff>,
+    /// How the asking agent checks a task once the owner says Done (`decide ask --verify`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verify: Option<String>,
+    /// The asking agent's check of a done task (`decide check`), the latest one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct Field {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct Diff {
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct Check {
+    pub passed: bool,
+    pub note: String,
+    pub by: String,
+    pub at: Ts,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -203,12 +235,24 @@ fn descriptions_of(v: &Value) -> Option<Vec<String>> {
 pub fn brief(r: &dyn Reader, id: &str) -> Result<Brief> {
     let events = r.events(&EventQuery {
         decision_id: Some(id.to_string()),
-        kinds: vec![ty::DECISION_ASKED.into(), ty::DECISION_REWORDED.into()],
+        kinds: vec![ty::DECISION_ASKED.into(), ty::DECISION_REWORDED.into(), ty::DECISION_CHECKED.into()],
         ..Default::default()
     })?;
     let mut b = Brief::default();
     for e in events {
+        if e.kind == ty::DECISION_CHECKED {
+            b.check = Some(Check {
+                passed: e.data.get("passed").and_then(Value::as_bool).unwrap_or(false),
+                note: text_of(&e.data, "note").unwrap_or_default(),
+                by: text_of(&e.data, "handle").unwrap_or_else(|| e.actor_id.clone()),
+                at: e.ts,
+            });
+            continue;
+        }
         if e.kind == ty::DECISION_ASKED {
+            b.fields = e.data.get("fields").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+            b.diff = e.data.get("diff").cloned().and_then(|v| serde_json::from_value(v).ok());
+            b.verify = text_of(&e.data, "verify");
             b.from_pop_up = e.data.get("via").and_then(Value::as_str) == Some("ask_tool");
             b.handle = text_of(&e.data, "handle");
         } else {

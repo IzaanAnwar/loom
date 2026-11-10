@@ -33,6 +33,19 @@ const DECISION_V16: &str = "id, num, kind, what, ask, unblocks, options, gate_fo
 pub struct SqliteStore {
     conn: Connection,
     path: PathBuf,
+    /// Set for an agent's process: what it reads leaves out the desk messages it may not read (`Viewer`).
+    viewer: Option<Viewer>,
+}
+
+/// An agent's session reading the store (CER-316): every event and feed read in its process leaves out the room
+/// messages, and the files sent with them, that are another session's desk (`ops::desk::visible_to`). The one
+/// filter every reader of events, current and future, goes through; the owner's processes and loom serve have
+/// none. It keeps desk talk out of other sessions' views; it is no secret from anything that reads loom.db itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Viewer {
+    /// The owner's actor id (`[self] id`), which says who wrote a message.
+    pub owner: String,
+    pub session: Option<String>,
 }
 
 impl From<rusqlite::Error> for Error {
@@ -49,7 +62,7 @@ impl SqliteStore {
         retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL"))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let mut store = SqliteStore { conn, path: path.to_path_buf() };
+        let mut store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
         if store.schema_version()? != SCHEMA_VERSION {
             // v15 rebuilds the run table, which other tables reference: SQLite's table rebuild needs foreign keys
             // off, and the pragma can't change inside a transaction.
@@ -362,7 +375,7 @@ fn is_busy(e: &rusqlite::Error) -> bool {
 impl Store for SqliteStore {
     fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx) -> Result<T>) -> Result<T> {
         self.begin_immediate()?;
-        let mut tx = SqliteTx { c: &self.conn };
+        let mut tx = SqliteTx { c: &self.conn, viewer: self.viewer.as_ref(), filtered: true };
         let out = f(&mut tx);
         match out {
             Ok(v) => match self.conn.execute_batch("COMMIT") {
@@ -381,7 +394,7 @@ impl Store for SqliteStore {
 
     fn read<T>(&mut self, f: impl FnOnce(&dyn Reader) -> Result<T>) -> Result<T> {
         self.conn.execute_batch("BEGIN DEFERRED")?;
-        let out = f(&SqliteTx { c: &self.conn });
+        let out = f(&SqliteTx { c: &self.conn, viewer: self.viewer.as_ref(), filtered: true });
         let _ = self.conn.execute_batch("COMMIT");
         out
     }
@@ -393,6 +406,155 @@ impl Store for SqliteStore {
 
 struct SqliteTx<'a> {
     c: &'a Connection,
+    viewer: Option<&'a Viewer>,
+    /// Off while a write derives state (projections, a rebuild): those read the whole log (review r6 S1).
+    filtered: bool,
+}
+
+impl SqliteStore {
+    /// What this process may read of the desk (`Viewer`); `None` reads everything.
+    pub fn set_viewer(&mut self, viewer: Option<Viewer>) {
+        self.viewer = viewer;
+    }
+}
+
+impl SqliteTx<'_> {
+    /// The viewer this read is filtered for, if any.
+    fn view(&self) -> Option<&Viewer> {
+        self.viewer.filter(|_| self.filtered)
+    }
+
+    fn raw_feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>> {
+        let mut f = Filter::default();
+        if let Some((at, id)) = &q.before {
+            let at = SqlValue::Text(at.to_string());
+            f.raw("(at < ? OR (at = ? AND id < ?))", [at.clone(), at, SqlValue::Text(id.clone())]);
+        }
+        if let Some(t) = q.since {
+            f.raw("at >= ?", [SqlValue::Text(t.to_string())]);
+        }
+        if let Some(s) = q.changed_after {
+            f.raw("upd_seq > ?", [SqlValue::Integer(s)]);
+        }
+        let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
+        f.any_of("kind", &kinds);
+        if let Some(w) = &q.work_id {
+            f.raw("id IN (SELECT feed_id FROM feed_work WHERE work_id = ?)", [SqlValue::Text(w.clone())]);
+        }
+        f.eq("repo", q.repo.as_deref());
+        f.eq("branch", q.branch.as_deref());
+        f.eq("person", q.person.as_deref());
+        f.eq("session_id", q.session_id.as_deref());
+        let sql = format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit));
+        self.many(&sql, params_from_iter(f.args), feed_row)
+    }
+
+    fn raw_events(&self, q: &EventQuery) -> Result<Vec<Event>> {
+        let mut f = Filter::default();
+        if let Some(s) = q.after_seq {
+            f.raw("seq > ?", [SqlValue::Integer(s)]);
+        }
+        if let Some(s) = q.before_seq {
+            f.raw("seq < ?", [SqlValue::Integer(s)]);
+        }
+        let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
+        f.any_of("type", &kinds);
+        f.eq("work_id", q.work_id.as_deref());
+        f.eq("run_id", q.run_id.as_deref());
+        f.eq("session_id", q.session_id.as_deref());
+        f.eq("decision_id", q.decision_id.as_deref());
+        f.eq("subject", q.subject.as_deref());
+        if q.no_run {
+            f.raw("run_id IS NULL", []);
+        }
+        if let Some(t) = q.since {
+            f.raw("ts >= ?", [SqlValue::Text(t.to_string())]);
+        }
+        if let Some(t) = q.until {
+            f.raw("ts < ?", [SqlValue::Text(t.to_string())]);
+        }
+        if let Some(s) = &q.inbox_for {
+            f.raw("notify = 1 AND delivered_at IS NULL AND to_session = ?", [SqlValue::Text(s.clone())]);
+        }
+        if q.undelivered {
+            f.raw("notify = 1 AND delivered_at IS NULL", []);
+        }
+        if let Some(s) = &q.to_session {
+            f.raw("notify = 1 AND to_session = ?", [SqlValue::Text(s.clone())]);
+        }
+        if let Some(t) = &q.text {
+            f.raw("instr(lower(json_extract(data, '$.text')), lower(?)) > 0", [SqlValue::Text(t.clone())]);
+        }
+        let replies: Vec<&str> = q.reply_to.iter().map(String::as_str).collect();
+        f.any_of("json_extract(data, '$.reply_to')", &replies);
+        let order = if q.newest_first { "DESC" } else { "ASC" };
+        let sql = format!("SELECT {EVENT_COLS} FROM event{} ORDER BY seq {order}{}", f.sql(), limit(q.limit));
+        self.many(&sql, params_from_iter(f.args), event_row)
+    }
+
+    fn raw_event(&self, seq: i64) -> Result<Option<Event>> {
+        self.one(&format!("SELECT {EVENT_COLS} FROM event WHERE seq = ?"), [seq], event_row)
+    }
+
+    /// Whether the viewer may read `e`: a room message (or a chase or escalation of one) by its desk thread, a file
+    /// by the desk it was sent on; everything else always.
+    fn readable(&self, v: &Viewer, e: &Event, memo: &mut crate::domain::ops::desk::Memo) -> Result<bool> {
+        use crate::domain::ops::desk;
+        let id_of = |e: &Event, k: &str| {
+            e.data.get(k).and_then(serde_json::Value::as_str).or(e.subject.as_deref()).map(str::to_string)
+        };
+        let message = match e.kind.as_str() {
+            "msg.sent" => Some(e.clone()),
+            "msg.received" | "msg.chased" | "msg.escalated" => {
+                let seq = id_of(e, "msg").and_then(|m| m.strip_prefix("M-").and_then(|n| n.parse::<i64>().ok()));
+                match seq {
+                    Some(seq) => self.raw_event(seq)?.or_else(|| Some(e.clone())),
+                    None => Some(e.clone()),
+                }
+            }
+            "artefact.added" => {
+                let d = e.data.get("desk").and_then(serde_json::Value::as_str);
+                return Ok(desk::visible_to(true, v.session.as_deref(), d));
+            }
+            _ => None,
+        };
+        let Some(m) = message else { return Ok(true) };
+        let d = desk::classify_with(&v.owner, &m, memo, &mut |seq| self.raw_event(seq))?;
+        Ok(desk::visible_to(true, v.session.as_deref(), d.as_deref()))
+    }
+
+    fn visible_events(&self, events: Vec<Event>) -> Result<Vec<Event>> {
+        let Some(v) = self.view() else { return Ok(events) };
+        let mut memo = crate::domain::ops::desk::Memo::default();
+        let mut out = Vec::with_capacity(events.len());
+        for e in events {
+            if self.readable(v, &e, &mut memo)? {
+                out.push(e);
+            }
+        }
+        Ok(out)
+    }
+
+    /// A feed line from a room message the viewer may not read (one written before desk messages stopped making
+    /// lines, CER-316) is left out.
+    fn visible_feed(&self, rows: Vec<FeedRow>) -> Result<Vec<FeedRow>> {
+        let Some(v) = self.view() else { return Ok(rows) };
+        let mut memo = crate::domain::ops::desk::Memo::default();
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let hidden = match row.id.strip_prefix("room:").and_then(|n| n.parse::<i64>().ok()) {
+                Some(seq) => match self.raw_event(seq)? {
+                    Some(e) => !self.readable(v, &e, &mut memo)?,
+                    None => false,
+                },
+                None => false,
+            };
+            if !hidden {
+                out.push(row);
+            }
+        }
+        Ok(out)
+    }
 }
 
 macro_rules! sql_enum {
@@ -1526,50 +1688,36 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn event(&self, seq: i64) -> Result<Option<Event>> {
-        self.one(&format!("SELECT {EVENT_COLS} FROM event WHERE seq = ?"), [seq], event_row)
+        Ok(self.raw_event(seq)?.map(|e| self.visible_events(vec![e])).transpose()?.and_then(|mut v| v.pop()))
     }
 
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>> {
-        let mut f = Filter::default();
-        if let Some(s) = q.after_seq {
-            f.raw("seq > ?", [SqlValue::Integer(s)]);
+        if self.view().is_none() {
+            return self.raw_events(q);
         }
-        if let Some(s) = q.before_seq {
-            f.raw("seq < ?", [SqlValue::Integer(s)]);
+        // Filtered rows mustn't shorten a limited page (a pager reads a short page as the end): read on by seq
+        // until the page is full or the log ends.
+        let Some(want) = q.limit else { return self.visible_events(self.raw_events(q)?) };
+        let mut out = Vec::new();
+        let mut page = q.clone();
+        loop {
+            let rows = self.raw_events(&page)?;
+            let n = rows.len();
+            let last = rows.last().map(|e| e.seq);
+            out.extend(self.visible_events(rows)?);
+            match last {
+                Some(seq) if n == want && out.len() < want => {
+                    if q.newest_first {
+                        page.before_seq = Some(seq);
+                    } else {
+                        page.after_seq = Some(seq);
+                    }
+                }
+                _ => break,
+            }
         }
-        let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
-        f.any_of("type", &kinds);
-        f.eq("work_id", q.work_id.as_deref());
-        f.eq("run_id", q.run_id.as_deref());
-        f.eq("session_id", q.session_id.as_deref());
-        f.eq("decision_id", q.decision_id.as_deref());
-        f.eq("subject", q.subject.as_deref());
-        if q.no_run {
-            f.raw("run_id IS NULL", []);
-        }
-        if let Some(t) = q.since {
-            f.raw("ts >= ?", [SqlValue::Text(t.to_string())]);
-        }
-        if let Some(t) = q.until {
-            f.raw("ts < ?", [SqlValue::Text(t.to_string())]);
-        }
-        if let Some(s) = &q.inbox_for {
-            f.raw("notify = 1 AND delivered_at IS NULL AND to_session = ?", [SqlValue::Text(s.clone())]);
-        }
-        if q.undelivered {
-            f.raw("notify = 1 AND delivered_at IS NULL", []);
-        }
-        if let Some(s) = &q.to_session {
-            f.raw("notify = 1 AND to_session = ?", [SqlValue::Text(s.clone())]);
-        }
-        if let Some(t) = &q.text {
-            f.raw("instr(lower(json_extract(data, '$.text')), lower(?)) > 0", [SqlValue::Text(t.clone())]);
-        }
-        let replies: Vec<&str> = q.reply_to.iter().map(String::as_str).collect();
-        f.any_of("json_extract(data, '$.reply_to')", &replies);
-        let order = if q.newest_first { "DESC" } else { "ASC" };
-        let sql = format!("SELECT {EVENT_COLS} FROM event{} ORDER BY seq {order}{}", f.sql(), limit(q.limit));
-        self.many(&sql, params_from_iter(f.args), event_row)
+        out.truncate(want);
+        Ok(out)
     }
 
     fn issue(&self, reference: &str) -> Result<Option<GhIssue>> {
@@ -1725,32 +1873,31 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn feed_row(&self, id: &str) -> Result<Option<FeedRow>> {
-        self.one(&format!("SELECT {FEED_COLS} FROM feed WHERE id = ?"), [id], feed_row)
+        let row = self.one(&format!("SELECT {FEED_COLS} FROM feed WHERE id = ?"), [id], feed_row)?;
+        Ok(row.map(|r| self.visible_feed(vec![r])).transpose()?.and_then(|mut v| v.pop()))
     }
 
     fn feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>> {
-        let mut f = Filter::default();
-        if let Some((at, id)) = &q.before {
-            let at = SqlValue::Text(at.to_string());
-            f.raw("(at < ? OR (at = ? AND id < ?))", [at.clone(), at, SqlValue::Text(id.clone())]);
+        if self.view().is_none() {
+            return self.raw_feed(q);
         }
-        if let Some(t) = q.since {
-            f.raw("at >= ?", [SqlValue::Text(t.to_string())]);
+        // As for events: hidden lines mustn't shorten a limited page, or the page looks like the feed's end and
+        // `next` is lost (review r6 S2). Read on by the (at, id) cursor until the page is full or the feed ends.
+        let Some(want) = q.limit else { return self.visible_feed(self.raw_feed(q)?) };
+        let mut out = Vec::new();
+        let mut page = q.clone();
+        loop {
+            let rows = self.raw_feed(&page)?;
+            let n = rows.len();
+            let last = rows.last().map(|r| (r.at, r.id.clone()));
+            out.extend(self.visible_feed(rows)?);
+            match last {
+                Some(cursor) if n == want && out.len() < want => page.before = Some(cursor),
+                _ => break,
+            }
         }
-        if let Some(s) = q.changed_after {
-            f.raw("upd_seq > ?", [SqlValue::Integer(s)]);
-        }
-        let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
-        f.any_of("kind", &kinds);
-        if let Some(w) = &q.work_id {
-            f.raw("id IN (SELECT feed_id FROM feed_work WHERE work_id = ?)", [SqlValue::Text(w.clone())]);
-        }
-        f.eq("repo", q.repo.as_deref());
-        f.eq("branch", q.branch.as_deref());
-        f.eq("person", q.person.as_deref());
-        f.eq("session_id", q.session_id.as_deref());
-        let sql = format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit));
-        self.many(&sql, params_from_iter(f.args), feed_row)
+        out.truncate(want);
+        Ok(out)
     }
 
     fn has_dedupe(&self, key: &str) -> Result<bool> {
@@ -1763,6 +1910,10 @@ impl Reader for SqliteTx<'_> {
 }
 
 impl Tx for SqliteTx<'_> {
+    fn set_filtered(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.filtered, on)
+    }
+
     fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
         self.c.execute(
             "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -1802,7 +1953,7 @@ impl Tx for SqliteTx<'_> {
         if n == 0 {
             return Ok(None);
         }
-        self.event(self.c.last_insert_rowid())
+        self.raw_event(self.c.last_insert_rowid())
     }
 
     fn set_delivered(&mut self, seqs: &[i64], session_id: &str, at: Ts) -> Result<Vec<i64>> {

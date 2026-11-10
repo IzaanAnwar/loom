@@ -55,7 +55,7 @@ fn a_reply_answers_its_request_and_reaches_the_asker() {
     let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
     assert!(who.members.iter().all(|m| m.waiting_on.is_empty() && m.owes.is_empty()));
 
-    let view = read(&mut env, |r, _| room::show(r, &id));
+    let view = read(&mut env, |r, ctx| room::show(r, ctx, &id));
     assert_eq!(view.replies.len(), 1);
     assert_eq!(view.receipts.len(), 1);
     assert!(view.receipts[0].seen_at.is_none(), "s2 hasn't been shown it yet");
@@ -174,11 +174,11 @@ fn search_finds_messages_pins_and_artefacts_and_pins_refuse_secrets() {
     let on = env.as_(&session("s1"), |tx, ctx| {
         ops::pin::add(tx, ctx, ops::pin::PinKind::Credentials, "QA DB login: 1Password vault Eng, item qa-db", Some(&w))
     });
-    let found = read(&mut env, |r, _| room::search(r, "qa", None, 50));
+    let found = read(&mut env, |r, ctx| room::search(r, ctx, "qa", None, 50));
     assert_eq!(found.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec![sent.id.as_str()]);
     assert_eq!(found.pins.len(), 2);
-    assert_eq!(read(&mut env, |r, _| room::search(r, "green", Some(&w), 50)).messages.len(), 1);
-    assert!(read(&mut env, |r, _| room::search(r, "unrelated", Some(&w), 50)).messages.is_empty());
+    assert_eq!(read(&mut env, |r, ctx| room::search(r, ctx, "green", Some(&w), 50)).messages.len(), 1);
+    assert!(read(&mut env, |r, ctx| room::search(r, ctx, "unrelated", Some(&w), 50)).messages.is_empty());
 
     let item = read(&mut env, |r, _| ops::pin::list(r, Some(&w), false));
     assert_eq!(item.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec![on.id.as_str()]);
@@ -204,7 +204,11 @@ fn a_supervisor_takes_the_owners_questions_while_the_owner_is_away() {
     assert!(away.for_owner && away.recipients.is_empty(), "no supervisor: only the owner's inbox: {away:?}");
     env.as_(&session("s1"), |tx, ctx| room::set_supervisor(tx, ctx, "acme-12", None, Some("owner asked")));
     let to_owner = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge?"));
-    assert_eq!((to_owner.recipients, to_owner.for_owner), (vec!["s1".to_string()], true));
+    // CER-316 r4 S12: a session's words to the owner are the owner's desk; the supervisor hears only that they came.
+    assert_eq!((to_owner.recipients.len(), to_owner.for_owner), (0, true));
+    let told = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false));
+    assert!(told.iter().any(|m| m.text.contains(&to_owner.id) && m.text.contains("owner's desk")), "{told:?}");
+    assert!(told.iter().all(|m| !m.text.contains("can I merge")), "{told:?}");
     let ask = loom::domain::input::DecisionAsk {
         kind: DecisionKind::Decision,
         what: "Ship the cm fix first?".into(),
@@ -274,7 +278,7 @@ fn an_accepted_handoff_moves_every_claim_once() {
     let again = env.try_as(&session("s2"), Source::Cli, |tx, ctx| room::ack(tx, ctx, &id, None)).unwrap_err();
     assert_eq!(again.exit, 3);
     assert!(again.message.contains("already accepted"), "{}", again.message);
-    let thread = read(&mut env, |r, _| room::thread(r, &w));
+    let thread = read(&mut env, |r, ctx| room::thread(r, ctx, &w));
     assert_eq!(thread.iter().map(|m| m.kind).collect::<Vec<_>>(), vec![Kind::Handoff, Kind::Ack]);
 }
 
@@ -358,17 +362,19 @@ fn channels_count_the_owners_unread_per_item_repo_and_owner_and_esc_marks_them_r
     let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids[..2], ["all", "owner"], "{ids:?}");
     let get = |id: &str| list.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id} in {ids:?}")).clone();
-    assert_eq!((get("all").messages, get("all").unread), (3, 3), "the reply is unread, the owner's own word isn't");
+    // CER-316: the owner's words and a session's words to the owner are the owner's desk: private, so not in All or
+    // a repo channel, but still in their item's channel and in Needs you.
+    assert_eq!((get("all").messages, get("all").unread), (1, 2), "the reply is unread; the desk isn't agents' talk");
     assert_eq!((get(&w).messages, get(&w).unread), (2, 2), "the reply counts in its root's channel");
     assert_eq!(get(&w).label, "Slack-grade room");
-    assert_eq!(get("repo:app").messages, 2, "a repo's channel is its configured short name");
+    assert_eq!(get("repo:app").messages, 1, "a repo's channel is its configured short name");
     assert!(!ids.contains(&"repo:acme-app"), "and only that: {ids:?}");
     assert_eq!((get("owner").messages, get("owner").unread), (1, 1));
 
     env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, &w, None));
     let list = read(&mut env, |r, ctx| channel::channels(r, ctx));
     assert_eq!(list.iter().find(|c| c.id == w).unwrap().unread, 0);
-    assert_eq!(list.iter().find(|c| c.id == "all").unwrap().unread, 3, "reading one channel leaves the others");
+    assert_eq!(list.iter().find(|c| c.id == "all").unwrap().unread, 2, "reading one channel leaves the others");
     env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, "all", None));
     assert!(read(&mut env, |r, ctx| channel::channels(r, ctx)).iter().all(|c| c.unread == 0), "Esc on All reads all");
     env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, "all", Some(1)));
@@ -409,7 +415,7 @@ fn a_stream_pages_top_level_messages_with_reply_counts_open_requests_and_ref_car
         Post { kind: Kind::Reply, reply_to: Some(ids[4].clone()), text: "thanks".into(), ..Default::default() },
     );
 
-    let page = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", None));
+    let page = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", None, true));
     let got: Vec<&str> = page.posts.iter().map(|p| p.message.id.as_str()).collect();
     assert_eq!(got, [ids[3].as_str(), ids[4].as_str(), asked.as_str()], "newest page, oldest first, no replies inline");
     assert_eq!(page.posts[1].replies, 2);
@@ -419,15 +425,15 @@ fn a_stream_pages_top_level_messages_with_reply_counts_open_requests_and_ref_car
     let card = &page.refs[&w];
     assert_eq!((card.kind, card.title.as_str()), ("work", "Paged stream"));
 
-    let older = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", page.before));
+    let older = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", page.before, true));
     assert_eq!(
         older.posts.iter().map(|p| p.message.id.as_str()).collect::<Vec<_>>(),
         [ids[0].as_str(), ids[1].as_str(), ids[2].as_str()]
     );
-    let last = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", older.before));
+    let last = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", older.before, true));
     assert!(last.posts.is_empty() && last.before.is_none(), "{:?}", last.before);
 
-    let item = read(&mut env, |r, ctx| channel::stream(r, ctx, &w, None));
+    let item = read(&mut env, |r, ctx| channel::stream(r, ctx, &w, None, true));
     assert!(item.posts.iter().all(|p| p.message.work.as_deref() == Some(w.as_str())));
     assert!(item.waiting.is_empty(), "the request isn't about the item");
 }
@@ -478,4 +484,340 @@ fn a_long_message_points_at_an_attachment() {
         "{}",
         err.message
     );
+}
+
+// CER-316 review S2: privacy is a message's own, not a recent-ids set: a desk message older than the room window
+// never shows in All, and a reply to it, inside the window, stays private too.
+#[test]
+fn an_old_desk_message_and_a_new_reply_to_it_stay_out_of_the_agents_channels() {
+    use loom::domain::ops::{channel, desk, settings};
+    let mut env = two_sessions("room-old-desk");
+    env.as_(&human(), |tx, ctx| settings::set(tx, ctx, "room.window", Some("1h"), None));
+    let old = env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "an old private word", None, vec![])).id;
+    let to_s1 = say(
+        &mut env,
+        &human(),
+        Post { to: Some("s1".into()), text: "owner to s1, privately".into(), ..Default::default() },
+    );
+    env.advance(120);
+    say(
+        &mut env,
+        &session("s1"),
+        Post { kind: Kind::Reply, reply_to: Some(to_s1.clone()), text: "late reply".into(), ..Default::default() },
+    );
+    say(&mut env, &session("s2"), Post { to: Some("all".into()), text: "public and new".into(), ..Default::default() });
+
+    let all = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", None, true));
+    let texts: Vec<&str> = all.posts.iter().map(|p| p.message.text.as_str()).collect();
+    assert_eq!(texts, ["public and new"], "{old} and {to_s1} are the owner's desk");
+    let channels = read(&mut env, |r, ctx| channel::channels(r, ctx));
+    let all = channels.iter().find(|c| c.id == "all").unwrap();
+    assert_eq!((all.messages, all.unread), (1, 1), "the late reply to a private message isn't agents' talk");
+}
+
+// CER-316 review S6: a desk thread pages back by cursor, past the room window too.
+#[test]
+fn a_desk_thread_pages_back_past_the_window() {
+    use loom::domain::ops::{desk, settings};
+    let mut env = two_sessions("room-desk-pages");
+    env.as_(&human(), |tx, ctx| settings::set(tx, ctx, "room.window", Some("1h"), None));
+    env.as_(&human(), |tx, ctx| settings::set(tx, ctx, "room.page", Some("3"), None));
+    for i in 0..5 {
+        env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, &format!("word {i}"), None, vec![]));
+        env.advance(30);
+    }
+    say(&mut env, &session("s2"), Post { to: Some("all".into()), text: "not the desk".into(), ..Default::default() });
+    let first = read(&mut env, |r, ctx| desk::stream(r, ctx, "s1", None));
+    let texts = |p: &desk::Page| p.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&first), ["word 2", "word 3", "word 4"]);
+    let before = first.before.expect("an older page");
+    let older = read(&mut env, |r, ctx| desk::stream(r, ctx, "s1", Some(before)));
+    assert_eq!(texts(&older), ["word 0", "word 1"], "older than the 1h window, still the thread's");
+    assert!(older.before.is_none());
+}
+
+/// A `msg.sent` as an older loom wrote it: no `desk`, maybe a `reply_to`.
+fn legacy(env: &mut Env, from: &str, reply_to: Option<String>, text: &str) -> Event {
+    let mut data = serde_json::json!({"to": "acme-a0", "text": text, "recipients": ["s2"]});
+    if let Some(p) = reply_to {
+        data["reply_to"] = p.into();
+    }
+    env.emit(&session(from), Source::Cli, move |ctx| ctx.event("msg.sent").data(data)).unwrap()
+}
+
+fn classify(env: &mut Env, e: &Event) -> Option<String> {
+    let e = e.clone();
+    read(env, move |r, ctx| ops::desk::classify(r, ctx.cfg, &e, &mut ops::desk::Memo::default()))
+}
+
+// CER-316 review r2 S2: an ancestry that can't be read to its end is private, never public: a chain deeper than the
+// walk whose private root is past the cutoff, a cycle, a missing parent.
+#[test]
+fn an_unresolved_reply_chain_fails_closed_as_private() {
+    use loom::domain::ops::desk;
+    let mut env = two_sessions("room-chain");
+    let root = env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "private root", None, vec![])).id;
+    let mut prev = root;
+    let mut last = None;
+    for i in 0..40 {
+        let e = legacy(&mut env, if i % 2 == 0 { "s2" } else { "s1" }, Some(prev.clone()), &format!("reply {i}"));
+        prev = format!("M-{}", e.seq);
+        last = Some(e);
+    }
+    assert!(classify(&mut env, &last.unwrap()).is_some(), "40 deep under a private root is private");
+
+    let a_seq = legacy(&mut env, "s2", None, "placeholder").seq + 1;
+    let a = legacy(&mut env, "s2", Some(format!("M-{}", a_seq + 1)), "a, in a cycle");
+    assert_eq!(a.seq, a_seq);
+    let b = legacy(&mut env, "s1", Some(format!("M-{}", a.seq)), "b, in a cycle");
+    assert!(classify(&mut env, &b).is_some(), "a cycle is private");
+    let orphan = legacy(&mut env, "s1", Some("M-999999".into()), "its parent is gone");
+    assert!(classify(&mut env, &orphan).is_some(), "a missing parent is private");
+    let public = legacy(&mut env, "s1", None, "agents' talk");
+    assert!(classify(&mut env, &public).is_none(), "a plain agent message stays public");
+}
+
+// CER-316 review r2 S6: a scan that stops at its cap hands back where it stopped, so older history stays reachable.
+#[test]
+fn a_desk_page_past_the_scan_cap_hands_back_a_cursor() {
+    use loom::domain::ops::{desk, settings};
+    let mut env = two_sessions("room-desk-cap");
+    env.as_(&human(), |tx, ctx| settings::set(tx, ctx, "room.page", Some("3"), None));
+    env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "the old desk word", None, vec![]));
+    for i in 0..5200 {
+        legacy(&mut env, "s2", None, &format!("noise {i}"));
+    }
+    let mut before = None;
+    let mut found = Vec::new();
+    for _ in 0..5 {
+        let p = read(&mut env, move |r, ctx| desk::stream(r, ctx, "s1", before));
+        found.extend(p.messages.iter().map(|m| m.text.clone()));
+        match p.before {
+            Some(b) => before = Some(b),
+            None => break,
+        }
+    }
+    assert_eq!(found, ["the old desk word"], "reached through the continuation cursor");
+}
+
+fn read_as<T>(env: &mut Env, who: &Caller, f: impl FnOnce(&dyn Reader, &ops::Ctx) -> loom::error::Result<T>) -> T {
+    let (now, cfg) = (env.now(), env.cfg.clone());
+    env.db.read(|r| f(r, &who.resolve(r, &cfg, now, Source::Cli)?)).unwrap()
+}
+
+// CER-316 review r3 S7: search shows what its reader may read, judged before the limit: a session finds another
+// session's desk words nowhere, the owner finds them, and an unresolved message never shows.
+#[test]
+fn search_keeps_a_desk_thread_to_its_session_and_the_owner() {
+    use loom::domain::ops::desk;
+    let mut env = two_sessions("room-search-desk");
+    for i in 0..3 {
+        say(
+            &mut env,
+            &session("s2"),
+            Post { to: Some("all".into()), text: format!("zebra public {i}"), ..Default::default() },
+        );
+    }
+    env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "zebra private plan", None, vec![]));
+    say(&mut env, &human(), Post { to: Some("s1".into()), text: "zebra owner to s1".into(), ..Default::default() });
+    legacy(&mut env, "s2", Some("M-999999".into()), "zebra orphan reply");
+    let texts = |f: room::Found| f.messages.into_iter().map(|m| m.text).collect::<Vec<_>>();
+
+    let other = read_as(&mut env, &session("s2"), |r, ctx| room::search(r, ctx, "zebra", None, 3));
+    assert_eq!(
+        texts(other),
+        ["zebra public 2", "zebra public 1", "zebra public 0"],
+        "the limit counts what it may read"
+    );
+    let own = read_as(&mut env, &session("s1"), |r, ctx| room::search(r, ctx, "zebra", None, 10));
+    let own = texts(own);
+    assert!(
+        own.contains(&"zebra private plan".to_string()) && own.contains(&"zebra owner to s1".to_string()),
+        "{own:?}"
+    );
+    let owner = texts(read(&mut env, |r, ctx| room::search(r, ctx, "zebra", None, 10)));
+    assert!(owner.contains(&"zebra private plan".to_string()), "{owner:?}");
+    for found in [&own, &owner] {
+        assert!(!found.iter().any(|t| t.contains("orphan")), "an unresolved message never shows: {found:?}");
+    }
+}
+
+// CER-316, the same class as review r3 S7: an item's channel, its thread and `room show` give a session another
+// session's desk words never, the owner always.
+#[test]
+fn an_items_stream_thread_and_show_keep_a_desk_message_private() {
+    use loom::domain::ops::{channel, desk};
+    let mut env = two_sessions("room-item-desk");
+    let w = env.work("Desk on an item");
+    let id = env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "private about the item", Some(&w), vec![])).id;
+    say(
+        &mut env,
+        &session("s2"),
+        Post {
+            to: Some("all".into()),
+            work: Some(w.clone()),
+            text: "public about the item".into(),
+            ..Default::default()
+        },
+    );
+    let texts = |ms: Vec<msg::Message>| ms.into_iter().map(|m| m.text).collect::<Vec<_>>();
+
+    let w2 = w.clone();
+    let other = read_as(&mut env, &session("s2"), move |r, ctx| channel::stream(r, ctx, &w2, None, true));
+    assert_eq!(texts(other.posts.into_iter().map(|p| p.message).collect()), ["public about the item"]);
+    let w2 = w.clone();
+    assert_eq!(
+        texts(read_as(&mut env, &session("s2"), move |r, ctx| room::thread(r, ctx, &w2))),
+        ["public about the item"]
+    );
+    let id2 = id.clone();
+    let shown = read_as(&mut env, &session("s2"), move |r, ctx| Ok(room::show(r, ctx, &id2).is_err()));
+    assert!(shown, "another session can't open {id}");
+
+    let w2 = w.clone();
+    let owner = read(&mut env, move |r, ctx| channel::stream(r, ctx, &w2, None, true));
+    assert_eq!(owner.posts.len(), 2, "the owner reads both");
+    let mine = read_as(&mut env, &session("s1"), move |r, ctx| room::show(r, ctx, &id));
+    assert_eq!(mine.message.text, "private about the item");
+}
+
+// CER-316 review r4 S9 and S12: `room wait` never hands over a message the caller may not read, nor a reply it may
+// not read; a desk message to the owner reaches the supervisor as a notice with no words.
+#[test]
+fn wait_and_the_supervisor_never_read_another_sessions_desk() {
+    use loom::domain::ops::desk;
+    let mut env = two_sessions("room-wait-desk");
+    env.start_session("s3");
+    let id = say(
+        &mut env,
+        &human(),
+        Post { to: Some("s1".into()), text: "owner to s1, privately".into(), ..Default::default() },
+    );
+    say(
+        &mut env,
+        &session("s1"),
+        Post {
+            kind: Kind::Reply,
+            reply_to: Some(id.clone()),
+            text: "s1's private answer".into(),
+            ..Default::default()
+        },
+    );
+    let other = env.try_as(&session("s2"), Source::Cli, |tx, ctx| room::take_reply(tx, ctx, &id));
+    assert!(other.is_err(), "another session can't wait on the owner's desk words: {other:?}");
+    let own = env.as_(&session("s1"), |tx, ctx| room::take_reply(tx, ctx, &id));
+    assert_eq!(own.map(|m| m.text).as_deref(), Some("s1's private answer"), "the desk's session reads it");
+
+    env.as_(&session("s3"), |tx, ctx| room::set_supervisor(tx, ctx, "s3", None, Some("owner asked")));
+    let sent = env.as_(&session("s2"), |tx, ctx| desk::say(tx, ctx, "the private plan", None, vec![]));
+    let sup = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s3", false));
+    assert!(sup.iter().all(|m| !m.text.contains("private plan")), "{sup:?}");
+    assert!(sup.iter().any(|m| m.text.starts_with(&format!("{}: ", sent.id))), "{sup:?}");
+}
+
+// CER-316 r4, the audit: a reply can't be written into another session's desk thread, and a session's question to
+// the owner (desk words) never becomes a feed line, which `loom feed` shows any session.
+#[test]
+fn a_desk_is_not_replied_into_and_never_reaches_the_feed() {
+    use loom::domain::ops::feed;
+    let mut env = two_sessions("room-desk-feed");
+    let private = say(
+        &mut env,
+        &session("s1"),
+        Post {
+            kind: Kind::Request,
+            to: Some("owner".into()),
+            text: "may I ship the narwhal?".into(),
+            ..Default::default()
+        },
+    );
+    let public = say(
+        &mut env,
+        &session("s1"),
+        Post {
+            kind: Kind::Request,
+            to: Some("acme-a0".into()),
+            text: "send me the walrus heads".into(),
+            ..Default::default()
+        },
+    );
+    let into = env.try_as(&session("s2"), Source::Cli, |tx, ctx| {
+        msg::post(
+            tx,
+            ctx,
+            &Post { kind: Kind::Reply, reply_to: Some(private.clone()), text: "sure".into(), ..Default::default() },
+        )
+    });
+    assert!(into.is_err(), "s2 can't reply into s1's desk");
+    let lines = read_as(&mut env, &session("s2"), |r, ctx| feed::page(r, ctx, &feed::FeedFilter::default()));
+    let text: Vec<String> =
+        lines.rows.iter().map(|l| format!("{} {}", l.text, l.outcome.clone().unwrap_or_default())).collect();
+    let all = text.join("\n");
+    assert!(all.contains("walrus"), "the public request is a feed line: {all} ({public})");
+    assert!(!all.contains("narwhal"), "the desk question isn't: {all}");
+}
+
+/// A file sent on `desk` by `who`, the way an upload or `desk say --attach` records it.
+fn desk_file(env: &mut Env, who: &Caller, desk: &str, name: &str) -> String {
+    let dir = env.dir.join("artefacts");
+    let stored = ops::artefact::store(&dir, name, b"notes on the desk").unwrap();
+    let desk = desk.to_string();
+    env.as_(who, move |tx, ctx| {
+        let on = ops::artefact::On { work: None, msg: None, decision: None, desk: Some(&desk) };
+        ops::artefact::record(tx, ctx, name, &stored, &on, None)
+    })
+    .id
+}
+
+fn feed_ids(env: &mut Env, f: loom::domain::ops::feed::FeedFilter) -> (Vec<String>, Option<String>) {
+    let page = read(env, move |r, ctx| loom::domain::ops::feed::page(r, ctx, &f));
+    (page.rows.into_iter().map(|l| l.id).collect(), page.next)
+}
+
+fn as_session(env: &mut Env, session: &str) {
+    let owner = env.cfg.me.id.clone();
+    env.db.set_viewer(Some(loom::store::Viewer { owner, session: Some(session.to_string()) }));
+}
+
+// CER-316 review r6 S1: an agent's `loom rebuild` replays every event, so the owner keeps the feed rows of other
+// sessions' desks.
+#[test]
+fn an_agents_rebuild_keeps_the_owners_desk_feed_rows() {
+    let mut env = two_sessions("room-rebuild-desk");
+    desk_file(&mut env, &session("s1"), "s1", "desk-notes.md");
+    let (before, _) = feed_ids(&mut env, Default::default());
+    assert!(!before.is_empty(), "the desk file is a feed line for the owner");
+    as_session(&mut env, "s2");
+    env.as_(&session("s2"), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    env.db.set_viewer(None);
+    assert_eq!(feed_ids(&mut env, Default::default()).0, before, "the rebuild read the whole log");
+}
+
+// CER-316 review r6 S2: a feed page an agent reads is full and says where the next one starts, though a hidden
+// line sat in it.
+#[test]
+fn an_agents_feed_page_is_full_and_pages_on_past_a_hidden_line() {
+    let mut env = two_sessions("room-feed-page");
+    for i in 0..4 {
+        say(
+            &mut env,
+            &session("s2"),
+            Post {
+                kind: Kind::Request,
+                to: Some("acme-12".into()),
+                text: format!("public ask {i}"),
+                ..Default::default()
+            },
+        );
+        env.advance(1);
+    }
+    desk_file(&mut env, &session("s1"), "s1", "hidden.md");
+    as_session(&mut env, "s2");
+    let f =
+        |before: Option<String>| loom::domain::ops::feed::FeedFilter { limit: Some(3), before, ..Default::default() };
+    let (first, next) = feed_ids(&mut env, f(None));
+    assert_eq!(first.len(), 3, "{first:?}");
+    let (second, _) = feed_ids(&mut env, f(Some(next.expect("a next page past the hidden line"))));
+    assert_eq!(second.len(), 1, "{second:?}");
+    env.db.set_viewer(None);
 }

@@ -519,10 +519,16 @@ fn related_and_the_duplicate_check_read_the_stored_vectors() {
     let _ix = index(&fx, fx.env.now());
     embed_all(&fx);
     let db = reader(&fx);
-    let rows = related::related(&db, &fx.env.cfg, "work:CER-1", 5, Some(1.0)).unwrap();
+    let rows =
+        related::related(&db, &fx.env.cfg, "work:CER-1", 5, Some(1.0), &engine::reader_scope(false, None)).unwrap();
     assert_eq!(rows.first().map(|r| r.id.as_str()), Some(format!("work:{again}").as_str()), "{rows:?}");
     assert!(rows.iter().all(|r| r.id != "work:CER-1"), "never the item itself");
-    assert!(related::related(&db, &fx.env.cfg, "work:CER-1", 5, Some(50.0)).unwrap().is_empty(), "hidden when weak");
+    assert!(
+        related::related(&db, &fx.env.cfg, "work:CER-1", 5, Some(50.0), &engine::reader_scope(false, None))
+            .unwrap()
+            .is_empty(),
+        "hidden when weak"
+    );
 
     let v = concept_vector(&related::item_text("CER-99", "TLD registry extra question", ""));
     let dups: Vec<String> =
@@ -562,4 +568,57 @@ fn board_searches_are_logged_for_insights_and_rephrasing_counts() {
     db.log_search(&entry(&at("30"), "x", 1, None, None), &at("29"), "2026-11-07T10:00:15.000Z").unwrap();
     assert_eq!(db.log_stats("2026-01-01T00:00:00.000Z").unwrap().searches, 2, "older than 30 days are dropped");
     assert_eq!(db.clear_log().unwrap(), 2);
+}
+
+// CER-316 review r3 S7: an agent's `loom search` never carries room messages (a desk thread is private, and the
+// index can't tell whose it is); they are `loom room search`'s, which judges each one. The owner's search has them.
+#[test]
+fn an_agent_search_never_returns_room_messages() {
+    let mut fx = fixture("search-desk");
+    fx.env.start_session("s1");
+    fx.env.as_(&common::session("s1"), |tx, ctx| ops::desk::say(tx, ctx, "the narwhal plan is private", None, vec![]));
+    fx.env.as_(&human(), |tx, ctx| ops::msg::send(tx, ctx, "all", "narwhal notes for everyone"));
+    let _ix = index(&fx, fx.env.now());
+    let owner = ask(&fx, "narwhal");
+    assert_eq!(owner.results.len(), 2, "{:?}", ids(&owner));
+    let req = Request {
+        q: "narwhal".into(),
+        limit: 20,
+        now: Some(fx.env.now()),
+        agent: true,
+        session: Some("s2".into()),
+        ..Default::default()
+    };
+    let agent = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+    assert!(agent.results.is_empty(), "{:?}", ids(&agent));
+    for key in ids(&owner) {
+        let id = key.trim_start_matches("msg:").to_string();
+        let jump = engine::search(&reader(&fx), &fx.env.cfg, &Request { q: id.clone(), ..req.clone() }).unwrap();
+        assert!(jump.results.is_empty(), "an exact {id} doesn't open it either: {:?}", ids(&jump));
+    }
+}
+
+// CER-316 review r4 S11: `loom search related` keeps an agent's reader scope: no room messages.
+#[test]
+fn related_rows_follow_the_readers_scope() {
+    use loom::search::related;
+    let mut fx = fixture("search-related-desk");
+    seed(&mut fx);
+    fx.env.start_session("s1");
+    let text = "Privately: the registry asks extra questions for some TLD orders at registration time.";
+    fx.env.as_(&common::session("s1"), |tx, ctx| ops::desk::say(tx, ctx, text, None, vec![]));
+    let _ix = index(&fx, fx.env.now());
+    embed_all(&fx);
+    let db = reader(&fx);
+    let kinds = |scope: &loom::store::search::Scope| {
+        related::related(&db, &fx.env.cfg, "work:CER-1", 10, Some(-100.0), scope)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.kind)
+            .collect::<Vec<_>>()
+    };
+    let owner = kinds(&engine::reader_scope(false, None));
+    assert!(owner.contains(&loom::search::model::Kind::Message), "the owner's related has the message: {owner:?}");
+    let agent = kinds(&engine::reader_scope(true, Some("s2".into())));
+    assert!(!agent.contains(&loom::search::model::Kind::Message), "an agent's has none: {agent:?}");
 }

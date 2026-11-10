@@ -471,8 +471,12 @@ pub struct TrainQuery {
 
 /// Responses computed from PRs, evidence, deploys, releases and decisions, kept until one of those facts changes
 /// (or a minute passes, for the ages they show): the train took 3.8 s and an item page 3.2 s on the live record.
+/// The second field makes a cold computation single-flight (`once`).
 #[derive(Default)]
-pub struct FactCache(std::sync::Mutex<BTreeMap<String, (i64, std::time::Instant, serde_json::Value)>>);
+pub struct FactCache(
+    std::sync::Mutex<BTreeMap<String, (i64, std::time::Instant, serde_json::Value)>>,
+    tokio::sync::Mutex<()>,
+);
 
 const FACT_KINDS: &[&str] = &[
     "pr.opened",
@@ -501,12 +505,36 @@ const FACT_KINDS: &[&str] = &[
 const FACT_TTL: Duration = Duration::from_secs(60);
 
 impl FactCache {
-    fn get(&self, key: &str, seq: i64) -> Option<serde_json::Value> {
+    pub(super) fn get(&self, key: &str, seq: i64) -> Option<serde_json::Value> {
         let m = self.0.lock().ok()?;
         m.get(key).filter(|(s, at, _)| *s == seq && at.elapsed() < FACT_TTL).map(|(_, _, v)| v.clone())
     }
 
-    fn put(&self, key: String, seq: i64, v: serde_json::Value) {
+    /// The cached value, else `compute`'s, computed once however many requests miss together: the others wait for
+    /// it and read what it put (CER-316 review S5).
+    pub(super) async fn once<F, Fut>(
+        &self,
+        key: String,
+        seq: i64,
+        compute: F,
+    ) -> crate::error::Result<serde_json::Value>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = crate::error::Result<serde_json::Value>>,
+    {
+        if let Some(v) = self.get(&key, seq) {
+            return Ok(v);
+        }
+        let _flight = self.1.lock().await;
+        if let Some(v) = self.get(&key, seq) {
+            return Ok(v);
+        }
+        let v = compute().await?;
+        self.put(key, seq, v.clone());
+        Ok(v)
+    }
+
+    pub(super) fn put(&self, key: String, seq: i64, v: serde_json::Value) {
         if let Ok(mut m) = self.0.lock() {
             if m.len() > 200 {
                 m.clear();
@@ -517,7 +545,7 @@ impl FactCache {
 }
 
 /// The newest of the facts the cached reads depend on.
-fn fact_seq(r: &dyn Reader) -> crate::error::Result<i64> {
+pub(super) fn fact_seq(r: &dyn Reader) -> crate::error::Result<i64> {
     let mut max = 0;
     for k in FACT_KINDS {
         let q = EventQuery { kinds: vec![(*k).into()], newest_first: true, limit: Some(1), ..Default::default() };
@@ -1030,7 +1058,10 @@ pub async fn search_related(
     use crate::search::related;
     Ok(Json(
         s.search
-            .call(move |db, cfg, _| related::related(db, cfg, &related::row_of(&q.id, cfg), related::RELATED_MAX, None))
+            .call(move |db, cfg, _| {
+                let scope = crate::search::engine::reader_scope(false, None);
+                related::related(db, cfg, &related::row_of(&q.id, cfg), related::RELATED_MAX, None, &scope)
+            })
             .await?,
     ))
 }
@@ -1059,6 +1090,9 @@ pub struct RoomPost {
     /// A request's deadline: a duration from now ("30m").
     #[serde(default)]
     pub by: Option<String>,
+    /// Files an upload kept (`POST /api/room/uploads`), sent with the message (CER-316).
+    #[serde(default)]
+    pub files: Vec<super::desk::FileRef>,
 }
 
 /// The owner speaks in the room: to a member (`to`), or in answer to a message (`reply_to`), as the owner.
@@ -1081,9 +1115,16 @@ pub async fn room_post(State(s): State<Shared>, Body(req): Body<RoomPost>) -> Ap
         None => None,
     };
     let text = req.text;
-    let (to, work, reply_to) = (req.to, req.work, req.reply_to);
+    let (to, work, reply_to, refs) = (req.to, req.work, req.reply_to, req.files);
+    let dir = s.db.call(|app| Ok(ops::artefact::dir(app.db.path()))).await?;
     let sent =
         s.db.write(move |tx, ctx| {
+            let work = match work {
+                Some(w) => Some(ops::need_work(&*tx, &w)?.id),
+                None => None,
+            };
+            let desk = ops::desk::target(&*tx, ctx, to.as_deref(), reply_to.as_deref())?;
+            let files = super::desk::attach(tx, ctx, &dir, &refs, work.as_deref(), desk.as_deref())?;
             let post = ops::msg::Post {
                 kind,
                 to,
@@ -1091,6 +1132,7 @@ pub async fn room_post(State(s): State<Shared>, Body(req): Body<RoomPost>) -> Ap
                 work,
                 reply_to,
                 by: by.map(|d| ctx.now.plus(d)),
+                files,
                 ..Default::default()
             };
             ops::msg::post(tx, ctx, &post)
@@ -1105,6 +1147,9 @@ pub struct StreamQuery {
     pub channel: Option<String>,
     #[serde(default)]
     pub before: Option<i64>,
+    /// Show loom's own notices too (quiet by default).
+    #[serde(default)]
+    pub notices: bool,
 }
 
 pub async fn room_channels(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::channel::Channel>>> {
@@ -1113,7 +1158,7 @@ pub async fn room_channels(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::c
 
 pub async fn room_stream(State(s): State<Shared>, Query(q): Query<StreamQuery>) -> ApiResult<Json<ops::channel::Page>> {
     let channel = q.channel.unwrap_or_else(|| ops::channel::ALL.to_string());
-    Ok(Json(s.db.read(move |r, ctx| ops::channel::stream(r, ctx, &channel, q.before)).await?))
+    Ok(Json(s.db.read(move |r, ctx| ops::channel::stream(r, ctx, &channel, q.before, q.notices)).await?))
 }
 
 #[derive(Deserialize)]
@@ -1130,7 +1175,7 @@ pub async fn room_read(State(s): State<Shared>, Body(req): Body<ReadReq>) -> Api
 
 /// One message with its replies and receipts: the thread pane.
 pub async fn room_message(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<ops::room::MessageView>> {
-    Ok(Json(s.db.read(move |r, _| ops::room::show(r, &id)).await?))
+    Ok(Json(s.db.read(move |r, ctx| ops::room::show(r, ctx, &id)).await?))
 }
 
 #[derive(Deserialize)]
@@ -1141,7 +1186,9 @@ pub struct RoomSearch {
 }
 
 pub async fn room_search(State(s): State<Shared>, Query(q): Query<RoomSearch>) -> ApiResult<Json<ops::room::Found>> {
-    Ok(Json(s.db.read(move |r, _| ops::room::search(r, &q.q, q.work.as_deref(), ops::room::SEARCH_LIMIT)).await?))
+    Ok(Json(
+        s.db.read(move |r, ctx| ops::room::search(r, ctx, &q.q, q.work.as_deref(), ops::room::SEARCH_LIMIT)).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1170,10 +1217,10 @@ pub struct RoomThread {
 
 pub async fn room_thread(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<RoomThread>> {
     Ok(Json(
-        s.db.read(move |r, _| {
+        s.db.read(move |r, ctx| {
             let w = ops::need_work(r, &id)?;
             Ok(RoomThread {
-                messages: ops::room::thread(r, &w.id)?,
+                messages: ops::room::thread(r, ctx, &w.id)?,
                 pins: ops::pin::list(r, Some(&w.id), false)?,
                 artefacts: ops::artefact::list(r, Some(&w.id))?,
                 work: w.id,
@@ -1367,4 +1414,41 @@ pub async fn set_capacity(State(s): State<Shared>, Body(req): Body<CapacityEdit>
         })
         .await?,
     ))
+}
+
+#[cfg(test)]
+mod fact_cache_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // CER-316 review S5: concurrent misses for one key compute once; the others read what it put.
+    #[test]
+    fn concurrent_misses_compute_once() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let cache = Arc::new(FactCache::default());
+        let runs = Arc::new(AtomicUsize::new(0));
+        let call = |cache: Arc<FactCache>, runs: Arc<AtomicUsize>| async move {
+            cache
+                .once("room.items".into(), 7, || async move {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Ok(serde_json::json!([1]))
+                })
+                .await
+        };
+        let (a, b, c) = rt.block_on(async {
+            tokio::join!(
+                tokio::spawn(call(cache.clone(), runs.clone())),
+                tokio::spawn(call(cache.clone(), runs.clone())),
+                tokio::spawn(call(cache.clone(), runs.clone()))
+            )
+        });
+        for v in [a, b, c] {
+            assert_eq!(v.unwrap().unwrap(), serde_json::json!([1]));
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "one computation for three concurrent misses");
+        let again = rt.block_on(cache.once("room.items".into(), 8, || async { Ok(serde_json::json!([2])) })).unwrap();
+        assert_eq!(again, serde_json::json!([2]), "a newer fact computes again");
+    }
 }

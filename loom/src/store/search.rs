@@ -42,6 +42,8 @@ pub struct Scope {
     pub since: Option<String>,
     pub skip_session: Option<String>,
     pub skip_kinds_for_session: Vec<String>,
+    /// Kinds this reader never gets, whatever matched (an agent: room messages, CER-316 review r3 S7).
+    pub skip_kinds: Vec<String>,
 }
 
 pub struct ChunkHit {
@@ -955,6 +957,10 @@ fn scope_sql(scope: &Scope, sql: &mut String, args: &mut Vec<SqlValue>) {
     if !scope.kinds.is_empty() {
         sql.push_str(&format!(" AND d.kind IN ({})", marks(scope.kinds.len())));
         args.extend(texts(&scope.kinds));
+    }
+    if !scope.skip_kinds.is_empty() {
+        sql.push_str(&format!(" AND d.kind NOT IN ({})", marks(scope.skip_kinds.len())));
+        args.extend(texts(&scope.skip_kinds));
     }
     if let Some(repo) = &scope.repo {
         sql.push_str(" AND d.repo = ?");

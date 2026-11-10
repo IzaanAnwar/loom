@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../../lib/api';
   import { live } from '../../lib/live.svelte';
-  import type { MessageView, RoomRef } from '../../lib/types';
+  import type { MessageView, RoomRef, Uploaded } from '../../lib/types';
   import Icon from '../../lib/icons/Icon.svelte';
   import Composer from './Composer.svelte';
   import Post from './Post.svelte';
@@ -37,8 +37,9 @@
     if (e?.type === 'msg.sent' && (e.data as { reply_to?: string } | undefined)?.reply_to === id) void load();
   });
 
-  async function send(d: Draft): Promise<string | null> {
-    const sent = await api.roomPost({ text: d.text, reply_to: id });
+  async function send(d: Draft, files: Uploaded[]): Promise<string | null> {
+    const refs = files.map((f) => ({ name: f.name, sha256: f.sha256, ext: f.ext }));
+    const sent = await api.roomPost({ text: d.text, reply_to: id, files: refs });
     await load();
     return `Replied (${sent.id}).`;
   }

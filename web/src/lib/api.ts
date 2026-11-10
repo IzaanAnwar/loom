@@ -21,6 +21,7 @@ import type {
 } from './types';
 import type { Coord, SearchLogStats, SearchPreview, SearchResults, SearchRow, ReviewProfile, Settings, CapacityView, CapacityPool, Today } from './types';
 import type { Now, SessionCard, Rule, RuntimeSetting, Channel, StreamPage, MessageView, Pr } from './types';
+import type { DeskPage, DeskThread, ItemStatus, OwnerRoom, Uploaded } from './types';
 import type { Train, Conflict, Decomposition, Directory, Feed, Handoff, Horizon, Insights, FlowProgress, Team, Learning, Mistake, Mistakes, Overview, Planned, Roadmap, Room, SavedView, SessionView, Sent, RoomFound, ThreadSummary, RoomThread, RoomDigest, Pin, PinKind, Artefact, TaskView } from './types';
 
 export class ApiError extends Error {
@@ -107,12 +108,39 @@ export const api = {
   deleteComment: (id: string) => call<unknown>('DELETE', `/api/comments/${enc(id)}`),
   directory: () => call<Directory>('GET', '/api/directory'),
   room: () => call<Room>('GET', '/api/room'),
-  roomPost: (m: { to?: string; text: string; work?: string; reply_to?: string; kind?: 'fyi' | 'request' | 'handoff'; by?: string }) =>
-    call<Sent>('POST', '/api/room/messages', m),
+  roomPost: (m: {
+    to?: string;
+    text: string;
+    work?: string;
+    reply_to?: string;
+    kind?: 'fyi' | 'request' | 'handoff';
+    by?: string;
+    files?: { name: string; sha256: string; ext: string }[];
+  }) => call<Sent>('POST', '/api/room/messages', m),
+  roomOwner: () => call<OwnerRoom>('GET', '/api/room/owner'),
+  roomSeen: (work?: string) => call<{ upto: number }>('POST', '/api/room/owner/seen', work ? { work } : {}),
+  roomItems: () => call<ItemStatus[]>('GET', '/api/room/items'),
+  roomStatus: (id: string) => call<ItemStatus>('GET', `/api/room/status/${enc(id)}`),
+  desk: () => call<DeskThread[]>('GET', '/api/room/desk'),
+  deskThread: (id: string, before?: number) =>
+    call<DeskPage>('GET', `/api/room/desk/${enc(id)}${before ? `?before=${before}` : ''}`),
+  upload: async (file: File): Promise<Uploaded> => {
+    const res = await fetch(`/api/room/uploads?name=${enc(file.name)}`, { method: 'POST', body: file });
+    if (!res.ok) {
+      let message = `${res.status} ${res.statusText}`;
+      try {
+        message = ((await res.json()) as ApiErrorBody).error.message;
+      } catch {
+        // not an ErrorBody
+      }
+      throw new ApiError(message, res.status);
+    }
+    return (await res.json()) as Uploaded;
+  },
   roomMessage: (id: string) => call<MessageView>('GET', `/api/room/messages/${enc(id)}`),
   roomChannels: () => call<Channel[]>('GET', '/api/room/channels'),
-  roomStream: (channel: string, before?: number) =>
-    call<StreamPage>('GET', `/api/room/stream?channel=${enc(channel)}${before ? `&before=${before}` : ''}`),
+  roomStream: (channel: string, before?: number, notices = false) =>
+    call<StreamPage>('GET', `/api/room/stream?channel=${enc(channel)}${before ? `&before=${before}` : ''}${notices ? '&notices=true' : ''}`),
   roomRead: (channel: string, upto?: number) => call<{ channel: string; upto: number }>('POST', '/api/room/read', { channel, upto }),
   roomSearch: (q: string, work?: string) =>
     call<RoomFound>('GET', `/api/room/search?q=${enc(q)}${work ? `&work=${enc(work)}` : ''}`),

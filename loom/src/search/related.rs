@@ -59,10 +59,18 @@ pub fn row_vector(db: &SearchDb, key: &str) -> Result<Option<Vec<f32>>> {
     Ok(Some(mean))
 }
 
-/// Rows near the row `key`, best first, above `floor`; never the row itself.
-pub fn related(db: &SearchDb, cfg: &Config, key: &str, limit: usize, floor: Option<f32>) -> Result<Vec<Row>> {
+/// Rows near the row `key`, best first, above `floor`; never the row itself, and only what `scope` lets the reader
+/// get (`engine::reader_scope`: an agent gets no room messages).
+pub fn related(
+    db: &SearchDb,
+    cfg: &Config,
+    key: &str,
+    limit: usize,
+    floor: Option<f32>,
+    scope: &Scope,
+) -> Result<Vec<Row>> {
     let Some(v) = row_vector(db, key)? else { return Ok(Vec::new()) };
-    let (mut near, spread) = db.nearest_spread(&v, &Scope::default(), POOL)?;
+    let (mut near, spread) = db.nearest_spread(&v, scope, POOL)?;
     let floor = floor.unwrap_or(RELATED_FLOOR);
     near.retain(|n| spread.z(n.cos) >= floor);
     let docs: HashMap<i64, DocRow> =

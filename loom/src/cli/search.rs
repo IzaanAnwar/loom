@@ -198,7 +198,11 @@ fn related(app: &mut App, id: &str, limit: usize, floor: Option<f32>) -> Result<
     use crate::search::related;
     let db = read_only(app)?;
     let key = related::row_of(id, &app.cfg);
-    let rows = related::related(&db, &app.cfg, &key, limit.clamp(1, engine::MAX_ROWS), floor)?;
+    let agent = app.caller.has_env_signal()
+        || (app.caller.check_ancestors && crate::cli::ancestry::agent_ancestor(&app.cfg.agent.ancestors));
+    let session = app.caller.session_id.clone().or_else(|| app.caller.claude_session.clone());
+    let scope = engine::reader_scope(agent, session);
+    let rows = related::related(&db, &app.cfg, &key, limit.clamp(1, engine::MAX_ROWS), floor, &scope)?;
     let text = related::render(&rows);
     Out::new(&json!({ "of": key, "results": rows }), text)
 }

@@ -138,3 +138,64 @@ mod tests {
         assert!(Failure::Timeout(Duration::from_secs(60)).text("x").contains("within 60s"));
     }
 }
+
+/// How long one local `git` read may take before it is killed: a clone on a stalled network disk or a huge
+/// repack must never hold a board read (CER-316 review S5).
+pub const GIT_DEADLINE: Duration = Duration::from_secs(20);
+
+/// `git -C <dir> <args>`, with no prompt, killed once `deadline` passes (an error naming the timeout).
+pub fn git(dir: &std::path::Path, args: &[&str], deadline: Duration) -> std::io::Result<std::process::Output> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let drain = |p: Option<Box<dyn Read + Send>>| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait()? {
+            Some(s) => break s,
+            None if started.elapsed() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("git {} took over {}s", args.join(" "), deadline.as_secs()),
+                ));
+            }
+            None => thread::sleep(GIT_POLL),
+        }
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+}
+
+const GIT_POLL: Duration = Duration::from_millis(5);
+
+#[cfg(test)]
+mod git_tests {
+    use super::*;
+
+    #[test]
+    fn a_git_read_past_its_deadline_is_killed() {
+        let dir = std::env::temp_dir();
+        let t = Instant::now();
+        let slow = git(&dir, &["-c", "alias.slow=!sleep 5", "slow"], Duration::from_millis(200));
+        assert_eq!(slow.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert!(git(&dir, &["--version"], GIT_DEADLINE).unwrap().status.success());
+    }
+}

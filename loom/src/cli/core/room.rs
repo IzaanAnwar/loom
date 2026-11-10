@@ -8,7 +8,7 @@ use crate::clock::{Ts, parse_duration};
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, channel, pin, room, run};
+use crate::domain::ops::{artefact, channel, desk, pin, room, run};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -226,7 +226,11 @@ fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Message> {
     let started = Instant::now();
     let mut beat = Instant::now();
     loop {
-        let has = app.read(|r, _| Ok(!room::replies(r, &msg::original(r, id)?)?.is_empty()))?;
+        let has = app.read(|r, ctx| {
+            let mut desks = desk::Memo::default();
+            let orig = room::readable(r, ctx, id, &mut desks)?;
+            Ok(!room::readable_replies(r, ctx, &orig, &mut desks)?.is_empty())
+        })?;
         if has && let Some(m) = app.write(Source::Cli, |tx, ctx| room::take_reply(tx, ctx, id))? {
             return Ok(m);
         }
@@ -358,7 +362,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&list, lines.join("\n"))
         }
         RoomCmd::Stream { channel: id, before } => {
-            let page = app.read(|r, ctx| channel::stream(r, ctx, &id, before))?;
+            let page = app.read(|r, ctx| channel::stream(r, ctx, &id, before, true))?;
             let mut lines: Vec<String> = page
                 .posts
                 .iter()
@@ -390,7 +394,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                             ctx,
                             name,
                             st,
-                            &artefact::On { work: work.as_deref(), msg: Some(&s.id), decision: None },
+                            &artefact::On { work: work.as_deref(), msg: Some(&s.id), decision: None, desk: None },
                             None,
                         )?)
                     }
@@ -469,9 +473,10 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 } else {
                     let all = msg::list_for(&*tx, ctx.now, &me, true)?;
                     let mut picked: Vec<Message> = all.into_iter().filter(|m| ids.contains(&m.id)).collect();
+                    let mut desks = desk::Memo::default();
                     for id in &ids {
                         if !picked.iter().any(|m| &m.id == id) {
-                            picked.push(msg::outgoing(&msg::original(&*tx, id)?));
+                            picked.push(msg::outgoing(&room::readable(&*tx, ctx, id, &mut desks)?));
                         }
                     }
                     picked
@@ -501,7 +506,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&list, text)
         }
         RoomCmd::Show { id } => {
-            let v = app.read(|r, _| room::show(r, &id))?;
+            let v = app.read(|r, ctx| room::show(r, ctx, &id))?;
             let mut lines = vec![message_line(&v.message)];
             for rc in &v.receipts {
                 let seen = rc.seen_at.map(|s| format!("seen {s}")).unwrap_or_else(|| "not seen yet".into());
@@ -511,9 +516,9 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&v, lines.join("\n"))
         }
         RoomCmd::Thread { work } => {
-            let (list, pins, files) = app.read(|r, _| {
+            let (list, pins, files) = app.read(|r, ctx| {
                 let id = crate::domain::ops::need_work(r, &work)?.id;
-                Ok((room::thread(r, &id)?, pin::list(r, Some(&id), false)?, artefact::list(r, Some(&id))?))
+                Ok((room::thread(r, ctx, &id)?, pin::list(r, Some(&id), false)?, artefact::list(r, Some(&id))?))
             })?;
             let mut lines: Vec<String> = pins.iter().map(pin_line).collect();
             lines.extend(files.iter().map(artefact_line));
@@ -524,7 +529,8 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&list, lines.join("\n"))
         }
         RoomCmd::Search { text, work, limit } => {
-            let found = app.read(|r, _| room::search(r, &text, work.as_deref(), limit.min(room::SEARCH_LIMIT)))?;
+            let found =
+                app.read(|r, ctx| room::search(r, ctx, &text, work.as_deref(), limit.min(room::SEARCH_LIMIT)))?;
             let mut lines: Vec<String> = found.pins.iter().map(pin_line).collect();
             lines.extend(found.artefacts.iter().map(artefact_line));
             lines.extend(found.messages.iter().map(message_line));
@@ -572,7 +578,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             let stored = store_file(app, &file)?;
             let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
             let a = app.write(Source::Cli, |tx, ctx| {
-                let on = artefact::On { work: work.as_deref(), msg: message.as_deref(), decision: None };
+                let on = artefact::On { work: work.as_deref(), msg: message.as_deref(), decision: None, desk: None };
                 artefact::record(tx, ctx, &name, &stored, &on, note.as_deref())
             })?;
             let line = artefact_line(&a);

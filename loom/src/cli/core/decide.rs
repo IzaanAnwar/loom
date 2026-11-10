@@ -14,6 +14,25 @@ use crate::store::DecisionQuery;
 const POLL: Duration = Duration::from_millis(250);
 const HEARTBEAT: Duration = Duration::from_secs(60);
 
+/// What a decision or task shows the owner beyond its words (CER-316).
+#[derive(Debug, clap::Args)]
+pub struct ShownArgs {
+    /// A task's value the owner copies, `NAME=VALUE`, once per field in order (a DNS record's name, type and
+    /// value): each gets its own Copy on the board.
+    #[arg(long = "field", value_name = "NAME=VALUE")]
+    pub fields: Vec<String>,
+    /// How you check the task once the owner says Done (`dig +short TXT _acme.example.com`); then record the
+    /// result with `loom decide check`.
+    #[arg(long)]
+    pub verify: Option<String>,
+    /// The text before the change an approval is about (a file), shown beside --after-file.
+    #[arg(long)]
+    pub before_file: Option<std::path::PathBuf>,
+    /// The text after the change (a file), shown beside --before-file.
+    #[arg(long)]
+    pub after_file: Option<std::path::PathBuf>,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum DecideCmd {
     /// Ask the owner; the answer reaches this session as a message. An agent's question carries four parts or is
@@ -55,6 +74,19 @@ pub enum DecideCmd {
         /// A file shown inside the task on the board (Markdown rendered, images inline); kept as an artefact.
         #[arg(long = "attach")]
         attach: Vec<std::path::PathBuf>,
+        #[command(flatten)]
+        shown: Box<ShownArgs>,
+    },
+    /// Record your check of a task the owner marked done: `--pass` closes it, `--fail` tells the owner on their
+    /// desk what you saw, and the task stays answered. Only the asking session checks.
+    Check {
+        id: String,
+        #[arg(long, conflicts_with = "fail")]
+        pass: bool,
+        #[arg(long)]
+        fail: bool,
+        /// What the check saw ("dig returns the new TXT value").
+        note: String,
     },
     /// Improve an open question in place instead of asking a copy: its what, its question, the situation, why it
     /// matters, or what each option does (one --does per option, in order). The options and any answer stay; the
@@ -183,7 +215,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             work,
             body_file,
             attach,
+            shown,
         } => {
+            let ShownArgs { fields, verify, before_file, after_file } = *shown;
             if kind != DecisionKind::Task && !attach.is_empty() {
                 return Err(Error::usage(
                     "--attach is for a task (add --kind task); a decision carries a file's text with --body-file",
@@ -227,16 +261,25 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 gate_for: gate,
                 work_id: work,
             };
+            let diff = match (before_file, after_file) {
+                (Some(b), Some(a)) => Some(question::Diff { before: read(&b)?, after: read(&a)? }),
+                (None, None) => None,
+                _ => return Err(Error::usage("a before/after diff takes both --before-file and --after-file")),
+            };
             let extra = decide::AskContext {
                 situation: parts.situation.clone(),
                 does: parts.does.clone(),
                 distinct_from: distinct_from.iter().map(|d| d.trim().to_uppercase()).collect(),
+                fields: decide::parse_fields(&fields)?,
+                verify,
+                diff,
             };
             let asked = app.write(Source::Cli, |tx, ctx| {
                 let asked = decide::ask_owner(tx, ctx, &input, &extra)?;
                 if let decide::Asked::New(d) = &asked {
                     for (name, stored) in &files {
-                        let on = artefact::On { work: d.work_id.as_deref(), msg: None, decision: Some(&d.id) };
+                        let on =
+                            artefact::On { work: d.work_id.as_deref(), msg: None, decision: Some(&d.id), desk: None };
                         artefact::record(tx, ctx, name, stored, &on, None)?;
                     }
                 }
@@ -314,6 +357,12 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             Out::new(&d, line)
         }
         DecideCmd::Done { id } => one(app.write(Source::Cli, |tx, ctx| decide::done(tx, ctx, &id))?),
+        DecideCmd::Check { id, pass, fail, note } => {
+            if pass == fail {
+                return Err(Error::usage("say what the check found: --pass or --fail"));
+            }
+            one(app.write(Source::Cli, |tx, ctx| decide::check(tx, ctx, &id, pass, &note))?)
+        }
         DecideCmd::Drop { id, reason, relayed, context } => {
             let how = decide::How { relayed, context };
             one(app.write(Source::Cli, |tx, ctx| decide::drop_with(tx, ctx, &id, reason.as_deref(), &how))?)
@@ -348,6 +397,20 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                         None => t.push(format!("  option {o}")),
                     }
                 }
+            }
+            t.extend(brief.fields.iter().map(|f| format!("  field {}: {}", f.name, f.value)));
+            if let Some(v) = &brief.verify {
+                t.push(format!(
+                    "  check once done: {v} (then `loom decide check {} --pass|--fail \"what it saw\"`)",
+                    d.id
+                ));
+            }
+            if brief.diff.is_some() {
+                t.push("  carries a before/after text (`--json` has both)".to_string());
+            }
+            if let Some(c) = &brief.check {
+                let verdict = if c.passed { "passed" } else { "failed" };
+                t.push(format!("  checked by {} at {}: {verdict}: {}", c.by, c.at, c.note));
             }
             for w in &brief.rewordings {
                 let was = w.before.get("ask").and_then(|v| v.as_str()).unwrap_or_default();

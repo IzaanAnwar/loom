@@ -5,7 +5,7 @@
 pub mod search;
 mod sqlite;
 
-pub use sqlite::SqliteStore;
+pub use sqlite::{SqliteStore, Viewer};
 
 use crate::clock::Ts;
 use crate::domain::event::NewEvent;
@@ -283,6 +283,9 @@ pub trait Reader {
 }
 
 pub trait Tx: Reader {
+    /// Whether reads in this write leave out what the process's `Viewer` may not read; returns what it was. A write
+    /// that derives state (a projection, a rebuild) turns it off, so derived state never depends on who wrote.
+    fn set_filtered(&mut self, on: bool) -> bool;
     fn set_meta(&mut self, key: &str, value: &str) -> Result<()>;
     fn delete_meta(&mut self, key: &str) -> Result<()>;
 

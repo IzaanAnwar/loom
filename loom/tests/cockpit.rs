@@ -905,6 +905,7 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
         situation: Some("the new table is live".into()),
         does: vec!["drops it".into(), "keeps it".into()],
         distinct_from: vec![],
+        ..Default::default()
     };
     match env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra)) {
         CliAsked::Refused(d, why) => {
@@ -1011,4 +1012,83 @@ fn another_session_cant_supersede_drop_or_reword_a_question_it_has_no_part_in() 
     let q2 = question("Free disk is 8 GB. Clean the npm cache?", &["Clean it", "Leave it"]);
     let Asked::Opened { decision: d2 } = ask(&mut env, "s1", &q2, "tu-3") else { panic!("opened") };
     assert!(tried(&mut env, "s3", &dropped(d2.clone(), relayed)), "a relayed drop goes through");
+}
+
+fn ask_with(env: &mut Env, sid: &str, kind: DecisionKind, gate: Option<GateFor>, what: &str) -> String {
+    let w = env.work(what);
+    let input = loom::domain::input::DecisionAsk {
+        kind,
+        what: what.into(),
+        ask: format!("{what}: add the record"),
+        unblocks: "the certificate issues".into(),
+        options: vec![],
+        gate_for: gate,
+        work_id: Some(w),
+    };
+    env.as_(&session(sid), |tx, ctx| ops::decide::ask_with(tx, ctx, &input, json!({}))).id
+}
+
+fn checks(env: &mut Env, d: &str) -> usize {
+    let d = d.to_string();
+    read(env, move |r, _| {
+        let q = loom::store::EventQuery {
+            kinds: vec!["decision.checked".into()],
+            decision_id: Some(d),
+            ..Default::default()
+        };
+        Ok(r.events(&q)?.len())
+    })
+}
+
+fn desk_lines(env: &mut Env, sid: &str) -> usize {
+    let sid = sid.to_string();
+    read(env, move |r, ctx| Ok(ops::desk::stream(r, ctx, &sid, None)?.messages.len()))
+}
+
+// CER-316 review S3: only the session that asked a task checks it; never a joiner, never a question or a gate.
+#[test]
+fn only_the_original_asker_checks_a_task_and_never_a_question_or_a_gate() {
+    let mut env = Env::new("check-asker");
+    env.start_session("s1");
+    env.start_session("s2");
+    let task = ask_with(&mut env, "s1", DecisionKind::Task, None, "Add the TXT record");
+    env.emit(&session("s2"), Source::Cli, |ctx| ctx.event("decision.joined").decision(&task));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &task, "Done"));
+    let joiner = env.try_as(&session("s2"), Source::Cli, |tx, ctx| ops::decide::check(tx, ctx, &task, true, "dig ok"));
+    assert!(joiner.unwrap_err().message.contains("asked"), "a session that joined it doesn't check it");
+    assert_eq!(checks(&mut env, &task), 0);
+
+    let approval = ask_with(&mut env, "s1", DecisionKind::Approval, None, "Approve the copy");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &approval, "Approve"));
+    let q = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::check(tx, ctx, &approval, true, "ok"));
+    assert!(q.unwrap_err().message.contains("task"), "an approval isn't checked");
+
+    let gated = ask_with(&mut env, "s1", DecisionKind::Task, Some(GateFor::Merge), "Gated task");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &gated, "Done"));
+    let g = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::check(tx, ctx, &gated, true, "ok"));
+    assert!(g.unwrap_err().message.contains("gate"), "a gate is the owner's to close");
+
+    let done = env.as_(&session("s1"), |tx, ctx| ops::decide::check(tx, ctx, &task, true, "dig shows it"));
+    assert_eq!(done.state, DecisionState::Done);
+}
+
+// CER-316 review S4: one answer's failed check is recorded and told once; a new answer is checked afresh.
+#[test]
+fn a_repeated_failed_check_tells_the_owner_once_per_answer() {
+    let mut env = Env::new("check-once");
+    env.start_session("s1");
+    let task = ask_with(&mut env, "s1", DecisionKind::Task, None, "Add the CNAME");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &task, "Done"));
+    for _ in 0..3 {
+        env.as_(&session("s1"), |tx, ctx| ops::decide::check(tx, ctx, &task, false, "dig returns nothing"));
+    }
+    assert_eq!((checks(&mut env, &task), desk_lines(&mut env, "s1")), (1, 1));
+    env.as_(&session("s1"), |tx, ctx| ops::decide::check(tx, ctx, &task, false, "now it returns the old value"));
+    assert_eq!((checks(&mut env, &task), desk_lines(&mut env, "s1")), (1, 1), "the result didn't change");
+
+    env.advance(5);
+    let how = ops::decide::How::default();
+    env.as_(&human(), |tx, ctx| ops::decide::supersede(tx, ctx, &task, "Done again", "fixed the value", &how));
+    env.as_(&session("s1"), |tx, ctx| ops::decide::check(tx, ctx, &task, false, "now it returns the old value"));
+    assert_eq!((checks(&mut env, &task), desk_lines(&mut env, "s1")), (2, 2), "the new answer is checked afresh");
 }

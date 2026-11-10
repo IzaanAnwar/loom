@@ -14,6 +14,14 @@ const PAGE: usize = 1000;
 /// Resets every projection column and replays the log through `project::apply`; `changed` counts
 /// rows whose projection differed from the replay.
 pub fn rebuild(tx: &mut dyn Tx, ctx: &Ctx) -> Result<RebuildReport> {
+    // A rebuild replays the whole log, whoever runs it: never what one session may read (CER-316 review r6 S1).
+    let was = tx.set_filtered(false);
+    let report = rebuild_all(tx, ctx);
+    tx.set_filtered(was);
+    report
+}
+
+fn rebuild_all(tx: &mut dyn Tx, ctx: &Ctx) -> Result<RebuildReport> {
     let before: BTreeSet<String> = tx.projection_dump()?.into_iter().collect();
     let history_until = live_stages_from(tx)?;
     tx.reset_projections()?;

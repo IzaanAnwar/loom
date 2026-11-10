@@ -48,6 +48,8 @@ enum Spec {
     Owner,
     Repo(String),
     Item(String),
+    /// The owner's desk thread with a session or everyone (`ops::desk`), for its read cursor.
+    Desk(String),
 }
 
 impl Spec {
@@ -55,9 +57,16 @@ impl Spec {
         Ok(match id {
             ALL | "" => Spec::All,
             OWNER => Spec::Owner,
+            _ if id.starts_with(super::desk::PREFIX) && id.len() > super::desk::PREFIX.len() => {
+                Spec::Desk(id[super::desk::PREFIX.len()..].to_string())
+            }
             _ if id.starts_with("repo:") && id.len() > 5 => Spec::Repo(id[5..].to_string()),
             _ if id.contains('-') => Spec::Item(id.to_string()),
-            _ => return Err(Error::usage(format!("unknown channel {id:?}: all, owner, repo:<name> or an item id"))),
+            _ => {
+                return Err(Error::usage(format!(
+                    "unknown channel {id:?}: all, owner, repo:<name>, desk:<session|all> or an item id"
+                )));
+            }
         })
     }
 }
@@ -96,8 +105,26 @@ fn repo_channel(cfg: &crate::config::Config, repo: &str) -> String {
     }
 }
 
-/// The channels a top-level message is in.
-fn channels_of(r: &dyn Reader, ctx: &Ctx, works: &mut Works, e: &Event, m: &Message) -> Result<Vec<String>> {
+/// Whether a message is from loom itself (an overlap notice, an escalation): the board keeps those quiet unless
+/// the owner asks to see them (CER-316).
+pub fn is_notice(e: &Event) -> bool {
+    e.actor_id.starts_with("service:")
+}
+
+/// The channels a top-level message is in. A message on the owner's desk is private: besides its desk thread it is
+/// only in its item's channel.
+fn channels_of(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    works: &mut Works,
+    e: &Event,
+    m: &Message,
+    private: bool,
+) -> Result<Vec<String>> {
+    if private {
+        let owner = to_owner(e).then(|| OWNER.to_string());
+        return Ok(owner.into_iter().chain(m.work.iter().cloned()).collect());
+    }
     let mut out = vec![ALL.to_string()];
     if to_owner(e) {
         out.push(OWNER.to_string());
@@ -116,8 +143,20 @@ fn channels_of(r: &dyn Reader, ctx: &Ctx, works: &mut Works, e: &Event, m: &Mess
     Ok(out)
 }
 
-fn in_spec(r: &dyn Reader, ctx: &Ctx, works: &mut Works, e: &Event, m: &Message, spec: &Spec) -> Result<bool> {
+fn in_spec(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    works: &mut Works,
+    e: &Event,
+    m: &Message,
+    spec: &Spec,
+    private: bool,
+) -> Result<bool> {
+    if private && !matches!(spec, Spec::Item(_) | Spec::Owner) {
+        return Ok(false);
+    }
     Ok(match spec {
+        Spec::Desk(_) => false,
         Spec::All => true,
         Spec::Owner => to_owner(e),
         Spec::Item(w) => m.work.as_deref() == Some(w.as_str()),
@@ -142,7 +181,7 @@ fn cursors(r: &dyn Reader) -> Result<BTreeMap<String, i64>> {
 }
 
 /// The window's messages, oldest first, bounded by `SCAN_CAP`.
-fn window(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Event>> {
+pub(super) fn window(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Event>> {
     let days = settings::duration(r, ctx.cfg, "room.window")?;
     let mut sent = r.events(&EventQuery {
         kinds: vec![ty::MSG_SENT.to_string()],
@@ -171,6 +210,7 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
     let sent = window(r, ctx)?;
     let read = cursors(r)?;
     let open = open_ids(&sent);
+    let mut desks = super::desk::Memo::default();
     let mut works = Works::default();
     let mut by: BTreeMap<String, Channel> = BTreeMap::new();
     for (id, label, kind) in [(ALL, "All", "all"), (OWNER, "Needs you", "owner")] {
@@ -180,9 +220,12 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
     for e in &sent {
         let m = msg::outgoing(e);
         let waits = open.contains(&m.id) && asker_live(r, ctx, &m)?;
-        let (chans, top) = match reply_to(e) {
-            Some(parent) => (root_of.get(parent).cloned().unwrap_or_else(|| vec![ALL.to_string()]), false),
-            None => (channels_of(r, ctx, &mut works, e, &m)?, true),
+        let private = super::desk::classify(r, ctx.cfg, e, &mut desks)?.is_some();
+        let (chans, top) = match (reply_to(e), root_of.get(reply_to(e).unwrap_or_default())) {
+            (Some(_), Some(root)) => (root.clone(), false),
+            (Some(_), None) if private => (channels_of(r, ctx, &mut works, e, &m, true)?, false),
+            (Some(_), None) => (vec![ALL.to_string()], false),
+            (None, _) => (channels_of(r, ctx, &mut works, e, &m, private)?, true),
         };
         root_of.insert(m.id.clone(), chans.clone());
         for c in &chans {
@@ -200,7 +243,7 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
             ch.messages += usize::from(top);
             ch.open += usize::from(top && waits);
             ch.last_at = Some(m.at);
-            if !is_owner(ctx, &m) && e.seq > read.get(c).copied().unwrap_or(0) {
+            if !is_owner(ctx, &m) && !is_notice(e) && e.seq > read.get(c).copied().unwrap_or(0) {
                 ch.unread += 1;
             }
         }
@@ -264,6 +307,8 @@ pub struct Page {
     pub refs: BTreeMap<String, Ref>,
     /// The owner read the channel up to this seq.
     pub read_upto: i64,
+    /// loom's own notices on this page left out (quiet by default; `notices` shows them).
+    pub notices_hidden: usize,
 }
 
 /// Whether whoever asked still waits for the reply: the owner always; a session while it is live; a subagent while
@@ -293,8 +338,14 @@ fn plain_sender(r: &dyn Reader, m: &Message) -> Result<String> {
 
 /// One page of a channel's stream: up to `room.page` top-level messages older than `before` (the newest when
 /// absent).
-pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>) -> Result<Page> {
+pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, notices: bool) -> Result<Page> {
     let spec = Spec::parse(channel)?;
+    if matches!(spec, Spec::Desk(_)) {
+        return Err(Error::usage("a desk thread is read with `loom desk read`, or /api/room/desk"));
+    }
+    let sent = window(r, ctx)?;
+    let mut desks = super::desk::Memo::default();
+    let mut notices_hidden = 0;
     let page = settings::count(r, ctx.cfg, "room.page")?.clamp(1, 500) as usize;
     let mut works = Works::default();
     let work_ids = match &spec {
@@ -322,7 +373,15 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>) -> 
                 continue;
             }
             let m = msg::outgoing(&e);
-            if in_spec(r, ctx, &mut works, &e, &m, &spec)? {
+            let desk = super::desk::classify(r, ctx.cfg, &e, &mut desks)?;
+            if !super::desk::visible(ctx, desk.as_deref()) {
+                continue;
+            }
+            if in_spec(r, ctx, &mut works, &e, &m, &spec, desk.is_some())? {
+                if !notices && is_notice(&e) {
+                    notices_hidden += 1;
+                    continue;
+                }
                 posts.push((e, m));
                 if posts.len() == page {
                     break;
@@ -336,12 +395,17 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>) -> 
     let more = if posts.len() == page { posts.last().map(|(e, _)| e.seq) } else { (!dry).then_some(cursor).flatten() };
     posts.reverse();
     let posts = with_replies(r, posts)?;
-    let sent = window(r, ctx)?;
     let open = open_ids(&sent);
     let mut waiting = Vec::new();
     for e in sent.iter().filter(|e| reply_to(e).is_none()) {
         let m = msg::outgoing(e);
-        if open.contains(&m.id) && asker_live(r, ctx, &m)? && in_spec(r, ctx, &mut works, e, &m, &spec)? {
+        let desk = super::desk::classify(r, ctx.cfg, e, &mut desks)?;
+        let private = desk.is_some();
+        if super::desk::visible(ctx, desk.as_deref())
+            && open.contains(&m.id)
+            && asker_live(r, ctx, &m)?
+            && in_spec(r, ctx, &mut works, e, &m, &spec, private)?
+        {
             waiting.push((e.clone(), m));
         }
     }
@@ -349,7 +413,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>) -> 
     let waiting = with_replies(r, waiting)?;
     let refs = refs(r, posts.iter().chain(&waiting).map(|p| p.message.text.as_str()))?;
     let read_upto = r.meta(&format!("{READ}{channel}"))?.and_then(|v| v.parse().ok()).unwrap_or(0);
-    Ok(Page { channel: channel.to_string(), posts, before: more, waiting, refs, read_upto })
+    Ok(Page { channel: channel.to_string(), posts, before: more, waiting, refs, read_upto, notices_hidden })
 }
 
 fn with_replies(r: &dyn Reader, posts: Vec<(Event, Message)>) -> Result<Vec<Post>> {
@@ -423,7 +487,7 @@ pub fn mentions(text: &str) -> Vec<String> {
 
 const MAX_REFS: usize = 60;
 
-fn refs<'a>(r: &dyn Reader, texts: impl Iterator<Item = &'a str>) -> Result<BTreeMap<String, Ref>> {
+pub(super) fn refs<'a>(r: &dyn Reader, texts: impl Iterator<Item = &'a str>) -> Result<BTreeMap<String, Ref>> {
     let mut out = BTreeMap::new();
     for id in texts.flat_map(mentions) {
         if out.len() >= MAX_REFS || out.contains_key(&id) {

@@ -155,7 +155,10 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    flex: none;
+    /* A long agent summary gives way before the row runs off a phone. */
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 60%;
     overflow: hidden;
   }
   .proofs {

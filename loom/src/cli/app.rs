@@ -128,7 +128,20 @@ impl App {
         let mut app = App { db, cfg, clock: clock::from_env()?, caller, json };
         app.ensure_self()?;
         app.replay_if_pending()?;
+        app.read_as_caller();
         Ok(app)
+    }
+
+    /// An agent's process reads the store as its session (`store::Viewer`): another session's desk messages are
+    /// left out of every event and feed read. The owner's process reads everything.
+    pub fn read_as_caller(&mut self) {
+        let agent = self.caller.has_env_signal()
+            || (self.caller.check_ancestors && ancestry::agent_ancestor(&self.cfg.agent.ancestors));
+        let viewer = agent.then(|| crate::store::Viewer {
+            owner: self.cfg.me.id.clone(),
+            session: self.caller.session_id.clone().or_else(|| self.caller.claude_session.clone()),
+        });
+        self.db.set_viewer(viewer);
     }
 
     /// A migration that derives new columns from the whole log (v10's stages) asks for one replay; the first
