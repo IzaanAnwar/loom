@@ -718,31 +718,61 @@ mod tests {
         assert!(!denied("Glob", serde_json::json!({"pattern": "**/*.rs"})));
     }
 
+    /// A data dir on disk with a kept file and the token beside it (CER-316 review S1).
+    fn kept_dir(name: &str) -> (std::path::PathBuf, String) {
+        let data = std::env::temp_dir().join(format!("loom-kept-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(data.join("artefacts")).unwrap();
+        std::fs::write(data.join("serve.token"), "secret").unwrap();
+        let hash = "ab".repeat(32);
+        std::fs::write(data.join(format!("artefacts/{hash}.png")), "img").unwrap();
+        (data, hash)
+    }
+
     #[test]
     fn a_kept_file_is_read_only_through_read_by_its_exact_name() {
-        let paths = Paths::new("/Users/me/.local/share/acme", "/Users/me");
+        let (data, hash) = kept_dir("name");
+        let dir = data.to_str().unwrap().to_string();
+        let paths = Paths::new(&dir, data.parent().unwrap().to_str().unwrap());
         let cwd = "/Users/me/Work/acme-engineering";
         let denied = |tool: &str, input: serde_json::Value| read_denied(tool, &input, &paths, cwd);
-        let hash = "ab".repeat(32);
-        let kept = format!("/Users/me/.local/share/acme/artefacts/{hash}.png");
+        let kept = format!("{dir}/artefacts/{hash}.png");
         assert!(!denied("Read", serde_json::json!({ "file_path": kept })));
-        assert!(!denied(
-            "Read",
-            serde_json::json!({ "file_path": format!("~/.local/share/acme/artefacts/{hash}.md") })
-        ));
         for bad in [
-            format!("/Users/me/.local/share/acme/artefacts/{hash}.sh"),
-            format!("/Users/me/.local/share/acme/artefacts/{}.png", "ab".repeat(31)),
-            format!("/Users/me/.local/share/acme/artefacts/{hash}.png/../../serve.token"),
-            "/Users/me/.local/share/acme/artefacts/*.png".to_string(),
-            "/Users/me/.local/share/acme/artefacts".to_string(),
-            format!("/Users/me/.local/share/acme/artefacts/x/{hash}.png"),
+            format!("{dir}/artefacts/{hash}.md"),
+            format!("{dir}/artefacts/{hash}.sh"),
+            format!("{dir}/artefacts/{}.png", "ab".repeat(31)),
+            format!("{dir}/artefacts/{hash}.png/../../serve.token"),
+            format!("{dir}/artefacts/*.png"),
+            format!("{dir}/artefacts"),
+            format!("{dir}/artefacts/x/{hash}.png"),
         ] {
             assert!(denied("Read", serde_json::json!({ "file_path": bad })), "{bad}");
         }
         assert!(denied("Write", serde_json::json!({ "file_path": kept })));
         assert!(denied("Edit", serde_json::json!({ "file_path": kept })));
         assert!(denied("Grep", serde_json::json!({"pattern": ".", "path": kept})));
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn a_symlink_named_like_a_kept_file_never_reads_the_data_dir() {
+        let (data, hash) = kept_dir("link");
+        let dir = data.to_str().unwrap().to_string();
+        let paths = Paths::new(&dir, data.parent().unwrap().to_str().unwrap());
+        let denied = |input: serde_json::Value| read_denied("Read", &input, &paths, "/");
+        let link = "cd".repeat(32);
+        std::os::unix::fs::symlink(data.join("serve.token"), data.join(format!("artefacts/{link}.md"))).unwrap();
+        assert!(denied(serde_json::json!({ "file_path": format!("{dir}/artefacts/{link}.md") })), "a hash-named link");
+
+        // The artefacts dir itself a symlink to a folder holding a hash-named copy.
+        let elsewhere = data.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join(format!("{hash}.md")), "not kept by loom").unwrap();
+        std::fs::rename(data.join("artefacts"), data.join("artefacts-real")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, data.join("artefacts")).unwrap();
+        assert!(denied(serde_json::json!({ "file_path": format!("{dir}/artefacts/{hash}.md") })), "a symlinked dir");
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

@@ -59,14 +59,32 @@ impl Paths {
     }
 
     /// A file loom keeps for a message or a task (`<data dir>/artefacts/<sha256>.<ext>`, CER-316): the receiving
-    /// session reads it with the Read tool. Only that exact shape, with no glob characters, and nothing beside it.
+    /// session reads it with the Read tool. Only that exact name, as a regular file that is no symlink, in an
+    /// artefacts directory that is no symlink, whose real path is the real artefacts directory: a hash-named link
+    /// to the token, or a linked folder, is not a kept file (review S1).
     pub fn is_artefact_file(&self, path: &str) -> bool {
         let parts = components(path);
         let n = self.data_dir.len();
-        parts.len() == n + 2
+        let shaped = parts.len() == n + 2
             && parts[..n] == self.data_dir[..]
             && parts[n] == "artefacts"
-            && crate::domain::ops::artefact::is_kept_name(&parts[n + 1])
+            && crate::domain::ops::artefact::is_kept_name(&parts[n + 1]);
+        if !shaped {
+            return false;
+        }
+        let dir = std::path::PathBuf::from(format!("/{}/artefacts", self.data_dir.join("/")));
+        let file = dir.join(&parts[n + 1]);
+        let plain = |p: &std::path::Path, want_dir: bool| {
+            std::fs::symlink_metadata(p)
+                .is_ok_and(|m| !m.file_type().is_symlink() && if want_dir { m.is_dir() } else { m.is_file() })
+        };
+        if !plain(&dir, true) || !plain(&file, false) {
+            return false;
+        }
+        match (std::fs::canonicalize(&dir), std::fs::canonicalize(&file)) {
+            (Ok(real_dir), Ok(real_file)) => real_file.parent() == Some(real_dir.as_path()),
+            _ => false,
+        }
     }
 
     /// A command word that names a guarded path, as itself, after `=` (`--file=…`) or `@` (curl's `-d @file`), or
