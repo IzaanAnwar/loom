@@ -24,18 +24,31 @@
   let scroller: HTMLElement | undefined = $state();
   let composer: Composer | undefined = $state();
 
-  const posts = $derived((page?.messages ?? []) as StreamPost[]);
+  /** What is shown: the newest page, with any older pages the owner scrolled back to in front of it. */
+  let shown = $state<StreamPost[]>([]);
+  let older = $state<number | undefined>(undefined);
+  let loadingOlder = $state(false);
+  const posts = $derived(shown);
   const everyone = $derived(id === 'all');
   const target = $derived(page ? (everyone ? 'every session' : `${page.label}, privately`) : undefined);
 
   async function load(fresh: boolean) {
     const want = id;
     try {
+      const stick = fresh || atBottom();
       const p = await api.deskThread(want);
       if (want !== id) return;
       page = p;
+      const newest = p.messages as StreamPost[];
+      if (fresh) {
+        shown = newest;
+        older = p.before;
+      } else {
+        const from = newest.length ? seqOf(newest[0]) : Infinity;
+        shown = [...shown.filter((m) => seqOf(m) < from), ...newest];
+      }
       error = null;
-      if (fresh || atBottom()) {
+      if (stick) {
         await tick();
         if (scroller) scroller.scrollTop = scroller.scrollHeight;
       }
@@ -48,12 +61,34 @@
       error = (e as Error).message;
     }
   }
+  /** The page before the oldest shown, put in front without moving what the owner is reading. */
+  async function loadOlder() {
+    if (!older || loadingOlder) return;
+    loadingOlder = true;
+    const want = id;
+    const h = scroller?.scrollHeight ?? 0;
+    try {
+      const p = await api.deskThread(want, older);
+      if (want !== id) return;
+      shown = [...(p.messages as StreamPost[]), ...shown];
+      older = p.before;
+      if (page) page = { ...page, refs: { ...p.refs, ...page.refs } };
+      await tick();
+      if (scroller) scroller.scrollTop += scroller.scrollHeight - h;
+    } catch (e) {
+      error = (e as Error).message;
+    } finally {
+      loadingOlder = false;
+    }
+  }
   function atBottom() {
     return !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
   }
   $effect(() => {
     void id;
     page = null;
+    shown = [];
+    older = undefined;
     replyTo = null;
     void load(true);
   });
@@ -81,12 +116,13 @@
 </script>
 
 <div class="desk-view" data-desk={id}>
-  <div class="stream desk-stream" bind:this={scroller}>
+  <div class="stream desk-stream" bind:this={scroller} onscroll={() => scroller && scroller.scrollTop < 60 && void loadOlder()}>
     {#if error}
       <p class="err" role="alert">{error} <button class="btn ghost small" onclick={() => load(true)}>Try again</button></p>
     {:else if !page}
       <div aria-hidden="true">{#each [0, 1, 2] as i (i)}<div class="skel"></div>{/each}</div>
     {:else}
+      {#if older}<button class="btn ghost small older" onclick={loadOlder} disabled={loadingOlder} data-older>{loadingOlder ? 'Loading…' : 'Older messages'}</button>{/if}
       {#if !page.live && !everyone}<p class="gone" role="note">{page.label} isn't running now. What you write waits for it and reaches it when it starts again.</p>{/if}
       {#each posts as p, i (p.id)}
         <Post m={p} refs={page.refs} head={!continues(posts[i - 1], p)} showTo={false} onreply={isOwner(p) ? undefined : () => ((replyTo = p.id), composer?.focus())} />
@@ -117,6 +153,10 @@
     min-height: 0;
     overflow: auto;
     padding: var(--s2) 0 var(--s3);
+  }
+  .older {
+    display: block;
+    margin: var(--s1) auto var(--s2);
   }
   .gone {
     margin: var(--s2) var(--s4);

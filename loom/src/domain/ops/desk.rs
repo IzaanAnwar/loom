@@ -22,6 +22,9 @@ pub const EVERYONE: &str = "all";
 /// A desk thread's channel id: `desk:<session id>` or `desk:all`, for the read cursor and the board's path.
 pub const PREFIX: &str = "desk:";
 const PREVIEW: usize = 140;
+/// Rows one desk page reads at most, and per query.
+const SCAN_CAP: usize = 5000;
+const BATCH: usize = 400;
 
 fn str_of<'a>(e: &'a Event, k: &str) -> Option<&'a str> {
     e.data.get(k).and_then(Value::as_str)
@@ -223,16 +226,38 @@ pub fn parse(r: &dyn Reader, ctx: &Ctx, spec: &str) -> Result<String> {
 pub fn stream(r: &dyn Reader, ctx: &Ctx, spec: &str, before: Option<i64>) -> Result<Page> {
     let desk = parse(r, ctx, spec)?;
     let page = settings::count(r, ctx.cfg, "room.page")?.clamp(1, 500) as usize;
-    let sent = channel::window(r, ctx)?;
-    let by_msg = threads_by_msg(ctx.cfg, &sent);
-    let mine: Vec<&Event> = sent
-        .iter()
-        .filter(|e| before.is_none_or(|b| e.seq < b))
-        .filter(|e| by_msg.get(&format!("M-{}", e.seq)) == Some(&desk))
-        .collect();
-    let from = mine.len().saturating_sub(page);
-    let more = (from > 0).then(|| mine[from].seq);
-    let messages: Vec<Message> = mine[from..].iter().map(|e| msg::outgoing(e)).collect();
+    // Paged by seq over the whole log, not the room window, so older pages are there (review S6); each message is
+    // classified on its own.
+    let mut memo = Memo::default();
+    let mut mine: Vec<Event> = Vec::new();
+    let (mut cursor, mut scanned) = (before, 0);
+    while mine.len() <= page && scanned < SCAN_CAP {
+        let batch = r.events(&EventQuery {
+            kinds: vec![ty::MSG_SENT.to_string()],
+            before_seq: cursor,
+            newest_first: true,
+            limit: Some(BATCH),
+            ..Default::default()
+        })?;
+        scanned += batch.len();
+        let dry = batch.len() < BATCH;
+        for e in batch {
+            cursor = Some(e.seq);
+            if classify(r, ctx.cfg, &e, &mut memo)?.as_deref() == Some(desk.as_str()) {
+                mine.push(e);
+                if mine.len() > page {
+                    break;
+                }
+            }
+        }
+        if dry {
+            break;
+        }
+    }
+    let more = (mine.len() > page).then(|| mine[page - 1].seq);
+    mine.truncate(page);
+    mine.reverse();
+    let messages: Vec<Message> = mine.iter().map(msg::outgoing).collect();
     let refs = channel::refs(r, messages.iter().map(|m| m.text.as_str()))?;
     let live = desk == EVERYONE || super::claim::session_live(r, &desk, ctx.now)?.is_some();
     Ok(Page {

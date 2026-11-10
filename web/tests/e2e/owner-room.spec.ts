@@ -75,6 +75,29 @@ test('a session writes to the desk, the owner answers with a screenshot, and the
   await expect(stream).toContainText('Got it, adding it now');
 });
 
+test('a desk thread pages back to older messages without moving what is read', async ({ page }) => {
+  startDesk();
+  loom(['setting', 'set', 'room.page', '3', '--why', 'e2e: paging']);
+  try {
+    for (let i = 0; i < 7; i++) loom(['desk', 'say', `paged word ${i}`], { LOOM_SESSION: DESK });
+    await page.goto(`/room/desk/${DESK}`);
+    const stream = page.locator('.desk-stream');
+    await expect(stream).toContainText('paged word 6');
+    await expect(stream).not.toContainText('paged word 3');
+    await stream.locator('[data-older]').click();
+    await expect(stream).toContainText('paged word 1');
+    await expect(stream).not.toContainText('paged word 0');
+    await expect(stream.locator('[data-older]')).toBeVisible();
+    await stream.locator('[data-older]').click();
+    await expect(stream).toContainText('paged word 0');
+    const order = await stream.locator('[data-post] .text').allTextContents();
+    const paged = order.filter((t) => t.includes('paged word')).map((t) => t.trim());
+    expect(paged).toEqual([0, 1, 2, 3, 4, 5, 6].map((i) => `paged word ${i}`));
+  } finally {
+    loom(['setting', 'set', 'room.page', '--default']);
+  }
+});
+
 test('decision and task cards: the before and after side by side, a value copied, Done checked by the agent', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   startDesk();

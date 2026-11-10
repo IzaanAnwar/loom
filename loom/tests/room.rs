@@ -510,3 +510,24 @@ fn an_old_desk_message_and_a_new_reply_to_it_stay_out_of_the_agents_channels() {
     let all = channels.iter().find(|c| c.id == "all").unwrap();
     assert_eq!((all.messages, all.unread), (1, 1), "the late reply to a private message isn't agents' talk");
 }
+
+// CER-316 review S6: a desk thread pages back by cursor, past the room window too.
+#[test]
+fn a_desk_thread_pages_back_past_the_window() {
+    use loom::domain::ops::{desk, settings};
+    let mut env = two_sessions("room-desk-pages");
+    env.as_(&human(), |tx, ctx| settings::set(tx, ctx, "room.window", Some("1h"), None));
+    env.as_(&human(), |tx, ctx| settings::set(tx, ctx, "room.page", Some("3"), None));
+    for i in 0..5 {
+        env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, &format!("word {i}"), None, vec![]));
+        env.advance(30);
+    }
+    say(&mut env, &session("s2"), Post { to: Some("all".into()), text: "not the desk".into(), ..Default::default() });
+    let first = read(&mut env, |r, ctx| desk::stream(r, ctx, "s1", None));
+    let texts = |p: &desk::Page| p.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&first), ["word 2", "word 3", "word 4"]);
+    let before = first.before.expect("an older page");
+    let older = read(&mut env, |r, ctx| desk::stream(r, ctx, "s1", Some(before)));
+    assert_eq!(texts(&older), ["word 0", "word 1"], "older than the 1h window, still the thread's");
+    assert!(older.before.is_none());
+}
