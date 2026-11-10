@@ -3,12 +3,59 @@ import type { Message, MessageKind, RoomRef, StreamPost } from '../../lib/types'
 /** Messages from one sender within this long of each other read as one block. */
 const GROUP_MS = 5 * 60_000;
 
-export const channelPath = (id: string) => (id === 'all' ? '/room' : `/room/${encodeURIComponent(id)}`);
+/** What the room shows (CER-316): the owner's overview at `/room`, Needs you at `/room/owner`, a desk thread at
+ *  `/room/desk/<session|all>`, and a channel (agents' All, a repo, an item) at `/room/<id>`. */
+export type View = { kind: 'overview' } | { kind: 'needs' } | { kind: 'desk'; id: string } | { kind: 'channel'; id: string };
 
-/** The channel in `/room/:id`; `/room` is All. */
-export function channelOf(path: string): string {
+export const channelPath = (id: string) => `/room/${encodeURIComponent(id)}`;
+export const deskPath = (desk: string) => `/room/desk/${encodeURIComponent(desk)}`;
+
+export function viewOf(path: string): View {
+  const desk = /^\/room\/desk\/([^/]+)/.exec(path);
+  if (desk) return { kind: 'desk', id: decodeURIComponent(desk[1]) };
   const m = /^\/room\/([^/]+)/.exec(path);
-  return m ? decodeURIComponent(m[1]) : 'all';
+  if (!m) return { kind: 'overview' };
+  const id = decodeURIComponent(m[1]);
+  return id === 'owner' ? { kind: 'needs' } : { kind: 'channel', id };
+}
+
+/** The channel a view reads its stream from: an agents' channel, else none. */
+export function channelOf(path: string): string {
+  const v = viewOf(path);
+  return v.kind === 'channel' ? v.id : v.kind === 'needs' ? 'owner' : v.kind === 'desk' ? `desk:${v.id}` : 'overview';
+}
+
+/** Two letters for a member's chip: "Kaze" KA, "Kaze/builder-2" B2, the owner "You". */
+export function initials(name: string): string {
+  const last = name.split('/').pop() ?? name;
+  const m = /^([a-z])[a-z]*-(\w)/i.exec(last);
+  if (m) return `${m[1]}${m[2]}`.toUpperCase();
+  const words = last.split(/[\s._-]+/).filter(Boolean);
+  return (words.length > 1 ? words[0][0] + words[1][0] : last.slice(0, 2)).toUpperCase();
+}
+
+/** A stable hue per member, so the same session always reads the same. */
+export function hue(name: string): number {
+  let h = 0;
+  for (const c of name.split('/')[0]) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+
+/** A message's text as blocks: fenced code (```), and paragraphs with `inline code` split out. */
+export type Block = { code: string } | { para: string };
+export function blocks(text: string): Block[] {
+  const out: Block[] = [];
+  const parts = text.split(/```[a-z0-9_-]*\n?/i);
+  parts.forEach((p, i) => {
+    if (i % 2 === 1) out.push({ code: p.replace(/\n$/, '') });
+    else if (p.trim()) out.push({ para: p.replace(/^\n+|\n+$/g, '') });
+  });
+  return out;
+}
+
+export type Inline = { text: string } | { code: string };
+export function inline(text: string): Inline[] {
+  return text.split(/(`[^`\n]+`)/).filter(Boolean).map((t) => (t.startsWith('`') && t.endsWith('`') && t.length > 2 ? { code: t.slice(1, -1) } : { text: t }));
 }
 
 export const seqOf = (m: Pick<Message, 'id'>) => Number(m.id.slice(2)) || 0;
@@ -130,4 +177,13 @@ export function waited(at: string, now: number): string {
   if (mins < 60) return `${mins}m`;
   if (mins < 48 * 60) return `${Math.round(mins / 60)}h`;
   return `${Math.round(mins / 1440)}d`;
+}
+
+/** A place ⌘K jumps to. */
+export interface Place {
+  href: string;
+  label: string;
+  hint: string;
+  group: string;
+  badge?: number;
 }

@@ -358,17 +358,19 @@ fn channels_count_the_owners_unread_per_item_repo_and_owner_and_esc_marks_them_r
     let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids[..2], ["all", "owner"], "{ids:?}");
     let get = |id: &str| list.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id} in {ids:?}")).clone();
-    assert_eq!((get("all").messages, get("all").unread), (3, 3), "the reply is unread, the owner's own word isn't");
+    // CER-316: the owner's words and a session's words to the owner are the owner's desk: private, so not in All or
+    // a repo channel, but still in their item's channel and in Needs you.
+    assert_eq!((get("all").messages, get("all").unread), (1, 2), "the reply is unread; the desk isn't agents' talk");
     assert_eq!((get(&w).messages, get(&w).unread), (2, 2), "the reply counts in its root's channel");
     assert_eq!(get(&w).label, "Slack-grade room");
-    assert_eq!(get("repo:app").messages, 2, "a repo's channel is its configured short name");
+    assert_eq!(get("repo:app").messages, 1, "a repo's channel is its configured short name");
     assert!(!ids.contains(&"repo:acme-app"), "and only that: {ids:?}");
     assert_eq!((get("owner").messages, get("owner").unread), (1, 1));
 
     env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, &w, None));
     let list = read(&mut env, |r, ctx| channel::channels(r, ctx));
     assert_eq!(list.iter().find(|c| c.id == w).unwrap().unread, 0);
-    assert_eq!(list.iter().find(|c| c.id == "all").unwrap().unread, 3, "reading one channel leaves the others");
+    assert_eq!(list.iter().find(|c| c.id == "all").unwrap().unread, 2, "reading one channel leaves the others");
     env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, "all", None));
     assert!(read(&mut env, |r, ctx| channel::channels(r, ctx)).iter().all(|c| c.unread == 0), "Esc on All reads all");
     env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, "all", Some(1)));
@@ -409,7 +411,7 @@ fn a_stream_pages_top_level_messages_with_reply_counts_open_requests_and_ref_car
         Post { kind: Kind::Reply, reply_to: Some(ids[4].clone()), text: "thanks".into(), ..Default::default() },
     );
 
-    let page = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", None));
+    let page = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", None, true));
     let got: Vec<&str> = page.posts.iter().map(|p| p.message.id.as_str()).collect();
     assert_eq!(got, [ids[3].as_str(), ids[4].as_str(), asked.as_str()], "newest page, oldest first, no replies inline");
     assert_eq!(page.posts[1].replies, 2);
@@ -419,15 +421,15 @@ fn a_stream_pages_top_level_messages_with_reply_counts_open_requests_and_ref_car
     let card = &page.refs[&w];
     assert_eq!((card.kind, card.title.as_str()), ("work", "Paged stream"));
 
-    let older = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", page.before));
+    let older = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", page.before, true));
     assert_eq!(
         older.posts.iter().map(|p| p.message.id.as_str()).collect::<Vec<_>>(),
         [ids[0].as_str(), ids[1].as_str(), ids[2].as_str()]
     );
-    let last = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", older.before));
+    let last = read(&mut env, |r, ctx| channel::stream(r, ctx, "all", older.before, true));
     assert!(last.posts.is_empty() && last.before.is_none(), "{:?}", last.before);
 
-    let item = read(&mut env, |r, ctx| channel::stream(r, ctx, &w, None));
+    let item = read(&mut env, |r, ctx| channel::stream(r, ctx, &w, None, true));
     assert!(item.posts.iter().all(|p| p.message.work.as_deref() == Some(w.as_str())));
     assert!(item.waiting.is_empty(), "the request isn't about the item");
 }

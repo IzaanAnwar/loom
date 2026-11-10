@@ -4,6 +4,7 @@ mod api;
 mod assets;
 mod auth;
 mod background;
+mod desk;
 mod embed;
 mod login;
 pub mod machine;
@@ -219,6 +220,16 @@ fn router(state: Shared) -> Router {
         .route("/api/room/threads/{id}", get(api::room_thread))
         .route("/api/room/digest", get(api::room_digest))
         .route("/api/room/pins", get(api::pins).post(api::add_pin))
+        .route("/api/room/owner", get(desk::overview))
+        .route("/api/room/owner/seen", post(desk::seen))
+        .route("/api/room/items", get(desk::items))
+        .route("/api/room/status/{id}", get(desk::status))
+        .route("/api/room/desk", get(desk::threads))
+        .route("/api/room/desk/{id}", get(desk::thread))
+        .route(
+            "/api/room/uploads",
+            post(desk::upload).layer(axum::extract::DefaultBodyLimit::max(ops::artefact::MAX_BYTES + 1)),
+        )
         .route("/api/room/pins/{id}/remove", post(api::remove_pin))
         .route("/api/artefacts", get(api::artefacts))
         .route("/api/artefacts/{id}/file", get(api::artefact_file))

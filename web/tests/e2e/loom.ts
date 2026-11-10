@@ -3,7 +3,13 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const root = fileURLToPath(new URL('../../.e2e/', import.meta.url));
-export const bin = process.env.LOOM_BIN ?? fileURLToPath(new URL('../../../loom/target/debug/loom', import.meta.url));
+/** LOOM_BIN, else the debug build in CARGO_TARGET_DIR (a worktree's own build folder under `loom lock run heavy`), else
+ *  loom/target, as tests/hooks.test.sh finds it. */
+export const bin =
+  process.env.LOOM_BIN ??
+  (process.env.CARGO_TARGET_DIR
+    ? `${process.env.CARGO_TARGET_DIR}/debug/loom`
+    : fileURLToPath(new URL('../../../loom/target/debug/loom', import.meta.url)));
 export const SESSION = 'e2e-session-0001';
 
 /** loom as the owner in their own terminal: no agent markers, and a config with no agent ancestors. */

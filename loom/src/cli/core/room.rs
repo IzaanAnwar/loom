@@ -358,7 +358,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&list, lines.join("\n"))
         }
         RoomCmd::Stream { channel: id, before } => {
-            let page = app.read(|r, ctx| channel::stream(r, ctx, &id, before))?;
+            let page = app.read(|r, ctx| channel::stream(r, ctx, &id, before, true))?;
             let mut lines: Vec<String> = page
                 .posts
                 .iter()

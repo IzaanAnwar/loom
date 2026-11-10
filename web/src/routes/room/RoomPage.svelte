@@ -8,29 +8,41 @@
   import { STAGE_LABEL } from '../../lib/stages';
   import { throttle } from '../../lib/throttle';
   import { ui } from '../../lib/ui.svelte';
-  import type { Channel, Pin, RoomFound, SessionCard, StreamPage, StreamPost } from '../../lib/types';
+  import type { Channel, ItemStatus, OwnerRoom, Pin, RoomFound, SessionCard, StreamPage, StreamPost, Uploaded } from '../../lib/types';
   import PageHeader from '../../shell/PageHeader.svelte';
   import Icon from '../../lib/icons/Icon.svelte';
   import Channels from './Channels.svelte';
   import Composer from './Composer.svelte';
+  import DeskView from './DeskView.svelte';
+  import OwnerView from './OwnerView.svelte';
   import Post from './Post.svelte';
   import Presence from './Presence.svelte';
+  import StatusCard from './StatusCard.svelte';
+  import Switcher from './Switcher.svelte';
   import ThreadPane from './ThreadPane.svelte';
-  import { channelOf, channelPath, continues, isOwner, seqOf, sender, shownBefore, waited, type Draft } from './room';
+  import { channelPath, continues, deskPath, isOwner, seqOf, sender, shownBefore, viewOf, waited, type Draft, type Place } from './room';
 
-  /** The room in three panes: channels (All, Needs you, repos, items), the channel's stream with threads folded
-   *  to "3 replies", and who is here. Every section loads on its own; new messages append from the event stream. */
+  /** The room opens on the owner's view (CER-316): Overview (what needs you, your desk, items in play and what
+   *  changed since you looked), Needs you, a private desk thread per session, item channels with a status card,
+   *  and the agents' own channels folded under Agents, quiet about loom's notices unless asked. Each section loads
+   *  on its own; new messages and facts arrive from the event stream. */
   let channels = $state<Channel[] | null>(null);
   let cards = $state<SessionCard[] | null>(null);
   let pins = $state<Pin[]>([]);
+  let owner = $state<OwnerRoom | null>(null);
+  let inPlay = $state<ItemStatus[] | null>(null);
+  let ownerError = $state<string | null>(null);
+  let status = $state<ItemStatus | null>(null);
   let page = $state<StreamPage | null>(null);
   let posts = $state<StreamPost[]>([]);
   let older = $state<number | undefined>(undefined);
   let loadingOlder = $state(false);
   let streamError = $state<string | null>(null);
+  let notices = $state(false);
   /** The owner had read the channel up to here when they opened it: the "new" line sits after it. */
   let readMark = $state(0);
   let sheet = $state<'channels' | 'people' | null>(null);
+  let switcher = $state(false);
   let pinsOpen = $state(false);
   let allWaits = $state(false);
   let query = $state('');
@@ -40,16 +52,45 @@
   let threadPane: ThreadPane | undefined = $state();
   let searchEl: HTMLInputElement | undefined = $state();
 
-  const channel = $derived(channelOf(route.path));
+  const view = $derived(viewOf(route.path));
+  const channel = $derived(view.kind === 'channel' ? view.id : null);
   const threadId = $derived(new URLSearchParams(route.search).get('thread'));
-  const current = $derived(channels?.find((c) => c.id === channel));
-  const title = $derived(channel === 'all' ? 'All' : (current?.kind === 'item' ? `${channel} ${current.label}` : (current?.label ?? channel)));
+  const current = $derived(channel ? channels?.find((c) => c.id === channel) : undefined);
+  const isItem = $derived(!!channel && channel !== 'all' && !channel.startsWith('repo:'));
+  const deskThread = $derived(view.kind === 'desk' ? owner?.desk.find((t) => t.desk === view.id) : undefined);
+  const title = $derived(
+    view.kind === 'overview'
+      ? 'Overview'
+      : view.kind === 'needs'
+        ? 'Needs you'
+        : view.kind === 'desk'
+          ? (view.id === 'all' ? 'Everyone' : (deskThread?.label ?? 'Desk'))
+          : channel === 'all'
+            ? 'All agent talk'
+            : current?.kind === 'item'
+              ? `${channel} ${current.label}`
+              : (current?.label ?? channel ?? ''),
+  );
+  const topic = $derived(
+    view.kind === 'desk' ? (view.id === 'all' ? 'Your words to every session' : 'Private: you and this session') : view.kind === 'channel' && !isItem ? 'Agents talking to each other' : '',
+  );
   const members = $derived((cards ?? []).map((c) => c.handle));
+  const active = $derived(new Set((cards ?? []).filter((c) => c.status !== 'quiet' && c.status !== 'resting').map((c) => c.session_id)));
   const items = $derived((channels ?? []).filter((c) => c.kind === 'item').map((c) => ({ id: c.id, title: c.label })));
-  const unreadTotal = $derived((channels ?? []).filter((c) => c.kind !== 'all').reduce((n, c) => n + c.unread, 0));
+  const needsCount = $derived(owner ? owner.now.needs.count : null);
+  const unreadTotal = $derived(
+    (channels ?? []).filter((c) => c.kind === 'item').reduce((n, c) => n + c.unread, 0) + (owner?.desk ?? []).reduce((n, t) => n + t.unread, 0),
+  );
   const shownPins = $derived(pins.filter((p) => !p.work || p.work === channel));
-  const hidden = $derived(shownBefore(posts, page?.refs ?? {}, current?.kind === 'item' ? channel : undefined));
+  const hidden = $derived(shownBefore(posts, page?.refs ?? {}, isItem && channel ? channel : undefined));
   const firstNew = $derived(posts.find((p) => seqOf(p) > readMark && !isOwner(p))?.id);
+  const places = $derived<Place[]>([
+    { href: '/room', label: 'Overview', hint: 'what needs you, your desk, items in play', group: 'You' },
+    { href: '/room/owner', label: 'Needs you', hint: 'decisions, approvals, tasks', group: 'You', badge: needsCount ?? undefined },
+    ...(owner?.desk ?? []).map((t) => ({ href: deskPath(t.desk), label: t.label, hint: t.last ?? (t.live ? 'running' : 'not running'), group: 'Desk', badge: t.unread || undefined })),
+    ...(channels ?? []).filter((c) => c.kind === 'item').map((c) => ({ href: channelPath(c.id), label: c.id, hint: c.label, group: 'Item', badge: c.unread || undefined })),
+    ...(channels ?? []).filter((c) => c.kind === 'all' || c.kind === 'repo').map((c) => ({ href: channelPath(c.id), label: c.kind === 'all' ? 'All agent talk' : `#${c.label}`, hint: 'agents', group: 'Agents', badge: c.unread || undefined })),
+  ]);
 
   async function loadChannels() {
     channels = await api.roomChannels().catch(() => channels ?? []);
@@ -59,6 +100,27 @@
   }
   async function loadPins() {
     pins = await api.pins().catch(() => pins);
+  }
+  async function loadOwner() {
+    try {
+      owner = await api.roomOwner();
+      ownerError = null;
+    } catch (e) {
+      ownerError = (e as Error).message;
+    }
+  }
+  async function loadItems() {
+    inPlay = await api.roomItems().catch(() => inPlay ?? []);
+  }
+  async function loadStatus(id: string, markSeen: boolean) {
+    const s = await api.roomStatus(id).catch(() => null);
+    if (channel !== id) return;
+    status = s;
+    if (markSeen && s?.changed) void api.roomSeen(id).catch(() => undefined);
+  }
+  async function seen(work?: string) {
+    await api.roomSeen(work).catch(() => undefined);
+    await Promise.all([loadOwner(), loadItems()]);
   }
   function atBottom() {
     return !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
@@ -71,9 +133,10 @@
   /** The newest page, merged into what is shown: older pages stay, the newest posts are replaced or appended. */
   async function loadNewest(fresh: boolean) {
     const want = channel;
+    if (!want) return;
     const stick = fresh || atBottom();
     try {
-      const p = await api.roomStream(want);
+      const p = await api.roomStream(want, undefined, notices);
       if (want !== channel) return;
       page = p;
       if (fresh) {
@@ -94,12 +157,12 @@
     }
   }
   async function loadOlder() {
-    if (!older || loadingOlder) return;
+    if (!older || loadingOlder || !channel) return;
     loadingOlder = true;
     const want = channel;
     const h = scroller?.scrollHeight ?? 0;
     try {
-      const p = await api.roomStream(want, older);
+      const p = await api.roomStream(want, older, notices);
       if (want !== channel) return;
       posts = [...p.posts, ...posts];
       older = p.before;
@@ -114,11 +177,15 @@
   const latest = () => (posts.length ? seqOf(posts[posts.length - 1]) : 0);
   function markRead(all = false) {
     const id = all ? 'all' : channel;
+    if (!id) return;
     const upto = all ? undefined : latest();
     if (!all && (!upto || (current && current.unread === 0))) return;
     void api.roomRead(id, upto).then(() => {
       if (channels) channels = channels.map((c) => (all || c.id === id ? { ...c, unread: 0 } : c));
     });
+  }
+  function deskRead(id: string) {
+    if (owner) owner = { ...owner, desk: owner.desk.map((t) => (t.id === id ? { ...t, unread: 0 } : t)) };
   }
 
   onMount(() => {
@@ -126,16 +193,21 @@
     void loadChannels();
     void loadCards();
     void loadPins();
+    void loadOwner();
     window.addEventListener('keydown', keys, true);
     return () => window.removeEventListener('keydown', keys, true);
   });
   $effect(() => {
     void channel;
+    void notices;
     posts = [];
     page = null;
     older = undefined;
     found = null;
-    void loadNewest(true);
+    status = null;
+    if (channel) void loadNewest(true);
+    if (view.kind === 'overview' && !inPlay) void loadItems();
+    if (channel && isItem) void loadStatus(channel, true);
   });
 
   const ASKER_GONE = new Set(['run.ended', 'run.lost', 'session.ended']);
@@ -143,18 +215,33 @@
     void loadNewest(false);
     void loadChannels();
   }, 400);
+  const ownerLater = throttle(() => void loadOwner(), 1500);
+  /** Status cards read each item's proofs: they refresh on facts that move an item, not on every message. */
+  const itemsLater = throttle(() => {
+    if (view.kind === 'overview') void loadItems();
+    if (channel && isItem) void loadStatus(channel, false);
+  }, 4000);
   const cardsLater = throttle(() => void loadCards(), 2000);
   const pinsLater = throttle(() => void loadPins(), 1000);
   $effect(() => {
     const e = live.lastEvent;
     if (!e) return;
-    if (e.type.startsWith('msg.')) msgLater();
-    else if (/^(session|run|presence|claim)\./.test(e.type)) {
+    if (e.type.startsWith('msg.')) {
+      msgLater();
+      ownerLater();
+    } else if (/^(session|run|presence|claim)\./.test(e.type)) {
       cardsLater();
       // An asker that ended no longer waits: the strip and the channels' waiting counts drop it.
       if (ASKER_GONE.has(e.type)) msgLater();
+      if (/^(run|session)\./.test(e.type)) {
+        ownerLater();
+        itemsLater();
+      }
+    } else if (e.type.startsWith('pin.')) pinsLater();
+    else if (/^(decision|work|pr|evidence|release|council|deploy|commit)\./.test(e.type)) {
+      ownerLater();
+      itemsLater();
     }
-    else if (e.type.startsWith('pin.')) pinsLater();
   });
 
   function openThread(id: string | null) {
@@ -162,11 +249,11 @@
   }
 
   function defaults(): { to: string; work?: string } {
-    if (current?.kind === 'item') return { to: 'all', work: channel };
-    if (current?.kind === 'repo') return { to: channel };
+    if (current?.kind === 'item' || isItem) return { to: 'all', work: channel ?? undefined };
+    if (current?.kind === 'repo') return { to: channel! };
     return { to: 'all' };
   }
-  async function send(d: Draft): Promise<string | null> {
+  async function send(d: Draft, files: Uploaded[]): Promise<string | null> {
     const at = defaults();
     if (d.kind === 'pin') {
       await api.addPin({ text: d.text, kind: 'note', work: at.work });
@@ -178,7 +265,8 @@
       await live.resolveDecision(d.decision!, () => api.answer(d.decision!, d.text));
       return `Answered ${d.decision}.`;
     }
-    const sent = await api.roomPost({ to: d.to ?? at.to, text: d.text, work: at.work, kind: d.kind, by: d.by });
+    const refs = files.map((f) => ({ name: f.name, sha256: f.sha256, ext: f.ext }));
+    const sent = await api.roomPost({ to: d.to ?? at.to, text: d.text, work: at.work, kind: d.kind, by: d.by, files: refs });
     await loadNewest(false);
     await toBottom();
     return sent.note ?? (sent.recipients.length ? null : `${sent.id} waits: nobody matching ${sent.to} is here yet.`);
@@ -193,13 +281,22 @@
       return;
     }
     searchTimer = setTimeout(async () => {
-      found = await api.roomSearch(q, current?.kind === 'item' ? channel : undefined).catch(() => null);
+      found = await api.roomSearch(q, isItem && channel ? channel : undefined).catch(() => null);
+      if (found && !channel) navigate(channelPath('all'));
     }, 200);
   }
 
-  /** j/k walk the posts, Enter or r opens the thread, [ and ] change channel, / searches, Esc closes or reads. */
+  /** ⌘K jumps anywhere in the room; j/k walk the posts, Enter or r opens the thread, [ and ] change channel, /
+   *  searches, Esc closes or reads. */
   let lastG = 0;
   function keys(e: KeyboardEvent) {
+    if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey) && !ui.modal && !ui.help) {
+      e.preventDefault();
+      e.stopPropagation();
+      switcher = !switcher;
+      return;
+    }
+    if (switcher) return;
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || ui.modal || ui.help || ui.palette) return;
     const el = e.target as HTMLElement;
     if (el.closest('input, textarea, select, [contenteditable]')) {
@@ -223,17 +320,17 @@
       t?.scrollIntoView({ block: 'nearest' });
     };
     const hop = (d: number) => {
-      const ids = (channels ?? []).map((c) => c.id);
-      const i = ids.indexOf(channel);
-      const next = ids[(i + d + ids.length) % ids.length];
-      if (next) navigate(channelPath(next));
+      const hrefs = places.map((p) => p.href);
+      const i = hrefs.indexOf(route.path);
+      const next = hrefs[(i + d + hrefs.length) % hrefs.length];
+      if (next) navigate(next);
     };
     const act: Record<string, () => void> = {
       j: () => focusAt(at < 0 ? list.length - 1 : at + 1),
       k: () => focusAt(at < 0 ? list.length - 1 : at - 1),
-      Enter: () => at >= 0 && openThread(list[at].dataset.post!),
+      Enter: () => at >= 0 && !!channel && openThread(list[at].dataset.post!),
       r: () => {
-        if (at >= 0) {
+        if (at >= 0 && channel) {
           openThread(list[at].dataset.post!);
           void tick().then(() => threadPane?.focus());
         } else composer?.focus();
@@ -259,85 +356,108 @@
   }
 </script>
 
+{#snippet header()}
+  <header class="ch-head">
+    <button class="btn ghost small sheet-btn" onclick={() => (sheet = 'channels')} aria-label={unreadTotal ? `Channels, ${unreadTotal} unread` : 'Channels'}>
+      <Icon name="list" size={13} /><span>Channels</span>{#if unreadTotal}<span class="dotn" title="{unreadTotal} unread">{unreadTotal}</span>{/if}
+    </button>
+    <h2 title={title}>{title}</h2>
+    {#if current?.stage}<span class="stage">{STAGE_LABEL[current.stage]}</span>{/if}
+    {#if topic}<span class="topic">{topic}</span>{/if}
+    <span class="grow"></span>
+    {#if channel && !isItem}
+      <button class="btn ghost small" onclick={() => (notices = !notices)} aria-pressed={notices} title="loom's own notices (overlaps, escalations) stay quiet unless you ask">
+        {notices ? 'Hide loom notices' : `Show loom notices${page?.notices_hidden ? ` (${page.notices_hidden})` : ''}`}
+      </button>
+    {/if}
+    {#if channel && shownPins.length}
+      <button class="btn ghost small" onclick={() => (pinsOpen = !pinsOpen)} aria-expanded={pinsOpen}>Pinned {shownPins.length}</button>
+    {/if}
+    <button class="btn ghost small jump" onclick={() => (switcher = true)} aria-label="Jump to (⌘K)" title="Jump to (⌘K)"><Icon name="search" size={13} /><span class="kbd">⌘K</span></button>
+    <button class="btn ghost small people-btn" onclick={() => (sheet = 'people')} aria-label="Who is here"><Icon name="team" size={13} /><span>People</span></button>
+  </header>
+{/snippet}
+
 {#snippet stream()}
   <div class="stream-col">
-    <header class="ch-head">
-      <button class="btn ghost small sheet-btn" onclick={() => (sheet = 'channels')} aria-label={unreadTotal ? `Channels, ${unreadTotal} unread` : 'Channels'}>
-        <Icon name="list" size={13} /><span>Channels</span>{#if unreadTotal}<span class="dotn" title="{unreadTotal} unread">{unreadTotal} unread</span>{/if}
-      </button>
-      <h2 title={title}>{title}</h2>
-      {#if current?.stage}<span class="stage">{STAGE_LABEL[current.stage]}</span>{/if}
-      <span class="grow"></span>
-      {#if shownPins.length}
-        <button class="btn ghost small" onclick={() => (pinsOpen = !pinsOpen)} aria-expanded={pinsOpen}>Pinned {shownPins.length}</button>
+    {@render header()}
+    {#if view.kind === 'overview' || view.kind === 'needs'}
+      <div class="stream owner-scroll"><OwnerView data={owner} items={inPlay} error={ownerError} mode={view.kind} onchange={loadOwner} onseen={seen} /></div>
+    {:else if view.kind === 'desk'}
+      <DeskView id={view.id} {members} {items} onread={deskRead} />
+    {:else}
+      {#if isItem && status}<div class="status-wrap"><StatusCard {status} inChannel /></div>{/if}
+      {#if pinsOpen && shownPins.length}
+        <ul class="pins">
+          {#each shownPins as p (p.id)}
+            <li data-pin={p.id}>
+              <span class="pk">{p.kind.replace('_', ' ')}</span><span class="pt">{p.text}</span>
+              <button class="btn ghost icon small" onclick={() => api.removePin(p.id).then(loadPins)} aria-label="Unpin {p.id}"><Icon name="close" size={11} /></button>
+            </li>
+          {/each}
+        </ul>
       {/if}
-      <button class="btn ghost small people-btn" onclick={() => (sheet = 'people')} aria-label="Who is here"><Icon name="team" size={13} /><span>People</span></button>
-    </header>
-    {#if pinsOpen && shownPins.length}
-      <ul class="pins">
-        {#each shownPins as p (p.id)}
-          <li data-pin={p.id}>
-            <span class="pk">{p.kind.replace('_', ' ')}</span><span class="pt">{p.text}</span>
-            <button class="btn ghost icon small" onclick={() => api.removePin(p.id).then(loadPins)} aria-label="Unpin {p.id}"><Icon name="close" size={11} /></button>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-    {#if page?.waiting.length && !found}
-      <ul class="waiting" aria-label="Waiting for a reply" data-waits>
-        {#each allWaits ? page.waiting : page.waiting.slice(0, 3) as w (w.id)}
-          <li>
-            <button onclick={() => openThread(w.id)} data-waiting={w.id} title={w.text}>
-              <span class="wt">waiting {waited(w.at, clock.now)}</span>
-              <strong class="ww">{w.who || sender(w)}</strong>
-              <span class="wx">{w.text}</span>
-            </button>
-          </li>
-        {/each}
-        {#if page.waiting.length > 3}
-          <li class="wmore"><button onclick={() => (allWaits = !allWaits)} aria-expanded={allWaits}>{allWaits ? 'Fewer' : `All waits (${page.waiting.length})`}</button></li>
-        {/if}
-      </ul>
-    {/if}
-    <div class="stream" bind:this={scroller} onscroll={() => {
-      if (scroller && scroller.scrollTop < 60) void loadOlder();
-      if (atBottom()) markRead();
-    }}>
-      {#if found}
-        <div class="found-h">
-          <strong>Search “{found.query}”</strong>
-          <button class="btn ghost small" onclick={() => ((query = ''), (found = null))}>Clear</button>
-        </div>
-        {#each found.pins as p (p.id)}<p class="hit">Pinned: {p.text}</p>{/each}
-        {#each found.artefacts as a (a.id)}<p class="hit"><a href="/api/artefacts/{a.id}/file" target="_blank" rel="noopener">{a.id} {a.name}</a></p>{/each}
-        {#each found.messages as m (m.id)}<Post {m} refs={page?.refs ?? {}} onthread={() => openThread(m.id)} open />{/each}
-        {#if !found.messages.length && !found.pins.length && !found.artefacts.length}<p class="empty">Nothing in the room mentions that.</p>{/if}
-      {:else if !page && !streamError}
-        <div aria-hidden="true">{#each [0, 1, 2, 3] as i (i)}<div class="skel"></div>{/each}</div>
-      {:else}
-        {#if streamError}<p class="err" role="alert">{streamError}</p>{/if}
-        {#if older}<button class="btn ghost small older" onclick={loadOlder} disabled={loadingOlder}>{loadingOlder ? 'Loading…' : 'Older messages'}</button>{/if}
-        {#each posts as p, i (p.id)}
-          {#if p.id === firstNew && i > 0}<div class="new-line" role="separator" aria-label="New since you last read"><span>New</span></div>{/if}
-          <Post
-            m={p}
-            refs={page?.refs ?? {}}
-            head={!continues(posts[i - 1], p) || p.id === firstNew}
-            replies={p.replies}
-            repliers={p.repliers}
-            lastReplyAt={p.last_reply_at}
-            open={p.open}
-            hide={hidden[i]}
-            onthread={() => openThread(p.id)}
-          />
+      {#if page?.waiting.length && !found}
+        <ul class="waiting" aria-label="Waiting for a reply" data-waits>
+          {#each allWaits ? page.waiting : page.waiting.slice(0, 3) as w (w.id)}
+            <li>
+              <button onclick={() => openThread(w.id)} data-waiting={w.id} title={w.text}>
+                <span class="wt">waiting {waited(w.at, clock.now)}</span>
+                <strong class="ww">{w.who || sender(w)}</strong>
+                <span class="wx">{w.text}</span>
+              </button>
+            </li>
+          {/each}
+          {#if page.waiting.length > 3}
+            <li class="wmore"><button onclick={() => (allWaits = !allWaits)} aria-expanded={allWaits}>{allWaits ? 'Fewer' : `All waits (${page.waiting.length})`}</button></li>
+          {/if}
+        </ul>
+      {/if}
+      <div class="stream" bind:this={scroller} onscroll={() => {
+        if (scroller && scroller.scrollTop < 60) void loadOlder();
+        if (atBottom()) markRead();
+      }}>
+        {#if found}
+          <div class="found-h">
+            <strong>Search “{found.query}”</strong>
+            <button class="btn ghost small" onclick={() => ((query = ''), (found = null))}>Clear</button>
+          </div>
+          {#each found.pins as p (p.id)}<p class="hit">Pinned: {p.text}</p>{/each}
+          {#each found.artefacts as a (a.id)}<p class="hit"><a href="/api/artefacts/{a.id}/file" target="_blank" rel="noopener">{a.id} {a.name}</a></p>{/each}
+          {#each found.messages as m (m.id)}<Post {m} refs={page?.refs ?? {}} onthread={() => openThread(m.id)} open />{/each}
+          {#if !found.messages.length && !found.pins.length && !found.artefacts.length}<p class="empty">Nothing in the room mentions that.</p>{/if}
+        {:else if !page && !streamError}
+          <div aria-hidden="true">{#each [0, 1, 2, 3] as i (i)}<div class="skel"></div>{/each}</div>
         {:else}
-          <p class="empty">{channel === 'owner' ? 'Nothing waits for you here. Messages to you land in this channel.' : 'No messages here yet.'}</p>
-        {/each}
-      {/if}
-    </div>
-    <div class="dock">
-      <Composer bind:this={composer} id="room-text" label="Message the room as the owner" placeholder={current?.kind === 'item' ? `Write on ${channel} as the owner` : `Message ${title}`} {members} {items} onsend={send} />
-    </div>
+          {#if streamError}<p class="err" role="alert">{streamError} <button class="btn ghost small" onclick={() => loadNewest(true)}>Try again</button></p>{/if}
+          {#if older}<button class="btn ghost small older" onclick={loadOlder} disabled={loadingOlder}>{loadingOlder ? 'Loading…' : 'Older messages'}</button>{/if}
+          {#each posts as p, i (p.id)}
+            {#if p.id === firstNew && i > 0}<div class="new-line" role="separator" aria-label="New since you last read"><span>New</span></div>{/if}
+            <Post
+              m={p}
+              refs={page?.refs ?? {}}
+              head={!continues(posts[i - 1], p) || p.id === firstNew}
+              replies={p.replies}
+              repliers={p.repliers}
+              lastReplyAt={p.last_reply_at}
+              open={p.open}
+              hide={hidden[i]}
+              onthread={() => openThread(p.id)}
+            />
+          {:else}
+            {#if !streamError}
+              <div class="empty-state">
+                <strong>{isItem ? `Nobody has written on ${channel} yet` : 'No agent talk here yet'}</strong>
+                <p>{isItem ? 'Write here and every session on the item reads it as your words.' : 'Sessions and their subagents talk here; your own lines are on your desk.'}</p>
+              </div>
+            {/if}
+          {/each}
+        {/if}
+      </div>
+      <div class="dock">
+        <Composer bind:this={composer} id="room-text" label="Message the room as the owner" placeholder={isItem ? `Write on ${channel} as the owner` : `Message ${title}`} {members} {items} target={isItem ? `every session on ${channel}` : undefined} onsend={send} />
+      </div>
+    {/if}
   </div>
 {/snippet}
 
@@ -350,8 +470,8 @@
   </PageHeader>
   <div class="panes" class:threaded={!!threadId}>
     <aside class="left" class:sheet-on={sheet === 'channels'} aria-label="Channels pane">
-      <div class="sheet-head"><strong>Channels</strong><button class="btn ghost icon small" onclick={() => (sheet = null)} aria-label="Close"><Icon name="close" size={13} /></button></div>
-      <Channels {channels} current={channel} onpick={() => (sheet = null)} />
+      <div class="sheet-head"><strong>Room</strong><button class="btn ghost icon small" onclick={() => (sheet = null)} aria-label="Close"><Icon name="close" size={13} /></button></div>
+      <Channels {channels} desk={owner?.desk ?? null} needs={needsCount} {view} {active} onpick={() => (sheet = null)} />
     </aside>
     {@render stream()}
     {#if threadId}
@@ -367,6 +487,7 @@
     {#if sheet}<button class="scrim" aria-label="Close" onclick={() => (sheet = null)}></button>{/if}
   </div>
 </main>
+{#if switcher}<Switcher {places} onclose={() => (switcher = false)} />{/if}
 
 <style>
   .room {
@@ -437,6 +558,40 @@
     flex: none;
     color: var(--text-3);
     font-size: var(--text-xs);
+  }
+  .topic {
+    min-width: 0;
+    color: var(--text-3);
+    font-size: var(--text-xs);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kbd {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--text-3);
+  }
+  .owner-scroll {
+    padding: 0;
+  }
+  .status-wrap {
+    padding: var(--s2) var(--s4);
+    border-bottom: 1px solid var(--line);
+  }
+  .empty-state {
+    display: grid;
+    gap: 4px;
+    margin: var(--s6) auto;
+    max-width: 46ch;
+    padding: 0 var(--s4);
+    text-align: center;
+    color: var(--text-2);
+    font-size: var(--text-sm);
+  }
+  .empty-state p {
+    margin: 0;
+    color: var(--text-3);
   }
   .grow {
     flex: 1;
@@ -659,9 +814,14 @@
       visibility: visible;
     }
     .ch-head,
-    .dock {
+    .dock,
+    .status-wrap {
       padding-left: var(--s3);
       padding-right: var(--s3);
+    }
+    .topic,
+    .jump .kbd {
+      display: none;
     }
     .search input {
       width: 34vw;

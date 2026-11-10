@@ -166,6 +166,14 @@ pub fn page(r: &dyn Reader, ctx: &Ctx, f: &FeedFilter) -> Result<Feed> {
     Ok(Feed { at: ctx.now, seq: r.last_seq()?, rows, next, filters: filters(r, ctx)? })
 }
 
+/// The lines of one query without the page's filters and cursor: a status card's "what changed" (CER-316).
+pub fn lines(r: &dyn Reader, ctx: &Ctx, f: &FeedFilter) -> Result<Vec<FeedLine>> {
+    let q = query(ctx, f)?;
+    let rows = r.feed(&q)?;
+    let mut names = Names { r, ctx, who: BTreeMap::new(), works: BTreeMap::new() };
+    rows.iter().map(|row| names.line(row)).collect()
+}
+
 struct Names<'a, 'c> {
     r: &'a dyn Reader,
     ctx: &'a Ctx<'c>,
