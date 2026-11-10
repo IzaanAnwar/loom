@@ -75,7 +75,7 @@
     view.kind === 'desk' ? (view.id === 'all' ? 'Your words to every session' : 'Private: you and this session') : view.kind === 'channel' && !isItem ? 'Agents talking to each other' : '',
   );
   const members = $derived((cards ?? []).map((c) => c.handle));
-  const active = $derived(new Set((cards ?? []).filter((c) => c.status !== 'quiet' && c.status !== 'resting').map((c) => c.session_id)));
+  const active = $derived(new Map((cards ?? []).map((c) => [c.session_id, c.status])));
   const items = $derived((channels ?? []).filter((c) => c.kind === 'item').map((c) => ({ id: c.id, title: c.label })));
   const needsCount = $derived(owner ? owner.now.needs.count : null);
   const unreadTotal = $derived(

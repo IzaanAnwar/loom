@@ -210,6 +210,8 @@
   .desk,
   .settled {
     display: grid;
+    /* A long unbroken last line must not size the list past its card. */
+    grid-template-columns: minmax(0, 1fr);
     gap: 1px;
     margin: 0;
     padding: 0;

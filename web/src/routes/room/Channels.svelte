@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Channel, DeskThread } from '../../lib/types';
+  import type { Channel, DeskThread, SessionCard } from '../../lib/types';
   import { link } from '../../lib/router.svelte';
   import { STAGE_LABEL } from '../../lib/stages';
   import Icon from '../../lib/icons/Icon.svelte';
@@ -20,8 +20,8 @@
     desk: DeskThread[] | null;
     needs: number | null;
     view: View;
-    /** Sessions the session cards call active (working, waiting or idle): their dot is green. */
-    active: Set<string>;
+    /** Each session's status from its card, so a desk dot reads as the presence pane does. */
+    active: Map<string, SessionCard['status']>;
     onpick?: () => void;
   } = $props();
 
@@ -90,12 +90,12 @@
             onclick={pick}
             data-channel={t.id}
             aria-current={on(t.id) ? 'page' : undefined}
-            title="{t.label}{active.has(t.desk) ? '' : t.live ? ' · quiet' : ' · not running'}{t.last ? `: ${t.last}` : ''}"
+            title="{t.label} · {t.live ? (active.get(t.desk) ?? 'quiet') : 'not running'}{t.last ? `: ${t.last}` : ''}"
           >
             {#if t.desk === 'all'}
               <span class="glyph" aria-hidden="true"><Icon name="team" size={14} /></span>
             {:else}
-              <span class="chip" style:--h={hue(t.label)} aria-hidden="true">{initials(t.label)}<span class="dot" class:live={active.has(t.desk)}></span></span>
+              <span class="chip" style:--h={hue(t.label)} aria-hidden="true">{initials(t.label)}<span class="dot {active.get(t.desk) ?? 'quiet'}"></span></span>
             {/if}
             <span class="label">{t.label}</span>
             {@render badge(t.unread, t.open)}
@@ -262,10 +262,20 @@
     height: 7px;
     border: 1.5px solid var(--surface-side);
     border-radius: 50%;
-    background: var(--g4);
+    background: var(--surface-side);
+    box-shadow: inset 0 0 0 1.5px var(--g5);
   }
-  .dot.live {
+  .dot.working {
     background: var(--green);
+    box-shadow: none;
+  }
+  .dot.waiting {
+    background: var(--amber);
+    box-shadow: none;
+  }
+  .dot.idle {
+    background: var(--g6);
+    box-shadow: none;
   }
   .id {
     flex: none;
