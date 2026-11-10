@@ -44,6 +44,10 @@ pub struct Card {
 
 /// A shell command, or a loom event kind, as a person says it.
 pub fn plain(action: &str) -> String {
+    // Only the command line itself: a heredoc's body and a quoted string are text, not steps (CER-316 review: a
+    // commit message's "; the room" read as "ran the").
+    let line = without_quotes(action.lines().next().unwrap_or(action));
+    let action = line.as_str();
     // A compound command reads as its last real step: `cd x && cargo test` is running the tests.
     let steps: Vec<&str> =
         action.split("&&").flat_map(|p| p.split(';')).flat_map(|p| p.split('|')).map(str::trim).collect();
@@ -130,6 +134,21 @@ pub fn plain(action: &str) -> String {
             None => "running a command".into(),
         },
     }
+}
+
+/// `s` with what its single and double quotes enclose taken out (an unclosed quote runs to the end).
+fn without_quotes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut quote: Option<char> = None;
+    for c in s.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 /// The past tense of `plain`, for a session that isn't working now.
@@ -683,6 +702,16 @@ mod tests {
         assert_eq!(plain("cd /r && git status | head"), "reading git history");
         assert_eq!(past("running the Rust tests"), "ran the Rust tests");
         assert_eq!(past("editing cards.rs"), "edited cards.rs");
+    }
+
+    // CER-316 review nit: a heredoc body or a quoted string is not a command ("ran the for CER-316").
+    #[test]
+    fn words_inside_a_heredoc_or_quotes_are_not_the_command() {
+        let commit = "cd /w && git commit -q -F - <<'EOF'\nloom: the owner; the room | the board\nEOF";
+        assert_eq!(plain(commit), "committing");
+        assert_eq!(plain(r#"echo "a; the thing | more" && cargo test"#), "running the Rust tests");
+        assert_eq!(plain("git commit -m 'fix: the room; the desk'"), "committing");
+        assert_eq!(describe(commit, None, Some("CER-316")), "committing for CER-316");
     }
 
     #[test]
