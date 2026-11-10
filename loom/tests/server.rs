@@ -1023,7 +1023,7 @@ fn a_task_s_done_is_checked_by_its_asker_and_a_failed_check_reaches_the_owners_d
     assert!(!ok && text.contains("follows the owner's answer"), "{text}");
     cli(&dir, T0, &["decide", "answer", &did, "Done"]);
     let (ok, _, text) = agent(&dir, "task-s2", &["decide", "check", &did, "--pass", "not mine"]);
-    assert!(!ok && text.contains("only its asker"), "{text}");
+    assert!(!ok && text.contains("session that asked it"), "{text}");
     let (ok, d, text) = agent(&dir, "task-s1", &["decide", "check", &did, "--fail", "dig returns nothing yet"]);
     assert!(ok, "{text}");
     assert_eq!(d["state"], "answered", "a failed check keeps it answered");

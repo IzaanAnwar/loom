@@ -724,18 +724,25 @@ pub fn done(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
 }
 
 /// The asking session's check of a task the owner marked done (CER-316): a pass closes it; a failure stays
-/// answered and reaches the owner's desk with what the check saw, so the owner never takes Done for done.
+/// answered and reaches the owner's desk with what the check saw, so the owner never takes Done for done. Only the
+/// session that asked the task checks it (review S3: never a session that joined it, never a question or a gate).
 pub fn check(tx: &mut dyn Tx, ctx: &Ctx, id: &str, passed: bool, note: &str) -> Result<Decision> {
     let d = need_decision(tx, id)?;
     let note = note.trim();
     if note.is_empty() {
         return Err(Error::usage("say what the check saw"));
     }
+    if d.kind != DecisionKind::Task {
+        return Err(Error::refused(format!("{id} is a {}: only a task is checked", d.kind.as_str())));
+    }
+    if d.gate_for.is_some() {
+        return Err(Error::refused(format!("{id} is a gate: only the owner closes it")));
+    }
+    if ctx.session_id.is_none() || d.asked_by_session != ctx.session_id {
+        return Err(Error::refused(format!("{id} is checked only by the session that asked it")));
+    }
     if d.state != DecisionState::Answered {
         return Err(Error::usage(format!("{id} is {}: a check follows the owner's answer", d.state.as_str())));
-    }
-    if ctx.actor.kind == ActorKind::Agent && !super::cockpit::asked_or_joined(&*tx, &d, ctx.session_id.as_deref())? {
-        return Err(Error::refused(format!("{id} is another session's task: only its asker checks it")));
     }
     if let Some(what) = crate::domain::mask::credential_in(note) {
         return Err(Error::refused(format!("the note looks like it carries a credential ({what})")));
@@ -745,7 +752,7 @@ pub fn check(tx: &mut dyn Tx, ctx: &Ctx, id: &str, passed: bool, note: &str) -> 
     emit(tx, ctx, ev.data(json!({"passed": passed, "note": note, "handle": handle})))?;
     if passed {
         emit(tx, ctx, ctx.event(ty::DECISION_DONE).decision(&d.id).work(d.work_id.as_deref()))?;
-    } else if ctx.session_id.is_some() && ctx.actor.kind == ActorKind::Agent {
+    } else {
         let text = format!("{id}: my check after your Done failed: {note}");
         super::desk::say(tx, ctx, &text, d.work_id.as_deref(), Vec::new())?;
     }
