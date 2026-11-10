@@ -563,3 +563,31 @@ fn board_searches_are_logged_for_insights_and_rephrasing_counts() {
     assert_eq!(db.log_stats("2026-01-01T00:00:00.000Z").unwrap().searches, 2, "older than 30 days are dropped");
     assert_eq!(db.clear_log().unwrap(), 2);
 }
+
+// CER-316 review r3 S7: an agent's `loom search` never carries room messages (a desk thread is private, and the
+// index can't tell whose it is); they are `loom room search`'s, which judges each one. The owner's search has them.
+#[test]
+fn an_agent_search_never_returns_room_messages() {
+    let mut fx = fixture("search-desk");
+    fx.env.start_session("s1");
+    fx.env.as_(&common::session("s1"), |tx, ctx| ops::desk::say(tx, ctx, "the narwhal plan is private", None, vec![]));
+    fx.env.as_(&human(), |tx, ctx| ops::msg::send(tx, ctx, "all", "narwhal notes for everyone"));
+    let _ix = index(&fx, fx.env.now());
+    let owner = ask(&fx, "narwhal");
+    assert_eq!(owner.results.len(), 2, "{:?}", ids(&owner));
+    let req = Request {
+        q: "narwhal".into(),
+        limit: 20,
+        now: Some(fx.env.now()),
+        agent: true,
+        session: Some("s2".into()),
+        ..Default::default()
+    };
+    let agent = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+    assert!(agent.results.is_empty(), "{:?}", ids(&agent));
+    for key in ids(&owner) {
+        let id = key.trim_start_matches("msg:").to_string();
+        let jump = engine::search(&reader(&fx), &fx.env.cfg, &Request { q: id.clone(), ..req.clone() }).unwrap();
+        assert!(jump.results.is_empty(), "an exact {id} doesn't open it either: {:?}", ids(&jump));
+    }
+}

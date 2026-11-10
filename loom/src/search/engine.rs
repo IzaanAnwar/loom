@@ -255,6 +255,9 @@ fn scope(p: &Parsed, req: &Request) -> Scope {
         since,
         skip_session: req.session.clone().filter(|_| req.agent),
         skip_kinds_for_session: vec!["prompt".into(), "answer".into()],
+        // The index can't tell whose desk a message is on, so an agent gets room messages from `loom room search`,
+        // which judges each one, never from here (CER-316 review r3 S7).
+        skip_kinds: if req.agent { vec![Kind::Message.as_str().into()] } else { Vec::new() },
     }
 }
 
@@ -295,7 +298,8 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     let mut semantic = req.semantic.unwrap_or(if req.embed.is_some() { Semantic::On } else { Semantic::NoServe });
 
     if let Some(id) = &parsed.jump {
-        if let Some((key, title, kind)) = jump_target(db, id, cfg)? {
+        let target = jump_target(db, id, cfg)?.filter(|(_, _, kind)| !(req.agent && *kind == Kind::Message));
+        if let Some((key, title, kind)) = target {
             let doc = db.doc_by_key(&key)?;
             jump_row = Some(match doc {
                 Some(d) => {

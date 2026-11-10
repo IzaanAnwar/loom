@@ -355,6 +355,18 @@ pub fn classify(r: &dyn Reader, cfg: &Config, e: &Event, memo: &mut Memo) -> Res
     Ok(out)
 }
 
+/// Whether the caller may read a message on desk thread `desk` (`None`: not private). The owner reads every thread,
+/// a session its own and Everyone, and nobody one whose ancestry is unresolved (review r3 S7).
+pub fn visible(ctx: &Ctx, desk: Option<&str>) -> bool {
+    match desk {
+        None => true,
+        Some(UNRESOLVED) => false,
+        Some(_) if ctx.actor.kind != ActorKind::Agent => true,
+        Some(EVERYONE) => true,
+        Some(d) => ctx.session_id.as_deref() == Some(d),
+    }
+}
+
 /// The newest `msg.sent` seq, for a read cursor that marks everything.
 pub fn newest_seq(r: &dyn Reader) -> Result<i64> {
     Ok(r.events(&EventQuery {

@@ -174,11 +174,11 @@ fn search_finds_messages_pins_and_artefacts_and_pins_refuse_secrets() {
     let on = env.as_(&session("s1"), |tx, ctx| {
         ops::pin::add(tx, ctx, ops::pin::PinKind::Credentials, "QA DB login: 1Password vault Eng, item qa-db", Some(&w))
     });
-    let found = read(&mut env, |r, _| room::search(r, "qa", None, 50));
+    let found = read(&mut env, |r, ctx| room::search(r, ctx, "qa", None, 50));
     assert_eq!(found.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec![sent.id.as_str()]);
     assert_eq!(found.pins.len(), 2);
-    assert_eq!(read(&mut env, |r, _| room::search(r, "green", Some(&w), 50)).messages.len(), 1);
-    assert!(read(&mut env, |r, _| room::search(r, "unrelated", Some(&w), 50)).messages.is_empty());
+    assert_eq!(read(&mut env, |r, ctx| room::search(r, ctx, "green", Some(&w), 50)).messages.len(), 1);
+    assert!(read(&mut env, |r, ctx| room::search(r, ctx, "unrelated", Some(&w), 50)).messages.is_empty());
 
     let item = read(&mut env, |r, _| ops::pin::list(r, Some(&w), false));
     assert_eq!(item.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec![on.id.as_str()]);
@@ -594,4 +594,46 @@ fn a_desk_page_past_the_scan_cap_hands_back_a_cursor() {
         }
     }
     assert_eq!(found, ["the old desk word"], "reached through the continuation cursor");
+}
+
+fn read_as<T>(env: &mut Env, who: &Caller, f: impl FnOnce(&dyn Reader, &ops::Ctx) -> loom::error::Result<T>) -> T {
+    let (now, cfg) = (env.now(), env.cfg.clone());
+    env.db.read(|r| f(r, &who.resolve(r, &cfg, now, Source::Cli)?)).unwrap()
+}
+
+// CER-316 review r3 S7: search shows what its reader may read, judged before the limit: a session finds another
+// session's desk words nowhere, the owner finds them, and an unresolved message never shows.
+#[test]
+fn search_keeps_a_desk_thread_to_its_session_and_the_owner() {
+    use loom::domain::ops::desk;
+    let mut env = two_sessions("room-search-desk");
+    for i in 0..3 {
+        say(
+            &mut env,
+            &session("s2"),
+            Post { to: Some("all".into()), text: format!("zebra public {i}"), ..Default::default() },
+        );
+    }
+    env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "zebra private plan", None, vec![]));
+    say(&mut env, &human(), Post { to: Some("s1".into()), text: "zebra owner to s1".into(), ..Default::default() });
+    legacy(&mut env, "s2", Some("M-999999".into()), "zebra orphan reply");
+    let texts = |f: room::Found| f.messages.into_iter().map(|m| m.text).collect::<Vec<_>>();
+
+    let other = read_as(&mut env, &session("s2"), |r, ctx| room::search(r, ctx, "zebra", None, 3));
+    assert_eq!(
+        texts(other),
+        ["zebra public 2", "zebra public 1", "zebra public 0"],
+        "the limit counts what it may read"
+    );
+    let own = read_as(&mut env, &session("s1"), |r, ctx| room::search(r, ctx, "zebra", None, 10));
+    let own = texts(own);
+    assert!(
+        own.contains(&"zebra private plan".to_string()) && own.contains(&"zebra owner to s1".to_string()),
+        "{own:?}"
+    );
+    let owner = texts(read(&mut env, |r, ctx| room::search(r, ctx, "zebra", None, 10)));
+    assert!(owner.contains(&"zebra private plan".to_string()), "{owner:?}");
+    for found in [&own, &owner] {
+        assert!(!found.iter().any(|t| t.contains("orphan")), "an unresolved message never shows: {found:?}");
+    }
 }

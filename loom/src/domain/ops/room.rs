@@ -746,7 +746,12 @@ pub struct Found {
 pub const SEARCH_LIMIT: usize = 100;
 
 /// Messages whose text holds `q` (any case), newest first; with `work`, only that item's thread.
-pub fn search(r: &dyn Reader, q: &str, work: Option<&str>, limit: usize) -> Result<Found> {
+/// Messages matching `q` that the caller may read (`desk::visible`), newest first: visibility is judged before the
+/// limit, over at most `SEARCH_SCAN` matches.
+const SEARCH_SCAN: usize = 2000;
+const SEARCH_BATCH: usize = 200;
+
+pub fn search(r: &dyn Reader, ctx: &Ctx, q: &str, work: Option<&str>, limit: usize) -> Result<Found> {
     let q = q.trim();
     if q.chars().count() < 2 {
         return Err(Error::usage("search for at least 2 characters"));
@@ -755,18 +760,34 @@ pub fn search(r: &dyn Reader, q: &str, work: Option<&str>, limit: usize) -> Resu
         Some(w) => Some(super::need_work(r, w)?.id),
         None => None,
     };
-    let messages = r
-        .events(&EventQuery {
+    let mut messages = Vec::new();
+    let mut memo = super::desk::Memo::default();
+    let (mut cursor, mut scanned) = (None, 0);
+    'scan: while messages.len() < limit && scanned < SEARCH_SCAN {
+        let batch = r.events(&EventQuery {
             kinds: vec![ty::MSG_SENT.into()],
             work_id: work.clone(),
             text: Some(q.to_string()),
+            before_seq: cursor,
             newest_first: true,
-            limit: Some(limit),
+            limit: Some(SEARCH_BATCH),
             ..Default::default()
-        })?
-        .iter()
-        .map(msg::outgoing)
-        .collect();
+        })?;
+        scanned += batch.len();
+        let dry = batch.len() < SEARCH_BATCH;
+        for e in &batch {
+            cursor = Some(e.seq);
+            if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, e, &mut memo)?.as_deref()) {
+                messages.push(msg::outgoing(e));
+                if messages.len() == limit {
+                    break 'scan;
+                }
+            }
+        }
+        if dry {
+            break;
+        }
+    }
     let has = |s: &str| s.to_lowercase().contains(&q.to_lowercase());
     let pins = pin::list(r, None, true)?
         .into_iter()

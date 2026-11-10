@@ -524,7 +524,8 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&list, lines.join("\n"))
         }
         RoomCmd::Search { text, work, limit } => {
-            let found = app.read(|r, _| room::search(r, &text, work.as_deref(), limit.min(room::SEARCH_LIMIT)))?;
+            let found =
+                app.read(|r, ctx| room::search(r, ctx, &text, work.as_deref(), limit.min(room::SEARCH_LIMIT)))?;
             let mut lines: Vec<String> = found.pins.iter().map(pin_line).collect();
             lines.extend(found.artefacts.iter().map(artefact_line));
             lines.extend(found.messages.iter().map(message_line));

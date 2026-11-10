@@ -1182,7 +1182,9 @@ pub struct RoomSearch {
 }
 
 pub async fn room_search(State(s): State<Shared>, Query(q): Query<RoomSearch>) -> ApiResult<Json<ops::room::Found>> {
-    Ok(Json(s.db.read(move |r, _| ops::room::search(r, &q.q, q.work.as_deref(), ops::room::SEARCH_LIMIT)).await?))
+    Ok(Json(
+        s.db.read(move |r, ctx| ops::room::search(r, ctx, &q.q, q.work.as_deref(), ops::room::SEARCH_LIMIT)).await?,
+    ))
 }
 
 #[derive(Deserialize)]
