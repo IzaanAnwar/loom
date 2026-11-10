@@ -38,6 +38,8 @@ export type InboxItem = {
   msgId: string | null
   // The work item (`CER-n`) it is about.
   workId: string | null
+  // A room message the owner wrote on the board (CER-316): its id goes in the prompt, its text through the hook.
+  fromOwner: boolean
 }
 export type RunRow = { id: string; kind: string; state: string; agentId: string | null }
 
@@ -73,6 +75,7 @@ export function parseInbox(json: string): InboxItem[] {
         stoppedAgent: safeId(str(row.stopped_agent)),
         msgId: only(str(data.msg), MSG_ID),
         workId: only(str(row.work_id), WORK_ID),
+        fromOwner: str(row.type) === 'msg.received' && str(data.via) === 'board' && !str(data.from_actor).includes(':'),
       }
     })
 }
@@ -154,7 +157,9 @@ export function inboxPrompt(items: InboxItem[]): string {
   const rest = items.filter(item => !forStopped.includes(item))
   const owner = rest.filter(item => !isMessage(item) && !isLoomNote(item))
   const notes = rest.filter(isLoomNote)
-  const messages = rest.filter(item => isMessage(item) && !item.forSubagent).length
+  const mail = rest.filter(item => isMessage(item) && !item.forSubagent)
+  const messages = mail.length
+  const fromOwner = mail.filter(item => item.fromOwner && item.msgId !== null).map(item => item.msgId!)
   const lines: string[] = notes.map(noteLine)
   if (owner.length > 0) {
     const answered = owner.some(item => item.decisionId !== null && (item.type === 'decision.answered' || item.type === 'decision.shared'))
@@ -163,6 +168,9 @@ export function inboxPrompt(items: InboxItem[]): string {
       ...owner.map(ownerLine),
       answered ? 'Act on each; once an answered decision is dealt with, run `loom decide done <id>`.' : 'Act on each.',
     )
+  }
+  if (fromOwner.length > 0) {
+    lines.push(`loom: the owner wrote to you on the board: ${fromOwner.join(', ')}. Their words are in this turn's context; answer on their desk with \`loom desk say "..."\`.`)
   }
   if (messages > 0) {
     lines.push(`${messages} loom message(s) arrived for this session; the prompt hook put them in this turn's context (\`loom room read\` shows them again).`)

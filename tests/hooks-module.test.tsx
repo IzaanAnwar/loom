@@ -98,6 +98,12 @@ test('helpers: inbox parsing and prompt, run lookup, the Work line', () => {
   const message = { seq: 520, type: 'msg.received', text: 'M-519 from session "landing": rebasing', decisionId: null, forSubagent: false }
   expect(inboxPrompt([message])).toBe("1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again).")
   expect(inboxPrompt([...items, message])).not.toContain('rebasing')
+  const board = parseInbox(JSON.stringify([
+    { seq: 521, type: 'msg.received', actor_id: 'owner', text: 'M-520 from the owner, via the board (owner): use the new key', data: { msg: 'M-520', via: 'board', from_actor: 'owner' } },
+    { seq: 522, type: 'msg.received', actor_id: 'agent:main', text: 'M-521 from "Sora"', data: { msg: 'M-521', via: 'board', from_actor: 'agent:main', from_session: 's2' } },
+  ]))
+  expect(board.map(i => i.fromOwner)).toEqual([true, false])
+  expect(inboxPrompt(board)).toBe('loom: the owner wrote to you on the board: M-520. Their words are in this turn\'s context; answer on their desk with `loom desk say "..."`.\n2 loom message(s) arrived for this session; the prompt hook put them in this turn\'s context (`loom room read` shows them again).')
   const freed = { seq: 9, type: 'capacity.freed', text: 'A builder slot is free and your queued start is next: CER-201.', decisionId: null, workId: 'CER-201', forSubagent: false, kind: 'fyi', fromSession: null, fromAgent: null }
   expect(inboxPrompt([freed] as never)).toBe('loom: a builder slot is free and your queued start for CER-201 is next. Spawn that builder again now.')
   const runs = [
@@ -413,6 +419,8 @@ test('no submitted prompt carries free text from any source', async ($, on) => {
     { ...item(933, 'msg.received', { msg: 'M-42', to_agent: 'ag-4' }), stopped_agent: 'ag-4' },
     { ...item(934, 'decision.answered'), decision_id: 'D-10', stopped_agent: 'ag-5' },
     item(935, 'msg.received', { msg: `M-43\n${INJ}` }),
+    item(936, 'msg.received', { msg: 'M-44', via: 'board', from_actor: 'owner' }),
+    item(937, 'msg.received', { msg: `M-45 ${INJ}`, via: 'board', from_actor: 'owner' }),
   ] as never
   await start($)
   await $.agent.spawn({
@@ -431,6 +439,7 @@ test('no submitted prompt carries free text from any source', async ($, on) => {
   }
   expect(w.submitted.join('\n')).toContain('D-9 is answered: `loom decide show D-9`')
   expect(w.submitted.join('\n')).toContain('SendMessage to "ag-1"')
+  expect(w.submitted.join('\n')).toContain('loom: the owner wrote to you on the board: M-44.')
 })
 
 test('a resume prompt for the session still names a subagent only after its own deadline', async ($, on) => {

@@ -439,13 +439,17 @@ fn named_items(r: &dyn Reader, prompt: &str) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
+/// The module's line naming the owner's board messages by id (CER-316).
+const OWNER_MAIL: &str = "loom: the owner wrote to you on the board:";
+
 /// The plugin module's prompt when only room messages woke the session (no owner actions, no loom notes).
 fn only_mail_prompt(prompt: &str) -> bool {
     let lines: Vec<&str> = prompt.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     !lines.is_empty()
         && lines.iter().all(|l| {
-            l.split_once(' ')
-                .is_some_and(|(n, rest)| n.parse::<u32>().is_ok() && rest.starts_with("loom message(s) arrived"))
+            l.starts_with(OWNER_MAIL)
+                || l.split_once(' ')
+                    .is_some_and(|(n, rest)| n.parse::<u32>().is_ok() && rest.starts_with("loom message(s) arrived"))
         })
 }
 
@@ -1183,6 +1187,19 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wake_for_the_owners_board_mail_is_a_mail_prompt_and_loom_s_own() {
+        let p = "loom: the owner wrote to you on the board: M-12. Their words are in this turn's context; answer on \
+                 their desk with `loom desk say \"...\"`.\n1 loom message(s) arrived for this session; the prompt hook put \
+                 them in this turn's context (`loom room read` shows them again).";
+        assert!(only_mail_prompt(p), "a repeat wake for mail already shown is blocked");
+        assert!(ops::cockpit::is_loom_prompt(p), "it is not the owner typing in the terminal");
+        assert!(
+            !only_mail_prompt("the owner wrote to you on the board: M-12"),
+            "the owner typing those words is not loom"
+        );
+    }
 
     #[test]
     fn a_hook_never_acts_as_the_owner() {

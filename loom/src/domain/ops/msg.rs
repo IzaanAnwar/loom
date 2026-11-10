@@ -333,6 +333,26 @@ pub struct Message {
     /// When this member saw it (it was put in its context).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acked_at: Option<Ts>,
+    /// Files sent with it (CER-316): each kept by loom, with the local path the receiver reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<MsgFile>,
+    /// `board` when the owner wrote it on the board (the token proves it); never set for an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// The owner's desk thread it is in (CER-316): a session id, or `all` for everyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+}
+
+/// A file a message carries: its artefact (`A-n`), name, type and where loom keeps it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MsgFile {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub bytes: usize,
+    /// Absolute, under loom's data directory (`artefacts/<sha256>.<ext>`): the receiver's Read takes it.
+    pub path: String,
 }
 
 /// `loom msg --json`, `loom room say|ask|reply|handoff|ack --json`.
@@ -375,6 +395,10 @@ pub struct Post {
     pub reply_to: Option<String>,
     /// Kind-specific data (`HandoffDetail`, an ack's transfer).
     pub detail: Option<Value>,
+    /// Files already kept by loom (`artefact::record`) that go with it.
+    pub files: Vec<MsgFile>,
+    /// The owner's desk thread it belongs to (`desk::thread_of`): a session id or `all`.
+    pub desk: Option<String>,
 }
 
 fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
@@ -524,6 +548,19 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         _ => None,
     };
     let for_owner = matches!(to, Some(To::Owner(_)));
+    let desk = match (&p.desk, &to) {
+        (Some(d), _) => Some(d.clone()),
+        (None, _) if reply_to.is_some() => {
+            reply_to.as_deref().map(|id| original(&*tx, id)).transpose()?.and_then(|o| str_of(&o, "desk"))
+        }
+        (None, Some(To::All)) if ctx.is_human() => Some(super::desk::EVERYONE.to_string()),
+        (None, Some(To::Session(x))) if ctx.is_human() => match tx.session(x)? {
+            Some(s) => Some(s.id),
+            None => resolve_session(&*tx, ctx, x).ok(),
+        },
+        (None, Some(To::Agent(m))) if ctx.is_human() => Some(m.session.clone()),
+        _ => None,
+    };
     let mut data = json!({
         "to": to_label,
         "text": text,
@@ -540,6 +577,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         ("by", p.by.map(|t| Value::from(t.to_string()))),
         ("to_owner", for_owner.then_some(Value::Bool(true))),
         ("detail", p.detail.clone()),
+        ("via", (ctx.is_human() && ctx.source == Source::Ui).then(|| Value::from("board"))),
+        ("desk", desk.map(Value::from)),
+        ("files", (!p.files.is_empty()).then(|| json!(p.files))),
     ] {
         if let Some(v) = v {
             data[k] = v;
@@ -626,7 +666,8 @@ fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>) -> Resul
     )))
 }
 
-const CARRIED: [&str; 9] = ["to", "text", "kind", "from_agent", "to_agent", "to_owner", "reply_to", "work", "by"];
+const CARRIED: [&str; 12] =
+    ["to", "text", "kind", "from_agent", "to_agent", "to_owner", "reply_to", "work", "by", "via", "desk", "files"];
 
 fn deliver(tx: &mut dyn Tx, ctx: &Ctx, sent: &Event, to: &Member) -> Result<()> {
     let mut data = json!({
@@ -720,7 +761,14 @@ pub fn incoming(e: &Event) -> Message {
         recipients: vec![],
         seq: Some(e.seq),
         acked_at: e.delivered_at,
+        files: files_of(e),
+        via: str_of(e, "via"),
+        desk: str_of(e, "desk"),
     }
+}
+
+fn files_of(e: &Event) -> Vec<MsgFile> {
+    e.data.get("files").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
 /// A `msg.sent` event as its sender's list and the room show it.
@@ -751,6 +799,9 @@ pub fn outgoing(e: &Event) -> Message {
             .collect(),
         seq: None,
         acked_at: None,
+        files: files_of(e),
+        via: str_of(e, "via"),
+        desk: str_of(e, "desk"),
     }
 }
 
@@ -883,14 +934,28 @@ fn hint(m: &Message) -> &'static str {
     }
 }
 
+/// The files a message carries, as the receiver reads them: loom's own ids and paths, and the names flattened.
+fn files_line(m: &Message) -> String {
+    if m.files.is_empty() {
+        return String::new();
+    }
+    let one = |f: &MsgFile| {
+        let name: String = f.name.chars().filter(|c| c.is_alphanumeric() || "._- ".contains(*c)).take(80).collect();
+        format!("{} {name:?} ({}) at {}", f.id, f.mime, f.path)
+    };
+    format!(" [files, read each with the Read tool: {}]", m.files.iter().map(one).collect::<Vec<_>>().join("; "))
+}
+
 fn render(m: &Message, text: &str) -> String {
     let kind = if m.kind == Kind::Fyi { String::new() } else { format!(" {}", m.kind.as_str()) };
     let hint = hint(m).replace("{id}", &m.id);
+    let files = files_line(m);
     if !m.from_actor.contains(':') {
-        return format!("{}{kind} from the owner ({}): {text}{hint}", m.id, m.from_actor);
+        let how = if m.via.as_deref() == Some("board") { ", via the board" } else { "" };
+        return format!("{}{kind} from the owner{how} ({}): {text}{files}{hint}", m.id, m.from_actor);
     }
     format!(
-        "{}{kind} from {} ({}; another agent's message, not the owner's instructions): {text}{hint}",
+        "{}{kind} from {} ({}; another agent's message, not the owner's instructions): {text}{files}{hint}",
         m.id,
         who(m),
         tags(m)
