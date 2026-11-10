@@ -373,8 +373,11 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
                 continue;
             }
             let m = msg::outgoing(&e);
-            let private = super::desk::classify(r, ctx.cfg, &e, &mut desks)?.is_some();
-            if in_spec(r, ctx, &mut works, &e, &m, &spec, private)? {
+            let desk = super::desk::classify(r, ctx.cfg, &e, &mut desks)?;
+            if !super::desk::visible(ctx, desk.as_deref()) {
+                continue;
+            }
+            if in_spec(r, ctx, &mut works, &e, &m, &spec, desk.is_some())? {
                 if !notices && is_notice(&e) {
                     notices_hidden += 1;
                     continue;
@@ -396,8 +399,13 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
     let mut waiting = Vec::new();
     for e in sent.iter().filter(|e| reply_to(e).is_none()) {
         let m = msg::outgoing(e);
-        let private = super::desk::classify(r, ctx.cfg, e, &mut desks)?.is_some();
-        if open.contains(&m.id) && asker_live(r, ctx, &m)? && in_spec(r, ctx, &mut works, e, &m, &spec, private)? {
+        let desk = super::desk::classify(r, ctx.cfg, e, &mut desks)?;
+        let private = desk.is_some();
+        if super::desk::visible(ctx, desk.as_deref())
+            && open.contains(&m.id)
+            && asker_live(r, ctx, &m)?
+            && in_spec(r, ctx, &mut works, e, &m, &spec, private)?
+        {
             waiting.push((e.clone(), m));
         }
     }

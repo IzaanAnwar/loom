@@ -501,7 +501,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&list, text)
         }
         RoomCmd::Show { id } => {
-            let v = app.read(|r, _| room::show(r, &id))?;
+            let v = app.read(|r, ctx| room::show(r, ctx, &id))?;
             let mut lines = vec![message_line(&v.message)];
             for rc in &v.receipts {
                 let seen = rc.seen_at.map(|s| format!("seen {s}")).unwrap_or_else(|| "not seen yet".into());
@@ -511,9 +511,9 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&v, lines.join("\n"))
         }
         RoomCmd::Thread { work } => {
-            let (list, pins, files) = app.read(|r, _| {
+            let (list, pins, files) = app.read(|r, ctx| {
                 let id = crate::domain::ops::need_work(r, &work)?.id;
-                Ok((room::thread(r, &id)?, pin::list(r, Some(&id), false)?, artefact::list(r, Some(&id))?))
+                Ok((room::thread(r, ctx, &id)?, pin::list(r, Some(&id), false)?, artefact::list(r, Some(&id))?))
             })?;
             let mut lines: Vec<String> = pins.iter().map(pin_line).collect();
             lines.extend(files.iter().map(artefact_line));

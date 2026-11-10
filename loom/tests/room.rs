@@ -55,7 +55,7 @@ fn a_reply_answers_its_request_and_reaches_the_asker() {
     let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
     assert!(who.members.iter().all(|m| m.waiting_on.is_empty() && m.owes.is_empty()));
 
-    let view = read(&mut env, |r, _| room::show(r, &id));
+    let view = read(&mut env, |r, ctx| room::show(r, ctx, &id));
     assert_eq!(view.replies.len(), 1);
     assert_eq!(view.receipts.len(), 1);
     assert!(view.receipts[0].seen_at.is_none(), "s2 hasn't been shown it yet");
@@ -274,7 +274,7 @@ fn an_accepted_handoff_moves_every_claim_once() {
     let again = env.try_as(&session("s2"), Source::Cli, |tx, ctx| room::ack(tx, ctx, &id, None)).unwrap_err();
     assert_eq!(again.exit, 3);
     assert!(again.message.contains("already accepted"), "{}", again.message);
-    let thread = read(&mut env, |r, _| room::thread(r, &w));
+    let thread = read(&mut env, |r, ctx| room::thread(r, ctx, &w));
     assert_eq!(thread.iter().map(|m| m.kind).collect::<Vec<_>>(), vec![Kind::Handoff, Kind::Ack]);
 }
 
@@ -636,4 +636,43 @@ fn search_keeps_a_desk_thread_to_its_session_and_the_owner() {
     for found in [&own, &owner] {
         assert!(!found.iter().any(|t| t.contains("orphan")), "an unresolved message never shows: {found:?}");
     }
+}
+
+// CER-316, the same class as review r3 S7: an item's channel, its thread and `room show` give a session another
+// session's desk words never, the owner always.
+#[test]
+fn an_items_stream_thread_and_show_keep_a_desk_message_private() {
+    use loom::domain::ops::{channel, desk};
+    let mut env = two_sessions("room-item-desk");
+    let w = env.work("Desk on an item");
+    let id = env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "private about the item", Some(&w), vec![])).id;
+    say(
+        &mut env,
+        &session("s2"),
+        Post {
+            to: Some("all".into()),
+            work: Some(w.clone()),
+            text: "public about the item".into(),
+            ..Default::default()
+        },
+    );
+    let texts = |ms: Vec<msg::Message>| ms.into_iter().map(|m| m.text).collect::<Vec<_>>();
+
+    let w2 = w.clone();
+    let other = read_as(&mut env, &session("s2"), move |r, ctx| channel::stream(r, ctx, &w2, None, true));
+    assert_eq!(texts(other.posts.into_iter().map(|p| p.message).collect()), ["public about the item"]);
+    let w2 = w.clone();
+    assert_eq!(
+        texts(read_as(&mut env, &session("s2"), move |r, ctx| room::thread(r, ctx, &w2))),
+        ["public about the item"]
+    );
+    let id2 = id.clone();
+    let shown = read_as(&mut env, &session("s2"), move |r, ctx| Ok(room::show(r, ctx, &id2).is_err()));
+    assert!(shown, "another session can't open {id}");
+
+    let w2 = w.clone();
+    let owner = read(&mut env, move |r, ctx| channel::stream(r, ctx, &w2, None, true));
+    assert_eq!(owner.posts.len(), 2, "the owner reads both");
+    let mine = read_as(&mut env, &session("s1"), move |r, ctx| room::show(r, ctx, &id));
+    assert_eq!(mine.message.text, "private about the item");
 }

@@ -466,15 +466,18 @@ fn accepted(m: &Message) -> bool {
 
 /// Replies and acks to `orig`, oldest first.
 pub fn replies(r: &dyn Reader, orig: &Event) -> Result<Vec<Message>> {
+    Ok(replies_of(r, orig)?.iter().map(msg::outgoing).collect())
+}
+
+fn replies_of(r: &dyn Reader, orig: &Event) -> Result<Vec<Event>> {
     let id = format!("M-{}", orig.seq);
     Ok(r.events(&EventQuery {
         kinds: vec![ty::MSG_SENT.to_string()],
         after_seq: Some(orig.seq),
         ..Default::default()
     })?
-    .iter()
+    .into_iter()
     .filter(|e| e.data.get("reply_to").and_then(Value::as_str) == Some(id.as_str()))
-    .map(msg::outgoing)
     .collect())
 }
 
@@ -506,8 +509,14 @@ pub struct MessageView {
     pub replies: Vec<Message>,
 }
 
-pub fn show(r: &dyn Reader, id: &str) -> Result<MessageView> {
+/// One message, its receipts and the replies the caller may read; a message the caller may not read is not found
+/// (another session's desk thread, an unresolved ancestry).
+pub fn show(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<MessageView> {
     let orig = msg::original(r, id)?;
+    let mut desks = super::desk::Memo::default();
+    if !super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &orig, &mut desks)?.as_deref()) {
+        return Err(Error::not_found("message", id));
+    }
     let subject = format!("M-{}", orig.seq);
     let mut receipts = Vec::new();
     for e in r.events(&EventQuery {
@@ -519,16 +528,28 @@ pub fn show(r: &dyn Reader, id: &str) -> Result<MessageView> {
         let m = Member { session, agent: e.data.get("to_agent").and_then(Value::as_str).map(str::to_string) };
         receipts.push(Receipt { to: msg::handle(r, &m)?, delivered_at: e.ts, seen_at: e.delivered_at });
     }
-    Ok(MessageView { message: msg::outgoing(&orig), receipts, replies: replies(r, &orig)? })
+    let mut shown = Vec::new();
+    for reply in replies_of(r, &orig)? {
+        if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &reply, &mut desks)?.as_deref()) {
+            shown.push(msg::outgoing(&reply));
+        }
+    }
+    Ok(MessageView { message: msg::outgoing(&orig), receipts, replies: shown })
 }
 
-/// A work item's thread: every message about it, oldest first.
-pub fn thread(r: &dyn Reader, work: &str) -> Result<Vec<Message>> {
+/// A work item's thread: every message about it the caller may read, oldest first.
+pub fn thread(r: &dyn Reader, ctx: &Ctx, work: &str) -> Result<Vec<Message>> {
     let work = super::need_work(r, work)?.id;
-    Ok(r.events(&EventQuery { kinds: vec![ty::MSG_SENT.to_string()], work_id: Some(work), ..Default::default() })?
-        .iter()
-        .map(msg::outgoing)
-        .collect())
+    let mut desks = super::desk::Memo::default();
+    let mut out = Vec::new();
+    for e in
+        r.events(&EventQuery { kinds: vec![ty::MSG_SENT.to_string()], work_id: Some(work), ..Default::default() })?
+    {
+        if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &e, &mut desks)?.as_deref()) {
+            out.push(msg::outgoing(&e));
+        }
+    }
+    Ok(out)
 }
 
 /// `loom room secret`: the owner is asked (a command decision) to paste `what` into a session themselves, and

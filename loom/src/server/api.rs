@@ -1171,7 +1171,7 @@ pub async fn room_read(State(s): State<Shared>, Body(req): Body<ReadReq>) -> Api
 
 /// One message with its replies and receipts: the thread pane.
 pub async fn room_message(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<ops::room::MessageView>> {
-    Ok(Json(s.db.read(move |r, _| ops::room::show(r, &id)).await?))
+    Ok(Json(s.db.read(move |r, ctx| ops::room::show(r, ctx, &id)).await?))
 }
 
 #[derive(Deserialize)]
@@ -1213,10 +1213,10 @@ pub struct RoomThread {
 
 pub async fn room_thread(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<RoomThread>> {
     Ok(Json(
-        s.db.read(move |r, _| {
+        s.db.read(move |r, ctx| {
             let w = ops::need_work(r, &id)?;
             Ok(RoomThread {
-                messages: ops::room::thread(r, &w.id)?,
+                messages: ops::room::thread(r, ctx, &w.id)?,
                 pins: ops::pin::list(r, Some(&w.id), false)?,
                 artefacts: ops::artefact::list(r, Some(&w.id))?,
                 work: w.id,
