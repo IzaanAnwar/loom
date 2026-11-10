@@ -87,7 +87,7 @@ impl DbHandle {
 
 /// The board is the owner's channel: its requests act as the `[self]` human, never as whatever
 /// `LOOM_*` or Claude Code session the environment of `loom serve` names.
-fn owner(cfg: &Config, now: Ts) -> Ctx<'_> {
+pub(super) fn owner(cfg: &Config, now: Ts) -> Ctx<'_> {
     Ctx {
         cfg,
         now,

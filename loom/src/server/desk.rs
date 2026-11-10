@@ -13,6 +13,7 @@ use super::api::{ApiResult, Body};
 use crate::domain::event::ty;
 use crate::domain::ops::{self, artefact, desk, owner_room};
 use crate::error::Error;
+use crate::store::Store;
 
 pub async fn overview(State(s): State<Shared>) -> ApiResult<Json<owner_room::OwnerRoom>> {
     Ok(Json(s.db.read(owner_room::overview).await?))
@@ -43,28 +44,40 @@ pub async fn seen(State(s): State<Shared>, Body(req): Body<SeenReq>) -> ApiResul
     Ok(Json(Seen { upto }))
 }
 
-/// The items in play read every item's proof matrix, so the answer is kept until a fact, a run or the owner's
-/// "seen" cursor moves (the same cache as the train's).
+/// The items in play read every item's proof matrix and the local clones, so the answer is kept until a fact, a
+/// run or the owner's "seen" cursor moves (the train's cache), computed once however many requests miss together,
+/// and on its own connection off the board's database thread, so a slow clone never holds the board (review S5).
 pub async fn items(State(s): State<Shared>) -> ApiResult<Json<serde_json::Value>> {
-    let (key, seq) =
-        s.db.read(|r, _| {
-            let runs = crate::store::EventQuery {
-                kinds: [ty::RUN_STARTED, ty::RUN_ENDED, ty::RUN_LOST, ty::SESSION_ENDED].map(String::from).to_vec(),
-                newest_first: true,
-                limit: Some(1),
-                ..Default::default()
-            };
-            let seq = super::api::fact_seq(r)?.max(r.events(&runs)?.first().map_or(0, |e| e.seq));
-            let seen: Vec<String> = r.meta_prefix("room.seen")?.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
-            Ok((format!("room.items|{}", seen.join(",")), seq))
+    let (key, seq, path, cfg, now) =
+        s.db.call(|app| {
+            let now = app.clock.now();
+            let (key, seq) = app.db.read(|r| {
+                let runs = crate::store::EventQuery {
+                    kinds: [ty::RUN_STARTED, ty::RUN_ENDED, ty::RUN_LOST, ty::SESSION_ENDED].map(String::from).to_vec(),
+                    newest_first: true,
+                    limit: Some(1),
+                    ..Default::default()
+                };
+                let seq = super::api::fact_seq(r)?.max(r.events(&runs)?.first().map_or(0, |e| e.seq));
+                let seen: Vec<String> =
+                    r.meta_prefix("room.seen")?.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+                Ok((format!("room.items|{}", seen.join(",")), seq))
+            })?;
+            Ok((key, seq, app.db.path().to_path_buf(), app.cfg.clone(), now))
         })
         .await?;
-    if let Some(v) = s.facts.get(&key, seq) {
-        return Ok(Json(v));
-    }
-    let items = s.db.read(owner_room::items).await?;
-    let v = serde_json::to_value(items).map_err(|e| Error::internal(format!("room items: {e}")))?;
-    s.facts.put(key, seq, v.clone());
+    let v = s
+        .facts
+        .once(key, seq, || async move {
+            tokio::task::spawn_blocking(move || {
+                let mut db = crate::store::Db::open(&path)?;
+                let items = db.read(|r| owner_room::items(r, &super::worker::owner(&cfg, now)))?;
+                serde_json::to_value(items).map_err(|e| Error::internal(format!("room items: {e}")))
+            })
+            .await
+            .map_err(|e| Error::internal(format!("room items: {e}")))?
+        })
+        .await?;
     Ok(Json(v))
 }
 

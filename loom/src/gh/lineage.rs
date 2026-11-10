@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -379,13 +378,7 @@ pub fn run(query: &str, deadline: std::time::Duration) -> Result<Response> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
-    Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|e| Error::internal(format!("cannot run git: {e}")))
+    super::cmd::git(dir, args, super::cmd::GIT_DEADLINE).map_err(|e| Error::internal(format!("cannot run git: {e}")))
 }
 
 fn has_commit(dir: &Path, sha: &str) -> Result<bool> {

@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -95,11 +94,7 @@ fn is_tag_name(t: &str) -> bool {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
+    let out = super::cmd::git(dir, args, super::cmd::GIT_DEADLINE)
         .map_err(|e| Error::internal(format!("cannot run git: {e}")))?;
     if !out.status.success() {
         return Err(Error::internal(format!(
@@ -575,11 +570,7 @@ pub fn rev_parse(dir: &Path, rev: &str) -> Result<String> {
 /// Whether `head` contains the merge commit `merge` (false when the clone doesn't have it).
 pub fn contains(dir: &Path, head: &str, merge: Option<&str>) -> bool {
     let Some(m) = merge else { return false };
-    Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["merge-base", "--is-ancestor", m, head])
-        .output()
+    super::cmd::git(dir, &["merge-base", "--is-ancestor", m, head], super::cmd::GIT_DEADLINE)
         .is_ok_and(|o| o.status.success())
 }
 

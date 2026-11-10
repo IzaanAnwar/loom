@@ -2,6 +2,7 @@
 //! what changed since they last looked. Nothing here is posted by sessions: a status card is derived from the
 //! item's stage, PRs, proof matrix, release and feed; "since you looked" is a cursor the owner moves.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -18,6 +19,7 @@ const SEEN: &str = "room.seen";
 /// How many items the overview shows a status card for, and how many changes each lists.
 const ITEMS_MAX: usize = 12;
 const CHANGES_MAX: usize = 8;
+const CANDIDATES_MAX: usize = 40;
 /// Answered and closed decisions stay on the overview this long, with their state, so an answer never looks open.
 const RECENT_FOR: Duration = Duration::from_secs(24 * 3600);
 
@@ -144,12 +146,30 @@ pub fn status_of(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemStatus> {
     card(r, ctx, &Facts::read(r, ctx.cfg)?, &work, m)
 }
 
+/// The items the overview reads facts for, at most `CANDIDATES_MAX`: those with a live run first, then the ones
+/// whose stage moved last (review S5: every item on Now was read before twelve were kept).
+fn candidates(mut works: Vec<Work>, live: &BTreeSet<String>) -> Vec<Work> {
+    let moved = |w: &Work| w.stage_since.or(w.state_since).unwrap_or(w.created_at);
+    works.sort_by(|a, b| live.contains(&b.id).cmp(&live.contains(&a.id)).then(moved(b).cmp(&moved(a))));
+    works.truncate(CANDIDATES_MAX);
+    works
+}
+
 /// The items in play: on Now, started and not shipped, that moved since the owner looked or have a live run, the
 /// ones that moved first (newest change first), at most `ITEMS_MAX`.
 pub fn items(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<ItemStatus>> {
     let works = r.works(&WorkQuery { horizons: vec![Horizon::Now], ..Default::default() })?;
+    let live: BTreeSet<String> = r
+        .runs(&RunQuery {
+            states: ExecState::ALL.iter().copied().filter(|s| s.is_live()).collect(),
+            ..Default::default()
+        })?
+        .into_iter()
+        .filter_map(|run| run.work_id)
+        .collect();
+    let in_play = works.into_iter().filter(|w| !matches!(w.stage, Stage::Planned | Stage::Cancelled | Stage::InProd));
     let mut moving = Vec::new();
-    for w in works.into_iter().filter(|w| !matches!(w.stage, Stage::Planned | Stage::Cancelled | Stage::InProd)) {
+    for w in candidates(in_play.collect(), &live) {
         let m = motion(r, ctx, &w)?;
         if !m.lines.is_empty() || !m.working.is_empty() {
             moving.push((w, m));
@@ -220,4 +240,30 @@ pub fn overview(r: &dyn Reader, ctx: &Ctx) -> Result<OwnerRoom> {
     settled.sort_by_key(|s| std::cmp::Reverse(s.at));
     settled.truncate(10);
     Ok(OwnerRoom { now, settled, desk: desk::threads(r, ctx)?, seen_upto: cursor(r, &seen_key(None))? })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn work(n: usize, days_ago: i64) -> Work {
+        let now: Ts = "2026-11-10T12:00:00Z".parse().unwrap();
+        let mut w: Work = serde_json::from_str(include_str!("../../../fixtures/cli/work.json")).unwrap();
+        w.id = format!("CER-{n}");
+        w.state_since = None;
+        w.stage_since = Some(now.minus(Duration::from_secs(days_ago as u64 * 86_400)));
+        w
+    }
+
+    // CER-316 review S5: the overview reads the facts of a bounded set of items, the live and the latest first.
+    #[test]
+    fn the_items_in_play_are_chosen_from_a_bounded_set() {
+        let works: Vec<Work> = (1..=60).map(|n| work(n, n as i64)).collect();
+        let live = BTreeSet::from(["CER-59".to_string()]);
+        let picked = candidates(works, &live);
+        assert_eq!(picked.len(), CANDIDATES_MAX);
+        assert_eq!(picked[0].id, "CER-59", "a live run's item comes first, however old");
+        assert_eq!(picked[1].id, "CER-1", "then the most recently moved");
+        assert!(!picked.iter().any(|w| w.id == "CER-60"));
+    }
 }

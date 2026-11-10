@@ -471,8 +471,12 @@ pub struct TrainQuery {
 
 /// Responses computed from PRs, evidence, deploys, releases and decisions, kept until one of those facts changes
 /// (or a minute passes, for the ages they show): the train took 3.8 s and an item page 3.2 s on the live record.
+/// The second field makes a cold computation single-flight (`once`).
 #[derive(Default)]
-pub struct FactCache(std::sync::Mutex<BTreeMap<String, (i64, std::time::Instant, serde_json::Value)>>);
+pub struct FactCache(
+    std::sync::Mutex<BTreeMap<String, (i64, std::time::Instant, serde_json::Value)>>,
+    tokio::sync::Mutex<()>,
+);
 
 const FACT_KINDS: &[&str] = &[
     "pr.opened",
@@ -504,6 +508,30 @@ impl FactCache {
     pub(super) fn get(&self, key: &str, seq: i64) -> Option<serde_json::Value> {
         let m = self.0.lock().ok()?;
         m.get(key).filter(|(s, at, _)| *s == seq && at.elapsed() < FACT_TTL).map(|(_, _, v)| v.clone())
+    }
+
+    /// The cached value, else `compute`'s, computed once however many requests miss together: the others wait for
+    /// it and read what it put (CER-316 review S5).
+    pub(super) async fn once<F, Fut>(
+        &self,
+        key: String,
+        seq: i64,
+        compute: F,
+    ) -> crate::error::Result<serde_json::Value>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = crate::error::Result<serde_json::Value>>,
+    {
+        if let Some(v) = self.get(&key, seq) {
+            return Ok(v);
+        }
+        let _flight = self.1.lock().await;
+        if let Some(v) = self.get(&key, seq) {
+            return Ok(v);
+        }
+        let v = compute().await?;
+        self.put(key, seq, v.clone());
+        Ok(v)
     }
 
     pub(super) fn put(&self, key: String, seq: i64, v: serde_json::Value) {
@@ -1380,4 +1408,41 @@ pub async fn set_capacity(State(s): State<Shared>, Body(req): Body<CapacityEdit>
         })
         .await?,
     ))
+}
+
+#[cfg(test)]
+mod fact_cache_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // CER-316 review S5: concurrent misses for one key compute once; the others read what it put.
+    #[test]
+    fn concurrent_misses_compute_once() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let cache = Arc::new(FactCache::default());
+        let runs = Arc::new(AtomicUsize::new(0));
+        let call = |cache: Arc<FactCache>, runs: Arc<AtomicUsize>| async move {
+            cache
+                .once("room.items".into(), 7, || async move {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Ok(serde_json::json!([1]))
+                })
+                .await
+        };
+        let (a, b, c) = rt.block_on(async {
+            tokio::join!(
+                tokio::spawn(call(cache.clone(), runs.clone())),
+                tokio::spawn(call(cache.clone(), runs.clone())),
+                tokio::spawn(call(cache.clone(), runs.clone()))
+            )
+        });
+        for v in [a, b, c] {
+            assert_eq!(v.unwrap().unwrap(), serde_json::json!([1]));
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "one computation for three concurrent misses");
+        let again = rt.block_on(cache.once("room.items".into(), 8, || async { Ok(serde_json::json!([2])) })).unwrap();
+        assert_eq!(again, serde_json::json!([2]), "a newer fact computes again");
+    }
 }
