@@ -204,7 +204,11 @@ fn a_supervisor_takes_the_owners_questions_while_the_owner_is_away() {
     assert!(away.for_owner && away.recipients.is_empty(), "no supervisor: only the owner's inbox: {away:?}");
     env.as_(&session("s1"), |tx, ctx| room::set_supervisor(tx, ctx, "acme-12", None, Some("owner asked")));
     let to_owner = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge?"));
-    assert_eq!((to_owner.recipients, to_owner.for_owner), (vec!["s1".to_string()], true));
+    // CER-316 r4 S12: a session's words to the owner are the owner's desk; the supervisor hears only that they came.
+    assert_eq!((to_owner.recipients.len(), to_owner.for_owner), (0, true));
+    let told = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false));
+    assert!(told.iter().any(|m| m.text.contains(&to_owner.id) && m.text.contains("owner's desk")), "{told:?}");
+    assert!(told.iter().all(|m| !m.text.contains("can I merge")), "{told:?}");
     let ask = loom::domain::input::DecisionAsk {
         kind: DecisionKind::Decision,
         what: "Ship the cm fix first?".into(),
@@ -675,4 +679,80 @@ fn an_items_stream_thread_and_show_keep_a_desk_message_private() {
     assert_eq!(owner.posts.len(), 2, "the owner reads both");
     let mine = read_as(&mut env, &session("s1"), move |r, ctx| room::show(r, ctx, &id));
     assert_eq!(mine.message.text, "private about the item");
+}
+
+// CER-316 review r4 S9 and S12: `room wait` never hands over a message the caller may not read, nor a reply it may
+// not read; a desk message to the owner reaches the supervisor as a notice with no words.
+#[test]
+fn wait_and_the_supervisor_never_read_another_sessions_desk() {
+    use loom::domain::ops::desk;
+    let mut env = two_sessions("room-wait-desk");
+    env.start_session("s3");
+    let id = say(
+        &mut env,
+        &human(),
+        Post { to: Some("s1".into()), text: "owner to s1, privately".into(), ..Default::default() },
+    );
+    say(
+        &mut env,
+        &session("s1"),
+        Post {
+            kind: Kind::Reply,
+            reply_to: Some(id.clone()),
+            text: "s1's private answer".into(),
+            ..Default::default()
+        },
+    );
+    let other = env.try_as(&session("s2"), Source::Cli, |tx, ctx| room::take_reply(tx, ctx, &id));
+    assert!(other.is_err(), "another session can't wait on the owner's desk words: {other:?}");
+    let own = env.as_(&session("s1"), |tx, ctx| room::take_reply(tx, ctx, &id));
+    assert_eq!(own.map(|m| m.text).as_deref(), Some("s1's private answer"), "the desk's session reads it");
+
+    env.as_(&session("s3"), |tx, ctx| room::set_supervisor(tx, ctx, "s3", None, Some("owner asked")));
+    let sent = env.as_(&session("s2"), |tx, ctx| desk::say(tx, ctx, "the private plan", None, vec![]));
+    let sup = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s3", false));
+    assert!(sup.iter().all(|m| !m.text.contains("private plan")), "{sup:?}");
+    assert!(sup.iter().any(|m| m.text.starts_with(&format!("{}: ", sent.id))), "{sup:?}");
+}
+
+// CER-316 r4, the audit: a reply can't be written into another session's desk thread, and a session's question to
+// the owner (desk words) never becomes a feed line, which `loom feed` shows any session.
+#[test]
+fn a_desk_is_not_replied_into_and_never_reaches_the_feed() {
+    use loom::domain::ops::feed;
+    let mut env = two_sessions("room-desk-feed");
+    let private = say(
+        &mut env,
+        &session("s1"),
+        Post {
+            kind: Kind::Request,
+            to: Some("owner".into()),
+            text: "may I ship the narwhal?".into(),
+            ..Default::default()
+        },
+    );
+    let public = say(
+        &mut env,
+        &session("s1"),
+        Post {
+            kind: Kind::Request,
+            to: Some("acme-a0".into()),
+            text: "send me the walrus heads".into(),
+            ..Default::default()
+        },
+    );
+    let into = env.try_as(&session("s2"), Source::Cli, |tx, ctx| {
+        msg::post(
+            tx,
+            ctx,
+            &Post { kind: Kind::Reply, reply_to: Some(private.clone()), text: "sure".into(), ..Default::default() },
+        )
+    });
+    assert!(into.is_err(), "s2 can't reply into s1's desk");
+    let lines = read_as(&mut env, &session("s2"), |r, ctx| feed::page(r, ctx, &feed::FeedFilter::default()));
+    let text: Vec<String> =
+        lines.rows.iter().map(|l| format!("{} {}", l.text, l.outcome.clone().unwrap_or_default())).collect();
+    let all = text.join("\n");
+    assert!(all.contains("walrus"), "the public request is a feed line: {all} ({public})");
+    assert!(!all.contains("narwhal"), "the desk question isn't: {all}");
 }

@@ -519,10 +519,16 @@ fn related_and_the_duplicate_check_read_the_stored_vectors() {
     let _ix = index(&fx, fx.env.now());
     embed_all(&fx);
     let db = reader(&fx);
-    let rows = related::related(&db, &fx.env.cfg, "work:CER-1", 5, Some(1.0)).unwrap();
+    let rows =
+        related::related(&db, &fx.env.cfg, "work:CER-1", 5, Some(1.0), &engine::reader_scope(false, None)).unwrap();
     assert_eq!(rows.first().map(|r| r.id.as_str()), Some(format!("work:{again}").as_str()), "{rows:?}");
     assert!(rows.iter().all(|r| r.id != "work:CER-1"), "never the item itself");
-    assert!(related::related(&db, &fx.env.cfg, "work:CER-1", 5, Some(50.0)).unwrap().is_empty(), "hidden when weak");
+    assert!(
+        related::related(&db, &fx.env.cfg, "work:CER-1", 5, Some(50.0), &engine::reader_scope(false, None))
+            .unwrap()
+            .is_empty(),
+        "hidden when weak"
+    );
 
     let v = concept_vector(&related::item_text("CER-99", "TLD registry extra question", ""));
     let dups: Vec<String> =
@@ -590,4 +596,29 @@ fn an_agent_search_never_returns_room_messages() {
         let jump = engine::search(&reader(&fx), &fx.env.cfg, &Request { q: id.clone(), ..req.clone() }).unwrap();
         assert!(jump.results.is_empty(), "an exact {id} doesn't open it either: {:?}", ids(&jump));
     }
+}
+
+// CER-316 review r4 S11: `loom search related` keeps an agent's reader scope: no room messages.
+#[test]
+fn related_rows_follow_the_readers_scope() {
+    use loom::search::related;
+    let mut fx = fixture("search-related-desk");
+    seed(&mut fx);
+    fx.env.start_session("s1");
+    let text = "Privately: the registry asks extra questions for some TLD orders at registration time.";
+    fx.env.as_(&common::session("s1"), |tx, ctx| ops::desk::say(tx, ctx, text, None, vec![]));
+    let _ix = index(&fx, fx.env.now());
+    embed_all(&fx);
+    let db = reader(&fx);
+    let kinds = |scope: &loom::store::search::Scope| {
+        related::related(&db, &fx.env.cfg, "work:CER-1", 10, Some(-100.0), scope)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.kind)
+            .collect::<Vec<_>>()
+    };
+    let owner = kinds(&engine::reader_scope(false, None));
+    assert!(owner.contains(&loom::search::model::Kind::Message), "the owner's related has the message: {owner:?}");
+    let agent = kinds(&engine::reader_scope(true, Some("s2".into())));
+    assert!(!agent.contains(&loom::search::model::Kind::Message), "an agent's has none: {agent:?}");
 }

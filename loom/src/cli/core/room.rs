@@ -8,7 +8,7 @@ use crate::clock::{Ts, parse_duration};
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, channel, pin, room, run};
+use crate::domain::ops::{artefact, channel, desk, pin, room, run};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -226,7 +226,11 @@ fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Message> {
     let started = Instant::now();
     let mut beat = Instant::now();
     loop {
-        let has = app.read(|r, _| Ok(!room::replies(r, &msg::original(r, id)?)?.is_empty()))?;
+        let has = app.read(|r, ctx| {
+            let mut desks = desk::Memo::default();
+            let orig = room::readable(r, ctx, id, &mut desks)?;
+            Ok(!room::readable_replies(r, ctx, &orig, &mut desks)?.is_empty())
+        })?;
         if has && let Some(m) = app.write(Source::Cli, |tx, ctx| room::take_reply(tx, ctx, id))? {
             return Ok(m);
         }
@@ -469,9 +473,10 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 } else {
                     let all = msg::list_for(&*tx, ctx.now, &me, true)?;
                     let mut picked: Vec<Message> = all.into_iter().filter(|m| ids.contains(&m.id)).collect();
+                    let mut desks = desk::Memo::default();
                     for id in &ids {
                         if !picked.iter().any(|m| &m.id == id) {
-                            picked.push(msg::outgoing(&msg::original(&*tx, id)?));
+                            picked.push(msg::outgoing(&room::readable(&*tx, ctx, id, &mut desks)?));
                         }
                     }
                     picked

@@ -10,6 +10,7 @@ use super::Ctx;
 /// Undelivered owner actions for the session, oldest first; also a liveness touch for the session, and the wake
 /// module's heartbeat (the hooks module polls this every few seconds; `ops::reach`).
 pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxItem>> {
+    own(ctx, session_id)?;
     tx.touch_session(session_id, ctx.now)?;
     super::reach::heartbeat(tx, session_id, ctx.now)?;
     let events = tx.events(&EventQuery { inbox_for: Some(session_id.to_string()), ..Default::default() })?;
@@ -103,7 +104,20 @@ fn text(e: &Event, what: &str) -> String {
     }
 }
 
+/// An agent reads and acks only its own session's inbox (messages in it may be that session's desk words); the
+/// owner may read any (CER-316 review r4 S10).
+fn own(ctx: &Ctx, session_id: &str) -> Result<()> {
+    if ctx.actor.kind == ActorKind::Agent && ctx.session_id.as_deref() != Some(session_id) {
+        return Err(crate::error::Error::refused(format!(
+            "an inbox is its own session's: you are {}, not {session_id}",
+            ctx.session_id.as_deref().unwrap_or("no session")
+        )));
+    }
+    Ok(())
+}
+
 pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str, seqs: &[i64]) -> Result<InboxAck> {
+    own(ctx, session_id)?;
     Ok(InboxAck { acked: tx.set_delivered(seqs, session_id, ctx.now)? })
 }
 

@@ -1039,3 +1039,25 @@ fn a_task_s_done_is_checked_by_its_asker_and_a_failed_check_reaches_the_owners_d
     assert!(ok, "{text}");
     assert_eq!(d["state"], "done");
 }
+
+// CER-316 review r4 S8 and S10: `room read M-n` and `loom inbox --session` never show another session's desk words.
+#[test]
+fn room_read_and_inbox_keep_a_session_to_its_own_desk() {
+    let dir = temp_dir("read-desk");
+    cli(&dir, T0, &["work", "new", "Read desk", "--repo", "acme-app", "--type", "feature"]);
+    let (ok, said, text) = agent(&dir, "rd-session-1", &["desk", "say", "the private plan"]);
+    assert!(ok, "{text}");
+    let id = said["id"].as_str().unwrap().to_string();
+    let (ok, _, text) = agent(&dir, "rd-session-2", &["room", "say", "--to", "rd-session-1", "hello"]);
+    assert!(ok, "{text}");
+    let (ok, _, text) = agent(&dir, "rd-session-2", &["inbox", "--session", "rd-session-1"]);
+    assert!(!ok && !text.contains("hello"), "another session's inbox: {text}");
+    let (ok, _, text) = agent(&dir, "rd-session-1", &["inbox", "--session", "rd-session-1"]);
+    assert!(ok && text.contains("hello"), "its own inbox: {text}");
+    let owner = cli(&dir, T0, &["inbox", "--session", "rd-session-1"]);
+    assert!(owner.to_string().contains("hello"), "the owner reads any: {owner}");
+    let (ok, _, text) = agent(&dir, "rd-session-2", &["room", "read", &id]);
+    assert!(!ok && !text.contains("private plan"), "another session can't read {id}: {text}");
+    let (ok, _, text) = agent(&dir, "rd-session-1", &["room", "read", &id]);
+    assert!(ok && text.contains("private plan"), "its own: {text}");
+}

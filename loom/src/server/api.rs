@@ -1058,7 +1058,10 @@ pub async fn search_related(
     use crate::search::related;
     Ok(Json(
         s.search
-            .call(move |db, cfg, _| related::related(db, cfg, &related::row_of(&q.id, cfg), related::RELATED_MAX, None))
+            .call(move |db, cfg, _| {
+                let scope = crate::search::engine::reader_scope(false, None);
+                related::related(db, cfg, &related::row_of(&q.id, cfg), related::RELATED_MAX, None, &scope)
+            })
             .await?,
     ))
 }

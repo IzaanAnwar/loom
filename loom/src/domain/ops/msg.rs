@@ -478,7 +478,8 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     let from = me(&*tx, ctx)?;
     let (to, to_label, reply_to) = match &p.reply_to {
         Some(id) => {
-            let orig = original(&*tx, id)?;
+            // Only to a message the caller may read: never into another session's desk thread (CER-316 r4 audit).
+            let orig = super::room::readable(&*tx, ctx, id, &mut super::desk::Memo::default())?;
             let to = match sender(&orig) {
                 Some(m) if m.agent.is_some() => Some(To::Agent(m)),
                 Some(m) => Some(To::Session(m.session)),
@@ -505,12 +506,19 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     };
     let mut recipients: Vec<Member> = Vec::new();
     let mut held_for_rest: Vec<Member> = Vec::new();
+    // A session's words to the owner are the owner's desk: the supervisor gets the words only of what isn't a
+    // session's (loom's own notices); of a desk message, only that one came (CER-316 review r4 S12).
+    let mut tell_supervisor: Option<String> = None;
     match &to {
         Some(To::Agent(m)) => recipients.push(m.clone()),
         Some(To::Mailbox(_)) => {}
         Some(To::Owner(_)) => {
             let sup = super::room::supervisor(&*tx, ctx.now)?.map(|s| Member::main(&s.session_id));
-            recipients.extend(sup.filter(|m| Some(m) != from.as_ref()));
+            match sup.filter(|m| Some(m) != from.as_ref()) {
+                Some(m) if from.is_some() => tell_supervisor = Some(m.session),
+                Some(m) => recipients.push(m),
+                None => {}
+            }
         }
         Some(to) => {
             let broadcast = matches!(to, To::All | To::Repo(_));
@@ -603,6 +611,12 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     }
     if let Some(To::Mailbox(name)) = &to {
         tx.hold_mail(sent.seq, name, ctx.now)?;
+    }
+    if let (Some(sup), Some(m)) = (tell_supervisor, &from) {
+        let who = handle(&*tx, m)?;
+        let kind = if p.kind == Kind::Request { "a question" } else { "a message" };
+        let text = format!("M-{}: {who} wrote {kind} to the owner's desk; only the owner reads it", sent.seq);
+        post(tx, ctx, &Post { to: Some(sup), text, ..Default::default() })?;
     }
     let note = match routing_note(&*tx, from.as_ref(), to.as_ref())? {
         None if matches!(to, Some(To::Mailbox(_))) => Some(format!(

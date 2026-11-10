@@ -253,11 +253,19 @@ fn scope(p: &Parsed, req: &Request) -> Scope {
         work_id: p.work.clone(),
         by: p.by.clone(),
         since,
-        skip_session: req.session.clone().filter(|_| req.agent),
+        ..reader_scope(req.agent, req.session.clone())
+    }
+}
+
+/// What a reader never gets, whatever matched: an agent not its own session's prompts and answers, and no room
+/// messages, since the index can't tell whose desk a message is on (`loom room search` judges each one; CER-316
+/// review r3 S7). The owner gets everything.
+pub fn reader_scope(agent: bool, session: Option<String>) -> Scope {
+    Scope {
+        skip_session: session.filter(|_| agent),
         skip_kinds_for_session: vec!["prompt".into(), "answer".into()],
-        // The index can't tell whose desk a message is on, so an agent gets room messages from `loom room search`,
-        // which judges each one, never from here (CER-316 review r3 S7).
-        skip_kinds: if req.agent { vec![Kind::Message.as_str().into()] } else { Vec::new() },
+        skip_kinds: if agent { vec![Kind::Message.as_str().into()] } else { Vec::new() },
+        ..Default::default()
     }
 }
 

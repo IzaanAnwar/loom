@@ -484,9 +484,10 @@ fn replies_of(r: &dyn Reader, orig: &Event) -> Result<Vec<Event>> {
 /// The first reply or ack to `M-n` from someone other than the caller, if one arrived; it is marked seen for the
 /// caller, so its hooks don't show it again.
 pub fn take_reply(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Option<Message>> {
-    let orig = msg::original(&*tx, id)?;
+    let mut desks = super::desk::Memo::default();
+    let orig = readable(&*tx, ctx, id, &mut desks)?;
     let me = msg::me(&*tx, ctx)?;
-    let Some(reply) = replies(&*tx, &orig)?.into_iter().next() else { return Ok(None) };
+    let Some(reply) = readable_replies(&*tx, ctx, &orig, &mut desks)?.into_iter().next() else { return Ok(None) };
     if let Some(m) = &me {
         msg::mark_seen(tx, ctx, m, std::slice::from_ref(&reply.id))?;
     }
@@ -512,11 +513,8 @@ pub struct MessageView {
 /// One message, its receipts and the replies the caller may read; a message the caller may not read is not found
 /// (another session's desk thread, an unresolved ancestry).
 pub fn show(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<MessageView> {
-    let orig = msg::original(r, id)?;
     let mut desks = super::desk::Memo::default();
-    if !super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &orig, &mut desks)?.as_deref()) {
-        return Err(Error::not_found("message", id));
-    }
+    let orig = readable(r, ctx, id, &mut desks)?;
     let subject = format!("M-{}", orig.seq);
     let mut receipts = Vec::new();
     for e in r.events(&EventQuery {
@@ -528,13 +526,34 @@ pub fn show(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<MessageView> {
         let m = Member { session, agent: e.data.get("to_agent").and_then(Value::as_str).map(str::to_string) };
         receipts.push(Receipt { to: msg::handle(r, &m)?, delivered_at: e.ts, seen_at: e.delivered_at });
     }
-    let mut shown = Vec::new();
-    for reply in replies_of(r, &orig)? {
-        if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &reply, &mut desks)?.as_deref()) {
-            shown.push(msg::outgoing(&reply));
+    let replies = readable_replies(r, ctx, &orig, &mut desks)?;
+    Ok(MessageView { message: msg::outgoing(&orig), receipts, replies })
+}
+
+/// `M-n`'s `msg.sent`, when the caller may read it (`desk::visible`); otherwise not found, as if it weren't there.
+pub fn readable(r: &dyn Reader, ctx: &Ctx, id: &str, desks: &mut super::desk::Memo) -> Result<Event> {
+    let orig = msg::original(r, id)?;
+    if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &orig, desks)?.as_deref()) {
+        Ok(orig)
+    } else {
+        Err(Error::not_found("message", id))
+    }
+}
+
+/// The replies to `orig` the caller may read, oldest first.
+pub fn readable_replies(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    orig: &Event,
+    desks: &mut super::desk::Memo,
+) -> Result<Vec<Message>> {
+    let mut out = Vec::new();
+    for reply in replies_of(r, orig)? {
+        if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &reply, desks)?.as_deref()) {
+            out.push(msg::outgoing(&reply));
         }
     }
-    Ok(MessageView { message: msg::outgoing(&orig), receipts, replies: shown })
+    Ok(out)
 }
 
 /// A work item's thread: every message about it the caller may read, oldest first.
