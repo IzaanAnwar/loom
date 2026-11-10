@@ -248,22 +248,39 @@ impl RepoTree {
         Some(RepoTree { dir, rev })
     }
 
-    fn read(&self, path: &str) -> Option<String> {
+    /// The working tree at `dir` as it is on disk: a worktree an agent edits in.
+    pub fn at(dir: &Path) -> RepoTree {
+        RepoTree { dir: dir.to_path_buf(), rev: None }
+    }
+
+    pub(crate) fn read(&self, path: &str) -> Option<String> {
         let text = match &self.rev {
             Some(rev) => git(&self.dir, &["show", &format!("{rev}:{path}")])?,
-            None => {
-                let p = self.dir.join(path);
-                if std::fs::metadata(&p).ok()?.len() as usize > MAX_FILE {
-                    return None;
-                }
-                std::fs::read_to_string(p).ok()?
-            }
+            None => self.read_file(path)?,
         };
         (text.len() <= MAX_FILE).then_some(text)
     }
 
+    /// A regular file of the working tree, at most `MAX_FILE` + 1 bytes of it: a link that leaves the tree or names
+    /// a device, a pipe or a directory is not read.
+    fn read_file(&self, path: &str) -> Option<String> {
+        use std::io::Read;
+        let root = std::fs::canonicalize(&self.dir).ok()?;
+        let real = std::fs::canonicalize(self.dir.join(path)).ok()?;
+        if !real.starts_with(&root) || !std::fs::metadata(&real).ok()?.is_file() {
+            return None;
+        }
+        let f = std::fs::File::open(&real).ok()?;
+        if !f.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        f.take(MAX_FILE as u64 + 1).read_to_string(&mut text).ok()?;
+        Some(text)
+    }
+
     /// Entries directly under `dir` (files and directories), sorted.
-    fn list(&self, dir: &str) -> Vec<String> {
+    pub(crate) fn list(&self, dir: &str) -> Vec<String> {
         let mut out: Vec<String> = match &self.rev {
             Some(rev) => git(&self.dir, &["ls-tree", "--name-only", &format!("{rev}:{dir}")])
                 .map(|s| s.lines().map(str::to_string).collect())
@@ -506,7 +523,7 @@ pub fn compose(key: &str, name: &str, tree: Option<&RepoTree>, edits: Vec<Edit>,
 }
 
 /// The `##` sections of a pointed-at file whose backticked paths match one of `files`, as pointers with lines.
-fn named_sections(file: &str, text: &str, files: &[String]) -> Vec<Line> {
+pub(crate) fn named_sections(file: &str, text: &str, files: &[String]) -> Vec<Line> {
     if files.is_empty() {
         return Vec::new();
     }
@@ -659,6 +676,26 @@ pub fn set(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, body: &str, why: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_working_tree_reads_only_regular_files_inside_it_and_at_most_the_limit() {
+        let base = std::env::temp_dir().join(format!("loom-tree-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(base.join("outside.md"), "a file outside the repo").unwrap();
+        std::fs::write(repo.join("AGENTS.md"), "## How we work\n").unwrap();
+        std::os::unix::fs::symlink(base.join("outside.md"), repo.join("LEAK.md")).unwrap();
+        std::os::unix::fs::symlink("AGENTS.md", repo.join("CLAUDE.md")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", repo.join("ZERO.md")).unwrap();
+        let tree = RepoTree::at(&repo);
+        assert_eq!(tree.read("LEAK.md"), None, "a link out of the repo is not read");
+        assert_eq!(tree.read("CLAUDE.md").as_deref(), Some("## How we work\n"), "a link inside it is");
+        assert_eq!(tree.read("ZERO.md"), None, "a device is never read");
+        std::fs::write(repo.join("BIG.md"), "x".repeat(MAX_FILE + 1)).unwrap();
+        assert_eq!(tree.read("BIG.md"), None);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn path_words_match_at_any_directory() {

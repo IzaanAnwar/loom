@@ -56,6 +56,16 @@ pub(super) fn walk<'a>(simples: &'a [Simple], cwd: &str) -> Vec<(&'a Simple, Str
     out
 }
 
+/// The directories a `git commit` in the command runs in.
+pub fn commits(command: &str, cwd: &str) -> Vec<String> {
+    let simples = shell::expand(command);
+    walk(&simples, cwd)
+        .into_iter()
+        .filter(|(s, _)| matches!(shell::git_sub(&s.words), Some(("commit", _))))
+        .map(|(s, dir)| git_dir(&s.words, Some(&dir)).unwrap_or(dir))
+        .collect()
+}
+
 pub fn touches(command: &str, cwd: &str) -> Vec<Touch> {
     let simples = shell::expand(command);
     let mut out = Vec::new();

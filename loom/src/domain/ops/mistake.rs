@@ -208,7 +208,7 @@ fn note_text(text: &str) -> Result<String> {
 }
 
 /// Who wrote a note: the owner or a reviewer at a terminal or on the board (`human`), else an agent (`agent_claim`).
-fn writer(ctx: &Ctx) -> Provenance {
+pub(crate) fn writer(ctx: &Ctx) -> Provenance {
     if ctx.is_human() { Provenance::Human } else { Provenance::AgentClaim }
 }
 
@@ -550,6 +550,38 @@ pub fn new_class(tx: &mut dyn Tx, ctx: &Ctx, title: &str, m: &Mistake, scope: Op
     }));
     emit(tx, ctx, ev)?;
     Ok(c)
+}
+
+/// The class whose exact rule is `rule`, started with `title` when there is none yet.
+pub fn class_for_rule(tx: &mut dyn Tx, ctx: &Ctx, rule: &str, title: &str, m: &Mistake) -> Result<String> {
+    if let Some(c) = tx.mistake_class_by_rule(rule)? {
+        return Ok(c.id);
+    }
+    let num = tx.max_class_num()? + 1;
+    let c = MistakeClass {
+        id: format!("MC-{num}"),
+        title: title.to_string(),
+        kind: m.kind,
+        repo: m.repo.clone(),
+        scope: None,
+        rule: Some(rule.to_string()),
+        level: EnforceLevel::None,
+        min_level: EnforceLevel::None,
+        enforcement_ref: None,
+        proven_by: None,
+        enforced_at: None,
+        status: ClassStatus::Open,
+        work_id: None,
+        created_by: ctx.actor.id.clone(),
+        created_at: ctx.now,
+        updated_at: ctx.now,
+    };
+    tx.put_mistake_class(&c)?;
+    let ev = ctx.event(ty::CLASS_CREATED).subject(c.id.clone()).data(json!({
+        "title": c.title, "kind": c.kind, "repo": c.repo, "rule": c.rule, "from": m.id,
+    }));
+    emit(tx, ctx, ev)?;
+    Ok(c.id)
 }
 
 /// Which class a record goes in: an existing one, or a new one with this title.

@@ -149,6 +149,32 @@ pub fn capture(app: &mut App, input: &Input, signal: &str, error: &str) {
     }
 }
 
+/// CER-317: the session's compaction summary carries a secret. Recorded once per summary with the kinds it seems to
+/// carry and a pointer to the summary message, never the value.
+pub fn summary_secret(app: &mut App, input: &Input, summary_uuid: &str, kinds: &[&str]) {
+    if !app.cfg.mistakes.auto {
+        return;
+    }
+    let Some(sid) = input.session_id.clone() else { return };
+    let done = app.write(Source::Hook, |tx, ctx| {
+        let mut m = mistake::draft(MistakeKind::Other, Provenance::Observed, ctx.now);
+        m.signal = Some(super::compact::SECRET_IN_SUMMARY.to_string());
+        m.session_id = Some(sid.clone());
+        m.run_id = ctx.run_id.clone();
+        m.agent_id = input.agent_id.clone();
+        m.cwd = input.cwd.clone();
+        m.error_text = Some(format!("the compaction summary carries what looks like {}", kinds.join(", ")));
+        m.transcript_path = input.transcript_path.clone();
+        m.transcript_ref = Some(summary_uuid.to_string()).filter(|u| !u.is_empty());
+        m.detected_by = Some(DetectedBy::Hook);
+        let dedupe = format!("compact:{sid}:{summary_uuid}");
+        ops::mistake::record(tx, ctx, m, Some(&dedupe)).map(|_| ())
+    });
+    if let Err(e) = done {
+        eprintln!("loom hook: mistake: {}", e.message);
+    }
+}
+
 /// `InstructionsLoaded`: a CLAUDE.md or rules file entered the session's context.
 pub fn instructions_loaded(app: &mut App, input: &Input) -> Result<()> {
     let (Some(sid), Some(path)) = (input.session_id.as_deref(), input.file_path.as_deref()) else { return Ok(()) };

@@ -144,6 +144,18 @@ pub const SPECS: &[Spec] = &[
         about: "Where builders' worktrees live; `loom clean` removes the merged, unchanged, unclaimed ones",
     },
     Spec {
+        key: "rules.reinject_every",
+        kind: Kind::Count,
+        fallback: "150",
+        about: "A repo's rules go back into an agent's context after this many tool calls (and after each compaction, and on its first edit in the repo); 0 is off",
+    },
+    Spec {
+        key: "rules.reinject_chars",
+        kind: Kind::Count,
+        fallback: "1500",
+        about: "The most characters one re-injection of a repo's rules, or one edit's advice, may add to an agent's context",
+    },
+    Spec {
         key: "clean.build_idle",
         kind: Kind::Duration,
         fallback: "3d",

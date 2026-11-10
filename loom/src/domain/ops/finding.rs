@@ -15,6 +15,37 @@ use crate::error::{Error, Result};
 use crate::store::Tx;
 
 const TITLE_CAP: usize = 200;
+/// Bug classes that name a repo rule the change broke (CER-314), each optionally narrowed by `:<section>`
+/// (`agents_md:how-we-work`): once confirmed (resolved fixed or intentional) the finding becomes a `process_skip` in
+/// the class of that rule in that repo, so a repeat opens the item that makes it impossible; a rejected one never
+/// counts.
+const RULE_CLASSES: [(&str, &str); 5] = [
+    ("agents_md", "AGENTS.md"),
+    ("claude_md", "CLAUDE.md"),
+    ("design_md", "DESIGN.md"),
+    ("review_md", "REVIEW.md"),
+    ("skill", "a project skill's rule"),
+];
+
+/// Whether a bug class names a repo rule.
+pub fn names_a_rule(bug_class: &str) -> bool {
+    broken_rule(bug_class, "").is_some()
+}
+
+/// The rule a bug class names: its file and section, and the class's exact rule key in `repo`.
+fn broken_rule(bug_class: &str, repo: &str) -> Option<(String, String)> {
+    let lower = bug_class.trim().to_ascii_lowercase();
+    let (name, section) = match lower.split_once(':') {
+        Some((n, s)) => (n.to_string(), Some(s.trim().to_string()).filter(|s| !s.is_empty())),
+        None => (lower.clone(), None),
+    };
+    let (_, label) = RULE_CLASSES.iter().find(|(k, _)| *k == name)?;
+    let title = match &section {
+        Some(s) => format!("{label} § {s} not followed"),
+        None => format!("{label} rules not followed"),
+    };
+    Some((title, format!("rules:{repo}:{lower}")))
+}
 
 fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -85,13 +116,52 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, n: &NewFinding) -> Result<Finding> {
         created_at: ctx.now,
         resolved_at: None,
     };
-    tx.put_finding(&f)?;
     let work = pr.and_then(|p| p.work_id);
+    tx.put_finding(&f)?;
     let ev = ctx.event(ty::FINDING_ADDED).work(work.as_deref()).subject(f.id.clone()).data(json!({
         "pr": f.pr_url, "head": f.head, "severity": f.severity, "asked": f.asked, "reviewer": f.reviewer,
     }));
     emit(tx, ctx, ev)?;
     Ok(f)
+}
+
+/// The repo, class title and exact rule of a finding that names a broken repo rule.
+fn rule_of(r: &dyn crate::store::Reader, f: &Finding) -> Result<Option<(String, String, String)>> {
+    let Some(class) = f.bug_class.as_deref() else { return Ok(None) };
+    let repo = match r.pr(&f.pr_url)? {
+        Some(p) => p.repo,
+        None => match crate::gh::parse_pr_url(&f.pr_url) {
+            Ok((owner, name, _)) => format!("{owner}/{name}"),
+            Err(_) => return Ok(None),
+        },
+    };
+    let repo = repo.rsplit('/').next().unwrap_or(&repo).to_string();
+    Ok(broken_rule(class, &repo).map(|(title, rule)| (repo, title, rule)))
+}
+
+/// A confirmed broken repo rule (its finding fixed or intentional), as a `process_skip` in that rule's class.
+fn rule_mistake(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    f: &Finding,
+    repo: &str,
+    title: &str,
+    rule: &str,
+) -> Result<(String, mistake::Joined)> {
+    let mut m = mistake::draft(MistakeKind::ProcessSkip, mistake::writer(ctx), ctx.now);
+    m.signal = Some("finding".into());
+    m.detected_by = Some(DetectedBy::Reviewer);
+    m.repo = Some(repo.to_string());
+    m.work_id = tx.pr(&f.pr_url)?.and_then(|p| p.work_id);
+    m.git_head = f.head.clone();
+    m.impact_ref = Some(f.pr_url.clone());
+    m.files = f.files.clone();
+    m.error_text = Some(format!("{}: {}", f.id, f.title));
+    let mut m = mistake::record(tx, ctx, m, Some(&format!("finding:{}", f.id)))?
+        .ok_or_else(|| Error::internal("the finding's mistake was recorded already"))?;
+    let class = mistake::class_for_rule(tx, ctx, rule, title, &m)?;
+    let joined = mistake::join(tx, ctx, &mut m, &class)?;
+    Ok((m.id, joined))
 }
 
 /// The rerun a blocker or should is settled by: the Bash call as the transcript holds it.
@@ -170,7 +240,12 @@ pub fn resolve(
         f.rerun_exit = Some(r.call.exit_code.unwrap_or(if r.failed() { 1 } else { 0 }));
     }
     let mut recorded = None;
-    if proven
+    let confirmed = matches!(outcome, FindingOutcome::Fixed | FindingOutcome::Intentional);
+    if confirmed && let Some((repo, title, rule)) = rule_of(&*tx, &f)? {
+        let (m, joined) = rule_mistake(tx, ctx, &f, &repo, &title, &rule)?;
+        f.mistake_id = Some(m.clone());
+        recorded = Some(Recorded { mistake: mistake::show(&*tx, ctx.cfg, &m)?, joined: Some(joined), suggested: None });
+    } else if proven
         && outcome == FindingOutcome::Fixed
         && let Some(r) = rerun
     {

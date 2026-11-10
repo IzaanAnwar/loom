@@ -519,3 +519,81 @@ fn a_mistake_from_before_the_enforcement_joins_without_leaking() {
     let future = add(&mut env, MistakeKind::CodeDefect, mistake::Annotation { at: Some(later), ..note("x") });
     assert_eq!(future.unwrap_err().exit, 2);
 }
+
+#[test]
+fn a_confirmed_broken_repo_rule_feeds_that_rule_s_class_and_a_repeat_opens_the_item() {
+    let mut env = Env::new("learn-rules-finding");
+    let w = env.work("Refunds");
+    pr_row(&mut env, 11, &w, false, "b1b2b3b4b5");
+    pr_row(&mut env, 12, &w, false, "c1c2c3c4c5");
+    let new = |pr: u32, class: &str| finding::NewFinding {
+        pr: format!("{APP}#{pr}"),
+        severity: Some(FindingSeverity::Should),
+        title: "no test written before the fix (AGENTS.md: tests first)".into(),
+        repro: Some("$ git log --stat\nfix before test\nwant: the test first".into()),
+        bug_class: Some(class.into()),
+        files: vec!["src/refund.ts".into()],
+        ..Default::default()
+    };
+    let none = Default::default();
+    let resolve = |env: &mut Env, id: &str, outcome: FindingOutcome, rerun: Option<finding::Rerun>| {
+        env.as_(&human(), |tx, ctx| finding::resolve(tx, ctx, id, outcome, rerun, &none))
+    };
+    let first = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new(11, "agents_md")));
+    assert!(first.mistake_id.is_none(), "an unconfirmed finding is no mistake yet");
+    let done = resolve(&mut env, &first.id, FindingOutcome::Fixed, Some(rerun("git log --stat", 1)));
+    let m = done.mistake.expect("a fixed rule finding is a confirmed violation").mistake;
+    assert_eq!(
+        (m.kind, m.detected_by, m.signal.as_deref()),
+        (MistakeKind::ProcessSkip, Some(DetectedBy::Reviewer), Some("finding"))
+    );
+    assert_eq!((m.repo.as_deref(), m.impact_ref.as_deref()), (Some(APP), Some(first.pr_url.as_str())));
+    assert_eq!(done.finding.mistake_id.as_deref(), Some(m.id.as_str()));
+    let class = env.as_(&human(), |tx, _| tx.mistake_class(m.class_id.as_deref().unwrap())).unwrap();
+    assert_eq!(class.title, "AGENTS.md rules not followed");
+    assert_eq!(class.rule.as_deref(), Some("rules:acme-app:agents_md"));
+    assert!(class.work_id.is_none(), "one is not a repeat yet");
+
+    let other = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new(11, "design_md:colors")));
+    let m2 = resolve(&mut env, &other.id, FindingOutcome::Intentional, None).mistake.unwrap().mistake;
+    assert_ne!(m2.class_id, m.class_id, "another rule, another class");
+
+    let second = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new(12, "agents_md")));
+    let m3 = resolve(&mut env, &second.id, FindingOutcome::Intentional, None).mistake.unwrap().mistake;
+    assert_eq!(m3.class_id, m.class_id, "the same rule in the same repo joins its class");
+    let class = env.as_(&human(), |tx, _| tx.mistake_class(m.class_id.as_deref().unwrap())).unwrap();
+    let item = env.state(class.work_id.as_deref().expect("the repeat opened the item"));
+    assert_eq!(item.title, "Make AGENTS.md rules not followed in acme-app impossible");
+
+    let plain = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new(12, "off-by-one")));
+    let fixed = resolve(&mut env, &plain.id, FindingOutcome::Fixed, Some(rerun("git log --stat", 1)));
+    assert_eq!(fixed.mistake.unwrap().mistake.kind, MistakeKind::CodeDefect, "other bug classes stay code defects");
+}
+
+#[test]
+fn rejected_rule_findings_never_count_toward_a_class() {
+    let mut env = Env::new("learn-rules-rejected");
+    let w = env.work("Refunds");
+    pr_row(&mut env, 21, &w, false, "d1d2d3d4d5");
+    let new = || finding::NewFinding {
+        pr: format!("{APP}#21"),
+        severity: Some(FindingSeverity::Should),
+        title: "skipped the design notes".into(),
+        repro: Some("$ git diff\nnew colour\nwant: DESIGN.md colours".into()),
+        bug_class: Some("design_md".into()),
+        ..Default::default()
+    };
+    let none = Default::default();
+    let a = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new()));
+    let b = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new()));
+    let c = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new()));
+    env.as_(&human(), |tx, ctx| finding::resolve(tx, ctx, &a.id, FindingOutcome::Dup, None, &none));
+    env.as_(&human(), |tx, ctx| finding::resolve(tx, ctx, &b.id, FindingOutcome::Declined, None, &none));
+    env.as_(&human(), |tx, ctx| {
+        finding::resolve(tx, ctx, &c.id, FindingOutcome::Unproven, Some(rerun("git diff", 0)), &none)
+    });
+    let classes = env.as_(&human(), |tx, _| tx.mistake_classes());
+    assert!(classes.is_empty(), "no class from rejected findings: {classes:?}");
+    let items = env.as_(&human(), |tx, _| tx.mistake_class_by_rule("rules:acme-app:design_md"));
+    assert!(items.is_none());
+}

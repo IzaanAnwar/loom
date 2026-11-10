@@ -45,6 +45,8 @@ pub struct AddArgs {
     #[arg(long)]
     pub reviewer: Option<String>,
     /// The bug class it is an instance of (MC-n or a short name); the fix covers every instance in the diff.
+    /// `agents_md`, `claude_md`, `design_md`, `review_md` or `skill` (optionally `:<section>`) name a repo rule the
+    /// change broke: once resolved fixed or intentional, it is also a mistake in that rule's class.
     #[arg(long)]
     pub bug_class: Option<String>,
     /// For --severity pre_existing: the item (CER-n) or mistake class (MC-n) it goes to.
@@ -95,6 +97,12 @@ pub fn run(app: &mut App, cmd: FindingCmd) -> Result<Out> {
             };
             let f = app.write(Source::Cli, |tx, ctx| finding::add(tx, ctx, &n))?;
             let mut text = format!("Recorded {}.", line(&f));
+            if f.bug_class.as_deref().is_some_and(finding::names_a_rule) {
+                text.push_str(
+                    "\nIt names a repo rule: resolved fixed or intentional, it joins that rule's class, and a repeat \
+                     opens the item that makes it impossible (`correct` skill).",
+                );
+            }
             if f.asked != f.severity {
                 text.push_str("\nNo repro: it is a nit, which the author may decline in one line.");
             }
@@ -126,7 +134,7 @@ pub fn run(app: &mut App, cmd: FindingCmd) -> Result<Out> {
             let r = app.write(Source::Cli, |tx, ctx| finding::resolve(tx, ctx, &a.id, a.outcome, rerun, &class))?;
             let mut text = format!("Settled {}.", line(&r.finding));
             if let Some(m) = &r.mistake {
-                text.push_str(&format!("\nRecorded {} (code_defect, {}).", m.mistake.id, m.mistake.outcome));
+                text.push_str(&format!("\nRecorded {} ({}, {}).", m.mistake.id, m.mistake.kind, m.mistake.outcome));
             }
             Out::new(&r, text)
         }

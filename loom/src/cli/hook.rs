@@ -1,10 +1,12 @@
 //! WI-2: Claude Code hooks. Each reads the hook's stdin JSON and fails open: any error lets the call through,
 //! and only PreToolUse's deny on a positive match stops anything.
 
+mod compact;
 mod coord;
 mod mistake;
 mod paths;
 mod policy;
+mod rules;
 mod shell;
 mod system;
 pub mod text;
@@ -228,6 +230,14 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
         parts.push(text::resumable(&runs, more));
         Ok(parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"))
     })?;
+    let text = match (how == "compact").then(|| compact::check(app, input)).flatten() {
+        Some(warning) => format!("{warning}\n\n{text}"),
+        None => text,
+    };
+    let text = match rules::on_session_start(app, input, how).unwrap_or_else(log_rules) {
+        Some(packet) => format!("{text}\n\n{packet}"),
+        None => text,
+    };
     Ok(added_context(input, "SessionStart", text))
 }
 
@@ -500,7 +510,19 @@ fn pre_read(app: &mut App, input: &Input) -> Result<Out> {
     if policy::read_denied(tool, &input.tool_input, &data_paths(app), &cwd) {
         return Ok(guard_block(app, input, policy::DATA_DIR_DENIED.to_string()));
     }
-    Ok(silent())
+    if !EDIT_TOOLS.contains(&tool) {
+        return Ok(silent());
+    }
+    let advice = rules::on_edit(app, input).unwrap_or_else(log_rules).unwrap_or_default();
+    Ok(added_context(input, "PreToolUse", advice))
+}
+
+const EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+
+/// A rules hook that failed adds nothing; the call goes on.
+fn log_rules(e: crate::error::Error) -> Option<String> {
+    eprintln!("loom hook: rules: {}", e.message);
+    None
 }
 
 /// PreToolUse for the Agent tool: the builder limit, enforced before the subagent exists (CER-200). Over it the start
@@ -683,12 +705,21 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         }
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
-    if warnings.is_empty() {
+    let commits = coord::commits(command, &cwd);
+    let advice = match commits.is_empty() {
+        true => None,
+        false => rules::on_commit(app, input, &commits).unwrap_or_else(log_rules),
+    };
+    if warnings.is_empty() && advice.is_none() {
         return Ok(silent());
     }
+    if warnings.is_empty() {
+        return Ok(added_context(input, "PreToolUse", advice.unwrap_or_default()));
+    }
     let text = warnings.join("\n");
+    let context = advice.map(|a| format!("{text}\n{a}")).unwrap_or_else(|| text.clone());
     Ok(reply(json!({
-        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text.clone()},
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context},
         "systemMessage": text,
     })))
 }
@@ -858,7 +889,9 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         .collect();
     let denied = failure.and_then(mistake::denial);
     let backgrounded = input.tool_response.get("backgroundTaskId").is_some_and(|v| !v.is_null());
+    let mut due = None;
     let repeated = app.write(Source::Hook, |tx, ctx| {
+        due = rules::tick(tx, ctx.cfg, input)?;
         if let Some(id) = input.tool_use_id.as_deref().filter(|_| !backgrounded) {
             ops::call::finish(tx, id)?;
         }
@@ -920,7 +953,9 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         eprintln!("loom hook: room delivery: {}", e.message);
         String::new()
     });
-    Ok(added_context(input, "PostToolUse", delivered))
+    let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
+    let text: Vec<String> = [delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
+    Ok(added_context(input, "PostToolUse", text.join("\n\n")))
 }
 
 /// Unread room messages for the member making this tool call (a session's main agent, or the subagent the call
@@ -1031,9 +1066,38 @@ fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
         Ok(run.map(|r| r.id))
     })?;
     if let (Some(sid), Some(id)) = (input.session_id.as_deref(), run_id) {
+        report_check(app, input, sid, agent, &id);
         count_usage(app, sid, Some(&id));
     }
     Ok(silent())
+}
+
+/// CER-314: a builder's final report names the rules its change touched in a "Rules followed" section; when it
+/// doesn't, the parent hears it in the room. The member's rules window ends with it.
+fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str) {
+    let transcript = input
+        .agent_transcript_path
+        .clone()
+        .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
+    let report = transcript
+        .as_deref()
+        .and_then(system::last_handback)
+        .or_else(|| input.last_assistant_message.clone())
+        .unwrap_or_default();
+    let done = app.write(Source::Hook, |tx, ctx| {
+        let builder = tx.run(run)?.is_some_and(|r| r.kind == RunKind::Builder);
+        let gap = if builder { rules::report_gap(&*tx, sid, agent, &report)? } else { None };
+        rules::forget(tx, sid, Some(agent))?;
+        let Some(gap) = gap else { return Ok(()) };
+        let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.into(), agent: Some(agent.into()) })?;
+        let text = format!(
+            "loom: {handle}'s final report {gap}. Check its change against those rules, or ask it which it followed."
+        );
+        ops::msg::send(tx, ctx, sid, &text).map(|_| ())
+    });
+    if let Err(e) = done {
+        eprintln!("loom hook: report check: {}", e.message);
+    }
 }
 
 /// The live per-turn counts miss turns (an interrupt, a failed hook call), so an ended run is counted again from
@@ -1110,7 +1174,7 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
         if tx.session(sid)?.is_some_and(|s| s.ended_at.is_none()) {
             ops::session::end(tx, ctx, sid, reason, None)?;
         }
-        Ok(())
+        rules::forget(tx, sid, None)
     })?;
     count_usage(app, sid, None);
     Ok(silent())
