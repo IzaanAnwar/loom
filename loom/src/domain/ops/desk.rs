@@ -299,6 +299,8 @@ pub fn say(tx: &mut dyn Tx, ctx: &Ctx, text: &str, work: Option<&str>, files: Ve
 pub type Memo = BTreeMap<i64, Option<String>>;
 /// How far up a reply chain `classify` reads before it stops (a chain this deep is not a conversation).
 const PARENTS_MAX: usize = 32;
+/// The desk of a message whose ancestry can't be read to its end: no thread of anyone's, and never agents' talk.
+pub const UNRESOLVED: &str = "?";
 
 /// The desk thread a message is in, read on its own however old it is: a reply follows its parents, so one to a
 /// private message is private too (review S2: a recent-ids set leaked older desk messages into All).
@@ -307,6 +309,7 @@ pub fn classify(r: &dyn Reader, cfg: &Config, e: &Event, memo: &mut Memo) -> Res
         return Ok(d.clone());
     }
     let mut chain = vec![e.clone()];
+    let mut seen = BTreeSet::from([e.seq]);
     let mut known: BTreeMap<String, String> = BTreeMap::new();
     loop {
         let cur = chain.last().expect("the chain starts with the message");
@@ -314,19 +317,29 @@ pub fn classify(r: &dyn Reader, cfg: &Config, e: &Event, memo: &mut Memo) -> Res
             break;
         }
         let Some(parent) = str_of(cur, "reply_to").map(str::to_string) else { break };
-        let Some(seq) = parent.strip_prefix("M-").and_then(|n| n.parse::<i64>().ok()) else { break };
+        // An ancestry that can't be read to its end (a parent missing or not a message, a cycle, a chain deeper
+        // than the walk) fails closed: private, never public (review r2 S2).
+        let unresolved = |known: &mut BTreeMap<String, String>| known.insert(parent.clone(), UNRESOLVED.to_string());
+        let Some(seq) = parent.strip_prefix("M-").and_then(|n| n.parse::<i64>().ok()) else {
+            unresolved(&mut known);
+            break;
+        };
         if let Some(d) = memo.get(&seq) {
             if let Some(d) = d {
                 known.insert(parent, d.clone());
             }
             break;
         }
-        if chain.len() >= PARENTS_MAX {
+        if chain.len() >= PARENTS_MAX || !seen.insert(seq) {
+            unresolved(&mut known);
             break;
         }
         match r.event(seq)?.filter(|p| p.kind == ty::MSG_SENT) {
             Some(p) => chain.push(p),
-            None => break,
+            None => {
+                unresolved(&mut known);
+                break;
+            }
         }
     }
     let mut out = None;

@@ -531,3 +531,44 @@ fn a_desk_thread_pages_back_past_the_window() {
     assert_eq!(texts(&older), ["word 0", "word 1"], "older than the 1h window, still the thread's");
     assert!(older.before.is_none());
 }
+
+/// A `msg.sent` as an older loom wrote it: no `desk`, maybe a `reply_to`.
+fn legacy(env: &mut Env, from: &str, reply_to: Option<String>, text: &str) -> Event {
+    let mut data = serde_json::json!({"to": "acme-a0", "text": text, "recipients": ["s2"]});
+    if let Some(p) = reply_to {
+        data["reply_to"] = p.into();
+    }
+    env.emit(&session(from), Source::Cli, move |ctx| ctx.event("msg.sent").data(data)).unwrap()
+}
+
+fn classify(env: &mut Env, e: &Event) -> Option<String> {
+    let e = e.clone();
+    read(env, move |r, ctx| ops::desk::classify(r, ctx.cfg, &e, &mut ops::desk::Memo::default()))
+}
+
+// CER-316 review r2 S2: an ancestry that can't be read to its end is private, never public: a chain deeper than the
+// walk whose private root is past the cutoff, a cycle, a missing parent.
+#[test]
+fn an_unresolved_reply_chain_fails_closed_as_private() {
+    use loom::domain::ops::desk;
+    let mut env = two_sessions("room-chain");
+    let root = env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "private root", None, vec![])).id;
+    let mut prev = root;
+    let mut last = None;
+    for i in 0..40 {
+        let e = legacy(&mut env, if i % 2 == 0 { "s2" } else { "s1" }, Some(prev.clone()), &format!("reply {i}"));
+        prev = format!("M-{}", e.seq);
+        last = Some(e);
+    }
+    assert!(classify(&mut env, &last.unwrap()).is_some(), "40 deep under a private root is private");
+
+    let a_seq = legacy(&mut env, "s2", None, "placeholder").seq + 1;
+    let a = legacy(&mut env, "s2", Some(format!("M-{}", a_seq + 1)), "a, in a cycle");
+    assert_eq!(a.seq, a_seq);
+    let b = legacy(&mut env, "s1", Some(format!("M-{}", a.seq)), "b, in a cycle");
+    assert!(classify(&mut env, &b).is_some(), "a cycle is private");
+    let orphan = legacy(&mut env, "s1", Some("M-999999".into()), "its parent is gone");
+    assert!(classify(&mut env, &orphan).is_some(), "a missing parent is private");
+    let public = legacy(&mut env, "s1", None, "agents' talk");
+    assert!(classify(&mut env, &public).is_none(), "a plain agent message stays public");
+}
