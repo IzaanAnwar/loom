@@ -113,6 +113,64 @@ pub struct AskContext {
     pub situation: Option<String>,
     pub does: Vec<String>,
     pub distinct_from: Vec<String>,
+    /// A task's values the owner copies (CER-316).
+    pub fields: Vec<super::question::Field>,
+    /// How the asker checks the task once the owner says Done.
+    pub verify: Option<String>,
+    /// The before and after text an approval is about.
+    pub diff: Option<super::question::Diff>,
+}
+
+const FIELDS_MAX: usize = 12;
+const FIELD_CHARS: usize = 2000;
+const DIFF_CHARS: usize = 20_000;
+
+/// `NAME=VALUE` pairs, in order: a name is a short label, a value any text up to `FIELD_CHARS`.
+pub fn parse_fields(raw: &[String]) -> Result<Vec<super::question::Field>> {
+    if raw.len() > FIELDS_MAX {
+        return Err(Error::usage(format!("a task carries at most {FIELDS_MAX} fields")));
+    }
+    raw.iter()
+        .map(|f| {
+            let (name, value) = f
+                .split_once('=')
+                .map(|(n, v)| (n.trim(), v.trim()))
+                .filter(|(n, v)| !n.is_empty() && !v.is_empty() && n.chars().count() <= 40)
+                .ok_or_else(|| {
+                    Error::usage(format!("--field takes NAME=VALUE (a name of up to 40 characters), not {f:?}"))
+                })?;
+            if value.chars().count() > FIELD_CHARS {
+                return Err(Error::usage(format!(
+                    "the {name:?} field is over {FIELD_CHARS} characters; attach a file"
+                )));
+            }
+            Ok(super::question::Field { name: name.to_string(), value: value.to_string() })
+        })
+        .collect()
+}
+
+/// Fields and a diff are shown on the board as they are, so nothing in them may look like a credential.
+fn check_shown(extra: &AskContext) -> Result<()> {
+    let texts = extra
+        .fields
+        .iter()
+        .map(|f| format!("{}={}", f.name, f.value))
+        .chain(extra.diff.iter().flat_map(|d| [d.before.clone(), d.after.clone()]))
+        .chain(extra.verify.clone());
+    for t in texts {
+        if let Some(what) = crate::domain::mask::credential_in(&t) {
+            return Err(Error::refused(format!(
+                "a field, the diff or --verify looks like it carries a credential ({what}); the board never shows \
+                 secrets. Ask the owner to paste it where it goes: `loom room secret --for <session> \"<what>\"`"
+            )));
+        }
+    }
+    if let Some(d) = &extra.diff
+        && (d.before.chars().count() > DIFF_CHARS || d.after.chars().count() > DIFF_CHARS)
+    {
+        return Err(Error::usage(format!("a before/after text is at most {DIFF_CHARS} characters each")));
+    }
+    Ok(())
 }
 
 /// What `decide ask` did: a new decision, the one that already asks this (the asker's own, or the same question
@@ -176,9 +234,19 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             }
         }
     }
+    check_shown(extra)?;
     let mut data = json!({});
     if let Some(s) = extra.situation.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         data["situation"] = s.into();
+    }
+    if !extra.fields.is_empty() {
+        data["fields"] = json!(extra.fields);
+    }
+    if let Some(v) = extra.verify.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        data["verify"] = v.into();
+    }
+    if let Some(d) = &extra.diff {
+        data["diff"] = json!(d);
     }
     if !extra.does.is_empty() {
         data["descriptions"] = json!(extra.does.iter().map(|d| d.trim()).collect::<Vec<_>>());
@@ -652,6 +720,35 @@ pub fn done(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
         )));
     }
     emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_DONE))?;
+    need_decision(tx, id)
+}
+
+/// The asking session's check of a task the owner marked done (CER-316): a pass closes it; a failure stays
+/// answered and reaches the owner's desk with what the check saw, so the owner never takes Done for done.
+pub fn check(tx: &mut dyn Tx, ctx: &Ctx, id: &str, passed: bool, note: &str) -> Result<Decision> {
+    let d = need_decision(tx, id)?;
+    let note = note.trim();
+    if note.is_empty() {
+        return Err(Error::usage("say what the check saw"));
+    }
+    if d.state != DecisionState::Answered {
+        return Err(Error::usage(format!("{id} is {}: a check follows the owner's answer", d.state.as_str())));
+    }
+    if ctx.actor.kind == ActorKind::Agent && !super::cockpit::asked_or_joined(&*tx, &d, ctx.session_id.as_deref())? {
+        return Err(Error::refused(format!("{id} is another session's task: only its asker checks it")));
+    }
+    if let Some(what) = crate::domain::mask::credential_in(note) {
+        return Err(Error::refused(format!("the note looks like it carries a credential ({what})")));
+    }
+    let handle = super::reask::handle_of(&*tx, ctx.session_id.as_deref())?;
+    let ev = ctx.event(ty::DECISION_CHECKED).decision(&d.id).work(d.work_id.as_deref());
+    emit(tx, ctx, ev.data(json!({"passed": passed, "note": note, "handle": handle})))?;
+    if passed {
+        emit(tx, ctx, ctx.event(ty::DECISION_DONE).decision(&d.id).work(d.work_id.as_deref()))?;
+    } else if ctx.session_id.is_some() && ctx.actor.kind == ActorKind::Agent {
+        let text = format!("{id}: my check after your Done failed: {note}");
+        super::desk::say(tx, ctx, &text, d.work_id.as_deref(), Vec::new())?;
+    }
     need_decision(tx, id)
 }
 

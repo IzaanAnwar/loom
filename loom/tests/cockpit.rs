@@ -905,6 +905,7 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
         situation: Some("the new table is live".into()),
         does: vec!["drops it".into(), "keeps it".into()],
         distinct_from: vec![],
+        ..Default::default()
     };
     match env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra)) {
         CliAsked::Refused(d, why) => {

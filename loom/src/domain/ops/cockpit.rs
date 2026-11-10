@@ -651,6 +651,15 @@ pub struct Card {
     pub also_waiting: Vec<String>,
     /// One paragraph: who asks, on what, where that item stands.
     pub context: String,
+    /// A task's values, each copied on its own (CER-316).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<super::question::Field>,
+    /// The text before and after the change it is about, shown side by side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<super::question::Diff>,
+    /// How the asker checks a task once the owner says Done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verify: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -711,6 +720,9 @@ pub fn now(r: &dyn Reader, ctx: &Ctx) -> Result<Now> {
             from_pop_up: brief.from_pop_up,
             also_waiting,
             context,
+            fields: brief.fields.clone(),
+            diff: brief.diff.clone(),
+            verify: brief.verify.clone(),
         });
     }
     let sync_stalled = crate::gh::pipeline::stale_warning(r, ctx.cfg, ctx.now)?;
