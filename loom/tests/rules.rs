@@ -47,6 +47,23 @@ impl Bin {
         Bin { dir, repo }
     }
 
+    /// A second repo next to the first, `<name>` with its own AGENTS.md.
+    fn repo2(&self, name: &str) -> PathBuf {
+        let repo = self.dir.join(name);
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("AGENTS.md"), format!("## How we work\n\n1. **{name} rule.** Only here.\n")).unwrap();
+        repo
+    }
+
+    fn edit_at(&self, file: &std::path::Path) -> String {
+        context(&self.hook(
+            "pre-read",
+            json!({"session_id": SID, "cwd": self.dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",
+                   "tool_use_id": "e", "tool_input": {"file_path": file}}),
+        ))
+    }
+
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
         c.args(args)
@@ -256,4 +273,16 @@ fn review_rules_prints_what_the_hooks_inject() {
     assert_eq!(v["files"], json!(["AGENTS.md", "REVIEW.md", "DESIGN.md"]));
     assert_eq!(v["skills"], json!(["golang-testing", "secure-code-guardian"]));
     assert!(v["packet"].as_str().unwrap().contains("CAP review"), "{v}");
+}
+
+#[test]
+fn a_quiet_edit_still_makes_its_repo_the_one_edited_last() {
+    let b = Bin::new("rules-latest");
+    let other = b.repo2("acme-web");
+    b.start("startup");
+    assert!(b.edit(None, "internal/billing/charge.go").contains("acme-api's rules"));
+    assert!(b.edit_at(&other.join("src/a.ts")).contains("acme-web's rules"));
+    assert_eq!(b.edit(None, "internal/billing/refund.go"), "", "the same area of acme-api: quiet");
+    let after = b.start("compact");
+    assert!(after.contains("acme-api's rules") && !after.contains("acme-web"), "acme-api was edited last: {after}");
 }

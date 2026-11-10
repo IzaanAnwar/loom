@@ -114,6 +114,11 @@ pub fn on_edit(app: &mut App, input: &Input) -> Result<Option<String>> {
     let (mut st, cap) = app.read(|r, ctx| Ok((load(r, &key)?, cap(r, ctx.cfg))))?;
     let first = !st.shown.contains(&root_s);
     if !first && st.advised.contains(&area) {
+        if st.edited.last() != Some(&root_s) {
+            st.edited.retain(|r| r != &root_s);
+            st.edited.push(root_s);
+            app.write(Source::Hook, |tx, _| save(tx, &key, &st))?;
+        }
         return Ok(None);
     }
     let tree = RepoTree::at(&root);
