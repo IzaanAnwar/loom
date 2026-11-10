@@ -394,7 +394,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                             ctx,
                             name,
                             st,
-                            &artefact::On { work: work.as_deref(), msg: Some(&s.id), decision: None },
+                            &artefact::On { work: work.as_deref(), msg: Some(&s.id), decision: None, desk: None },
                             None,
                         )?)
                     }
@@ -578,7 +578,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             let stored = store_file(app, &file)?;
             let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
             let a = app.write(Source::Cli, |tx, ctx| {
-                let on = artefact::On { work: work.as_deref(), msg: message.as_deref(), decision: None };
+                let on = artefact::On { work: work.as_deref(), msg: message.as_deref(), decision: None, desk: None };
                 artefact::record(tx, ctx, &name, &stored, &on, note.as_deref())
             })?;
             let line = artefact_line(&a);

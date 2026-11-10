@@ -116,6 +116,8 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
     let wide = (!addr.ip().is_loopback())
         .then_some("an agent's `loom serve` listens on 127.0.0.1 only, even under full access");
     owner_or_granted(app, "serve", wide)?;
+    // The board is the owner's, whoever started the server (an agent only under full access).
+    app.db.set_viewer(None);
     let listener =
         std::net::TcpListener::bind(addr).map_err(|e| Error::refused(format!("cannot listen on {addr}: {e}")))?;
     listener.set_nonblocking(true)?;

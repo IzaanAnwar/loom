@@ -278,7 +278,8 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 let asked = decide::ask_owner(tx, ctx, &input, &extra)?;
                 if let decide::Asked::New(d) = &asked {
                     for (name, stored) in &files {
-                        let on = artefact::On { work: d.work_id.as_deref(), msg: None, decision: Some(&d.id) };
+                        let on =
+                            artefact::On { work: d.work_id.as_deref(), msg: None, decision: Some(&d.id), desk: None };
                         artefact::record(tx, ctx, name, stored, &on, None)?;
                     }
                 }

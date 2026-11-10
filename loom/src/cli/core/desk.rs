@@ -37,7 +37,9 @@ pub fn run(app: &mut App, cmd: DeskCmd) -> Result<Out> {
             let sent = app.write(Source::Cli, |tx, ctx| {
                 let mut files = Vec::new();
                 for (name, st) in &stored {
-                    let on = artefact::On { work: work.as_deref(), msg: None, decision: None };
+                    let session = ctx.session_id.clone();
+                    let on =
+                        artefact::On { work: work.as_deref(), msg: None, decision: None, desk: session.as_deref() };
                     let a = artefact::record(tx, ctx, name, st, &on, None)?;
                     let path = artefact::file(&dir, st).display().to_string();
                     files.push(msg::MsgFile { id: a.id, name: a.name, mime: st.mime.clone(), bytes: st.bytes, path });

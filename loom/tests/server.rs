@@ -1061,3 +1061,66 @@ fn room_read_and_inbox_keep_a_session_to_its_own_desk() {
     let (ok, _, text) = agent(&dir, "rd-session-1", &["room", "read", &id]);
     assert!(ok && text.contains("private plan"), "its own: {text}");
 }
+
+// CER-316 review r5: the one filter at the event read layer. Every command that prints events, run as another
+// session, carries no desk words; the desk's own session and the owner still read them.
+#[test]
+fn no_command_shows_another_sessions_desk_words() {
+    let dir = temp_dir("desk-walk");
+    let w = cli(&dir, T0, &["work", "new", "Desk walk", "--repo", "acme-app", "--type", "feature"])["work"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (a, b) = ("walk-session-a", "walk-session-b");
+    let (ok, run, text) =
+        agent(&dir, a, &["run", "start", "--work", &w, "--kind", "builder", "--agent-id", "walk-ag-1"]);
+    assert!(ok, "{text}");
+    let run = run["id"].as_str().unwrap().to_string();
+    let (ok, said, text) = agent(&dir, a, &["desk", "say", "--work", &w, "SECRETONE the private plan"]);
+    assert!(ok, "{text}");
+    let desk_id = said["id"].as_str().unwrap().to_string();
+    let (ok, _, text) = agent(&dir, a, &["room", "ask", "--to", "owner", "--work", &w, "SECRETTWO may I ship?"]);
+    assert!(ok, "{text}");
+    cli(&dir, T0, &["room", "say", "--to", a, "--work", &w, "SECRETTHREE yes, ship it"]);
+    let (ok, _, text) = agent(&dir, b, &["room", "say", "--to", "all", "--work", &w, "public word"]);
+    assert!(ok, "{text}");
+
+    let raw = |session: &str, args: &[&str]| {
+        let out = loom(&dir, T0).env("LOOM_SESSION", session).args(args).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    };
+    let commands: Vec<Vec<&str>> = vec![
+        vec!["work", "show", &w],
+        vec!["--json", "work", "show", &w],
+        vec!["--json", "work", "list"],
+        vec!["--json", "run", "list"],
+        vec!["run", "show", &run],
+        vec!["--json", "run", "show", &run],
+        vec!["--json", "run", "resume", &run],
+        vec!["feed"],
+        vec!["--json", "feed", "--work", &w],
+        vec!["brief", "--peek"],
+        vec!["--json", "brief", "--session", a, "--peek"],
+        vec!["--json", "room", "read", "--all"],
+        vec!["--json", "room", "read", &desk_id],
+        vec!["--json", "room", "stream", &w],
+        vec!["--json", "room", "stream", "all"],
+        vec!["--json", "room", "thread", &w],
+        vec!["--json", "room", "search", "plan"],
+        vec!["--json", "room", "show", &desk_id],
+        vec!["--json", "room", "who"],
+        vec!["--json", "room", "channels"],
+        vec!["--json", "inbox", "--session", a],
+        vec!["--json", "status"],
+        vec!["--json", "now"],
+        vec!["--json", "decide", "list", "--all"],
+    ];
+    for args in &commands {
+        let out = raw(b, args);
+        assert!(!out.contains("SECRET"), "`loom {}` as another session shows desk words:\n{out}", args.join(" "));
+    }
+    assert!(raw(b, &["--json", "room", "stream", &w]).contains("public word"), "public talk still shows");
+    assert!(raw(a, &["--json", "work", "show", &w]).contains("SECRETONE"), "the desk's own session reads it");
+    let owner = loom(&dir, T0).args(["--json", "work", "show", &w]).output().unwrap();
+    assert!(String::from_utf8_lossy(&owner.stdout).contains("SECRETTWO"), "the owner reads it");
+}

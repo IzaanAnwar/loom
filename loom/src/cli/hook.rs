@@ -86,6 +86,7 @@ pub fn run(app: &mut App, cmd: HookCmd) -> Result<Out> {
     let _ = std::io::stdin().read_to_string(&mut raw);
     let input: Input = serde_json::from_str(&raw).unwrap_or_default();
     app.caller = hook_caller(&input);
+    app.read_as_caller();
     let done = match cmd {
         HookCmd::SessionStart => session_start(app, &input),
         HookCmd::Context => context(app, &input),

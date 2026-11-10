@@ -1123,7 +1123,8 @@ pub async fn room_post(State(s): State<Shared>, Body(req): Body<RoomPost>) -> Ap
                 Some(w) => Some(ops::need_work(&*tx, &w)?.id),
                 None => None,
             };
-            let files = super::desk::attach(tx, ctx, &dir, &refs, work.as_deref())?;
+            let desk = ops::desk::target(&*tx, ctx, to.as_deref(), reply_to.as_deref())?;
+            let files = super::desk::attach(tx, ctx, &dir, &refs, work.as_deref(), desk.as_deref())?;
             let post = ops::msg::Post {
                 kind,
                 to,

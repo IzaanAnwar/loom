@@ -30,13 +30,18 @@ fn str_of<'a>(e: &'a Event, k: &str) -> Option<&'a str> {
     e.data.get(k).and_then(Value::as_str)
 }
 
-fn from_owner(cfg: &Config, e: &Event) -> bool {
-    e.session_id.is_none() && e.actor_id == cfg.me.id
+fn from_owner(owner: &str, e: &Event) -> bool {
+    e.session_id.is_none() && e.actor_id == owner
 }
 
 /// The desk thread a message is in, if any: the one it was posted to, a session's words to the owner, the owner's
 /// words to one session or to all (messages from before CER-316 carry no `desk`), or its parent's thread for a reply.
 pub fn thread_of(cfg: &Config, e: &Event, parents: &BTreeMap<String, String>) -> Option<String> {
+    thread_by(&cfg.me.id, e, parents)
+}
+
+/// `thread_of` with the owner's actor id, for the store, which has no config.
+pub fn thread_by(owner: &str, e: &Event, parents: &BTreeMap<String, String>) -> Option<String> {
     if let Some(d) = str_of(e, "desk") {
         return Some(d.to_string());
     }
@@ -46,7 +51,7 @@ pub fn thread_of(cfg: &Config, e: &Event, parents: &BTreeMap<String, String>) ->
     if e.data.get("to_owner").and_then(Value::as_bool) == Some(true) {
         return e.session_id.clone();
     }
-    if !from_owner(cfg, e) {
+    if !from_owner(owner, e) {
         return None;
     }
     let to = str_of(e, "to")?;
@@ -145,7 +150,7 @@ pub fn threads(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Thread>> {
             cursors.insert(desk.clone(), read_upto(r, desk)?);
         }
         let t = by.get_mut(desk).expect("inserted above");
-        let owners = from_owner(ctx.cfg, e);
+        let owners = from_owner(&ctx.cfg.me.id, e);
         t.messages += 1;
         t.last_at = Some(e.ts);
         t.last = str_of(e, "text").map(one_line);
@@ -274,6 +279,24 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, spec: &str, before: Option<i64>) -> Res
     })
 }
 
+/// The desk thread the owner's message to `to` (or in reply to `reply_to`) lands on, for the files sent with it:
+/// the reply's thread, everyone, or the session it names; none for a repo or a mailbox.
+pub fn target(r: &dyn Reader, ctx: &Ctx, to: Option<&str>, reply_to: Option<&str>) -> Result<Option<String>> {
+    if let Some(id) = reply_to {
+        let orig = msg::original(r, id)?;
+        return classify(r, ctx.cfg, &orig, &mut Memo::default());
+    }
+    Ok(match to.map(str::trim) {
+        Some(t) if t.eq_ignore_ascii_case(EVERYONE) => Some(EVERYONE.to_string()),
+        Some(t) if t.starts_with("repo:") => None,
+        Some(t) => match r.session(t)? {
+            Some(s) => Some(s.id),
+            None => msg::resolve_session(r, ctx, t).ok(),
+        },
+        None => None,
+    })
+}
+
 /// `loom desk say`: a session writes to the owner's desk, privately, maybe about an item. Only an agent's session
 /// has a desk thread; the owner writes from the board.
 pub fn say(tx: &mut dyn Tx, ctx: &Ctx, text: &str, work: Option<&str>, files: Vec<msg::MsgFile>) -> Result<Sent> {
@@ -307,6 +330,17 @@ pub const UNRESOLVED: &str = "?";
 /// The desk thread a message is in, read on its own however old it is: a reply follows its parents, so one to a
 /// private message is private too (review S2: a recent-ids set leaked older desk messages into All).
 pub fn classify(r: &dyn Reader, cfg: &Config, e: &Event, memo: &mut Memo) -> Result<Option<String>> {
+    classify_with(&cfg.me.id, e, memo, &mut |seq| r.event(seq))
+}
+
+/// `classify` with the owner's actor id and how to load a parent: the store classifies its rows this way, with
+/// its own unfiltered reads.
+pub fn classify_with(
+    owner: &str,
+    e: &Event,
+    memo: &mut Memo,
+    fetch: &mut dyn FnMut(i64) -> Result<Option<Event>>,
+) -> Result<Option<String>> {
     if let Some(d) = memo.get(&e.seq) {
         return Ok(d.clone());
     }
@@ -336,7 +370,7 @@ pub fn classify(r: &dyn Reader, cfg: &Config, e: &Event, memo: &mut Memo) -> Res
             unresolved(&mut known);
             break;
         }
-        match r.event(seq)?.filter(|p| p.kind == ty::MSG_SENT) {
+        match fetch(seq)?.filter(|p| p.kind == ty::MSG_SENT) {
             Some(p) => chain.push(p),
             None => {
                 unresolved(&mut known);
@@ -346,7 +380,7 @@ pub fn classify(r: &dyn Reader, cfg: &Config, e: &Event, memo: &mut Memo) -> Res
     }
     let mut out = None;
     for ev in chain.iter().rev() {
-        out = thread_of(cfg, ev, &known);
+        out = thread_by(owner, ev, &known);
         memo.insert(ev.seq, out.clone());
         if let Some(d) = &out {
             known.insert(format!("M-{}", ev.seq), d.clone());
@@ -358,12 +392,17 @@ pub fn classify(r: &dyn Reader, cfg: &Config, e: &Event, memo: &mut Memo) -> Res
 /// Whether the caller may read a message on desk thread `desk` (`None`: not private). The owner reads every thread,
 /// a session its own and Everyone, and nobody one whose ancestry is unresolved (review r3 S7).
 pub fn visible(ctx: &Ctx, desk: Option<&str>) -> bool {
+    visible_to(ctx.actor.kind == ActorKind::Agent, ctx.session_id.as_deref(), desk)
+}
+
+/// `visible` for a reader who is an agent in `session` (or not an agent).
+pub fn visible_to(agent: bool, session: Option<&str>, desk: Option<&str>) -> bool {
     match desk {
         None => true,
         Some(UNRESOLVED) => false,
-        Some(_) if ctx.actor.kind != ActorKind::Agent => true,
+        Some(_) if !agent => true,
         Some(EVERYONE) => true,
-        Some(d) => ctx.session_id.as_deref() == Some(d),
+        Some(d) => session == Some(d),
     }
 }
 

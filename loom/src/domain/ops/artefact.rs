@@ -185,6 +185,8 @@ pub struct On<'a> {
     pub work: Option<&'a str>,
     pub msg: Option<&'a str>,
     pub decision: Option<&'a str>,
+    /// The desk thread it is sent on (a session id or `all`): only those who read that thread read the file.
+    pub desk: Option<&'a str>,
 }
 
 pub fn record(
@@ -195,14 +197,18 @@ pub fn record(
     on: &On,
     note: Option<&str>,
 ) -> Result<Artefact> {
-    let On { work, msg: message, decision } = *on;
+    let On { work, msg: message, decision, desk } = *on;
+    let mut desk = desk.map(str::to_string);
     let mut work = match work {
         Some(w) => Some(need_work(&*tx, w)?.id),
         None => None,
     };
     let message = match message {
         Some(m) => {
-            let orig = msg::original(&*tx, m)?;
+            // Only to a message the caller may read; a file on a desk message is on that desk too.
+            let mut memo = super::desk::Memo::default();
+            let orig = super::room::readable(&*tx, ctx, m, &mut memo)?;
+            desk = desk.or(super::desk::classify(&*tx, ctx.cfg, &orig, &mut memo)?);
             work = work.or(orig.work_id.clone());
             Some(format!("M-{}", orig.seq))
         }
@@ -224,7 +230,7 @@ pub fn record(
         ev = ev.decision(d);
     }
     let ev = ev.data(json!({
-        "name": name, "stored": stored, "msg": message, "note": note, "by_handle": by_handle,
+        "name": name, "stored": stored, "msg": message, "note": note, "by_handle": by_handle, "desk": desk,
     }));
     let e = emit(tx, ctx, ev)?.ok_or_else(|| Error::internal("artefact.added was dropped"))?;
     artefact_of(&e).ok_or_else(|| Error::internal("artefact.added unreadable"))

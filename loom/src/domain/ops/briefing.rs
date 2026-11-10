@@ -202,6 +202,10 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         .or(ctx.session_id.as_deref())
         .ok_or_else(|| Error::usage("brief runs inside a Claude Code session (or pass --session)"))?
         .to_string();
+    // Another session's brief holds its messages: an agent reads only its own, and nobody marks another's read
+    // (CER-316 review r5 S13).
+    super::inbox::own(ctx, &sid)?;
+    let mark = mark && ctx.session_id.as_deref() == Some(sid.as_str());
     if session.is_none() {
         super::session::ensure(tx, ctx)?;
     }

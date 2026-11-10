@@ -151,6 +151,7 @@ pub fn attach(
     dir: &std::path::Path,
     files: &[FileRef],
     work: Option<&str>,
+    desk: Option<&str>,
 ) -> crate::error::Result<Vec<ops::msg::MsgFile>> {
     if files.len() > 10 {
         return Err(Error::usage("a message carries at most 10 files"));
@@ -158,7 +159,7 @@ pub fn attach(
     let mut out = Vec::new();
     for f in files {
         let stored = artefact::kept(dir, &f.sha256, &f.ext)?;
-        let on = artefact::On { work, msg: None, decision: None };
+        let on = artefact::On { work, msg: None, decision: None, desk };
         let a = artefact::record(tx, ctx, &f.name, &stored, &on, None)?;
         out.push(ops::msg::MsgFile {
             id: a.id,

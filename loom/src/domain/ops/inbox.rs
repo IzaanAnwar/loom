@@ -104,12 +104,12 @@ fn text(e: &Event, what: &str) -> String {
     }
 }
 
-/// An agent reads and acks only its own session's inbox (messages in it may be that session's desk words); the
-/// owner may read any (CER-316 review r4 S10).
-fn own(ctx: &Ctx, session_id: &str) -> Result<()> {
+/// An agent reads and acks only its own session's inbox and brief (messages in them may be that session's desk
+/// words); the owner may read any (CER-316 review r4 S10, r5 S13).
+pub fn own(ctx: &Ctx, session_id: &str) -> Result<()> {
     if ctx.actor.kind == ActorKind::Agent && ctx.session_id.as_deref() != Some(session_id) {
         return Err(crate::error::Error::refused(format!(
-            "an inbox is its own session's: you are {}, not {session_id}",
+            "an inbox and a brief are their own session's: you are {}, not {session_id}",
             ctx.session_id.as_deref().unwrap_or("no session")
         )));
     }

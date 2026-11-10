@@ -5,7 +5,7 @@
 pub mod search;
 mod sqlite;
 
-pub use sqlite::SqliteStore;
+pub use sqlite::{SqliteStore, Viewer};
 
 use crate::clock::Ts;
 use crate::domain::event::NewEvent;
