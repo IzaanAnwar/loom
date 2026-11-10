@@ -15,6 +15,31 @@ use crate::error::{Error, Result};
 use crate::store::Tx;
 
 const TITLE_CAP: usize = 200;
+/// Bug classes that name a repo rule the change broke (CER-314), each optionally narrowed by `:<section>`
+/// (`agents_md:how-we-work`): the finding becomes a `process_skip` in the class of that rule in that repo, so a
+/// repeat opens the item that makes it impossible.
+const RULE_CLASSES: [(&str, &str); 5] = [
+    ("agents_md", "AGENTS.md"),
+    ("claude_md", "CLAUDE.md"),
+    ("design_md", "DESIGN.md"),
+    ("review_md", "REVIEW.md"),
+    ("skill", "a project skill's rule"),
+];
+
+/// The rule a bug class names: its file and section, and the class's exact rule key in `repo`.
+fn broken_rule(bug_class: &str, repo: &str) -> Option<(String, String)> {
+    let lower = bug_class.trim().to_ascii_lowercase();
+    let (name, section) = match lower.split_once(':') {
+        Some((n, s)) => (n.to_string(), Some(s.trim().to_string()).filter(|s| !s.is_empty())),
+        None => (lower.clone(), None),
+    };
+    let (_, label) = RULE_CLASSES.iter().find(|(k, _)| *k == name)?;
+    let title = match &section {
+        Some(s) => format!("{label} § {s} not followed"),
+        None => format!("{label} rules not followed"),
+    };
+    Some((title, format!("rules:{repo}:{lower}")))
+}
 
 fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -63,7 +88,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, n: &NewFinding) -> Result<Finding> {
     let pr = tx.pr(&pr_url)?;
     let run = ctx.run_id.as_deref().map(|id| tx.run(id)).transpose()?.flatten();
     let num = tx.max_finding_num()? + 1;
-    let f = Finding {
+    let mut f = Finding {
         id: format!("F-{num}"),
         head: n.head.clone().or_else(|| pr.as_ref().and_then(|p| p.head_sha.clone())),
         pr_url,
@@ -85,13 +110,49 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, n: &NewFinding) -> Result<Finding> {
         created_at: ctx.now,
         resolved_at: None,
     };
+    let work = pr.as_ref().and_then(|p| p.work_id.clone());
+    let repo = pr
+        .as_ref()
+        .map(|p| p.repo.clone())
+        .or_else(|| crate::gh::parse_pr_url(&f.pr_url).ok().map(|(owner, name, _)| format!("{owner}/{name}")));
+    let repo = repo.map(|r| r.rsplit('/').next().unwrap_or(&r).to_string());
+    if let (Some(class), Some(repo)) = (f.bug_class.clone(), repo)
+        && let Some((title, rule)) = broken_rule(&class, &repo)
+    {
+        f.mistake_id = Some(rule_mistake(tx, ctx, &f, &repo, work.as_deref(), &title, &rule)?);
+    }
     tx.put_finding(&f)?;
-    let work = pr.and_then(|p| p.work_id);
     let ev = ctx.event(ty::FINDING_ADDED).work(work.as_deref()).subject(f.id.clone()).data(json!({
         "pr": f.pr_url, "head": f.head, "severity": f.severity, "asked": f.asked, "reviewer": f.reviewer,
     }));
     emit(tx, ctx, ev)?;
     Ok(f)
+}
+
+/// A finding that names a broken repo rule, as a `process_skip` in that rule's class; returns its `MK-n`.
+fn rule_mistake(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    f: &Finding,
+    repo: &str,
+    work: Option<&str>,
+    title: &str,
+    rule: &str,
+) -> Result<String> {
+    let mut m = mistake::draft(MistakeKind::ProcessSkip, mistake::writer(ctx), ctx.now);
+    m.signal = Some("finding".into());
+    m.detected_by = Some(DetectedBy::Reviewer);
+    m.repo = Some(repo.to_string());
+    m.work_id = work.map(str::to_string);
+    m.git_head = f.head.clone();
+    m.impact_ref = Some(f.pr_url.clone());
+    m.files = f.files.clone();
+    m.error_text = Some(format!("{}: {}", f.id, f.title));
+    let mut m = mistake::record(tx, ctx, m, Some(&format!("finding:{}", f.id)))?
+        .ok_or_else(|| Error::internal("the finding's mistake was recorded already"))?;
+    let class = mistake::class_for_rule(tx, ctx, rule, title, &m)?;
+    mistake::join(tx, ctx, &mut m, &class)?;
+    Ok(m.id)
 }
 
 /// The rerun a blocker or should is settled by: the Bash call as the transcript holds it.
@@ -172,6 +233,7 @@ pub fn resolve(
     let mut recorded = None;
     if proven
         && outcome == FindingOutcome::Fixed
+        && f.mistake_id.is_none()
         && let Some(r) = rerun
     {
         let pr = tx.pr(&f.pr_url)?;

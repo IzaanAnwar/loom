@@ -419,6 +419,8 @@ eval_file = "~/Work/acme/acme-engineering/loom/tests/search-eval.toml"
 "clean.worktrees" = "~/Work/acme/.worktrees"
 "rules.loom_repo" = "engineering"
 "clean.build_idle" = "3d"
+"rules.reinject_every" = "150"
+"rules.reinject_chars" = "1500"
 
 # The database every Acme session uses today.
 [plugin]

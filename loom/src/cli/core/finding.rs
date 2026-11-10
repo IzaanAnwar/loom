@@ -45,6 +45,8 @@ pub struct AddArgs {
     #[arg(long)]
     pub reviewer: Option<String>,
     /// The bug class it is an instance of (MC-n or a short name); the fix covers every instance in the diff.
+    /// `agents_md`, `claude_md`, `design_md`, `review_md` or `skill` (optionally `:<section>`) name a repo rule the
+    /// change broke: the finding is also recorded as a mistake in that rule's class.
     #[arg(long)]
     pub bug_class: Option<String>,
     /// For --severity pre_existing: the item (CER-n) or mistake class (MC-n) it goes to.
@@ -95,6 +97,13 @@ pub fn run(app: &mut App, cmd: FindingCmd) -> Result<Out> {
             };
             let f = app.write(Source::Cli, |tx, ctx| finding::add(tx, ctx, &n))?;
             let mut text = format!("Recorded {}.", line(&f));
+            if let Some(m) = f.mistake_id.as_deref() {
+                let class = app.read(|r, _| Ok(r.mistake(m)?.and_then(|m| m.class_id)))?;
+                let class = class.map(|c| format!(" in {c}")).unwrap_or_default();
+                text.push_str(&format!(
+                    "\nIt broke a repo rule: {m}{class}; a repeat opens the item that makes it impossible (`correct` skill)."
+                ));
+            }
             if f.asked != f.severity {
                 text.push_str("\nNo repro: it is a nit, which the author may decline in one line.");
             }

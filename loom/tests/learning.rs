@@ -519,3 +519,56 @@ fn a_mistake_from_before_the_enforcement_joins_without_leaking() {
     let future = add(&mut env, MistakeKind::CodeDefect, mistake::Annotation { at: Some(later), ..note("x") });
     assert_eq!(future.unwrap_err().exit, 2);
 }
+
+#[test]
+fn a_finding_tagged_as_a_broken_repo_rule_feeds_that_rule_s_class_and_a_repeat_opens_the_item() {
+    let mut env = Env::new("learn-rules-finding");
+    let w = env.work("Refunds");
+    pr_row(&mut env, 11, &w, false, "b1b2b3b4b5");
+    pr_row(&mut env, 12, &w, false, "c1c2c3c4c5");
+    let new = |pr: u32, class: &str| finding::NewFinding {
+        pr: format!("{APP}#{pr}"),
+        severity: Some(FindingSeverity::Should),
+        title: "no test written before the fix (AGENTS.md: tests first)".into(),
+        repro: Some("$ git log --stat\nfix before test\nwant: the test first".into()),
+        bug_class: Some(class.into()),
+        files: vec!["src/refund.ts".into()],
+        ..Default::default()
+    };
+    let first = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new(11, "agents_md")));
+    let m = env.as_(&human(), |tx, _| tx.mistake(first.mistake_id.as_deref().unwrap())).unwrap();
+    assert_eq!(
+        (m.kind, m.detected_by, m.signal.as_deref()),
+        (MistakeKind::ProcessSkip, Some(DetectedBy::Reviewer), Some("finding"))
+    );
+    assert_eq!((m.repo.as_deref(), m.impact_ref.as_deref()), (Some(APP), Some(first.pr_url.as_str())));
+    let class = env.as_(&human(), |tx, _| tx.mistake_class(m.class_id.as_deref().unwrap())).unwrap();
+    assert_eq!(class.title, "AGENTS.md rules not followed");
+    assert_eq!(class.rule.as_deref(), Some("rules:acme-app:agents_md"));
+    assert!(class.work_id.is_none(), "one is not a repeat yet");
+
+    let other = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new(11, "design_md:colors")));
+    let m2 = env.as_(&human(), |tx, _| tx.mistake(other.mistake_id.as_deref().unwrap())).unwrap();
+    assert_ne!(m2.class_id, m.class_id, "another rule, another class");
+
+    let second = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new(12, "agents_md")));
+    let m3 = env.as_(&human(), |tx, _| tx.mistake(second.mistake_id.as_deref().unwrap())).unwrap();
+    assert_eq!(m3.class_id, m.class_id, "the same rule in the same repo joins its class");
+    let class = env.as_(&human(), |tx, _| tx.mistake_class(m.class_id.as_deref().unwrap())).unwrap();
+    let item = env.state(class.work_id.as_deref().expect("the repeat opened the item"));
+    assert_eq!(item.title, "Make AGENTS.md rules not followed in acme-app impossible");
+
+    let plain = env.as_(&human(), |tx, ctx| finding::add(tx, ctx, &new(12, "off-by-one")));
+    assert!(plain.mistake_id.is_none(), "other bug classes stay findings");
+    let fixed = env.as_(&human(), |tx, ctx| {
+        finding::resolve(
+            tx,
+            ctx,
+            &second.id,
+            FindingOutcome::Fixed,
+            Some(rerun("git log --stat", 1)),
+            &Default::default(),
+        )
+    });
+    assert!(fixed.mistake.is_none(), "its mistake is recorded already: no second one");
+}

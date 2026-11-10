@@ -248,7 +248,12 @@ impl RepoTree {
         Some(RepoTree { dir, rev })
     }
 
-    fn read(&self, path: &str) -> Option<String> {
+    /// The working tree at `dir` as it is on disk: a worktree an agent edits in.
+    pub fn at(dir: &Path) -> RepoTree {
+        RepoTree { dir: dir.to_path_buf(), rev: None }
+    }
+
+    pub(crate) fn read(&self, path: &str) -> Option<String> {
         let text = match &self.rev {
             Some(rev) => git(&self.dir, &["show", &format!("{rev}:{path}")])?,
             None => {
@@ -263,7 +268,7 @@ impl RepoTree {
     }
 
     /// Entries directly under `dir` (files and directories), sorted.
-    fn list(&self, dir: &str) -> Vec<String> {
+    pub(crate) fn list(&self, dir: &str) -> Vec<String> {
         let mut out: Vec<String> = match &self.rev {
             Some(rev) => git(&self.dir, &["ls-tree", "--name-only", &format!("{rev}:{dir}")])
                 .map(|s| s.lines().map(str::to_string).collect())
@@ -506,7 +511,7 @@ pub fn compose(key: &str, name: &str, tree: Option<&RepoTree>, edits: Vec<Edit>,
 }
 
 /// The `##` sections of a pointed-at file whose backticked paths match one of `files`, as pointers with lines.
-fn named_sections(file: &str, text: &str, files: &[String]) -> Vec<Line> {
+pub(crate) fn named_sections(file: &str, text: &str, files: &[String]) -> Vec<Line> {
     if files.is_empty() {
         return Vec::new();
     }

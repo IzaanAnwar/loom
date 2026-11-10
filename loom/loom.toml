@@ -343,6 +343,8 @@ exclude = []
 "scheduler.cache_ttl" = "24h"
 "clean.auto_below_gb" = "12"
 "clean.build_idle" = "3d"
+"rules.reinject_every" = "150"
+"rules.reinject_chars" = "1500"
 # Paths and repos that are yours to set: "scheduler.target_root" (each worktree's cargo builds), "clean.worktrees"
 # (where builders' worktrees live), "rules.loom_repo" (the repo key loom-scoped rules apply to).
 

@@ -7,7 +7,7 @@ use clap::Subcommand;
 use crate::cli::app::{App, Out, read_text};
 use crate::domain::model::Source;
 use crate::domain::ops::review::{self, Profile};
-use crate::domain::ops::reviewer;
+use crate::domain::ops::{self, repo_rules, reviewer};
 use crate::error::{Error, Result};
 
 #[derive(Debug, Subcommand)]
@@ -16,6 +16,14 @@ pub enum ReviewCmd {
     Brief {
         /// The PR: URL, owner/name#N or <repo key>#N.
         pr: String,
+    },
+    /// The rules the hooks keep in an agent's context for the repo at DIR (CER-314): its "how we work", the
+    /// profile lines for each --path, its project skills and DESIGN.md. A builder brief lists them.
+    Rules {
+        dir: PathBuf,
+        /// A file the change touches, relative to the repo (repeat for each).
+        #[arg(long = "path")]
+        paths: Vec<String>,
     },
     /// A repo's effective review profile, every line with its source; every repo when left out.
     Show { repo: Option<String> },
@@ -69,6 +77,26 @@ pub fn run(app: &mut App, cmd: ReviewCmd) -> Result<Out> {
             let b = app.read(|r, ctx| review::brief(r, ctx.cfg, &pr))?;
             let text = review::brief_text(&b);
             Out::new(&b, text)
+        }
+        ReviewCmd::Rules { dir, paths } => {
+            let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+            let root = repo_rules::repo_root(&dir)
+                .ok_or_else(|| Error::usage(format!("{} is not in a git repo", dir.display())))?;
+            let name = app
+                .cfg
+                .gh
+                .repo_for_path(&root.display().to_string())
+                .unwrap_or_else(|| root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            let tree = review::RepoTree::at(&root);
+            let rules = repo_rules::load(&tree, &name);
+            let cap = app.read(|r, ctx| ops::settings::count(r, ctx.cfg, "rules.reinject_chars"))? as usize;
+            let packet = repo_rules::packet(&rules, &repo_rules::path_lines(&tree, &paths), cap);
+            let v = serde_json::json!({
+                "repo": rules.name, "root": root, "files": rules.files, "skills": rules.skills,
+                "skill_dirs": rules.skill_dirs, "packet": packet,
+            });
+            let text = if packet.is_empty() { format!("{name} has no rules files or project skills.") } else { packet };
+            Out::new(&v, text)
         }
         ReviewCmd::Show { repo: Some(repo) } => {
             let key = review::key_of(&app.cfg, &repo)?;

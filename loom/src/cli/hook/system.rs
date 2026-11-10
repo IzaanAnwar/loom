@@ -131,6 +131,30 @@ pub fn compact_summary(path: &str) -> Option<(String, String)> {
     })
 }
 
+/// A subagent's final report: the message of its last SubagentHandback call, read from its transcript's tail.
+pub fn last_handback(path: &str) -> Option<String> {
+    let text = tail_lines(path, SUMMARY_TAIL)?;
+    text.lines().rev().filter(|l| l.contains("\"SubagentHandback\"")).find_map(|line| {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        v.pointer("/message/content")?.as_array()?.iter().rev().find_map(|c| {
+            (c.get("type")?.as_str()? == "tool_use" && c.get("name")?.as_str()? == "SubagentHandback")
+                .then(|| c.pointer("/input/message")?.as_str().map(str::to_string))
+                .flatten()
+        })
+    })
+}
+
+/// The files staged in the clone at `dir`.
+pub fn staged_files(dir: &str) -> Option<Vec<String>> {
+    let out = Command::new("git")
+        .args(["-C", dir, "diff", "--cached", "--name-only"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
+}
+
 /// Where Claude Code keeps a subagent's transcript, next to its session's: `<session>/subagents/agent-<id>.jsonl`.
 pub fn subagent_transcript(session_transcript: &str, agent_id: &str) -> String {
     let base = session_transcript.strip_suffix(".jsonl").unwrap_or(session_transcript);
