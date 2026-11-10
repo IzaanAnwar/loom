@@ -230,7 +230,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, spec: &str, before: Option<i64>) -> Res
     // classified on its own.
     let mut memo = Memo::default();
     let mut mine: Vec<Event> = Vec::new();
-    let (mut cursor, mut scanned) = (before, 0);
+    let (mut cursor, mut scanned, mut dry) = (before, 0, false);
     while mine.len() <= page && scanned < SCAN_CAP {
         let batch = r.events(&EventQuery {
             kinds: vec![ty::MSG_SENT.to_string()],
@@ -240,7 +240,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, spec: &str, before: Option<i64>) -> Res
             ..Default::default()
         })?;
         scanned += batch.len();
-        let dry = batch.len() < BATCH;
+        dry = batch.len() < BATCH;
         for e in batch {
             cursor = Some(e.seq);
             if classify(r, ctx.cfg, &e, &mut memo)?.as_deref() == Some(desk.as_str()) {
@@ -254,7 +254,9 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, spec: &str, before: Option<i64>) -> Res
             break;
         }
     }
-    let more = (mine.len() > page).then(|| mine[page - 1].seq);
+    // A full page continues before its oldest message; a scan that stopped at its cap before the log's start
+    // continues where it stopped, even with nothing found yet, so older history stays reachable (review r2 S6).
+    let more = if mine.len() > page { Some(mine[page - 1].seq) } else { (!dry).then_some(cursor).flatten() };
     mine.truncate(page);
     mine.reverse();
     let messages: Vec<Message> = mine.iter().map(msg::outgoing).collect();

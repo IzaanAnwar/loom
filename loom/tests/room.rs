@@ -572,3 +572,26 @@ fn an_unresolved_reply_chain_fails_closed_as_private() {
     let public = legacy(&mut env, "s1", None, "agents' talk");
     assert!(classify(&mut env, &public).is_none(), "a plain agent message stays public");
 }
+
+// CER-316 review r2 S6: a scan that stops at its cap hands back where it stopped, so older history stays reachable.
+#[test]
+fn a_desk_page_past_the_scan_cap_hands_back_a_cursor() {
+    use loom::domain::ops::{desk, settings};
+    let mut env = two_sessions("room-desk-cap");
+    env.as_(&human(), |tx, ctx| settings::set(tx, ctx, "room.page", Some("3"), None));
+    env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "the old desk word", None, vec![]));
+    for i in 0..5200 {
+        legacy(&mut env, "s2", None, &format!("noise {i}"));
+    }
+    let mut before = None;
+    let mut found = Vec::new();
+    for _ in 0..5 {
+        let p = read(&mut env, move |r, ctx| desk::stream(r, ctx, "s1", before));
+        found.extend(p.messages.iter().map(|m| m.text.clone()));
+        match p.before {
+            Some(b) => before = Some(b),
+            None => break,
+        }
+    }
+    assert_eq!(found, ["the old desk word"], "reached through the continuation cursor");
+}
