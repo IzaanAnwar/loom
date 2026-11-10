@@ -1040,6 +1040,11 @@ fn checks(env: &mut Env, d: &str) -> usize {
     })
 }
 
+fn desk_lines(env: &mut Env, sid: &str) -> usize {
+    let sid = sid.to_string();
+    read(env, move |r, ctx| Ok(ops::desk::stream(r, ctx, &sid, None)?.messages.len()))
+}
+
 // CER-316 review S3: only the session that asked a task checks it; never a joiner, never a question or a gate.
 #[test]
 fn only_the_original_asker_checks_a_task_and_never_a_question_or_a_gate() {
@@ -1065,4 +1070,25 @@ fn only_the_original_asker_checks_a_task_and_never_a_question_or_a_gate() {
 
     let done = env.as_(&session("s1"), |tx, ctx| ops::decide::check(tx, ctx, &task, true, "dig shows it"));
     assert_eq!(done.state, DecisionState::Done);
+}
+
+// CER-316 review S4: one answer's failed check is recorded and told once; a new answer is checked afresh.
+#[test]
+fn a_repeated_failed_check_tells_the_owner_once_per_answer() {
+    let mut env = Env::new("check-once");
+    env.start_session("s1");
+    let task = ask_with(&mut env, "s1", DecisionKind::Task, None, "Add the CNAME");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &task, "Done"));
+    for _ in 0..3 {
+        env.as_(&session("s1"), |tx, ctx| ops::decide::check(tx, ctx, &task, false, "dig returns nothing"));
+    }
+    assert_eq!((checks(&mut env, &task), desk_lines(&mut env, "s1")), (1, 1));
+    env.as_(&session("s1"), |tx, ctx| ops::decide::check(tx, ctx, &task, false, "now it returns the old value"));
+    assert_eq!((checks(&mut env, &task), desk_lines(&mut env, "s1")), (1, 1), "the result didn't change");
+
+    env.advance(5);
+    let how = ops::decide::How::default();
+    env.as_(&human(), |tx, ctx| ops::decide::supersede(tx, ctx, &task, "Done again", "fixed the value", &how));
+    env.as_(&session("s1"), |tx, ctx| ops::decide::check(tx, ctx, &task, false, "now it returns the old value"));
+    assert_eq!((checks(&mut env, &task), desk_lines(&mut env, "s1")), (2, 2), "the new answer is checked afresh");
 }

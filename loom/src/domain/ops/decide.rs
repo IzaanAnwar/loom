@@ -725,7 +725,9 @@ pub fn done(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
 
 /// The asking session's check of a task the owner marked done (CER-316): a pass closes it; a failure stays
 /// answered and reaches the owner's desk with what the check saw, so the owner never takes Done for done. Only the
-/// session that asked the task checks it (review S3: never a session that joined it, never a question or a gate).
+/// session that asked the task checks it (review S3: never a session that joined it, never a question or a gate),
+/// and one answer's result is recorded and told once (S4): the owner hears a failure again only after answering
+/// again.
 pub fn check(tx: &mut dyn Tx, ctx: &Ctx, id: &str, passed: bool, note: &str) -> Result<Decision> {
     let d = need_decision(tx, id)?;
     let note = note.trim();
@@ -747,9 +749,20 @@ pub fn check(tx: &mut dyn Tx, ctx: &Ctx, id: &str, passed: bool, note: &str) -> 
     if let Some(what) = crate::domain::mask::credential_in(note) {
         return Err(Error::refused(format!("the note looks like it carries a credential ({what})")));
     }
+    let revision =
+        format!("{}|{}", d.answered_at.map(|t| t.to_string()).unwrap_or_default(), d.answer.as_deref().unwrap_or(""));
     let handle = super::reask::handle_of(&*tx, ctx.session_id.as_deref())?;
-    let ev = ctx.event(ty::DECISION_CHECKED).decision(&d.id).work(d.work_id.as_deref());
-    emit(tx, ctx, ev.data(json!({"passed": passed, "note": note, "handle": handle})))?;
+    let ev = ctx
+        .event(ty::DECISION_CHECKED)
+        .decision(&d.id)
+        .work(d.work_id.as_deref())
+        .dedupe(format!("checked:{id}:{passed}:{revision}"))
+        .data(
+            json!({"passed": passed, "note": note, "handle": handle, "answer": d.answer, "answered_at": d.answered_at}),
+        );
+    if emit(tx, ctx, ev)?.is_none() {
+        return Ok(d);
+    }
     if passed {
         emit(tx, ctx, ctx.event(ty::DECISION_DONE).decision(&d.id).work(d.work_id.as_deref()))?;
     } else {
