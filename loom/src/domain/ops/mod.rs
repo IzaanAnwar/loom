@@ -189,8 +189,11 @@ pub fn emit(tx: &mut dyn Tx, ctx: &Ctx, mut ev: NewEvent) -> Result<Option<Event
         ev.work_id = bind::git_work(tx, ctx.cfg, &ev)?;
     }
     let Some(event) = tx.insert_event(&ev, &new_id(ctx.now), ctx.now)? else { return Ok(None) };
-    let applied = project::apply(tx, ctx.cfg, &event)?;
-    after_apply(tx, ctx, &event, applied)?;
+    // Projections read the whole log, whoever wrote the event (CER-316 review r6 S1).
+    let was = tx.set_filtered(false);
+    let done = project::apply(tx, ctx.cfg, &event).and_then(|applied| after_apply(tx, ctx, &event, applied));
+    tx.set_filtered(was);
+    done?;
     Ok(Some(event))
 }
 

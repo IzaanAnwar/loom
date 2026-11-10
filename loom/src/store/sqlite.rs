@@ -375,7 +375,7 @@ fn is_busy(e: &rusqlite::Error) -> bool {
 impl Store for SqliteStore {
     fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx) -> Result<T>) -> Result<T> {
         self.begin_immediate()?;
-        let mut tx = SqliteTx { c: &self.conn, viewer: self.viewer.as_ref() };
+        let mut tx = SqliteTx { c: &self.conn, viewer: self.viewer.as_ref(), filtered: true };
         let out = f(&mut tx);
         match out {
             Ok(v) => match self.conn.execute_batch("COMMIT") {
@@ -394,7 +394,7 @@ impl Store for SqliteStore {
 
     fn read<T>(&mut self, f: impl FnOnce(&dyn Reader) -> Result<T>) -> Result<T> {
         self.conn.execute_batch("BEGIN DEFERRED")?;
-        let out = f(&SqliteTx { c: &self.conn, viewer: self.viewer.as_ref() });
+        let out = f(&SqliteTx { c: &self.conn, viewer: self.viewer.as_ref(), filtered: true });
         let _ = self.conn.execute_batch("COMMIT");
         out
     }
@@ -407,6 +407,8 @@ impl Store for SqliteStore {
 struct SqliteTx<'a> {
     c: &'a Connection,
     viewer: Option<&'a Viewer>,
+    /// Off while a write derives state (projections, a rebuild): those read the whole log (review r6 S1).
+    filtered: bool,
 }
 
 impl SqliteStore {
@@ -417,6 +419,36 @@ impl SqliteStore {
 }
 
 impl SqliteTx<'_> {
+    /// The viewer this read is filtered for, if any.
+    fn view(&self) -> Option<&Viewer> {
+        self.viewer.filter(|_| self.filtered)
+    }
+
+    fn raw_feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>> {
+        let mut f = Filter::default();
+        if let Some((at, id)) = &q.before {
+            let at = SqlValue::Text(at.to_string());
+            f.raw("(at < ? OR (at = ? AND id < ?))", [at.clone(), at, SqlValue::Text(id.clone())]);
+        }
+        if let Some(t) = q.since {
+            f.raw("at >= ?", [SqlValue::Text(t.to_string())]);
+        }
+        if let Some(s) = q.changed_after {
+            f.raw("upd_seq > ?", [SqlValue::Integer(s)]);
+        }
+        let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
+        f.any_of("kind", &kinds);
+        if let Some(w) = &q.work_id {
+            f.raw("id IN (SELECT feed_id FROM feed_work WHERE work_id = ?)", [SqlValue::Text(w.clone())]);
+        }
+        f.eq("repo", q.repo.as_deref());
+        f.eq("branch", q.branch.as_deref());
+        f.eq("person", q.person.as_deref());
+        f.eq("session_id", q.session_id.as_deref());
+        let sql = format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit));
+        self.many(&sql, params_from_iter(f.args), feed_row)
+    }
+
     fn raw_events(&self, q: &EventQuery) -> Result<Vec<Event>> {
         let mut f = Filter::default();
         if let Some(s) = q.after_seq {
@@ -492,7 +524,7 @@ impl SqliteTx<'_> {
     }
 
     fn visible_events(&self, events: Vec<Event>) -> Result<Vec<Event>> {
-        let Some(v) = self.viewer else { return Ok(events) };
+        let Some(v) = self.view() else { return Ok(events) };
         let mut memo = crate::domain::ops::desk::Memo::default();
         let mut out = Vec::with_capacity(events.len());
         for e in events {
@@ -506,7 +538,7 @@ impl SqliteTx<'_> {
     /// A feed line from a room message the viewer may not read (one written before desk messages stopped making
     /// lines, CER-316) is left out.
     fn visible_feed(&self, rows: Vec<FeedRow>) -> Result<Vec<FeedRow>> {
-        let Some(v) = self.viewer else { return Ok(rows) };
+        let Some(v) = self.view() else { return Ok(rows) };
         let mut memo = crate::domain::ops::desk::Memo::default();
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
@@ -1660,7 +1692,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>> {
-        if self.viewer.is_none() {
+        if self.view().is_none() {
             return self.raw_events(q);
         }
         // Filtered rows mustn't shorten a limited page (a pager reads a short page as the end): read on by seq
@@ -1846,28 +1878,26 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>> {
-        let mut f = Filter::default();
-        if let Some((at, id)) = &q.before {
-            let at = SqlValue::Text(at.to_string());
-            f.raw("(at < ? OR (at = ? AND id < ?))", [at.clone(), at, SqlValue::Text(id.clone())]);
+        if self.view().is_none() {
+            return self.raw_feed(q);
         }
-        if let Some(t) = q.since {
-            f.raw("at >= ?", [SqlValue::Text(t.to_string())]);
+        // As for events: hidden lines mustn't shorten a limited page, or the page looks like the feed's end and
+        // `next` is lost (review r6 S2). Read on by the (at, id) cursor until the page is full or the feed ends.
+        let Some(want) = q.limit else { return self.visible_feed(self.raw_feed(q)?) };
+        let mut out = Vec::new();
+        let mut page = q.clone();
+        loop {
+            let rows = self.raw_feed(&page)?;
+            let n = rows.len();
+            let last = rows.last().map(|r| (r.at, r.id.clone()));
+            out.extend(self.visible_feed(rows)?);
+            match last {
+                Some(cursor) if n == want && out.len() < want => page.before = Some(cursor),
+                _ => break,
+            }
         }
-        if let Some(s) = q.changed_after {
-            f.raw("upd_seq > ?", [SqlValue::Integer(s)]);
-        }
-        let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
-        f.any_of("kind", &kinds);
-        if let Some(w) = &q.work_id {
-            f.raw("id IN (SELECT feed_id FROM feed_work WHERE work_id = ?)", [SqlValue::Text(w.clone())]);
-        }
-        f.eq("repo", q.repo.as_deref());
-        f.eq("branch", q.branch.as_deref());
-        f.eq("person", q.person.as_deref());
-        f.eq("session_id", q.session_id.as_deref());
-        let sql = format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit));
-        self.visible_feed(self.many(&sql, params_from_iter(f.args), feed_row)?)
+        out.truncate(want);
+        Ok(out)
     }
 
     fn has_dedupe(&self, key: &str) -> Result<bool> {
@@ -1880,6 +1910,10 @@ impl Reader for SqliteTx<'_> {
 }
 
 impl Tx for SqliteTx<'_> {
+    fn set_filtered(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.filtered, on)
+    }
+
     fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
         self.c.execute(
             "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",

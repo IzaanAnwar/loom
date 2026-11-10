@@ -756,3 +756,68 @@ fn a_desk_is_not_replied_into_and_never_reaches_the_feed() {
     assert!(all.contains("walrus"), "the public request is a feed line: {all} ({public})");
     assert!(!all.contains("narwhal"), "the desk question isn't: {all}");
 }
+
+/// A file sent on `desk` by `who`, the way an upload or `desk say --attach` records it.
+fn desk_file(env: &mut Env, who: &Caller, desk: &str, name: &str) -> String {
+    let dir = env.dir.join("artefacts");
+    let stored = ops::artefact::store(&dir, name, b"notes on the desk").unwrap();
+    let desk = desk.to_string();
+    env.as_(who, move |tx, ctx| {
+        let on = ops::artefact::On { work: None, msg: None, decision: None, desk: Some(&desk) };
+        ops::artefact::record(tx, ctx, name, &stored, &on, None)
+    })
+    .id
+}
+
+fn feed_ids(env: &mut Env, f: loom::domain::ops::feed::FeedFilter) -> (Vec<String>, Option<String>) {
+    let page = read(env, move |r, ctx| loom::domain::ops::feed::page(r, ctx, &f));
+    (page.rows.into_iter().map(|l| l.id).collect(), page.next)
+}
+
+fn as_session(env: &mut Env, session: &str) {
+    let owner = env.cfg.me.id.clone();
+    env.db.set_viewer(Some(loom::store::Viewer { owner, session: Some(session.to_string()) }));
+}
+
+// CER-316 review r6 S1: an agent's `loom rebuild` replays every event, so the owner keeps the feed rows of other
+// sessions' desks.
+#[test]
+fn an_agents_rebuild_keeps_the_owners_desk_feed_rows() {
+    let mut env = two_sessions("room-rebuild-desk");
+    desk_file(&mut env, &session("s1"), "s1", "desk-notes.md");
+    let (before, _) = feed_ids(&mut env, Default::default());
+    assert!(!before.is_empty(), "the desk file is a feed line for the owner");
+    as_session(&mut env, "s2");
+    env.as_(&session("s2"), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    env.db.set_viewer(None);
+    assert_eq!(feed_ids(&mut env, Default::default()).0, before, "the rebuild read the whole log");
+}
+
+// CER-316 review r6 S2: a feed page an agent reads is full and says where the next one starts, though a hidden
+// line sat in it.
+#[test]
+fn an_agents_feed_page_is_full_and_pages_on_past_a_hidden_line() {
+    let mut env = two_sessions("room-feed-page");
+    for i in 0..4 {
+        say(
+            &mut env,
+            &session("s2"),
+            Post {
+                kind: Kind::Request,
+                to: Some("acme-12".into()),
+                text: format!("public ask {i}"),
+                ..Default::default()
+            },
+        );
+        env.advance(1);
+    }
+    desk_file(&mut env, &session("s1"), "s1", "hidden.md");
+    as_session(&mut env, "s2");
+    let f =
+        |before: Option<String>| loom::domain::ops::feed::FeedFilter { limit: Some(3), before, ..Default::default() };
+    let (first, next) = feed_ids(&mut env, f(None));
+    assert_eq!(first.len(), 3, "{first:?}");
+    let (second, _) = feed_ids(&mut env, f(Some(next.expect("a next page past the hidden line"))));
+    assert_eq!(second.len(), 1, "{second:?}");
+    env.db.set_viewer(None);
+}
