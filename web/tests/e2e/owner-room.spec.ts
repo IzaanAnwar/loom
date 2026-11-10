@@ -98,6 +98,27 @@ test('a desk thread pages back to older messages without moving what is read', a
   }
 });
 
+// CER-316 review r2 N1: a live refresh keeps the links of the older pages it keeps.
+test('an older page keeps its item links when the thread refreshes live', async ({ page }) => {
+  startDesk();
+  loom(['setting', 'set', 'room.page', '3', '--why', 'e2e: paging']);
+  try {
+    loom(['desk', 'say', `Older note about ${s.retry}`], { LOOM_SESSION: DESK });
+    for (let i = 0; i < 3; i++) loom(['desk', 'say', `filler ${i}`], { LOOM_SESSION: DESK });
+    await page.goto(`/room/desk/${DESK}`);
+    const stream = page.locator('.desk-stream');
+    await expect(stream).toContainText('filler 2');
+    await stream.locator('[data-older]').click();
+    const old = stream.locator('[data-post]').filter({ hasText: 'Older note about' });
+    await expect(old.locator('a.ref')).toHaveText(s.retry);
+    loom(['desk', 'say', 'a fresh word'], { LOOM_SESSION: DESK });
+    await expect(stream).toContainText('a fresh word');
+    await expect(old.locator('a.ref')).toHaveText(s.retry);
+  } finally {
+    loom(['setting', 'set', 'room.page', '--default']);
+  }
+});
+
 test('decision and task cards: the before and after side by side, a value copied, Done checked by the agent', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   startDesk();

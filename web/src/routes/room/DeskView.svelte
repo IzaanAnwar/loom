@@ -38,7 +38,8 @@
       const stick = fresh || atBottom();
       const p = await api.deskThread(want);
       if (want !== id) return;
-      page = p;
+      // A live refresh keeps the older pages shown, so it keeps their links too (review r2 N1).
+      page = fresh || !page ? p : { ...p, refs: { ...page.refs, ...p.refs } };
       const newest = p.messages as StreamPost[];
       if (fresh) {
         shown = newest;
