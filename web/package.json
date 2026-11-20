@@ -13,6 +13,8 @@
     "demo": "cargo build --manifest-path ../loom/Cargo.toml && node scripts/demo.mjs"
   },
   "dependencies": {
+    "highlight.js": "11.12.0",
+    "mermaid": "12.3.0",
     "svelte-dnd-action": "^0.9.80"
   },
   "devDependencies": {

@@ -35,6 +35,7 @@ export function link(e: MouseEvent) {
 export const workPath = (id: string) => `/work/${encodeURIComponent(id)}`;
 export const runPath = (id: string) => `/runs/${encodeURIComponent(id)}`;
 export const decisionPath = (id: string) => `/decisions/${encodeURIComponent(id)}`;
+export const docPath = (path: string) => `/docs?path=${encodeURIComponent(path).replace(/%2F/g, '/')}`;
 export const sessionPath = (id: string) => `/sessions/${encodeURIComponent(id)}`;
 
 /** The id in `/work/:id`, `/runs/:id` or `/decisions/:id`, when the path is one of those. */

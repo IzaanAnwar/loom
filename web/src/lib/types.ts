@@ -2148,3 +2148,36 @@ export interface RuntimeSetting {
   set_at?: string;
   why?: string;
 }
+
+/** CER-351: the doc reader. */
+export type DocKind = 'markdown' | 'text' | 'code' | 'csv' | 'tsv' | 'image' | 'pdf' | 'html';
+
+export interface DocView {
+  path: string;
+  name: string;
+  dir: string;
+  kind: DocKind;
+  size: number;
+  modified: string | null;
+  raw: string;
+  html?: string;
+  toc?: { level: number; id: string; text: string }[];
+  front_matter?: [string, string][];
+  text?: string;
+  language?: string;
+  rows?: string[][];
+  truncated: boolean;
+}
+
+export interface DocOpened {
+  path: string;
+  kind: DocKind | null;
+  opened_at: string;
+  by: string;
+  work_id: string | null;
+}
+
+export interface DocsRecent {
+  roots: string[];
+  docs: DocOpened[];
+}

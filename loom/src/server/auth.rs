@@ -91,6 +91,8 @@ const SIGN_IN: &str = "<!doctype html><meta charset=utf-8><title>loom</title>\
 #[derive(Deserialize)]
 pub struct LoginQuery {
     c: Option<String>,
+    /// Where to land after signing in: a path on this board (`loom doc open`), never another site.
+    next: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -125,7 +127,14 @@ pub async fn login(State(s): State<Shared>, Query(q): Query<LoginQuery>) -> Resp
     if !redeemed {
         return (StatusCode::UNAUTHORIZED, Html(SIGN_IN)).into_response();
     }
-    ([(header::SET_COOKIE, s.auth.set_cookie())], Redirect::to("/")).into_response()
+    ([(header::SET_COOKIE, s.auth.set_cookie())], Redirect::to(&landing(q.next.as_deref()))).into_response()
+}
+
+fn landing(next: Option<&str>) -> String {
+    match next {
+        Some(n) if n.starts_with('/') && !n.starts_with("//") && !n.contains(['\\', '\r', '\n']) => n.to_string(),
+        _ => "/".to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +153,15 @@ mod tests {
         assert!(
             lan.host_ok("192.168.1.5:7878") && !lan.host_ok("192.168.1.6:7878") && !lan.host_ok("evil.example:7878")
         );
+    }
+
+    #[test]
+    fn sign_in_lands_only_on_this_board() {
+        assert_eq!(landing(Some("/docs?path=/w/a.md")), "/docs?path=/w/a.md");
+        for bad in ["//evil.example/x", "https://evil.example", "/\\evil.example", "docs", "/a\r\nSet-Cookie: x"] {
+            assert_eq!(landing(Some(bad)), "/", "{bad}");
+        }
+        assert_eq!(landing(None), "/");
     }
 
     #[test]

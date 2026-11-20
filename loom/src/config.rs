@@ -87,6 +87,8 @@ pub struct Config {
     #[serde(default)]
     pub search: SearchConfig,
     #[serde(default)]
+    pub doc: crate::doc::DocConfig,
+    #[serde(default)]
     pub council: crate::domain::ops::council::CouncilConfig,
     #[serde(default)]
     pub guard: crate::domain::health::GuardConfig,

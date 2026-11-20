@@ -10,6 +10,7 @@ mod login;
 pub mod machine;
 mod markdown;
 mod owner;
+mod reader;
 mod reexec;
 mod search;
 mod stream;
@@ -77,6 +78,8 @@ pub struct Shared {
     search: search::SearchHandle,
     /// v3: slow reads (the train, an item's proof matrix) kept until a fact they read changes.
     facts: Arc<api::FactCache>,
+    /// CER-351: the folders the doc reader serves.
+    docs: Arc<crate::doc::Roots>,
 }
 
 /// 127.0.0.1 unless `--bind` names another address.
@@ -92,12 +95,15 @@ fn log_path(app: &App) -> PathBuf {
     app.db.path().parent().map(|d| d.join("serve.log")).unwrap_or_else(|| PathBuf::from("serve.log"))
 }
 
+fn is_agent(app: &App) -> bool {
+    app.caller.has_env_signal()
+        || (app.caller.check_ancestors && crate::cli::ancestry::agent_ancestor(&app.cfg.agent.ancestors))
+}
+
 /// The same signals that make a CLI caller an agent: an agent starts the board only under full access, never
 /// in the way `agent_refusal` names, and that use is recorded.
 fn owner_or_granted(app: &mut App, what: &str, agent_refusal: Option<&str>) -> Result<()> {
-    let agent = app.caller.has_env_signal()
-        || (app.caller.check_ancestors && crate::cli::ancestry::agent_ancestor(&app.cfg.agent.ancestors));
-    if !agent {
+    if !is_agent(app) {
         return Ok(());
     }
     app.write(Source::Cli, |tx, ctx| {
@@ -139,6 +145,7 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
         demo: args.demo,
         search,
         facts: Arc::default(),
+        docs: Arc::new(crate::doc::Roots::from_config(&app.cfg, app.db.path())),
     };
     let sweeper = state.db.clone();
     let syncer = (!args.no_sync).then(|| state.db.clone());
@@ -288,6 +295,9 @@ fn router(state: Shared) -> Router {
         .route("/api/search/log", post(api::search_log).delete(api::search_log_clear))
         .route("/api/search/stats", get(api::search_stats))
         .route("/api/search/mark", post(api::search_mark))
+        .route("/api/docs/view", get(reader::get_view))
+        .route("/api/docs/file/{*path}", get(reader::get_file))
+        .route("/api/docs/recent", get(reader::get_recent))
         .route("/api/{*rest}", any(api::not_found))
         .route("/login", get(auth::login))
         .route("/login/probe", get(auth::probe))
@@ -297,17 +307,22 @@ fn router(state: Shared) -> Router {
         .with_state(state)
 }
 
+/// A response that set its own policy keeps it (the doc reader's raw files, framed by the board).
 async fn security_headers(mut res: Response) -> Response {
     let h = res.headers_mut();
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+    if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
              connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
-        ),
-    );
+            ),
+        );
+    }
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    if !h.contains_key(header::X_FRAME_OPTIONS) {
+        h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    }
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     h.insert(MARKER.0, HeaderValue::from_static(MARKER.1));
     res
@@ -320,7 +335,20 @@ pub fn ui(app: &mut App, args: UiArgs) -> Result<Out> {
          on the board, unattributed. Open the board with `loom ui`; agents act through `loom` commands",
     );
     owner_or_granted(app, "ui", link)?;
-    let port = args.port;
+    let (addr, started) = ensure_serving(app, args.port)?;
+    let link = sign_in_link(app, addr, None)?;
+    if args.print_url {
+        return Out::new(&json!({ "url": link, "started": started }), link);
+    }
+    open_browser(&link, "run `loom ui --print-url` and open the link yourself")?;
+    let url = format!("http://{addr}/");
+    let text =
+        if started { format!("loom: started the server; board at {url}") } else { format!("loom: board at {url}") };
+    Out::new(&json!({ "url": url, "started": started }), text)
+}
+
+/// The board on `port`, started when nothing listens there; `true` when this call started it.
+fn ensure_serving(app: &App, port: u16) -> Result<(SocketAddr, bool)> {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     let token = token::load_or_create(app.db.path())?;
     let started = !listening(addr);
@@ -343,21 +371,95 @@ pub fn ui(app: &mut App, args: UiArgs) -> Result<Out> {
             return Err(Error::internal(format!("loom serve did not start; see {}", log_path.display())));
         }
     }
+    Ok((addr, started))
+}
+
+/// A one-time sign-in link that lands on `next` (a board path) or the home page.
+fn sign_in_link(app: &mut App, addr: SocketAddr, next: Option<&str>) -> Result<String> {
     let now = app.clock.now();
-    let code = app.db.write(|tx| login::issue(tx, port, now))?;
-    let link = format!("http://{addr}/login?c={code}");
-    if args.print_url {
-        return Out::new(&json!({ "url": link, "started": started }), link);
-    }
+    let code = app.db.write(|tx| login::issue(tx, addr.port(), now))?;
+    let next = next.map(|n| format!("&next={}", markdown::encode_path(n))).unwrap_or_default();
+    Ok(format!("http://{addr}/login?c={code}{next}"))
+}
+
+/// `fallback` says what to do instead; it never repeats a sign-in link.
+fn open_browser(url: &str, fallback: &str) -> Result<()> {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let status = Command::new(opener).arg(&link).status()?;
+    let status = Command::new(opener).arg(url).status()?;
     if !status.success() {
-        return Err(Error::internal(format!("{opener} failed; run `loom ui --print-url` and open the link yourself")));
+        return Err(Error::internal(format!("{opener} failed; {fallback}")));
     }
-    let url = format!("http://{addr}/");
-    let text =
-        if started { format!("loom: started the server; board at {url}") } else { format!("loom: board at {url}") };
-    Out::new(&json!({ "url": url, "started": started }), text)
+    Ok(())
+}
+
+#[derive(Debug, Args)]
+pub struct DocOpenArgs {
+    /// The document: markdown, text, code, CSV/TSV, an image, PDF or HTML (relative to the current folder).
+    pub path: PathBuf,
+    /// The item the document belongs to.
+    #[arg(long)]
+    pub work: Option<String>,
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    pub port: u16,
+    /// Print the reader link without opening a browser.
+    #[arg(long)]
+    pub no_open: bool,
+}
+
+/// CER-351: `loom doc open <path>` shows a document rendered in the board, in the owner's browser. The owner's own
+/// call starts the board and signs in like `loom ui`; an agent's opens the reader on a board that is already running
+/// (the owner's browser is signed in), and never starts one or takes a sign-in link.
+pub fn doc_open(app: &mut App, args: DocOpenArgs) -> Result<Out> {
+    let path = if args.path.is_absolute() { args.path.clone() } else { std::env::current_dir()?.join(&args.path) };
+    let roots = crate::doc::Roots::from_config(&app.cfg, app.db.path());
+    let d = roots.resolve(&path)?;
+    let real = d.path.to_string_lossy().into_owned();
+    let work = args.work.clone();
+    app.write(Source::Cli, |tx, ctx| ops::doc::opened(tx, ctx, &real, d.kind, work.as_deref()))?;
+    let page = format!("{}{}", markdown::READER, markdown::encode_path(&real));
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), args.port);
+    let url = format!("http://{addr}{page}");
+    let agent = is_agent(app);
+    let running = listening(addr) && answers_as_loom(addr);
+    let (state, opened) = if args.no_open {
+        (if running { "running" } else { "not_running" }, false)
+    } else if agent {
+        if running {
+            open_browser(&url, &format!("open {url} yourself"))?;
+        }
+        (if running { "running" } else { "not_running" }, running)
+    } else {
+        let (addr, started) = ensure_serving(app, args.port)?;
+        let fallback = format!("run `loom ui`, then open {url}");
+        open_browser(&sign_in_link(app, addr, Some(&page))?, &fallback)?;
+        (if started { "started" } else { "running" }, true)
+    };
+    let text = match (opened, state) {
+        (true, _) => format!("loom: opened {} in the board: {url}", d.path.display()),
+        (false, "running") => format!("loom: {url}"),
+        _ => format!(
+            "loom: the board is not running, so nothing opened; the owner finds it under Docs after `loom ui`: {url}"
+        ),
+    };
+    Out::new(&json!({ "url": url, "path": real, "kind": d.kind, "server": state, "opened": opened }), text)
+}
+
+/// Any loom serve answers with the `x-loom` marker; enough to send a reader link to (no token is involved).
+fn answers_as_loom(addr: SocketAddr) -> bool {
+    let probe = || -> std::io::Result<String> {
+        let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500))?;
+        s.set_read_timeout(Some(Duration::from_secs(2)))?;
+        write!(s, "GET /login/probe HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")?;
+        let mut head = Vec::new();
+        s.take(16 * 1024).read_to_end(&mut head)?;
+        Ok(String::from_utf8_lossy(&head).into_owned())
+    };
+    probe().is_ok_and(|reply| {
+        let head = reply.split("\r\n\r\n").next().unwrap_or_default();
+        head.lines().skip(1).any(|l| {
+            l.split_once(':').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case(MARKER.0) && v.trim() == MARKER.1)
+        })
+    })
 }
 
 fn listening(addr: SocketAddr) -> bool {

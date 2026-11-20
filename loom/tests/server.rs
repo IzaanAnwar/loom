@@ -1124,3 +1124,115 @@ fn no_command_shows_another_sessions_desk_words() {
     let owner = loom(&dir, T0).args(["--json", "work", "show", &w]).output().unwrap();
     assert!(String::from_utf8_lossy(&owner.stdout).contains("SECRETTWO"), "the owner reads it");
 }
+
+// CER-351: the doc reader serves documents under its roots only, renders them sanitised, and runs nothing they hold.
+fn reader_tree(dir: &Path) -> (PathBuf, PathBuf) {
+    let docs = dir.join("clones/acme-docs/design");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(
+        docs.join("plan.md"),
+        "# Plan\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```mermaid\ngraph TD; A-->B\n```\n\n<script>x()</script>\n",
+    )
+    .unwrap();
+    std::fs::write(docs.join("certs.csv"), "domain,expires\nexample.com,2026-12-01\n").unwrap();
+    std::fs::write(docs.join("page.html"), "<p>hi</p><script>alert(1)</script>").unwrap();
+    std::fs::write(outside.join("secret.md"), "secret").unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.md"), docs.join("escape.md")).unwrap();
+    (docs, outside)
+}
+
+fn q(p: &Path) -> String {
+    p.display().to_string().replace(' ', "%20")
+}
+
+#[test]
+fn the_doc_reader_serves_files_under_its_roots_only() {
+    let dir = temp_dir("reader");
+    let (docs, outside) = reader_tree(&dir);
+    let s = serve(dir, T0, &[]);
+    let cookie = format!("loom_token={}", s.token);
+    let get = |path: &str| request(&s, "GET", path, &[("Cookie", &cookie)], "");
+
+    let r = get(&format!("/api/docs/view?path={}", q(&docs.join("plan.md"))));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(v["kind"], "markdown");
+    let html = v["html"].as_str().unwrap();
+    assert!(html.contains("<td>1</td>") && html.contains("language-mermaid") && !html.contains("<script"), "{html}");
+    assert_eq!(v["toc"][0]["id"], "doc-plan");
+
+    let csv: serde_json::Value =
+        serde_json::from_str(&get(&format!("/api/docs/view?path={}", q(&docs.join("certs.csv")))).body).unwrap();
+    assert_eq!(csv["rows"][1], serde_json::json!(["example.com", "2026-12-01"]));
+
+    for refused in [outside.join("secret.md"), docs.join("escape.md"), docs.join("../../../outside/secret.md")] {
+        let r = get(&format!("/api/docs/view?path={}", q(&refused)));
+        assert_eq!(r.status, 409, "{}: {}", refused.display(), r.body);
+        assert!(r.body.contains("outside the folders"), "{}", r.body);
+        assert_eq!(get(&format!("/api/docs/file{}", q(&refused))).status, 409);
+    }
+    assert_eq!(request(&s, "GET", &format!("/api/docs/view?path={}", q(&docs.join("plan.md"))), &[], "").status, 401);
+
+    let raw = get(&format!("/api/docs/file{}", q(&docs.join("page.html"))));
+    assert_eq!(raw.status, 200);
+    assert!(raw.head.contains("content-type: text/html"), "{}", raw.head);
+    let csp = raw.head.lines().find(|l| l.starts_with("content-security-policy:")).unwrap();
+    assert!(csp.contains("sandbox") && csp.contains("default-src 'none'") && !csp.contains("script-src"), "{csp}");
+    assert!(csp.contains("frame-ancestors 'self'") && raw.head.contains("x-frame-options: sameorigin"), "{}", raw.head);
+    let md = get(&format!("/api/docs/file{}", q(&docs.join("plan.md"))));
+    assert!(md.head.contains("content-type: text/plain") && md.head.contains("sandbox"), "{}", md.head);
+    let board = get("/");
+    assert!(
+        board.head.contains("frame-ancestors 'none'") && board.head.contains("x-frame-options: deny"),
+        "{}",
+        board.head
+    );
+}
+
+#[test]
+fn doc_open_records_the_doc_and_an_agent_opens_a_running_board_but_never_starts_one() {
+    let dir = temp_dir("doc-open");
+    let (docs, outside) = reader_tree(&dir);
+    let plan = docs.join("plan.md");
+    let s = serve(dir.clone(), T0, &[]);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let opener = bin.join(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+    std::fs::write(&opener, format!("#!/bin/sh\necho \"$1\" >> {}\n", dir.join("opened").display())).unwrap();
+    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let doc_open = |port: u16, file: &Path| {
+        loom(&dir, T0)
+            .env("PATH", &path)
+            .env("CLAUDECODE", "1")
+            .args(["--json", "doc", "open", &file.display().to_string(), "--port", &port.to_string()])
+            .output()
+            .unwrap()
+    };
+
+    let out = doc_open(s.port, &plan);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["server"].as_str(), v["opened"].as_bool()), (Some("running"), Some(true)));
+    let opened = std::fs::read_to_string(dir.join("opened")).unwrap();
+    assert!(opened.contains("/docs?path=") && opened.contains("plan.md") && !opened.contains("login"), "{opened}");
+
+    let free = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let out = doc_open(free, &plan);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["server"].as_str(), v["opened"].as_bool()), (Some("not_running"), Some(false)));
+    assert_eq!(std::fs::read_to_string(dir.join("opened")).unwrap().lines().count(), 1, "nothing opened");
+    assert!(TcpStream::connect(("127.0.0.1", free)).is_err(), "an agent never starts the board");
+
+    assert_eq!(doc_open(s.port, &outside.join("secret.md")).status.code(), Some(3));
+
+    let cookie = format!("loom_token={}", s.token);
+    let recent: serde_json::Value =
+        serde_json::from_str(&request(&s, "GET", "/api/docs/recent", &[("Cookie", &cookie)], "").body).unwrap();
+    let docs_listed = recent["docs"].as_array().unwrap();
+    assert_eq!(docs_listed.len(), 1, "{recent}");
+    assert!(docs_listed[0]["path"].as_str().unwrap().ends_with("/design/plan.md"));
+    assert_eq!(docs_listed[0]["kind"], "markdown");
+}

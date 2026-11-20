@@ -1,6 +1,12 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::OnceLock;
 
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{CowStr, Event, MetadataBlockKind, Options, Parser, Tag, TagEnd, html};
+use serde::Serialize;
+
+use crate::doc::{self, Kind};
 
 /// Markdown agents and the owner write, as HTML that is safe to insert: one renderer for the whole board.
 pub fn render(md: &str) -> String {
@@ -13,6 +19,16 @@ pub fn render(md: &str) -> String {
             Event::Start(Tag::Link { link_type, dest_url, title, id })
         }
         Event::End(TagEnd::Image) => Event::End(TagEnd::Link),
+        Event::Start(Tag::Link { link_type, dest_url, title, id }) if reader_path(&dest_url).is_some() => {
+            let dest_url = reader_path(&dest_url).unwrap_or_default().into();
+            Event::Start(Tag::Link { link_type, dest_url, title, id })
+        }
+        Event::Code(code) => match reader_path(&code) {
+            Some(href) => {
+                Event::InlineHtml(format!("<a href=\"{}\"><code>{}</code></a>", escape(&href), escape(&code)).into())
+            }
+            None => Event::Code(code),
+        },
         e => e,
     });
     let mut raw = String::with_capacity(md.len() * 3 / 2);
@@ -112,7 +128,7 @@ fn sanitizer() -> &'static ammonia::Builder<'static> {
     CLEAN.get_or_init(|| {
         let mut b = ammonia::Builder::default();
         b.url_schemes(["http", "https", "mailto"].into())
-            .url_relative(ammonia::UrlRelative::Deny)
+            .url_relative(ammonia::UrlRelative::Custom(Box::new(board_relative)))
             .rm_tags(["img"])
             .link_rel(Some("noopener noreferrer nofollow"))
             .set_tag_attribute_value("a", "target", "_blank");
@@ -120,9 +136,346 @@ fn sanitizer() -> &'static ammonia::Builder<'static> {
     })
 }
 
+/// The board's reader page; a rendered link to a local document points here.
+pub const READER: &str = "/docs?path=";
+/// A document's raw bytes, by its absolute path (`/api/docs/file/Users/...`), so an HTML file's relative images
+/// resolve next to it.
+pub const RAW: &str = "/api/docs/file";
+/// Every id in a rendered document carries this, so nothing in it can shadow a name on the page.
+const ID_PREFIX: &str = "doc-";
+
+/// A path as a URL: every byte but unreserved characters and `/` percent-encoded.
+pub fn encode_path(p: &str) -> String {
+    let mut out = String::with_capacity(p.len());
+    for b in p.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn decode_path(p: &str) -> String {
+    let b = p.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// An absolute (or `~/`) path to a file the reader shows, as its reader link: how an item body or a decision that
+/// names a doc links to it.
+fn reader_path(s: &str) -> Option<String> {
+    let s = s.trim();
+    let shaped =
+        (s.starts_with('/') || s.starts_with("~/")) && !s.starts_with("//") && !s.contains(char::is_whitespace);
+    if !shaped {
+        return None;
+    }
+    let abs = doc::join(Path::new("/"), s);
+    Kind::of(&abs)?;
+    Some(format!("{READER}{}", encode_path(&abs.to_string_lossy())))
+}
+
+/// A rendered document: sanitised HTML, its headings for a table of contents, and its front matter.
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct Rendered {
+    pub html: String,
+    pub toc: Vec<Heading>,
+    pub front_matter: Vec<(String, String)>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Heading {
+    pub level: u8,
+    pub id: String,
+    pub text: String,
+}
+
+/// A whole document for the reader (`dir` is its folder): GitHub-flavoured markdown with footnotes, alerts and front
+/// matter; headings get ids, relative links open in the reader and relative images load from the raw file.
+pub fn render_doc(md: &str, dir: &Path) -> Rendered {
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_GFM
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
+    let mut events: Vec<Event> = Parser::new_ext(md, opts).collect();
+    let mut out = Rendered::default();
+    let mut slugs: HashMap<String, usize> = HashMap::new();
+    let mut meta: Option<(MetadataBlockKind, String)> = None;
+    let mut i = 0;
+    while i < events.len() {
+        match &events[i] {
+            Event::Start(Tag::MetadataBlock(kind)) => meta = Some((*kind, String::new())),
+            Event::Text(t) if meta.is_some() => {
+                meta.as_mut().unwrap().1.push_str(t);
+                events[i] = Event::Text("".into());
+            }
+            Event::End(TagEnd::MetadataBlock(_)) => {
+                if let Some((kind, text)) = meta.take() {
+                    out.front_matter = front_matter(&text, kind);
+                }
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                let level = *level as u8;
+                let text: String = events[i + 1..]
+                    .iter()
+                    .take_while(|e| !matches!(e, Event::End(TagEnd::Heading(_))))
+                    .filter_map(|e| match e {
+                        Event::Text(t) | Event::Code(t) => Some(t.as_ref()),
+                        _ => None,
+                    })
+                    .collect();
+                let base = slug(&text);
+                let n = slugs.entry(base.clone()).or_insert(0);
+                let id = if *n == 0 { base } else { format!("{base}-{n}") };
+                *n += 1;
+                if let Event::Start(Tag::Heading { id: slot, .. }) = &mut events[i] {
+                    *slot = Some(CowStr::from(id.clone()));
+                }
+                if level <= 4 {
+                    out.toc.push(Heading { level, id: format!("{ID_PREFIX}{id}"), text });
+                }
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                let to = link(dir, dest_url);
+                if let Event::Start(Tag::Link { dest_url, .. }) = &mut events[i] {
+                    *dest_url = to.into();
+                }
+            }
+            Event::Start(Tag::Image { dest_url, .. }) if !is_remote(dest_url) => {
+                let to = format!("{RAW}{}", encode_path(&doc::join(dir, &decode_path(dest_url)).to_string_lossy()));
+                if let Event::Start(Tag::Image { dest_url, .. }) = &mut events[i] {
+                    *dest_url = to.into();
+                }
+            }
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+                let e = Tag::Link {
+                    link_type: *link_type,
+                    dest_url: dest_url.clone(),
+                    title: title.clone(),
+                    id: id.clone(),
+                };
+                events[i] = Event::Start(e);
+                if let Some(end) = events[i..].iter().position(|e| matches!(e, Event::End(TagEnd::Image))) {
+                    events[i + end] = Event::End(TagEnd::Link);
+                }
+            }
+            Event::TaskListMarker(done) => events[i] = Event::Text(if *done { "☑ " } else { "☐ " }.into()),
+            _ => {}
+        }
+        i += 1;
+    }
+    let events = events
+        .into_iter()
+        .filter(|e| !matches!(e, Event::Start(Tag::MetadataBlock(_)) | Event::End(TagEnd::MetadataBlock(_))));
+    let mut raw = String::with_capacity(md.len() * 3 / 2);
+    html::push_html(&mut raw, events);
+    out.html = doc_sanitizer().clean(&raw).to_string().trim_end().to_string();
+    out
+}
+
+/// Not a path on this machine: a URL with a scheme (the sanitiser keeps only http, https and mailto) or `//host`.
+fn is_remote(url: &str) -> bool {
+    url.starts_with("//") || url.split_once(':').is_some_and(|(s, _)| !s.is_empty() && !s.contains('/'))
+}
+
+/// A link in a document: a fragment stays (the sanitiser prefixes it), a URL with a scheme stays (the sanitiser
+/// keeps http, https and mailto), and a path to another file opens in the reader, or raw when the reader can't show
+/// its type.
+fn link(dir: &Path, url: &str) -> String {
+    if url.is_empty() || url.starts_with('#') || is_remote(url) {
+        return url.to_string();
+    }
+    let (rest, frag) = match url.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (url, None),
+    };
+    let path = rest.split_once('?').map_or(rest, |(p, _)| p);
+    let abs = doc::join(dir, &decode_path(path));
+    let shown = encode_path(&abs.to_string_lossy());
+    match Kind::of(&abs) {
+        Some(_) => {
+            let frag = frag.map(|f| format!("#{ID_PREFIX}{f}")).unwrap_or_default();
+            format!("{READER}{shown}{frag}")
+        }
+        None => format!("{RAW}{shown}"),
+    }
+}
+
+/// GitHub's heading anchors: lower case, letters, digits, `-` and `_` kept, spaces as `-`.
+fn slug(text: &str) -> String {
+    let s: String = text
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect();
+    if s.is_empty() { "section".into() } else { s }
+}
+
+/// `key: value` (YAML) or `key = value` (TOML) lines; an indented or list line continues the value before it.
+fn front_matter(text: &str, kind: MetadataBlockKind) -> Vec<(String, String)> {
+    let sep = if kind == MetadataBlockKind::YamlStyle { ':' } else { '=' };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+        let top = !line.starts_with([' ', '\t', '-']);
+        match line.split_once(sep) {
+            Some((k, v)) if top && !k.trim().is_empty() && !k.contains(' ') => {
+                let v = v.trim().trim_matches('"').trim_matches('\'');
+                out.push((k.trim().to_string(), v.to_string()));
+            }
+            _ => match out.last_mut() {
+                Some((_, v)) => {
+                    let item = line.trim().trim_start_matches("- ").trim();
+                    if !v.is_empty() {
+                        v.push_str(", ");
+                    }
+                    v.push_str(item);
+                }
+                None => out.push((String::new(), line.trim().to_string())),
+            },
+        }
+    }
+    out
+}
+
+/// The only relative links the board keeps: to the reader.
+fn board_relative(u: &str) -> Option<Cow<'_, str>> {
+    u.starts_with(READER).then_some(Cow::Borrowed(u))
+}
+
+/// A document keeps its own anchors, reader links and raw-file links.
+fn doc_relative(u: &str) -> Option<Cow<'_, str>> {
+    let ok = u.starts_with('#') || u.starts_with(READER) || u.starts_with(&format!("{RAW}/"));
+    ok.then_some(Cow::Borrowed(u))
+}
+
+fn doc_sanitizer() -> &'static ammonia::Builder<'static> {
+    static CLEAN: OnceLock<ammonia::Builder<'static>> = OnceLock::new();
+    CLEAN.get_or_init(|| {
+        let mut b = ammonia::Builder::default();
+        b.url_schemes(["http", "https", "mailto"].into())
+            .url_relative(ammonia::UrlRelative::Custom(Box::new(doc_relative)))
+            .add_generic_attributes(["id"])
+            .id_prefix(Some(ID_PREFIX))
+            .add_tag_attributes("code", ["class"])
+            .add_tag_attributes("div", ["class"])
+            .add_tag_attributes("sup", ["class"])
+            .add_tag_attributes("blockquote", ["class"])
+            .add_tag_attributes("img", ["width", "height"])
+            .attribute_filter(|_el, attr, value| match attr {
+                "href" if value.starts_with('#') && !value.starts_with(&format!("#{ID_PREFIX}")) => {
+                    Some(format!("#{ID_PREFIX}{}", &value[1..]).into())
+                }
+                "class" => {
+                    let kept: Vec<&str> = value
+                        .split_whitespace()
+                        .filter(|c| ["language-", "footnote-", "markdown-alert"].iter().any(|p| c.starts_with(p)))
+                        .collect();
+                    (!kept.is_empty()).then(|| kept.join(" ").into())
+                }
+                _ => Some(value.into()),
+            })
+            .link_rel(Some("noopener noreferrer"));
+        b
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DOC: &str = "---\ntitle: Expiry alerts\ntags:\n  - email\n  - jobs\n---\n\n# Plan\n\n## Plan\n\n\
+        | a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n- [ ] next\n\nSee[^n] and [the design](../design.md#flow), \
+        [top](#plan), [site](https://example.com), [raw](data.bin).\n\n![chart](img/chart.png)\n\n\
+        ![remote](https://example.com/x.png)\n\n```mermaid\ngraph TD; A-->B\n```\n\n```rust\nfn main() {}\n```\n\n\
+        <script>alert(1)</script><img src=x onerror=alert(1)><div id=api class=\"toast\">x</div>\n\n\
+        > [!NOTE]\n> careful\n\n[^n]: the note.\n";
+
+    #[test]
+    fn a_document_renders_gfm_with_anchors_a_toc_and_its_front_matter() {
+        let r = render_doc(DOC, Path::new("/w/repo/docs"));
+        let h = &r.html;
+        assert!(h.contains("<table>") && h.contains("<td>1</td>"), "{h}");
+        assert!(h.contains("☑ done") && h.contains("☐ next"), "{h}");
+        assert!(h.contains(r#"<h1 id="doc-plan">"#) && h.contains(r#"<h2 id="doc-plan-1">"#), "{h}");
+        let ids: Vec<&str> = r.toc.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["doc-plan", "doc-plan-1"]);
+        assert_eq!(
+            r.front_matter,
+            vec![("title".into(), "Expiry alerts".into()), ("tags".into(), "email, jobs".into())]
+        );
+        assert!(!h.contains("Expiry alerts"), "front matter stays out of the body: {h}");
+        assert!(h.contains(r#"class="language-mermaid""#) && h.contains(r#"class="language-rust""#), "{h}");
+        assert!(h.contains(r#"class="footnote-reference""#) && h.contains(r##"href="#doc-n""##), "{h}");
+        assert!(h.contains(r#"id="doc-n""#), "{h}");
+        assert!(h.contains(r#"class="markdown-alert-note""#), "{h}");
+    }
+
+    #[test]
+    fn a_documents_links_open_in_the_reader_and_its_images_load_raw() {
+        let h = render_doc(DOC, Path::new("/w/repo/docs")).html;
+        assert!(h.contains(r##"href="/docs?path=/w/repo/design.md#doc-flow""##), "{h}");
+        assert!(h.contains(r##"href="#doc-plan""##) && h.contains(r#"href="https://example.com""#), "{h}");
+        assert!(h.contains(r#"href="/api/docs/file/w/repo/docs/data.bin""#), "{h}");
+        assert!(h.contains(r#"<img src="/api/docs/file/w/repo/docs/img/chart.png" alt="chart""#), "{h}");
+        assert!(h.contains(r#"href="https://example.com/x.png""#) && !h.contains(r#"src="https://"#), "{h}");
+    }
+
+    #[test]
+    fn a_document_is_sanitised() {
+        let r = render_doc(include_str!("testdata/xss.md"), Path::new("/w"));
+        let lower = r.html.to_ascii_lowercase();
+        for bad in ["<script", "<iframe", "<object", "<embed", "<style", "<form", "<input", "<svg", "<meta", "<base"] {
+            assert!(!lower.contains(bad), "{bad} survived:\n{}", r.html);
+        }
+        for bad in [" on", "srcdoc", "style="] {
+            assert!(!lower.contains(bad), "{bad} survived:\n{}", r.html);
+        }
+        let safe = ["https://", "http://", "#doc-", READER, "/api/docs/file/"];
+        for attr in [" href=\"", " src=\""] {
+            for (i, _) in lower.match_indices(attr) {
+                let url = &r.html[i + attr.len()..];
+                assert!(safe.iter().any(|p| url.starts_with(p)), "unsafe url {attr}{url:.40}");
+            }
+        }
+        let h = render_doc(DOC, Path::new("/w")).html;
+        assert!(h.contains(r#"<div id="doc-api">x</div>"#), "ids are prefixed and unknown classes dropped: {h}");
+    }
+
+    #[test]
+    fn a_doc_path_in_a_body_links_to_the_reader() {
+        let html = render("Read `/w/briefs/plan.md` and [this](/w/x.md) or `not/abs.md` or `/w/tool.exe`.");
+        assert!(html.contains(r#"<a href="/docs?path=/w/briefs/plan.md" target="_blank" rel="noopener noreferrer nofollow"><code>/w/briefs/plan.md</code></a>"#), "{html}");
+        assert!(html.contains("<code>not/abs.md</code>") && html.contains("<code>/w/tool.exe</code>"), "{html}");
+        assert!(html.contains(r#"href="/docs?path=/w/x.md""#) && !html.contains("href=\"/w/"), "{html}");
+    }
 
     #[test]
     fn preview_fixture() {
