@@ -326,6 +326,11 @@ transcripts = ["~/.claude/projects/*"]
 docs = []
 exclude = []
 
+# CER-351: `loom doc open <path>` shows a file rendered in the board. It serves files under the [gh] clones directory,
+# the agents' scratch folder (/tmp/claude-<uid>) and these roots; never loom's data or config folders, dotfiles or .git.
+[doc]
+roots = []
+
 # v3: defaults for the runtime settings. `loom setting set <key> <value>` (or the board's Settings) changes one in
 # force at the next read, recorded with who and why; `loom setting list` shows each value and where it came from.
 [settings]

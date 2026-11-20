@@ -26,6 +26,8 @@
   import CoordPage from './routes/coord/CoordPage.svelte';
   import ReviewPage from './routes/review/ReviewPage.svelte';
   import SettingsPage from './routes/settings/SettingsPage.svelte';
+  import DocsPage from './routes/docs/DocsPage.svelte';
+  import DocView from './routes/docs/DocView.svelte';
   import NotFound from './routes/notfound/NotFound.svelte';
   import Palette, { type Command } from './routes/board/Palette.svelte';
   import PreviewDrawer from './routes/search/PreviewDrawer.svelte';
@@ -85,11 +87,13 @@
       ['/rules', 'rules'],
       ['/agents', 'agents'],
       ['/search', 'search'],
+      ['/docs', 'docs'],
     ] as const) {
       if (p.startsWith(prefix)) return name;
     }
     return p === '/' || p === '' ? 'home' : 'notfound';
   });
+  const docParam = $derived(page === 'docs' ? new URLSearchParams(route.search).get('path') : null);
   /** Where Esc leads from a page opened directly: the list it belongs to. */
   const parent = $derived(page === 'work' ? '/board' : page === 'run' ? '/agents' : page === 'decision' ? '/now' : page === 'session' ? '/team' : null);
 
@@ -244,6 +248,12 @@
   onclickcapture={(e) => {
     // Rendered markdown can still carry a GitHub link; on demo data none of them is the owner's.
     const a = (e.target as HTMLElement).closest?.('a[href]') as HTMLAnchorElement | null;
+    // A rendered link to a document opens in the reader in place, wherever it sits.
+    if (a && a.origin === location.origin && a.pathname === '/docs' && a.search !== location.search && !(e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0)) {
+      e.preventDefault();
+      navigate(a.pathname + a.search + a.hash);
+      return;
+    }
     if (live.home?.demo && a && /^https?:\/\/([^/]*\.)?github\.com\//i.test(a.href)) {
       e.preventDefault();
       live.toast('Demo data: links to GitHub are off', 'info');
@@ -312,6 +322,10 @@
       <AgentsPage />
     {:else if page === 'search'}
       <SearchPage />
+    {:else if page === 'docs'}
+      {#key route.search}
+        {#if docParam}<DocView path={docParam} />{:else}<DocsPage />{/if}
+      {/key}
     {:else}
       <HomePage />
     {/if}

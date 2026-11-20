@@ -46,6 +46,7 @@
     sidebar: 'M2.5 3h11v10h-11zM6 3v10',
     lightning: 'M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z',
     deploy: 'M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10',
+    doc: 'M4 2h5l3 3v9H4zM9 2v3h3M6 8.5h4M6 11h4',
     shield: 'M8 2 13 4v4c0 3-2.2 5.3-5 6-2.8-.7-5-3-5-6V4z',
   } as const;
   export type IconName = keyof typeof PATHS;

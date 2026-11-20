@@ -155,6 +155,8 @@ pub mod ty {
     pub const GRANT_GIVEN: &str = "grant.given";
     pub const GRANT_REVOKED: &str = "grant.revoked";
     pub const GRANT_USED: &str = "grant.used";
+    /// CER-351: `loom doc open` showed a document in the board (subject its real path, data `kind`).
+    pub const DOC_OPENED: &str = "doc.opened";
 
     pub const TOOL_BASH: &str = "tool.bash";
     pub const FILE_CHANGED: &str = "file.changed";

@@ -219,9 +219,19 @@ pub enum Command {
     Serve(server::ServeArgs),
     /// Open the web board, starting the server if needed.
     Ui(server::UiArgs),
+    /// Show a document rendered in the board, for the owner: `loom doc open <path>`.
+    #[command(subcommand)]
+    Doc(DocCmd),
     /// One-time import from Linear, GitHub issues and owner-needs files.
     #[command(subcommand)]
     Import(import::ImportCmd),
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum DocCmd {
+    /// Open a document (markdown, diagrams, code, CSV, images, PDF, HTML) in the owner's browser, rendered in the
+    /// board, and print its reader link. Instead of handing the owner a file path.
+    Open(server::DocOpenArgs),
 }
 
 pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
@@ -275,6 +285,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Search(a) => search::run(app, a),
         C::Serve(a) => server::serve(app, a),
         C::Ui(a) => server::ui(app, a),
+        C::Doc(DocCmd::Open(a)) => server::doc_open(app, a),
         C::Import(c) => import::run(app, c),
     }
 }

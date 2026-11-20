@@ -21,6 +21,7 @@ import type {
 } from './types';
 import type { Coord, SearchLogStats, SearchPreview, SearchResults, SearchRow, ReviewProfile, Settings, CapacityView, CapacityPool, Today } from './types';
 import type { Now, SessionCard, Rule, RuntimeSetting, Channel, StreamPage, MessageView, Pr } from './types';
+import type { DocView, DocsRecent } from './types';
 import type { DeskPage, DeskThread, ItemStatus, OwnerRoom, Uploaded } from './types';
 import type { Train, Conflict, Decomposition, Directory, Feed, Handoff, Horizon, Insights, FlowProgress, Team, Learning, Mistake, Mistakes, Overview, Planned, Roadmap, Room, SavedView, SessionView, Sent, RoomFound, ThreadSummary, RoomThread, RoomDigest, Pin, PinKind, Artefact, TaskView } from './types';
 
@@ -54,6 +55,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 const enc = encodeURIComponent;
 
 export const api = {
+  doc: (path: string) => call<DocView>('GET', `/api/docs/view?path=${enc(path)}`),
+  docsRecent: () => call<DocsRecent>('GET', '/api/docs/recent'),
   search: (q: string, limit = 20, signal?: AbortSignal) =>
     fetch(`/api/search?q=${enc(q)}&limit=${limit}`, { signal }).then(async (r) => {
       if (!r.ok) throw new ApiError(`${r.status} ${r.statusText}`, r.status);

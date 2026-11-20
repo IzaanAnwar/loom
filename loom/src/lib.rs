@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod clock;
 pub mod config;
+pub mod doc;
 pub mod domain;
 pub mod error;
 pub mod gh;
