@@ -2113,7 +2113,7 @@ export interface SessionCard {
   eta?: string;
   subagents: number;
   /** Its live subagents, each with its own item. */
-  subs?: { handle: string; kind: string; status: string; item?: { id: string; title: string; stage: string }; doing: string }[];
+  subs?: { handle: string; kind: string; status: string; item?: { id: string; title: string; stage: string }; doing: string; waiting_on?: string }[];
   tokens_today: number;
   weekly_pct?: number;
   last_seen_at: string;

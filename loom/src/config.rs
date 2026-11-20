@@ -202,16 +202,24 @@ pub struct TeamConfig {
     pub members: Vec<SelfConfig>,
 }
 
-/// How often `loom serve` syncs GitHub on its own; `full_every` re-reads everything, not only what changed.
+/// How often GitHub is synced on its own; `full_every` re-reads everything, not only what changed. With `hooks`, a
+/// session's tool calls start a one-off sync once nothing synced for `interval`, so the sync keeps going without
+/// `loom serve`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SyncConfig {
     interval: String,
     full_every: String,
+    #[serde(default = "on")]
+    pub hooks: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Default for SyncConfig {
     fn default() -> SyncConfig {
-        SyncConfig { interval: "2m".into(), full_every: "30m".into() }
+        SyncConfig { interval: "2m".into(), full_every: "30m".into(), hooks: true }
     }
 }
 

@@ -45,6 +45,8 @@ pub struct SyncHealth {
     pub error_at: Option<Ts>,
     /// Parts of the last sync that failed while the rest succeeded (a repo, the lineage call, a clone).
     pub warnings: Vec<String>,
+    /// When a hook last started a one-off sync (`claim_for_hook`).
+    pub started_at: Option<Ts>,
 }
 
 impl SyncHealth {
@@ -56,29 +58,50 @@ impl SyncHealth {
         self.error_at.is_some_and(|e| self.ok_at.is_none_or(|ok| e > ok))
     }
 
+    /// Whether a hook should start a sync: none ran or started within `interval`, or a hook's request is older than
+    /// `loom serve` takes to pick one up and no sync started since.
+    pub fn due(&self, now: Ts, interval: Duration, asked: Option<Ts>) -> bool {
+        let last = self.attempt_at.max(self.started_at);
+        let idle = last.is_none_or(|t| now.secs_since(t) >= interval.as_secs() as i64);
+        let unserved = asked.is_some_and(|a| {
+            last.is_none_or(|t| a > t) && now.secs_since(a) >= REQUEST_UNSERVED_AFTER.as_secs() as i64
+        });
+        idle || unserved
+    }
+
     /// A warning with its cause and fix once the last success is `stale_after` old: a failing call says why, a
-    /// serve that stopped trying (not running, or stuck) says so. None before the first success.
+    /// started sync that never finished says so, and so does a sync nothing started. None before the first success.
     pub fn stalled(&self, now: Ts, stale_after: Duration) -> Option<String> {
         let age = now.secs_since(self.ok_at?);
         if age < stale_after.as_secs() as i64 {
             return None;
         }
-        let tried = self.attempt_at.map(|t| now.secs_since(t));
-        let (cause, fix) = match &self.error {
-            Some(e) if self.failing() && e.contains("sign-in") => {
+        let tried = self.attempt_at.max(self.started_at).map(|t| now.secs_since(t));
+        // How long ago a hook started a sync that has not recorded a result yet.
+        let unfinished = self.started_at.filter(|s| self.attempt_at.is_none_or(|a| a < *s)).map(|s| now.secs_since(s));
+        let (cause, fix) = match (&self.error, unfinished) {
+            (Some(e), _) if self.failing() && e.contains("sign-in") => {
                 ("gh is not signed in to GitHub".to_string(), "`gh auth status`, then `gh auth login`".to_string())
             }
-            Some(e) if self.failing() && e.contains("no answer within") => (
+            (Some(e), _) if self.failing() && e.contains("no answer within") => (
                 "a gh call hung and was stopped at its deadline".to_string(),
                 "check the network, then `loom sync gh`".to_string(),
             ),
-            Some(e) if self.failing() => (clip(e, 160), "`loom sync gh` to retry now".to_string()),
+            (Some(e), _) if self.failing() => (clip(e, 160), "`loom sync gh` to retry now".to_string()),
+            (_, Some(s)) if s >= stale_after.as_secs() as i64 => (
+                format!("the sync a hook started {} ago never finished (stuck, or stopped)", minutes(s)),
+                "`loom sync gh` to see the error".to_string(),
+            ),
+            (_, Some(s)) => (
+                format!("a sync started {} ago is still running", minutes(s)),
+                "wait a minute, or `loom sync gh`".to_string(),
+            ),
             _ if tried.is_none_or(|t| t >= stale_after.as_secs() as i64) => (
                 format!(
-                    "loom serve has not tried to sync for {} (not running, or stuck)",
+                    "no sync has started for {}: a session's next tool call starts one, and so does loom serve",
                     tried.map_or("ever".to_string(), minutes)
                 ),
-                "`loom ui` starts it; `loom sync gh` syncs once now".to_string(),
+                "`loom sync gh` syncs once now".to_string(),
             ),
             _ => ("the last syncs read no PRs".to_string(), "`loom sync gh` to see the error".to_string()),
         };
@@ -97,6 +120,26 @@ pub fn stale_warning(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Option<Str
 }
 
 pub const STALE_KEY: &str = "sync.stale_after";
+
+/// `loom serve` picks up a hook's request within seconds; one unserved this long has no serve to pick it up.
+const REQUEST_UNSERVED_AFTER: Duration = Duration::from_secs(30);
+
+/// Claims the next sync for the hook making this call, when one is due (CER-284): with `[sync] hooks`, the sessions'
+/// own tool calls keep the sync going without `loom serve`. The claim is written in the hook's transaction, so of the
+/// hooks running at once only one starts a sync.
+pub fn claim_for_hook(tx: &mut dyn Tx, ctx: &Ctx) -> Result<bool> {
+    if !ctx.cfg.sync.hooks || ctx.cfg.gh.repos.is_empty() {
+        return Ok(false);
+    }
+    let mut health = SyncHealth::read(&*tx)?;
+    let asked = tx.meta(REQUESTED_KEY)?.and_then(|v| v.parse().ok());
+    if !health.due(ctx.now, ctx.cfg.sync_interval()?, asked) {
+        return Ok(false);
+    }
+    health.started_at = Some(ctx.now);
+    tx.set_meta(HEALTH_KEY, &serde_json::to_string(&health)?)?;
+    Ok(true)
+}
 
 fn clip(s: &str, n: usize) -> String {
     let one = s.lines().next().unwrap_or(s).trim();
@@ -757,9 +800,13 @@ mod tests {
         assert_eq!(ok(14).stalled(now, fifteen), None, "under the setting");
         let w = ok(135).stalled(now, fifteen).unwrap();
         assert!(
-            w.contains("2h15m ago") && w.contains("has not tried to sync for 2h15m") && w.contains("`loom ui`"),
+            w.contains("2h15m ago") && w.contains("no sync has started for 2h15m") && w.contains("`loom sync gh`"),
             "{w}"
         );
+        let stuck = SyncHealth { started_at: ago(20), ..ok(135) }.stalled(now, fifteen).unwrap();
+        assert!(stuck.contains("the sync a hook started 20m ago never finished"), "{stuck}");
+        let running = SyncHealth { started_at: ago(1), ..ok(135) }.stalled(now, fifteen).unwrap();
+        assert!(running.contains("a sync started 1m ago is still running"), "{running}");
         let failing = |e: &str| SyncHealth { error: Some(e.into()), error_at: ago(1), attempt_at: ago(1), ..ok(40) };
         let hung = failing(&cmd::Failure::Timeout(Duration::from_secs(60)).text("gh api graphql"));
         assert!(hung.stalled(now, fifteen).unwrap().contains("hung and was stopped"));
@@ -767,6 +814,21 @@ mod tests {
         assert!(auth.stalled(now, fifteen).unwrap().contains("`gh auth login`"));
         assert!(failing("gh: HTTP 502").stalled(now, fifteen).unwrap().contains("Cause: gh: HTTP 502"));
         assert_eq!(ok(40).stalled(now, Duration::from_secs(3600)), None, "the setting moves the threshold");
+    }
+
+    #[test]
+    fn a_hook_starts_a_sync_once_none_ran_for_an_interval_or_a_request_went_unserved() {
+        let now: Ts = "2026-11-20T12:00:00Z".parse().unwrap();
+        let ago = |secs: u64| Some(now.minus(Duration::from_secs(secs)));
+        let two = Duration::from_secs(120);
+        assert!(SyncHealth::default().due(now, two, None), "never synced");
+        assert!(!SyncHealth { attempt_at: ago(60), ..Default::default() }.due(now, two, None));
+        assert!(SyncHealth { attempt_at: ago(120), ..Default::default() }.due(now, two, None));
+        assert!(!SyncHealth { attempt_at: ago(600), started_at: ago(60), ..Default::default() }.due(now, two, None));
+        let synced = SyncHealth { attempt_at: ago(90), ..Default::default() };
+        assert!(!synced.due(now, two, ago(10)), "serve may still pick a fresh request up");
+        assert!(synced.due(now, two, ago(40)), "nobody picked it up");
+        assert!(!synced.due(now, two, ago(100)), "asked before the last sync");
     }
 
     #[test]

@@ -69,6 +69,9 @@ pub struct RoomMember {
     pub running: Option<Running>,
     /// Its open owner decisions and its requests nobody answered yet.
     pub waiting_on: Vec<String>,
+    /// The lease it is queued for ("the heavy lock"); its place in the queue is in `waiting_on`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<String>,
     /// Requests to it it hasn't answered.
     pub owes: Vec<String>,
     pub unread: usize,
@@ -226,9 +229,7 @@ fn doing(r: &dyn Reader, run: &str) -> Result<Option<String>> {
 /// live subagents; with `messages`, the last day's traffic too.
 pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
     let quiet_after = ctx.cfg.lost_after()?.as_secs() as i64;
-    let fresh = super::settings::duration(r, ctx.cfg, super::cards::FRESH_KEY)?;
-    let open = open_requests(r, ctx.now)?;
-    let decisions = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
+    let waits = Waits::read(r, ctx)?;
     let me = msg::me(r, ctx)?;
     let calls = call::in_flight(r, None)?;
     let mut sessions = r.live_sessions()?;
@@ -266,11 +267,12 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             },
             running: running(&calls, &main, ctx.now, last_action(r, session_run.map(|run| run.id.as_str()))?),
             waiting_on: Vec::new(),
+            queued: None,
             owes: Vec::new(),
             unread: msg::list_for(r, ctx.now, &main, false)?.len(),
             claims: claims.len(),
         };
-        fill_waits(&mut row, &main, &open, &decisions, session_run.map(|run| run.id.as_str()), ctx.now, fresh);
+        waits.fill(&mut row, &main, session_run.map(|run| run.id.as_str()));
         members.push(row);
         for run in runs.iter().filter(|run| run.kind != RunKind::Session && run.agent_id.is_some()) {
             let m = Member { session: s.id.clone(), agent: run.agent_id.clone() };
@@ -293,11 +295,12 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 doing: doing(r, &run.id)?,
                 running: running(&calls, &m, ctx.now, last_action(r, Some(&run.id))?),
                 waiting_on: Vec::new(),
+                queued: None,
                 owes: Vec::new(),
                 unread: msg::list_for(r, ctx.now, &m, false)?.len(),
                 claims: 0,
             };
-            fill_waits(&mut row, &m, &open, &decisions, Some(run.id.as_str()), ctx.now, fresh);
+            waits.fill(&mut row, &m, Some(run.id.as_str()));
             members.push(row);
         }
     }
@@ -325,34 +328,83 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
     Ok(Room { me, members, supervisor: supervisor(r, ctx.now)?, messages })
 }
 
-/// Requests count as waits only while current: asked within `fresh` or due later. Older ones were escalated or
-/// answered some other way, and a card naming them sends the reader after a wait nobody has (CER-284).
-fn fill_waits(
-    row: &mut RoomMember,
-    m: &Member,
-    open: &[Open],
-    decisions: &[Decision],
-    run: Option<&str>,
+/// What members wait on, read once for the whole room, every wait from a recorded fact: an owner decision it asked,
+/// joined or waits on, a request nobody answered, a lease queue it is in.
+struct Waits {
+    open: Vec<Open>,
+    decisions: Vec<Decision>,
+    /// (session, run, decision) of each `decision.joined` / `decision.waiting` on an open decision.
+    waited: Vec<(String, Option<String>, String)>,
+    queued: Vec<(LockWait, usize, usize)>,
     now: Ts,
     fresh: std::time::Duration,
-) {
-    let main = m.agent.is_none();
-    for d in decisions {
-        let asked_here = d.asked_by_session.as_deref() == Some(m.session.as_str());
-        let by_run = d.run_id.is_some() && d.run_id.as_deref() == run;
-        if asked_here && (by_run || (main && d.run_id.is_none())) && d.kind != DecisionKind::Note {
-            row.waiting_on.push(format!("{} (owner): {}", d.id, d.what));
+}
+
+impl Waits {
+    fn read(r: &dyn Reader, ctx: &Ctx) -> Result<Waits> {
+        let decisions = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
+        let waited = match decisions.iter().map(|d| d.opened_at).min() {
+            Some(since) => r
+                .events(&EventQuery {
+                    kinds: vec![ty::DECISION_JOINED.into(), ty::DECISION_WAITING.into()],
+                    since: Some(since),
+                    ..Default::default()
+                })?
+                .into_iter()
+                .filter_map(|e| Some((e.session_id?, e.run_id, e.decision_id?)))
+                .collect(),
+            None => Vec::new(),
+        };
+        Ok(Waits {
+            open: open_requests(r, ctx.now)?,
+            decisions,
+            waited,
+            queued: super::lock::queued(r, ctx.now)?,
+            now: ctx.now,
+            fresh: super::settings::duration(r, ctx.cfg, super::cards::FRESH_KEY)?,
+        })
+    }
+
+    /// A main agent (`m.agent` none) takes what its session did outside any subagent run. Requests count only while
+    /// current: asked within `fresh`, due later, or while the member blocks on the reply (`room ask --wait`, `room
+    /// wait`). Older ones were escalated or answered some other way, and a card naming them sends the reader after a
+    /// wait nobody has (CER-284).
+    fn fill(&self, row: &mut RoomMember, m: &Member, run: Option<&str>) {
+        let main = m.agent.is_none();
+        let mine = |session: Option<&str>, by: Option<&str>| {
+            session == Some(m.session.as_str()) && ((by.is_some() && by == run) || (main && by.is_none()))
+        };
+        for d in self.decisions.iter().filter(|d| d.kind != DecisionKind::Note) {
+            let waits = mine(d.asked_by_session.as_deref(), d.run_id.as_deref())
+                || self.waited.iter().any(|(s, r, id)| *id == d.id && mine(Some(s), r.as_deref()));
+            if waits {
+                row.waiting_on.push(format!("{} (owner): {}", d.id, d.what));
+            }
+        }
+        let blocked = row.running.as_ref().is_some_and(|x| awaits_reply(&x.command));
+        for o in &self.open {
+            let current = blocked || o.at >= self.now.minus(self.fresh) || o.by.is_some_and(|b| b > self.now);
+            if o.from.as_ref() == Some(m) && current {
+                row.waiting_on.push(format!("reply to {} from {}{}", o.id, o.to_label, due(o.by, self.now)));
+            }
+            if o.to.contains(&m.key()) {
+                row.owes.push(format!("{} from {}{}", o.id, o.from_label, due(o.by, self.now)));
+            }
+        }
+        if let Some((w, at, of)) =
+            self.queued.iter().find(|(w, _, _)| mine(w.session_id.as_deref(), w.run_id.as_deref()))
+        {
+            let lock = format!("the {} lock", w.domain);
+            row.waiting_on.push(format!("{lock} ({at} of {of} in the queue)"));
+            row.queued = Some(lock);
         }
     }
-    for o in open {
-        let current = o.at >= now.minus(fresh) || o.by.is_some_and(|b| b > now);
-        if o.from.as_ref() == Some(m) && current {
-            row.waiting_on.push(format!("reply to {} from {}{}", o.id, o.to_label, due(o.by, now)));
-        }
-        if o.to.contains(&m.key()) {
-            row.owes.push(format!("{} from {}{}", o.id, o.from_label, due(o.by, now)));
-        }
-    }
+}
+
+/// A call that blocks until a room request is answered.
+fn awaits_reply(command: &str) -> bool {
+    command.contains("loom room wait")
+        || (command.contains("loom room ask") && command.split_whitespace().any(|w| w.starts_with("--wait")))
 }
 
 /// `loom room ack`: what was posted, and for a handoff what moved.

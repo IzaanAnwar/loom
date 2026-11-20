@@ -761,6 +761,68 @@ fn a_hanging_or_signed_out_gh_is_a_recorded_failure_not_a_silent_stall() {
     assert!(err.contains("`gh auth status`") && err.contains("`gh auth login`"), "a sign-in problem says so: {err}");
 }
 
+/// CER-284: with no `loom serve` running, a session's tool call starts the sync once nothing synced for `[sync]
+/// interval`, or once a push's request went unserved; the hooks running in between start none. Before, only `loom ui`
+/// kept the sync going and it stopped for days.
+#[test]
+fn a_tool_call_keeps_the_github_sync_going_without_loom_serve() {
+    let cli = Cli::new("cli-sync-from-hooks");
+    std::fs::write(cli.config(), test_config().replace("hooks = false", "hooks = true")).unwrap();
+    let bin = cli.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let calls = cli.dir.join("gh-calls");
+    std::fs::write(
+        bin.join("gh"),
+        format!("#!/bin/sh\necho called >> {}\necho 'HTTP 502' >&2; exit 1\n", calls.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let at = |secs: u64| T0.parse::<Ts>().unwrap().plus(Duration::from_secs(secs)).to_string();
+    let tool_call = |now: &str, command: &str| {
+        let input = serde_json::json!({
+            "session_id": "s-agent", "cwd": "/w", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_use_id": format!("t-{now}"), "tool_input": {"command": command}, "tool_response": {"stdout": ""}
+        });
+        let mut hook = cli
+            .cmd(now, &["hook", "post-tool"])
+            .env("PATH", &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut hook.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
+        assert!(hook.wait().unwrap().success());
+    };
+    let health = || {
+        let v = Db::open(&cli.db()).unwrap().read(|r| r.meta(loom::gh::pipeline::HEALTH_KEY)).unwrap();
+        v.map(|v| serde_json::from_str::<Value>(&v).unwrap()).unwrap_or(Value::Null)
+    };
+    let failures = || {
+        let q = EventQuery { kinds: vec![ty::SYNC_FAILED.into()], ..Default::default() };
+        Db::open(&cli.db()).unwrap().read(|r| r.events(&q)).unwrap()
+    };
+
+    drop(Db::open(&cli.db()).unwrap());
+    tool_call(&at(0), "ls");
+    assert_eq!(health()["started_at"], Value::from(at(0)), "the first tool call starts a sync");
+    wait_until("the started sync to record its result", Duration::from_secs(20), || !failures().is_empty());
+    assert!(failures()[0].data["error"].as_str().unwrap().contains("HTTP 502"), "it ran gh: {:?}", failures()[0].data);
+    assert!(std::fs::read_to_string(&calls).unwrap().contains("called"));
+
+    tool_call(&at(60), "ls");
+    assert_eq!(health()["started_at"], Value::from(at(0)), "one interval: no second sync");
+    tool_call(&at(130), "ls");
+    assert_eq!(health()["started_at"], Value::from(at(130)), "an interval later the next tool call starts one");
+
+    // A PR made ready asks for a sync; `loom serve` would take it within seconds, and with none the hooks take it.
+    tool_call(&at(140), "gh pr ready 12");
+    tool_call(&at(150), "ls");
+    assert_eq!(health()["started_at"], Value::from(at(130)), "serve may still pick the request up");
+    tool_call(&at(175), "ls");
+    assert_eq!(health()["started_at"], Value::from(at(175)), "nobody did: this tool call starts the sync");
+}
+
 /// Review N1: inside Claude Code a HOME other than the account's, or an XDG_CONFIG_HOME outside it, doesn't pick
 /// the config: an agent can't point loom at a config it wrote.
 #[test]

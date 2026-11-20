@@ -38,12 +38,22 @@ test('subagents show under their session with their item', async ({ page }) => {
       ...cards[0],
       status: 'working',
       subagents: 1,
-      subs: [{ handle: `${cards[0].handle}/builder-1`, kind: 'builder', status: 'working', item: { id: s.alerts, title: 'Expiring-certificate alerts', stage: 'building' }, doing: `running the app tests for ${s.alerts}` }],
+      subs: [
+        {
+          handle: `${cards[0].handle}/builder-1`,
+          kind: 'builder',
+          status: 'working',
+          item: { id: s.alerts, title: 'Expiring-certificate alerts', stage: 'building' },
+          doing: `waiting for the heavy lock, then running the app tests for ${s.alerts}`,
+          waiting_on: 'the heavy lock (2 of 2 in the queue)',
+        },
+      ],
     };
     await route.fulfill({ json: cards });
   });
   await page.goto('/');
   await expect(page.locator('.sessions .sub')).toContainText(`running the app tests for ${s.alerts}`);
+  await expect(page.locator('.sessions .sub .wait')).toContainText('waits on the heavy lock (2 of 2 in the queue)');
   await page.goto('/room');
   await expect(page.locator('.presence .sublist')).toContainText(s.alerts);
   await page.unrouteAll({ behavior: 'ignoreErrors' });
