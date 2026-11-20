@@ -39,7 +39,7 @@
           <a class="name" href="/sessions/{c.session_id}" onclick={link}>{c.handle}</a>
           <span class="state">{WORD[c.status]}</span>
           <span class="what">
-            {#if c.item}<a href={workPath(c.item.id)} onclick={link}>{c.item.title}</a>&nbsp;·&nbsp;{/if}{c.doing}{#if c.waiting_on}<span class="wait"> · waits on {c.waiting_on}</span>{/if}
+            {#if c.item}<a href={workPath(c.item.id)} onclick={link}>{c.item.title}</a>&nbsp;·&nbsp;{/if}{c.doing}{#if c.waiting_on}<span class="wait">&nbsp;· waits on {c.waiting_on}</span>{/if}
           </span>
           {#if c.eta}<span class="eta">{c.eta}</span>{/if}
         </li>
@@ -49,7 +49,7 @@
             <span class="name">{sub.handle.split('/').pop()}</span>
             <span class="state">{sub.kind}</span>
             <span class="what">
-              {#if sub.item}<a href={workPath(sub.item.id)} onclick={link}>{sub.item.id} {sub.item.title}</a>&nbsp;·&nbsp;{/if}{sub.doing}
+              {#if sub.item}<a href={workPath(sub.item.id)} onclick={link}>{sub.item.id} {sub.item.title}</a>&nbsp;·&nbsp;{/if}{sub.doing}{#if sub.waiting_on}<span class="wait">&nbsp;· waits on {sub.waiting_on}</span>{/if}
             </span>
           </li>
         {/each}

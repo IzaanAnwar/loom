@@ -44,32 +44,32 @@ pub struct Card {
 
 /// A shell command, or a loom event kind, as a person says it.
 pub fn plain(action: &str) -> String {
-    // Only the command line itself: a heredoc's body and a quoted string are text, not steps (CER-316 review: a
-    // commit message's "; the room" read as "ran the").
-    let line = without_quotes(action.lines().next().unwrap_or(action));
+    // Every line up to a heredoc: a heredoc's body and a quoted string are text, not steps (CER-316 review: a
+    // commit message's "; the room" read as "ran the"), but a first line that only sets up (`cd x; export A=1`)
+    // is not the step either (CER-284: "running cd").
+    let line = without_quotes(action.split("<<").next().unwrap_or(action));
     let action = line.as_str();
     // A compound command reads as its last real step: `cd x && cargo test` is running the tests.
     let steps: Vec<&str> =
-        action.split("&&").flat_map(|p| p.split(';')).flat_map(|p| p.split('|')).map(str::trim).collect();
+        action.split("&&").flat_map(|p| p.split(['\n', ';', '|'])).map(|p| without_assignments(p.trim())).collect();
     let skip = [
         "cd", "export", "source", "set", "true", "echo", "unset", "pushd", "popd", "tee", "head", "tail", "grep", "jq",
     ];
     let main = steps.iter().rev().find(|p| p.split_whitespace().next().is_some_and(|w| !skip.contains(&w))).copied();
     // Every step a skip word (`cd x && grep y`): the last one that isn't `cd`/`export` says it.
-    let a = main
-        .or_else(|| {
-            steps
-                .iter()
-                .rev()
-                .find(|p| {
-                    p.split_whitespace().next().is_some_and(|w| {
-                        !["cd", "export", "source", "set", "pushd", "popd", "true", "unset"].contains(&w)
-                    })
-                })
-                .copied()
-        })
-        .unwrap_or(action)
-        .trim();
+    let Some(a) = main.or_else(|| {
+        steps
+            .iter()
+            .rev()
+            .find(|p| {
+                p.split_whitespace()
+                    .next()
+                    .is_some_and(|w| !["cd", "export", "source", "set", "pushd", "popd", "true", "unset"].contains(&w))
+            })
+            .copied()
+    }) else {
+        return if action.trim().is_empty() { "starting".into() } else { "setting up the shell".into() };
+    };
     let first = a.split_whitespace().next().unwrap_or("");
     let has = |w: &str| a.split_whitespace().any(|x| x == w);
     let file = |a: &str| a.rsplit(['/', ' ']).next().unwrap_or(a).to_string();
@@ -134,6 +134,19 @@ pub fn plain(action: &str) -> String {
             None => "running a command".into(),
         },
     }
+}
+
+/// A step without its leading `NAME=value` words: `A=1 cargo test` runs cargo, and `n=3` alone runs nothing.
+fn without_assignments(step: &str) -> &str {
+    let mut rest = step;
+    while let Some(word) = rest.split_whitespace().next()
+        && word
+            .split_once('=')
+            .is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    {
+        rest = rest[word.len()..].trim_start();
+    }
+    rest
 }
 
 /// `s` with what its single and double quotes enclose taken out (an unclosed quote runs to the end).
@@ -250,6 +263,8 @@ pub struct SubCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<WorkRef>,
     pub doing: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
 }
 
 /// What one event says a session works on.
@@ -552,7 +567,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
             (None, Some(e)) => action_text(e),
             (None, None) => (String::new(), None),
         };
-        let words = describe(&source, key.as_deref(), item_id.as_deref());
+        let words = queued(m, describe(&source, key.as_deref(), item_id.as_deref()));
         let sub_cards: Vec<SubCard> = subs
             .iter()
             .map(|s| {
@@ -563,7 +578,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
                     (None, None) => (String::new(), None),
                 };
                 let item = s.work.first().cloned();
-                let words = describe(&cmd, key.as_deref(), item.as_deref());
+                let words = queued(s, describe(&cmd, key.as_deref(), item.as_deref()));
                 let busy = s.status == "busy";
                 Ok(SubCard {
                     handle: s.handle.clone(),
@@ -574,6 +589,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
                         None => None,
                     },
                     doing: if busy { words } else { past(&words) },
+                    waiting_on: first_wait(&s.waiting_on),
                 })
             })
             .collect::<Result<_>>()?;
@@ -585,9 +601,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
         } else {
             format!("{}, {}", past(&words), ago(ctx.now, m.since.unwrap_or(m.last_seen_at)))
         };
-        let waiting_on = owner_wait
-            .map(|w| format!("you: {}", w.split_once("(owner): ").map(|(_, t)| t).unwrap_or(w)))
-            .or_else(|| m.waiting_on.first().cloned());
+        let waiting_on = owner_wait.map(|w| owner(w)).or_else(|| m.waiting_on.first().cloned());
         let builder = subs.iter().filter(|s| s.kind == "builder").filter_map(|s| s.since).min();
         let eta = match (builder, typical) {
             (Some(since), Some(t)) if status == "working" => match t.checked_sub(ctx.now.secs_since(since) as u64) {
@@ -620,6 +634,24 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
         });
     }
     Ok(out)
+}
+
+/// What a member queued for a lease does: it waits for it, then runs its command.
+fn queued(m: &RoomMember, words: String) -> String {
+    match &m.queued {
+        Some(lock) => format!("waiting for {lock}, then {words}"),
+        None => words,
+    }
+}
+
+/// "D-3 (owner): Ship it?" as a card says it: "you: Ship it?".
+fn owner(wait: &str) -> String {
+    format!("you: {}", wait.split_once("(owner): ").map(|(_, t)| t).unwrap_or(wait))
+}
+
+/// A member's first wait, the owner's first.
+fn first_wait(waits: &[String]) -> Option<String> {
+    waits.iter().find(|w| w.contains("(owner)")).map(|w| owner(w)).or_else(|| waits.first().cloned())
 }
 
 /// The item the session's own run was started on (`run start --work`), unless it has finished.
@@ -678,7 +710,8 @@ pub fn table(cards: &[Card]) -> String {
         for sub in &c.subs {
             let on = sub.item.as_ref().map(|w| format!("{} {}", w.id, w.stage.words())).unwrap_or_else(|| "–".into());
             let name = sub.handle.rsplit('/').next().unwrap_or(&sub.handle);
-            rows.push(format!("| | └ {name} | {on} | {} | – | – | |", cell(&sub.doing, 40)));
+            let waits = cell(sub.waiting_on.as_deref().unwrap_or("–"), 30);
+            rows.push(format!("| | └ {name} | {on} | {} | {waits} | – | |", cell(&sub.doing, 40)));
         }
     }
     rows.join("\n")
@@ -701,6 +734,9 @@ mod tests {
         assert_eq!(plain("cd /w/loom && export A=1; cargo test --locked 2>&1 | tail -5"), "running the Rust tests");
         assert_eq!(plain("cd /r && git status | head"), "reading git history");
         assert_eq!(past("running the Rust tests"), "ran the Rust tests");
+        assert_eq!(plain(""), "starting");
+        assert_eq!(past(&plain("cd /w; export A=1")), "set up the shell");
+        assert_eq!(plain("RUST_LOG=1 cargo test"), "running the Rust tests");
         assert_eq!(past("editing cards.rs"), "edited cards.rs");
     }
 
@@ -712,6 +748,16 @@ mod tests {
         assert_eq!(plain(r#"echo "a; the thing | more" && cargo test"#), "running the Rust tests");
         assert_eq!(plain("git commit -m 'fix: the room; the desk'"), "committing");
         assert_eq!(describe(commit, None, Some("CER-316")), "committing for CER-316");
+    }
+
+    // CER-284, seen on the board 2026-11-20: a call whose first line only set up the shell read "running cd".
+    #[test]
+    fn a_first_line_that_only_sets_up_is_not_the_step() {
+        let call = "cd /w; export GH_TOKEN=*** auth token --user someone)\ngh pr checks 978 -R acme/app";
+        assert_eq!(describe(call, None, Some("CER-116")), "waiting on CI for #978");
+        assert_eq!(plain("cd /w; export A=1\nn=3\ncargo test --locked"), "running the Rust tests");
+        assert_eq!(describe("cd /w; export A=1", None, Some("CER-116")), "setting up the shell for CER-116");
+        assert_eq!(plain("cd /w\ngit commit -F - <<'EOF'\nfix: run the tests; then pnpm build\nEOF"), "committing");
     }
 
     #[test]

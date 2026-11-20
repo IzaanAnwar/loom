@@ -895,6 +895,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     let denied = failure.and_then(mistake::denial);
     let backgrounded = input.tool_response.get("backgroundTaskId").is_some_and(|v| !v.is_null());
     let mut due = None;
+    let mut sync_due = false;
     let repeated = app.write(Source::Hook, |tx, ctx| {
         due = rules::tick(tx, ctx.cfg, input)?;
         if let Some(id) = input.tool_use_id.as_deref().filter(|_| !backgrounded) {
@@ -909,6 +910,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         if touches_github {
             tx.set_meta(crate::gh::pipeline::REQUESTED_KEY, &ctx.now.to_string())?;
         }
+        sync_due = crate::gh::pipeline::claim_for_hook(tx, ctx)?;
         if ctx.session_id.is_some() {
             for (kind, target) in &claims {
                 ops::claim::claim(tx, ctx, *kind, target, ClaimHow::Auto, None)?;
@@ -919,6 +921,9 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         let work = tx.run(&run)?.and_then(|r| r.work_id);
         emit_facts(tx, ctx, work.as_deref(), facts, input).map(|_| repeated)
     })?;
+    if sync_due {
+        start_sync(app);
+    }
     if let Some(error) = failure {
         match (denied, repeated) {
             (Some(signal), _) => mistake::capture(app, input, signal, error),
@@ -961,6 +966,26 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
     let text: Vec<String> = [delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
     Ok(added_context(input, "PostToolUse", text.join("\n\n")))
+}
+
+/// A one-off `loom sync gh` in its own process group: it outlives this hook, and the tool call never waits on it.
+/// One that can't start is a recorded sync failure, so the stall shows its cause.
+fn start_sync(app: &mut App) {
+    let started = std::env::current_exe().and_then(|exe| {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(["sync", "gh"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        cmd.spawn()
+    });
+    if let Err(e) = started {
+        let error = format!("could not start the GitHub sync: {e}");
+        if let Err(e) = app.write(Source::Hook, |tx, ctx| crate::gh::pipeline::record_failure(tx, ctx, &error)) {
+            eprintln!("loom hook: {error}; recording it failed too: {}", e.message);
+        }
+    }
 }
 
 /// Unread room messages for the member making this tool call (a session's main agent, or the subagent the call

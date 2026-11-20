@@ -426,6 +426,19 @@ pub fn leave_queue(tx: &mut dyn Tx, domain: &str, pid: i64, host: &str) -> Resul
     tx.delete_lock_wait(domain, pid, host)
 }
 
+/// Everyone queued for a held lease now, each with its place in that queue (from 1) and the queue's length.
+pub fn queued(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<(LockWait, usize, usize)>> {
+    let domains: std::collections::BTreeSet<String> = r.locks()?.into_iter().map(|l| l.domain).collect();
+    let mut out = Vec::new();
+    for domain in domains {
+        let live: Vec<LockWait> =
+            r.lock_waits(&domain)?.into_iter().filter(|w| w.seen_at >= now.minus(WAIT_STALE)).collect();
+        let of = live.len();
+        out.extend(live.into_iter().enumerate().map(|(i, w)| (w, i + 1, of)));
+    }
+    Ok(out)
+}
+
 /// The scheduler's queue as `loom coord` and the board show it.
 pub fn queue(r: &dyn Reader, domain: &str) -> Result<Vec<LockWait>> {
     r.lock_waits(domain)

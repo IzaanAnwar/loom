@@ -27,6 +27,7 @@ members = [
 [sync]
 interval = "2m"
 full_every = "30m"
+hooks = false
 
 # The QA deploy per repo key: a successful run of one of these workflows (exact names) on a PR's base branch (or a
 # [deploy.qa_tags] tag), on its merge commit or a later one that contains it. loom records it as qa_deploy evidence,

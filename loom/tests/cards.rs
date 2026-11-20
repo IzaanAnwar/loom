@@ -8,6 +8,7 @@ use std::time::Duration;
 use common::*;
 use loom::clock::Ts;
 use loom::domain::event::ty;
+use loom::domain::input::DecisionAsk;
 use loom::domain::model::*;
 use loom::domain::ops::{self, cards};
 use loom::store::{EventQuery, Reader, RunQuery, Store};
@@ -155,6 +156,86 @@ fn a_pr_a_command_touches_names_its_items() {
     let c = card(&cs, "Raijin");
     assert_eq!(c.item.as_ref().map(|x| x.id.as_str()), Some(w.as_str()));
     assert!(c.doing.contains("on CI for #544"), "{}", c.doing);
+}
+
+/// What a card says a member waits on comes from recorded facts: the lease queue it is in, a decision it waits on that
+/// another session asked, a reply it blocks on however old the request, and a subagent's own waits under its parent.
+#[test]
+fn waits_come_from_the_lock_queue_decisions_and_blocking_calls() {
+    let mut env = Env::new("cards-waits");
+    let w = env.work("Board truth");
+    for (sid, name) in [("kaze", "Kaze"), ("hikari", "Hikari"), ("yuki", "Yuki"), ("sora", "Sora")] {
+        named(&mut env, sid, name);
+    }
+    env.subagent("kaze", "agent-b1", &w);
+    let ask = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "Ship the board change?".into(),
+        ask: "yes or no".into(),
+        unblocks: "the merge".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let d = env.as_(&session("sora"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    env.emit(&session("hikari"), Source::Cli, |ctx| ctx.event(ty::DECISION_WAITING).decision(&d.id));
+    let request = ops::msg::Post {
+        kind: ops::msg::Kind::Request,
+        to: Some("Sora".into()),
+        text: "which branch?".into(),
+        ..Default::default()
+    };
+    let asked = env.as_(&session("yuki"), |tx, ctx| ops::msg::post(tx, ctx, &request));
+    env.advance(45);
+    for sid in ["kaze", "hikari", "yuki", "sora"] {
+        bash(&mut env, sid, "/w", "ls");
+    }
+
+    let hold = |pid: i64| ops::lock::Claim {
+        domain: "heavy",
+        ttl: Duration::from_secs(600),
+        pid,
+        host: "h",
+        command: "cargo test",
+    };
+    let alive = |_: &Lock| true;
+    for pid in [1, 2] {
+        env.as_(&human(), |tx, ctx| ops::lock::acquire_in_turn(tx, ctx, &hold(pid), 0, &alive)).unwrap();
+    }
+    let third = env.as_(&agent("kaze", "agent-b1"), |tx, ctx| ops::lock::acquire_in_turn(tx, ctx, &hold(3), 0, &alive));
+    assert!(third.is_err(), "two holders, so the subagent queues");
+    let now = env.now();
+    let in_flight = |id: &str, session: &str, agent: Option<&str>, command: String| ops::call::Call {
+        tool_use_id: id.into(),
+        session: session.into(),
+        agent: agent.map(String::from),
+        command,
+        calls_loom: true,
+        at: now,
+    };
+    let calls = [
+        in_flight("t1", "kaze", Some("agent-b1"), "loom lock run heavy -- cargo test --locked".into()),
+        in_flight("t2", "yuki", None, format!("loom room wait {}", asked.id)),
+    ];
+    for c in &calls {
+        env.as_(&human(), |tx, _| ops::call::start(tx, c));
+    }
+    env.clock.advance(Duration::from_secs(30));
+
+    let cs = read(&mut env, |r, ctx| cards::cards(r, ctx));
+    let sub = &card(&cs, "Kaze").subs[0];
+    assert_eq!(sub.waiting_on.as_deref(), Some("the heavy lock (1 of 1 in the queue)"), "{sub:?}");
+    assert!(sub.doing.starts_with("waiting for the heavy lock, then running the Rust tests"), "{}", sub.doing);
+    let hikari = card(&cs, "Hikari");
+    assert_eq!(hikari.waiting_on.as_deref(), Some("you: Ship the board change?"), "a decision it waits on: {hikari:?}");
+    let yuki = card(&cs, "Yuki");
+    assert!(yuki.waiting_on.as_deref().is_some_and(|x| x.starts_with(&format!("reply to {}", asked.id))), "{yuki:?}");
+    assert!(cards::table(&cs).contains("| the heavy lock (1 of 1 in the … |"), "{}", cards::table(&cs));
+
+    // The same request with nothing blocking on it is 45 minutes old: no current wait.
+    env.as_(&human(), |tx, _| ops::call::finish(tx, "t2"));
+    let cs = read(&mut env, |r, ctx| cards::cards(r, ctx));
+    assert_eq!(card(&cs, "Yuki").waiting_on, None);
 }
 
 #[test]
