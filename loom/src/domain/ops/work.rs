@@ -261,7 +261,10 @@ pub fn move_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, req: &MoveRequest) -> Res
         ctx
     } else {
         let why = match to {
-            WorkState::Done => "done needs passing qa_verified evidence: loom evidence add --kind qa_verified",
+            WorkState::Done => {
+                "Done comes from facts: its release reaching prod and passing its prod checks (`loom release verify \
+                 REL-n`, D-642), or passing qa_verified evidence (`loom evidence add --kind qa_verified`)"
+            }
             WorkState::Cancelled => "use loom work cancel --reason",
             _ => "it is derived from runs, PRs and evidence",
         };

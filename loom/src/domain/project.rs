@@ -141,7 +141,9 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
                 ..Default::default()
             })?;
             let mut ids: BTreeSet<String> = BTreeSet::new();
-            for r in &recorded {
+            let merged_in = tx.events(&EventQuery { kinds: vec![ty::RELEASE_MERGED.to_string()], ..Default::default() })?;
+            let merged_in = merged_in.iter().filter(|m| data_str(m, "into") == ev.subject.as_deref());
+            for r in recorded.iter().chain(merged_in) {
                 ids.extend(
                     r.data
                         .get("work_ids")
@@ -609,7 +611,7 @@ fn gather(tx: &dyn Tx, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result
         .into_iter()
         .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
         .collect();
-    let verified = tx
+    let mut verified: BTreeSet<String> = tx
         .events(&EventQuery {
             kinds: vec![ty::RELEASE_VERIFIED.to_string()],
             before_seq: Some(upto + 1),
@@ -618,6 +620,27 @@ fn gather(tx: &dyn Tx, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result
         .into_iter()
         .filter_map(|e| e.subject)
         .collect();
+    // A release merged into another is verified when the one it went into is (D-642, review S5).
+    let merges: Vec<(String, String)> = tx
+        .events(&EventQuery {
+            kinds: vec![ty::RELEASE_MERGED.to_string()],
+            before_seq: Some(upto + 1),
+            ..Default::default()
+        })?
+        .into_iter()
+        .filter_map(|e| Some((e.subject.clone()?, data_str(&e, "into")?.to_string())))
+        .collect();
+    loop {
+        let more: Vec<String> = merges
+            .iter()
+            .filter(|(from, into)| verified.contains(into) && !verified.contains(from))
+            .map(|(from, _)| from.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        verified.extend(more);
+    }
     let mut prs = Vec::new();
     for url in events.iter().filter(|e| e.kind.starts_with("pr.")).filter_map(|e| e.subject.as_deref()) {
         if !prs.iter().any(|p: &Pr| p.url == url)

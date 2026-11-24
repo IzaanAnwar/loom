@@ -1,6 +1,6 @@
 //! The board keeps itself true (CER-493). `loom serve` runs `sweep` after each GitHub sync and on a schedule: every
 //! open item whose stored stage or state is behind what its facts say now is set to the facts (`work.checked`, a
-//! derived event, so nobody runs anything), claims of sessions that ended or went silent are released, and items
+//! derived event, so nobody runs anything), claims of sessions that truly ended are released, and items
 //! with no act past their stage's normal time are marked stale and their session is asked once for a line. What it
 //! measured is kept in meta `truth`, which the board shows as a quiet freshness mark.
 
@@ -44,7 +44,7 @@ pub struct Truth {
     pub fixed: Vec<String>,
     /// Items past their stage's normal time with no fact, with the hours since their last one.
     pub stale: BTreeMap<String, u64>,
-    /// Claims released because their session ended or went silent.
+    /// Claims released because their session ended (or showed no sign of life for a week).
     pub claims_released: u32,
 }
 
@@ -60,13 +60,31 @@ impl Truth {
     }
 }
 
-/// The newest event on an item that is a fact or someone's act: never sync bookkeeping, usage samples or a check.
+/// Whether an event is a fact about the work or someone's act on it: runs, git, PRs, evidence, releases, deploys,
+/// decisions, handoffs and moves. Room messages (loom's own stale nudge included), loom's checks and marks, sync
+/// bookkeeping, usage samples, claims and overlaps are not (review B1: they made a stale mark flap off).
+pub fn is_fact(kind: &str) -> bool {
+    const FACT_PREFIXES: &[&str] =
+        &["run.", "git.", "worktree.", "pr.", "evidence.", "release.", "deploy.", "install.", "decision.", "work."];
+    FACT_PREFIXES.iter().any(|p| kind.starts_with(p))
+        && !matches!(kind, ty::RUN_USAGE | ty::WORK_CHECKED | ty::WORK_STALE)
+}
+
+/// The newest fact or act on an item.
 pub fn last_fact(r: &dyn Reader, id: &str) -> Result<Option<Ts>> {
-    let q = EventQuery { work_id: Some(id.to_string()), newest_first: true, limit: Some(20), ..Default::default() };
-    Ok(r.events(&q)?
-        .into_iter()
-        .find(|e| !matches!(e.kind.as_str(), ty::RUN_USAGE | ty::WORK_CHECKED | ty::JIRA_WRITTEN | ty::OVERLAP_FOUND))
-        .map(|e| e.ts))
+    let q = EventQuery { work_id: Some(id.to_string()), newest_first: true, limit: Some(400), ..Default::default() };
+    Ok(r.events(&q)?.into_iter().find(|e| is_fact(&e.kind)).map(|e| e.ts))
+}
+
+/// Claims stay with a silent or paused session (a usage limit can last days); they go when it truly ended, or after
+/// a week without a sign of it.
+const CLAIMS_KEPT_FOR: u64 = 7 * 24 * HOUR;
+
+fn claims_released(r: &dyn Reader, session: &str, now: Ts) -> Result<bool> {
+    let Some(s) = r.session(session)? else { return Ok(true) };
+    let quiet = now.secs_since(s.last_seen_at).max(0) as u64;
+    let paused = s.end_reason.as_deref().is_some_and(|r| r.contains("usage") || r.contains("limit"));
+    Ok((s.ended_at.is_some() && !paused) || quiet > CLAIMS_KEPT_FOR)
 }
 
 /// One pass. `fix` false is the debug audit (`loom audit board`): it measures and changes nothing.
@@ -112,7 +130,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
         }
     }
     for c in tx.claims(None)? {
-        if super::claim::session_live(&*tx, &c.session_id, ctx.now)?.is_none() {
+        if claims_released(&*tx, &c.session_id, ctx.now)? {
             t.claims_released += 1;
             if fix {
                 tx.delete_claim(c.kind, &c.target)?;
@@ -120,7 +138,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
                     .event(ty::CLAIM_RELEASED)
                     .session(Some(&c.session_id))
                     .subject(c.target.clone())
-                    .data(json!({"kind": c.kind, "reason": "its session ended or went silent"}));
+                    .data(json!({"kind": c.kind, "reason": "its session ended"}));
                 emit(tx, ctx, ev)?;
             }
         }

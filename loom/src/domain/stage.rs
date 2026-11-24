@@ -59,7 +59,8 @@ pub fn settle(f: &Facts) -> Settled {
     Settled {
         stage: rollup(own.stage, &f.children),
         unverified: own.unverified || f.child_unverified,
-        checked: own.checked,
+        // A parent's own checked release says nothing about a child still short of Done.
+        checked: own.checked && !f.child_unverified,
     }
 }
 

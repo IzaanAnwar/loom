@@ -9,7 +9,7 @@ use loom::domain::input::{EvidenceAdd, MoveRequest};
 use loom::domain::model::*;
 use loom::domain::ops;
 use loom::error::ErrorCode;
-use loom::store::{PrQuery, Store, WorkQuery};
+use loom::store::{PrQuery, Reader, Store, WorkQuery};
 use serde_json::json;
 
 const APP: &str = "acme/acme-app";
@@ -222,6 +222,54 @@ fn a_release_that_passed_its_prod_checks_closes_its_items_with_a_no_qa_proof_mar
     });
     assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done), "its release passed its prod checks");
     assert!(card(&mut env, &w).unverified, "it still says it has no QA proof");
+}
+
+/// CER-494 (Hoshi): prod-only infra PRs that shipped in two releases, both of which passed their prod checks, with
+/// the dev proof on a sibling PR that never ships, reach Done under D-642 with no qa_verified evidence; an agent that
+/// tries to move such an item to Done is pointed at that path.
+#[test]
+fn prod_only_prs_in_verified_releases_reach_done_without_qa_evidence() {
+    let mut env = Env::new("stages-prod-only");
+    let w = env.work("DNS records served from the prod cluster");
+    pr(&mut env, APP, 109, &[&w], PrState::Merged, "dev cluster records (dnsdev tag)");
+    pr(&mut env, APP, 110, &[&w], PrState::Merged, "prod tfvars");
+    pr(&mut env, APP, 111, &[&w], PrState::Merged, "prod records");
+    for rel in ["REL-46", "REL-47"] {
+        env.emit(&human(), Source::Cli, |ctx| {
+            ctx.event(ty::RELEASE_RECORDED).subject(rel).data(json!({"tags": {"dns-infra": rel}, "work_ids": [&w]}))
+        });
+    }
+    env.start_session("s1");
+    let moved = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+        let req = MoveRequest { to: WorkState::Done, reason: None, accept: false };
+        ops::work::move_with(tx, ctx, &w, &req)
+    });
+    let why = moved.err().map(|e| e.message).unwrap_or_default();
+    assert!(why.contains("release verify") && why.contains("prod checks"), "the refusal names the D-642 path: {why}");
+    for rel in ["REL-46", "REL-47"] {
+        env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject(rel).data(json!({"body_md": "ok"})));
+    }
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
+    assert!(card(&mut env, &w).unverified, "it says it has no QA proof");
+}
+
+/// Review S5: the items of a release merged into another reach Done when the one it went into passes its checks.
+#[test]
+fn a_merged_releases_items_follow_the_release_it_went_into() {
+    let mut env = Env::new("stages-rel-merged");
+    let w = env.work("Shipped twice");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-2").data(json!({"tags": {"app": "v2"}, "work_ids": [&w]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-3").data(json!({"tags": {"app": "v2"}, "work_ids": []}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_MERGED).subject("REL-2").data(json!({"into": "REL-3", "work_ids": [&w]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-3").data(json!({"body_md": "ok"})));
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
 }
 
 #[test]
@@ -784,4 +832,43 @@ fn an_items_full_page_carries_its_commits_files_and_mistakes() {
     assert_eq!((f.commits[0].message.as_str(), f.commits[0].by.as_deref()), ("alerts: send once", Some("ana")));
     assert_eq!(f.mistakes.len(), 1);
     assert!(f.last_fact_at.is_some());
+}
+
+/// REVIEW repro: a stale item stays marked stale on the next sweep (its own nudge must not count as a fact).
+#[test]
+fn review_stale_mark_survives_the_next_sweep() {
+    let mut env = Env::new("review-stale-flap");
+    let w = env.work("Quiet item");
+    env.start_session("s9");
+    let r = env.builder("s9", &w).unwrap();
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    env.as_(&session("s9"), |tx, ctx| ops::run::stop(tx, ctx, &r.id, RunOutcome::Completed, None));
+    env.advance(5 * 24 * 60);
+    env.as_(&human(), |tx, ctx| { let now = ctx.now; tx.touch_session("s9", now) });
+    let first = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(first.stale.contains_key(&w), "first sweep marks it stale: {:?}", first.stale);
+    env.advance(10);
+    env.as_(&human(), |tx, ctx| { let now = ctx.now; tx.touch_session("s9", now) });
+    let second = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(second.stale.contains_key(&w), "10 minutes later nothing happened, still stale: {:?}", second.stale);
+}
+
+/// Review S4: the sweep keeps the claims of a session paused on a usage limit (it comes back), and releases those of
+/// a session that truly ended.
+#[test]
+fn a_paused_sessions_claims_survive_the_sweep() {
+    let mut env = Env::new("stages-claims-paused");
+    let w = env.work("Long build");
+    env.start_session("s1");
+    env.start_session("s2");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Branch, "acme-12-x", ClaimHow::Auto, None));
+    env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Auto, None));
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "usage limit", None));
+    env.as_(&session("s2"), |tx, ctx| ops::session::end(tx, ctx, "s2", "exit", None));
+    env.advance(2 * 24 * 60);
+    let t = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert_eq!(t.claims_released, 1, "only the ended session's");
+    let claims = env.db.read(|r| r.claims(None)).unwrap();
+    assert!(claims.iter().any(|c| c.target == "acme-12-x"), "the paused session keeps its branch: {claims:?}");
+    assert!(!claims.iter().any(|c| c.target == w), "{claims:?}");
 }
