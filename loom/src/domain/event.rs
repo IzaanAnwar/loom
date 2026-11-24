@@ -136,6 +136,12 @@ pub mod ty {
     /// CER-480: a Jira comment named a session, which got it as a room message (subject the comment id).
     pub const JIRA_MENTIONED: &str = "jira.mentioned";
 
+    /// CER-486: the vault (subject the name; never a value): stored, granted to or revoked from a session, used.
+    pub const SECRET_PUT: &str = "secret.put";
+    pub const SECRET_GRANTED: &str = "secret.granted";
+    pub const SECRET_REVOKED: &str = "secret.revoked";
+    pub const SECRET_USED: &str = "secret.used";
+
     pub const DEPLOY_FINISHED: &str = "deploy.finished";
     pub const SYNC_FAILED: &str = "sync.failed";
     pub const SYNC_RECOVERED: &str = "sync.recovered";

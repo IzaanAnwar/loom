@@ -149,6 +149,11 @@ pub enum Command {
     Reserve(core::coord::ReserveCmd),
     /// Free memory, swap, disk and load against the heavy-run limits, and the long-lived processes.
     Health(core::coord::HealthArgs),
+    /// The secrets vault: the owner puts and grants, a granted session runs one command with a secret.
+    #[command(subcommand)]
+    Secret(core::vault::SecretCmd),
+    /// Keep a file or report in loom and send it to a member or an item: `loom share report.md --to Hoshi`.
+    Share(core::vault::ShareArgs),
     /// loom's database, read-only: `loom db query "select ..."`, `loom db backup <file>`.
     #[command(subcommand)]
     Db(core::db::DbCmd),
@@ -262,6 +267,8 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Reserve(c) => core::coord::reserve(app, c),
         C::Health(a) => core::coord::health(app, a),
         C::Db(c) => core::db::run(app, c),
+        C::Secret(c) => core::vault::run(app, c),
+        C::Share(a) => core::vault::share(app, a),
         C::Coord(a) => core::coord::coord(app, a),
         C::Clean(a) => core::clean::run_cmd(app, a),
         C::Lock(c) => core::lock::run(app, c),

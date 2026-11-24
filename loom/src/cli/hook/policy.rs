@@ -184,7 +184,10 @@ fn reads_the_keychain_item(cmd: &[String]) -> bool {
                 })
             };
             let computed = |v: &str| v.contains(['$', '`']);
-            ["-s", "-l"].iter().filter_map(|f| value_of(f)).any(|v| v == KEYCHAIN_SERVICE || computed(v))
+            ["-s", "-l"]
+                .iter()
+                .filter_map(|f| value_of(f))
+                .any(|v| v == KEYCHAIN_SERVICE || v == crate::vault::SERVICE || computed(v))
                 || value_of("-a").is_some_and(|a| a.contains("loom.db") || computed(a))
         }
         _ => false,

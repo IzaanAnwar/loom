@@ -28,4 +28,5 @@ pub mod status;
 pub mod text;
 pub mod train;
 pub mod usage;
+pub mod vault;
 pub mod work;
