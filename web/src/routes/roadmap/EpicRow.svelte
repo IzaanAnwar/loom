@@ -96,7 +96,11 @@
     <span class="acts">
       {#if promotable}
         <button class="btn small" disabled={busy} onclick={promote} title="Put it on the board with its children not yet on now"
-          >{waiting.length ? `Move to now with ${waiting.length} sub-item${waiting.length === 1 ? '' : 's'}` : 'Move to now'}</button
+          >{c.horizon === 'now'
+            ? `Move ${waiting.length} sub-item${waiting.length === 1 ? '' : 's'} to now`
+            : waiting.length
+              ? `Move to now with ${waiting.length} sub-item${waiting.length === 1 ? '' : 's'}`
+              : 'Move to now'}</button
         >
       {/if}
     </span>

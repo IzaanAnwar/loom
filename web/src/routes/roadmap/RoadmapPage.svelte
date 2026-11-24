@@ -376,7 +376,7 @@
   }
   .progress {
     display: grid;
-    max-width: 1100px;
+    max-width: calc(1100px - 2 * var(--s6));
     margin: var(--s2) var(--s6) 0;
     border-bottom: 1px solid var(--line);
   }
