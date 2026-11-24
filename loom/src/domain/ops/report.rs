@@ -66,6 +66,18 @@ pub fn plan_report(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str) -> Result<PlanRepo
     let f = &live.report.forecast;
     let base = live.baseline.as_ref().map(|b| format!(" (approved: {} to {})", b.p50, b.p85)).unwrap_or_default();
     md.push(format!("Forecast: {} to {} working days left{base}; {}.", f.p50, f.p85, f.basis));
+    let hill = super::hill::all(&*tx, ctx)?.into_iter().find(|h| h.work_id == work_id);
+    if let Some(h) = hill {
+        let side = if h.x < 50.0 {
+            "uphill: still figuring it out"
+        } else if h.x < 100.0 {
+            "downhill: building what is known"
+        } else {
+            "done"
+        };
+        let stuck = if h.stuck { ", and it hasn't moved for days" } else { "" };
+        md.push(format!("Hill: {}% ({side}){stuck}.", h.x));
+    }
     md.push("## Phases".into());
     md.push("| Phase | Owners | Done | In progress | Not started | Finish (likely to safe) |".into());
     md.push("|---|---|---|---|---|---|".into());

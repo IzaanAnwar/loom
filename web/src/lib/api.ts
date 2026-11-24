@@ -20,7 +20,7 @@ import type {
   Session,
 } from './types';
 import type { Coord, SearchLogStats, SearchPreview, SearchResults, SearchRow, ReviewProfile, Settings, CapacityView, CapacityPool, Today } from './types';
-import type { Now, SessionCard, Rule, RuntimeSetting, Channel, StreamPage, MessageView, Pr, LivePlan } from './types';
+import type { Now, SessionCard, Rule, RuntimeSetting, Channel, StreamPage, MessageView, Pr, LivePlan, Hill } from './types';
 import type { DocView, DocsRecent } from './types';
 import type { DeskPage, DeskThread, ItemStatus, OwnerRoom, Uploaded } from './types';
 import type { Train, Conflict, Decomposition, Directory, Feed, Handoff, Horizon, Insights, FlowProgress, Team, Learning, Mistake, Mistakes, Overview, Planned, Roadmap, Room, SavedView, SessionView, Sent, RoomFound, ThreadSummary, RoomThread, RoomDigest, Pin, PinKind, Artefact, TaskView } from './types';
@@ -55,6 +55,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 const enc = encodeURIComponent;
 
 export const api = {
+  hills: () => call<Hill[]>('GET', '/api/hills'),
   pageView: (page: string) => call<{ counted: boolean }>('POST', '/api/views', { page }),
   livePlan: (id: string) => call<LivePlan | null>('GET', `/api/plans/${enc(id)}`),
   planReport: (id: string) => call<{ work_id: string; status: string; markdown: string }>('GET', `/api/plans/${enc(id)}/report`),

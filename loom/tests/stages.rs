@@ -710,3 +710,78 @@ fn the_truth_check_keeps_the_board_true_by_itself() {
     assert!(later.stale.contains_key(&w), "merged with no fact for 5 days: {:?}", later.stale);
     assert!(later.line().unwrap().contains("open items confirmed by a fact in 72h"));
 }
+
+/// CER-493: an epic's hill position comes from its children and decisions: uphill while children lack a PR or a
+/// decision is open, downhill as children merge and ship; a dot that doesn't move for `hill.stuck_after` is stuck.
+#[test]
+fn an_epics_hill_comes_from_facts_and_a_still_dot_is_stuck() {
+    let mut env = Env::new("stages-hill");
+    let epic = env.work("Epic");
+    let child = |env: &mut Env, t: &str| {
+        env.work_with(loom::domain::input::WorkCreate {
+            title: t.into(),
+            parent_id: Some(epic.clone()),
+            ..Default::default()
+        })
+    };
+    let a = child(&mut env, "A");
+    let b = child(&mut env, "B");
+    let hill = |env: &mut Env| {
+        let (now, cfg) = (env.now(), env.cfg.clone());
+        env.db
+            .read(|r| {
+                let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+                ops::hill::all(r, &ctx)
+            })
+            .unwrap()
+            .into_iter()
+            .find(|h| h.work_id == epic)
+            .unwrap()
+    };
+    assert_eq!(hill(&mut env).x, 0.0, "nothing known yet");
+    pr(&mut env, APP, 1, &[&a], PrState::Open, "A");
+    assert_eq!(hill(&mut env).x, 25.0, "one of two unknowns resolved");
+    pr(&mut env, APP, 2, &[&b], PrState::Merged, "B");
+    let h = hill(&mut env);
+    assert_eq!((h.x, h.merged), (62.5, 1), "all known, half the build merged");
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    env.advance(4 * 24 * 60);
+    assert!(hill(&mut env).stuck, "no move in 4 days");
+    pr(&mut env, APP, 1, &[&a], PrState::Merged, "A");
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    let moved = hill(&mut env);
+    assert!(moved.x > 62.5 && !moved.stuck, "{moved:?}");
+}
+
+/// CER-493: an item's page carries its commits across repos with who made them, its files, mistakes and freshness.
+#[test]
+fn an_items_full_page_carries_its_commits_files_and_mistakes() {
+    let mut env = Env::new("stages-item-facts");
+    let w = env.work("Alerts");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    let url = url(APP, 1);
+    env.emit(&human(), Source::Sync, |ctx| {
+        ctx.event(ty::COMMIT_SEEN).subject(format!("{APP}@abc1234")).data(json!({"repo": APP, "sha": "abc1234567",
+            "pr": url, "message": "alerts: send once", "person": "ana"}))
+    });
+    env.as_(&human(), |tx, ctx| {
+        let a = ops::mistake::Annotation {
+            note: Some("sent twice".into()),
+            detected_by: Some(DetectedBy::Owner),
+            ..Default::default()
+        };
+        ops::mistake::add(tx, ctx, MistakeKind::CodeDefect, None, Some(APP.into()), Some(w.clone()), &a)
+    });
+    let (now, cfg) = (env.now(), env.cfg.clone());
+    let f = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::item_facts::for_work(r, &ctx, &w)
+        })
+        .unwrap();
+    assert_eq!(f.commits.len(), 1);
+    assert_eq!((f.commits[0].message.as_str(), f.commits[0].by.as_deref()), ("alerts: send once", Some("ana")));
+    assert_eq!(f.mistakes.len(), 1);
+    assert!(f.last_fact_at.is_some());
+}

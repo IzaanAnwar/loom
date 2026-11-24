@@ -826,6 +826,8 @@ export interface WorkView {
   thread?: ThreadEntry[];
   /** Its children's progress (`GET /api/work/:id`); null for an item with none. */
   progress?: Progress | null;
+  /** CER-493: commits, files, areas, overlaps, mistakes, room, Jira card and freshness. */
+  facts?: ItemFacts | null;
   /** The proof matrix, from facts. */
   matrix?: ProofMatrix;
   /** Where it stands: stage, paused, children shipped. */
@@ -2233,4 +2235,31 @@ export interface LivePlan {
   baseline: PlanForecast | null;
   report: { assignments: { item: string; person: string; why: string }[]; forecast: PlanForecast; findings: PlanFinding[]; blocking: number };
   slip: number | null;
+}
+
+/** CER-493: the rest of an item's page (`work show --full`). */
+export interface ItemFacts {
+  commits: { repo: string; sha: string; message: string; at: string | null; by: string | null }[];
+  files: string[];
+  areas: string[];
+  overlaps: Overlap[];
+  mistakes: { id: string; kind: string; outcome: string; at: string }[];
+  room: Message[];
+  jira: { key: string; url: string } | null;
+  last_fact_at: string | null;
+  stale_hours: number | null;
+}
+
+/** CER-493: an epic's place on the hill (`GET /api/hills`). */
+export interface Hill {
+  work_id: string;
+  title: string;
+  x: number;
+  unknowns: number;
+  resolved: number;
+  children: number;
+  merged: number;
+  shipped: number;
+  since: string | null;
+  stuck: boolean;
 }

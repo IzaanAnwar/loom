@@ -13,7 +13,8 @@ use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx, Wor
 use super::{Ctx, capacity, emit, live_states, need_work};
 
 const SIMILAR_AT: f64 = 0.5;
-const BOARD_DONE_FOR: std::time::Duration = std::time::Duration::from_secs(14 * 86_400);
+/// CER-493: done items leave the board after three days unless the owner asks for older ones.
+const BOARD_DONE_FOR: std::time::Duration = std::time::Duration::from_secs(3 * 86_400);
 
 pub fn create(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate) -> Result<WorkCreated> {
     let title = input.title.trim();
@@ -656,7 +657,7 @@ pub fn decompose(
     })
 }
 
-/// `/api/board`. The Done column holds items done since `done_since`, by default the last 14 days.
+/// `/api/board`. The Done column holds items done since `done_since`, by default the last 3 days.
 pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board> {
     let since = done_since.unwrap_or_else(|| ctx.now.minus(BOARD_DONE_FOR));
     let shown = [WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview, WorkState::Done];

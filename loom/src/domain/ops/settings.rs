@@ -138,6 +138,12 @@ pub const SPECS: &[Spec] = &[
         about: "Below this much free disk, `loom clean` runs on its own before a heavy run and tells the room",
     },
     Spec {
+        key: "hill.stuck_after",
+        kind: Kind::Duration,
+        fallback: "3d",
+        about: "An epic whose hill position hasn't moved this long is marked stuck on the hill chart",
+    },
+    Spec {
         key: "clean.worktrees",
         kind: Kind::Text,
         fallback: "",

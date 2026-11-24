@@ -85,7 +85,7 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
                 let w = work(tx, work_id(ev)?)?;
                 for p in [data_str(ev, "old_parent").map(str::to_string), w.parent_id].into_iter().flatten() {
                     if tx.work(&p)?.is_some() {
-                        restage(tx, cfg, &mut a, &p, ev, Step::Fact, None)?;
+                        restage(tx, cfg, &mut a, &p, ev, Step::Check, None)?;
                     }
                 }
             }

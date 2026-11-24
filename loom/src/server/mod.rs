@@ -272,6 +272,7 @@ fn router(state: Shared) -> Router {
         .route("/api/now/presence", post(owner::presence))
         .route("/api/views", post(owner::page_view))
         .route("/api/plans/{id}", get(api::live_plan))
+        .route("/api/hills", get(api::hills))
         .route("/api/plans/{id}/report", get(api::plan_report))
         .route("/api/rules", get(owner::rules).post(owner::add_rule))
         .route("/api/rules/{id}/confirm", post(owner::confirm_rule))

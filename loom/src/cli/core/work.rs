@@ -29,6 +29,10 @@ pub enum WorkCmd {
         /// The whole thread as JSON Lines, oldest first.
         #[arg(long)]
         thread: bool,
+        /// CER-493: everything the item's page shows: also its commits across repos and who made them, files and
+        /// areas, overlaps, mistakes, room thread, Jira card and freshness (`{detail, facts}` with --json).
+        #[arg(long, conflicts_with_all = ["brief", "thread"])]
+        full: bool,
     },
     List(ListArgs),
     Edit(EditArgs),
@@ -392,13 +396,20 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             }
             Ok(Out::raw(lines.join("\n")))
         }
-        WorkCmd::Show { id, .. } => {
-            let d = app.read(|r, ctx| {
+        WorkCmd::Show { id, full, .. } => {
+            let (d, facts) = app.read(|r, ctx| {
                 let mut d = work::show(r, &id)?;
                 crate::domain::ops::proof::fill(r, ctx.cfg, ctx.now, &mut d)?;
-                Ok(d)
+                let facts = if full { Some(crate::domain::ops::item_facts::for_work(r, ctx, &id)?) } else { None };
+                Ok((d, facts))
             })?;
-            Out::new(&d, show_text(&d))
+            match facts {
+                Some(f) => {
+                    let text = format!("{}\n{}", show_text(&d), facts_text(&f));
+                    Out::new(&serde_json::json!({"detail": d, "facts": f}), text)
+                }
+                None => Out::new(&d, show_text(&d)),
+            }
         }
         WorkCmd::List(a) => {
             let states = if !a.states.is_empty() {
@@ -739,4 +750,34 @@ fn possible_duplicates(app: &App, w: &crate::domain::model::Work) -> Option<Vec<
         return None;
     }
     related::duplicates(&db, &v, &w.id, None).ok()
+}
+
+/// `work show --full`'s extra sections, each a one-line summary then its rows.
+fn facts_text(f: &crate::domain::ops::item_facts::ItemFacts) -> String {
+    let mut out = Vec::new();
+    match (f.last_fact_at, f.stale_hours) {
+        (_, Some(h)) => out.push(format!("Freshness: stale, no fact for {h}h")),
+        (Some(t), None) => out.push(format!("Freshness: last fact {t}")),
+        (None, None) => out.push("Freshness: no fact yet".into()),
+    }
+    out.push(format!("Commits ({}):", f.commits.len()));
+    out.extend(f.commits.iter().map(|c| {
+        format!("  {} {} {} ({})", c.repo, &c.sha[..c.sha.len().min(8)], c.message, c.by.as_deref().unwrap_or("?"))
+    }));
+    out.push(format!("Files ({}): {}", f.files.len(), f.files.iter().take(20).cloned().collect::<Vec<_>>().join(", ")));
+    out.push(format!("Areas: {}", f.areas.join(", ")));
+    out.push(format!("Overlaps ({}):", f.overlaps.len()));
+    out.extend(
+        f.overlaps.iter().map(|o| format!("  {}: {} × {}: {}", o.repo, o.a.branch, o.b.branch, o.files.join(", "))),
+    );
+    out.push(format!(
+        "Mistakes ({}): {}",
+        f.mistakes.len(),
+        f.mistakes.iter().map(|m| m.id.clone()).collect::<Vec<_>>().join(", ")
+    ));
+    out.push(format!("Room thread ({} messages)", f.room.len()));
+    if let Some(j) = &f.jira {
+        out.push(format!("Jira: {} {}", j.key, j.url));
+    }
+    out.join("\n")
 }

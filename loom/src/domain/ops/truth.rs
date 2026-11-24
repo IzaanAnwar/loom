@@ -61,7 +61,7 @@ impl Truth {
 }
 
 /// The newest event on an item that is a fact or someone's act: never sync bookkeeping, usage samples or a check.
-fn last_fact(r: &dyn Reader, id: &str) -> Result<Option<Ts>> {
+pub fn last_fact(r: &dyn Reader, id: &str) -> Result<Option<Ts>> {
     let q = EventQuery { work_id: Some(id.to_string()), newest_first: true, limit: Some(20), ..Default::default() };
     Ok(r.events(&q)?
         .into_iter()
@@ -126,6 +126,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
         }
     }
     if fix {
+        super::hill::remember(tx, ctx.now)?;
         tx.set_meta(KEY, &serde_json::to_string(&t)?)?;
     }
     Ok(t)
@@ -134,7 +135,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
 /// Asks the session that last worked on a stale item, once per stale episode, for a one-line update in its handoff.
 fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, w: &Work, hours: u64) -> Result<()> {
     let runs = tx.runs(&RunQuery { work_id: Some(w.id.clone()), ..Default::default() })?;
-    let Some(session) = runs.iter().filter_map(|r| r.session_id.clone()).last() else { return Ok(()) };
+    let Some(session) = runs.iter().rev().find_map(|r| r.session_id.clone()) else { return Ok(()) };
     if super::claim::session_live(&*tx, &session, ctx.now)?.is_none() {
         return Ok(());
     }

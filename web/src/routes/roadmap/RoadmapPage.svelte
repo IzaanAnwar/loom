@@ -9,7 +9,8 @@
   import { link, workPath } from '../../lib/router.svelte';
   import { throttle } from '../../lib/throttle';
   import { ui } from '../../lib/ui.svelte';
-  import type { Epic, Event, Horizon, Roadmap, WorkCard } from '../../lib/types';
+  import type { Epic, Event, Hill, Horizon, Roadmap, WorkCard } from '../../lib/types';
+  import HillChart from '../shared/HillChart.svelte';
   import PageHeader from '../../shell/PageHeader.svelte';
   import Icon from '../../lib/icons/Icon.svelte';
   import EventIcon from '../shared/EventIcon.svelte';
@@ -18,9 +19,14 @@
 
   /** Epics on now, next and later with their children and progress, the plans agents proposed, and what agents
    *  changed in the plan since the owner last looked. */
+  let hills = $state<Hill[]>([]);
   onMount(() => {
     void live.start();
     void load();
+    api
+      .hills()
+      .then((h) => (hills = h))
+      .catch(() => (hills = []));
   });
 
   let map = $state<Roadmap | null>(null);
@@ -126,6 +132,7 @@
       <Icon name="plus" size={13} /><span class="wide">New</span><kbd>C</kbd>
     </button>
   </PageHeader>
+  {#if hills.length}<section class="hills" aria-label="Hill chart"><HillChart {hills} /></section>{/if}
 
   {#if error}
     <p class="err" role="alert">Could not read the roadmap: {error}</p>

@@ -392,6 +392,7 @@ roots = []
 "scheduler.cache_ttl" = "24h"
 "clean.auto_below_gb" = "12"
 "clean.build_idle" = "3d"
+"hill.stuck_after" = "3d"
 "rules.reinject_every" = "150"
 "rules.reinject_chars" = "1500"
 # Paths and repos that are yours to set: "scheduler.target_root" (each worktree's cargo builds), "clean.worktrees"

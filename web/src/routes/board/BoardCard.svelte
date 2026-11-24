@@ -51,7 +51,7 @@
     {#if card.priority !== 'none'}<span class="pri"><PriorityIcon priority={card.priority} /></span>{/if}
     <AgentState summary={card.exec_summary} />
     {#if card.worked_by?.length}<span class="chip ok" title="Working on it now: {card.worked_by.join(', ')}">{card.worked_by[0]}{card.worked_by.length > 1 ? ` +${card.worked_by.length - 1}` : ''} on it</span>{/if}
-    {#each card.prs as pr (pr.url)}<PrChip {...pr} compact />{/each}
+    {#each card.prs.slice(-1) as pr (pr.url)}<PrChip {...pr} compact />{/each}{#if card.prs.length > 1}<span class="more-prs">+{card.prs.length - 1}</span>{/if}
     {#if card.decisions_open || card.gates_open}
       {@const n = card.decisions_open}
       <span class="chip warning" title="Waiting on your answer">
