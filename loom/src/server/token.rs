@@ -91,7 +91,7 @@ fn read_file(path: &Path) -> Result<Option<String>> {
 }
 
 /// `n` random bytes as hex.
-pub(super) fn random_hex(n: usize) -> Result<String> {
+pub(crate) fn random_hex(n: usize) -> Result<String> {
     let mut bytes = vec![0u8; n];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

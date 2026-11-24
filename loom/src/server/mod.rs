@@ -6,6 +6,7 @@ mod auth;
 mod background;
 mod desk;
 mod embed;
+mod guest;
 mod login;
 pub mod machine;
 mod markdown;
@@ -14,7 +15,7 @@ mod reader;
 mod reexec;
 mod search;
 mod stream;
-mod token;
+pub(crate) mod token;
 mod worker;
 
 use std::io::{Read, Write};
@@ -80,6 +81,8 @@ pub struct Shared {
     facts: Arc<api::FactCache>,
     /// CER-351: the folders the doc reader serves.
     docs: Arc<crate::doc::Roots>,
+    /// CER-477: the guest routes' rate limit.
+    guests: Arc<guest::Limiter>,
 }
 
 /// 127.0.0.1 unless `--bind` names another address.
@@ -146,6 +149,7 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
         search,
         facts: Arc::default(),
         docs: Arc::new(crate::doc::Roots::from_config(&app.cfg, app.db.path())),
+        guests: Arc::default(),
     };
     let sweeper = state.db.clone();
     let syncer = (!args.no_sync).then(|| state.db.clone());
@@ -298,7 +302,12 @@ fn router(state: Shared) -> Router {
         .route("/api/docs/view", get(reader::get_view))
         .route("/api/docs/file/{*path}", get(reader::get_file))
         .route("/api/docs/recent", get(reader::get_recent))
+        .route("/api/guest/room", get(guest::room))
+        .route("/api/guest/messages", post(guest::send))
+        .route("/api/guest/read", post(guest::read))
         .route("/api/{*rest}", any(api::not_found))
+        .route("/guest", get(guest::page))
+        .route("/guest.js", get(guest::script))
         .route("/login", get(auth::login))
         .route("/login/probe", get(auth::probe))
         .fallback(assets::serve)

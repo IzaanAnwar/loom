@@ -8,7 +8,7 @@ use crate::clock::{Ts, parse_duration};
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, channel, desk, pin, room, run};
+use crate::domain::ops::{artefact, channel, desk, guest, pin, room, run};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -160,6 +160,9 @@ pub enum RoomCmd {
         #[arg(long)]
         clear: bool,
     },
+    /// Guests: room members that reach the board over HTTP with their own token (the owner's Desk session).
+    #[command(subcommand)]
+    Guest(GuestCmd),
     /// Ask the owner to paste a secret into a session; loom never carries the secret itself.
     Secret {
         /// The session that needs it.
@@ -172,6 +175,63 @@ pub enum RoomCmd {
         #[arg(long)]
         work: Option<String>,
     },
+}
+
+/// `loom room guest`: the owner's (agents only under full access).
+#[derive(Debug, Subcommand)]
+pub enum GuestCmd {
+    /// Add a guest, or give it a new token (the old one stops working); prints its link and token once.
+    Add {
+        name: String,
+        /// When its access ends: a duration (`12h`, `7d`), an RFC 3339 time, or a date.
+        #[arg(long, default_value = "12h")]
+        until: String,
+        /// The board's port, for the link.
+        #[arg(long, default_value_t = crate::server::DEFAULT_PORT)]
+        port: u16,
+    },
+    /// End a guest's access at once.
+    Revoke { name: String },
+    /// Every guest: name, created, until, last seen, state; never a token.
+    List,
+}
+
+fn guest_line(g: &guest::Guest) -> String {
+    let until = g.until.map(|u| u.to_string()).unwrap_or_else(|| "-".into());
+    let seen = g.last_seen.map(|t| t.to_string()).unwrap_or_else(|| "never".into());
+    format!("{} {} · created {} · until {until} · last seen {seen}", g.name, g.state, g.created)
+}
+
+fn guest(app: &mut App, cmd: GuestCmd) -> Result<Out> {
+    match cmd {
+        GuestCmd::Add { name, until, port } => {
+            let until = crate::cli::core::grant::parse_until(&until, app.clock.now())?;
+            let token = format!("{}{}", guest::TOKEN_PREFIX, crate::server::token::random_hex(32)?);
+            let hash = guest::hash(&token);
+            let g = app.write(Source::Cli, |tx, ctx| guest::add(tx, ctx, &name, Some(until), &hash))?;
+            let link = format!("http://127.0.0.1:{port}/guest#{token}");
+            let text = format!(
+                "{}\nOpen this link once in the guest's browser (shown only now):\n  {link}\nOr send the token as \
+                 `Authorization: Bearer <token>` to /api/guest/*:\n  {token}",
+                guest_line(&g)
+            );
+            Out::new(&guest::Added { guest: g, token, link }, text)
+        }
+        GuestCmd::Revoke { name } => {
+            let g = app.write(Source::Cli, |tx, ctx| guest::revoke(tx, ctx, &name))?;
+            let line = format!("{}: its token no longer works", guest_line(&g));
+            Out::new(&g, line)
+        }
+        GuestCmd::List => {
+            let list = app.read(|r, ctx| guest::list(r, ctx.now))?;
+            let text = if list.is_empty() {
+                "No guests. Add one with `loom room guest add <name>`.".to_string()
+            } else {
+                list.iter().map(guest_line).collect::<Vec<_>>().join("\n")
+            };
+            Out::new(&list, text)
+        }
+    }
 }
 
 fn by(s: Option<&str>, now: Ts) -> Result<Option<Ts>> {
@@ -268,6 +328,9 @@ fn member_line(m: &room::RoomMember) -> String {
     }
     if m.is_orchestrator {
         parts.push("orchestrator".into());
+    }
+    if m.kind == "guest" {
+        parts.push("guest (over HTTP)".into());
     }
     if !m.work.is_empty() {
         parts.push(m.work.join(", "));
@@ -629,6 +692,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             let line = supervisor_line(&sup);
             Out::new(&sup, line)
         }
+        RoomCmd::Guest(cmd) => guest(app, cmd),
         RoomCmd::Secret { for_session, what, why, work } => {
             let (d, s) = app.write(Source::Cli, |tx, ctx| {
                 room::secret(tx, ctx, &for_session, &what, why.as_deref(), work.as_deref())

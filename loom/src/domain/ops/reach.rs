@@ -142,7 +142,7 @@ fn stalled(r: &dyn Reader, s: &Session) -> Result<Option<(Event, String)>> {
 pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
     let after = super::settings::duration(r, ctx.cfg, "delivery.unreachable_after")?.as_secs() as i64;
     let mut out = Vec::new();
-    for s in r.live_sessions()? {
+    for s in r.live_sessions()?.into_iter().filter(|s| !s.is_guest()) {
         let quiet = ctx.now.secs_since(s.last_seen_at);
         if s.rest_since.is_some() || quiet >= CLAIM_TTL.as_secs() as i64 {
             continue;

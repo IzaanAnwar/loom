@@ -155,6 +155,10 @@ pub mod ty {
     pub const GRANT_GIVEN: &str = "grant.given";
     pub const GRANT_REVOKED: &str = "grant.revoked";
     pub const GRANT_USED: &str = "grant.used";
+    /// CER-477: the owner added or refreshed a guest (subject its key, data `name`, `session`, `until`, `token_sha256`).
+    pub const GUEST_ADDED: &str = "guest.added";
+    /// CER-477: a guest's access ended (subject its key, data `session`, `reason`: revoked or expired).
+    pub const GUEST_REVOKED: &str = "guest.revoked";
     /// CER-351: `loom doc open` showed a document in the board (subject its real path, data `kind`).
     pub const DOC_OPENED: &str = "doc.opened";
 

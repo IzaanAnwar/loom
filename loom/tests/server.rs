@@ -1236,3 +1236,127 @@ fn doc_open_records_the_doc_and_an_agent_opens_a_running_board_but_never_starts_
     assert!(docs_listed[0]["path"].as_str().unwrap().ends_with("/design/plan.md"));
     assert_eq!(docs_listed[0]["kind"], "markdown");
 }
+
+// CER-477: a guest joins the room with its own bearer token: only the guest routes take it, it speaks as itself,
+// replies reach it, and revoking ends it at once. The owner adds it from a terminal; an agent can't.
+#[test]
+fn a_guest_token_opens_only_the_guest_routes_and_speaks_as_the_guest() {
+    let dir = temp_dir("guest");
+    let (ok, _, text) = agent(&dir, "guest-s1", &["session", "name", "Kaze"]);
+    assert!(ok, "{text}");
+    let (ok, _, text) = agent(&dir, "guest-s1", &["room", "guest", "add", "Desk"]);
+    assert!(!ok && text.contains("only the owner"), "an agent without full access: {text}");
+    let added = cli(&dir, T0, &["room", "guest", "add", "Desk", "--until", "12h", "--port", "7878"]);
+    let token = added["token"].as_str().unwrap().to_string();
+    assert!(token.starts_with("loomg_"));
+    assert_eq!(added["link"], format!("http://127.0.0.1:7878/guest#{token}"));
+    let listed = cli(&dir, T0, &["room", "guest", "list"]);
+    assert_eq!(listed[0]["name"], "Desk");
+    assert!(!listed.to_string().contains(&token), "list never shows the token");
+
+    let s = serve(dir.clone(), T0, &[]);
+    let cookie = format!("loom_token={}", s.token);
+    let origin = format!("http://127.0.0.1:{}", s.port);
+    let bearer = format!("Bearer {token}");
+    fn with<'a>(bearer: &'a str, extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+        let mut h = vec![("Authorization", bearer), ("Content-Type", "application/json")];
+        h.extend_from_slice(extra);
+        h
+    }
+
+    let page = request(&s, "GET", "/guest", &[], "");
+    assert_eq!(page.status, 200, "the page needs no cookie");
+    assert!(page.body.contains("<label for=\"text\">") && page.body.contains("/guest.js"));
+    assert_eq!(request(&s, "GET", "/guest.js", &[], "").status, 200);
+
+    assert_eq!(request(&s, "GET", "/api/guest/room", &[], "").status, 401, "no token");
+    let wrong = request(&s, "GET", "/api/guest/room", &[("Authorization", "Bearer loomg_nope")], "");
+    assert_eq!(wrong.status, 401);
+    let owner_token = format!("Bearer {}", s.token);
+    let owner_as_guest = request(&s, "GET", "/api/guest/room", &[("Authorization", owner_token.as_str())], "");
+    assert_eq!(owner_as_guest.status, 401, "the board token is not a guest token");
+
+    for (method, path) in [
+        ("GET", "/api/room"),
+        ("GET", "/api/board"),
+        ("GET", "/api/decisions"),
+        ("POST", "/api/room/messages"),
+        ("POST", "/api/decisions/D-1/answer"),
+        ("POST", "/api/work/CER-1/move"),
+        ("GET", "/api/room/desk"),
+    ] {
+        let r = request(&s, method, path, &with(&bearer, &[("Origin", origin.as_str())]), "{}");
+        assert_eq!(r.status, 403, "{method} {path}: {}", r.body);
+        let both = request(
+            &s,
+            method,
+            path,
+            &with(&bearer, &[("Cookie", cookie.as_str()), ("Origin", origin.as_str())]),
+            "{}",
+        );
+        assert_eq!(both.status, 403, "{method} {path} with the owner's cookie too: {}", both.body);
+    }
+
+    let room = request(&s, "GET", "/api/guest/room", &with(&bearer, &[]), "");
+    assert_eq!(room.status, 200, "{}", room.body);
+    let room: serde_json::Value = serde_json::from_str(&room.body).unwrap();
+    assert_eq!(room["me"], "Desk");
+    assert!(room["members"].as_array().unwrap().iter().any(|m| m["handle"] == "Kaze"), "{room}");
+
+    let cross = request(
+        &s,
+        "POST",
+        "/api/guest/messages",
+        &with(&bearer, &[("Origin", "http://evil.example")]),
+        r#"{"to": "Kaze", "text": "x"}"#,
+    );
+    assert_eq!(cross.status, 403, "cross-origin");
+    let ask = r#"{"to": "Kaze", "text": "which PR closes it?", "kind": "request"}"#;
+    let sent = request(&s, "POST", "/api/guest/messages", &with(&bearer, &[("Origin", origin.as_str())]), ask);
+    assert_eq!(sent.status, 201, "{}", sent.body);
+    let sent: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+    let asked = sent["id"].as_str().unwrap().to_string();
+
+    // The session reads it as the guest's and answers; the guest gets the answer.
+    let (ok, read, text) = agent(&dir, "guest-s1", &["room", "read"]);
+    assert!(ok, "{text}");
+    let m = read.as_array().unwrap().iter().find(|m| m["id"] == asked.as_str()).unwrap();
+    assert_eq!((m["from_name"].as_str(), m["from_actor"].as_str()), (Some("Desk"), Some("agent:guest")), "{m}");
+    let (ok, who, text) = agent(&dir, "guest-s1", &["room", "who"]);
+    assert!(ok, "{text}");
+    let desk = who["members"].as_array().unwrap().iter().find(|m| m["handle"] == "Desk").unwrap().clone();
+    assert_eq!((desk["kind"].as_str(), desk["status"].as_str()), (Some("guest"), Some("busy")), "{desk}");
+    let (ok, _, text) = agent(&dir, "guest-s1", &["room", "reply", "--to", &asked, "#81"]);
+    assert!(ok, "{text}");
+    let (ok, _, text) = agent(&dir, "guest-s1", &["room", "say", "--to", "Desk", "and a heads-up"]);
+    assert!(ok, "{text}");
+
+    let room = request(&s, "GET", "/api/guest/room", &with(&bearer, &[]), "");
+    let room: serde_json::Value = serde_json::from_str(&room.body).unwrap();
+    let unread: Vec<&str> = room["unread"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap()).collect();
+    assert_eq!(unread, ["#81", "and a heads-up"], "{room}");
+    let newest = room["unread"][1]["id"].as_str().unwrap().to_string();
+    let marked = request(
+        &s,
+        "POST",
+        "/api/guest/read",
+        &with(&bearer, &[("Origin", origin.as_str())]),
+        &format!(r#"{{"upto": "{newest}"}}"#),
+    );
+    assert_eq!(marked.status, 200, "{}", marked.body);
+    let room = request(&s, "GET", "/api/guest/room", &with(&bearer, &[]), "");
+    assert!(room.body.contains(r#""unread":[]"#), "{}", room.body);
+
+    // The owner's board sees the guest in the room.
+    let owner_room = request(&s, "GET", "/api/room", &[("Cookie", cookie.as_str())], "");
+    assert!(owner_room.body.contains(r#""kind":"guest""#), "{}", owner_room.body);
+
+    cli(&dir, T0, &["room", "guest", "revoke", "Desk"]);
+    assert_eq!(
+        request(&s, "GET", "/api/guest/room", &with(&bearer, &[]), "").status,
+        401,
+        "revoke ends access at once"
+    );
+    let listed = cli(&dir, T0, &["room", "guest", "list"]);
+    assert_eq!(listed[0]["state"], "revoked");
+}

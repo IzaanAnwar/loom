@@ -657,6 +657,16 @@ pub struct Session {
     pub rest_by: Option<String>,
 }
 
+/// A guest's session id starts with this (CER-477, `ops::guest`); Claude Code's are UUIDs.
+pub const GUEST_SESSION_PREFIX: &str = "guest:";
+
+impl Session {
+    /// A guest (`loom room guest add`): a room member with no Claude Code process here, no runs and no hooks.
+    pub fn is_guest(&self) -> bool {
+        self.id.starts_with(GUEST_SESSION_PREFIX)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,

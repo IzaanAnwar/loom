@@ -30,6 +30,11 @@ pub fn set_presence(tx: &mut dyn Tx, session: &str, state: &str, now: Ts) -> Res
     tx.set_meta(&format!("{PRESENCE}{session}"), &format!("{state} {now}"))
 }
 
+/// `set_presence` that also records the time when the state stays: a guest's every call is its sign of life.
+pub fn touch_presence(tx: &mut dyn Tx, session: &str, state: &str, now: Ts) -> Result<()> {
+    tx.set_meta(&format!("{PRESENCE}{session}"), &format!("{state} {now}"))
+}
+
 pub fn presence(r: &dyn Reader, session: &str) -> Result<Option<(String, Ts)>> {
     Ok(r.meta(&format!("{PRESENCE}{session}"))?.and_then(|v| {
         let (state, since) = v.split_once(' ')?;
@@ -255,7 +260,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             agent_id: None,
             parent: None,
             run_id: session_run.map(|run| run.id.clone()),
-            kind: "session".into(),
+            kind: if s.is_guest() { "guest" } else { "session" }.into(),
             status,
             since,
             last_seen_at: s.last_seen_at,

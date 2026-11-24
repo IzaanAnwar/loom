@@ -33,7 +33,7 @@ pub fn run(app: &mut App, cmd: GrantCmd) -> Result<Out> {
     Out::new(&g, text)
 }
 
-fn parse_until(s: &str, now: Ts) -> Result<Ts> {
+pub(crate) fn parse_until(s: &str, now: Ts) -> Result<Ts> {
     if s.starts_with(|c: char| c.is_ascii_digit()) && s.len() == 10 && s.as_bytes()[4] == b'-' {
         return format!("{s}T00:00:00Z").parse();
     }

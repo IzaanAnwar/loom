@@ -173,6 +173,31 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
                 })?;
             }
         }
+        ty::GUEST_ADDED => {
+            let Some(id) = data_str(ev, "session") else { return Ok(a) };
+            let existing = tx.session(id)?;
+            tx.upsert_session(&Session {
+                id: id.to_string(),
+                cwd: None,
+                started_at: existing.as_ref().map_or(ev.ts, |s| s.started_at),
+                last_seen_at: existing.as_ref().map_or(ev.ts, |s| s.last_seen_at.max(ev.ts)),
+                ended_at: None,
+                end_reason: None,
+                is_orchestrator: false,
+                name: data_str(ev, "name").map(str::to_string),
+                account: None,
+                rest_since: None,
+                rest_by: None,
+            })?;
+        }
+        ty::GUEST_REVOKED => {
+            let Some(mut s) = data_str(ev, "session").map(|id| tx.session(id)).transpose()?.flatten() else {
+                return Ok(a);
+            };
+            s.ended_at = Some(ev.ts);
+            s.end_reason = Some(format!("guest {}", data_str(ev, "reason").unwrap_or("revoked")));
+            tx.upsert_session(&s)?;
+        }
         ty::SESSION_ORCHESTRATOR => {
             if let Some(id) = &ev.session_id {
                 tx.set_orchestrator(id)?;
