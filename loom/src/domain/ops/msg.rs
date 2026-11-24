@@ -618,7 +618,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         let text = format!("M-{}: {who} wrote {kind} to the owner's desk; only the owner reads it", sent.seq);
         post(tx, ctx, &Post { to: Some(sup), text, ..Default::default() })?;
     }
-    let note = match routing_note(&*tx, from.as_ref(), to.as_ref())? {
+    let note = match routing_note(&*tx, from.as_ref(), to.as_ref(), p.kind)? {
         None if matches!(to, Some(To::Mailbox(_))) => Some(format!(
             "no live session is called {label} yet: it waits in {label}'s mailbox and arrives when a session takes \
              that name (`loom session name {label}`)"
@@ -642,9 +642,10 @@ const NO_TO: &str = "who is it for? `--to <name>` reaches one member (`loom room
 const OWNER_REQUEST: &str = "the owner reads this in the board's inbox; a decision you need answered goes through \
                              `loom decide ask`";
 
-/// A subagent that isn't running gets the message when it resumes; one writing to a session that isn't its
-/// parent is told so, since a builder's updates are its parent's.
-fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>) -> Result<Option<String>> {
+/// A subagent that isn't running gets the message when it resumes. A subagent's progress note (an fyi) that goes to
+/// a session other than its parent is told so, since its updates are its parent's; questions, replies and
+/// handoffs go wherever they are addressed with no note (CER-482).
+fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Kind) -> Result<Option<String>> {
     if let Some(To::Agent(m)) = to
         && let Some(agent) = m.agent.as_deref().filter(|a| !live_agent(r, a))
     {
@@ -662,21 +663,24 @@ fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>) -> Resul
         }));
     }
     let (Some(Member { session, agent: Some(_) }), Some(to)) = (from, to) else { return Ok(None) };
+    if kind != Kind::Fyi {
+        return Ok(None);
+    }
     let parent = r.session(session)?;
     let to_parent = match to {
         To::Session(x) => {
             x == session || parent.as_ref().and_then(|p| p.name.as_deref()).is_some_and(|n| n.eq_ignore_ascii_case(x))
         }
-        To::Agent(_) => true,
-        To::All | To::Repo(_) | To::Owner(_) | To::Mailbox(_) => false,
+        To::Agent(_) | To::Owner(_) => true,
+        To::All | To::Repo(_) | To::Mailbox(_) => false,
     };
     if to_parent {
         return Ok(None);
     }
     let parent = parent.map(|p| session_label(&p)).unwrap_or_else(|| short(session, 8));
     Ok(Some(format!(
-        "this went past your parent session \"{parent}\": a subagent's updates are its parent's (no --to, or --to \
-         parent); write to others only when you were asked to"
+        "this update went past your parent session \"{parent}\", which reads your progress (no --to reaches it); \
+         a question to anyone is `loom room ask --to <name>`"
     )))
 }
 

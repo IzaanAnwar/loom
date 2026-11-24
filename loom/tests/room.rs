@@ -144,6 +144,90 @@ fn a_subagent_without_to_reaches_its_parent_and_is_told_when_it_goes_elsewhere()
     assert!(err.message.contains("--to all"), "a main agent is told how to address: {}", err.message);
 }
 
+/// CER-482: a subagent asks any member directly (another session, that session's subagent, the owner's desk) and the
+/// reply comes back to the subagent itself, not its parent. Before, it was told to write only to its parent and
+/// Hoshi/qa-1 had to have Hoshi relay a message to Umi by hand (M-298575).
+#[test]
+fn a_subagent_asks_any_member_and_the_reply_comes_back_to_it() {
+    let mut env = two_sessions("room-any-agent");
+    let w = env.work("room");
+    env.subagent("s1", "ag-aa11bb22", &w);
+    env.subagent("s2", "ag-cc33dd44", &w);
+    let me = agent("s1", "ag-aa11bb22");
+    let mine = Member { session: "s1".into(), agent: Some("ag-aa11bb22".into()) };
+    let replies_to_me = |env: &mut Env, id: &str| {
+        read(env, |r, ctx| msg::list_for(r, ctx.now, &mine, false))
+            .into_iter()
+            .filter(|m| m.reply_to.as_deref() == Some(id))
+            .count()
+    };
+
+    let q = ask(&mut env, &me, "acme-a0", "is the qa lock free?");
+    let sent = read(&mut env, |r, ctx| room::show(r, ctx, &q));
+    assert_eq!(
+        sent.receipts.iter().map(|r| r.to.as_str()).collect::<Vec<_>>(),
+        vec!["acme-a0"],
+        "straight to the other session"
+    );
+    let reply = Post { kind: Kind::Reply, reply_to: Some(q.clone()), text: "free now".into(), ..Default::default() };
+    let back = env.as_(&session("s2"), |tx, ctx| msg::post(tx, ctx, &reply));
+    assert_eq!(back.recipients, vec!["s1/ag-aa11bb22".to_string()], "the answer goes to the asking subagent");
+    assert!(
+        read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false)).iter().all(|m| m.id != back.id),
+        "not to its parent"
+    );
+    assert_eq!(replies_to_me(&mut env, &q), 1);
+    let got = env.as_(&me, |tx, ctx| room::take_reply(tx, ctx, &q)).expect("ask --wait gets it");
+    assert_eq!(got.text, "free now");
+
+    let q2 = ask(&mut env, &me, "acme-a0/builder-1", "which fixture do you use?");
+    let theirs = Member { session: "s2".into(), agent: Some("ag-cc33dd44".into()) };
+    assert!(read(&mut env, |r, ctx| msg::list_for(r, ctx.now, &theirs, false)).iter().any(|m| m.id == q2));
+    let reply =
+        Post { kind: Kind::Reply, reply_to: Some(q2.clone()), text: "fixtures/gh".into(), ..Default::default() };
+    let back = env.as_(&agent("s2", "ag-cc33dd44"), |tx, ctx| msg::post(tx, ctx, &reply));
+    assert_eq!(back.recipients, vec!["s1/ag-aa11bb22".to_string()], "subagent to subagent across sessions");
+    assert_eq!(env.as_(&me, |tx, ctx| room::take_reply(tx, ctx, &q2)).unwrap().text, "fixtures/gh");
+
+    let p = Post {
+        kind: Kind::Request,
+        to: Some("owner".into()),
+        text: "may I take the qa slot?".into(),
+        ..Default::default()
+    };
+    let to_owner = env.as_(&me, |tx, ctx| msg::post(tx, ctx, &p));
+    assert!(to_owner.for_owner, "a subagent reaches the owner's desk");
+    let desk = read(&mut env, |r, ctx| msg::for_owner(r, ctx.now));
+    assert!(desk.iter().any(|m| m.id == to_owner.id), "{desk:?}");
+    let reply =
+        Post { kind: Kind::Reply, reply_to: Some(to_owner.id.clone()), text: "yes".into(), ..Default::default() };
+    let back = env.as_(&human(), |tx, ctx| msg::post(tx, ctx, &reply));
+    assert_eq!(back.recipients, vec!["s1/ag-aa11bb22".to_string()], "the owner's answer reaches the subagent");
+
+    let asked = env.as_(&me, |tx, ctx| {
+        msg::post(
+            tx,
+            ctx,
+            &Post { kind: Kind::Request, to: Some("acme-a0".into()), text: "one more?".into(), ..Default::default() },
+        )
+    });
+    assert!(asked.note.is_none(), "a question to another session carries no 'past your parent' note: {:?}", asked.note);
+    let fyi = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "acme-a0", "progress: round 2"));
+    assert!(
+        fyi.note.as_deref().is_some_and(|n| n.contains("past your parent")),
+        "progress notes are still the parent's"
+    );
+
+    let secret = Post {
+        kind: Kind::Request,
+        to: Some("acme-a0".into()),
+        text: "use ghp_abcdefghijklmnopqrstuvwxyz012345".into(),
+        ..Default::default()
+    };
+    let err = env.try_as(&me, Source::Cli, |tx, ctx| msg::post(tx, ctx, &secret)).unwrap_err();
+    assert!(err.message.contains("credential"), "secrets are still refused: {}", err.message);
+}
+
 #[test]
 fn read_shows_what_the_hooks_already_put_in_context() {
     let mut env = two_sessions("room-recent");
