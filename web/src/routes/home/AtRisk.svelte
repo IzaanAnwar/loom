@@ -1,15 +1,13 @@
 <script lang="ts">
   import { live } from '../../lib/live.svelte';
   import { clock } from '../../lib/clock.svelte';
-  import { ago } from '../../lib/format';
   import { ui } from '../../lib/ui.svelte';
   import type { WorkCard } from '../../lib/types';
   import StatusIcon from '../../lib/icons/StatusIcon.svelte';
   import PriorityIcon from '../../lib/icons/PriorityIcon.svelte';
   import Icon from '../../lib/icons/Icon.svelte';
 
-  let { limit = 5 }: { limit?: number } = $props();
-  const STALE_MS = 3 * 86_400_000;
+  let { limit = 6 }: { limit?: number } = $props();
 
   /** The first reason it is blocked that isn't a gate waiting on review. */
   function blockedBy(c: WorkCard): string {
@@ -29,14 +27,11 @@
     if (c.prs.some((p) => p.ci === 'failure' && (p.state === 'open' || p.state === 'draft'))) out.push({ word: 'CI failing', tone: 'critical' });
     if (c.blocked_reasons.length > c.gates_waiting) out.push({ word: `blocked: ${blockedBy(c)}`, tone: 'critical' });
     if (c.decisions_open > c.gates_waiting) out.push({ word: 'waiting on you', tone: 'warning' });
-    if (c.gates_waiting) out.push({ word: 'Waiting on review', tone: 'warning' });
     if (c.prs.some((p) => p.review === 'changes_requested' && p.state === 'open')) out.push({ word: 'changes requested', tone: 'warning' });
-    const acted = c.acted_at ?? c.stage_since ?? c.state_since;
-    if (!['planned', 'qa_verified', 'in_prod', 'cancelled'].includes(c.stage) && acted && now - Date.parse(acted) > STALE_MS)
-      out.push({ word: `stale ${ago(acted, now)}`, tone: 'warning' });
+    // The truth check's staleness, the same rule the card and the item page show.
+    if (c.stale_hours) out.push({ word: `no news for ${Math.round(c.stale_hours / 24)}d`, tone: 'warning' });
     if (c.frozen) out.push({ word: 'imported, nothing since', tone: 'warning' });
-    if (c.unverified) out.push({ word: 'in prod, not QA verified', tone: 'warning' });
-    if (c.risk === 'high' || c.risk === 'critical') out.push({ word: `${c.risk} risk`, tone: 'warning' });
+    void now;
     return out;
   }
 
@@ -52,7 +47,7 @@
 
 <section class="block at-risk" aria-labelledby="risk-h">
   <header>
-    <h2 id="risk-h" title="Blocked, failing CI, waiting on you or on review, untouched for 3 days, in prod unverified, stopped agents, high risk">Needs attention</h2>
+    <h2 id="risk-h" title="Blocked, failing CI, waiting on you, no news past the stage's normal time, stopped agents">At risk</h2>
     {#if rows.length}<span class="count">{rows.length}</span>{/if}
   </header>
   {#if rows.length}

@@ -9,14 +9,10 @@
   import Icon from '../../lib/icons/Icon.svelte';
   import Strips from './Strips.svelte';
   import AtRisk from './AtRisk.svelte';
-  import Today from './Today.svelte';
-  import SessionCards from './SessionCards.svelte';
-  import NowCard from '../now/NowCard.svelte';
-  import AgentLine from './AgentLine.svelte';
-  import Reach from '../shared/Reach.svelte';
-  import { link } from '../../lib/router.svelte';
+  import { link, workPath } from '../../lib/router.svelte';
 
-  // Mark's manager Home, top to bottom: what needs you, what is on fire, who is working on what, then the week.
+  // The quiet one screen (CER-493, the audit's section F): what needs you, what is at risk, what shipped since you
+  // last looked, and how each plan stands. Sessions, stopped agents and unreachable sessions live on Agents.
   let now = $state<Now | null>(null);
   const load = () => api.now().then((n) => (now = n), () => {});
   $effect(() => {
@@ -25,11 +21,13 @@
   });
   void live.start();
 
-  const NEEDS_SHOWN = 3;
-  // What the cards above don't show: the rest of the questions, then reviews, messages and disagreeing answers.
-  const shown = $derived(Math.min(NEEDS_SHOWN, now?.cards.length ?? 0));
-  const rest = $derived((now?.needs.count ?? 0) - shown);
-  const m = $derived(live.home?.machine);
+  const NEEDS_SHOWN = 5;
+  const cards = $derived(now?.cards ?? []);
+  const rest = $derived((now?.needs.count ?? 0) - Math.min(NEEDS_SHOWN, cards.length));
+  const home = $derived(live.home);
+  const checkedAt = $derived(home?.truth_at ? Date.parse(home.truth_at) : null);
+  const checkOld = $derived(checkedAt !== null && clock.now - checkedAt > 30 * 60_000);
+  const m = $derived(home?.machine);
   const machine = $derived.by(() => {
     if (!m) return '';
     const gb = m.disk_free_bytes === null ? null : m.disk_free_bytes / 1e9;
@@ -37,62 +35,105 @@
     if (gb !== null && gb < 12) return `Disk low: ${gb.toFixed(1)} GB free`;
     return bad.length ? `Machine busy: ${bad.join(', ')}` : 'Machine OK';
   });
-  const synced = $derived(live.home?.sync.ok_at ? `GitHub data ${agoText(live.home.sync.ok_at, clock.now)}` : 'GitHub not synced yet');
+  const synced = $derived(home?.sync.ok_at ? `GitHub data ${agoText(home.sync.ok_at, clock.now)}` : 'GitHub not synced yet');
+  const unreachable = $derived((home?.reach?.unreachable.length ?? 0) + (home?.reach?.not_answering.length ?? 0));
+  const stopped = $derived(home?.live.attention.length ?? 0);
+  const tone = (s: string) => (s === 'Red' ? 'critical' : s === 'Amber' ? 'warning' : 'ok');
 </script>
 
 <main class="page" data-page="home">
-  <PageHeader title="Home" icon="home" sub={live.home?.truth ? `Board truth: ${live.home.truth}` : undefined}>
+  <PageHeader title="Home" icon="home">
     <button class="btn small ghost" onclick={() => (ui.palette = true)}><Icon name="search" size={13} />Jump to<kbd>⌘K</kbd></button>
     <button class="btn primary small" onclick={() => (ui.create = { state: 'todo' })}><Icon name="plus" size={13} />New<kbd>C</kbd></button>
   </PageHeader>
   <div class="home">
-    {#if live.home}
-      <Strips home={live.home} alertsOnly />
-      <section class="block needs" aria-labelledby="needs-h">
+    {#if home}
+      {#if home.truth && checkedAt !== null}
+        <p class="truth" class:old={checkOld} data-truth>
+          Board checked {agoText(home.truth_at ?? '', clock.now)} · {home.truth}{#if checkOld} · the check is late{/if}
+        </p>
+      {/if}
+      <Strips home={home} alertsOnly />
+      <section class="block" aria-labelledby="needs-h">
         <header>
           <h2 id="needs-h">Needs you</h2>
           {#if now?.needs.count}<span class="count hot">{now.needs.count}</span>{/if}
-          <a class="open" href="/now" onclick={link}>Open</a>
+          <a class="open" href="/now" onclick={link}>Answer</a>
         </header>
         {#if now === null}
-          <div class="skeleton" style:height="120px"></div>
+          <div class="skeleton" style:height="48px"></div>
         {:else if !now.needs.count}
           <p class="quiet">Nothing waits on you.</p>
-          {#if live.home.needs_me.system?.length}<p class="quiet">System: {live.home.needs_me.system.length} loom notices today, nothing for you to do.</p>{/if}
-          {#if now.needs.waiting_on_review}
-            <p class="quiet" data-waiting-review>{now.needs.waiting_on_review} approval{now.needs.waiting_on_review === 1 ? '' : 's'} waiting on review</p>
-          {/if}
         {:else}
-          <div class="needs-cards">
-            {#each now.cards.slice(0, NEEDS_SHOWN) as card (card.id)}<NowCard {card} onanswered={load} />{/each}
-          </div>
-          {#if now.needs.waiting_on_review}
-            <p class="quiet" data-waiting-review>{now.needs.waiting_on_review} approval{now.needs.waiting_on_review === 1 ? '' : 's'} waiting on review</p>
-          {/if}
-          {#if rest > 0}
-            <a href="/now" onclick={link} data-needs-rest>{shown ? `${rest} more waiting on you` : `${rest} waiting on you: reviews, messages or answers that disagree`}</a>
-          {/if}
+          <ul class="rows">
+            {#each cards.slice(0, NEEDS_SHOWN) as c (c.id)}
+              <li>
+                <a class="row" href="/now" onclick={link} data-need={c.id}>
+                  <span class="title">{c.what}</span>
+                  {#if c.work}<span class="meta">{c.work.title}</span>{/if}
+                  {#if c.session_name}<span class="meta">from {c.session_name}</span>{/if}
+                </a>
+              </li>
+            {/each}
+          </ul>
+          {#if rest > 0}<a href="/now" onclick={link} class="more">{rest} more: reviews, messages or answers that disagree</a>{/if}
         {/if}
       </section>
-      <Reach reach={live.home.reach} />
-      {#if live.home.live.attention.length}
-        <section class="block attention" aria-labelledby="stopped-h">
-          <header><h2 id="stopped-h">Stopped agents</h2><span class="count">{live.home.live.attention.length}</span></header>
-          <ul class="stopped">
-            {#each live.home.live.attention as r (r.id)}<AgentLine {r} />{/each}
+      <AtRisk limit={6} />
+      <section class="block" aria-labelledby="shipped-h">
+        <header>
+          <h2 id="shipped-h">Shipped since you last looked</h2>
+          {#if home.shipped?.length}<span class="count">{home.shipped.length}</span>{/if}
+        </header>
+        {#if home.shipped?.length}
+          <ul class="rows">
+            {#each home.shipped as s (s.work.id)}
+              <li>
+                <a class="row" href={workPath(s.work.id)} onclick={link}>
+                  <span class="title">{s.work.title}</span>
+                  {#if s.unverified}<span class="chip warning">no QA proof</span>{/if}
+                  <span class="meta">{agoText(s.at, clock.now)}</span>
+                </a>
+              </li>
+            {/each}
           </ul>
-        </section>
-      {/if}
-      <AtRisk limit={5} />
-      <SessionCards />
-      <Today />
-      <footer class="machine" data-machine>
-        <span>{machine}</span><span>·</span><span>{synced}</span><span>·</span><a href="/feed" onclick={link}>Everything that happened</a>
+        {:else}
+          <p class="quiet">Nothing new in production since you last looked.</p>
+        {/if}
+      </section>
+      <section class="block" aria-labelledby="plans-h">
+        <header><h2 id="plans-h">Plans</h2></header>
+        {#if home.plans?.length}
+          <ul class="rows">
+            {#each home.plans as p (p.work.id)}
+              <li>
+                <a class="row plan" href={workPath(p.work.id)} onclick={link} data-plan={p.work.id}>
+                  <span class="chip {tone(p.status)}">{p.status === 'Green' ? 'On plan' : p.status === 'Amber' ? 'At risk' : 'Late'}</span>
+                  <span class="title">{p.work.title}</span>
+                  <span class="when">
+                    {#if p.likely}likely done {p.likely}{#if p.latest && p.latest !== p.likely} (at the latest {p.latest}){/if}{:else}done{/if}
+                  </span>
+                  {#if p.status !== 'Green'}<span class="why">{p.why}</span>{/if}
+                </a>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="quiet">No approved plan is under way.</p>
+        {/if}
+      </section>
+      <footer class="system" data-machine>
+        <span>{machine}</span><span>·</span><span>{synced}</span>
+        {#if home.needs_me.system?.length}<span>·</span><span>{home.needs_me.system.length} loom notices, nothing to do</span>{/if}
+        {#if stopped || unreachable}
+          <span>·</span><a href="/agents" onclick={link}>{[stopped ? `${stopped} stopped agent${stopped === 1 ? '' : 's'}` : '', unreachable ? `${unreachable} session${unreachable === 1 ? '' : 's'} not reachable` : ''].filter(Boolean).join(', ')}</a>
+        {/if}
+        <span>·</span><a href="/feed" onclick={link}>Everything that happened</a>
       </footer>
     {:else if live.homeError}
       <p class="stale" role="alert">Home couldn't load: {live.homeError}</p>
     {:else}
-      {#each [140, 220, 120] as h, i (i)}<div class="skeleton" style:height="{h}px"></div>{/each}
+      {#each [60, 160, 120] as h, i (i)}<div class="skeleton" style:height="{h}px"></div>{/each}
     {/if}
   </div>
 </main>
@@ -100,14 +141,14 @@
 <style>
   .home {
     display: grid;
-    gap: var(--s6);
-    max-width: 1280px;
-    padding: var(--s4) var(--s6) var(--s8);
+    gap: var(--s5);
+    max-width: 1080px;
+    padding: var(--s4) var(--s6) var(--s6);
     min-width: 0;
   }
   .home > :global(.block) {
     display: grid;
-    gap: var(--s2);
+    gap: var(--s1);
     min-width: 0;
   }
   .home :global(.block > header) {
@@ -115,7 +156,7 @@
     align-items: baseline;
     gap: var(--s2);
     flex-wrap: wrap;
-    padding-bottom: var(--s2);
+    padding-bottom: var(--s1);
     border-bottom: 1px solid var(--line);
   }
   .home :global(.block h2) {
@@ -123,18 +164,75 @@
     font-size: var(--text-md);
     font-weight: 600;
   }
-  .home :global(.block > header .muted) {
+  .truth {
+    margin: 0;
     font-size: var(--text-sm);
-    color: var(--text-3);
+    color: var(--text-2);
+  }
+  .truth.old {
+    color: var(--warning-ink);
   }
   .open {
     margin-left: auto;
     font-size: var(--text-sm);
   }
-  .needs-cards {
-    display: grid;
-    gap: var(--s3);
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+  .rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .row {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s2);
+    min-height: var(--row);
+    padding: 6px var(--s2);
+    border-radius: var(--radius);
+    color: inherit;
+    text-decoration: none;
+    flex-wrap: wrap;
+  }
+  .row:hover {
+    background: var(--surface-hover);
+  }
+  .row:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  .title {
+    flex: 1 1 280px;
+    min-width: 0;
+    font-weight: 500;
+  }
+  .meta,
+  .why {
+    font-size: var(--text-sm);
+    color: var(--text-2);
+  }
+  .why {
+    flex-basis: 100%;
+  }
+  .when {
+    font-size: var(--text-sm);
+  }
+  .chip {
+    font-size: var(--text-xs);
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: var(--radius);
+    white-space: nowrap;
+  }
+  .chip.ok {
+    color: var(--success-ink);
+    background: var(--success-soft, transparent);
+  }
+  .chip.warning {
+    color: var(--warning-ink);
+    background: var(--amber-soft);
+  }
+  .chip.critical {
+    color: var(--critical-ink);
+    background: var(--critical-soft, transparent);
   }
   .count {
     font-weight: 600;
@@ -144,24 +242,18 @@
   }
   .quiet {
     margin: 0;
-    color: var(--text-3);
+    color: var(--text-2);
+    font-size: var(--text-sm);
   }
-  .stopped {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: 2px;
+  .more {
+    font-size: var(--text-sm);
   }
-  .attention h2 {
-    color: var(--critical-ink);
-  }
-  .machine {
+  .system {
     display: flex;
     flex-wrap: wrap;
     gap: var(--s2);
     font-size: var(--text-sm);
-    color: var(--text-3);
+    color: var(--text-2);
     padding-top: var(--s2);
     border-top: 1px solid var(--line);
   }
@@ -178,7 +270,8 @@
   }
   @media (max-width: 720px) {
     .home {
-      padding: var(--s3) var(--s4) var(--s6);
+      padding: var(--s3) var(--s4) var(--s5);
+      gap: var(--s4);
     }
   }
 </style>

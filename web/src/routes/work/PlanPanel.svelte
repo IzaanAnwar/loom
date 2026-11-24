@@ -1,71 +1,94 @@
 <script lang="ts">
   import { api } from '../../lib/api';
   import { link, workPath } from '../../lib/router.svelte';
-  import type { LivePlan } from '../../lib/types';
+  import type { LivePlan, PlanReport } from '../../lib/types';
 
-  /** CER-489: the item's approved plan, live: phases with their checkpoints, items and their stages, the forecast of
-   * what is left against the approved baseline, and the findings that hold today. */
+  /** CER-489/491: the item's approved plan, live, in one line a manager reads (status, likely and latest dates, how
+   * much is done), the items with where each stands, the plan's open problems once, and the management report as a
+   * document to copy, download or record as sent. */
   let { id }: { id: string } = $props();
 
   let plan = $state<LivePlan | null>(null);
+  let report = $state<PlanReport | null>(null);
+  let open = $state(false);
+  let sent = $state('');
   $effect(() => {
     const want = id;
-    api
-      .livePlan(want)
-      .then((p) => {
-        if (want === id) plan = p;
-      })
-      .catch(() => {
-        plan = null;
-      });
+    api.livePlan(want).then((p) => want === id && (plan = p), () => (plan = null));
+    api.planReport(want).then((r) => want === id && (report = r), () => (report = null));
   });
-  let report = $state<string | null>(null);
-  async function showReport() {
-    report = (await api.planReport(id)).markdown;
+  async function record() {
+    report = await api.recordPlanReport(id);
+    sent = 'Recorded as sent: the next report says what moved since now.';
   }
-  const blocks = $derived(plan ? plan.report.findings.filter((f) => f.severity === 'block' && !f.accepted) : []);
-  const warns = $derived(plan ? plan.report.findings.filter((f) => f.severity === 'warn' || f.accepted) : []);
+  async function copy() {
+    if (report) await navigator.clipboard.writeText(report.markdown);
+    sent = 'Copied as Markdown.';
+  }
+  const download = $derived(report ? `data:text/markdown;charset=utf-8,${encodeURIComponent(report.markdown)}` : '');
+  const done = $derived(plan ? plan.items.filter((i) => i.stage === 'in_prod' || i.stage === 'qa_verified').length : 0);
+  const problems = $derived(plan ? plan.report.findings.filter((f) => !f.accepted) : []);
+  const tone = (s: string) => (s === 'Red' ? 'critical' : s === 'Amber' ? 'warning' : 'good');
+  const word = (s: string) => (s === 'Green' ? 'On plan' : s === 'Amber' ? 'At risk' : 'Late');
 </script>
 
 {#if plan}
   <section class="sec" aria-labelledby="plan-h">
     <h2 id="plan-h" class="section-title">Plan</h2>
-    <p class="muted">
-      Forecast P50 {plan.report.forecast.p50} · P85 {plan.report.forecast.p85} working days left
-      {#if plan.baseline}· approved at P50 {plan.baseline.p50}{/if}
-      {#if plan.slip !== null && plan.slip !== undefined}· <span class={plan.slip > 0 ? 'late' : 'ok'}>{plan.slip > 0 ? '+' : ''}{plan.slip} days against it</span>{/if}
+    <p class="line" data-plan-line>
+      {#if report}<span class="chip {tone(report.status)}">{word(report.status)}</span>{/if}
+      {#if report?.likely}likely done <strong>{report.likely}</strong>{#if report.latest && report.latest !== report.likely} (at the latest {report.latest}){/if}{:else}done{/if}
+      · {done} of {plan.items.length} done
+      {#if report && report.status !== 'Green'}<span class="why">{report.why}</span>{/if}
     </p>
     {#each plan.phases as p (p.key)}
       <div class="phase">
         <strong>{p.title}</strong>
         <span class="muted">{p.exit}</span>
-        {#each p.checkpoints as [key, proven] (key)}
-          <span class="chip {proven ? 'ok' : 'open'}">{key}: {proven ? 'proven' : 'open'}</span>
-        {/each}
       </div>
     {/each}
     <ul class="rows">
       {#each plan.items as i (i.key)}
         <li>
-          {#if i.child}<a class="mono" href={workPath(i.child)} onclick={link}>{i.child}</a>{:else}<span class="mono muted">not created</span>{/if}
-          <span class="t">{i.title}</span>
-          <span class="muted">{i.stage ? i.stage.replace('_', ' ') : ''} · {i.accountable ?? 'no owner'}{plan.report.forecast.critical_path.includes(i.key) ? ' · critical path' : ''}</span>
+          {#if i.child}<a href={workPath(i.child)} onclick={link} class="t">{i.title}</a>{:else}<span class="t">{i.title}</span>{/if}
+          <span class="muted">{i.stage ? i.stage.replace('_', ' ') : 'not created'} · owner {i.accountable ?? 'none'}{plan.report.forecast.critical_path.includes(i.key) ? ' · sets the finish date' : ''}</span>
         </li>
       {/each}
     </ul>
-    <button class="btn small ghost" onclick={() => void showReport()}>Management report</button>
-    {#if report}<pre class="report">{report}</pre>{/if}
-    {#if blocks.length || warns.length}
+    {#if problems.length && !open}
       <ul class="rows findings">
-        {#each [...blocks, ...warns] as f (f.id)}
-          <li class={f.severity === 'block' && !f.accepted ? 'block' : 'warn'}>{f.text}{f.accepted ? ' (accepted)' : ''}</li>
-        {/each}
+        {#each problems as f (f.id)}<li class={f.severity === 'block' ? 'block' : 'warn'}>{f.text}</li>{/each}
       </ul>
+    {/if}
+    <div class="actions">
+      <button class="btn small" onclick={() => (open = !open)} aria-expanded={open}>{open ? 'Hide' : 'Management report'}</button>
+      {#if open && report}
+        <button class="btn small ghost" onclick={() => void copy()}>Copy</button>
+        <a class="btn small ghost" href={download} download="{id}-report.md">Download</a>
+        <button class="btn small ghost" onclick={() => void record()}>Record as sent</button>
+      {/if}
+    </div>
+    {#if sent}<p class="muted" role="status">{sent}</p>{/if}
+    {#if open && report}
+      <!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitised by the server's Markdown renderer (pulldown-cmark + ammonia) -->
+      <article class="md report" data-report>{@html report.html}</article>
     {/if}
   </section>
 {/if}
 
 <style>
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    margin: 0 0 8px;
+  }
+  .why {
+    flex-basis: 100%;
+    color: var(--text-2);
+    font-size: var(--text-sm);
+  }
   .phase {
     display: flex;
     flex-wrap: wrap;
@@ -88,30 +111,51 @@
     flex: 1;
     min-width: 12ch;
   }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
   .report {
-    white-space: pre-wrap;
-    font-size: 13px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 10px;
-    max-width: 100%;
+    margin-top: 12px;
+    padding: 16px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    max-width: 72ch;
     overflow-x: auto;
   }
+  .report :global(table) {
+    border-collapse: collapse;
+  }
+  .report :global(th),
+  .report :global(td) {
+    border: 1px solid var(--line);
+    padding: 4px 8px;
+    text-align: left;
+  }
   .chip {
-    font-size: 12px;
+    font-size: var(--text-xs);
+    font-weight: 600;
     padding: 1px 6px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--radius);
   }
-  .chip.ok,
-  .ok {
-    color: var(--ok);
+  .chip.good {
+    color: var(--success-ink);
+    background: var(--success-soft);
   }
-  .late,
+  .chip.warning {
+    color: var(--warning-ink);
+    background: var(--amber-soft);
+  }
+  .chip.critical {
+    color: var(--critical-ink);
+    background: var(--critical-soft);
+  }
   .findings .block {
-    color: var(--critical);
+    color: var(--critical-ink);
   }
   .findings .warn {
-    color: var(--warning);
+    color: var(--warning-ink);
   }
 </style>

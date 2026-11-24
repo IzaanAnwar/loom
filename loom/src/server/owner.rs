@@ -118,7 +118,7 @@ pub async fn page_view(State(s): State<Shared>, Body(req): Body<PageView>) -> Ap
     let counted =
         s.db.write(move |tx, ctx| {
             let Some(key) = crate::kpi::v3::view_key(ctx.now, &req.page) else { return Ok(false) };
-            if req.page == "home" {
+            if key.ends_with(".home") {
                 crate::domain::ops::home::looked(tx, ctx.now)?;
             }
             let n: u64 = tx.meta(&key)?.and_then(|v| v.parse().ok()).unwrap_or(0);

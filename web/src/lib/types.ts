@@ -119,6 +119,10 @@ export interface WorkCard extends Work {
   stale?: boolean;
   /** The newest act by an agent or a person: sync and usage left out. */
   acted_at?: string;
+  /** Hours since its newest fact, when the truth check found it stale: the one staleness rule. */
+  stale_hours?: number;
+  /** CER-447: branches pushed for it that no PR carries yet. */
+  pushed?: { branch: string; repo: string | null; at: string; commits: number }[];
   /** In PR: its review rounds. */
   round?: number;
   /** In prod with no passing QA verification. */
@@ -556,8 +560,34 @@ export interface Home {
   machine: Machine;
   /** `loom serve --demo`: demo data, not the owner's board. */
   demo?: boolean;
-  /** CER-493: "54 of 60 open items confirmed by a fact in 72h", from the last truth check. */
+  /** CER-493: "8 of 9 active items have news in the last 3 days · 2 corrected today", from the last truth check. */
   truth?: string;
+  /** When the truth check last ran. */
+  truth_at?: string;
+  /** What shipped since the owner's previous look at Home. */
+  shipped?: { work: WorkRef; at: string; unverified: boolean }[];
+  /** Each approved plan not done: status by rule, why, and its dates. */
+  plans?: PlanLine[];
+}
+
+/** CER-491: a plan's management report (GET reads it; POST records it as sent). */
+export interface PlanReport {
+  work_id: string;
+  status: string;
+  why: string;
+  likely: string | null;
+  latest: string | null;
+  markdown: string;
+  html: string;
+}
+
+export interface PlanLine {
+  work: WorkRef;
+  status: 'Green' | 'Amber' | 'Red' | string;
+  why: string;
+  likely: string | null;
+  latest: string | null;
+  hill: number | null;
 }
 
 export interface Decision {
@@ -2248,6 +2278,13 @@ export interface ItemFacts {
   jira: { key: string; url: string } | null;
   last_fact_at: string | null;
   stale_hours: number | null;
+  stage_set_by: { kind: string; at: string } | null;
+  ci: { pr: string; head: string; state: string; passed: number | null; total: number | null; failed: string[]; at: string }[];
+  deploys: { revision: string | null; reference: string | null; ok: boolean; at: string }[];
+  releases: { id: string; tags: Record<string, string>; at: string; checked: boolean }[];
+  rollback: string[];
+  no_qa_proof: boolean;
+  prereqs: { work: WorkRef; owner: string | null; stage: string }[];
 }
 
 /** CER-493: an epic's place on the hill (`GET /api/hills`). */

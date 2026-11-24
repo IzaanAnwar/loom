@@ -1454,6 +1454,11 @@ pub async fn hills(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::hill::Hil
     Ok(Json(s.db.read(|r, ctx| ops::hill::all(r, ctx)).await?))
 }
 
+/// CER-493: one epic's hill position, or null when it isn't an open epic.
+pub async fn hill(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<Option<ops::hill::Hill>>> {
+    Ok(Json(s.db.read(move |r, ctx| Ok(ops::hill::all(r, ctx)?.into_iter().find(|h| h.work_id == id))).await?))
+}
+
 #[cfg(test)]
 mod fact_cache_tests {
     use super::*;

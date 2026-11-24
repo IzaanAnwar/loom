@@ -23,10 +23,10 @@
   onMount(() => {
     void live.start();
     void load();
-    api
-      .hills()
-      .then((h) => (hills = h))
-      .catch(() => (hills = []));
+  });
+  $effect(() => {
+    void live.home?.seq;
+    api.hills().then((h) => (hills = h), () => (hills = []));
   });
 
   let map = $state<Roadmap | null>(null);
@@ -355,5 +355,8 @@
     .wide {
       display: none;
     }
+  }
+  .hills {
+    padding: 0 var(--s4) var(--s2);
   }
 </style>
