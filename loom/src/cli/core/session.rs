@@ -24,6 +24,14 @@ pub enum SessionCmd {
     Rest {
         session: String,
     },
+    /// The owner sets a session to work as a teammate's GitHub login: their PRs count as its own for the PR
+    /// guard. `--clear` ends it. Proven at the terminal (Touch ID or the password).
+    WorkAs {
+        session: String,
+        login: Option<String>,
+        #[arg(long, conflicts_with = "login")]
+        clear: bool,
+    },
     /// Wake a resting session; its held broadcasts arrive as one digest.
     Wake {
         session: String,
@@ -89,6 +97,20 @@ pub fn run(app: &mut App, cmd: SessionCmd) -> Result<Out> {
                 session::rest(tx, ctx, &id)
             })?;
             Out::new(&s, format!("{spec} is resting: only direct and owner messages, or new work, wake it."))
+        }
+        SessionCmd::WorkAs { session: spec, login, clear } => {
+            if login.is_none() && !clear {
+                return Err(Error::usage("which login? `loom session work-as <session> <login>`, or --clear"));
+            }
+            app.write(Source::Cli, |tx, ctx| {
+                let id = crate::domain::ops::msg::resolve_session(&*tx, ctx, &spec)?;
+                session::work_as(tx, ctx, &id, login.as_deref())
+            })?;
+            let text = match &login {
+                Some(l) => format!("{spec} works as {l}: their PRs count as its own"),
+                None => format!("{spec} works as you again"),
+            };
+            Out::new(&serde_json::json!({"session": spec, "login": login}), text)
         }
         SessionCmd::Wake { session: spec } => {
             let s = app.write(Source::Cli, |tx, ctx| {

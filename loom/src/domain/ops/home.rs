@@ -34,6 +34,18 @@ pub struct Home {
     /// Sessions loom can't reach and sessions not answering a request, each with the cause and the fix.
     #[serde(default)]
     pub reach: super::reach::Reach,
+    /// CER-493: "54 of 60 open items confirmed by a fact in 72h", from the last truth check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truth: Option<String>,
+    /// What shipped since the owner's previous look at Home (`HOME_LOOKED`), newest first.
+    #[serde(default)]
+    pub shipped: Vec<Shipped>,
+    /// Each plan the owner approved that isn't done: its status by rule, why, and its dates.
+    #[serde(default)]
+    pub plans: Vec<PlanLine>,
+    /// When the truth check last ran; the board says how long ago and turns amber once it is old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truth_at: Option<Ts>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +62,9 @@ pub struct NeedsMe {
     /// Messages to the owner nobody answered yet (`ops::msg::for_owner`): the owner's inbox.
     #[serde(default)]
     pub messages: Vec<super::msg::Message>,
+    /// CER-493: loom's own notices to the owner, shown as one quiet system line, never counted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system: Vec<super::msg::Message>,
     /// The one "Needs you" count every surface shows: decisions, reviews, conflicts and messages above.
     #[serde(default)]
     pub count: u32,
@@ -166,6 +181,96 @@ pub struct Teammate {
     pub gh_login: Option<String>,
     pub prs: Vec<Pr>,
     pub issues: Vec<GhIssue>,
+    /// CER-480: their open Jira issues that no loom board of ours owns (read back by `loom sync jira`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jira: Vec<crate::jira::External>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shipped {
+    pub work: WorkRef,
+    pub at: Ts,
+    /// Shipped without a QA proof (D-642: its release passed its prod checks).
+    pub unverified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanLine {
+    pub work: WorkRef,
+    pub status: String,
+    pub why: String,
+    pub likely: Option<String>,
+    pub latest: Option<String>,
+    pub hill: Option<f64>,
+}
+
+/// The owner's looks at Home (`{prev, last}`), kept when the board records a Home view: "since you last looked" is
+/// since `prev`, the look before this one.
+pub const HOME_LOOKED: &str = "home.looked";
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Looked {
+    pub prev: Option<Ts>,
+    pub last: Option<Ts>,
+}
+
+/// A Home view: a look more than 30 minutes after the last starts a new "since".
+pub fn looked(tx: &mut dyn crate::store::Tx, now: Ts) -> Result<()> {
+    let mut l: Looked = tx.meta(HOME_LOOKED)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    if l.last.is_none_or(|t| now.secs_since(t) > 30 * 60) {
+        l.prev = l.last;
+    }
+    l.last = Some(now);
+    tx.set_meta(HOME_LOOKED, &serde_json::to_string(&l)?)
+}
+
+fn shipped(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Shipped>> {
+    let l: Looked = r.meta(HOME_LOOKED)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let since = l.prev.unwrap_or_else(|| ctx.now.minus(std::time::Duration::from_secs(7 * 86_400)));
+    let q = crate::store::WorkQuery { states: vec![WorkState::Done, WorkState::InReview], ..Default::default() };
+    let mut out: Vec<Shipped> = r
+        .works(&q)?
+        .into_iter()
+        .filter(|w| w.stage.is_shipped() && w.stage_since.is_some_and(|t| t > since))
+        .map(|w| Shipped { unverified: w.state != WorkState::Done, at: w.stage_since.unwrap_or(ctx.now), work: WorkRef::from(&w) })
+        .collect();
+    out.sort_by_key(|s| std::cmp::Reverse(s.at));
+    out.truncate(12);
+    Ok(out)
+}
+
+fn plans(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<PlanLine>> {
+    let q = crate::store::DecisionQuery {
+        states: vec![DecisionState::Answered, DecisionState::Done],
+        kinds: vec![DecisionKind::Approval],
+        ..Default::default()
+    };
+    let mut parents: Vec<String> = r
+        .decisions(&q)?
+        .into_iter()
+        .filter(|d| d.answer.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(super::proposal::APPROVE)))
+        .filter_map(|d| d.work_id)
+        .collect();
+    parents.sort();
+    parents.dedup();
+    let hills = super::hill::all(r, ctx)?;
+    let mut out = Vec::new();
+    for id in parents {
+        let Some(w) = r.work(&id)? else { continue };
+        if w.stage.is_terminal() {
+            continue;
+        }
+        let Ok(rep) = super::report::plan_report(r, ctx, &id) else { continue };
+        out.push(PlanLine {
+            work: WorkRef::from(&w),
+            status: rep.status,
+            why: rep.why,
+            likely: rep.likely,
+            latest: rep.latest,
+            hill: hills.iter().find(|h| h.work_id == id).map(|h| h.x),
+        });
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,8 +299,12 @@ pub fn home(r: &dyn Reader, ctx: &Ctx) -> Result<Home> {
         needs_me: needs_me(r, ctx)?,
         live: live(r, ctx)?,
         up_next: up_next(r, ctx)?,
-        sync_stalled: crate::gh::pipeline::stale_warning(r, ctx.cfg, ctx.now)?,
+        sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
         reach: super::reach::reach(r, ctx)?,
+        truth: super::truth::Truth::read(r)?.line(),
+        truth_at: super::truth::Truth::read(r)?.at,
+        shipped: shipped(r, ctx)?,
+        plans: plans(r, ctx)?,
         sync,
     })
 }
@@ -238,7 +347,8 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     let conflicts = super::decide::conflicts(r, ctx.now)?;
     let messages = super::msg::for_owner(r, ctx.now)?;
     let count = (decisions.len() + reviews.len() + conflicts.len() + messages.len()) as u32;
-    Ok(NeedsMe { decisions, waiting_on_review, reviews, conflicts, messages, count })
+    let system = super::msg::system_for_owner(r, ctx.now)?;
+    Ok(NeedsMe { decisions, waiting_on_review, reviews, conflicts, messages, system, count })
 }
 
 pub fn agent(r: &dyn Reader, ctx: &Ctx, run: Run) -> Result<Agent> {
@@ -478,6 +588,7 @@ fn order_tree(runs: Vec<Run>) -> Vec<Run> {
 fn teammates(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Teammate>> {
     let open = r.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })?;
     let issues = r.issues(&IssueQuery { state: Some(IssueState::Open), ..Default::default() })?;
+    let jira = crate::jira::external(r)?;
     let mut out = Vec::new();
     for m in &ctx.cfg.team.members {
         let logins = m.logins();
@@ -497,6 +608,7 @@ fn teammates(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Teammate>> {
                 .filter(|i| i.author.as_deref().is_some_and(same) || i.assignees.iter().any(|a| same(a)))
                 .cloned()
                 .collect(),
+            jira: jira.iter().filter(|j| j.open() && j.person.as_deref() == Some(m.id.as_str())).cloned().collect(),
         });
     }
     Ok(out)

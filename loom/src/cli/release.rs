@@ -36,7 +36,8 @@ pub enum ReleaseCmd {
     /// Record an install of a repo with no QA environment (loom itself: `make -C loom install` runs it): every
     /// merged PR whose merge commit the installed revision contains is in prod, so its items are done.
     Installed {
-        /// The `[gh.repos]` key or repo name; default the `rules.loom_repo` setting (loom's own repo).
+        /// The `[gh.repos]` key or repo name; default the repo the checkout is a clone of (its directory under
+        /// `[gh] clones`, else its `origin` remote).
         #[arg(long)]
         repo: Option<String>,
         /// The revision installed.
@@ -157,26 +158,25 @@ pub fn run(app: &mut App, cmd: ReleaseCmd) -> Result<Out> {
             Out::new(&rows, text)
         }
         ReleaseCmd::Installed { repo, rev, dir } => {
-            let repo = match repo {
-                Some(r) => r,
-                None => app
-                    .read(|r, ctx| crate::domain::ops::settings::get(r, ctx.cfg, "rules.loom_repo"))?
-                    .trim()
-                    .to_string(),
+            let gh = &app.cfg.gh;
+            let name = match (&repo, &dir) {
+                (Some(r), _) => gh
+                    .resolve(r)
+                    .map(|(_, n)| n)
+                    .ok_or_else(|| Error::usage(format!("{r} is not a [gh.repos] key or repo")))?,
+                (None, Some(d)) => release::repo_of_checkout(gh, d).ok_or_else(|| {
+                    Error::usage(format!(
+                        "{} is not a clone of a [gh.repos] repo (its origin remote names none): pass --repo <key>",
+                        d.display()
+                    ))
+                })?,
+                (None, None) => {
+                    return Err(Error::usage("which repo was installed? `--dir <its checkout>` or `--repo <key>`"));
+                }
             };
-            if repo.is_empty() {
-                return Err(Error::usage(
-                    "which repo is loom's? `--repo <key>`, or `loom setting set rules.loom_repo <key>`",
-                ));
-            }
-            let (_, name) = app
-                .cfg
-                .gh
-                .resolve(&repo)
-                .ok_or_else(|| Error::usage(format!("{repo} is not a [gh.repos] key or repo")))?;
             let dir = match dir {
                 Some(d) => d,
-                None => app.cfg.gh.clone_dir(&name)?,
+                None => gh.clone_dir(&name)?,
             };
             let full = format!("{}/{name}", app.cfg.gh.owner);
             let sha = release::rev_parse(&dir, &rev)?;

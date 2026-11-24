@@ -78,6 +78,9 @@ pub struct WorkView {
     pub thread: Vec<ThreadEntry>,
     /// Its children's progress; null for an item with none.
     pub progress: Option<ops::roadmap::Progress>,
+    /// CER-493: commits, files, areas, overlaps, mistakes, room thread, Jira card and freshness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<ops::item_facts::ItemFacts>,
 }
 
 #[derive(Serialize)]
@@ -99,7 +102,7 @@ impl From<WorkDetail> for WorkView {
             handoff: String::new(),
             thread: BTreeMap::new(),
         };
-        WorkView { detail, handoff: None, html, lineage: None, thread: Vec::new(), progress: None }
+        WorkView { detail, handoff: None, html, lineage: None, thread: Vec::new(), progress: None, facts: None }
     }
 }
 
@@ -115,17 +118,19 @@ pub async fn show(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<
     if let Some(v) = s.facts.get(&key, seq) {
         return Ok(Json(v));
     }
-    let (detail, lineage, thread, handoff, progress) =
+    let (detail, lineage, thread, handoff, progress, facts) =
         s.db.read(move |r, ctx| {
             let mut detail = ops::work::show(r, &id)?;
             ops::proof::fill(r, ctx.cfg, ctx.now, &mut detail)?;
             let lineage = ops::lineage::for_work(r, ctx.cfg, ctx.now, &detail.work)?;
             let thread = ops::thread::for_work(r, &id)?;
-            Ok((detail, lineage, thread, ops::handoff::get(r, &id)?, ops::roadmap::progress_of(r, &id)?))
+            let facts = ops::item_facts::for_work(r, ctx, &id)?;
+            Ok((detail, lineage, thread, ops::handoff::get(r, &id)?, ops::roadmap::progress_of(r, &id)?, facts))
         })
         .await?;
     let mut view: WorkView = detail.into();
     view.progress = progress;
+    view.facts = Some(facts);
     view.html.handoff = handoff.as_ref().map(|h| markdown::render(&h.body_md)).unwrap_or_default();
     view.handoff = handoff;
     view.lineage = Some(lineage);
@@ -1414,6 +1419,44 @@ pub async fn set_capacity(State(s): State<Shared>, Body(req): Body<CapacityEdit>
         })
         .await?,
     ))
+}
+
+/// CER-489: the item's approved plan, live (`loom plan show`); null when it has none.
+pub async fn live_plan(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    let live = s.db.read(move |r, ctx| ops::proposal::live(r, ctx, &id)).await?;
+    Ok(Json(serde_json::to_value(live).map_err(|e| Error::internal(e.to_string()))?))
+}
+
+/// CER-491: the plan's management report as Markdown and as the board's HTML. Reading it changes nothing.
+pub async fn plan_report(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    let r = s.db.read(move |r, ctx| ops::report::plan_report(r, ctx, &id)).await?;
+    report_json(r)
+}
+
+/// CER-491: sends the report: records it (`report.recorded`), so the next one says what moved since.
+pub async fn record_plan_report(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let r = s.db.write(move |tx, ctx| ops::report::record(tx, ctx, &id)).await?;
+    report_json(r)
+}
+
+fn report_json(r: ops::report::PlanReport) -> ApiResult<Json<serde_json::Value>> {
+    let html = super::markdown::render(&r.markdown);
+    let mut v = serde_json::to_value(r).map_err(|e| Error::internal(e.to_string()))?;
+    v["html"] = html.into();
+    Ok(Json(v))
+}
+
+/// CER-493: every open epic's hill position, from facts.
+pub async fn hills(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::hill::Hill>>> {
+    Ok(Json(s.db.read(|r, ctx| ops::hill::all(r, ctx)).await?))
+}
+
+/// CER-493: one epic's hill position, or null when it isn't an open epic.
+pub async fn hill(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<Option<ops::hill::Hill>>> {
+    Ok(Json(s.db.read(move |r, ctx| Ok(ops::hill::all(r, ctx)?.into_iter().find(|h| h.work_id == id))).await?))
 }
 
 #[cfg(test)]

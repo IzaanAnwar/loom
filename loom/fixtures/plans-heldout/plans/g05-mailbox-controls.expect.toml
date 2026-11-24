@@ -1,0 +1,5 @@
+case = "g05-mailbox-controls"
+origin = "synthetic"
+must_not_block = true
+must_not_flag = ["hidden_research", "layer_split", "parallel_file_overlap", "late_integration", "item_too_big", "missing_proof"]
+note = "The unknown (what the mail host allows) is a one-day time-boxed question that feeds the contract. Each control is a thin slice through API and app with a user-visible proof. signin and protocols run in parallel on disjoint files; the shared page shell belongs to 'shape', which both wait on. forwarding shares an executor with signin and waits for it."

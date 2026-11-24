@@ -1,8 +1,10 @@
 mod common;
 
 use common::*;
+use loom::domain::input::DecisionAsk;
 use loom::domain::model::*;
 use loom::domain::ops::cockpit::{Asked, Question};
+use loom::domain::ops::reask::{self, NewAsk};
 use loom::domain::ops::{self, cockpit, rule, settings};
 use loom::store::{Reader, Store};
 use serde_json::json;
@@ -1091,4 +1093,62 @@ fn a_repeated_failed_check_tells_the_owner_once_per_answer() {
     env.as_(&human(), |tx, ctx| ops::decide::supersede(tx, ctx, &task, "Done again", "fixed the value", &how));
     env.as_(&session("s1"), |tx, ctx| ops::decide::check(tx, ctx, &task, false, "now it returns the old value"));
     assert_eq!((checks(&mut env, &task), desk_lines(&mut env, "s1")), (2, 2), "the new answer is checked afresh");
+}
+
+/// CER-485 (B-7): a new question that is merely alike to several earlier ones is refused once, naming all of them,
+/// so one `--distinct-from` (or "distinct from A/B" in a pop-up) lets it through; before, each retry named the next
+/// match and a hero question took nine retries.
+#[test]
+fn an_alike_refusal_names_every_match_so_one_retry_is_enough() {
+    let mut env = Env::new("cockpit-alike-all");
+    env.start_session("s1");
+    let opts = ["Search first (Recommended)", "Report first"];
+    let text = |round: &str, a: &str, b: &str| {
+        format!(
+            "Landing hero, {round}: should the landing hero lead with the {a} above the {b} on desktop and phone widths?"
+        )
+    };
+    let Asked::Opened { decision: a } =
+        ask(&mut env, "s1", &question(&text("first draft", "domain search box", "posture report"), &opts), "t1")
+    else {
+        panic!("opened")
+    };
+    let second = question(&text("second draft", "posture report", "domain search box"), &opts);
+    let new = |q: &Question, distinct: Vec<String>| NewAsk {
+        question: q.question.clone(),
+        text: q.question.clone(),
+        options: opts.iter().map(|o| o.to_string()).collect(),
+        work: None,
+        distinct_from: distinct,
+    };
+    let found =
+        env.try_as(&session("s1"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &new(&second, vec![]))).unwrap();
+    let Some(m) = found else { panic!("alike to the first") };
+    assert_eq!(m.how, reask::How::Alike);
+    let input = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "hero order".into(),
+        ask: second.question.clone(),
+        unblocks: "the hero".into(),
+        options: opts.iter().map(|o| o.to_string()).collect(),
+        gate_for: None,
+        work_id: None,
+    };
+    let b = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_with(tx, ctx, &input, json!({}))).id;
+    let third = question(&text("third draft", "domain search box", "posture report"), &opts);
+    let m = env
+        .try_as(&session("s1"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &new(&third, vec![])))
+        .unwrap()
+        .expect("alike");
+    let why = reask::refusal(&m, None, env.now(), false);
+    assert!(
+        why.contains(&format!("--distinct-from {a},{b}")) || why.contains(&format!("--distinct-from {b},{a}")),
+        "{why}"
+    );
+    let again = env
+        .try_as(&session("s1"), Source::Hook, |tx, ctx| {
+            reask::find(&*tx, ctx, &new(&third, vec![a.clone(), b.clone()]))
+        })
+        .unwrap();
+    assert!(again.is_none(), "one retry naming them all goes through");
 }

@@ -521,6 +521,22 @@ pub fn status(r: &dyn Reader, cfg: &GhConfig) -> Result<Vec<ServiceStatus>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_checkout_names_its_repo_by_its_origin() {
+        let mut gh = crate::gh::GhConfig { owner: "acme".into(), ..Default::default() };
+        gh.repos.insert("engineering".into(), "acme-engineering".into());
+        for url in [
+            "https://github.com/acme/acme-engineering.git",
+            "git@github.com:acme/acme-engineering.git",
+            "https://github.com/Acme/acme-engineering",
+        ] {
+            assert_eq!(repo_of_remote(&gh, url).as_deref(), Some("acme-engineering"), "{url}");
+        }
+        assert_eq!(repo_of_remote(&gh, "https://github.com/someone/loom.git"), None, "a mirror is not the repo");
+        assert_eq!(repo_of_remote(&gh, "https://gitlab.com/acme/acme-engineering.git"), None);
+    }
+
     use super::*;
 
     #[test]
@@ -561,6 +577,26 @@ pub struct Installed {
     pub sha: String,
     pub prs: Vec<String>,
     pub work_ids: Vec<String>,
+}
+
+/// The `[gh.repos]` repo a checkout is a clone of: by where it sits (`GhConfig::repo_for_path`), else by its
+/// `origin` remote (`https://github.com/<owner>/<name>(.git)` or `git@github.com:<owner>/<name>(.git)`).
+pub fn repo_of_checkout(gh: &super::GhConfig, dir: &Path) -> Option<String> {
+    let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if let Some(name) = gh.repo_for_path(&abs.to_string_lossy()) {
+        return Some(name);
+    }
+    let url = git(dir, &["remote", "get-url", "origin"]).ok()?;
+    repo_of_remote(gh, url.trim())
+}
+
+fn repo_of_remote(gh: &super::GhConfig, url: &str) -> Option<String> {
+    let path = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("git@github.com:"))
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
+    let (owner, name) = path.trim_end_matches('/').trim_end_matches(".git").split_once('/')?;
+    (owner.eq_ignore_ascii_case(&gh.owner) && gh.repo_names().contains(&name)).then(|| name.to_string())
 }
 
 pub fn rev_parse(dir: &Path, rev: &str) -> Result<String> {

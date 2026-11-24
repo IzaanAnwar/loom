@@ -54,6 +54,10 @@ infra = ["pre.v*"]
 
 # Changed paths with no QA environment, per repo key (globs as in [domain.*] paths): a merge that changes only
 # these needs no QA deploy. ["**"] would say the same of the whole repo, like leaving it out of [deploy.repos].
+# Repos whose merge is their deploy (a GitOps repo a controller syncs, a docs site): a merged PR there is in prod.
+[deploy]
+on_merge = []
+
 [deploy.no_qa]
 # Every repo ("*"): review guides, the PR template, agent instructions and tests are never deployed, so a merge of
 # only these needs no QA deploy and keeps an item's QA verification (CER-272).
@@ -133,6 +137,13 @@ commands = [
   "mvnw install !-DskipTests !-Dmaven.test.skip", "mvnw package !-DskipTests !-Dmaven.test.skip",
   "playwright test", "pnpm exec playwright", "pnpm playwright", "pnpm build", "make e2e", "make test",
 ]
+
+# CER-484: dev servers share the laptop too; `loom lock run devserver -- pnpm dev` holds one of `holders` slots for
+# as long as the server runs, and these commands are refused outside it.
+[domain.devserver]
+mode = "exclusive"
+holders = 2
+commands = ["pnpm dev", "pnpm run dev", "npm run dev", "yarn dev", "next dev"]
 
 [domain.qa]
 mode = "exclusive"
@@ -330,6 +341,32 @@ rdap = "acme-rdap"
 [gh.clone_dirs]
 acme-deploy = "acme-deploy-clone"
 
+
+# Jira (CER-480): off while project is empty; the Jira tests fill it in.
+[jira]
+site = ""
+project = ""
+board = ""
+type = "Task"
+labels = ["loom"]
+interval = "5m"
+max_writes = 20
+skip_repos = []
+skip_areas = []
+ignore_labels = []
+
+[jira.status]
+planned = "To Do"
+building = "In Progress"
+in_pr = "In Progress"
+merged = "In Progress"
+on_qa = "In Progress"
+qa_verified = "In Progress"
+in_prod = "Done"
+cancelled = ""
+
+[jira.accounts]
+
 [kpi]
 # Check names (case-insensitive substrings) counted as E2E failures.
 e2e_checks = ["e2e"]
@@ -425,6 +462,7 @@ roots = []
 "clean.worktrees" = "~/Work/acme/.worktrees"
 "rules.loom_repo" = "engineering"
 "clean.build_idle" = "3d"
+"hill.stuck_after" = "3d"
 "rules.reinject_every" = "150"
 "rules.reinject_chars" = "1500"
 

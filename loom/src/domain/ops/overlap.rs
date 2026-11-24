@@ -75,6 +75,20 @@ pub struct Overlap {
     pub files: Vec<String>,
 }
 
+/// The files `session`'s worktrees change in `repo`, as the hooks last read them; empty when none were read.
+pub fn session_files(r: &dyn Reader, session: &str, repo: &str) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for (_, v) in r.meta_prefix(LOCAL)? {
+        if let Ok(l) = serde_json::from_str::<LocalBranch>(&v)
+            && l.session_id.as_deref() == Some(session)
+            && short_repo(&l.repo) == short_repo(repo)
+        {
+            out.extend(l.files);
+        }
+    }
+    Ok(out)
+}
+
 pub fn record_local(tx: &mut dyn Tx, b: &LocalBranch) -> Result<()> {
     tx.set_meta(&format!("{LOCAL}{}.{}", b.repo, b.branch), &serde_json::to_string(b)?)
 }
@@ -172,7 +186,7 @@ pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
         {
             continue;
         }
-        if finished_prs(r, &l.branch)?.iter().any(|pr| merged_away(&l, pr)) {
+        if finished_prs(r, &l.branch)?.iter().any(|pr| merged_away(&l, pr)) || gone_or_landed(ctx.cfg, &l) {
             continue;
         }
         let files: BTreeSet<String> = l.files.iter().filter(|f| !ignored(ctx.cfg, f)).cloned().collect();
@@ -206,6 +220,28 @@ pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
         }
     }
     Ok(by_repo.into_iter().map(|(k, v)| (k, v.into_values().collect())).collect())
+}
+
+/// CER-485 (B-10): a worktree record whose branch is gone from the clone (deleted, never pushed), or whose every
+/// patch is already in its base (merged by content after a rebase, `git cherry`), takes no part. Without the clone
+/// nothing can be told, and the record stays.
+fn gone_or_landed(cfg: &crate::config::Config, l: &LocalBranch) -> bool {
+    let Ok(dir) = cfg.gh.clone_dir(short_repo(&l.repo)) else { return false };
+    if !dir.join(".git").exists() {
+        return false;
+    }
+    let git = |args: &[&str]| crate::gh::release::git(&dir, args);
+    if git(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", l.branch)]).is_err() {
+        return true;
+    }
+    let Some(base) = l.base.as_deref() else { return false };
+    let upstream = ["origin/", ""]
+        .iter()
+        .map(|p| format!("{p}{base}"))
+        .find(|b| git(&["rev-parse", "--verify", "--quiet", b]).is_ok());
+    let Some(upstream) = upstream else { return false };
+    git(&["cherry", &upstream, &format!("refs/heads/{}", l.branch)])
+        .is_ok_and(|out| out.lines().all(|line| line.starts_with('-')))
 }
 
 fn stacked(a: &Side, b: &Side) -> bool {

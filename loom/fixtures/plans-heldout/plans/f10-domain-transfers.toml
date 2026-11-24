@@ -1,0 +1,137 @@
+[plan]
+outcome = "Customers can move a domain in from another provider and move one out to another provider"
+ask = "people keep emailing us to move their domains in. build transfers both ways"
+integration_owner = "dana"
+start = "2026-11-25"
+deadline = "2027-01-29"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "dana"
+kind = "human"
+areas = ["api", "billing", "registry", "web"]
+capacity_days_per_week = 3
+open_items = 2
+reviews_waiting = 1
+median_cycle_days = 1.5
+
+[[person]]
+name = "theo"
+kind = "human"
+areas = ["web", "registry"]
+capacity_days_per_week = 4
+open_items = 0
+reviews_waiting = 0
+median_cycle_days = 2.0
+
+[[person]]
+name = "mira"
+kind = "human"
+areas = ["registry", "notify"]
+capacity_days_per_week = 4
+open_items = 0
+reviews_waiting = 0
+median_cycle_days = 2.5
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["api", "registry", "web"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "Transfers work in QA"
+exit = "A seeded domain moves in, and another moves out, through the QA app"
+evidence = "qa_journey"
+
+[[item]]
+key = "states"
+title = "Transfer order states and the auth code contract"
+repo = "acme-api"
+type = "feature"
+plan_kind = "contract"
+accountable = "dana"
+phase = "p1"
+areas = ["api", "registry"]
+paths = ["internal/transfer/states.go", "api/openapi/transfer.yaml"]
+proofs = ["The contract test for transfer orders passes in both repos"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "in"
+title = "Move a domain in, paid at checkout"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-a"
+reviewer = "theo"
+phase = "p1"
+blocked_by = ["states"]
+areas = ["registry", "billing"]
+paths = ["internal/transfer/in/*", "internal/orders/fulfil.go"]
+proofs = ["A seeded domain at the fake old provider arrives in a QA account after checkout"]
+estimate = { low = 4, likely = 6, high = 9 }
+
+[[item]]
+key = "out"
+title = "Move a domain out with the five-day window"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-a"
+reviewer = "theo"
+phase = "p1"
+blocked_by = ["states"]
+areas = ["registry"]
+paths = ["internal/transfer/out/*"]
+proofs = ["A request from the fake new provider is approved on day five unless the customer refuses"]
+estimate = { low = 3, likely = 5, high = 7 }
+
+[[item]]
+key = "screens"
+title = "Transfer screens in the app"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "theo"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["states"]
+areas = ["web"]
+paths = ["web/src/app/transfer/*"]
+proofs = ["A customer can start a transfer in and see its progress"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "mails"
+title = "Transfer emails"
+repo = "acme-notify"
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+second = "theo"
+reviewer = "theo"
+phase = "p1"
+blocked_by = ["states"]
+areas = ["notify"]
+paths = ["templates/transfer/*"]
+proofs = ["Each transfer state change sends its email to the QA inbox"]
+estimate = { low = 1, likely = 1, high = 2 }
+
+[[item]]
+key = "journey"
+title = "Both directions proven in QA"
+type = "test"
+plan_kind = "checkpoint"
+accountable = "dana"
+phase = "p1"
+blocked_by = ["in", "out", "screens", "mails"]
+proofs = ["The QA journey moves one domain in and one out end to end"]
+estimate = { low = 1, likely = 1, high = 2 }

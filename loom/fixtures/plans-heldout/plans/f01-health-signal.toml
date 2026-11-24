@@ -1,0 +1,159 @@
+[plan]
+outcome = "Customers see one consistent health signal for every domain across the app"
+ask = "the list, the domain page and the overview disagree about what needs attention. make them agree and tidy up the portfolio view while we are at it"
+integration_owner = "dana"
+start = "2026-11-25"
+deadline = "2026-12-23"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "dana"
+kind = "human"
+areas = ["web", "api"]
+capacity_days_per_week = 2
+open_items = 3
+reviews_waiting = 2
+median_cycle_days = 2.0
+
+[[person]]
+name = "theo"
+kind = "human"
+areas = ["web"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.5
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["web"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[person]]
+name = "agent-b"
+kind = "agent"
+areas = ["web", "api"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "One signal everywhere"
+exit = "The review panel scores every surface 8 or more"
+evidence = "review_panel"
+
+[[item]]
+key = "rule"
+title = "One rule for what needs attention"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "theo"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+areas = ["web"]
+paths = ["web/src/lib/health/rule.ts", "web/src/lib/health/rule.test.ts"]
+proofs = ["Unit tests cover every state the rule can return"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "bulk"
+title = "Change settings on many domains in one call"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-b"
+second = "theo"
+reviewer = "theo"
+phase = "p1"
+areas = ["api"]
+paths = ["internal/settings/bulk.go", "internal/settings/bulk_test.go", "internal/http/routes.go"]
+proofs = ["A request for 200 domains changes all 200 and returns per-domain results"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "detail"
+title = "Domain page shows the signal and what to do next"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "theo"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["rule"]
+areas = ["web"]
+paths = ["web/src/app/domain/[name]/*", "web/src/lib/health/score.ts", "web/src/components/domain-row.tsx"]
+proofs = ["Screenshots of the domain page for each signal state"]
+estimate = { low = 2, likely = 3, high = 5 }
+
+[[item]]
+key = "overview"
+title = "Overview and the bell use the same signal"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-b"
+second = "theo"
+reviewer = "theo"
+phase = "p1"
+blocked_by = ["rule"]
+areas = ["web"]
+paths = ["web/src/app/overview/*", "web/src/components/bell.tsx", "web/src/lib/health/score.ts"]
+proofs = ["Overview counts match the list for a seeded account"]
+estimate = { low = 2, likely = 3, high = 4 }
+
+[[item]]
+key = "portfolio"
+title = "Portfolio list with bulk actions"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "theo"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["rule", "bulk"]
+areas = ["web"]
+paths = ["web/src/app/domains/*", "web/src/components/domain-row.tsx", "web/src/lib/health/score.ts"]
+proofs = ["Selecting 50 domains and turning auto-renew on updates all 50"]
+estimate = { low = 2, likely = 4, high = 6 }
+
+[[item]]
+key = "wording"
+title = "Words and phone pass over every surface"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-b"
+second = "theo"
+reviewer = "theo"
+phase = "p1"
+blocked_by = ["detail", "overview", "portfolio"]
+areas = ["web"]
+paths = ["web/src/app/**", "web/src/components/**"]
+proofs = ["Phone screenshots at 375px for every surface"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "ship"
+title = "Merge once the panel passes"
+repo = "acme-app"
+type = "test"
+plan_kind = "checkpoint"
+accountable = "dana"
+second = "theo"
+phase = "p1"
+blocked_by = ["wording"]
+proofs = ["Review panel scores 8 or more on every surface", "Release end-to-end suite green on the merged branch"]
+estimate = { low = 1, likely = 1, high = 2 }

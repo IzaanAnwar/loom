@@ -15,6 +15,7 @@ pub mod claim;
 pub mod cockpit;
 pub mod comment;
 pub mod coord;
+pub mod correction;
 pub mod council;
 pub mod decide;
 pub mod desk;
@@ -28,10 +29,13 @@ pub mod gate;
 pub mod grant;
 pub mod guest;
 pub mod handoff;
+pub mod hill;
 pub mod hold;
 pub mod home;
+pub mod improve;
 pub mod inbox;
 pub mod issue;
+pub mod item_facts;
 pub mod lanes;
 pub mod learning;
 pub mod lineage;
@@ -46,6 +50,7 @@ pub mod owner_room;
 pub mod people;
 pub mod pin;
 pub mod plan;
+pub mod plan_facts;
 pub mod process;
 pub mod progress;
 pub mod proof;
@@ -56,6 +61,7 @@ pub mod reach;
 pub mod reask;
 pub mod rebuild;
 pub mod repo_rules;
+pub mod report;
 pub mod reserve;
 pub mod review;
 pub mod reviewer;
@@ -71,6 +77,7 @@ pub mod thread;
 pub mod today;
 pub mod topic;
 pub mod train;
+pub mod truth;
 pub mod usage;
 pub mod views;
 pub mod work;
@@ -119,6 +126,7 @@ impl<'a> Ctx<'a> {
     /// marked as acting on the owner's behalf; any other caller is refused with `refusal`.
     pub fn as_owner(&self, refusal: &str) -> Result<Ctx<'a>> {
         if self.is_human() {
+            self.prove_owner()?;
             return Ok(self.clone());
         }
         if self.grant.is_some() && self.actor.kind == ActorKind::Agent {
@@ -127,6 +135,15 @@ impl<'a> Ctx<'a> {
         Err(Error::refused(format!(
             "{refusal} (or the owner grants agents full access from a terminal: `loom grant full-access`)"
         )))
+    }
+
+    /// D-648: a human caller at the terminal proves they are the owner (Touch ID or the password, once per process);
+    /// the board's requests are proven by its sign-in, and loom's own background work needs no proof.
+    pub fn prove_owner(&self) -> Result<()> {
+        if self.is_human() && matches!(self.source, Source::Cli | Source::Import) {
+            crate::owner::prove()?;
+        }
+        Ok(())
     }
 
     /// An owner action other sessions should hear about (imports replay history, so they don't).

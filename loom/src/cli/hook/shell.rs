@@ -240,7 +240,7 @@ pub struct Simple {
     pub locked: Option<String>,
 }
 
-/// Every simple command `line` runs: its own, the command inside each `loom lock run … --`, and those of the
+/// Every simple command `line` runs: its own, the command inside each `loom … --` wrapper, and those of the
 /// scripts it hands to `bash -c` or `eval`, parsed again.
 pub fn expand(line: &str) -> Vec<Simple> {
     let mut out = Vec::new();
@@ -258,11 +258,13 @@ fn expand_simple(cmd: Vec<String>, locked: Option<&str>, depth: usize, out: &mut
     if depth > MAX_DEPTH {
         return;
     }
-    let wrapped = lock_wrapped(&cmd).map(|(domain, inner)| (domain.to_string(), inner.to_vec()));
+    let wrapped = lock_wrapped(&cmd).map(|(domain, inner)| (Some(domain.to_string()), inner.to_vec()));
+    let wrapped = wrapped.or_else(|| loom_wrapped(&cmd).map(|inner| (None, inner.to_vec())));
     let script = inner_script(&cmd);
     out.push(Simple { words: cmd, locked: locked.map(str::to_string) });
     if let Some((domain, inner)) = wrapped {
-        expand_simple(inner, Some(&domain), depth + 1, out);
+        // Only `lock run` holds a lease for what it runs; `secret exec` and any other wrapper pass the outer one on.
+        expand_simple(inner, domain.as_deref().or(locked), depth + 1, out);
     } else if let Some(script) = script {
         expand_into(&script, locked, depth + 1, out);
     }
@@ -321,6 +323,18 @@ pub fn lock_wrapped(cmd: &[String]) -> Option<(&str, &[String])> {
         }
     }
     Some((domain?, &args[dash + 1..]))
+}
+
+/// For any `loom … -- <cmd>…` (`secret exec NAME --`, `lock run … --`, and whatever wrapper comes next): the command
+/// after the first `--`, which every guard inspects as if it were typed on its own (CER-481 review B2).
+pub fn loom_wrapped(cmd: &[String]) -> Option<&[String]> {
+    let (prog, args) = split_program(cmd)?;
+    if prog != "loom" {
+        return None;
+    }
+    let dash = args.iter().position(|w| w == "--")?;
+    let inner = &args[dash + 1..];
+    (!inner.is_empty()).then_some(inner)
 }
 
 /// A git invocation's subcommand and its arguments, past `-C dir` and `-c key=value`.

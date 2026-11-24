@@ -1,0 +1,3 @@
+# The test suites create their databases without owner proof (D-648): a database records this only at birth.
+[env]
+LOOM_OWNER_PROOF = "off"

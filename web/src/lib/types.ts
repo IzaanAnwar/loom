@@ -119,6 +119,10 @@ export interface WorkCard extends Work {
   stale?: boolean;
   /** The newest act by an agent or a person: sync and usage left out. */
   acted_at?: string;
+  /** Hours since its newest fact, when the truth check found it stale: the one staleness rule. */
+  stale_hours?: number;
+  /** CER-447: branches pushed for it that no PR carries yet. */
+  pushed?: { branch: string; repo: string | null; at: string; commits: number }[];
   /** In PR: its review rounds. */
   round?: number;
   /** In prod with no passing QA verification. */
@@ -358,6 +362,8 @@ export interface Teammate {
   gh_login: string | null;
   prs: Pr[];
   issues: GhIssue[];
+  /** CER-480: their open Jira issues. */
+  jira?: JiraExternal[];
 }
 
 export interface UpNextRow {
@@ -492,6 +498,29 @@ export interface Coord {
   facts: HostFacts;
   health: Verdict;
   guard: { min_free_memory_pct: number; max_swap_gb: number; min_disk_gb: number; max_load_1m: number; wait: string };
+  /** CER-480: teammates' open Jira issues on a repo or area of work under way here. */
+  external?: ExternalOverlap[];
+}
+
+/** CER-480: a Jira issue no loom board of ours owns, read back by `loom sync jira`. */
+export interface JiraExternal {
+  key: string;
+  url: string;
+  summary: string;
+  status: string;
+  category: string;
+  issue_type: string;
+  assignee: string | null;
+  person: string | null;
+  labels: string[];
+  repos: string[];
+  board: string | null;
+}
+
+export interface ExternalOverlap {
+  issue: JiraExternal;
+  items: string[];
+  shared: string[];
 }
 
 /** CER-311: a session loom can't reach, with the cause and the fix. */
@@ -521,7 +550,7 @@ export interface Reach {
 export interface Home {
   at: string;
   seq: number;
-  needs_me: { decisions: DecisionRow[]; waiting_on_review: number; reviews: Pr[]; conflicts?: Conflict[]; messages?: Message[]; count: number };
+  needs_me: { decisions: DecisionRow[]; waiting_on_review: number; reviews: Pr[]; conflicts?: Conflict[]; messages?: Message[]; system?: Message[]; count: number };
   live: { attention: AgentRow[]; sessions: SessionLane[]; teammates: Teammate[]; leases: Lease[] };
   up_next: { items: UpNextRow[]; free_slots: number; held_by: string | null };
   sync: SyncHealth;
@@ -531,6 +560,34 @@ export interface Home {
   machine: Machine;
   /** `loom serve --demo`: demo data, not the owner's board. */
   demo?: boolean;
+  /** CER-493: "8 of 9 active items have news in the last 3 days · 2 corrected today", from the last truth check. */
+  truth?: string;
+  /** When the truth check last ran. */
+  truth_at?: string;
+  /** What shipped since the owner's previous look at Home. */
+  shipped?: { work: WorkRef; at: string; unverified: boolean }[];
+  /** Each approved plan not done: status by rule, why, and its dates. */
+  plans?: PlanLine[];
+}
+
+/** CER-491: a plan's management report (GET reads it; POST records it as sent). */
+export interface PlanReport {
+  work_id: string;
+  status: string;
+  why: string;
+  likely: string | null;
+  latest: string | null;
+  markdown: string;
+  html: string;
+}
+
+export interface PlanLine {
+  work: WorkRef;
+  status: 'Green' | 'Amber' | 'Red' | string;
+  why: string;
+  likely: string | null;
+  latest: string | null;
+  hill: number | null;
 }
 
 export interface Decision {
@@ -799,6 +856,8 @@ export interface WorkView {
   thread?: ThreadEntry[];
   /** Its children's progress (`GET /api/work/:id`); null for an item with none. */
   progress?: Progress | null;
+  /** CER-493: commits, files, areas, overlaps, mistakes, room, Jira card and freshness. */
+  facts?: ItemFacts | null;
   /** The proof matrix, from facts. */
   matrix?: ProofMatrix;
   /** Where it stands: stage, paused, children shipped. */
@@ -2180,4 +2239,64 @@ export interface DocOpened {
 export interface DocsRecent {
   roots: string[];
   docs: DocOpened[];
+}
+
+/** CER-489: an approved plan, live (`GET /api/plans/{id}`). */
+export interface PlanFinding {
+  id: string;
+  check: string;
+  severity: 'block' | 'warn';
+  item: string | null;
+  text: string;
+  accepted: boolean;
+}
+export interface PlanForecast {
+  p50: number;
+  p85: number;
+  items: { key: string; p50: number; p85: number; critical: boolean }[];
+  phases: Record<string, [number, number]>;
+  critical_path: string[];
+  basis: string;
+}
+export interface LivePlan {
+  decision_id: string;
+  items: { key: string; title: string; kind: string; phase: string | null; accountable: string | null; child: string | null; stage: string | null }[];
+  phases: { key: string; title: string; exit: string; checkpoints: [string, boolean][] }[];
+  baseline: PlanForecast | null;
+  report: { assignments: { item: string; person: string; why: string }[]; forecast: PlanForecast; findings: PlanFinding[]; blocking: number };
+  slip: number | null;
+}
+
+/** CER-493: the rest of an item's page (`work show --full`). */
+export interface ItemFacts {
+  commits: { repo: string; sha: string; message: string; at: string | null; by: string | null }[];
+  files: string[];
+  areas: string[];
+  overlaps: Overlap[];
+  mistakes: { id: string; kind: string; outcome: string; at: string }[];
+  room: Message[];
+  jira: { key: string; url: string } | null;
+  last_fact_at: string | null;
+  stale_hours: number | null;
+  stage_set_by: { kind: string; at: string } | null;
+  ci: { pr: string; head: string; state: string; passed: number | null; total: number | null; failed: string[]; at: string }[];
+  deploys: { revision: string | null; reference: string | null; ok: boolean; at: string }[];
+  releases: { id: string; tags: Record<string, string>; at: string; checked: boolean }[];
+  rollback: string[];
+  no_qa_proof: boolean;
+  prereqs: { work: WorkRef; owner: string | null; stage: string }[];
+}
+
+/** CER-493: an epic's place on the hill (`GET /api/hills`). */
+export interface Hill {
+  work_id: string;
+  title: string;
+  x: number;
+  unknowns: number;
+  resolved: number;
+  children: number;
+  merged: number;
+  shipped: number;
+  since: string | null;
+  stuck: boolean;
 }

@@ -61,7 +61,7 @@
       <button class="btn ghost small more" onclick={() => (open = !open)}>{open ? 'Show less' : 'Show the whole note'}</button>
     {/if}
   {:else}
-    <p class="empty">No handoff yet. Agents keep one with <code>loom work handoff {id} --set -</code>.</p>
+    <p class="empty">No handoff yet: the agent working on it keeps one here.</p>
   {/if}
 </section>
 
@@ -120,9 +120,5 @@
     margin: 0;
     color: var(--text-3);
     font-size: var(--text-sm);
-  }
-  code {
-    font-family: var(--mono);
-    font-size: var(--text-xs);
   }
 </style>

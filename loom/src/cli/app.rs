@@ -82,7 +82,13 @@ impl Caller {
             (None, None, Some(_)) => ops::actor_for(r, "agent:main")?,
             (None, None, None) => r.actor(&cfg.me.id)?.unwrap_or_else(|| ops::self_actor(cfg)),
         };
-        if in_agent && actor.kind == ActorKind::Human {
+        // D-648: the owner types at a terminal. A process with none (an agent's shell, however far it forked away
+        // from its session) is not taken for the owner just because no agent marker survived.
+        let unattended = self.check_ancestors
+            && matches!(source, Source::Cli | Source::Import)
+            && crate::owner::mode() == crate::owner::Mode::Required
+            && !crate::owner::at_terminal();
+        if (in_agent || unattended) && actor.kind == ActorKind::Human {
             if let Some(a) = &self.actor_id {
                 return Err(Error::refused(format!("LOOM_ACTOR={a} names a human, but this runs in an agent session")));
             }
@@ -128,6 +134,8 @@ impl App {
         let mut app = App { db, cfg, clock: clock::from_env()?, caller, json };
         app.ensure_self()?;
         app.replay_if_pending()?;
+        let off = app.db.read(|r| r.meta(crate::owner::META_KEY))?.is_some_and(|v| v == "off");
+        crate::owner::set_mode(if off { crate::owner::Mode::Off } else { crate::owner::Mode::Required });
         app.read_as_caller();
         Ok(app)
     }

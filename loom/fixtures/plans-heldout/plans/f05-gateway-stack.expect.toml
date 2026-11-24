@@ -1,0 +1,11 @@
+case = "f05-gateway-stack"
+origin = "history"
+must_not_block = false
+must_not_flag = ["unassigned", "missing_proof", "dependency_cycle", "deadline_before_forecast", "parallel_file_overlap", "layer_split"]
+
+[[problem]]
+class = "review_bottleneck"
+items = ["transport", "codec", "session", "commands", "poll", "deploy"]
+min_severity = "warn"
+also_accept = ["overloaded_on_critical_path"]
+evidence = "Six items form one strict chain and every one has dana as reviewer. dana has 2 days a week, 5 open items, 9 reviews already waiting and a 16 h median review wait, so each link waits on her queue before the next can start. No second reviewer is named, although theo and mira both know the area."

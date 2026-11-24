@@ -1,5 +1,6 @@
-//! Every `gh` loom runs goes through `run`: no prompt, no terminal, a deadline after which it is killed, and a
-//! sign-in problem reported as one. A hung TCP read once held the whole sync loop for 33 minutes (CER-284).
+//! Every external CLI loom syncs through (`gh`, Jira's `acli`) runs through `run_with`: no prompt, no terminal, a
+//! deadline after which it is killed, and a sign-in problem reported as one. A hung TCP read once held the whole sync
+//! loop for 33 minutes (CER-284).
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -12,6 +13,37 @@ use crate::store::Reader;
 /// The runtime setting with the deadline of one `gh` call.
 pub const TIMEOUT_KEY: &str = "sync.gh_timeout";
 const POLL: Duration = Duration::from_millis(20);
+
+/// One external CLI: its program, the environment that keeps it from prompting, the stderr phrases that mean it is
+/// signed out, and how a person signs it back in.
+pub struct Tool {
+    pub program: &'static str,
+    pub env: &'static [(&'static str, &'static str)],
+    pub auth_hints: &'static [&'static str],
+    /// What refused the sign-in and how to fix it, for the failure text.
+    pub service: &'static str,
+    pub sign_in: &'static str,
+}
+
+pub const GH: Tool = Tool {
+    program: "gh",
+    env: &[
+        ("GH_PROMPT_DISABLED", "1"),
+        ("GH_NO_UPDATE_NOTIFIER", "1"),
+        ("GH_SPINNER_DISABLED", "1"),
+        ("NO_COLOR", "1"),
+    ],
+    auth_hints: &[
+        "gh auth login",
+        "http 401",
+        "bad credentials",
+        "requires authentication",
+        "not logged in",
+        "token is invalid",
+    ],
+    service: "GitHub",
+    sign_in: "Run `gh auth status`, then `gh auth login` if it says so",
+};
 
 #[derive(Debug, PartialEq)]
 pub enum Failure {
@@ -27,13 +59,16 @@ pub enum Failure {
 
 impl Failure {
     pub fn text(&self, what: &str) -> String {
+        self.text_for(&GH, what)
+    }
+
+    pub fn text_for(&self, tool: &Tool, what: &str) -> String {
+        let p = tool.program;
         match self {
-            Failure::Timeout(d) => format!("{what}: gh gave no answer within {}s and was stopped", d.as_secs()),
-            Failure::Auth(e) => format!(
-                "{what}: GitHub refused gh's sign-in ({e}). Run `gh auth status`, then `gh auth login` if it says so"
-            ),
+            Failure::Timeout(d) => format!("{what}: {p} gave no answer within {}s and was stopped", d.as_secs()),
+            Failure::Auth(e) => format!("{what}: {} refused {p}'s sign-in ({e}). {}", tool.service, tool.sign_in),
             Failure::Exit(e) => format!("{what} failed: {e}"),
-            Failure::Spawn(e) => format!("cannot run gh: {e}"),
+            Failure::Spawn(e) => format!("cannot run {p}: {e}"),
         }
     }
 }
@@ -53,12 +88,14 @@ pub fn timeout(r: &dyn Reader, cfg: &Config) -> Duration {
 /// JSON on stdout, so a failed exit with stdout is returned for the caller to read; only a sign-in problem, a
 /// timeout or an exit with nothing on stdout is a `Failure`.
 pub fn run(args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> Result<Output, Failure> {
-    let mut child = Command::new("gh")
+    run_with(&GH, args, stdin, deadline)
+}
+
+/// `run` for any `Tool`.
+pub fn run_with(tool: &Tool, args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> Result<Output, Failure> {
+    let mut child = Command::new(tool.program)
         .args(args)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GH_SPINNER_DISABLED", "1")
-        .env("NO_COLOR", "1")
+        .envs(tool.env.iter().copied())
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -94,7 +131,7 @@ pub fn run(args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> Result<Ou
     };
     let stdout = out.join().unwrap_or_default();
     let stderr = String::from_utf8_lossy(&err.join().unwrap_or_default()).trim().to_string();
-    if !status.success() && is_auth(&stderr) {
+    if !status.success() && is_auth(tool, &stderr) {
         return Err(Failure::Auth(first_line(&stderr)));
     }
     if !status.success() && stdout.is_empty() {
@@ -103,11 +140,9 @@ pub fn run(args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> Result<Ou
     Ok(Output { stdout, stderr, success: status.success() })
 }
 
-fn is_auth(stderr: &str) -> bool {
+fn is_auth(tool: &Tool, stderr: &str) -> bool {
     let e = stderr.to_ascii_lowercase();
-    ["gh auth login", "http 401", "bad credentials", "requires authentication", "not logged in", "token is invalid"]
-        .iter()
-        .any(|p| e.contains(p))
+    tool.auth_hints.iter().any(|p| e.contains(p))
 }
 
 fn first_line(s: &str) -> String {
@@ -130,9 +165,9 @@ mod tests {
 
     #[test]
     fn sign_in_problems_read_as_such() {
-        assert!(is_auth("To get started with GitHub CLI, please run:  gh auth login"));
-        assert!(is_auth("gh: Bad credentials (HTTP 401)"));
-        assert!(!is_auth("gh: HTTP 502"));
+        assert!(is_auth(&GH, "To get started with GitHub CLI, please run:  gh auth login"));
+        assert!(is_auth(&GH, "gh: Bad credentials (HTTP 401)"));
+        assert!(!is_auth(&GH, "gh: HTTP 502"));
         let t = Failure::Auth("HTTP 401".into()).text("gh api graphql");
         assert!(t.contains("`gh auth status`") && t.contains("`gh auth login`"), "{t}");
         assert!(Failure::Timeout(Duration::from_secs(60)).text("x").contains("within 60s"));

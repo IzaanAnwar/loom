@@ -743,12 +743,12 @@ fn the_roadmap_shows_an_agents_proposal_and_the_board_approves_and_creates_it() 
 
     let map = get("/api/roadmap");
     assert_eq!(map["epics"][0]["proposal"]["decision_id"], d.as_str());
-    assert_eq!(map["epics"][0]["proposal"]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(map["epics"][0]["proposal"]["items"].as_array().unwrap().len(), 3);
     assert!(map["changes"].as_array().unwrap().iter().any(|e| e["type"] == "decision.asked"), "{map}");
 
     let made = request(&s, "POST", &format!("/api/work/{id}/decompose"), &h, &format!(r#"{{"decision": "{d}"}}"#));
     assert_eq!(made.status, 200, "{}", made.body);
-    assert_eq!(get(&format!("/api/work/{id}"))["progress"]["children"], 2);
+    assert_eq!(get(&format!("/api/work/{id}"))["progress"]["children"], 3);
     let seq = get("/api/roadmap")["seq"].as_i64().unwrap();
     let seen = request(&s, "POST", "/api/roadmap/seen", &h, &format!(r#"{{"seq": {seq}}}"#));
     assert_eq!(
@@ -760,7 +760,7 @@ fn the_roadmap_shows_an_agents_proposal_and_the_board_approves_and_creates_it() 
 
     let text = loom(&dir, T0).arg("roadmap").output().unwrap();
     assert!(
-        String::from_utf8_lossy(&text.stdout).contains("0 of 2 shipped"),
+        String::from_utf8_lossy(&text.stdout).contains("0 of 3 shipped"),
         "{}",
         String::from_utf8_lossy(&text.stdout)
     );
@@ -1359,4 +1359,35 @@ fn a_guest_token_opens_only_the_guest_routes_and_speaks_as_the_guest() {
     );
     let listed = cli(&dir, T0, &["room", "guest", "list"]);
     assert_eq!(listed[0]["state"], "revoked");
+}
+
+/// CER-490: the board counts its page views locally, per top-level page and day, and `loom kpi v3` reports them
+/// beside the v3 targets, each with its source query.
+#[test]
+fn the_board_counts_page_views_and_kpi_v3_reads_them() {
+    let dir = temp_dir("views");
+    cli(&dir, T0, &["work", "new", "Alerts", "--repo", "acme-app", "--type", "feature"]);
+    let s = serve(dir.clone(), T0, &[]);
+    let cookie = format!("loom_token={}", s.token);
+    let origin = format!("http://127.0.0.1:{}", s.port);
+    let h = [("Cookie", cookie.as_str()), ("Origin", origin.as_str()), ("Content-Type", "application/json")];
+    for page in ["/work/CER-1", "/work/CER-2", "/room"] {
+        let r = request(&s, "POST", "/api/views", &h, &format!(r#"{{"page": "{page}"}}"#));
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    let bad = request(&s, "POST", "/api/views", &h, r#"{"page": "/x'; drop"}"#);
+    assert!(bad.body.contains("false"), "an odd page name isn't counted: {}", bad.body);
+    let unauth = request(&s, "POST", "/api/views", &[("Content-Type", "application/json")], r#"{"page": "/room"}"#);
+    assert_ne!(unauth.status, 200, "only the board counts");
+    let v = cli(&dir, T0, &["kpi", "v3", "--days", "7"]);
+    assert_eq!(v["page_views"], serde_json::json!([["work", 2], ["room", 1]]));
+    let ids: Vec<&str> = v["targets"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 7, "{ids:?}");
+    assert!(
+        v["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| !t["query"].as_str().unwrap().is_empty() || !t["note"].is_null())
+    );
 }

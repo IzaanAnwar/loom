@@ -1,0 +1,114 @@
+[plan]
+outcome = "Support staff can find a customer, see their orders and fix the common problems without an engineer"
+ask = "build a support console in admin: look up a customer, see their orders, retry or refund a failed order, resend emails, and keep a record of what support did"
+integration_owner = "dana"
+start = "2026-11-25"
+deadline = "2027-01-29"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "dana"
+kind = "human"
+areas = ["api", "billing", "web"]
+capacity_days_per_week = 2
+open_items = 2
+reviews_waiting = 1
+median_cycle_days = 1.5
+
+[[person]]
+name = "omar"
+kind = "human"
+areas = ["admin", "api"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 3.0
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["web", "api", "billing", "notify"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[person]]
+name = "agent-b"
+kind = "agent"
+areas = ["web", "api", "billing", "notify"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "Support can work a case"
+exit = "In QA a support login finds a seeded customer, retries their failed order and the order completes"
+evidence = "qa_journey"
+
+[[item]]
+key = "lookup"
+title = "Find a customer and see everything about their account"
+repos = ["acme-api", "acme-billing", "acme-app", "acme-notify"]
+type = "feature"
+plan_kind = "slice"
+accountable = "omar"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+areas = ["admin", "api", "billing", "notify"]
+body = "Search by email, domain or order number. Account page with profile, team members, saved cards, invoices, open orders, domains with their status, certificates, email history, login history and flags. Includes the support role and its permissions, the new admin routes, the billing read endpoints, the email history query and the admin layout and navigation."
+paths = ["acme-api:internal/support/*", "acme-api:internal/http/admin_routes.go", "acme-api:internal/auth/roles.go", "acme-billing:src/main/java/billing/support/**", "acme-notify:internal/history/*", "acme-app:web/src/app/admin/support/layout.tsx", "acme-app:web/src/app/admin/support/customers/**"]
+proofs = ["In QA a support login finds a seeded customer by email and sees their orders, invoices and emails"]
+estimate = { low = 8, likely = 12, high = 20 }
+
+[[item]]
+key = "orders"
+title = "Orders view with retry and refund"
+repos = ["acme-api", "acme-billing", "acme-app", "acme-notify"]
+type = "feature"
+plan_kind = "slice"
+accountable = "omar"
+executor = "agent-b"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+areas = ["admin", "api", "billing", "notify"]
+body = "Order list and order page for support. Retry a failed registration, refund in full or in part, cancel a pending order, add a note, and send the customer the matching email. Needs the refund rules in billing, the retry path in the api, the new emails and the screens."
+paths = ["acme-api:internal/support/*", "acme-api:internal/http/admin_routes.go", "acme-api:internal/orders/retry.go", "acme-billing:src/main/java/billing/refund/**", "acme-notify:templates/support/*", "acme-app:web/src/app/admin/support/layout.tsx", "acme-app:web/src/app/admin/support/orders/**"]
+proofs = ["In QA support retries a seeded failed order and it completes", "A partial refund shows on the customer's invoice"]
+estimate = { low = 10, likely = 15, high = 25 }
+
+[[item]]
+key = "emails"
+title = "Resend a customer email"
+repos = ["acme-notify", "acme-app"]
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-a"
+second = "omar"
+reviewer = "omar"
+phase = "p1"
+blocked_by = ["lookup"]
+areas = ["notify", "admin"]
+paths = ["acme-notify:internal/resend/*", "acme-app:web/src/app/admin/support/emails/*"]
+proofs = ["Resending a receipt from the console delivers it to the QA inbox"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "trail"
+title = "Every support action is recorded"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-b"
+second = "omar"
+reviewer = "omar"
+phase = "p1"
+blocked_by = ["lookup", "orders", "emails"]
+areas = ["admin", "api"]
+paths = ["acme-api:internal/support/trail.go"]
+proofs = ["Each retry, refund and resend writes one record with who, what and when"]
+estimate = { low = 1, likely = 2, high = 3 }

@@ -29,6 +29,10 @@ pub enum WorkCmd {
         /// The whole thread as JSON Lines, oldest first.
         #[arg(long)]
         thread: bool,
+        /// CER-493: everything the item's page shows: also its commits across repos and who made them, files and
+        /// areas, overlaps, mistakes, room thread, Jira card and freshness (`{detail, facts}` with --json).
+        #[arg(long, conflicts_with_all = ["brief", "thread"])]
+        full: bool,
     },
     List(ListArgs),
     Edit(EditArgs),
@@ -107,6 +111,12 @@ pub enum WorkCmd {
         #[arg(long)]
         rank: Option<f64>,
     },
+    /// CER-480: what goes to Jira. Items with children go on their own; `mark` sends a single item, `link` makes
+    /// an item an issue someone already made (owner only).
+    Jira {
+        #[command(subcommand)]
+        cmd: JiraCmd,
+    },
     /// The item's handoff note: where it stands, the next step, gotchas, branch and worktree, how to resume.
     /// Prints it without --set or --append.
     Handoff {
@@ -136,8 +146,13 @@ pub enum WorkCmd {
         #[arg(long, conflicts_with_all = ["propose", "apply"])]
         suggest: bool,
         /// Ask the owner to approve this plan (an approval decision on the item, replacing an earlier proposal).
+        /// Refused while the plan has blocking findings (`--check`).
         #[arg(long, conflicts_with = "apply")]
         propose: bool,
+        /// CER-489: the plan's report without proposing it: owners proposed for unassigned items, the P50/P85
+        /// forecast and critical path, and the findings (BLOCK ones keep --propose from the owner).
+        #[arg(long, conflicts_with_all = ["propose", "apply", "suggest"])]
+        check: bool,
         #[arg(long, requires = "approved_by")]
         apply: bool,
         /// The answered decision that approved the plan (D-n).
@@ -275,6 +290,49 @@ pub struct CommentEditArgs {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Subcommand)]
+pub enum JiraCmd {
+    /// Send this item to Jira although it has no children (never a bug), under an epic with --parent.
+    Mark {
+        id: String,
+        #[arg(long)]
+        parent: Option<String>,
+    },
+    /// No card for this item, a parent included; a card already made keeps its link.
+    Unmark { id: String },
+    /// This item is the existing issue KEY: loom writes its status, labels and loom block, not its summary or
+    /// assignee. Owner only.
+    Link { id: String, key: String },
+    /// loom stops writing to the item's issue; the issue stays in Jira. Owner only.
+    Unlink { id: String },
+}
+
+fn jira(app: &mut App, cmd: JiraCmd) -> Result<Out> {
+    use crate::jira::map;
+    match cmd {
+        JiraCmd::Mark { id, parent } => {
+            app.write(Source::Cli, |tx, ctx| map::mark(tx, ctx, &id, parent.as_deref()))?;
+            Out::new(&serde_json::json!({"work_id": id, "marked": true}), format!("{id} goes to Jira on the next sync"))
+        }
+        JiraCmd::Unmark { id } => {
+            app.write(Source::Cli, |tx, ctx| map::unmark(tx, ctx, &id))?;
+            Out::new(&serde_json::json!({"work_id": id, "marked": false}), format!("{id} gets no new Jira card"))
+        }
+        JiraCmd::Link { id, key } => {
+            let l = app.write(Source::Cli, |tx, ctx| map::link(tx, ctx, &id, &key))?;
+            Out::new(&l, format!("{id} is {} in Jira; the next sync writes its status and loom block", l.key))
+        }
+        JiraCmd::Unlink { id } => {
+            let key = app.write(Source::Cli, |tx, ctx| map::unlink(tx, ctx, &id))?;
+            let text = match &key {
+                Some(k) => format!("{id} no longer writes to {k}"),
+                None => format!("{id} had no Jira issue"),
+            };
+            Out::new(&serde_json::json!({"work_id": id, "key": key}), text)
+        }
+    }
+}
+
 pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
     match cmd {
         WorkCmd::New(a) => {
@@ -338,13 +396,20 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             }
             Ok(Out::raw(lines.join("\n")))
         }
-        WorkCmd::Show { id, .. } => {
-            let d = app.read(|r, ctx| {
+        WorkCmd::Show { id, full, .. } => {
+            let (d, facts) = app.read(|r, ctx| {
                 let mut d = work::show(r, &id)?;
                 crate::domain::ops::proof::fill(r, ctx.cfg, ctx.now, &mut d)?;
-                Ok(d)
+                let facts = if full { Some(crate::domain::ops::item_facts::for_work(r, ctx, &id)?) } else { None };
+                Ok((d, facts))
             })?;
-            Out::new(&d, show_text(&d))
+            match facts {
+                Some(f) => {
+                    let text = format!("{}\n{}", show_text(&d), facts_text(&f));
+                    Out::new(&serde_json::json!({"detail": d, "facts": f}), text)
+                }
+                None => Out::new(&d, show_text(&d)),
+            }
         }
         WorkCmd::List(a) => {
             let states = if !a.states.is_empty() {
@@ -403,6 +468,7 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
         WorkCmd::Plan { id, horizon, rank } => {
             one(app, |tx, ctx| crate::domain::ops::plan::plan(tx, ctx, &id, horizon, rank))
         }
+        WorkCmd::Jira { cmd } => jira(app, cmd),
         WorkCmd::Handoff { id, set, append, message, history } => handoff(app, &id, set, append, message, history),
         WorkCmd::Link { id, pr } => {
             let pr = app.cfg.gh.pr_url(&pr)?;
@@ -426,7 +492,7 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             let gone = app.write(Source::Cli, |tx, ctx| crate::domain::ops::issue::unlink(tx, ctx, &id, &issue))?;
             Out::new(&serde_json::json!({ "unlinked": gone }), if gone { "unlinked" } else { "not linked" })
         }
-        WorkCmd::Decompose { id, plan, propose, apply, approved_by, suggest } => {
+        WorkCmd::Decompose { id, plan, propose, apply, approved_by, suggest, check } => {
             let plan: Option<PlanFile> = plan
                 .map(|p| {
                     toml::from_str(&read_text(&p)?).map_err(|e| Error::usage(format!("bad plan {}: {e}", p.display())))
@@ -434,6 +500,14 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                 .transpose()?;
             if suggest {
                 return super::lanes::suggest(app, &id, plan.as_ref());
+            }
+            if check {
+                let plan = plan.ok_or_else(|| Error::usage("--check needs --plan plan.toml"))?;
+                let (_, report) = app.read(|r, ctx| crate::domain::ops::proposal::planned(r, ctx, &id, &plan))?;
+                let text = crate::domain::ops::proposal::report_text(&report);
+                let mut out = Out::new(&report, text)?;
+                out.exit = if report.blocking > 0 { 3 } else { 0 };
+                return Ok(out);
             }
             if propose {
                 let plan = plan.ok_or_else(|| Error::usage("--propose needs --plan plan.toml"))?;
@@ -676,4 +750,56 @@ fn possible_duplicates(app: &App, w: &crate::domain::model::Work) -> Option<Vec<
         return None;
     }
     related::duplicates(&db, &v, &w.id, None).ok()
+}
+
+/// `work show --full`'s extra sections, each a one-line summary then its rows.
+fn facts_text(f: &crate::domain::ops::item_facts::ItemFacts) -> String {
+    let mut out = Vec::new();
+    match (f.last_fact_at, f.stale_hours) {
+        (_, Some(h)) => out.push(format!("Freshness: stale, no fact for {h}h")),
+        (Some(t), None) => out.push(format!("Freshness: last fact {t}")),
+        (None, None) => out.push("Freshness: no fact yet".into()),
+    }
+    if let Some(s) = &f.stage_set_by {
+        out.push(format!("Stage set by: {} at {}", s.kind, s.at));
+    }
+    if f.no_qa_proof {
+        out.push("QA proof: none (shipped through its release's prod checks)".into());
+    }
+    out.push(format!("Waits on ({}):", f.prereqs.len()));
+    out.extend(f.prereqs.iter().map(|p| {
+        format!("  {} {} ({}, {})", p.work.id, p.work.title, p.owner.as_deref().unwrap_or("no owner"), p.stage.words())
+    }));
+    out.push(format!("CI ({} runs):", f.ci.len()));
+    out.extend(f.ci.iter().take(10).map(|c| {
+        let failed = if c.failed.is_empty() { String::new() } else { format!(", failed: {}", c.failed.join(", ")) };
+        format!("  {} {} {}{failed}", &c.head[..c.head.len().min(8)], c.state, c.at)
+    }));
+    out.push(format!("QA deploys ({}):", f.deploys.len()));
+    out.extend(f.deploys.iter().map(|d| format!("  {} {}", d.revision.as_deref().unwrap_or("?"), if d.ok { "ok" } else { "failed" })));
+    out.push(format!("Releases ({}):", f.releases.len()));
+    out.extend(f.releases.iter().map(|x| format!("  {} {} {}", x.id, x.tags, if x.checked { "prod checks passed" } else { "prod checks not recorded" })));
+    if !f.rollback.is_empty() {
+        out.push(format!("Rollback: {}", f.rollback.join(" → ")));
+    }
+    out.push(format!("Commits ({}):", f.commits.len()));
+    out.extend(f.commits.iter().map(|c| {
+        format!("  {} {} {} ({})", c.repo, &c.sha[..c.sha.len().min(8)], c.message, c.by.as_deref().unwrap_or("?"))
+    }));
+    out.push(format!("Files ({}): {}", f.files.len(), f.files.iter().take(20).cloned().collect::<Vec<_>>().join(", ")));
+    out.push(format!("Areas: {}", f.areas.join(", ")));
+    out.push(format!("Overlaps ({}):", f.overlaps.len()));
+    out.extend(
+        f.overlaps.iter().map(|o| format!("  {}: {} × {}: {}", o.repo, o.a.branch, o.b.branch, o.files.join(", "))),
+    );
+    out.push(format!(
+        "Mistakes ({}): {}",
+        f.mistakes.len(),
+        f.mistakes.iter().map(|m| m.id.clone()).collect::<Vec<_>>().join(", ")
+    ));
+    out.push(format!("Room thread ({} messages)", f.room.len()));
+    if let Some(j) = &f.jira {
+        out.push(format!("Jira: {} {}", j.key, j.url));
+    }
+    out.join("\n")
 }

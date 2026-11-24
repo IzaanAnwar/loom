@@ -208,6 +208,70 @@ fn in_prod_without_qa_verification_stays_in_review_and_says_so() {
     assert!(card(&mut env, &w).unverified);
 }
 
+/// D-642 (CER-493): an item whose release reached prod and passed its prod checks is done, even with no QA proof;
+/// the card still says it has none.
+#[test]
+fn a_release_that_passed_its_prod_checks_closes_its_items_with_a_no_qa_proof_mark() {
+    let mut env = Env::new("stages-prod-checked");
+    let w = env.work("Shipped blind");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    release(&mut env, &[&w]);
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::InReview), "prod checks not passed yet");
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-1").data(json!({"body_md": "ok"}))
+    });
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done), "its release passed its prod checks");
+    assert!(card(&mut env, &w).unverified, "it still says it has no QA proof");
+}
+
+/// CER-494 (Hoshi): prod-only infra PRs that shipped in two releases, both of which passed their prod checks, with
+/// the dev proof on a sibling PR that never ships, reach Done under D-642 with no qa_verified evidence; an agent that
+/// tries to move such an item to Done is pointed at that path.
+#[test]
+fn prod_only_prs_in_verified_releases_reach_done_without_qa_evidence() {
+    let mut env = Env::new("stages-prod-only");
+    let w = env.work("DNS records served from the prod cluster");
+    pr(&mut env, APP, 109, &[&w], PrState::Merged, "dev cluster records (dnsdev tag)");
+    pr(&mut env, APP, 110, &[&w], PrState::Merged, "prod tfvars");
+    pr(&mut env, APP, 111, &[&w], PrState::Merged, "prod records");
+    for rel in ["REL-46", "REL-47"] {
+        env.emit(&human(), Source::Cli, |ctx| {
+            ctx.event(ty::RELEASE_RECORDED).subject(rel).data(json!({"tags": {"dns-infra": rel}, "work_ids": [&w]}))
+        });
+    }
+    env.start_session("s1");
+    let moved = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+        let req = MoveRequest { to: WorkState::Done, reason: None, accept: false };
+        ops::work::move_with(tx, ctx, &w, &req)
+    });
+    let why = moved.err().map(|e| e.message).unwrap_or_default();
+    assert!(why.contains("release verify") && why.contains("prod checks"), "the refusal names the D-642 path: {why}");
+    for rel in ["REL-46", "REL-47"] {
+        env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject(rel).data(json!({"body_md": "ok"})));
+    }
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
+    assert!(card(&mut env, &w).unverified, "it says it has no QA proof");
+}
+
+/// Review S5: the items of a release merged into another reach Done when the one it went into passes its checks.
+#[test]
+fn a_merged_releases_items_follow_the_release_it_went_into() {
+    let mut env = Env::new("stages-rel-merged");
+    let w = env.work("Shipped twice");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-2").data(json!({"tags": {"app": "v2"}, "work_ids": [&w]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-3").data(json!({"tags": {"app": "v2"}, "work_ids": []}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_MERGED).subject("REL-2").data(json!({"into": "REL-3", "work_ids": [&w]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-3").data(json!({"body_md": "ok"})));
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
+}
+
 #[test]
 fn a_repo_without_qa_is_done_once_merged_and_installed() {
     let mut env = Env::new("stages-install");
@@ -657,4 +721,213 @@ fn an_interrupted_run_on_a_shipped_item_raises_no_alarm() {
     pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
     release(&mut env, &[&w]);
     assert!(!listed(&mut env), "its item is in prod");
+}
+
+/// CER-493: the truth check sets an item whose stored stage fell behind its facts (a missed edge) to the facts,
+/// leaves an owner's overriding move alone, releases claims of ended sessions and marks a quiet item stale.
+#[test]
+fn the_truth_check_keeps_the_board_true_by_itself() {
+    let mut env = Env::new("stages-truth");
+    let w = env.work("Merged but shown planned");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    let behind = env.state(&w);
+    assert_eq!(behind.stage, Stage::Merged);
+    env.db
+        .write(|tx| {
+            let mut x = tx.work(&w)?.unwrap();
+            x.stage = Stage::Planned;
+            x.state = WorkState::Todo;
+            tx.update_work(&x)
+        })
+        .unwrap();
+    env.start_session("s9");
+    env.as_(&session("s9"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Auto, None));
+    env.as_(&session("s9"), |tx, ctx| ops::session::end(tx, ctx, "s9", "exit", None));
+    let dry = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, false));
+    assert_eq!(dry.fixed, vec![w.clone()], "the audit only measures");
+    assert_eq!(env.state(&w).stage, Stage::Planned);
+    let t = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert_eq!(t.fixed, vec![w.clone()]);
+    assert_eq!((env.state(&w).stage, env.state(&w).state), (Stage::Merged, WorkState::InReview));
+    assert_eq!(t.claims_released, 1, "the ended session's claim goes");
+    let again = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(again.fixed.is_empty() && again.claims_released == 0, "a second pass finds nothing");
+
+    env.advance(5 * 24 * 60);
+    let later = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(later.stale.contains_key(&w), "merged with no fact for 5 days: {:?}", later.stale);
+    assert!(later.line().unwrap().contains("active items have news in the last 3 days"), "{:?}", later.line());
+}
+
+/// CER-493: an epic's hill is the mean of its children's positions by stage (an open decision holds a child at 40),
+/// so a nearly finished epic sits far downhill; a begun dot that doesn't move for `hill.stuck_after` is stuck, and
+/// an epic that hasn't started never is (review B2, S2).
+#[test]
+fn an_epics_hill_comes_from_facts_and_a_still_dot_is_stuck() {
+    let mut env = Env::new("stages-hill");
+    let epic = env.work("Epic");
+    let child = |env: &mut Env, t: &str| {
+        env.work_with(loom::domain::input::WorkCreate {
+            title: t.into(),
+            parent_id: Some(epic.clone()),
+            ..Default::default()
+        })
+    };
+    let a = child(&mut env, "A");
+    let b = child(&mut env, "B");
+    let hill = |env: &mut Env, id: &str| {
+        let (now, cfg) = (env.now(), env.cfg.clone());
+        env.db
+            .read(|r| {
+                let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+                ops::hill::all(r, &ctx)
+            })
+            .unwrap()
+            .into_iter()
+            .find(|h| h.work_id == id)
+            .unwrap()
+    };
+    assert_eq!(hill(&mut env, &epic).x, 0.0, "nothing started");
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    env.advance(4 * 24 * 60);
+    assert!(!hill(&mut env, &epic).stuck, "an epic that hasn't started is never stuck");
+    pr(&mut env, APP, 1, &[&a], PrState::Open, "A");
+    assert_eq!(hill(&mut env, &epic).x, 25.0, "A in a PR (50), B planned (0)");
+    pr(&mut env, APP, 2, &[&b], PrState::Merged, "B");
+    let h = hill(&mut env, &epic);
+    assert_eq!((h.x, h.merged), (62.5, 1), "A at the top, B merged");
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    env.advance(4 * 24 * 60);
+    assert!(hill(&mut env, &epic).stuck, "no move in 4 days");
+    pr(&mut env, APP, 1, &[&a], PrState::Merged, "A");
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    let moved = hill(&mut env, &epic);
+    assert!(moved.x > 62.5 && !moved.stuck, "{moved:?}");
+
+    let big = env.work("Big epic");
+    for n in 0..26 {
+        let w = env.work_with(loom::domain::input::WorkCreate {
+            title: format!("part {n}"),
+            parent_id: Some(big.clone()),
+            ..Default::default()
+        });
+        if n < 25 {
+            pr(&mut env, APP, 100 + n, &[&w], PrState::Merged, "x");
+            env.emit(&human(), Source::Cli, |ctx| {
+                ctx.event(ty::RELEASE_RECORDED).subject(format!("REL-{}", 10 + n)).data(json!({"tags": {"app": "v"}, "work_ids": [&w]}))
+            });
+        }
+    }
+    assert!(hill(&mut env, &big).x > 90.0, "25 of 26 shipped lands far downhill: {:?}", hill(&mut env, &big));
+}
+
+/// CER-493: an item's page carries its commits across repos with who made them, its files, mistakes and freshness.
+#[test]
+fn an_items_full_page_carries_its_commits_files_and_mistakes() {
+    let mut env = Env::new("stages-item-facts");
+    let w = env.work("Alerts");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    let url = url(APP, 1);
+    env.emit(&human(), Source::Sync, |ctx| {
+        ctx.event(ty::COMMIT_SEEN).subject(format!("{APP}@abc1234")).data(json!({"repo": APP, "sha": "abc1234567",
+            "pr": url, "message": "alerts: send once", "person": "ana"}))
+    });
+    env.as_(&human(), |tx, ctx| {
+        let a = ops::mistake::Annotation {
+            note: Some("sent twice".into()),
+            detected_by: Some(DetectedBy::Owner),
+            ..Default::default()
+        };
+        ops::mistake::add(tx, ctx, MistakeKind::CodeDefect, None, Some(APP.into()), Some(w.clone()), &a)
+    });
+    let (now, cfg) = (env.now(), env.cfg.clone());
+    let f = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::item_facts::for_work(r, &ctx, &w)
+        })
+        .unwrap();
+    assert_eq!(f.commits.len(), 1);
+    assert_eq!((f.commits[0].message.as_str(), f.commits[0].by.as_deref()), ("alerts: send once", Some("ana")));
+    assert_eq!(f.mistakes.len(), 1);
+    assert!(f.last_fact_at.is_some());
+}
+
+/// REVIEW repro: a stale item stays marked stale on the next sweep (its own nudge must not count as a fact).
+#[test]
+fn review_stale_mark_survives_the_next_sweep() {
+    let mut env = Env::new("review-stale-flap");
+    let w = env.work("Quiet item");
+    env.start_session("s9");
+    let r = env.builder("s9", &w).unwrap();
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    env.as_(&session("s9"), |tx, ctx| ops::run::stop(tx, ctx, &r.id, RunOutcome::Completed, None));
+    env.advance(5 * 24 * 60);
+    env.as_(&human(), |tx, ctx| { let now = ctx.now; tx.touch_session("s9", now) });
+    let first = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(first.stale.contains_key(&w), "first sweep marks it stale: {:?}", first.stale);
+    env.advance(10);
+    env.as_(&human(), |tx, ctx| { let now = ctx.now; tx.touch_session("s9", now) });
+    let second = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(second.stale.contains_key(&w), "10 minutes later nothing happened, still stale: {:?}", second.stale);
+}
+
+/// Review S4: the sweep keeps the claims of a session paused on a usage limit (it comes back), and releases those of
+/// a session that truly ended.
+#[test]
+fn a_paused_sessions_claims_survive_the_sweep() {
+    let mut env = Env::new("stages-claims-paused");
+    let w = env.work("Long build");
+    env.start_session("s1");
+    env.start_session("s2");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Branch, "acme-12-x", ClaimHow::Auto, None));
+    env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Auto, None));
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "usage limit", None));
+    env.as_(&session("s2"), |tx, ctx| ops::session::end(tx, ctx, "s2", "exit", None));
+    env.advance(2 * 24 * 60);
+    let t = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert_eq!(t.claims_released, 1, "only the ended session's");
+    let claims = env.db.read(|r| r.claims(None)).unwrap();
+    assert!(claims.iter().any(|c| c.target == "acme-12-x"), "the paused session keeps its branch: {claims:?}");
+    assert!(!claims.iter().any(|c| c.target == w), "{claims:?}");
+}
+
+/// Review S7: the item page names the session that made a commit the sync also saw (not just the login), the fact
+/// that set its stage, its CI per head, the releases that carried it with their prod checks, and "no QA proof".
+#[test]
+fn an_items_page_says_who_committed_what_set_its_stage_and_how_it_shipped() {
+    let mut env = Env::new("stages-item-page");
+    let w = env.work("Alerts");
+    env.start_session("s1");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    let url = url(APP, 1);
+    env.emit(&human(), Source::Sync, |ctx| {
+        ctx.event(ty::COMMIT_SEEN).subject(format!("{APP}@abc1234")).data(json!({"repo": APP, "sha": "abc1234567",
+            "message": "alerts", "login": "acme-bot", "pr": url}))
+    });
+    env.emit(&session("s1"), Source::Hook, |ctx| {
+        ctx.event(ty::GIT_COMMIT).work(Some(&w)).subject("abc1234").data(json!({"repo": APP, "sha": "abc1234"}))
+    });
+    env.emit(&human(), Source::Sync, |ctx| {
+        ctx.event(ty::PR_CI).work(Some(&w)).subject(url.as_str()).data(json!({"head_sha": "aaaa1111", "state": "failure",
+            "total": 3, "passed": 2, "failed": ["e2e"]}))
+    });
+    release(&mut env, &[&w]);
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-1").data(json!({"body_md": "ok"})));
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let f = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::item_facts::for_work(r, &ctx, &w)
+        })
+        .unwrap();
+    assert_eq!(f.commits.len(), 1, "one commit, not two: {:?}", f.commits);
+    assert_eq!(f.commits[0].by.as_deref(), Some("Umi (as acme-bot)"));
+    assert!(f.stage_set_by.is_some(), "{f:?}");
+    assert_eq!(f.ci.first().map(|c| c.failed.clone()), Some(vec!["e2e".to_string()]));
+    assert!(f.releases.iter().any(|x| x.id == "REL-1" && x.checked));
+    assert!(f.no_qa_proof);
 }

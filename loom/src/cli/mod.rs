@@ -149,6 +149,55 @@ pub enum Command {
     Reserve(core::coord::ReserveCmd),
     /// Free memory, swap, disk and load against the heavy-run limits, and the long-lived processes.
     Health(core::coord::HealthArgs),
+    /// The management report of an approved plan (CER-491): `loom report plan CER-n [--out F.md] [--pdf F.pdf]`.
+    Report {
+        #[arg(value_parser = ["plan"])]
+        what: String,
+        id: String,
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Also print it to PDF with a headless Chrome or Chromium.
+        #[arg(long)]
+        pdf: Option<std::path::PathBuf>,
+        /// Record it as sent: the next report says what moved since this one.
+        #[arg(long)]
+        record: bool,
+    },
+    /// loom improves itself (CER-492): `loom improve review [--apply --repo KEY]` proposes changes from its own data,
+    /// each with its evidence and metric, and measures the ones that shipped.
+    Improve {
+        #[arg(value_parser = ["review"])]
+        what: String,
+        /// Create an item for each new proposal (and a revert for a change that made its metric worse).
+        #[arg(long, requires = "repo")]
+        apply: bool,
+        /// The repo the items belong to (loom's own).
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Debug: what the truth check would fix now (`loom audit board`); `loom serve` runs it by itself.
+    Audit {
+        #[arg(value_parser = ["board"])]
+        what: String,
+    },
+    /// Bring back every stopped run that can resume: `loom resume --all [--dry-run]` (as `run resume --all`).
+    Resume {
+        #[arg(long, required = true)]
+        all: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Plans (CER-489): `loom plan show CER-n` (an approved plan, live), `loom plan eval` (the planner's score).
+    #[command(subcommand)]
+    Plan(core::planning::PlanCmd),
+    /// The secrets vault: the owner puts and grants, a granted session runs one command with a secret.
+    #[command(subcommand)]
+    Secret(core::vault::SecretCmd),
+    /// Keep a file or report in loom and send it to a member or an item: `loom share report.md --to Hoshi`.
+    Share(core::vault::ShareArgs),
+    /// loom's database, read-only: `loom db query "select ..."`, `loom db backup <file>`.
+    #[command(subcommand)]
+    Db(core::db::DbCmd),
     /// Free disk from what is safe to remove: merged worktrees, orphaned build folders, idle caches (`--apply`).
     Clean(core::clean::CleanArgs),
     /// What sessions share now: file overlaps, topics, reservations, processes and the builder queue.
@@ -258,6 +307,52 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Claim(c) => core::coord::claim(app, c),
         C::Reserve(c) => core::coord::reserve(app, c),
         C::Health(a) => core::coord::health(app, a),
+        C::Db(c) => core::db::run(app, c),
+        C::Secret(c) => core::vault::run(app, c),
+        C::Plan(c) => core::planning::run(app, c),
+        C::Resume { dry_run, .. } => core::run::resume_all(app, dry_run),
+        C::Report { id, out, pdf, record, .. } => core::planning::report(app, &id, out, pdf, record),
+        C::Improve { apply, repo, .. } => {
+            use crate::domain::ops::improve;
+            let (proposals, made, measured) = app.write(crate::domain::model::Source::Cli, |tx, ctx| {
+                let p = improve::review(&*tx, ctx)?;
+                let made = match (&repo, apply) {
+                    (Some(r), true) => improve::apply(tx, ctx, r, &p)?,
+                    _ => Vec::new(),
+                };
+                let m = improve::measure(tx, ctx, apply, repo.as_deref().filter(|_| apply))?;
+                Ok((p, made, m))
+            })?;
+            let mut lines: Vec<String> =
+                proposals.iter().map(|p| format!("{} ({}): {}", p.title, p.evidence, p.metric)).collect();
+            if lines.is_empty() {
+                lines.push("Nothing to propose: no repeating class, guard without a path or lost messages.".into());
+            }
+            lines.extend(made.iter().map(|w| format!("proposed as {w}")));
+            lines.extend(
+                measured
+                    .iter()
+                    .map(|m| format!("{}: {} {} → {} ({})", m.work_id, m.metric, m.before, m.after, m.verdict)),
+            );
+            Out::new(
+                &serde_json::json!({"proposals": proposals, "created": made, "measured": measured}),
+                lines.join("\n"),
+            )
+        }
+        C::Audit { .. } => {
+            let t = app
+                .write(crate::domain::model::Source::Cli, |tx, ctx| crate::domain::ops::truth::sweep(tx, ctx, false))?;
+            let mut lines = vec![t.line().unwrap_or_default()];
+            lines.push(format!(
+                "would set to their facts: {}",
+                if t.fixed.is_empty() { "none".into() } else { t.fixed.join(", ") }
+            ));
+            let stale: Vec<String> = t.stale.iter().map(|(k, h)| format!("{k} ({h}h)")).collect();
+            lines.push(format!("stale: {}", if stale.is_empty() { "none".into() } else { stale.join(", ") }));
+            lines.push(format!("claims of ended or silent sessions: {}", t.claims_released));
+            Out::new(&t, lines.join("\n"))
+        }
+        C::Share(a) => core::vault::share(app, a),
         C::Coord(a) => core::coord::coord(app, a),
         C::Clean(a) => core::clean::run_cmd(app, a),
         C::Lock(c) => core::lock::run(app, c),

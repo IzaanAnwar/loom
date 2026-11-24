@@ -8,6 +8,11 @@ use crate::kpi::{self, KpiBy, KpiReport};
 
 #[derive(Debug, Args)]
 pub struct KpiArgs {
+    /// `v3`: the v3 targets re-measured over --days, each with its source query (CER-490).
+    #[arg(value_parser = ["v3"])]
+    pub what: Option<String>,
+    #[arg(long, default_value_t = 7)]
+    pub days: u32,
     #[arg(long, default_value = "30d")]
     pub window: String,
     /// repo, area, agent_type or week. Never a person.
@@ -20,6 +25,25 @@ fn parse_by(s: &str) -> std::result::Result<KpiBy, String> {
 }
 
 pub fn run(app: &mut App, args: KpiArgs) -> Result<Out> {
+    if args.what.as_deref() == Some("v3") {
+        let (owner, now) = (app.cfg.me.id.clone(), app.clock.now());
+        let v = kpi::v3::measure(app.db.path(), &owner, now, args.days)?;
+        let mut lines = vec![format!("v3 targets over the last {} days (since {})", v.days, v.since)];
+        for t in &v.targets {
+            let value = match (t.value, &t.note) {
+                (Some(x), _) => format!("{x:.2} {}", t.unit),
+                (None, Some(n)) => n.clone(),
+                (None, None) => "-".into(),
+            };
+            lines.push(format!("  {:<44} {value} (goal {})", t.target, t.goal));
+        }
+        let views: Vec<String> = v.page_views.iter().map(|(p, n)| format!("{p} {n}")).collect();
+        lines.push(format!(
+            "  board page views: {}",
+            if views.is_empty() { "none recorded".into() } else { views.join(", ") }
+        ));
+        return Out::new(&v, lines.join("\n"));
+    }
     let report = app.read(|r, ctx| kpi::report(r, ctx.cfg, ctx.now, &args.window, args.by))?;
     Out::new(&report, text(&report))
 }

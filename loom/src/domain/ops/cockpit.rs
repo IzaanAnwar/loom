@@ -725,7 +725,7 @@ pub fn now(r: &dyn Reader, ctx: &Ctx) -> Result<Now> {
             verify: brief.verify.clone(),
         });
     }
-    let sync_stalled = crate::gh::pipeline::stale_warning(r, ctx.cfg, ctx.now)?;
+    let sync_stalled = crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?;
     let reach = super::reach::reach(r, ctx)?;
     Ok(Now { away: owner_away(r, ctx)?, presence: presence(r)?, cards, needs, sync_stalled, reach })
 }

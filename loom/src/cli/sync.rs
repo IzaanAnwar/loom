@@ -20,10 +20,35 @@ pub enum SyncCmd {
         #[arg(long)]
         pr: Option<String>,
     },
+    /// CER-480: the team's high-level work to Jira (`[jira]`) through `acli`, and the project's other issues back
+    /// as read-only external work. Writes only from the owner's sync and `loom serve`; --dry-run prints the plan.
+    Jira {
+        /// Read Jira and print what a sync would write; write nothing to Jira or loom.
+        #[arg(long)]
+        dry_run: bool,
+        /// With --dry-run: plan against this project instead of `[jira] project` (and the site acli is signed in
+        /// to when `[jira] site` is empty), to preview before configuring it.
+        #[arg(long, requires = "dry_run")]
+        project: Option<String>,
+        /// With --dry-run: the issue type of new cards instead of `[jira] type`.
+        #[arg(long = "type", requires = "dry_run")]
+        issue_type: Option<String>,
+        /// With --dry-run: plan as if `work jira link ITEM KEY` were done (`CER-12=ABC-3`, repeatable).
+        #[arg(long, requires = "dry_run")]
+        link: Vec<String>,
+        /// With --dry-run: plan as if `[jira] skip_repos` also named this repo (repeatable).
+        #[arg(long, requires = "dry_run")]
+        skip_repo: Vec<String>,
+    },
 }
 
 pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
-    let SyncCmd::Gh { if_stale, pr } = cmd;
+    let (if_stale, pr) = match cmd {
+        SyncCmd::Gh { if_stale, pr } => (if_stale, pr),
+        SyncCmd::Jira { dry_run, project, issue_type, link, skip_repo } => {
+            return jira(app, dry_run, Preview { project, issue_type, link, skip_repo });
+        }
+    };
     let now = app.clock.now();
     if let Some(limit) = if_stale.as_deref().map(parse_duration).transpose()? {
         let last = app.read(|r, _| gh::sync::last_synced(r))?;
@@ -107,4 +132,107 @@ fn write_back(app: &mut App) -> Result<()> {
         app.write(Source::Sync, |tx, ctx| writeback::record(tx, ctx, &w, &result))?;
     }
     Ok(())
+}
+
+/// What a dry run plans as if it were configured or linked.
+struct Preview {
+    project: Option<String>,
+    issue_type: Option<String>,
+    link: Vec<String>,
+    skip_repo: Vec<String>,
+}
+
+fn jira(app: &mut App, dry_run: bool, preview: Preview) -> Result<Out> {
+    use crate::jira::sync;
+    let mut cfg = app.cfg.clone();
+    cfg.jira.skip_repos.extend(preview.skip_repo.iter().cloned());
+    if let Some(t) = preview.issue_type.clone() {
+        cfg.jira.issue_type = t;
+    }
+    if let Some(p) = preview.project.clone() {
+        cfg.jira.project = p.trim().to_ascii_uppercase();
+        if cfg.jira.site.is_empty() {
+            let t = app.read(|r, ctx| Ok(crate::gh::cmd::timeout(r, ctx.cfg)))?;
+            cfg.jira.site = crate::jira::acli::signed_in_site(t).map_err(Error::internal)?;
+        }
+    }
+    if !cfg.jira.enabled() {
+        return Err(Error::usage(crate::jira::NOT_SET_UP));
+    }
+    let now = app.clock.now();
+    let holder = sync::holder();
+    if !dry_run && !app.write(Source::Sync, |tx, _| sync::begin(tx, now, &holder))? {
+        return Err(Error::refused(
+            "another Jira sync is running (loom serve's, or another `loom sync jira`): nothing was done; it records \
+             what it wrote, so there is nothing to retry",
+        ));
+    }
+    let out = jira_locked(app, &cfg, dry_run, &preview, now);
+    if !dry_run {
+        app.write(Source::Sync, |tx, _| sync::end(tx, &holder))?;
+    }
+    out
+}
+
+fn jira_locked(app: &mut App, cfg: &crate::config::Config, dry_run: bool, preview: &Preview, now: crate::clock::Ts) -> Result<Out> {
+    use crate::jira::sync;
+    let plan = match app.read(|r, _| sync::plan(r, cfg, now)) {
+        Ok(mut p) => {
+            for spec in &preview.link {
+                let (w, key) =
+                    spec.split_once('=').ok_or_else(|| Error::usage(format!("--link takes ITEM=KEY, not {spec}")))?;
+                p.preview_link(w.trim(), &key.trim().to_ascii_uppercase())?;
+            }
+            p
+        }
+        Err(e) if dry_run => return Err(e),
+        Err(e) => {
+            app.write(Source::Sync, |tx, ctx| crate::jira::sync::record_failure(tx, ctx, &e.message))?;
+            return Err(e);
+        }
+    };
+    let fetched = sync::fetch(&plan, now);
+    let board = cfg.jira.board(cfg);
+    let report = if dry_run {
+        sync::dry_run(&plan, &fetched, &board)
+    } else {
+        // Live writes to Jira are the owner's, proven at the terminal (D-648); serve's own loop writes as loom.
+        let writes = app.read(|_, ctx| Ok(ctx.is_human() && ctx.prove_owner().is_ok()))?;
+        let done = match (&fetched.ours, writes) {
+            (Ok(ours), true) => sync::perform(&sync::decide(&plan, ours).0, plan.deadline),
+            (Ok(ours), false) => {
+                let adopt = sync::decide(&plan, ours).0.into_iter().filter(|a| !a.writes()).collect::<Vec<_>>();
+                sync::perform(&adopt, plan.deadline)
+            }
+            (Err(_), _) => Vec::new(),
+        };
+        app.write(Source::Sync, |tx, ctx| sync::apply(tx, ctx, &plan, &fetched, &done, writes))?
+    };
+    let mut text = format!(
+        "Jira {} (board {}){}: {} write(s){}, {} card(s) unchanged, {} external issue(s), {} mention(s)",
+        report.project,
+        report.board,
+        if report.dry_run { ", dry run: nothing written" } else { "" },
+        report.actions.len(),
+        if report.dry_run || report.writes { "" } else { " (an agent's sync writes nothing; loom serve does)" },
+        report.unchanged.len(),
+        report.external,
+        report.mentions
+    );
+    for a in &report.actions {
+        text.push_str(&format!("\n  {a}"));
+    }
+    if !report.unchanged.is_empty() {
+        text.push_str(&format!("\n  unchanged: {}", report.unchanged.join(", ")));
+    }
+    for w in &report.warnings {
+        text.push_str(&format!("\n  warning: {w}"));
+    }
+    if let Some(e) = &report.error {
+        if !report.dry_run {
+            return Err(Error::internal(format!("Jira sync failed (recorded): {e}")));
+        }
+        return Err(Error::internal(format!("Jira dry run: {e}")));
+    }
+    Out::new(&report, text)
 }

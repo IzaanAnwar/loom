@@ -20,6 +20,15 @@ pub mod ty {
     pub const RUN_ENDED: &str = "run.ended";
     pub const RUN_LOST: &str = "run.lost";
     pub const RUN_REVIVED: &str = "run.revived";
+    /// CER-493: the truth check set an item to what its facts say now (data: from and to stage and state).
+    pub const WORK_CHECKED: &str = "work.checked";
+    /// CER-493: an item past its stage's normal time with no fact; its session was asked once (data: hours).
+    pub const WORK_STALE: &str = "work.stale";
+    /// A plan's management report was sent (CER-491): work the plan's parent; data {status, items: {key: stage},
+    /// p50, p85, likely, latest}, what the next report compares against.
+    pub const REPORT_RECORDED: &str = "report.recorded";
+    /// CER-447: a completed subagent run working again after its parent resumed it.
+    pub const RUN_REOPENED: &str = "run.reopened";
     pub const RUN_RESUMED: &str = "run.resumed";
     pub const RUN_USAGE: &str = "run.usage";
     pub const CAPACITY_FREED: &str = "capacity.freed";
@@ -99,6 +108,8 @@ pub mod ty {
     pub const LOCK_ACQUIRED: &str = "lock.acquired";
     pub const LOCK_RELEASED: &str = "lock.released";
     pub const LOCK_RECLAIMED: &str = "lock.reclaimed";
+    /// CER-490: a lease taken after waiting in its queue (subject the domain; data `waited_ms`).
+    pub const LOCK_WAITED: &str = "lock.waited";
 
     pub const PR_LINKED: &str = "pr.linked";
     pub const PR_OPENED: &str = "pr.opened";
@@ -123,6 +134,23 @@ pub mod ty {
     pub const ISSUE_WRITTEN: &str = "issue.written";
     pub const ISSUE_WRITE_FAILED: &str = "issue.write_failed";
 
+    /// CER-480: an item goes to Jira although it has no children (`jira.marked`), or no longer (`jira.unmarked`).
+    pub const JIRA_MARKED: &str = "jira.marked";
+    pub const JIRA_UNMARKED: &str = "jira.unmarked";
+    /// CER-480: the item's Jira issue (subject its key; data `board`, `how`: created, linked or adopted), and its end.
+    pub const JIRA_LINKED: &str = "jira.linked";
+    pub const JIRA_UNLINKED: &str = "jira.unlinked";
+    /// CER-480: loom wrote the item's loom-owned fields to its Jira issue (subject its key; data `changed`).
+    pub const JIRA_WRITTEN: &str = "jira.written";
+    /// CER-480: a Jira comment named a session, which got it as a room message (subject the comment id).
+    pub const JIRA_MENTIONED: &str = "jira.mentioned";
+
+    /// CER-486: the vault (subject the name; never a value): stored, granted to or revoked from a session, used.
+    pub const SECRET_PUT: &str = "secret.put";
+    pub const SECRET_GRANTED: &str = "secret.granted";
+    pub const SECRET_REVOKED: &str = "secret.revoked";
+    pub const SECRET_USED: &str = "secret.used";
+
     pub const DEPLOY_FINISHED: &str = "deploy.finished";
     pub const SYNC_FAILED: &str = "sync.failed";
     pub const SYNC_RECOVERED: &str = "sync.recovered";
@@ -131,6 +159,8 @@ pub mod ty {
     /// The owner put a session to rest (CER-257), and it woke (data: why).
     pub const SESSION_RESTED: &str = "session.rested";
     pub const SESSION_WOKE: &str = "session.woke";
+    /// The owner set a session to work as a teammate's login (data: login; empty clears it; CER-481 review B3).
+    pub const SESSION_WORKS_AS: &str = "session.works_as";
     /// An unanswered request escalated (subject: its M-n; data: to whom).
     pub const MSG_ESCALATED: &str = "msg.escalated";
     /// A request still unanswered past its reply-by, sent again once to a recipient session's inbox (subject: its
@@ -176,6 +206,15 @@ pub mod ty {
 
     pub const MISTAKE_RECORDED: &str = "mistake.recorded";
     pub const MISTAKE_NOTED: &str = "mistake.noted";
+    /// CER-492: loom proposed a change to itself as an item (data: key, metric, its value then), and measured it
+    /// once the item shipped (data: metric, before, after, verdict).
+    pub const IMPROVE_PROPOSED: &str = "improve.proposed";
+    pub const IMPROVE_MEASURED: &str = "improve.measured";
+    /// CER-487: the owner's prompt read as a correction of the session's last tool call (subject its tool_use id;
+    /// data: session, tool, the phrase that matched). A draft, never a mistake, until confirmed.
+    pub const MISTAKE_DRAFTED: &str = "mistake.drafted";
+    /// CER-487: a draft confirmed (data `mistake`: the MK-n it became) or dropped (subject the MD-n).
+    pub const MISTAKE_DRAFT_CLOSED: &str = "mistake.draft_closed";
     pub const CLASS_CREATED: &str = "mistake_class.created";
     pub const CLASS_CHANGED: &str = "mistake_class.changed";
     pub const FINDING_ADDED: &str = "finding.added";

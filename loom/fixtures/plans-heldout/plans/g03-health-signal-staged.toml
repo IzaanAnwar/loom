@@ -1,0 +1,135 @@
+[plan]
+outcome = "Customers see one consistent health signal for every domain across the app"
+ask = "the list, the domain page and the overview disagree about what needs attention. make them agree and tidy up the portfolio view while we are at it"
+integration_owner = "dana"
+start = "2026-11-25"
+deadline = "2027-01-15"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "dana"
+kind = "human"
+areas = ["web", "api"]
+capacity_days_per_week = 2
+open_items = 2
+reviews_waiting = 1
+median_cycle_days = 2.0
+
+[[person]]
+name = "theo"
+kind = "human"
+areas = ["web"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.5
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["web"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[person]]
+name = "agent-b"
+kind = "agent"
+areas = ["web", "api"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "The signal and one surface, merged"
+exit = "The shared signal and the domain page are on the release branch and the release end-to-end suite is green"
+evidence = "release_e2e"
+
+[[phase]]
+key = "p2"
+title = "Every surface on the signal"
+exit = "Overview, bell and portfolio read the shared signal; release end-to-end suite green after each merge"
+evidence = "release_e2e"
+
+[[item]]
+key = "signal"
+title = "Shared signal, row and score used by every surface"
+repo = "acme-app"
+type = "feature"
+plan_kind = "contract"
+accountable = "theo"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+areas = ["web"]
+paths = ["web/src/lib/health/*", "web/src/components/domain-row.tsx"]
+proofs = ["Unit tests cover every signal state", "The existing list renders through the shared row with no visual change"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "detail"
+title = "Domain page shows the signal and what to do next"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "theo"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["signal"]
+areas = ["web"]
+paths = ["web/src/app/domain/[name]/*"]
+proofs = ["Release end-to-end suite green with the domain page change merged", "Screenshots of each signal state"]
+estimate = { low = 2, likely = 3, high = 4 }
+
+[[item]]
+key = "bulk"
+title = "Change settings on many domains in one call"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-b"
+second = "theo"
+reviewer = "theo"
+phase = "p1"
+areas = ["api"]
+paths = ["internal/settings/bulk.go", "internal/settings/bulk_test.go", "internal/http/routes.go"]
+proofs = ["A request for 200 domains changes all 200 and returns per-domain results"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "overview"
+title = "Overview and the bell use the shared signal"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-b"
+second = "theo"
+reviewer = "theo"
+phase = "p2"
+blocked_by = ["detail"]
+areas = ["web"]
+paths = ["web/src/app/overview/*", "web/src/components/bell.tsx"]
+proofs = ["Overview counts match the list for a seeded account", "Release end-to-end suite green after merge"]
+estimate = { low = 2, likely = 3, high = 4 }
+
+[[item]]
+key = "portfolio"
+title = "Portfolio list with bulk actions"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "theo"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p2"
+blocked_by = ["detail", "bulk"]
+areas = ["web"]
+paths = ["web/src/app/domains/*"]
+proofs = ["Selecting 50 domains and turning auto-renew on updates all 50", "Release end-to-end suite green after merge"]
+estimate = { low = 2, likely = 3, high = 5 }

@@ -749,7 +749,7 @@ fn a_proposal_carries_its_plan_and_only_the_owners_approve_creates_it() {
     );
     let map = roadmap(&mut env);
     assert_eq!(map.epics.len(), 1, "an open proposal makes its item an epic");
-    assert_eq!(map.epics[0].proposal.as_ref().map(|p| p.items.len()), Some(2));
+    assert_eq!(map.epics[0].proposal.as_ref().map(|p| p.items.len()), Some(3));
 
     let second = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
     let dropped = env.as_(&human(), |tx, _| ops::decide::get(tx, &first.id));
@@ -773,11 +773,11 @@ fn a_proposal_carries_its_plan_and_only_the_owners_approve_creates_it() {
         "a plan that differs from the approved one"
     );
     let applied = apply(&mut env, Some(&plan), &third.id).unwrap();
-    assert!(applied.applied && applied.items.len() == 2);
+    assert!(applied.applied && applied.items.len() == 3);
     assert_eq!(apply(&mut env, None, &third.id).unwrap_err().exit, 3, "an approval creates its children once");
     let map = roadmap(&mut env);
     assert!(map.epics[0].proposal.is_none());
-    assert_eq!(map.epics[0].progress.children, 2);
+    assert_eq!(map.epics[0].progress.children, 3);
 }
 
 #[test]
@@ -811,7 +811,7 @@ fn the_board_approves_and_creates_in_one_step_and_agents_cannot() {
     assert!(done.applied);
     assert_eq!(env.as_(&human(), |tx, _| ops::decide::get(tx, &d.id)).answer.as_deref(), Some("Approve"));
     let kids = read(&mut env, &human(), |r, _| ops::work::show(r, &parent)).children;
-    assert_eq!(kids.len(), 2);
+    assert_eq!(kids.len(), 3);
 }
 
 #[test]
@@ -994,4 +994,194 @@ fn a_merge_warns_only_when_its_own_diff_lands_in_a_path_claim() {
         |n: i64| context_of(&b.bash("s2", &landing, &format!("scripts/merge-when-green.sh acme/acme-landing {n}")));
     assert!(!merge(131).contains("is claimed by session"), "its own diff is outside the claim");
     assert!(merge(132).contains("repo:acme-landing src/blog/** is claimed"), "{}", merge(132));
+}
+
+/// CER-485 (B-12): a whole-repo claim warns a push only when the claimer's own worktrees change one of its files, not
+/// about every unrelated change in the repo (Umi, M-396716).
+#[test]
+fn a_repo_claim_warns_only_about_changes_to_the_claimers_files() {
+    let b = Bin::new("orch-claim-files");
+    let landing = b.clone_dir("acme-landing");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&landing)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "release"]);
+    std::fs::write(landing.join("footer.ts"), "a\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["update-ref", "refs/remotes/origin/release", "HEAD"]);
+    git(&["checkout", "-q", "-b", "cer-9-footer"]);
+    std::fs::write(landing.join("footer.ts"), "b\n").unwrap();
+    git(&["commit", "-qam", "footer"]);
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    b.json(&["session", "name", "landing blog"], &[("LOOM_SESSION", "s1")]);
+    b.json(&["session", "claim", "repo:acme-landing"], &[("LOOM_SESSION", "s1")]);
+    let record = |files: &[&str]| {
+        let l = ops::overlap::LocalBranch {
+            repo: "acme-landing".into(),
+            branch: "cer-8-blog".into(),
+            base: Some("release".into()),
+            files: files.iter().map(|f| f.to_string()).collect(),
+            session_id: Some("s1".into()),
+            head: None,
+            at: T0.parse().unwrap(),
+        };
+        loom::store::Db::open(&b.dir.join("data/loom.db"))
+            .unwrap()
+            .write(|tx| ops::overlap::record_local(tx, &l))
+            .unwrap();
+    };
+    record(&["blog/post.ts"]);
+    assert!(b.bash("s2", &landing, "git push -u origin cer-9-footer").is_null(), "unrelated files: no warning");
+    record(&["blog/post.ts", "footer.ts"]);
+    let warning = context_of(&b.bash("s2", &landing, "git push -u origin cer-9-footer"));
+    assert!(warning.contains("repo:acme-landing is claimed by session \"landing blog\""), "{warning}");
+}
+
+/// CER-487: a builder starting in a repo hears that repo's top mistake classes in its start context.
+#[test]
+fn a_new_builder_hears_its_repos_top_mistake_classes() {
+    let b = Bin::new("orch-lessons");
+    let app = b.clone_dir("acme-app");
+    b.start("s1", &app);
+    let cfg = loom::config::Config::parse(&std::fs::read_to_string(b.dir.join("loom.toml")).unwrap(), "t").unwrap();
+    loom::store::Db::open(&b.dir.join("data/loom.db"))
+        .unwrap()
+        .write(|tx| {
+            let ctx = human().resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Cli)?;
+            let a = ops::mistake::Annotation {
+                note: Some("two branches took migration 00179".into()),
+                detected_by: Some(DetectedBy::Reviewer),
+                class: ops::mistake::ClassChoice {
+                    class: None,
+                    new_class: Some("Migration numbers reused across open branches".into()),
+                    scope: None,
+                },
+                ..Default::default()
+            };
+            ops::mistake::add(tx, &ctx, MistakeKind::ProcessSkip, None, Some("acme-app".into()), None, &a)
+        })
+        .unwrap();
+    let out = b.hook(
+        "subagent-start",
+        json!({"session_id": "s1", "agent_id": "ag-77", "agent_type": "general-purpose", "cwd": app,
+               "hook_event_name": "SubagentStart"}),
+    );
+    let ctx = context_of(&out);
+    assert!(ctx.contains("top mistake classes") && ctx.contains("Migration numbers reused"), "{ctx}");
+}
+
+/// CER-487: the owner's correction right after a tool call opens a draft linked to that call, never a mistake; a
+/// prompt that isn't one opens nothing, and the draft is dropped or confirmed by the session.
+#[test]
+fn an_owner_correction_drafts_a_mistake_for_the_last_tool_call() {
+    let b = Bin::new("orch-correction");
+    let app = b.clone_dir("acme-app");
+    b.start("s1", &app);
+    let post = |id: &str| {
+        b.hook(
+            "post-tool",
+            json!({"session_id": "s1", "cwd": app, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                   "tool_use_id": id, "tool_input": {"command": "git push --force"}, "tool_response": {"stdout": ""}}),
+        )
+    };
+    let prompt = |text: &str| {
+        b.hook("context", json!({"session_id": "s1", "hook_event_name": "UserPromptSubmit", "prompt": text}))
+    };
+    post("toolu_01");
+    assert!(!context_of(&prompt("now open the PR")).contains("mistake confirm"), "not a correction");
+    let said = context_of(&prompt("No, that's wrong: never force-push release"));
+    assert!(said.contains("toolu_01") && said.contains("loom mistake confirm MD-"), "{said}");
+    let drafts = b.json(&["mistake", "drafts", "--all"], &[]);
+    assert_eq!(drafts[0]["tool_use_id"], "toolu_01");
+    assert!(!context_of(&prompt("no, and fix it")).contains("mistake confirm"), "one draft per call");
+    let mistakes = b.json(&["mistake", "list"], &[]);
+    assert_eq!(mistakes.as_array().map_or(0, |a| a.len()), 0, "a draft is never filed as a fact");
+    let id = drafts[0]["id"].as_str().unwrap().to_string();
+    b.json(&["mistake", "drop", &id], &[("LOOM_SESSION", "s1")]);
+    assert_eq!(b.json(&["mistake", "drafts", "--all"], &[]), json!([]));
+}
+
+/// CER-489: a plan with blocking findings never reaches the owner; once fixed, approving it creates the children
+/// with their owners, and `plan show` follows it live against the approved baseline.
+#[test]
+fn a_plan_with_blocking_findings_is_refused_and_an_approved_one_is_followed_live() {
+    let mut env = Env::new("orch-plan-check");
+    env.start_session("s1");
+    let parent = env.work("Reminders");
+    let mut bad = plan_file();
+    bad.plan.integration_owner = None;
+    bad.items[1].accountable = Some("Team".into());
+    bad.items[1].body = "Sends through the mail provider. We need the sending key from the vendor first.".into();
+    let err =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &bad)).unwrap_err();
+    for want in ["BLOCK owner", "BLOCK unknown_person:mail", "BLOCK prereq:mail"] {
+        assert!(err.message.contains(want), "{want}: {}", err.message);
+    }
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan_file()));
+    assert!(
+        d.ask.contains("Forecast: likely") && d.ask.contains("Sets the finish date: core → mail → first-reminder"),
+        "{}",
+        d.ask
+    );
+    env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &d.id));
+    let live = read(&mut env, &human(), |r, ctx| ops::proposal::live(r, ctx, &parent)).unwrap();
+    assert_eq!(live.items.len(), 3);
+    assert!(live.items.iter().all(|i| i.child.is_some()), "{:?}", live.items);
+    assert_eq!(live.items[1].accountable.as_deref(), Some("ana"));
+    assert!(live.baseline.is_some() && live.slip.is_some());
+    assert_eq!(live.phases[0].checkpoints, vec![("first-reminder".to_string(), false)]);
+}
+
+/// CER-491: the management report of an approved plan comes from live data: status by rule with its reason, dates
+/// in plain words, the work by phase, what moved since the last report it was sent, blockers by what they wait on,
+/// decisions; a secret in a title never reaches it. Reading it changes nothing; recording it sets the baseline.
+#[test]
+fn the_management_report_comes_from_live_data_and_says_what_moved() {
+    let mut env = Env::new("orch-plan-report");
+    env.start_session("s1");
+    let parent = env.work("Reminders");
+    let mut plan = plan_file();
+    plan.items[1].title = "Reminder email ghp_abcdefghijklmnopqrstuvwxyz0123456789 template".into();
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
+    env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &d.id));
+    let first = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
+    for want in [
+        "**Status: Green.** on plan",
+        "Likely done **",
+        "## First reminder end to end",
+        "| Reminder scheduler | owner | planned |",
+        "This is the first report.",
+        "## Decisions waiting on the owner",
+    ] {
+        assert!(first.markdown.contains(want), "{want}:\n{}", first.markdown);
+    }
+    for jargon in ["P50", "P85", "critical path", "waits on 1"] {
+        assert!(!first.markdown.contains(jargon), "{jargon}:\n{}", first.markdown);
+    }
+    assert!(!first.markdown.contains("ghp_abcdefghij"), "masked:\n{}", first.markdown);
+    let again = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
+    assert!(again.markdown.contains("This is the first report."), "reading it sets no baseline");
+    env.as_(&human(), |tx, ctx| ops::report::record(tx, ctx, &parent));
+    let child = read(&mut env, &human(), |r, _| ops::work::show(r, &parent)).children[0].id.clone();
+    env.builder("s1", &child).unwrap();
+    let second = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
+    assert!(second.markdown.contains("Reminder scheduler: planned → building"), "{}", second.markdown);
+    assert!(!second.markdown.contains("is not in the plan"), "the plan's own children are in it:\n{}", second.markdown);
+    env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &child, "the vendor's sending domain is not verified yet"));
+    let blocked = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
+    assert_eq!(blocked.status, "Amber", "never Green with an open blocker:\n{}", blocked.markdown);
+    assert!(
+        blocked.markdown.contains("Reminder scheduler (owner) waits on the vendor's sending domain is not verified yet"),
+        "{}",
+        blocked.markdown
+    );
 }

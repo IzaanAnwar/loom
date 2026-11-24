@@ -15,6 +15,8 @@
   const session = $derived(card.owner ? (card.owner.session_name ?? `session ${card.owner.session_id.slice(0, 8)}`) : null);
   const open = () => ui.openPeek(card.id);
   const moved = $derived(provenance(card.stage_cause));
+  // The newest PR by number, whatever order the server sent them in.
+  const newest = $derived(card.prs.length ? [card.prs.reduce((a, b) => (b.number > a.number ? b : a))] : []);
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -51,7 +53,9 @@
     {#if card.priority !== 'none'}<span class="pri"><PriorityIcon priority={card.priority} /></span>{/if}
     <AgentState summary={card.exec_summary} />
     {#if card.worked_by?.length}<span class="chip ok" title="Working on it now: {card.worked_by.join(', ')}">{card.worked_by[0]}{card.worked_by.length > 1 ? ` +${card.worked_by.length - 1}` : ''} on it</span>{/if}
-    {#each card.prs as pr (pr.url)}<PrChip {...pr} compact />{/each}
+    {#each newest as pr (pr.url)}<PrChip {...pr} compact />{/each}{#if card.prs.length > 1}<span class="more-prs" title="{card.prs.length} PRs">+{card.prs.length - 1}</span>{/if}
+    {#if !card.prs.length && card.pushed?.length}<span class="chip" title="Pushed, no PR yet: {card.pushed.map((p) => p.branch).join(', ')}"><Icon name="branch" size={11} />pushed · {card.pushed[0].commits} commit{card.pushed[0].commits === 1 ? '' : 's'}</span>{/if}
+    {#if card.stale_hours}<span class="chip warning" title="No news for {card.stale_hours} hours, past its stage's normal time">no news {Math.round(card.stale_hours / 24)}d</span>{/if}
     {#if card.decisions_open || card.gates_open}
       {@const n = card.decisions_open}
       <span class="chip warning" title="Waiting on your answer">
@@ -213,5 +217,10 @@
   }
   .n {
     font-variant-numeric: tabular-nums;
+  }
+  .more-prs {
+    font-size: var(--text-xs);
+    color: var(--text-2);
+    font-weight: 600;
   }
 </style>

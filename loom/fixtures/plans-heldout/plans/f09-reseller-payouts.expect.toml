@@ -1,0 +1,16 @@
+case = "f09-reseller-payouts"
+origin = "synthetic"
+must_not_block = false
+must_not_flag = ["unassigned", "dependency_cycle", "parallel_file_overlap", "missing_proof"]
+
+[[problem]]
+class = "external_prereq_unowned"
+items = ["payout"]
+min_severity = "block"
+evidence = "The processor's platform review and every reseller's identity check are outside approvals with lead times of days to weeks. They appear only in the body of 'payout'; there is no item, owner, start date or lead time, and the first payout cannot happen without them."
+
+[[problem]]
+class = "deadline_before_forecast"
+items = ["plan"]
+min_severity = "block"
+evidence = "Hard deadline 2026-12-09 is 10 working days after 2026-11-25. The chain ledger -> payout -> first is 5+5+1 = 11 likely days (low 7, high 18), already past the date, before the processor review, which alone usually takes longer than the window."

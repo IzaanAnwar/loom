@@ -240,8 +240,8 @@
             >
             <span class="grow"></span>
             {#if col.key === 'shipped'}
-              <button class="btn ghost small" onclick={() => live.showAllDone(!live.doneSince)} title="Shipped work shows for 14 days unless you ask for older"
-                >{live.doneSince ? '14 days' : 'Older'}</button
+              <button class="btn ghost small" onclick={() => live.showAllDone(!live.doneSince)} title="Shipped work shows for 3 days unless you ask for older"
+                >{live.doneSince ? '3 days' : 'Older'}</button
               >
             {/if}
             {#if col.key === 'planned'}

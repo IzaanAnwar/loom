@@ -1,0 +1,152 @@
+[plan]
+outcome = "Customers can control each hosted mailbox themselves: block sign-in, switch mail protocols, forward mail"
+ask = "a normal user cant really manage their mailboxes. give them the basic controls per mailbox like the big office suites have: block sign-in, imap/pop/webmail switches, forwarding"
+integration_owner = "mira"
+start = "2026-11-25"
+deadline = "2027-01-22"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "mira"
+kind = "human"
+areas = ["mail", "api"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 1
+median_cycle_days = 2.0
+
+[[person]]
+name = "theo"
+kind = "human"
+areas = ["web", "mail"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.0
+
+[[person]]
+name = "omar"
+kind = "human"
+areas = ["admin"]
+capacity_days_per_week = 3
+open_items = 2
+reviews_waiting = 0
+median_cycle_days = 3.0
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["mail", "api", "web"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[person]]
+name = "agent-b"
+kind = "agent"
+areas = ["mail", "api", "web"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p0"
+title = "We know what the mail host allows"
+exit = "A written answer on which per-mailbox switches the mail host's API supports, and the agreed API shape"
+evidence = "doc"
+
+[[phase]]
+key = "p1"
+title = "Controls work in QA"
+exit = "In QA a customer blocks sign-in, turns off POP and sets forwarding for one mailbox, and the mail host reflects each change"
+evidence = "qa_journey"
+
+[[item]]
+key = "q-host"
+title = "Which per-mailbox switches the mail host's API supports"
+type = "research"
+plan_kind = "spike"
+accountable = "mira"
+phase = "p0"
+timebox = 1
+feeds = ["shape"]
+proofs = ["A table of switch, API call, sandbox result, and limits, tried against the mail host's sandbox"]
+
+[[item]]
+key = "shape"
+title = "Mailbox settings API and the mailbox page shell"
+repos = ["acme-api", "acme-app"]
+type = "feature"
+plan_kind = "contract"
+accountable = "mira"
+executor = "agent-a"
+second = "theo"
+reviewer = "theo"
+phase = "p0"
+blocked_by = ["q-host"]
+areas = ["mail", "web"]
+paths = ["acme-api:api/openapi/mailbox.yaml", "acme-api:internal/mailbox/settings.go", "acme-app:web/src/app/mailboxes/[id]/page.tsx"]
+proofs = ["The contract test passes against a stub, and the empty settings page renders for a QA mailbox"]
+estimate = { low = 1, likely = 1, high = 2 }
+
+[[item]]
+key = "signin"
+title = "Block and unblock sign-in for a mailbox"
+repos = ["acme-api", "acme-app"]
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+executor = "agent-a"
+second = "theo"
+reviewer = "theo"
+phase = "p1"
+blocked_by = ["shape"]
+areas = ["mail"]
+paths = ["acme-api:internal/mailbox/signin.go", "acme-app:web/src/app/mailboxes/[id]/signin.tsx"]
+proofs = ["Blocking sign-in in QA stops a webmail login while mail keeps arriving"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "protocols"
+title = "Turn IMAP, POP and webmail on or off"
+repos = ["acme-api", "acme-app"]
+type = "feature"
+plan_kind = "slice"
+accountable = "theo"
+executor = "agent-b"
+second = "mira"
+reviewer = "mira"
+phase = "p1"
+blocked_by = ["shape"]
+areas = ["mail"]
+paths = ["acme-api:internal/mailbox/protocols.go", "acme-app:web/src/app/mailboxes/[id]/protocols.tsx"]
+proofs = ["Turning POP off in QA makes a POP login fail while IMAP still works"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "forwarding"
+title = "Forward a mailbox to one outside address"
+repos = ["acme-api", "acme-app"]
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+executor = "agent-a"
+second = "theo"
+reviewer = "theo"
+phase = "p1"
+blocked_by = ["signin"]
+areas = ["mail"]
+paths = ["acme-api:internal/mailbox/forward.go", "acme-app:web/src/app/mailboxes/[id]/forwarding.tsx"]
+proofs = ["Mail to a QA mailbox with forwarding set arrives at the outside test inbox"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "journey"
+title = "All three controls in one QA journey"
+type = "test"
+plan_kind = "checkpoint"
+accountable = "theo"
+second = "mira"
+phase = "p1"
+blocked_by = ["signin", "protocols", "forwarding"]
+proofs = ["The QA journey changes each control and checks the mail host's state after each"]
+estimate = { low = 0.5, likely = 1, high = 1 }

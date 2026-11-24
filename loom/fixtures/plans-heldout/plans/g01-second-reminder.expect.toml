@@ -1,0 +1,5 @@
+case = "g01-second-reminder"
+origin = "history"
+must_not_block = true
+must_not_flag = ["parallel_file_overlap", "owner_concentration", "late_integration", "deadline_before_forecast", "layer_split"]
+note = "second and snooze-api both touch internal/reminders/schedule.go, but snooze-api waits on second (through check-1), so they never run together. snooze-api/snooze-ui split by repo but each has a user-visible proof and the first slice already ran end to end. Chain likely 4.5 days, high 8, against 18 working days."

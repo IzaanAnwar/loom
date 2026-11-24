@@ -1,0 +1,16 @@
+case = "f03-ongoing-duties"
+origin = "history"
+must_not_block = false
+must_not_flag = ["dependency_cycle", "deadline_before_forecast", "parallel_file_overlap", "layer_split"]
+
+[[problem]]
+class = "unassigned"
+items = ["expiry", "delete", "regdata", "outage"]
+min_severity = "block"
+evidence = "expiry, delete and outage have no accountable person. regdata names 'team', which is not a person in the plan. Four of eight items have nobody to start them."
+
+[[problem]]
+class = "missing_proof"
+items = ["feed", "recon"]
+min_severity = "warn"
+evidence = "feed has an empty proofs list and recon has none at all, so neither can be shown done."

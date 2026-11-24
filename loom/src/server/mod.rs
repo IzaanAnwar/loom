@@ -9,7 +9,7 @@ mod embed;
 mod guest;
 mod login;
 pub mod machine;
-mod markdown;
+pub(crate) mod markdown;
 mod owner;
 mod reader;
 mod reexec;
@@ -154,14 +154,18 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
     let sweeper = state.db.clone();
     let syncer = (!args.no_sync).then(|| state.db.clone());
     let interval = app.cfg.sync_interval()?;
+    let jira_interval = Some(app.cfg.jira.interval()?).filter(|t| app.cfg.jira.enabled() && !t.is_zero());
     let router = router(state);
     std::thread::Builder::new().name("loom-http".into()).spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
         let result = rt.map_err(|e| e.to_string()).and_then(|rt| {
             rt.block_on(async move {
                 tokio::spawn(sweep_lost_runs(sweeper));
-                if let Some(db) = syncer.filter(|_| !interval.is_zero()) {
+                if let Some(db) = syncer.clone().filter(|_| !interval.is_zero()) {
                     tokio::spawn(background::sync_github(db, interval));
+                }
+                if let (Some(db), Some(every)) = (syncer, jira_interval) {
+                    tokio::spawn(background::sync_jira(db, every));
                 }
                 let l = tokio::net::TcpListener::from_std(listener)?;
                 axum::serve(l, router).await
@@ -266,6 +270,11 @@ fn router(state: Shared) -> Router {
         .route("/api/now", get(owner::now))
         .route("/api/cards", get(owner::cards))
         .route("/api/now/presence", post(owner::presence))
+        .route("/api/views", post(owner::page_view))
+        .route("/api/plans/{id}", get(api::live_plan))
+        .route("/api/hills", get(api::hills))
+        .route("/api/hills/{id}", get(api::hill))
+        .route("/api/plans/{id}/report", get(api::plan_report).post(api::record_plan_report))
         .route("/api/rules", get(owner::rules).post(owner::add_rule))
         .route("/api/rules/{id}/confirm", post(owner::confirm_rule))
         .route("/api/rules/{id}/retire", post(owner::retire_rule))

@@ -348,6 +348,31 @@ pub fn heartbeat(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// `heartbeat` from a tool call the agent itself made. CER-447: a subagent its parent resumed with SendMessage after
+/// it completed works again, and its run says so; a renewer thread outliving the agent never reopens it.
+pub fn heartbeat_from_agent(tx: &mut dyn Tx, ctx: &Ctx, id: &str, agent: Option<&str>) -> Result<()> {
+    heartbeat(tx, ctx, id)?;
+    let r = need_run(tx, id)?;
+    if r.exec_state == ExecState::Completed
+        && r.kind != RunKind::Session
+        && agent.is_some_and(|a| r.agent_id.as_deref() == Some(a))
+    {
+        let ev = ctx.event(ty::RUN_REOPENED).session(r.session_id.as_deref()).run(Some(id)).work(r.work_id.as_deref());
+        emit(tx, ctx, ev)?;
+    }
+    Ok(())
+}
+
+/// CER-447: a parent's SendMessage that hands a subagent a new `Work: <PREFIX>-n` line moves its run to that item.
+pub fn rebind_on_message(tx: &mut dyn Tx, ctx: &Ctx, agent: &str, message: &str) -> Result<Option<Run>> {
+    let Some(work) = crate::domain::kind::work_ref(message, &ctx.cfg.work.prefix) else { return Ok(None) };
+    let Some(run) = tx.run_by_agent(agent)? else { return Ok(None) };
+    if run.work_id.as_deref() == Some(work.as_str()) || tx.work(&work)?.is_none() {
+        return Ok(None);
+    }
+    bind(tx, ctx, &run.id, &work, run.parent_run_id.as_deref(), Some(run.kind))
+}
+
 /// StopFailure: usage limit or API error; the run is stalled. A hook passes `dedupe` for re-fires.
 pub fn error(tx: &mut dyn Tx, ctx: &Ctx, id: &str, kind: &str, message: &str, dedupe: Option<&str>) -> Result<Run> {
     let r = need_run(tx, id)?;
@@ -401,7 +426,51 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     Ok(lost)
 }
 
+/// CER-488: the runs that stopped unfinished and nobody resumed (lost, interrupted, failed, killed; not a session),
+/// each with why it shouldn't resume when loom alone can tell: its item finished, or another live run is on it.
+pub fn resumable(r: &dyn Reader) -> Result<Vec<(Run, Option<String>)>> {
+    let stopped = vec![ExecState::Lost, ExecState::Interrupted, ExecState::Failed, ExecState::Killed];
+    let mut taken: std::collections::BTreeSet<String> = r
+        .runs(&RunQuery { states: [super::live_states(), vec![ExecState::Queued]].concat(), ..Default::default() })?
+        .into_iter()
+        .filter_map(|x| x.work_id)
+        .collect();
+    let mut runs: Vec<Run> = r
+        .runs(&RunQuery { states: stopped, ..Default::default() })?
+        .into_iter()
+        .filter(|run| run.resumed_by.is_none() && run.kind != RunKind::Session)
+        .collect();
+    // Review S3: one run per item, the newest; the older ones say so.
+    runs.sort_by_key(|r| std::cmp::Reverse(r.started_at));
+    let mut out = Vec::new();
+    for run in runs {
+        let why = match run.work_id.as_deref() {
+            // A builder's job ends at the merge: QA and release are not its to resume.
+            Some(w) if r.work(w)?.is_some_and(|x| x.stage.is_terminal() || x.stage >= Stage::Merged) => {
+                Some(format!("{w} is merged or finished"))
+            }
+            Some(w) if taken.contains(w) => Some(format!("a newer or live run is already on {w}")),
+            _ => None,
+        };
+        if let Some(w) = &run.work_id {
+            taken.insert(w.clone());
+        }
+        out.push((run, why));
+    }
+    Ok(out)
+}
+
+/// `resume`, with the new run queued for the builder the caller spawns (`resume --all`): the item shows as queued,
+/// not as being built by a run with no process, until a builder with `Work: <item>` starts and takes the run.
+pub fn resume_queued(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Outcome<ResumeBrief>> {
+    resume_as(tx, ctx, id, true)
+}
+
 pub fn resume(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Outcome<ResumeBrief>> {
+    resume_as(tx, ctx, id, false)
+}
+
+fn resume_as(tx: &mut dyn Tx, ctx: &Ctx, id: &str, queued: bool) -> Result<Outcome<ResumeBrief>> {
     let old = need_run(tx, id)?;
     if let Some(by) = &old.resumed_by {
         return Ok(Err(Error::refused(format!("{id} was already resumed by {by}"))));
@@ -425,9 +494,17 @@ pub fn resume(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Outcome<ResumeBrie
         transcript_path: None,
         promote: None,
     };
-    let child = match start_run(tx, ctx, &input, Some(&old))? {
-        Ok(r) => r,
-        Err(e) => return Ok(Err(e)),
+    let child = if queued {
+        let run = new_run(ctx, &input, old.work_id.clone(), None, Some(&old), ExecState::Queued);
+        tx.insert_run(&run)?;
+        let ev = ctx.event(ty::RUN_QUEUED).run(Some(&run.id)).work(old.work_id.as_deref());
+        emit(tx, ctx, ev.data(json!({"limit": "resume", "kind": run.kind})))?;
+        need_run(tx, &run.id)?
+    } else {
+        match start_run(tx, ctx, &input, Some(&old))? {
+            Ok(r) => r,
+            Err(e) => return Ok(Err(e)),
+        }
     };
     let ev = ctx.event(ty::RUN_RESUMED).session(old.session_id.as_deref()).run(Some(id)).work(old.work_id.as_deref());
     emit(tx, ctx, ev.data(json!({"child_run_id": child.id})))?;

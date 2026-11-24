@@ -40,6 +40,10 @@ hooks = true
 
 # Changed paths with no QA environment, per repo key (globs as in [domain.*] paths): a merge that changes only
 # these needs no QA deploy. ["**"] would say the same of the whole repo, like leaving it out of [deploy.repos].
+# Repos whose merge is their deploy (a GitOps repo a controller syncs, a docs site): a merged PR there is in prod.
+[deploy]
+on_merge = []
+
 [deploy.no_qa]
 # Every repo ("*"): review guides, the PR template, agent instructions and tests are never deployed, so a merge of
 # only these needs no QA deploy and keeps an item's QA verification (CER-272).
@@ -109,6 +113,13 @@ commands = [
   "mvnw install !-DskipTests !-Dmaven.test.skip", "mvnw package !-DskipTests !-Dmaven.test.skip",
   "playwright test", "pnpm exec playwright", "pnpm playwright", "pnpm build", "make e2e", "make test",
 ]
+
+# CER-484: dev servers share the laptop too; `loom lock run devserver -- pnpm dev` holds one of `holders` slots for
+# as long as the server runs, and these commands are refused outside it.
+[domain.devserver]
+mode = "exclusive"
+holders = 2
+commands = ["pnpm dev", "pnpm run dev", "npm run dev", "yarn dev", "next dev"]
 
 [domain.qa]
 mode = "exclusive"
@@ -259,6 +270,39 @@ name_prefixes = []
 
 [gh.clone_dirs]
 
+# `loom sync jira` (CER-480): the team's high-level work in a Jira project, through your own `acli` login (OAuth; loom
+# keeps no token). Each item with children, and each item marked with `loom work jira mark`, is one issue; loom writes
+# its summary, status, assignee, labels and a loom block in its description, and leaves the rest of the issue alone.
+# The project's other issues come back read-only as teammates' work (team lane, `loom coord`). Off while `project` is
+# empty. `site` is the Atlassian site acli must be signed in to; `board` names this board in the `loom-board-<board>`
+# label (default: [self] id; unique per board); `type` is the issue type of new cards; `interval` is how often
+# `loom serve` syncs; `max_writes` caps Jira writes per sync; `skip_repos` ([gh.repos] keys or names) and `skip_areas` never get a card
+# (work on the tooling itself, say). `[jira.status]` maps a loom stage to a status name of
+# your workflow; `[jira.accounts]` maps a person id ([self], [team]) to their Jira account id or email.
+[jira]
+site = ""
+project = ""
+board = ""
+type = "Task"
+labels = ["loom"]
+interval = "5m"
+max_writes = 20
+skip_repos = []
+skip_areas = []
+ignore_labels = []
+
+[jira.status]
+planned = "To Do"
+building = "In Progress"
+in_pr = "In Progress"
+merged = "In Progress"
+on_qa = "In Progress"
+qa_verified = "In Progress"
+in_prod = "Done"
+cancelled = ""
+
+[jira.accounts]
+
 [kpi]
 # Check names (case-insensitive substrings) counted as E2E failures.
 e2e_checks = ["e2e"]
@@ -349,7 +393,8 @@ roots = []
 "delivery.unreachable_after" = "5m"
 "scheduler.cache_ttl" = "24h"
 "clean.auto_below_gb" = "12"
-"clean.build_idle" = "3d"
+"clean.build_idle" = "2h"
+"hill.stuck_after" = "3d"
 "rules.reinject_every" = "150"
 "rules.reinject_chars" = "1500"
 # Paths and repos that are yours to set: "scheduler.target_root" (each worktree's cargo builds), "clean.worktrees"

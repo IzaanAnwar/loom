@@ -1,0 +1,5 @@
+case = "g07-receipt-timezone"
+origin = "synthetic"
+must_not_block = true
+must_not_flag = ["owner_concentration", "unassigned", "missing_proof", "late_integration", "review_bottleneck", "deadline_before_forecast", "item_too_big", "layer_split", "hidden_research", "parallel_file_overlap", "dependency_cycle", "external_prereq_unowned", "overloaded_on_critical_path"]
+note = "A one-item fix with no deadline and no phases. It is here to check the planner stays quiet on small work (at most an info that no plan is needed). jo is both accountable and reviewer of an agent's work, which is normal for a one-line fix."

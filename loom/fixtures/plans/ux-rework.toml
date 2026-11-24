@@ -1,0 +1,84 @@
+name = "app UX rework by surface (cut by screen, shared modules, a teammate on the same files, integrate at the end)"
+expect = ["owner", "overlap:W2", "overlap:W6", "integration"]
+
+[facts]
+people = ["ana", "bo", "cy", "dee"]
+builders = 2
+[[facts.running]]
+who = "bo"
+what = "app#617 mailbox panel"
+paths = ["web/src/components/domains/mailboxes/**", "web/src/lib/attention/attention.ts"]
+
+[plan]
+ask = "the customer app shows what needs you first, the same everywhere"
+
+[[item]]
+key = "W1"
+title = "One attention rule"
+accountable = "ana"
+executor = "agent"
+paths = ["web/src/lib/attention/**"]
+proofs = ["the UI council scores it 8/10"]
+
+[[item]]
+key = "bulkapi"
+title = "Bulk settings endpoint"
+repo = "acme-domains"
+accountable = "ana"
+executor = "agent"
+paths = ["internal/api/bulk/**"]
+proofs = ["the UI council scores it 8/10"]
+
+[[item]]
+key = "W2"
+title = "Domain page"
+accountable = "ana"
+executor = "agent"
+blocked_by = ["W1"]
+paths = ["web/src/components/domains/domain-page/**", "web/src/components/domains/domain-tiles.tsx"]
+proofs = ["the UI council scores it 8/10"]
+
+[[item]]
+key = "W3"
+title = "The way back"
+accountable = "ana"
+executor = "agent"
+blocked_by = ["W1"]
+paths = ["web/src/components/domains/domain-tiles.tsx", "web/src/routes/back/**"]
+proofs = ["the UI council scores it 8/10"]
+
+[[item]]
+key = "W4"
+title = "Overview and bell"
+accountable = "ana"
+executor = "agent"
+blocked_by = ["W1"]
+paths = ["web/src/routes/overview/**", "web/src/components/domains/domain-row-health.tsx"]
+proofs = ["the UI council scores it 8/10"]
+
+[[item]]
+key = "W6"
+title = "Portfolio"
+accountable = "ana"
+executor = "agent"
+blocked_by = ["W1", "bulkapi"]
+paths = ["web/src/components/domains/domain-row-health.tsx", "web/src/components/domains/mailboxes/list.tsx"]
+proofs = ["the UI council scores it 8/10"]
+
+[[item]]
+key = "W5"
+title = "Money"
+accountable = "ana"
+executor = "agent"
+blocked_by = ["W2"]
+paths = ["web/src/routes/billing/**"]
+proofs = ["the UI council scores it 8/10"]
+
+[[item]]
+key = "W7"
+title = "Words and phone pass"
+accountable = "ana"
+executor = "agent"
+blocked_by = ["W2", "W3", "W4", "W5", "W6"]
+paths = ["web/src/**"]
+proofs = ["the UI council scores it 8/10"]

@@ -10,6 +10,9 @@
   import MarkdownField from '../board/MarkdownField.svelte';
   import WorkDrawer from '../board/WorkDrawer.svelte';
   import Lineage from './Lineage.svelte';
+  import PlanPanel from './PlanPanel.svelte';
+  import EpicHill from './EpicHill.svelte';
+  import ItemFacts from './ItemFacts.svelte';
   import ProposedLinks from './ProposedLinks.svelte';
   import ProofMatrix from '../shared/ProofMatrix.svelte';
   import Properties from './Properties.svelte';
@@ -150,7 +153,9 @@
         <p class="next" data-next={view.next.owes}>
           <span class="muted">Next</span>
           <span>{view.next.what}</span>{#if view.next.owes === 'owner'}<span class="chip warning">owner</span>{:else if view.next.who}<span class="chip">{view.next.who}</span>{/if}
-          {#if view.next.command}<code class="mono">{view.next.command}</code>{/if}
+          {#if view.next.command && view.next.owes !== 'owner'}
+            <details class="for-agents"><summary>for agents</summary><code class="mono">{view.next.command}</code></details>
+          {/if}
         </p>
       {/if}
 
@@ -179,8 +184,8 @@
       <Related {id} />
 
       {#if view.proofs.length}
-        <section class="sec" aria-label="Proofs">
-          <h3>Proofs</h3>
+        <details class="sec fold" aria-label="Proofs" open={view.proofs.some((p) => !p.evidence_id)}>
+          <summary><h3>Proofs</h3> <span class="muted">{view.proofs.filter((p) => p.evidence_id).length} of {view.proofs.length} met</span></summary>
           <ul class="proofs">
             {#each view.proofs as p (p.n)}
               <li class:met={p.evidence_id}>
@@ -189,14 +194,14 @@
               </li>
             {/each}
           </ul>
-        </section>
+        </details>
       {/if}
 
       {#if view.matrix && (view.prs.length || view.matrix.deps.length)}
-        <section class="sec" aria-label="Proof matrix" id="matrix">
-          <h3>Proof <span class="chip {view.matrix.ready ? 'ok' : ''}" data-ready={view.matrix.ready}>{view.matrix.ready ? 'ready to ship' : 'not ready'}</span></h3>
+        <details class="sec fold" aria-label="Proof matrix" id="matrix" open={!view.matrix.ready}>
+          <summary><h3>Proof for the current head</h3> <span class="chip {view.matrix.ready ? 'ok' : ''}" data-ready={view.matrix.ready}>{view.matrix.ready ? 'ready to ship' : 'not ready'}</span></summary>
           <ProofMatrix matrix={view.matrix} />
-        </section>
+        </details>
       {/if}
 
       {#if decisions.length}
@@ -208,14 +213,16 @@
         </section>
       {/if}
 
+      {#if view.progress}<EpicHill {id} /><PlanPanel {id} />{/if}
+      {#if view.facts}<ItemFacts facts={view.facts} />{/if}
+
       {#if view.proposed_prs?.length}<ProposedLinks {id} links={view.proposed_prs} />{/if}
 
-      {#if view.lineage && (view.lineage.prs.length || view.lineage.issues.length)}
-        <section class="sec lineage-sec">
+      {#if view.lineage}
+        <details class="sec fold lineage-sec" open={view.lineage.prs.some((p) => p.pr.state === 'open' || p.pr.state === 'draft')}>
+          <summary><h3>PRs and issues</h3> <span class="muted">{view.lineage.prs.length} PRs · {view.lineage.issues.length} issues</span></summary>
           <Lineage {view} />
-        </section>
-      {:else if view.lineage}
-        <section class="sec lineage-sec"><Lineage {view} /></section>
+        </details>
       {/if}
 
       {#if view.runs.length}
@@ -466,5 +473,19 @@
     font-size: 12px;
     overflow-wrap: anywhere;
     min-width: 0;
+  }
+  .fold > summary {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    cursor: pointer;
+    list-style-position: inside;
+  }
+  .fold > summary h3 {
+    display: inline;
+  }
+  .for-agents {
+    flex-basis: 100%;
+    font-size: var(--text-sm);
   }
 </style>

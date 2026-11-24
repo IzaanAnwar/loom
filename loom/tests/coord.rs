@@ -18,7 +18,7 @@ use loom::domain::input::RunStart;
 use loom::domain::model::*;
 use loom::domain::ops::queue::{Admit, Spawn};
 use loom::domain::ops::{self, Ctx};
-use loom::store::{HoldQuery, Reader, Store};
+use loom::store::{HoldQuery, Reader, RunQuery, Store};
 
 fn read<T>(env: &mut Env, f: impl FnOnce(&dyn Reader, &Ctx) -> loom::error::Result<T>) -> T {
     let now = env.now();
@@ -1007,4 +1007,390 @@ fn a_branch_that_contains_the_other_is_no_overlap() {
     b.head_sha = Some("9".repeat(40));
     env.as_(&human(), |tx, _| tx.upsert_pr(&b));
     assert_eq!(read(&mut env, ops::overlap::find).len(), 1, "without containment it is an overlap");
+}
+
+fn write_facts(path: &std::path::Path, free: f64, swap_gb: f64, disk_gb: u64) {
+    let f = json!({"free_memory_pct": free, "swap_used_bytes": (swap_gb * (1u64 << 30) as f64) as u64,
+                   "disk_free_bytes": disk_gb << 30, "load_1m": 2.0, "cpus": 8});
+    std::fs::write(path, f.to_string()).unwrap();
+}
+
+fn until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
+    let t = std::time::Instant::now();
+    while !done() {
+        assert!(t.elapsed().as_secs() < secs, "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// CER-484: with a heavy slot free, a second run still waits while measured swap is past the limit (a lone run with
+/// that swap and memory free may start), says why, and starts once the machine recovers.
+#[test]
+fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_recovers() {
+    let b = Bin::new("coord-admit", 3);
+    let facts = b.dir.join("facts.json");
+    write_facts(&facts, 40.0, 6.5, 50);
+    let f = facts.display().to_string();
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let mut first = b.cmd(&["lock", "run", "heavy", "--", "sleep", "6"], &[("LOOM_HOST_FACTS", &f)]).spawn().unwrap();
+    until("the first lease", 5, || held(&b) == 1);
+    let out = b.cmd(&["health"], &[("LOOM_HOST_FACTS", &f)]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("the next heavy run waits: swap used 6.5 GB (limit 6 GB)"),
+        "health says it in words: {text}"
+    );
+    let second = b
+        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    write_facts(&facts, 40.0, 2.0, 50);
+    let out = second.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(err.contains("another heavy run is going"), "{err}");
+    assert!(err.contains("the machine has room again; starting"), "{err}");
+    assert!(first.wait().unwrap().success());
+}
+
+/// CER-484 and CER-323: low disk cleans what is safe first (an orphaned build folder here) and blocks only if that
+/// isn't enough.
+#[test]
+fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
+    let b = Bin::new("coord-disk", 3);
+    let age = |dir: &std::path::Path| {
+        let _ = Command::new("find").arg(dir).args(["-exec", "touch", "-t", "202001010000", "{}", "+"]).status();
+    };
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "SessionStart", "source": "startup"}));
+    for name in ["gone-worktree", "busy-worktree"] {
+        let worktree = b.dir.join("worktrees").join(name);
+        b.hook(
+            "post-tool",
+            json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                   "tool_use_id": format!("t-{name}"), "tool_response": {"stdout": ""},
+                   "tool_input": {"command": format!("git worktree add {} -b {name}", worktree.display())}}),
+        );
+    }
+    let orphan = b.dir.join("builds/gone-worktree");
+    std::fs::create_dir_all(orphan.join("debug")).unwrap();
+    std::fs::write(orphan.join("debug/big"), vec![0u8; 4096]).unwrap();
+    age(&orphan);
+    // A main clone's build folder has no worktree behind it to be gone, and a busy one was touched just now.
+    let clone = b.dir.join("builds/acme-app");
+    std::fs::create_dir_all(clone.join("debug")).unwrap();
+    age(&clone);
+    let busy = b.dir.join("builds/busy-worktree");
+    std::fs::create_dir_all(busy.join("debug/deps")).unwrap();
+    age(&busy);
+    std::fs::write(busy.join("debug/deps/new.o"), b"x").unwrap();
+    let facts = b.dir.join("facts.json");
+    write_facts(&facts, 60.0, 1.0, 5);
+    let f = facts.display().to_string();
+    let out =
+        b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &f)]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("free disk was low; Freed"), "cleaned first: {err}");
+    assert!(!orphan.exists(), "the orphaned build folder went");
+    assert!(clone.exists() && busy.exists(), "a main clone's build and one being written stay");
+    assert_eq!(out.status.code(), Some(3), "still too little disk: it blocks: {err}");
+    assert!(err.contains("free disk 5 GB (needs 10 GB)"), "{err}");
+
+    std::fs::create_dir_all(&orphan).unwrap();
+    age(&orphan);
+    let run = b
+        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until("the clean", 10, || !orphan.exists());
+    write_facts(&facts, 60.0, 1.0, 40);
+    let out = run.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "enough after the clean: it runs: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// CER-484: dev servers are a lock domain with its own limit (M-540523).
+#[test]
+fn dev_servers_take_a_devserver_slot() {
+    let b = Bin::new("coord-devserver", 3);
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let mut one = b.cmd(&["lock", "run", "devserver", "--", "sleep", "4"], &[]).spawn().unwrap();
+    let mut two = b.cmd(&["lock", "run", "devserver", "--", "sleep", "4"], &[]).spawn().unwrap();
+    until("two dev servers", 5, || held(&b) == 2);
+    let out = b.cmd(&["lock", "run", "devserver", "--wait", "1s", "--", "true"], &[]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "a third waits: {err}");
+    assert!(err.contains("waiting for devserver"), "{err}");
+    assert!(one.wait().unwrap().success() && two.wait().unwrap().success());
+}
+
+/// CER-485 (B-10): a worktree record whose branch was deleted (or never existed in the clone), or whose patches are
+/// all in its base after a rebased merge, no longer warns; a live branch with new work still does.
+#[test]
+fn deleted_and_landed_branches_take_no_part_in_overlaps() {
+    let mut env = Env::new("coord-overlap-landed");
+    env.start_session("s1");
+    env.start_session("s2");
+    let clone = env.dir.join("clones/acme-app");
+    std::fs::create_dir_all(&clone).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "release"]);
+    std::fs::write(clone.join("a.ts"), "base\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["checkout", "-q", "-b", "landed"]);
+    std::fs::write(clone.join("a.ts"), "landed\n").unwrap();
+    git(&["commit", "-qam", "landed change"]);
+    git(&["checkout", "-q", "release"]);
+    git(&["cherry-pick", "landed"]);
+    git(&["checkout", "-q", "-b", "live", "release~1"]);
+    std::fs::write(clone.join("a.ts"), "live\n").unwrap();
+    git(&["commit", "-qam", "live change"]);
+    git(&["checkout", "-q", "-b", "other", "release~1"]);
+    std::fs::write(clone.join("a.ts"), "other\n").unwrap();
+    git(&["commit", "-qam", "other change"]);
+    let local = |branch: &str, session: &str| ops::overlap::LocalBranch {
+        repo: "acme-app".into(),
+        branch: branch.into(),
+        base: Some("release".into()),
+        files: vec!["a.ts".into()],
+        session_id: Some(session.into()),
+        head: None,
+        at: T0.parse().unwrap(),
+    };
+    for (b, s) in [("landed", "s1"), ("never-pushed-x", "s1"), ("other", "s2")] {
+        env.as_(&human(), |tx, _| ops::overlap::record_local(tx, &local(b, s)));
+    }
+    assert!(read(&mut env, ops::overlap::find).is_empty(), "landed by content and deleted branches don't overlap");
+    env.as_(&human(), |tx, _| ops::overlap::record_local(tx, &local("live", "s1")));
+    let found = read(&mut env, ops::overlap::find);
+    let pair: BTreeSet<String> = found.iter().flat_map(|o| [o.a.branch.clone(), o.b.branch.clone()]).collect();
+    assert_eq!(pair, BTreeSet::from(["live".to_string(), "other".to_string()]), "the real one still warns");
+}
+
+/// CER-447: a subagent its parent resumes after it completed shows as working again at its next tool call, and a
+/// new `Work:` line in the resume message moves its run to that item.
+#[test]
+fn a_resumed_subagent_works_again_and_follows_its_new_item() {
+    let mut env = Env::new("coord-resumed");
+    let first = env.work("first item");
+    let second = env.work("second item");
+    env.start_session("s1");
+    let run = env.subagent("s1", "ag-5150aa", &first);
+    env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    assert_eq!(env.run(&run.id).exec_state, ExecState::Completed);
+    let moved = env.as_(&session("s1"), |tx, ctx| {
+        ops::run::rebind_on_message(tx, ctx, "ag-5150aa", &format!("Work: {second}\nNow fix the follow-up."))
+    });
+    assert!(moved.is_some());
+    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
+    assert_eq!(env.run(&run.id).exec_state, ExecState::Completed, "a lease renewer's heartbeat reopens nothing");
+    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa")));
+    let r = env.run(&run.id);
+    assert_eq!((r.exec_state, r.work_id.as_deref()), (ExecState::Running, Some(second.as_str())));
+    let same = env.as_(&session("s1"), |tx, ctx| ops::run::rebind_on_message(tx, ctx, "ag-5150aa", "keep going"));
+    assert!(same.is_none(), "no Work line: the run stays where it is");
+}
+
+/// CER-488: when the weekly window, at its burn rate, runs out before it resets, `next` holds low-priority builder
+/// work and says why; a slow burn holds nothing.
+#[test]
+fn a_usage_forecast_that_runs_out_holds_low_priority_work() {
+    let mut env = Env::new("coord-usage-forecast");
+    let high = env.work_with(loom::domain::input::WorkCreate {
+        title: "ship the fix".into(),
+        priority: Some(Priority::High),
+        ..Default::default()
+    });
+    let low = env.work_with(loom::domain::input::WorkCreate {
+        title: "tidy the docs".into(),
+        priority: Some(Priority::Low),
+        ..Default::default()
+    });
+    let now = env.now();
+    let reset = now.plus(std::time::Duration::from_secs(48 * 3600));
+    let sample = |ago_h: u64, pct: f64| UsageSample {
+        ts: now.minus(std::time::Duration::from_secs(ago_h * 3600)),
+        window: "seven_day".into(),
+        pct,
+        resets_at: Some(reset),
+    };
+    env.db
+        .write(|tx| {
+            tx.insert_usage(&sample(6, 70.0))?;
+            tx.insert_usage(&sample(0, 82.0))
+        })
+        .unwrap();
+    let n = read(&mut env, |r, ctx| ops::next::next(r, ctx, 10));
+    let ids: Vec<&str> = n.items.iter().map(|i| i.work_id.as_str()).collect();
+    assert!(ids.contains(&high.as_str()) && !ids.contains(&low.as_str()), "{ids:?}");
+    let why = n.usage_hold.unwrap();
+    assert!(why.contains("runs out in about 9h") && why.contains("low-priority builder work waits"), "{why}");
+
+    env.db.write(|tx| tx.insert_usage(&UsageSample { pct: 70.5, ..sample(0, 0.0) })).unwrap();
+    env.db.write(|tx| tx.insert_usage(&sample(7, 70.0))).unwrap();
+    let slow = read(&mut env, |r, ctx| ops::next::next(r, ctx, 10));
+    assert!(slow.usage_hold.is_none() && slow.items.iter().any(|i| i.work_id == low), "a slow burn holds nothing");
+}
+
+/// CER-488: `loom resume --all` brings back each stopped run whose worktree is there and clean, and says why the
+/// others stay: a dirty worktree, a gone one, a finished item.
+#[test]
+fn resume_all_brings_back_clean_worktrees_and_says_why_not_for_the_rest() {
+    let mut env = Env::new("coord-resume-all");
+    let git_dir = |name: &str, dirty: bool| {
+        let d = env.dir.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        let git = |args: &[&str]| {
+            assert!(Command::new("git").arg("-C").arg(&d).args(args).output().unwrap().status.success());
+        };
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"]);
+        if dirty {
+            std::fs::write(d.join("wip.txt"), "x").unwrap();
+        }
+        d.display().to_string()
+    };
+    let (clean, dirty) = (git_dir("wt-clean", false), git_dir("wt-dirty", true));
+    let gone = env.dir.join("wt-gone").display().to_string();
+    env.start_session("s1");
+    let mut runs = Vec::new();
+    for (title, cwd) in [("clean one", &clean), ("dirty one", &dirty), ("gone one", &gone)] {
+        let w = env.work(title);
+        let mut input = start(&w);
+        input.cwd = Some(cwd.clone());
+        let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap().unwrap();
+        runs.push(r.id);
+    }
+    env.advance(30);
+    env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
+    let cfg = TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]");
+    std::fs::write(env.dir.join("loom.toml"), cfg).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_loom"))
+            .args(args)
+            .env("LOOM_DB", env.dir.join("loom.db"))
+            .env("LOOM_CONFIG", env.dir.join("loom.toml"))
+            .env("LOOM_NOW", env.now().to_string())
+            .env_remove("LOOM_SESSION")
+            .env_remove("LOOM_AGENT")
+            .env_remove("LOOM_ACTOR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDECODE")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let plan = run(&["--json", "resume", "--all", "--dry-run"]);
+    let row = |v: &Value, id: &str| v.as_array().unwrap().iter().find(|r| r["run"] == id).unwrap().clone();
+    assert!(row(&plan, &runs[0])["skipped"].is_null() && row(&plan, &runs[0])["resumed"].is_null(), "{plan}");
+    assert!(row(&plan, &runs[1])["skipped"].as_str().unwrap().contains("uncommitted changes"));
+    assert!(row(&plan, &runs[2])["skipped"].as_str().unwrap().contains("is gone"));
+    let done = run(&["--json", "resume", "--all"]);
+    assert!(row(&done, &runs[0])["resumed"].is_string(), "{done}");
+    assert!(row(&done, &runs[1])["resumed"].is_null());
+}
+
+/// Review S2/S3: `resume --all` checks the worktree a run really worked in (a subagent's recorded cwd is its
+/// parent's), resumes one run per item (the newest), never a merged item's, and leaves the new run queued for the
+/// builder the caller spawns, with its brief printed, not as a live run with no process behind it.
+#[test]
+fn resume_all_uses_the_runs_worktree_and_one_run_per_item() {
+    let mut env = Env::new("coord-resume-worktree");
+    let worktree = env.dir.join("wt-builder");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git").arg("-C").arg(&worktree).args(args).output().unwrap().status.success());
+    };
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"]);
+    let parent_dir = env.dir.join("not-a-repo");
+    std::fs::create_dir_all(&parent_dir).unwrap();
+    env.start_session("s1");
+    let (w, merged) = (env.work("twice lost"), env.work("already merged"));
+    let mut ids = Vec::new();
+    for work in [&w, &w, &merged] {
+        let mut input = start(work);
+        input.cwd = Some(parent_dir.display().to_string());
+        let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap().unwrap();
+        let path = worktree.display().to_string();
+        env.emit(&session("s1"), Source::Hook, |ctx| {
+            ctx.event(ty::WORKTREE_ADDED).run(Some(&r.id)).work(Some(work)).subject(path.as_str())
+        });
+        ids.push(r.id);
+        env.advance(1);
+    }
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::WORK_MOVED).work(Some(&merged)).data(json!({"to": "in_review"})));
+    env.as_(&human(), |tx, _| {
+        let mut m = tx.work(&merged)?.unwrap();
+        m.stage = Stage::Merged;
+        tx.update_work(&m)
+    });
+    env.advance(30);
+    env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
+    let cfg = TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]");
+    std::fs::write(env.dir.join("loom.toml"), cfg).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_loom"))
+        .args(["resume", "--all"])
+        .env("LOOM_DB", env.dir.join("loom.db"))
+        .env("LOOM_CONFIG", env.dir.join("loom.toml"))
+        .env("LOOM_NOW", env.now().to_string())
+        .env_remove("LOOM_SESSION")
+        .env_remove("LOOM_AGENT")
+        .env_remove("LOOM_ACTOR")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDECODE")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains(&format!("resumed  {} {w}", ids[1])), "the newer run on the item: {text}");
+    assert!(text.contains(&format!("skipped  {} {w}", ids[0])), "the older one: {text}");
+    assert!(text.contains(&format!("skipped  {} {merged}", ids[2])) && text.contains("merged"), "{text}");
+    assert!(text.contains(&format!("Work: {w}")), "the brief to spawn with: {text}");
+    let live = env.db.read(|r| r.runs(&RunQuery { states: ops::live_states(), ..Default::default() })).unwrap();
+    assert!(!live.iter().any(|r| r.work_id.as_deref() == Some(w.as_str())), "no live run without a process: {live:?}");
+    let queued = env.db.read(|r| r.runs(&RunQuery { states: vec![ExecState::Queued], ..Default::default() })).unwrap();
+    assert_eq!(queued.iter().filter(|r| r.work_id.as_deref() == Some(w.as_str())).count(), 1);
+}
+
+/// REVIEW repro: two heavy runs that both hold a slot while the machine is busy must not wait on each other forever
+/// once the machine recovers to where a lone run would start.
+#[test]
+fn review_two_waiting_heavy_runs_do_not_block_each_other() {
+    let b = Bin::new("review-admit-deadlock", 3);
+    let facts = b.dir.join("facts.json");
+    let write = |load: f64| {
+        let f = json!({"free_memory_pct": 40.0, "swap_used_bytes": (6.5 * (1u64 << 30) as f64) as u64,
+                       "disk_free_bytes": 50u64 << 30, "load_1m": load, "cpus": 8});
+        std::fs::write(&facts, f.to_string()).unwrap();
+    };
+    write(30.0);
+    let f = facts.display().to_string();
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let one = b.cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped()).spawn().unwrap();
+    until("the first lease", 5, || held(&b) == 1);
+    let two = b.cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped()).spawn().unwrap();
+    until("the second lease", 5, || held(&b) == 2);
+    write(2.0);
+    let a = one.wait_with_output().unwrap();
+    let c = two.wait_with_output().unwrap();
+    let ok = [a.status.code(), c.status.code()].iter().filter(|x| **x == Some(0)).count();
+    eprintln!("ONE {:?}: {}\nTWO {:?}: {}", a.status.code(), String::from_utf8_lossy(&a.stderr), c.status.code(), String::from_utf8_lossy(&c.stderr));
+    assert_eq!(a.status.code(), Some(0), "the first run came first and a lone run would start now");
+    assert!(ok >= 1, "a lone run would start now; one of them must: {}\n{}",
+        String::from_utf8_lossy(&a.stderr), String::from_utf8_lossy(&c.stderr));
 }

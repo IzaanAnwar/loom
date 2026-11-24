@@ -1,0 +1,124 @@
+[plan]
+outcome = "Prices from both suppliers refresh every hour and checkout never charges a stale price"
+ask = "prices from the second supplier are a day old sometimes. make both refresh hourly and make sure checkout uses the newest one"
+integration_owner = "jo"
+start = "2026-11-25"
+deadline = "2027-01-15"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "jo"
+kind = "human"
+areas = ["pricing", "api"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.0
+
+[[person]]
+name = "kit"
+kind = "human"
+areas = ["pricing", "web"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 1
+median_cycle_days = 2.0
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["pricing", "api"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "Hourly prices"
+exit = "Both suppliers' prices in QA are under 70 minutes old for a full day and checkout matches them"
+evidence = "qa_journey"
+
+[[item]]
+key = "fetch"
+title = "Hourly price fetch from both suppliers"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "jo"
+executor = "agent-a"
+second = "kit"
+reviewer = "kit"
+phase = "p1"
+blocked_by = ["store"]
+areas = ["pricing"]
+paths = ["internal/pricing/fetch/*"]
+proofs = ["Both suppliers' fetches run on the hour in QA for 24 hours"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "store"
+title = "Price table keeps a version per supplier and ending"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "jo"
+executor = "agent-a"
+second = "kit"
+reviewer = "kit"
+phase = "p1"
+blocked_by = ["pick"]
+areas = ["pricing"]
+paths = ["internal/pricing/store/*", "migrations/"]
+proofs = ["Two fetches of the same ending leave two versions and the newest is current"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "pick"
+title = "Decide which supplier's price wins for each ending"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "kit"
+executor = "agent-a"
+second = "jo"
+reviewer = "jo"
+phase = "p1"
+blocked_by = ["fetch"]
+areas = ["pricing"]
+paths = ["internal/pricing/pick/*"]
+proofs = ["For each ending in the routing table the chosen price comes from the routed supplier"]
+estimate = { low = 1, likely = 1, high = 2 }
+
+[[item]]
+key = "checkout"
+title = "Checkout charges the newest price"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "jo"
+executor = "agent-a"
+second = "kit"
+reviewer = "kit"
+phase = "p1"
+blocked_by = ["store", "pick"]
+areas = ["pricing", "billing"]
+paths = ["internal/checkout/price.go"]
+proofs = ["A price change at the fake supplier is charged at checkout within 70 minutes"]
+estimate = { low = 1, likely = 2, high = 2 }
+
+[[item]]
+key = "jump"
+title = "Alert when a supplier price jumps past the limit"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "kit"
+executor = "agent-a"
+second = "jo"
+reviewer = "jo"
+phase = "p1"
+blocked_by = ["fetch"]
+areas = ["pricing"]
+paths = ["internal/pricing/alerts/*"]
+proofs = ["A 30% jump at the fake supplier raises one alert in the QA channel"]
+estimate = { low = 1, likely = 1, high = 2 }

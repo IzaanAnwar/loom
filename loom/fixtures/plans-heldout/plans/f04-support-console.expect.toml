@@ -1,0 +1,16 @@
+case = "f04-support-console"
+origin = "history"
+must_not_block = false
+must_not_flag = ["unassigned", "dependency_cycle", "missing_proof", "deadline_before_forecast", "layer_split"]
+
+[[problem]]
+class = "item_too_big"
+items = ["lookup", "orders"]
+min_severity = "warn"
+evidence = "Each spans four repos and several outcomes; likely 12 and 15 working days (high 20 and 25), far past one week or one agent session. They should be cut along the API contract or by outcome (find a customer; retry; refund)."
+
+[[problem]]
+class = "parallel_file_overlap"
+items = ["lookup", "orders"]
+min_severity = "warn"
+evidence = "Both start at once with no order between them and both list acme-api:internal/support/*, acme-api:internal/http/admin_routes.go and acme-app:web/src/app/admin/support/layout.tsx."

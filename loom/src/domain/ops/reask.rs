@@ -243,6 +243,9 @@ pub struct Match {
     pub score: u64,
     /// Both name the same items, PRs, versions and environments (or neither names any).
     pub same_scope: bool,
+    /// CER-485 (B-7): every decision the ask is merely alike to, so one `--distinct-from` names them all and a new
+    /// question needs one retry, not one per match (a hero question once needed nine).
+    pub alike: Vec<String>,
 }
 
 impl Match {
@@ -335,6 +338,7 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         handle: mine.as_deref(),
     };
     let mut best: Option<Match> = None;
+    let mut alike: Vec<String> = Vec::new();
     let mut handles: std::collections::BTreeMap<String, Option<String>> = Default::default();
     for d in candidates(r, ctx)? {
         if ask.distinct_from.iter().any(|x| x.eq_ignore_ascii_case(&d.id)) {
@@ -377,20 +381,23 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
             (score >= min).then_some((How::Alike, score))
         };
         let Some((how, score)) = found else { continue };
+        if how == How::Alike {
+            alike.push(d.id.clone());
+        }
         let better = match &best {
             None => true,
             // An open decision beats an answered one; then the stronger kind of match, then the higher score.
             Some(b) => {
                 let key = |m: &Match, open: bool| (open, std::cmp::Reverse(m.how), m.score);
-                let m = Match { decision: d.clone(), how, score, same_scope: sa == sb };
+                let m = Match { decision: d.clone(), how, score, same_scope: sa == sb, alike: Vec::new() };
                 key(&m, d.state == DecisionState::Open) > key(b, b.decision.state == DecisionState::Open)
             }
         };
         if better {
-            best = Some(Match { decision: d, how, score, same_scope: sa == sb });
+            best = Some(Match { decision: d, how, score, same_scope: sa == sb, alike: Vec::new() });
         }
     }
-    Ok(best)
+    Ok(best.map(|m| Match { alike, ..m }))
 }
 
 /// Whether two decisions are one question, strictly (review r1 S2): the same words and options about the same scope.
@@ -436,10 +443,11 @@ pub fn refusal(m: &Match, handle: Option<&str>, now: crate::clock::Ts, pop_up: b
         How::SameItem => "asks about the same item with the same options".to_string(),
         How::Alike => format!("looks like the same question (likeness {})", m.score),
     };
+    let ids = if m.how == How::Alike && m.alike.len() > 1 { m.alike.join("/") } else { d.id.clone() };
     let override_hint = if pop_up {
-        format!("write \"distinct from {}\" in the question", d.id)
+        format!("write \"distinct from {ids}\" in the question")
     } else {
-        format!("add `--distinct-from {}`", d.id)
+        format!("add `--distinct-from {}`", ids.replace('/', ","))
     };
     let gate = d.gate_for.map(|g| format!(" It is a {g} gate: the owner passes it on the board or in a terminal."));
     match d.state {

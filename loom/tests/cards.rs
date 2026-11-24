@@ -376,3 +376,33 @@ fn replay() {
     })
     .unwrap();
 }
+
+/// CER-447: a branch pushed for an item shows on its card with its commits until a PR carries it.
+#[test]
+fn a_pushed_branch_shows_on_the_card_until_a_pr_carries_it() {
+    let mut env = Env::new("cards-pushed");
+    let w = env.work("Pushed work");
+    env.start_session("s1");
+    for kind in [ty::GIT_COMMIT, ty::GIT_COMMIT] {
+        env.emit(&session("s1"), Source::Hook, |ctx| ctx.event(kind).work(Some(&w)).subject("abc1234"));
+    }
+    env.emit(&session("s1"), Source::Hook, |ctx| {
+        ctx.event(ty::GIT_PUSH).work(Some(&w)).subject("acme-1-pushed").data(serde_json::json!({"repo": "acme-app"}))
+    });
+    let card = |env: &mut Env| {
+        let (cfg, now) = (env.cfg.clone(), env.now());
+        env.db
+            .read(|r| {
+                let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+                ops::work::board(r, &ctx, None)
+            })
+            .unwrap()
+            .columns
+            .into_iter()
+            .flat_map(|c| c.cards)
+            .find(|c| c.work.id == w)
+            .unwrap()
+    };
+    let c = card(&mut env);
+    assert_eq!((c.pushed.len(), c.pushed[0].branch.as_str(), c.pushed[0].commits), (1, "acme-1-pushed", 2));
+}

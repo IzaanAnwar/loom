@@ -19,6 +19,14 @@
 
   type Filter = 'all' | 'comments' | 'github' | 'agents';
   let filter = $state<Filter>('all');
+  /** An event's aside in plain words: Markdown table rows and headings left out (review N5: a plan's table). */
+  const plainAside = (md: string) =>
+    md
+      .split('\n')
+      .filter((l) => !l.trim().startsWith('|') && !l.trim().startsWith('#'))
+      .join(' ')
+      .replace(/[*_`]/g, '')
+      .trim();
   const COMMENT_KINDS = new Set(['comment', 'issue_body', 'issue_comment', 'pr_body', 'pr_comment', 'review', 'review_comment']);
   const TEST: Record<Filter, (e: ThreadEntry) => boolean> = {
     all: () => true,
@@ -171,7 +179,7 @@
             {:else}
               <span>{e.title}</span>
             {/if}
-            {#if e.body_md}<span class="aside">{e.body_md}</span>{/if}
+            {#if e.body_md}<span class="aside">{plainAside(e.body_md)}</span>{/if}
           </span>
           {#if href}
             <a class="when" {href} target="_blank" rel="noopener noreferrer" title={e.at}>{agoText(e.at, clock.now)}</a>

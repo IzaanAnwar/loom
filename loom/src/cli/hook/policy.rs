@@ -56,7 +56,11 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
         );
     }
     if simples.iter().any(|s| writes_loom_db(&s.words, &paths.db_file)) {
-        return Some("Write to loom only through `loom`; `sqlite3 -readonly` reads its database.".to_string());
+        return Some(
+            "Write to loom only through `loom`: `loom db query \"select ...\"` reads its database, `loom db backup <file>` \
+             copies it."
+                .to_string(),
+        );
     }
     for simple in &simples {
         if let Some(reason) = deny_simple(cfg, simple) {
@@ -67,8 +71,8 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
         let Some((what, pr)) = pr_write(&simple.words) else { continue };
         if let Some((false, who)) = authors.is_mine(&pr) {
             return Some(format!(
-                "That PR is {who}'s, not yours: loom refuses `{what}` on other authors' PRs. If it needs a change, \
-                 ask the owner with `loom decide ask`."
+                "That PR is {who}'s, not yours: loom refuses `{what}` on other authors' PRs. Ask the owner with \
+                 `loom decide ask`; only the owner can set this session to work as {who}."
             ));
         }
     }
@@ -117,7 +121,8 @@ fn loom_env_write(simples: &[Simple]) -> Option<String> {
 
 pub const DATA_DIR_DENIED: &str = "That reaches loom's data directory, where the board's token lives (the board acts \
      as the owner), or loom's user config directory, which sets who the owner is. Agents act through `loom` \
-     commands; reading loom.db is fine (`sqlite3 -readonly`), and the owner edits the config.";
+     commands: `loom db query \"select ...\"` reads loom.db, `loom db backup <file>` copies it, `loom config show` \
+     reads the config, and the owner edits it.";
 
 /// Whether a file tool call (Read, Grep, Glob, Write, Edit, the notebook tools) reaches a guarded directory: the file
 /// or directory it names, and a Glob pattern or Grep glob taken from that directory (or `cwd`).
@@ -178,7 +183,10 @@ fn reads_the_keychain_item(cmd: &[String]) -> bool {
                 })
             };
             let computed = |v: &str| v.contains(['$', '`']);
-            ["-s", "-l"].iter().filter_map(|f| value_of(f)).any(|v| v == KEYCHAIN_SERVICE || computed(v))
+            ["-s", "-l"]
+                .iter()
+                .filter_map(|f| value_of(f))
+                .any(|v| v == KEYCHAIN_SERVICE || v == crate::vault::SERVICE || computed(v))
                 || value_of("-a").is_some_and(|a| a.contains("loom.db") || computed(a))
         }
         _ => false,
@@ -275,6 +283,14 @@ fn deny_simple(cfg: &Config, simple: &Simple) -> Option<String> {
     let cmd = simple.words.as_slice();
     if shell::lock_wrapped(cmd).is_some() {
         return None;
+    }
+    if let Some((sub, _)) = shell::gh_sub(cmd, "auth")
+        && ["switch", "login", "logout"].contains(&sub)
+    {
+        return Some(format!(
+            "`gh auth {sub}` changes the GitHub account for every session on this machine, so it is the owner's. \
+             To work on a teammate's PRs, ask the owner with `loom decide ask`."
+        ));
     }
     let api_merge =
         shell::gh_api(cmd).is_some_and(|a| a.writes && a.path.split('?').next().is_some_and(|p| p.ends_with("/merge")));
@@ -504,6 +520,46 @@ mod tests {
         ] {
             assert!(deny(&c, cmd, &Fixed(None)).is_none(), "{cmd} denied");
         }
+    }
+
+    /// CER-481 review B2: every guard holds inside any `loom … --` wrapper (`secret exec`, `lock run` on another
+    /// domain) exactly as it does bare.
+    #[test]
+    fn every_guard_holds_inside_loom_wrappers() {
+        let c = cfg();
+        let guarded: &[(&str, Option<bool>)] = &[
+            ("gh pr merge 12 --squash", None),
+            ("gh api -X PUT repos/acme/w/pulls/7/merge", Some(true)),
+            ("gh pr edit 7 -R acme/w --add-label x", Some(false)),
+            ("gh api repos/acme/w/issues/7/comments -f body=nit", Some(false)),
+            ("sqlite3 ~/.local/share/acme/loom.db \"update decision set state='answered'\"", None),
+            ("cargo test -p loom", None),
+            ("npx playwright test", None),
+            ("security find-generic-password -s loom -w", None),
+            ("loom hook pre-tool", None),
+            ("gh auth switch -u CyOtherLogin", None),
+        ];
+        for (cmd, mine) in guarded {
+            let authors = Fixed(*mine);
+            assert!(deny(&c, cmd, &authors).is_some(), "bare: {cmd}");
+            for wrapper in ["loom secret exec API_KEY -- ", "loom --json secret exec X -- ", "loom lock run qa -- "] {
+                let wrapped = format!("{wrapper}{cmd}");
+                assert!(deny(&c, &wrapped, &authors).is_some(), "{wrapped} got past the guards");
+            }
+        }
+        assert!(deny(&c, "loom lock run heavy -- loom secret exec API_KEY -- cargo test", &Fixed(None)).is_none());
+        assert!(deny(&c, "loom secret exec API_KEY -- curl -s https://example.com", &Fixed(None)).is_none());
+    }
+
+    /// CER-481 review B3: gh's account is the owner's, for every session at once.
+    #[test]
+    fn agents_never_switch_the_gh_account() {
+        let c = cfg();
+        for cmd in ["gh auth switch -u CyOtherLogin", "gh auth login --with-token", "gh auth logout -u me"] {
+            let why = deny(&c, cmd, &Fixed(None)).unwrap_or_else(|| panic!("{cmd} allowed"));
+            assert!(why.contains("loom decide ask") && why.contains("owner's"), "{why}");
+        }
+        assert!(deny(&c, "gh auth status", &Fixed(None)).is_none());
     }
 
     #[test]
@@ -807,7 +863,14 @@ mod tests {
     fn direct_database_writes_are_denied() {
         let c = cfg();
         let write = "sqlite3 ~/.local/share/acme/loom.db \"update decision set state='answered'\"";
-        assert!(deny(&c, write, &Fixed(None)).unwrap().contains("only through `loom`"));
+        let why = deny(&c, write, &Fixed(None)).unwrap();
+        assert!(why.contains("only through `loom`"));
+        assert!(
+            why.contains("`loom db query") && why.contains("`loom db backup"),
+            "the refusal names the supported path"
+        );
+        let other = deny(&c, "gh pr edit 12 --add-label x", &Fixed(Some(false))).unwrap();
+        assert!(other.contains("loom decide ask") && !other.contains("auth switch"), "{other}");
         assert!(deny(&c, "sqlite3 -readonly ~/.local/share/acme/loom.db 'select 1'", &Fixed(None)).is_none());
     }
 

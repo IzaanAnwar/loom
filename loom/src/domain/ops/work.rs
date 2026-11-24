@@ -13,7 +13,8 @@ use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx, Wor
 use super::{Ctx, capacity, emit, live_states, need_work};
 
 const SIMILAR_AT: f64 = 0.5;
-const BOARD_DONE_FOR: std::time::Duration = std::time::Duration::from_secs(14 * 86_400);
+/// CER-493: done items leave the board after three days unless the owner asks for older ones.
+const BOARD_DONE_FOR: std::time::Duration = std::time::Duration::from_secs(3 * 86_400);
 
 pub fn create(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate) -> Result<WorkCreated> {
     let title = input.title.trim();
@@ -109,6 +110,17 @@ fn need_actor(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
     }
     if id == ctx.cfg.me.id {
         return tx.upsert_actor(&super::self_actor(ctx.cfg));
+    }
+    // CER-489: a plan assigns work to the configured team, who may have no actor yet (no synced PR).
+    if let Some(m) = ctx.cfg.team.members.iter().find(|m| m.id == id) {
+        return tx.upsert_actor(&Actor {
+            id: m.id.clone(),
+            kind: ActorKind::Human,
+            name: m.name.clone(),
+            gh_login: m.gh_login.clone(),
+            linear_id: None,
+            is_self: false,
+        });
     }
     Err(Error::usage(format!("no actor {id}")))
 }
@@ -249,7 +261,10 @@ pub fn move_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, req: &MoveRequest) -> Res
         ctx
     } else {
         let why = match to {
-            WorkState::Done => "done needs passing qa_verified evidence: loom evidence add --kind qa_verified",
+            WorkState::Done => {
+                "Done comes from facts: its release reaching prod and passing its prod checks (`loom release verify \
+                 REL-n`, D-642), or passing qa_verified evidence (`loom evidence add --kind qa_verified`)"
+            }
             WorkState::Cancelled => "use loom work cancel --reason",
             _ => "it is derived from runs, PRs and evidence",
         };
@@ -447,7 +462,7 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
         };
         out.push(WorkCard {
             round,
-            unverified: super::standing::unverified(&work),
+            unverified: super::standing::unverified(r, &work)?,
             paused: super::standing::paused(r, &work)?,
             frozen: work.stage_cause.as_ref().and_then(|c| c.imported),
             acted_at: None,
@@ -462,6 +477,8 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             worked_by: Vec::new(),
             touched_at: None,
             stale: false,
+            stale_hours: None,
+            pushed: Vec::new(),
             work,
         });
     }
@@ -645,7 +662,7 @@ pub fn decompose(
     })
 }
 
-/// `/api/board`. The Done column holds items done since `done_since`, by default the last 14 days.
+/// `/api/board`. The Done column holds items done since `done_since`, by default the last 3 days.
 pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board> {
     let since = done_since.unwrap_or_else(|| ctx.now.minus(BOARD_DONE_FOR));
     let shown = [WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview, WorkState::Done];
@@ -671,8 +688,11 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
             }
         }
     }
+    let truth = super::truth::Truth::read(r)?;
     let mut cards = Vec::new();
     for mut c in list(r, &q)? {
+        c.stale_hours = truth.stale.get(&c.work.id).copied();
+        c.pushed = pushed(r, &c)?;
         c.touched_at = touched.get(&c.work.id).copied();
         c.worked_by = working.remove(&c.work.id).unwrap_or_default();
         set_acted(&mut c, &acted);
@@ -707,6 +727,28 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
 }
 
 /// The card's last real act, and whether an imported state still has nothing behind it.
+/// CER-447: the item's pushed branches no PR carries yet, newest first.
+fn pushed(r: &dyn Reader, c: &WorkCard) -> Result<Vec<PushedBranch>> {
+    let q = |kind: &str| EventQuery { kinds: vec![kind.into()], work_id: Some(c.work.id.clone()), ..Default::default() };
+    let pushes = r.events(&q(ty::GIT_PUSH))?;
+    if pushes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let commits = r.events(&q(ty::GIT_COMMIT))?.len() as u32;
+    let mut out: Vec<PushedBranch> = Vec::new();
+    for e in pushes.into_iter().rev() {
+        let Some(b) = e.subject.clone() else { continue };
+        if out.iter().any(|x| x.branch == b)
+            || !r.prs(&PrQuery { branch: Some(b.clone()), ..Default::default() })?.is_empty()
+        {
+            continue;
+        }
+        let repo = e.data.get("repo").and_then(|v| v.as_str()).map(str::to_string);
+        out.push(PushedBranch { branch: b, repo, at: e.ts, commits });
+    }
+    Ok(out)
+}
+
 pub fn set_acted(c: &mut WorkCard, acted: &BTreeMap<String, (i64, Ts)>) {
     let last = acted.get(&c.work.id).copied();
     c.acted_at = last.map(|(_, at)| at);

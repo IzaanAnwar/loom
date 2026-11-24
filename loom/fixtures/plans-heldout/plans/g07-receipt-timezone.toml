@@ -1,0 +1,36 @@
+[plan]
+outcome = "Receipt emails show the time in the customer's own time zone"
+ask = "the date on the receipt email is in UTC, should be the customer's time zone"
+integration_owner = "jo"
+start = "2026-11-25"
+estimate_unit = "working_days"
+
+[[person]]
+name = "jo"
+kind = "human"
+areas = ["notify"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 1.0
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["notify"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[item]]
+key = "tz"
+title = "Receipt time in the customer's time zone"
+repo = "acme-notify"
+type = "bug"
+plan_kind = "slice"
+accountable = "jo"
+executor = "agent-a"
+reviewer = "jo"
+areas = ["notify"]
+paths = ["internal/receipts/render.go", "internal/receipts/render_test.go"]
+proofs = ["A customer with time zone Asia/Kolkata gets a receipt showing IST", "A customer with no time zone set still gets UTC with the zone named"]
+estimate = { low = 0.5, likely = 0.5, high = 1 }

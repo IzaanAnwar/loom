@@ -27,7 +27,8 @@ const config = readFileSync(`${repo}loom/fixtures/test-loom.toml`, 'utf8')
 writeFileSync(`${root}loom.toml`, config);
 
 const env = (extra = {}) => {
-  const e = { ...process.env, LOOM_DB: `${root}loom.db`, LOOM_CONFIG: `${root}loom.toml`, LOOM_TOKEN_STORE: 'file', ...extra };
+  // A scratch database: owner acts here need no Touch ID (D-648), which a database records only when it is created.
+  const e = { ...process.env, LOOM_DB: `${root}loom.db`, LOOM_CONFIG: `${root}loom.toml`, LOOM_TOKEN_STORE: 'file', LOOM_OWNER_PROOF: 'off', ...extra };
   e.PATH = `${root}bin:${process.env.PATH}`;
   e.CLAUDE_PID = String(process.pid);
   for (const k of ['LOOM_SESSION', 'LOOM_AGENT', 'LOOM_RUN', 'LOOM_ACTOR', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'LOOM_NOW']) {
@@ -172,11 +173,15 @@ loom(['usage', 'sample', '--window', 'five_hour', '--pct', '100', '--resets-at',
 loom(['usage', 'sample', '--window', 'seven_day', '--pct', '64']);
 
 loom(['decide', 'ask', 'Approve the reminder email copy', 'Approve it, or say what to change', `${ids.alerts} merge`,
-  '--kind', 'approval', '--option', 'Approve', '--option', 'Change the copy', '--work', ids.alerts], { LOOM_SESSION: S.loom, LOOM_AGENT: 'agent-builder-1', ...at(minsAgo(45)) });
+  '--situation', 'The copy is on the PR preview; legal already read it.',
+  '--kind', 'approval', '--option', 'Approve', '--does', 'The PR merges with this copy',
+  '--option', 'Change the copy', '--does', 'The builder rewrites it from your note', '--work', ids.alerts], { LOOM_SESSION: S.loom, LOOM_AGENT: 'agent-builder-1', ...at(minsAgo(45)) });
 loom(['decide', 'ask', 'Which navbar layout ships first?', 'Pick one; screenshots are on the PR', `${ids.navbar} build`,
-  '--option', 'Compact', '--option', 'Two rows', '--work', ids.navbar], { LOOM_SESSION: S.landing, LOOM_AGENT: 'agent-builder-3', ...at(minsAgo(30)) });
+  '--situation', 'Both layouts are built; only one ships this week.',
+  '--option', 'Compact', '--does', 'The compact navbar ships first',
+  '--option', 'Two rows', '--does', 'The two-row navbar ships first', '--work', ids.navbar], { LOOM_SESSION: S.landing, LOOM_AGENT: 'agent-builder-3', ...at(minsAgo(30)) });
 loom(['decide', 'ask', 'Run the billing migration on QA', 'Run: scripts/qa-migrate.sh V141', `${ids.billing} QA`,
-  '--kind', 'command', '--work', ids.billing], { LOOM_SESSION: S.cm, ...at(minsAgo(120)) });
+  '--situation', 'The migration is merged; QA waits for it.', '--kind', 'command', '--work', ids.billing], { LOOM_SESSION: S.cm, ...at(minsAgo(120)) });
 
 // The Roadmap: two more epics (the alerts work on now, team accounts on next), an agent's added child waiting as
 // proposed, and an agent's plan for the transfer lock waiting on the owner's approval.
@@ -192,9 +197,10 @@ w('roles', 'Roles: owner, admin, viewer', ['--repo', 'acme-app', '--horizon', 'n
   '--blocked-by', ids.invite], 2);
 w('transfer', 'Domain transfer-out lock', ['--repo', 'acme-domains', '--horizon', 'later', '--priority', 'medium', '--area', 'domains'], 5);
 writeFileSync(`${root}transfer-plan.toml`, [
-  '[[item]]\nkey = "lock"\ntitle = "Lock flag on the domain record"\nrepo = "acme-domains"\ntype = "feature"\nproofs = ["A locked domain refuses a transfer on QA"]',
-  '[[item]]\nkey = "ui"\ntitle = "Lock toggle on the domain page"\nrepo = "acme-app"\ntype = "feature"\nblocked_by = ["lock"]',
-  '[[item]]\nkey = "mail"\ntitle = "Email the owner when a transfer is refused"\nrepo = "acme-notifier"\ntype = "feature"\nblocked_by = ["lock"]',
+  '[plan]\noutcome = "A customer can lock a domain against transfer-out"\nask = "add a transfer lock"\nintegration_owner = "owner"',
+  '[[item]]\nkey = "lock"\ntitle = "Lock flag on the domain record"\nrepo = "acme-domains"\ntype = "feature"\naccountable = "bo"\nsecond = "ana"\nproofs = ["A locked domain refuses a transfer in QA"]\nestimate = { low = 1, likely = 2, high = 3 }',
+  '[[item]]\nkey = "ui"\ntitle = "Lock toggle on the domain page"\nrepo = "acme-app"\ntype = "feature"\naccountable = "ana"\nsecond = "bo"\nblocked_by = ["lock"]\nproofs = ["A customer turns the lock on in QA and a transfer is refused"]\nestimate = { low = 1, likely = 1, high = 2 }',
+  '[[item]]\nkey = "mail"\ntitle = "Email the owner when a transfer is refused"\nrepo = "acme-notifier"\ntype = "feature"\naccountable = "cy"\nsecond = "ana"\nblocked_by = ["lock"]\nproofs = ["The refusal email reaches the QA inbox"]\nestimate = { low = 0.5, likely = 1, high = 2 }',
 ].join('\n\n') + '\n');
 loom(['work', 'decompose', ids.transfer, '--plan', `${root}transfer-plan.toml`, '--propose'], { LOOM_SESSION: S.dns, ...at(minsAgo(25)) });
 
@@ -388,9 +394,9 @@ note('retry', `**Where:** the retry test hangs: the fake SMTP server never answe
 loom(['session', 'claim', 'repo:acme-landing'], { LOOM_SESSION: S.landing, ...at(minsAgo(68)) });
 loom(['session', 'claim', 'repo:cm', 'src/billing/**'], { LOOM_SESSION: S.cm, ...at(minsAgo(190)) });
 loom(['session', 'claim', 'repo:engineering', 'loom/**'], { LOOM_SESSION: S.loom, ...at(minsAgo(230)) });
-loom(['msg', '--to', 'loom builder', 'I am rebasing landing on main; hold any landing pushes for 10 minutes.'], { LOOM_SESSION: S.landing, ...at(minsAgo(18)) });
-loom(['msg', '--to', 'all', 'Cutting cm rel-v0.1.21 now: no cm merges until I say done.'], { LOOM_SESSION: S.cm, ...at(minsAgo(8)) });
-loom(['msg', '--to', S.landing, 'Ship the two-row navbar first; the compact one can wait.'], at(minsAgo(4)));
+loom(['room', 'say', '--to', 'loom builder', 'I am rebasing landing on main; hold any landing pushes for 10 minutes.'], { LOOM_SESSION: S.landing, ...at(minsAgo(18)) });
+loom(['room', 'say', '--to', 'all', 'Cutting cm rel-v0.1.21 now: no cm merges until I say done.'], { LOOM_SESSION: S.cm, ...at(minsAgo(8)) });
+loom(['room', 'say', '--to', S.landing, 'Ship the two-row navbar first; the compact one can wait.'], at(minsAgo(4)));
 const lease = spawn(bin, ['lock', 'run', 'release:cert-manager', '--', 'sleep', '86400'], {
   env: env({ LOOM_SESSION: S.cm }),
   stdio: 'ignore',

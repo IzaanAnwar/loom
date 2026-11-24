@@ -21,7 +21,8 @@ install: build
 	install -d $(PREFIX)/bin
 	install -m 0755 target/release/loom $(PREFIX)/bin/loom
 	@# Records the install: loom's own merged PRs it contains are in prod (repos without QA finish here).
-	-@$(PREFIX)/bin/loom release installed --rev HEAD --dir .. >/dev/null 2>&1 || true
+	@# CER-483: a failure is said, never swallowed: an unrecorded install left loom's own items short of Done.
+	-@$(PREFIX)/bin/loom release installed --rev HEAD --dir .. || echo "make install: the install was not recorded, so its items stay short of Done (see above)" >&2
 	@# CER-246: every Claude config dir gets the plugin this binary was built with.
 	-@$(PREFIX)/bin/loom plugin update || true
 

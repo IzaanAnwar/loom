@@ -75,6 +75,8 @@ pub struct Config {
     #[serde(default)]
     pub gate: crate::gh::gate::GateConfig,
     #[serde(default)]
+    pub jira: crate::jira::JiraConfig,
+    #[serde(default)]
     pub kpi: crate::kpi::KpiConfig,
     #[serde(default)]
     pub team: TeamConfig,
@@ -275,6 +277,10 @@ pub struct DeployConfig {
     /// it leaves an item's QA verification standing (CER-272). The key `"*"` applies to every repo.
     #[serde(default)]
     pub no_qa: BTreeMap<String, Vec<String>>,
+    /// CER-493: repo keys whose merge is their deploy (a GitOps repo Argo syncs, a docs site): a merged PR there is
+    /// in prod, as an install is for loom.
+    #[serde(default)]
+    pub on_merge: Vec<String>,
 }
 
 impl DeployConfig {
@@ -311,6 +317,11 @@ impl DeployConfig {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// A merge in this repo ships it (`on_merge`).
+    pub fn merge_ships(&self, repo_key: Option<&str>) -> bool {
+        repo_key.is_some_and(|k| self.on_merge.iter().any(|x| x == k))
     }
 
     pub fn deploys(&self, repo_key: Option<&str>) -> bool {
@@ -518,6 +529,7 @@ impl Config {
         cfg.retry_window()?;
         cfg.sync_interval()?;
         cfg.sync_full_every()?;
+        cfg.jira.interval()?;
         cfg.council.validate()?;
         cfg.coord.port_range()?;
         cfg.coord.process_idle()?;

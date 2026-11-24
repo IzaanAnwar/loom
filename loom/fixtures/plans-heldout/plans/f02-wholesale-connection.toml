@@ -1,0 +1,125 @@
+[plan]
+outcome = "New registrations of the main endings go through our own wholesale connection instead of a reseller"
+ask = "our operator licence is nearly through, so lets get our own connection to the wholesale supplier live by mid december and stop paying the reseller margin"
+integration_owner = "dana"
+start = "2026-11-25"
+deadline = "2026-12-11"
+deadline_type = "committed"
+estimate_unit = "working_days"
+
+[[person]]
+name = "dana"
+kind = "human"
+areas = ["api", "billing", "infra"]
+capacity_days_per_week = 2
+open_items = 4
+reviews_waiting = 1
+median_cycle_days = 1.5
+
+[[person]]
+name = "mira"
+kind = "human"
+areas = ["registry", "api"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 3.0
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["api", "registry"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "Talks to the supplier's test system"
+exit = "Register, renew and a nameserver change pass against the supplier's test system"
+evidence = "test_log"
+
+[[phase]]
+key = "p2"
+title = "Live"
+exit = "The first paid customer registration goes through our connection in production"
+evidence = "prod_order"
+
+[[item]]
+key = "client"
+title = "Protocol client, login and session pool"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+executor = "mira"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+areas = ["registry"]
+paths = ["internal/wholesale/client/*", "internal/wholesale/session/*"]
+proofs = ["Login, hello and logout round-trip against the local fake supplier"]
+estimate = { low = 4, likely = 6, high = 9 }
+
+[[item]]
+key = "register"
+title = "Register and renew through our connection"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-a"
+second = "mira"
+reviewer = "mira"
+phase = "p1"
+blocked_by = ["client"]
+areas = ["registry", "billing"]
+paths = ["internal/wholesale/domain_create.go", "internal/wholesale/domain_renew.go", "internal/orders/fulfil.go"]
+proofs = ["A paid order in QA creates the name at the local fake and the renewal extends it by one year"]
+estimate = { low = 3, likely = 5, high = 8 }
+
+[[item]]
+key = "hosts"
+title = "Nameservers and transfer lock"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["client"]
+areas = ["registry"]
+paths = ["internal/wholesale/host.go", "internal/wholesale/lock.go"]
+proofs = ["Changing nameservers in the app shows the new set at the local fake within one minute"]
+estimate = { low = 2, likely = 3, high = 5 }
+
+[[item]]
+key = "test-run"
+title = "Supplier certification run"
+repo = "acme-registry"
+type = "test"
+plan_kind = "checkpoint"
+accountable = "dana"
+second = "mira"
+phase = "p1"
+blocked_by = ["register", "hosts"]
+body = "Run the supplier's scripted test list against their test system. We need our test-system login from the supplier for this, and they only hand it out once the licence shows up in the public list."
+proofs = ["The supplier confirms the scripted test list passed"]
+estimate = { low = 2, likely = 3, high = 5 }
+
+[[item]]
+key = "golive"
+title = "Switch new registrations to our connection"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+second = "mira"
+reviewer = "mira"
+phase = "p2"
+blocked_by = ["test-run"]
+body = "Flip the routing table for the main endings. Needs the production login and client certificate the supplier issues after certification, the deposit with the supplier paid, and the outbound address on their allow-list."
+paths = ["internal/routing/endings.go"]
+proofs = ["The first customer registration in production is created through our connection"]
+estimate = { low = 1, likely = 2, high = 3 }

@@ -115,17 +115,37 @@ fn one(f: f64) -> String {
 }
 
 pub fn verdict(f: &Facts, g: &GuardConfig) -> Verdict {
+    admit(f, g, 0)
+}
+
+/// Whether a heavy run may start while `others` already run (CER-484). A lone run gets `verdict`'s limits; one that
+/// would join another must also find swap under its limit however much memory is free, and the 1-minute load under
+/// the number of cores: two runs that each fit once grew together into a crash (load 70, swap near 6 GB, 2026-11-21).
+pub fn admit(f: &Facts, g: &GuardConfig, others: u32) -> Verdict {
+    let mut v = checks(f, g, others > 0);
+    if others > 0 && !v.ok {
+        v.why = format!("{} (another heavy run is going: a second starts only with room for both)", v.why);
+    }
+    v
+}
+
+fn checks(f: &Facts, g: &GuardConfig, joining: bool) -> Verdict {
+    let max_load = match (joining, f.cpus) {
+        (true, Some(n)) => g.max_load_1m.min(f64::from(n)),
+        _ => g.max_load_1m,
+    };
     let gb = |b: Option<u64>| b.map(|b| b as f64 / GB);
     let rows = [
         ("memory", f.free_memory_pct, g.min_free_memory_pct, true, "free memory", "%"),
         ("swap", gb(f.swap_used_bytes), g.max_swap_gb, false, "swap used", " GB"),
         ("disk", gb(f.disk_free_bytes), g.min_disk_gb, true, "free disk", " GB"),
-        ("load", f.load_1m, g.max_load_1m, false, "1-min load", ""),
+        ("load", f.load_1m, max_load, false, "1-min load", ""),
     ];
     let checks: Vec<Check> = rows
         .into_iter()
         .map(|(name, value, limit, at_least, label, unit)| {
-            let roomy = name == "swap" && f.free_memory_pct.is_some_and(|m| m >= g.swap_counts_below_free_pct);
+            let roomy =
+                !joining && name == "swap" && f.free_memory_pct.is_some_and(|m| m >= g.swap_counts_below_free_pct);
             let ok = roomy || value.is_none_or(|v| if at_least { v >= limit } else { v <= limit });
             let need = if at_least { "needs" } else { "limit" };
             let text = match value {
@@ -168,6 +188,21 @@ mod tests {
         assert!(verdict(&facts(15.0, 6.0, 10.0, 20.0), &g).ok, "at the limit is fine");
         let two = verdict(&facts(10.0, 7.0, 50.0, 1.0), &g);
         assert_eq!(two.checks.iter().filter(|c| !c.ok).count(), 2);
+    }
+
+    /// CER-484: a second heavy run waits on swap or load a lone run is let through with.
+    #[test]
+    fn a_second_heavy_run_needs_room_for_both() {
+        let g = GuardConfig::default();
+        let swapped = facts(40.0, 6.5, 50.0, 3.0);
+        assert!(admit(&swapped, &g, 0).ok, "alone, swap with memory free is no pressure");
+        let v = admit(&swapped, &g, 1);
+        assert!(!v.ok);
+        assert!(v.why.starts_with("swap used 6.5 GB (limit 6 GB) (another heavy run is going"), "{}", v.why);
+        let busy = facts(40.0, 1.0, 50.0, 12.0);
+        assert!(admit(&busy, &g, 0).ok);
+        assert_eq!(admit(&busy, &g, 1).checks[3].text, "1-min load 12 (limit 10)", "joining: load under the cores");
+        assert!(admit(&facts(40.0, 2.0, 50.0, 3.0), &g, 1).ok, "recovered: it starts");
     }
 
     #[test]

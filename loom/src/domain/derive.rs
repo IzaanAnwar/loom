@@ -26,6 +26,7 @@ pub enum ExecSignal {
     SessionEnded,
     Lost,
     Revived,
+    Reopened,
 }
 
 pub fn exec_state(cur: ExecState, sig: ExecSignal) -> Option<ExecState> {
@@ -47,6 +48,7 @@ pub fn exec_state(cur: ExecState, sig: ExecSignal) -> Option<ExecState> {
         ExecSignal::SessionEnded if cur.is_live() => Interrupted,
         ExecSignal::Lost if cur.is_live() => Lost,
         ExecSignal::Revived if matches!(cur, Lost | Stalled) => Running,
+        ExecSignal::Reopened if cur == Completed => Running,
         _ => return None,
     };
     (next != cur).then_some(next)

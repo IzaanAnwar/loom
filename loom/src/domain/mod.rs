@@ -9,5 +9,6 @@ pub mod kind;
 pub mod mask;
 pub mod model;
 pub mod ops;
+pub mod planning;
 pub mod project;
 pub mod stage;

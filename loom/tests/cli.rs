@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use common::{T0, temp_dir};
 use loom::clock::Ts;
@@ -35,7 +35,14 @@ impl Cli {
     fn new(name: &str) -> Cli {
         let cli = Cli { dir: temp_dir(name) };
         std::fs::write(cli.config(), test_config()).unwrap();
+        let roomy = json!({"free_memory_pct": 60.0, "swap_used_bytes": 0, "disk_free_bytes": 100u64 << 30, "load_1m": 1.0});
+        std::fs::write(cli.facts(), roomy.to_string()).unwrap();
         cli
+    }
+
+    /// The heavy lock admits by the machine's state; the tests pin a roomy one so a full laptop disk can't stall them.
+    fn facts(&self) -> PathBuf {
+        self.dir.join("host-facts.json")
     }
 
     fn config(&self) -> PathBuf {
@@ -56,6 +63,7 @@ impl Cli {
             .env("LOOM_DB", self.db())
             .env("LOOM_NOW", now)
             .env("LOOM_CONFIG", self.config())
+            .env("LOOM_HOST_FACTS", self.facts())
             .env_remove("LOOM_SESSION")
             .env_remove("LOOM_AGENT")
             .env_remove("LOOM_RUN")
@@ -1266,4 +1274,27 @@ fn a_heavy_maven_run_is_refused_while_docker_is_down() {
     assert_eq!(out.status.code(), Some(3), "{err}");
     assert!(err.contains("Docker isn't running (Cannot connect to the Docker daemon"), "{err}");
     assert!(heavy_held(&cli).is_none(), "refused before taking the lease");
+}
+
+/// CER-483: `make -C loom install` runs `release installed --dir ..` with no --repo. It used to look for a
+/// `rules.loom_repo` runtime setting that doesn't exist, fail, and have its error swallowed, so no install was recorded
+/// after 2026-11-08 and loom's merged items never reached Done. The checkout now names its own repo.
+#[test]
+fn an_install_names_its_repo_from_the_checkout() {
+    let cli = Cli::new("cli-installed");
+    let repo = cli.dir.join("checkout");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/acme-engineering.git"]);
+    let v = cli.ok(T0, &["release", "installed", "--dir", repo.to_str().unwrap()]);
+    assert_eq!(v["repo"], "acme/acme-engineering");
+    git(&["remote", "set-url", "origin", "https://github.com/someone/loom.git"]);
+    let (code, v) = cli.json(T0, &["release", "installed", "--dir", repo.to_str().unwrap()]);
+    assert_eq!(code, 2, "{v}");
+    assert!(v["error"]["message"].as_str().unwrap().contains("pass --repo"), "{v}");
 }

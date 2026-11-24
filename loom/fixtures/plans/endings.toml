@@ -1,0 +1,50 @@
+name = "registrable endings (ignores the parent's existing children, two items on the same rules data, no proofs)"
+expect = ["children:ENG-35", "children:ENG-212", "overlap:sale", "proof:rules", "proof:india"]
+
+[facts]
+people = ["ana", "bo", "cy", "dee"]
+builders = 3
+children = ["ENG-35", "ENG-212", "ENG-213", "ENG-214", "ENG-225"]
+
+[plan]
+ask = "every ending anyone can register without extra forms is on sale"
+integration_owner = "ana"
+
+[[item]]
+key = "rules"
+title = "Per-ending rules"
+accountable = "ana"
+executor = "agent"
+paths = ["data/tldrules/**"]
+
+[[item]]
+key = "sale"
+title = "Put the endings on sale"
+accountable = "ana"
+executor = "agent"
+blocked_by = ["rules"]
+paths = ["data/tldrules/sale.json"]
+proofs = ["a search for a new ending shows its price"]
+
+[[item]]
+key = "india"
+title = "Two-level endings for one country"
+accountable = "bo"
+executor = "agent"
+
+[[item]]
+key = "transfer"
+title = "Transfers for the new endings"
+accountable = "ana"
+executor = "agent"
+blocked_by = ["rules"]
+paths = ["data/tldrules/**"]
+proofs = ["a transfer of a new ending completes on qa"]
+
+[[item]]
+key = "check"
+title = "One new ending bought on qa"
+plan_kind = "checkpoint"
+accountable = "ana"
+blocked_by = ["sale", "transfer", "india"]
+proofs = ["the qa journey passes"]

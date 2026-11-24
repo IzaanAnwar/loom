@@ -59,6 +59,7 @@
         mergedCount: person?.merged_count ?? 0,
         prs: mate?.prs.filter((p) => p.state === 'open' || p.state === 'draft') ?? [],
         issues: mate?.issues ?? [],
+        jira: mate?.jira ?? [],
       };
     });
   });
@@ -188,6 +189,16 @@
               {#each p.issues.slice(0, 4) as i (i.ref)}
                 <a class="row" href={safeUrl(i.url)} target="_blank" rel="noopener noreferrer"
                   ><Icon name="issue" size={14} /><span class="id">{repoName(i.repo)}#{i.number}</span><span class="t">{i.title}</span></a
+                >
+              {/each}
+            </div>
+          {/if}
+          {#if p.jira.length}
+            <div class="part">
+              <h3>Jira</h3>
+              {#each p.jira.slice(0, 4) as j (j.key)}
+                <a class="row" href={safeUrl(j.url)} target="_blank" rel="noopener noreferrer"
+                  ><Icon name="issue" size={14} /><span class="id">{j.key}</span><span class="t">{j.summary}</span><span class="when">{j.status}</span></a
                 >
               {/each}
             </div>

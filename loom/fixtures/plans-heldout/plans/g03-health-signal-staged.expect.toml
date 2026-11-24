@@ -1,0 +1,5 @@
+case = "g03-health-signal-staged"
+origin = "history"
+must_not_block = true
+must_not_flag = ["parallel_file_overlap", "late_integration", "layer_split", "item_too_big", "review_bottleneck"]
+note = "The good version of f01. The shared files (lib/health, domain-row) belong to one first item; overview and portfolio run in parallel but touch disjoint paths; the release end-to-end suite runs after the first surface merges and after each later one. 'bulk' is an API item but it has a user-visible proof through portfolio and a contract of its own."

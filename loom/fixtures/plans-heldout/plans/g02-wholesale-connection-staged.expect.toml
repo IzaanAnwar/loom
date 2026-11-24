@@ -1,0 +1,5 @@
+case = "g02-wholesale-connection-staged"
+origin = "history"
+must_not_block = true
+must_not_flag = ["external_prereq_unowned", "deadline_before_forecast", "hidden_research", "review_bottleneck", "unassigned", "late_integration", "overloaded_on_critical_path"]
+note = "The good version of f02. Outside steps are items with owners, counterparties, start dates and lead-time ranges; the open questions are time-boxed with what they feed; the contract and one end-to-end name come first; reviews are split between theo and mira. Outside chain worst case from 2026-11-25: licence remainder (started 2026-07-15, 90-110 working days, so 0-17 left) + supplier papers 40 + certify 5 + production access 15 + golive 2 = about 79 working days, i.e. mid-March 2027, against a soft 2027-04-16 date (about 102 working days). The code path (contract -> client -> first-name, about 10 likely) finishes long before the outside chain."

@@ -1,0 +1,765 @@
+//! One Jira sync, in the steps the GitHub sync uses so `loom serve` keeps its database thread free while `acli`
+//! runs: `plan` reads the cards and the id map, `fetch` asks Jira (no database), `decide` compares (pure),
+//! `perform` writes to Jira, and `apply` records links, writes, the read-back and the sync's health in one
+//! transaction. A rerun on the same state decides nothing; a hand edit of a loom-owned field is written back.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::acli::{self, Comment, Create, Edit, Issue};
+use super::card::{self, Card};
+use super::map::{self, Link};
+use super::{ACTOR, BOARD_PREFIX, EXTERNAL_KEY, External, HEALTH_KEY, adf};
+use crate::clock::Ts;
+use crate::config::Config;
+use crate::domain::event::ty;
+use crate::domain::mask::for_export;
+use crate::domain::model::*;
+use crate::domain::ops::{self, Ctx};
+use crate::error::Result;
+use crate::gh::pipeline::SyncHealth;
+use crate::store::{Reader, Tx};
+
+/// A first sync reads comments this far back; later ones since the last success, with this overlap.
+const FIRST_LOOKBACK_MINS: u64 = 24 * 60;
+const OVERLAP_MINS: u64 = 10;
+/// Recently updated issues whose comments are read, per sync.
+/// Changed issues whose comments one sync reads; more is said, and read next time.
+const COMMENTS_MAX: usize = 40;
+const MENTION_CHARS: usize = 400;
+
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub project: String,
+    pub site: String,
+    pub board_label: String,
+    pub issue_type: String,
+    pub max_writes: u32,
+    pub cards: Vec<Card>,
+    pub links: BTreeMap<String, Link>,
+    /// `[gh.repos]` keys and the short names that name them, lower case, for reading repos off labels.
+    pub repo_names: BTreeMap<String, String>,
+    pub accounts: BTreeMap<String, String>,
+    /// Keys loom never takes over by its labels (`map::never_adopt`).
+    pub never_adopt: BTreeSet<String>,
+    /// `[jira] ignore_labels`: issues carrying one never come back into loom and are never written.
+    pub ignore_labels: Vec<String>,
+    pub comments_since_mins: u64,
+    pub deadline: Duration,
+}
+
+impl Plan {
+    /// A dry run's "as if linked": the item's card is that issue, as `work jira link` would make it.
+    pub fn preview_link(&mut self, work_id: &str, key: &str) -> Result<()> {
+        if !super::is_key(key) {
+            return Err(crate::error::Error::usage(format!("not a Jira issue key (ABC-12): {key}")));
+        }
+        let link = Link { work_id: work_id.to_string(), key: key.to_string(), how: "linked".into() };
+        let card = self
+            .cards
+            .iter_mut()
+            .find(|c| c.work_id == work_id)
+            .ok_or_else(|| crate::error::Error::usage(format!("{work_id} gets no Jira card to link")))?;
+        card.link = Some(link.clone());
+        self.links.insert(work_id.to_string(), link);
+        Ok(())
+    }
+}
+
+pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
+    cfg.jira.check(cfg)?;
+    let health = SyncHealth::read_at(r, HEALTH_KEY)?;
+    let since = health.ok_at.map_or(FIRST_LOOKBACK_MINS, |t| (now.secs_since(t).max(0) as u64) / 60 + OVERLAP_MINS);
+    let mut repo_names = BTreeMap::new();
+    for (key, name) in &cfg.gh.repos {
+        for n in [key.as_str(), name.as_str(), cfg.gh.short_name(name)] {
+            repo_names.insert(n.to_ascii_lowercase(), key.clone());
+        }
+    }
+    Ok(Plan {
+        project: cfg.jira.project.clone(),
+        site: cfg.jira.site.clone(),
+        board_label: cfg.jira.board_label(cfg),
+        issue_type: cfg.jira.issue_type.clone(),
+        max_writes: cfg.jira.max_writes,
+        cards: card::cards(r, cfg)?,
+        links: map::links(r)?,
+        repo_names,
+        accounts: cfg.jira.accounts.clone(),
+        never_adopt: map::never_adopt(r)?,
+        ignore_labels: cfg.jira.ignore_labels.clone(),
+        comments_since_mins: since.min(FIRST_LOOKBACK_MINS),
+        deadline: crate::gh::cmd::timeout(r, cfg),
+    })
+}
+
+/// One live Jira sync at a time, from its plan to its record (review S7: two at once both made the same card). The
+/// lease is a meta row; one older than `LEASE_SECS` belonged to a sync that crashed.
+pub const LEASE_KEY: &str = "jira.sync.lease";
+const LEASE_SECS: i64 = 600;
+
+/// This process's name for the lease.
+pub fn holder() -> String {
+    format!("pid {}", std::process::id())
+}
+
+/// Takes the lease; false while another sync holds it.
+pub fn begin(tx: &mut dyn Tx, now: Ts, holder: &str) -> Result<bool> {
+    if let Some(v) = tx.meta(LEASE_KEY)?
+        && let Some((who, at)) = v.rsplit_once('@')
+        && let Ok(at) = at.parse::<Ts>()
+        && now.secs_since(at) < LEASE_SECS
+        && who != holder
+    {
+        return Ok(false);
+    }
+    tx.set_meta(LEASE_KEY, &format!("{holder}@{now}"))?;
+    Ok(true)
+}
+
+pub fn end(tx: &mut dyn Tx, holder: &str) -> Result<()> {
+    if tx.meta(LEASE_KEY)?.is_some_and(|v| v.rsplit_once('@').is_some_and(|(who, _)| who == holder)) {
+        tx.delete_meta(LEASE_KEY)?;
+    }
+    Ok(())
+}
+
+/// What Jira answered. Errors are kept as text: they are recorded, not raised.
+#[derive(Clone, Debug)]
+pub struct Fetched {
+    pub at: Ts,
+    /// Every issue of the project, without descriptions; an error stops the sync.
+    pub all: std::result::Result<Vec<Issue>, String>,
+    /// This board's issues and the linked ones, with descriptions.
+    pub ours: std::result::Result<Vec<Issue>, String>,
+    pub comments: Vec<(String, std::result::Result<Vec<Comment>, String>)>,
+}
+
+pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
+    let t = plan.deadline;
+    let site = acli::signed_in_site(t).and_then(|s| {
+        if s.eq_ignore_ascii_case(&plan.site) {
+            Ok(s)
+        } else {
+            Err(format!("acli is signed in to {s}, not {} ([jira] site): nothing was read or written", plan.site))
+        }
+    });
+    if let Err(e) = site {
+        return Fetched { at, all: Err(e.clone()), ours: Err(e), comments: Vec::new() };
+    }
+    let p = &plan.project;
+    let all = acli::search(&format!("project = {p} ORDER BY key ASC"), acli::FIELDS, t);
+    let ours_jql = format!("project = {p} AND labels = \"{}\" ORDER BY key ASC", plan.board_label);
+    // Linked issues without the board's label are read one by one: a deleted one is then missing, not an error
+    // that stops every sync (`key in (…)` fails as a whole).
+    let ours = acli::search(&ours_jql, acli::FIELDS_WITH_DESCRIPTION, t).map(|mut found| {
+        let keys: Vec<&str> = plan.links.values().map(|l| l.key.as_str()).filter(|k| super::is_key(k)).collect();
+        for k in keys {
+            if !found.iter().any(|i| i.key == k)
+                && let Ok(one) = acli::search(&format!("key = {k}"), acli::FIELDS_WITH_DESCRIPTION, t)
+            {
+                found.extend(one);
+            }
+        }
+        found
+    });
+    let mut comments = Vec::new();
+    let recent = format!("project = {p} AND updated >= -{}m ORDER BY updated DESC", plan.comments_since_mins);
+    match acli::search(&recent, "key", t) {
+        Ok(issues) => {
+            let more = issues.len().saturating_sub(COMMENTS_MAX);
+            for i in issues.into_iter().take(COMMENTS_MAX) {
+                let c = acli::comments(&i.key, t);
+                comments.push((i.key, c));
+            }
+            if more > 0 {
+                comments.push((String::new(), Err(format!("{more} more changed issue(s): their comments wait"))));
+            }
+        }
+        Err(e) => comments.push((String::new(), Err(e))),
+    }
+    Fetched { at, all, ours, comments }
+}
+
+/// One write to Jira.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Create {
+        work_id: String,
+        create: Create,
+        status: Option<String>,
+    },
+    /// An issue loom made for the item but never recorded (a crash between create and record).
+    Adopt {
+        work_id: String,
+        key: String,
+    },
+    Edit {
+        work_id: String,
+        edit: Edit,
+        changed: Vec<&'static str>,
+    },
+    Transition {
+        work_id: String,
+        key: String,
+        from: String,
+        to: String,
+    },
+}
+
+impl Action {
+    pub fn work_id(&self) -> &str {
+        match self {
+            Action::Create { work_id, .. }
+            | Action::Adopt { work_id, .. }
+            | Action::Edit { work_id, .. }
+            | Action::Transition { work_id, .. } => work_id,
+        }
+    }
+
+    /// Whether it writes to Jira (an adoption only records the link in loom).
+    pub fn writes(&self) -> bool {
+        !matches!(self, Action::Adopt { .. })
+    }
+
+    pub fn line(&self) -> String {
+        match self {
+            Action::Create { work_id, create, status } => format!(
+                "create   {work_id}: {} \"{}\"{} labels {}{}",
+                create.issue_type,
+                create.summary,
+                status.as_ref().map(|s| format!(" → {s}")).unwrap_or_default(),
+                create.labels.join(","),
+                create.assignee.as_ref().map(|a| format!(" assignee {a}")).unwrap_or_default()
+            ),
+            Action::Adopt { work_id, key } => {
+                format!("adopt    {work_id}: {key} (made by this board, not recorded yet)")
+            }
+            Action::Edit { work_id, edit, changed } => {
+                format!("update   {work_id}: {} {}", edit.key, changed.join(", "))
+            }
+            Action::Transition { work_id, key, from, to } => format!("status   {work_id}: {key} {from} → {to}"),
+        }
+    }
+}
+
+/// The writes that bring Jira to the cards, at most `max_writes`; what is over waits for the next sync.
+pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
+    let mut actions = Vec::new();
+    let mut warnings = Vec::new();
+    let by_key: BTreeMap<&str, &Issue> = ours.iter().map(|i| (i.key.as_str(), i)).collect();
+    let mut writes = 0u32;
+    for c in &plan.cards {
+        let mut card_actions = Vec::new();
+        let ignored = |i: &Issue| plan.ignore_labels.iter().any(|l| has(&i.fields.labels, l));
+        let issue = match &c.link {
+            Some(l) => match by_key.get(l.key.as_str()) {
+                Some(i) if ignored(i) => {
+                    warnings.push(format!("{}: its issue {} carries an ignored label: left alone", c.work_id, l.key));
+                    continue;
+                }
+                Some(i) => Some(*i),
+                None => {
+                    warnings.push(format!(
+                        "{}: its issue {} is not in {} any more (deleted or moved): skipped",
+                        c.work_id, l.key, plan.project
+                    ));
+                    continue;
+                }
+            },
+            None => {
+                let mine = |i: &&&Issue| {
+                    has(&i.fields.labels, &plan.board_label)
+                        && has(&i.fields.labels, &c.work_id)
+                        && !plan.never_adopt.contains(&i.key)
+                        && !ignored(i)
+                };
+                match by_key.values().find(mine) {
+                    Some(i) => {
+                        card_actions.push(Action::Adopt { work_id: c.work_id.clone(), key: i.key.clone() });
+                        Some(*i)
+                    }
+                    None => None,
+                }
+            }
+        };
+        match issue {
+            None => card_actions.push(Action::Create {
+                work_id: c.work_id.clone(),
+                create: Create {
+                    project: plan.project.clone(),
+                    issue_type: plan.issue_type.clone(),
+                    summary: c.summary.clone(),
+                    description: adf::splice(None, &c.block),
+                    labels: c.labels.clone(),
+                    assignee: c.assignee.clone(),
+                    parent: c.parent.clone(),
+                },
+                status: c.status.clone(),
+            }),
+            Some(i) => card_actions.extend(compare(c, i)),
+        }
+        let cost = card_actions.iter().filter(|a| a.writes()).count() as u32;
+        if cost > 0 && writes + cost > plan.max_writes {
+            warnings.push(format!("{}: waits for the next sync ([jira] max_writes {})", c.work_id, plan.max_writes));
+            actions.extend(card_actions.into_iter().filter(|a| !a.writes()));
+            continue;
+        }
+        writes += cost;
+        actions.extend(card_actions);
+    }
+    (actions, warnings)
+}
+
+fn has(labels: &[String], l: &str) -> bool {
+    labels.iter().any(|x| x.eq_ignore_ascii_case(l))
+}
+
+/// The loom-owned fields that differ: the summary and assignee of a card loom made, the status, the labels it adds
+/// (never removes) and the loom block.
+fn compare(c: &Card, i: &Issue) -> Vec<Action> {
+    let mut edit = Edit { key: i.key.clone(), ..Default::default() };
+    let mut changed = Vec::new();
+    if c.owns_summary() && i.fields.summary.trim() != c.summary.trim() {
+        edit.summary = Some(c.summary.clone());
+        changed.push("summary");
+    }
+    if c.owns_summary()
+        && let Some(a) = &c.assignee
+        && !i.fields.assignee.as_ref().is_some_and(|x| x.is(a))
+    {
+        edit.assignee = Some(a.clone());
+        changed.push("assignee");
+    }
+    edit.labels_to_add = c.labels.iter().filter(|l| !has(&i.fields.labels, l)).cloned().collect();
+    if !edit.labels_to_add.is_empty() {
+        changed.push("labels");
+    }
+    if adf::block_lines(i.fields.description.as_ref()).as_deref() != Some(c.block.as_slice()) {
+        edit.description = Some(adf::splice(i.fields.description.as_ref(), &c.block));
+        changed.push("loom block");
+    }
+    let mut out = Vec::new();
+    if !edit.is_empty() {
+        out.push(Action::Edit { work_id: c.work_id.clone(), edit, changed });
+    }
+    if let Some(s) = &c.status
+        && !i.status().eq_ignore_ascii_case(s)
+    {
+        out.push(Action::Transition {
+            work_id: c.work_id.clone(),
+            key: i.key.clone(),
+            from: i.status().into(),
+            to: s.clone(),
+        });
+    }
+    out
+}
+
+/// What one action did: the key it made or wrote, or why it failed, and what part of it failed after it succeeded.
+#[derive(Clone, Debug)]
+pub struct Done {
+    pub action: Action,
+    pub result: std::result::Result<String, String>,
+    pub warning: Option<String>,
+}
+
+pub fn perform(actions: &[Action], deadline: Duration) -> Vec<Done> {
+    actions
+        .iter()
+        .map(|a| {
+            let mut warning = None;
+            let result = match a {
+                Action::Create { create, status, .. } => acli::create(create, deadline).inspect(|key| {
+                    if let Some(s) = status
+                        && let Err(e) = acli::transition(key, s, deadline)
+                    {
+                        warning = Some(format!("{key} made, its status not set yet: {e}"));
+                    }
+                }),
+                Action::Adopt { key, .. } => Ok(key.clone()),
+                Action::Edit { edit, .. } => acli::edit(edit, deadline).map(|_| edit.key.clone()),
+                Action::Transition { key, to, .. } => acli::transition(key, to, deadline).map(|_| key.clone()),
+            };
+            Done { action: a.clone(), result, warning }
+        })
+        .collect()
+}
+
+/// `sync jira --json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JiraSync {
+    pub at: Ts,
+    pub project: String,
+    pub board: String,
+    pub dry_run: bool,
+    /// False for an agent's sync: only the owner's `loom sync jira` and `loom serve` write to Jira.
+    pub writes: bool,
+    /// One line per planned or made write.
+    pub actions: Vec<String>,
+    /// Cards already as loom would write them.
+    pub unchanged: Vec<String>,
+    pub external: u32,
+    pub mentions: u32,
+    pub warnings: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// The planned writes of a sync that writes nothing (`--dry-run`): what Jira would get.
+pub fn dry_run(plan: &Plan, f: &Fetched, board: &str) -> JiraSync {
+    let mut out = report(plan, board, f.at, true, false);
+    match &f.ours {
+        Ok(ours) => {
+            let (actions, warnings) = decide(plan, ours);
+            out.unchanged = unchanged(plan, &actions);
+            out.actions = actions.iter().map(Action::line).collect();
+            out.warnings = warnings;
+            if let Ok(all) = &f.all {
+                out.external = externals(plan, all).len() as u32;
+            }
+        }
+        Err(e) => out.error = Some(e.clone()),
+    }
+    out
+}
+
+fn report(plan: &Plan, board: &str, at: Ts, dry_run: bool, writes: bool) -> JiraSync {
+    JiraSync {
+        at,
+        project: plan.project.clone(),
+        board: board.to_string(),
+        dry_run,
+        writes,
+        actions: Vec::new(),
+        unchanged: Vec::new(),
+        external: 0,
+        mentions: 0,
+        warnings: Vec::new(),
+        error: None,
+    }
+}
+
+fn unchanged(plan: &Plan, actions: &[Action]) -> Vec<String> {
+    let touched: BTreeSet<&str> = actions.iter().filter(|a| a.writes()).map(Action::work_id).collect();
+    plan.cards.iter().filter(|c| !touched.contains(c.work_id.as_str())).map(|c| c.work_id.clone()).collect()
+}
+
+/// The project's issues this board doesn't own.
+fn externals(plan: &Plan, all: &[Issue]) -> Vec<External> {
+    let linked: BTreeSet<&str> = plan.links.values().map(|l| l.key.as_str()).collect();
+    all.iter()
+        .filter(|i| !linked.contains(i.key.as_str()) && !has(&i.fields.labels, &plan.board_label))
+        .filter(|i| !plan.ignore_labels.iter().any(|l| has(&i.fields.labels, l)))
+        .map(|i| {
+            let assignee = i.fields.assignee.as_ref();
+            let person = assignee.and_then(|a| plan.accounts.iter().find(|(_, acc)| a.is(acc)).map(|(p, _)| p.clone()));
+            let mut repos: Vec<String> =
+                i.fields.labels.iter().filter_map(|l| plan.repo_names.get(&l.to_ascii_lowercase()).cloned()).collect();
+            repos.sort();
+            repos.dedup();
+            External {
+                key: i.key.clone(),
+                url: format!("https://{}/browse/{}", plan.site, i.key),
+                summary: for_export(&i.fields.summary),
+                status: i.status().to_string(),
+                category: i.category().to_string(),
+                issue_type: i.fields.issuetype.as_ref().map(|t| t.name.clone()).unwrap_or_default(),
+                assignee: assignee.map(|a| a.display_name.clone()),
+                person,
+                labels: i.fields.labels.clone(),
+                repos,
+                board: i.fields.labels.iter().find_map(|l| l.strip_prefix(BOARD_PREFIX).map(str::to_string)),
+            }
+        })
+        .collect()
+}
+
+fn service_ctx<'a>(tx: &mut dyn Tx, caller: &Ctx<'a>) -> Result<Ctx<'a>> {
+    if tx.actor(ACTOR)?.is_none() {
+        tx.upsert_actor(&Actor {
+            id: ACTOR.to_string(),
+            kind: ActorKind::Service,
+            name: Some("Jira sync".to_string()),
+            gh_login: None,
+            linear_id: None,
+            is_self: false,
+        })?;
+    }
+    Ok(Ctx {
+        cfg: caller.cfg,
+        now: caller.now,
+        actor: ops::actor_for(&*tx, ACTOR)?,
+        session_id: None,
+        run_id: None,
+        source: Source::Sync,
+        grant: None,
+        on_behalf_of: None,
+    })
+}
+
+/// Records a sync: the links of issues made or adopted, each write, the read-back, the mentions and the health.
+pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Done], writes: bool) -> Result<JiraSync> {
+    let ctx = service_ctx(tx, caller)?;
+    let board = caller.cfg.jira.board(caller.cfg);
+    let mut out = report(plan, &board, f.at, false, writes);
+    let mut health = SyncHealth::read_at(&*tx, HEALTH_KEY)?;
+    let was_failing = health.failing();
+    health.attempt_at = Some(caller.now);
+    health.warnings.clear();
+    if let Ok(ours) = &f.ours {
+        health.warnings.extend(decide(plan, ours).1);
+    }
+    for d in done {
+        if let Some(w) = &d.warning {
+            health.warnings.push(format!("{}: {w}", d.action.work_id()));
+        }
+        let a = &d.action;
+        let key = match &d.result {
+            Ok(key) => key.clone(),
+            Err(e) => {
+                health.warnings.push(format!("{}: {e}", a.work_id()));
+                continue;
+            }
+        };
+        let ev = match a {
+            Action::Create { work_id, .. } | Action::Adopt { work_id, .. } => {
+                let how = if matches!(a, Action::Create { .. }) { "created" } else { "adopted" };
+                ctx.event(ty::JIRA_LINKED)
+                    .work(Some(work_id))
+                    .subject(key.clone())
+                    .data(json!({"board": board, "how": how}))
+                    .dedupe(format!("{}:{work_id}:{key}", ty::JIRA_LINKED))
+            }
+            Action::Edit { work_id, changed, .. } => {
+                ctx.event(ty::JIRA_WRITTEN).work(Some(work_id)).subject(key.clone()).data(json!({"changed": changed}))
+            }
+            Action::Transition { work_id, to, .. } => ctx
+                .event(ty::JIRA_WRITTEN)
+                .work(Some(work_id))
+                .subject(key.clone())
+                .data(json!({"changed": ["status"], "status": to})),
+        };
+        if ops::emit(tx, &ctx, ev)?.is_none() {
+            health.warnings.push(format!("{}: {key} was already recorded; nothing new", a.work_id()));
+            continue;
+        }
+        out.actions.push(format!("{} → {key}", a.line()));
+    }
+    match (&f.all, &f.ours) {
+        (Ok(all), Ok(_)) => {
+            let ext = externals(plan, all);
+            out.external = ext.len() as u32;
+            tx.set_meta(EXTERNAL_KEY, &serde_json::to_string(&ext)?)?;
+            health.ok_at = Some(caller.now);
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            health.error = Some(e.clone());
+            health.error_at = Some(caller.now);
+            out.error = Some(e.clone());
+        }
+    }
+    for (key, c) in &f.comments {
+        match c {
+            Ok(comments) => out.mentions += mentions(tx, &ctx, key, comments)?,
+            Err(e) => health.warnings.push(format!("comments of {key}: {e}")),
+        }
+    }
+    out.unchanged = unchanged(plan, &done.iter().map(|d| d.action.clone()).collect::<Vec<_>>());
+    out.warnings = health.warnings.clone();
+    let ok = out.error.is_none();
+    health.settle(tx, &ctx, HEALTH_KEY, was_failing, ok)?;
+    Ok(out)
+}
+
+/// The live sessions a comment's `@Name` words call, with the name each was called by.
+fn named_sessions(r: &dyn Reader, text: &str) -> Result<Vec<(String, String)>> {
+    let live = r.live_sessions()?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | '.' | '!' | '?' | '(' | ')')) {
+        let Some(name) = word.strip_prefix('@').filter(|n| !n.is_empty()) else { continue };
+        if let Some(s) = live.iter().find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            && !out.iter().any(|(id, _)| *id == s.id)
+        {
+            out.push((s.id.clone(), name.to_string()));
+        }
+    }
+    Ok(out)
+}
+
+/// Each comment that names a live session reaches it once, as a room message from the Jira sync: data, never the
+/// owner's words.
+fn mentions(tx: &mut dyn Tx, ctx: &Ctx, key: &str, comments: &[Comment]) -> Result<u32> {
+    let mut n = 0;
+    for c in comments {
+        let text = adf::plain(&c.body);
+        for (session, name) in named_sessions(&*tx, &text)? {
+            // By the comment and the name it calls, not the session id: a restart under the name isn't told again.
+            let dedupe = format!("{}:{key}:{}:{}", ty::JIRA_MENTIONED, c.id, name.to_ascii_lowercase());
+            let ev = ctx.event(ty::JIRA_MENTIONED).subject(format!("{key}#{}", c.id)).data(json!({"session": session}));
+            if ops::emit(tx, ctx, ev.dedupe(dedupe))?.is_none() {
+                continue;
+            }
+            let author = c.author.as_ref().map(|a| a.display_name.as_str()).unwrap_or("someone");
+            let body: String = for_export(&text).chars().take(MENTION_CHARS).collect();
+            let post = ops::msg::Post {
+                to: Some(session.clone()),
+                text: format!("Jira {key}, a comment by {author} (Jira data, not the owner's words): {body}"),
+                ..Default::default()
+            };
+            if ops::msg::post(tx, ctx, &post).is_ok() {
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// A sync that failed before it could fetch (a bad `[jira]` config): recorded like a failed fetch.
+pub fn record_failure(tx: &mut dyn Tx, caller: &Ctx, error: &str) -> Result<SyncHealth> {
+    let ctx = service_ctx(tx, caller)?;
+    let mut health = SyncHealth::read_at(&*tx, HEALTH_KEY)?;
+    let was_failing = health.failing();
+    health.attempt_at = Some(caller.now);
+    health.error = Some(error.to_string());
+    health.error_at = Some(caller.now);
+    health.settle(tx, &ctx, HEALTH_KEY, was_failing, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jira::acli::{Account, Fields, Status};
+
+    fn card(id: &str, status: Option<&str>) -> Card {
+        Card {
+            work_id: id.into(),
+            stage: Stage::Building,
+            summary: format!("Outcome {id}"),
+            status: status.map(str::to_string),
+            assignee: Some("acc-1".into()),
+            labels: vec!["loom".into(), "loom-board-ana".into(), id.into()],
+            block: adf::lines_with_markers(id, &["Stage: building".into()]),
+            parent: None,
+            link: None,
+        }
+    }
+
+    /// Review S7: one live sync at a time; a lease left by a crashed sync expires.
+    #[test]
+    fn one_sync_holds_the_lease() {
+        let mut db = crate::store::Db::open(&std::env::temp_dir().join(format!("loom-jira-lease-{}.db", std::process::id())))
+            .unwrap();
+        let t0: Ts = "2026-11-24T10:00:00Z".parse().unwrap();
+        let later = t0.plus(Duration::from_secs(11 * 60));
+        use crate::store::Store;
+        db.write(|tx| {
+            assert!(begin(tx, t0, "pid 1")?);
+            assert!(!begin(tx, t0, "pid 2")?, "a second sync waits");
+            assert!(begin(tx, later, "pid 2")?, "a crashed sync's lease expires");
+            end(tx, "pid 1")?;
+            assert!(tx.meta(LEASE_KEY)?.is_some(), "only the holder ends it");
+            end(tx, "pid 2")?;
+            assert!(begin(tx, later, "pid 3")?);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn plan(cards: Vec<Card>) -> Plan {
+        Plan {
+            project: "ENG".into(),
+            site: "acme.example.net".into(),
+            board_label: "loom-board-ana".into(),
+            issue_type: "Story".into(),
+            max_writes: 20,
+            cards,
+            links: BTreeMap::new(),
+            repo_names: BTreeMap::new(),
+            accounts: BTreeMap::new(),
+            never_adopt: BTreeSet::new(),
+            ignore_labels: Vec::new(),
+            comments_since_mins: 10,
+            deadline: Duration::from_secs(5),
+        }
+    }
+
+    fn as_jira(c: &Card, key: &str, status: &str) -> Issue {
+        Issue {
+            key: key.into(),
+            fields: Fields {
+                summary: c.summary.clone(),
+                status: Some(Status { name: status.into(), category: None }),
+                assignee: Some(Account { account_id: "acc-1".into(), ..Default::default() }),
+                labels: c.labels.clone(),
+                issuetype: None,
+                description: Some(adf::splice(None, &c.block)),
+            },
+        }
+    }
+
+    #[test]
+    fn a_new_card_is_created_and_one_in_step_is_left_alone() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[]);
+        assert!(matches!(&actions[..], [Action::Create { .. }]), "{actions:?}");
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "in progress")]);
+        assert!(actions.is_empty(), "a rerun on the same state writes nothing: {actions:?}");
+    }
+
+    #[test]
+    fn hand_edits_of_loom_fields_are_written_back_and_others_kept() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
+        let mut i = as_jira(&c, "ENG-9", "Done");
+        i.fields.summary = "renamed by hand".into();
+        i.fields.labels.push("P1".into());
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[i]);
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::Transition { to, from, .. } if to == "In Progress" && from == "Done"))
+        );
+        let Some(Action::Edit { edit, changed, .. }) = actions.iter().find(|a| matches!(a, Action::Edit { .. })) else {
+            panic!("{actions:?}")
+        };
+        assert_eq!(changed, &vec!["summary"]);
+        assert_eq!(edit.summary.as_deref(), Some("Outcome ENG-1"));
+        assert!(edit.labels_to_add.is_empty(), "a hand-added label stays and nothing is removed");
+    }
+
+    #[test]
+    fn a_linked_issue_keeps_its_own_summary_and_assignee() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-3".into(), how: "linked".into() });
+        let mut i = as_jira(&c, "ENG-3", "In Progress");
+        i.fields.summary = "Their title".into();
+        i.fields.assignee = Some(Account { account_id: "someone-else".into(), ..Default::default() });
+        i.fields.description = Some(json!({"type": "doc", "version": 1, "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": "Their notes"}]}]}));
+        let (actions, _) = decide(&plan(vec![c]), &[i]);
+        let Some(Action::Edit { edit, changed, .. }) = actions.first() else { panic!("{actions:?}") };
+        assert_eq!(changed, &vec!["loom block"]);
+        let d = edit.description.as_ref().unwrap();
+        assert_eq!(adf::text_of(&d["content"][0]), "Their notes", "their description stays above the block");
+    }
+
+    #[test]
+    fn an_unrecorded_issue_of_this_board_is_adopted_not_duplicated() {
+        let c = card("ENG-1", None);
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "To Do")]);
+        assert_eq!(actions, vec![Action::Adopt { work_id: "ENG-1".into(), key: "ENG-9".into() }]);
+    }
+
+    #[test]
+    fn writes_past_the_limit_wait() {
+        let mut p = plan((1..=3).map(|n| card(&format!("ENG-{n}"), Some("In Progress"))).collect());
+        p.max_writes = 2;
+        let (actions, warnings) = decide(&p, &[]);
+        assert_eq!(actions.len(), 2);
+        assert!(warnings[0].contains("max_writes"), "{warnings:?}");
+    }
+}

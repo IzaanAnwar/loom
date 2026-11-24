@@ -10,6 +10,8 @@ use crate::domain::ops;
 use crate::gh::{cmd, mirror, pipeline, sync::ACTOR, writeback};
 
 const ESCALATE_EVERY: Duration = Duration::from_secs(60);
+/// The truth check runs after every sync and at least this often.
+const TRUTH_EVERY: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_secs(5);
 const FIRST_AFTER: Duration = Duration::from_secs(3);
 
@@ -17,6 +19,7 @@ pub async fn sync_github(db: DbHandle, interval: Duration) {
     tokio::time::sleep(FIRST_AFTER).await;
     let mut last: Option<Instant> = None;
     let mut escalated: Option<Instant> = None;
+    let mut checked: Option<Instant> = None;
     loop {
         let due = last.is_none_or(|t| t.elapsed() >= interval) || requested(&db).await;
         if due {
@@ -27,6 +30,12 @@ pub async fn sync_github(db: DbHandle, interval: Duration) {
         }
         if let Err(e) = post_mirrors(&db).await {
             eprintln!("loom serve: posting comments to GitHub: {e}");
+        }
+        if due || checked.is_none_or(|t: Instant| t.elapsed() >= TRUTH_EVERY) {
+            checked = Some(Instant::now());
+            if let Err(e) = db.write_as(ACTOR, Source::Sync, |tx, ctx| ops::truth::sweep(tx, ctx, true)).await {
+                eprintln!("loom serve: keeping the board true: {}", e.message);
+            }
         }
         if escalated.is_none_or(|t| t.elapsed() >= ESCALATE_EVERY) {
             escalated = Some(Instant::now());
@@ -101,4 +110,56 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
             .map_err(|e| e.message)?;
     }
     Ok(())
+}
+
+/// CER-480: Jira on `[jira] interval`, while `[jira] project` is set. `acli` runs off the database thread; writes go
+/// out as the user running `loom serve`, through their own acli login.
+pub async fn sync_jira(db: DbHandle, interval: Duration) {
+    tokio::time::sleep(FIRST_AFTER).await;
+    loop {
+        if let Err(e) = jira_once(&db).await {
+            eprintln!("loom serve: Jira sync: {e}");
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
+async fn jira_once(db: &DbHandle) -> Result<(), String> {
+    use crate::jira::{ACTOR as JIRA, sync};
+    let holder = sync::holder();
+    let h = holder.clone();
+    if !db.write_as(JIRA, Source::Sync, move |tx, ctx| sync::begin(tx, ctx.now, &h)).await.map_err(|e| e.message)? {
+        return Ok(());
+    }
+    let out = jira_leased(db).await;
+    let _ = db.write_as(JIRA, Source::Sync, move |tx, _| sync::end(tx, &holder)).await;
+    out
+}
+
+async fn jira_leased(db: &DbHandle) -> Result<(), String> {
+    use crate::jira::{ACTOR as JIRA, sync};
+    let planned = db.read(|r, ctx| Ok((sync::plan(r, ctx.cfg, ctx.now), ctx.now))).await.map_err(|e| e.message)?;
+    let (plan, at) = match planned {
+        (Ok(p), at) => (p, at),
+        (Err(e), _) => {
+            let msg = e.message.clone();
+            let _ = db.write_as(JIRA, Source::Sync, move |tx, ctx| sync::record_failure(tx, ctx, &msg)).await;
+            return Err(e.message);
+        }
+    };
+    let (plan, fetched, done) = tokio::task::spawn_blocking(move || {
+        let fetched = sync::fetch(&plan, at);
+        let done = match &fetched.ours {
+            Ok(ours) => sync::perform(&sync::decide(&plan, ours).0, plan.deadline),
+            Err(_) => Vec::new(),
+        };
+        (plan, fetched, done)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let report = db
+        .write_as(JIRA, Source::Sync, move |tx, ctx| sync::apply(tx, ctx, &plan, &fetched, &done, true))
+        .await
+        .map_err(|e| e.message)?;
+    report.error.map_or(Ok(()), Err)
 }

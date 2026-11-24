@@ -1,0 +1,105 @@
+name = "registrar programme in three phases (the flagship: no owners, the outside chain only in prose, one person on every path, a 3-week target)"
+expect = ["owner", "owner:T1", "owner:T3", "unknown_person:T6a", "prereq:T8", "prereq:cutover", "deadline", "overlap:T1", "concentration", "integration"]
+
+[facts]
+people = ["ana", "bo", "cy", "dee"]
+builders = 2
+[facts.history.bo]
+dns = 4.0
+[facts.history.cy]
+"registration data" = 3.0
+[facts.history.dee]
+escrow = 2.0
+
+[plan]
+ask = "become an accredited registrar and sell names through our own EPP connection"
+appetite_days = 15.0
+
+[[phase]]
+key = "p1"
+title = "Sell and renew through our own connection"
+exit = "A paid name registered, renewed and its nameservers changed through the qa UI"
+
+[[phase]]
+key = "p2"
+title = "Transfers and lifecycle"
+
+[[phase]]
+key = "p3"
+title = "Compliance"
+
+[[item]]
+key = "core"
+title = "Shared EPP core and adapter seams"
+accountable = "ana"
+phase = "p1"
+paths = ["internal/epp/**"]
+proofs = ["the fake registry answers every core command"]
+estimate = { low = 4, likely = 6, high = 9 }
+
+[[item]]
+key = "T1"
+title = "Renewal"
+phase = "p1"
+blocked_by = ["core"]
+paths = ["internal/store/fulfillment.go", "internal/renew/**"]
+proofs = ["a renewal on qa charges once"]
+estimate = { low = 4, likely = 6, high = 10 }
+
+[[item]]
+key = "T2"
+title = "Transfer in"
+accountable = "ana"
+phase = "p2"
+blocked_by = ["core"]
+paths = ["internal/store/fulfillment.go", "internal/transfer/**"]
+proofs = ["a transfer in completes on qa"]
+estimate = { low = 6, likely = 9, high = 14 }
+
+[[item]]
+key = "T3"
+title = "Nameservers and transfer lock"
+phase = "p1"
+blocked_by = ["core"]
+paths = ["internal/store/fulfillment.go"]
+proofs = ["nameserver change is visible in the registry"]
+estimate = { low = 2, likely = 3, high = 5 }
+
+[[item]]
+key = "T6a"
+title = "App screens for phase 1"
+accountable = "Team"
+phase = "p1"
+blocked_by = ["core"]
+paths = ["web/src/routes/registrar/**"]
+proofs = ["the screens buy and renew on qa"]
+estimate = { low = 3, likely = 5, high = 8 }
+
+[[item]]
+key = "T8"
+title = "Release to qa and smoke"
+accountable = "ana"
+phase = "p1"
+blocked_by = ["T1", "T3", "T6a"]
+body = "needs test invoices only the owner can pay and the qa super admin login"
+proofs = ["the smoke run passes on qa"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "desk"
+title = "Compliance desk: notices, holds, cases"
+accountable = "ana"
+phase = "p3"
+blocked_by = ["T2"]
+proofs = ["a notice is logged and answered on qa"]
+estimate = { low = 8, likely = 12, high = 18 }
+
+[[item]]
+key = "cutover"
+title = "Production cut-over"
+accountable = "ana"
+phase = "p3"
+blocked_by = ["T8", "desk"]
+body = "needs the accreditation, the registry agreement signed, the deposit and production credentials"
+proofs = ["the first production registration completes"]
+estimate = { low = 2, likely = 3, high = 5 }

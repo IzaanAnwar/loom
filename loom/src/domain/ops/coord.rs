@@ -37,6 +37,62 @@ pub struct Coord {
     pub typical_builder_secs: Option<u64>,
     /// CER-232: who holds the shared QA slot, and for which PR when it is lent.
     pub qa: Option<super::lock::QaSlot>,
+    /// CER-480: open Jira issues of teammates and other boards that touch a repo or area of work under way here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external: Vec<ExternalOverlap>,
+}
+
+/// An external Jira issue and the items under way here that share a repo or area with it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ExternalOverlap {
+    pub issue: crate::jira::External,
+    pub items: Vec<String>,
+    /// The repos and areas in common.
+    pub shared: Vec<String>,
+}
+
+/// Each open external issue whose repo or area labels match an item under way (building to on QA): teammates'
+/// work shows here before either side opens a PR.
+pub fn external(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<ExternalOverlap>> {
+    let issues: Vec<crate::jira::External> = crate::jira::external(r)?.into_iter().filter(|e| e.open()).collect();
+    if issues.is_empty() {
+        return Ok(Vec::new());
+    }
+    let live: Vec<Work> = r
+        .works(&crate::store::WorkQuery {
+            states: vec![WorkState::InProgress, WorkState::InReview],
+            ..Default::default()
+        })?
+        .into_iter()
+        .filter(|w| !w.stage.is_terminal())
+        .collect();
+    let mut out = Vec::new();
+    for e in issues {
+        let labels: Vec<String> = e.labels.iter().map(|l| l.to_ascii_lowercase()).collect();
+        let mut items = Vec::new();
+        let mut shared = std::collections::BTreeSet::new();
+        for w in &live {
+            let repo = w.repo.as_deref().and_then(|n| ctx.cfg.gh.resolve(n)).map(|(k, _)| k);
+            let mut hit = false;
+            if let Some(k) = repo.filter(|k| e.repos.contains(k)) {
+                shared.insert(k);
+                hit = true;
+            }
+            for a in &w.areas {
+                if labels.contains(&a.to_ascii_lowercase().replace(' ', "-")) {
+                    shared.insert(a.clone());
+                    hit = true;
+                }
+            }
+            if hit {
+                items.push(w.id.clone());
+            }
+        }
+        if !items.is_empty() {
+            out.push(ExternalOverlap { issue: e, items, shared: shared.into_iter().collect() });
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,5 +130,6 @@ pub fn view(r: &dyn Reader, ctx: &Ctx, processes: Vec<ProcessView>) -> Result<Co
         builders_limit: super::capacity::builders_limit(r, ctx.cfg)?,
         typical_builder_secs: super::queue::typical(r, ctx.now)?,
         qa: super::lock::qa_slot(r, ctx.cfg, ctx.now)?,
+        external: external(r, ctx)?,
     })
 }

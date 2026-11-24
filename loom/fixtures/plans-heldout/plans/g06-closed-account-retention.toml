@@ -1,0 +1,130 @@
+[plan]
+outcome = "Data of closed accounts is deleted after an approved period, the privacy page says so, and support can see the date"
+ask = "we keep closed accounts forever. decide how long we keep them, get counsel to ok the wording, and delete after that. the regulator wants this in place by end of january"
+integration_owner = "dana"
+start = "2026-11-25"
+deadline = "2027-01-29"
+deadline_type = "hard"
+estimate_unit = "working_days"
+
+[[person]]
+name = "dana"
+kind = "human"
+areas = ["api", "legal", "billing"]
+capacity_days_per_week = 2
+open_items = 2
+reviews_waiting = 1
+median_cycle_days = 1.5
+
+[[person]]
+name = "jo"
+kind = "human"
+areas = ["api", "data"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.0
+
+[[person]]
+name = "lee"
+kind = "human"
+areas = ["web", "site", "admin"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 1.5
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["api", "data", "web", "site"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "Period decided and approved"
+exit = "The period is decided and counsel has approved the privacy wording"
+evidence = "decision"
+
+[[phase]]
+key = "p2"
+title = "Deletion runs"
+exit = "In QA a closed account past the period is deleted overnight, support sees the date, and production runs it from the release"
+evidence = "qa_journey"
+
+[[item]]
+key = "period"
+title = "How long we keep closed accounts"
+type = "decision"
+plan_kind = "decision"
+accountable = "dana"
+phase = "p1"
+due_by = "2026-12-04"
+options = ["90 days", "1 year", "2 years with invoices kept 7 years"]
+proofs = ["The decision is recorded with the chosen period and the reason"]
+
+[[item]]
+key = "counsel"
+title = "Counsel approves the privacy wording"
+type = "chore"
+plan_kind = "external"
+accountable = "dana"
+second = "lee"
+phase = "p1"
+counterparty = "outside counsel"
+started = "2026-11-20"
+lead_time = { low = 5, high = 15 }
+blocked_by = ["period"]
+proofs = ["Counsel's written approval of the wording is attached"]
+
+[[item]]
+key = "job"
+title = "Nightly deletion of closed accounts past the period"
+repo = "acme-api"
+type = "feature"
+plan_kind = "slice"
+accountable = "jo"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p2"
+blocked_by = ["period"]
+areas = ["data"]
+paths = ["internal/retention/*", "migrations/"]
+proofs = ["In QA a seeded closed account past the period is gone the next morning and its invoices are kept", "An account closed yesterday is untouched"]
+estimate = { low = 2, likely = 3, high = 5 }
+
+[[item]]
+key = "support-date"
+title = "Support sees when a closed account will be deleted"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "lee"
+executor = "agent-a"
+second = "jo"
+reviewer = "jo"
+phase = "p2"
+blocked_by = ["job"]
+areas = ["admin"]
+paths = ["web/src/app/admin/accounts/[id]/retention.tsx"]
+proofs = ["A closed account in the QA console shows its deletion date"]
+estimate = { low = 0.5, likely = 1, high = 2 }
+
+[[item]]
+key = "privacy-page"
+title = "Privacy page states the period"
+repo = "acme-site"
+type = "docs"
+plan_kind = "slice"
+accountable = "lee"
+executor = "agent-a"
+second = "dana"
+reviewer = "dana"
+phase = "p2"
+blocked_by = ["counsel"]
+areas = ["site"]
+paths = ["src/app/privacy/page.mdx"]
+proofs = ["The production privacy page shows the approved wording"]
+estimate = { low = 0.5, likely = 0.5, high = 1 }

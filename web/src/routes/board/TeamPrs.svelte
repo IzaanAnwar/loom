@@ -4,7 +4,13 @@
   import { ago, human, lower, prName, safeUrl } from '../../lib/format';
   import SyncedAt from '../shared/SyncedAt.svelte';
 
-  let { prs, synced }: { prs: Pr[]; synced: string | null } = $props();
+  let { prs: all, synced }: { prs: Pr[]; synced: string | null } = $props();
+  /** CER-493: teammates' PRs idle past 30 days fold away by default. */
+  const IDLE_MS = 30 * 86_400_000;
+  let showOld = $state(false);
+  const fresh = (p: Pr) => clock.now - Date.parse(p.detail?.updated_at ?? p.opened_at ?? '') < IDLE_MS;
+  const old = $derived(all.filter((p) => !fresh(p)).length);
+  const prs = $derived(showOld ? all : all.filter(fresh));
 </script>
 
 <section class="team" class:none={!prs.length} aria-labelledby="team-h">
@@ -12,6 +18,7 @@
     Team PRs <span class="muted">{prs.length ? `read-only · ${prs.length}` : '· none open by other authors'}</span>
     <span class="spacer"></span>
     <SyncedAt at={synced} />
+    {#if old}<button class="btn ghost small" onclick={() => (showOld = !showOld)}>{showOld ? 'Hide' : 'Show'} {old} idle 30+ days</button>{/if}
   </h2>
   {#if prs.length}
     <table>

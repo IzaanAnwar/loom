@@ -17,7 +17,7 @@
           <p class="what">
             <a href={sessionPath(u.session_id)} onclick={link}>{u.name}</a> can't be reached (since {hhmm(u.since)}): {u.why}.
           </p>
-          <p class="fix">Fix: {u.fix}</p>
+          <details class="fix"><summary>How to fix it</summary>{u.fix}</details>
         </li>
       {/each}
       {#each reach.not_answering as n (`${n.request}-${n.name}`)}

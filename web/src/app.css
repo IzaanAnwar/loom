@@ -376,3 +376,16 @@ select:not([multiple]):not([size]) {
   border-radius: var(--radius-sm);
   transition: outline-color var(--slow) var(--ease);
 }
+
+/* Touch targets (CER-481 review S9): 44px on a touch screen for folded sections and small buttons. */
+@media (pointer: coarse) {
+  summary,
+  .btn.small,
+  button.small {
+    min-height: 44px;
+  }
+  summary {
+    display: flex;
+    align-items: center;
+  }
+}

@@ -484,7 +484,14 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 Some(m) if m.agent.is_some() => Some(To::Agent(m)),
                 Some(m) => Some(To::Session(m.session)),
                 None if names_owner(ctx.cfg, &orig.actor_id) => Some(To::Owner(ctx.cfg.me.id.clone())),
-                None => None,
+                None => {
+                    return Err(Error::usage(format!(
+                        "{id} is loom's own notice ({}): nobody reads a reply to it. Act on it instead (an overlap \
+                         that is wrong goes away once the branch is deleted or merged), or tell a session or the \
+                         owner with `loom room say --to <name>`",
+                        orig.actor_id
+                    )));
+                }
             };
             let label = match &to {
                 Some(To::Session(s)) => handle(&*tx, &Member::main(s))?,
@@ -506,6 +513,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     };
     let mut recipients: Vec<Member> = Vec::new();
     let mut held_for_rest: Vec<Member> = Vec::new();
+    let mut held_for_name: Option<String> = None;
     // A session's words to the owner are the owner's desk: the supervisor gets the words only of what isn't a
     // session's (loom's own notices); of a desk message, only that one came (CER-316 review r4 S12).
     let mut tell_supervisor: Option<String> = None;
@@ -535,10 +543,22 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             }
             if let To::Session(id) = to
                 && recipients.is_empty()
-                && tx.session(id)?.is_some()
+                && let Some(s) = tx.session(id)?
                 && from.as_ref() != Some(&Member::main(id))
             {
-                recipients.push(Member::main(id));
+                // Review S1: an ended named session (a reply after a usage-limit restart) is held for its name.
+                match (s.ended_at, s.name) {
+                    (Some(_), Some(name)) => held_for_name = Some(name),
+                    _ => recipients.push(Member::main(id)),
+                }
+            }
+            // CER-490: a name whose session has ended keeps the message in its mailbox for the next session that
+            // takes the name (a restart, a handoff); before, it reached nobody.
+            if let To::Session(name) = to
+                && recipients.is_empty()
+                && tx.session(name)?.is_none()
+            {
+                held_for_name = Some(name.clone());
             }
         }
         None => {}
@@ -612,13 +632,20 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     if let Some(To::Mailbox(name)) = &to {
         tx.hold_mail(sent.seq, name, ctx.now)?;
     }
+    if let Some(name) = &held_for_name {
+        tx.hold_mail(sent.seq, name, ctx.now)?;
+    }
     if let (Some(sup), Some(m)) = (tell_supervisor, &from) {
         let who = handle(&*tx, m)?;
         let kind = if p.kind == Kind::Request { "a question" } else { "a message" };
         let text = format!("M-{}: {who} wrote {kind} to the owner's desk; only the owner reads it", sent.seq);
         post(tx, ctx, &Post { to: Some(sup), text, ..Default::default() })?;
     }
-    let note = match routing_note(&*tx, from.as_ref(), to.as_ref())? {
+    let note = match routing_note(&*tx, from.as_ref(), to.as_ref(), p.kind)? {
+        None if held_for_name.is_some() => Some(format!(
+            "{label} has no live session now: it waits in {label}'s mailbox and arrives when a session takes that \
+             name again (a restart or `loom session name {label}`), or hand it over with `loom room handoff`"
+        )),
         None if matches!(to, Some(To::Mailbox(_))) => Some(format!(
             "no live session is called {label} yet: it waits in {label}'s mailbox and arrives when a session takes \
              that name (`loom session name {label}`)"
@@ -642,9 +669,10 @@ const NO_TO: &str = "who is it for? `--to <name>` reaches one member (`loom room
 const OWNER_REQUEST: &str = "the owner reads this in the board's inbox; a decision you need answered goes through \
                              `loom decide ask`";
 
-/// A subagent that isn't running gets the message when it resumes; one writing to a session that isn't its
-/// parent is told so, since a builder's updates are its parent's.
-fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>) -> Result<Option<String>> {
+/// A subagent that isn't running gets the message when it resumes. A subagent's progress note (an fyi) that goes to
+/// a session other than its parent is told so, since its updates are its parent's; questions, replies and
+/// handoffs go wherever they are addressed with no note (CER-482).
+fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Kind) -> Result<Option<String>> {
     if let Some(To::Agent(m)) = to
         && let Some(agent) = m.agent.as_deref().filter(|a| !live_agent(r, a))
     {
@@ -662,21 +690,24 @@ fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>) -> Resul
         }));
     }
     let (Some(Member { session, agent: Some(_) }), Some(to)) = (from, to) else { return Ok(None) };
+    if kind != Kind::Fyi {
+        return Ok(None);
+    }
     let parent = r.session(session)?;
     let to_parent = match to {
         To::Session(x) => {
             x == session || parent.as_ref().and_then(|p| p.name.as_deref()).is_some_and(|n| n.eq_ignore_ascii_case(x))
         }
-        To::Agent(_) => true,
-        To::All | To::Repo(_) | To::Owner(_) | To::Mailbox(_) => false,
+        To::Agent(_) | To::Owner(_) => true,
+        To::All | To::Repo(_) | To::Mailbox(_) => false,
     };
     if to_parent {
         return Ok(None);
     }
     let parent = parent.map(|p| session_label(&p)).unwrap_or_else(|| short(session, 8));
     Ok(Some(format!(
-        "this went past your parent session \"{parent}\": a subagent's updates are its parent's (no --to, or --to \
-         parent); write to others only when you were asked to"
+        "this update went past your parent session \"{parent}\", which reads your progress (no --to reaches it); \
+         a question to anyone is `loom room ask --to <name>`"
     )))
 }
 
@@ -887,8 +918,26 @@ pub fn for_owner(r: &dyn Reader, now: Ts) -> Result<Vec<Message>> {
     let mut out: Vec<Message> = sent
         .iter()
         .filter(|e| e.data.get("to_owner").and_then(Value::as_bool) == Some(true))
+        .filter(|e| !e.actor_id.starts_with("service:"))
         .map(outgoing)
         .filter(|m| !answered.contains(m.id.as_str()))
+        .collect();
+    out.reverse();
+    Ok(out)
+}
+
+/// CER-493: loom's own notices to the owner (unreachable sessions, unanswered requests) of the last day: a quiet
+/// system line, never part of "Needs you", which counts only what a person must answer.
+pub fn system_for_owner(r: &dyn Reader, now: Ts) -> Result<Vec<Message>> {
+    let sent = r.events(&EventQuery {
+        kinds: vec![ty::MSG_SENT.to_string()],
+        since: Some(now.minus(OWNER_INBOX_FOR)),
+        ..Default::default()
+    })?;
+    let mut out: Vec<Message> = sent
+        .iter()
+        .filter(|e| e.data.get("to_owner").and_then(Value::as_bool) == Some(true) && e.actor_id.starts_with("service:"))
+        .map(outgoing)
         .collect();
     out.reverse();
     Ok(out)

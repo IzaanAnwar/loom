@@ -54,7 +54,7 @@ fn every_v0_kpi_matches_the_hand_worked_values() {
     assert_eq!(total(&r, "e2e_failures"), (Some(0.667), None, 3));
     assert!(r.kpis.iter().all(|k| k.id != "first_pass_acceptance"), "GitHub rounds aren't review quality (CER-222)");
     assert_eq!(total(&r, "retry_rate"), (Some(0.286), None, 7));
-    assert_eq!(total(&r, "escalations_per_run"), (Some(0.286), None, 7));
+    assert_eq!(total(&r, "escalations_per_run"), (Some(0.25), None, 8), "sessions ask too (CER-490)");
     assert_eq!(total(&r, "runs_lost").0, Some(1.0));
     assert_eq!(total(&r, "runs_killed").0, Some(1.0));
     assert_eq!(total(&r, "runs_interrupted").0.map(f64::to_bits), Some(0.0f64.to_bits()), "0, not -0");

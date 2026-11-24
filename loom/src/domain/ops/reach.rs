@@ -307,9 +307,12 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
         if tx.has_dedupe(&key)? {
             continue;
         }
-        let text = format!("{} can't be reached: {}. Fix: {}", u.name, u.why, u.fix);
-        let p = msg::Post { kind: Kind::Fyi, to: Some("owner".into()), text, ..Default::default() };
-        msg::post(tx, &loom, &p)?;
+        // CER-493: the owner hears only what the owner can fix; "nothing" (loom resumes it) stays in the record.
+        if u.fix != "nothing" {
+            let text = format!("{} can't be reached: {}. Fix: {}", u.name, u.why, u.fix);
+            let p = msg::Post { kind: Kind::Fyi, to: Some("owner".into()), text, ..Default::default() };
+            msg::post(tx, &loom, &p)?;
+        }
         let data = serde_json::json!({"cause": u.cause, "since": u.since.to_string()});
         emit(tx, &loom, loom.event(ty::SESSION_UNREACHABLE).subject(u.session_id.clone()).data(data).dedupe(key))?;
         reported.push(u.session_id);

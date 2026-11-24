@@ -1,0 +1,226 @@
+[plan]
+outcome = "New registrations of the main endings go through our own wholesale connection instead of a reseller"
+ask = "our operator licence is nearly through, so lets get our own connection to the wholesale supplier live and stop paying the reseller margin"
+integration_owner = "dana"
+start = "2026-11-25"
+deadline = "2027-04-16"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "dana"
+kind = "human"
+areas = ["api", "billing", "infra"]
+capacity_days_per_week = 2
+open_items = 2
+reviews_waiting = 1
+median_cycle_days = 1.5
+
+[[person]]
+name = "mira"
+kind = "human"
+areas = ["registry", "api"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 3.0
+
+[[person]]
+name = "omar"
+kind = "human"
+areas = ["vendors", "ops", "admin"]
+capacity_days_per_week = 3
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.0
+
+[[person]]
+name = "theo"
+kind = "human"
+areas = ["registry", "infra"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.0
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["api", "registry"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p0"
+title = "Outside steps started, open questions answered"
+exit = "Every outside step has an owner and a date asked; the three time-boxed questions have written answers"
+evidence = "doc"
+
+[[phase]]
+key = "p1"
+title = "One paid registration end to end in QA"
+exit = "One paid name is registered, renewed and has its nameservers changed through the QA app against the local fake"
+evidence = "qa_journey"
+
+[[phase]]
+key = "p2"
+title = "Certified and live"
+exit = "The first customer registration goes through our connection in production"
+evidence = "prod_order"
+
+[[item]]
+key = "licence"
+title = "Licence listed in the public register"
+type = "chore"
+plan_kind = "external"
+accountable = "dana"
+second = "omar"
+phase = "p0"
+counterparty = "licensing body"
+started = "2026-07-15"
+lead_time = { low = 90, high = 110 }
+proofs = ["Our entry appears in the public register"]
+
+[[item]]
+key = "supplier-papers"
+title = "Supplier agreement, deposit and test-system login"
+type = "chore"
+plan_kind = "external"
+accountable = "omar"
+second = "dana"
+phase = "p0"
+counterparty = "wholesale supplier"
+started = "2026-11-25"
+lead_time = { low = 15, high = 40 }
+blocked_by = ["licence"]
+proofs = ["Signed agreement, deposit receipt and test-system login stored in the vault"]
+
+[[item]]
+key = "prod-access"
+title = "Production login, client certificate and allow-list entry"
+type = "chore"
+plan_kind = "external"
+accountable = "omar"
+second = "theo"
+phase = "p2"
+counterparty = "wholesale supplier"
+lead_time = { low = 5, high = 15 }
+blocked_by = ["certify"]
+proofs = ["Production login works from our outbound address with the issued certificate"]
+
+[[item]]
+key = "q-before-licence"
+title = "What the supplier lets us start before the licence is listed"
+type = "research"
+plan_kind = "spike"
+accountable = "omar"
+phase = "p0"
+timebox = 2
+feeds = ["supplier-papers"]
+proofs = ["A one-page answer from the supplier's onboarding team, with the steps we can start now"]
+
+[[item]]
+key = "q-test-list"
+title = "The supplier's certification test list and fake fidelity"
+type = "research"
+plan_kind = "spike"
+accountable = "mira"
+phase = "p0"
+timebox = 2
+feeds = ["fake", "certify"]
+proofs = ["The test list and a table of which cases the local fake can and cannot model"]
+
+[[item]]
+key = "contract"
+title = "Gateway interface the order flow calls"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "contract"
+accountable = "mira"
+executor = "mira"
+second = "theo"
+reviewer = "theo"
+phase = "p1"
+areas = ["registry"]
+paths = ["internal/wholesale/gateway.go", "internal/wholesale/gateway_contract_test.go"]
+proofs = ["The order flow compiles and its tests pass against a stub of the interface"]
+estimate = { low = 1, likely = 1, high = 2 }
+
+[[item]]
+key = "fake"
+title = "Local fake supplier covers the certification cases"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "theo"
+executor = "agent-a"
+second = "mira"
+reviewer = "mira"
+phase = "p1"
+blocked_by = ["q-test-list"]
+areas = ["registry"]
+paths = ["test/fakesupplier/*"]
+proofs = ["Every case the spike marked as modelable runs against the fake"]
+estimate = { low = 2, likely = 3, high = 5 }
+
+[[item]]
+key = "client"
+title = "Protocol client and session pool behind the interface"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+executor = "mira"
+second = "theo"
+reviewer = "theo"
+phase = "p1"
+blocked_by = ["contract"]
+areas = ["registry"]
+paths = ["internal/wholesale/client/*", "internal/wholesale/session/*"]
+proofs = ["Login, hello and logout round-trip against the local fake"]
+estimate = { low = 3, likely = 5, high = 8 }
+
+[[item]]
+key = "first-name"
+title = "One paid name registered, renewed and re-pointed through the QA app"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-a"
+second = "mira"
+reviewer = "theo"
+phase = "p1"
+blocked_by = ["client", "fake"]
+areas = ["registry", "billing"]
+paths = ["internal/wholesale/domain_create.go", "internal/wholesale/domain_renew.go", "internal/wholesale/host.go", "internal/orders/fulfil.go"]
+proofs = ["The QA journey buys, renews and changes nameservers for one name through our connection"]
+estimate = { low = 3, likely = 4, high = 6 }
+
+[[item]]
+key = "certify"
+title = "Supplier certification run on their test system"
+type = "test"
+plan_kind = "checkpoint"
+accountable = "mira"
+second = "theo"
+phase = "p2"
+blocked_by = ["first-name", "supplier-papers"]
+proofs = ["The supplier confirms our run of their test list passed"]
+estimate = { low = 2, likely = 3, high = 5 }
+
+[[item]]
+key = "golive"
+title = "New registrations of the main endings switch to our connection"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+second = "mira"
+reviewer = "theo"
+phase = "p2"
+blocked_by = ["prod-access"]
+areas = ["registry"]
+paths = ["internal/routing/endings.go"]
+proofs = ["The first customer registration in production is created through our connection"]
+estimate = { low = 1, likely = 1, high = 2 }

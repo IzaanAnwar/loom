@@ -60,7 +60,7 @@ pub enum DecideCmd {
         #[arg(long)]
         why: Option<String>,
         /// This is another question than D-n, though it looks alike (recorded).
-        #[arg(long = "distinct-from")]
+        #[arg(long = "distinct-from", value_delimiter = ',')]
         distinct_from: Vec<String>,
         #[arg(long)]
         gate: Option<GateFor>,
