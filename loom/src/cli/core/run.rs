@@ -36,8 +36,16 @@ pub enum RunCmd {
         run: String,
     },
     /// Print a resume brief and start a child run that continues this one.
+    /// Resume a run, or with --all every resumable one (CER-488): each run that stopped unfinished whose worktree
+    /// exists with a clean git status; the rest are listed with why.
     Resume {
-        run: String,
+        #[arg(required_unless_present = "all")]
+        run: Option<String>,
+        #[arg(long, conflicts_with = "run")]
+        all: bool,
+        /// With --all: list what would resume and what wouldn't, resume nothing.
+        #[arg(long, requires = "all")]
+        dry_run: bool,
     },
     /// Link a run (run id or Claude agent id) to a work item.
     Bind {
@@ -153,10 +161,11 @@ pub fn run(app: &mut App, cmd: RunCmd) -> Result<Out> {
             let r = app.read(|r, _| ops::need_run(r, &id))?;
             Out::new(&r, text::run_line(&r))
         }
-        RunCmd::Resume { run: id } => {
+        RunCmd::Resume { run: Some(id), .. } => {
             let b = app.write(Source::Cli, |tx, ctx| run::resume(tx, ctx, &id))??;
             Out::new(&b, format!("{}\nNew run: {}", b.brief.trim_end(), b.run.id))
         }
+        RunCmd::Resume { run: None, dry_run, .. } => resume_all(app, dry_run),
         RunCmd::Bind { run_or_agent, work, parent, kind } => {
             let r =
                 app.write(Source::Cli, |tx, ctx| run::bind(tx, ctx, &run_or_agent, &work, parent.as_deref(), kind))?;
@@ -203,5 +212,73 @@ pub fn next(app: &mut App, args: NextArgs) -> Result<Out> {
     if let Some(h) = &n.held_by {
         t.push(format!("Held: {h}"));
     }
+    if let Some(u) = &n.usage_hold {
+        t.push(format!("Held: {u}"));
+    }
     Out::new(&n, t.join("\n"))
+}
+
+/// One run `resume --all` looked at: resumed (its new run), would resume, or skipped and why.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ResumeRow {
+    pub run: String,
+    pub work_id: Option<String>,
+    pub cwd: Option<String>,
+    pub resumed: Option<String>,
+    pub skipped: Option<String>,
+}
+
+/// Whether a worktree has uncommitted changes; None when it isn't a git checkout.
+fn dirty(dir: &std::path::Path) -> Option<bool> {
+    let out = crate::gh::cmd::git(dir, &["status", "--porcelain"], crate::gh::cmd::GIT_DEADLINE).ok()?;
+    out.status.success().then(|| !out.stdout.is_empty())
+}
+
+pub fn resume_all(app: &mut App, dry_run: bool) -> Result<Out> {
+    let candidates = app.write(Source::Cli, |tx, ctx| {
+        run::sweep(tx, ctx)?;
+        run::resumable(&*tx)
+    })?;
+    let mut rows = Vec::new();
+    for (r, why_not) in candidates {
+        let mut row = ResumeRow {
+            run: r.id.clone(),
+            work_id: r.work_id.clone(),
+            cwd: r.cwd.clone(),
+            resumed: None,
+            skipped: why_not,
+        };
+        if row.skipped.is_none() {
+            row.skipped = match r.cwd.as_deref().map(std::path::Path::new) {
+                None => Some("no worktree recorded".into()),
+                Some(d) if !d.is_dir() => Some(format!("its worktree {} is gone", d.display())),
+                Some(d) => match dirty(d) {
+                    None => Some(format!("{} is not a git checkout", d.display())),
+                    Some(true) => Some(format!("{} has uncommitted changes: look before resuming", d.display())),
+                    Some(false) => None,
+                },
+            };
+        }
+        if row.skipped.is_none() && !dry_run {
+            match app.write(Source::Cli, |tx, ctx| run::resume(tx, ctx, &r.id))? {
+                Ok(b) => row.resumed = Some(b.run.id),
+                Err(e) => row.skipped = Some(e.message),
+            }
+        }
+        rows.push(row);
+    }
+    let line = |x: &ResumeRow| {
+        let item = x.work_id.as_deref().unwrap_or("-");
+        match (&x.resumed, &x.skipped) {
+            (Some(new), _) => format!("resumed  {} {item} → {new}", x.run),
+            (None, None) => format!("would    {} {item} ({})", x.run, x.cwd.as_deref().unwrap_or("")),
+            (None, Some(why)) => format!("skipped  {} {item}: {why}", x.run),
+        }
+    };
+    let text = if rows.is_empty() {
+        "Nothing to resume.".to_string()
+    } else {
+        rows.iter().map(line).collect::<Vec<_>>().join("\n")
+    };
+    Out::new(&rows, text)
 }

@@ -149,6 +149,13 @@ pub enum Command {
     Reserve(core::coord::ReserveCmd),
     /// Free memory, swap, disk and load against the heavy-run limits, and the long-lived processes.
     Health(core::coord::HealthArgs),
+    /// Bring back every stopped run that can resume: `loom resume --all [--dry-run]` (as `run resume --all`).
+    Resume {
+        #[arg(long, required = true)]
+        all: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// The secrets vault: the owner puts and grants, a granted session runs one command with a secret.
     #[command(subcommand)]
     Secret(core::vault::SecretCmd),
@@ -268,6 +275,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Health(a) => core::coord::health(app, a),
         C::Db(c) => core::db::run(app, c),
         C::Secret(c) => core::vault::run(app, c),
+        C::Resume { dry_run, .. } => core::run::resume_all(app, dry_run),
         C::Share(a) => core::vault::share(app, a),
         C::Coord(a) => core::coord::coord(app, a),
         C::Clean(a) => core::clean::run_cmd(app, a),

@@ -1462,6 +1462,9 @@ pub struct Next {
     pub free_slots: u32,
     /// Why nothing more can start now, when a limit is the reason.
     pub held_by: Option<String>,
+    /// CER-488: low-priority items left out because the weekly usage forecast runs out before its reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_hold: Option<String>,
 }
 
 /// `next --claim --json`: `Next` plus the work claim it took for the caller's session.

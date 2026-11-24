@@ -1687,6 +1687,14 @@ impl Reader for SqliteTx<'_> {
         )
     }
 
+    fn usage_since(&self, window: &str, since: Ts) -> Result<Vec<UsageSample>> {
+        self.many(
+            "SELECT ts, window, pct, resets_at FROM usage_sample WHERE window = ? AND ts >= ? ORDER BY ts",
+            params![window, since],
+            |r| Ok(UsageSample { ts: r.get(0)?, window: r.get(1)?, pct: r.get(2)?, resets_at: r.get(3)? }),
+        )
+    }
+
     fn event(&self, seq: i64) -> Result<Option<Event>> {
         Ok(self.raw_event(seq)?.map(|e| self.visible_events(vec![e])).transpose()?.and_then(|mut v| v.pop()))
     }

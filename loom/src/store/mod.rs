@@ -243,6 +243,8 @@ pub trait Reader {
     fn locks(&self) -> Result<Vec<Lock>>;
 
     fn latest_usage(&self, window: &str) -> Result<Option<UsageSample>>;
+    /// A window's samples since `since`, oldest first.
+    fn usage_since(&self, window: &str, since: Ts) -> Result<Vec<UsageSample>>;
 
     fn event(&self, seq: i64) -> Result<Option<Event>>;
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>>;

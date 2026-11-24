@@ -1177,3 +1177,103 @@ fn a_resumed_subagent_works_again_and_follows_its_new_item() {
     let same = env.as_(&session("s1"), |tx, ctx| ops::run::rebind_on_message(tx, ctx, "ag-5150aa", "keep going"));
     assert!(same.is_none(), "no Work line: the run stays where it is");
 }
+
+/// CER-488: when the weekly window, at its burn rate, runs out before it resets, `next` holds low-priority builder
+/// work and says why; a slow burn holds nothing.
+#[test]
+fn a_usage_forecast_that_runs_out_holds_low_priority_work() {
+    let mut env = Env::new("coord-usage-forecast");
+    let high = env.work_with(loom::domain::input::WorkCreate {
+        title: "ship the fix".into(),
+        priority: Some(Priority::High),
+        ..Default::default()
+    });
+    let low = env.work_with(loom::domain::input::WorkCreate {
+        title: "tidy the docs".into(),
+        priority: Some(Priority::Low),
+        ..Default::default()
+    });
+    let now = env.now();
+    let reset = now.plus(std::time::Duration::from_secs(48 * 3600));
+    let sample = |ago_h: u64, pct: f64| UsageSample {
+        ts: now.minus(std::time::Duration::from_secs(ago_h * 3600)),
+        window: "seven_day".into(),
+        pct,
+        resets_at: Some(reset),
+    };
+    env.db
+        .write(|tx| {
+            tx.insert_usage(&sample(6, 70.0))?;
+            tx.insert_usage(&sample(0, 82.0))
+        })
+        .unwrap();
+    let n = read(&mut env, |r, ctx| ops::next::next(r, ctx, 10));
+    let ids: Vec<&str> = n.items.iter().map(|i| i.work_id.as_str()).collect();
+    assert!(ids.contains(&high.as_str()) && !ids.contains(&low.as_str()), "{ids:?}");
+    let why = n.usage_hold.unwrap();
+    assert!(why.contains("runs out in about 9h") && why.contains("low-priority builder work waits"), "{why}");
+
+    env.db.write(|tx| tx.insert_usage(&UsageSample { pct: 70.5, ..sample(0, 0.0) })).unwrap();
+    env.db.write(|tx| tx.insert_usage(&sample(7, 70.0))).unwrap();
+    let slow = read(&mut env, |r, ctx| ops::next::next(r, ctx, 10));
+    assert!(slow.usage_hold.is_none() && slow.items.iter().any(|i| i.work_id == low), "a slow burn holds nothing");
+}
+
+/// CER-488: `loom resume --all` brings back each stopped run whose worktree is there and clean, and says why the
+/// others stay: a dirty worktree, a gone one, a finished item.
+#[test]
+fn resume_all_brings_back_clean_worktrees_and_says_why_not_for_the_rest() {
+    let mut env = Env::new("coord-resume-all");
+    let git_dir = |name: &str, dirty: bool| {
+        let d = env.dir.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        let git = |args: &[&str]| {
+            assert!(Command::new("git").arg("-C").arg(&d).args(args).output().unwrap().status.success());
+        };
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"]);
+        if dirty {
+            std::fs::write(d.join("wip.txt"), "x").unwrap();
+        }
+        d.display().to_string()
+    };
+    let (clean, dirty) = (git_dir("wt-clean", false), git_dir("wt-dirty", true));
+    let gone = env.dir.join("wt-gone").display().to_string();
+    env.start_session("s1");
+    let mut runs = Vec::new();
+    for (title, cwd) in [("clean one", &clean), ("dirty one", &dirty), ("gone one", &gone)] {
+        let w = env.work(title);
+        let mut input = start(&w);
+        input.cwd = Some(cwd.clone());
+        let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap().unwrap();
+        runs.push(r.id);
+    }
+    env.advance(30);
+    env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
+    let cfg = TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]");
+    std::fs::write(env.dir.join("loom.toml"), cfg).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_loom"))
+            .args(args)
+            .env("LOOM_DB", env.dir.join("loom.db"))
+            .env("LOOM_CONFIG", env.dir.join("loom.toml"))
+            .env("LOOM_NOW", env.now().to_string())
+            .env_remove("LOOM_SESSION")
+            .env_remove("LOOM_AGENT")
+            .env_remove("LOOM_ACTOR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDECODE")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let plan = run(&["--json", "resume", "--all", "--dry-run"]);
+    let row = |v: &Value, id: &str| v.as_array().unwrap().iter().find(|r| r["run"] == id).unwrap().clone();
+    assert!(row(&plan, &runs[0])["skipped"].is_null() && row(&plan, &runs[0])["resumed"].is_null(), "{plan}");
+    assert!(row(&plan, &runs[1])["skipped"].as_str().unwrap().contains("uncommitted changes"));
+    assert!(row(&plan, &runs[2])["skipped"].as_str().unwrap().contains("is gone"));
+    let done = run(&["--json", "resume", "--all"]);
+    assert!(row(&done, &runs[0])["resumed"].is_string(), "{done}");
+    assert!(row(&done, &runs[1])["resumed"].is_null());
+}

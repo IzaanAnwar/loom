@@ -416,6 +416,30 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     Ok(lost)
 }
 
+/// CER-488: the runs that stopped unfinished and nobody resumed (lost, interrupted, failed, killed; not a session),
+/// each with why it shouldn't resume when loom alone can tell: its item finished, or another live run is on it.
+pub fn resumable(r: &dyn Reader) -> Result<Vec<(Run, Option<String>)>> {
+    let stopped = vec![ExecState::Lost, ExecState::Interrupted, ExecState::Failed, ExecState::Killed];
+    let live: std::collections::BTreeSet<String> = r
+        .runs(&RunQuery { states: super::live_states(), ..Default::default() })?
+        .into_iter()
+        .filter_map(|x| x.work_id)
+        .collect();
+    let mut out = Vec::new();
+    for run in r.runs(&RunQuery { states: stopped, ..Default::default() })? {
+        if run.resumed_by.is_some() || run.kind == RunKind::Session {
+            continue;
+        }
+        let why = match run.work_id.as_deref() {
+            Some(w) if r.work(w)?.is_some_and(|x| x.stage.is_terminal()) => Some(format!("{w} is finished")),
+            Some(w) if live.contains(w) => Some(format!("a live run is already on {w}")),
+            _ => None,
+        };
+        out.push((run, why));
+    }
+    Ok(out)
+}
+
 pub fn resume(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Outcome<ResumeBrief>> {
     let old = need_run(tx, id)?;
     if let Some(by) = &old.resumed_by {
