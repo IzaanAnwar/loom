@@ -18,7 +18,7 @@ use loom::domain::input::RunStart;
 use loom::domain::model::*;
 use loom::domain::ops::queue::{Admit, Spawn};
 use loom::domain::ops::{self, Ctx};
-use loom::store::{HoldQuery, Reader, Store};
+use loom::store::{HoldQuery, Reader, RunQuery, Store};
 
 fn read<T>(env: &mut Env, f: impl FnOnce(&dyn Reader, &Ctx) -> loom::error::Result<T>) -> T {
     let now = env.now();
@@ -1194,6 +1194,8 @@ fn a_resumed_subagent_works_again_and_follows_its_new_item() {
     });
     assert!(moved.is_some());
     env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
+    assert_eq!(env.run(&run.id).exec_state, ExecState::Completed, "a lease renewer's heartbeat reopens nothing");
+    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa")));
     let r = env.run(&run.id);
     assert_eq!((r.exec_state, r.work_id.as_deref()), (ExecState::Running, Some(second.as_str())));
     let same = env.as_(&session("s1"), |tx, ctx| ops::run::rebind_on_message(tx, ctx, "ag-5150aa", "keep going"));
@@ -1298,6 +1300,69 @@ fn resume_all_brings_back_clean_worktrees_and_says_why_not_for_the_rest() {
     let done = run(&["--json", "resume", "--all"]);
     assert!(row(&done, &runs[0])["resumed"].is_string(), "{done}");
     assert!(row(&done, &runs[1])["resumed"].is_null());
+}
+
+/// Review S2/S3: `resume --all` checks the worktree a run really worked in (a subagent's recorded cwd is its
+/// parent's), resumes one run per item (the newest), never a merged item's, and leaves the new run queued for the
+/// builder the caller spawns, with its brief printed, not as a live run with no process behind it.
+#[test]
+fn resume_all_uses_the_runs_worktree_and_one_run_per_item() {
+    let mut env = Env::new("coord-resume-worktree");
+    let worktree = env.dir.join("wt-builder");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git").arg("-C").arg(&worktree).args(args).output().unwrap().status.success());
+    };
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"]);
+    let parent_dir = env.dir.join("not-a-repo");
+    std::fs::create_dir_all(&parent_dir).unwrap();
+    env.start_session("s1");
+    let (w, merged) = (env.work("twice lost"), env.work("already merged"));
+    let mut ids = Vec::new();
+    for work in [&w, &w, &merged] {
+        let mut input = start(work);
+        input.cwd = Some(parent_dir.display().to_string());
+        let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap().unwrap();
+        let path = worktree.display().to_string();
+        env.emit(&session("s1"), Source::Hook, |ctx| {
+            ctx.event(ty::WORKTREE_ADDED).run(Some(&r.id)).work(Some(work)).subject(path.as_str())
+        });
+        ids.push(r.id);
+        env.advance(1);
+    }
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::WORK_MOVED).work(Some(&merged)).data(json!({"to": "in_review"})));
+    env.as_(&human(), |tx, _| {
+        let mut m = tx.work(&merged)?.unwrap();
+        m.stage = Stage::Merged;
+        tx.update_work(&m)
+    });
+    env.advance(30);
+    env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
+    let cfg = TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]");
+    std::fs::write(env.dir.join("loom.toml"), cfg).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_loom"))
+        .args(["resume", "--all"])
+        .env("LOOM_DB", env.dir.join("loom.db"))
+        .env("LOOM_CONFIG", env.dir.join("loom.toml"))
+        .env("LOOM_NOW", env.now().to_string())
+        .env_remove("LOOM_SESSION")
+        .env_remove("LOOM_AGENT")
+        .env_remove("LOOM_ACTOR")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDECODE")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains(&format!("resumed  {} {w}", ids[1])), "the newer run on the item: {text}");
+    assert!(text.contains(&format!("skipped  {} {w}", ids[0])), "the older one: {text}");
+    assert!(text.contains(&format!("skipped  {} {merged}", ids[2])) && text.contains("merged"), "{text}");
+    assert!(text.contains(&format!("Work: {w}")), "the brief to spawn with: {text}");
+    let live = env.db.read(|r| r.runs(&RunQuery { states: ops::live_states(), ..Default::default() })).unwrap();
+    assert!(!live.iter().any(|r| r.work_id.as_deref() == Some(w.as_str())), "no live run without a process: {live:?}");
+    let queued = env.db.read(|r| r.runs(&RunQuery { states: vec![ExecState::Queued], ..Default::default() })).unwrap();
+    assert_eq!(queued.iter().filter(|r| r.work_id.as_deref() == Some(w.as_str())).count(), 1);
 }
 
 /// REVIEW repro: two heavy runs that both hold a slot while the machine is busy must not wait on each other forever

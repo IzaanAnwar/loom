@@ -234,22 +234,52 @@ fn dirty(dir: &std::path::Path) -> Option<bool> {
     out.status.success().then_some(!out.stdout.is_empty())
 }
 
+/// Review S2: where the run really worked. A subagent run's recorded cwd is its parent session's; its worktree is
+/// the one it added, else the checkout of its branch, else the recorded cwd.
+fn run_worktree(app: &mut App, r: &crate::domain::model::Run) -> Result<Option<String>> {
+    let q = crate::store::EventQuery {
+        kinds: vec![crate::domain::event::ty::WORKTREE_ADDED.into()],
+        run_id: Some(r.id.clone()),
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    if let Some(path) = app.read(|rd, _| rd.events(&q))?.into_iter().find_map(|e| e.subject) {
+        return Ok(Some(path));
+    }
+    if let (Some(branch), Some(cwd)) = (r.branch.as_deref(), r.cwd.as_deref()) {
+        let list = crate::gh::cmd::git(
+            std::path::Path::new(cwd),
+            &["worktree", "list", "--porcelain"],
+            crate::gh::cmd::GIT_DEADLINE,
+        );
+        if let Some(out) = list.ok().filter(|o| o.status.success()) {
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mut path = None;
+            for line in text.lines() {
+                if let Some(p) = line.strip_prefix("worktree ") {
+                    path = Some(p.to_string());
+                } else if line.strip_prefix("branch refs/heads/") == Some(branch) {
+                    return Ok(path);
+                }
+            }
+        }
+    }
+    Ok(r.cwd.clone())
+}
+
 pub fn resume_all(app: &mut App, dry_run: bool) -> Result<Out> {
     let candidates = app.write(Source::Cli, |tx, ctx| {
         run::sweep(tx, ctx)?;
         run::resumable(&*tx)
     })?;
     let mut rows = Vec::new();
+    let mut briefs = Vec::new();
     for (r, why_not) in candidates {
-        let mut row = ResumeRow {
-            run: r.id.clone(),
-            work_id: r.work_id.clone(),
-            cwd: r.cwd.clone(),
-            resumed: None,
-            skipped: why_not,
-        };
+        let cwd = run_worktree(app, &r)?;
+        let mut row = ResumeRow { run: r.id.clone(), work_id: r.work_id.clone(), cwd: cwd.clone(), resumed: None, skipped: why_not };
         if row.skipped.is_none() {
-            row.skipped = match r.cwd.as_deref().map(std::path::Path::new) {
+            row.skipped = match cwd.as_deref().map(std::path::Path::new) {
                 None => Some("no worktree recorded".into()),
                 Some(d) if !d.is_dir() => Some(format!("its worktree {} is gone", d.display())),
                 Some(d) => match dirty(d) {
@@ -260,8 +290,16 @@ pub fn resume_all(app: &mut App, dry_run: bool) -> Result<Out> {
             };
         }
         if row.skipped.is_none() && !dry_run {
-            match app.write(Source::Cli, |tx, ctx| run::resume(tx, ctx, &r.id))? {
-                Ok(b) => row.resumed = Some(b.run.id),
+            match app.write(Source::Cli, |tx, ctx| run::resume_queued(tx, ctx, &r.id))? {
+                Ok(b) => {
+                    row.resumed = Some(b.run.id.clone());
+                    let item = b.work.as_ref().map(|w| w.id.clone()).unwrap_or_default();
+                    briefs.push(format!(
+                        "{}\nSpawn a builder whose prompt starts `Work: {item}` with this brief; it takes run {}.",
+                        b.brief.trim_end(),
+                        b.run.id
+                    ));
+                }
                 Err(e) => row.skipped = Some(e.message),
             }
         }
@@ -278,7 +316,12 @@ pub fn resume_all(app: &mut App, dry_run: bool) -> Result<Out> {
     let text = if rows.is_empty() {
         "Nothing to resume.".to_string()
     } else {
-        rows.iter().map(line).collect::<Vec<_>>().join("\n")
+        let mut t = rows.iter().map(line).collect::<Vec<_>>().join("\n");
+        for b in &briefs {
+            t.push_str("\n\n");
+            t.push_str(b);
+        }
+        t
     };
     Out::new(&rows, text)
 }

@@ -984,7 +984,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             }
         }
         let Some(run) = ctx.run_id.clone() else { return emit_facts(tx, ctx, None, facts, input).map(|_| repeated) };
-        ops::run::heartbeat(tx, ctx, &run)?;
+        ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref())?;
         let work = tx.run(&run)?.and_then(|r| r.work_id);
         emit_facts(tx, ctx, work.as_deref(), facts, input).map(|_| repeated)
     })?;
