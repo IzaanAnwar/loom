@@ -112,7 +112,11 @@ fn hill_line(h: &Hill) -> String {
         Some(since) => format!(", stuck since {}", report::working_date(since, 0.0)),
         None => String::new(),
     };
-    format!("Hill: figuring it out {figuring:.0}% / doing {doing:.0}%{stuck}")
+    if h.x < HILL_TOP {
+        format!("Hill: figuring it out, {figuring:.0}% of the way up{stuck}")
+    } else {
+        format!("Hill: doing it, {doing:.0}% of the way down{stuck}")
+    }
 }
 
 #[cfg(test)]
@@ -136,8 +140,8 @@ mod tests {
 
     #[test]
     fn the_hill_reads_as_figuring_out_then_doing() {
-        assert_eq!(hill_line(&hill(25.0, false)), "Hill: figuring it out 50% / doing 0%");
-        assert_eq!(hill_line(&hill(75.0, true)), "Hill: figuring it out 100% / doing 50%, stuck since Fri 20 Nov");
+        assert_eq!(hill_line(&hill(25.0, false)), "Hill: figuring it out, 50% of the way up");
+        assert_eq!(hill_line(&hill(75.0, true)), "Hill: doing it, 50% of the way down, stuck since Fri 20 Nov");
     }
 
     #[test]

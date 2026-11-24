@@ -62,7 +62,7 @@ if cmd == "search":
         if "description" in fields:
             f["description"] = i.get("description")
         rows.append({"key": i["key"], "id": i["key"], "fields": f})
-    out(rows)
+    out(rows or [None])
 if cmd == "create":
     if flag("--assignee") and "@" not in flag("--assignee"):
         sys.stderr.write("✗ Error: invalid format for assignee email: mail: missing '@' or angle-addr\n")
