@@ -470,7 +470,7 @@ fn a_card_says_when_its_item_is_likely_done_and_its_status_labels_follow_it() {
     let epic = block_of(&issue_of(&j, &parent));
     let has = |lines: &[String], want: &str| lines.iter().any(|l| l.starts_with(want));
     assert!(has(&epic, "On it: Owner with sessions acme-a0"), "{epic:?}");
-    assert!(has(&epic, "Hill: figuring it out 17% / doing 0%, stuck since Thu 29 Oct"), "{epic:?}");
+    assert!(has(&epic, "Hill: figuring it out, 17% of the way up, stuck since Thu 29 Oct"), "{epic:?}");
     let likely = epic.iter().find(|l| l.starts_with("Likely done ")).expect("the plan's dates");
     assert!(likely.contains(", at the latest ") && likely.ends_with(", as approved"), "{likely}");
     assert!(!epic.iter().any(|l| l.contains("P50") || l.contains("P85")), "{epic:?}");

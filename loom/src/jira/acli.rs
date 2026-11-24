@@ -144,7 +144,10 @@ pub fn search(jql: &str, fields: &str, deadline: Duration) -> Result<Vec<Issue>,
     if out.iter().all(u8::is_ascii_whitespace) {
         return Ok(Vec::new());
     }
-    serde_json::from_slice(&out).map_err(|e| format!("acli search: not the JSON loom reads ({e})"))
+    // acli prints `[null]` for a search that matches nothing.
+    let rows: Vec<Option<Issue>> =
+        serde_json::from_slice(&out).map_err(|e| format!("acli search: not the JSON loom reads ({e})"))?;
+    Ok(rows.into_iter().flatten().collect())
 }
 
 /// What a new card is created with.
