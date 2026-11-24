@@ -132,5 +132,9 @@ fn a_shared_report_is_kept_and_named_to_its_reader() {
     let copy = v.dir.join("copy.md");
     let back = v.run(&["room", "artefact", &id, "--out", copy.to_str().unwrap()], Some("s-1"), "");
     assert!(back.status.success(), "{}", text(&back));
-    assert_eq!(std::fs::read_to_string(&copy).unwrap().trim_end(), "# Findings\nall green", "it outlived the original file");
+    assert_eq!(
+        std::fs::read_to_string(&copy).unwrap().trim_end(),
+        "# Findings\nall green",
+        "it outlived the original file"
+    );
 }

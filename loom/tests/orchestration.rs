@@ -1045,3 +1045,67 @@ fn a_repo_claim_warns_only_about_changes_to_the_claimers_files() {
     let warning = context_of(&b.bash("s2", &landing, "git push -u origin cer-9-footer"));
     assert!(warning.contains("repo:acme-landing is claimed by session \"landing blog\""), "{warning}");
 }
+
+/// CER-487: a builder starting in a repo hears that repo's top mistake classes in its start context.
+#[test]
+fn a_new_builder_hears_its_repos_top_mistake_classes() {
+    let b = Bin::new("orch-lessons");
+    let app = b.clone_dir("acme-app");
+    b.start("s1", &app);
+    let cfg = loom::config::Config::parse(&std::fs::read_to_string(b.dir.join("loom.toml")).unwrap(), "t").unwrap();
+    loom::store::Db::open(&b.dir.join("data/loom.db"))
+        .unwrap()
+        .write(|tx| {
+            let ctx = human().resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Cli)?;
+            let a = ops::mistake::Annotation {
+                note: Some("two branches took migration 00179".into()),
+                detected_by: Some(DetectedBy::Reviewer),
+                class: ops::mistake::ClassChoice {
+                    class: None,
+                    new_class: Some("Migration numbers reused across open branches".into()),
+                    scope: None,
+                },
+                ..Default::default()
+            };
+            ops::mistake::add(tx, &ctx, MistakeKind::ProcessSkip, None, Some("acme-app".into()), None, &a)
+        })
+        .unwrap();
+    let out = b.hook(
+        "subagent-start",
+        json!({"session_id": "s1", "agent_id": "ag-77", "agent_type": "general-purpose", "cwd": app,
+               "hook_event_name": "SubagentStart"}),
+    );
+    let ctx = context_of(&out);
+    assert!(ctx.contains("top mistake classes") && ctx.contains("Migration numbers reused"), "{ctx}");
+}
+
+/// CER-487: the owner's correction right after a tool call opens a draft linked to that call, never a mistake; a
+/// prompt that isn't one opens nothing, and the draft is dropped or confirmed by the session.
+#[test]
+fn an_owner_correction_drafts_a_mistake_for_the_last_tool_call() {
+    let b = Bin::new("orch-correction");
+    let app = b.clone_dir("acme-app");
+    b.start("s1", &app);
+    let post = |id: &str| {
+        b.hook(
+            "post-tool",
+            json!({"session_id": "s1", "cwd": app, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                   "tool_use_id": id, "tool_input": {"command": "git push --force"}, "tool_response": {"stdout": ""}}),
+        )
+    };
+    let prompt = |text: &str| {
+        b.hook("context", json!({"session_id": "s1", "hook_event_name": "UserPromptSubmit", "prompt": text}))
+    };
+    post("toolu_01");
+    assert!(!context_of(&prompt("now open the PR")).contains("mistake confirm"), "not a correction");
+    let said = context_of(&prompt("No, that's wrong: never force-push release"));
+    assert!(said.contains("toolu_01") && said.contains("loom mistake confirm MD-"), "{said}");
+    let drafts = b.json(&["mistake", "drafts", "--all"], &[]);
+    assert_eq!(drafts[0]["tool_use_id"], "toolu_01");
+    assert!(!context_of(&prompt("no, and fix it")).contains("mistake confirm"), "one draft per call");
+    let mistakes = b.json(&["mistake", "list"], &[]);
+    assert_eq!(mistakes.as_array().map_or(0, |a| a.len()), 0, "a draft is never filed as a fact");
+    let id = drafts[0]["id"].as_str().unwrap().to_string();
+    b.json(&["mistake", "drop", &id], &[("LOOM_SESSION", "s1")]);
+    assert_eq!(b.json(&["mistake", "drafts", "--all"], &[]), json!([]));
+}

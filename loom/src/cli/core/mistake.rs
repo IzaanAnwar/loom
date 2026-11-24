@@ -52,6 +52,19 @@ pub enum MistakeCmd {
         #[arg(long)]
         repo: Option<String>,
     },
+    /// CER-487: drafts the owner's corrections opened (MD-n), the caller's session's or every one with --all.
+    Drafts {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Record MD-n's tool call as an observed mistake of this kind, from the transcript.
+    Confirm {
+        id: String,
+        #[arg(long)]
+        kind: MistakeKind,
+    },
+    /// MD-n was no mistake.
+    Drop { id: String },
 }
 
 #[derive(Debug, Args)]
@@ -448,6 +461,36 @@ pub fn run(app: &mut App, cmd: MistakeCmd) -> Result<Out> {
                 rows.iter().map(|a: &AreaStat| a.line.clone()).collect::<Vec<_>>().join("\n")
             };
             Out::new(&rows, text)
+        }
+        MistakeCmd::Drafts { all } => {
+            use crate::domain::ops::correction;
+            let drafts = app.read(|r, ctx| correction::open(r, if all { None } else { ctx.session_id.as_deref() }))?;
+            let text = if drafts.is_empty() {
+                "No open drafts.".to_string()
+            } else {
+                drafts
+                    .iter()
+                    .map(|d| format!("{} {} {} after \"{}\" ({})", d.id, d.tool, d.tool_use_id, d.phrase, d.at))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            Out::new(&drafts, text)
+        }
+        MistakeCmd::Confirm { id, kind } => {
+            use crate::domain::ops::correction;
+            let d = app.read(|r, _| correction::need(r, &id))?;
+            let seen = observed_call(app, &d.tool_use_id, None, None, kind)?;
+            let ann = Annotation { detected_by: Some(DetectedBy::Owner), ..Default::default() };
+            let rec = app.write(Source::Cli, |tx, ctx| {
+                let rec = mistake::add(tx, ctx, kind, Some(seen), None, None, &ann)?;
+                correction::close(tx, ctx, &d.id, Some(&rec.mistake.id))?;
+                Ok(rec)
+            })?;
+            Out::new(&rec, recorded_text(&rec, "Recorded"))
+        }
+        MistakeCmd::Drop { id } => {
+            app.write(Source::Cli, |tx, ctx| crate::domain::ops::correction::close(tx, ctx, &id, None))?;
+            Out::new(&serde_json::json!({"dropped": id}), format!("{id} dropped: no mistake"))
         }
     }
 }

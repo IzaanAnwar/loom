@@ -195,6 +195,11 @@ pub mod ty {
 
     pub const MISTAKE_RECORDED: &str = "mistake.recorded";
     pub const MISTAKE_NOTED: &str = "mistake.noted";
+    /// CER-487: the owner's prompt read as a correction of the session's last tool call (subject its tool_use id;
+    /// data: session, tool, the phrase that matched). A draft, never a mistake, until confirmed.
+    pub const MISTAKE_DRAFTED: &str = "mistake.drafted";
+    /// CER-487: a draft confirmed (data `mistake`: the MK-n it became) or dropped (subject the MD-n).
+    pub const MISTAKE_DRAFT_CLOSED: &str = "mistake.draft_closed";
     pub const CLASS_CREATED: &str = "mistake_class.created";
     pub const CLASS_CHANGED: &str = "mistake_class.changed";
     pub const FINDING_ADDED: &str = "finding.added";

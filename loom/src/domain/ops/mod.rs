@@ -15,6 +15,7 @@ pub mod claim;
 pub mod cockpit;
 pub mod comment;
 pub mod coord;
+pub mod correction;
 pub mod council;
 pub mod decide;
 pub mod desk;

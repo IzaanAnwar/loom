@@ -391,10 +391,20 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
             Some(sid) if input.agent_id.is_none() => remember_reminder(tx, sid, &decisions.mine)?,
             _ => false,
         };
-        let named = match input.prompt.as_deref().filter(|p| ops::cockpit::is_loom_prompt(p)) {
+        let mut named = match input.prompt.as_deref().filter(|p| ops::cockpit::is_loom_prompt(p)) {
             Some(p) => named_items(&*tx, p)?,
             None => String::new(),
         };
+        if let (None, Some(sid), Some(p)) = (&input.agent_id, input.session_id.as_deref(), input.prompt.as_deref())
+            && !ops::cockpit::is_loom_prompt(p)
+            && let Some(d) = ops::correction::draft_from_prompt(tx, ctx, sid, p)?
+        {
+            named = [named, ops::correction::hint(&d)]
+                .into_iter()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+        }
         Ok((decisions, messages, repeated, named))
     })?;
     // A wake-up prompt for messages a tool call already showed (the module queued it while the turn ran): no new
@@ -934,6 +944,16 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         if let Some(id) = input.tool_use_id.as_deref().filter(|_| !backgrounded) {
             ops::call::finish(tx, id)?;
         }
+        if let (None, Some(sid), Some(id)) =
+            (&input.agent_id, input.session_id.as_deref(), input.tool_use_id.as_deref())
+        {
+            let call = ops::correction::LastCall {
+                tool_use_id: id.to_string(),
+                tool: input.tool_name.clone().unwrap_or_default(),
+                at: ctx.now,
+            };
+            ops::correction::remember_call(tx, sid, &call)?;
+        }
         if input.tool_name.as_deref() == Some("AskUserQuestion")
             && let Some(id) = input.tool_use_id.as_deref()
         {
@@ -1107,7 +1127,18 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         let parent = ops::msg::handle(r, &ops::msg::Member::main(&session))?;
         Ok((ops::msg::handle(r, &ops::msg::Member { session, agent: Some(agent.clone()) })?, parent))
     })?;
-    Ok(added_context(input, "SubagentStart", text::subagent_join(&handle, &parent)))
+    let lessons = app.read(|r, ctx| {
+        let repos: Vec<String> = input.cwd.as_deref().and_then(|d| ctx.cfg.gh.repo_for_path(d)).into_iter().collect();
+        ops::learning::lessons(r, ctx.cfg, &repos, ctx.now)
+    })?;
+    let mut join = text::subagent_join(&handle, &parent);
+    if !lessons.is_empty() {
+        join.push_str(&format!(
+            "\nloom: this repo's top mistake classes (`loom mistake classes`):\n- {}",
+            lessons.join("\n- ")
+        ));
+    }
+    Ok(added_context(input, "SubagentStart", join))
 }
 
 fn clip(s: &str, max: usize) -> &str {
