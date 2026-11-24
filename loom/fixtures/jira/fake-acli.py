@@ -64,6 +64,9 @@ if cmd == "search":
         rows.append({"key": i["key"], "id": i["key"], "fields": f})
     out(rows)
 if cmd == "create":
+    if flag("--assignee") and "@" not in flag("--assignee"):
+        sys.stderr.write("✗ Error: invalid format for assignee email: mail: missing '@' or angle-addr\n")
+        sys.exit(1)
     state["next"] = state.get("next", 1)
     key = "%s-%d" % (flag("--project"), state["next"])
     state["next"] += 1

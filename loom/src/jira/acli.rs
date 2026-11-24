@@ -169,9 +169,6 @@ impl Create {
         if !self.labels.is_empty() {
             a.extend(["--label".into(), self.labels.join(",")]);
         }
-        if let Some(x) = &self.assignee {
-            a.extend(["--assignee".into(), x.clone()]);
-        }
         if let Some(p) = &self.parent {
             a.extend(["--parent".into(), p.clone()]);
         }
@@ -180,17 +177,27 @@ impl Create {
     }
 }
 
-/// The new issue's key.
+/// The new issue's key. `acli workitem create --assignee` takes only an email, while `[jira.accounts]` holds account
+/// ids, so the assignee is set by an edit right after the create.
 pub fn create(c: &Create, deadline: Duration) -> Result<String, String> {
     let argv = c.argv();
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
     let out = call(&args, None, deadline)?;
     let v: Value = serde_json::from_slice(&out).map_err(|e| format!("acli create: not the JSON loom reads ({e})"))?;
-    v.get("key")
+    let key = v
+        .get("key")
         .and_then(Value::as_str)
         .filter(|k| super::is_key(k))
         .map(str::to_string)
-        .ok_or_else(|| "acli create answered with no issue key".to_string())
+        .ok_or_else(|| "acli create answered with no issue key".to_string())?;
+    // A failed assign keeps the key: an error here would leave the issue unmapped and the next sync would create a
+    // duplicate, while the next sync's update sets a missing assignee anyway.
+    if let Some(a) = &c.assignee
+        && let Err(e) = edit(&Edit { key: key.clone(), assignee: Some(a.clone()), ..Default::default() }, deadline)
+    {
+        eprintln!("loom: {key} was created but not assigned yet: {e}");
+    }
+    Ok(key)
 }
 
 /// The fields one edit changes; None leaves a field as it is.
