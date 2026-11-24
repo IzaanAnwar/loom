@@ -9,7 +9,7 @@ mod embed;
 mod guest;
 mod login;
 pub mod machine;
-mod markdown;
+pub(crate) mod markdown;
 mod owner;
 mod reader;
 mod reexec;
@@ -272,6 +272,7 @@ fn router(state: Shared) -> Router {
         .route("/api/now/presence", post(owner::presence))
         .route("/api/views", post(owner::page_view))
         .route("/api/plans/{id}", get(api::live_plan))
+        .route("/api/plans/{id}/report", get(api::plan_report))
         .route("/api/rules", get(owner::rules).post(owner::add_rule))
         .route("/api/rules/{id}/confirm", post(owner::confirm_rule))
         .route("/api/rules/{id}/retire", post(owner::retire_rule))

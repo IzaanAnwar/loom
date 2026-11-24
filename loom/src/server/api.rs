@@ -1422,6 +1422,12 @@ pub async fn live_plan(State(s): State<Shared>, Path(id): Path<String>) -> ApiRe
     Ok(Json(serde_json::to_value(live).map_err(|e| Error::internal(e.to_string()))?))
 }
 
+/// CER-491: the plan's management report (Markdown), which also moves its "since the last report" snapshot.
+pub async fn plan_report(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    let r = s.db.write(move |tx, ctx| ops::report::plan_report(tx, ctx, &id)).await?;
+    Ok(Json(serde_json::to_value(r).map_err(|e| Error::internal(e.to_string()))?))
+}
+
 #[cfg(test)]
 mod fact_cache_tests {
     use super::*;

@@ -58,6 +58,7 @@ pub mod reach;
 pub mod reask;
 pub mod rebuild;
 pub mod repo_rules;
+pub mod report;
 pub mod reserve;
 pub mod review;
 pub mod reviewer;

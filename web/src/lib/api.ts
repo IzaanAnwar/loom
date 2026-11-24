@@ -57,6 +57,7 @@ const enc = encodeURIComponent;
 export const api = {
   pageView: (page: string) => call<{ counted: boolean }>('POST', '/api/views', { page }),
   livePlan: (id: string) => call<LivePlan | null>('GET', `/api/plans/${enc(id)}`),
+  planReport: (id: string) => call<{ work_id: string; status: string; markdown: string }>('GET', `/api/plans/${enc(id)}/report`),
   doc: (path: string) => call<DocView>('GET', `/api/docs/view?path=${enc(path)}`),
   docsRecent: () => call<DocsRecent>('GET', '/api/docs/recent'),
   search: (q: string, limit = 20, signal?: AbortSignal) =>

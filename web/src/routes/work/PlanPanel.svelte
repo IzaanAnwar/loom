@@ -19,6 +19,10 @@
         plan = null;
       });
   });
+  let report = $state<string | null>(null);
+  async function showReport() {
+    report = (await api.planReport(id)).markdown;
+  }
   const blocks = $derived(plan ? plan.report.findings.filter((f) => f.severity === 'block' && !f.accepted) : []);
   const warns = $derived(plan ? plan.report.findings.filter((f) => f.severity === 'warn' || f.accepted) : []);
 </script>
@@ -49,6 +53,8 @@
         </li>
       {/each}
     </ul>
+    <button class="btn small ghost" onclick={() => void showReport()}>Management report</button>
+    {#if report}<pre class="report">{report}</pre>{/if}
     {#if blocks.length || warns.length}
       <ul class="rows findings">
         {#each [...blocks, ...warns] as f (f.id)}
@@ -81,6 +87,15 @@
   .t {
     flex: 1;
     min-width: 12ch;
+  }
+  .report {
+    white-space: pre-wrap;
+    font-size: 13px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px;
+    max-width: 100%;
+    overflow-x: auto;
   }
   .chip {
     font-size: 12px;

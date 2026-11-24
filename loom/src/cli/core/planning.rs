@@ -85,3 +85,43 @@ pub fn run(app: &mut App, cmd: PlanCmd) -> Result<Out> {
         }
     }
 }
+
+const BROWSERS: &[&str] =
+    &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "google-chrome", "chromium", "chromium-browser"];
+
+/// `loom report plan`: the report's Markdown on stdout or in `out`, and a PDF through a headless browser.
+pub fn report(app: &mut App, id: &str, out: Option<PathBuf>, pdf: Option<PathBuf>) -> Result<Out> {
+    let r =
+        app.write(crate::domain::model::Source::Cli, |tx, ctx| crate::domain::ops::report::plan_report(tx, ctx, id))?;
+    if let Some(p) = &out {
+        std::fs::write(p, &r.markdown).map_err(|e| Error::usage(format!("{}: {e}", p.display())))?;
+    }
+    if let Some(p) = &pdf {
+        let html = format!(
+            "<!doctype html><meta charset=utf-8><style>body{{font:14px/1.5 sans-serif;max-width:46em;margin:2em auto}}\
+             table{{border-collapse:collapse}}td,th{{border:1px solid #ccc;padding:4px 8px}}</style>{}",
+            crate::server::markdown::render(&r.markdown)
+        );
+        let tmp = std::env::temp_dir().join(format!("loom-report-{}.html", std::process::id()));
+        std::fs::write(&tmp, html)?;
+        let printed = BROWSERS.iter().any(|b| {
+            std::process::Command::new(b)
+                .args(["--headless", "--disable-gpu", &format!("--print-to-pdf={}", p.display())])
+                .arg(&tmp)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        });
+        let _ = std::fs::remove_file(&tmp);
+        if !printed {
+            return Err(Error::usage("no headless Chrome or Chromium found to print the PDF; the Markdown is written"));
+        }
+    }
+    let text = if out.is_some() || pdf.is_some() {
+        format!("{}: {} report written", id, r.status)
+    } else {
+        r.markdown.clone()
+    };
+    Out::new(&r, text)
+}

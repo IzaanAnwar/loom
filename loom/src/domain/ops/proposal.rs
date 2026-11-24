@@ -181,6 +181,13 @@ pub fn approve(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, decision_id: &str) -
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LivePlan {
     pub decision_id: String,
+    /// The plan's outcome and the owner's words that started it.
+    #[serde(default)]
+    pub outcome: String,
+    #[serde(default)]
+    pub ask: String,
+    #[serde(default)]
+    pub deadline: Option<String>,
     pub items: Vec<LiveItem>,
     pub phases: Vec<LivePhase>,
     pub baseline: Option<planning::Forecast>,
@@ -275,5 +282,15 @@ pub fn live(r: &dyn Reader, ctx: &Ctx, parent_id: &str) -> Result<Option<LivePla
         .collect();
     let elapsed = (ctx.now.secs_since(d.answered_at.unwrap_or(d.opened_at)) as f64 / 86_400.0) * 5.0 / 7.0;
     let slip = baseline.as_ref().map(|b| ((report.forecast.p50 + elapsed - b.p50) * 10.0).round() / 10.0);
-    Ok(Some(LivePlan { decision_id: d.id, items, phases, baseline, report, slip }))
+    Ok(Some(LivePlan {
+        decision_id: d.id,
+        outcome: plan.plan.outcome.clone(),
+        ask: plan.plan.ask.clone(),
+        deadline: plan.plan.deadline.clone(),
+        items,
+        phases,
+        baseline,
+        report,
+        slip,
+    }))
 }

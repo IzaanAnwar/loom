@@ -1140,3 +1140,37 @@ fn a_plan_with_blocking_findings_is_refused_and_an_approved_one_is_followed_live
     assert!(live.baseline.is_some() && live.slip.is_some());
     assert_eq!(live.phases[0].checkpoints, vec![("first-reminder".to_string(), false)]);
 }
+
+/// CER-491: the management report of an approved plan comes from live data: status with its reason, phases with
+/// owners and forecast, what moved since the last report, blockers, risks, decisions, findings; a secret in a
+/// title never reaches it.
+#[test]
+fn the_management_report_comes_from_live_data_and_says_what_moved() {
+    let mut env = Env::new("orch-plan-report");
+    env.start_session("s1");
+    let parent = env.work("Reminders");
+    let mut plan = plan_file();
+    plan.items[1].title = "Reminder email ghp_abcdefghijklmnopqrstuvwxyz0123456789 template".into();
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
+    env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &d.id));
+    let first = env.as_(&human(), |tx, ctx| ops::report::plan_report(tx, ctx, &parent));
+    for want in [
+        "Status: **",
+        "## Phases",
+        "| First reminder end to end | ana, owner |",
+        "First report.",
+        "## Decisions waiting on the owner",
+    ] {
+        assert!(first.markdown.contains(want), "{want}:\n{}", first.markdown);
+    }
+    assert!(!first.markdown.contains("ghp_abcdefghij"), "masked:\n{}", first.markdown);
+    let child = read(&mut env, &human(), |r, _| ops::work::show(r, &parent)).children[0].id.clone();
+    env.builder("s1", &child).unwrap();
+    let second = env.as_(&human(), |tx, ctx| ops::report::plan_report(tx, ctx, &parent));
+    assert!(
+        second.markdown.contains("Reminder scheduler: not started → building")
+            || second.markdown.contains("planned → building"),
+        "{}",
+        second.markdown
+    );
+}

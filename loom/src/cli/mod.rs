@@ -149,6 +149,17 @@ pub enum Command {
     Reserve(core::coord::ReserveCmd),
     /// Free memory, swap, disk and load against the heavy-run limits, and the long-lived processes.
     Health(core::coord::HealthArgs),
+    /// The management report of an approved plan (CER-491): `loom report plan CER-n [--out F.md] [--pdf F.pdf]`.
+    Report {
+        #[arg(value_parser = ["plan"])]
+        what: String,
+        id: String,
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Also print it to PDF with a headless Chrome or Chromium.
+        #[arg(long)]
+        pdf: Option<std::path::PathBuf>,
+    },
     /// Debug: what the truth check would fix now (`loom audit board`); `loom serve` runs it by itself.
     Audit {
         #[arg(value_parser = ["board"])]
@@ -285,6 +296,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Secret(c) => core::vault::run(app, c),
         C::Plan(c) => core::planning::run(app, c),
         C::Resume { dry_run, .. } => core::run::resume_all(app, dry_run),
+        C::Report { id, out, pdf, .. } => core::planning::report(app, &id, out, pdf),
         C::Audit { .. } => {
             let t = app
                 .write(crate::domain::model::Source::Cli, |tx, ctx| crate::domain::ops::truth::sweep(tx, ctx, false))?;
