@@ -171,7 +171,7 @@ fn item_line(r: &dyn Reader, id: &str, after: &EventQuery, next: Option<&Next>) 
         _ => None,
     };
     let handoff = handoff::get(r, id)?.map(|h| handoff::excerpt(&h, HANDOFF_CHARS));
-    let standing = super::standing::of(r, &w)?;
+    let standing = super::standing::plain(r, &w)?;
     let next = match next {
         Some(n) if !standing.finished() => {
             let m = super::proof::matrix(r, n.ctx.cfg, &n.facts, &w)?;

@@ -11,7 +11,7 @@
   import WorkDrawer from '../board/WorkDrawer.svelte';
   import Lineage from './Lineage.svelte';
   import PlanPanel from './PlanPanel.svelte';
-  import EpicHill from './EpicHill.svelte';
+  import EpicTop from './EpicTop.svelte';
   import ItemFacts from './ItemFacts.svelte';
   import ProposedLinks from './ProposedLinks.svelte';
   import ProofMatrix from '../shared/ProofMatrix.svelte';
@@ -149,6 +149,8 @@
         spellcheck="false"
       ></textarea>
 
+      {#if view.progress}<EpicTop {id} />{/if}
+
       {#if view.next}
         <p class="next" data-next={view.next.owes}>
           <span class="muted">Next</span>
@@ -213,7 +215,7 @@
         </section>
       {/if}
 
-      {#if view.progress}<EpicHill {id} /><PlanPanel {id} />{/if}
+      {#if view.progress}<PlanPanel {id} />{/if}
       {#if view.facts}<ItemFacts facts={view.facts} />{/if}
 
       {#if view.proposed_prs?.length}<ProposedLinks {id} links={view.proposed_prs} />{/if}

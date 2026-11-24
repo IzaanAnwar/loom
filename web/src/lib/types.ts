@@ -567,7 +567,10 @@ export interface Home {
   /** What shipped since the owner's previous look at Home. */
   shipped?: { work: WorkRef; at: string; unverified: boolean }[];
   /** Each approved plan not done: status by rule, why, and its dates. */
-  plans?: PlanLine[];
+  /** Open epics on now as progress rows, at risk first. */
+  epics?: EpicRow[];
+  /** CER-503: who carries what, per person and per live session. */
+  load?: TeamLoad;
 }
 
 /** CER-491: a plan's management report (GET reads it; POST records it as sent). */
@@ -581,13 +584,36 @@ export interface PlanReport {
   html: string;
 }
 
-export interface PlanLine {
+/** One person's or session's load (`ops::load`). */
+export interface Load {
+  name: string;
+  holder: 'person' | 'session';
+  open: string[];
+  critical: string[];
+  reviews: number;
+  shipped_week: string[];
+  over: boolean;
+}
+
+export interface TeamLoad {
+  people: Load[];
+  sessions: Load[];
+  max_items: number;
+}
+
+/** CER-503: one open epic as one progress row (`GET /api/epics`, Home's `epics`): the same view everywhere. */
+export interface EpicRow {
   work: WorkRef;
-  status: 'Green' | 'Amber' | 'Red' | string;
-  why: string;
-  likely: string | null;
-  latest: string | null;
-  hill: number | null;
+  horizon: Horizon;
+  /** The title cut to fit one line. */
+  title: string;
+  parts: Parts;
+  status: 'at_risk' | 'on_track' | 'done_this_week' | 'done' | 'not_started';
+  /** Why it is at risk, in plain words. */
+  reasons: string[];
+  /** "likely Thu 3 Dec (latest Mon 7 Dec)", "no date yet: no plan", "live". */
+  when: string;
+  likely_in?: number;
 }
 
 export interface Decision {
@@ -861,7 +887,7 @@ export interface WorkView {
   /** The proof matrix, from facts. */
   matrix?: ProofMatrix;
   /** Where it stands: stage, paused, children shipped. */
-  standing?: { stage: Stage; paused?: boolean; unverified?: boolean; children?: [number, number] };
+  standing?: { stage: Stage; paused?: boolean; unverified?: boolean; parts?: Parts };
   /** The next step and who owns it. */
   next?: NextStep;
   /** PRs naming the item whose author isn't on it: proposed, not linked (CER-275). */
@@ -1172,7 +1198,7 @@ export interface Brief {
   recent: string[];
   next: string;
   next_step: NextStep;
-  standing?: { stage: Stage; paused?: boolean; unverified?: boolean; children?: [number, number] };
+  standing?: { stage: Stage; paused?: boolean; unverified?: boolean; parts?: Parts };
   handoff?: string;
   lessons?: string[];
 }
@@ -1203,6 +1229,21 @@ export interface Planned {
   issues_synced_at: string | null;
 }
 
+/** CER-503: an epic's parts (its children and its own work once it has a PR), the one progress measure every
+ *  surface shows: live in prod, tested and waiting to go live, being built, of all. */
+export interface Parts {
+  live: number;
+  tested: number;
+  started: number;
+  total: number;
+  /** The share of parts live, rounded down: the one progress percent. */
+  pct: number;
+  /** "38% · 8 of 21 parts live". */
+  words: string;
+  /** "Partly live: 3 of 8 parts", "Tested, waiting to go live", "Live: all 8 parts". */
+  headline: string;
+}
+
 /** An epic's counts over its direct children, all from recorded facts. */
 export interface Progress {
   /** Cancelled children left out. */
@@ -1214,8 +1255,8 @@ export interface Progress {
   /** The epic's stage rolled up from its own work and its children. */
   stage: Stage;
   released: number;
-  /** Children QA verified or in prod. */
-  shipped?: number;
+  /** How much is live. */
+  parts?: Parts;
   /** Over the children and the epic. */
   proofs_met: number;
   proofs_total: number;
@@ -2120,7 +2161,7 @@ export interface MetricCounts {
 /** `/api/today`: the manager's five questions in sentences. */
 export interface Today {
   at: string;
-  answers: { question: 'needs_me' | 'shipped' | 'blocked' | 'waits' | 'trend'; text: string; href: string }[];
+  answers: { question: 'needs_me' | 'shipped' | 'blocked' | 'waits' | 'trend' | 'plans' | 'load' | 'output'; text: string; href: string }[];
   this_week: MetricCounts;
   last_week: MetricCounts;
 }
@@ -2287,16 +2328,3 @@ export interface ItemFacts {
   prereqs: { work: WorkRef; owner: string | null; stage: string }[];
 }
 
-/** CER-493: an epic's place on the hill (`GET /api/hills`). */
-export interface Hill {
-  work_id: string;
-  title: string;
-  x: number;
-  unknowns: number;
-  resolved: number;
-  children: number;
-  merged: number;
-  shipped: number;
-  since: string | null;
-  stuck: boolean;
-}

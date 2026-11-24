@@ -11,7 +11,7 @@ use super::model::*;
 use super::stage::{self, Facts, PrFact, Settled, Step};
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::store::{DecisionQuery, EventQuery, RunQuery, Tx, WorkQuery};
+use crate::store::{DecisionQuery, EventQuery, Reader, RunQuery, Tx, WorkQuery};
 
 pub struct StateChange {
     pub work_id: String,
@@ -594,8 +594,8 @@ struct Gathered {
     children: Vec<Work>,
 }
 
-fn gather(tx: &dyn Tx, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result<Gathered> {
-    let work = work(tx, id)?;
+fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result<Gathered> {
+    let work = tx.work(id)?.ok_or_else(|| Error::internal(format!("event for missing work {id}")))?;
     let events = tx.events(&EventQuery {
         kinds: FACT_KINDS.iter().map(|k| k.to_string()).collect(),
         work_id: Some(id.to_string()),
@@ -793,6 +793,14 @@ type Revert = (Option<String>, Option<(String, i64)>);
 /// The title a `Revert "…"` PR reverts.
 pub fn revert_of(title: &str) -> Option<&str> {
     title.strip_prefix("Revert \"").map(|t| t.strip_suffix('"').unwrap_or(t))
+}
+
+/// CER-503: the stage an item's own work gives, its children left out: an epic's own PRs as one of its parts.
+pub fn own_stage(r: &dyn Reader, cfg: &Config, id: &str, now: crate::clock::Ts) -> Result<Stage> {
+    let g = gather(r, id, i64::MAX - 1, now)?;
+    let mut f = g.facts(cfg, i64::MAX - 1, None);
+    f.children.clear();
+    Ok(stage::settle(&f).stage)
 }
 
 /// CER-493: the stage and state an item's facts give now, and whether they differ from what is stored. An owner's

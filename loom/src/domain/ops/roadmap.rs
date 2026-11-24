@@ -41,9 +41,9 @@ pub struct Progress {
     pub stage: Stage,
     /// Children a recorded prod release shipped.
     pub released: u32,
-    /// Children QA verified or in prod (`Stage::is_shipped`), the "N of M shipped" every surface shows.
+    /// Its parts (`standing::Parts`): how much is live, the one progress measure every surface shows.
     #[serde(default)]
-    pub shipped: u32,
+    pub parts: super::standing::Parts,
     /// Over the children and the epic itself.
     pub proofs_met: u32,
     pub proofs_total: u32,
@@ -146,9 +146,15 @@ fn work_ref(w: &Work) -> WorkRef {
     WorkRef::from(w)
 }
 
-/// Counts over an epic's direct children (cancelled ones included only in `by_state`).
-pub fn progress(epic: &WorkCard, children: &[WorkCard], touched: &BTreeMap<String, Ts>) -> Progress {
+/// Counts over an epic's direct children (cancelled ones included only in `by_state`), with its parts.
+pub fn progress(
+    epic: &WorkCard,
+    children: &[WorkCard],
+    touched: &BTreeMap<String, Ts>,
+    parts: super::standing::Parts,
+) -> Progress {
     let mut p = Progress {
+        parts,
         stage: epic.work.stage,
         proofs_met: epic.proofs_done,
         proofs_total: epic.proofs_total,
@@ -166,7 +172,6 @@ pub fn progress(epic: &WorkCard, children: &[WorkCard], touched: &BTreeMap<Strin
         }
         p.children += 1;
         p.released += u32::from(w.released_in.is_some());
-        p.shipped += u32::from(w.stage.is_shipped());
         p.proofs_met += c.proofs_done;
         p.proofs_total += c.proofs_total;
         p.prs_merged += c.prs.iter().filter(|pr| pr.state == PrState::Merged).count() as u32;
@@ -194,7 +199,7 @@ fn children_of(r: &dyn Reader, id: &str) -> Result<Vec<WorkCard>> {
 }
 
 /// The progress `GET /api/work/:id` shows: null for an item with no children.
-pub fn progress_of(r: &dyn Reader, id: &str) -> Result<Option<Progress>> {
+pub fn progress_of(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Option<Progress>> {
     let children = children_of(r, id)?;
     if children.is_empty() {
         return Ok(None);
@@ -209,7 +214,8 @@ pub fn progress_of(r: &dyn Reader, id: &str) -> Result<Option<Progress>> {
             touched.insert(id.clone(), e.ts);
         }
     }
-    Ok(Some(progress(&card, &children, &touched)))
+    let parts = super::standing::parts(r, ctx.cfg, ctx.now, &card.work)?.unwrap_or_default();
+    Ok(Some(progress(&card, &children, &touched, parts)))
 }
 
 pub fn roadmap(r: &dyn Reader, ctx: &Ctx, q: &RoadmapQuery) -> Result<Roadmap> {
@@ -249,7 +255,8 @@ fn epics(r: &dyn Reader, ctx: &Ctx, q: &RoadmapQuery) -> Result<(Vec<Epic>, BTre
             c.touched_at = touched.get(&c.work.id).copied();
             work::set_acted(c, &acted);
         }
-        let progress = progress(&card, &children, &touched);
+        let parts = super::standing::parts(r, ctx.cfg, ctx.now, &card.work)?.unwrap_or_default();
+        let progress = progress(&card, &children, &touched, parts);
         on_plan.insert(card.work.id.clone());
         on_plan.extend(children.iter().map(|c| c.work.id.clone()));
         children.retain(|c| c.work.state != WorkState::Cancelled);

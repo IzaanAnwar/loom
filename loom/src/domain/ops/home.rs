@@ -40,9 +40,13 @@ pub struct Home {
     /// What shipped since the owner's previous look at Home (`HOME_LOOKED`), newest first.
     #[serde(default)]
     pub shipped: Vec<Shipped>,
-    /// Each plan the owner approved that isn't done: its status by rule, why, and its dates.
+    /// Each open epic on now as its progress row (`ops::epic_rows`), at risk first: the view the Roadmap, the
+    /// epic's page, `today` and the report share.
     #[serde(default)]
-    pub plans: Vec<PlanLine>,
+    pub epics: Vec<super::epic_rows::EpicRow>,
+    /// Who carries what (CER-503): open, urgent or blocked items and waiting reviews per person and session.
+    #[serde(default)]
+    pub load: super::load::Team,
     /// When the truth check last ran; the board says how long ago and turns amber once it is old.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truth_at: Option<Ts>,
@@ -151,7 +155,7 @@ fn session_now(r: &dyn Reader, agents: &[Agent], claims: &[Claim], all: &[Run]) 
             .max_by_key(|(t, _)| *t)
             .map(|(_, text)| super::handoff::excerpt_of(&text, NOW_SUMMARY)),
     };
-    let stage = super::standing::of(r, &w)?;
+    let stage = super::standing::plain(r, &w)?;
     Ok(Some(SessionNow { stage: stage.label(), work: WorkRef::from(&w), summary }))
 }
 
@@ -194,15 +198,6 @@ pub struct Shipped {
     pub unverified: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PlanLine {
-    pub work: WorkRef,
-    pub status: String,
-    pub why: String,
-    pub likely: Option<String>,
-    pub latest: Option<String>,
-    pub hill: Option<f64>,
-}
 
 /// The owner's looks at Home (`{prev, last}`), kept when the board records a Home view: "since you last looked" is
 /// since `prev`, the look before this one.
@@ -239,40 +234,6 @@ fn shipped(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Shipped>> {
     Ok(out)
 }
 
-fn plans(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<PlanLine>> {
-    let q = crate::store::DecisionQuery {
-        states: vec![DecisionState::Answered, DecisionState::Done],
-        kinds: vec![DecisionKind::Approval],
-        ..Default::default()
-    };
-    let mut parents: Vec<String> = r
-        .decisions(&q)?
-        .into_iter()
-        .filter(|d| d.answer.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(super::proposal::APPROVE)))
-        .filter_map(|d| d.work_id)
-        .collect();
-    parents.sort();
-    parents.dedup();
-    let hills = super::hill::all(r, ctx)?;
-    let mut out = Vec::new();
-    for id in parents {
-        let Some(w) = r.work(&id)? else { continue };
-        if w.stage.is_terminal() {
-            continue;
-        }
-        let Ok(rep) = super::report::plan_report(r, ctx, &id) else { continue };
-        out.push(PlanLine {
-            work: WorkRef::from(&w),
-            status: rep.status,
-            why: rep.why,
-            likely: rep.likely,
-            latest: rep.latest,
-            hill: hills.iter().find(|h| h.work_id == id).map(|h| h.x),
-        });
-    }
-    Ok(out)
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpNext {
     pub items: Vec<UpNextRow>,
@@ -304,7 +265,8 @@ pub fn home(r: &dyn Reader, ctx: &Ctx) -> Result<Home> {
         truth: super::truth::Truth::read(r)?.line(),
         truth_at: super::truth::Truth::read(r)?.at,
         shipped: shipped(r, ctx)?,
-        plans: plans(r, ctx)?,
+        epics: super::epic_rows::rows(r, ctx)?.into_iter().filter(|e| e.horizon == Horizon::Now).collect(),
+        load: super::load::team(r, ctx)?,
         sync,
     })
 }

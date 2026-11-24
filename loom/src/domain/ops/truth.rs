@@ -155,7 +155,6 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
     let checked = EventQuery { kinds: vec![ty::WORK_CHECKED.into()], since: Some(day_ago), ..Default::default() };
     t.corrected_24h = tx.events(&checked)?.len() as u32;
     if fix {
-        super::hill::remember(tx, ctx.now)?;
         tx.set_meta(KEY, &serde_json::to_string(&t)?)?;
     }
     Ok(t)

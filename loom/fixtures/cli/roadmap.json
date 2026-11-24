@@ -138,13 +138,21 @@
         },
         "children": 2,
         "moved_at": "2026-11-03T10:00:00.000Z",
+        "parts": {
+          "headline": "Not live yet: 0% · 0 of 0 parts live",
+          "live": 0,
+          "pct": 0,
+          "started": 0,
+          "tested": 0,
+          "total": 0,
+          "words": "0% · 0 of 0 parts live"
+        },
         "proofs_met": 0,
         "proofs_total": 1,
         "proposed": 1,
         "prs_merged": 1,
         "prs_open": 0,
         "released": 0,
-        "shipped": 0,
         "stage": "building",
         "stuck": 0
       },
