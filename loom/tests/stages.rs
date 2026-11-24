@@ -756,7 +756,7 @@ fn the_truth_check_keeps_the_board_true_by_itself() {
     env.advance(5 * 24 * 60);
     let later = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
     assert!(later.stale.contains_key(&w), "merged with no fact for 5 days: {:?}", later.stale);
-    assert!(later.line().unwrap().contains("open items confirmed by a fact in 72h"));
+    assert!(later.line().unwrap().contains("active items have news in the last 3 days"), "{:?}", later.line());
 }
 
 /// CER-493: an epic's hill is the mean of its children's positions by stage (an open decision holds a child at 40),

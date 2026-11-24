@@ -234,7 +234,7 @@ fn shipped(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Shipped>> {
         .filter(|w| w.stage.is_shipped() && w.stage_since.is_some_and(|t| t > since))
         .map(|w| Shipped { unverified: w.state != WorkState::Done, at: w.stage_since.unwrap_or(ctx.now), work: WorkRef::from(&w) })
         .collect();
-    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out.sort_by_key(|s| std::cmp::Reverse(s.at));
     out.truncate(12);
     Ok(out)
 }
