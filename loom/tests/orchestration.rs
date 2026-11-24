@@ -638,9 +638,9 @@ fn an_epic_rolls_up_its_children_from_recorded_facts_only() {
         "now first; cancelled left out"
     );
 
-    let detail = read(&mut env, &human(), |r, _| ops::roadmap::progress_of(r, &epic));
+    let detail = read(&mut env, &human(), |r, ctx| ops::roadmap::progress_of(r, ctx, &epic));
     assert_eq!(detail.as_ref(), Some(p), "the item page shows the same counts");
-    assert_eq!(read(&mut env, &human(), |r, _| ops::roadmap::progress_of(r, &lone)), None);
+    assert_eq!(read(&mut env, &human(), |r, ctx| ops::roadmap::progress_of(r, ctx, &lone)), None);
 
     // A finished epic stays for 14 days, then leaves the roadmap.
     for c in [&blocked, &proposed] {
@@ -1184,4 +1184,69 @@ fn the_management_report_comes_from_live_data_and_says_what_moved() {
         "{}",
         blocked.markdown
     );
+}
+
+/// CER-503: `loom next` offered a domains developer a staff login, a dunning and a trademark item. Run inside a repo
+/// it offers that repo's items; a teammate sees their own; `--all` (an empty scope) is the whole queue.
+#[test]
+fn next_offers_the_callers_repo_and_a_teammates_own_items() {
+    let mut env = Env::new("orch-next-scope");
+    let make = |env: &mut Env, title: &str, repo: &str, who: &str| {
+        env.work_with(loom::domain::input::WorkCreate {
+            title: title.into(),
+            repo: Some(repo.into()),
+            accountable_id: Some(who.into()),
+            ..Default::default()
+        })
+    };
+    let app = make(&mut env, "Staff login", "acme-app", "owner");
+    let mine = make(&mut env, "Transfer lock", "acme-domains", "ana");
+    let theirs = make(&mut env, "Renewal prices", "acme-domains", "owner");
+    let scoped = |env: &mut Env, who: &loom::cli::app::Caller, repo: Option<&str>| {
+        read(env, who, |r, ctx| {
+            ops::next::scoped(r, ctx, 10, &ops::next::Scope::of_caller(ctx, repo.map(str::to_string)))
+        })
+    };
+    let (n, hidden) = scoped(&mut env, &human(), Some("acme-domains"));
+    let got: Vec<&str> = n.items.iter().map(|i| i.work_id.as_str()).collect();
+    assert_eq!((got.len(), hidden), (2, 1), "the owner in the domains repo: its two items");
+    assert!(got.contains(&mine.as_str()) && got.contains(&theirs.as_str()) && !got.contains(&app.as_str()));
+    let ana = loom::cli::app::Caller { actor_id: Some("ana".into()), ..Default::default() };
+    let (n, _) = scoped(&mut env, &ana, Some("acme-domains"));
+    assert_eq!(n.items.iter().map(|i| i.work_id.clone()).collect::<Vec<_>>(), vec![mine.clone()], "a teammate's own");
+    let (all, hidden) = read(&mut env, &human(), |r, ctx| ops::next::scoped(r, ctx, 10, &Default::default()));
+    assert_eq!((all.items.len(), hidden), (3, 0));
+}
+
+/// CER-503: nobody could say who was overloaded (Hoshi held ten items, found by counting `room who`), and "waits on
+/// CER-442" named an item, not who holds it. Load per session and person, flagged over `load.max_items`, and the
+/// blocked line names the holder.
+#[test]
+fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
+    let mut env = Env::new("orch-load");
+    env.start_session("s1");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Hoshi"));
+    let mut held = Vec::new();
+    for i in 0..7 {
+        let w = env.work(&format!("Item {i}"));
+        env.as_(&session("s1"), |tx, ctx| {
+            ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Explicit, Some("s1"))
+        });
+        held.push(w);
+    }
+    let waiting = env.work_with(loom::domain::input::WorkCreate {
+        title: "Waits on Hoshi's".into(),
+        blocked_by: vec![held[0].clone()],
+        ..Default::default()
+    });
+    let team = read(&mut env, &human(), |r, ctx| ops::load::team(r, ctx));
+    let hoshi = team.sessions.iter().find(|l| l.name == "Hoshi").expect("its load");
+    assert_eq!((hoshi.open.len(), hoshi.over), (7, true), "{hoshi:?}");
+    let owner = team.people.iter().find(|l| l.name == "Owner").expect("the owner's");
+    assert_eq!(owner.open.len(), 8, "accountable for every item");
+    let today = read(&mut env, &human(), |r, ctx| ops::today::today(r, ctx));
+    let say = |q: ops::today::Question| today.answers.iter().find(|a| a.question == q).unwrap().text.clone();
+    assert!(say(ops::today::Question::Load).contains("Hoshi holds 7 open items"), "{}", say(ops::today::Question::Load));
+    let blocked = say(ops::today::Question::Blocked);
+    assert!(blocked.contains(&format!("{waiting} waits on {}", held[0])) && blocked.contains("held by Hoshi"), "{blocked}");
 }

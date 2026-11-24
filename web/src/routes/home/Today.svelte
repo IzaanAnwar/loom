@@ -29,6 +29,9 @@
     blocked: 'Blocked',
     waits: 'Waits',
     trend: 'Pace',
+    plans: 'Plans',
+    load: 'Load',
+    output: 'Output',
   };
 </script>
 

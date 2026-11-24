@@ -1,0 +1,195 @@
+//! Who carries what (CER-503): per person and per live session, the open items on now, the urgent or blocked ones,
+//! the PRs waiting on a review, and what reached prod this week; anyone over `load.max_items` is flagged. A lead saw
+//! Hoshi holding ten items only by counting `room who` by hand, and every Jira card named one person. Read from
+//! claims, accountability, PRs and stage changes; nothing is stored.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::Ctx;
+use crate::domain::event::ty;
+use crate::domain::model::*;
+use crate::error::Result;
+use crate::kpi::insights::week_of;
+use crate::kpi::metrics;
+use crate::store::{EventQuery, PrQuery, Reader, RunQuery, WorkQuery};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Holder {
+    Person,
+    Session,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Load {
+    pub name: String,
+    pub holder: Holder,
+    /// Open items on now: accountable to the person, or claimed by the session.
+    pub open: Vec<String>,
+    /// Of those, the urgent or blocked ones.
+    pub critical: Vec<String>,
+    /// Open PRs on those items not yet approved.
+    pub reviews: u32,
+    /// Items it worked on that first reached prod this week (Monday 00:00 UTC on).
+    pub shipped_week: Vec<String>,
+    /// Holds more open items than `load.max_items`.
+    pub over: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Team {
+    pub people: Vec<Load>,
+    pub sessions: Vec<Load>,
+    pub max_items: u32,
+}
+
+/// The person or session holding an item: the live session that claims it, else its accountable person's name.
+pub fn holder(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Option<String>> {
+    if let Some(name) = super::claim::owner(r, ctx.now, ClaimKind::Work, work_id)?.and_then(|o| o.session_name) {
+        return Ok(Some(name));
+    }
+    Ok(r.work(work_id)?.and_then(|w| w.accountable_id).map(|a| person_name(ctx, &a)))
+}
+
+fn person_name(ctx: &Ctx, id: &str) -> String {
+    super::people::people(ctx.cfg).into_iter().find(|p| p.id == id).map_or_else(|| id.to_string(), |p| p.name)
+}
+
+fn is_open(w: &Work) -> bool {
+    w.horizon == Horizon::Now && !w.stage.is_terminal() && !matches!(w.state, WorkState::Done | WorkState::Cancelled)
+}
+
+fn is_critical(w: &Work) -> bool {
+    w.priority == Priority::Urgent || w.blocked
+}
+
+pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
+    let max = super::settings::count(r, ctx.cfg, "load.max_items")? as u32;
+    let works: BTreeMap<String, Work> =
+        r.works(&WorkQuery::default())?.into_iter().map(|w| (w.id.clone(), w)).collect();
+    let shipped = shipped_this_week(r, ctx)?;
+    let mut reviews_of: BTreeMap<String, u32> = BTreeMap::new();
+    for p in r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() })? {
+        if p.review == PrReview::Approved {
+            continue;
+        }
+        for w in p.work_id.iter().chain(&p.also_work) {
+            *reviews_of.entry(w.clone()).or_default() += 1;
+        }
+    }
+    let load = |name: String, holder: Holder, ids: Vec<String>, done: Vec<String>| {
+        let open: Vec<String> = ids.into_iter().filter(|id| works.get(id).is_some_and(is_open)).collect();
+        let critical = open.iter().filter(|id| works.get(*id).is_some_and(is_critical)).cloned().collect();
+        let reviews = open.iter().map(|id| reviews_of.get(id).copied().unwrap_or(0)).sum();
+        let over = open.len() as u32 > max;
+        Load { name, holder, open, critical, reviews, shipped_week: done, over }
+    };
+
+    let mut people = Vec::new();
+    for p in super::people::people(ctx.cfg) {
+        let ids: Vec<String> = works
+            .values()
+            .filter(|w| w.accountable_id.as_deref() == Some(p.id.as_str()))
+            .map(|w| w.id.clone())
+            .collect();
+        let done: Vec<String> = ids.iter().filter(|id| shipped.contains(*id)).cloned().collect();
+        let l = load(p.name, Holder::Person, ids, done);
+        if !l.open.is_empty() || !l.shipped_week.is_empty() {
+            people.push(l);
+        }
+    }
+
+    // Who worked on each item shipped this week: the sessions whose runs were on it.
+    let mut shipped_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for id in &shipped {
+        let mut seen = BTreeSet::new();
+        for run in r.runs(&RunQuery { work_id: Some(id.clone()), ..Default::default() })? {
+            if let Some(s) = run.session_id
+                && seen.insert(s.clone())
+            {
+                shipped_by.entry(s).or_default().push(id.clone());
+            }
+        }
+    }
+    let mut sessions = Vec::new();
+    for s in r.live_sessions()? {
+        let ids: Vec<String> =
+            r.claims(Some(&s.id))?.into_iter().filter(|c| c.kind == ClaimKind::Work).map(|c| c.target).collect();
+        let done = shipped_by.remove(&s.id).unwrap_or_default();
+        let l = load(super::msg::session_label(&s), Holder::Session, ids, done);
+        if !l.open.is_empty() || !l.shipped_week.is_empty() {
+            sessions.push(l);
+        }
+    }
+    let busiest = |a: &Load, b: &Load| b.open.len().cmp(&a.open.len()).then(a.name.cmp(&b.name));
+    people.sort_by(busiest);
+    sessions.sort_by(busiest);
+    Ok(Team { people, sessions, max_items: max })
+}
+
+/// Items that first reached prod this week, as `kpi::metrics::shipped` counts them, reading only this week's stage
+/// changes and each candidate's own history (Home reads this on every refresh).
+fn shipped_this_week(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeSet<String>> {
+    let week = week_of(ctx.now);
+    let q = EventQuery { kinds: vec![ty::WORK_STAGE_CHANGED.into()], since: Some(week), ..Default::default() };
+    let candidates: BTreeSet<String> = metrics::shipped(&metrics::stage_changes(&r.events(&q)?)).into_keys().collect();
+    let mut out = BTreeSet::new();
+    for id in candidates {
+        let q =
+            EventQuery { kinds: vec![ty::WORK_STAGE_CHANGED.into()], work_id: Some(id.clone()), ..Default::default() };
+        if metrics::shipped(&metrics::stage_changes(&r.events(&q)?))
+            .get(&id)
+            .is_some_and(|t| *t >= week && *t <= ctx.now)
+        {
+            out.insert(id);
+        }
+    }
+    Ok(out)
+}
+
+impl Team {
+    /// One sentence: who holds the most, who is over the limit and with what.
+    pub fn sentence(&self) -> String {
+        let all: Vec<&Load> = self.sessions.iter().chain(&self.people).collect();
+        if all.iter().all(|l| l.open.is_empty()) {
+            return "Nobody holds an open item on now.".into();
+        }
+        let over: Vec<String> = all
+            .iter()
+            .filter(|l| l.over)
+            .map(|l| {
+                let urgent = if l.critical.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} urgent or blocked", l.critical.len())
+                };
+                format!("{} holds {} open items{urgent}", l.name, l.open.len())
+            })
+            .collect();
+        let rest: Vec<String> = all
+            .iter()
+            .filter(|l| !l.over && !l.open.is_empty())
+            .take(3)
+            .map(|l| format!("{} {}", l.name, l.open.len()))
+            .collect();
+        let rest = if rest.is_empty() { String::new() } else { format!("; others: {}", rest.join(", ")) };
+        if over.is_empty() {
+            format!("Nobody holds more than {} open items{rest}.", self.max_items)
+        } else {
+            format!("Over {} open items: {}{rest}.", self.max_items, over.join("; "))
+        }
+    }
+
+    /// What reached prod this week, per session that worked on it.
+    pub fn output_sentence(&self) -> String {
+        let mut by: Vec<&Load> = self.sessions.iter().filter(|l| !l.shipped_week.is_empty()).collect();
+        by.sort_by(|a, b| b.shipped_week.len().cmp(&a.shipped_week.len()).then(a.name.cmp(&b.name)));
+        if by.is_empty() {
+            return "No live session's work reached prod this week yet.".into();
+        }
+        let parts: Vec<String> = by.iter().map(|l| format!("{} {}", l.name, l.shipped_week.len())).collect();
+        format!("Reached prod this week, by the session that worked on it: {}.", parts.join(", "))
+    }
+}

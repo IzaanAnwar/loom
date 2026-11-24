@@ -9,11 +9,19 @@
 
   let { limit = 6 }: { limit?: number } = $props();
 
+  /** Who holds an item: the session that claims it, else whoever is accountable (CER-503: name a person, not only
+   *  an item). */
+  function heldBy(id: string): string {
+    const c = live.cards().find((x) => x.id === id);
+    const who = c?.owner?.session_name ?? c?.accountable_id;
+    return who ? ` (${who})` : '';
+  }
+
   /** The first reason it is blocked that isn't a gate waiting on review. */
   function blockedBy(c: WorkCard): string {
     for (const b of c.blocked_reasons) {
-      if (b.kind === 'dep') return `waits on ${b.work_id}`;
-      if (b.kind === 'after') return `after ${b.work_id} merges`;
+      if (b.kind === 'dep') return `waits on ${b.work_id}${heldBy(b.work_id)}`;
+      if (b.kind === 'after') return `after ${b.work_id} merges${heldBy(b.work_id)}`;
       if (b.kind === 'note') return b.text.length > 48 ? `${b.text.slice(0, 47)}…` : b.text;
     }
     return 'gate open';
