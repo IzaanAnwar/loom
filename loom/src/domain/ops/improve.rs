@@ -114,6 +114,7 @@ pub fn review(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Proposal>> {
 
 /// Each proposal not proposed before becomes an item on next in `repo`, with its evidence and metric.
 pub fn apply(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, proposals: &[Proposal]) -> Result<Vec<String>> {
+    let ctx = &ctx.as_owner("`loom improve review --apply` files items: the owner's call")?;
     let mut made = Vec::new();
     for p in proposals {
         let dedupe = format!("{}:{}", ty::IMPROVE_PROPOSED, p.key);
@@ -142,9 +143,16 @@ pub fn apply(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, proposals: &[Proposal]) -> 
     Ok(made)
 }
 
-/// Proposals whose item shipped, measured once: helped when the metric fell, worse when it rose (then a revert is
-/// proposed as an item in `repo`).
-pub fn measure(tx: &mut dyn Tx, ctx: &Ctx, repo: Option<&str>) -> Result<Vec<Measured>> {
+/// Days a metric looks back: it is measured again only once that whole window lies after the change shipped, so
+/// the after value never overlaps the before (review S8).
+fn window_days(metric: &str) -> i64 {
+    if metric.starts_with("class:") { 14 } else { 7 }
+}
+
+/// Proposals whose item shipped a full metric window ago: helped when the metric fell, worse when it rose. With
+/// `record` (`--apply`) each is recorded once and a worse one gets a revert item in `repo`; without it, nothing is
+/// written, so a look never uses up the measurement or blocks the revert.
+pub fn measure(tx: &mut dyn Tx, ctx: &Ctx, record: bool, repo: Option<&str>) -> Result<Vec<Measured>> {
     let proposed = tx.events(&EventQuery { kinds: vec![ty::IMPROVE_PROPOSED.into()], ..Default::default() })?;
     let mut out = Vec::new();
     for e in proposed {
@@ -157,6 +165,10 @@ pub fn measure(tx: &mut dyn Tx, ctx: &Ctx, repo: Option<&str>) -> Result<Vec<Mea
             continue;
         }
         let metric_id = e.data.get("metric").and_then(|m| m.as_str()).unwrap_or_default().to_string();
+        let shipped = w.stage_since.unwrap_or(ctx.now);
+        if ctx.now.secs_since(shipped) < window_days(&metric_id) * 86_400 {
+            continue;
+        }
         let before = e.data.get("before").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let after = metric(&*tx, ctx, &metric_id)?;
         let verdict = if after < before {
@@ -166,9 +178,12 @@ pub fn measure(tx: &mut dyn Tx, ctx: &Ctx, repo: Option<&str>) -> Result<Vec<Mea
         } else {
             "no_change"
         };
-        let data = json!({"metric": metric_id, "before": before, "after": after, "verdict": verdict});
-        emit(tx, ctx, ctx.event(ty::IMPROVE_MEASURED).work(Some(&w.id)).data(data).dedupe(dedupe))?;
-        if verdict == "worse"
+        if record {
+            let data = json!({"metric": metric_id, "before": before, "after": after, "verdict": verdict});
+            emit(tx, ctx, ctx.event(ty::IMPROVE_MEASURED).work(Some(&w.id)).data(data).dedupe(dedupe))?;
+        }
+        if record
+            && verdict == "worse"
             && let Some(repo) = repo
         {
             let revert = Proposal {

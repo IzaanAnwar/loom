@@ -618,20 +618,31 @@ fn loom_proposes_changes_to_itself_and_measures_them() {
     assert!(env.as_(&human(), |tx, ctx| ops::improve::apply(tx, ctx, "acme-engineering", &props)).is_empty(), "once");
     let item = made[0].clone();
     assert_eq!(env.state(&item).horizon, Horizon::Next, "proposed, never applied silently");
+    env.advance(24 * 60);
+    let shipped = env.now();
     env.db
         .write(|tx| {
             let mut w = tx.work(&item)?.unwrap();
             w.stage = Stage::InProd;
+            w.stage_since = Some(shipped);
             tx.update_work(&w)
         })
         .unwrap();
-    add(&mut env, MistakeKind::ProcessSkip, b).unwrap();
-    let m = env.as_(&human(), |tx, ctx| ops::improve::measure(tx, ctx, Some("acme-engineering")));
-    assert_eq!((m[0].before, m[0].after, m[0].verdict.as_str()), (2.0, 3.0, "worse"));
+    env.advance(24 * 60);
+    for _ in 0..3 {
+        add(&mut env, MistakeKind::ProcessSkip, b.clone()).unwrap();
+    }
+    let early = env.as_(&human(), |tx, ctx| ops::improve::measure(tx, ctx, true, Some("acme-engineering")));
+    assert!(early.is_empty(), "not measured until its whole window lies after the ship");
+    env.advance(13 * 24 * 60);
+    let look = env.as_(&human(), |tx, ctx| ops::improve::measure(tx, ctx, false, Some("acme-engineering")));
+    assert_eq!(look.len(), 1, "a look measures");
+    let m = env.as_(&human(), |tx, ctx| ops::improve::measure(tx, ctx, true, Some("acme-engineering")));
+    assert_eq!((m[0].before, m[0].after, m[0].verdict.as_str()), (2.0, 3.0, "worse"), "a look used nothing up");
     let revert = env.db.read(|r| r.works(&loom::store::WorkQuery::default())).unwrap();
     assert!(
         revert.iter().any(|w| w.title.starts_with(&format!("Revert {item}"))),
         "a worse change is proposed for revert"
     );
-    assert!(env.as_(&human(), |tx, ctx| ops::improve::measure(tx, ctx, None)).is_empty(), "measured once");
+    assert!(env.as_(&human(), |tx, ctx| ops::improve::measure(tx, ctx, true, None)).is_empty(), "measured once");
 }

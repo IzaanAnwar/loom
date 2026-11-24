@@ -320,7 +320,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
                     (Some(r), true) => improve::apply(tx, ctx, r, &p)?,
                     _ => Vec::new(),
                 };
-                let m = improve::measure(tx, ctx, repo.as_deref().filter(|_| apply))?;
+                let m = improve::measure(tx, ctx, apply, repo.as_deref().filter(|_| apply))?;
                 Ok((p, made, m))
             })?;
             let mut lines: Vec<String> =
