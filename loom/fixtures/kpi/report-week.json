@@ -282,6 +282,12 @@
           "n": 7,
           "p90": null,
           "value": 0.286
+        },
+        {
+          "key": "2026-W45",
+          "n": 1,
+          "p90": null,
+          "value": 0.0
         }
       ],
       "id": "escalations_per_run",
@@ -291,9 +297,9 @@
       "stat": "mean",
       "total": {
         "key": "all",
-        "n": 7,
+        "n": 8,
         "p90": null,
-        "value": 0.286
+        "value": 0.25
       },
       "unit": "per_item"
     },

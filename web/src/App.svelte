@@ -57,6 +57,11 @@
     loadRepoPrefixes();
   });
 
+  // CER-490: a local count of which pages are opened (no third party, no person), read by `loom kpi v3`.
+  $effect(() => {
+    void api.pageView(route.path).catch(() => {});
+  });
+
   const page = $derived.by(() => {
     const p = route.path;
     if (param('work')) return 'work';

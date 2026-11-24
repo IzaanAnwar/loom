@@ -286,7 +286,8 @@ pub fn compute(d: &Dataset, cfg: &Config, now: Ts, window: &str, span: Duration,
         retries.collect(),
     );
 
-    let escalations = agent_runs.iter().map(|r| {
+    // CER-490: sessions ask most decisions (builders ask through the room), so every run counts here, sessions too.
+    let escalations = d.runs.iter().map(|r| {
         let n = d.decisions.iter().filter(|dec| dec.run_id.as_deref() == Some(r.id.as_str())).count();
         s(n as f64, r.started_at, ix.run_dims(r))
     });
@@ -390,7 +391,7 @@ pub fn compute(d: &Dataset, cfg: &Config, now: Ts, window: &str, span: Duration,
                 && at <= next
                 && p.title.as_deref().is_some_and(|t| t.starts_with("Revert \""))
                 && repos.iter().any(|r| p.repo.rsplit('/').next() == Some(r.as_str()))
-        })
+        }) || d.reverts.iter().any(|(repo, at)| *at > rel.recorded_at && *at <= next && repos.contains(repo))
     };
     add(
         Spec {

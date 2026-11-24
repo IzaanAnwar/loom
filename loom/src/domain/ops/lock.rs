@@ -404,7 +404,13 @@ pub fn acquire_in_turn(
     if position < free {
         match try_acquire(tx, ctx, claim, alive)? {
             Acquire::Got(l) => {
+                let mine = queue.iter().find(|w| w.pid == claim.pid && w.host == claim.host).map(|w| w.queued_at);
                 tx.delete_lock_wait(claim.domain, claim.pid, claim.host)?;
+                // CER-490: how long the lease was waited for, so the time agents spend queued is measured.
+                if let Some(since) = mine.filter(|q| ctx.now.secs_since(*q) >= 1) {
+                    let data = json!({"domain": claim.domain, "waited_ms": ctx.now.unix_ms() - since.unix_ms()});
+                    emit(tx, ctx, ctx.event(ty::LOCK_WAITED).subject(claim.domain).data(data))?;
+                }
                 return Ok(Ok(l));
             }
             Acquire::Held(l) => {

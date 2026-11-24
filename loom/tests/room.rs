@@ -905,3 +905,41 @@ fn an_agents_feed_page_is_full_and_pages_on_past_a_hidden_line() {
     assert_eq!(second.len(), 1, "{second:?}");
     env.db.set_viewer(None);
 }
+
+/// CER-490: a message to a session that has ended waits in its mailbox for the next session that takes the name and
+/// says so; a reply to loom's own notice is refused at once instead of reaching nobody.
+#[test]
+fn a_message_to_an_ended_session_waits_and_a_reply_to_a_notice_is_refused() {
+    let mut env = two_sessions("room-ended");
+    env.start_session("s3");
+    env.as_(&session("s3"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-qa"));
+    env.as_(&session("s3"), |tx, ctx| ops::session::end(tx, ctx, "s3", "exit", None));
+    let sent = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, "acme-qa", "row 7 is blocked on the login"));
+    assert!(sent.recipients.is_empty());
+    assert!(sent.note.as_deref().is_some_and(|n| n.contains("mailbox")), "{:?}", sent.note);
+    env.start_session("s4");
+    env.as_(&session("s4"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-qa"));
+    let got = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s4", false));
+    assert!(got.iter().any(|m| m.id == sent.id), "the next acme-qa gets it: {got:?}");
+
+    env.as_(&human(), |tx, _| {
+        tx.upsert_actor(&Actor {
+            id: "service:loom".into(),
+            kind: ActorKind::Service,
+            name: None,
+            gh_login: None,
+            linear_id: None,
+            is_self: false,
+        })
+    });
+    let loom_ctx = loom::cli::app::Caller { actor_id: Some("service:loom".into()), ..Default::default() };
+    let notice = env.as_(&loom_ctx, |tx, ctx| msg::send(tx, ctx, "acme-12", "overlap: ux-integration and cer-9"));
+    let reply = Post {
+        kind: Kind::Reply,
+        reply_to: Some(notice.id.clone()),
+        text: "that branch is gone".into(),
+        ..Default::default()
+    };
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &reply)).unwrap_err();
+    assert!(err.message.contains("loom's own notice"), "{}", err.message);
+}

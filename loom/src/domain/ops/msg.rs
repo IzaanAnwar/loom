@@ -484,7 +484,14 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 Some(m) if m.agent.is_some() => Some(To::Agent(m)),
                 Some(m) => Some(To::Session(m.session)),
                 None if names_owner(ctx.cfg, &orig.actor_id) => Some(To::Owner(ctx.cfg.me.id.clone())),
-                None => None,
+                None => {
+                    return Err(Error::usage(format!(
+                        "{id} is loom's own notice ({}): nobody reads a reply to it. Act on it instead (an overlap \
+                         that is wrong goes away once the branch is deleted or merged), or tell a session or the \
+                         owner with `loom room say --to <name>`",
+                        orig.actor_id
+                    )));
+                }
             };
             let label = match &to {
                 Some(To::Session(s)) => handle(&*tx, &Member::main(s))?,
@@ -506,6 +513,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     };
     let mut recipients: Vec<Member> = Vec::new();
     let mut held_for_rest: Vec<Member> = Vec::new();
+    let mut held_for_name: Option<String> = None;
     // A session's words to the owner are the owner's desk: the supervisor gets the words only of what isn't a
     // session's (loom's own notices); of a desk message, only that one came (CER-316 review r4 S12).
     let mut tell_supervisor: Option<String> = None;
@@ -539,6 +547,14 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 && from.as_ref() != Some(&Member::main(id))
             {
                 recipients.push(Member::main(id));
+            }
+            // CER-490: a name whose session has ended keeps the message in its mailbox for the next session that
+            // takes the name (a restart, a handoff); before, it reached nobody.
+            if let To::Session(name) = to
+                && recipients.is_empty()
+                && tx.session(name)?.is_none()
+            {
+                held_for_name = Some(name.clone());
             }
         }
         None => {}
@@ -612,6 +628,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     if let Some(To::Mailbox(name)) = &to {
         tx.hold_mail(sent.seq, name, ctx.now)?;
     }
+    if let Some(name) = &held_for_name {
+        tx.hold_mail(sent.seq, name, ctx.now)?;
+    }
     if let (Some(sup), Some(m)) = (tell_supervisor, &from) {
         let who = handle(&*tx, m)?;
         let kind = if p.kind == Kind::Request { "a question" } else { "a message" };
@@ -619,6 +638,10 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         post(tx, ctx, &Post { to: Some(sup), text, ..Default::default() })?;
     }
     let note = match routing_note(&*tx, from.as_ref(), to.as_ref(), p.kind)? {
+        None if held_for_name.is_some() => Some(format!(
+            "{label} has no live session now: it waits in {label}'s mailbox and arrives when a session takes that \
+             name again (a restart or `loom session name {label}`), or hand it over with `loom room handoff`"
+        )),
         None if matches!(to, Some(To::Mailbox(_))) => Some(format!(
             "no live session is called {label} yet: it waits in {label}'s mailbox and arrives when a session takes \
              that name (`loom session name {label}`)"

@@ -101,6 +101,8 @@ pub mod ty {
     pub const LOCK_ACQUIRED: &str = "lock.acquired";
     pub const LOCK_RELEASED: &str = "lock.released";
     pub const LOCK_RECLAIMED: &str = "lock.reclaimed";
+    /// CER-490: a lease taken after waiting in its queue (subject the domain; data `waited_ms`).
+    pub const LOCK_WAITED: &str = "lock.waited";
 
     pub const PR_LINKED: &str = "pr.linked";
     pub const PR_OPENED: &str = "pr.opened";

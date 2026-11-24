@@ -1360,3 +1360,34 @@ fn a_guest_token_opens_only_the_guest_routes_and_speaks_as_the_guest() {
     let listed = cli(&dir, T0, &["room", "guest", "list"]);
     assert_eq!(listed[0]["state"], "revoked");
 }
+
+/// CER-490: the board counts its page views locally, per top-level page and day, and `loom kpi v3` reports them
+/// beside the v3 targets, each with its source query.
+#[test]
+fn the_board_counts_page_views_and_kpi_v3_reads_them() {
+    let dir = temp_dir("views");
+    cli(&dir, T0, &["work", "new", "Alerts", "--repo", "acme-app", "--type", "feature"]);
+    let s = serve(dir.clone(), T0, &[]);
+    let cookie = format!("loom_token={}", s.token);
+    let origin = format!("http://127.0.0.1:{}", s.port);
+    let h = [("Cookie", cookie.as_str()), ("Origin", origin.as_str()), ("Content-Type", "application/json")];
+    for page in ["/work/CER-1", "/work/CER-2", "/room"] {
+        let r = request(&s, "POST", "/api/views", &h, &format!(r#"{{"page": "{page}"}}"#));
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    let bad = request(&s, "POST", "/api/views", &h, r#"{"page": "/x'; drop"}"#);
+    assert!(bad.body.contains("false"), "an odd page name isn't counted: {}", bad.body);
+    let unauth = request(&s, "POST", "/api/views", &[("Content-Type", "application/json")], r#"{"page": "/room"}"#);
+    assert_ne!(unauth.status, 200, "only the board counts");
+    let v = cli(&dir, T0, &["kpi", "v3", "--days", "7"]);
+    assert_eq!(v["page_views"], serde_json::json!([["work", 2], ["room", 1]]));
+    let ids: Vec<&str> = v["targets"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 7, "{ids:?}");
+    assert!(
+        v["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| !t["query"].as_str().unwrap().is_empty() || !t["note"].is_null())
+    );
+}

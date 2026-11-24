@@ -106,3 +106,22 @@ pub async fn set_setting(
 pub async fn cards(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::cards::Card>>> {
     Ok(Json(s.db.read(ops::cards::cards).await?))
 }
+
+#[derive(Deserialize)]
+pub struct PageView {
+    pub page: String,
+}
+
+/// CER-490: the board counts its own page views, locally (meta `pageview.<day>.<page>`), for `loom kpi v3`. No
+/// third party, no person or session: a count per page and day.
+pub async fn page_view(State(s): State<Shared>, Body(req): Body<PageView>) -> ApiResult<Json<serde_json::Value>> {
+    let counted =
+        s.db.write(move |tx, ctx| {
+            let Some(key) = crate::kpi::v3::view_key(ctx.now, &req.page) else { return Ok(false) };
+            let n: u64 = tx.meta(&key)?.and_then(|v| v.parse().ok()).unwrap_or(0);
+            tx.set_meta(&key, &(n + 1).to_string())?;
+            Ok(true)
+        })
+        .await?;
+    Ok(Json(serde_json::json!({"counted": counted})))
+}

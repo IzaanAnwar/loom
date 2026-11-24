@@ -3,6 +3,7 @@
 mod compute;
 pub mod insights;
 pub mod metrics;
+pub mod v3;
 
 pub use compute::compute;
 
@@ -127,6 +128,10 @@ pub struct Dataset {
     pub releases: Vec<Release>,
     /// Only the event types the KPIs read.
     pub events: Vec<Event>,
+    /// CER-490: revert commits on the clones' shared branches, as (repo name, commit time): a revert merged by a PR
+    /// the sync never stored still counts against the release it followed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reverts: Vec<(String, Ts)>,
 }
 
 pub const EVENT_TYPES: &[&str] = &[
@@ -153,7 +158,39 @@ pub fn load(r: &dyn Reader) -> Result<Dataset> {
         releases: r.releases()?,
         events: r
             .events(&EventQuery { kinds: EVENT_TYPES.iter().map(|s| s.to_string()).collect(), ..Default::default() })?,
+        reverts: Vec::new(),
     })
+}
+
+/// Revert commits (`Revert "…"` subjects) on `origin/release` and `origin/main` of each configured clone, newest
+/// 200 per clone. A repo without a clone adds nothing.
+pub fn reverts_from_clones(cfg: &Config) -> Vec<(String, Ts)> {
+    let mut out = Vec::new();
+    for name in cfg.gh.repo_names() {
+        let Ok(dir) = cfg.gh.clone_dir(name) else { continue };
+        if !dir.join(".git").exists() {
+            continue;
+        }
+        let mut args = vec!["log", "--max-count=200", "--format=%cI%x09%s", "--grep=^Revert \""];
+        let refs: Vec<&str> = ["origin/release", "origin/main"]
+            .into_iter()
+            .filter(|r| crate::gh::release::git(&dir, &["rev-parse", "--verify", "--quiet", r]).is_ok())
+            .collect();
+        if refs.is_empty() {
+            continue;
+        }
+        args.extend(refs);
+        let Ok(text) = crate::gh::release::git(&dir, &args) else { continue };
+        for line in text.lines() {
+            let Some((at, subject)) = line.split_once('\t') else { continue };
+            if subject.starts_with("Revert \"")
+                && let Ok(t) = at.parse::<Ts>()
+            {
+                out.push((name.to_string(), t));
+            }
+        }
+    }
+    out
 }
 
 /// `GET /api/kpi?window=&by=`: a bad `by` or window is a usage error, which the API answers with 400.
@@ -167,11 +204,45 @@ pub fn report(r: &dyn Reader, cfg: &Config, now: Ts, window: &str, by: Option<Kp
     if span.is_zero() {
         return Err(Error::usage("the KPI window must be longer than zero"));
     }
-    Ok(compute(&load(r)?, cfg, now, window, span, by))
+    let mut d = load(r)?;
+    d.reverts = reverts_from_clones(cfg);
+    Ok(compute(&d, cfg, now, window, span, by))
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// CER-490: landing#151 was reverted by #153, which the sync never stored, and the KPI read 0%. A clone's revert
+    /// commits count.
+    #[test]
+    fn a_revert_commit_in_a_clone_is_found_without_its_pr() {
+        let dir = std::env::temp_dir().join(format!("loom-kpi-reverts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let clone = dir.join("acme-landing");
+        std::fs::create_dir_all(&clone).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&clone)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .env("GIT_COMMITTER_DATE", "2026-11-18T08:13:22+00:00")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "feat(legal): show the accreditation"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "Revert \"feat(legal): show the accreditation\" (#151)"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "fix: Revert wording in the footer"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let mut cfg = Config::parse(crate::config::TEST_CONFIG, "test").unwrap();
+        cfg.gh.clones = Some(dir.display().to_string());
+        let found = reverts_from_clones(&cfg);
+        assert_eq!(found, vec![("acme-landing".to_string(), "2026-11-18T08:13:22Z".parse().unwrap())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

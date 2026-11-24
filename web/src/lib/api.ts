@@ -55,6 +55,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 const enc = encodeURIComponent;
 
 export const api = {
+  pageView: (page: string) => call<{ counted: boolean }>('POST', '/api/views', { page }),
   doc: (path: string) => call<DocView>('GET', `/api/docs/view?path=${enc(path)}`),
   docsRecent: () => call<DocsRecent>('GET', '/api/docs/recent'),
   search: (q: string, limit = 20, signal?: AbortSignal) =>
