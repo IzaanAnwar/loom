@@ -441,7 +441,7 @@ pub fn resumable(r: &dyn Reader) -> Result<Vec<(Run, Option<String>)>> {
         .filter(|run| run.resumed_by.is_none() && run.kind != RunKind::Session)
         .collect();
     // Review S3: one run per item, the newest; the older ones say so.
-    runs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    runs.sort_by_key(|r| std::cmp::Reverse(r.started_at));
     let mut out = Vec::new();
     for run in runs {
         let why = match run.work_id.as_deref() {

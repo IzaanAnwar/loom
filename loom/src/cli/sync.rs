@@ -192,7 +192,7 @@ fn jira_locked(app: &mut App, cfg: &crate::config::Config, dry_run: bool, previe
         }
     };
     let fetched = sync::fetch(&plan, now);
-    let board = cfg.jira.board(&cfg);
+    let board = cfg.jira.board(cfg);
     let report = if dry_run {
         sync::dry_run(&plan, &fetched, &board)
     } else {
