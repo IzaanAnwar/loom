@@ -483,8 +483,11 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     assert_eq!(status["full_access"]["id"], id.as_str());
     assert!(status["line"].as_str().unwrap().contains("agents: full access"), "{status}");
 
-    let (code, d) = as_agent(&cli, T0, &["decide", "answer", &d1, "Approve"]);
+    assert_eq!(as_agent(&cli, T0, &["decide", "answer", &d1, "Approve"]).0, 3, "a gate under the grant says why");
+    let why = "owner rule: merge gates on green reviewed PRs are the orchestrator's";
+    let (code, d) = as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]);
     assert_eq!(code, 0, "{d}");
+    assert_eq!(d["answer_from"]["context"].as_str(), Some(why), "the gate shows why it passed");
     assert_eq!((d["answered_by"].as_str(), d["answered_grant"].as_str()), (Some("agent:main"), Some(id.as_str())));
     let (code, _) = as_agent(&cli, T0, &["decide", "done", &d1]);
     assert_eq!(code, 0, "a gate closes under the grant");
@@ -516,7 +519,7 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     assert!(cli.ok(later, &["status"])["full_access"].is_null());
 
     cli.ok(later, &["grant", "full-access"]);
-    assert_eq!(as_agent(&cli, later, &["decide", "answer", &d3, "Approve"]).0, 0, "no expiry");
+    assert_eq!(as_agent(&cli, later, &["decide", "answer", &d3, "Approve", "--context", why]).0, 0, "no expiry");
     let revoked = cli.ok(later, &["grant", "revoke"]);
     assert_eq!((revoked["active"].as_bool(), revoked["revoked_by"].as_str()), (Some(false), Some("owner")));
     let d4 = gate("Fourth");

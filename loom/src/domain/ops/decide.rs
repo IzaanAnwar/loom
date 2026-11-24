@@ -413,10 +413,48 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     }
     let ctx = &guard_gate(ctx, &d, "answer")?;
     guard_relay(&*tx, ctx, &d, how)?;
+    guard_agent_gate(&*tx, ctx, &d, how)?;
     let from = from_caller(&*tx, ctx, how)?;
     let data = json!({"answer": answer.trim(), "from": from});
     emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_ANSWERED).outcome("ok").data(data))?;
     Ok(Ok(need_decision(tx, id)?))
+}
+
+/// CER-503: an agent passing a gate under full access says why, so the gate shows it: the owner rule that covers it
+/// or where the owner said yes (`--context`). A gate whose PR's council needs the owner (money or pricing UI) passes
+/// only on the owner's own words relayed (`--relayed --context`), never on the grant alone: on 2026-11-23 three merge
+/// gates of a PR whose council said "money and pricing UI is the owner's call" read "Approve (agent:main in Hoshi)".
+fn guard_agent_gate(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()> {
+    if d.gate_for.is_none() || ctx.actor.kind != ActorKind::Agent {
+        return Ok(());
+    }
+    let said = how.context.as_deref().is_some_and(|c| !c.trim().is_empty());
+    if gate_needs_owner(r, ctx.cfg, d)? && !(how.relayed && said) {
+        return Err(Error::refused(format!(
+            "{id} needs the owner: its PR's council has a check only the owner passes (money or pricing UI). If the \
+             owner said yes, relay their words: `loom decide answer {id} \"<the owner's words>\" --relayed --context \
+             \"<where they said it>\"`",
+            id = d.id
+        )));
+    }
+    if !said {
+        return Err(Error::refused(format!(
+            "{id} is a gate: an agent passes it only saying why, so the gate shows it: `loom decide answer {id} \
+             \"<answer>\" --context \"<the owner rule that covers it, or where the owner said yes>\"` (add \
+             --relayed for the owner's own words)",
+            id = d.id
+        )));
+    }
+    Ok(())
+}
+
+/// The gate's PR has a council check only the owner passes, at its current head.
+fn gate_needs_owner(r: &dyn Reader, cfg: &crate::config::Config, d: &Decision) -> Result<bool> {
+    let Some(pr) = super::gate::pr_of(&d.unblocks).map(|u| r.pr(u)).transpose()?.flatten() else { return Ok(false) };
+    let Some(work) = d.work_id.as_deref().or(pr.work_id.as_deref()).map(|w| r.work(w)).transpose()?.flatten() else {
+        return Ok(false);
+    };
+    Ok(super::council::evaluate(r, cfg, &pr, &work, super::council::When::Merge)?.needs_owner)
 }
 
 /// The owner's rule (CER-306): a session asks and answers its own questions. Another session's question is the
@@ -516,6 +554,7 @@ pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &st
     let d = need_decision(tx, id)?;
     let ctx = &guard_gate(ctx, &d, "supersede")?;
     guard_relay(&*tx, ctx, &d, how)?;
+    guard_agent_gate(&*tx, ctx, &d, how)?;
     match d.state {
         DecisionState::Open => return Err(Error::usage(format!("{id} is open: answer it with `loom decide answer`"))),
         DecisionState::Dropped => return Err(Error::refused(format!("{id} was dropped; ask again instead"))),
