@@ -1,144 +1,265 @@
 //! The management report of a plan (CER-491): one page a manager can read, generated from live data, never typed.
-//! Status, phases with owners and their forecast against the approved baseline, what moved since the last report,
-//! blockers with owners, risks (risk items, work done without QA proof, stale items), decisions waiting on the
-//! owner, and research findings. Plain words: titles, not ids alone; no agent talk; everything through the export
-//! mask. Each run keeps a snapshot (meta `report.<item>`) so the next one says what changed.
+//! Status by rule, when it is likely done and at the latest as dates, the work by phase, what moved since the last
+//! recorded report, what blocks the plan and on what, risks, decisions waiting on the owner, and research findings.
+//! Plain words: titles, not ids; "likely" and "at the latest", never percentiles; everything through the export
+//! mask. Reading it changes nothing; `record` (sending it) keeps a `report.recorded` event with each item's stage and
+//! the forecast, which the next report compares against.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-use super::Ctx;
 use super::proposal::{self, LivePlan};
+use super::{Ctx, emit};
+use crate::clock::Ts;
+use crate::domain::event::ty;
 use crate::domain::mask::for_export;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
-use crate::store::{DecisionQuery, Tx};
-
-const SNAPSHOT: &str = "report.";
+use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlanReport {
     pub work_id: String,
     pub status: String,
+    /// Why the status is what it is, in one line.
+    pub why: String,
+    pub likely: Option<String>,
+    pub latest: Option<String>,
     pub markdown: String,
 }
 
-/// Green when the P85 forecast meets the deadline and nothing blocks; amber when it slipped, the P50 meets it but
-/// the P85 doesn't, or an item is stale; red when the P50 misses the deadline or a block stands.
-fn status(live: &LivePlan, days_left: Option<f64>, stale: usize) -> (&'static str, String) {
-    let f = &live.report.forecast;
-    if live.report.blocking > 0 {
-        return ("Red", format!("{} planning finding(s) block the plan", live.report.blocking));
-    }
-    if let Some(d) = days_left {
-        if f.p50 > d {
-            return ("Red", format!("the likely finish ({} working days) is after the deadline ({d})", f.p50));
-        }
-        if f.p85 > d {
-            return ("Amber", format!("the safe finish ({} working days) is after the deadline ({d})", f.p85));
-        }
-    }
-    if live.slip.is_some_and(|s| s > 1.0) || stale > 0 {
-        return (
-            "Amber",
-            format!("{} working days later than approved; {stale} item(s) without news", live.slip.unwrap_or(0.0)),
-        );
-    }
-    ("Green", "on plan".into())
+/// What a recorded report kept: each plan item's stage by its key, and the forecast then.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub items: BTreeMap<String, String>,
+    pub p50: f64,
+    pub p85: f64,
+    pub likely: Option<String>,
+    pub latest: Option<String>,
 }
 
-pub fn plan_report(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str) -> Result<PlanReport> {
-    let live = proposal::live(&*tx, ctx, work_id)?.ok_or_else(|| Error::not_found("approved plan", work_id))?;
-    let parent = super::need_work(&*tx, work_id)?;
-    let truth = super::truth::Truth::read(&*tx)?;
+/// The calendar day `days` working days after `from`, as "Fri 5 Dec".
+pub fn working_date(from: Ts, days: f64) -> String {
+    let mut t = from;
+    let mut left = days.ceil().max(0.0) as i64;
+    let day = std::time::Duration::from_secs(86_400);
+    let weekday = |t: Ts| (t.unix_ms().div_euclid(86_400_000) + 3).rem_euclid(7);
+    while left > 0 {
+        t = t.plus(day);
+        if weekday(t) < 5 {
+            left -= 1;
+        }
+    }
+    let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let s = t.to_string();
+    let (m, d) = (s[5..7].parse::<usize>().unwrap_or(1), s[8..10].parse::<u32>().unwrap_or(1));
+    format!("{} {d} {}", names[weekday(t) as usize], months[m.saturating_sub(1).min(11)])
+}
+
+/// A blocker outside the plan's own order: what the item waits on, named, with its owner and stage.
+struct Blocker {
+    item: String,
+    owner: String,
+    on: String,
+}
+
+fn blockers(r: &dyn Reader, live: &LivePlan) -> Result<Vec<Blocker>> {
+    let ours: Vec<&str> = live.items.iter().filter_map(|i| i.child.as_deref()).collect();
+    let mut out = Vec::new();
+    for i in &live.items {
+        let Some(c) = &i.child else { continue };
+        let w = super::need_work(r, c)?;
+        if !w.blocked || w.stage.is_shipped() {
+            continue;
+        }
+        for reason in &w.blocked_reasons {
+            let on = match reason {
+                // Waiting on an earlier item of the same plan is its order, not a blocker.
+                BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } if ours.contains(&work_id.as_str()) => {
+                    continue;
+                }
+                BlockReason::Dep { work_id, stage, .. } | BlockReason::After { work_id, stage } => {
+                    let other = r.work(work_id)?;
+                    let title = other.as_ref().map_or(work_id.clone(), |o| o.title.clone());
+                    let who = other.and_then(|o| o.accountable_id).unwrap_or_else(|| "no owner".into());
+                    format!("\"{}\" ({who}, {})", for_export(&title), stage.words())
+                }
+                BlockReason::Gate { gate_for, .. } => format!("the owner's {} sign-off", gate_for.as_str()),
+                BlockReason::Note { text } => for_export(text),
+            };
+            out.push(Blocker {
+                item: for_export(&i.title),
+                owner: i.accountable.clone().unwrap_or_else(|| "no owner".into()),
+                on,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The status by rule. Red: the likely date misses the deadline, or the plan has a blocking finding. Amber: the
+/// latest date misses it, the plan slipped more than a day, an item has no news, or something outside the plan
+/// blocks an item. Green only when none of these holds, so Green with an open blocker can't happen.
+fn status(live: &LivePlan, days_left: Option<f64>, stale: usize, blocked: usize) -> (&'static str, String) {
+    let f = &live.report.forecast;
+    if live.report.blocking > 0 {
+        return ("Red", format!("{} problem(s) in the plan itself must be fixed first", live.report.blocking));
+    }
+    if let Some(d) = days_left
+        && f.p50 > d
+    {
+        return ("Red", "likely done after the deadline".into());
+    }
+    let mut why = Vec::new();
+    if days_left.is_some_and(|d| f.p85 > d) {
+        why.push("at the latest after the deadline".to_string());
+    }
+    if let Some(s) = live.slip.filter(|s| *s > 1.0) {
+        why.push(format!("{s:.0} working days later than approved"));
+    }
+    if blocked > 0 {
+        why.push(format!("{blocked} item(s) blocked by something outside the plan"));
+    }
+    if stale > 0 {
+        why.push(format!("{stale} item(s) without news"));
+    }
+    if why.is_empty() { ("Green", "on plan".into()) } else { ("Amber", why.join("; ")) }
+}
+
+/// Plan keys in a finding's text become the items' titles.
+fn titled(text: &str, live: &LivePlan) -> String {
+    let mut out = text.to_string();
+    for i in live.items.iter().filter(|i| i.key.len() > 2) {
+        out = out
+            .split_inclusive(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+            .map(|w| {
+                let (word, tail) = w.split_at(w.trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).len());
+                if word == i.key { format!("\"{}\"{tail}", i.title) } else { w.to_string() }
+            })
+            .collect();
+    }
+    out
+}
+
+fn last_recorded(r: &dyn Reader, work_id: &str) -> Result<Option<(Ts, Snapshot)>> {
+    let q = EventQuery {
+        kinds: vec![ty::REPORT_RECORDED.into()],
+        work_id: Some(work_id.to_string()),
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.into_iter().next().and_then(|e| Some((e.ts, serde_json::from_value(e.data).ok()?))))
+}
+
+fn snapshot(live: &LivePlan, now: Ts) -> Snapshot {
+    let f = &live.report.forecast;
+    let items = live
+        .items
+        .iter()
+        .map(|i| (i.key.clone(), i.stage.map(|s| s.words()).unwrap_or_else(|| "not started".into())))
+        .collect();
+    let dated = f.p50 > 0.0;
+    Snapshot {
+        items,
+        p50: f.p50,
+        p85: f.p85,
+        likely: dated.then(|| working_date(now, f.p50)),
+        latest: dated.then(|| working_date(now, f.p85)),
+    }
+}
+
+/// The report as it stands; reading it changes nothing.
+pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanReport> {
+    let live = proposal::live(r, ctx, work_id)?.ok_or_else(|| Error::not_found("approved plan", work_id))?;
+    let parent = super::need_work(r, work_id)?;
+    let truth = super::truth::Truth::read(r)?;
     let children: Vec<&str> = live.items.iter().filter_map(|i| i.child.as_deref()).collect();
     let stale: Vec<&str> = children.iter().copied().filter(|c| truth.stale.contains_key(*c)).collect();
     let days_left = live.deadline.as_deref().and_then(|d| {
-        let end: crate::clock::Ts = format!("{d}T00:00:00Z").parse().ok()?;
+        let end: Ts = format!("{d}T00:00:00Z").parse().ok()?;
         Some((end.secs_since(ctx.now) as f64 / 86_400.0 * 5.0 / 7.0).max(0.0).round())
     });
-    let (rag, why) = status(&live, days_left, stale.len());
+    let blocked = blockers(r, &live)?;
+    let (rag, why) = status(&live, days_left, stale.len(), blocked.len());
+    let snap = snapshot(&live, ctx.now);
     let t = |s: &str| for_export(s);
     let mut md = Vec::new();
     md.push(format!("# {}", t(if live.outcome.is_empty() { &parent.title } else { &live.outcome })));
-    md.push(format!("Status: **{rag}**: {why}. Report of {}.", &ctx.now.to_string()[..10]));
-    let f = &live.report.forecast;
-    let base = live.baseline.as_ref().map(|b| format!(" (approved: {} to {})", b.p50, b.p85)).unwrap_or_default();
-    md.push(format!("Forecast: {} to {} working days left{base}; {}.", f.p50, f.p85, f.basis));
-    let hill = super::hill::all(&*tx, ctx)?.into_iter().find(|h| h.work_id == work_id);
-    if let Some(h) = hill {
-        let side = if h.x < 50.0 {
-            "uphill: still figuring it out"
-        } else if h.x < 100.0 {
-            "downhill: building what is known"
-        } else {
-            "done"
+    md.push(format!("**Status: {rag}.** {why}. Report of {}.", working_date(ctx.now, 0.0)));
+    let done = live.items.iter().filter(|i| i.stage.is_some_and(Stage::is_shipped)).count();
+    match (&snap.likely, &snap.latest) {
+        (Some(l), Some(x)) => md.push(format!(
+            "Likely done **{l}**, at the latest **{x}**. {done} of {} items done.{}",
+            live.items.len(),
+            live.deadline.as_deref().map(|d| format!(" The deadline is {d}.")).unwrap_or_default()
+        )),
+        _ => md.push(format!("All {} items are done.", live.items.len())),
+    }
+    if let Some(h) = super::hill::all(r, ctx)?.into_iter().find(|h| h.work_id == work_id) {
+        let side = if h.x < 50.0 { "still working out what to build" } else { "building what is known" };
+        let stuck = if h.stuck { "; it hasn't moved for days" } else { "" };
+        md.push(format!("Progress: {side} ({:.0} of 100){stuck}.", h.x));
+    }
+    let row = |i: &proposal::LiveItem| {
+        let stage = i.stage.map(|s| s.words()).unwrap_or_else(|| "not started".into());
+        let p50 = live.report.forecast.items.iter().find(|x| x.key == i.key).map(|x| x.p50);
+        let when = match (i.stage, p50) {
+            (Some(s), _) if s.is_shipped() => "done".to_string(),
+            (_, Some(d)) => working_date(ctx.now, d),
+            _ => "-".into(),
         };
-        let stuck = if h.stuck { ", and it hasn't moved for days" } else { "" };
-        md.push(format!("Hill: {}% ({side}){stuck}.", h.x));
-    }
-    md.push("## Phases".into());
-    md.push("| Phase | Owners | Done | In progress | Not started | Finish (likely to safe) |".into());
-    md.push("|---|---|---|---|---|---|".into());
-    for p in &live.phases {
-        let items: Vec<_> = live.items.iter().filter(|i| i.phase.as_deref() == Some(p.key.as_str())).collect();
-        let mut owners: Vec<&str> = items.iter().filter_map(|i| i.accountable.as_deref()).collect();
-        owners.sort_unstable();
-        owners.dedup();
-        let count = |pred: &dyn Fn(Option<Stage>) -> bool| items.iter().filter(|i| pred(i.stage)).count();
-        let done = count(&|s| s.is_some_and(Stage::is_shipped));
-        let going = count(&|s| s.is_some_and(|s| !s.is_terminal() && s != Stage::Planned));
-        let fin = f.phases.get(&p.key).map(|(a, b)| format!("{a} to {b} days")).unwrap_or_else(|| "-".into());
-        md.push(format!(
-            "| {} | {} | {done} | {going} | {} | {fin} |",
-            t(&p.title),
-            owners.join(", "),
-            items.len() - done - going
-        ));
-    }
-    let snap_key = format!("{SNAPSHOT}{work_id}");
-    let before: BTreeMap<String, String> =
-        tx.meta(&snap_key)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-    let now: BTreeMap<String, String> = live
-        .items
-        .iter()
-        .map(|i| (i.title.clone(), i.stage.map(|s| s.words()).unwrap_or_else(|| "not started".into())))
-        .collect();
-    let moved: Vec<String> = now
-        .iter()
-        .filter(|(k, v)| before.get(*k).is_some_and(|b| b != *v))
-        .map(|(k, v)| format!("- {}: {} → {v}", t(k), before[k]))
-        .collect();
-    md.push("## Since the last report".into());
-    md.push(if before.is_empty() {
-        "First report.".into()
-    } else if moved.is_empty() {
-        "No item moved.".into()
+        format!("| {} | {} | {stage} | {when} |", t(&i.title), i.accountable.as_deref().unwrap_or("no owner"))
+    };
+    let groups: Vec<(String, Vec<&proposal::LiveItem>)> = if live.phases.is_empty() {
+        vec![("The work".into(), live.items.iter().collect())]
     } else {
-        moved.join("\n")
-    });
-    md.push("## Blockers".into());
-    let mut blockers = Vec::new();
-    for i in &live.items {
-        let Some(c) = &i.child else { continue };
-        let w = super::need_work(&*tx, c)?;
-        if w.blocked {
-            blockers.push(format!(
-                "- {} ({}): waits on {}",
-                t(&i.title),
-                i.accountable.as_deref().unwrap_or("no owner"),
-                w.blocked_reasons.len()
-            ));
-        } else if let Some(h) = truth.stale.get(c) {
-            blockers.push(format!(
-                "- {} ({}): no news for {h} hours",
-                t(&i.title),
-                i.accountable.as_deref().unwrap_or("no owner")
-            ));
+        live.phases
+            .iter()
+            .map(|p| (p.title.clone(), live.items.iter().filter(|i| i.phase.as_deref() == Some(p.key.as_str())).collect()))
+            .filter(|(_, items): &(String, Vec<_>)| !items.is_empty())
+            .collect()
+    };
+    for (title, items) in groups {
+        md.push(format!("## {}", t(&title)));
+        md.push("| Item | Owner | Where it is | Likely done |\n|---|---|---|---|".into());
+        let last = md.len() - 1;
+        md[last].push_str(&items.iter().map(|i| format!("\n{}", row(i))).collect::<String>());
+    }
+    md.push("## Since the last report".into());
+    match last_recorded(r, work_id)? {
+        None => md.push("This is the first report.".into()),
+        Some((at, before)) => {
+            let moved: Vec<String> = live
+                .items
+                .iter()
+                .filter_map(|i| {
+                    let now = snap.items.get(&i.key)?;
+                    let then = before.items.get(&i.key)?;
+                    (now != then).then(|| format!("- {}: {then} → {now}", t(&i.title)))
+                })
+                .collect();
+            let mut lines = vec![format!("Last report: {}.", working_date(at, 0.0))];
+            if let (Some(was), Some(is)) = (&before.likely, &snap.likely)
+                && was != is
+            {
+                lines.push(format!("Likely date moved from {was} to {is}."));
+            }
+            lines.push(if moved.is_empty() { "No item moved.".into() } else { moved.join("\n") });
+            md.push(lines.join("\n\n"));
         }
     }
-    md.push(if blockers.is_empty() { "None.".into() } else { blockers.join("\n") });
+    md.push("## Blocked".into());
+    let mut b: Vec<String> =
+        blocked.iter().map(|x| format!("- {} ({}) waits on {}", x.item, x.owner, x.on)).collect();
+    for i in live.items.iter().filter(|i| i.child.as_deref().is_some_and(|c| stale.contains(&c))) {
+        let hours = i.child.as_deref().and_then(|c| truth.stale.get(c)).copied().unwrap_or(0);
+        b.push(format!("- {} ({}): no news for {} days", t(&i.title), i.accountable.as_deref().unwrap_or("no owner"), hours / 24));
+    }
+    md.push(if b.is_empty() { "Nothing.".into() } else { b.join("\n") });
     md.push("## Risks".into());
     let mut risks: Vec<String> = live
         .items
@@ -148,34 +269,56 @@ pub fn plan_report(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str) -> Result<PlanRepo
         .collect();
     for i in &live.items {
         if let Some(c) = &i.child
-            && super::standing::unverified(&*tx, &super::need_work(&*tx, c)?)?
+            && super::standing::unverified(r, &super::need_work(r, c)?)?
         {
-            risks.push(format!("- {}: shipped without QA proof", t(&i.title)));
+            risks.push(format!("- {}: shipped without a QA proof", t(&i.title)));
         }
     }
     for x in live.report.findings.iter().filter(|x| x.severity == crate::domain::planning::Severity::Warn).take(5) {
-        risks.push(format!("- {}", t(&x.text)));
+        risks.push(format!("- {}", t(&titled(&x.text, &live))));
     }
     md.push(if risks.is_empty() { "None recorded.".into() } else { risks.join("\n") });
     md.push("## Decisions waiting on the owner".into());
     let mut asks = Vec::new();
     for c in children.iter().copied().chain([work_id]) {
         let q = DecisionQuery { states: vec![DecisionState::Open], work_id: Some(c.to_string()), ..Default::default() };
-        asks.extend(
-            tx.decisions(&q)?.into_iter().filter(|d| !d.waits_on_review()).map(|d| format!("- {}", t(&d.what))),
-        );
+        asks.extend(r.decisions(&q)?.into_iter().filter(|d| !d.waits_on_review()).map(|d| {
+            let first = d.what.lines().find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('|')).unwrap_or("");
+            format!("- {}", t(first.trim()))
+        }));
     }
     md.push(if asks.is_empty() { "None.".into() } else { asks.join("\n") });
-    md.push("## Research and competitor findings".into());
-    let mut found = Vec::new();
-    for i in live.items.iter().filter(|i| matches!(i.kind.as_str(), "research" | "competitor")) {
-        let note = match &i.child {
-            Some(c) => super::handoff::get(&*tx, c)?.map(|h| h.body_md.lines().next().unwrap_or_default().to_string()),
-            None => None,
-        };
-        found.push(format!("- {}: {}", t(&i.title), t(note.as_deref().unwrap_or("no finding recorded yet"))));
+    let research: Vec<_> = live.items.iter().filter(|i| matches!(i.kind.as_str(), "research" | "competitor")).collect();
+    if !research.is_empty() {
+        md.push("## What the research found".into());
+        let mut found = Vec::new();
+        for i in research {
+            let note = match &i.child {
+                Some(c) => super::handoff::get(r, c)?.map(|h| h.body_md.lines().next().unwrap_or_default().to_string()),
+                None => None,
+            };
+            found.push(format!("- {}: {}", t(&i.title), t(note.as_deref().unwrap_or("nothing recorded yet"))));
+        }
+        md.push(found.join("\n"));
     }
-    md.push(if found.is_empty() { "None in this plan.".into() } else { found.join("\n") });
-    tx.set_meta(&snap_key, &serde_json::to_string(&now)?)?;
-    Ok(PlanReport { work_id: work_id.to_string(), status: rag.into(), markdown: md.join("\n\n") })
+    Ok(PlanReport {
+        work_id: work_id.to_string(),
+        status: rag.into(),
+        why,
+        likely: snap.likely,
+        latest: snap.latest,
+        markdown: md.join("\n\n"),
+    })
+}
+
+/// Sends the report: the same page, and a `report.recorded` event keeping each item's stage and the forecast, so
+/// the next report says what moved and how the dates changed. Only this writes.
+pub fn record(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str) -> Result<PlanReport> {
+    let report = plan_report(&*tx, ctx, work_id)?;
+    let live = proposal::live(&*tx, ctx, work_id)?.ok_or_else(|| Error::not_found("approved plan", work_id))?;
+    let snap = snapshot(&live, ctx.now);
+    let data = json!({"status": report.status, "items": snap.items, "p50": snap.p50, "p85": snap.p85,
+        "likely": snap.likely, "latest": snap.latest});
+    emit(tx, ctx, ctx.event(ty::REPORT_RECORDED).work(Some(work_id)).data(data))?;
+    Ok(report)
 }

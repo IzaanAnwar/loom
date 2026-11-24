@@ -159,6 +159,9 @@ pub enum Command {
         /// Also print it to PDF with a headless Chrome or Chromium.
         #[arg(long)]
         pdf: Option<std::path::PathBuf>,
+        /// Record it as sent: the next report says what moved since this one.
+        #[arg(long)]
+        record: bool,
     },
     /// loom improves itself (CER-492): `loom improve review [--apply --repo KEY]` proposes changes from its own data,
     /// each with its evidence and metric, and measures the ones that shipped.
@@ -308,7 +311,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Secret(c) => core::vault::run(app, c),
         C::Plan(c) => core::planning::run(app, c),
         C::Resume { dry_run, .. } => core::run::resume_all(app, dry_run),
-        C::Report { id, out, pdf, .. } => core::planning::report(app, &id, out, pdf),
+        C::Report { id, out, pdf, record, .. } => core::planning::report(app, &id, out, pdf, record),
         C::Improve { apply, repo, .. } => {
             use crate::domain::ops::improve;
             let (proposals, made, measured) = app.write(crate::domain::model::Source::Cli, |tx, ctx| {

@@ -759,8 +759,9 @@ fn the_truth_check_keeps_the_board_true_by_itself() {
     assert!(later.line().unwrap().contains("open items confirmed by a fact in 72h"));
 }
 
-/// CER-493: an epic's hill position comes from its children and decisions: uphill while children lack a PR or a
-/// decision is open, downhill as children merge and ship; a dot that doesn't move for `hill.stuck_after` is stuck.
+/// CER-493: an epic's hill is the mean of its children's positions by stage (an open decision holds a child at 40),
+/// so a nearly finished epic sits far downhill; a begun dot that doesn't move for `hill.stuck_after` is stuck, and
+/// an epic that hasn't started never is (review B2, S2).
 #[test]
 fn an_epics_hill_comes_from_facts_and_a_still_dot_is_stuck() {
     let mut env = Env::new("stages-hill");
@@ -774,7 +775,7 @@ fn an_epics_hill_comes_from_facts_and_a_still_dot_is_stuck() {
     };
     let a = child(&mut env, "A");
     let b = child(&mut env, "B");
-    let hill = |env: &mut Env| {
+    let hill = |env: &mut Env, id: &str| {
         let (now, cfg) = (env.now(), env.cfg.clone());
         env.db
             .read(|r| {
@@ -783,22 +784,41 @@ fn an_epics_hill_comes_from_facts_and_a_still_dot_is_stuck() {
             })
             .unwrap()
             .into_iter()
-            .find(|h| h.work_id == epic)
+            .find(|h| h.work_id == id)
             .unwrap()
     };
-    assert_eq!(hill(&mut env).x, 0.0, "nothing known yet");
-    pr(&mut env, APP, 1, &[&a], PrState::Open, "A");
-    assert_eq!(hill(&mut env).x, 25.0, "one of two unknowns resolved");
-    pr(&mut env, APP, 2, &[&b], PrState::Merged, "B");
-    let h = hill(&mut env);
-    assert_eq!((h.x, h.merged), (62.5, 1), "all known, half the build merged");
+    assert_eq!(hill(&mut env, &epic).x, 0.0, "nothing started");
     env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
     env.advance(4 * 24 * 60);
-    assert!(hill(&mut env).stuck, "no move in 4 days");
+    assert!(!hill(&mut env, &epic).stuck, "an epic that hasn't started is never stuck");
+    pr(&mut env, APP, 1, &[&a], PrState::Open, "A");
+    assert_eq!(hill(&mut env, &epic).x, 25.0, "A in a PR (50), B planned (0)");
+    pr(&mut env, APP, 2, &[&b], PrState::Merged, "B");
+    let h = hill(&mut env, &epic);
+    assert_eq!((h.x, h.merged), (62.5, 1), "A at the top, B merged");
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    env.advance(4 * 24 * 60);
+    assert!(hill(&mut env, &epic).stuck, "no move in 4 days");
     pr(&mut env, APP, 1, &[&a], PrState::Merged, "A");
     env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
-    let moved = hill(&mut env);
+    let moved = hill(&mut env, &epic);
     assert!(moved.x > 62.5 && !moved.stuck, "{moved:?}");
+
+    let big = env.work("Big epic");
+    for n in 0..26 {
+        let w = env.work_with(loom::domain::input::WorkCreate {
+            title: format!("part {n}"),
+            parent_id: Some(big.clone()),
+            ..Default::default()
+        });
+        if n < 25 {
+            pr(&mut env, APP, 100 + n, &[&w], PrState::Merged, "x");
+            env.emit(&human(), Source::Cli, |ctx| {
+                ctx.event(ty::RELEASE_RECORDED).subject(format!("REL-{}", 10 + n)).data(json!({"tags": {"app": "v"}, "work_ids": [&w]}))
+            });
+        }
+    }
+    assert!(hill(&mut env, &big).x > 90.0, "25 of 26 shipped lands far downhill: {:?}", hill(&mut env, &big));
 }
 
 /// CER-493: an item's page carries its commits across repos with who made them, its files, mistakes and freshness.

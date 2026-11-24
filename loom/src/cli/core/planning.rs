@@ -90,9 +90,13 @@ const BROWSERS: &[&str] =
     &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "google-chrome", "chromium", "chromium-browser"];
 
 /// `loom report plan`: the report's Markdown on stdout or in `out`, and a PDF through a headless browser.
-pub fn report(app: &mut App, id: &str, out: Option<PathBuf>, pdf: Option<PathBuf>) -> Result<Out> {
-    let r =
-        app.write(crate::domain::model::Source::Cli, |tx, ctx| crate::domain::ops::report::plan_report(tx, ctx, id))?;
+pub fn report(app: &mut App, id: &str, out: Option<PathBuf>, pdf: Option<PathBuf>, record: bool) -> Result<Out> {
+    use crate::domain::ops::report;
+    let r = if record {
+        app.write(crate::domain::model::Source::Cli, |tx, ctx| report::record(tx, ctx, id))?
+    } else {
+        app.read(|r, ctx| report::plan_report(r, ctx, id))?
+    };
     if let Some(p) = &out {
         std::fs::write(p, &r.markdown).map_err(|e| Error::usage(format!("{}: {e}", p.display())))?;
     }

@@ -1,8 +1,9 @@
-//! A hill per epic (CER-493), from facts, never typed (Shape Up's hill chart). Uphill is figuring it out: the share
-//! of the epic's unknowns resolved, where each child is an unknown until it has a PR or has shipped, and each
-//! decision on the epic or a child until it is answered. Downhill is making it happen: the share of the children
-//! merged (half) and shipped (whole). A dot that hasn't moved for `hill.stuck_after` is stuck; the truth check keeps
-//! each epic's last position and since when in meta `hill.<epic>`.
+//! A hill per epic (CER-493), from facts, never typed (Shape Up's hill chart). Each child sits on the hill by its
+//! stage: planned 0, building without a PR 25, in a PR 50 (the top: what it is is known), merged 75, shipped 100;
+//! an open decision on it holds it at most at 40 (still figuring it out). The epic sits at the mean of its children,
+//! so an epic with 25 of 26 children shipped is far downhill. An epic that has begun and is on now, whose dot hasn't
+//! moved for `hill.stuck_after`, is stuck; one that hasn't started is never stuck. The truth check keeps each epic's
+//! last position and since when in meta `hill.<epic>`.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,49 +36,46 @@ struct Last {
     since: Ts,
 }
 
-/// The position of one epic from its children and decisions.
+/// Where a child sits by its stage, held at 40 while a decision on it is open.
+fn child_x(r: &dyn Reader, w: &Work) -> Result<f64> {
+    let has_pr = || -> Result<bool> { Ok(!r.prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?.is_empty()) };
+    let x: f64 = match w.stage {
+        s if s.is_shipped() => 100.0,
+        Stage::Merged | Stage::OnQa | Stage::QaVerified => 75.0,
+        Stage::InPr => 50.0,
+        Stage::Building if has_pr()? => 50.0,
+        Stage::Building => 25.0,
+        _ => 0.0,
+    };
+    let q = DecisionQuery { work_id: Some(w.id.clone()), states: vec![DecisionState::Open], ..Default::default() };
+    let open = r.decisions(&q)?.iter().any(|d| !d.waits_on_review());
+    Ok(if open { x.min(40.0) } else { x })
+}
+
+/// The position of one epic: the mean of its children's.
 pub fn position(r: &dyn Reader, epic: &Work) -> Result<Hill> {
     let kids: Vec<Work> = r
         .works(&WorkQuery { parent_id: Some(epic.id.clone()), ..Default::default() })?
         .into_iter()
         .filter(|w| w.stage != Stage::Cancelled)
         .collect();
-    let (mut unknowns, mut resolved, mut merged, mut shipped) = (0u32, 0u32, 0u32, 0u32);
+    let (mut sum, mut merged, mut shipped, mut resolved, mut unknowns) = (0.0, 0u32, 0u32, 0u32, 0u32);
     for w in &kids {
+        let x = child_x(r, w)?;
+        sum += x;
         unknowns += 1;
-        let has_pr = !r.prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?.is_empty();
-        if has_pr || w.stage >= Stage::InPr {
-            resolved += 1;
-        }
-        if w.stage >= Stage::Merged {
-            merged += 1;
-        }
-        if w.stage.is_shipped() {
-            shipped += 1;
-        }
-    }
-    for id in kids.iter().map(|w| w.id.clone()).chain([epic.id.clone()]) {
-        let q = DecisionQuery { work_id: Some(id), ..Default::default() };
-        for d in r.decisions(&q)? {
-            unknowns += 1;
-            if d.state != DecisionState::Open {
-                resolved += 1;
-            }
-        }
+        resolved += u32::from(x >= 50.0);
+        merged += u32::from(w.stage >= Stage::Merged && w.stage != Stage::Cancelled);
+        shipped += u32::from(w.stage.is_shipped());
     }
     let children = kids.len() as u32;
-    let x = if unknowns > 0 && resolved < unknowns {
-        50.0 * f64::from(resolved) / f64::from(unknowns)
-    } else if children == 0 {
-        50.0
-    } else {
-        50.0 + 50.0 * (f64::from(merged) + f64::from(shipped)) / (2.0 * f64::from(children))
-    };
-    let x = (x * 10.0).round() / 10.0;
+    let x = if children == 0 { 0.0 } else { sum / f64::from(children) };
+    let q = DecisionQuery { work_id: Some(epic.id.clone()), states: vec![DecisionState::Open], ..Default::default() };
+    let x = if r.decisions(&q)?.iter().any(|d| !d.waits_on_review()) { x.min(49.0) } else { x };
     Ok(Hill {
         work_id: epic.id.clone(),
         title: epic.title.clone(),
-        x,
+        x: (x * 10.0).round() / 10.0,
         unknowns,
         resolved,
         children,
@@ -101,9 +99,10 @@ pub fn all(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Hill>> {
     for e in epics(r)? {
         let mut h = position(r, &e)?;
         let last: Option<Last> = r.meta(&format!("{KEY}{}", e.id))?.and_then(|v| serde_json::from_str(&v).ok());
+        let begun = h.x > 0.0 && e.horizon == Horizon::Now;
         if let Some(l) = last.filter(|l| (l.x - h.x).abs() < 0.05) {
             h.since = Some(l.since);
-            h.stuck = h.x < 100.0 && ctx.now.secs_since(l.since) >= after.as_secs() as i64;
+            h.stuck = begun && h.x < 100.0 && ctx.now.secs_since(l.since) >= after.as_secs() as i64;
         }
         out.push(h);
     }

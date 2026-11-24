@@ -24,6 +24,9 @@ pub mod ty {
     pub const WORK_CHECKED: &str = "work.checked";
     /// CER-493: an item past its stage's normal time with no fact; its session was asked once (data: hours).
     pub const WORK_STALE: &str = "work.stale";
+    /// A plan's management report was sent (CER-491): work the plan's parent; data {status, items: {key: stage},
+    /// p50, p85, likely, latest}, what the next report compares against.
+    pub const REPORT_RECORDED: &str = "report.recorded";
     /// CER-447: a completed subagent run working again after its parent resumed it.
     pub const RUN_REOPENED: &str = "run.reopened";
     pub const RUN_RESUMED: &str = "run.resumed";

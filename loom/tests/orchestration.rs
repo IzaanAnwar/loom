@@ -1141,9 +1141,9 @@ fn a_plan_with_blocking_findings_is_refused_and_an_approved_one_is_followed_live
     assert_eq!(live.phases[0].checkpoints, vec![("first-reminder".to_string(), false)]);
 }
 
-/// CER-491: the management report of an approved plan comes from live data: status with its reason, phases with
-/// owners and forecast, what moved since the last report, blockers, risks, decisions, findings; a secret in a
-/// title never reaches it.
+/// CER-491: the management report of an approved plan comes from live data: status by rule with its reason, dates
+/// in plain words, the work by phase, what moved since the last report it was sent, blockers by what they wait on,
+/// decisions; a secret in a title never reaches it. Reading it changes nothing; recording it sets the baseline.
 #[test]
 fn the_management_report_comes_from_live_data_and_says_what_moved() {
     let mut env = Env::new("orch-plan-report");
@@ -1153,24 +1153,35 @@ fn the_management_report_comes_from_live_data_and_says_what_moved() {
     plan.items[1].title = "Reminder email ghp_abcdefghijklmnopqrstuvwxyz0123456789 template".into();
     let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
     env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &d.id));
-    let first = env.as_(&human(), |tx, ctx| ops::report::plan_report(tx, ctx, &parent));
+    let first = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
     for want in [
-        "Status: **",
-        "## Phases",
-        "| First reminder end to end | ana, owner |",
-        "First report.",
+        "**Status: Green.** on plan",
+        "Likely done **",
+        "## First reminder end to end",
+        "| Reminder scheduler | owner | planned |",
+        "This is the first report.",
         "## Decisions waiting on the owner",
     ] {
         assert!(first.markdown.contains(want), "{want}:\n{}", first.markdown);
     }
+    for jargon in ["P50", "P85", "critical path", "waits on 1"] {
+        assert!(!first.markdown.contains(jargon), "{jargon}:\n{}", first.markdown);
+    }
     assert!(!first.markdown.contains("ghp_abcdefghij"), "masked:\n{}", first.markdown);
+    let again = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
+    assert!(again.markdown.contains("This is the first report."), "reading it sets no baseline");
+    env.as_(&human(), |tx, ctx| ops::report::record(tx, ctx, &parent));
     let child = read(&mut env, &human(), |r, _| ops::work::show(r, &parent)).children[0].id.clone();
     env.builder("s1", &child).unwrap();
-    let second = env.as_(&human(), |tx, ctx| ops::report::plan_report(tx, ctx, &parent));
+    let second = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
+    assert!(second.markdown.contains("Reminder scheduler: planned → building"), "{}", second.markdown);
+    assert!(!second.markdown.contains("is not in the plan"), "the plan's own children are in it:\n{}", second.markdown);
+    env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &child, "the vendor's sending domain is not verified yet"));
+    let blocked = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
+    assert_eq!(blocked.status, "Amber", "never Green with an open blocker:\n{}", blocked.markdown);
     assert!(
-        second.markdown.contains("Reminder scheduler: not started → building")
-            || second.markdown.contains("planned → building"),
+        blocked.markdown.contains("Reminder scheduler (owner) waits on the vendor's sending domain is not verified yet"),
         "{}",
-        second.markdown
+        blocked.markdown
     );
 }

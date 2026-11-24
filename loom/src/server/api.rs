@@ -1427,10 +1427,26 @@ pub async fn live_plan(State(s): State<Shared>, Path(id): Path<String>) -> ApiRe
     Ok(Json(serde_json::to_value(live).map_err(|e| Error::internal(e.to_string()))?))
 }
 
-/// CER-491: the plan's management report (Markdown), which also moves its "since the last report" snapshot.
+/// CER-491: the plan's management report as Markdown and as the board's HTML. Reading it changes nothing.
 pub async fn plan_report(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
-    let r = s.db.write(move |tx, ctx| ops::report::plan_report(tx, ctx, &id)).await?;
-    Ok(Json(serde_json::to_value(r).map_err(|e| Error::internal(e.to_string()))?))
+    let r = s.db.read(move |r, ctx| ops::report::plan_report(r, ctx, &id)).await?;
+    report_json(r)
+}
+
+/// CER-491: sends the report: records it (`report.recorded`), so the next one says what moved since.
+pub async fn record_plan_report(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let r = s.db.write(move |tx, ctx| ops::report::record(tx, ctx, &id)).await?;
+    report_json(r)
+}
+
+fn report_json(r: ops::report::PlanReport) -> ApiResult<Json<serde_json::Value>> {
+    let html = super::markdown::render(&r.markdown);
+    let mut v = serde_json::to_value(r).map_err(|e| Error::internal(e.to_string()))?;
+    v["html"] = html.into();
+    Ok(Json(v))
 }
 
 /// CER-493: every open epic's hill position, from facts.
