@@ -1,8 +1,8 @@
 //! `loom clean` (v3, the machine guardian): frees disk from what is safe to remove. Worktrees whose branch merged
 //! and that have no changes and no live owner, build folders of worktrees that are gone, and, while no heavy run
 //! holds the machine, the Go test cache, the pnpm store's unused packages and Docker's old build cache. It prints
-//! what it would remove unless `--apply`; below `clean.auto_below_gb` free disk, `lock run heavy` removes the
-//! orphaned build folders by itself (the rest waits for `--apply`), and the room hears what it freed.
+//! what it would remove unless `--apply`; below `clean.auto_below_gb` free disk, `lock run heavy` removes all of it
+//! by itself before it waits on disk, and the room hears what it freed.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -101,19 +101,26 @@ pub fn plan(r: &dyn Reader, ctx: &ops::Ctx) -> Result<Vec<Item>> {
             }
         }
     }
-    let idle = settings::duration(r, ctx.cfg, "clean.build_idle")?;
+    let idle = settings::duration(r, ctx.cfg, "clean.build_idle")?.min(ORPHAN_QUIET);
+    let going: std::collections::BTreeSet<String> = items
+        .iter()
+        .filter(|i| i.kind == "worktree")
+        .filter_map(|i| Path::new(&i.what).file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
     if builds.is_dir() && builds != worktrees {
         for entry in std::fs::read_dir(&builds).into_iter().flatten().flatten() {
             let dir = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             let is_dir = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
-            let gone = !names.contains(&name) && !worktrees.join(&name).exists();
-            if is_dir && !name.starts_with('.') && gone && idle_for(&dir).is_some_and(|d| d >= idle) {
+            let removed = going.contains(&name);
+            let gone = removed || (!names.contains(&name) && !worktrees.join(&name).exists());
+            if is_dir && !name.starts_with('.') && gone && (removed || idle_for(&dir).is_some_and(|d| d >= idle)) {
+                let why = if removed { "its worktree goes too" } else { "its worktree is gone" };
                 items.push(Item {
                     kind: "build",
                     what: dir.display().to_string(),
                     bytes: size(&dir),
-                    why: format!("its worktree {name} is gone"),
+                    why: format!("{why} ({name})"),
                     error: None,
                 });
             }
@@ -183,13 +190,9 @@ pub fn clean(app: &mut App, apply: bool) -> Result<Report> {
     Ok(Report { applied: false, items, freed_bytes })
 }
 
-/// The automatic clean removes only orphaned build folders: worktrees and caches wait for `loom clean --apply`.
-fn clean_builds(app: &mut App) -> Result<Report> {
-    let mut items: Vec<Item> = app.read(plan)?.into_iter().filter(|i| i.kind == "build").collect();
-    items.iter_mut().for_each(remove);
-    let freed_bytes = items.iter().filter(|i| i.error.is_none()).map(|i| i.bytes).sum();
-    Ok(Report { applied: true, items, freed_bytes })
-}
+/// A build folder whose worktree is gone is removed once it has been quiet this long (CER-323: a 2.5 GB orphan sat
+/// for days under the old 3-day rule), so a build started a moment ago is never pulled from under it.
+const ORPHAN_QUIET: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 pub fn gb(b: u64) -> String {
     format!("{:.1} GB", b as f64 / 1e9)
@@ -242,18 +245,24 @@ pub fn tell_room(app: &mut App, r: &Report) {
     }
 }
 
-/// Before a heavy run: below `clean.auto_below_gb` free, clean what is safe and say so.
-pub fn auto(app: &mut App, disk_free: Option<u64>) {
+/// Before a heavy run (CER-484): below `clean.auto_below_gb` free, everything `loom clean` calls safe goes (merged
+/// worktrees, orphaned build folders, idle caches while no heavy run holds the machine) before the run is made to
+/// wait on disk, and the room hears it. True when something was removed, so the caller measures again.
+pub fn auto(app: &mut App, disk_free: Option<u64>) -> bool {
     let below = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.auto_below_gb")).unwrap_or(0);
     if disk_free.is_none_or(|b| b >= below * 1_000_000_000) {
-        return;
+        return false;
     }
-    match clean_builds(app) {
-        Ok(r) if r.freed_bytes > 0 => {
+    match clean(app, true) {
+        Ok(r) if r.items.iter().any(|i| i.error.is_none()) => {
             eprintln!("loom: free disk was low; {}", text(&r).lines().last().unwrap_or_default());
             tell_room(app, &r);
+            true
         }
-        Ok(_) => {}
-        Err(e) => eprintln!("loom: the automatic clean failed: {e}"),
+        Ok(_) => false,
+        Err(e) => {
+            eprintln!("loom: the automatic clean failed: {e}");
+            false
+        }
     }
 }

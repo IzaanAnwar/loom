@@ -76,6 +76,13 @@ pub fn health(cfg: &crate::config::Config) -> (Facts, Verdict) {
     (facts, v)
 }
 
+/// `health` for a heavy run that would join `others` already running (`health::admit`).
+pub fn admit(cfg: &crate::config::Config, others: u32) -> (Facts, Verdict) {
+    let facts = crate::host::facts(&work_dir(cfg));
+    let v = crate::domain::health::admit(&facts, &cfg.guard, others);
+    (facts, v)
+}
+
 pub fn guard_wait(g: &GuardConfig) -> std::time::Duration {
     crate::clock::parse_duration(&g.wait).unwrap_or(std::time::Duration::from_secs(1200))
 }

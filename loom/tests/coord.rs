@@ -1008,3 +1008,97 @@ fn a_branch_that_contains_the_other_is_no_overlap() {
     env.as_(&human(), |tx, _| tx.upsert_pr(&b));
     assert_eq!(read(&mut env, ops::overlap::find).len(), 1, "without containment it is an overlap");
 }
+
+fn write_facts(path: &std::path::Path, free: f64, swap_gb: f64, disk_gb: u64) {
+    let f = json!({"free_memory_pct": free, "swap_used_bytes": (swap_gb * (1u64 << 30) as f64) as u64,
+                   "disk_free_bytes": disk_gb << 30, "load_1m": 2.0, "cpus": 8});
+    std::fs::write(path, f.to_string()).unwrap();
+}
+
+fn until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
+    let t = std::time::Instant::now();
+    while !done() {
+        assert!(t.elapsed().as_secs() < secs, "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// CER-484: with a heavy slot free, a second run still waits while measured swap is past the limit (a lone run with
+/// that swap and memory free may start), says why, and starts once the machine recovers.
+#[test]
+fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_recovers() {
+    let b = Bin::new("coord-admit", 3);
+    let facts = b.dir.join("facts.json");
+    write_facts(&facts, 40.0, 6.5, 50);
+    let f = facts.display().to_string();
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let mut first = b.cmd(&["lock", "run", "heavy", "--", "sleep", "6"], &[("LOOM_HOST_FACTS", &f)]).spawn().unwrap();
+    until("the first lease", 5, || held(&b) == 1);
+    let out = b.cmd(&["health"], &[("LOOM_HOST_FACTS", &f)]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("the next heavy run waits: swap used 6.5 GB (limit 6 GB)"),
+        "health says it in words: {text}"
+    );
+    let second = b
+        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    write_facts(&facts, 40.0, 2.0, 50);
+    let out = second.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(err.contains("another heavy run is going"), "{err}");
+    assert!(err.contains("the machine has room again; starting"), "{err}");
+    assert!(first.wait().unwrap().success());
+}
+
+/// CER-484 and CER-323: low disk cleans what is safe first (an orphaned build folder here) and blocks only if that
+/// isn't enough.
+#[test]
+fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
+    let b = Bin::new("coord-disk", 3);
+    let orphan = b.dir.join("builds/gone-worktree");
+    std::fs::create_dir_all(orphan.join("debug")).unwrap();
+    std::fs::write(orphan.join("debug/big"), vec![0u8; 4096]).unwrap();
+    let _ = std::process::Command::new("touch").args(["-t", "202001010000"]).arg(&orphan).status();
+    let facts = b.dir.join("facts.json");
+    write_facts(&facts, 60.0, 1.0, 5);
+    let f = facts.display().to_string();
+    let out =
+        b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &f)]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("free disk was low; Freed"), "cleaned first: {err}");
+    assert!(!orphan.exists(), "the orphaned build folder went");
+    assert_eq!(out.status.code(), Some(3), "still too little disk: it blocks: {err}");
+    assert!(err.contains("free disk 5 GB (needs 10 GB)"), "{err}");
+
+    std::fs::create_dir_all(&orphan).unwrap();
+    let _ = std::process::Command::new("touch").args(["-t", "202001010000"]).arg(&orphan).status();
+    let run = b
+        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until("the clean", 10, || !orphan.exists());
+    write_facts(&facts, 60.0, 1.0, 40);
+    let out = run.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "enough after the clean: it runs: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// CER-484: dev servers are a lock domain with its own limit (M-540523).
+#[test]
+fn dev_servers_take_a_devserver_slot() {
+    let b = Bin::new("coord-devserver", 3);
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let mut one = b.cmd(&["lock", "run", "devserver", "--", "sleep", "4"], &[]).spawn().unwrap();
+    let mut two = b.cmd(&["lock", "run", "devserver", "--", "sleep", "4"], &[]).spawn().unwrap();
+    until("two dev servers", 5, || held(&b) == 2);
+    let out = b.cmd(&["lock", "run", "devserver", "--wait", "1s", "--", "true"], &[]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "a third waits: {err}");
+    assert!(err.contains("waiting for devserver"), "{err}");
+    assert!(one.wait().unwrap().success() && two.wait().unwrap().success());
+}

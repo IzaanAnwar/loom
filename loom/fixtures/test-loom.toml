@@ -134,6 +134,13 @@ commands = [
   "playwright test", "pnpm exec playwright", "pnpm playwright", "pnpm build", "make e2e", "make test",
 ]
 
+# CER-484: dev servers share the laptop too; `loom lock run devserver -- pnpm dev` holds one of `holders` slots for
+# as long as the server runs, and these commands are refused outside it.
+[domain.devserver]
+mode = "exclusive"
+holders = 2
+commands = ["pnpm dev", "pnpm run dev", "npm run dev", "yarn dev", "next dev"]
+
 [domain.qa]
 mode = "exclusive"
 
