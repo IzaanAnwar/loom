@@ -2,6 +2,8 @@
 PREFIX ?= $(HOME)/.local
 WEB := ../web
 CARGO ?= cargo
+# `loom lock run heavy` points CARGO_TARGET_DIR at a shared build root; install from where cargo really built.
+TARGET_DIR ?= $(or $(CARGO_TARGET_DIR),target)
 
 .PHONY: build web install test neutral clean
 
@@ -15,11 +17,11 @@ web:
 # CER-285: a new loom without your config would start an empty database at the default path while yours sits
 # elsewhere. Import the config first (`loom config import FILE`), or FORCE=1.
 install: build
-	@p="$$(target/release/loom --json config path 2>/dev/null)"; \
+	@p="$$($(TARGET_DIR)/release/loom --json config path 2>/dev/null)"; \
 	if [ -z "$(FORCE)" ] && echo "$$p" | grep -q '"exists":false' && echo "$$p" | grep -q '"db_exists":false' && ! echo "$$p" | grep -q '"other_dbs":\[\]'; then \
-	  echo "make install: no loom config yet, but another loom database exists ($$p). Run \`target/release/loom config import <your config>\` first, or FORCE=1." >&2; exit 1; fi
+	  echo "make install: no loom config yet, but another loom database exists ($$p). Run \`$(TARGET_DIR)/release/loom config import <your config>\` first, or FORCE=1." >&2; exit 1; fi
 	install -d $(PREFIX)/bin
-	install -m 0755 target/release/loom $(PREFIX)/bin/loom
+	install -m 0755 $(TARGET_DIR)/release/loom $(PREFIX)/bin/loom
 	@# Records the install: loom's own merged PRs it contains are in prod (repos without QA finish here).
 	@# CER-483: a failure is said, never swallowed: an unrecorded install left loom's own items short of Done.
 	-@$(PREFIX)/bin/loom release installed --rev HEAD --dir .. || echo "make install: the install was not recorded, so its items stay short of Done (see above)" >&2
