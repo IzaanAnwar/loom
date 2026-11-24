@@ -197,19 +197,18 @@ pub fn next(app: &mut App, args: NextArgs) -> Result<Out> {
         return Out::new(&c, text);
     }
     let here = std::env::current_dir().ok().and_then(|d| app.cfg.gh.repo_for_path(&d.display().to_string()));
-    let (n, scope, hidden) = app.write(Source::Cli, |tx, ctx| {
+    let (s, scope) = app.write(Source::Cli, |tx, ctx| {
         run::sweep(tx, ctx)?;
         let scope =
             if args.all { ops::next::Scope::default() } else { ops::next::Scope::of_caller(ctx, here.clone()) };
-        let (n, hidden) = ops::next::scoped(&*tx, ctx, args.n, &scope)?;
-        Ok((n, scope, hidden))
+        Ok((ops::next::scoped(&*tx, ctx, args.n, &scope)?, scope))
     })?;
+    let (n, hidden) = (&s.next, s.hidden);
     let mut t: Vec<String> = n
         .items
         .iter()
-        .enumerate()
-        .map(|(i, it)| {
-            let now = if (i as u32) < n.free_slots { "now " } else { "wait" };
+        .map(|it| {
+            let now = if s.now.contains(&it.work_id) { "now " } else { "wait" };
             format!("{now} {:<8} {:<7} {:<6} {}", it.work_id, it.reason, it.priority.as_str(), it.title)
         })
         .collect();
@@ -229,9 +228,12 @@ pub fn next(app: &mut App, args: NextArgs) -> Result<Out> {
             (None, Some(r)) => format!("items in {r}"),
             (None, None) => String::new(),
         };
-        t.push(format!("Showing {whose}; {hidden} more in the whole queue (`loom next --all`)."));
+        if hidden > 0 {
+            t.push(format!("Showing {whose}; {hidden} more in the whole queue (`loom next --all`)."));
+        }
+        t.push("`loom next --claim` takes the first item marked now in the whole queue.".into());
     }
-    Out::new(&n, t.join("\n"))
+    Out::new(n, t.join("\n"))
 }
 
 /// One run `resume --all` looked at: resumed (its new run), would resume, or skipped and why.

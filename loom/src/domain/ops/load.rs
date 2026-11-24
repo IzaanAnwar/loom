@@ -1,5 +1,6 @@
-//! Who carries what (CER-503): per person and per live session, the open items on now, the urgent or blocked ones,
-//! the PRs waiting on a review, and what reached prod this week; anyone over `load.max_items` is flagged. A lead saw
+//! Who carries what (CER-503): per person and per live session, the open items on now each is working on, the urgent
+//! or blocked ones, the reviews waiting, and what reached prod this week; anyone over `load.max_items` is flagged.
+//! Load is what someone does, never what they are accountable for. A lead saw
 //! Hoshi holding ten items only by counting `room who` by hand, and every Jira card named one person. Read from
 //! claims, accountability, PRs and stage changes; nothing is stored.
 
@@ -24,18 +25,26 @@ pub enum Holder {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Load {
+    /// The person's id or the session's id: what the board filters by.
+    pub id: String,
     pub name: String,
     pub holder: Holder,
-    /// Open items on now: accountable to the person, or claimed by the session.
+    /// Open items on now it works on: a session's claims and live runs, a teammate's open PRs.
     pub open: Vec<String>,
     /// Of those, the urgent or blocked ones.
     pub critical: Vec<String>,
-    /// Open PRs on those items not yet approved.
+    /// Open PRs on those items not yet approved; for the owner, the reviews and decisions waiting on them.
     pub reviews: u32,
     /// Items it worked on that first reached prod this week (Monday 00:00 UTC on).
     pub shipped_week: Vec<String>,
     /// Holds more open items than `load.max_items`.
     pub over: bool,
+    /// Open items on now it is accountable for: shown apart, never counted as load.
+    #[serde(default)]
+    pub accountable: u32,
+    /// A teammate's open Jira tickets, by key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tickets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -70,38 +79,24 @@ pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
     let works: BTreeMap<String, Work> =
         r.works(&WorkQuery::default())?.into_iter().map(|w| (w.id.clone(), w)).collect();
     let shipped = shipped_this_week(r, ctx)?;
+    let open_prs = r.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })?;
     let mut reviews_of: BTreeMap<String, u32> = BTreeMap::new();
-    for p in r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() })? {
-        if p.review == PrReview::Approved {
-            continue;
-        }
+    for p in open_prs.iter().filter(|p| p.state == PrState::Open && p.review != PrReview::Approved) {
         for w in p.work_id.iter().chain(&p.also_work) {
             *reviews_of.entry(w.clone()).or_default() += 1;
         }
     }
-    let load = |name: String, holder: Holder, ids: Vec<String>, done: Vec<String>| {
-        let open: Vec<String> = ids.into_iter().filter(|id| works.get(id).is_some_and(is_open)).collect();
+    let load = |id: String, name: String, holder: Holder, ids: Vec<String>, done: Vec<String>| {
+        let mut open: Vec<String> = ids.into_iter().filter(|id| works.get(id).is_some_and(is_open)).collect();
+        open.sort();
+        open.dedup();
         let critical = open.iter().filter(|id| works.get(*id).is_some_and(is_critical)).cloned().collect();
         let reviews = open.iter().map(|id| reviews_of.get(id).copied().unwrap_or(0)).sum();
         let over = open.len() as u32 > max;
-        Load { name, holder, open, critical, reviews, shipped_week: done, over }
+        Load { id, name, holder, open, critical, reviews, shipped_week: done, over, accountable: 0, tickets: Vec::new() }
     };
 
-    let mut people = Vec::new();
-    for p in super::people::people(ctx.cfg) {
-        let ids: Vec<String> = works
-            .values()
-            .filter(|w| w.accountable_id.as_deref() == Some(p.id.as_str()))
-            .map(|w| w.id.clone())
-            .collect();
-        let done: Vec<String> = ids.iter().filter(|id| shipped.contains(*id)).cloned().collect();
-        let l = load(p.name, Holder::Person, ids, done);
-        if !l.open.is_empty() || !l.shipped_week.is_empty() {
-            people.push(l);
-        }
-    }
-
-    // Who worked on each item shipped this week: the sessions whose runs were on it.
+    // Who worked on each item shipped this week: the sessions whose runs were on it, live or ended since.
     let mut shipped_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for id in &shipped {
         let mut seen = BTreeSet::new();
@@ -113,17 +108,60 @@ pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
             }
         }
     }
+
+    // A session carries what it claims and what its live runs are on.
     let mut sessions = Vec::new();
     for s in r.live_sessions()? {
-        let ids: Vec<String> =
+        let mut ids: Vec<String> =
             r.claims(Some(&s.id))?.into_iter().filter(|c| c.kind == ClaimKind::Work).map(|c| c.target).collect();
+        let runs = r.runs(&RunQuery { session_id: Some(s.id.clone()), states: super::live_states(), ..Default::default() })?;
+        ids.extend(runs.into_iter().filter_map(|run| run.work_id));
         let done = shipped_by.remove(&s.id).unwrap_or_default();
-        let l = load(super::msg::session_label(&s), Holder::Session, ids, done);
+        let l = load(s.id.clone(), super::msg::session_label(&s), Holder::Session, ids, done);
         if !l.open.is_empty() || !l.shipped_week.is_empty() {
             sessions.push(l);
         }
     }
-    let busiest = |a: &Load, b: &Load| b.open.len().cmp(&a.open.len()).then(a.name.cmp(&b.name));
+    for (id, done) in shipped_by {
+        if let Some(s) = r.session(&id)? {
+            sessions.push(load(s.id.clone(), super::msg::session_label(&s), Holder::Session, Vec::new(), done));
+        }
+    }
+
+    // A person carries what they do (CER-503 review: the owner is accountable for everything by design, so
+    // accountability is no load): a teammate the items of their open PRs and their open Jira tickets; the owner,
+    // whose agents write as them, the reviews and decisions that wait on them.
+    let external = crate::jira::external(r)?;
+    let needs = super::home::needs_me(r, ctx)?;
+    let mut people = Vec::new();
+    for p in super::people::people(ctx.cfg) {
+        let mut l = if p.is_self {
+            let mut l = load(p.id.clone(), p.name.clone(), Holder::Person, Vec::new(), Vec::new());
+            l.reviews = (needs.reviews.len() + needs.decisions.len()) as u32;
+            l
+        } else {
+            let ids: Vec<String> = open_prs
+                .iter()
+                .filter(|pr| pr.author_id.as_deref() == Some(p.id.as_str()))
+                .flat_map(|pr| pr.work_id.iter().chain(&pr.also_work).cloned())
+                .collect();
+            let done: Vec<String> = shipped
+                .iter()
+                .filter(|id| works.get(*id).is_some_and(|w| w.accountable_id.as_deref() == Some(p.id.as_str())))
+                .cloned()
+                .collect();
+            let mut l = load(p.id.clone(), p.name.clone(), Holder::Person, ids, done);
+            l.tickets = external.iter().filter(|e| e.open() && e.person.as_deref() == Some(p.id.as_str())).map(|e| e.key.clone()).collect();
+            l.over = (l.open.len() + l.tickets.len()) as u32 > max;
+            l
+        };
+        l.accountable = works.values().filter(|w| w.accountable_id.as_deref() == Some(p.id.as_str()) && is_open(w)).count() as u32;
+        if !l.open.is_empty() || !l.tickets.is_empty() || l.reviews > 0 || !l.shipped_week.is_empty() {
+            people.push(l);
+        }
+    }
+    let busiest =
+        |a: &Load, b: &Load| b.over.cmp(&a.over).then(b.open.len().cmp(&a.open.len())).then(a.name.cmp(&b.name));
     people.sort_by(busiest);
     sessions.sort_by(busiest);
     Ok(Team { people, sessions, max_items: max })
@@ -154,7 +192,7 @@ impl Team {
     pub fn sentence(&self) -> String {
         let all: Vec<&Load> = self.sessions.iter().chain(&self.people).collect();
         if all.iter().all(|l| l.open.is_empty()) {
-            return "Nobody holds an open item on now.".into();
+            return "Nobody is working on an open item on now.".into();
         }
         let over: Vec<String> = all
             .iter()
@@ -165,7 +203,7 @@ impl Team {
                 } else {
                     format!(", {} urgent or blocked", l.critical.len())
                 };
-                format!("{} holds {} open items{urgent}", l.name, l.open.len())
+                format!("{} works on {} open items{urgent}", l.name, l.open.len())
             })
             .collect();
         let rest: Vec<String> = all
@@ -176,7 +214,7 @@ impl Team {
             .collect();
         let rest = if rest.is_empty() { String::new() } else { format!("; others: {}", rest.join(", ")) };
         if over.is_empty() {
-            format!("Nobody holds more than {} open items{rest}.", self.max_items)
+            format!("Nobody works on more than {} open items{rest}.", self.max_items)
         } else {
             format!("Over {} open items: {}{rest}.", self.max_items, over.join("; "))
         }

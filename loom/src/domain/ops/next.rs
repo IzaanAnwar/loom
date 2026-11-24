@@ -162,9 +162,13 @@ impl Scope {
     }
 }
 
-/// `next` for one caller: the queue in the scheduler's order, only the items in `scope`, and how many it left out.
-pub fn scoped(r: &dyn Reader, ctx: &Ctx, n: usize, scope: &Scope) -> Result<(Next, usize)> {
+/// `next` for one caller: the queue in the scheduler's order, only the items in `scope`, how many it left out, and
+/// which of the shown items can start now. Startable is the whole queue's verdict (its first `free_slots`), the same
+/// items `next --claim` takes, so a scoped list never marks "now" what a claim would skip (CER-503 review N1).
+pub fn scoped(r: &dyn Reader, ctx: &Ctx, n: usize, scope: &Scope) -> Result<Scoped> {
     let mut all = next(r, ctx, usize::MAX)?;
+    let startable: BTreeSet<String> =
+        all.items.iter().take(all.free_slots as usize).map(|it| it.work_id.clone()).collect();
     let before = all.items.len();
     let mut kept = Vec::new();
     for it in all.items {
@@ -174,8 +178,16 @@ pub fn scoped(r: &dyn Reader, ctx: &Ctx, n: usize, scope: &Scope) -> Result<(Nex
     }
     let hidden = before - kept.len();
     kept.truncate(n);
+    let now = kept.iter().filter(|it| startable.contains(&it.work_id)).map(|it| it.work_id.clone()).collect();
     all.items = kept;
-    Ok((all, hidden))
+    Ok(Scoped { next: all, hidden, now })
+}
+
+pub struct Scoped {
+    pub next: Next,
+    pub hidden: usize,
+    /// The shown items that can start now.
+    pub now: BTreeSet<String>,
 }
 
 /// How far back the burn rate of the weekly window is measured.

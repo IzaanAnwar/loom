@@ -407,8 +407,9 @@ pub fn answered_in_terminal(tx: &mut dyn Tx, ctx: &Ctx, tool_use_id: &str, respo
         if d.state != DecisionState::Open || d.gate_for.is_some() || done.contains(&d.id) {
             continue;
         }
-        // The owner asked back ("what is cer 469?"): the asker reads it in the pop-up's result; the decision stays open.
+        // The owner asked back ("what is cer 469?"): the decision stays open and the asker is told, never dropped.
         if super::decide::is_question_back(&d.options, &answer) {
+            super::decide::tell_question_back(tx, ctx, &d, &answer)?;
             continue;
         }
         let owner = Ctx { actor: super::self_actor(ctx.cfg), on_behalf_of: None, grant: None, ..ctx.clone() };

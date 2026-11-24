@@ -1155,10 +1155,10 @@ fn the_management_report_comes_from_live_data_and_says_what_moved() {
     env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &d.id));
     let first = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
     for want in [
-        "**Status: Green.** on plan",
-        "Likely done **",
+        "**Status: Green.** not started",
+        "Ready to ship likely **",
         "## First reminder end to end",
-        "| Reminder scheduler | owner | planned |",
+        "| Reminder scheduler | owner | Not started |",
         "This is the first report.",
         "## Decisions waiting on the owner",
     ] {
@@ -1207,15 +1207,19 @@ fn next_offers_the_callers_repo_and_a_teammates_own_items() {
             ops::next::scoped(r, ctx, 10, &ops::next::Scope::of_caller(ctx, repo.map(str::to_string)))
         })
     };
-    let (n, hidden) = scoped(&mut env, &human(), Some("acme-domains"));
+    let s = scoped(&mut env, &human(), Some("acme-domains"));
+    let (n, hidden) = (s.next, s.hidden);
     let got: Vec<&str> = n.items.iter().map(|i| i.work_id.as_str()).collect();
     assert_eq!((got.len(), hidden), (2, 1), "the owner in the domains repo: its two items");
     assert!(got.contains(&mine.as_str()) && got.contains(&theirs.as_str()) && !got.contains(&app.as_str()));
     let ana = loom::cli::app::Caller { actor_id: Some("ana".into()), ..Default::default() };
-    let (n, _) = scoped(&mut env, &ana, Some("acme-domains"));
+    let n = scoped(&mut env, &ana, Some("acme-domains")).next;
     assert_eq!(n.items.iter().map(|i| i.work_id.clone()).collect::<Vec<_>>(), vec![mine.clone()], "a teammate's own");
-    let (all, hidden) = read(&mut env, &human(), |r, ctx| ops::next::scoped(r, ctx, 10, &Default::default()));
-    assert_eq!((all.items.len(), hidden), (3, 0));
+    let all = read(&mut env, &human(), |r, ctx| ops::next::scoped(r, ctx, 10, &Default::default()));
+    assert_eq!((all.next.items.len(), all.hidden), (3, 0));
+    let first: Vec<&String> = all.next.items.iter().take(all.next.free_slots as usize).map(|i| &i.work_id).collect();
+    let scoped_now = scoped(&mut env, &human(), Some("acme-domains")).now;
+    assert!(scoped_now.iter().all(|id| first.contains(&id)), "now in a scoped list is what --claim would take");
 }
 
 /// CER-503: nobody could say who was overloaded (Hoshi held ten items, found by counting `room who`), and "waits on
@@ -1242,11 +1246,13 @@ fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
     let team = read(&mut env, &human(), |r, ctx| ops::load::team(r, ctx));
     let hoshi = team.sessions.iter().find(|l| l.name == "Hoshi").expect("its load");
     assert_eq!((hoshi.open.len(), hoshi.over), (7, true), "{hoshi:?}");
-    let owner = team.people.iter().find(|l| l.name == "Owner").expect("the owner's");
-    assert_eq!(owner.open.len(), 8, "accountable for every item");
+    let owner = team.people.iter().find(|l| l.name == "Owner");
+    assert!(owner.is_none_or(|o| !o.over && o.open.is_empty()), "accountable for every item is no load: {owner:?}");
     let today = read(&mut env, &human(), |r, ctx| ops::today::today(r, ctx));
     let say = |q: ops::today::Question| today.answers.iter().find(|a| a.question == q).unwrap().text.clone();
-    assert!(say(ops::today::Question::Load).contains("Hoshi holds 7 open items"), "{}", say(ops::today::Question::Load));
+    assert!(say(ops::today::Question::Load).contains("Hoshi works on 7 open items"), "{}", say(ops::today::Question::Load));
+    assert!(!say(ops::today::Question::Load).contains("Owner"), "{}", say(ops::today::Question::Load));
     let blocked = say(ops::today::Question::Blocked);
-    assert!(blocked.contains(&format!("{waiting} waits on {}", held[0])) && blocked.contains("held by Hoshi"), "{blocked}");
+    let names = format!("\"Waits on Hoshi's\" ({waiting}) waits on \"Item 0\" ({})", held[0]);
+    assert!(blocked.contains(&names) && blocked.contains("held by Hoshi"), "{blocked}");
 }

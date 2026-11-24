@@ -342,11 +342,46 @@ pub fn polarity(answer: &str) -> Option<bool> {
     }
 }
 
-/// The owner asked a question back instead of answering ("what is cer 469?"): it ends in a question mark, says no
-/// yes or no and names none of the options. Never recorded as the answer (CER-503: D-622's answer was a question).
+/// The owner asked a question back instead of answering ("what is cer 469?"): the whole answer is one sentence that
+/// starts with a question word and ends in a question mark, says no yes or no and names none of the options. An
+/// answer that states a choice and then asks something ("Sectigo, it is cheaper. Any objection?") is an answer.
+/// Never recorded as the answer (CER-503: D-622's answer was a question).
 pub fn is_question_back(options: &[String], answer: &str) -> bool {
+    const ASKING: [&str; 24] = [
+        "what", "which", "why", "how", "who", "whom", "whose", "when", "where", "is", "are", "was", "were", "can",
+        "could", "should", "would", "will", "do", "does", "did", "have", "has", "shall",
+    ];
     let a = answer.trim();
-    a.ends_with('?') && polarity(a).is_none() && pick(options, a).is_none()
+    let Some(body) = a.strip_suffix('?') else { return false };
+    let one_sentence = !body.contains(['.', '!', '?', ';', '\n']);
+    let first = body.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    one_sentence && ASKING.contains(&first.as_str()) && polarity(a).is_none() && pick(options, a).is_none()
+}
+
+/// Tells the session that asked `d` that the owner asked back instead of answering, so it clarifies and asks again;
+/// the decision stays open.
+pub(super) fn tell_question_back(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, asked: &str) -> Result<()> {
+    let Some(to) = d.asked_by_session.clone().or_else(|| ctx.session_id.clone()) else { return Ok(()) };
+    if tx.session(&to)?.is_none() {
+        return Ok(());
+    }
+    let text = format!(
+        "The owner asked back on {} instead of answering: \"{}\". It stays open: answer that, then improve the \
+         question (`loom decide reword {}`) or ask again.",
+        d.id,
+        asked.trim(),
+        d.id
+    );
+    let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
+    let post = super::msg::Post {
+        kind: super::msg::Kind::Fyi,
+        to: Some(to),
+        text,
+        work: d.work_id.clone(),
+        ..Default::default()
+    };
+    super::msg::post(tx, &loom, &post)?;
+    Ok(())
 }
 
 fn normalized(text: &str) -> String {
@@ -399,12 +434,14 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     if answer.trim().is_empty() {
         return Err(Error::usage("an empty answer"));
     }
-    if is_question_back(&d.options, answer) {
-        return Err(Error::refused(format!(
-            "\"{}\" is a question, not an answer: {id} stays open. Answer the question where it was asked, then ask \
-             again (`loom decide reword {id}` if the question needs more context)",
+    if d.state == DecisionState::Open && is_question_back(&d.options, answer) {
+        if ctx.session_id != d.asked_by_session {
+            tell_question_back(tx, ctx, &d, answer)?;
+        }
+        return Ok(Err(Error::refused(format!(
+            "\"{}\" is a question, not an answer: {id} stays open and its asker is told, so it can clarify",
             answer.trim()
-        )));
+        ))));
     }
     if d.state != DecisionState::Open {
         let standing = d.answer.clone().unwrap_or_default();
@@ -501,6 +538,12 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
     let t = need_decision(&*tx, twin)?;
     let ctx = &guard_gate(ctx, &d, "answer")?;
     guard_relay(&*tx, ctx, &d, how)?;
+    // The same gate bar as a direct answer; the twin's own answer is the owner's word, so it is the reason shown.
+    let copied = How {
+        relayed: true,
+        context: how.context.clone().or_else(|| Some(format!("the owner's answer to {twin}"))),
+    };
+    guard_agent_gate(&*tx, ctx, &d, &copied)?;
     let (Some(answer), Some(source)) = (t.answer.clone(), t.answer_from.clone()) else {
         return Err(Error::refused(format!("{twin} has no answer to copy")));
     };
@@ -883,9 +926,12 @@ mod tests {
     fn a_question_back_is_not_an_answer() {
         let opts = vec!["Ship now (Recommended)".to_string(), "Wait".to_string()];
         assert!(is_question_back(&opts, "what is cer 469?"));
+        assert!(is_question_back(&[], "Which tag does it go out with?"));
         assert!(!is_question_back(&opts, "ok, ship it?"), "a yes with a question mark is still a yes");
         assert!(!is_question_back(&opts, "Ship now?"), "it names an option");
         assert!(!is_question_back(&opts, "hold until Monday"));
+        assert!(!is_question_back(&[], "Sectigo, it is cheaper. Any objection?"), "a choice, then a question");
+        assert!(!is_question_back(&opts, "Let us hold for Monday, fine?"));
     }
 
     #[test]
