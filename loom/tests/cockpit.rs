@@ -94,6 +94,24 @@ fn a_terminal_answer_only_answers_what_that_call_asked() {
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Dropped);
 }
 
+/// CER-503: D-622's recorded answer was the owner's question back ("what is cer 469?"). A question back leaves the
+/// decision open, from the pop-up or from `decide answer`.
+#[test]
+fn a_question_back_is_never_recorded_as_the_answer() {
+    let mut env = Env::new("cockpit-question-back");
+    env.start_session("s1");
+    let q = question("Tag prod now with CER-426 and CER-469?", &["Tag now", "Wait"]);
+    let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!() };
+    let response = json!({"answers": {q.question.clone(): "what is cer 469?"}});
+    let done = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response));
+    assert!(done.is_empty(), "{done:?}");
+    assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Open);
+    let typed = env.try_as(&human(), Source::Cli, |tx, ctx| ops::decide::answer(tx, ctx, &decision, "which tag?"));
+    assert_eq!(typed.unwrap_err().code, loom::error::ErrorCode::Refused);
+    let real = env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Tag now"));
+    assert_eq!(real.answer.as_deref(), Some("Tag now"));
+}
+
 #[test]
 fn a_rule_answers_the_questions_it_covers_and_says_so() {
     let mut env = Env::new("cockpit-rule");

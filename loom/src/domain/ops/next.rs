@@ -117,6 +117,67 @@ pub fn next(r: &dyn Reader, ctx: &Ctx, n: usize) -> Result<Next> {
     Ok(Next { items, free_slots: free, held_by, usage_hold })
 }
 
+/// Whose items `loom next` shows (CER-503: a domains developer was offered staff login, dunning and trademark
+/// items). `repo`: only items in that repo, the one the caller runs in. `person`: only items accountable to them or
+/// claimed by `session`. Empty is the whole queue, as the scheduler and Home read it.
+#[derive(Clone, Debug, Default)]
+pub struct Scope {
+    pub repo: Option<String>,
+    pub person: Option<String>,
+    pub session: Option<String>,
+}
+
+impl Scope {
+    /// The caller's scope: the repo it runs in, and a teammate's own items (the owner's agents act for the owner,
+    /// so the owner and agents see every item).
+    pub fn of_caller(ctx: &Ctx, repo: Option<String>) -> Scope {
+        let teammate = ctx.is_human() && ctx.actor.id != ctx.cfg.me.id;
+        Scope {
+            repo,
+            person: teammate.then(|| ctx.actor.id.clone()),
+            session: ctx.session_id.clone(),
+        }
+    }
+
+    pub fn is_all(&self) -> bool {
+        self.repo.is_none() && self.person.is_none()
+    }
+
+    fn fits(&self, r: &dyn Reader, ctx: &Ctx, it: &NextItem) -> Result<bool> {
+        let Some(w) = r.work(&it.work_id)? else { return Ok(false) };
+        let key = |name: &str| ctx.cfg.gh.resolve(name).map(|(k, _)| k).unwrap_or_else(|| name.to_string());
+        if let Some(repo) = &self.repo
+            && w.repo.as_deref().map(key) != Some(key(repo))
+        {
+            return Ok(false);
+        }
+        if let Some(person) = &self.person {
+            let claimed = match &self.session {
+                Some(s) => claim::owner(r, ctx.now, ClaimKind::Work, &w.id)?.is_some_and(|o| o.claim.session_id == *s),
+                None => false,
+            };
+            return Ok(w.accountable_id.as_deref() == Some(person.as_str()) || claimed);
+        }
+        Ok(true)
+    }
+}
+
+/// `next` for one caller: the queue in the scheduler's order, only the items in `scope`, and how many it left out.
+pub fn scoped(r: &dyn Reader, ctx: &Ctx, n: usize, scope: &Scope) -> Result<(Next, usize)> {
+    let mut all = next(r, ctx, usize::MAX)?;
+    let before = all.items.len();
+    let mut kept = Vec::new();
+    for it in all.items {
+        if scope.fits(r, ctx, &it)? {
+            kept.push(it);
+        }
+    }
+    let hidden = before - kept.len();
+    kept.truncate(n);
+    all.items = kept;
+    Ok((all, hidden))
+}
+
 /// How far back the burn rate of the weekly window is measured.
 const BURN_WINDOW: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
 

@@ -342,6 +342,13 @@ pub fn polarity(answer: &str) -> Option<bool> {
     }
 }
 
+/// The owner asked a question back instead of answering ("what is cer 469?"): it ends in a question mark, says no
+/// yes or no and names none of the options. Never recorded as the answer (CER-503: D-622's answer was a question).
+pub fn is_question_back(options: &[String], answer: &str) -> bool {
+    let a = answer.trim();
+    a.ends_with('?') && polarity(a).is_none() && pick(options, a).is_none()
+}
+
 fn normalized(text: &str) -> String {
     text.to_lowercase()
         .chars()
@@ -391,6 +398,13 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     let d = need_decision(tx, id)?;
     if answer.trim().is_empty() {
         return Err(Error::usage("an empty answer"));
+    }
+    if is_question_back(&d.options, answer) {
+        return Err(Error::refused(format!(
+            "\"{}\" is a question, not an answer: {id} stays open. Answer the question where it was asked, then ask \
+             again (`loom decide reword {id}` if the question needs more context)",
+            answer.trim()
+        )));
     }
     if d.state != DecisionState::Open {
         let standing = d.answer.clone().unwrap_or_default();
@@ -865,6 +879,15 @@ mod tests {
     use super::*;
 
     /// D-110, 2026-11-07: two sessions relayed the owner's one answer in their own words; the board showed a conflict.
+    #[test]
+    fn a_question_back_is_not_an_answer() {
+        let opts = vec!["Ship now (Recommended)".to_string(), "Wait".to_string()];
+        assert!(is_question_back(&opts, "what is cer 469?"));
+        assert!(!is_question_back(&opts, "ok, ship it?"), "a yes with a question mark is still a yes");
+        assert!(!is_question_back(&opts, "Ship now?"), "it names an option");
+        assert!(!is_question_back(&opts, "hold until Monday"));
+    }
+
     #[test]
     fn answers_that_pick_the_same_option_agree() {
         let options = vec!["Yes, update the wording (Recommended)".to_string(), "No, leave it".to_string()];
