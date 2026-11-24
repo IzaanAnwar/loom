@@ -213,8 +213,8 @@ fn command_facts(
                 let rest = &args[1..];
                 let branch = flag_value(rest, &["-b", "-B"]);
                 if let Some(path) = positional(rest, &["-b", "-B", "--reason"]).first() {
-                    let full = match cwd {
-                        Some(c) if !path.starts_with('/') => format!("{}/{path}", c.trim_end_matches('/')),
+                    let full = match dir.as_deref() {
+                        Some(d) if !path.starts_with('/') => format!("{}/{path}", d.trim_end_matches('/')),
                         _ => path.clone(),
                     };
                     out.push(Fact::new(ty::WORKTREE_ADDED, full, json!({"branch": branch})).outcome(true));
@@ -333,6 +333,9 @@ mod tests {
         let f = bash("git worktree add -b cer-2-y ../wt/cer-2 origin/main", "", None);
         assert_eq!((f[1].kind, f[1].subject.as_str()), ("worktree.added", "/repo/../wt/cer-2"));
         assert_eq!(f[1].data["branch"], "cer-2-y");
+        let f = bash("git -C app worktree add .wt/cer-3 cer-3-z", "", None);
+        assert_eq!(f[1].subject, "/repo/app/.wt/cer-3", "relative to the directory git runs in");
+        assert_eq!(f[1].data["branch"], serde_json::Value::Null);
     }
 
     #[test]

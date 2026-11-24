@@ -157,19 +157,31 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
         for entry in std::fs::read_dir(&builds).into_iter().flatten().flatten() {
             let dir = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            let is_dir = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
-            let removed = going.contains(&name);
-            let orphan = removed || (gone.contains(&name) && !names.contains(&name) && !worktrees.join(&name).exists());
-            if is_dir && !name.starts_with('.') && orphan && quiet_for(&dir, idle) {
-                let why = if removed { "its worktree goes too" } else { "its worktree is gone" };
-                items.push(Item {
-                    kind: "build",
-                    what: dir.display().to_string(),
-                    bytes: size(&dir),
-                    why: format!("{why} ({name})"),
-                    error: None,
-                });
+            if name.starts_with('.') || !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                continue;
             }
+            let removed = going.contains(&name);
+            let builders = builders(&dir);
+            let gone_here =
+                if builders.is_empty() { gone.contains(&name) } else { builders.iter().all(|b| !b.exists()) };
+            let orphan = removed || (gone_here && !names.contains(&name) && !worktrees.join(&name).exists());
+            if !orphan {
+                continue;
+            }
+            if !quiet_for(&dir, idle) {
+                if worktrees_too {
+                    eprintln!("loom clean: keeps {} (orphaned, but written within clean.build_idle)", dir.display());
+                }
+                continue;
+            }
+            let why = if removed { "its worktree goes too" } else { "its worktree is gone" };
+            items.push(Item {
+                kind: "build",
+                what: dir.display().to_string(),
+                bytes: size(&dir),
+                why: format!("{why} ({name})"),
+                error: None,
+            });
         }
     }
     // A lease whose command has not started (this run's own, waiting on disk) is not a build in progress.
@@ -241,14 +253,35 @@ fn clean_with(app: &mut App, apply: bool, worktrees_too: bool) -> Result<Report>
     Ok(Report { applied: false, items, freed_bytes })
 }
 
-/// Folder names of worktrees loom saw added whose directory is gone: only their build folders are orphans, never a
-/// main clone's, which has no worktree event.
+/// Inside a build folder: the checkouts that built into it, one path a line.
+const BUILT_BY: &str = ".loom-worktrees";
+
+/// Records that the checkout at `worktree` builds into `build`, so `clean` knows the folder's owner however the
+/// worktree was added.
+pub(crate) fn note_builder(build: &Path, worktree: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let file = build.join(BUILT_BY);
+    if std::fs::read_to_string(&file).is_ok_and(|known| known.lines().any(|l| l == worktree)) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(build)?;
+    writeln!(std::fs::OpenOptions::new().create(true).append(true).open(file)?, "{worktree}")
+}
+
+fn builders(build: &Path) -> Vec<PathBuf> {
+    let known = std::fs::read_to_string(build.join(BUILT_BY)).unwrap_or_default();
+    known.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()
+}
+
+/// For a build folder that names no builder (made before `note_builder`): folder names of worktrees loom saw added
+/// whose directory is gone, never a main clone's, which has no worktree event. A path with a shell variable left in
+/// it names no real directory.
 fn gone_worktrees(r: &dyn Reader) -> Result<std::collections::BTreeSet<String>> {
     let q = crate::store::EventQuery { kinds: vec![crate::domain::event::ty::WORKTREE_ADDED.into()], ..Default::default() };
     Ok(r.events(&q)?
         .into_iter()
         .filter_map(|e| e.subject)
-        .filter(|p| !Path::new(p).exists())
+        .filter(|p| !p.contains('$') && !Path::new(p).exists())
         .filter_map(|p| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect())
 }
