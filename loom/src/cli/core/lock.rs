@@ -268,7 +268,8 @@ fn hold(
 }
 
 /// Holds the heavy lease, renewing it, while free memory, swap, disk or load is past `[guard]` (stricter while another
-/// heavy run is going, `health::admit`); low disk is cleaned first and measured again. Exit 3 once `wait` (default
+/// heavy run's command is going, `health::admit`; a lease still waiting here is not one, so two waiters never hold
+/// each other back); low disk is cleaned first and measured again. Exit 3 once `wait` (default
 /// `[guard] wait`) runs out.
 fn wait_for_machine(app: &mut App, ttl: Duration, wait: Option<Duration>, pid: i64, host: &str) -> Result<()> {
     let limit = wait.unwrap_or_else(|| crate::server::machine::guard_wait(&app.cfg.guard));
@@ -279,7 +280,7 @@ fn wait_for_machine(app: &mut App, ttl: Duration, wait: Option<Duration>, pid: i
         let others = app
             .read(|r, ctx| lock::held(r, HEAVY, ctx.now))?
             .iter()
-            .filter(|l| !(l.pid == pid && l.host == host))
+            .filter(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some())
             .count() as u32;
         let (facts, mut v) = crate::server::machine::admit(&app.cfg, others);
         if !cleaned {

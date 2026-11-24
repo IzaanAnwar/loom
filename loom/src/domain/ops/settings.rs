@@ -164,8 +164,8 @@ pub const SPECS: &[Spec] = &[
     Spec {
         key: "clean.build_idle",
         kind: Kind::Duration,
-        fallback: "3d",
-        about: "A build folder untouched this long whose worktree is gone is removed by `loom clean`",
+        fallback: "2h",
+        about: "A build folder untouched this long whose worktree is gone is removed by `loom clean` and before heavy runs",
     },
 ];
 

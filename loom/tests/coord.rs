@@ -1060,10 +1060,31 @@ fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_r
 #[test]
 fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     let b = Bin::new("coord-disk", 3);
+    let age = |dir: &std::path::Path| {
+        let _ = Command::new("find").arg(dir).args(["-exec", "touch", "-t", "202001010000", "{}", "+"]).status();
+    };
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "SessionStart", "source": "startup"}));
+    for name in ["gone-worktree", "busy-worktree"] {
+        let worktree = b.dir.join("worktrees").join(name);
+        b.hook(
+            "post-tool",
+            json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                   "tool_use_id": format!("t-{name}"), "tool_response": {"stdout": ""},
+                   "tool_input": {"command": format!("git worktree add {} -b {name}", worktree.display())}}),
+        );
+    }
     let orphan = b.dir.join("builds/gone-worktree");
     std::fs::create_dir_all(orphan.join("debug")).unwrap();
     std::fs::write(orphan.join("debug/big"), vec![0u8; 4096]).unwrap();
-    let _ = std::process::Command::new("touch").args(["-t", "202001010000"]).arg(&orphan).status();
+    age(&orphan);
+    // A main clone's build folder has no worktree behind it to be gone, and a busy one was touched just now.
+    let clone = b.dir.join("builds/acme-app");
+    std::fs::create_dir_all(clone.join("debug")).unwrap();
+    age(&clone);
+    let busy = b.dir.join("builds/busy-worktree");
+    std::fs::create_dir_all(busy.join("debug/deps")).unwrap();
+    age(&busy);
+    std::fs::write(busy.join("debug/deps/new.o"), b"x").unwrap();
     let facts = b.dir.join("facts.json");
     write_facts(&facts, 60.0, 1.0, 5);
     let f = facts.display().to_string();
@@ -1072,11 +1093,12 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("free disk was low; Freed"), "cleaned first: {err}");
     assert!(!orphan.exists(), "the orphaned build folder went");
+    assert!(clone.exists() && busy.exists(), "a main clone's build and one being written stay");
     assert_eq!(out.status.code(), Some(3), "still too little disk: it blocks: {err}");
     assert!(err.contains("free disk 5 GB (needs 10 GB)"), "{err}");
 
     std::fs::create_dir_all(&orphan).unwrap();
-    let _ = std::process::Command::new("touch").args(["-t", "202001010000"]).arg(&orphan).status();
+    age(&orphan);
     let run = b
         .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped())
@@ -1276,4 +1298,34 @@ fn resume_all_brings_back_clean_worktrees_and_says_why_not_for_the_rest() {
     let done = run(&["--json", "resume", "--all"]);
     assert!(row(&done, &runs[0])["resumed"].is_string(), "{done}");
     assert!(row(&done, &runs[1])["resumed"].is_null());
+}
+
+/// REVIEW repro: two heavy runs that both hold a slot while the machine is busy must not wait on each other forever
+/// once the machine recovers to where a lone run would start.
+#[test]
+fn review_two_waiting_heavy_runs_do_not_block_each_other() {
+    let b = Bin::new("review-admit-deadlock", 3);
+    let facts = b.dir.join("facts.json");
+    let write = |load: f64| {
+        let f = json!({"free_memory_pct": 40.0, "swap_used_bytes": (6.5 * (1u64 << 30) as f64) as u64,
+                       "disk_free_bytes": 50u64 << 30, "load_1m": load, "cpus": 8});
+        std::fs::write(&facts, f.to_string()).unwrap();
+    };
+    write(30.0);
+    let f = facts.display().to_string();
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let one = b.cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped()).spawn().unwrap();
+    until("the first lease", 5, || held(&b) == 1);
+    let two = b.cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped()).spawn().unwrap();
+    until("the second lease", 5, || held(&b) == 2);
+    write(2.0);
+    let a = one.wait_with_output().unwrap();
+    let c = two.wait_with_output().unwrap();
+    let ok = [a.status.code(), c.status.code()].iter().filter(|x| **x == Some(0)).count();
+    eprintln!("ONE {:?}: {}\nTWO {:?}: {}", a.status.code(), String::from_utf8_lossy(&a.stderr), c.status.code(), String::from_utf8_lossy(&c.stderr));
+    assert_eq!(a.status.code(), Some(0), "the first run came first and a lone run would start now");
+    assert!(ok >= 1, "a lone run would start now; one of them must: {}\n{}",
+        String::from_utf8_lossy(&a.stderr), String::from_utf8_lossy(&c.stderr));
 }

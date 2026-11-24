@@ -1,8 +1,10 @@
 //! `loom clean` (v3, the machine guardian): frees disk from what is safe to remove. Worktrees whose branch merged
 //! and that have no changes and no live owner, build folders of worktrees that are gone, and, while no heavy run
 //! holds the machine, the Go test cache, the pnpm store's unused packages and Docker's old build cache. It prints
-//! what it would remove unless `--apply`; below `clean.auto_below_gb` free disk, `lock run heavy` removes all of it
-//! by itself before it waits on disk, and the room hears what it freed.
+//! what it would remove unless `--apply`; below `clean.auto_below_gb` free disk, `lock run heavy` removes the orphaned
+//! build folders and idle caches by itself before it waits on disk, and the room hears what it freed. A worktree is only ever
+//! removed by `loom clean --apply`, and never one with uncommitted, untracked or ignored files (caches aside) or
+//! commits that are on no remote and in no merged PR.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -64,12 +66,44 @@ fn size(p: &Path) -> u64 {
         .map_or(0, |k| k * 1024)
 }
 
-fn idle_for(p: &Path) -> Option<std::time::Duration> {
-    std::fs::symlink_metadata(p).ok()?.modified().ok()?.elapsed().ok()
+/// Ignored folders a worktree may hold and still be removed: rebuilt on demand, never anyone's work.
+const CACHES: &[&str] = &["node_modules", "target", ".svelte-kit", "dist", "build", ".next", ".turbo", "__pycache__"];
+
+/// Why a merged worktree must stay, if anything in it would be lost: uncommitted, untracked or ignored files other
+/// than caches, or commits on no remote that no merged PR's head contains.
+fn keeps_work(dir: &Path, merged_heads: &[String]) -> Option<String> {
+    let Some(status) = run(Some(dir), "git", &["status", "--porcelain", "--ignored", "--untracked-files=all"]) else {
+        return Some("git status failed".into());
+    };
+    let kept: Vec<&str> = status
+        .lines()
+        .filter_map(|l| l.get(3..))
+        .filter(|path| !path.split('/').any(|part| CACHES.contains(&part)))
+        .collect();
+    if let Some(first) = kept.first() {
+        return Some(format!("{} file(s) not in git or not committed, e.g. {first}", kept.len()));
+    }
+    let local = run(Some(dir), "git", &["rev-list", "HEAD", "--not", "--remotes"]).unwrap_or_default();
+    let shipped = |sha: &str| {
+        merged_heads.iter().any(|h| {
+            Command::new("git")
+                .current_dir(dir)
+                .args(["merge-base", "--is-ancestor", sha, h])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    };
+    let unpushed = local.lines().filter(|sha| !shipped(sha)).count();
+    (unpushed > 0).then(|| format!("{unpushed} commit(s) on no remote and in no merged PR"))
 }
 
-/// What is safe to remove now.
+/// What is safe to remove now: worktrees too only for an explicit `loom clean`, never the automatic one.
 pub fn plan(r: &dyn Reader, ctx: &ops::Ctx) -> Result<Vec<Item>> {
+    plan_with(r, ctx, true)
+}
+
+fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     let worktrees = expand(&settings::get(r, ctx.cfg, "clean.worktrees")?);
     let builds = expand(&settings::get(r, ctx.cfg, "scheduler.target_root")?);
@@ -85,11 +119,22 @@ pub fn plan(r: &dyn Reader, ctx: &ops::Ctx) -> Result<Vec<Item>> {
             let name = entry.file_name().to_string_lossy().into_owned();
             names.insert(name.clone());
             let Some(branch) = run(Some(&dir), "git", &["rev-parse", "--abbrev-ref", "HEAD"]) else { continue };
-            let dirty = run(Some(&dir), "git", &["status", "--porcelain"]).is_none_or(|s| !s.is_empty());
+            if !worktrees_too {
+                continue;
+            }
             let held = claims.iter().any(|c| c.kind == ClaimKind::Branch && c.target == branch);
             let prs = r.prs(&PrQuery { branch: Some(branch.clone()), ..Default::default() })?;
             let merged = prs.iter().any(|p| p.state == PrState::Merged) && prs.iter().all(|p| p.state != PrState::Open);
-            if merged && !dirty && !held {
+            if !merged || held {
+                continue;
+            }
+            let heads: Vec<String> =
+                prs.iter().filter(|p| p.state == PrState::Merged).filter_map(|p| p.head_sha.clone()).collect();
+            if let Some(why) = keeps_work(&dir, &heads) {
+                eprintln!("loom clean: keeps {} ({branch} merged, but {why})", dir.display());
+                continue;
+            }
+            {
                 items.push(Item {
                     kind: "worktree",
                     what: dir.display().to_string(),
@@ -101,20 +146,21 @@ pub fn plan(r: &dyn Reader, ctx: &ops::Ctx) -> Result<Vec<Item>> {
             }
         }
     }
-    let idle = settings::duration(r, ctx.cfg, "clean.build_idle")?.min(ORPHAN_QUIET);
+    let idle = settings::duration(r, ctx.cfg, "clean.build_idle")?;
     let going: std::collections::BTreeSet<String> = items
         .iter()
         .filter(|i| i.kind == "worktree")
         .filter_map(|i| Path::new(&i.what).file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
+    let gone = gone_worktrees(r)?;
     if builds.is_dir() && builds != worktrees {
         for entry in std::fs::read_dir(&builds).into_iter().flatten().flatten() {
             let dir = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             let is_dir = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
             let removed = going.contains(&name);
-            let gone = removed || (!names.contains(&name) && !worktrees.join(&name).exists());
-            if is_dir && !name.starts_with('.') && gone && (removed || idle_for(&dir).is_some_and(|d| d >= idle)) {
+            let orphan = removed || (gone.contains(&name) && !names.contains(&name) && !worktrees.join(&name).exists());
+            if is_dir && !name.starts_with('.') && orphan && quiet_for(&dir, idle) {
                 let why = if removed { "its worktree goes too" } else { "its worktree is gone" };
                 items.push(Item {
                     kind: "build",
@@ -126,7 +172,8 @@ pub fn plan(r: &dyn Reader, ctx: &ops::Ctx) -> Result<Vec<Item>> {
             }
         }
     }
-    let quiet = ops::lock::held(r, "heavy", ctx.now)?.is_empty();
+    // A lease whose command has not started (this run's own, waiting on disk) is not a build in progress.
+    let quiet = ops::lock::held(r, "heavy", ctx.now)?.iter().all(|l| l.child_pid.is_none());
     if quiet {
         if let Some(go) = run(None, "go", &["env", "GOCACHE"]).filter(|p| !p.is_empty()) {
             items.push(Item {
@@ -177,7 +224,11 @@ fn remove(item: &mut Item) {
 }
 
 pub fn clean(app: &mut App, apply: bool) -> Result<Report> {
-    let mut items = app.read(plan)?;
+    clean_with(app, apply, true)
+}
+
+fn clean_with(app: &mut App, apply: bool, worktrees_too: bool) -> Result<Report> {
+    let mut items = app.read(|r, ctx| plan_with(r, ctx, worktrees_too))?;
     if apply {
         let before = crate::host::facts(&crate::server::machine::work_dir(&app.cfg)).disk_free_bytes;
         items.iter_mut().for_each(remove);
@@ -190,9 +241,24 @@ pub fn clean(app: &mut App, apply: bool) -> Result<Report> {
     Ok(Report { applied: false, items, freed_bytes })
 }
 
-/// A build folder whose worktree is gone is removed once it has been quiet this long (CER-323: a 2.5 GB orphan sat
-/// for days under the old 3-day rule), so a build started a moment ago is never pulled from under it.
-const ORPHAN_QUIET: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// Folder names of worktrees loom saw added whose directory is gone: only their build folders are orphans, never a
+/// main clone's, which has no worktree event.
+fn gone_worktrees(r: &dyn Reader) -> Result<std::collections::BTreeSet<String>> {
+    let q = crate::store::EventQuery { kinds: vec![crate::domain::event::ty::WORKTREE_ADDED.into()], ..Default::default() };
+    Ok(r.events(&q)?
+        .into_iter()
+        .filter_map(|e| e.subject)
+        .filter(|p| !Path::new(p).exists())
+        .filter_map(|p| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect())
+}
+
+/// Nothing under `dir` (three levels down, where cargo writes while it builds) changed within `idle`.
+fn quiet_for(dir: &Path, idle: std::time::Duration) -> bool {
+    let mins = (idle.as_secs() / 60).max(1).to_string();
+    let recent = run(None, "find", &[&dir.to_string_lossy(), "-maxdepth", "3", "-mmin", &format!("-{mins}"), "-print", "-quit"]);
+    recent.is_some_and(|out| out.trim().is_empty())
+}
 
 pub fn gb(b: u64) -> String {
     format!("{:.1} GB", b as f64 / 1e9)
@@ -245,15 +311,15 @@ pub fn tell_room(app: &mut App, r: &Report) {
     }
 }
 
-/// Before a heavy run (CER-484): below `clean.auto_below_gb` free, everything `loom clean` calls safe goes (merged
-/// worktrees, orphaned build folders, idle caches while no heavy run holds the machine) before the run is made to
-/// wait on disk, and the room hears it. True when something was removed, so the caller measures again.
+/// Before a heavy run (CER-484): below `clean.auto_below_gb` free, orphaned build folders and idle caches go before
+/// the run is made to wait on disk, and the room hears it. Worktrees never go here: removing one is `loom clean
+/// --apply`, explicit and reported. True when something was removed, so the caller measures again.
 pub fn auto(app: &mut App, disk_free: Option<u64>) -> bool {
     let below = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.auto_below_gb")).unwrap_or(0);
     if disk_free.is_none_or(|b| b >= below * 1_000_000_000) {
         return false;
     }
-    match clean(app, true) {
+    match clean_with(app, true, false) {
         Ok(r) if r.items.iter().any(|i| i.error.is_none()) => {
             eprintln!("loom: free disk was low; {}", text(&r).lines().last().unwrap_or_default());
             tell_room(app, &r);
@@ -264,5 +330,52 @@ pub fn auto(app: &mut App, disk_free: Option<u64>) -> bool {
             eprintln!("loom: the automatic clean failed: {e}");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+    }
+
+    /// S3 (CER-481 review): ignored files such as `.env.local`, untracked files and commits nobody has keep a merged
+    /// worktree; caches don't.
+    #[test]
+    fn a_worktree_with_anything_of_value_is_kept() {
+        let dir = std::env::temp_dir().join(format!("loom-clean-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join(".gitignore"), ".env*\nnode_modules\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        let head = run(Some(&dir), "git", &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        assert!(keeps_work(&dir, std::slice::from_ref(&head)).is_none(), "clean and in a merged PR");
+
+        std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
+        std::fs::write(dir.join("node_modules/x/i.js"), "1").unwrap();
+        assert!(keeps_work(&dir, std::slice::from_ref(&head)).is_none(), "caches don't keep it");
+
+        std::fs::write(dir.join(".env.local"), "TOKEN=1").unwrap();
+        let why = keeps_work(&dir, std::slice::from_ref(&head)).unwrap();
+        assert!(why.contains(".env.local"), "{why}");
+        std::fs::remove_file(dir.join(".env.local")).unwrap();
+
+        std::fs::write(dir.join("notes.md"), "qa").unwrap();
+        assert!(keeps_work(&dir, std::slice::from_ref(&head)).is_some(), "untracked");
+        git(&dir, &["add", "notes.md"]);
+        git(&dir, &["commit", "-q", "-m", "later"]);
+        let why = keeps_work(&dir, std::slice::from_ref(&head)).unwrap();
+        assert!(why.contains("1 commit"), "a commit after the merged head: {why}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
