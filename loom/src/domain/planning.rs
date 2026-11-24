@@ -768,7 +768,8 @@ const OUTCOME_WORDS: &[&str] = &[
 pub fn states_outcome(prompt: &str, prefix: &str) -> bool {
     let p = prompt.to_lowercase();
     let names_item = p.contains(&format!("{}-", prefix.to_lowercase()));
-    !names_item && p.split_whitespace().count() >= 8 && find_word(&p, OUTCOME_WORDS).is_some()
+    let just_build = find_word(&p, &["just build", "just do it", "no plan", "don't plan", "skip the plan"]).is_some();
+    !names_item && !just_build && p.split_whitespace().count() >= 8 && find_word(&p, OUTCOME_WORDS).is_some()
 }
 
 /// An eval case (`fixtures/plans/*.toml`): a plan as it was proposed, the facts as of its date, and the findings a
@@ -967,6 +968,41 @@ mod tests {
         assert!(states_outcome("we need to build a registrar in three phases with the team and agents", "ENG"));
         assert!(!states_outcome("plan the ENG-12 fix and ship it to qa today please", "ENG"));
         assert!(!states_outcome("plan this", "ENG"), "too short to be an outcome");
+    }
+
+    /// Precision and recall of the planning nudge on labelled owner prompts (generic wording): it must not fire on
+    /// fixes, status asks or "just build it", and should fire on stated programmes.
+    #[test]
+    fn the_planning_nudge_is_precise_on_labelled_prompts() {
+        let cases: &[(&str, bool)] = &[
+            ("we need to build a partner portal for resellers with billing and support, in phases", true),
+            ("i want to build a mobile app for customers so they can manage everything on the go", true),
+            ("plan the move of all customers from the old provider to the new one over three phases", true),
+            ("new project: a status page for every customer, with incidents, history and email alerts", true),
+            ("roadmap for the security product next quarter, research first then build", true),
+            ("fix the login button on the settings page, it does nothing when clicked", false),
+            ("what is the status of the payments work and when does it ship to prod", false),
+            ("just build the export page now, no plan needed, it is a small change", false),
+            ("ENG-12 needs a plan for phase 1 before we start building it this week", false),
+            ("please continue where you stopped, usage is back now", false),
+            ("deploy the hotfix to qa and run the smoke tests, then tell me", false),
+            ("the phases of the moon page shows the wrong icon on mobile screens", false),
+        ];
+        let (mut tp, mut fp, mut fneg) = (0, 0, 0);
+        for (p, want) in cases {
+            match (states_outcome(p, "ENG"), want) {
+                (true, true) => tp += 1,
+                (true, false) => fp += 1,
+                (false, true) => fneg += 1,
+                _ => {}
+            }
+        }
+        let precision = tp as f64 / (tp + fp).max(1) as f64;
+        let recall = tp as f64 / (tp + fneg).max(1) as f64;
+        assert!(
+            precision >= 0.8 && recall >= 0.8,
+            "precision {precision}, recall {recall} ({tp} tp, {fp} fp, {fneg} fn)"
+        );
     }
 
     #[test]
