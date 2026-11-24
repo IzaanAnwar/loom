@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use common::{T0, temp_dir};
 use loom::clock::Ts;
@@ -35,7 +35,14 @@ impl Cli {
     fn new(name: &str) -> Cli {
         let cli = Cli { dir: temp_dir(name) };
         std::fs::write(cli.config(), test_config()).unwrap();
+        let roomy = json!({"free_memory_pct": 60.0, "swap_used_bytes": 0, "disk_free_bytes": 100u64 << 30, "load_1m": 1.0});
+        std::fs::write(cli.facts(), roomy.to_string()).unwrap();
         cli
+    }
+
+    /// The heavy lock admits by the machine's state; the tests pin a roomy one so a full laptop disk can't stall them.
+    fn facts(&self) -> PathBuf {
+        self.dir.join("host-facts.json")
     }
 
     fn config(&self) -> PathBuf {
@@ -56,6 +63,7 @@ impl Cli {
             .env("LOOM_DB", self.db())
             .env("LOOM_NOW", now)
             .env("LOOM_CONFIG", self.config())
+            .env("LOOM_HOST_FACTS", self.facts())
             .env_remove("LOOM_SESSION")
             .env_remove("LOOM_AGENT")
             .env_remove("LOOM_RUN")
