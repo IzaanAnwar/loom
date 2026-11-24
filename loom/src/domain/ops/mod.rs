@@ -31,6 +31,7 @@ pub mod guest;
 pub mod handoff;
 pub mod hold;
 pub mod home;
+pub mod improve;
 pub mod inbox;
 pub mod issue;
 pub mod lanes;

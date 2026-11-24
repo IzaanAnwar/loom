@@ -597,3 +597,41 @@ fn rejected_rule_findings_never_count_toward_a_class() {
     let items = env.as_(&human(), |tx, _| tx.mistake_class_by_rule("rules:acme-app:design_md"));
     assert!(items.is_none());
 }
+
+/// CER-492: a class that keeps repeating becomes one proposal with its evidence and metric, then one item (never
+/// two); once the item ships the metric is measured again, and a change that made it worse is proposed for revert.
+#[test]
+fn loom_proposes_changes_to_itself_and_measures_them() {
+    let mut env = Env::new("learn-improve");
+    let mut a = note("two branches took the same migration number");
+    a.class = mistake::ClassChoice { class: None, new_class: Some("Migration numbers reused".into()), scope: None };
+    let first = add(&mut env, MistakeKind::ProcessSkip, a).unwrap();
+    let class = first.mistake.class_id.clone().unwrap();
+    let mut b = note("again on the next pair of branches");
+    b.class = mistake::ClassChoice { class: Some(class.clone()), new_class: None, scope: None };
+    add(&mut env, MistakeKind::ProcessSkip, b.clone()).unwrap();
+    let props = env.as_(&human(), |tx, ctx| ops::improve::review(&*tx, ctx));
+    let p = props.iter().find(|p| p.metric == format!("class:{class}")).expect("the repeating class");
+    assert_eq!(p.value, 2.0);
+    let made = env.as_(&human(), |tx, ctx| ops::improve::apply(tx, ctx, "acme-engineering", &props));
+    assert_eq!(made.len(), props.len());
+    assert!(env.as_(&human(), |tx, ctx| ops::improve::apply(tx, ctx, "acme-engineering", &props)).is_empty(), "once");
+    let item = made[0].clone();
+    assert_eq!(env.state(&item).horizon, Horizon::Next, "proposed, never applied silently");
+    env.db
+        .write(|tx| {
+            let mut w = tx.work(&item)?.unwrap();
+            w.stage = Stage::InProd;
+            tx.update_work(&w)
+        })
+        .unwrap();
+    add(&mut env, MistakeKind::ProcessSkip, b).unwrap();
+    let m = env.as_(&human(), |tx, ctx| ops::improve::measure(tx, ctx, Some("acme-engineering")));
+    assert_eq!((m[0].before, m[0].after, m[0].verdict.as_str()), (2.0, 3.0, "worse"));
+    let revert = env.db.read(|r| r.works(&loom::store::WorkQuery::default())).unwrap();
+    assert!(
+        revert.iter().any(|w| w.title.starts_with(&format!("Revert {item}"))),
+        "a worse change is proposed for revert"
+    );
+    assert!(env.as_(&human(), |tx, ctx| ops::improve::measure(tx, ctx, None)).is_empty(), "measured once");
+}

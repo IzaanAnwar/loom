@@ -201,6 +201,10 @@ pub mod ty {
 
     pub const MISTAKE_RECORDED: &str = "mistake.recorded";
     pub const MISTAKE_NOTED: &str = "mistake.noted";
+    /// CER-492: loom proposed a change to itself as an item (data: key, metric, its value then), and measured it
+    /// once the item shipped (data: metric, before, after, verdict).
+    pub const IMPROVE_PROPOSED: &str = "improve.proposed";
+    pub const IMPROVE_MEASURED: &str = "improve.measured";
     /// CER-487: the owner's prompt read as a correction of the session's last tool call (subject its tool_use id;
     /// data: session, tool, the phrase that matched). A draft, never a mistake, until confirmed.
     pub const MISTAKE_DRAFTED: &str = "mistake.drafted";

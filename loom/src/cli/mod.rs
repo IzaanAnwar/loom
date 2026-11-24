@@ -160,6 +160,18 @@ pub enum Command {
         #[arg(long)]
         pdf: Option<std::path::PathBuf>,
     },
+    /// loom improves itself (CER-492): `loom improve review [--apply --repo KEY]` proposes changes from its own data,
+    /// each with its evidence and metric, and measures the ones that shipped.
+    Improve {
+        #[arg(value_parser = ["review"])]
+        what: String,
+        /// Create an item for each new proposal (and a revert for a change that made its metric worse).
+        #[arg(long, requires = "repo")]
+        apply: bool,
+        /// The repo the items belong to (loom's own).
+        #[arg(long)]
+        repo: Option<String>,
+    },
     /// Debug: what the truth check would fix now (`loom audit board`); `loom serve` runs it by itself.
     Audit {
         #[arg(value_parser = ["board"])]
@@ -297,6 +309,33 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Plan(c) => core::planning::run(app, c),
         C::Resume { dry_run, .. } => core::run::resume_all(app, dry_run),
         C::Report { id, out, pdf, .. } => core::planning::report(app, &id, out, pdf),
+        C::Improve { apply, repo, .. } => {
+            use crate::domain::ops::improve;
+            let (proposals, made, measured) = app.write(crate::domain::model::Source::Cli, |tx, ctx| {
+                let p = improve::review(&*tx, ctx)?;
+                let made = match (&repo, apply) {
+                    (Some(r), true) => improve::apply(tx, ctx, r, &p)?,
+                    _ => Vec::new(),
+                };
+                let m = improve::measure(tx, ctx, repo.as_deref().filter(|_| apply))?;
+                Ok((p, made, m))
+            })?;
+            let mut lines: Vec<String> =
+                proposals.iter().map(|p| format!("{} ({}): {}", p.title, p.evidence, p.metric)).collect();
+            if lines.is_empty() {
+                lines.push("Nothing to propose: no repeating class, guard without a path or lost messages.".into());
+            }
+            lines.extend(made.iter().map(|w| format!("proposed as {w}")));
+            lines.extend(
+                measured
+                    .iter()
+                    .map(|m| format!("{}: {} {} → {} ({})", m.work_id, m.metric, m.before, m.after, m.verdict)),
+            );
+            Out::new(
+                &serde_json::json!({"proposals": proposals, "created": made, "measured": measured}),
+                lines.join("\n"),
+            )
+        }
         C::Audit { .. } => {
             let t = app
                 .write(crate::domain::model::Source::Cli, |tx, ctx| crate::domain::ops::truth::sweep(tx, ctx, false))?;
