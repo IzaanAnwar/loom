@@ -83,6 +83,7 @@ if cmd == "edit":
             if k in body:
                 i[k] = body[k]
         i["labels"] += [l for l in body.get("labelsToAdd", []) if l not in i["labels"]]
+        i["labels"] = [l for l in i["labels"] if l not in body.get("labelsToRemove", [])]
     save()
     out({"totalCount": len(body["issues"]), "successCount": len(body["issues"])})
 if cmd == "transition":

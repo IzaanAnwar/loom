@@ -140,7 +140,8 @@ pub mod ty {
     /// CER-480: the item's Jira issue (subject its key; data `board`, `how`: created, linked or adopted), and its end.
     pub const JIRA_LINKED: &str = "jira.linked";
     pub const JIRA_UNLINKED: &str = "jira.unlinked";
-    /// CER-480: loom wrote the item's loom-owned fields to its Jira issue (subject its key; data `changed`).
+    /// CER-480: loom wrote the item's loom-owned fields to its Jira issue (subject its key; data `changed`, and the
+    /// `labels_added` and `labels_removed`).
     pub const JIRA_WRITTEN: &str = "jira.written";
     /// CER-480: a Jira comment named a session, which got it as a room message (subject the comment id).
     pub const JIRA_MENTIONED: &str = "jira.mentioned";

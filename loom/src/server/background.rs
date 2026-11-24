@@ -138,7 +138,7 @@ async fn jira_once(db: &DbHandle) -> Result<(), String> {
 
 async fn jira_leased(db: &DbHandle) -> Result<(), String> {
     use crate::jira::{ACTOR as JIRA, sync};
-    let planned = db.read(|r, ctx| Ok((sync::plan(r, ctx.cfg, ctx.now), ctx.now))).await.map_err(|e| e.message)?;
+    let planned = db.read(|r, ctx| Ok((sync::plan(r, ctx), ctx.now))).await.map_err(|e| e.message)?;
     let (plan, at) = match planned {
         (Ok(p), at) => (p, at),
         (Err(e), _) => {

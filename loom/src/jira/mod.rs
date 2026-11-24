@@ -8,6 +8,7 @@ pub mod acli;
 pub mod adf;
 pub mod card;
 pub mod map;
+pub mod progress;
 pub mod sync;
 
 use std::collections::BTreeMap;

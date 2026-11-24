@@ -8,10 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::map::{self, Link};
+use super::progress::{self, Outlook};
 use super::{adf, as_label};
 use crate::config::Config;
 use crate::domain::mask::for_export;
 use crate::domain::model::*;
+use crate::domain::ops::Ctx;
 use crate::error::Result;
 use crate::store::{DecisionQuery, PrQuery, Reader, RunQuery, WorkQuery};
 
@@ -28,6 +30,8 @@ pub struct Card {
     pub status: Option<String>,
     pub assignee: Option<String>,
     pub labels: Vec<String>,
+    /// Status labels (`progress::is_status_label`) loom put on the linked issue itself: the only labels it removes.
+    pub loom_labels: Vec<String>,
     /// The loom block's lines, markers included.
     pub block: Vec<String>,
     /// The epic a new card sits under (`work jira mark --parent`).
@@ -44,8 +48,11 @@ impl Card {
 /// The cards this board keeps in Jira: items with children and items marked for Jira (never bugs, never items
 /// unmarked or unlinked, never a `[jira] skip_repos` repo or `skip_areas` area), plus every item already linked. A new
 /// card is made only for work under way or on now, not for work already in prod or cancelled.
-pub fn cards(r: &dyn Reader, cfg: &Config) -> Result<Vec<Card>> {
+pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
+    let cfg = ctx.cfg;
     let links = map::links(r)?;
+    let loom_labels = map::loom_labels(r)?;
+    let mut outlook = Outlook::read(r, ctx)?;
     let marked = map::marked(r)?;
     let excluded = map::excluded(r)?;
     let unlinked = map::unlinked(r)?;
@@ -69,7 +76,11 @@ pub fn cards(r: &dyn Reader, cfg: &Config) -> Result<Vec<Card>> {
             continue;
         }
         let kids = children.get(w.id.as_str()).map(Vec::as_slice).unwrap_or_default();
-        out.push(card(r, cfg, w, kids, link, marked.get(&w.id).cloned().flatten())?);
+        let mut c = card(r, cfg, w, kids, link, marked.get(&w.id).cloned().flatten(), outlook.of(r, ctx, w)?)?;
+        if let Some(ours) = c.link.as_ref().and_then(|l| loom_labels.get(&l.key)) {
+            c.loom_labels = ours.iter().filter(|l| progress::is_status_label(l)).cloned().collect();
+        }
+        out.push(c);
     }
     Ok(out)
 }
@@ -81,6 +92,7 @@ fn card(
     kids: &[&Work],
     link: Option<Link>,
     parent: Option<String>,
+    progress: progress::Progress,
 ) -> Result<Card> {
     let jira = &cfg.jira;
     let family: Vec<&Work> = std::iter::once(w).chain(kids.iter().copied()).collect();
@@ -95,6 +107,7 @@ fn card(
     labels.extend(repos.iter().filter_map(|r| as_label(r)));
     labels.extend(w.areas.iter().filter_map(|a| as_label(&for_export(a))));
     labels.extend(releases.iter().cloned());
+    labels.extend(progress.labels);
     let mut seen = BTreeSet::new();
     labels.retain(|l| seen.insert(l.to_ascii_lowercase()));
 
@@ -125,9 +138,11 @@ fn card(
     }
 
     let mut lines = vec![format!("Stage: {} · board {}", w.stage.words(), jira.board(cfg))];
-    if let Some(a) = &w.accountable_id {
-        lines.push(format!("Accountable: {a}"));
-    }
+    let accountable = w.accountable_id.as_ref().map(|a| {
+        crate::domain::ops::people::people(cfg).into_iter().find(|p| p.id == *a).map_or_else(|| a.clone(), |p| p.name)
+    });
+    lines.push(on_it(accountable.as_deref(), &sessions));
+    lines.extend(progress.lines);
     if !repos.is_empty() {
         lines.push(format!("Repos: {}", repos.iter().cloned().collect::<Vec<_>>().join(", ")));
     }
@@ -150,9 +165,6 @@ fn card(
         let tags = rel.tags.iter().map(|(k, t)| format!("{k} {t}")).collect::<Vec<_>>().join(", ");
         lines.push(format!("Released in {}: {tags}", rel.id));
     }
-    if !sessions.is_empty() {
-        lines.push(format!("Sessions on it: {}", sessions.into_iter().collect::<Vec<_>>().join(", ")));
-    }
     let lines: Vec<String> = lines.iter().map(|l| for_export(l)).collect();
 
     let summary: String = for_export(&w.title).chars().take(SUMMARY_MAX).collect();
@@ -163,8 +175,18 @@ fn card(
         status: jira.status_for(w.stage).map(str::to_string),
         assignee: w.accountable_id.as_ref().and_then(|a| jira.accounts.get(a)).cloned(),
         labels,
+        loom_labels: Vec::new(),
         block: adf::lines_with_markers(&w.id, &lines),
         parent,
         link,
     })
+}
+
+/// "On it: ana with sessions a0, b2": the accountable person and the live sessions on the item or its children.
+fn on_it(accountable: Option<&str>, sessions: &BTreeSet<String>) -> String {
+    let who = accountable.unwrap_or("no one accountable yet");
+    if sessions.is_empty() {
+        return format!("On it: {who}");
+    }
+    format!("On it: {who} with sessions {}", sessions.iter().cloned().collect::<Vec<_>>().join(", "))
 }

@@ -197,6 +197,9 @@ pub struct LivePlan {
     pub report: Report,
     /// Working days the P50 moved since approval (positive is later).
     pub slip: Option<f64>,
+    /// The same for each item the approved forecast had, by key.
+    #[serde(default)]
+    pub item_slips: BTreeMap<String, f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -289,7 +292,16 @@ pub fn live(r: &dyn Reader, ctx: &Ctx, parent_id: &str) -> Result<Option<LivePla
         })
         .collect();
     let elapsed = (ctx.now.secs_since(d.answered_at.unwrap_or(d.opened_at)) as f64 / 86_400.0) * 5.0 / 7.0;
-    let slip = baseline.as_ref().map(|b| ((report.forecast.p50 + elapsed - b.p50) * 10.0).round() / 10.0);
+    let moved = |now: f64, then: f64| ((now + elapsed - then) * 10.0).round() / 10.0;
+    let slip = baseline.as_ref().map(|b| moved(report.forecast.p50, b.p50));
+    let item_slips = baseline
+        .iter()
+        .flat_map(|b| &b.items)
+        .filter_map(|then| {
+            let now = report.forecast.items.iter().find(|i| i.key == then.key)?;
+            Some((then.key.clone(), moved(now.p50, then.p50)))
+        })
+        .collect();
     Ok(Some(LivePlan {
         decision_id: d.id,
         outcome: plan.plan.outcome.clone(),
@@ -300,5 +312,6 @@ pub fn live(r: &dyn Reader, ctx: &Ctx, parent_id: &str) -> Result<Option<LivePla
         baseline,
         report,
         slip,
+        item_slips,
     }))
 }

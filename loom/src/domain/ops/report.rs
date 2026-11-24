@@ -117,7 +117,7 @@ fn status(live: &LivePlan, days_left: Option<f64>, stale: usize, blocked: usize)
     if days_left.is_some_and(|d| f.p85 > d) {
         why.push("at the latest after the deadline".to_string());
     }
-    if let Some(s) = live.slip.filter(|s| *s > 1.0) {
+    if let Some(s) = live.slip.filter(|s| slipping(*s)) {
         why.push(format!("{s:.0} working days later than approved"));
     }
     if blocked > 0 {
@@ -162,14 +162,45 @@ fn snapshot(live: &LivePlan, now: Ts) -> Snapshot {
         .iter()
         .map(|i| (i.key.clone(), i.stage.map(|s| s.words()).unwrap_or_else(|| "not started".into())))
         .collect();
-    let dated = f.p50 > 0.0;
+    let eta = eta(live, None, now);
     Snapshot {
         items,
         p50: f.p50,
         p85: f.p85,
-        likely: dated.then(|| working_date(now, f.p50)),
-        latest: dated.then(|| working_date(now, f.p85)),
+        likely: eta.as_ref().map(|e| e.likely.clone()),
+        latest: eta.map(|e| e.latest),
     }
+}
+
+/// When the plan, or one item of it by key, is likely done and at the latest, and its slip against the approved
+/// forecast. None once it is done or has no forecast, so a guess is never shown as a date.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Eta {
+    pub likely: String,
+    pub latest: String,
+    /// Working days later than approved (negative is earlier); None without an approved forecast to compare.
+    pub slip: Option<f64>,
+}
+
+pub fn eta(live: &LivePlan, key: Option<&str>, now: Ts) -> Option<Eta> {
+    let f = &live.report.forecast;
+    let (p50, p85, slip) = match key {
+        None => (f.p50, f.p85, live.slip),
+        Some(k) => {
+            let item = live.items.iter().find(|i| i.key == k)?;
+            if item.stage.is_some_and(Stage::is_shipped) {
+                return None;
+            }
+            let x = f.items.iter().find(|x| x.key == k)?;
+            (x.p50, x.p85, live.item_slips.get(k).copied())
+        }
+    };
+    (p50 > 0.0).then(|| Eta { likely: working_date(now, p50), latest: working_date(now, p85), slip })
+}
+
+/// More than a working day later than approved: the report's Amber and a card's at-risk.
+pub fn slipping(slip: f64) -> bool {
+    slip > 1.0
 }
 
 /// The report as it stands; reading it changes nothing.

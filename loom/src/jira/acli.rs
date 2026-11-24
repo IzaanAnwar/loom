@@ -208,11 +208,16 @@ pub struct Edit {
     pub description: Option<Value>,
     pub assignee: Option<String>,
     pub labels_to_add: Vec<String>,
+    pub labels_to_remove: Vec<String>,
 }
 
 impl Edit {
     pub fn is_empty(&self) -> bool {
-        self.summary.is_none() && self.description.is_none() && self.assignee.is_none() && self.labels_to_add.is_empty()
+        self.summary.is_none()
+            && self.description.is_none()
+            && self.assignee.is_none()
+            && self.labels_to_add.is_empty()
+            && self.labels_to_remove.is_empty()
     }
 
     /// The `--from-json` body `acli jira workitem edit` reads.
@@ -229,6 +234,9 @@ impl Edit {
         }
         if !self.labels_to_add.is_empty() {
             b["labelsToAdd"] = json!(self.labels_to_add);
+        }
+        if !self.labels_to_remove.is_empty() {
+            b["labelsToRemove"] = json!(self.labels_to_remove);
         }
         b
     }
@@ -279,5 +287,7 @@ mod tests {
         let e = Edit { key: "ENG-1".into(), labels_to_add: vec!["loom".into()], ..Default::default() };
         assert_eq!(e.body(), json!({"issues": ["ENG-1"], "labelsToAdd": ["loom"]}));
         assert!(Edit { key: "ENG-1".into(), ..Default::default() }.is_empty());
+        let e = Edit { key: "ENG-1".into(), labels_to_remove: vec!["at-risk".into()], ..Default::default() };
+        assert_eq!(e.body(), json!({"issues": ["ENG-1"], "labelsToRemove": ["at-risk"]}));
     }
 }

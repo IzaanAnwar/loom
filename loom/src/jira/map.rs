@@ -42,6 +42,27 @@ pub fn links(r: &dyn Reader) -> Result<BTreeMap<String, Link>> {
     Ok(out)
 }
 
+/// The labels loom itself put on each issue (by key) and hasn't taken off since: on the card it created, and added
+/// by its edits. Only these may loom remove; a label someone else put on is theirs, even one loom also uses.
+pub fn loom_labels(r: &dyn Reader) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let q = EventQuery { kinds: vec![ty::JIRA_LINKED.into(), ty::JIRA_WRITTEN.into()], ..Default::default() };
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let names = |v: Option<&serde_json::Value>| -> Vec<String> {
+        v.and_then(|l| l.as_array())
+            .map(|l| l.iter().filter_map(|x| x.as_str()).map(str::to_ascii_lowercase).collect())
+            .unwrap_or_default()
+    };
+    for e in r.events(&q)? {
+        let Some(key) = e.subject else { continue };
+        let ours = out.entry(key).or_default();
+        ours.extend(names(e.data.get("labels")).into_iter().chain(names(e.data.get("labels_added"))));
+        for l in names(e.data.get("labels_removed")) {
+            ours.remove(&l);
+        }
+    }
+    Ok(out)
+}
+
 /// Items whose issue the owner unlinked (and not linked again): loom writes to no issue for them, never makes a new
 /// one and never adopts one (review B3).
 pub fn unlinked(r: &dyn Reader) -> Result<BTreeSet<String>> {

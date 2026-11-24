@@ -418,3 +418,100 @@ fn ignored_labels_deleted_keys_and_cancelled_cards() {
     j.ok(&["sync", "jira"]);
     assert_eq!(j.state()["issues"][&key]["status"], "DROPPED");
 }
+
+fn block_of(issue: &Value) -> Vec<String> {
+    issue["description"]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["content"][0]["text"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn labels_of(issue: &Value) -> Vec<String> {
+    issue["labels"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect()
+}
+
+fn issue_of(j: &Jira, work: &str) -> Value {
+    let issues = j.state()["issues"].as_object().unwrap().clone();
+    issues.into_values().find(|i| labels_of(i).contains(&work.to_string())).expect("its card")
+}
+
+/// CER-500: a card says when its item is likely done (only from an approved plan's forecast), its phase, its place
+/// on the hill and who is on it; the phase and at-risk labels follow the item, and loom takes off only the ones it
+/// put on. A rerun with nothing moved writes nothing.
+#[test]
+fn a_card_says_when_its_item_is_likely_done_and_its_status_labels_follow_it() {
+    let j = Jira::new("jira-standing");
+    j.start_session("s-1", "acme-a0");
+    let parent = j.work("Reminders", &["--accountable", "owner"]);
+    let plan = j.dir.join("plan.toml");
+    std::fs::write(&plan, include_str!("../fixtures/cli/plan.toml")).unwrap();
+    let mut propose = j.cmd(&["--json", "work", "decompose", &parent, "--propose", "--plan"]);
+    let out = propose.arg(&plan).env("LOOM_SESSION", "s-1").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let d = serde_json::from_slice::<Value>(&out.stdout).unwrap()["id"].as_str().unwrap().to_string();
+    j.ok(&["decide", "answer", &d, "Approve"]);
+    j.ok(&["work", "decompose", &parent, "--apply", "--approved-by", &d]);
+    let children = j.ok(&["work", "show", &parent])["children"].clone();
+    let core = children.as_array().unwrap().iter().find(|c| c["title"] == "Reminder scheduler").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    j.ok(&["work", "jira", "mark", &core]);
+    let out = j.cmd(&["--json", "run", "start", "--work", &core]).env("LOOM_SESSION", "s-1").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let lone = j.work("Hosted mailboxes", &["--accountable", "ana"]);
+    j.ok(&["work", "jira", "mark", &lone]);
+    let stuck = json!({"x": 8.3, "since": "2026-10-29T10:00:00Z"}).to_string();
+    Db::open(&j.dir.join("loom.db")).unwrap().write(|tx| tx.set_meta(&format!("hill.{parent}"), &stuck)).unwrap();
+
+    j.ok(&["sync", "jira"]);
+    let epic = block_of(&issue_of(&j, &parent));
+    let has = |lines: &[String], want: &str| lines.iter().any(|l| l.starts_with(want));
+    assert!(has(&epic, "On it: Owner with sessions acme-a0"), "{epic:?}");
+    assert!(has(&epic, "Hill: figuring it out 17% / doing 0%, stuck since Thu 29 Oct"), "{epic:?}");
+    let likely = epic.iter().find(|l| l.starts_with("Likely done ")).expect("the plan's dates");
+    assert!(likely.contains(", at the latest ") && likely.ends_with(", as approved"), "{likely}");
+    assert!(!epic.iter().any(|l| l.contains("P50") || l.contains("P85")), "{epic:?}");
+
+    let card = issue_of(&j, &core);
+    let lines = block_of(&card);
+    assert!(has(&lines, "Phase: First reminder end to end") && has(&lines, "Likely done "), "{lines:?}");
+    assert!(labels_of(&card).contains(&"phase-first-reminder-end-to-end".to_string()), "{card}");
+    assert!(!labels_of(&card).contains(&"at-risk".to_string()));
+    let mine = block_of(&issue_of(&j, &lone));
+    assert!(
+        has(&mine, "On it: Ana") && !has(&mine, "Likely done") && !has(&mine, "Phase:"),
+        "no plan, no date: {mine:?}"
+    );
+
+    let calls = j.writes().len();
+    assert_eq!(j.ok(&["sync", "jira"])["actions"], json!([]), "nothing moved, nothing written");
+    assert_eq!(j.writes().len(), calls);
+
+    let core_key = card["key"].as_str().unwrap().to_string();
+    let lone_key = issue_of(&j, &lone)["key"].as_str().unwrap().to_string();
+    let mut s = j.state();
+    s["issues"][&core_key]["labels"].as_array_mut().unwrap().push("phase-legacy".into());
+    s["issues"][&lone_key]["labels"].as_array_mut().unwrap().push("at-risk".into());
+    j.set_state(s);
+    j.ok(&["work", "block", &core, "--reason", "the sending domain is not verified"]);
+    j.ok(&["sync", "jira"]);
+    let card = issue_of(&j, &core);
+    assert!(labels_of(&card).contains(&"at-risk".to_string()), "{card}");
+    assert!(has(&block_of(&card), "At risk: blocked"), "{:?}", block_of(&card));
+
+    j.ok(&["work", "unblock", &core]);
+    j.ok(&["sync", "jira"]);
+    let removed =
+        j.writes().iter().any(|w| w["stdin"].as_str().unwrap_or_default().contains(r#""labelsToRemove":["at-risk"]"#));
+    assert!(removed, "{}", j.log());
+    let labels = labels_of(&issue_of(&j, &core));
+    assert!(!labels.contains(&"at-risk".to_string()), "loom takes off the at-risk it put on: {labels:?}");
+    assert!(labels.contains(&"phase-legacy".to_string()), "a phase label someone else put on stays: {labels:?}");
+    assert!(labels_of(&issue_of(&j, &lone)).contains(&"at-risk".to_string()), "a hand-set at-risk stays");
+    let calls = j.writes().len();
+    assert_eq!(j.ok(&["sync", "jira"])["actions"], json!([]));
+    assert_eq!(j.writes().len(), calls);
+}

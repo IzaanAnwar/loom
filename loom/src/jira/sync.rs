@@ -14,7 +14,6 @@ use super::card::{self, Card};
 use super::map::{self, Link};
 use super::{ACTOR, BOARD_PREFIX, EXTERNAL_KEY, External, HEALTH_KEY, adf};
 use crate::clock::Ts;
-use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::mask::for_export;
 use crate::domain::model::*;
@@ -69,7 +68,8 @@ impl Plan {
     }
 }
 
-pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
+pub fn plan(r: &dyn Reader, ctx: &Ctx) -> Result<Plan> {
+    let (cfg, now) = (ctx.cfg, ctx.now);
     cfg.jira.check(cfg)?;
     let health = SyncHealth::read_at(r, HEALTH_KEY)?;
     let since = health.ok_at.map_or(FIRST_LOOKBACK_MINS, |t| (now.secs_since(t).max(0) as u64) / 60 + OVERLAP_MINS);
@@ -85,7 +85,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
         board_label: cfg.jira.board_label(cfg),
         issue_type: cfg.jira.issue_type.clone(),
         max_writes: cfg.jira.max_writes,
-        cards: card::cards(r, cfg)?,
+        cards: card::cards(r, ctx)?,
         links: map::links(r)?,
         repo_names,
         accounts: cfg.jira.accounts.clone(),
@@ -318,8 +318,8 @@ fn has(labels: &[String], l: &str) -> bool {
     labels.iter().any(|x| x.eq_ignore_ascii_case(l))
 }
 
-/// The loom-owned fields that differ: the summary and assignee of a card loom made, the status, the labels it adds
-/// (never removes) and the loom block.
+/// The loom-owned fields that differ: the summary and assignee of a card loom made, the status, the labels it adds,
+/// the status labels it put on itself and no longer applies, and the loom block.
 fn compare(c: &Card, i: &Issue) -> Vec<Action> {
     let mut edit = Edit { key: i.key.clone(), ..Default::default() };
     let mut changed = Vec::new();
@@ -335,7 +335,9 @@ fn compare(c: &Card, i: &Issue) -> Vec<Action> {
         changed.push("assignee");
     }
     edit.labels_to_add = c.labels.iter().filter(|l| !has(&i.fields.labels, l)).cloned().collect();
-    if !edit.labels_to_add.is_empty() {
+    edit.labels_to_remove =
+        i.fields.labels.iter().filter(|l| has(&c.loom_labels, l) && !has(&c.labels, l)).cloned().collect();
+    if !edit.labels_to_add.is_empty() || !edit.labels_to_remove.is_empty() {
         changed.push("labels");
     }
     if adf::block_lines(i.fields.description.as_ref()).as_deref() != Some(c.block.as_slice()) {
@@ -526,15 +528,20 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
         };
         let ev = match a {
             Action::Create { work_id, .. } | Action::Adopt { work_id, .. } => {
-                let how = if matches!(a, Action::Create { .. }) { "created" } else { "adopted" };
+                let data = match a {
+                    Action::Create { create, .. } => json!({"board": board, "how": "created", "labels": create.labels}),
+                    _ => json!({"board": board, "how": "adopted"}),
+                };
                 ctx.event(ty::JIRA_LINKED)
                     .work(Some(work_id))
                     .subject(key.clone())
-                    .data(json!({"board": board, "how": how}))
+                    .data(data)
                     .dedupe(format!("{}:{work_id}:{key}", ty::JIRA_LINKED))
             }
-            Action::Edit { work_id, changed, .. } => {
-                ctx.event(ty::JIRA_WRITTEN).work(Some(work_id)).subject(key.clone()).data(json!({"changed": changed}))
+            Action::Edit { work_id, changed, edit } => {
+                let data = json!({"changed": changed, "labels_added": edit.labels_to_add,
+                    "labels_removed": edit.labels_to_remove});
+                ctx.event(ty::JIRA_WRITTEN).work(Some(work_id)).subject(key.clone()).data(data)
             }
             Action::Transition { work_id, to, .. } => ctx
                 .event(ty::JIRA_WRITTEN)
@@ -641,6 +648,7 @@ mod tests {
             status: status.map(str::to_string),
             assignee: Some("acc-1".into()),
             labels: vec!["loom".into(), "loom-board-ana".into(), id.into()],
+            loom_labels: Vec::new(),
             block: adf::lines_with_markers(id, &["Stage: building".into()]),
             parent: None,
             link: None,
