@@ -1298,3 +1298,12 @@ fn an_install_names_its_repo_from_the_checkout() {
     assert_eq!(code, 2, "{v}");
     assert!(v["error"]["message"].as_str().unwrap().contains("pass --repo"), "{v}");
 }
+
+#[test]
+fn an_agent_reads_the_database_with_db_query() {
+    let cli = Cli::new("db-query");
+    cli.ok(T0, &["work", "new", "Read me", "--repo", "app", "--type", "chore"]);
+    let (code, v) = as_agent(&cli, T0, &["db", "query", "select count(*) as n from event"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v.to_string().contains("\"n\""), "{v}");
+}

@@ -74,7 +74,7 @@ fn desk_hidden(app: &mut App) -> Result<Vec<i64>> {
     let placeholders = vec!["?"; kinds.len()].join(",");
     let (rows, _) = readonly::query(
         app.db.path(),
-        &format!("SELECT seq FROM event WHERE kind IN ({placeholders})"),
+        &format!("SELECT seq FROM event WHERE type IN ({placeholders})"),
         &kinds,
         usize::MAX,
     )?;
