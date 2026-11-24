@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>loom room (guest)</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --bg: #ffffff; --soft: #f6f8fa; --accent: #0969da; --bad: #cf222e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --bg: #0d1117; --soft: #151b23; --accent: #4493f8; --bad: #f85149; }
+  }
+  body { margin: 0 auto; max-width: 52rem; padding: 1.5rem 1rem 3rem; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+  h1 { font-size: 1.25rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1rem; margin: 1.75rem 0 .5rem; }
+  p, .muted { color: var(--muted); }
+  section { border-top: 1px solid var(--line); }
+  ul.members { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+  ul.members li { border: 1px solid var(--line); border-radius: 6px; padding: .2rem .6rem; background: var(--soft); }
+  ol.messages { list-style: none; padding: 0; margin: 0; }
+  ol.messages li { border: 1px solid var(--line); border-radius: 6px; padding: .6rem .8rem; margin-bottom: .5rem; }
+  .meta { font-size: .85rem; color: var(--muted); }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .25rem; }
+  form { display: grid; gap: .6rem; max-width: 40rem; }
+  label { display: grid; gap: .2rem; font-weight: 600; }
+  input, select, textarea, button { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: .4rem .55rem; }
+  textarea { min-height: 6rem; resize: vertical; }
+  button { cursor: pointer; background: var(--soft); width: fit-content; }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #status { min-height: 1.5em; }
+  #status.error { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>loom room</h1>
+  <p id="who">Not signed in.</p>
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <section aria-labelledby="members-h">
+    <h2 id="members-h">Members</h2>
+    <ul class="members" id="members"></ul>
+  </section>
+
+  <section aria-labelledby="unread-h">
+    <h2 id="unread-h">Unread messages</h2>
+    <ol class="messages" id="unread"></ol>
+    <button type="button" id="mark-read">Mark read</button>
+  </section>
+
+  <section aria-labelledby="send-h">
+    <h2 id="send-h">Send a message</h2>
+    <form id="send">
+      <label for="to">To <span class="muted">(a member's name, owner or all; empty when replying)</span>
+        <input id="to" name="to" autocomplete="off">
+      </label>
+      <label for="reply-to">Reply to <span class="muted">(a message id, M-n)</span>
+        <input id="reply-to" name="reply_to" autocomplete="off" pattern="[Mm]-[0-9]+">
+      </label>
+      <label for="kind">Kind
+        <select id="kind" name="kind">
+          <option value="fyi">fyi</option>
+          <option value="request">request (needs a reply)</option>
+        </select>
+      </label>
+      <label for="text">Text
+        <textarea id="text" name="text" required maxlength="4000"></textarea>
+      </label>
+      <button type="submit" id="send-button">Send</button>
+    </form>
+  </section>
+
+  <section aria-labelledby="recent-h">
+    <h2 id="recent-h">Recent messages to you, to all, or from you</h2>
+    <ol class="messages" id="recent"></ol>
+  </section>
+</main>
+<script src="/guest.js"></script>
+</body>
+</html>

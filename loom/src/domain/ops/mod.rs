@@ -26,6 +26,7 @@ pub mod finding;
 pub mod flake;
 pub mod gate;
 pub mod grant;
+pub mod guest;
 pub mod handoff;
 pub mod hold;
 pub mod home;
@@ -272,7 +273,7 @@ fn route(r: &dyn Reader, ev: &NewEvent) -> Result<Option<String>> {
 }
 
 pub(super) fn orchestrator_or_latest(r: &dyn Reader) -> Result<Option<String>> {
-    let live = r.live_sessions()?;
+    let live: Vec<Session> = r.live_sessions()?.into_iter().filter(|s| !s.is_guest()).collect();
     Ok(live.iter().find(|s| s.is_orchestrator).or(live.first()).map(|s| s.id.clone()))
 }
 

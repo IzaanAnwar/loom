@@ -216,7 +216,7 @@ impl To {
 }
 
 /// `[self]`'s id, name or one of its logins.
-fn names_owner(cfg: &crate::config::Config, spec: &str) -> bool {
+pub(super) fn names_owner(cfg: &crate::config::Config, spec: &str) -> bool {
     let me = &cfg.me;
     std::iter::once(&me.id).chain(&me.name).any(|n| n.eq_ignore_ascii_case(spec))
         || super::people::person_of(cfg, spec).as_deref() == Some(me.id.as_str())

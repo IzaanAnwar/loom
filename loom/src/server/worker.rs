@@ -85,6 +85,37 @@ impl DbHandle {
     }
 }
 
+impl DbHandle {
+    /// One write transaction as the guest holding `token` (CER-477), or `None` when no active guest does. Its reads
+    /// are filtered as its session's, like an agent's CLI, and the call counts as its sign of life.
+    pub async fn as_guest<T, F>(&self, token: String, busy: bool, f: F) -> Result<Option<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut dyn Tx, &Ctx) -> Result<T> + Send + 'static,
+    {
+        self.call(move |app| {
+            let now = app.clock.now();
+            let Some(g) = app.db.read(|r| ops::guest::by_token(r, now, &token))? else { return Ok(None) };
+            let viewer = crate::store::Viewer { owner: app.cfg.me.id.clone(), session: Some(g.session_id.clone()) };
+            app.db.set_viewer(Some(viewer));
+            let App { db, cfg, .. } = app;
+            let out = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                db.write(|tx| {
+                    let ctx = ops::guest::ctx(cfg, now, &g);
+                    ops::guest::seen(tx, &ctx, busy)?;
+                    f(tx, &ctx)
+                })
+            }));
+            app.db.set_viewer(None);
+            match out {
+                Ok(r) => r.map(Some),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        })
+        .await
+    }
+}
+
 /// The board is the owner's channel: its requests act as the `[self]` human, never as whatever
 /// `LOOM_*` or Claude Code session the environment of `loom serve` names.
 pub(super) fn owner(cfg: &Config, now: Ts) -> Ctx<'_> {

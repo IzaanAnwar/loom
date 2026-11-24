@@ -122,8 +122,18 @@ pub fn name_session(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, name: &st
         super::session::ensure(tx, ctx)?;
     }
     let id = session.or(ctx.session_id.as_deref()).ok_or_else(|| Error::usage("name which session? (--session)"))?;
-    tx.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
+    let target = tx.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
     let name = name.trim();
+    if target.is_guest() {
+        return Err(Error::refused("a guest keeps the name it was added with (`loom room guest add`)"));
+    }
+    let guest_has_it = tx
+        .live_sessions()?
+        .iter()
+        .any(|s| s.is_guest() && s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+    if guest_has_it {
+        return Err(Error::refused(format!("{name:?} is a guest's name in the room; pick another")));
+    }
     if name.is_empty() || name.chars().count() > 60 {
         return Err(Error::usage("a session name is 1 to 60 characters"));
     }

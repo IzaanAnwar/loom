@@ -3,7 +3,8 @@
 
 pub const MASK: &str = "***";
 const SECRET_WORDS: [&str; 7] = ["token", "password", "passwd", "secret", "key", "auth", "credential"];
-const TOKEN_PREFIXES: [&str; 12] = [
+const TOKEN_PREFIXES: [&str; 13] = [
+    crate::domain::ops::guest::TOKEN_PREFIX,
     "ghp_",
     "gho_",
     "ghu_",

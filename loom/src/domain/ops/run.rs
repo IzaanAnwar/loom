@@ -397,6 +397,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     }
     super::queue::expire(tx, ctx)?;
     super::hold::sweep(tx, ctx)?;
+    super::guest::sweep(tx, ctx)?;
     Ok(lost)
 }
 

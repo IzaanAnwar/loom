@@ -285,7 +285,7 @@ fn askers(r: &dyn Reader, now: Ts, d: &Decision, with_joined: bool) -> Result<Ve
 /// items and how many of `all` are other sessions'.
 pub fn own_items(r: &dyn Reader, now: Ts, session: &str, all: Vec<Decision>) -> Result<(Vec<Decision>, usize)> {
     let mut live = Vec::new();
-    for s in r.live_sessions()? {
+    for s in r.live_sessions()?.into_iter().filter(|s| !s.is_guest()) {
         if super::claim::session_live(r, &s.id, now)?.is_some() {
             live.push(s);
         }

@@ -67,6 +67,18 @@ pub async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Respons
     if matches!(req.uri().path(), "/login" | "/login/probe") {
         return next.run(req).await;
     }
+    let origin = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
+    // A guest's routes take its bearer token (checked by each handler), never the cookie; a bearer token opens
+    // nothing else (CER-477).
+    if super::guest::is_guest_path(req.uri().path()) {
+        if origin.is_some_and(|o| o != format!("http://{host}")) {
+            return refuse(StatusCode::FORBIDDEN, "cross-origin guest call refused");
+        }
+        return next.run(req).await;
+    }
+    if headers.contains_key(header::AUTHORIZATION) {
+        return refuse(StatusCode::FORBIDDEN, "a guest token opens only /guest and /api/guest/*");
+    }
     if !s.auth.cookie_ok(headers) {
         if req.uri().path().starts_with("/api/") {
             return refuse(StatusCode::UNAUTHORIZED, "not signed in: open the board with `loom ui`");
@@ -74,7 +86,6 @@ pub async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Respons
         return (StatusCode::UNAUTHORIZED, Html(SIGN_IN)).into_response();
     }
     let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    let origin = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
     if !safe && origin != Some(&format!("http://{host}")) {
         return refuse(StatusCode::FORBIDDEN, "cross-origin write refused");
     }
