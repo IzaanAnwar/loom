@@ -588,6 +588,8 @@ export interface PlanReport {
 
 /** One person's or session's load (`ops::load`). */
 export interface Load {
+  /** The person's or session's id, for the board's filter. */
+  id: string;
   name: string;
   holder: 'person' | 'session';
   open: string[];
@@ -595,6 +597,9 @@ export interface Load {
   reviews: number;
   shipped_week: string[];
   over: boolean;
+  /** Open items on now it is accountable for; never counted as load. */
+  accountable?: number;
+  tickets?: string[];
 }
 
 export interface TeamLoad {
@@ -607,10 +612,14 @@ export interface TeamLoad {
 export interface EpicRow {
   work: WorkRef;
   horizon: Horizon;
+  /** The likely date misses the plan's deadline. */
+  late?: boolean;
+  /** Who an open decision on it waits on. */
+  waiting_on?: string;
   /** The title cut to fit one line. */
   title: string;
   parts: Parts;
-  status: 'at_risk' | 'on_track' | 'done_this_week' | 'done' | 'not_started';
+  status: 'at_risk' | 'waiting' | 'on_track' | 'done_this_week' | 'done' | 'not_started';
   /** Why it is at risk, in plain words. */
   reasons: string[];
   /** "likely Thu 3 Dec (latest Mon 7 Dec)", "no date yet: no plan", "live". */
@@ -1929,8 +1938,8 @@ export interface EpicFlow {
   id: string;
   title: string;
   stage: Stage;
-  children: number;
-  finished: number;
+  /** How much is live: the one progress number. */
+  parts?: Parts;
   shipped: number[];
   merged: number[];
 }

@@ -2,68 +2,70 @@
   import type { Progress, Stage } from '../../lib/types';
   import { STAGE_LABEL } from '../../lib/stages';
 
-  /** An epic's parts (CER-503) as one line and a bar: solid is live in prod, hatched is tested and waiting to go
-   *  live, the outline is being built, the track hasn't started. The words come from loom, the same everywhere. */
-  let { progress, detail = false }: { progress: Progress; detail?: boolean } = $props();
+  /** An epic's progress from loom's counts (CER-503). `chips` (the Roadmap's epic header, under the progress rows)
+   *  keeps only the planning chips the owner acts on; `detail` (the epic page's sidebar, under its progress row)
+   *  says what the sub-items and PRs are, in plain words, so the parts add up; otherwise the one progress number and
+   *  a bar. */
+  let { progress, detail = false, chips = false }: { progress: Progress; detail?: boolean; chips?: boolean } = $props();
 
   const parts = $derived(progress.parts);
-  const live_ = $derived(parts?.live ?? 0);
-  const tested = $derived(parts?.tested ?? 0);
-  const flight = $derived(parts?.started ?? 0);
-  const planned = $derived(Math.max(0, (parts?.total ?? 0) - live_ - tested - flight));
-  const FLOW: Stage[] = ['in_prod', 'qa_verified', 'on_qa', 'merged', 'in_pr', 'building', 'planned'];
-  const summary = $derived(
-    FLOW.map((s) => ({ s, n: progress.by_stage?.[s] ?? 0 }))
-      .filter((p) => p.n)
-      .map((p) => `${p.n} ${STAGE_LABEL[p.s].toLowerCase()}`)
+  const by = (ss: Stage[]) => ss.reduce((n, s) => n + (progress.by_stage?.[s] ?? 0), 0);
+  const sub = $derived(
+    [
+      [by(['in_prod']), 'live'],
+      [by(['qa_verified']), 'tested'],
+      [by(['building', 'in_pr', 'merged', 'on_qa']), 'being built'],
+      [by(['planned']), 'not started'],
+    ]
+      .filter(([n]) => n)
+      .map(([n, w]) => `${n} ${w}`)
       .join(', '),
   );
+  const own = $derived((parts?.total ?? 0) > progress.children);
 </script>
 
-<div class="progress" class:detail>
-  <span class="line">
-    {#if parts?.total}
-      <strong>{parts.words}</strong>
-      {#if flight}<span class="muted">{flight} being built</span>{/if}
-      {#if progress.stage}<span class="chip" title="The epic's stage, rolled up from its children">{STAGE_LABEL[progress.stage]}</span>{/if}
-    {:else}<span class="muted">No sub-items yet</span>{/if}
-    {#if progress.proofs_total}<span class="muted">proofs {progress.proofs_met}/{progress.proofs_total}</span>{/if}
+{#if chips}
+  <span class="line chips">
+    {#if progress.stage}<span class="chip" title="The epic's stage, rolled up from its own work and its children">{STAGE_LABEL[progress.stage]}</span>{/if}
     {#if progress.stuck}<span class="chip critical">{progress.stuck} stuck</span>{/if}
     {#if progress.proposed}<span class="chip">{progress.proposed} proposed</span>{/if}
   </span>
-  {#if parts?.total}
-    <span class="bar" role="img" aria-label="{live_} live, {tested} tested, {flight} being built, {planned} not started" title={summary}>
-      {#if live_}<span class="seg done" style:flex-grow={live_}></span>{/if}
-      {#if tested}<span class="seg tested" style:flex-grow={tested}></span>{/if}
-      {#if flight}<span class="seg flight" style:flex-grow={flight}></span>{/if}
-      {#if planned}<span class="seg planned" style:flex-grow={planned}></span>{/if}
-    </span>
-  {/if}
-  {#if detail}
-    <span class="facts muted">
-      {#if progress.prs_merged || progress.prs_open}<span>PRs {progress.prs_merged} merged · {progress.prs_open} open</span>{/if}
-      {#if progress.released}<span>{progress.released} released</span>{/if}
-      {#if summary}<span>{summary}</span>{/if}
-    </span>
-  {/if}
-</div>
+{:else if detail}
+  <span class="facts">
+    {#if progress.children}<span>Sub-items: {sub}</span>{/if}
+    {#if own}<span>+ this item's own PR, one more part</span>{/if}
+    {#if progress.prs_merged || progress.prs_open}<span>PRs {progress.prs_merged} merged · {progress.prs_open} open</span>{/if}
+    {#if progress.proofs_total}<span class="muted">proofs across sub-items {progress.proofs_met}/{progress.proofs_total}</span>{/if}
+  </span>
+{:else if parts?.total}
+  <span class="whole">
+    <strong>{parts.words}</strong>
+    <span class="bar" role="img" aria-label="{parts.pct}% of parts live"><span class="fill" style:width="{parts.pct}%"></span></span>
+  </span>
+{:else}
+  <span class="muted">No sub-items yet</span>
+{/if}
 
 <style>
-  .progress {
-    display: grid;
-    gap: 4px;
-    min-width: 0;
-  }
   .line {
     display: flex;
     align-items: center;
     gap: var(--s2);
     font-size: var(--text-sm);
-    white-space: nowrap;
-    overflow: hidden;
-  }
-  .detail .line {
     flex-wrap: wrap;
+    min-width: 0;
+  }
+  .facts {
+    display: grid;
+    gap: 2px;
+    font-size: var(--text-sm);
+    color: var(--text-2);
+  }
+  .whole {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+    font-size: var(--text-sm);
   }
   strong {
     font-weight: 500;
@@ -72,35 +74,16 @@
     color: var(--text-3);
   }
   .bar {
-    display: flex;
-    gap: 2px;
+    display: block;
     height: 4px;
     min-width: 80px;
     border-radius: var(--radius-pill);
     overflow: hidden;
     background: var(--surface-sunken);
   }
-  .seg {
-    flex-basis: 0;
-    min-width: 3px;
-  }
-  .done {
+  .fill {
+    display: block;
+    height: 100%;
     background: var(--accent);
-  }
-  .tested {
-    background: repeating-linear-gradient(135deg, var(--accent) 0 2px, var(--accent-soft) 2px 4px);
-  }
-  .flight {
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px var(--accent);
-  }
-  .planned {
-    background: transparent;
-  }
-  .facts {
-    display: flex;
-    gap: var(--s3);
-    flex-wrap: wrap;
-    font-size: var(--text-xs);
   }
 </style>

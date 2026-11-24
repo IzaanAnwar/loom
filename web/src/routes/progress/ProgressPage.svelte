@@ -197,18 +197,18 @@
       </section>
 
       <section class="block" aria-labelledby="epics-h">
-        <header><h2 id="epics-h">Throughput per epic</h2><span class="muted">children shipped / PRs merged on them, per week</span></header>
+        <header><h2 id="epics-h">Throughput per epic</h2><span class="muted">parts live now; per week, sub-items shipped / PRs merged on them</span></header>
         {#if view.epics.length}
           <div class="scroll">
             <table>
               <thead>
-                <tr><th scope="col">Epic</th><th scope="col" class="num">Finished</th>{#each view.weeks as w, i (w.start)}<th scope="col" class="num wk" class:old={i < view.weeks.length - 3}>{weekLabel(w.start)}</th>{/each}</tr>
+                <tr><th scope="col">Epic</th><th scope="col" class="num">Live</th>{#each view.weeks as w, i (w.start)}<th scope="col" class="num wk" class:old={i < view.weeks.length - 3}>{weekLabel(w.start)}</th>{/each}</tr>
               </thead>
               <tbody>
                 {#each view.epics as e (e.id)}
                   <tr>
                     <th scope="row" class="epic"><StatusIcon state={e.stage === 'in_prod' || e.stage === 'qa_verified' ? 'done' : e.stage === 'planned' ? 'todo' : 'in_progress'} /><a class="mono" href={workPath(e.id)} onclick={link}>{e.id}</a><span class="title">{e.title}</span></th>
-                    <td class="num">{e.finished}/{e.children}</td>
+                    <td class="num">{e.parts?.words ?? ''}</td>
                     {#each view.weeks as w, i (w.start)}<td class="num wk" class:old={i < view.weeks.length - 3} title="{e.shipped[i]} shipped, {e.merged[i]} merged">{e.shipped[i] || e.merged[i] ? `${e.shipped[i]} / ${e.merged[i]}` : '·'}</td>{/each}
                   </tr>
                 {/each}

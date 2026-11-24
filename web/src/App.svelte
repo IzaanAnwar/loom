@@ -274,7 +274,7 @@
     {/if}
     {#if live.updated}
       <p class="updated" role="status" data-updated>
-        loom was updated. <button class="btn small" onclick={() => location.reload()}>Reload</button>
+        A newer loom is installed. <button class="btn small" onclick={() => location.reload()}>Reload</button>
       </p>
     {/if}
     {#if live.signedOut}
@@ -378,6 +378,9 @@
     font-size: var(--text-sm);
   }
   .updated {
+    position: sticky;
+    top: 0;
+    z-index: 6;
     display: flex;
     align-items: center;
     gap: var(--s2);

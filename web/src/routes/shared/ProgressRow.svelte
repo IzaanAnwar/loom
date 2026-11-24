@@ -1,18 +1,24 @@
 <script lang="ts">
   import type { EpicRow } from '../../lib/types';
   import { link, workPath } from '../../lib/router.svelte';
+  import Icon from '../../lib/icons/Icon.svelte';
 
   /** CER-503: one epic as one row, the same on the Roadmap, Home and the epic's page: its short title, a bar and
-   *  the percent of its parts live, "8 of 21 parts live", the plan's date (or "no date yet: no plan"), and one
-   *  status. The numbers and words come from loom (`ops::epic_rows`); nothing is computed here. */
+   *  the percent of its parts live, "8 of 21 parts live", the ready-to-ship date (or "no date yet: no plan"), and
+   *  one status word. An at-risk row says why on a full-width line of its own, never clipped. The numbers and words
+   *  come from loom (`ops::epic_rows`); nothing is computed here. */
   let { row, linked = true, titled = true }: { row: EpicRow; linked?: boolean; titled?: boolean } = $props();
 
-  const pct = $derived(row.parts.pct);
-  const tone = $derived(row.status === 'at_risk' ? 'warning' : row.status === 'not_started' ? 'muted' : 'ok');
-  const word = $derived(
-    row.status === 'at_risk' ? 'at risk' : row.status === 'on_track' ? 'on track' : row.status === 'done_this_week' ? 'done this week' : row.status === 'done' ? 'done' : 'not started',
-  );
   const live = $derived(`${row.parts.live} of ${row.parts.total} part${row.parts.total === 1 ? '' : 's'} live`);
+  const WORD: Record<EpicRow['status'], string> = {
+    at_risk: 'at risk',
+    waiting: 'waits',
+    on_track: 'on track',
+    done_this_week: 'done this week',
+    done: 'done',
+    not_started: 'not started',
+  };
+  const word = $derived(row.status === 'waiting' ? `waits on ${row.waiting_on ?? 'the owner'}` : WORD[row.status]);
 </script>
 
 <div class="prow" data-epic-row={row.work.id} data-status={row.status}>
@@ -23,15 +29,18 @@
   {:else}
     <span class="t" title={row.work.title}>{row.title}</span>
   {/if}
-  <span class="bar" role="img" aria-label="{pct}% of parts live">
-    <span class="fill" style:width="{pct}%"></span>
+  <span class="bar" role="img" aria-label="{row.parts.pct}% of parts live">
+    <span class="fill" style:width="{row.parts.pct}%"></span>
   </span>
-  <span class="pct">{pct}%</span>
+  <span class="pct">{row.parts.pct}%</span>
   <span class="live">{live}</span>
   <span class="when" class:muted={row.when.startsWith('no date')}>{row.when}</span>
-  <span class="status {tone}">
-    {#if row.status === 'at_risk'}<span aria-hidden="true">⚠ </span>{/if}{word}{#if row.reasons.length}: {row.reasons.join('; ')}{/if}
+  <span class="status" class:risk={row.status === 'at_risk'} class:wait={row.status === 'waiting'}>
+    {#if row.status === 'at_risk'}<Icon name="flag" size={12} />{/if}<span>{word}</span>
   </span>
+  {#if row.status === 'at_risk' && row.reasons.length}
+    <p class="why">{row.reasons.join('; ')}</p>
+  {/if}
 </div>
 
 <style>
@@ -89,20 +98,27 @@
     color: var(--text-3);
   }
   .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    color: var(--text-2);
     white-space: nowrap;
   }
-  .status.warning {
+  .status.risk {
     color: var(--warning-ink);
+    font-weight: 600;
+  }
+  .status.wait {
+    color: var(--text);
     font-weight: 500;
   }
-  .status.ok {
-    color: var(--text-2);
-  }
-  .status.muted {
-    color: var(--text-2);
+  .why {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: var(--warning-ink);
+    font-size: var(--text-sm);
+    white-space: normal;
   }
   @media (max-width: 720px) {
     .prow {
@@ -112,7 +128,6 @@
     }
     .t {
       grid-column: 1 / -1;
-      min-height: 32px;
     }
     .bar {
       grid-column: 1;

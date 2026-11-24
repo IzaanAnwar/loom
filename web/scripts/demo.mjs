@@ -96,6 +96,8 @@ w('counter', 'Expose the renewal counter', ['--repo', 'acme-cert-manager', '--pr
 w('panel', 'Grafana panel for renewals', ['--repo', 'acme-cert-manager', '--priority', 'low', '--area', 'metrics',
   '--parent', ids.metrics, '--state', 'backlog', '--blocked-by', ids.counter], 4);
 loom(['work', 'block', ids.runbook, '--reason', 'waits on the PowerDNS 5.1.5 rollout']);
+// An epic at risk for real: a part blocked from outside the epic shows its reason on the progress row.
+loom(['work', 'block', ids.counter, '--reason', 'the metrics endpoint waits on the platform team opening port 9102']);
 // The Planned page: next and later, an old untriaged backlog item on now, and a stale one.
 w('csv', 'Export alerts to CSV', ['--repo', 'acme-app', '--horizon', 'next', '--priority', 'medium', '--area', 'notifications', '--state', 'backlog'], 9);
 w('sso', 'SAML single sign-on for teams', ['--repo', 'acme-app', '--horizon', 'next', '--priority', 'high', '--area', 'auth', '--state', 'backlog'], 12);

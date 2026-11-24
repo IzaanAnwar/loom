@@ -91,12 +91,12 @@
     <span class="id">{c.id}</span>
     <StatusIcon state={c.state} />
     <button class="title" onclick={() => ui.openPeek(c.id)} tabindex="-1">{c.title}</button>
-    <span class="prog"><EpicProgress progress={epic.progress} /></span>
+    <span class="prog"><EpicProgress progress={epic.progress} chips /></span>
     {#if epic.proposal}<span class="chip warning">plan waits on you</span>{/if}
     <span class="acts">
       {#if promotable}
         <button class="btn small" disabled={busy} onclick={promote} title="Put it on the board with its children not yet on now"
-          >{waiting.length ? `Promote epic and ${waiting.length} ${waiting.length === 1 ? 'child' : 'children'}` : 'Promote'}</button
+          >{waiting.length ? `Move to now with ${waiting.length} sub-item${waiting.length === 1 ? '' : 's'}` : 'Move to now'}</button
         >
       {/if}
     </span>
@@ -223,7 +223,7 @@
   }
   .prog {
     flex: none;
-    width: 340px;
+    min-width: 0;
   }
   .acts {
     display: flex;

@@ -62,7 +62,11 @@
   const byId = $derived(new Map((map?.epics ?? []).map((e) => [e.card.id, e])));
   let drag = $state<Partial<Record<Horizon, WorkCard[]>> | null>(null);
   /** A shipped epic leaves its horizon for Shipped: done work is not "now". */
-  const isShipped = (e: Epic) => e.card.stage === 'qa_verified' || e.card.stage === 'in_prod';
+  /** Finished is every part shipped (CER-503), never the rolled-up stage: an epic with follow-ups left stays open. */
+  const isShipped = (e: Epic) => {
+    const p = e.progress.parts;
+    return p?.total ? p.live + p.tested === p.total : e.card.stage === 'qa_verified' || e.card.stage === 'in_prod';
+  };
   const cards = (h: Horizon) =>
     drag?.[h] ?? (map?.epics ?? []).filter((e) => e.card.horizon === h && !isShipped(e)).map((e) => e.card);
   const shippedEpics = $derived((map?.epics ?? []).filter(isShipped));

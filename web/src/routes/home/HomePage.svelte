@@ -39,6 +39,12 @@
   const synced = $derived(home?.sync.ok_at ? `GitHub data ${agoText(home.sync.ok_at, clock.now)}` : 'GitHub not synced yet');
   const unreachable = $derived((home?.reach?.unreachable.length ?? 0) + (home?.reach?.not_answering.length ?? 0));
   const stopped = $derived(home?.live.attention.length ?? 0);
+  /** Who carries what, overloaded first, then by how much each works on. */
+  const carriers = $derived(
+    [...(home?.load?.sessions ?? []), ...(home?.load?.people ?? [])].sort(
+      (a, b) => Number(b.over) - Number(a.over) || b.open.length - a.open.length || a.name.localeCompare(b.name),
+    ),
+  );
 </script>
 
 <main class="page" data-page="home">
@@ -113,17 +119,22 @@
         <section class="block" aria-labelledby="load-h" data-load>
           <header>
             <h2 id="load-h">Who carries what</h2>
-            <span class="meta">over {home.load.max_items} open items is flagged</span>
+            <span class="meta">Flagged above {home.load.max_items} open items</span>
           </header>
           <ul class="rows load">
-            {#each [...home.load.sessions, ...home.load.people] as l (`${l.holder}:${l.name}`)}
-              <li class="row" data-holder={l.name}>
-                <span class="title">{l.name}<span class="meta"> · {l.holder === 'session' ? 'session' : 'person'}</span></span>
-                <span class="meta">{l.open.length} open</span>
-                {#if l.critical.length}<span class="meta">{l.critical.length} urgent or blocked</span>{/if}
-                {#if l.reviews}<span class="meta">{l.reviews} waiting on review</span>{/if}
-                {#if l.shipped_week.length}<span class="meta">{l.shipped_week.length} reached prod this week</span>{/if}
-                {#if l.over}<span class="chip warning">Overloaded</span>{/if}
+            {#each carriers as l (`${l.holder}:${l.id}`)}
+              <li>
+                <a class="row" href={l.holder === 'session' ? `/board?session=${encodeURIComponent(l.id)}` : `/board?person=${encodeURIComponent(l.id)}`} onclick={link} data-holder={l.name}>
+                  <span class="title">
+                    {l.name}{#if l.over}&nbsp;<span class="chip warning">Overloaded</span>{/if}
+                    <span class="meta">&nbsp;·&nbsp;{l.holder === 'session' ? 'agent' : 'person'}</span>
+                  </span>
+                  <span class="meta">{l.open.length + (l.tickets?.length ?? 0)} open</span>
+                  {#if l.critical.length}<span class="meta">{l.critical.length} urgent or blocked</span>{/if}
+                  {#if l.reviews}<span class="meta">{l.reviews} waiting on {l.holder === 'person' ? 'them' : 'review'}</span>{/if}
+                  {#if l.shipped_week.length}<span class="meta">{l.shipped_week.length} reached prod this week</span>{/if}
+                  {#if l.accountable}<span class="meta">accountable for {l.accountable}</span>{/if}
+                </a>
               </li>
             {/each}
           </ul>
