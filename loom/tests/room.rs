@@ -943,3 +943,34 @@ fn a_message_to_an_ended_session_waits_and_a_reply_to_a_notice_is_refused() {
     let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &reply)).unwrap_err();
     assert!(err.message.contains("loom's own notice"), "{}", err.message);
 }
+
+/// REVIEW repro: the held mail must reach the next session that takes the name, whatever case the sender typed.
+#[test]
+fn review_held_mail_reaches_the_name_in_any_case() {
+    let mut env = two_sessions("review-room-case");
+    env.start_session("s3");
+    env.as_(&session("s3"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
+    env.as_(&session("s3"), |tx, ctx| ops::session::end(tx, ctx, "s3", "exit", None));
+    let sent = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, "umi", "row 7 is blocked on the login"));
+    assert!(sent.note.as_deref().is_some_and(|n| n.contains("mailbox")), "{:?}", sent.note);
+    env.start_session("s4");
+    env.as_(&session("s4"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
+    let got = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s4", false));
+    assert!(got.iter().any(|m| m.id == sent.id), "the next Umi gets it: {got:?}");
+}
+
+/// REVIEW repro: a reply to a question from a named session that has since ended waits for the name too.
+#[test]
+fn review_reply_to_an_ended_named_session_reaches_its_successor() {
+    let mut env = two_sessions("review-room-reply");
+    env.start_session("s3");
+    env.as_(&session("s3"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
+    let q = ask(&mut env, &session("s3"), "acme-12", "which branch?");
+    env.as_(&session("s3"), |tx, ctx| ops::session::end(tx, ctx, "s3", "usage limit", None));
+    let reply = Post { kind: Kind::Reply, reply_to: Some(q), text: "cer-9".into(), ..Default::default() };
+    let sent = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &reply));
+    env.start_session("s4");
+    env.as_(&session("s4"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
+    let got = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s4", false));
+    assert!(got.iter().any(|m| m.id == sent.id), "the restarted Umi gets the answer: {got:?} note {:?}", sent.note);
+}

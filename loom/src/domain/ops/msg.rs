@@ -543,10 +543,14 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             }
             if let To::Session(id) = to
                 && recipients.is_empty()
-                && tx.session(id)?.is_some()
+                && let Some(s) = tx.session(id)?
                 && from.as_ref() != Some(&Member::main(id))
             {
-                recipients.push(Member::main(id));
+                // Review S1: an ended named session (a reply after a usage-limit restart) is held for its name.
+                match (s.ended_at, s.name) {
+                    (Some(_), Some(name)) => held_for_name = Some(name),
+                    _ => recipients.push(Member::main(id)),
+                }
             }
             // CER-490: a name whose session has ended keeps the message in its mailbox for the next session that
             // takes the name (a restart, a handoff); before, it reached nobody.
