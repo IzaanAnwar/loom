@@ -28,6 +28,15 @@ function runIds(nodes: RunNode[], into: Set<string>) {
   }
 }
 
+
+/** This tab's build: the hashed entry script its page loaded. A dev server (no hash) never asks for a reload. */
+const OWN_BUILD =
+  (typeof document !== 'undefined' && document.querySelector('script[type="module"][src]')?.getAttribute('src')) || '';
+
+function newerBuild(served: string | undefined): boolean {
+  return !!served && OWN_BUILD.startsWith('/assets/') && served.startsWith('/assets/') && served !== OWN_BUILD;
+}
+
 class Live {
   board = $state<Board | null>(null);
   connected = $state(false);
@@ -40,6 +49,8 @@ class Live {
   /** Needs me, live now, up next, sync health and the machine strip (`/api/home`). */
   home = $state<Home | null>(null);
   homeError = $state<string | null>(null);
+  /** The server serves a newer board than this tab runs (CER-503): offer a reload. */
+  updated = $state(false);
   /** Run id to its kind, so event lines can say "builder" instead of a run id. */
   runKinds = new SvelteMap<string, string>();
   expanded = new SvelteSet<string>();
@@ -117,6 +128,7 @@ class Live {
       if (req !== this.#homeReq) return;
       this.home = home;
       demo.on = home.demo === true;
+      this.updated = newerBuild(home.build);
       this.homeError = null;
       for (const lane of home.live.sessions) for (const r of lane.runs) this.runKinds.set(r.id, r.kind);
     } catch (e) {

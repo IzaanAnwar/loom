@@ -659,6 +659,9 @@ pub struct HomeView {
     pub machine: super::machine::Machine,
     /// `loom serve --demo`: the data is the demo's, not the owner's board.
     pub demo: bool,
+    /// The board build this server serves (`assets::build_id`); an open tab on another build offers a reload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
 }
 
 pub async fn home(State(s): State<Shared>) -> ApiResult<Json<HomeView>> {
@@ -669,7 +672,7 @@ pub async fn home(State(s): State<Shared>) -> ApiResult<Json<HomeView>> {
     let machine = tokio::task::spawn_blocking(move || super::machine::read(&cfg, locks, grant))
         .await
         .map_err(|e| Error::internal(e.to_string()))?;
-    Ok(Json(HomeView { home, machine, demo: s.demo }))
+    Ok(Json(HomeView { home, machine, demo: s.demo, build: super::assets::build_id() }))
 }
 
 pub async fn sync_health(State(s): State<Shared>) -> ApiResult<Json<crate::gh::pipeline::SyncHealth>> {

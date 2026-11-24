@@ -560,6 +560,8 @@ export interface Home {
   machine: Machine;
   /** `loom serve --demo`: demo data, not the owner's board. */
   demo?: boolean;
+  /** The board build the server serves (its entry script); another one than this tab's means loom was updated. */
+  build?: string;
   /** CER-493: "8 of 9 active items have news in the last 3 days · 2 corrected today", from the last truth check. */
   truth?: string;
   /** When the truth check last ran. */
