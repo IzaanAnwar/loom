@@ -1307,3 +1307,133 @@ fn an_agent_reads_the_database_with_db_query() {
     assert_eq!(code, 0, "{v}");
     assert!(v.to_string().contains("\"n\""), "{v}");
 }
+
+/// CER-501: a build folder goes once its worktree is gone and it sat idle past `clean.build_idle`, however the
+/// worktree was added: new branch, existing branch, relative path, by a subagent, through a shell variable. Both
+/// `loom clean --apply` and the clean before a heavy run on a low disk remove it, and keep the folders of worktrees
+/// that still exist and of one written within the window.
+#[test]
+fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added() {
+    let cli = Cli::new("cli-clean-orphans");
+    let root = cli.dir.canonicalize().unwrap();
+    let (repo, trees, builds) = (root.join("repo"), root.join("wt"), root.join("wt/.loom-target"));
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(
+        cli.config(),
+        test_config()
+            .replace("\"scheduler.target_root\" = \"\"", &format!("\"scheduler.target_root\" = {:?}", builds))
+            .replace("\"clean.worktrees\" = \"\"", &format!("\"clean.worktrees\" = {:?}", trees))
+            .replace("min_disk_gb = 10", "min_disk_gb = 1"),
+    )
+    .unwrap();
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for tool in ["go", "pnpm", "docker"] {
+        std::fs::write(bin.join(tool), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(bin.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let sh = |dir: &Path, script: &str| {
+        let out = Command::new("sh").arg("-c").arg(script).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    sh(&repo, "git init -q -b main && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x");
+    let send = |event: &str, input: Value| {
+        let mut child = cli.cmd(T0, &["hook", event]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+    };
+    drop(Db::open(&cli.db()).unwrap());
+    send("session-start", json!({"session_id": "s-clean", "cwd": repo, "hook_event_name": "SessionStart", "source": "startup"}));
+    let hook = |command: &str, agent: Option<&str>| {
+        let mut input = json!({
+            "session_id": "s-clean", "cwd": repo, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_use_id": format!("t-{command}"), "tool_input": {"command": command}, "tool_response": {"stdout": ""}
+        });
+        if let Some(a) = agent {
+            input["agent_id"] = json!(a);
+            input["agent_type"] = json!("general-purpose");
+        }
+        send("post-tool", input);
+    };
+    let heavy = |dir: &Path, disk_gb: u64| {
+        let facts =
+            json!({"free_memory_pct": 60.0, "swap_used_bytes": 0, "disk_free_bytes": disk_gb << 30, "load_1m": 1.0});
+        std::fs::write(cli.facts(), facts.to_string()).unwrap();
+        let script = "mkdir -p \"$CARGO_TARGET_DIR/debug/deps\" && touch \"$CARGO_TARGET_DIR/debug/deps/x\"";
+        let out = cli
+            .cmd(T0, &["lock", "run", "heavy", "--fresh", "--", "sh", "-c", script])
+            .current_dir(dir)
+            .env("PATH", &path)
+            .env_remove("CARGO_TARGET_DIR")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let idle = || sh(&builds, "find . -exec touch -t 202001010000 {} +");
+    // Each form, added from the main checkout and recorded by the hook as a session would; `live` stays.
+    let add = |round: &str| -> Vec<String> {
+        let t = trees.display();
+        sh(&repo, &format!("git branch {round}-existing"));
+        let forms = [
+            ("new", format!("git worktree add -q -b {round}-new {t}/{round}-new"), None),
+            ("existing", format!("git worktree add -q {t}/{round}-existing {round}-existing"), None),
+            ("relative", format!("git worktree add -q -b {round}-relative ../wt/{round}-relative"), None),
+            ("subagent", format!("git worktree add -q -b {round}-subagent {t}/{round}-subagent"), Some("a-1")),
+            ("variable", format!("W={t}/{round}-variable && git worktree add -q -b {round}-variable \"$W\""), None),
+            ("live", format!("git -C {} worktree add -q -b {round}-live {t}/{round}-live", repo.display()), None),
+        ];
+        let mut names = Vec::new();
+        for (form, command, agent) in forms {
+            sh(&repo, &command);
+            hook(&command, agent);
+            let name = format!("{round}-{form}");
+            heavy(&trees.join(&name), 100);
+            names.push(name);
+        }
+        for name in names.iter().filter(|n| !n.ends_with("-live")) {
+            sh(&repo, &format!("git worktree remove {}", trees.join(name).display()));
+        }
+        names
+    };
+    let clean = |args: &[&str]| -> Value {
+        let out = cli.cmd(T0, &[&["--json", "clean"], args].concat()).env("PATH", &path).output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let present = |name: &str| builds.join(name).is_dir();
+
+    // Folders from before the note: only a recorded path that is gone makes one an orphan, never one left with a shell
+    // variable in it.
+    let t = trees.display();
+    for command in [format!("git worktree add -q -b legacy {t}/legacy"), "git worktree add -q -b kept \"$X/kept\"".into()] {
+        hook(&command, None);
+    }
+    std::fs::create_dir_all(builds.join("legacy/debug")).unwrap();
+    std::fs::create_dir_all(builds.join("kept/debug")).unwrap();
+    let names = add("a");
+    let v = clean(&[]);
+    assert_eq!(v["items"], json!([]), "written just now");
+    idle();
+    let v = clean(&["--apply"]);
+    assert!(v["items"].as_array().unwrap().iter().all(|i| i["error"].is_null()), "{v}");
+    for name in &names {
+        assert_eq!(present(name), name.ends_with("-live"), "{name}: {v}");
+    }
+    let recorded = Db::open(&cli.db())
+        .unwrap()
+        .read(|r| r.events(&EventQuery { kinds: vec![ty::WORKTREE_ADDED.into()], ..Default::default() }))
+        .unwrap();
+    let subjects: Vec<_> = recorded.iter().filter_map(|e| e.subject.clone()).collect();
+    assert_eq!(subjects.len(), 8, "the hook saw every add: {subjects:?}");
+    assert!(!present("legacy") && present("kept"), "{v}");
+
+    let names = add("b");
+    idle();
+    let err = heavy(&trees.join("a-live"), 5);
+    assert!(err.contains("free disk was low"), "{err}");
+    for name in &names {
+        assert_eq!(present(name), name.ends_with("-live"), "{name}: {err}");
+    }
+    assert!(present("a-live"), "the folder the run builds into");
+}

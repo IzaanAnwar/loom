@@ -240,9 +240,12 @@ fn hold(
     cmd.args(&command[1..]).process_group(0);
     if domain == HEAVY
         && std::env::var_os("CARGO_TARGET_DIR").is_none()
-        && let Some(dir) = app.read(|r, ctx| build_dir(r, ctx))?
+        && let Some((dir, top)) = app.read(|r, ctx| build_dir(r, ctx))?
     {
         eprintln!("loom: this worktree builds into {}", dir.display());
+        if let Err(e) = super::clean::note_builder(&dir, &top) {
+            eprintln!("loom: could not note this worktree in {}: {e}", dir.display());
+        }
         cmd.env("CARGO_TARGET_DIR", dir);
     }
     let child = cmd.spawn();
@@ -465,8 +468,12 @@ fn release_blocking(r: &dyn crate::store::Reader, ctx: &crate::domain::ops::Ctx)
         .is_some_and(|w| w.priority == crate::domain::model::Priority::Urgent))
 }
 
-/// `<scheduler.target_root>/<worktree>`, so worktrees never share (and relink) one build folder.
-fn build_dir(r: &dyn crate::store::Reader, ctx: &crate::domain::ops::Ctx) -> Result<Option<std::path::PathBuf>> {
+/// `<scheduler.target_root>/<worktree>`, so worktrees never share (and relink) one build folder, and the worktree's
+/// path.
+fn build_dir(
+    r: &dyn crate::store::Reader,
+    ctx: &crate::domain::ops::Ctx,
+) -> Result<Option<(std::path::PathBuf, String)>> {
     let root = crate::domain::ops::settings::get(r, ctx.cfg, "scheduler.target_root")?;
     if root.trim().is_empty() {
         return Ok(None);
@@ -477,7 +484,7 @@ fn build_dir(r: &dyn crate::store::Reader, ctx: &crate::domain::ops::Ctx) -> Res
         Some(rest) => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
         None => std::path::PathBuf::from(root),
     };
-    Ok((!name.is_empty()).then(|| root.join(name)))
+    Ok((!name.is_empty()).then(|| (root.join(name), top)))
 }
 
 fn git(args: &[&str], index: Option<&std::path::Path>) -> Option<String> {
