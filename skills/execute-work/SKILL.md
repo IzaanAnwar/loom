@@ -35,7 +35,7 @@ description: Execute an assigned engineering work item (CER-123, tracked in loom
    - A prod tag goes out only under the service's release lease: `loom lock run release:<service> -- <tag or push command>`.
    - Exercise the integration with the other pieces as soon as they exist. Use feature flags when useful.
    - Never bypass required checks to finish faster.
-5. **Verify honestly.** Record exactly which tests ran and their results. Merged, deployed to QA, QA-accepted and released are separate facts. An item reaches `done` only through passing `qa_verified` evidence: the work is on QA and its checks demonstrably passed on the deployed revision, or an authorized person explicitly accepted an equivalent check. A merge, a deploy, or a well-formatted evidence file is not proof. Checks you didn't run stay pending.
+5. **Verify honestly.** Record exactly which tests ran and their results. Merged, deployed to QA, QA-accepted and released are separate facts. An item reaches `done` when its release reached prod and passed its prod checks (`loom release verify`), or through passing `qa_verified` evidence: the work is on QA and its checks demonstrably passed on the deployed revision, or an authorized person explicitly accepted an equivalent check. `qa_verified` stays the QA gate before prod; an item done without it carries a "no QA proof" mark. A merge, a deploy, or a well-formatted evidence file is not proof. Checks you didn't run stay pending.
 6. **Record the real events, and only those.** States follow from events (see `loom-work`); you never set them.
 
    | Event | What you do | State that follows |

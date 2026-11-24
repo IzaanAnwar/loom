@@ -208,6 +208,22 @@ fn in_prod_without_qa_verification_stays_in_review_and_says_so() {
     assert!(card(&mut env, &w).unverified);
 }
 
+/// D-642 (CER-493): an item whose release reached prod and passed its prod checks is done, even with no QA proof;
+/// the card still says it has none.
+#[test]
+fn a_release_that_passed_its_prod_checks_closes_its_items_with_a_no_qa_proof_mark() {
+    let mut env = Env::new("stages-prod-checked");
+    let w = env.work("Shipped blind");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    release(&mut env, &[&w]);
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::InReview), "prod checks not passed yet");
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-1").data(json!({"body_md": "ok"}))
+    });
+    assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done), "its release passed its prod checks");
+    assert!(card(&mut env, &w).unverified, "it still says it has no QA proof");
+}
+
 #[test]
 fn a_repo_without_qa_is_done_once_merged_and_installed() {
     let mut env = Env::new("stages-install");
@@ -657,4 +673,40 @@ fn an_interrupted_run_on_a_shipped_item_raises_no_alarm() {
     pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
     release(&mut env, &[&w]);
     assert!(!listed(&mut env), "its item is in prod");
+}
+
+/// CER-493: the truth check sets an item whose stored stage fell behind its facts (a missed edge) to the facts,
+/// leaves an owner's overriding move alone, releases claims of ended sessions and marks a quiet item stale.
+#[test]
+fn the_truth_check_keeps_the_board_true_by_itself() {
+    let mut env = Env::new("stages-truth");
+    let w = env.work("Merged but shown planned");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    let behind = env.state(&w);
+    assert_eq!(behind.stage, Stage::Merged);
+    env.db
+        .write(|tx| {
+            let mut x = tx.work(&w)?.unwrap();
+            x.stage = Stage::Planned;
+            x.state = WorkState::Todo;
+            tx.update_work(&x)
+        })
+        .unwrap();
+    env.start_session("s9");
+    env.as_(&session("s9"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Auto, None));
+    env.as_(&session("s9"), |tx, ctx| ops::session::end(tx, ctx, "s9", "exit", None));
+    let dry = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, false));
+    assert_eq!(dry.fixed, vec![w.clone()], "the audit only measures");
+    assert_eq!(env.state(&w).stage, Stage::Planned);
+    let t = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert_eq!(t.fixed, vec![w.clone()]);
+    assert_eq!((env.state(&w).stage, env.state(&w).state), (Stage::Merged, WorkState::InReview));
+    assert_eq!(t.claims_released, 1, "the ended session's claim goes");
+    let again = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(again.fixed.is_empty() && again.claims_released == 0, "a second pass finds nothing");
+
+    env.advance(5 * 24 * 60);
+    let later = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(later.stale.contains_key(&w), "merged with no fact for 5 days: {:?}", later.stale);
+    assert!(later.line().unwrap().contains("open items confirmed by a fact in 72h"));
 }

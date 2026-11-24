@@ -34,6 +34,9 @@ pub struct Home {
     /// Sessions loom can't reach and sessions not answering a request, each with the cause and the fix.
     #[serde(default)]
     pub reach: super::reach::Reach,
+    /// CER-493: "54 of 60 open items confirmed by a fact in 72h", from the last truth check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truth: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +53,9 @@ pub struct NeedsMe {
     /// Messages to the owner nobody answered yet (`ops::msg::for_owner`): the owner's inbox.
     #[serde(default)]
     pub messages: Vec<super::msg::Message>,
+    /// CER-493: loom's own notices to the owner, shown as one quiet system line, never counted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system: Vec<super::msg::Message>,
     /// The one "Needs you" count every surface shows: decisions, reviews, conflicts and messages above.
     #[serde(default)]
     pub count: u32,
@@ -199,6 +205,7 @@ pub fn home(r: &dyn Reader, ctx: &Ctx) -> Result<Home> {
         up_next: up_next(r, ctx)?,
         sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
         reach: super::reach::reach(r, ctx)?,
+        truth: super::truth::Truth::read(r)?.line(),
         sync,
     })
 }
@@ -241,7 +248,8 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     let conflicts = super::decide::conflicts(r, ctx.now)?;
     let messages = super::msg::for_owner(r, ctx.now)?;
     let count = (decisions.len() + reviews.len() + conflicts.len() + messages.len()) as u32;
-    Ok(NeedsMe { decisions, waiting_on_review, reviews, conflicts, messages, count })
+    let system = super::msg::system_for_owner(r, ctx.now)?;
+    Ok(NeedsMe { decisions, waiting_on_review, reviews, conflicts, messages, system, count })
 }
 
 pub fn agent(r: &dyn Reader, ctx: &Ctx, run: Run) -> Result<Agent> {

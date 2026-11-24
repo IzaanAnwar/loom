@@ -41,7 +41,7 @@
 </script>
 
 <main class="page" data-page="home">
-  <PageHeader title="Home" icon="home">
+  <PageHeader title="Home" icon="home" sub={live.home?.truth ? `Board truth: ${live.home.truth}` : undefined}>
     <button class="btn small ghost" onclick={() => (ui.palette = true)}><Icon name="search" size={13} />Jump to<kbd>⌘K</kbd></button>
     <button class="btn primary small" onclick={() => (ui.create = { state: 'todo' })}><Icon name="plus" size={13} />New<kbd>C</kbd></button>
   </PageHeader>
@@ -58,6 +58,7 @@
           <div class="skeleton" style:height="120px"></div>
         {:else if !now.needs.count}
           <p class="quiet">Nothing waits on you.</p>
+          {#if live.home.needs_me.system?.length}<p class="quiet">System: {live.home.needs_me.system.length} loom notices today, nothing for you to do.</p>{/if}
           {#if now.needs.waiting_on_review}
             <p class="quiet" data-waiting-review>{now.needs.waiting_on_review} approval{now.needs.waiting_on_review === 1 ? '' : 's'} waiting on review</p>
           {/if}

@@ -148,7 +148,10 @@ fn sync_one(
     let mut kept = Vec::new();
     for w in works {
         let pair = (node.url.clone(), w.clone());
-        if manual.contains(&pair) || issued.contains(&w) || may_link(tx, ctx.cfg, author_id.as_deref(), login, &w)? {
+        if manual.contains(&pair)
+            || issued.contains(&w)
+            || may_link(tx, ctx.cfg, author_id.as_deref(), login, &w, &node.title)?
+        {
             kept.push(w);
         } else {
             proposed.push(w);
@@ -219,7 +222,14 @@ fn relink(tx: &mut dyn Tx, ctx: &Ctx, known: &Known, report: &mut SyncReport) ->
             let pair = (p.url.clone(), w.clone());
             if manual.contains(&pair)
                 || issued.contains(&w)
-                || may_link(tx, ctx.cfg, p.author_id.as_deref(), login.as_deref(), &w)?
+                || may_link(
+                    tx,
+                    ctx.cfg,
+                    p.author_id.as_deref(),
+                    login.as_deref(),
+                    &w,
+                    p.title.as_deref().unwrap_or_default(),
+                )?
             {
                 new.push(w);
             } else {
@@ -259,6 +269,7 @@ fn may_link(
     author_id: Option<&str>,
     login: Option<&str>,
     work_id: &str,
+    pr_title: &str,
 ) -> Result<bool> {
     if author_id == Some(cfg.me.id.as_str())
         || login.is_some_and(|l| cfg.me.logins().iter().any(|m| m.eq_ignore_ascii_case(l)))
@@ -269,7 +280,21 @@ fn may_link(
     if author_id.is_some() && w.accountable_id.as_deref() == author_id {
         return Ok(true);
     }
-    Ok(login.is_some_and(|l| names_login(&w.body_md, l) || names_login(&w.title, l)))
+    Ok(login.is_some_and(|l| names_login(&w.body_md, l) || names_login(&w.title, l)) || strong_match(&w, pr_title))
+}
+
+/// CER-493: a PR whose title names the item and shares at least two words of its title links on its own: a number
+/// alone once linked six unrelated PRs (CER-275), a number with the same words is the item.
+fn strong_match(w: &Work, pr_title: &str) -> bool {
+    let words = |t: &str| -> std::collections::BTreeSet<String> {
+        t.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|x| x.len() > 3 && !x.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_string)
+            .collect()
+    };
+    let names = pr_title.to_uppercase().split(|c: char| !(c.is_alphanumeric() || c == '-')).any(|x| x == w.id);
+    names && words(&w.title).intersection(&words(pr_title)).count() >= 2
 }
 
 /// `@login` or `login` as a whole word, ignoring case.
@@ -763,6 +788,22 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
 
 #[cfg(test)]
 mod tests {
+
+    /// CER-493: a teammate's PR "Domain Security cart add-on (ENG-425)" on the item "Domain Security cart add-on
+    /// never starts" is that item; a PR that only shares the number is not.
+    #[test]
+    fn a_number_and_the_same_words_link_and_a_number_alone_does_not() {
+        let w: Work = serde_json::from_value(serde_json::json!({"id": "ENG-425", "title": "Domain Security cart add-on never starts",
+            "type": "feature", "repo": null, "areas": [], "priority": "none", "risk": "medium", "parent_id": null,
+            "accountable_id": null, "created_by": "owner", "created_at": "2026-11-01T00:00:00.000Z", "ext_source": null,
+            "ext_ref": null, "state": "todo", "state_since": null, "overridden": false, "block_note": null, "blocked": false,
+            "blocked_reasons": [], "exec_summary": {"worst": null, "counts": {}}, "released_in": null}))
+        .unwrap();
+        assert!(strong_match(&w, "fix: Domain Security cart add-on starts (ENG-425)"));
+        assert!(!strong_match(&w, "chore: bump deps (ENG-425)"), "a number alone");
+        assert!(!strong_match(&w, "Domain Security cart add-on starts"), "no number");
+    }
+
     use super::*;
     use crate::gh::node::Response;
     use crate::gh::snapshot::snapshot;

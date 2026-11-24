@@ -277,6 +277,10 @@ pub struct DeployConfig {
     /// it leaves an item's QA verification standing (CER-272). The key `"*"` applies to every repo.
     #[serde(default)]
     pub no_qa: BTreeMap<String, Vec<String>>,
+    /// CER-493: repo keys whose merge is their deploy (a GitOps repo Argo syncs, a docs site): a merged PR there is
+    /// in prod, as an install is for loom.
+    #[serde(default)]
+    pub on_merge: Vec<String>,
 }
 
 impl DeployConfig {
@@ -313,6 +317,11 @@ impl DeployConfig {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// A merge in this repo ships it (`on_merge`).
+    pub fn merge_ships(&self, repo_key: Option<&str>) -> bool {
+        repo_key.is_some_and(|k| self.on_merge.iter().any(|x| x == k))
     }
 
     pub fn deploys(&self, repo_key: Option<&str>) -> bool {

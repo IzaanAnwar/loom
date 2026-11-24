@@ -73,6 +73,7 @@ pub mod thread;
 pub mod today;
 pub mod topic;
 pub mod train;
+pub mod truth;
 pub mod usage;
 pub mod views;
 pub mod work;

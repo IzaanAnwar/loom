@@ -914,8 +914,26 @@ pub fn for_owner(r: &dyn Reader, now: Ts) -> Result<Vec<Message>> {
     let mut out: Vec<Message> = sent
         .iter()
         .filter(|e| e.data.get("to_owner").and_then(Value::as_bool) == Some(true))
+        .filter(|e| !e.actor_id.starts_with("service:"))
         .map(outgoing)
         .filter(|m| !answered.contains(m.id.as_str()))
+        .collect();
+    out.reverse();
+    Ok(out)
+}
+
+/// CER-493: loom's own notices to the owner (unreachable sessions, unanswered requests) of the last day: a quiet
+/// system line, never part of "Needs you", which counts only what a person must answer.
+pub fn system_for_owner(r: &dyn Reader, now: Ts) -> Result<Vec<Message>> {
+    let sent = r.events(&EventQuery {
+        kinds: vec![ty::MSG_SENT.to_string()],
+        since: Some(now.minus(OWNER_INBOX_FOR)),
+        ..Default::default()
+    })?;
+    let mut out: Vec<Message> = sent
+        .iter()
+        .filter(|e| e.data.get("to_owner").and_then(Value::as_bool) == Some(true) && e.actor_id.starts_with("service:"))
+        .map(outgoing)
         .collect();
     out.reverse();
     Ok(out)

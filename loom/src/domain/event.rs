@@ -20,6 +20,10 @@ pub mod ty {
     pub const RUN_ENDED: &str = "run.ended";
     pub const RUN_LOST: &str = "run.lost";
     pub const RUN_REVIVED: &str = "run.revived";
+    /// CER-493: the truth check set an item to what its facts say now (data: from and to stage and state).
+    pub const WORK_CHECKED: &str = "work.checked";
+    /// CER-493: an item past its stage's normal time with no fact; its session was asked once (data: hours).
+    pub const WORK_STALE: &str = "work.stale";
     /// CER-447: a completed subagent run working again after its parent resumed it.
     pub const RUN_REOPENED: &str = "run.reopened";
     pub const RUN_RESUMED: &str = "run.resumed";

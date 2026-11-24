@@ -133,6 +133,31 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
                 }
             }
         }
+        ty::WORK_CHECKED => restage(tx, cfg, &mut a, work_id(ev)?, ev, Step::Check, None)?,
+        ty::RELEASE_VERIFIED => {
+            let recorded = tx.events(&EventQuery {
+                kinds: vec![ty::RELEASE_RECORDED.to_string(), ty::RELEASE_AMENDED.to_string()],
+                subject: ev.subject.clone(),
+                ..Default::default()
+            })?;
+            let mut ids: BTreeSet<String> = BTreeSet::new();
+            for r in &recorded {
+                ids.extend(
+                    r.data
+                        .get("work_ids")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_string)),
+                );
+            }
+            for id in ids {
+                if tx.work(&id)?.is_some() {
+                    restage(tx, cfg, &mut a, &id, ev, Step::Fact, None)?;
+                    a.touched.insert(id);
+                }
+            }
+        }
         ty::RELEASE_MERGED => {
             let into = data_str(ev, "into").map(str::to_string);
             for id in ev.data.get("work_ids").and_then(Value::as_array).into_iter().flatten() {
@@ -560,6 +585,8 @@ struct Gathered {
     work: Work,
     events: Vec<Event>,
     releases: Vec<Event>,
+    /// Releases that passed their prod checks, by id.
+    verified: BTreeSet<String>,
     prs: Vec<Pr>,
     evidence: Vec<Evidence>,
     children: Vec<Work>,
@@ -582,6 +609,15 @@ fn gather(tx: &dyn Tx, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result
         .into_iter()
         .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
         .collect();
+    let verified = tx
+        .events(&EventQuery {
+            kinds: vec![ty::RELEASE_VERIFIED.to_string()],
+            before_seq: Some(upto + 1),
+            ..Default::default()
+        })?
+        .into_iter()
+        .filter_map(|e| e.subject)
+        .collect();
     let mut prs = Vec::new();
     for url in events.iter().filter(|e| e.kind.starts_with("pr.")).filter_map(|e| e.subject.as_deref()) {
         if !prs.iter().any(|p: &Pr| p.url == url)
@@ -596,7 +632,7 @@ fn gather(tx: &dyn Tx, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result
         // A replay sees every row: children created after this event don't count yet.
         .filter(|c| c.id != id && c.created_at <= upto_ts)
         .collect();
-    Ok(Gathered { evidence: tx.evidence(id)?, work, events, releases, prs, children })
+    Ok(Gathered { evidence: tx.evidence(id)?, work, events, releases, verified, prs, children })
 }
 
 const OPEN_STATES: [&str; 4] = ["backlog", "todo", "in_progress", "in_review"];
@@ -623,6 +659,8 @@ impl Gathered {
             released: self.releases.iter().filter(|e| e.seq <= upto && counts(e)).map(|e| e.seq).max(),
             ..Default::default()
         };
+        let newest = self.releases.iter().filter(|e| e.seq <= upto && counts(e)).max_by_key(|e| e.seq);
+        f.release_checked = newest.and_then(|e| e.subject.as_deref()).is_some_and(|id| self.verified.contains(id));
         let deployed_ids: BTreeSet<&str> = evs
             .iter()
             .filter(|e| e.kind == ty::EVIDENCE_ADDED && data_str(e, "kind") == Some("qa_deploy"))
@@ -657,7 +695,11 @@ impl Gathered {
                                 merged_seq: None,
                                 needs_qa: row.is_none_or(|p| crate::domain::ops::evidence::needs_qa_deploy(cfg, p)),
                                 deployed: false,
-                                installed: installed.contains(url),
+                                installed: installed.contains(url)
+                                    || row.is_some_and(|p| {
+                                        let name = p.repo.rsplit('/').next().unwrap_or(&p.repo);
+                                        cfg.deploy.merge_ships(cfg.gh.resolve(name).map(|(k, _)| k).as_deref())
+                                    }),
                                 revert: row.and_then(|p| p.title.as_deref()).is_some_and(|t| revert_of(t).is_some()),
                                 reverted: false,
                             });
@@ -730,6 +772,19 @@ pub fn revert_of(title: &str) -> Option<&str> {
     title.strip_prefix("Revert \"").map(|t| t.strip_suffix('"').unwrap_or(t))
 }
 
+/// CER-493: the stage and state an item's facts give now, and whether they differ from what is stored. An owner's
+/// move that overrides the facts holds; a cancelled item stays.
+pub fn verdict(tx: &dyn Tx, cfg: &Config, id: &str, now: crate::clock::Ts) -> Result<Option<(Stage, WorkState)>> {
+    let g = gather(tx, id, i64::MAX - 1, now)?;
+    let w = &g.work;
+    if w.stage == Stage::Cancelled || w.stage_cause.as_ref().is_some_and(|c| c.kind == ty::WORK_MOVED && c.overrides) {
+        return Ok(None);
+    }
+    let after = stage::settle(&g.facts(cfg, i64::MAX - 1, None));
+    let state = stage::state_of(after.stage, after.unverified && !after.checked, w.state);
+    Ok((after.stage != w.stage || state != w.state).then_some((after.stage, state)))
+}
+
 /// Folds one event into an item's stage (and the state it reads as), then rolls the change up to its parents.
 fn restage(
     tx: &mut dyn Tx,
@@ -743,6 +798,9 @@ fn restage(
     let g = gather(tx, id, ev.seq, ev.ts)?;
     let before: Settled = stage::settle(&g.facts(cfg, ev.seq - 1, child));
     let after: Settled = stage::settle(&g.facts(cfg, ev.seq, None));
+    if step == Step::Check && g.work.stage_cause.as_ref().is_some_and(|c| c.kind == ty::WORK_MOVED && c.overrides) {
+        return Ok(());
+    }
     let mut w = g.work;
     let next = stage::step(w.stage, before, after, step);
     let moved = matches!(step, Step::Moved { imported: false, .. })
@@ -752,7 +810,7 @@ fn restage(
     let state = match step {
         Step::Moved { to, .. } if moved => to,
         _ if held => w.state,
-        _ => stage::state_of(next, after.unverified, w.state),
+        _ => stage::state_of(next, after.unverified && !after.checked, w.state),
     };
     let from = (w.stage, w.state);
     if next != w.stage || moved {

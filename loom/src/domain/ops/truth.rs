@@ -1,0 +1,158 @@
+//! The board keeps itself true (CER-493). `loom serve` runs `sweep` after each GitHub sync and on a schedule: every
+//! open item whose stored stage or state is behind what its facts say now is set to the facts (`work.checked`, a
+//! derived event, so nobody runs anything), claims of sessions that ended or went silent are released, and items
+//! with no act past their stage's normal time are marked stale and their session is asked once for a line. What it
+//! measured is kept in meta `truth`, which the board shows as a quiet freshness mark.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{Ctx, emit};
+use crate::clock::Ts;
+use crate::domain::event::ty;
+use crate::domain::model::*;
+use crate::error::Result;
+use crate::store::{EventQuery, Reader, RunQuery, Tx, WorkQuery};
+
+pub const KEY: &str = "truth";
+const HOUR: u64 = 3600;
+/// An item with a fact or an act this recent counts as confirmed.
+const CONFIRMED_FOR: Duration = Duration::from_secs(72 * HOUR);
+
+/// How long a stage normally goes without a fact before the item counts as stale.
+fn normal(stage: Stage) -> Option<Duration> {
+    Some(Duration::from_secs(match stage {
+        Stage::Building => 72 * HOUR,
+        Stage::InPr => 120 * HOUR,
+        Stage::Merged | Stage::OnQa => 72 * HOUR,
+        Stage::QaVerified => 168 * HOUR,
+        Stage::Planned | Stage::InProd | Stage::Cancelled => return None,
+    }))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Truth {
+    pub at: Option<Ts>,
+    /// Open items on now.
+    pub open: u32,
+    /// Of those, with a fact or an act in the last 72 hours.
+    pub confirmed: u32,
+    /// Items the facts settled differently this run, now fixed.
+    pub fixed: Vec<String>,
+    /// Items past their stage's normal time with no fact, with the hours since their last one.
+    pub stale: BTreeMap<String, u64>,
+    /// Claims released because their session ended or went silent.
+    pub claims_released: u32,
+}
+
+impl Truth {
+    pub fn read(r: &dyn Reader) -> Result<Truth> {
+        Ok(r.meta(KEY)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+    }
+
+    /// "Board truth: 54 of 60 confirmed in 72h", or None before the first check.
+    pub fn line(&self) -> Option<String> {
+        self.at?;
+        Some(format!("{} of {} open items confirmed by a fact in 72h", self.confirmed, self.open))
+    }
+}
+
+/// The newest event on an item that is a fact or someone's act: never sync bookkeeping, usage samples or a check.
+fn last_fact(r: &dyn Reader, id: &str) -> Result<Option<Ts>> {
+    let q = EventQuery { work_id: Some(id.to_string()), newest_first: true, limit: Some(20), ..Default::default() };
+    Ok(r.events(&q)?
+        .into_iter()
+        .find(|e| !matches!(e.kind.as_str(), ty::RUN_USAGE | ty::WORK_CHECKED | ty::JIRA_WRITTEN | ty::OVERLAP_FOUND))
+        .map(|e| e.ts))
+}
+
+/// One pass. `fix` false is the debug audit (`loom audit board`): it measures and changes nothing.
+pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
+    let mut t = Truth { at: Some(ctx.now), ..Default::default() };
+    let open = vec![WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview];
+    let items = tx.works(&WorkQuery { states: open, ..Default::default() })?;
+    for w in &items {
+        if let Some((stage, state)) = crate::domain::project::verdict(&*tx, ctx.cfg, &w.id, ctx.now)? {
+            t.fixed.push(w.id.clone());
+            if fix {
+                let data =
+                    json!({"from": {"stage": w.stage, "state": w.state}, "to": {"stage": stage, "state": state}});
+                emit(tx, ctx, ctx.event(ty::WORK_CHECKED).work(Some(&w.id)).data(data))?;
+            }
+        }
+    }
+    let now_items = tx.works(&WorkQuery {
+        states: vec![WorkState::Todo, WorkState::InProgress, WorkState::InReview],
+        horizons: vec![Horizon::Now],
+        ..Default::default()
+    })?;
+    let live_runs: std::collections::BTreeSet<String> = tx
+        .runs(&RunQuery { states: super::live_states(), ..Default::default() })?
+        .into_iter()
+        .filter_map(|r| r.work_id)
+        .collect();
+    for w in &now_items {
+        t.open += 1;
+        let last = last_fact(&*tx, &w.id)?;
+        let age = last.map(|l| ctx.now.secs_since(l).max(0) as u64);
+        if age.is_some_and(|a| a < CONFIRMED_FOR.as_secs()) || live_runs.contains(&w.id) {
+            t.confirmed += 1;
+        }
+        if let (Some(limit), Some(a)) = (normal(w.stage), age)
+            && a > limit.as_secs()
+            && !live_runs.contains(&w.id)
+        {
+            t.stale.insert(w.id.clone(), a / HOUR);
+            if fix {
+                ask_owner(tx, ctx, w, a / HOUR)?;
+            }
+        }
+    }
+    for c in tx.claims(None)? {
+        if super::claim::session_live(&*tx, &c.session_id, ctx.now)?.is_none() {
+            t.claims_released += 1;
+            if fix {
+                tx.delete_claim(c.kind, &c.target)?;
+                let ev = ctx
+                    .event(ty::CLAIM_RELEASED)
+                    .session(Some(&c.session_id))
+                    .subject(c.target.clone())
+                    .data(json!({"kind": c.kind, "reason": "its session ended or went silent"}));
+                emit(tx, ctx, ev)?;
+            }
+        }
+    }
+    if fix {
+        tx.set_meta(KEY, &serde_json::to_string(&t)?)?;
+    }
+    Ok(t)
+}
+
+/// Asks the session that last worked on a stale item, once per stale episode, for a one-line update in its handoff.
+fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, w: &Work, hours: u64) -> Result<()> {
+    let runs = tx.runs(&RunQuery { work_id: Some(w.id.clone()), ..Default::default() })?;
+    let Some(session) = runs.iter().filter_map(|r| r.session_id.clone()).last() else { return Ok(()) };
+    if super::claim::session_live(&*tx, &session, ctx.now)?.is_none() {
+        return Ok(());
+    }
+    let key = format!("truth.asked:{}:{}", w.id, w.stage_since.map(|t| t.to_string()).unwrap_or_default());
+    if tx.has_dedupe(&key)? {
+        return Ok(());
+    }
+    let text = format!(
+        "{} \"{}\" shows {} with no fact for {hours}h. One line in its handoff says where it stands (`loom work handoff {} \
+         -m \"...\"`), or say it is paused or done.",
+        w.id,
+        w.title,
+        w.stage.words(),
+        w.id
+    );
+    let post = super::msg::Post { to: Some(session), text, work: Some(w.id.clone()), ..Default::default() };
+    if super::msg::post(tx, ctx, &post).is_ok() {
+        emit(tx, ctx, ctx.event(ty::WORK_STALE).work(Some(&w.id)).data(json!({"hours": hours})).dedupe(key))?;
+    }
+    Ok(())
+}

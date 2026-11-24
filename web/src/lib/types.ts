@@ -546,7 +546,7 @@ export interface Reach {
 export interface Home {
   at: string;
   seq: number;
-  needs_me: { decisions: DecisionRow[]; waiting_on_review: number; reviews: Pr[]; conflicts?: Conflict[]; messages?: Message[]; count: number };
+  needs_me: { decisions: DecisionRow[]; waiting_on_review: number; reviews: Pr[]; conflicts?: Conflict[]; messages?: Message[]; system?: Message[]; count: number };
   live: { attention: AgentRow[]; sessions: SessionLane[]; teammates: Teammate[]; leases: Lease[] };
   up_next: { items: UpNextRow[]; free_slots: number; held_by: string | null };
   sync: SyncHealth;
@@ -556,6 +556,8 @@ export interface Home {
   machine: Machine;
   /** `loom serve --demo`: demo data, not the owner's board. */
   demo?: boolean;
+  /** CER-493: "54 of 60 open items confirmed by a fact in 72h", from the last truth check. */
+  truth?: string;
 }
 
 export interface Decision {

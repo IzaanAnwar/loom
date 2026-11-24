@@ -81,13 +81,26 @@ pub fn children(r: &dyn Reader, id: &str) -> Result<Option<(u32, u32)>> {
     Ok(Some((kids.iter().filter(|c| c.stage.is_shipped()).count() as u32, kids.len() as u32)))
 }
 
-/// Unverified: in prod, while the coarse state still waits on QA verification.
-pub fn unverified(w: &Work) -> bool {
+/// In prod and not done: still waiting on QA verification or its release's prod checks.
+pub fn waits_on_qa(w: &Work) -> bool {
     w.stage == Stage::InProd && w.state != WorkState::Done
 }
 
+/// Unverified: in prod with no QA proof, still waiting on QA verification or done by its release's prod checks
+/// (D-642) without a passing QA verification on record.
+pub fn unverified(r: &dyn Reader, w: &Work) -> Result<bool> {
+    if w.stage != Stage::InProd {
+        return Ok(false);
+    }
+    if w.state != WorkState::Done {
+        return Ok(true);
+    }
+    let verified = r.evidence(&w.id)?.iter().any(|e| e.kind == EvidenceKind::QaVerified && e.ok);
+    Ok(w.released_in.is_some() && !verified)
+}
+
 pub fn of(r: &dyn Reader, w: &Work) -> Result<Standing> {
-    Ok(Standing { stage: w.stage, paused: paused(r, w)?, unverified: unverified(w), children: children(r, &w.id)? })
+    Ok(Standing { stage: w.stage, paused: paused(r, w)?, unverified: unverified(r, w)?, children: children(r, &w.id)? })
 }
 
 #[cfg(test)]

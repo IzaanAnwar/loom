@@ -54,6 +54,10 @@ infra = ["pre.v*"]
 
 # Changed paths with no QA environment, per repo key (globs as in [domain.*] paths): a merge that changes only
 # these needs no QA deploy. ["**"] would say the same of the whole repo, like leaving it out of [deploy.repos].
+# Repos whose merge is their deploy (a GitOps repo a controller syncs, a docs site): a merged PR there is in prod.
+[deploy]
+on_merge = []
+
 [deploy.no_qa]
 # Every repo ("*"): review guides, the PR template, agent instructions and tests are never deployed, so a merge of
 # only these needs no QA deploy and keeps an item's QA verification (CER-272).

@@ -10,6 +10,8 @@ use crate::domain::ops;
 use crate::gh::{cmd, mirror, pipeline, sync::ACTOR, writeback};
 
 const ESCALATE_EVERY: Duration = Duration::from_secs(60);
+/// The truth check runs after every sync and at least this often.
+const TRUTH_EVERY: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_secs(5);
 const FIRST_AFTER: Duration = Duration::from_secs(3);
 
@@ -17,6 +19,7 @@ pub async fn sync_github(db: DbHandle, interval: Duration) {
     tokio::time::sleep(FIRST_AFTER).await;
     let mut last: Option<Instant> = None;
     let mut escalated: Option<Instant> = None;
+    let mut checked: Option<Instant> = None;
     loop {
         let due = last.is_none_or(|t| t.elapsed() >= interval) || requested(&db).await;
         if due {
@@ -27,6 +30,12 @@ pub async fn sync_github(db: DbHandle, interval: Duration) {
         }
         if let Err(e) = post_mirrors(&db).await {
             eprintln!("loom serve: posting comments to GitHub: {e}");
+        }
+        if due || checked.is_none_or(|t: Instant| t.elapsed() >= TRUTH_EVERY) {
+            checked = Some(Instant::now());
+            if let Err(e) = db.write_as(ACTOR, Source::Sync, |tx, ctx| ops::truth::sweep(tx, ctx, true)).await {
+                eprintln!("loom serve: keeping the board true: {}", e.message);
+            }
         }
         if escalated.is_none_or(|t| t.elapsed() >= ESCALATE_EVERY) {
             escalated = Some(Instant::now());

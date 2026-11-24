@@ -458,7 +458,7 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
         };
         out.push(WorkCard {
             round,
-            unverified: super::standing::unverified(&work),
+            unverified: super::standing::unverified(r, &work)?,
             paused: super::standing::paused(r, &work)?,
             frozen: work.stage_cause.as_ref().and_then(|c| c.imported),
             acted_at: None,

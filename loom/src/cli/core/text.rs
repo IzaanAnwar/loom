@@ -16,7 +16,7 @@ fn line(w: &Work, paused: bool) -> String {
     let blocked = if w.blocked { " [blocked]" } else { "" };
     let over = if w.overridden { " (owner override)" } else { "" };
     let horizon = if w.horizon == Horizon::Now { String::new() } else { format!(" ({})", w.horizon) };
-    let stage = Standing { stage: w.stage, paused, unverified: standing::unverified(w), children: None }.label();
+    let stage = Standing { stage: w.stage, paused, unverified: standing::waits_on_qa(w), children: None }.label();
     format!("{:<8} {:<12} {}{horizon}{over}{blocked}", w.id, stage, w.title)
 }
 

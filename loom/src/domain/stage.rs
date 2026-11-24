@@ -32,6 +32,8 @@ pub struct Facts {
     pub qa: Vec<(i64, bool)>,
     /// The newest prod release that names the item.
     pub released: Option<i64>,
+    /// That release passed its prod checks (`release verify`).
+    pub release_checked: bool,
     /// Its GitHub issue was closed as completed (github-sourced items).
     pub issue_done: bool,
     /// Rolled up over children: an item with children takes their stages into account.
@@ -45,6 +47,8 @@ pub struct Facts {
 pub struct Settled {
     pub stage: Stage,
     pub unverified: bool,
+    /// D-642: the release that took it to prod passed its prod checks, so it is done even without QA proof.
+    pub checked: bool,
 }
 
 pub fn settle(f: &Facts) -> Settled {
@@ -52,11 +56,15 @@ pub fn settle(f: &Facts) -> Settled {
     if f.children.is_empty() {
         return own;
     }
-    Settled { stage: rollup(own.stage, &f.children), unverified: own.unverified || f.child_unverified }
+    Settled {
+        stage: rollup(own.stage, &f.children),
+        unverified: own.unverified || f.child_unverified,
+        checked: own.checked,
+    }
 }
 
 fn own_stage(f: &Facts) -> Settled {
-    let plain = |stage| Settled { stage, unverified: false };
+    let plain = |stage| Settled { stage, unverified: false, checked: false };
     if f.prs.iter().any(|p| matches!(p.state, PrState::Open | PrState::Draft)) {
         return plain(Stage::InPr);
     }
@@ -83,7 +91,7 @@ fn own_stage(f: &Facts) -> Settled {
             Stage::Building
         } else if !qa.is_empty() {
             if released {
-                return Settled { stage: Stage::InProd, unverified: !verified };
+                return Settled { stage: Stage::InProd, unverified: !verified, checked: f.release_checked };
             }
             if verified {
                 Stage::QaVerified
@@ -144,6 +152,8 @@ pub enum Step {
     Reopened,
     /// A run started or git activity: planned work is being built.
     Activity,
+    /// CER-493: the truth check found the stored stage behind what the facts say now (a missed edge, a re-parent).
+    Check,
     Fact,
 }
 
@@ -158,6 +168,7 @@ pub fn step(cur: Stage, before: Settled, after: Settled, s: Step) -> Stage {
         Step::Cancelled => Stage::Cancelled,
         Step::Reopened => after.stage,
         _ if cur == Stage::Cancelled => cur,
+        Step::Check => after.stage,
         _ if after.stage != before.stage => after.stage,
         Step::Activity if cur == Stage::Planned => Stage::Building,
         _ => cur,
@@ -178,8 +189,8 @@ pub fn moved_to(to: WorkState, facts: Stage) -> Stage {
     }
 }
 
-/// The older state axis a stage reads as. In prod still waiting on QA verification stays in review: done needs
-/// evidence. Planned keeps backlog or todo.
+/// The older state axis a stage reads as. In prod without QA verification stays in review until its release passes
+/// its prod checks (D-642): then it is done, marked as having no QA proof. Planned keeps backlog or todo.
 pub fn state_of(stage: Stage, unverified: bool, cur: WorkState) -> WorkState {
     match stage {
         Stage::Planned if matches!(cur, WorkState::Backlog | WorkState::Todo) => cur,
@@ -239,7 +250,7 @@ mod tests {
         f.qa.push((7, true));
         assert_eq!(stage(&f), QaVerified);
         f.released = Some(9);
-        assert_eq!(settle(&f), Settled { stage: InProd, unverified: false });
+        assert_eq!(settle(&f), Settled { stage: InProd, unverified: false, checked: false });
     }
 
     #[test]
@@ -254,7 +265,7 @@ mod tests {
     #[test]
     fn in_prod_without_verification_is_flagged() {
         let f = Facts { prs: vec![merged(5)], released: Some(9), ..Default::default() };
-        assert_eq!(settle(&f), Settled { stage: InProd, unverified: true });
+        assert_eq!(settle(&f), Settled { stage: InProd, unverified: true, checked: false });
         assert_eq!(state_of(InProd, true, WorkState::InReview), WorkState::InReview);
         assert_eq!(state_of(InProd, false, WorkState::InReview), WorkState::Done);
     }
@@ -321,7 +332,7 @@ mod tests {
         let mut f = Facts { prs: vec![PrFact { needs_qa: false, ..merged(5) }], ..Default::default() };
         assert_eq!(stage(&f), Merged);
         f.prs[0].installed = true;
-        assert_eq!(settle(&f), Settled { stage: InProd, unverified: false });
+        assert_eq!(settle(&f), Settled { stage: InProd, unverified: false, checked: false });
         let released =
             Facts { prs: vec![PrFact { needs_qa: false, ..merged(5) }], released: Some(6), ..Default::default() };
         assert_eq!(stage(&released), InProd);
@@ -353,11 +364,11 @@ mod tests {
         let f = Facts { children: vec![InProd, OnQa], ..Default::default() };
         assert_eq!(stage(&f), OnQa);
         let unverified = Facts { children: vec![InProd], child_unverified: true, ..Default::default() };
-        assert_eq!(settle(&unverified), Settled { stage: InProd, unverified: true });
+        assert_eq!(settle(&unverified), Settled { stage: InProd, unverified: true, checked: false });
     }
 
     fn s(stage: Stage) -> Settled {
-        Settled { stage, unverified: false }
+        Settled { stage, unverified: false, checked: false }
     }
 
     #[test]

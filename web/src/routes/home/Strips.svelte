@@ -50,15 +50,6 @@
   </div>
 {/if}
 
-{#if alertsOnly && access}
-<div class="strip line" aria-label="Full access">
-  {#if access}
-    <span class="part access" data-access="full" title={access.until ? `Until ${clockTime(access.until)}` : 'Until revoked'}>
-      <span class="mark" aria-hidden="true"></span>Agents: full access since {clockTime(access.granted_at)} ({agoText(access.granted_at, clock.now)}), by {access.granted_by}
-    </span>
-  {/if}
-</div>
-{/if}
 {#if !alertsOnly}
 <div class="strip line" aria-label="Sync and machine">
   {#if access}

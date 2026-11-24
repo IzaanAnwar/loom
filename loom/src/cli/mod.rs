@@ -149,6 +149,11 @@ pub enum Command {
     Reserve(core::coord::ReserveCmd),
     /// Free memory, swap, disk and load against the heavy-run limits, and the long-lived processes.
     Health(core::coord::HealthArgs),
+    /// Debug: what the truth check would fix now (`loom audit board`); `loom serve` runs it by itself.
+    Audit {
+        #[arg(value_parser = ["board"])]
+        what: String,
+    },
     /// Bring back every stopped run that can resume: `loom resume --all [--dry-run]` (as `run resume --all`).
     Resume {
         #[arg(long, required = true)]
@@ -280,6 +285,19 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Secret(c) => core::vault::run(app, c),
         C::Plan(c) => core::planning::run(app, c),
         C::Resume { dry_run, .. } => core::run::resume_all(app, dry_run),
+        C::Audit { .. } => {
+            let t = app
+                .write(crate::domain::model::Source::Cli, |tx, ctx| crate::domain::ops::truth::sweep(tx, ctx, false))?;
+            let mut lines = vec![t.line().unwrap_or_default()];
+            lines.push(format!(
+                "would set to their facts: {}",
+                if t.fixed.is_empty() { "none".into() } else { t.fixed.join(", ") }
+            ));
+            let stale: Vec<String> = t.stale.iter().map(|(k, h)| format!("{k} ({h}h)")).collect();
+            lines.push(format!("stale: {}", if stale.is_empty() { "none".into() } else { stale.join(", ") }));
+            lines.push(format!("claims of ended or silent sessions: {}", t.claims_released));
+            Out::new(&t, lines.join("\n"))
+        }
         C::Share(a) => core::vault::share(app, a),
         C::Coord(a) => core::coord::coord(app, a),
         C::Clean(a) => core::clean::run_cmd(app, a),
