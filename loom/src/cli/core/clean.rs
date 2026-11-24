@@ -294,8 +294,15 @@ pub fn run_cmd(app: &mut App, a: CleanArgs) -> Result<Out> {
     Out::new(&report, t)
 }
 
-/// The room hears what was freed.
+/// Below this a clean is the caller's business, not every session's: a broadcast per heavy run of "freed 0.0 GB"
+/// was pure noise.
+const WORTH_TELLING: u64 = 1_000_000_000;
+
+/// The room hears what was freed, when it is enough to matter.
 pub fn tell_room(app: &mut App, r: &Report) {
+    if r.freed_bytes < WORTH_TELLING {
+        return;
+    }
     let what: Vec<String> = r
         .items
         .iter()
