@@ -1416,6 +1416,12 @@ pub async fn set_capacity(State(s): State<Shared>, Body(req): Body<CapacityEdit>
     ))
 }
 
+/// CER-489: the item's approved plan, live (`loom plan show`); null when it has none.
+pub async fn live_plan(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    let live = s.db.read(move |r, ctx| ops::proposal::live(r, ctx, &id)).await?;
+    Ok(Json(serde_json::to_value(live).map_err(|e| Error::internal(e.to_string()))?))
+}
+
 #[cfg(test)]
 mod fact_cache_tests {
     use super::*;

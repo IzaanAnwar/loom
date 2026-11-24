@@ -156,6 +156,9 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Plans (CER-489): `loom plan show CER-n` (an approved plan, live), `loom plan eval` (the planner's score).
+    #[command(subcommand)]
+    Plan(core::planning::PlanCmd),
     /// The secrets vault: the owner puts and grants, a granted session runs one command with a secret.
     #[command(subcommand)]
     Secret(core::vault::SecretCmd),
@@ -275,6 +278,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Health(a) => core::coord::health(app, a),
         C::Db(c) => core::db::run(app, c),
         C::Secret(c) => core::vault::run(app, c),
+        C::Plan(c) => core::planning::run(app, c),
         C::Resume { dry_run, .. } => core::run::resume_all(app, dry_run),
         C::Share(a) => core::vault::share(app, a),
         C::Coord(a) => core::coord::coord(app, a),

@@ -1,0 +1,87 @@
+name = "the registrar programme planned well (twin): owners spread by history, the outside chain as prereqs that start on day one, a thin checkpoint first"
+good = true
+expect = []
+
+[facts]
+people = ["ana", "bo", "cy", "dee"]
+builders = 2
+[facts.history.bo]
+dns = 4.0
+[facts.history.cy]
+"registration data" = 3.0
+
+[plan]
+ask = "become an accredited registrar and sell names through our own EPP connection"
+integration_owner = "ana"
+appetite_days = 60.0
+
+[[phase]]
+key = "p1"
+title = "Sell and renew through our own connection"
+exit = "A paid name registered, renewed and its nameservers changed through the qa UI"
+evidence = "qa_journey"
+
+[[item]]
+key = "accreditation"
+title = "Accreditation and registry onboarding"
+plan_kind = "prereq"
+accountable = "ana"
+lead_time = { low = 20, likely = 35, high = 60 }
+
+[[item]]
+key = "qa-access"
+title = "qa logins and test payments"
+plan_kind = "prereq"
+accountable = "ana"
+lead_time = { low = 1, likely = 2, high = 4 }
+
+[[item]]
+key = "core"
+title = "Shared EPP core and adapter seams"
+accountable = "ana"
+second = "bo"
+paths = ["internal/epp/**"]
+proofs = ["the fake registry answers every core command"]
+estimate = { low = 3, likely = 4, high = 6 }
+
+[[item]]
+key = "thin"
+title = "One paid name end to end on qa"
+plan_kind = "checkpoint"
+accountable = "ana"
+blocked_by = ["core", "qa-access"]
+proofs = ["the qa journey registers and renews one name"]
+estimate = { low = 1, likely = 1, high = 2 }
+
+[[item]]
+key = "T1"
+title = "Renewal"
+accountable = "bo"
+second = "cy"
+executor = "agent"
+reviewer = "ana"
+blocked_by = ["thin"]
+paths = ["internal/renew/**"]
+proofs = ["a renewal on qa charges once"]
+estimate = { low = 2, likely = 3, high = 5 }
+
+[[item]]
+key = "T3"
+title = "Nameservers and transfer lock"
+accountable = "cy"
+second = "bo"
+executor = "agent"
+reviewer = "ana"
+blocked_by = ["T1"]
+paths = ["internal/nameservers/**"]
+proofs = ["nameserver change is visible in the registry"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "cutover"
+title = "Production cut-over"
+accountable = "ana"
+second = "dee"
+blocked_by = ["T3", "accreditation"]
+proofs = ["the first production registration completes"]
+estimate = { low = 1, likely = 2, high = 3 }

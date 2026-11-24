@@ -749,7 +749,7 @@ fn a_proposal_carries_its_plan_and_only_the_owners_approve_creates_it() {
     );
     let map = roadmap(&mut env);
     assert_eq!(map.epics.len(), 1, "an open proposal makes its item an epic");
-    assert_eq!(map.epics[0].proposal.as_ref().map(|p| p.items.len()), Some(2));
+    assert_eq!(map.epics[0].proposal.as_ref().map(|p| p.items.len()), Some(3));
 
     let second = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
     let dropped = env.as_(&human(), |tx, _| ops::decide::get(tx, &first.id));
@@ -773,11 +773,11 @@ fn a_proposal_carries_its_plan_and_only_the_owners_approve_creates_it() {
         "a plan that differs from the approved one"
     );
     let applied = apply(&mut env, Some(&plan), &third.id).unwrap();
-    assert!(applied.applied && applied.items.len() == 2);
+    assert!(applied.applied && applied.items.len() == 3);
     assert_eq!(apply(&mut env, None, &third.id).unwrap_err().exit, 3, "an approval creates its children once");
     let map = roadmap(&mut env);
     assert!(map.epics[0].proposal.is_none());
-    assert_eq!(map.epics[0].progress.children, 2);
+    assert_eq!(map.epics[0].progress.children, 3);
 }
 
 #[test]
@@ -811,7 +811,7 @@ fn the_board_approves_and_creates_in_one_step_and_agents_cannot() {
     assert!(done.applied);
     assert_eq!(env.as_(&human(), |tx, _| ops::decide::get(tx, &d.id)).answer.as_deref(), Some("Approve"));
     let kids = read(&mut env, &human(), |r, _| ops::work::show(r, &parent)).children;
-    assert_eq!(kids.len(), 2);
+    assert_eq!(kids.len(), 3);
 }
 
 #[test]
@@ -1108,4 +1108,35 @@ fn an_owner_correction_drafts_a_mistake_for_the_last_tool_call() {
     let id = drafts[0]["id"].as_str().unwrap().to_string();
     b.json(&["mistake", "drop", &id], &[("LOOM_SESSION", "s1")]);
     assert_eq!(b.json(&["mistake", "drafts", "--all"], &[]), json!([]));
+}
+
+/// CER-489: a plan with blocking findings never reaches the owner; once fixed, approving it creates the children
+/// with their owners, and `plan show` follows it live against the approved baseline.
+#[test]
+fn a_plan_with_blocking_findings_is_refused_and_an_approved_one_is_followed_live() {
+    let mut env = Env::new("orch-plan-check");
+    env.start_session("s1");
+    let parent = env.work("Reminders");
+    let mut bad = plan_file();
+    bad.plan.integration_owner = None;
+    bad.items[1].accountable = Some("Team".into());
+    bad.items[1].body = "needs the vendor api key".into();
+    let err =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &bad)).unwrap_err();
+    for want in ["BLOCK owner", "BLOCK unknown_person:mail", "BLOCK prereq:mail"] {
+        assert!(err.message.contains(want), "{want}: {}", err.message);
+    }
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan_file()));
+    assert!(
+        d.ask.contains("Forecast: P50") && d.ask.contains("Critical path: core → mail → first-reminder"),
+        "{}",
+        d.ask
+    );
+    env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &d.id));
+    let live = read(&mut env, &human(), |r, ctx| ops::proposal::live(r, ctx, &parent)).unwrap();
+    assert_eq!(live.items.len(), 3);
+    assert!(live.items.iter().all(|i| i.child.is_some()), "{:?}", live.items);
+    assert_eq!(live.items[1].accountable.as_deref(), Some("ana"));
+    assert!(live.baseline.is_some() && live.slip.is_some());
+    assert_eq!(live.phases[0].checkpoints, vec![("first-reminder".to_string(), false)]);
 }

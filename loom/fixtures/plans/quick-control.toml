@@ -1,0 +1,48 @@
+name = "a small plan that went well (control: four children done in about a day)"
+good = true
+expect = []
+
+[facts]
+people = ["ana", "bo", "cy", "dee"]
+builders = 3
+
+[plan]
+ask = "protected domains are protected against spoofing"
+integration_owner = "ana"
+
+[[item]]
+key = "spf"
+title = "Sender policy checks"
+accountable = "ana"
+executor = "agent"
+paths = ["internal/mail/spf/**"]
+proofs = ["a spoofed sender is reported"]
+estimate = { low = 0.5, likely = 1, high = 1.5 }
+
+[[item]]
+key = "dmarc"
+title = "Reporting policy checks"
+accountable = "bo"
+executor = "agent"
+paths = ["internal/mail/dmarc/**"]
+proofs = ["a missing policy is reported"]
+estimate = { low = 0.5, likely = 1, high = 1.5 }
+
+[[item]]
+key = "ui"
+title = "Mail health on the domain page"
+accountable = "cy"
+executor = "agent"
+blocked_by = ["spf", "dmarc"]
+paths = ["web/src/routes/domain/mail/**"]
+proofs = ["the domain page shows each check"]
+estimate = { low = 0.5, likely = 1, high = 1.5 }
+
+[[item]]
+key = "journey"
+title = "A protected domain shows its checks on qa"
+plan_kind = "checkpoint"
+accountable = "ana"
+blocked_by = ["ui"]
+proofs = ["the qa journey passes"]
+estimate = { low = 0.2, likely = 0.5, high = 1 }

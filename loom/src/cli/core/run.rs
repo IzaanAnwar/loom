@@ -231,7 +231,7 @@ pub struct ResumeRow {
 /// Whether a worktree has uncommitted changes; None when it isn't a git checkout.
 fn dirty(dir: &std::path::Path) -> Option<bool> {
     let out = crate::gh::cmd::git(dir, &["status", "--porcelain"], crate::gh::cmd::GIT_DEADLINE).ok()?;
-    out.status.success().then(|| !out.stdout.is_empty())
+    out.status.success().then_some(!out.stdout.is_empty())
 }
 
 pub fn resume_all(app: &mut App, dry_run: bool) -> Result<Out> {

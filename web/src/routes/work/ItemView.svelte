@@ -10,6 +10,7 @@
   import MarkdownField from '../board/MarkdownField.svelte';
   import WorkDrawer from '../board/WorkDrawer.svelte';
   import Lineage from './Lineage.svelte';
+  import PlanPanel from './PlanPanel.svelte';
   import ProposedLinks from './ProposedLinks.svelte';
   import ProofMatrix from '../shared/ProofMatrix.svelte';
   import Properties from './Properties.svelte';
@@ -207,6 +208,8 @@
           </div>
         </section>
       {/if}
+
+      {#if view.progress}<PlanPanel {id} />{/if}
 
       {#if view.proposed_prs?.length}<ProposedLinks {id} links={view.proposed_prs} />{/if}
 

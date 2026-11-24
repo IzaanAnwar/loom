@@ -743,12 +743,12 @@ fn the_roadmap_shows_an_agents_proposal_and_the_board_approves_and_creates_it() 
 
     let map = get("/api/roadmap");
     assert_eq!(map["epics"][0]["proposal"]["decision_id"], d.as_str());
-    assert_eq!(map["epics"][0]["proposal"]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(map["epics"][0]["proposal"]["items"].as_array().unwrap().len(), 3);
     assert!(map["changes"].as_array().unwrap().iter().any(|e| e["type"] == "decision.asked"), "{map}");
 
     let made = request(&s, "POST", &format!("/api/work/{id}/decompose"), &h, &format!(r#"{{"decision": "{d}"}}"#));
     assert_eq!(made.status, 200, "{}", made.body);
-    assert_eq!(get(&format!("/api/work/{id}"))["progress"]["children"], 2);
+    assert_eq!(get(&format!("/api/work/{id}"))["progress"]["children"], 3);
     let seq = get("/api/roadmap")["seq"].as_i64().unwrap();
     let seen = request(&s, "POST", "/api/roadmap/seen", &h, &format!(r#"{{"seq": {seq}}}"#));
     assert_eq!(
@@ -760,7 +760,7 @@ fn the_roadmap_shows_an_agents_proposal_and_the_board_approves_and_creates_it() 
 
     let text = loom(&dir, T0).arg("roadmap").output().unwrap();
     assert!(
-        String::from_utf8_lossy(&text.stdout).contains("0 of 2 shipped"),
+        String::from_utf8_lossy(&text.stdout).contains("0 of 3 shipped"),
         "{}",
         String::from_utf8_lossy(&text.stdout)
     );

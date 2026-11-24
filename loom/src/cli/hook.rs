@@ -395,6 +395,14 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
             Some(p) => named_items(&*tx, p)?,
             None => String::new(),
         };
+        if let (None, Some(p)) = (&input.agent_id, input.prompt.as_deref())
+            && !ops::cockpit::is_loom_prompt(p)
+            && crate::domain::planning::states_outcome(p, &ctx.cfg.work.prefix)
+        {
+            let note = "loom: this reads like a new outcome to plan. Plan it with the plan-work skill: a plan file, \
+                        `loom work decompose <parent> --plan <file> --check` until no BLOCK remains, then --propose.";
+            named = [named, note.to_string()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n");
+        }
         if let (None, Some(sid), Some(p)) = (&input.agent_id, input.session_id.as_deref(), input.prompt.as_deref())
             && !ops::cockpit::is_loom_prompt(p)
             && let Some(d) = ops::correction::draft_from_prompt(tx, ctx, sid, p)?
@@ -495,7 +503,7 @@ impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
         }
         let login = system::gh(&args, cwd)?.trim().to_string();
         let mine = cfg.me.logins().iter().any(|m| m.eq_ignore_ascii_case(&login)) || signed_in_as(&login);
-        (!login.is_empty()).then(|| (mine, login))
+        (!login.is_empty()).then_some((mine, login))
     }
 }
 
@@ -900,10 +908,9 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         let field = |keys: &[&str]| keys.iter().find_map(|k| input.tool_input.get(*k)?.as_str().map(str::to_string));
         if let (Some(to), Some(text)) =
             (field(&["to", "agent_id", "recipient"]), field(&["message", "content", "text"]))
+            && let Err(e) = app.write(Source::Hook, |tx, ctx| ops::run::rebind_on_message(tx, ctx, &to, &text))
         {
-            if let Err(e) = app.write(Source::Hook, |tx, ctx| ops::run::rebind_on_message(tx, ctx, &to, &text)) {
-                eprintln!("loom hook: moving a resumed run to its new item: {}", e.message);
-            }
+            eprintln!("loom hook: moving a resumed run to its new item: {}", e.message);
         }
     }
     let failure = (input.hook_event_name.as_deref() == Some("PostToolUseFailure"))

@@ -47,6 +47,7 @@ pub mod owner_room;
 pub mod people;
 pub mod pin;
 pub mod plan;
+pub mod plan_facts;
 pub mod process;
 pub mod progress;
 pub mod proof;

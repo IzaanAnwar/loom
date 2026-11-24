@@ -142,8 +142,13 @@ pub enum WorkCmd {
         #[arg(long, conflicts_with_all = ["propose", "apply"])]
         suggest: bool,
         /// Ask the owner to approve this plan (an approval decision on the item, replacing an earlier proposal).
+        /// Refused while the plan has blocking findings (`--check`).
         #[arg(long, conflicts_with = "apply")]
         propose: bool,
+        /// CER-489: the plan's report without proposing it: owners proposed for unassigned items, the P50/P85
+        /// forecast and critical path, and the findings (BLOCK ones keep --propose from the owner).
+        #[arg(long, conflicts_with_all = ["propose", "apply", "suggest"])]
+        check: bool,
         #[arg(long, requires = "approved_by")]
         apply: bool,
         /// The answered decision that approved the plan (D-n).
@@ -476,7 +481,7 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             let gone = app.write(Source::Cli, |tx, ctx| crate::domain::ops::issue::unlink(tx, ctx, &id, &issue))?;
             Out::new(&serde_json::json!({ "unlinked": gone }), if gone { "unlinked" } else { "not linked" })
         }
-        WorkCmd::Decompose { id, plan, propose, apply, approved_by, suggest } => {
+        WorkCmd::Decompose { id, plan, propose, apply, approved_by, suggest, check } => {
             let plan: Option<PlanFile> = plan
                 .map(|p| {
                     toml::from_str(&read_text(&p)?).map_err(|e| Error::usage(format!("bad plan {}: {e}", p.display())))
@@ -484,6 +489,14 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                 .transpose()?;
             if suggest {
                 return super::lanes::suggest(app, &id, plan.as_ref());
+            }
+            if check {
+                let plan = plan.ok_or_else(|| Error::usage("--check needs --plan plan.toml"))?;
+                let (_, report) = app.read(|r, ctx| crate::domain::ops::proposal::planned(r, ctx, &id, &plan))?;
+                let text = crate::domain::ops::proposal::report_text(&report);
+                let mut out = Out::new(&report, text)?;
+                out.exit = if report.blocking > 0 { 3 } else { 0 };
+                return Ok(out);
             }
             if propose {
                 let plan = plan.ok_or_else(|| Error::usage("--propose needs --plan plan.toml"))?;

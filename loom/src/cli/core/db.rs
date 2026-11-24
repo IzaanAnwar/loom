@@ -66,7 +66,10 @@ fn cell(v: &Value) -> String {
 }
 
 /// One statement's rows as objects by column name; a second statement or a write is refused.
-fn query(conn: &Connection, sql: &str, limit: usize) -> Result<(Vec<Map<String, Value>>, Vec<String>)> {
+/// Rows as objects by column name, and the column names in order.
+type Rows = (Vec<Map<String, Value>>, Vec<String>);
+
+fn query(conn: &Connection, sql: &str, limit: usize) -> Result<Rows> {
     let bad = |e: rusqlite::Error| Error::usage(format!("loom db query: {e}"));
     let mut stmt = conn.prepare(sql).map_err(bad)?;
     if !stmt.readonly() {

@@ -1,20 +1,49 @@
+[plan]
+outcome = "Customers get a reminder before something they pay for runs out"
+ask = "remind customers before it runs out"
+integration_owner = "owner"
+
+[[phase]]
+key = "p1"
+title = "First reminder end to end"
+exit = "One reminder reaches a QA inbox from a real due date"
+evidence = "qa_journey"
+
 [[item]]
 key = "core"
-title = "Alert scheduler"
+title = "Reminder scheduler"
 repo = "acme-cert-manager"
 type = "feature"
 risk = "medium"
 priority = "high"
 accountable = "owner"
+second = "ana"
+phase = "p1"
 domains = ["schema"]
-proofs = ["A cert 14 days from expiry produces one alert row"]
+proofs = ["A due date 14 days out produces one reminder row"]
+estimate = { low = 1, likely = 2, high = 3 }
 
 [[item]]
 key = "mail"
-title = "Alert email"
+title = "Reminder email"
 repo = "acme-app"
 type = "feature"
 risk = "low"
 priority = "medium"
+accountable = "ana"
+second = "bo"
+phase = "p1"
 blocked_by = ["core"]
-proofs = ["The QA inbox receives the alert"]
+proofs = ["The QA inbox receives the reminder"]
+estimate = { low = 1, likely = 1, high = 2 }
+
+[[item]]
+key = "first-reminder"
+title = "First reminder reaches the QA inbox"
+type = "test"
+plan_kind = "checkpoint"
+accountable = "owner"
+phase = "p1"
+blocked_by = ["mail"]
+proofs = ["The QA journey run against the deployed revision passes"]
+estimate = { low = 0.5, likely = 0.5, high = 1 }

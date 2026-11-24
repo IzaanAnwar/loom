@@ -1,0 +1,51 @@
+name = "tooling v2 in seven lanes of one repo (core and readers in parallel on the same files, a parked child)"
+expect = ["overlap:L1", "children:ENG-236"]
+
+[facts]
+people = ["ana", "bo", "cy", "dee"]
+builders = 2
+children = ["ENG-236"]
+
+[plan]
+ask = "project management built for agents"
+integration_owner = "ana"
+
+[[item]]
+key = "L1"
+title = "Lifecycle truth (stages from events)"
+accountable = "ana"
+executor = "agent"
+paths = ["tool/src/domain/project.rs", "tool/src/domain/stage.rs"]
+proofs = ["a replay lands on the same stages"]
+
+[[item]]
+key = "L3"
+title = "Proof matrix and release train"
+accountable = "ana"
+executor = "agent"
+paths = ["tool/src/domain/project.rs", "tool/src/domain/ops/train.rs"]
+proofs = ["the train names what ships"]
+
+[[item]]
+key = "L5"
+title = "Coordination: claims and planner"
+accountable = "ana"
+executor = "agent"
+paths = ["tool/src/gh/sync.rs", "tool/src/domain/ops/claim.rs"]
+proofs = ["two sessions never take one item"]
+
+[[item]]
+key = "L4"
+title = "Room v2"
+accountable = "ana"
+executor = "agent"
+paths = ["tool/src/domain/ops/msg.rs"]
+proofs = ["a reply reaches whoever asked"]
+
+[[item]]
+key = "end"
+title = "The board tells the truth on our own items"
+plan_kind = "checkpoint"
+accountable = "ana"
+blocked_by = ["L1", "L3", "L5", "L4"]
+proofs = ["an audit of open items finds no wrong stage"]

@@ -215,11 +215,68 @@ pub struct EvidenceAdd {
     pub flags: Vec<String>,
 }
 
-/// The decomposition plan file (`work decompose --plan plan.toml`), one `[[item]]` per child.
+/// The decomposition plan file (`work decompose --plan plan.toml`), one `[[item]]` per child. CER-489 adds the
+/// outcome (`[plan]`), phases and, per item, its kind, reviewer, second, estimate and outside lead time, which the
+/// checks, the assignment and the forecast read (`domain::planning`). Empty additions leave a plan's hash as before.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlanFile {
+    #[serde(default, skip_serializing_if = "PlanMeta::is_empty")]
+    pub plan: PlanMeta,
+    #[serde(default, rename = "phase", skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<PlanPhase>,
     #[serde(rename = "item")]
     pub items: Vec<PlanFileItem>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanMeta {
+    /// The outcome in one sentence.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
+    /// The owner's words that started it, verbatim, so drift from them shows.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ask: String,
+    /// `YYYY-MM-DD`, with `deadline_type` hard or soft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_type: Option<String>,
+    /// Working days the outcome is worth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite_days: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration_owner: Option<String>,
+    /// Finding ids the owner accepted, each `id: reason` (never a structural one).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted: Vec<String>,
+}
+
+impl PlanMeta {
+    pub fn is_empty(&self) -> bool {
+        *self == PlanMeta::default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanPhase {
+    pub key: String,
+    pub title: String,
+    /// What is demonstrably true at its end (the checkpoint), and how it is shown: qa_journey, contract_test,
+    /// demo or review.
+    #[serde(default)]
+    pub exit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+}
+
+/// Low, likely and high, in working days.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Range3 {
+    pub low: f64,
+    pub likely: f64,
+    pub high: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -248,4 +305,32 @@ pub struct PlanFileItem {
     /// The files the item will change, as globs over its repo (`work decompose --suggest` reads them).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// task (default), research, competitor, prereq (an outside party or a login, account or approval), risk or
+    /// checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// A person id, or `agent`: who does the build. Default the accountable person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    /// A second person who can take the item over; required on the critical path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<String>,
+    /// Effort, working days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<Range3>,
+    /// Elapsed waiting on an outside party (a prereq or a decision), working days; uses nobody's capacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_time: Option<Range3>,
+    /// research and competitor: the question it answers, and where the answer comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// An existing child this plan item stands for (`CER-n`), so the plan covers the parent's children.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing: Option<String>,
 }

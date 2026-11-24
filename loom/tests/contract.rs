@@ -164,8 +164,10 @@ fn every_json_fixture_is_covered() {
 fn plan_fixture_parses() {
     let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/cli/plan.toml")).unwrap();
     let plan: PlanFile = toml::from_str(&text).unwrap();
-    assert_eq!(plan.items.len(), 2);
+    assert_eq!(plan.items.len(), 3);
     assert_eq!(plan.items[1].blocked_by, vec!["core".to_string()]);
+    assert_eq!(plan.phases.len(), 1);
+    assert_eq!(plan.items[2].plan_kind.as_deref(), Some("checkpoint"));
 }
 
 #[test]

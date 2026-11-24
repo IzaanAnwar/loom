@@ -1,0 +1,74 @@
+name = "QA swarm in lanes (access, outside rights and time windows not provisioned, cleanup with no owner)"
+expect = ["prereq:L7", "prereq:L9", "prereq:L10", "prereq:L8", "owner:cleanup"]
+
+[facts]
+people = ["ana", "bo", "cy", "dee"]
+builders = 4
+
+[plan]
+ask = "run the registrar QA cases end to end and fix what fails"
+integration_owner = "cy"
+
+[[item]]
+key = "setup"
+title = "Lane orgs, names and switches"
+accountable = "cy"
+proofs = ["each lane has its org and names on qa"]
+
+[[item]]
+key = "L1"
+title = "Search and buy"
+accountable = "cy"
+executor = "agent"
+blocked_by = ["setup"]
+proofs = ["the lane's cases pass or have a bug item"]
+
+[[item]]
+key = "L7"
+title = "Support console cases"
+accountable = "cy"
+executor = "agent"
+blocked_by = ["setup"]
+body = "runs as the support login and deletes an org"
+proofs = ["the lane's cases pass or have a bug item"]
+
+[[item]]
+key = "L8"
+title = "Expiry and purge cases"
+accountable = "cy"
+executor = "agent"
+blocked_by = ["setup"]
+body = "waits for the daily purge job lease to expire names"
+proofs = ["the lane's cases pass or have a bug item"]
+
+[[item]]
+key = "L9"
+title = "DNS cases"
+accountable = "cy"
+executor = "agent"
+blocked_by = ["setup"]
+body = "needs a name with public delegation to check records"
+proofs = ["the lane's cases pass or have a bug item"]
+
+[[item]]
+key = "L10"
+title = "Platform cases"
+accountable = "cy"
+executor = "agent"
+blocked_by = ["setup"]
+body = "needs access to the key vault and the service bus rights"
+proofs = ["the lane's cases pass or have a bug item"]
+
+[[item]]
+key = "cleanup"
+title = "Remove the swarm's orgs, cases and holds"
+blocked_by = ["L1", "L7", "L8", "L9", "L10"]
+proofs = ["qa has no swarm data left"]
+
+[[item]]
+key = "rerun"
+title = "Re-run the failures"
+plan_kind = "checkpoint"
+accountable = "cy"
+blocked_by = ["L1", "L7", "L8", "L9", "L10"]
+proofs = ["every failure re-run on the fixed revision"]

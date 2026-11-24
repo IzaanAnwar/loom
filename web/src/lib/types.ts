@@ -2206,3 +2206,29 @@ export interface DocsRecent {
   roots: string[];
   docs: DocOpened[];
 }
+
+/** CER-489: an approved plan, live (`GET /api/plans/{id}`). */
+export interface PlanFinding {
+  id: string;
+  check: string;
+  severity: 'block' | 'warn';
+  item: string | null;
+  text: string;
+  accepted: boolean;
+}
+export interface PlanForecast {
+  p50: number;
+  p85: number;
+  items: { key: string; p50: number; p85: number; critical: boolean }[];
+  phases: Record<string, [number, number]>;
+  critical_path: string[];
+  basis: string;
+}
+export interface LivePlan {
+  decision_id: string;
+  items: { key: string; title: string; kind: string; phase: string | null; accountable: string | null; child: string | null; stage: string | null }[];
+  phases: { key: string; title: string; exit: string; checkpoints: [string, boolean][] }[];
+  baseline: PlanForecast | null;
+  report: { assignments: { item: string; person: string; why: string }[]; forecast: PlanForecast; findings: PlanFinding[]; blocking: number };
+  slip: number | null;
+}

@@ -37,7 +37,9 @@ handoff   loom work handoff CER-123 --set - < note.md       (or --append -, -m "
 next      loom next --n 3                                   (runnable work on now, by priority, rank and age, within capacity;
                                                              a parent waits until its children are finished)
 roadmap   loom roadmap [--epic CER-100] [--horizon now]     (epics with children and progress: "4 of 9 done · proofs 11/20")
+check     loom work decompose CER-100 --plan plan.toml --check     (owners, forecast, findings; fix every BLOCK)
 propose   loom work decompose CER-100 --plan plan.toml --propose   (the owner approves on the Roadmap; see plan-work)
+plan      loom plan show CER-100                                   (an approved plan, live)
 capacity  loom capacity                                     (builders 3, owner reviews 6, team reviews 8, weekly usage stop)
 status    loom status                                       · the board: loom ui
 search    loom search "<words>" [--type item|decision|pr|message|session|doc] [--since 7d] [--json] [--explain]

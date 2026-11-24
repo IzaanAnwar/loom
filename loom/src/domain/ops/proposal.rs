@@ -11,6 +11,7 @@ use super::{Ctx, decide, need_work, work};
 use crate::domain::event::ty;
 use crate::domain::input::{DecisionAsk, PlanFile};
 use crate::domain::model::*;
+use crate::domain::planning::{self, Report};
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
 
@@ -52,8 +53,61 @@ fn table(items: &[PlanItem]) -> String {
     t.join("\n")
 }
 
-/// Asks the owner to approve `plan` for `parent_id`; an earlier open proposal on it is dropped as replaced.
+/// The plan as the owner will see it: owners proposed for unassigned items written in, and its planning report.
+pub fn planned(r: &dyn Reader, ctx: &Ctx, parent_id: &str, plan: &PlanFile) -> Result<(PlanFile, Report)> {
+    let facts = super::plan_facts::facts(r, ctx.cfg, parent_id, plan, ctx.now)?;
+    let report = planning::report(plan, &facts);
+    let mut out = plan.clone();
+    for a in &report.assignments {
+        if let Some(i) = out.items.iter_mut().find(|i| i.key == a.item) {
+            i.accountable = Some(a.person.clone());
+        }
+    }
+    Ok((out, report))
+}
+
+/// The report as text: forecast, critical path, assignments with why, then findings, blocks first.
+pub fn report_text(r: &Report) -> String {
+    let f = &r.forecast;
+    let mut out = vec![format!(
+        "Forecast: P50 {} / P85 {} working days ({}). Critical path: {}",
+        f.p50,
+        f.p85,
+        f.basis,
+        f.critical_path.join(" → ")
+    )];
+    for (phase, (p50, p85)) in &f.phases {
+        out.push(format!("  phase {phase}: P50 {p50} / P85 {p85}"));
+    }
+    for a in &r.assignments {
+        out.push(format!("Owner proposed for {}: {} ({})", a.item, a.person, a.why));
+    }
+    let mut findings: Vec<&planning::Finding> = r.findings.iter().collect();
+    findings.sort_by_key(|x| (x.severity != planning::Severity::Block, x.id.clone()));
+    for x in findings {
+        let sev = match x.severity {
+            planning::Severity::Block => "BLOCK",
+            planning::Severity::Warn => "warn ",
+        };
+        let acc = if x.accepted { " (accepted)" } else { "" };
+        out.push(format!("{sev} {}{acc}: {}", x.id, x.text));
+    }
+    out.join("\n")
+}
+
+/// Asks the owner to approve `plan` for `parent_id`; an earlier open proposal on it is dropped as replaced. A plan
+/// with blocking findings is refused: the planner fixes them (or the owner accepts one in `[plan] accepted`) first.
 pub fn propose(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, plan: &PlanFile) -> Result<Decision> {
+    let (plan, report) = planned(&*tx, ctx, parent_id, plan)?;
+    if report.blocking > 0 {
+        return Err(Error::refused(format!(
+            "the plan has {} blocking finding(s); fix them before the owner sees it (`work decompose {parent_id} --plan \
+             <file> --check`):\n{}",
+            report.blocking,
+            report_text(&report)
+        )));
+    }
+    let plan = &plan;
     let dry = work::decompose(tx, ctx, parent_id, Some(plan), None)?;
     let earlier: Vec<String> = open_on(tx, parent_id)?.into_iter().map(|d| d.id).collect();
     let n = dry.items.len();
@@ -63,13 +117,13 @@ pub fn propose(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, plan: &PlanFile) -> 
         &DecisionAsk {
             kind: DecisionKind::Approval,
             what: format!("Plan for {parent_id}: {n} {}", if n == 1 { "item" } else { "items" }),
-            ask: table(&dry.items),
+            ask: format!("{}\n\n{}", table(&dry.items), report_text(&report)),
             unblocks: format!("creating the {n} children of {parent_id} (`loom work decompose --apply --approved-by`)"),
             options: vec![APPROVE.into(), CHANGE.into()],
             gate_for: None,
             work_id: Some(parent_id.to_string()),
         },
-        json!({"plan": plan, "plan_sha256": sha256(plan)?}),
+        json!({"plan": plan, "plan_sha256": sha256(plan)?, "forecast": report.forecast}),
     )?;
     for id in earlier {
         decide::drop_replaced(tx, ctx, &id, &d.id)?;
@@ -119,4 +173,107 @@ pub fn approve(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, decision_id: &str) -
     }
     decide::answer(tx, ctx, decision_id, APPROVE)?;
     work::decompose(tx, ctx, parent_id, None, Some(decision_id))
+}
+
+/// CER-489: an approved plan as it stands now: its items matched to the children it created, phases with their
+/// checkpoints and where each stands, the forecast re-run on what is left against the baseline the owner approved,
+/// and the findings that hold today (a new overlap, a person now overloaded).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LivePlan {
+    pub decision_id: String,
+    pub items: Vec<LiveItem>,
+    pub phases: Vec<LivePhase>,
+    pub baseline: Option<planning::Forecast>,
+    pub report: Report,
+    /// Working days the P50 moved since approval (positive is later).
+    pub slip: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LiveItem {
+    pub key: String,
+    pub title: String,
+    pub kind: String,
+    pub phase: Option<String>,
+    pub accountable: Option<String>,
+    pub child: Option<String>,
+    pub stage: Option<Stage>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LivePhase {
+    pub key: String,
+    pub title: String,
+    pub exit: String,
+    /// Its checkpoint items' keys and whether their proof is in (the child QA verified or shipped).
+    pub checkpoints: Vec<(String, bool)>,
+}
+
+pub fn live(r: &dyn Reader, ctx: &Ctx, parent_id: &str) -> Result<Option<LivePlan>> {
+    let q = DecisionQuery {
+        work_id: Some(parent_id.to_string()),
+        states: vec![DecisionState::Answered, DecisionState::Done],
+        kinds: vec![DecisionKind::Approval],
+        ..Default::default()
+    };
+    let mut approved = None;
+    for d in r.decisions(&q)? {
+        if d.answer.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(APPROVE))
+            && let Some((plan, _)) = stored(r, &d.id)?
+            && approved.as_ref().is_none_or(|(x, _): &(Decision, PlanFile)| x.opened_at <= d.opened_at)
+        {
+            approved = Some((d, plan));
+        }
+    }
+    let Some((d, plan)) = approved else { return Ok(None) };
+    let children =
+        r.works(&crate::store::WorkQuery { parent_id: Some(parent_id.to_string()), ..Default::default() })?;
+    let mut left = plan.clone();
+    let mut items = Vec::new();
+    for i in &mut left.items {
+        let child = children.iter().find(|c| Some(c.id.as_str()) == i.existing.as_deref() || c.title == i.title);
+        let done = child.is_some_and(|c| c.stage.is_terminal());
+        items.push(LiveItem {
+            key: i.key.clone(),
+            title: i.title.clone(),
+            kind: i.plan_kind.clone().unwrap_or_else(|| "task".into()),
+            phase: i.phase.clone(),
+            accountable: i.accountable.clone(),
+            child: child.map(|c| c.id.clone()),
+            stage: child.map(|c| c.stage),
+        });
+        if done {
+            let zero = crate::domain::input::Range3 { low: 0.0, likely: 0.0, high: 0.0 };
+            i.estimate = Some(zero);
+            i.plan_kind = Some("prereq".into());
+            i.lead_time = Some(zero);
+        }
+    }
+    let facts = super::plan_facts::facts(r, ctx.cfg, parent_id, &left, ctx.now)?;
+    let report = planning::report(&left, &facts);
+    let asked = r.events(&EventQuery {
+        decision_id: Some(d.id.clone()),
+        kinds: vec![ty::DECISION_ASKED.to_string()],
+        limit: Some(1),
+        ..Default::default()
+    })?;
+    let baseline: Option<planning::Forecast> =
+        asked.first().and_then(|e| e.data.get("forecast")).and_then(|f| serde_json::from_value(f.clone()).ok());
+    let phases = plan
+        .phases
+        .iter()
+        .map(|p| LivePhase {
+            key: p.key.clone(),
+            title: p.title.clone(),
+            exit: p.exit.clone(),
+            checkpoints: items
+                .iter()
+                .filter(|i| i.kind == "checkpoint" && i.phase.as_deref() == Some(p.key.as_str()))
+                .map(|i| (i.key.clone(), i.stage.is_some_and(|s| s.is_shipped())))
+                .collect(),
+        })
+        .collect();
+    let elapsed = (ctx.now.secs_since(d.answered_at.unwrap_or(d.opened_at)) as f64 / 86_400.0) * 5.0 / 7.0;
+    let slip = baseline.as_ref().map(|b| ((report.forecast.p50 + elapsed - b.p50) * 10.0).round() / 10.0);
+    Ok(Some(LivePlan { decision_id: d.id, items, phases, baseline, report, slip }))
 }

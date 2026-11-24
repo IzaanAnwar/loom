@@ -110,6 +110,17 @@ fn need_actor(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
     if id == ctx.cfg.me.id {
         return tx.upsert_actor(&super::self_actor(ctx.cfg));
     }
+    // CER-489: a plan assigns work to the configured team, who may have no actor yet (no synced PR).
+    if let Some(m) = ctx.cfg.team.members.iter().find(|m| m.id == id) {
+        return tx.upsert_actor(&Actor {
+            id: m.id.clone(),
+            kind: ActorKind::Human,
+            name: m.name.clone(),
+            gh_login: m.gh_login.clone(),
+            linear_id: None,
+            is_self: false,
+        });
+    }
     Err(Error::usage(format!("no actor {id}")))
 }
 
