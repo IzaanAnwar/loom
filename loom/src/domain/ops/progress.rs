@@ -81,9 +81,9 @@ pub struct EpicFlow {
     pub id: String,
     pub title: String,
     pub stage: Stage,
-    pub children: u32,
-    /// Children verified or in prod now.
-    pub finished: u32,
+    /// How much is live (`standing::Parts`), the one progress number every surface shows (CER-503).
+    #[serde(default)]
+    pub parts: super::standing::Parts,
     /// Per week: children that first reached prod, and PRs merged on its children.
     pub shipped: Vec<u32>,
     pub merged: Vec<u32>,
@@ -192,7 +192,12 @@ pub fn progress(r: &dyn Reader, ctx: &Ctx, weeks: Option<u32>) -> Result<Progres
 
     let works = r.works(&WorkQuery::default())?;
     let stages = stage_flow(ctx, &starts, &changes, &works);
-    let epics = epic_flow(&starts, &works, &shipped, &merged);
+    let mut epics = epic_flow(&starts, &works, &shipped, &merged);
+    for e in &mut epics {
+        if let Some(w) = works.iter().find(|w| w.id == e.id) {
+            e.parts = super::standing::parts(r, ctx.cfg, ctx.now, w)?.unwrap_or_default();
+        }
+    }
 
     let mut people_out: Vec<PersonFlow> = people::people(ctx.cfg)
         .into_iter()
@@ -362,8 +367,7 @@ fn epic_flow(
             id: e.id.clone(),
             title: e.title.clone(),
             stage: e.stage,
-            children: children.len() as u32,
-            finished: children.iter().filter(|c| matches!(c.stage, Stage::QaVerified | Stage::InProd)).count() as u32,
+            parts: Default::default(),
             shipped: vec![0; starts.len()],
             merged: vec![0; starts.len()],
         };

@@ -9,8 +9,8 @@
   import { link, workPath } from '../../lib/router.svelte';
   import { throttle } from '../../lib/throttle';
   import { ui } from '../../lib/ui.svelte';
-  import type { Epic, Event, Hill, Horizon, Roadmap, WorkCard } from '../../lib/types';
-  import HillChart from '../shared/HillChart.svelte';
+  import type { Epic, EpicRow as ProgressLine, Event, Horizon, Roadmap, WorkCard } from '../../lib/types';
+  import ProgressRow from '../shared/ProgressRow.svelte';
   import PageHeader from '../../shell/PageHeader.svelte';
   import Icon from '../../lib/icons/Icon.svelte';
   import EventIcon from '../shared/EventIcon.svelte';
@@ -19,14 +19,21 @@
 
   /** Epics on now, next and later with their children and progress, the plans agents proposed, and what agents
    *  changed in the plan since the owner last looked. */
-  let hills = $state<Hill[]>([]);
+  let rows = $state<ProgressLine[]>([]);
+  let rowsError = $state<string | null>(null);
   onMount(() => {
     void live.start();
     void load();
   });
   $effect(() => {
     void live.home?.seq;
-    api.hills().then((h) => (hills = h), () => (hills = []));
+    api.epicRows().then(
+      (r) => {
+        rows = r;
+        rowsError = null;
+      },
+      (e) => (rowsError = (e as Error).message),
+    );
   });
 
   let map = $state<Roadmap | null>(null);
@@ -55,7 +62,11 @@
   const byId = $derived(new Map((map?.epics ?? []).map((e) => [e.card.id, e])));
   let drag = $state<Partial<Record<Horizon, WorkCard[]>> | null>(null);
   /** A shipped epic leaves its horizon for Shipped: done work is not "now". */
-  const isShipped = (e: Epic) => e.card.stage === 'qa_verified' || e.card.stage === 'in_prod';
+  /** Finished is every part shipped (CER-503), never the rolled-up stage: an epic with follow-ups left stays open. */
+  const isShipped = (e: Epic) => {
+    const p = e.progress.parts;
+    return p?.total ? p.live + p.tested === p.total : e.card.stage === 'qa_verified' || e.card.stage === 'in_prod';
+  };
   const cards = (h: Horizon) =>
     drag?.[h] ?? (map?.epics ?? []).filter((e) => e.card.horizon === h && !isShipped(e)).map((e) => e.card);
   const shippedEpics = $derived((map?.epics ?? []).filter(isShipped));
@@ -132,7 +143,14 @@
       <Icon name="plus" size={13} /><span class="wide">New</span><kbd>C</kbd>
     </button>
   </PageHeader>
-  {#if hills.length}<section class="hills" aria-label="Hill chart"><HillChart {hills} /></section>{/if}
+  {#if rows.length}
+    <section class="progress" aria-labelledby="progress-h">
+      <h2 id="progress-h" class="sr-only">Progress per epic</h2>
+      {#each rows as row (row.work.id)}<ProgressRow {row} />{/each}
+    </section>
+  {:else if rowsError}
+    <p class="quiet-err" role="status">Progress per epic is unavailable: {rowsError}</p>
+  {/if}
 
   {#if error}
     <p class="err" role="alert">Could not read the roadmap: {error}</p>
@@ -356,7 +374,23 @@
       display: none;
     }
   }
-  .hills {
-    padding: 0 var(--s4) var(--s2);
+  .progress {
+    display: grid;
+    max-width: calc(1100px - 2 * var(--s6));
+    margin: var(--s2) var(--s6) 0;
+    border-bottom: 1px solid var(--line);
+  }
+  @media (max-width: 720px) {
+    .progress {
+      margin: var(--s2) var(--s4) 0;
+    }
+  }
+  .progress > :global(.prow + .prow) {
+    border-top: 1px solid var(--line);
+  }
+  .quiet-err {
+    margin: var(--s2) var(--s6) 0;
+    color: var(--text-2);
+    font-size: var(--text-sm);
   }
 </style>

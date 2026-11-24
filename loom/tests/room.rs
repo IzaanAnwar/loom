@@ -2,6 +2,7 @@ mod common;
 
 use common::*;
 use loom::cli::app::Caller;
+use loom::domain::event::ty;
 use loom::domain::model::*;
 use loom::domain::ops::msg::{HandoffDetail, Kind, Member, Post};
 use loom::domain::ops::{self, msg, room};
@@ -400,6 +401,25 @@ fn presence_shows_busy_idle_and_quiet_members() {
     env.advance(24 * 60);
     let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
     assert!(who.members.iter().all(|m| m.status == "quiet"), "{:?}", who.members);
+    assert!(who.members.iter().all(|m| m.gone(env.now())), "a day without a sign of life is gone");
+}
+
+/// CER-503: `room who` said "last: run.usage" (a usage sample) for every session. What a member did is its last
+/// act, never loom's bookkeeping.
+#[test]
+fn a_members_last_act_is_never_bookkeeping() {
+    let mut env = two_sessions("room-last-act");
+    let w = env.work("Something");
+    let run = env.subagent("s1", "a1", &w);
+    env.emit(&session("s1"), Source::Hook, |ctx| {
+        ctx.event(ty::TOOL_BASH).run(Some(&run.id)).subject("cargo test --test room")
+    });
+    env.advance(1);
+    env.emit(&session("s1"), Source::Hook, |ctx| ctx.event("run.usage").run(Some(&run.id)));
+    let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
+    let sub = who.members.iter().find(|m| m.run_id.as_deref() == Some(run.id.as_str())).unwrap();
+    assert_eq!(sub.doing.as_deref(), Some("cargo test --test room"), "{sub:?}");
+    assert!(!sub.gone(env.now()));
 }
 
 /// Persona audit 2026-11-07: `room who` kept eight owed messages from a sub-agent that had finished long before.

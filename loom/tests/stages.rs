@@ -325,7 +325,11 @@ fn an_epic_rolls_up_from_its_children() {
         })
         .unwrap();
     assert_eq!(stage(&mut env, &epic), (Stage::InProd, WorkState::Done), "both children shipped");
-    let progress = env.db.read(|r| ops::roadmap::progress_of(r, &epic)).unwrap().unwrap();
+    let progress = env
+        .db
+        .read(|r| ops::roadmap::progress_of(r, &human().resolve(r, &cfg, now, Source::Cli)?, &epic))
+        .unwrap()
+        .unwrap();
     assert_eq!((progress.stage, progress.by_stage.get(&Stage::InProd).copied()), (Stage::InProd, Some(2)));
 
     // A new child that hasn't started holds the epic back to building.
@@ -553,11 +557,24 @@ fn a_shipped_parent_is_not_held_back_by_a_child_nobody_started() {
         ..Default::default()
     });
     assert_eq!(stage(&mut env, &parent).0, Stage::InProd);
-    let detail = env.db.read(|r| ops::work::show(r, &parent)).unwrap();
-    assert_eq!(detail.standing.children, Some((0, 1)));
-    assert!(detail.standing.label().contains("0 of 1 children shipped"), "{}", detail.standing.label());
-    let progress = env.db.read(|r| ops::roadmap::progress_of(r, &parent)).unwrap().unwrap();
-    assert_eq!((progress.shipped, progress.children), (0, 1));
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let detail = env
+        .db
+        .read(|r| {
+            let mut d = ops::work::show(r, &parent)?;
+            ops::proof::fill(r, &cfg, now, &mut d)?;
+            Ok(d)
+        })
+        .unwrap();
+    let parts = detail.standing.parts.unwrap();
+    assert_eq!((parts.live, parts.total), (1, 2), "its own shipped work is a part, the follow-up another");
+    assert!(detail.standing.label().contains("50% · 1 of 2 parts live"), "{}", detail.standing.label());
+    let progress = env
+        .db
+        .read(|r| ops::roadmap::progress_of(r, &human().resolve(r, &cfg, now, Source::Cli)?, &parent))
+        .unwrap()
+        .unwrap();
+    assert_eq!((progress.parts, progress.children), (parts, 1));
 }
 
 /// Persona audit 2026-11-07: CER-201 showed building while its handoff said it was paused.
@@ -666,7 +683,7 @@ fn overview_progress_insights_and_today_count_alike() {
     let merges_of_c = o.moved.iter().filter(|e| e.work_id.as_deref() == Some(c.as_str())).filter(merge).count();
     assert_eq!(merges_of_c, 1, "a merge that moved the stage is one move: {:?}", o.moved);
     let shipped = &t.answers.iter().find(|x| x.question == ops::today::Question::Shipped).unwrap().text;
-    assert!(shipped.starts_with(&format!("1 item reached prod this week ({a}); 2 PRs merged")), "{shipped}");
+    assert!(shipped.starts_with(&format!("1 item reached prod this week (\"Shipped\" ({a})); 2 PRs merged")), "{shipped}");
 }
 
 /// Persona audit 2026-11-07: Team credited every agent PR to the owner and Agents showed "Main agent" four times.
@@ -759,66 +776,56 @@ fn the_truth_check_keeps_the_board_true_by_itself() {
     assert!(later.line().unwrap().contains("active items have news in the last 3 days"), "{:?}", later.line());
 }
 
-/// CER-493: an epic's hill is the mean of its children's positions by stage (an open decision holds a child at 40),
-/// so a nearly finished epic sits far downhill; a begun dot that doesn't move for `hill.stuck_after` is stuck, and
-/// an epic that hasn't started never is (review B2, S2).
+/// CER-503: the progress row replaced the hill chart. Each open epic reads as its percent and parts live, its
+/// date (the approved plan's forecast, else "no date yet: no plan") and one status: on track, at risk with its
+/// reason (blocked from outside, no movement for days), not started, done this week. At risk first, then by date,
+/// not started last.
 #[test]
-fn an_epics_hill_comes_from_facts_and_a_still_dot_is_stuck() {
-    let mut env = Env::new("stages-hill");
-    let epic = env.work("Epic");
-    let child = |env: &mut Env, t: &str| {
-        env.work_with(loom::domain::input::WorkCreate {
-            title: t.into(),
-            parent_id: Some(epic.clone()),
-            ..Default::default()
-        })
-    };
-    let a = child(&mut env, "A");
-    let b = child(&mut env, "B");
-    let hill = |env: &mut Env, id: &str| {
-        let (now, cfg) = (env.now(), env.cfg.clone());
-        env.db
-            .read(|r| {
-                let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
-                ops::hill::all(r, &ctx)
+fn an_epics_row_says_how_much_is_live_when_and_whether_it_is_at_risk() {
+    let mut env = Env::new("stages-rows");
+    let epic = |env: &mut Env, title: &str, kids: usize| {
+        let e = env.work(title);
+        let ids: Vec<String> = (0..kids)
+            .map(|n| {
+                env.work_with(loom::domain::input::WorkCreate {
+                    title: format!("{title} part {n}"),
+                    parent_id: Some(e.clone()),
+                    ..Default::default()
+                })
             })
-            .unwrap()
-            .into_iter()
-            .find(|h| h.work_id == id)
-            .unwrap()
+            .collect();
+        (e, ids)
     };
-    assert_eq!(hill(&mut env, &epic).x, 0.0, "nothing started");
-    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
-    env.advance(4 * 24 * 60);
-    assert!(!hill(&mut env, &epic).stuck, "an epic that hasn't started is never stuck");
-    pr(&mut env, APP, 1, &[&a], PrState::Open, "A");
-    assert_eq!(hill(&mut env, &epic).x, 25.0, "A in a PR (50), B planned (0)");
-    pr(&mut env, APP, 2, &[&b], PrState::Merged, "B");
-    let h = hill(&mut env, &epic);
-    assert_eq!((h.x, h.merged), (62.5, 1), "A at the top, B merged");
-    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
-    env.advance(4 * 24 * 60);
-    assert!(hill(&mut env, &epic).stuck, "no move in 4 days");
-    pr(&mut env, APP, 1, &[&a], PrState::Merged, "A");
-    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
-    let moved = hill(&mut env, &epic);
-    assert!(moved.x > 62.5 && !moved.stuck, "{moved:?}");
+    let (idle, _) = epic(&mut env, "Idle", 2);
+    let (going, going_kids) = epic(&mut env, "Going", 3);
+    let (stuck, stuck_kids) = epic(&mut env, "Stuck", 2);
+    let (shipped, shipped_kids) = epic(&mut env, "Shipped", 1);
+    release(&mut env, &[&going_kids[0]]);
+    pr(&mut env, APP, 1, &[&going_kids[1]], PrState::Open, "going");
+    pr(&mut env, APP, 2, &[&stuck_kids[0]], PrState::Open, "stuck");
+    env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &stuck_kids[1], "the vendor has not answered"));
+    release(&mut env, &[&shipped_kids[0]]);
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let rows = env.db.read(|r| ops::epic_rows::rows(r, &human().resolve(r, &cfg, now, Source::Cli)?)).unwrap();
+    let order: Vec<&str> = rows.iter().map(|r| r.work.id.as_str()).collect();
+    assert_eq!(order, vec![stuck.as_str(), going.as_str(), shipped.as_str(), idle.as_str()], "{rows:#?}");
+    let row = |id: &str| rows.iter().find(|r| r.work.id == id).unwrap();
+    assert_eq!(row(&going).parts.words(), "33% · 1 of 3 parts live");
+    assert_eq!((row(&going).status_words().as_str(), row(&going).when.as_str()), ("on track", "no date yet: no plan"));
+    assert_eq!(row(&stuck).status_words(), "at risk: \"Stuck part 1\" blocked by the vendor has not answered");
+    assert_eq!(row(&shipped).status_words(), "done this week");
+    assert_eq!((row(&idle).status_words().as_str(), row(&idle).parts.pct()), ("not started", 0));
+    assert!(row(&going).line().starts_with("Going · 33% · 1 of 3 parts live · no date yet: no plan · on track"));
 
-    let big = env.work("Big epic");
-    for n in 0..26 {
-        let w = env.work_with(loom::domain::input::WorkCreate {
-            title: format!("part {n}"),
-            parent_id: Some(big.clone()),
-            ..Default::default()
-        });
-        if n < 25 {
-            pr(&mut env, APP, 100 + n, &[&w], PrState::Merged, "x");
-            env.emit(&human(), Source::Cli, |ctx| {
-                ctx.event(ty::RELEASE_RECORDED).subject(format!("REL-{}", 10 + n)).data(json!({"tags": {"app": "v"}, "work_ids": [&w]}))
-            });
-        }
-    }
-    assert!(hill(&mut env, &big).x > 90.0, "25 of 26 shipped lands far downhill: {:?}", hill(&mut env, &big));
+    // The truth check's staleness folds in as "no movement for N days".
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    env.advance(6 * 24 * 60);
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let later = env.db.read(|r| ops::epic_rows::row(r, &human().resolve(r, &cfg, now, Source::Cli)?, &going)).unwrap();
+    let later = later.unwrap();
+    assert_eq!(later.status, ops::epic_rows::Status::AtRisk, "{later:?}");
+    assert!(later.reasons.iter().any(|r| r.starts_with("no movement for ")), "{later:?}");
 }
 
 /// CER-493: an item's page carries its commits across repos with who made them, its files, mistakes and freshness.
@@ -930,4 +937,355 @@ fn an_items_page_says_who_committed_what_set_its_stage_and_how_it_shipped() {
     assert_eq!(f.ci.first().map(|c| c.failed.clone()), Some(vec!["e2e".to_string()]));
     assert!(f.releases.iter().any(|x| x.id == "REL-1" && x.checked));
     assert!(f.no_qa_proof);
+}
+
+/// CER-503: one epic, one progress number. CER-426 showed "6 of 8 done", "8 of 21 shipped", "43 of 100" and "86% of the
+/// way up" at once. Its parts (each child, and its own work once it has a PR) live in prod are the one measure: the
+/// item page, the roadmap, the progress rows, Home, `today`, the plan report and the Jira card all say the same,
+/// and a note about the plan's own records never makes the status Red.
+#[test]
+fn an_epics_progress_is_one_number_everywhere() {
+    let mut env = Env::new("stages-one-number");
+    env.start_session("s1");
+    let epic = env.work("Reminders");
+    let plan: loom::domain::input::PlanFile = toml::from_str(include_str!("../fixtures/cli/plan.toml")).unwrap();
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &epic, &plan));
+    env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &epic, &d.id));
+    let kids: Vec<String> = env
+        .db
+        .read(|r| r.works(&WorkQuery { parent_id: Some(epic.clone()), ..Default::default() }))
+        .unwrap()
+        .into_iter()
+        .map(|w| w.id)
+        .collect();
+    assert_eq!(kids.len(), 3);
+    release(&mut env, &[&kids[0]]);
+    evidence(&mut env, &kids[1], EvidenceKind::QaVerified, "abc1234", true);
+    pr(&mut env, APP, 9, &[&epic], PrState::Open, "the epic's own change");
+    assert_eq!((env.state(&kids[0]).stage, env.state(&kids[1]).stage), (Stage::InProd, Stage::QaVerified));
+
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let read = |env: &mut Env, f: &dyn Fn(&dyn loom::store::Reader, &ops::Ctx) -> loom::error::Result<String>| {
+        env.db.read(|r| f(r, &human().resolve(r, &cfg, now, Source::Cli)?)).unwrap()
+    };
+    let want = ops::standing::Parts { live: 1, tested: 1, started: 1, total: 4 };
+    let words = want.words();
+    assert_eq!(words, "25% · 1 of 4 parts live");
+    let id = epic.clone();
+    let surfaces: Vec<(&str, String)> = vec![
+        ("work show", read(&mut env, &|r, ctx| {
+            let mut d = ops::work::show(r, &id)?;
+            ops::proof::fill(r, ctx.cfg, ctx.now, &mut d)?;
+            Ok(d.standing.label())
+        })),
+        ("roadmap", read(&mut env, &|r, ctx| Ok(ops::roadmap::progress_of(r, ctx, &id)?.unwrap().parts.words()))),
+        ("progress rows", read(&mut env, &|r, ctx| {
+            Ok(ops::epic_rows::rows(r, ctx)?.into_iter().find(|e| e.work.id == id).unwrap().line())
+        })),
+        ("home", read(&mut env, &|r, ctx| {
+            let home = ops::home::home(r, ctx)?;
+            Ok(home.epics.iter().find(|e| e.work.id == id).unwrap().line())
+        })),
+        ("today", read(&mut env, &|r, ctx| {
+            let t = ops::today::today(r, ctx)?;
+            Ok(t.answers.into_iter().find(|a| a.question == ops::today::Question::Plans).unwrap().text)
+        })),
+        ("report", read(&mut env, &|r, ctx| Ok(ops::report::plan_report(r, ctx, &id)?.markdown))),
+        ("jira card", read(&mut env, &|r, ctx| {
+            let card = loom::jira::card::cards(r, ctx)?.into_iter().find(|c| c.work_id == id).unwrap();
+            Ok(card.block.join("\n"))
+        })),
+    ];
+    let lower = |s: &str| s.to_lowercase();
+    for (surface, text) in &surfaces {
+        assert!(lower(text).contains(&words), "{surface} says another number:\n{text}");
+        for other in ["of 100", "% of the way", "children shipped", "items done", "Hill", "Scope:"] {
+            assert!(!text.contains(other), "{surface} still says {other:?}:\n{text}");
+        }
+    }
+
+    // A note about the plan's own records (a child added outside it) is for engineers, never a Red status.
+    env.work_with(loom::domain::input::WorkCreate {
+        title: "Unplanned follow-up".into(),
+        parent_id: Some(epic.clone()),
+        ..Default::default()
+    });
+    let report = env
+        .db
+        .read(|r| ops::report::plan_report(r, &human().resolve(r, &cfg, now, Source::Cli)?, &epic))
+        .unwrap();
+    assert_ne!(report.status, "Red", "{}", report.markdown);
+    assert!(report.markdown.contains("20% · 1 of 5 parts live"), "the new child is a part:\n{}", report.markdown);
+    assert!(report.markdown.contains("the date may move") && report.markdown.contains("## For engineers"), "{}", report.markdown);
+}
+
+/// CER-503 (CER-469 on 2026-11-24): a verified item whose CI went red on its head after the merge read "nothing:
+/// verified; it ships with the next prod tag" above a matrix saying not ready. Red wins the top line, and the QA
+/// verified cell names who verified it, at which revision, the check and its run or output.
+#[test]
+fn red_ci_on_the_head_wins_over_verified_and_the_verification_names_its_run() {
+    let mut env = Env::new("stages-red-wins");
+    let w = env.work("Saved card pays at once");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "pay at once");
+    evidence(&mut env, &w, EvidenceKind::Review, "aaaaaaa0001", true);
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    evidence(&mut env, &w, EvidenceKind::QaVerified, &sha(1), true);
+    assert_eq!(stage(&mut env, &w).0, Stage::QaVerified);
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let show = |env: &mut Env| {
+        env.db
+            .read(|r| {
+                let mut d = ops::work::show(r, &w)?;
+                ops::proof::fill(r, &cfg, now, &mut d)?;
+                Ok(d)
+            })
+            .unwrap()
+    };
+    let green = show(&mut env);
+    let qa = green.matrix.as_ref().unwrap().cells.iter().find(|c| c.key == ops::proof::CellKey::QaVerified).unwrap();
+    assert!(qa.text.contains("at 0000000") && qa.text.contains(": ran the alert job against QA"), "{}", qa.text);
+    assert!(qa.links.iter().any(|l| l.url == "https://example.test/run/1"), "its output: {:?}", qa.links);
+
+    let mut row = env.db.read(|r| r.pr(&url(APP, 1))).unwrap().unwrap();
+    row.ci = CiState::Failure;
+    env.as_(&sync(), |tx, _| tx.upsert_pr(&row));
+    let red = show(&mut env);
+    let line = red.next.as_ref().unwrap().line();
+    assert!(line.starts_with("next: CI is red on the head"), "red wins the top line: {line}");
+    assert!(!red.matrix.as_ref().unwrap().ready);
+}
+
+/// CER-503: a Jira card a manager can read. Where the work is comes first in plain words ("Partly live: 1 of 2
+/// parts", never "Stage: in prod" or "Released in REL-1"), then the date or "No date yet: no plan" with the nudge,
+/// the risk in business words, who is on it; PR links and release ids sit under "For engineers". A partly live epic
+/// is in progress, a live one done.
+#[test]
+fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
+    let mut env = Env::new("stages-jira-card");
+    let epic = env.work("MFA for password users");
+    pr(&mut env, APP, 1, &[&epic], PrState::Merged, "mfa core");
+    release(&mut env, &[&epic]);
+    let follow = env.work_with(loom::domain::input::WorkCreate {
+        title: "Staff sign-in".into(),
+        parent_id: Some(epic.clone()),
+        ..Default::default()
+    });
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let card = |env: &mut Env| {
+        env.db
+            .read(|r| {
+                let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+                Ok(loom::jira::card::cards(r, &ctx)?.into_iter().find(|c| c.work_id == epic).unwrap())
+            })
+            .unwrap()
+    };
+    let c = card(&mut env);
+    let text: Vec<&str> = c.block.iter().map(String::as_str).collect();
+    let engineers = text.iter().position(|l| *l == "For engineers:").expect("an engineers' section");
+    let summary = &text[..engineers];
+    assert_eq!(&summary[1..4], &["Partly live", "Progress: 50% · 1 of 2 parts live", "No date yet: no plan"], "{text:#?}");
+    assert!(text[engineers..].iter().any(|l| l.starts_with("Plan it: `loom work decompose")), "{text:#?}");
+    assert!(summary.iter().any(|l| l.starts_with("On track")) && summary.iter().any(|l| l.starts_with("On it: Owner")));
+    for jargon in ["Stage:", "REL-", "https://", "qa verified", "Hill", "loom "] {
+        assert!(!summary.iter().any(|l| l.contains(jargon)), "{jargon} in the summary: {summary:#?}");
+    }
+    assert!(text[engineers..].iter().any(|l| l.starts_with("Merged PRs (1): https://")), "{text:#?}");
+    assert_eq!(c.status.as_deref(), Some("In Progress"), "partly live is in progress");
+
+    env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &follow, "the tenant admin has not consented yet"));
+    let blocked = card(&mut env);
+    assert!(
+        blocked.block.iter().any(|l| l == "At risk: \"Staff sign-in\" blocked by the tenant admin has not consented yet"),
+        "{:#?}",
+        blocked.block
+    );
+    env.as_(&human(), |tx, ctx| ops::work::unblock(tx, ctx, &follow, None));
+    // Its card exists in Jira by now; a card for work already live is never created, only kept up to date.
+    env.as_(&human(), |tx, ctx| loom::jira::map::link(tx, ctx, &epic, "ENG-7"));
+    release(&mut env, &[&follow]);
+    let live = card(&mut env);
+    assert_eq!(live.status.as_deref(), Some("Done"), "every part live is done: {:#?}", live.block);
+    assert!(live.block.iter().any(|l| l.starts_with("Live since ")), "{:#?}", live.block);
+    assert!(!live.block.iter().any(|l| l.starts_with("No date yet")), "a live card needs no date");
+}
+
+// ---- review CER-503 repros ----
+
+/// R1: an epic whose own work went live last week with its follow-ups still planned is "partly live" on the Jira
+/// card (In Progress), but the progress rows (Roadmap, Home, today) drop it as finished.
+#[test]
+fn review_partly_live_epic_from_last_week_is_missing_from_rows() {
+    let mut env = Env::new("review-r1");
+    let epic = env.work("MFA for password users");
+    pr(&mut env, APP, 1, &[&epic], PrState::Merged, "mfa core");
+    release(&mut env, &[&epic]);
+    let _follow = env.work_with(loom::domain::input::WorkCreate {
+        title: "Staff sign-in".into(),
+        parent_id: Some(epic.clone()),
+        ..Default::default()
+    });
+    env.advance(9 * 24 * 60);
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let (stage, card_status, card_where, rows) = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            let w = ops::need_work(r, &epic)?;
+            let c = loom::jira::card::cards(r, &ctx)?.into_iter().find(|c| c.work_id == epic).unwrap();
+            Ok((w.stage, c.status.clone(), c.block[0].clone(), ops::epic_rows::rows(r, &ctx)?))
+        })
+        .unwrap();
+    eprintln!("epic stage={stage:?} card status={card_status:?} card first line={card_where:?}");
+    eprintln!("rows={:?}", rows.iter().map(|r| r.line()).collect::<Vec<_>>());
+    assert!(rows.iter().any(|r| r.work.id == epic), "partly live epic missing from the progress rows");
+}
+
+/// R2: a plan whose likely date misses its deadline reads Red in the report, while the progress row printed in the
+/// same report (and on Home, today, the Jira card) says "on track".
+#[test]
+fn review_report_red_but_row_on_track() {
+    let mut env = Env::new("review-r2");
+    env.start_session("s1");
+    let epic = env.work("Reminders");
+    let mut plan: loom::domain::input::PlanFile = toml::from_str(include_str!("../fixtures/cli/plan.toml")).unwrap();
+    plan.plan.deadline = Some("2026-11-04".into());
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &epic, &plan));
+    env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &epic, &d.id));
+    let kids: Vec<String> = env
+        .db
+        .read(|r| r.works(&WorkQuery { parent_id: Some(epic.clone()), ..Default::default() }))
+        .unwrap()
+        .into_iter()
+        .map(|w| w.id)
+        .collect();
+    pr(&mut env, APP, 3, &[&kids[0]], PrState::Open, "started");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let (report, row) = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            Ok((ops::report::plan_report(r, &ctx, &epic)?, ops::epic_rows::row(r, &ctx, &epic)?.unwrap()))
+        })
+        .unwrap();
+    eprintln!("report status={} why={}\nrow={}", report.status, report.markdown.lines().nth(1).unwrap_or(""), row.line());
+    assert!(!(report.status == "Red" && row.status_words() == "on track"), "Red report, on-track row:\n{}", report.markdown);
+}
+
+/// R3: a QA verification whose revision (unchecked for qa_verified) has a multi-byte character near byte 7 panics
+/// the matrix (work show, the item page, next step).
+#[test]
+fn review_verified_by_non_ascii_revision_panics() {
+    let mut env = Env::new("review-r3");
+    let w = env.work("Saved card pays at once");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "pay at once");
+    evidence(&mut env, &w, EvidenceKind::Review, "aaaaaaa0001", true);
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    let input = EvidenceAdd {
+        work_id: w.clone(),
+        kind: EvidenceKind::QaVerified,
+        proof_n: None,
+        revision: Some("abc123→v0.3.40".into()),
+        reference: Some("https://example.test/run/1".into()),
+        body_md: qa_body(&sha(1)),
+        ok: true,
+        flags: vec![],
+    };
+    env.as_(&sync(), |tx, ctx| ops::evidence::add(tx, ctx, &input));
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let d = env
+        .db
+        .read(|r| {
+            let mut d = ops::work::show(r, &w)?;
+            ops::proof::fill(r, &cfg, now, &mut d)?;
+            Ok(d)
+        })
+        .unwrap();
+    eprintln!("{:?}", d.next);
+}
+
+/// R4: an epic being built on its own (a builder run on it, no PR yet) with its parts planned rolls up to Building,
+/// but its Jira card goes to To Do and its row says "not started".
+#[test]
+fn review_epic_building_without_pr_reads_planned() {
+    let mut env = Env::new("review-r4");
+    env.start_session("s1");
+    let epic = env.work("Billing v2");
+    for n in 0..2 {
+        env.work_with(loom::domain::input::WorkCreate {
+            title: format!("part {n}"),
+            parent_id: Some(epic.clone()),
+            ..Default::default()
+        });
+    }
+    env.builder("s1", &epic).unwrap();
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let (stage, status, row) = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            let w = ops::need_work(r, &epic)?;
+            let c = loom::jira::card::cards(r, &ctx)?.into_iter().find(|c| c.work_id == epic);
+            Ok((w.stage, c.and_then(|c| c.status), ops::epic_rows::row(r, &ctx, &epic)?.unwrap()))
+        })
+        .unwrap();
+    eprintln!("stage={stage:?} jira status={status:?} row={}", row.line());
+    assert_eq!(stage, Stage::Building);
+    assert_ne!(status.as_deref(), Some("To Do"), "an epic loom says is building goes to To Do");
+    assert_ne!(row.status_words(), "not started");
+}
+
+#[test]
+fn review_question_back_false_positives() {
+    let none: Vec<String> = vec![];
+    let opts = vec!["Ship now (Recommended)".to_string(), "Wait for QA".to_string()];
+    let cases = [
+        (&none, "Sectigo, it is cheaper. Any objection?"),
+        (&opts, "Second one, but can we add the e2e test first?"),
+        (&opts, "Let us hold for Monday, fine?"),
+    ];
+    let mut wrong = Vec::new();
+    for (o, a) in cases {
+        if ops::decide::is_question_back(o, a) {
+            wrong.push(a);
+        }
+    }
+    assert!(wrong.is_empty(), "answers refused as questions: {wrong:?}");
+}
+
+/// CER-503 review (R2, UI B1): one status rule. A plan whose likely date misses its deadline is at risk with that
+/// reason on the row, and the report's Red, its Progress line, Home, `today` and the Jira card all say so.
+#[test]
+fn a_missed_deadline_reads_the_same_on_the_report_home_today_and_jira() {
+    let mut env = Env::new("stages-one-status");
+    env.start_session("s1");
+    let epic = env.work("Reminders");
+    let mut plan: loom::domain::input::PlanFile = toml::from_str(include_str!("../fixtures/cli/plan.toml")).unwrap();
+    plan.plan.deadline = Some("2026-11-04".into());
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &epic, &plan));
+    env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &epic, &d.id));
+    let kid = env
+        .db
+        .read(|r| r.works(&WorkQuery { parent_id: Some(epic.clone()), ..Default::default() }))
+        .unwrap()
+        .remove(0)
+        .id;
+    pr(&mut env, APP, 3, &[&kid], PrState::Open, "started");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let (report, home, today, card) = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            let home = ops::home::home(r, &ctx)?.epics.into_iter().find(|e| e.work.id == epic).unwrap();
+            let today = ops::today::today(r, &ctx)?;
+            let plans = today.answers.into_iter().find(|a| a.question == ops::today::Question::Plans).unwrap().text;
+            let card = loom::jira::card::cards(r, &ctx)?.into_iter().find(|c| c.work_id == epic).unwrap();
+            Ok((ops::report::plan_report(r, &ctx, &epic)?, home, plans, card.block.join("\n")))
+        })
+        .unwrap();
+    assert_eq!(report.status, "Red", "{}", report.markdown);
+    let progress = report.markdown.lines().find(|l| l.starts_with("Progress:")).unwrap();
+    assert!(progress.contains("at risk: likely ready") && progress.contains("after the deadline 2026-11-04"), "{progress}");
+    assert!(home.late && home.status == ops::epic_rows::Status::AtRisk, "{home:?}");
+    assert!(today.contains("at risk: likely ready"), "{today}");
+    assert!(card.contains("At risk: likely ready") && !card.contains("On track"), "{card}");
 }

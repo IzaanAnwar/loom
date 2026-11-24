@@ -385,7 +385,7 @@ pub fn show(r: &dyn Reader, id: &str) -> Result<WorkDetail> {
         prs: r.prs(&PrQuery { work_id: Some(id.to_string()), ..Default::default() })?,
         comments: r.comments(id)?,
         events,
-        standing: super::standing::of(r, &work)?,
+        standing: super::standing::plain(r, &work)?,
         proposed_prs: crate::gh::sync::proposed_links(r, Some(id))?,
         work,
         matrix: None,

@@ -221,6 +221,46 @@ fn ev_link(work_id: &str, e: &Evidence, label: &str) -> Link {
     Link { label: label.to_string(), url: format!("/work/{work_id}#evidence-{}", e.id) }
 }
 
+/// What a QA verification rests on (CER-503): who ran it (the session and agent, not just "agent:general-purpose"),
+/// at which revision, the check it ran, and links to the record, the run and the output it names.
+fn verified_by(r: &dyn Reader, work_id: &str, e: &Evidence) -> Result<(String, Vec<Link>)> {
+    let run = e.run_id.as_deref().map(|id| r.run(id)).transpose()?.flatten();
+    let who = match &run {
+        Some(run) => {
+            let session = super::reask::handle_of(r, run.session_id.as_deref())?;
+            let agent = super::names::agent_name(r, run)?;
+            match session {
+                Some(s) if run.kind != RunKind::Session => format!("{s}/{agent}"),
+                Some(s) => s,
+                None => agent,
+            }
+        }
+        None => e.created_by.clone(),
+    };
+    let mut text = format!("verified by {who}");
+    if let Some(rev) = &e.revision {
+        text.push_str(&format!(" at {}", rev.chars().take(7).collect::<String>()));
+    }
+    let field = |name: &str| {
+        e.body_md.lines().find_map(|l| l.trim().strip_prefix(name).map(|v| v.trim().to_string())).filter(|v| !v.is_empty())
+    };
+    if let Some(checks) = field("Checks:").or_else(|| field("Result:")) {
+        let short: String = checks.chars().take(80).collect();
+        text.push_str(&format!(": {short}{}", if checks.chars().count() > 80 { "…" } else { "" }));
+    }
+    let mut links = vec![ev_link(work_id, e, "verification")];
+    if let Some(run) = &run {
+        links.push(Link { label: "the run".into(), url: format!("/runs/{}", run.id) });
+    }
+    let output = e.reference.clone().filter(|u| u.starts_with("http")).or_else(|| field("Evidence:").filter(|u| u.starts_with("http")));
+    match output {
+        Some(url) => links.push(Link { label: "its output".into(), url }),
+        None if run.is_none() => text.push_str(" (no run or output linked)"),
+        None => {}
+    }
+    Ok((text, links))
+}
+
 fn pr_link(cfg: &Config, pr: &Pr) -> Link {
     Link { label: label(cfg, pr), url: pr.url.clone() }
 }
@@ -251,6 +291,7 @@ pub fn carrier(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<bool> {
 /// Fills the item page's matrix and next step.
 pub fn fill(r: &dyn Reader, cfg: &Config, now: crate::clock::Ts, d: &mut WorkDetail) -> Result<()> {
     let m = for_work(r, cfg, &d.work)?;
+    d.standing = super::standing::of(r, cfg, now, &d.work)?;
     d.next = Some(super::next_step::derive(r, cfg, now, &d.work, &d.standing, &m)?);
     d.matrix = Some(m);
     Ok(())
@@ -383,13 +424,10 @@ fn scoped(r: &dyn Reader, cfg: &Config, facts: &Facts, work: &Work, service: Opt
             cell(CellKey::QaVerified, "QA verified", if prs.is_empty() { Mark::Na } else { Mark::No }, text, vec![])
         }
         (None, _) => cell(CellKey::QaVerified, "QA verified", Mark::Na, "nothing to verify on QA", vec![]),
-        (Some(m), Some(e)) if e.ok && e.created_at >= m => cell(
-            CellKey::QaVerified,
-            "QA verified",
-            Mark::Yes,
-            format!("verified by {}", e.created_by),
-            vec![ev_link(&work.id, e, "verification")],
-        ),
+        (Some(m), Some(e)) if e.ok && e.created_at >= m => {
+            let (text, links) = verified_by(r, &work.id, e)?;
+            cell(CellKey::QaVerified, "QA verified", Mark::Yes, text, links)
+        }
         (Some(_), Some(e)) if !e.ok => cell(
             CellKey::QaVerified,
             "QA verified",

@@ -169,7 +169,7 @@ pub fn train(r: &dyn Reader, cfg: &Config, now: Ts, only: Option<&str>) -> Resul
                     continue;
                 }
                 let m = proof::for_service(r, cfg, &facts, &w, s)?;
-                let next = super::next_step::derive(r, cfg, now, &w, &super::standing::of(r, &w)?, &m)?;
+                let next = super::next_step::derive(r, cfg, now, &w, &super::standing::of(r, cfg, now, &w)?, &m)?;
                 items.push(TrainItem {
                     id: w.id,
                     title: w.title,

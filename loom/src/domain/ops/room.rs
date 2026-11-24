@@ -214,7 +214,9 @@ fn doing(r: &dyn Reader, run: &str) -> Result<Option<String>> {
         limit: Some(20),
         ..Default::default()
     })?;
-    Ok(tail.into_iter().find(|e| !["msg.", "session.", "claim.", "area."].iter().any(|p| e.kind.starts_with(p))).map(
+    // Bookkeeping says nothing about the work: "last: run.usage" (CER-503) was a usage sample.
+    let bookkeeping = ["msg.", "session.", "claim.", "area.", "run.", "usage."];
+    Ok(tail.into_iter().find(|e| !bookkeeping.iter().any(|p| e.kind.starts_with(p))).map(
         |e| {
             let what = match (e.kind.as_str(), e.subject) {
                 (ty::TOOL_BASH, Some(s)) => unattributed(&s).to_string(),
@@ -228,6 +230,17 @@ fn doing(r: &dyn Reader, run: &str) -> Result<Option<String>> {
             s
         },
     ))
+}
+
+/// A session silent this long is gone (CER-503: two sessions quiet for 13 days, 96 and 97 unread, sat in every
+/// `room who`): counted, not listed, unless asked for.
+pub const GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+impl RoomMember {
+    /// A session (never a subagent) quiet for longer than `GONE_AFTER`.
+    pub fn gone(&self, now: Ts) -> bool {
+        self.parent.is_none() && self.status == "quiet" && now.secs_since(self.last_seen_at) >= GONE_AFTER.as_secs() as i64
+    }
 }
 
 /// Everyone in the room now: live sessions (orchestrator first, then by last sign of life) each followed by its

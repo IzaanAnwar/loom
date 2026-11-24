@@ -8,7 +8,7 @@ use crate::clock::{Ts, parse_duration};
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, channel, desk, guest, pin, room, run};
+use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, room, run};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -17,8 +17,12 @@ const HEARTBEAT: Duration = Duration::from_secs(60);
 /// The loom room: every live session and its subagents, who can address each other by name.
 #[derive(Debug, Subcommand)]
 pub enum RoomCmd {
-    /// Who is here: busy, idle or quiet, the item each works on, its last action, what it waits on and owes.
-    Who,
+    /// Who is here: busy, idle or quiet, the item each works on, what it is doing in plain words, what it waits on
+    /// and owes. Sessions quiet for over a day are counted, not listed, unless --all.
+    Who {
+        #[arg(long)]
+        all: bool,
+    },
     /// The board's channels (all, owner, repo:NAME, items with talk) with the owner's unread and open counts.
     Channels,
     /// One channel's top-level messages, a page at a time, with reply counts; `--before` pages back.
@@ -315,7 +319,7 @@ fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Message> {
     }
 }
 
-fn member_line(m: &room::RoomMember) -> String {
+fn member_line(m: &room::RoomMember, words: Option<&str>) -> String {
     let indent = if m.parent.is_some() { "  └ " } else { "" };
     let id = if m.parent.is_none() {
         format!(" ({})", m.session_id.chars().take(8).collect::<String>())
@@ -335,10 +339,11 @@ fn member_line(m: &room::RoomMember) -> String {
     if !m.work.is_empty() {
         parts.push(m.work.join(", "));
     }
-    if let Some(r) = &m.running {
-        parts.push(format!("running since {}: {}", r.since, r.command));
-    } else if let Some(d) = &m.doing {
-        parts.push(format!("last: {d}"));
+    match (words, &m.running, &m.doing) {
+        (Some(w), _, _) if !w.is_empty() => parts.push(w.to_string()),
+        (_, Some(r), _) => parts.push(format!("running since {}: {}", r.since, r.command)),
+        (_, None, Some(d)) => parts.push(format!("last: {d}")),
+        _ => {}
     }
     if !m.waiting_on.is_empty() {
         parts.push(format!("waiting on: {}", m.waiting_on.join("; ")));
@@ -394,8 +399,10 @@ fn supervisor_line(s: &room::Supervisor) -> String {
 
 pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
     match cmd {
-        RoomCmd::Who => {
-            let room = app.read(|r, ctx| room::who(r, ctx, false))?;
+        RoomCmd::Who { all } => {
+            let (room, cards) = app.read(|r, ctx| Ok((room::who(r, ctx, false)?, cards::cards(r, ctx)?)))?;
+            let now = app.clock.now();
+            let gone = |m: &room::RoomMember| m.gone(now);
             let parent =
                 room.members.iter().find(|m| room.me.as_ref() == Some(&m.handle)).and_then(|m| m.parent.clone());
             let mut lines = vec![match (&room.me, parent) {
@@ -409,7 +416,30 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             if let Some(s) = &room.supervisor {
                 lines.push(supervisor_line(s));
             }
-            lines.extend(room.members.iter().map(member_line));
+            let words = |m: &room::RoomMember| -> Option<String> {
+                let card = cards.iter().find(|c| c.session_id == m.session_id)?;
+                match m.parent {
+                    None => Some(card.doing.clone()),
+                    Some(_) => card.subs.iter().find(|s| s.handle == m.handle).map(|s| s.doing.clone()),
+                }
+            };
+            let hidden: Vec<&room::RoomMember> = room.members.iter().filter(|m| !all && gone(m)).collect();
+            lines.extend(
+                room.members
+                    .iter()
+                    .filter(|m| all || !gone(m))
+                    .map(|m| member_line(m, words(m).as_deref())),
+            );
+            if !hidden.is_empty() {
+                let names: Vec<String> =
+                    hidden.iter().map(|m| format!("{} ({})", m.handle, cards::ago(now, m.last_seen_at))).collect();
+                let unread: usize = hidden.iter().map(|m| m.unread).sum();
+                lines.push(format!(
+                    "{} quiet for over a day, not shown: {}; {unread} unread between them (`loom room who --all`)",
+                    if hidden.len() == 1 { "1 session".to_string() } else { format!("{} sessions", hidden.len()) },
+                    names.join(", ")
+                ));
+            }
             Out::new(&room, lines.join("\n"))
         }
         RoomCmd::Channels => {

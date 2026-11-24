@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use super::map::{self, Link};
 use super::progress::{self, Outlook};
 use super::{adf, as_label};
-use crate::config::Config;
 use crate::domain::mask::for_export;
 use crate::domain::model::*;
 use crate::domain::ops::Ctx;
+use crate::domain::ops::standing::Parts;
 use crate::error::Result;
 use crate::store::{DecisionQuery, PrQuery, Reader, RunQuery, WorkQuery};
 
@@ -21,6 +21,8 @@ use crate::store::{DecisionQuery, PrQuery, Reader, RunQuery, WorkQuery};
 const SUMMARY_MAX: usize = 250;
 const OPEN_PRS_SHOWN: usize = 10;
 const MERGED_PRS_SHOWN: usize = 5;
+/// A teammate with a PR on the item merged this recently is still "on it".
+const TEAMMATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(14 * 86_400);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Card {
@@ -52,7 +54,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
     let cfg = ctx.cfg;
     let links = map::links(r)?;
     let loom_labels = map::loom_labels(r)?;
-    let mut outlook = Outlook::read(r, ctx)?;
+    let mut outlook = Outlook::read(r)?;
     let marked = map::marked(r)?;
     let excluded = map::excluded(r)?;
     let unlinked = map::unlinked(r)?;
@@ -70,13 +72,17 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
             && !excluded.contains(&w.id)
             && w.kind != WorkType::Bug
             && !cfg.jira.skips(cfg, w.repo.as_deref(), &w.areas);
-        let fresh_ok = !matches!(w.stage, Stage::InProd | Stage::Cancelled)
-            && (w.stage != Stage::Planned || w.horizon == Horizon::Now);
-        if link.is_none() && (!(selected && fresh_ok) || unlinked.contains(&w.id)) {
+        // A new card only for work under way or on now; a partly live epic is still under way.
+        let fresh_ok = |w: &Work| -> Result<bool> {
+            let parts = crate::domain::ops::standing::parts(r, cfg, ctx.now, w)?;
+            let stage = parts.map_or(w.stage, |p| p.board_stage(w.stage));
+            Ok(!matches!(stage, Stage::InProd | Stage::Cancelled) && (stage != Stage::Planned || w.horizon == Horizon::Now))
+        };
+        if link.is_none() && (!selected || unlinked.contains(&w.id) || !fresh_ok(w)?) {
             continue;
         }
         let kids = children.get(w.id.as_str()).map(Vec::as_slice).unwrap_or_default();
-        let mut c = card(r, cfg, w, kids, link, marked.get(&w.id).cloned().flatten(), outlook.of(r, ctx, w)?)?;
+        let mut c = card(r, ctx, w, kids, link, marked.get(&w.id).cloned().flatten(), outlook.of(r, ctx, w)?)?;
         if let Some(ours) = c.link.as_ref().and_then(|l| loom_labels.get(&l.key)) {
             c.loom_labels = ours.iter().filter(|l| progress::is_status_label(l)).cloned().collect();
         }
@@ -87,13 +93,14 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
 
 fn card(
     r: &dyn Reader,
-    cfg: &Config,
+    ctx: &Ctx,
     w: &Work,
     kids: &[&Work],
     link: Option<Link>,
     parent: Option<String>,
     progress: progress::Progress,
 ) -> Result<Card> {
+    let (cfg, now) = (ctx.cfg, ctx.now);
     let jira = &cfg.jira;
     let family: Vec<&Work> = std::iter::once(w).chain(kids.iter().copied()).collect();
     let repo_key =
@@ -106,7 +113,6 @@ fn card(
     labels.push(w.id.clone());
     labels.extend(repos.iter().filter_map(|r| as_label(r)));
     labels.extend(w.areas.iter().filter_map(|a| as_label(&for_export(a))));
-    labels.extend(releases.iter().cloned());
     labels.extend(progress.labels);
     let mut seen = BTreeSet::new();
     labels.retain(|l| seen.insert(l.to_ascii_lowercase()));
@@ -122,6 +128,7 @@ fn card(
     let mut merged: Vec<&Pr> = prs.iter().filter(|p| p.state == PrState::Merged).collect();
     merged.sort_by(|a, b| b.merged_at.cmp(&a.merged_at).then(a.url.cmp(&b.url)));
 
+    // Who works on it: the live sessions with a run on it or a claim on it, and teammates with a PR on it.
     let mut sessions = BTreeSet::new();
     let mut waiting = false;
     for x in &family {
@@ -132,22 +139,61 @@ fn card(
                 sessions.insert(s.name.unwrap_or_else(|| s.id.chars().take(8).collect()));
             }
         }
+        if let Some(name) =
+            crate::domain::ops::claim::owner(r, now, ClaimKind::Work, &x.id)?.and_then(|o| o.session_name)
+        {
+            sessions.insert(name);
+        }
         let open =
             DecisionQuery { states: vec![DecisionState::Open], work_id: Some(x.id.clone()), ..Default::default() };
         waiting |= r.decisions(&open)?.iter().any(|d| !d.waits_on_review());
     }
+    let people = crate::domain::ops::people::people(cfg);
+    let name_of = |id: &str| people.iter().find(|p| p.id == id).map_or_else(|| id.to_string(), |p| p.name.clone());
+    let accountable = w.accountable_id.as_deref().map(name_of);
+    let recent = now.minus(TEAMMATE_WINDOW);
+    let teammates: BTreeSet<String> = prs
+        .iter()
+        .filter(|p| matches!(p.state, PrState::Open | PrState::Draft) || p.merged_at.is_some_and(|t| t >= recent))
+        .filter_map(|p| p.author_id.as_deref())
+        .filter(|a| *a != cfg.me.id && Some(*a) != w.accountable_id.as_deref())
+        .filter(|a| people.iter().any(|p| p.id == *a))
+        .map(name_of)
+        .collect();
 
-    let mut lines = vec![format!("Stage: {} · board {}", w.stage.words(), jira.board(cfg))];
-    let accountable = w.accountable_id.as_ref().map(|a| {
-        crate::domain::ops::people::people(cfg).into_iter().find(|p| p.id == *a).map_or_else(|| a.clone(), |p| p.name)
-    });
-    lines.push(on_it(accountable.as_deref(), &sessions));
-    lines.extend(progress.lines);
+    let parts = crate::domain::ops::standing::parts(r, cfg, now, w)?;
+    let live = parts.map_or(w.stage == Stage::InProd, |p| p.total > 0 && p.live == p.total);
+    let started = parts.is_some_and(|p| p.live + p.tested + p.started > 0)
+        || !matches!(w.stage, Stage::Planned | Stage::Cancelled);
+    let mut lines = vec![where_it_is(w, parts.as_ref())];
+    if let Some(p) = &parts {
+        lines.push(format!("Progress: {}", p.words()));
+    }
+    let no_plan = progress.eta.is_none() && !live && w.stage != Stage::Cancelled;
+    match (&progress.eta, live) {
+        (Some(eta), false) => lines.push(eta.clone()),
+        _ if no_plan => lines.push("No date yet: no plan".into()),
+        _ => {}
+    }
+    if !progress.risks.is_empty() {
+        lines.push(format!("At risk: {}", progress.risks.join("; ")));
+    } else if waiting {
+        lines.push(format!("Waits on {}: a decision or sign-off is open", name_of(&cfg.me.id)));
+    } else if started && !live && w.stage != Stage::Cancelled {
+        lines.push("On track: nothing blocks it and work on it is recent".into());
+    }
+    lines.push(on_it(accountable.as_deref(), &sessions, &teammates));
+    lines.extend(progress.phase);
+
+    // Detail a manager doesn't need, last.
+    lines.push(String::new());
+    lines.push("For engineers:".into());
+    lines.push(format!("Stage: {} · board {}", w.stage.words(), jira.board(cfg)));
+    if no_plan && parts.is_some() {
+        lines.push(format!("Plan it: `loom work decompose {} --propose`", w.id));
+    }
     if !repos.is_empty() {
         lines.push(format!("Repos: {}", repos.iter().cloned().collect::<Vec<_>>().join(", ")));
-    }
-    if let Some((shipped, total)) = crate::domain::ops::standing::children(r, &w.id)? {
-        lines.push(format!("Progress: {shipped} of {total} children shipped"));
     }
     if !open.is_empty() {
         let more = open.len().saturating_sub(OPEN_PRS_SHOWN);
@@ -158,21 +204,18 @@ fn card(
         let shown = merged.iter().take(MERGED_PRS_SHOWN).map(|p| p.url.as_str()).collect::<Vec<_>>().join(" ");
         lines.push(format!("Merged PRs ({}): {shown}", merged.len()));
     }
-    if waiting {
-        lines.push("Waiting on the owner: a decision or gate is open".into());
-    }
     if let Some(rel) = releases.iter().filter_map(|id| r.release(id).ok().flatten()).max_by_key(|rel| rel.recorded_at) {
         let tags = rel.tags.iter().map(|(k, t)| format!("{k} {t}")).collect::<Vec<_>>().join(", ");
-        lines.push(format!("Released in {}: {tags}", rel.id));
+        lines.push(format!("Last release naming it: {}: {tags}", rel.id));
     }
     let lines: Vec<String> = lines.iter().map(|l| for_export(l)).collect();
 
-    let summary: String = for_export(&w.title).chars().take(SUMMARY_MAX).collect();
+    let summary = crate::domain::ops::epic_rows::short_title(&for_export(&w.title), SUMMARY_MAX);
     Ok(Card {
         work_id: w.id.clone(),
         stage: w.stage,
         summary,
-        status: jira.status_for(w.stage).map(str::to_string),
+        status: jira.status_for(parts.map_or(w.stage, |p| p.board_stage(w.stage))).map(str::to_string),
         assignee: w.accountable_id.as_ref().and_then(|a| jira.accounts.get(a)).cloned(),
         labels,
         loom_labels: Vec::new(),
@@ -182,11 +225,32 @@ fn card(
     })
 }
 
-/// "On it: ana with sessions a0, b2": the accountable person and the live sessions on the item or its children.
-fn on_it(accountable: Option<&str>, sessions: &BTreeSet<String>) -> String {
-    let who = accountable.unwrap_or("no one accountable yet");
-    if sessions.is_empty() {
-        return format!("On it: {who}");
+/// "On it: Ana with sessions a0, b2 and teammates Bo": the accountable person, the live sessions running or
+/// claiming the item or its children, and teammates with a PR on it lately.
+fn on_it(accountable: Option<&str>, sessions: &BTreeSet<String>, teammates: &BTreeSet<String>) -> String {
+    let mut s = format!("On it: {}", accountable.unwrap_or("no one accountable yet"));
+    let list = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>().join(", ");
+    if !sessions.is_empty() {
+        s.push_str(&format!(" with sessions {}", list(sessions)));
     }
-    format!("On it: {who} with sessions {}", sessions.iter().cloned().collect::<Vec<_>>().join(", "))
+    if !teammates.is_empty() {
+        s.push_str(&format!("{} teammates {}", if sessions.is_empty() { " with" } else { " and" }, list(teammates)));
+    }
+    s
+}
+
+/// Where the work is, in a manager's words (CER-503): "Live since Tue 24 Nov", "Partly live", "Tested, waiting to
+/// go live", "Being built", "Not started"; the counts follow on the Progress line, never twice.
+fn where_it_is(w: &Work, parts: Option<&Parts>) -> String {
+    let since = w.stage_since.filter(|_| w.stage == Stage::InProd);
+    match parts {
+        Some(p) if p.total > 0 && p.live == p.total => crate::domain::ops::standing::plain_words(Stage::InProd, since),
+        Some(p) if p.live > 0 => "Partly live".into(),
+        Some(p) if p.total > 0 && p.tested == p.total => "Tested, waiting to go live".into(),
+        Some(p) if p.tested + p.started > 0 || !matches!(w.stage, Stage::Planned | Stage::Cancelled) => {
+            "Being built".into()
+        }
+        Some(_) => "Not started".into(),
+        None => crate::domain::ops::standing::plain_words(w.stage, since),
+    }
 }

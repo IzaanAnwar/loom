@@ -638,9 +638,9 @@ fn an_epic_rolls_up_its_children_from_recorded_facts_only() {
         "now first; cancelled left out"
     );
 
-    let detail = read(&mut env, &human(), |r, _| ops::roadmap::progress_of(r, &epic));
+    let detail = read(&mut env, &human(), |r, ctx| ops::roadmap::progress_of(r, ctx, &epic));
     assert_eq!(detail.as_ref(), Some(p), "the item page shows the same counts");
-    assert_eq!(read(&mut env, &human(), |r, _| ops::roadmap::progress_of(r, &lone)), None);
+    assert_eq!(read(&mut env, &human(), |r, ctx| ops::roadmap::progress_of(r, ctx, &lone)), None);
 
     // A finished epic stays for 14 days, then leaves the roadmap.
     for c in [&blocked, &proposed] {
@@ -1155,10 +1155,10 @@ fn the_management_report_comes_from_live_data_and_says_what_moved() {
     env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &d.id));
     let first = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
     for want in [
-        "**Status: Green.** on plan",
-        "Likely done **",
+        "**Status: Green.** not started",
+        "Ready to ship likely **",
         "## First reminder end to end",
-        "| Reminder scheduler | owner | planned |",
+        "| Reminder scheduler | owner | Not started |",
         "This is the first report.",
         "## Decisions waiting on the owner",
     ] {
@@ -1184,4 +1184,75 @@ fn the_management_report_comes_from_live_data_and_says_what_moved() {
         "{}",
         blocked.markdown
     );
+}
+
+/// CER-503: `loom next` offered a domains developer a staff login, a dunning and a trademark item. Run inside a repo
+/// it offers that repo's items; a teammate sees their own; `--all` (an empty scope) is the whole queue.
+#[test]
+fn next_offers_the_callers_repo_and_a_teammates_own_items() {
+    let mut env = Env::new("orch-next-scope");
+    let make = |env: &mut Env, title: &str, repo: &str, who: &str| {
+        env.work_with(loom::domain::input::WorkCreate {
+            title: title.into(),
+            repo: Some(repo.into()),
+            accountable_id: Some(who.into()),
+            ..Default::default()
+        })
+    };
+    let app = make(&mut env, "Staff login", "acme-app", "owner");
+    let mine = make(&mut env, "Transfer lock", "acme-domains", "ana");
+    let theirs = make(&mut env, "Renewal prices", "acme-domains", "owner");
+    let scoped = |env: &mut Env, who: &loom::cli::app::Caller, repo: Option<&str>| {
+        read(env, who, |r, ctx| {
+            ops::next::scoped(r, ctx, 10, &ops::next::Scope::of_caller(ctx, repo.map(str::to_string)))
+        })
+    };
+    let s = scoped(&mut env, &human(), Some("acme-domains"));
+    let (n, hidden) = (s.next, s.hidden);
+    let got: Vec<&str> = n.items.iter().map(|i| i.work_id.as_str()).collect();
+    assert_eq!((got.len(), hidden), (2, 1), "the owner in the domains repo: its two items");
+    assert!(got.contains(&mine.as_str()) && got.contains(&theirs.as_str()) && !got.contains(&app.as_str()));
+    let ana = loom::cli::app::Caller { actor_id: Some("ana".into()), ..Default::default() };
+    let n = scoped(&mut env, &ana, Some("acme-domains")).next;
+    assert_eq!(n.items.iter().map(|i| i.work_id.clone()).collect::<Vec<_>>(), vec![mine.clone()], "a teammate's own");
+    let all = read(&mut env, &human(), |r, ctx| ops::next::scoped(r, ctx, 10, &Default::default()));
+    assert_eq!((all.next.items.len(), all.hidden), (3, 0));
+    let first: Vec<&String> = all.next.items.iter().take(all.next.free_slots as usize).map(|i| &i.work_id).collect();
+    let scoped_now = scoped(&mut env, &human(), Some("acme-domains")).now;
+    assert!(scoped_now.iter().all(|id| first.contains(&id)), "now in a scoped list is what --claim would take");
+}
+
+/// CER-503: nobody could say who was overloaded (Hoshi held ten items, found by counting `room who`), and "waits on
+/// CER-442" named an item, not who holds it. Load per session and person, flagged over `load.max_items`, and the
+/// blocked line names the holder.
+#[test]
+fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
+    let mut env = Env::new("orch-load");
+    env.start_session("s1");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Hoshi"));
+    let mut held = Vec::new();
+    for i in 0..7 {
+        let w = env.work(&format!("Item {i}"));
+        env.as_(&session("s1"), |tx, ctx| {
+            ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Explicit, Some("s1"))
+        });
+        held.push(w);
+    }
+    let waiting = env.work_with(loom::domain::input::WorkCreate {
+        title: "Waits on Hoshi's".into(),
+        blocked_by: vec![held[0].clone()],
+        ..Default::default()
+    });
+    let team = read(&mut env, &human(), |r, ctx| ops::load::team(r, ctx));
+    let hoshi = team.sessions.iter().find(|l| l.name == "Hoshi").expect("its load");
+    assert_eq!((hoshi.open.len(), hoshi.over), (7, true), "{hoshi:?}");
+    let owner = team.people.iter().find(|l| l.name == "Owner");
+    assert!(owner.is_none_or(|o| !o.over && o.open.is_empty()), "accountable for every item is no load: {owner:?}");
+    let today = read(&mut env, &human(), |r, ctx| ops::today::today(r, ctx));
+    let say = |q: ops::today::Question| today.answers.iter().find(|a| a.question == q).unwrap().text.clone();
+    assert!(say(ops::today::Question::Load).contains("Hoshi works on 7 open items"), "{}", say(ops::today::Question::Load));
+    assert!(!say(ops::today::Question::Load).contains("Owner"), "{}", say(ops::today::Question::Load));
+    let blocked = say(ops::today::Question::Blocked);
+    let names = format!("\"Waits on Hoshi's\" ({waiting}) waits on \"Item 0\" ({})", held[0]);
+    assert!(blocked.contains(&names) && blocked.contains("held by Hoshi"), "{blocked}");
 }

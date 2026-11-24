@@ -342,6 +342,48 @@ pub fn polarity(answer: &str) -> Option<bool> {
     }
 }
 
+/// The owner asked a question back instead of answering ("what is cer 469?"): the whole answer is one sentence that
+/// starts with a question word and ends in a question mark, says no yes or no and names none of the options. An
+/// answer that states a choice and then asks something ("Sectigo, it is cheaper. Any objection?") is an answer.
+/// Never recorded as the answer (CER-503: D-622's answer was a question).
+pub fn is_question_back(options: &[String], answer: &str) -> bool {
+    const ASKING: [&str; 24] = [
+        "what", "which", "why", "how", "who", "whom", "whose", "when", "where", "is", "are", "was", "were", "can",
+        "could", "should", "would", "will", "do", "does", "did", "have", "has", "shall",
+    ];
+    let a = answer.trim();
+    let Some(body) = a.strip_suffix('?') else { return false };
+    let one_sentence = !body.contains(['.', '!', '?', ';', '\n']);
+    let first = body.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    one_sentence && ASKING.contains(&first.as_str()) && polarity(a).is_none() && pick(options, a).is_none()
+}
+
+/// Tells the session that asked `d` that the owner asked back instead of answering, so it clarifies and asks again;
+/// the decision stays open.
+pub(super) fn tell_question_back(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, asked: &str) -> Result<()> {
+    let Some(to) = d.asked_by_session.clone().or_else(|| ctx.session_id.clone()) else { return Ok(()) };
+    if tx.session(&to)?.is_none() {
+        return Ok(());
+    }
+    let text = format!(
+        "The owner asked back on {} instead of answering: \"{}\". It stays open: answer that, then improve the \
+         question (`loom decide reword {}`) or ask again.",
+        d.id,
+        asked.trim(),
+        d.id
+    );
+    let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
+    let post = super::msg::Post {
+        kind: super::msg::Kind::Fyi,
+        to: Some(to),
+        text,
+        work: d.work_id.clone(),
+        ..Default::default()
+    };
+    super::msg::post(tx, &loom, &post)?;
+    Ok(())
+}
+
 fn normalized(text: &str) -> String {
     text.to_lowercase()
         .chars()
@@ -392,6 +434,15 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     if answer.trim().is_empty() {
         return Err(Error::usage("an empty answer"));
     }
+    if d.state == DecisionState::Open && is_question_back(&d.options, answer) {
+        if ctx.session_id != d.asked_by_session {
+            tell_question_back(tx, ctx, &d, answer)?;
+        }
+        return Ok(Err(Error::refused(format!(
+            "\"{}\" is a question, not an answer: {id} stays open and its asker is told, so it can clarify",
+            answer.trim()
+        ))));
+    }
     if d.state != DecisionState::Open {
         let standing = d.answer.clone().unwrap_or_default();
         if d.state != DecisionState::Dropped && d.answer.is_some() && same_answer_to(&d.options, &standing, answer) {
@@ -413,10 +464,48 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     }
     let ctx = &guard_gate(ctx, &d, "answer")?;
     guard_relay(&*tx, ctx, &d, how)?;
+    guard_agent_gate(&*tx, ctx, &d, how)?;
     let from = from_caller(&*tx, ctx, how)?;
     let data = json!({"answer": answer.trim(), "from": from});
     emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_ANSWERED).outcome("ok").data(data))?;
     Ok(Ok(need_decision(tx, id)?))
+}
+
+/// CER-503: an agent passing a gate under full access says why, so the gate shows it: the owner rule that covers it
+/// or where the owner said yes (`--context`). A gate whose PR's council needs the owner (money or pricing UI) passes
+/// only on the owner's own words relayed (`--relayed --context`), never on the grant alone: on 2026-11-23 three merge
+/// gates of a PR whose council said "money and pricing UI is the owner's call" read "Approve (agent:main in Hoshi)".
+fn guard_agent_gate(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()> {
+    if d.gate_for.is_none() || ctx.actor.kind != ActorKind::Agent {
+        return Ok(());
+    }
+    let said = how.context.as_deref().is_some_and(|c| !c.trim().is_empty());
+    if gate_needs_owner(r, ctx.cfg, d)? && !(how.relayed && said) {
+        return Err(Error::refused(format!(
+            "{id} needs the owner: its PR's council has a check only the owner passes (money or pricing UI). If the \
+             owner said yes, relay their words: `loom decide answer {id} \"<the owner's words>\" --relayed --context \
+             \"<where they said it>\"`",
+            id = d.id
+        )));
+    }
+    if !said {
+        return Err(Error::refused(format!(
+            "{id} is a gate: an agent passes it only saying why, so the gate shows it: `loom decide answer {id} \
+             \"<answer>\" --context \"<the owner rule that covers it, or where the owner said yes>\"` (add \
+             --relayed for the owner's own words)",
+            id = d.id
+        )));
+    }
+    Ok(())
+}
+
+/// The gate's PR has a council check only the owner passes, at its current head.
+fn gate_needs_owner(r: &dyn Reader, cfg: &crate::config::Config, d: &Decision) -> Result<bool> {
+    let Some(pr) = super::gate::pr_of(&d.unblocks).map(|u| r.pr(u)).transpose()?.flatten() else { return Ok(false) };
+    let Some(work) = d.work_id.as_deref().or(pr.work_id.as_deref()).map(|w| r.work(w)).transpose()?.flatten() else {
+        return Ok(false);
+    };
+    Ok(super::council::evaluate(r, cfg, &pr, &work, super::council::When::Merge)?.needs_owner)
 }
 
 /// The owner's rule (CER-306): a session asks and answers its own questions. Another session's question is the
@@ -449,6 +538,12 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
     let t = need_decision(&*tx, twin)?;
     let ctx = &guard_gate(ctx, &d, "answer")?;
     guard_relay(&*tx, ctx, &d, how)?;
+    // The same gate bar as a direct answer; the twin's own answer is the owner's word, so it is the reason shown.
+    let copied = How {
+        relayed: true,
+        context: how.context.clone().or_else(|| Some(format!("the owner's answer to {twin}"))),
+    };
+    guard_agent_gate(&*tx, ctx, &d, &copied)?;
     let (Some(answer), Some(source)) = (t.answer.clone(), t.answer_from.clone()) else {
         return Err(Error::refused(format!("{twin} has no answer to copy")));
     };
@@ -516,6 +611,7 @@ pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &st
     let d = need_decision(tx, id)?;
     let ctx = &guard_gate(ctx, &d, "supersede")?;
     guard_relay(&*tx, ctx, &d, how)?;
+    guard_agent_gate(&*tx, ctx, &d, how)?;
     match d.state {
         DecisionState::Open => return Err(Error::usage(format!("{id} is open: answer it with `loom decide answer`"))),
         DecisionState::Dropped => return Err(Error::refused(format!("{id} was dropped; ask again instead"))),
@@ -826,6 +922,18 @@ mod tests {
     use super::*;
 
     /// D-110, 2026-11-07: two sessions relayed the owner's one answer in their own words; the board showed a conflict.
+    #[test]
+    fn a_question_back_is_not_an_answer() {
+        let opts = vec!["Ship now (Recommended)".to_string(), "Wait".to_string()];
+        assert!(is_question_back(&opts, "what is cer 469?"));
+        assert!(is_question_back(&[], "Which tag does it go out with?"));
+        assert!(!is_question_back(&opts, "ok, ship it?"), "a yes with a question mark is still a yes");
+        assert!(!is_question_back(&opts, "Ship now?"), "it names an option");
+        assert!(!is_question_back(&opts, "hold until Monday"));
+        assert!(!is_question_back(&[], "Sectigo, it is cheaper. Any objection?"), "a choice, then a question");
+        assert!(!is_question_back(&opts, "Let us hold for Monday, fine?"));
+    }
+
     #[test]
     fn answers_that_pick_the_same_option_agree() {
         let options = vec!["Yes, update the wording (Recommended)".to_string(), "No, leave it".to_string()];

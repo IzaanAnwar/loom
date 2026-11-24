@@ -25,6 +25,9 @@ pub enum Question {
     Blocked,
     Waits,
     Trend,
+    Plans,
+    Load,
+    Output,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,12 +51,21 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn names(ids: &[String]) -> String {
-    let mut s = ids.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+/// An item as a reader names it: its short title, then its id ("\"Alert settings page\" (CER-12)").
+fn named(r: &dyn Reader, id: &str) -> Result<String> {
+    Ok(match r.work(id)? {
+        Some(w) => format!("\"{}\" ({id})", super::epic_rows::short_title(&crate::domain::mask::for_export(&w.title), 40)),
+        None => id.to_string(),
+    })
+}
+
+fn names(r: &dyn Reader, ids: &[String]) -> Result<String> {
+    let shown: Vec<String> = ids.iter().take(NAMED).map(|id| named(r, id)).collect::<Result<_>>()?;
+    let mut s = shown.join(", ");
     if ids.len() > NAMED {
         s.push_str(&format!(" and {} more", ids.len() - NAMED));
     }
-    s
+    Ok(s)
 }
 
 fn hours(h: f64) -> String {
@@ -100,7 +112,7 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
         format!(
             "{} reached prod this week ({}); {} merged, {}.",
             plural(ids.len(), "item", "items"),
-            names(&ids),
+            names(r, &ids)?,
             plural(this_week.merged as usize, "PR", "PRs"),
             plural(this_week.released as usize, "release", "releases")
         )
@@ -112,11 +124,18 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
         horizons: vec![Horizon::Now],
         ..Default::default()
     })?;
-    let blocked: Vec<String> = open
-        .iter()
-        .filter(|w| w.blocked)
-        .filter_map(|w| Some(format!("{} {}", w.id, w.blocked_reasons.first()?.text())))
-        .collect();
+    let mut blocked: Vec<String> = Vec::new();
+    for w in open.iter().filter(|w| w.blocked) {
+        let Some(reason) = w.blocked_reasons.first() else { continue };
+        let why = match reason {
+            BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } => {
+                let who = super::load::holder(r, ctx, work_id)?.map(|n| format!(", held by {n}")).unwrap_or_default();
+                format!("waits on {}{who}", named(r, work_id)?)
+            }
+            other => other.text(),
+        };
+        blocked.push(format!("{} {why}", named(r, &w.id)?));
+    }
     let text = if blocked.is_empty() {
         "Nothing on now is blocked.".to_string()
     } else {
@@ -143,7 +162,7 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
                 .unwrap_or_else(|| "prod".into());
             let now = match (&s.oldest, s.oldest_h) {
                 (Some(id), Some(h)) if s.waiting > 0 => {
-                    format!("; {} there now, the oldest {id} for {}", s.waiting, hours(h))
+                    format!("; {} there now, the oldest {} for {}", s.waiting, named(r, id)?, hours(h))
                 }
                 _ => String::new(),
             };
@@ -157,26 +176,67 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
     };
     answers.push(Answer { question: Question::Waits, text, href: "/progress".into() });
 
+    answers.push(Answer { question: Question::Trend, text: trend(r, ctx, &changes, &this_week, &last_week)?, href: "/insights".into() });
+    answers.push(Answer { question: Question::Plans, text: plans(r, ctx)?, href: "/roadmap".into() });
+    let team = super::load::team(r, ctx)?;
+    answers.push(Answer { question: Question::Load, text: team.sentence(), href: "/".into() });
+    answers.push(Answer { question: Question::Output, text: team.output_sentence(), href: "/progress".into() });
+
+    Ok(Today { at: ctx.now, answers, this_week, last_week })
+}
+
+/// Faster or slower than last week up to the same point. Days loom recorded nothing in (before its record began, or
+/// while it was off) are no record, never zero: the sentence says so and gives last week's full count instead
+/// (CER-503: "41 shipped (up from 0)" beside a table saying 40).
+fn trend(r: &dyn Reader, ctx: &Ctx, changes: &metrics::Changes, this: &Counts, last: &Counts) -> Result<String> {
+    let week = week_of(ctx.now);
+    let (from, to) = (week.minus(WEEK), ctx.now.minus(WEEK));
+    let recorded = !r
+        .events(&crate::store::EventQuery { since: Some(from), until: Some(to), limit: Some(1), ..Default::default() })?
+        .is_empty();
+    if !recorded {
+        let full = metrics::counts(r, changes, from, week)?;
+        return Ok(format!(
+            "This week: {} shipped, {} merged. loom has no record from {} to {} to compare with; last week in full: \
+             {} shipped, {} merged.",
+            this.shipped,
+            this.merged,
+            super::report::working_date(from, 0.0),
+            super::report::working_date(to, 0.0),
+            full.shipped,
+            full.merged
+        ));
+    }
     let trend = |now: u32, then: u32| match now.cmp(&then) {
         std::cmp::Ordering::Greater => format!("up from {then}"),
         std::cmp::Ordering::Less => format!("down from {then}"),
         std::cmp::Ordering::Equal => "level".to_string(),
     };
-    let verdict = match (this_week.shipped + this_week.merged).cmp(&(last_week.shipped + last_week.merged)) {
+    let verdict = match (this.shipped + this.merged).cmp(&(last.shipped + last.merged)) {
         std::cmp::Ordering::Greater => "Faster",
         std::cmp::Ordering::Less => "Slower",
         std::cmp::Ordering::Equal => "Level",
     };
-    let text = format!(
+    Ok(format!(
         "{verdict} than last week by this point: {} shipped ({}), {} merged ({}).",
-        this_week.shipped,
-        trend(this_week.shipped, last_week.shipped),
-        this_week.merged,
-        trend(this_week.merged, last_week.merged),
-    );
-    answers.push(Answer { question: Question::Trend, text, href: "/insights".into() });
+        this.shipped,
+        trend(this.shipped, last.shipped),
+        this.merged,
+        trend(this.merged, last.merged),
+    ))
+}
 
-    Ok(Today { at: ctx.now, answers, this_week, last_week })
+/// Each epic on now as its progress row (`ops::epic_rows`), the same the Roadmap, Home and the report show.
+fn plans(r: &dyn Reader, ctx: &Ctx) -> Result<String> {
+    let rows: Vec<super::epic_rows::EpicRow> =
+        super::epic_rows::rows(r, ctx)?.into_iter().filter(|e| e.horizon == Horizon::Now).collect();
+    if rows.is_empty() {
+        return Ok("No epic is on now.".into());
+    }
+    let shown: Vec<String> = rows.iter().take(NAMED).map(|e| format!("{} {}", e.work.id, e.line())).collect();
+    let more = rows.len().saturating_sub(NAMED);
+    let tail = if more > 0 { format!("; {more} more on the Roadmap") } else { String::new() };
+    Ok(format!("{} on now: {}{tail}.", plural(rows.len(), "epic", "epics"), shown.join("; ")))
 }
 
 fn clip(s: &str, n: usize) -> String {

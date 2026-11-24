@@ -760,7 +760,7 @@ fn the_roadmap_shows_an_agents_proposal_and_the_board_approves_and_creates_it() 
 
     let text = loom(&dir, T0).arg("roadmap").output().unwrap();
     assert!(
-        String::from_utf8_lossy(&text.stdout).contains("0 of 3 shipped"),
+        String::from_utf8_lossy(&text.stdout).contains("0% · 0 of 3 parts live"),
         "{}",
         String::from_utf8_lossy(&text.stdout)
     );

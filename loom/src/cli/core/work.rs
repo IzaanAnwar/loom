@@ -405,10 +405,10 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             })?;
             match facts {
                 Some(f) => {
-                    let text = format!("{}\n{}", show_text(&d), facts_text(&f));
+                    let text = format!("{}\n{}", show_text(&d, true), facts_text(&f));
                     Out::new(&serde_json::json!({"detail": d, "facts": f}), text)
                 }
-                None => Out::new(&d, show_text(&d)),
+                None => Out::new(&d, show_text(&d, false)),
             }
         }
         WorkCmd::List(a) => {
@@ -544,7 +544,7 @@ fn roadmap_text(map: &crate::domain::ops::roadmap::Roadmap) -> String {
     for e in &map.epics {
         let p = &e.progress;
         let mut facts = vec![
-            format!("{} of {} shipped", p.shipped, p.children),
+            p.parts.words(),
             format!("proofs {}/{}", p.proofs_met, p.proofs_total),
         ];
         if p.stuck > 0 {
@@ -608,10 +608,55 @@ fn some_if_given(v: Vec<String>) -> Option<Vec<String>> {
     (!v.is_empty()).then_some(v)
 }
 
-fn show_text(d: &WorkDetail) -> String {
+/// Settled decisions `work show` lists before folding the rest into a count.
+const SETTLED_SHOWN: usize = 3;
+
+/// Runs that need someone (live, queued, lost or interrupted) one line each; the finished ones one line in all
+/// (CER-503: CER-426 printed 41 run ids before anything useful). `--full` lists every run and decision.
+fn runs_text(d: &WorkDetail, full: bool) -> Vec<String> {
+    let mut all: Vec<&Run> = Vec::new();
+    fn walk<'a>(nodes: &'a [RunNode], out: &mut Vec<&'a Run>) {
+        for n in nodes {
+            out.push(&n.run);
+            walk(&n.children, out);
+        }
+    }
+    walk(&d.runs, &mut all);
+    let open = |r: &Run| {
+        r.exec_state.is_live() || matches!(r.exec_state, ExecState::Queued | ExecState::Lost | ExecState::Interrupted)
+    };
+    let mut t: Vec<String> =
+        all.iter().filter(|r| full || open(r)).map(|r| format!("run {}", text::run_line(r))).collect();
+    let done: Vec<&&Run> = all.iter().filter(|r| !open(r)).collect();
+    if !full && !done.is_empty() {
+        let mut by: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for r in &done {
+            *by.entry(r.kind.as_str()).or_default() += 1;
+        }
+        let kinds: Vec<String> = by.iter().map(|(k, n)| format!("{n} {k}")).collect();
+        let failed = done.iter().filter(|r| r.exec_state != ExecState::Completed).count();
+        let failed = if failed > 0 { format!(", {failed} not completed") } else { String::new() };
+        t.push(format!("{} finished runs: {}{failed} (`--full` lists them)", done.len(), kinds.join(", ")));
+    }
+    t
+}
+
+fn decisions_text(d: &WorkDetail, full: bool) -> Vec<String> {
+    let (open, settled): (Vec<&Decision>, Vec<&Decision>) =
+        d.decisions.iter().partition(|x| matches!(x.state, DecisionState::Open));
+    let mut t: Vec<String> = open.iter().map(|x| text::decision_line(x)).collect();
+    let shown = if full { settled.len() } else { SETTLED_SHOWN };
+    t.extend(settled.iter().rev().take(shown).rev().map(|x| text::decision_line(x)));
+    if settled.len() > shown {
+        t.push(format!("{} earlier settled decisions (`--full` lists them)", settled.len() - shown));
+    }
+    t
+}
+
+fn show_text(d: &WorkDetail, full: bool) -> String {
     let w = &d.work;
     let mut t = vec![text::work_line(w)];
-    if d.standing.paused || d.standing.children.is_some() {
+    if d.standing.paused || d.standing.parts.is_some() {
         t.push(d.standing.label());
     }
     if let Some(n) = &d.next {
@@ -636,15 +681,11 @@ fn show_text(d: &WorkDetail) -> String {
         let mark = if p.evidence_id.is_some() { "x" } else { " " };
         t.push(format!("[{mark}] proof {}: {}", p.n, p.text));
     }
-    for r in &d.runs {
-        t.push(format!("run {}", text::run_line(&r.run)));
-    }
-    for dec in &d.decisions {
-        t.push(text::decision_line(dec));
-    }
     if let Some(m) = &d.matrix {
         t.extend(text::matrix_lines(m));
     }
+    t.extend(decisions_text(d, full));
+    t.extend(runs_text(d, full));
     for p in &d.proposed_prs {
         let repo = p.repo.rsplit('/').next().unwrap_or(&p.repo);
         t.push(format!(

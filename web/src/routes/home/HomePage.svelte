@@ -9,6 +9,7 @@
   import Icon from '../../lib/icons/Icon.svelte';
   import Strips from './Strips.svelte';
   import AtRisk from './AtRisk.svelte';
+  import ProgressRow from '../shared/ProgressRow.svelte';
   import { link, workPath } from '../../lib/router.svelte';
 
   // The quiet one screen (CER-493, the audit's section F): what needs you, what is at risk, what shipped since you
@@ -38,7 +39,12 @@
   const synced = $derived(home?.sync.ok_at ? `GitHub data ${agoText(home.sync.ok_at, clock.now)}` : 'GitHub not synced yet');
   const unreachable = $derived((home?.reach?.unreachable.length ?? 0) + (home?.reach?.not_answering.length ?? 0));
   const stopped = $derived(home?.live.attention.length ?? 0);
-  const tone = (s: string) => (s === 'Red' ? 'critical' : s === 'Amber' ? 'warning' : 'ok');
+  /** Who carries what, overloaded first, then by how much each works on. */
+  const carriers = $derived(
+    [...(home?.load?.sessions ?? []), ...(home?.load?.people ?? [])].sort(
+      (a, b) => Number(b.over) - Number(a.over) || b.open.length - a.open.length || a.name.localeCompare(b.name),
+    ),
+  );
 </script>
 
 <main class="page" data-page="home">
@@ -102,26 +108,38 @@
         {/if}
       </section>
       <section class="block" aria-labelledby="plans-h">
-        <header><h2 id="plans-h">Plans</h2></header>
-        {#if home.plans?.length}
-          <ul class="rows">
-            {#each home.plans as p (p.work.id)}
+        <header><h2 id="plans-h">Epics</h2><a class="open" href="/roadmap" onclick={link}>Roadmap</a></header>
+        {#if home.epics?.length}
+          <div class="epics">{#each home.epics as row (row.work.id)}<ProgressRow {row} />{/each}</div>
+        {:else}
+          <p class="quiet">No epic is on now.</p>
+        {/if}
+      </section>
+      {#if home.load && (home.load.people.length || home.load.sessions.length)}
+        <section class="block" aria-labelledby="load-h" data-load>
+          <header>
+            <h2 id="load-h">Who carries what</h2>
+            <span class="meta">Flagged above {home.load.max_items} open items</span>
+          </header>
+          <ul class="rows load">
+            {#each carriers as l (`${l.holder}:${l.id}`)}
               <li>
-                <a class="row plan" href={workPath(p.work.id)} onclick={link} data-plan={p.work.id}>
-                  <span class="chip {tone(p.status)}">{p.status === 'Green' ? 'On plan' : p.status === 'Amber' ? 'At risk' : 'Late'}</span>
-                  <span class="title">{p.work.title}</span>
-                  <span class="when">
-                    {p.likely ? `likely done ${p.likely}${p.latest && p.latest !== p.likely ? ` (at the latest ${p.latest})` : ''}` : 'done'}
+                <a class="row" href={l.holder === 'session' ? `/board?session=${encodeURIComponent(l.id)}` : `/board?person=${encodeURIComponent(l.id)}`} onclick={link} data-holder={l.name}>
+                  <span class="title">
+                    {l.name}{#if l.over}&nbsp;<span class="chip warning">Overloaded</span>{/if}
+                    <span class="meta">&nbsp;·&nbsp;{l.holder === 'session' ? 'agent' : 'person'}</span>
                   </span>
-                  {#if p.status !== 'Green'}<span class="why">{p.why}</span>{/if}
+                  <span class="meta">{l.open.length + (l.tickets?.length ?? 0)} open</span>
+                  {#if l.critical.length}<span class="meta">{l.critical.length} urgent or blocked</span>{/if}
+                  {#if l.reviews}<span class="meta">{l.reviews} waiting on {l.holder === 'person' ? 'them' : 'review'}</span>{/if}
+                  {#if l.shipped_week.length}<span class="meta">{l.shipped_week.length} reached prod this week</span>{/if}
+                  {#if l.accountable}<span class="meta">accountable for {l.accountable}</span>{/if}
                 </a>
               </li>
             {/each}
           </ul>
-        {:else}
-          <p class="quiet">No approved plan is under way.</p>
-        {/if}
-      </section>
+        </section>
+      {/if}
       <footer class="system" data-machine>
         <span>{machine}</span><span>·</span><span>{synced}</span>
         {#if home.needs_me.system?.length}<span>·</span><span>{home.needs_me.system.length} loom notices, nothing to do</span>{/if}
@@ -204,16 +222,9 @@
     min-width: 0;
     font-weight: 500;
   }
-  .meta,
-  .why {
+  .meta {
     font-size: var(--text-sm);
     color: var(--text-2);
-  }
-  .why {
-    flex-basis: 100%;
-  }
-  .when {
-    font-size: var(--text-sm);
   }
   .chip {
     font-size: var(--text-xs);
@@ -222,17 +233,9 @@
     border-radius: var(--radius);
     white-space: nowrap;
   }
-  .chip.ok {
-    color: var(--success-ink);
-    background: var(--success-soft, transparent);
-  }
   .chip.warning {
     color: var(--warning-ink);
     background: var(--amber-soft);
-  }
-  .chip.critical {
-    color: var(--critical-ink);
-    background: var(--critical-soft, transparent);
   }
   .count {
     font-weight: 600;
@@ -255,6 +258,9 @@
     font-size: var(--text-sm);
     color: var(--text-2);
     padding-top: var(--s2);
+    border-top: 1px solid var(--line);
+  }
+  .epics > :global(.prow + .prow) {
     border-top: 1px solid var(--line);
   }
   .skeleton {

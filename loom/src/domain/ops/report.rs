@@ -16,6 +16,7 @@ use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::mask::for_export;
 use crate::domain::model::*;
+use crate::domain::planning::Severity;
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
 
@@ -100,35 +101,6 @@ fn blockers(r: &dyn Reader, live: &LivePlan) -> Result<Vec<Blocker>> {
     Ok(out)
 }
 
-/// The status by rule. Red: the likely date misses the deadline, or the plan has a blocking finding. Amber: the
-/// latest date misses it, the plan slipped more than a day, an item has no news, or something outside the plan
-/// blocks an item. Green only when none of these holds, so Green with an open blocker can't happen.
-fn status(live: &LivePlan, days_left: Option<f64>, stale: usize, blocked: usize) -> (&'static str, String) {
-    let f = &live.report.forecast;
-    if live.report.blocking > 0 {
-        return ("Red", format!("{} problem(s) in the plan itself must be fixed first", live.report.blocking));
-    }
-    if let Some(d) = days_left
-        && f.p50 > d
-    {
-        return ("Red", "likely done after the deadline".into());
-    }
-    let mut why = Vec::new();
-    if days_left.is_some_and(|d| f.p85 > d) {
-        why.push("at the latest after the deadline".to_string());
-    }
-    if let Some(s) = live.slip.filter(|s| slipping(*s)) {
-        why.push(format!("{s:.0} working days later than approved"));
-    }
-    if blocked > 0 {
-        why.push(format!("{blocked} item(s) blocked by something outside the plan"));
-    }
-    if stale > 0 {
-        why.push(format!("{stale} item(s) without news"));
-    }
-    if why.is_empty() { ("Green", "on plan".into()) } else { ("Amber", why.join("; ")) }
-}
-
 /// Plan keys in a finding's text become the items' titles.
 fn titled(text: &str, live: &LivePlan) -> String {
     let mut out = text.to_string();
@@ -210,36 +182,43 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     let truth = super::truth::Truth::read(r)?;
     let children: Vec<&str> = live.items.iter().filter_map(|i| i.child.as_deref()).collect();
     let stale: Vec<&str> = children.iter().copied().filter(|c| truth.stale.contains_key(*c)).collect();
-    let days_left = live.deadline.as_deref().and_then(|d| {
-        let end: Ts = format!("{d}T00:00:00Z").parse().ok()?;
-        Some((end.secs_since(ctx.now) as f64 / 86_400.0 * 5.0 / 7.0).max(0.0).round())
-    });
     let blocked = blockers(r, &live)?;
-    let (rag, why) = status(&live, days_left, stale.len(), blocked.len());
+    // One rule (CER-503): the report's colour and why come from the epic's progress row, which the Roadmap, Home,
+    // `today` and the Jira card show too, so Red never sits beside "on track".
+    let progress = super::epic_rows::row(r, ctx, work_id)?;
+    let (rag, why) = match &progress {
+        Some(row) if !row.reasons.is_empty() => (row.rag(), row.reasons.join("; ")),
+        Some(row) => (row.rag(), row.status_words()),
+        None => ("Green", "on track".into()),
+    };
     let snap = snapshot(&live, ctx.now);
     let t = |s: &str| for_export(s);
     let mut md = Vec::new();
     md.push(format!("# {}", t(if live.outcome.is_empty() { &parent.title } else { &live.outcome })));
     md.push(format!("**Status: {rag}.** {why}. Report of {}.", working_date(ctx.now, 0.0)));
-    let done = live.items.iter().filter(|i| i.stage.is_some_and(Stage::is_shipped)).count();
     match (&snap.likely, &snap.latest) {
         (Some(l), Some(x)) => md.push(format!(
-            "Likely done **{l}**, at the latest **{x}**. {done} of {} items done.{}",
-            live.items.len(),
+            "Ready to ship likely **{l}**, at the latest **{x}**.{}",
             live.deadline.as_deref().map(|d| format!(" The deadline is {d}.")).unwrap_or_default()
         )),
-        _ => md.push(format!("All {} items are done.", live.items.len())),
+        _ => md.push("Every planned item is done.".into()),
     }
-    if let Some(h) = super::hill::all(r, ctx)?.into_iter().find(|h| h.work_id == work_id) {
-        let side = if h.x < 50.0 { "still working out what to build" } else { "building what is known" };
-        let stuck = if h.stuck { "; it hasn't moved for days" } else { "" };
-        md.push(format!("Progress: {side} ({:.0} of 100){stuck}.", h.x));
+    if let Some(row) = &progress {
+        md.push(format!("Progress: {} · {}.", row.parts.words(), row.status_words()));
+    }
+    if live.report.blocking > 0 {
+        md.push(format!(
+            "Plan records incomplete: {} problem(s) in the plan itself to fix (they say nothing about the date; see \
+             For engineers).",
+            live.report.blocking
+        ));
     }
     let row = |i: &proposal::LiveItem| {
-        let stage = i.stage.map(|s| s.words()).unwrap_or_else(|| "not started".into());
+        let since = i.child.as_deref().and_then(|c| r.work(c).ok().flatten()).and_then(|w| w.stage_since);
+        let stage = super::standing::plain_words(i.stage.unwrap_or(Stage::Planned), since);
         let p50 = live.report.forecast.items.iter().find(|x| x.key == i.key).map(|x| x.p50);
         let when = match (i.stage, p50) {
-            (Some(s), _) if s.is_shipped() => "done".to_string(),
+            (Some(s), _) if s.is_shipped() => "-".to_string(),
             (_, Some(d)) => working_date(ctx.now, d),
             _ => "-".into(),
         };
@@ -256,7 +235,7 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     };
     for (title, items) in groups {
         md.push(format!("## {}", t(&title)));
-        md.push("| Item | Owner | Where it is | Likely done |\n|---|---|---|---|".into());
+        md.push("| Item | Owner | Where it is | Ready to ship by |\n|---|---|---|---|".into());
         let last = md.len() - 1;
         md[last].push_str(&items.iter().map(|i| format!("\n{}", row(i))).collect::<String>());
     }
@@ -305,8 +284,19 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
             risks.push(format!("- {}: shipped without a QA proof", t(&i.title)));
         }
     }
-    for x in live.report.findings.iter().filter(|x| x.severity == crate::domain::planning::Severity::Warn).take(5) {
-        risks.push(format!("- {}", t(&titled(&x.text, &live))));
+    let notes: Vec<String> = live
+        .report
+        .findings
+        .iter()
+        .filter(|x| matches!(x.severity, Severity::Warn | Severity::Block))
+        .map(|x| format!("- {}", t(&titled(&x.text, &live))))
+        .collect();
+    if !notes.is_empty() {
+        risks.push(format!(
+            "- The plan has {} open note(s) (work not yet scheduled or details missing): the date may move until \
+             they are settled",
+            notes.len()
+        ));
     }
     md.push(if risks.is_empty() { "None recorded.".into() } else { risks.join("\n") });
     md.push("## Decisions waiting on the owner".into());
@@ -331,6 +321,10 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
             found.push(format!("- {}: {}", t(&i.title), t(note.as_deref().unwrap_or("nothing recorded yet"))));
         }
         md.push(found.join("\n"));
+    }
+    if !notes.is_empty() {
+        md.push("## For engineers".into());
+        md.push(notes.join("\n"));
     }
     Ok(PlanReport {
         work_id: work_id.to_string(),

@@ -125,7 +125,7 @@ pub async fn show(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<
             let lineage = ops::lineage::for_work(r, ctx.cfg, ctx.now, &detail.work)?;
             let thread = ops::thread::for_work(r, &id)?;
             let facts = ops::item_facts::for_work(r, ctx, &id)?;
-            Ok((detail, lineage, thread, ops::handoff::get(r, &id)?, ops::roadmap::progress_of(r, &id)?, facts))
+            Ok((detail, lineage, thread, ops::handoff::get(r, &id)?, ops::roadmap::progress_of(r, ctx, &id)?, facts))
         })
         .await?;
     let mut view: WorkView = detail.into();
@@ -659,6 +659,9 @@ pub struct HomeView {
     pub machine: super::machine::Machine,
     /// `loom serve --demo`: the data is the demo's, not the owner's board.
     pub demo: bool,
+    /// The board build this server serves (`assets::build_id`); an open tab on another build offers a reload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
 }
 
 pub async fn home(State(s): State<Shared>) -> ApiResult<Json<HomeView>> {
@@ -669,7 +672,7 @@ pub async fn home(State(s): State<Shared>) -> ApiResult<Json<HomeView>> {
     let machine = tokio::task::spawn_blocking(move || super::machine::read(&cfg, locks, grant))
         .await
         .map_err(|e| Error::internal(e.to_string()))?;
-    Ok(Json(HomeView { home, machine, demo: s.demo }))
+    Ok(Json(HomeView { home, machine, demo: s.demo, build: super::assets::build_id() }))
 }
 
 pub async fn sync_health(State(s): State<Shared>) -> ApiResult<Json<crate::gh::pipeline::SyncHealth>> {
@@ -1449,14 +1452,17 @@ fn report_json(r: ops::report::PlanReport) -> ApiResult<Json<serde_json::Value>>
     Ok(Json(v))
 }
 
-/// CER-493: every open epic's hill position, from facts.
-pub async fn hills(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::hill::Hill>>> {
-    Ok(Json(s.db.read(|r, ctx| ops::hill::all(r, ctx)).await?))
+/// CER-503: every open epic's progress row, at risk first (`ops::epic_rows`).
+pub async fn epic_rows(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::epic_rows::EpicRow>>> {
+    Ok(Json(s.db.read(|r, ctx| ops::epic_rows::rows(r, ctx)).await?))
 }
 
-/// CER-493: one epic's hill position, or null when it isn't an open epic.
-pub async fn hill(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<Option<ops::hill::Hill>>> {
-    Ok(Json(s.db.read(move |r, ctx| Ok(ops::hill::all(r, ctx)?.into_iter().find(|h| h.work_id == id))).await?))
+/// CER-503: one epic's progress row, or null for an item without children.
+pub async fn epic_row(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Option<ops::epic_rows::EpicRow>>> {
+    Ok(Json(s.db.read(move |r, ctx| ops::epic_rows::row(r, ctx, &id)).await?))
 }
 
 #[cfg(test)]

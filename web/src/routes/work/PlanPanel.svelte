@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api } from '../../lib/api';
+  import { api, ApiError } from '../../lib/api';
   import { link, workPath } from '../../lib/router.svelte';
   import type { LivePlan, PlanReport } from '../../lib/types';
 
@@ -12,10 +12,16 @@
   let report = $state<PlanReport | null>(null);
   let open = $state(false);
   let sent = $state('');
+  let error = $state<string | null>(null);
+  /** No approved plan is a 404 and shows nothing; any other failure says so quietly instead of vanishing. */
+  const failed = (e: unknown) => {
+    if (!(e instanceof ApiError && e.status === 404)) error = (e as Error).message;
+  };
   $effect(() => {
     const want = id;
-    api.livePlan(want).then((p) => want === id && (plan = p), () => (plan = null));
-    api.planReport(want).then((r) => want === id && (report = r), () => (report = null));
+    error = null;
+    api.livePlan(want).then((p) => want === id && (plan = p), (e) => want === id && ((plan = null), failed(e)));
+    api.planReport(want).then((r) => want === id && (report = r), (e) => want === id && ((report = null), failed(e)));
   });
   async function record() {
     report = await api.recordPlanReport(id);
@@ -26,7 +32,6 @@
     sent = 'Copied as Markdown.';
   }
   const download = $derived(report ? `data:text/markdown;charset=utf-8,${encodeURIComponent(report.markdown)}` : '');
-  const done = $derived(plan ? plan.items.filter((i) => i.stage === 'in_prod' || i.stage === 'qa_verified').length : 0);
   const problems = $derived(plan ? plan.report.findings.filter((f) => !f.accepted) : []);
   const tone = (s: string) => (s === 'Red' ? 'critical' : s === 'Amber' ? 'warning' : 'good');
   const word = (s: string) => (s === 'Green' ? 'On plan' : s === 'Amber' ? 'At risk' : 'Late');
@@ -38,7 +43,6 @@
     <p class="line" data-plan-line>
       {#if report}<span class="chip {tone(report.status)}">{word(report.status)}</span>{/if}
       {#if report?.likely}<span>likely done <strong>{report.likely}</strong>{report.latest && report.latest !== report.likely ? ` (at the latest ${report.latest})` : ''}</span>{:else}<span>done</span>{/if}
-      · {done} of {plan.items.length} done
       {#if report && report.status !== 'Green'}<span class="why">{report.why}</span>{/if}
     </p>
     {#each plan.phases as p (p.key)}
@@ -74,9 +78,16 @@
       <article class="md report" data-report>{@html report.html}</article>
     {/if}
   </section>
+{:else if error}
+  <p class="plan-err" role="status">The plan is unavailable: {error}</p>
 {/if}
 
 <style>
+  .plan-err {
+    margin: var(--s2) 0;
+    color: var(--text-2);
+    font-size: var(--text-sm);
+  }
   .line {
     display: flex;
     flex-wrap: wrap;

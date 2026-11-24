@@ -285,3 +285,35 @@ fn rebuild_replays_the_stages() {
     assert_eq!(report.changed, 0, "{report:?}");
     assert_eq!(gate(&mut env, &w), before);
 }
+
+/// CER-503: on 2026-11-23 an agent under full access passed three merge gates of a PR whose council said "money and
+/// pricing UI is the owner's call", each recorded as "Approve (agent:main in Hoshi)" with no reason. Under the grant
+/// an agent passes a gate only saying why, and an owner-only gate only on the owner's words relayed.
+#[test]
+fn an_agent_under_full_access_says_why_and_never_passes_an_owner_only_gate_alone() {
+    let mut env = Env::new("gate-stage-agent-owner-gate");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
+    let money = env.work_with(loom::domain::input::WorkCreate {
+        title: "Invoices page".into(),
+        areas: vec!["ui".into()],
+        ..Default::default()
+    });
+    sync(&mut env, &money, "1234567abcd", "SUCCESS");
+    let d = gates(&mut env, &money).into_iter().next().expect("a gate on the billing paths");
+    let answer = |env: &mut Env, how: ops::decide::How| {
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+            ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how).map(|o| o.map(|_| ()))
+        })
+    };
+    let bare = answer(&mut env, ops::decide::How::default()).unwrap_err();
+    assert_eq!(bare.code, ErrorCode::Refused, "the grant alone passes no gate");
+    let rule = ops::decide::How { relayed: false, context: Some("owner rule: merges are the orchestrator's".into()) };
+    let ruled = answer(&mut env, rule).unwrap_err();
+    assert!(ruled.message.contains("needs the owner"), "{}", ruled.message);
+    let owners = ops::decide::How { relayed: true, context: Some("owner in Hoshi's chat 20:24: 'approve 610'".into()) };
+    answer(&mut env, owners).unwrap().unwrap();
+    let passed = env.db.read(|r| r.decision(&d.id)).unwrap().unwrap();
+    let from = passed.answer_from.unwrap();
+    assert!(from.relayed && from.context.unwrap().contains("approve 610"), "the gate shows the owner's words");
+}

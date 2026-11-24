@@ -272,6 +272,11 @@
     {#if live.home?.demo}
       <p class="demo-banner" role="status" data-demo>Demo data, not your real board. Numbers are made up and links to GitHub are off.</p>
     {/if}
+    {#if live.updated}
+      <p class="updated" role="status" data-updated>
+        A newer loom is installed. <button class="btn small" onclick={() => location.reload()}>Reload</button>
+      </p>
+    {/if}
     {#if live.signedOut}
       <p class="signed-out" role="alert">Signed out of the board. Run <code>loom ui</code> to log in again.</p>
     {/if}
@@ -370,6 +375,19 @@
     padding: var(--s2) var(--s4);
     color: var(--amber-ink);
     background: var(--amber-soft);
+    font-size: var(--text-sm);
+  }
+  .updated {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    margin: 0;
+    padding: var(--s1) var(--s4);
+    color: var(--text);
+    background: var(--accent-soft);
     font-size: var(--text-sm);
   }
   .demo-banner {
