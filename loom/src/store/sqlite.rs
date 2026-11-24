@@ -63,6 +63,7 @@ impl SqliteStore {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let born = store.schema_version()? == 0;
         if store.schema_version()? != SCHEMA_VERSION {
             // v15 rebuilds the run table, which other tables reference: SQLite's table rebuild needs foreign keys
             // off, and the pragma can't change inside a transaction.
@@ -282,6 +283,12 @@ impl SqliteStore {
             }
             store.conn.pragma_update(None, "foreign_keys", "ON")?;
         }
+        if born && std::env::var(crate::owner::BIRTH_VAR).is_ok_and(|v| v == "off") {
+            store.conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'off')",
+                [crate::owner::META_KEY],
+            )?;
+        }
         Ok(store)
     }
 
@@ -415,6 +422,11 @@ impl SqliteStore {
     /// What this process may read of the desk (`Viewer`); `None` reads everything.
     pub fn set_viewer(&mut self, viewer: Option<Viewer>) {
         self.viewer = viewer;
+    }
+
+    /// Whether reads are filtered for an agent's session (`set_viewer`).
+    pub fn filtered_for_agent(&self) -> bool {
+        self.viewer.is_some()
     }
 }
 

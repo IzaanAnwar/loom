@@ -126,6 +126,7 @@ impl<'a> Ctx<'a> {
     /// marked as acting on the owner's behalf; any other caller is refused with `refusal`.
     pub fn as_owner(&self, refusal: &str) -> Result<Ctx<'a>> {
         if self.is_human() {
+            self.prove_owner()?;
             return Ok(self.clone());
         }
         if self.grant.is_some() && self.actor.kind == ActorKind::Agent {
@@ -134,6 +135,15 @@ impl<'a> Ctx<'a> {
         Err(Error::refused(format!(
             "{refusal} (or the owner grants agents full access from a terminal: `loom grant full-access`)"
         )))
+    }
+
+    /// D-648: a human caller at the terminal proves they are the owner (Touch ID or the password, once per process);
+    /// the board's requests are proven by its sign-in, and loom's own background work needs no proof.
+    pub fn prove_owner(&self) -> Result<()> {
+        if self.is_human() && matches!(self.source, Source::Cli | Source::Import) {
+            crate::owner::prove()?;
+        }
+        Ok(())
     }
 
     /// An owner action other sessions should hear about (imports replay history, so they don't).

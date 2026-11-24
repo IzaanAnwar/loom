@@ -138,3 +138,65 @@ fn a_shared_report_is_kept_and_named_to_its_reader() {
         "it outlived the original file"
     );
 }
+
+/// D-648 and CER-481 review B1: on a database that asks for owner proof, a process without a terminal is never the
+/// owner, however far it forked from its session and whatever environment it cleared: owner acts are refused and the
+/// vault gives nothing out. (The process is put in its own session, so even a test run from a terminal has none, and
+/// no Touch ID dialog can appear.)
+#[test]
+fn a_cleared_environment_is_not_the_owner() {
+    use std::os::unix::process::CommandExt;
+    let v = Vault { dir: temp_dir("vault-proof") };
+    let cfg = TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]");
+    std::fs::write(v.dir.join("loom.toml"), cfg).unwrap();
+    let born = v.cmd(&["work", "list"], None).env_remove("LOOM_OWNER_PROOF").output().unwrap();
+    assert!(born.status.success(), "{}", text(&born));
+    let db = v.dir.join("data/loom.db");
+    let asks = Db::open(&db).unwrap().read(|r| r.meta(loom::owner::META_KEY)).unwrap();
+    assert_eq!(asks, None, "this database asks for owner proof");
+
+    let escape = |args: &str| {
+        let out = v.dir.join("escaped.out");
+        let script = format!(
+            "( ( printf 'value-1234' | env -i PATH=\"$PATH\" HOME=\"$HOME\" LOOM_CONFIG={cfg} LOOM_DB={db} \
+             LOOM_SECRET_STORE=file LOOM_NOW={T0} {bin} {args} > {out} 2>&1; echo \"exit=$?\" >> {out}; \
+             touch {out}.done ) & )",
+            cfg = v.dir.join("loom.toml").display(),
+            db = db.display(),
+            bin = env!("CARGO_BIN_EXE_loom"),
+            out = out.display(),
+        );
+        let _ = std::fs::remove_file(format!("{}.done", out.display()));
+        let mut sh = Command::new("sh");
+        sh.args(["-c", &script]);
+        // SAFETY: setsid in the child before exec; it touches no shared state.
+        unsafe {
+            sh.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        assert!(sh.status().unwrap().success());
+        let done = PathBuf::from(format!("{}.done", out.display()));
+        for _ in 0..200 {
+            if done.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::fs::read_to_string(&out).unwrap_or_default()
+    };
+    for args in ["grant full-access", "secret put API_KEY", "secret grant API_KEY --to s-1"] {
+        let said = escape(args);
+        assert!(!said.contains("exit=0"), "`loom {args}` acted as the owner: {said}");
+        assert!(said.contains("only the owner"), "`loom {args}`: {said}");
+    }
+    let said = escape("secret exec API_KEY -- true");
+    assert!(!said.contains("exit=0") && said.contains("may not use API_KEY"), "{said}");
+    let mut db = Db::open(&db).unwrap();
+    let events = db.read(|r| r.events(&EventQuery::default())).unwrap();
+    assert!(
+        !events.iter().any(|e| e.kind.starts_with("grant.") || e.kind.starts_with("secret.")),
+        "no owner act was recorded"
+    );
+}

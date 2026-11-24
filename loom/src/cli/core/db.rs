@@ -36,13 +36,24 @@ pub fn run(app: &mut App, cmd: DbCmd) -> Result<Out> {
     let path = app.db.path().to_path_buf();
     match cmd {
         DbCmd::Backup { file } => {
+            if app.db.filtered_for_agent() {
+                return Err(crate::error::Error::refused(
+                    "a backup is a full copy, other sessions' desk messages included: it is the owner's to make; \
+                     read what you need with `loom db query`",
+                ));
+            }
             readonly::backup(&path, &file)?;
             let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
             let v = serde_json::json!({"file": file, "bytes": bytes});
             Out::new(&v, format!("backed up loom's database to {} ({bytes} bytes)", file.display()))
         }
         DbCmd::Query { sql, limit } => {
-            let (rows, columns) = readonly::query(&path, &sql, &[], limit)?;
+            let (rows, columns) = if app.db.filtered_for_agent() {
+                let hidden = desk_hidden(app)?;
+                readonly::query_as_agent(&path, &sql, &hidden, limit)?
+            } else {
+                readonly::query(&path, &sql, &[], limit)?
+            };
             let text = std::iter::once(columns.join("\t"))
                 .chain(rows.iter().map(|r| columns.iter().map(|c| cell(&r[c])).collect::<Vec<_>>().join("\t")))
                 .collect::<Vec<_>>()
@@ -50,4 +61,22 @@ pub fn run(app: &mut App, cmd: DbCmd) -> Result<Out> {
             Out::new(&rows, text)
         }
     }
+}
+
+/// The events of other sessions' desks this caller's reads leave out: every room event minus those the filtered
+/// store returns.
+fn desk_hidden(app: &mut App) -> Result<Vec<i64>> {
+    use crate::domain::event::ty;
+    let kinds: Vec<String> =
+        [ty::MSG_SENT, ty::MSG_RECEIVED, ty::MSG_CHASED, ty::MSG_ESCALATED, ty::ARTEFACT_ADDED].map(String::from).to_vec();
+    let q = crate::store::EventQuery { kinds: kinds.clone(), ..Default::default() };
+    let seen: std::collections::BTreeSet<i64> = app.read(|r, _| r.events(&q))?.into_iter().map(|e| e.seq).collect();
+    let placeholders = vec!["?"; kinds.len()].join(",");
+    let (rows, _) = readonly::query(
+        app.db.path(),
+        &format!("SELECT seq FROM event WHERE kind IN ({placeholders})"),
+        &kinds,
+        usize::MAX,
+    )?;
+    Ok(rows.iter().filter_map(|r| r.get("seq").and_then(Value::as_i64)).filter(|s| !seen.contains(s)).collect())
 }

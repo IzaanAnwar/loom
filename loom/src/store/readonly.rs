@@ -23,9 +23,48 @@ pub fn open(path: &Path) -> Result<Connection> {
 /// Rows as objects by column name, and the column names in order.
 pub type Rows = (Vec<Map<String, Value>>, Vec<String>);
 
+/// Tables an agent's query may not name: they hold room text whose desk filter lives in loom, not in SQL.
+const DESK_TABLES: &[&str] = &["mailbox", "feed", "search_", "main.", "temp.", "attach", "sqlite_temp"];
+
+/// `query` for an agent's session: `event` is a view without the events of other sessions' desks (`hidden`, as
+/// `store::Viewer` computes them), and statements naming the tables that hold room text another way are refused.
+pub fn query_as_agent(path: &Path, sql: &str, hidden: &[i64], limit: usize) -> Result<Rows> {
+    let lower = sql.to_ascii_lowercase();
+    if let Some(t) = DESK_TABLES.iter().find(|t| lower.contains(*t)) {
+        return Err(Error::refused(format!(
+            "an agent's `loom db query` can't use {t}: it holds other sessions' desk messages; read the room with `loom room`"
+        )));
+    }
+    let conn = open_unfiltered(path)?;
+    conn.execute_batch("CREATE TEMP TABLE desk_hidden (seq INTEGER PRIMARY KEY)").map_err(internal)?;
+    {
+        let mut ins = conn.prepare("INSERT INTO temp.desk_hidden (seq) VALUES (?)").map_err(internal)?;
+        for s in hidden {
+            ins.execute([s]).map_err(internal)?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE TEMP VIEW event AS SELECT * FROM main.event WHERE seq NOT IN (SELECT seq FROM temp.desk_hidden)",
+    )
+    .map_err(internal)?;
+    conn.pragma_update(None, "query_only", true).map_err(internal)?;
+    run_query(&conn, sql, &[], limit)
+}
+
+fn open_unfiltered(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).map_err(internal)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(internal)?;
+    Ok(conn)
+}
+
 /// One statement's rows (at most `limit`); a statement that would write is refused.
 pub fn query(path: &Path, sql: &str, params: &[String], limit: usize) -> Result<Rows> {
     let conn = open(path)?;
+    run_query(&conn, sql, params, limit)
+}
+
+fn run_query(conn: &Connection, sql: &str, params: &[String], limit: usize) -> Result<Rows> {
     let bad = |e: rusqlite::Error| Error::usage(format!("query: {e}"));
     let mut stmt = conn.prepare(sql).map_err(bad)?;
     if !stmt.readonly() {

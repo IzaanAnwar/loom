@@ -8,6 +8,7 @@ pub mod gh;
 pub mod host;
 pub mod jira;
 pub mod kpi;
+pub mod owner;
 pub mod search;
 pub mod server;
 pub mod store;

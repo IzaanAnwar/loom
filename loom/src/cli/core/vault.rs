@@ -45,43 +45,65 @@ pub fn run(app: &mut App, cmd: SecretCmd) -> Result<Out> {
             if !vault::valid_name(&name) {
                 return Err(Error::usage(format!("a secret's name is an environment variable name, not {name:?}")));
             }
-            if !app.read(|_, ctx| Ok(ctx.is_human()))? {
-                return Err(Error::refused(
-                    "only the owner puts a secret in the vault (`loom secret put` from a terminal)",
-                ));
-            }
+            app.read(|_, ctx| {
+                if !ctx.is_human() {
+                    return Err(Error::refused(
+                        "only the owner puts a secret in the vault (`loom secret put` from a terminal)",
+                    ));
+                }
+                ctx.prove_owner()
+            })?;
             let value = vault::read_value(std::io::stdin().lock())?;
             store.put(&name, &value)?;
             let encrypted = store.encrypted();
             app.write(Source::Cli, |tx, ctx| vault::record_put(tx, ctx, &name, encrypted))?;
-            let note = if encrypted { "" } else { " (a 0600 file: this machine has no Keychain, so not encrypted)" };
+            let mut notes = Vec::new();
+            if !encrypted {
+                notes.push("it is a 0600 file, not encrypted, and no boundary between this user's processes");
+            }
+            if value.len() < 4 {
+                notes.push("it is shorter than 4 bytes, so output is not masked for it");
+            }
+            let note = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
             Out::new(&json!({"name": name, "encrypted": encrypted}), format!("{name} is in the vault{note}"))
         }
         SecretCmd::Grant { name, session } => {
             app.write(Source::Cli, |tx, ctx| vault::grant(tx, ctx, &name, &session))?;
-            Out::new(&json!({"name": name, "session": session}), format!("{session} may use {name}"))
+            Out::new(
+                &json!({"name": name, "session": session}),
+                format!(
+                    "{session} may use {name}. A grant hands the value to that session: the output mask only catches \
+                     accidents, and any agent on this machine that claims {session}'s id can use it too. Grant only \
+                     what you would hand to any agent here; `loom secret revoke {name} --from {session}` takes it back."
+                ),
+            )
         }
         SecretCmd::Revoke { name, session } => {
             app.write(Source::Cli, |tx, ctx| vault::revoke(tx, ctx, &name, &session))?;
             Out::new(&json!({"name": name, "session": session}), format!("{session} may no longer use {name}"))
         }
         SecretCmd::List => {
-            let list = app.read(|r, _| vault::list(r))?;
+            // Never which sessions hold a grant: a session id is all it takes to claim one (CER-481 review B1).
+            let (list, me) = app.read(|r, ctx| Ok((vault::list(r)?, ctx.session_id.clone())))?;
+            let rows: Vec<serde_json::Value> = list
+                .iter()
+                .map(|e| {
+                    let yours = me.as_ref().is_some_and(|s| e.sessions.contains(s));
+                    json!({"name": e.name, "put_at": e.put_at, "granted_sessions": e.sessions.len(), "yours": yours})
+                })
+                .collect();
             let text = if list.is_empty() {
                 "The vault is empty. The owner adds a secret with `loom secret put NAME` (stdin).".to_string()
             } else {
-                list.iter()
-                    .map(|e| {
-                        format!(
-                            "{} · used by: {}",
-                            e.name,
-                            if e.sessions.is_empty() { "the owner".into() } else { e.sessions.join(", ") }
-                        )
+                rows.iter()
+                    .map(|r| {
+                        let you = if r["yours"] == true { ", this session included" } else { "" };
+                        format!("{} · granted to {} session(s){you}", r["name"].as_str().unwrap_or(""), r["granted_sessions"])
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            Out::new(&list, text)
+            Out::new(&rows, text)
         }
         SecretCmd::Exec { name, command } => {
             if !app.read(|r, ctx| vault::may_use(r, ctx, &name))? {

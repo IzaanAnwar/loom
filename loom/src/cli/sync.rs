@@ -180,7 +180,8 @@ fn jira(app: &mut App, dry_run: bool, preview: Preview) -> Result<Out> {
     let report = if dry_run {
         sync::dry_run(&plan, &fetched, &board)
     } else {
-        let writes = app.read(|_, ctx| Ok(ctx.is_human()))?;
+        // Live writes to Jira are the owner's, proven at the terminal (D-648); serve's own loop writes as loom.
+        let writes = app.read(|_, ctx| Ok(ctx.is_human() && ctx.prove_owner().is_ok()))?;
         let done = match (&fetched.ours, writes) {
             (Ok(ours), true) => sync::perform(&sync::decide(&plan, ours).0, plan.deadline),
             (Ok(ours), false) => {

@@ -1,13 +1,17 @@
-//! The secrets vault (CER-486). The owner pastes a value once (`loom secret put NAME`, from stdin); a session the
-//! owner granted runs one command with it as an environment variable (`loom secret exec NAME -- cmd`), and the
-//! command's output is masked before it is shown. The value is never printed, stored in an event, sent to the room
-//! or kept in a transcript. On macOS it lives in the Keychain (encrypted at rest; macOS asks before another program
-//! reads it); elsewhere, or with `LOOM_SECRET_STORE=file`, in a 0600 file under loom's data directory, which the
-//! hooks keep agents out of, and `put` says it is not encrypted. Events record who put, granted, revoked and used
+//! The secrets vault (CER-486). The owner pastes a value once (`loom secret put NAME`, from stdin, proven by Touch ID
+//! or the password, D-648); a session the owner granted runs one command with it as an environment variable (`loom
+//! secret exec NAME -- cmd`), unattended, and every use is recorded. The value is never stored in an event, sent to the
+//! room or printed by loom, and the command's output has it masked byte for byte.
+//!
+//! What a grant means, honestly: the command has the value, so the session can read it (`| base64` gets past any
+//! mask; the mask only catches accidents), and any agent on this machine that claims the granted session's id can use
+//! it. Grant only what you would hand to any agent here. On macOS the value lives in the Keychain (encrypted at
+//! rest); elsewhere, or with `LOOM_SECRET_STORE=file`, in a 0600 file under loom's data directory, which is no
+//! boundary between processes of the same user, and `put` says so. Events record who put, granted, revoked and used
 //! which name, never a value.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -138,9 +142,13 @@ pub fn record_put(tx: &mut dyn Tx, ctx: &Ctx, name: &str, encrypted: bool) -> Re
     Ok(())
 }
 
-/// The owner and only the owner, never an agent, not even under full access: a grant is how a secret leaves the vault.
+/// The owner and only the owner, proven at the terminal, never an agent, not even under full access.
 fn owner_only<'a>(ctx: &Ctx<'a>, refusal: &str) -> Result<Ctx<'a>> {
-    if ctx.is_human() { Ok(ctx.clone()) } else { Err(Error::refused(refusal)) }
+    if !ctx.is_human() {
+        return Err(Error::refused(refusal));
+    }
+    ctx.prove_owner()?;
+    Ok(ctx.clone())
 }
 
 pub fn grant(tx: &mut dyn Tx, ctx: &Ctx, name: &str, session: &str) -> Result<()> {
@@ -191,6 +199,7 @@ pub fn list(r: &dyn Reader) -> Result<Vec<Entry>> {
 /// Whether the caller may use `name`: the owner, or a session the owner granted it to (its subagents too).
 pub fn may_use(r: &dyn Reader, ctx: &Ctx, name: &str) -> Result<bool> {
     if ctx.is_human() {
+        ctx.prove_owner()?;
         return Ok(true);
     }
     let Some(session) = ctx.session_id.as_deref() else { return Ok(false) };
@@ -203,7 +212,8 @@ pub fn record_use(tx: &mut dyn Tx, ctx: &Ctx, name: &str, command: &[String]) ->
     Ok(())
 }
 
-/// `secret exec`: `command` with `name=value` in its environment; every line it prints has the value masked.
+/// `secret exec`: `command` with `name=value` in its environment. Its output is passed through byte for byte, binary
+/// and line endings included, with every occurrence of the value (and of each of its lines) replaced by the mask.
 pub fn exec(name: &str, value: &[u8], command: &[String]) -> Result<i32> {
     let (program, args) = command.split_first().ok_or_else(|| Error::usage("secret exec needs a command after --"))?;
     let text = String::from_utf8_lossy(value).into_owned();
@@ -215,20 +225,26 @@ pub fn exec(name: &str, value: &[u8], command: &[String]) -> Result<i32> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| Error::usage(format!("cannot run {program}: {e}")))?;
-    let pump = |from: Box<dyn std::io::Read + Send>, err: bool, secret: String| {
+    let pump = |mut from: Box<dyn Read + Send>, err: bool, secret: Vec<u8>| {
         std::thread::spawn(move || {
-            for line in BufReader::new(from).split(b'\n').map_while(std::result::Result::ok) {
-                let shown = mask_value(&String::from_utf8_lossy(&line), &secret);
-                if err {
-                    eprintln!("{shown}");
-                } else {
-                    println!("{shown}");
-                }
+            let mut masker = Masker::new(&secret);
+            let mut buf = [0u8; 8192];
+            let mut sink: Box<dyn Write> =
+                if err { Box::new(std::io::stderr().lock()) } else { Box::new(std::io::stdout().lock()) };
+            loop {
+                let n = match from.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                let _ = sink.write_all(&masker.feed(&buf[..n]));
+                let _ = sink.flush();
             }
+            let _ = sink.write_all(&masker.finish());
+            let _ = sink.flush();
         })
     };
-    let out = child.stdout.take().map(|o| pump(Box::new(o), false, text.clone()));
-    let err = child.stderr.take().map(|e| pump(Box::new(e), true, text.clone()));
+    let out = child.stdout.take().map(|o| pump(Box::new(o), false, value.to_vec()));
+    let err = child.stderr.take().map(|e| pump(Box::new(e), true, value.to_vec()));
     let status = child.wait()?;
     for t in [out, err].into_iter().flatten() {
         let _ = t.join();
@@ -236,13 +252,63 @@ pub fn exec(name: &str, value: &[u8], command: &[String]) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
+/// Masks a stream: holds back only the bytes that could still begin a match, so a value split across two reads is
+/// masked too and nothing else is changed. Parts shorter than 4 bytes are not masked (`put` says so).
+pub struct Masker {
+    parts: Vec<Vec<u8>>,
+    pending: Vec<u8>,
+}
+
+impl Masker {
+    pub fn new(secret: &[u8]) -> Masker {
+        let mut parts: Vec<Vec<u8>> = std::iter::once(secret)
+            .chain(secret.split(|b| *b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)))
+            .filter(|p| p.len() >= 4)
+            .map(<[u8]>::to_vec)
+            .collect();
+        parts.sort_by_key(|p| std::cmp::Reverse(p.len()));
+        parts.dedup();
+        Masker { parts, pending: Vec::new() }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.pending.extend_from_slice(bytes);
+        self.drain(false)
+    }
+
+    pub fn finish(&mut self) -> Vec<u8> {
+        self.drain(true)
+    }
+
+    fn drain(&mut self, last: bool) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.pending.len());
+        let mut i = 0;
+        'scan: while i < self.pending.len() {
+            let rest = &self.pending[i..];
+            for p in &self.parts {
+                if rest.starts_with(p) {
+                    out.extend_from_slice(MASK.as_bytes());
+                    i += p.len();
+                    continue 'scan;
+                }
+            }
+            if !last && self.parts.iter().any(|p| p.len() > rest.len() && p.starts_with(rest)) {
+                break;
+            }
+            out.push(self.pending[i]);
+            i += 1;
+        }
+        self.pending.drain(..i);
+        out
+    }
+}
+
 /// `line` with every occurrence of the value, and of each of its lines, replaced by the mask.
 pub fn mask_value(line: &str, secret: &str) -> String {
-    let mut out = line.to_string();
-    for part in std::iter::once(secret).chain(secret.lines()).filter(|p| p.len() >= 4) {
-        out = out.replace(part, MASK);
-    }
-    out
+    let mut m = Masker::new(secret.as_bytes());
+    let mut out = m.feed(line.as_bytes());
+    out.extend(m.finish());
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -255,5 +321,16 @@ mod tests {
         assert_eq!(read_value(&b"s3cr3t-value\n"[..]).unwrap(), b"s3cr3t-value");
         assert!(read_value(&b"\n"[..]).is_err());
         assert_eq!(mask_value("token=s3cr3t-value; ok", "s3cr3t-value"), "token=***; ok");
+    }
+
+    /// S1 (CER-481 review): binary output passes unchanged, a value split across reads is still masked, and the
+    /// last bytes are never dropped or given a newline.
+    #[test]
+    fn the_mask_keeps_every_other_byte() {
+        let mut m = Masker::new(b"s3cr3t-value");
+        let mut out = m.feed(b"\xff\x00\xfeab s3cr3t-");
+        out.extend(m.feed(b"value\r\ns3c"));
+        out.extend(m.finish());
+        assert_eq!(out, b"\xff\x00\xfeab ***\r\ns3c".to_vec());
     }
 }

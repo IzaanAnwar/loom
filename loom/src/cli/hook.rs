@@ -483,10 +483,17 @@ impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
         let mut this = self.borrow_mut();
         let cfg = this.app.cfg.clone();
         let cwd = this.cwd;
-        // CER-485 (B-9): a session the owner set to work as a teammate signs gh in as them; their PRs are its own then.
-        let signed_in_as = |login: &str| {
-            system::gh(&["api", "user", "--jq", ".login"], cwd).is_some_and(|l| l.trim().eq_ignore_ascii_case(login))
-        };
+        // CER-481 review B3: a teammate's PRs are this session's own only when the owner set it to work as them
+        // (`loom session work-as`, an event), never because of whichever account gh is signed in to.
+        let works_as = this
+            .app
+            .read(|r, ctx| match ctx.session_id.as_deref() {
+                Some(s) => crate::domain::ops::session::works_as(r, s),
+                None => Ok(None),
+            })
+            .ok()
+            .flatten();
+        let signed_in_as = |login: &str| works_as.as_deref().is_some_and(|w| w.eq_ignore_ascii_case(login));
         if let Some(url) = &pr.url
             && let Ok(Some(p)) = this.app.read(|r, _| r.pr(url))
             && let Some(author) = p.author_id.clone()

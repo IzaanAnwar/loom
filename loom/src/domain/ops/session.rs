@@ -123,6 +123,32 @@ pub fn rest(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Session> {
     Ok(tx.session(id)?.expect("exists"))
 }
 
+/// The owner sets a session to work as a teammate (CER-481 review B3): that login's PRs count as the session's own
+/// for the hook's PR guard. Owner-only and proven at the terminal (D-648), never under full access; `None` clears it.
+pub fn work_as(tx: &mut dyn Tx, ctx: &Ctx, id: &str, login: Option<&str>) -> Result<()> {
+    if !ctx.is_human() {
+        return Err(Error::refused(
+            "only the owner sets a session to work as a teammate; ask with `loom decide ask`",
+        ));
+    }
+    ctx.prove_owner()?;
+    tx.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
+    let login = login.map(str::trim).unwrap_or_default();
+    emit(tx, ctx, ctx.event(ty::SESSION_WORKS_AS).subject(id).data(json!({"login": login})))?;
+    Ok(())
+}
+
+/// The teammate login the owner set `session` to work as, if any.
+pub fn works_as(r: &dyn Reader, session: &str) -> Result<Option<String>> {
+    let q = crate::store::EventQuery {
+        kinds: vec![ty::SESSION_WORKS_AS.into()],
+        subject: Some(session.to_string()),
+        ..Default::default()
+    };
+    let last = r.events(&q)?.pop();
+    Ok(last.and_then(|e| e.data.get("login").and_then(|l| l.as_str()).filter(|l| !l.is_empty()).map(str::to_string)))
+}
+
 /// Wakes a resting session: the owner (`session wake`), or new work for it (a handoff, a claim on an item).
 /// Its held broadcasts arrive as one digest.
 pub fn wake(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: &str) -> Result<Session> {

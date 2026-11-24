@@ -46,7 +46,7 @@ pub fn active(r: &dyn Reader, now: Ts) -> Result<Option<Grant>> {
 /// Only a human caller grants or revokes: an agent must never widen its own access.
 fn human_only(ctx: &Ctx, what: &str) -> Result<()> {
     if ctx.is_human() {
-        return Ok(());
+        return ctx.prove_owner();
     }
     Err(Error::refused(format!(
         "only the owner can {what} agents' full access, from a terminal outside Claude Code (this caller is {})",
