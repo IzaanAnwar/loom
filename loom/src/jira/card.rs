@@ -42,12 +42,13 @@ impl Card {
 }
 
 /// The cards this board keeps in Jira: items with children and items marked for Jira (never bugs, never items
-/// unmarked, never a `[jira] skip_repos` repo or `skip_areas` area), plus every item already linked. A new card is made only for work under way or on now, not for work
-/// already in prod or cancelled.
+/// unmarked or unlinked, never a `[jira] skip_repos` repo or `skip_areas` area), plus every item already linked. A new
+/// card is made only for work under way or on now, not for work already in prod or cancelled.
 pub fn cards(r: &dyn Reader, cfg: &Config) -> Result<Vec<Card>> {
     let links = map::links(r)?;
     let marked = map::marked(r)?;
     let excluded = map::excluded(r)?;
+    let unlinked = map::unlinked(r)?;
     let all = r.works(&WorkQuery::default())?;
     let mut children: BTreeMap<&str, Vec<&Work>> = BTreeMap::new();
     for w in &all {
@@ -64,7 +65,7 @@ pub fn cards(r: &dyn Reader, cfg: &Config) -> Result<Vec<Card>> {
             && !cfg.jira.skips(cfg, w.repo.as_deref(), &w.areas);
         let fresh_ok = !matches!(w.stage, Stage::InProd | Stage::Cancelled)
             && (w.stage != Stage::Planned || w.horizon == Horizon::Now);
-        if link.is_none() && !(selected && fresh_ok) {
+        if link.is_none() && (!(selected && fresh_ok) || unlinked.contains(&w.id)) {
             continue;
         }
         let kids = children.get(w.id.as_str()).map(Vec::as_slice).unwrap_or_default();

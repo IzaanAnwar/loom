@@ -27,7 +27,8 @@ use crate::store::{Reader, Tx};
 const FIRST_LOOKBACK_MINS: u64 = 24 * 60;
 const OVERLAP_MINS: u64 = 10;
 /// Recently updated issues whose comments are read, per sync.
-const COMMENTS_MAX: usize = 15;
+/// Changed issues whose comments one sync reads; more is said, and read next time.
+const COMMENTS_MAX: usize = 40;
 const MENTION_CHARS: usize = 400;
 
 #[derive(Clone, Debug)]
@@ -42,6 +43,10 @@ pub struct Plan {
     /// `[gh.repos]` keys and the short names that name them, lower case, for reading repos off labels.
     pub repo_names: BTreeMap<String, String>,
     pub accounts: BTreeMap<String, String>,
+    /// Keys loom never takes over by its labels (`map::never_adopt`).
+    pub never_adopt: BTreeSet<String>,
+    /// `[jira] ignore_labels`: issues carrying one never come back into loom and are never written.
+    pub ignore_labels: Vec<String>,
     pub comments_since_mins: u64,
     pub deadline: Duration,
 }
@@ -84,9 +89,42 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
         links: map::links(r)?,
         repo_names,
         accounts: cfg.jira.accounts.clone(),
+        never_adopt: map::never_adopt(r)?,
+        ignore_labels: cfg.jira.ignore_labels.clone(),
         comments_since_mins: since.min(FIRST_LOOKBACK_MINS),
         deadline: crate::gh::cmd::timeout(r, cfg),
     })
+}
+
+/// One live Jira sync at a time, from its plan to its record (review S7: two at once both made the same card). The
+/// lease is a meta row; one older than `LEASE_SECS` belonged to a sync that crashed.
+pub const LEASE_KEY: &str = "jira.sync.lease";
+const LEASE_SECS: i64 = 600;
+
+/// This process's name for the lease.
+pub fn holder() -> String {
+    format!("pid {}", std::process::id())
+}
+
+/// Takes the lease; false while another sync holds it.
+pub fn begin(tx: &mut dyn Tx, now: Ts, holder: &str) -> Result<bool> {
+    if let Some(v) = tx.meta(LEASE_KEY)?
+        && let Some((who, at)) = v.rsplit_once('@')
+        && let Ok(at) = at.parse::<Ts>()
+        && now.secs_since(at) < LEASE_SECS
+        && who != holder
+    {
+        return Ok(false);
+    }
+    tx.set_meta(LEASE_KEY, &format!("{holder}@{now}"))?;
+    Ok(true)
+}
+
+pub fn end(tx: &mut dyn Tx, holder: &str) -> Result<()> {
+    if tx.meta(LEASE_KEY)?.is_some_and(|v| v.rsplit_once('@').is_some_and(|(who, _)| who == holder)) {
+        tx.delete_meta(LEASE_KEY)?;
+    }
+    Ok(())
 }
 
 /// What Jira answered. Errors are kept as text: they are recorded, not raised.
@@ -114,20 +152,31 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
     }
     let p = &plan.project;
     let all = acli::search(&format!("project = {p} ORDER BY key ASC"), acli::FIELDS, t);
-    let keys: Vec<&str> = plan.links.values().map(|l| l.key.as_str()).filter(|k| super::is_key(k)).collect();
-    let mut ours_jql = format!("project = {p} AND (labels = \"{}\"", plan.board_label);
-    if !keys.is_empty() {
-        ours_jql.push_str(&format!(" OR key in ({})", keys.join(", ")));
-    }
-    ours_jql.push_str(") ORDER BY key ASC");
-    let ours = acli::search(&ours_jql, acli::FIELDS_WITH_DESCRIPTION, t);
+    let ours_jql = format!("project = {p} AND labels = \"{}\" ORDER BY key ASC", plan.board_label);
+    // Linked issues without the board's label are read one by one: a deleted one is then missing, not an error
+    // that stops every sync (`key in (…)` fails as a whole).
+    let ours = acli::search(&ours_jql, acli::FIELDS_WITH_DESCRIPTION, t).map(|mut found| {
+        let keys: Vec<&str> = plan.links.values().map(|l| l.key.as_str()).filter(|k| super::is_key(k)).collect();
+        for k in keys {
+            if !found.iter().any(|i| i.key == k)
+                && let Ok(one) = acli::search(&format!("key = {k}"), acli::FIELDS_WITH_DESCRIPTION, t)
+            {
+                found.extend(one);
+            }
+        }
+        found
+    });
     let mut comments = Vec::new();
     let recent = format!("project = {p} AND updated >= -{}m ORDER BY updated DESC", plan.comments_since_mins);
     match acli::search(&recent, "key", t) {
         Ok(issues) => {
+            let more = issues.len().saturating_sub(COMMENTS_MAX);
             for i in issues.into_iter().take(COMMENTS_MAX) {
                 let c = acli::comments(&i.key, t);
                 comments.push((i.key, c));
+            }
+            if more > 0 {
+                comments.push((String::new(), Err(format!("{more} more changed issue(s): their comments wait"))));
             }
         }
         Err(e) => comments.push((String::new(), Err(e))),
@@ -205,16 +254,29 @@ pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
     let mut writes = 0u32;
     for c in &plan.cards {
         let mut card_actions = Vec::new();
+        let ignored = |i: &Issue| plan.ignore_labels.iter().any(|l| has(&i.fields.labels, l));
         let issue = match &c.link {
             Some(l) => match by_key.get(l.key.as_str()) {
+                Some(i) if ignored(i) => {
+                    warnings.push(format!("{}: its issue {} carries an ignored label: left alone", c.work_id, l.key));
+                    continue;
+                }
                 Some(i) => Some(*i),
                 None => {
-                    warnings.push(format!("{}: its issue {} is not in {} any more", c.work_id, l.key, plan.project));
+                    warnings.push(format!(
+                        "{}: its issue {} is not in {} any more (deleted or moved): skipped",
+                        c.work_id, l.key, plan.project
+                    ));
                     continue;
                 }
             },
             None => {
-                let mine = |i: &&&Issue| has(&i.fields.labels, &plan.board_label) && has(&i.fields.labels, &c.work_id);
+                let mine = |i: &&&Issue| {
+                    has(&i.fields.labels, &plan.board_label)
+                        && has(&i.fields.labels, &c.work_id)
+                        && !plan.never_adopt.contains(&i.key)
+                        && !ignored(i)
+                };
                 match by_key.values().find(mine) {
                     Some(i) => {
                         card_actions.push(Action::Adopt { work_id: c.work_id.clone(), key: i.key.clone() });
@@ -390,6 +452,7 @@ fn externals(plan: &Plan, all: &[Issue]) -> Vec<External> {
     let linked: BTreeSet<&str> = plan.links.values().map(|l| l.key.as_str()).collect();
     all.iter()
         .filter(|i| !linked.contains(i.key.as_str()) && !has(&i.fields.labels, &plan.board_label))
+        .filter(|i| !plan.ignore_labels.iter().any(|l| has(&i.fields.labels, l)))
         .map(|i| {
             let assignee = i.fields.assignee.as_ref();
             let person = assignee.and_then(|a| plan.accounts.iter().find(|(_, acc)| a.is(acc)).map(|(p, _)| p.clone()));
@@ -446,6 +509,9 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
     let was_failing = health.failing();
     health.attempt_at = Some(caller.now);
     health.warnings.clear();
+    if let Ok(ours) = &f.ours {
+        health.warnings.extend(decide(plan, ours).1);
+    }
     for d in done {
         if let Some(w) = &d.warning {
             health.warnings.push(format!("{}: {w}", d.action.work_id()));
@@ -476,7 +542,10 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
                 .subject(key.clone())
                 .data(json!({"changed": ["status"], "status": to})),
         };
-        ops::emit(tx, &ctx, ev)?;
+        if ops::emit(tx, &ctx, ev)?.is_none() {
+            health.warnings.push(format!("{}: {key} was already recorded; nothing new", a.work_id()));
+            continue;
+        }
         out.actions.push(format!("{} → {key}", a.line()));
     }
     match (&f.all, &f.ours) {
@@ -505,16 +574,16 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
     Ok(out)
 }
 
-/// The `@Name` words of a comment that name a live session.
-fn named_sessions(r: &dyn Reader, text: &str) -> Result<Vec<String>> {
+/// The live sessions a comment's `@Name` words call, with the name each was called by.
+fn named_sessions(r: &dyn Reader, text: &str) -> Result<Vec<(String, String)>> {
     let live = r.live_sessions()?;
-    let mut out = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     for word in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | '.' | '!' | '?' | '(' | ')')) {
         let Some(name) = word.strip_prefix('@').filter(|n| !n.is_empty()) else { continue };
         if let Some(s) = live.iter().find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))
-            && !out.contains(&s.id)
+            && !out.iter().any(|(id, _)| *id == s.id)
         {
-            out.push(s.id.clone());
+            out.push((s.id.clone(), name.to_string()));
         }
     }
     Ok(out)
@@ -526,8 +595,9 @@ fn mentions(tx: &mut dyn Tx, ctx: &Ctx, key: &str, comments: &[Comment]) -> Resu
     let mut n = 0;
     for c in comments {
         let text = adf::plain(&c.body);
-        for session in named_sessions(&*tx, &text)? {
-            let dedupe = format!("{}:{key}:{}:{session}", ty::JIRA_MENTIONED, c.id);
+        for (session, name) in named_sessions(&*tx, &text)? {
+            // By the comment and the name it calls, not the session id: a restart under the name isn't told again.
+            let dedupe = format!("{}:{key}:{}:{}", ty::JIRA_MENTIONED, c.id, name.to_ascii_lowercase());
             let ev = ctx.event(ty::JIRA_MENTIONED).subject(format!("{key}#{}", c.id)).data(json!({"session": session}));
             if ops::emit(tx, ctx, ev.dedupe(dedupe))?.is_none() {
                 continue;
@@ -577,6 +647,27 @@ mod tests {
         }
     }
 
+    /// Review S7: one live sync at a time; a lease left by a crashed sync expires.
+    #[test]
+    fn one_sync_holds_the_lease() {
+        let mut db = crate::store::Db::open(&std::env::temp_dir().join(format!("loom-jira-lease-{}.db", std::process::id())))
+            .unwrap();
+        let t0: Ts = "2026-11-24T10:00:00Z".parse().unwrap();
+        let later = t0.plus(Duration::from_secs(11 * 60));
+        use crate::store::Store;
+        db.write(|tx| {
+            assert!(begin(tx, t0, "pid 1")?);
+            assert!(!begin(tx, t0, "pid 2")?, "a second sync waits");
+            assert!(begin(tx, later, "pid 2")?, "a crashed sync's lease expires");
+            end(tx, "pid 1")?;
+            assert!(tx.meta(LEASE_KEY)?.is_some(), "only the holder ends it");
+            end(tx, "pid 2")?;
+            assert!(begin(tx, later, "pid 3")?);
+            Ok(())
+        })
+        .unwrap();
+    }
+
     fn plan(cards: Vec<Card>) -> Plan {
         Plan {
             project: "ENG".into(),
@@ -588,6 +679,8 @@ mod tests {
             links: BTreeMap::new(),
             repo_names: BTreeMap::new(),
             accounts: BTreeMap::new(),
+            never_adopt: BTreeSet::new(),
+            ignore_labels: Vec::new(),
             comments_since_mins: 10,
             deadline: Duration::from_secs(5),
         }

@@ -46,6 +46,12 @@ if cmd == "search":
         keys = re.search(r"key in \(([^)]*)\)", jql)
         keys = [k.strip() for k in keys.group(1).split(",")] if keys else []
         chosen = [i for i in chosen if m.group(1) in i["labels"] or i["key"] in keys]
+    one = re.search(r"^key = ([A-Z]+-[0-9]+)", jql)
+    if one:
+        if one.group(1) not in issues:
+            print("Issue does not exist or you do not have permission to see it.", file=sys.stderr)
+            sys.exit(1)
+        chosen = [issues[one.group(1)]]
     if "updated >=" in jql:
         chosen = [i for i in chosen if i.get("comments")]
     rows = []

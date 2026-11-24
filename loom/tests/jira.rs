@@ -34,6 +34,8 @@ impl Jira {
             .replace("site = \"\"\nproject = \"\"", &format!("site = \"{SITE}\"\nproject = \"ENG\""))
             .replace("type = \"Task\"", "type = \"Story\"")
             .replace("skip_repos = []", "skip_repos = [\"engineering\"]")
+            .replace("ignore_labels = []", "ignore_labels = [\"pre-loom-backlog\"]")
+            .replace("cancelled = \"\"", "cancelled = \"DROPPED\"")
             .replace("[jira.accounts]\n", "[jira.accounts]\nowner = \"acc-owner\"\nana = \"acc-ana\"\n");
         std::fs::write(j.dir.join("loom.toml"), cfg).unwrap();
         let bin = j.dir.join("bin");
@@ -325,4 +327,94 @@ fn coord_names_external_work_on_the_same_repo_or_area() {
     assert_eq!(got[0].items, vec![w.clone()]);
     assert_eq!(keys[0], ("ENG-1", &["domains list".to_string()][..]));
     assert_eq!(keys[1], ("ENG-2", &["app".to_string()][..]));
+}
+
+#[test]
+fn r5_unlink_of_a_linked_issue_never_overwrites_their_ticket() {
+    let j = Jira::new("r5-unlink-linked");
+    j.set_state(json!({"site": SITE, "next": 60, "issues": {"ENG-53": {
+        "key": "ENG-53", "summary": "Their ticket", "type": "Story", "status": "To Do", "labels": ["P1"],
+        "assignee": "acc-ana", "description": null}}}));
+    let item = j.work("Hosted mailboxes", &["--accountable", "owner"]);
+    j.ok(&["work", "jira", "mark", &item]);
+    j.ok(&["work", "jira", "link", &item, "ENG-53"]);
+    j.ok(&["sync", "jira"]);
+    j.ok(&["work", "jira", "unlink", &item]);
+    let before = j.writes().len();
+    let out = j.ok(&["sync", "jira"]);
+    eprintln!("after unlink: {out}");
+    eprintln!("writes after unlink: {:?}", &j.writes()[before..]);
+    let i = j.state()["issues"]["ENG-53"].clone();
+    eprintln!("issue now: {i}");
+    assert_eq!(j.writes().len(), before, "unlink: loom stops writing to the issue");
+    assert_eq!((i["summary"].as_str(), i["assignee"].as_str()), (Some("Their ticket"), Some("acc-ana")));
+}
+
+#[test]
+fn r5_unlink_of_a_created_issue_stops_writes() {
+    let j = Jira::new("r5-unlink-created");
+    let parent = j.work("Outcome title", &[]);
+    j.work("child", &["--parent", &parent]);
+    j.ok(&["sync", "jira"]);
+    j.ok(&["work", "jira", "unlink", &parent]);
+    j.ok(&["work", "edit", &parent, "--title", "New title"]);
+    let before = j.writes().len();
+    let out = j.ok(&["sync", "jira"]);
+    eprintln!("after unlink: {out}");
+    let out2 = j.ok(&["sync", "jira"]);
+    eprintln!("second: {out2}");
+    let links = j.ok(&["work", "show", &parent, "--full"]);
+    eprintln!("facts jira: {}", links["facts"]["jira"]);
+    assert_eq!(j.writes().len(), before, "unlink: loom stops writing: {:?}", &j.writes()[before..]);
+}
+
+#[test]
+fn r5_an_old_mention_reaches_a_new_session_with_the_same_name_once() {
+    let j = Jira::new("r5-mention");
+    j.start_session("s-1", "acme-a0");
+    let mention = json!({"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [
+        {"type": "text", "text": "@acme-a0 ping me"}]}]});
+    j.set_state(json!({"site": SITE, "issues": {
+        "ENG-7": {"key": "ENG-7", "summary": "x", "type": "Story", "status": "In Progress",
+                  "labels": ["loom-board-ana"], "assignee": "acc-ana",
+                  "comments": [{"id": "c-1", "author": {"accountId": "acc-ana", "displayName": "Ana"}, "body": mention}]}}}));
+    j.ok(&["sync", "jira"]);
+    let mut end = j.cmd(&["hook", "session-end"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let input = json!({"session_id": "s-1", "reason": "other", "hook_event_name": "SessionEnd"});
+    std::io::Write::write_all(&mut end.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
+    assert!(end.wait().unwrap().success());
+    j.start_session("s-2", "acme-a0");
+    let out = j.ok(&["sync", "jira"]);
+    let mut db = Db::open(&j.dir.join("loom.db")).unwrap();
+    let inbox = db.read(|r| loom::domain::ops::msg::list(r, T0.parse().unwrap(), "s-2", true)).unwrap();
+    eprintln!("mentions {} inbox s-2: {inbox:?}", out["mentions"]);
+    assert!(inbox.is_empty(), "an old comment re-delivered to a new session: {inbox:?}");
+}
+
+/// The owner's clean slate: issues with an ignored label never come back as external work, a linked issue that was
+/// deleted is skipped with a warning instead of failing every sync, and a cancelled item's card moves to the
+/// status mapped for cancelled.
+#[test]
+fn ignored_labels_deleted_keys_and_cancelled_cards() {
+    let j = Jira::new("jira-clean-slate");
+    j.set_state(json!({"site": SITE, "next": 40, "issues": {
+        "ENG-9": {"key": "ENG-9", "summary": "Old backlog", "type": "Story", "status": "To Do",
+                  "labels": ["pre-loom-backlog"], "assignee": "acc-ana"},
+        "ENG-10": {"key": "ENG-10", "summary": "Live teammate work", "type": "Story", "status": "To Do",
+                   "labels": [], "assignee": "acc-ana"}}}));
+    let parent = j.work("Outcome title", &[]);
+    j.work("child", &["--parent", &parent]);
+    let gone = j.work("Linked then deleted", &["--accountable", "owner"]);
+    j.ok(&["work", "jira", "mark", &gone]);
+    j.ok(&["work", "jira", "link", &gone, "ENG-77"]);
+    let out = j.ok(&["sync", "jira"]);
+    let warned = out["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("ENG-77"));
+    assert!(warned && out["error"].is_null(), "a deleted linked issue is skipped, not fatal: {out}");
+    let ext = Db::open(&j.dir.join("loom.db")).unwrap().read(|r| loom::jira::external(r)).unwrap();
+    assert!(ext.iter().any(|e| e.key == "ENG-10") && !ext.iter().any(|e| e.key == "ENG-9"), "{ext:?}");
+    let card = j.state()["issues"].as_object().unwrap().values().find(|i| i["summary"] == "Outcome title").cloned();
+    let key = card.expect("the parent's card")["key"].as_str().unwrap().to_string();
+    j.ok(&["work", "cancel", &parent, "--reason", "dropped by the owner"]);
+    j.ok(&["sync", "jira"]);
+    assert_eq!(j.state()["issues"][&key]["status"], "DROPPED");
 }

@@ -39,9 +39,9 @@ pub const FEED: Feed = Feed {
     loud_at_once: true,
 };
 
-/// `[jira]` in loom.toml.
+/// `[jira]` in loom.toml. An unknown key is an error, not silently ignored: a typo would leave a rule unset.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct JiraConfig {
     /// The Atlassian site `acli` is signed in to (`acme.atlassian.net`); a sync refuses to write to another one.
     pub site: String,
@@ -59,8 +59,12 @@ pub struct JiraConfig {
     pub max_writes: u32,
     /// Stage (`building`, `in_pr`, `on_qa`, `qa_verified`, `in_prod`, `cancelled`, ...) to the Jira status name.
     pub status: BTreeMap<String, String>,
-    /// Person id (`[self]`, `[team]`) to their Jira account id or email.
+    /// Person id (`[self]`, `[team]`) to their Jira account id (`712020:…`; an email can't be compared with an
+    /// issue's assignee, so it is refused).
     pub accounts: BTreeMap<String, String>,
+    /// Issues carrying any of these labels never come back into loom (no external work, no coordination) and are
+    /// never linked or written, such as a backlog kept from before loom.
+    pub ignore_labels: Vec<String>,
     /// Repos (`[gh.repos]` keys or names) and areas whose items never get a card: work that isn't the team's
     /// product, such as the tooling repo itself.
     pub skip_repos: Vec<String>,
@@ -81,6 +85,7 @@ impl Default for JiraConfig {
             accounts: BTreeMap::new(),
             skip_repos: Vec::new(),
             skip_areas: Vec::new(),
+            ignore_labels: Vec::new(),
         }
     }
 }
@@ -108,9 +113,35 @@ impl JiraConfig {
         if self.site.is_empty() || !self.site.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.')) {
             return Err(Error::usage("loom.toml [jira] site must be your Atlassian site, such as acme.atlassian.net"));
         }
-        for l in self.labels.iter().chain([&self.board_label(cfg)]) {
+        for l in self.labels.iter().chain(&self.ignore_labels).chain([&self.board_label(cfg)]) {
             if !is_label(l) {
                 return Err(Error::usage(format!("not a plain Jira label in loom.toml [jira]: {l:?}")));
+            }
+        }
+        for (stage, status) in &self.status {
+            if stage.parse::<Stage>().is_err() {
+                return Err(Error::usage(format!(
+                    "loom.toml [jira.status] {stage:?} is not a stage (planned, building, in_pr, merged, on_qa, \
+                     qa_verified, in_prod, cancelled)"
+                )));
+            }
+            if status.trim() != status {
+                return Err(Error::usage(format!(
+                    "loom.toml [jira.status] {stage}: {status:?} must be the status name exactly as Jira spells it"
+                )));
+            }
+        }
+        let people: Vec<String> = cfg.people().iter().map(|p| p.id.clone()).collect();
+        for (person, account) in &self.accounts {
+            if !people.contains(person) {
+                return Err(Error::usage(format!(
+                    "loom.toml [jira.accounts] {person:?} is not [self] or a [team] member's id"
+                )));
+            }
+            if account.contains('@') || account.trim().is_empty() {
+                return Err(Error::usage(format!(
+                    "loom.toml [jira.accounts] {person}: use the Jira account id (712020:…), not {account:?}"
+                )));
             }
         }
         self.interval()?;

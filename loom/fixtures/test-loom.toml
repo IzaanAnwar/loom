@@ -353,6 +353,7 @@ interval = "5m"
 max_writes = 20
 skip_repos = []
 skip_areas = []
+ignore_labels = []
 
 [jira.status]
 planned = "To Do"
@@ -362,6 +363,7 @@ merged = "In Progress"
 on_qa = "In Progress"
 qa_verified = "In Progress"
 in_prod = "Done"
+cancelled = ""
 
 [jira.accounts]
 

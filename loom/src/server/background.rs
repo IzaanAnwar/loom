@@ -126,6 +126,18 @@ pub async fn sync_jira(db: DbHandle, interval: Duration) {
 
 async fn jira_once(db: &DbHandle) -> Result<(), String> {
     use crate::jira::{ACTOR as JIRA, sync};
+    let holder = sync::holder();
+    let h = holder.clone();
+    if !db.write_as(JIRA, Source::Sync, move |tx, ctx| sync::begin(tx, ctx.now, &h)).await.map_err(|e| e.message)? {
+        return Ok(());
+    }
+    let out = jira_leased(db).await;
+    let _ = db.write_as(JIRA, Source::Sync, move |tx, _| sync::end(tx, &holder)).await;
+    out
+}
+
+async fn jira_leased(db: &DbHandle) -> Result<(), String> {
+    use crate::jira::{ACTOR as JIRA, sync};
     let planned = db.read(|r, ctx| Ok((sync::plan(r, ctx.cfg, ctx.now), ctx.now))).await.map_err(|e| e.message)?;
     let (plan, at) = match planned {
         (Ok(p), at) => (p, at),

@@ -42,6 +42,33 @@ pub fn links(r: &dyn Reader) -> Result<BTreeMap<String, Link>> {
     Ok(out)
 }
 
+/// Items whose issue the owner unlinked (and not linked again): loom writes to no issue for them, never makes a new
+/// one and never adopts one (review B3).
+pub fn unlinked(r: &dyn Reader) -> Result<BTreeSet<String>> {
+    let q = EventQuery { kinds: vec![ty::JIRA_LINKED.into(), ty::JIRA_UNLINKED.into()], ..Default::default() };
+    let mut out = BTreeSet::new();
+    for e in r.events(&q)? {
+        let Some(work_id) = e.work_id else { continue };
+        if e.kind == ty::JIRA_UNLINKED {
+            out.insert(work_id);
+        } else {
+            out.remove(&work_id);
+        }
+    }
+    Ok(out)
+}
+
+/// Keys loom must never take over by its labels: every issue ever unlinked, and every issue someone else made that
+/// the owner linked (it carries loom's labels, but stays theirs).
+pub fn never_adopt(r: &dyn Reader) -> Result<BTreeSet<String>> {
+    let q = EventQuery { kinds: vec![ty::JIRA_LINKED.into(), ty::JIRA_UNLINKED.into()], ..Default::default() };
+    Ok(r.events(&q)?
+        .into_iter()
+        .filter(|e| e.kind == ty::JIRA_UNLINKED || e.data.get("how").and_then(|h| h.as_str()) == Some("linked"))
+        .filter_map(|e| e.subject)
+        .collect())
+}
+
 /// Items marked for Jira (and not unmarked since), with the epic each should sit under.
 pub fn marked(r: &dyn Reader) -> Result<BTreeMap<String, Option<String>>> {
     let q = EventQuery { kinds: vec![ty::JIRA_MARKED.into(), ty::JIRA_UNMARKED.into()], ..Default::default() };

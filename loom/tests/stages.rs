@@ -9,7 +9,7 @@ use loom::domain::input::{EvidenceAdd, MoveRequest};
 use loom::domain::model::*;
 use loom::domain::ops;
 use loom::error::ErrorCode;
-use loom::store::{PrQuery, Reader, Store, WorkQuery};
+use loom::store::{PrQuery, Store, WorkQuery};
 use serde_json::json;
 
 const APP: &str = "acme/acme-app";

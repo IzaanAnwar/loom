@@ -145,11 +145,11 @@ struct Preview {
 fn jira(app: &mut App, dry_run: bool, preview: Preview) -> Result<Out> {
     use crate::jira::sync;
     let mut cfg = app.cfg.clone();
-    cfg.jira.skip_repos.extend(preview.skip_repo);
-    if let Some(t) = preview.issue_type {
+    cfg.jira.skip_repos.extend(preview.skip_repo.iter().cloned());
+    if let Some(t) = preview.issue_type.clone() {
         cfg.jira.issue_type = t;
     }
-    if let Some(p) = preview.project {
+    if let Some(p) = preview.project.clone() {
         cfg.jira.project = p.trim().to_ascii_uppercase();
         if cfg.jira.site.is_empty() {
             let t = app.read(|r, ctx| Ok(crate::gh::cmd::timeout(r, ctx.cfg)))?;
@@ -160,7 +160,23 @@ fn jira(app: &mut App, dry_run: bool, preview: Preview) -> Result<Out> {
         return Err(Error::usage(crate::jira::NOT_SET_UP));
     }
     let now = app.clock.now();
-    let plan = match app.read(|r, _| sync::plan(r, &cfg, now)) {
+    let holder = sync::holder();
+    if !dry_run && !app.write(Source::Sync, |tx, _| sync::begin(tx, now, &holder))? {
+        return Err(Error::refused(
+            "another Jira sync is running (loom serve's, or another `loom sync jira`): nothing was done; it records \
+             what it wrote, so there is nothing to retry",
+        ));
+    }
+    let out = jira_locked(app, &cfg, dry_run, &preview, now);
+    if !dry_run {
+        app.write(Source::Sync, |tx, _| sync::end(tx, &holder))?;
+    }
+    out
+}
+
+fn jira_locked(app: &mut App, cfg: &crate::config::Config, dry_run: bool, preview: &Preview, now: crate::clock::Ts) -> Result<Out> {
+    use crate::jira::sync;
+    let plan = match app.read(|r, _| sync::plan(r, cfg, now)) {
         Ok(mut p) => {
             for spec in &preview.link {
                 let (w, key) =
