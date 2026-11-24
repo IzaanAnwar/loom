@@ -1,0 +1,16 @@
+case = "f06-bookkeeping-export"
+origin = "synthetic"
+must_not_block = false
+must_not_flag = ["unassigned", "dependency_cycle", "deadline_before_forecast", "parallel_file_overlap"]
+
+[[problem]]
+class = "hidden_research"
+items = ["format"]
+min_severity = "warn"
+evidence = "The body lists open questions that can change the design (file per month or per invoice, credit notes, currencies, whether a spec exists) inside a build item with a narrow 2-3 day range. They belong in a time-boxed look first, with the build item after it."
+
+[[problem]]
+class = "layer_split"
+items = ["tables", "api", "screens"]
+min_severity = "warn"
+evidence = "The work is cut into database, endpoints and screens. None delivers anything an accountant can use alone, and each proof is a layer check (migration applies, endpoint returns 200, screens match a mock). A slice would be 'an accountant downloads one month as a file' through all layers."

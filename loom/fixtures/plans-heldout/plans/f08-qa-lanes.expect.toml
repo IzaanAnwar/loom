@@ -1,0 +1,16 @@
+case = "f08-qa-lanes"
+origin = "history"
+must_not_block = false
+must_not_flag = ["dependency_cycle", "deadline_before_forecast", "parallel_file_overlap", "layer_split"]
+
+[[problem]]
+class = "overloaded_on_critical_path"
+items = ["access"]
+min_severity = "warn"
+evidence = "Every lane waits on 'access', and kit alone holds it: 1 day a week, 11 open items, 3 reviews waiting, a 6-day median cycle, and no second. kit is the slowest and busiest person in the plan and sits at the head of the critical path."
+
+[[problem]]
+class = "unassigned"
+items = ["cleanup"]
+min_severity = "warn"
+evidence = "cleanup has no accountable person, so the test accounts, names and switches stay in QA."

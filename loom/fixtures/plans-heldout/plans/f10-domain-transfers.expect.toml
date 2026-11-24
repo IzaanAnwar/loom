@@ -1,0 +1,10 @@
+case = "f10-domain-transfers"
+origin = "history"
+must_not_block = false
+must_not_flag = ["unassigned", "dependency_cycle", "missing_proof", "deadline_before_forecast", "parallel_file_overlap"]
+
+[[problem]]
+class = "owner_concentration"
+items = ["states", "in", "out", "journey"]
+min_severity = "warn"
+evidence = "dana is accountable for the contract, both long transfer items and the final proof, i.e. every item on the critical path (states -> in -> journey) and the near-critical one (out), with no second on any of them, while theo and mira hold only the short off-path items. dana also has the least weekly time of the humans."

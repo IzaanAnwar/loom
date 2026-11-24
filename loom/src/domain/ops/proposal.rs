@@ -53,31 +53,34 @@ fn table(items: &[PlanItem]) -> String {
     t.join("\n")
 }
 
-/// The plan as the owner will see it: owners proposed for unassigned items written in, and its planning report.
+/// The plan as the owner will see it: owners proposed for unassigned items written in (the owner approves them with
+/// the plan, each with its why), and the planning report of that plan. A plan's `accepted` findings count only when
+/// the owner proposes it: an agent writing `accepted` into a plan accepts nothing (review S9).
 pub fn planned(r: &dyn Reader, ctx: &Ctx, parent_id: &str, plan: &PlanFile) -> Result<(PlanFile, Report)> {
     let facts = super::plan_facts::facts(r, ctx.cfg, parent_id, plan, ctx.now)?;
-    let report = planning::report(plan, &facts);
+    let proposed = planning::report_with(plan, &facts, ctx.is_human());
     let mut out = plan.clone();
-    for a in &report.assignments {
+    for a in &proposed.assignments {
         if let Some(i) = out.items.iter_mut().find(|i| i.key == a.item) {
             i.accountable = Some(a.person.clone());
         }
     }
-    Ok((out, report))
+    let report = planning::report_with(&out, &facts, ctx.is_human());
+    Ok((out, Report { assignments: proposed.assignments, ..report }))
 }
 
 /// The report as text: forecast, critical path, assignments with why, then findings, blocks first.
 pub fn report_text(r: &Report) -> String {
     let f = &r.forecast;
     let mut out = vec![format!(
-        "Forecast: P50 {} / P85 {} working days ({}). Critical path: {}",
+        "Forecast: likely {} working days, at the latest {} ({}). Sets the finish date: {}",
         f.p50,
         f.p85,
         f.basis,
         f.critical_path.join(" → ")
     )];
     for (phase, (p50, p85)) in &f.phases {
-        out.push(format!("  phase {phase}: P50 {p50} / P85 {p85}"));
+        out.push(format!("  phase {phase}: likely {p50}, at the latest {p85}"));
     }
     for a in &r.assignments {
         out.push(format!("Owner proposed for {}: {} ({})", a.item, a.person, a.why));
@@ -237,9 +240,14 @@ pub fn live(r: &dyn Reader, ctx: &Ctx, parent_id: &str) -> Result<Option<LivePla
         r.works(&crate::store::WorkQuery { parent_id: Some(parent_id.to_string()), ..Default::default() })?;
     let mut left = plan.clone();
     let mut items = Vec::new();
+    let mut done_keys = Vec::new();
     for i in &mut left.items {
         let child = children.iter().find(|c| Some(c.id.as_str()) == i.existing.as_deref() || c.title == i.title);
-        let done = child.is_some_and(|c| c.stage.is_terminal());
+        // A child matched by title is the item's existing child, so the children check counts it (review B3/S9).
+        if let Some(c) = child {
+            i.existing = Some(c.id.clone());
+        }
+        let done = child.is_some_and(|c| c.stage.is_terminal() || c.stage.is_shipped());
         items.push(LiveItem {
             key: i.key.clone(),
             title: i.title.clone(),
@@ -249,14 +257,14 @@ pub fn live(r: &dyn Reader, ctx: &Ctx, parent_id: &str) -> Result<Option<LivePla
             child: child.map(|c| c.id.clone()),
             stage: child.map(|c| c.stage),
         });
+        // Review B4: a done item keeps its kind (a finished checkpoint is still the plan's checkpoint); it takes no
+        // time and no part in the checks.
         if done {
-            let zero = crate::domain::input::Range3 { low: 0.0, likely: 0.0, high: 0.0 };
-            i.estimate = Some(zero);
-            i.plan_kind = Some("prereq".into());
-            i.lead_time = Some(zero);
+            done_keys.push(i.key.clone());
         }
     }
-    let facts = super::plan_facts::facts(r, ctx.cfg, parent_id, &left, ctx.now)?;
+    let mut facts = super::plan_facts::facts(r, ctx.cfg, parent_id, &left, ctx.now)?;
+    facts.done = done_keys;
     let report = planning::report(&left, &facts);
     let asked = r.events(&EventQuery {
         decision_id: Some(d.id.clone()),

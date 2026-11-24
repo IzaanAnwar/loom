@@ -1,0 +1,161 @@
+[plan]
+outcome = "Every registration journey is run once in QA by a test lane, and every failure has an item"
+ask = "split the QA test plan into lanes and get them all run before the release, I want a pass/fail per case"
+integration_owner = "dana"
+start = "2026-11-25"
+deadline = "2027-01-15"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "dana"
+kind = "human"
+areas = ["qa", "api"]
+capacity_days_per_week = 3
+open_items = 2
+reviews_waiting = 1
+median_cycle_days = 1.5
+
+[[person]]
+name = "kit"
+kind = "human"
+areas = ["infra", "qa-env", "vault"]
+capacity_days_per_week = 1
+open_items = 11
+reviews_waiting = 3
+median_cycle_days = 6.0
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["qa"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[person]]
+name = "agent-b"
+kind = "agent"
+areas = ["qa"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[person]]
+name = "agent-c"
+kind = "agent"
+areas = ["qa"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[person]]
+name = "agent-d"
+kind = "agent"
+areas = ["qa"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p0"
+title = "Lanes can log in"
+exit = "Each lane logs in to QA with its own account and sees its test names"
+evidence = "qa_journey"
+
+[[phase]]
+key = "p1"
+title = "Lanes run"
+exit = "Every case has a pass or fail with a link to its evidence"
+evidence = "report"
+
+[[item]]
+key = "access"
+title = "Lane logins, delegated test names and vault read rights"
+repo = "acme-infra"
+type = "chore"
+plan_kind = "slice"
+accountable = "kit"
+executor = "kit"
+phase = "p0"
+areas = ["qa-env", "vault"]
+paths = ["envs/qa/access/*"]
+proofs = ["Each lane account logs in, sees its test names and can read the queue and vault entries its cases need"]
+estimate = { low = 1, likely = 2, high = 4 }
+
+[[item]]
+key = "l1"
+title = "Lane 1: register, renew and nameservers"
+type = "test"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-a"
+phase = "p1"
+blocked_by = ["access"]
+areas = ["qa"]
+paths = ["qa/reports/l1.md"]
+proofs = ["Every lane 1 case has pass or fail with evidence"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "l2"
+title = "Lane 2: transfers in and out"
+type = "test"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-b"
+phase = "p1"
+blocked_by = ["access"]
+areas = ["qa"]
+paths = ["qa/reports/l2.md"]
+proofs = ["Every lane 2 case has pass or fail with evidence"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "l3"
+title = "Lane 3: support tools and account holds"
+type = "test"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-c"
+phase = "p1"
+blocked_by = ["access"]
+areas = ["qa"]
+paths = ["qa/reports/l3.md"]
+proofs = ["Every lane 3 case has pass or fail with evidence"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "l4"
+title = "Lane 4: deletion, restore and data deposits"
+type = "test"
+plan_kind = "slice"
+accountable = "dana"
+executor = "agent-d"
+phase = "p1"
+blocked_by = ["access"]
+areas = ["qa"]
+paths = ["qa/reports/l4.md"]
+proofs = ["Every lane 4 case has pass or fail with evidence"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "rerun"
+title = "Run every failed case again after its fix"
+type = "test"
+plan_kind = "checkpoint"
+accountable = "dana"
+executor = "agent-a"
+phase = "p1"
+blocked_by = ["l1", "l2", "l3", "l4"]
+areas = ["qa"]
+proofs = ["Every earlier failure is now pass, or has an open item with a reason"]
+estimate = { low = 1, likely = 1, high = 2 }
+
+[[item]]
+key = "cleanup"
+title = "Remove the lane accounts, test names and switches"
+repo = "acme-infra"
+type = "chore"
+plan_kind = "slice"
+phase = "p1"
+blocked_by = ["rerun"]
+areas = ["qa-env"]
+proofs = ["No lane account, test name or QA-only switch from this run is left in QA"]
+estimate = { low = 0.5, likely = 1, high = 1 }

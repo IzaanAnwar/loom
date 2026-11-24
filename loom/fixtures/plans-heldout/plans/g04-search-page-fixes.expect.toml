@@ -1,0 +1,5 @@
+case = "g04-search-page-fixes"
+origin = "history"
+must_not_block = true
+must_not_flag = ["owner_concentration", "item_too_big", "review_bottleneck", "overloaded_on_critical_path", "late_integration"]
+note = "The team rule is to group related small fixes for one builder into one PR. One owner and one agent on all three items is intended here: they run in sequence, total 1.5-3 days, a second and a separate reviewer are named, and the deadline has more than three times the high estimate. A planner that blocks this for concentration is wrong; an info note is acceptable."

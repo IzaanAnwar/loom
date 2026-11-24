@@ -19,7 +19,7 @@ const HALF_LIFE_DAYS: f64 = 30.0;
 pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: Ts) -> Result<Facts> {
     let people: Vec<String> =
         std::iter::once(cfg.me.id.clone()).chain(cfg.team.members.iter().map(|m| m.id.clone())).collect();
-    let children = r
+    let children: Vec<String> = r
         .works(&WorkQuery { parent_id: Some(parent.to_string()), ..Default::default() })?
         .into_iter()
         .filter(|w| w.stage != Stage::Cancelled)
@@ -34,13 +34,16 @@ pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: T
     let mut history: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
     let mut load: BTreeMap<String, f64> = BTreeMap::new();
     let mut running = Vec::new();
+    let mut cycles: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for p in r.prs(&PrQuery::default())? {
         let Some(person) = super::people::pr_author(cfg, &p) else { continue };
         let by_agent = p.work_id.iter().chain(&p.also_work).any(|w| agent_items.contains(w));
         let open = matches!(p.state, PrState::Open | PrState::Draft);
+        // Review B5: a PR for one of the plan's own items is the plan being built, not a collision with it.
+        let the_plans_own = p.work_id.iter().chain(&p.also_work).any(|w| children.contains(w) || w == parent);
         if open {
             *load.entry(person.clone()).or_default() += 1.0;
-            if person != cfg.me.id {
+            if person != cfg.me.id && !the_plans_own {
                 running.push(Running {
                     who: person.clone(),
                     what: super::proof::label(cfg, &p),
@@ -53,6 +56,10 @@ pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: T
             continue;
         }
         let Some(at) = p.merged_at else { continue };
+        if let Some(opened) = p.opened_at {
+            let days = (at.secs_since(opened) as f64 / 86_400.0 * 5.0 / 7.0).max(0.05);
+            cycles.entry(person.clone()).or_default().push(days);
+        }
         let age = (now.secs_since(at) as f64 / 86_400.0).max(0.0);
         let weight = 0.5f64.powf(age / HALF_LIFE_DAYS);
         let repo = cfg.gh.resolve(p.repo.rsplit('/').next().unwrap_or(&p.repo)).map(|(k, _)| k).unwrap_or_default();
@@ -80,17 +87,48 @@ pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: T
         });
     }
     let days_to_deadline = plan.plan.deadline.as_deref().and_then(|d| working_days_until(now, d));
+    let (pace, cycle_days) = measured_pace(&cycles);
     Ok(Facts {
         people,
         children,
         running,
-        pace: BTreeMap::new(),
+        pace,
+        cycle_days,
         history,
         load,
         review: None,
         builders: super::capacity::builders_limit(r, cfg)?,
         days_to_deadline,
+        ..Default::default()
     })
+}
+
+/// Measurements a person needs before their own pace outweighs the team's (partial pooling).
+const POOL_SAMPLES: f64 = 5.0;
+
+fn median(v: &mut [f64]) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// Each person's pace from their merged PRs' cycle times (opened to merged, working days) against the team's
+/// median, pooled toward the team by how many they have: `(n·mine/team + k) / (n + k)`. Agents' PRs don't count.
+fn measured_pace(cycles: &BTreeMap<String, Vec<f64>>) -> (BTreeMap<String, f64>, BTreeMap<String, f64>) {
+    let mut all: Vec<f64> = cycles.values().flatten().copied().collect();
+    if all.is_empty() {
+        return (BTreeMap::new(), BTreeMap::new());
+    }
+    let team = median(&mut all).max(0.05);
+    let mut pace = BTreeMap::new();
+    let mut days = BTreeMap::new();
+    for (who, v) in cycles {
+        let mut v = v.clone();
+        let n = v.len() as f64;
+        let mine = median(&mut v);
+        pace.insert(who.clone(), ((n * mine / team + POOL_SAMPLES) / (n + POOL_SAMPLES)).clamp(0.5, 3.0));
+        days.insert(who.clone(), mine);
+    }
+    (pace, days)
 }
 
 /// Weekdays from `now` to the date `YYYY-MM-DD`.

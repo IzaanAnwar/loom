@@ -1120,7 +1120,7 @@ fn a_plan_with_blocking_findings_is_refused_and_an_approved_one_is_followed_live
     let mut bad = plan_file();
     bad.plan.integration_owner = None;
     bad.items[1].accountable = Some("Team".into());
-    bad.items[1].body = "needs the vendor api key".into();
+    bad.items[1].body = "Sends through the mail provider. We need the sending key from the vendor first.".into();
     let err =
         env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &bad)).unwrap_err();
     for want in ["BLOCK owner", "BLOCK unknown_person:mail", "BLOCK prereq:mail"] {
@@ -1128,7 +1128,7 @@ fn a_plan_with_blocking_findings_is_refused_and_an_approved_one_is_followed_live
     }
     let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan_file()));
     assert!(
-        d.ask.contains("Forecast: P50") && d.ask.contains("Critical path: core → mail → first-reminder"),
+        d.ask.contains("Forecast: likely") && d.ask.contains("Sets the finish date: core → mail → first-reminder"),
         "{}",
         d.ask
     );

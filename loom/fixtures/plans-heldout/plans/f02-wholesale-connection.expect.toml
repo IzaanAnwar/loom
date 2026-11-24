@@ -1,0 +1,16 @@
+case = "f02-wholesale-connection"
+origin = "history"
+must_not_block = false
+must_not_flag = ["unassigned", "dependency_cycle", "missing_proof", "parallel_file_overlap", "layer_split"]
+
+[[problem]]
+class = "external_prereq_unowned"
+items = ["test-run", "golive"]
+min_severity = "block"
+evidence = "The plan depends on outside parties: the licence appearing in the public list, the supplier's test-system login, the production login and client certificate, the paid deposit and the allow-list entry. They are only mentioned in item bodies; none is an item with an owner, a lead time or a start date, and nothing starts them before the code is done."
+
+[[problem]]
+class = "deadline_before_forecast"
+items = ["plan"]
+min_severity = "block"
+evidence = "Start 2026-11-25, committed deadline 2026-12-11 = 12 working days. The internal chain client -> register -> test-run -> golive is 6+5+3+2 = 16 likely days (low 10, high 25), before any of the outside waits, which take weeks. Even the low end of the chain plus a few days of outside wait misses the date."

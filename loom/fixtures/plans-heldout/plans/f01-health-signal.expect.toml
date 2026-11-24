@@ -1,0 +1,16 @@
+case = "f01-health-signal"
+origin = "history"
+must_not_block = false
+must_not_flag = ["unassigned", "missing_proof", "dependency_cycle", "deadline_before_forecast", "external_prereq_unowned", "hidden_research"]
+
+[[problem]]
+class = "parallel_file_overlap"
+items = ["detail", "overview", "portfolio"]
+min_severity = "warn"
+evidence = "After 'rule' the three run with no order between them, and all three list web/src/lib/health/score.ts; detail and portfolio also share web/src/components/domain-row.tsx. Nobody owns the shared files."
+
+[[problem]]
+class = "late_integration"
+items = ["ship"]
+min_severity = "warn"
+evidence = "The only end-to-end run (release suite) and the only merge are in the last item. Every earlier proof is a unit test or a screenshot, so the surfaces are first put together after all of them are built."

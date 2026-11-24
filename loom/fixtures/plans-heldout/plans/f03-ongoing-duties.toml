@@ -1,0 +1,163 @@
+[plan]
+outcome = "The ongoing duties that come with holding names run on their own: expiry notices, deletion and restore, the status feed, nightly reconciliation, data deposits"
+ask = "the licence comes with a list of ongoing duties. list them and get them built, we want them done before the first real customer"
+integration_owner = "dana"
+start = "2026-11-25"
+deadline = "2027-02-26"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "dana"
+kind = "human"
+areas = ["api", "billing", "infra"]
+capacity_days_per_week = 3
+open_items = 2
+reviews_waiting = 1
+median_cycle_days = 1.5
+
+[[person]]
+name = "mira"
+kind = "human"
+areas = ["registry", "dns"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.5
+
+[[person]]
+name = "sam"
+kind = "human"
+areas = ["deposits", "infra"]
+capacity_days_per_week = 2
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 1.0
+
+[[person]]
+name = "omar"
+kind = "human"
+areas = ["admin", "registration-data"]
+capacity_days_per_week = 4
+open_items = 2
+reviews_waiting = 0
+median_cycle_days = 3.0
+
+[[phase]]
+key = "p1"
+title = "Duties run in QA"
+exit = "Each duty has run at least once in QA against seeded names and left its record"
+evidence = "qa_journey"
+
+[[item]]
+key = "notices"
+title = "One log of every notice we send about a name"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "dana"
+second = "mira"
+reviewer = "mira"
+phase = "p1"
+areas = ["registry"]
+paths = ["internal/notices/*", "migrations/"]
+proofs = ["Sending a notice writes one row with the name, kind, channel and time"]
+estimate = { low = 2, likely = 3, high = 4 }
+
+[[item]]
+key = "expiry"
+title = "Expiry reminders on the required schedule"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+phase = "p1"
+blocked_by = ["notices"]
+areas = ["registry"]
+paths = ["internal/expiry/*"]
+proofs = ["A name expiring in 30 days gets the first reminder and its row in the notice log"]
+estimate = { low = 2, likely = 3, high = 4 }
+
+[[item]]
+key = "delete"
+title = "Deletion after expiry and paid restore"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+phase = "p1"
+blocked_by = ["notices"]
+areas = ["registry", "billing"]
+paths = ["internal/deletion/*", "internal/restore/*"]
+proofs = ["A name past its grace period is deleted at the fake supplier", "A restore within the window charges the restore price and brings the name back"]
+estimate = { low = 3, likely = 5, high = 7 }
+
+[[item]]
+key = "feed"
+title = "Status feed from the supplier"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+areas = ["registry"]
+paths = ["internal/feed/*"]
+proofs = []
+estimate = { low = 2, likely = 3, high = 4 }
+
+[[item]]
+key = "recon"
+title = "Nightly reconciliation against the supplier"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["feed"]
+areas = ["registry"]
+paths = ["internal/recon/*"]
+estimate = { low = 2, likely = 3, high = 5 }
+
+[[item]]
+key = "deposit"
+title = "Data deposit uploads"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "sam"
+second = "dana"
+reviewer = "dana"
+phase = "p1"
+areas = ["deposits"]
+paths = ["internal/deposit/*"]
+proofs = ["A full deposit file passes the format validator and lands in the QA bucket"]
+estimate = { low = 2, likely = 2, high = 3 }
+
+[[item]]
+key = "regdata"
+title = "Registration data accuracy checks"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "team"
+phase = "p1"
+blocked_by = ["notices"]
+areas = ["registration-data"]
+paths = ["internal/regdata/*"]
+proofs = ["A changed email address triggers a verification mail and a row in the notice log"]
+estimate = { low = 3, likely = 4, high = 6 }
+
+[[item]]
+key = "outage"
+title = "Tell customers when their DNS is interrupted"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+phase = "p1"
+blocked_by = ["notices"]
+areas = ["dns"]
+paths = ["internal/dnsnotice/*"]
+proofs = ["Putting a seeded name on hold sends the customer the interruption notice"]
+estimate = { low = 1, likely = 2, high = 3 }

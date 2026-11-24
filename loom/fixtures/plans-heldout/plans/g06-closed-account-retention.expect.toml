@@ -1,0 +1,5 @@
+case = "g06-closed-account-retention"
+origin = "synthetic"
+must_not_block = true
+must_not_flag = ["external_prereq_unowned", "deadline_before_forecast", "hidden_research", "unassigned", "missing_proof"]
+note = "The outside step (counsel) is an item with an owner, a counterparty, a start date and a lead-time range; the open question is a decision item with a decider, options and a due date before the items that need it. Hard deadline 2027-01-29 is about 46 working days out; the longest chain (period due 2026-12-04, then job high 5, support-date high 2; or counsel high 15 then privacy-page high 1) ends by about 2026-12-28."

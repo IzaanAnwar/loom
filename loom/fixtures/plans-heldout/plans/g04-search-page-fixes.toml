@@ -1,0 +1,89 @@
+[plan]
+outcome = "The transfer, name-check and lookalike pages rank for the searches people actually type"
+ask = "can u take the search fixes first: titles, h1, meta and content for the transfer page, the name check page and the lookalike page. we show up but too low. one big PR for all of it please"
+integration_owner = "lee"
+start = "2026-11-25"
+deadline = "2026-12-11"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "lee"
+kind = "human"
+areas = ["site", "content"]
+capacity_days_per_week = 3
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 1.0
+
+[[person]]
+name = "kit"
+kind = "human"
+areas = ["site"]
+capacity_days_per_week = 2
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 1.5
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["site", "content"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "Pages updated in production"
+exit = "The three pages serve the new titles, headings and copy in production and pass the site audit"
+evidence = "prod_check"
+
+[[item]]
+key = "transfer-page"
+title = "Transfer page: title, heading, description and copy"
+repo = "acme-site"
+type = "feature"
+plan_kind = "slice"
+accountable = "lee"
+executor = "agent-a"
+second = "kit"
+reviewer = "kit"
+phase = "p1"
+areas = ["site"]
+paths = ["src/app/transfer-domain/page.tsx", "src/app/transfer-domain/copy.ts"]
+proofs = ["The built page has the new title, one h1 and the new meta description", "The site audit scores the page 90 or more"]
+estimate = { low = 0.5, likely = 1, high = 1 }
+
+[[item]]
+key = "namecheck-page"
+title = "Name check page: title, heading, description and copy"
+repo = "acme-site"
+type = "feature"
+plan_kind = "slice"
+accountable = "lee"
+executor = "agent-a"
+second = "kit"
+reviewer = "kit"
+phase = "p1"
+blocked_by = ["transfer-page"]
+areas = ["site"]
+paths = ["src/app/name-check/page.tsx", "src/app/name-check/copy.ts"]
+proofs = ["The built page has the new title, one h1 and the new meta description", "The site audit scores the page 90 or more"]
+estimate = { low = 0.5, likely = 1, high = 1 }
+
+[[item]]
+key = "lookalike-page"
+title = "Lookalike page: title, heading, description and copy"
+repo = "acme-site"
+type = "feature"
+plan_kind = "slice"
+accountable = "lee"
+executor = "agent-a"
+second = "kit"
+reviewer = "kit"
+phase = "p1"
+blocked_by = ["namecheck-page"]
+areas = ["site"]
+paths = ["src/app/lookalikes/page.tsx", "src/app/lookalikes/copy.ts"]
+proofs = ["The built page has the new title, one h1 and the new meta description", "The site audit scores the page 90 or more", "All three pages ship in one PR and the production check finds the new titles"]
+estimate = { low = 0.5, likely = 1, high = 1 }

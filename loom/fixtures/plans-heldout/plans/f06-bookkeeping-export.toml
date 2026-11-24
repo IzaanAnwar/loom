@@ -1,0 +1,107 @@
+[plan]
+outcome = "Accountants can download a month of invoices in the format their bookkeeping tool imports"
+ask = "accountants keep asking for a monthly export they can load straight into their bookkeeping tool, can we give them that"
+integration_owner = "lee"
+start = "2026-11-25"
+deadline = "2027-01-22"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "lee"
+kind = "human"
+areas = ["billing", "web"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.0
+
+[[person]]
+name = "sami"
+kind = "human"
+areas = ["billing"]
+capacity_days_per_week = 3
+open_items = 1
+reviews_waiting = 1
+median_cycle_days = 2.5
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["billing", "web"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "Export available"
+exit = "An accountant downloads November's invoices from the billing page in QA"
+evidence = "qa_journey"
+
+[[item]]
+key = "tables"
+title = "Export tables and indexes"
+repo = "acme-billing"
+type = "feature"
+plan_kind = "slice"
+accountable = "sami"
+executor = "agent-a"
+second = "lee"
+reviewer = "lee"
+phase = "p1"
+areas = ["billing"]
+paths = ["src/main/resources/db/migration/", "src/main/java/billing/export/ExportJob.java"]
+proofs = ["The migration applies and rolls back on a copy of the QA database"]
+estimate = { low = 1, likely = 1, high = 2 }
+
+[[item]]
+key = "api"
+title = "Export endpoints"
+repo = "acme-billing"
+type = "feature"
+plan_kind = "slice"
+accountable = "sami"
+executor = "agent-a"
+second = "lee"
+reviewer = "lee"
+phase = "p1"
+blocked_by = ["tables"]
+areas = ["billing"]
+paths = ["src/main/java/billing/export/ExportController.java", "src/main/java/billing/export/ExportService.java"]
+proofs = ["The endpoints return 200 with the agreed fields for a seeded account"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "screens"
+title = "Export screens"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "lee"
+executor = "agent-a"
+second = "sami"
+reviewer = "sami"
+phase = "p1"
+blocked_by = ["api"]
+areas = ["web"]
+paths = ["web/src/app/billing/export/*"]
+proofs = ["The screens match the mock at desktop and phone widths"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "format"
+title = "Write the file their bookkeeping tool imports"
+repo = "acme-billing"
+type = "feature"
+plan_kind = "slice"
+accountable = "sami"
+executor = "agent-a"
+second = "lee"
+reviewer = "lee"
+phase = "p1"
+blocked_by = ["api"]
+areas = ["billing"]
+body = "Produce the file the bookkeeping tool imports. We have not looked yet at whether it wants one file per month or one per invoice, how it treats credit notes, or whether its import takes more than one currency. Sami thinks the vendor publishes a spec somewhere; if not we may have to copy what another exporter does."
+paths = ["src/main/java/billing/export/BookkeepingWriter.java"]
+proofs = ["The produced file imports into the bookkeeping tool's trial account without errors"]
+estimate = { low = 2, likely = 2, high = 3 }

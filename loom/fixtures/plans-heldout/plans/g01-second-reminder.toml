@@ -1,0 +1,107 @@
+[plan]
+outcome = "Customers get a second reminder three days before a certificate expires and can snooze reminders for a domain"
+ask = "people miss the first reminder. send another one 3 days before, and let them snooze reminders for a domain they are letting go"
+integration_owner = "lee"
+start = "2026-11-25"
+deadline = "2026-12-18"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "lee"
+kind = "human"
+areas = ["notify", "web"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 1.5
+
+[[person]]
+name = "jo"
+kind = "human"
+areas = ["notify", "api"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 1
+median_cycle_days = 2.0
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["notify", "web", "api"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "Second reminder reaches the inbox"
+exit = "A certificate expiring in 3 days in QA produces the second reminder in the QA inbox"
+evidence = "qa_journey"
+
+[[phase]]
+key = "p2"
+title = "Snooze"
+exit = "A snoozed domain gets no reminder in QA for the snooze period, then gets them again"
+evidence = "qa_journey"
+
+[[item]]
+key = "second"
+title = "Second reminder three days before expiry"
+repo = "acme-notify"
+type = "feature"
+plan_kind = "slice"
+accountable = "jo"
+executor = "agent-a"
+second = "lee"
+reviewer = "lee"
+phase = "p1"
+areas = ["notify"]
+paths = ["internal/reminders/schedule.go", "internal/reminders/schedule_test.go", "templates/reminder_final.html"]
+proofs = ["A certificate expiring in 3 days produces one second reminder in the QA inbox", "A certificate already renewed gets none"]
+estimate = { low = 1, likely = 1, high = 2 }
+
+[[item]]
+key = "check-1"
+title = "Second reminder seen in QA"
+type = "test"
+plan_kind = "checkpoint"
+accountable = "lee"
+second = "jo"
+phase = "p1"
+blocked_by = ["second"]
+proofs = ["The QA journey for the second reminder passes on the deployed revision"]
+estimate = { low = 0.5, likely = 0.5, high = 1 }
+
+[[item]]
+key = "snooze-api"
+title = "Snooze reminders for a domain"
+repo = "acme-notify"
+type = "feature"
+plan_kind = "slice"
+accountable = "jo"
+executor = "agent-a"
+second = "lee"
+reviewer = "lee"
+phase = "p2"
+blocked_by = ["check-1"]
+areas = ["notify", "api"]
+paths = ["internal/reminders/schedule.go", "internal/reminders/snooze.go", "internal/http/snooze.go"]
+proofs = ["A snoozed domain gets no reminder for 30 days, then gets them again"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "snooze-ui"
+title = "Snooze button on the domain page"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "lee"
+executor = "agent-a"
+second = "jo"
+reviewer = "jo"
+phase = "p2"
+blocked_by = ["snooze-api"]
+areas = ["web"]
+paths = ["web/src/app/domain/[name]/reminders.tsx"]
+proofs = ["Clicking snooze on the domain page stops reminders for that domain in QA"]
+estimate = { low = 0.5, likely = 1, high = 2 }

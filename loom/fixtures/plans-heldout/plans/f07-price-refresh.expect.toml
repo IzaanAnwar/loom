@@ -1,0 +1,10 @@
+case = "f07-price-refresh"
+origin = "synthetic"
+must_not_block = false
+must_not_flag = ["unassigned", "missing_proof", "deadline_before_forecast", "layer_split", "hidden_research"]
+
+[[problem]]
+class = "dependency_cycle"
+items = ["fetch", "store", "pick"]
+min_severity = "block"
+evidence = "fetch waits on store, store waits on pick, pick waits on fetch. None of the three can start, and checkout and jump wait on them."

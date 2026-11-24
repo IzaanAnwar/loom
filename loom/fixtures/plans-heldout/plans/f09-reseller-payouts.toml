@@ -1,0 +1,119 @@
+[plan]
+outcome = "Resellers are paid out every month from what their customers paid"
+ask = "we told the resellers they get monthly payouts from the first week of december, can we make that happen"
+integration_owner = "lee"
+start = "2026-11-25"
+deadline = "2026-12-09"
+deadline_type = "hard"
+estimate_unit = "working_days"
+
+[[person]]
+name = "lee"
+kind = "human"
+areas = ["billing", "web"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.0
+
+[[person]]
+name = "sami"
+kind = "human"
+areas = ["billing", "payments"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.5
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["billing", "payments", "web"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "First payout"
+exit = "The first monthly payout reaches a reseller's bank account in production"
+evidence = "prod_payout"
+
+[[item]]
+key = "ledger"
+title = "Reseller balance ledger"
+repo = "acme-billing"
+type = "feature"
+plan_kind = "slice"
+accountable = "sami"
+executor = "agent-a"
+second = "lee"
+reviewer = "lee"
+phase = "p1"
+areas = ["billing"]
+paths = ["src/main/java/billing/reseller/ledger/**", "src/main/resources/db/migration/"]
+proofs = ["Each paid customer invoice adds the reseller's share to their balance, and refunds take it back"]
+estimate = { low = 3, likely = 5, high = 8 }
+
+[[item]]
+key = "statement"
+title = "Monthly statement for each reseller"
+repo = "acme-billing"
+type = "feature"
+plan_kind = "slice"
+accountable = "lee"
+executor = "agent-a"
+second = "sami"
+reviewer = "sami"
+phase = "p1"
+blocked_by = ["ledger"]
+areas = ["billing", "web"]
+paths = ["src/main/java/billing/reseller/statement/**"]
+proofs = ["The November statement for a seeded reseller matches the ledger to the cent"]
+estimate = { low = 2, likely = 3, high = 5 }
+
+[[item]]
+key = "payout"
+title = "Pay out reseller balances"
+repo = "acme-billing"
+type = "feature"
+plan_kind = "slice"
+accountable = "sami"
+executor = "agent-a"
+second = "lee"
+reviewer = "lee"
+phase = "p1"
+blocked_by = ["ledger"]
+areas = ["payments"]
+body = "Uses the payment processor's connected accounts for payouts. Our platform account still has to pass the processor's platform review, and each reseller has to finish the processor's identity checks before they can receive money."
+paths = ["src/main/java/billing/reseller/payout/**"]
+proofs = ["A test-mode payout to a connected test account succeeds and is recorded against the ledger"]
+estimate = { low = 3, likely = 5, high = 8 }
+
+[[item]]
+key = "taxforms"
+title = "Collect tax forms from resellers"
+repo = "acme-app"
+type = "feature"
+plan_kind = "slice"
+accountable = "lee"
+executor = "agent-a"
+second = "sami"
+reviewer = "sami"
+phase = "p1"
+areas = ["web"]
+paths = ["web/src/app/reseller/tax/*"]
+proofs = ["A reseller can upload a tax form and support sees it on their account"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "first"
+title = "First payout run in production"
+repo = "acme-billing"
+type = "test"
+plan_kind = "checkpoint"
+accountable = "sami"
+second = "lee"
+phase = "p1"
+blocked_by = ["payout", "statement", "taxforms"]
+proofs = ["At least one reseller receives the December payout and its statement"]
+estimate = { low = 1, likely = 1, high = 2 }

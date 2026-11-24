@@ -1,0 +1,150 @@
+[plan]
+outcome = "The protocol gateway runs in QA: transport, message codec, sessions, commands and polling"
+ask = "mira's gateway design is settled. build it so the rest of the registration work can start on top of it"
+integration_owner = "dana"
+start = "2026-11-25"
+deadline = "2027-01-15"
+deadline_type = "soft"
+estimate_unit = "working_days"
+
+[[person]]
+name = "dana"
+kind = "human"
+areas = ["api", "billing", "infra", "registry"]
+capacity_days_per_week = 2
+open_items = 5
+reviews_waiting = 9
+median_cycle_days = 1.5
+median_review_wait_hours = 16
+
+[[person]]
+name = "mira"
+kind = "human"
+areas = ["registry"]
+capacity_days_per_week = 5
+open_items = 0
+reviews_waiting = 0
+median_cycle_days = 2.0
+
+[[person]]
+name = "theo"
+kind = "human"
+areas = ["registry", "infra"]
+capacity_days_per_week = 4
+open_items = 1
+reviews_waiting = 0
+median_cycle_days = 2.0
+
+[[person]]
+name = "agent-a"
+kind = "agent"
+areas = ["registry"]
+capacity_days_per_week = 5
+open_items = 0
+
+[[phase]]
+key = "p1"
+title = "Gateway in QA"
+exit = "The QA gateway holds a session to the local fake supplier and answers a check command from the api"
+evidence = "qa_deploy"
+
+[[item]]
+key = "transport"
+title = "TLS transport with framing"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+executor = "mira"
+second = "theo"
+reviewer = "dana"
+phase = "p1"
+areas = ["registry"]
+paths = ["internal/gateway/transport/*"]
+proofs = ["A framed hello round-trips over TLS against the local fake"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "codec"
+title = "Message codec for every command we send"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "theo"
+executor = "agent-a"
+second = "mira"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["transport"]
+areas = ["registry"]
+paths = ["internal/gateway/codec/*"]
+proofs = ["Golden-file tests encode and decode every command and response"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "session"
+title = "Session pool with keep-alive and re-login"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+executor = "mira"
+second = "theo"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["codec"]
+areas = ["registry"]
+paths = ["internal/gateway/session/*"]
+proofs = ["Killing the fake's connection makes the pool log in again within 5 seconds"]
+estimate = { low = 1, likely = 2, high = 4 }
+
+[[item]]
+key = "commands"
+title = "Check, create, renew and info commands"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "theo"
+executor = "agent-a"
+second = "mira"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["session"]
+areas = ["registry"]
+paths = ["internal/gateway/commands/*"]
+proofs = ["Each command succeeds against the local fake and maps its error codes"]
+estimate = { low = 2, likely = 3, high = 4 }
+
+[[item]]
+key = "poll"
+title = "Poll queue reader"
+repo = "acme-registry"
+type = "feature"
+plan_kind = "slice"
+accountable = "mira"
+executor = "mira"
+second = "theo"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["commands"]
+areas = ["registry"]
+paths = ["internal/gateway/poll/*"]
+proofs = ["Ten queued messages at the fake are read, stored and acknowledged once each"]
+estimate = { low = 1, likely = 2, high = 3 }
+
+[[item]]
+key = "deploy"
+title = "Gateway service in QA"
+repo = "acme-infra"
+type = "chore"
+plan_kind = "checkpoint"
+accountable = "theo"
+executor = "agent-a"
+second = "mira"
+reviewer = "dana"
+phase = "p1"
+blocked_by = ["poll"]
+areas = ["infra"]
+paths = ["deploy/qa/gateway/*"]
+proofs = ["The QA gateway answers a check command sent from the QA api"]
+estimate = { low = 1, likely = 1, high = 2 }
