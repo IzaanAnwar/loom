@@ -464,12 +464,18 @@ impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
     fn is_mine(&self, pr: &shell::PrRef) -> Option<(bool, String)> {
         let mut this = self.borrow_mut();
         let cfg = this.app.cfg.clone();
+        let cwd = this.cwd;
+        // CER-485 (B-9): a session the owner set to work as a teammate signs gh in as them; their PRs are its own then.
+        let signed_in_as = |login: &str| {
+            system::gh(&["api", "user", "--jq", ".login"], cwd).is_some_and(|l| l.trim().eq_ignore_ascii_case(login))
+        };
         if let Some(url) = &pr.url
-            && let Ok(Some(author)) = this.app.read(|r, _| Ok(r.pr(url)?.and_then(|p| p.author_id)))
+            && let Ok(Some(p)) = this.app.read(|r, _| r.pr(url))
+            && let Some(author) = p.author_id.clone()
         {
-            return Some((author == cfg.me.id, author));
+            let mine = author == cfg.me.id || p.detail.author_login.as_deref().is_some_and(signed_in_as);
+            return Some((mine, author));
         }
-        let mine = cfg.me.gh_login.as_deref()?;
         let target = pr.url.clone().or_else(|| pr.number.map(|n| n.to_string()))?;
         let mut args = vec!["pr", "view", target.as_str(), "--json", "author", "--jq", ".author.login"];
         if pr.url.is_none()
@@ -477,8 +483,9 @@ impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
         {
             args.extend(["-R", repo]);
         }
-        let login = system::gh(&args, this.cwd)?.trim().to_string();
-        (!login.is_empty()).then(|| (login == mine, login))
+        let login = system::gh(&args, cwd)?.trim().to_string();
+        let mine = cfg.me.logins().iter().any(|m| m.eq_ignore_ascii_case(&login)) || signed_in_as(&login);
+        (!login.is_empty()).then(|| (mine, login))
     }
 }
 
@@ -809,13 +816,29 @@ fn coordination(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: &str, sid: &str) 
     for t in coord::touches(command, cwd) {
         let Some(repo) = repo_of(t.repo.as_deref(), t.dir.as_deref()) else { continue };
         let mut hits = ops::area::conflicts(r, ctx.now, &repo, None, Some(sid))?;
-        if hits.iter().any(|h| h.claim.glob.is_some()) {
-            let files = match (t.what, t.pr.as_deref()) {
+        let files = if hits.is_empty() {
+            None
+        } else {
+            match (t.what, t.pr.as_deref()) {
                 ("merge", Some(url)) => merged_files(r, url)?,
                 ("merge", None) => None,
                 _ => system::changed_files(t.dir.as_deref().unwrap_or(cwd)),
-            };
+            }
+        };
+        if hits.iter().any(|h| h.claim.glob.is_some()) {
             hits = ops::area::conflicts(r, ctx.now, &repo, files.as_deref(), Some(sid))?;
+        }
+        // CER-485 (B-12): a whole-repo claim warns about a change only when the claimer's own worktrees touch one of
+        // its files; with nothing read on either side it still warns.
+        if let Some(mine) = files.as_deref().filter(|f| !f.is_empty()) {
+            let mut kept = Vec::new();
+            for h in hits {
+                let theirs = ops::overlap::session_files(r, &h.claim.session_id, &repo)?;
+                if h.claim.glob.is_some() || theirs.is_empty() || mine.iter().any(|f| theirs.contains(f)) {
+                    kept.push(h);
+                }
+            }
+            hits = kept;
         }
         for h in hits {
             if !seen.insert((h.claim.label(), t.what)) {
@@ -863,6 +886,16 @@ fn coordination(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: &str, sid: &str) 
 }
 
 fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
+    if input.tool_name.as_deref() == Some("SendMessage") {
+        let field = |keys: &[&str]| keys.iter().find_map(|k| input.tool_input.get(*k)?.as_str().map(str::to_string));
+        if let (Some(to), Some(text)) =
+            (field(&["to", "agent_id", "recipient"]), field(&["message", "content", "text"]))
+        {
+            if let Err(e) = app.write(Source::Hook, |tx, ctx| ops::run::rebind_on_message(tx, ctx, &to, &text)) {
+                eprintln!("loom hook: moving a resumed run to its new item: {}", e.message);
+            }
+        }
+    }
     let failure = (input.hook_event_name.as_deref() == Some("PostToolUseFailure"))
         .then(|| input.error.as_deref().unwrap_or("failed"));
     let call = tools::Call {

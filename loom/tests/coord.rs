@@ -1102,3 +1102,78 @@ fn dev_servers_take_a_devserver_slot() {
     assert!(err.contains("waiting for devserver"), "{err}");
     assert!(one.wait().unwrap().success() && two.wait().unwrap().success());
 }
+
+/// CER-485 (B-10): a worktree record whose branch was deleted (or never existed in the clone), or whose patches are
+/// all in its base after a rebased merge, no longer warns; a live branch with new work still does.
+#[test]
+fn deleted_and_landed_branches_take_no_part_in_overlaps() {
+    let mut env = Env::new("coord-overlap-landed");
+    env.start_session("s1");
+    env.start_session("s2");
+    let clone = env.dir.join("clones/acme-app");
+    std::fs::create_dir_all(&clone).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "release"]);
+    std::fs::write(clone.join("a.ts"), "base\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["checkout", "-q", "-b", "landed"]);
+    std::fs::write(clone.join("a.ts"), "landed\n").unwrap();
+    git(&["commit", "-qam", "landed change"]);
+    git(&["checkout", "-q", "release"]);
+    git(&["cherry-pick", "landed"]);
+    git(&["checkout", "-q", "-b", "live", "release~1"]);
+    std::fs::write(clone.join("a.ts"), "live\n").unwrap();
+    git(&["commit", "-qam", "live change"]);
+    git(&["checkout", "-q", "-b", "other", "release~1"]);
+    std::fs::write(clone.join("a.ts"), "other\n").unwrap();
+    git(&["commit", "-qam", "other change"]);
+    let local = |branch: &str, session: &str| ops::overlap::LocalBranch {
+        repo: "acme-app".into(),
+        branch: branch.into(),
+        base: Some("release".into()),
+        files: vec!["a.ts".into()],
+        session_id: Some(session.into()),
+        head: None,
+        at: T0.parse().unwrap(),
+    };
+    for (b, s) in [("landed", "s1"), ("never-pushed-x", "s1"), ("other", "s2")] {
+        env.as_(&human(), |tx, _| ops::overlap::record_local(tx, &local(b, s)));
+    }
+    assert!(read(&mut env, ops::overlap::find).is_empty(), "landed by content and deleted branches don't overlap");
+    env.as_(&human(), |tx, _| ops::overlap::record_local(tx, &local("live", "s1")));
+    let found = read(&mut env, ops::overlap::find);
+    let pair: BTreeSet<String> = found.iter().flat_map(|o| [o.a.branch.clone(), o.b.branch.clone()]).collect();
+    assert_eq!(pair, BTreeSet::from(["live".to_string(), "other".to_string()]), "the real one still warns");
+}
+
+/// CER-447: a subagent its parent resumes after it completed shows as working again at its next tool call, and a
+/// new `Work:` line in the resume message moves its run to that item.
+#[test]
+fn a_resumed_subagent_works_again_and_follows_its_new_item() {
+    let mut env = Env::new("coord-resumed");
+    let first = env.work("first item");
+    let second = env.work("second item");
+    env.start_session("s1");
+    let run = env.subagent("s1", "ag-5150aa", &first);
+    env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    assert_eq!(env.run(&run.id).exec_state, ExecState::Completed);
+    let moved = env.as_(&session("s1"), |tx, ctx| {
+        ops::run::rebind_on_message(tx, ctx, "ag-5150aa", &format!("Work: {second}\nNow fix the follow-up."))
+    });
+    assert!(moved.is_some());
+    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
+    let r = env.run(&run.id);
+    assert_eq!((r.exec_state, r.work_id.as_deref()), (ExecState::Running, Some(second.as_str())));
+    let same = env.as_(&session("s1"), |tx, ctx| ops::run::rebind_on_message(tx, ctx, "ag-5150aa", "keep going"));
+    assert!(same.is_none(), "no Work line: the run stays where it is");
+}

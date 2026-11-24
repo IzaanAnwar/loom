@@ -149,6 +149,9 @@ pub enum Command {
     Reserve(core::coord::ReserveCmd),
     /// Free memory, swap, disk and load against the heavy-run limits, and the long-lived processes.
     Health(core::coord::HealthArgs),
+    /// loom's database, read-only: `loom db query "select ..."`, `loom db backup <file>`.
+    #[command(subcommand)]
+    Db(core::db::DbCmd),
     /// Free disk from what is safe to remove: merged worktrees, orphaned build folders, idle caches (`--apply`).
     Clean(core::clean::CleanArgs),
     /// What sessions share now: file overlaps, topics, reservations, processes and the builder queue.
@@ -258,6 +261,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Claim(c) => core::coord::claim(app, c),
         C::Reserve(c) => core::coord::reserve(app, c),
         C::Health(a) => core::coord::health(app, a),
+        C::Db(c) => core::db::run(app, c),
         C::Coord(a) => core::coord::coord(app, a),
         C::Clean(a) => core::clean::run_cmd(app, a),
         C::Lock(c) => core::lock::run(app, c),

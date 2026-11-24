@@ -345,7 +345,22 @@ pub fn heartbeat(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
         let ev = ctx.event(ty::RUN_REVIVED).session(r.session_id.as_deref()).run(Some(id)).work(r.work_id.as_deref());
         emit(tx, ctx, ev)?;
     }
+    // CER-447: a subagent its parent resumed with SendMessage after it completed works again; its run says so.
+    if r.exec_state == ExecState::Completed && r.agent_id.is_some() && r.kind != RunKind::Session {
+        let ev = ctx.event(ty::RUN_REOPENED).session(r.session_id.as_deref()).run(Some(id)).work(r.work_id.as_deref());
+        emit(tx, ctx, ev)?;
+    }
     Ok(())
+}
+
+/// CER-447: a parent's SendMessage that hands a subagent a new `Work: <PREFIX>-n` line moves its run to that item.
+pub fn rebind_on_message(tx: &mut dyn Tx, ctx: &Ctx, agent: &str, message: &str) -> Result<Option<Run>> {
+    let Some(work) = crate::domain::kind::work_ref(message, &ctx.cfg.work.prefix) else { return Ok(None) };
+    let Some(run) = tx.run_by_agent(agent)? else { return Ok(None) };
+    if run.work_id.as_deref() == Some(work.as_str()) || tx.work(&work)?.is_none() {
+        return Ok(None);
+    }
+    bind(tx, ctx, &run.id, &work, run.parent_run_id.as_deref(), Some(run.kind))
 }
 
 /// StopFailure: usage limit or API error; the run is stalled. A hook passes `dedupe` for re-fires.

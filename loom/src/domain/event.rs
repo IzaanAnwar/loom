@@ -20,6 +20,8 @@ pub mod ty {
     pub const RUN_ENDED: &str = "run.ended";
     pub const RUN_LOST: &str = "run.lost";
     pub const RUN_REVIVED: &str = "run.revived";
+    /// CER-447: a completed subagent run working again after its parent resumed it.
+    pub const RUN_REOPENED: &str = "run.reopened";
     pub const RUN_RESUMED: &str = "run.resumed";
     pub const RUN_USAGE: &str = "run.usage";
     pub const CAPACITY_FREED: &str = "capacity.freed";

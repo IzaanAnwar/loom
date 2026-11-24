@@ -264,6 +264,10 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
             r.ended_at = None;
             r.end_reason = None;
         })?,
+        ty::RUN_REOPENED => exec(tx, &mut a, run_id(ev)?, ExecSignal::Reopened, |r| {
+            r.ended_at = None;
+            r.end_reason = None;
+        })?,
         ty::RUN_RESUMED => {
             let mut r = run(tx, run_id(ev)?)?;
             r.resumed_by = data_str(ev, "child_run_id").map(str::to_string);

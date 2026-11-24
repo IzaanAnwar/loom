@@ -56,7 +56,11 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
         );
     }
     if simples.iter().any(|s| writes_loom_db(&s.words, &paths.db_file)) {
-        return Some("Write to loom only through `loom`; `sqlite3 -readonly` reads its database.".to_string());
+        return Some(
+            "Write to loom only through `loom`: `loom db query \"select ...\"` reads its database, `loom db backup <file>` \
+             copies it."
+                .to_string(),
+        );
     }
     for simple in &simples {
         if let Some(reason) = deny_simple(cfg, simple) {
@@ -67,8 +71,9 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
         let Some((what, pr)) = pr_write(&simple.words) else { continue };
         if let Some((false, who)) = authors.is_mine(&pr) {
             return Some(format!(
-                "That PR is {who}'s, not yours: loom refuses `{what}` on other authors' PRs. If it needs a change, \
-                 ask the owner with `loom decide ask`."
+                "That PR is {who}'s, not yours: loom refuses `{what}` on other authors' PRs. If the owner set this \
+                 session to work as {who}, sign gh in as them first (`gh auth switch`); otherwise ask the owner with \
+                 `loom decide ask`."
             ));
         }
     }
@@ -117,7 +122,8 @@ fn loom_env_write(simples: &[Simple]) -> Option<String> {
 
 pub const DATA_DIR_DENIED: &str = "That reaches loom's data directory, where the board's token lives (the board acts \
      as the owner), or loom's user config directory, which sets who the owner is. Agents act through `loom` \
-     commands; reading loom.db is fine (`sqlite3 -readonly`), and the owner edits the config.";
+     commands: `loom db query \"select ...\"` reads loom.db, `loom db backup <file>` copies it, `loom config show` \
+     reads the config, and the owner edits it.";
 
 /// Whether a file tool call (Read, Grep, Glob, Write, Edit, the notebook tools) reaches a guarded directory: the file
 /// or directory it names, and a Glob pattern or Grep glob taken from that directory (or `cwd`).
@@ -807,7 +813,14 @@ mod tests {
     fn direct_database_writes_are_denied() {
         let c = cfg();
         let write = "sqlite3 ~/.local/share/acme/loom.db \"update decision set state='answered'\"";
-        assert!(deny(&c, write, &Fixed(None)).unwrap().contains("only through `loom`"));
+        let why = deny(&c, write, &Fixed(None)).unwrap();
+        assert!(why.contains("only through `loom`"));
+        assert!(
+            why.contains("`loom db query") && why.contains("`loom db backup"),
+            "the refusal names the supported path"
+        );
+        let other = deny(&c, "gh pr edit 12 --add-label x", &Fixed(Some(false))).unwrap();
+        assert!(other.contains("`gh auth switch`"), "working as a teammate has a supported path: {other}");
         assert!(deny(&c, "sqlite3 -readonly ~/.local/share/acme/loom.db 'select 1'", &Fixed(None)).is_none());
     }
 

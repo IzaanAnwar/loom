@@ -3,6 +3,7 @@
 pub mod clean;
 pub mod config;
 pub mod coord;
+pub mod db;
 pub mod decide;
 pub mod desk;
 pub mod evidence;

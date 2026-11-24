@@ -995,3 +995,53 @@ fn a_merge_warns_only_when_its_own_diff_lands_in_a_path_claim() {
     assert!(!merge(131).contains("is claimed by session"), "its own diff is outside the claim");
     assert!(merge(132).contains("repo:acme-landing src/blog/** is claimed"), "{}", merge(132));
 }
+
+/// CER-485 (B-12): a whole-repo claim warns a push only when the claimer's own worktrees change one of its files, not
+/// about every unrelated change in the repo (Umi, M-396716).
+#[test]
+fn a_repo_claim_warns_only_about_changes_to_the_claimers_files() {
+    let b = Bin::new("orch-claim-files");
+    let landing = b.clone_dir("acme-landing");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&landing)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "release"]);
+    std::fs::write(landing.join("footer.ts"), "a\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["update-ref", "refs/remotes/origin/release", "HEAD"]);
+    git(&["checkout", "-q", "-b", "cer-9-footer"]);
+    std::fs::write(landing.join("footer.ts"), "b\n").unwrap();
+    git(&["commit", "-qam", "footer"]);
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    b.json(&["session", "name", "landing blog"], &[("LOOM_SESSION", "s1")]);
+    b.json(&["session", "claim", "repo:acme-landing"], &[("LOOM_SESSION", "s1")]);
+    let record = |files: &[&str]| {
+        let l = ops::overlap::LocalBranch {
+            repo: "acme-landing".into(),
+            branch: "cer-8-blog".into(),
+            base: Some("release".into()),
+            files: files.iter().map(|f| f.to_string()).collect(),
+            session_id: Some("s1".into()),
+            head: None,
+            at: T0.parse().unwrap(),
+        };
+        loom::store::Db::open(&b.dir.join("data/loom.db"))
+            .unwrap()
+            .write(|tx| ops::overlap::record_local(tx, &l))
+            .unwrap();
+    };
+    record(&["blog/post.ts"]);
+    assert!(b.bash("s2", &landing, "git push -u origin cer-9-footer").is_null(), "unrelated files: no warning");
+    record(&["blog/post.ts", "footer.ts"]);
+    let warning = context_of(&b.bash("s2", &landing, "git push -u origin cer-9-footer"));
+    assert!(warning.contains("repo:acme-landing is claimed by session \"landing blog\""), "{warning}");
+}
