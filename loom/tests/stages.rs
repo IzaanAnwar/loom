@@ -892,3 +892,42 @@ fn a_paused_sessions_claims_survive_the_sweep() {
     assert!(claims.iter().any(|c| c.target == "acme-12-x"), "the paused session keeps its branch: {claims:?}");
     assert!(!claims.iter().any(|c| c.target == w), "{claims:?}");
 }
+
+/// Review S7: the item page names the session that made a commit the sync also saw (not just the login), the fact
+/// that set its stage, its CI per head, the releases that carried it with their prod checks, and "no QA proof".
+#[test]
+fn an_items_page_says_who_committed_what_set_its_stage_and_how_it_shipped() {
+    let mut env = Env::new("stages-item-page");
+    let w = env.work("Alerts");
+    env.start_session("s1");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
+    let url = url(APP, 1);
+    env.emit(&human(), Source::Sync, |ctx| {
+        ctx.event(ty::COMMIT_SEEN).subject(format!("{APP}@abc1234")).data(json!({"repo": APP, "sha": "abc1234567",
+            "message": "alerts", "login": "acme-bot", "pr": url}))
+    });
+    env.emit(&session("s1"), Source::Hook, |ctx| {
+        ctx.event(ty::GIT_COMMIT).work(Some(&w)).subject("abc1234").data(json!({"repo": APP, "sha": "abc1234"}))
+    });
+    env.emit(&human(), Source::Sync, |ctx| {
+        ctx.event(ty::PR_CI).work(Some(&w)).subject(url.as_str()).data(json!({"head_sha": "aaaa1111", "state": "failure",
+            "total": 3, "passed": 2, "failed": ["e2e"]}))
+    });
+    release(&mut env, &[&w]);
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-1").data(json!({"body_md": "ok"})));
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let f = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::item_facts::for_work(r, &ctx, &w)
+        })
+        .unwrap();
+    assert_eq!(f.commits.len(), 1, "one commit, not two: {:?}", f.commits);
+    assert_eq!(f.commits[0].by.as_deref(), Some("Umi (as acme-bot)"));
+    assert!(f.stage_set_by.is_some(), "{f:?}");
+    assert_eq!(f.ci.first().map(|c| c.failed.clone()), Some(vec!["e2e".to_string()]));
+    assert!(f.releases.iter().any(|x| x.id == "REL-1" && x.checked));
+    assert!(f.no_qa_proof);
+}

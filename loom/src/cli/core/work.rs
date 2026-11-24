@@ -760,6 +760,28 @@ fn facts_text(f: &crate::domain::ops::item_facts::ItemFacts) -> String {
         (Some(t), None) => out.push(format!("Freshness: last fact {t}")),
         (None, None) => out.push("Freshness: no fact yet".into()),
     }
+    if let Some(s) = &f.stage_set_by {
+        out.push(format!("Stage set by: {} at {}", s.kind, s.at));
+    }
+    if f.no_qa_proof {
+        out.push("QA proof: none (shipped through its release's prod checks)".into());
+    }
+    out.push(format!("Waits on ({}):", f.prereqs.len()));
+    out.extend(f.prereqs.iter().map(|p| {
+        format!("  {} {} ({}, {})", p.work.id, p.work.title, p.owner.as_deref().unwrap_or("no owner"), p.stage.words())
+    }));
+    out.push(format!("CI ({} runs):", f.ci.len()));
+    out.extend(f.ci.iter().take(10).map(|c| {
+        let failed = if c.failed.is_empty() { String::new() } else { format!(", failed: {}", c.failed.join(", ")) };
+        format!("  {} {} {}{failed}", &c.head[..c.head.len().min(8)], c.state, c.at)
+    }));
+    out.push(format!("QA deploys ({}):", f.deploys.len()));
+    out.extend(f.deploys.iter().map(|d| format!("  {} {}", d.revision.as_deref().unwrap_or("?"), if d.ok { "ok" } else { "failed" })));
+    out.push(format!("Releases ({}):", f.releases.len()));
+    out.extend(f.releases.iter().map(|x| format!("  {} {} {}", x.id, x.tags, if x.checked { "prod checks passed" } else { "prod checks not recorded" })));
+    if !f.rollback.is_empty() {
+        out.push(format!("Rollback: {}", f.rollback.join(" → ")));
+    }
     out.push(format!("Commits ({}):", f.commits.len()));
     out.extend(f.commits.iter().map(|c| {
         format!("  {} {} {} ({})", c.repo, &c.sha[..c.sha.len().min(8)], c.message, c.by.as_deref().unwrap_or("?"))

@@ -22,9 +22,63 @@ pub struct ItemFacts {
     pub mistakes: Vec<MistakeRow>,
     pub room: Vec<super::msg::Message>,
     pub jira: Option<JiraCard>,
-    /// The newest fact or act on it, and how many hours past its stage's normal time it is, when stale.
+    /// The newest fact or act on it, and the hours since it when the truth check found the item stale (its stage
+    /// has gone without news past its normal time).
     pub last_fact_at: Option<Ts>,
     pub stale_hours: Option<u64>,
+    /// The fact that set the item's current stage, and when.
+    pub stage_set_by: Option<StageFact>,
+    /// CI runs per PR head, newest first, with the failed checks.
+    pub ci: Vec<CiRun>,
+    /// QA deploys (with their revision) and the releases that carried it, each with whether its prod checks passed.
+    pub deploys: Vec<DeployRow>,
+    pub releases: Vec<ReleaseRow>,
+    /// How to put its service back (the `[rollback]` steps for its repo), when it has shipped.
+    pub rollback: Vec<String>,
+    /// Shipped without a QA proof (D-642): said, never hidden.
+    pub no_qa_proof: bool,
+    /// What it waits on: each item with its owner and stage.
+    pub prereqs: Vec<Prereq>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StageFact {
+    pub kind: String,
+    pub at: Ts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CiRun {
+    pub pr: String,
+    pub head: String,
+    pub state: String,
+    pub passed: Option<u64>,
+    pub total: Option<u64>,
+    pub failed: Vec<String>,
+    pub at: Ts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeployRow {
+    pub revision: Option<String>,
+    pub reference: Option<String>,
+    pub ok: bool,
+    pub at: Ts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReleaseRow {
+    pub id: String,
+    pub tags: serde_json::Value,
+    pub at: Ts,
+    pub checked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Prereq {
+    pub work: WorkRef,
+    pub owner: Option<String>,
+    pub stage: Stage,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,7 +133,16 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
         };
         let s = |k: &str| e.data.get(k).and_then(|v| v.as_str()).map(str::to_string);
         let sha = s("sha").or_else(|| e.subject.clone()).unwrap_or_default();
-        if !commits.iter().any(|c| !sha.is_empty() && c.sha.starts_with(&sha[..sha.len().min(7)])) {
+        let short = &sha[..sha.len().min(7)];
+        // The sync saw the same commit under its GitHub login: the session that made it is who made it.
+        if let Some(seen) = commits.iter_mut().find(|c| !sha.is_empty() && c.sha.starts_with(short)) {
+            if let Some(handle) = &by {
+                seen.by = Some(match &seen.by {
+                    Some(login) if login != handle => format!("{handle} (as {login})"),
+                    _ => handle.clone(),
+                });
+            }
+        } else {
             commits.push(CommitRow {
                 repo: s("repo").unwrap_or_default(),
                 sha,
@@ -108,7 +171,78 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
     let jira =
         crate::jira::map::links(r)?.remove(id).map(|l| JiraCard { url: ctx.cfg.jira.browse_url(&l.key), key: l.key });
     let truth = super::truth::Truth::read(r)?;
+    let last_fact_at = super::truth::last_fact(r, id)?;
+    let stage_set_by = match w.stage_since {
+        Some(since) => r
+            .events(&EventQuery { work_id: Some(id.to_string()), newest_first: true, limit: Some(400), ..Default::default() })?
+            .into_iter()
+            .find(|e| e.ts <= since && super::truth::is_fact(&e.kind))
+            .map(|e| StageFact { kind: e.kind.replace(['.', '_'], " "), at: e.ts }),
+        None => None,
+    };
+    let mut ci: Vec<CiRun> = r
+        .events(&EventQuery { kinds: vec![ty::PR_CI.into()], work_id: Some(id.to_string()), ..Default::default() })?
+        .into_iter()
+        .map(|e| {
+            let s = |k: &str| e.data.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            CiRun {
+                pr: e.subject.clone().unwrap_or_default(),
+                head: s("head_sha").unwrap_or_default(),
+                state: s("state").unwrap_or_default(),
+                passed: e.data.get("passed").and_then(|v| v.as_u64()),
+                total: e.data.get("total").and_then(|v| v.as_u64()),
+                failed: e.data.get("failed").and_then(|v| v.as_array()).map_or_else(Vec::new, |a| {
+                    a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()
+                }),
+                at: e.ts,
+            }
+        })
+        .collect();
+    ci.reverse();
+    let deploys = r
+        .evidence(id)?
+        .into_iter()
+        .filter(|x| x.kind.as_str() == "qa_deploy")
+        .map(|x| DeployRow { revision: x.revision, reference: x.reference, ok: x.ok, at: x.created_at })
+        .collect();
+    let verified: BTreeSet<String> = r
+        .events(&EventQuery { kinds: vec![ty::RELEASE_VERIFIED.into()], ..Default::default() })?
+        .into_iter()
+        .filter_map(|e| e.subject)
+        .collect();
+    let releases: Vec<ReleaseRow> = r
+        .events(&EventQuery { kinds: vec![ty::RELEASE_RECORDED.into(), ty::RELEASE_AMENDED.into()], ..Default::default() })?
+        .into_iter()
+        .filter(|e| e.data.get("work_ids").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|x| x == id)))
+        .map(|e| {
+            let rel = e.subject.clone().unwrap_or_default();
+            ReleaseRow { checked: verified.contains(&rel), id: rel, tags: e.data.get("tags").cloned().unwrap_or_default(), at: e.ts }
+        })
+        .collect();
+    let rollback = match &w.repo {
+        Some(repo) if !releases.is_empty() => ctx
+            .cfg
+            .rollback
+            .iter()
+            .find(|(k, _)| ctx.cfg.gh.resolve(repo).is_some_and(|(key, _)| key == **k) || *k == repo)
+            .map(|(_, steps)| steps.clone())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let mut prereqs = Vec::new();
+    for d in r.deps(id)? {
+        if let Some(x) = r.work(&d)? {
+            prereqs.push(Prereq { owner: x.accountable_id.clone(), stage: x.stage, work: WorkRef::from(&x) });
+        }
+    }
     Ok(ItemFacts {
+        stage_set_by,
+        ci,
+        deploys,
+        releases,
+        rollback,
+        no_qa_proof: super::standing::unverified(r, &w)?,
+        prereqs,
         commits,
         files,
         areas,
@@ -116,7 +250,7 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
         mistakes,
         room,
         jira,
-        last_fact_at: super::truth::last_fact(r, id)?,
+        last_fact_at,
         stale_hours: truth.stale.get(id).copied(),
     })
 }

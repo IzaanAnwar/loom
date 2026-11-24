@@ -537,6 +537,15 @@ pub struct PrChip {
 
 /// A board card and a `work list` row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PushedBranch {
+    pub branch: String,
+    pub repo: Option<String>,
+    pub at: Ts,
+    /// Commits loom saw made for the item.
+    pub commits: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkCard {
     #[serde(flatten)]
     pub work: Work,
@@ -562,6 +571,13 @@ pub struct WorkCard {
     /// Planned and untouched for `plan::STALE_AFTER` (Planned only).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
+    /// CER-447: branches pushed for it that no PR carries yet, with their commits, so work in flight shows before a PR.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pushed: Vec<PushedBranch>,
+    /// Hours since its newest fact when the truth check found it past its stage's normal time (CER-493): the one
+    /// staleness rule the card, Home and the item page share (board only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_hours: Option<u64>,
     /// The newest act by an agent or a person on the item: sync, usage and derived events left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acted_at: Option<Ts>,

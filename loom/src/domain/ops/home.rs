@@ -37,6 +37,15 @@ pub struct Home {
     /// CER-493: "54 of 60 open items confirmed by a fact in 72h", from the last truth check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truth: Option<String>,
+    /// What shipped since the owner's previous look at Home (`HOME_LOOKED`), newest first.
+    #[serde(default)]
+    pub shipped: Vec<Shipped>,
+    /// Each plan the owner approved that isn't done: its status by rule, why, and its dates.
+    #[serde(default)]
+    pub plans: Vec<PlanLine>,
+    /// When the truth check last ran; the board says how long ago and turns amber once it is old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truth_at: Option<Ts>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -178,6 +187,93 @@ pub struct Teammate {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shipped {
+    pub work: WorkRef,
+    pub at: Ts,
+    /// Shipped without a QA proof (D-642: its release passed its prod checks).
+    pub unverified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanLine {
+    pub work: WorkRef,
+    pub status: String,
+    pub why: String,
+    pub likely: Option<String>,
+    pub latest: Option<String>,
+    pub hill: Option<f64>,
+}
+
+/// The owner's looks at Home (`{prev, last}`), kept when the board records a Home view: "since you last looked" is
+/// since `prev`, the look before this one.
+pub const HOME_LOOKED: &str = "home.looked";
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Looked {
+    pub prev: Option<Ts>,
+    pub last: Option<Ts>,
+}
+
+/// A Home view: a look more than 30 minutes after the last starts a new "since".
+pub fn looked(tx: &mut dyn crate::store::Tx, now: Ts) -> Result<()> {
+    let mut l: Looked = tx.meta(HOME_LOOKED)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    if l.last.is_none_or(|t| now.secs_since(t) > 30 * 60) {
+        l.prev = l.last;
+    }
+    l.last = Some(now);
+    tx.set_meta(HOME_LOOKED, &serde_json::to_string(&l)?)
+}
+
+fn shipped(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Shipped>> {
+    let l: Looked = r.meta(HOME_LOOKED)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let since = l.prev.unwrap_or_else(|| ctx.now.minus(std::time::Duration::from_secs(7 * 86_400)));
+    let q = crate::store::WorkQuery { states: vec![WorkState::Done, WorkState::InReview], ..Default::default() };
+    let mut out: Vec<Shipped> = r
+        .works(&q)?
+        .into_iter()
+        .filter(|w| w.stage.is_shipped() && w.stage_since.is_some_and(|t| t > since))
+        .map(|w| Shipped { unverified: w.state != WorkState::Done, at: w.stage_since.unwrap_or(ctx.now), work: WorkRef::from(&w) })
+        .collect();
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out.truncate(12);
+    Ok(out)
+}
+
+fn plans(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<PlanLine>> {
+    let q = crate::store::DecisionQuery {
+        states: vec![DecisionState::Answered, DecisionState::Done],
+        kinds: vec![DecisionKind::Approval],
+        ..Default::default()
+    };
+    let mut parents: Vec<String> = r
+        .decisions(&q)?
+        .into_iter()
+        .filter(|d| d.answer.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(super::proposal::APPROVE)))
+        .filter_map(|d| d.work_id)
+        .collect();
+    parents.sort();
+    parents.dedup();
+    let hills = super::hill::all(r, ctx)?;
+    let mut out = Vec::new();
+    for id in parents {
+        let Some(w) = r.work(&id)? else { continue };
+        if w.stage.is_terminal() {
+            continue;
+        }
+        let Ok(rep) = super::report::plan_report(r, ctx, &id) else { continue };
+        out.push(PlanLine {
+            work: WorkRef::from(&w),
+            status: rep.status,
+            why: rep.why,
+            likely: rep.likely,
+            latest: rep.latest,
+            hill: hills.iter().find(|h| h.work_id == id).map(|h| h.x),
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpNext {
     pub items: Vec<UpNextRow>,
     pub free_slots: u32,
@@ -206,6 +302,9 @@ pub fn home(r: &dyn Reader, ctx: &Ctx) -> Result<Home> {
         sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
         reach: super::reach::reach(r, ctx)?,
         truth: super::truth::Truth::read(r)?.line(),
+        truth_at: super::truth::Truth::read(r)?.at,
+        shipped: shipped(r, ctx)?,
+        plans: plans(r, ctx)?,
         sync,
     })
 }

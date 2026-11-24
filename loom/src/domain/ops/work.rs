@@ -477,6 +477,8 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             worked_by: Vec::new(),
             touched_at: None,
             stale: false,
+            stale_hours: None,
+            pushed: Vec::new(),
             work,
         });
     }
@@ -686,8 +688,11 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
             }
         }
     }
+    let truth = super::truth::Truth::read(r)?;
     let mut cards = Vec::new();
     for mut c in list(r, &q)? {
+        c.stale_hours = truth.stale.get(&c.work.id).copied();
+        c.pushed = pushed(r, &c)?;
         c.touched_at = touched.get(&c.work.id).copied();
         c.worked_by = working.remove(&c.work.id).unwrap_or_default();
         set_acted(&mut c, &acted);
@@ -722,6 +727,28 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
 }
 
 /// The card's last real act, and whether an imported state still has nothing behind it.
+/// CER-447: the item's pushed branches no PR carries yet, newest first.
+fn pushed(r: &dyn Reader, c: &WorkCard) -> Result<Vec<PushedBranch>> {
+    let q = |kind: &str| EventQuery { kinds: vec![kind.into()], work_id: Some(c.work.id.clone()), ..Default::default() };
+    let pushes = r.events(&q(ty::GIT_PUSH))?;
+    if pushes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let commits = r.events(&q(ty::GIT_COMMIT))?.len() as u32;
+    let mut out: Vec<PushedBranch> = Vec::new();
+    for e in pushes.into_iter().rev() {
+        let Some(b) = e.subject.clone() else { continue };
+        if out.iter().any(|x| x.branch == b)
+            || !r.prs(&PrQuery { branch: Some(b.clone()), ..Default::default() })?.is_empty()
+        {
+            continue;
+        }
+        let repo = e.data.get("repo").and_then(|v| v.as_str()).map(str::to_string);
+        out.push(PushedBranch { branch: b, repo, at: e.ts, commits });
+    }
+    Ok(out)
+}
+
 pub fn set_acted(c: &mut WorkCard, acted: &BTreeMap<String, (i64, Ts)>) {
     let last = acted.get(&c.work.id).copied();
     c.acted_at = last.map(|(_, at)| at);

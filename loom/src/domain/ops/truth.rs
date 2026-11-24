@@ -46,6 +46,9 @@ pub struct Truth {
     pub stale: BTreeMap<String, u64>,
     /// Claims released because their session ended (or showed no sign of life for a week).
     pub claims_released: u32,
+    /// Items the check set to their facts in the last 24 hours.
+    #[serde(default)]
+    pub corrected_24h: u32,
 }
 
 impl Truth {
@@ -53,10 +56,15 @@ impl Truth {
         Ok(r.meta(KEY)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
     }
 
-    /// "Board truth: 54 of 60 confirmed in 72h", or None before the first check.
+    /// "8 of 9 active items have news in the last 3 days · 2 corrected today", or None before the first check. When
+    /// it was checked is said apart (`at`), so an old check never reads as current.
     pub fn line(&self) -> Option<String> {
         self.at?;
-        Some(format!("{} of {} open items confirmed by a fact in 72h", self.confirmed, self.open))
+        let mut s = format!("{} of {} active items have news in the last 3 days", self.confirmed, self.open);
+        if self.corrected_24h > 0 {
+            s.push_str(&format!(" · {} corrected today", self.corrected_24h));
+        }
+        Some(s)
     }
 }
 
@@ -143,6 +151,9 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
             }
         }
     }
+    let day_ago = ctx.now.minus(Duration::from_secs(24 * HOUR));
+    let checked = EventQuery { kinds: vec![ty::WORK_CHECKED.into()], since: Some(day_ago), ..Default::default() };
+    t.corrected_24h = tx.events(&checked)?.len() as u32;
     if fix {
         super::hill::remember(tx, ctx.now)?;
         tx.set_meta(KEY, &serde_json::to_string(&t)?)?;
