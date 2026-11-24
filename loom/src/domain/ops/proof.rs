@@ -239,7 +239,7 @@ fn verified_by(r: &dyn Reader, work_id: &str, e: &Evidence) -> Result<(String, V
     };
     let mut text = format!("verified by {who}");
     if let Some(rev) = &e.revision {
-        text.push_str(&format!(" at {}", &rev[..rev.len().min(7)]));
+        text.push_str(&format!(" at {}", rev.chars().take(7).collect::<String>()));
     }
     let field = |name: &str| {
         e.body_md.lines().find_map(|l| l.trim().strip_prefix(name).map(|v| v.trim().to_string())).filter(|v| !v.is_empty())

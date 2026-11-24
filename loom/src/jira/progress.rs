@@ -27,7 +27,7 @@ pub fn is_status_label(label: &str) -> bool {
 pub struct Progress {
     /// "Phase: First reminder end to end".
     pub phase: Option<String>,
-    /// "Likely done Wed 2 Dec, at the latest Thu 3 Dec"; None without an approved plan's forecast.
+    /// "Ready to ship likely Wed 2 Dec, at the latest Thu 3 Dec"; None without an approved plan's forecast.
     pub eta: Option<String>,
     /// Why it is at risk, in business words; empty when nothing is.
     pub risks: Vec<String>,
@@ -67,7 +67,9 @@ impl Outlook {
             }
         }
         out.eta = eta.as_ref().map(eta_line);
-        out.risks = epic_rows::risks(r, ctx, &self.truth, w, eta.as_ref().and_then(|e| e.slip))?;
+        let slip = eta.as_ref().and_then(|e| e.slip);
+        let own = self.plan(r, ctx, &w.id)?.cloned();
+        out.risks = epic_rows::risks(r, ctx, &self.truth, w, own.as_ref(), slip)?.0;
         if !out.risks.is_empty() {
             out.labels.push(AT_RISK.into());
         }
@@ -82,7 +84,7 @@ fn eta_line(e: &Eta) -> String {
         Some(_) => ", as approved".into(),
         None => String::new(),
     };
-    format!("Likely done {}, at the latest {}{slip}", e.likely, e.latest)
+    format!("Ready to ship likely {}, at the latest {}{slip}", e.likely, e.latest)
 }
 
 #[cfg(test)]
@@ -92,8 +94,8 @@ mod tests {
     #[test]
     fn the_date_line_says_the_slip_in_working_days() {
         let e = |slip| Eta { likely: "Wed 2 Dec".into(), latest: "Thu 3 Dec".into(), slip };
-        assert_eq!(eta_line(&e(None)), "Likely done Wed 2 Dec, at the latest Thu 3 Dec");
-        assert_eq!(eta_line(&e(Some(0.3))), "Likely done Wed 2 Dec, at the latest Thu 3 Dec, as approved");
+        assert_eq!(eta_line(&e(None)), "Ready to ship likely Wed 2 Dec, at the latest Thu 3 Dec");
+        assert_eq!(eta_line(&e(Some(0.3))), "Ready to ship likely Wed 2 Dec, at the latest Thu 3 Dec, as approved");
         assert!(eta_line(&e(Some(2.4))).ends_with(", 2 working day(s) later than approved"));
         assert!(eta_line(&e(Some(-1.6))).ends_with(", 2 working day(s) earlier than approved"));
     }

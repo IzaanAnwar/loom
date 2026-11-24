@@ -51,12 +51,21 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn names(ids: &[String]) -> String {
-    let mut s = ids.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+/// An item as a reader names it: its short title, then its id ("\"Alert settings page\" (CER-12)").
+fn named(r: &dyn Reader, id: &str) -> Result<String> {
+    Ok(match r.work(id)? {
+        Some(w) => format!("\"{}\" ({id})", super::epic_rows::short_title(&crate::domain::mask::for_export(&w.title), 40)),
+        None => id.to_string(),
+    })
+}
+
+fn names(r: &dyn Reader, ids: &[String]) -> Result<String> {
+    let shown: Vec<String> = ids.iter().take(NAMED).map(|id| named(r, id)).collect::<Result<_>>()?;
+    let mut s = shown.join(", ");
     if ids.len() > NAMED {
         s.push_str(&format!(" and {} more", ids.len() - NAMED));
     }
-    s
+    Ok(s)
 }
 
 fn hours(h: f64) -> String {
@@ -103,7 +112,7 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
         format!(
             "{} reached prod this week ({}); {} merged, {}.",
             plural(ids.len(), "item", "items"),
-            names(&ids),
+            names(r, &ids)?,
             plural(this_week.merged as usize, "PR", "PRs"),
             plural(this_week.released as usize, "release", "releases")
         )
@@ -118,12 +127,14 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
     let mut blocked: Vec<String> = Vec::new();
     for w in open.iter().filter(|w| w.blocked) {
         let Some(reason) = w.blocked_reasons.first() else { continue };
-        let on = match reason {
-            BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } => super::load::holder(r, ctx, work_id)?,
-            _ => None,
+        let why = match reason {
+            BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } => {
+                let who = super::load::holder(r, ctx, work_id)?.map(|n| format!(", held by {n}")).unwrap_or_default();
+                format!("waits on {}{who}", named(r, work_id)?)
+            }
+            other => other.text(),
         };
-        let who = on.map(|n| format!(", held by {n}")).unwrap_or_default();
-        blocked.push(format!("{} {}{who}", w.id, reason.text()));
+        blocked.push(format!("{} {why}", named(r, &w.id)?));
     }
     let text = if blocked.is_empty() {
         "Nothing on now is blocked.".to_string()
@@ -151,7 +162,7 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
                 .unwrap_or_else(|| "prod".into());
             let now = match (&s.oldest, s.oldest_h) {
                 (Some(id), Some(h)) if s.waiting > 0 => {
-                    format!("; {} there now, the oldest {id} for {}", s.waiting, hours(h))
+                    format!("; {} there now, the oldest {} for {}", s.waiting, named(r, id)?, hours(h))
                 }
                 _ => String::new(),
             };

@@ -127,8 +127,13 @@ pub fn derive(
         // CER-503: red wins. A verified item whose CI is red on its head, or whose matrix holds it back, never reads
         // "nothing to do" above a matrix saying not ready (CER-469: CI red on eaf239f under "nothing: verified").
         if let Some(c) = matrix.cells.iter().find(|c| c.key == CellKey::Ci && c.mark == Mark::No) {
-            let what = format!("CI is red on the head: {}; fix it before the prod tag", clip(&c.text, 80));
-            return Ok(agent(NextStep::new(what, Owes::Agent)));
+            let prs = r.prs(&PrQuery { work_id: Some(id.clone()), ..Default::default() })?;
+            let step = if prs.iter().any(|p| p.state != PrState::Closed && p.ci == CiState::Failure) {
+                agent(NextStep::new(format!("CI is red on the head: {}; fix it before the prod tag", clip(&c.text, 80)), Owes::Agent))
+            } else {
+                NextStep::new(format!("CI is not green yet: {}", clip(&c.text, 80)), Owes::Waits)
+            };
+            return Ok(step);
         }
         if !matrix.ready
             && let Some(c) = matrix.cells.iter().find(|c| c.mark == Mark::No)

@@ -101,34 +101,6 @@ fn blockers(r: &dyn Reader, live: &LivePlan) -> Result<Vec<Blocker>> {
     Ok(out)
 }
 
-/// The status by rule, always about the date. Red: the likely date misses the deadline, said with both dates.
-/// Amber: the latest date misses it, the plan slipped more than a day, an item has no news, or something outside
-/// the plan blocks an item, each named. Green only when none of these holds, so Green with an open blocker can't
-/// happen, and Red always says why in plain words. Problems in the plan's own records are not a delivery status:
-/// the report flags them apart (CER-503).
-fn status(live: &LivePlan, deadline: Option<&str>, days_left: Option<f64>, stale: usize, blocked: usize, now: Ts) -> (&'static str, String) {
-    let f = &live.report.forecast;
-    if let (Some(d), Some(end)) = (days_left, deadline)
-        && f.p50 > d
-    {
-        return ("Red", format!("likely done {}, after the deadline {end}", working_date(now, f.p50)));
-    }
-    let mut why = Vec::new();
-    if days_left.is_some_and(|d| f.p85 > d) {
-        why.push("at the latest after the deadline".to_string());
-    }
-    if let Some(s) = live.slip.filter(|s| slipping(*s)) {
-        why.push(format!("{s:.0} working days later than approved"));
-    }
-    if blocked > 0 {
-        why.push(format!("{blocked} item(s) blocked by something outside the plan"));
-    }
-    if stale > 0 {
-        why.push(format!("{stale} item(s) without news"));
-    }
-    if why.is_empty() { ("Green", "on plan".into()) } else { ("Amber", why.join("; ")) }
-}
-
 /// Plan keys in a finding's text become the items' titles.
 fn titled(text: &str, live: &LivePlan) -> String {
     let mut out = text.to_string();
@@ -210,12 +182,15 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     let truth = super::truth::Truth::read(r)?;
     let children: Vec<&str> = live.items.iter().filter_map(|i| i.child.as_deref()).collect();
     let stale: Vec<&str> = children.iter().copied().filter(|c| truth.stale.contains_key(*c)).collect();
-    let days_left = live.deadline.as_deref().and_then(|d| {
-        let end: Ts = format!("{d}T00:00:00Z").parse().ok()?;
-        Some((end.secs_since(ctx.now) as f64 / 86_400.0 * 5.0 / 7.0).max(0.0).round())
-    });
     let blocked = blockers(r, &live)?;
-    let (rag, why) = status(&live, live.deadline.as_deref(), days_left, stale.len(), blocked.len(), ctx.now);
+    // One rule (CER-503): the report's colour and why come from the epic's progress row, which the Roadmap, Home,
+    // `today` and the Jira card show too, so Red never sits beside "on track".
+    let progress = super::epic_rows::row(r, ctx, work_id)?;
+    let (rag, why) = match &progress {
+        Some(row) if !row.reasons.is_empty() => (row.rag(), row.reasons.join("; ")),
+        Some(row) => (row.rag(), row.status_words()),
+        None => ("Green", "on track".into()),
+    };
     let snap = snapshot(&live, ctx.now);
     let t = |s: &str| for_export(s);
     let mut md = Vec::new();
@@ -223,12 +198,12 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     md.push(format!("**Status: {rag}.** {why}. Report of {}.", working_date(ctx.now, 0.0)));
     match (&snap.likely, &snap.latest) {
         (Some(l), Some(x)) => md.push(format!(
-            "Likely done **{l}**, at the latest **{x}**.{}",
+            "Ready to ship likely **{l}**, at the latest **{x}**.{}",
             live.deadline.as_deref().map(|d| format!(" The deadline is {d}.")).unwrap_or_default()
         )),
         _ => md.push("Every planned item is done.".into()),
     }
-    if let Some(row) = super::epic_rows::row(r, ctx, work_id)? {
+    if let Some(row) = &progress {
         md.push(format!("Progress: {} · {}.", row.parts.words(), row.status_words()));
     }
     if live.report.blocking > 0 {
@@ -239,10 +214,11 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
         ));
     }
     let row = |i: &proposal::LiveItem| {
-        let stage = i.stage.map(|s| s.words()).unwrap_or_else(|| "not started".into());
+        let since = i.child.as_deref().and_then(|c| r.work(c).ok().flatten()).and_then(|w| w.stage_since);
+        let stage = super::standing::plain_words(i.stage.unwrap_or(Stage::Planned), since);
         let p50 = live.report.forecast.items.iter().find(|x| x.key == i.key).map(|x| x.p50);
         let when = match (i.stage, p50) {
-            (Some(s), _) if s.is_shipped() => "done".to_string(),
+            (Some(s), _) if s.is_shipped() => "-".to_string(),
             (_, Some(d)) => working_date(ctx.now, d),
             _ => "-".into(),
         };
@@ -259,7 +235,7 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     };
     for (title, items) in groups {
         md.push(format!("## {}", t(&title)));
-        md.push("| Item | Owner | Where it is | Likely done |\n|---|---|---|---|".into());
+        md.push("| Item | Owner | Where it is | Ready to ship by |\n|---|---|---|---|".into());
         let last = md.len() - 1;
         md[last].push_str(&items.iter().map(|i| format!("\n{}", row(i))).collect::<String>());
     }

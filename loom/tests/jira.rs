@@ -470,13 +470,13 @@ fn a_card_says_when_its_item_is_likely_done_and_its_status_labels_follow_it() {
     assert!(has(&epic, "On it: Owner with sessions acme-a0"), "{epic:?}");
     assert!(has(&epic, "Progress: 0% · 0 of 3 parts live"), "{epic:?}");
     assert!(!epic.iter().any(|l| l.starts_with("Hill") || l.starts_with("Scope")), "no hill on a card: {epic:?}");
-    let likely = epic.iter().find(|l| l.starts_with("Likely done ")).expect("the plan's dates");
+    let likely = epic.iter().find(|l| l.starts_with("Ready to ship likely ")).expect("the plan's dates");
     assert!(likely.contains(", at the latest ") && likely.ends_with(", as approved"), "{likely}");
     assert!(!epic.iter().any(|l| l.contains("P50") || l.contains("P85")), "{epic:?}");
 
     let card = issue_of(&j, &core);
     let lines = block_of(&card);
-    assert!(has(&lines, "Phase: First reminder end to end") && has(&lines, "Likely done "), "{lines:?}");
+    assert!(has(&lines, "Phase: First reminder end to end") && has(&lines, "Ready to ship likely "), "{lines:?}");
     assert!(labels_of(&card).contains(&"phase-first-reminder-end-to-end".to_string()), "{card}");
     assert!(!labels_of(&card).contains(&"at-risk".to_string()));
     let mine = block_of(&issue_of(&j, &lone));

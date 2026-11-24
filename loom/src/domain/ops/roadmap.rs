@@ -232,15 +232,25 @@ fn epics(r: &dyn Reader, ctx: &Ctx, q: &RoadmapQuery) -> Result<(Vec<Epic>, BTre
     let parents: BTreeSet<&str> =
         all.iter().filter(|w| w.state != WorkState::Cancelled).filter_map(|w| w.parent_id.as_deref()).collect();
     let proposals = super::proposal::open(r, ctx)?;
-    let ids: Vec<String> = all
+    let mut ids: Vec<String> = Vec::new();
+    for w in all
         .iter()
         .filter(|w| w.parent_id.is_none() && w.state != WorkState::Cancelled)
-        .filter(|w| !w.stage.is_shipped() || w.stage_since.is_some_and(|t| t >= since))
         .filter(|w| parents.contains(w.id.as_str()) || proposals.contains_key(&w.id))
         .filter(|w| q.epic.as_deref().is_none_or(|e| e == w.id))
         .filter(|w| q.horizons.is_empty() || q.horizons.contains(&w.horizon))
-        .map(|w| w.id.clone())
-        .collect();
+    {
+        // Finished is every part shipped (CER-503), not a rolled-up shipped stage: an epic whose own work shipped
+        // with follow-ups still planned stays on the roadmap.
+        let finished = if w.stage.is_shipped() {
+            super::standing::parts(r, ctx.cfg, ctx.now, w)?.is_none_or(|p| p.live + p.tested == p.total)
+        } else {
+            false
+        };
+        if !finished || w.stage_since.is_some_and(|t| t >= since) {
+            ids.push(w.id.clone());
+        }
+    }
     let mut cards = if ids.is_empty() { vec![] } else { work::list(r, &WorkQuery { ids, ..Default::default() })? };
     plan::order(&mut cards);
     let touched = r.work_touched()?;

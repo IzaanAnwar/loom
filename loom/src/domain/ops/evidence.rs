@@ -96,7 +96,9 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         if !problems.is_empty() {
             return Err(template_refusal("Deploy audit", "templates/deploy-audit.md", AUDIT_TEMPLATE, problems));
         }
-        revision = revision.or_else(|| field(&input.body_md, "Revision"));
+        // Only a commit SHA names a revision (CER-503 review: "abc123→v0.3.40" was stored as one); else the
+        // template's own Revision line, which the template check already holds to a SHA.
+        revision = revision.filter(|r| is_sha(r)).or_else(|| field(&input.body_md, "Revision"));
     }
     if input.kind == EvidenceKind::PreMergeE2e {
         let problems = e2e_problems(&input.body_md);

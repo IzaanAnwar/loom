@@ -249,7 +249,7 @@
         "children": 2,
         "moved_at": "2026-11-03T10:00:00.000Z",
         "parts": {
-          "headline": "Not live yet: 0% · 0 of 0 parts live",
+          "headline": "Not started",
           "live": 0,
           "pct": 0,
           "started": 0,
@@ -313,7 +313,7 @@
         "children": 0,
         "moved_at": "2026-11-03T10:00:00.000Z",
         "parts": {
-          "headline": "Not live yet: 0% · 0 of 0 parts live",
+          "headline": "Not started",
           "live": 0,
           "pct": 0,
           "started": 0,

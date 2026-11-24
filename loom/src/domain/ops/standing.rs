@@ -10,8 +10,8 @@ use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::{PrQuery, Reader, RunQuery, WorkQuery};
 
-/// An epic's progress (CER-503), the one measure the board, `today`, the report, `work show`, the hill and the Jira
-/// card print: its parts (every child not cancelled, and its own work once it has a PR of its own), how many are
+/// An epic's progress (CER-503), the one measure the board, `today`, the report, `work show`, the progress rows and
+/// the Jira card print: its parts (every child not cancelled, and its own work once it has a PR of its own), how many are
 /// live in prod, how many are tested and wait to go live, and how many are being built. Live, not "done": a part
 /// only QA verified isn't in customers' hands yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,11 +99,16 @@ impl Parts {
         if self.total > 0 && self.tested == self.total {
             return "Tested, waiting to go live".into();
         }
-        format!("Not live yet: {}", self.words())
+        match (self.tested, self.started) {
+            (0, 0) => "Not started".into(),
+            (0, n) => format!("Being built: {n} of {} parts under way, none live yet", self.total),
+            (t, n) => format!("Being built: {t} of {} parts tested, {n} more under way, none live yet", self.total),
+        }
     }
 
     /// Where the work stands for a shared board: all live is in prod, partly live is still in progress, all tested
-    /// (none live) waits to ship, none started is planned; otherwise the item's own stage.
+    /// (none live) waits to ship; otherwise the item's own stage (an epic built on its own before any PR is in
+    /// progress, never back to planned), and a shipped stage with parts left is in progress.
     pub fn board_stage(&self, stage: Stage) -> Stage {
         if self.total == 0 || stage == Stage::Cancelled {
             return stage;
@@ -114,8 +119,6 @@ impl Parts {
             Stage::Building
         } else if self.tested == self.total {
             Stage::QaVerified
-        } else if self.tested + self.started == 0 {
-            Stage::Planned
         } else if stage.is_shipped() {
             Stage::Building
         } else {
@@ -156,6 +159,21 @@ impl Standing {
             s.push_str(&format!(" · {}", p.words()));
         }
         s
+    }
+}
+
+/// A stage in words a manager reads, the same on the Jira card and in the report: "Not started", "Being built",
+/// "Tested, waiting to go live", "Live since Tue 24 Nov", "Dropped".
+pub fn plain_words(stage: Stage, since: Option<Ts>) -> String {
+    match stage {
+        Stage::Planned => "Not started".into(),
+        Stage::QaVerified => "Tested, waiting to go live".into(),
+        Stage::InProd => match since {
+            Some(t) => format!("Live since {}", super::report::working_date(t, 0.0)),
+            None => "Live".into(),
+        },
+        Stage::Cancelled => "Dropped".into(),
+        _ => "Being built".into(),
     }
 }
 
@@ -264,14 +282,16 @@ mod tests {
         assert_eq!(Parts::count([InProd, InProd, Planned]).pct(), 66, "rounded down, never ahead of the facts");
         assert_eq!(p.headline(), "Partly live: 1 of 4 parts, 1 more tested and waiting to go live");
         assert_eq!(p.board_stage(Building), Building, "partly live is in progress");
+        assert_eq!(Parts::count([Planned, Planned]).board_stage(Building), Building, "an epic built before its PR");
         let all = Parts::count([InProd, InProd]);
         assert_eq!((all.headline().as_str(), all.board_stage(QaVerified)), ("Live: all 2 parts", InProd));
         let tested = Parts::count([QaVerified, QaVerified]);
         assert_eq!((tested.headline().as_str(), tested.board_stage(QaVerified)), ("Tested, waiting to go live", QaVerified));
         let follow_up = Parts::count([QaVerified, Planned]);
         assert_eq!(follow_up.board_stage(QaVerified), Building, "a planned part isn't ready to ship");
-        assert_eq!(Parts::count([Planned, Planned]).board_stage(Building), Planned);
-        assert_eq!(Parts::count([Planned]).headline(), "Not live yet: 0% · 0 of 1 part live");
+        assert_eq!(Parts::count([Planned, Planned]).board_stage(Planned), Planned);
+        assert_eq!(Parts::count([Planned]).headline(), "Not started");
+        assert_eq!(Parts::count([OnQa, Planned]).headline(), "Being built: 1 of 2 parts under way, none live yet");
         assert_eq!(Parts::default().pct(), 0);
     }
 }

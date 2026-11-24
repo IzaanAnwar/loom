@@ -462,7 +462,6 @@ roots = []
 "clean.worktrees" = "~/Work/acme/.worktrees"
 "rules.loom_repo" = "engineering"
 "clean.build_idle" = "3d"
-"hill.stuck_after" = "3d"
 "rules.reinject_every" = "150"
 "rules.reinject_chars" = "1500"
 

@@ -13,7 +13,6 @@ use super::{adf, as_label};
 use crate::domain::mask::for_export;
 use crate::domain::model::*;
 use crate::domain::ops::Ctx;
-use crate::domain::ops::report;
 use crate::domain::ops::standing::Parts;
 use crate::error::Result;
 use crate::store::{DecisionQuery, PrQuery, Reader, RunQuery, WorkQuery};
@@ -114,7 +113,6 @@ fn card(
     labels.push(w.id.clone());
     labels.extend(repos.iter().filter_map(|r| as_label(r)));
     labels.extend(w.areas.iter().filter_map(|a| as_label(&for_export(a))));
-    labels.extend(releases.iter().cloned());
     labels.extend(progress.labels);
     let mut seen = BTreeSet::new();
     labels.retain(|l| seen.insert(l.to_ascii_lowercase()));
@@ -165,33 +163,35 @@ fn card(
 
     let parts = crate::domain::ops::standing::parts(r, cfg, now, w)?;
     let live = parts.map_or(w.stage == Stage::InProd, |p| p.total > 0 && p.live == p.total);
+    let started = parts.is_some_and(|p| p.live + p.tested + p.started > 0)
+        || !matches!(w.stage, Stage::Planned | Stage::Cancelled);
     let mut lines = vec![where_it_is(w, parts.as_ref())];
+    if let Some(p) = &parts {
+        lines.push(format!("Progress: {}", p.words()));
+    }
+    let no_plan = progress.eta.is_none() && !live && w.stage != Stage::Cancelled;
     match (&progress.eta, live) {
         (Some(eta), false) => lines.push(eta.clone()),
-        (None, false) if w.stage != Stage::Cancelled => lines.push(format!(
-            "No date yet: no plan. Plan it to get one: `loom work decompose {} --propose`",
-            w.id
-        )),
+        _ if no_plan => lines.push("No date yet: no plan".into()),
         _ => {}
     }
     if !progress.risks.is_empty() {
         lines.push(format!("At risk: {}", progress.risks.join("; ")));
-    } else if !live && w.stage != Stage::Cancelled {
+    } else if waiting {
+        lines.push(format!("Waits on {}: a decision or sign-off is open", name_of(&cfg.me.id)));
+    } else if started && !live && w.stage != Stage::Cancelled {
         lines.push("On track: nothing blocks it and work on it is recent".into());
     }
     lines.push(on_it(accountable.as_deref(), &sessions, &teammates));
-    if waiting {
-        lines.push(format!("Waiting on {}: a decision or sign-off is open", name_of(&cfg.me.id)));
-    }
     lines.extend(progress.phase);
-    if let Some(p) = &parts {
-        lines.push(format!("Progress: {}", p.words()));
-    }
 
     // Detail a manager doesn't need, last.
     lines.push(String::new());
     lines.push("For engineers:".into());
     lines.push(format!("Stage: {} · board {}", w.stage.words(), jira.board(cfg)));
+    if no_plan && parts.is_some() {
+        lines.push(format!("Plan it: `loom work decompose {} --propose`", w.id));
+    }
     if !repos.is_empty() {
         lines.push(format!("Repos: {}", repos.iter().cloned().collect::<Vec<_>>().join(", ")));
     }
@@ -210,7 +210,7 @@ fn card(
     }
     let lines: Vec<String> = lines.iter().map(|l| for_export(l)).collect();
 
-    let summary: String = for_export(&w.title).chars().take(SUMMARY_MAX).collect();
+    let summary = crate::domain::ops::epic_rows::short_title(&for_export(&w.title), SUMMARY_MAX);
     Ok(Card {
         work_id: w.id.clone(),
         stage: w.stage,
@@ -239,22 +239,18 @@ fn on_it(accountable: Option<&str>, sessions: &BTreeSet<String>, teammates: &BTr
     s
 }
 
-/// Where the work is, in a manager's words (CER-503): "Live since Tue 24 Nov", "Partly live: 3 of 5 parts",
-/// "Tested, waiting to go live", never a stage name or a release id.
+/// Where the work is, in a manager's words (CER-503): "Live since Tue 24 Nov", "Partly live", "Tested, waiting to
+/// go live", "Being built", "Not started"; the counts follow on the Progress line, never twice.
 fn where_it_is(w: &Work, parts: Option<&Parts>) -> String {
-    let since = w.stage_since.filter(|_| w.stage == Stage::InProd).map(|t| report::working_date(t, 0.0));
+    let since = w.stage_since.filter(|_| w.stage == Stage::InProd);
     match parts {
-        Some(p) if p.total > 0 && p.live == p.total => match since {
-            Some(d) => format!("Live since {d} (all {} parts)", p.total),
-            None => p.headline(),
-        },
-        Some(p) => p.headline(),
-        None => match w.stage {
-            Stage::Planned => "Not started".into(),
-            Stage::QaVerified => "Tested, waiting to go live".into(),
-            Stage::InProd => since.map_or_else(|| "Live".to_string(), |d| format!("Live since {d}")),
-            Stage::Cancelled => "Dropped".into(),
-            _ => "Being built".into(),
-        },
+        Some(p) if p.total > 0 && p.live == p.total => crate::domain::ops::standing::plain_words(Stage::InProd, since),
+        Some(p) if p.live > 0 => "Partly live".into(),
+        Some(p) if p.total > 0 && p.tested == p.total => "Tested, waiting to go live".into(),
+        Some(p) if p.tested + p.started > 0 || !matches!(w.stage, Stage::Planned | Stage::Cancelled) => {
+            "Being built".into()
+        }
+        Some(_) => "Not started".into(),
+        None => crate::domain::ops::standing::plain_words(w.stage, since),
     }
 }
