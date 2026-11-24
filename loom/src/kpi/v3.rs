@@ -4,7 +4,6 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Ts;
@@ -41,13 +40,11 @@ fn prompt_query(likes: &[&str]) -> String {
 }
 
 pub fn measure(db: &Path, owner: &str, now: Ts, days: u32) -> Result<V3> {
-    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .map_err(|e| Error::internal(e.to_string()))?;
     let since = now.minus(std::time::Duration::from_secs(u64::from(days) * 86_400));
     let per_day = |n: f64| n / f64::from(days.max(1));
+    let args = [since.to_string(), owner.to_string()];
     let one = |sql: &str| -> Result<Option<f64>> {
-        conn.query_row(sql, params![since.to_string(), owner], |r| r.get::<_, Option<f64>>(0))
-            .map_err(|e| Error::internal(format!("{e}: {sql}")))
+        crate::store::readonly::scalar(db, sql, &args).map_err(|e| Error::internal(format!("{}: {sql}", e.message)))
     };
     let mut targets = Vec::new();
     let mut add = |id: &str, target: &str, goal: &str, unit: &str, sql: String, value: Option<f64>| {
@@ -137,15 +134,12 @@ pub fn measure(db: &Path, owner: &str, now: Ts, days: u32) -> Result<V3> {
     });
 
     let mut views: Vec<(String, u64)> = Vec::new();
-    let mut stmt = conn
-        .prepare("SELECT key, value FROM meta WHERE key LIKE 'pageview.%' AND substr(key, 10, 10) >= substr(?1, 1, 10)")
-        .map_err(|e| Error::internal(e.to_string()))?;
-    let rows = stmt
-        .query_map(params![since.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .map_err(|e| Error::internal(e.to_string()))?;
-    for row in rows.flatten() {
-        let page = row.0.splitn(3, '.').nth(2).unwrap_or_default().to_string();
-        let n: u64 = row.1.parse().unwrap_or(0);
+    let sql = "SELECT key, value FROM meta WHERE key LIKE 'pageview.%' AND substr(key, 10, 10) >= substr(?1, 1, 10)";
+    let (rows, _) = crate::store::readonly::query(db, sql, &[since.to_string()], usize::MAX)?;
+    for row in rows {
+        let key = row.get("key").and_then(|v| v.as_str()).unwrap_or_default();
+        let page = key.splitn(3, '.').nth(2).unwrap_or_default().to_string();
+        let n: u64 = row.get("value").and_then(|v| v.as_str()).and_then(|v| v.parse().ok()).unwrap_or(0);
         match views.iter_mut().find(|(p, _)| *p == page) {
             Some(v) => v.1 += n,
             None => views.push((page, n)),
