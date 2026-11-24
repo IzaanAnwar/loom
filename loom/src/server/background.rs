@@ -102,3 +102,43 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// CER-480: Jira on `[jira] interval`, while `[jira] project` is set. `acli` runs off the database thread; writes go
+/// out as the user running `loom serve`, through their own acli login.
+pub async fn sync_jira(db: DbHandle, interval: Duration) {
+    tokio::time::sleep(FIRST_AFTER).await;
+    loop {
+        if let Err(e) = jira_once(&db).await {
+            eprintln!("loom serve: Jira sync: {e}");
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
+async fn jira_once(db: &DbHandle) -> Result<(), String> {
+    use crate::jira::{ACTOR as JIRA, sync};
+    let planned = db.read(|r, ctx| Ok((sync::plan(r, ctx.cfg, ctx.now), ctx.now))).await.map_err(|e| e.message)?;
+    let (plan, at) = match planned {
+        (Ok(p), at) => (p, at),
+        (Err(e), _) => {
+            let msg = e.message.clone();
+            let _ = db.write_as(JIRA, Source::Sync, move |tx, ctx| sync::record_failure(tx, ctx, &msg)).await;
+            return Err(e.message);
+        }
+    };
+    let (plan, fetched, done) = tokio::task::spawn_blocking(move || {
+        let fetched = sync::fetch(&plan, at);
+        let done = match &fetched.ours {
+            Ok(ours) => sync::perform(&sync::decide(&plan, ours).0, plan.deadline),
+            Err(_) => Vec::new(),
+        };
+        (plan, fetched, done)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let report = db
+        .write_as(JIRA, Source::Sync, move |tx, ctx| sync::apply(tx, ctx, &plan, &fetched, &done, true))
+        .await
+        .map_err(|e| e.message)?;
+    report.error.map_or(Ok(()), Err)
+}

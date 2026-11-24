@@ -75,6 +75,8 @@ pub struct Config {
     #[serde(default)]
     pub gate: crate::gh::gate::GateConfig,
     #[serde(default)]
+    pub jira: crate::jira::JiraConfig,
+    #[serde(default)]
     pub kpi: crate::kpi::KpiConfig,
     #[serde(default)]
     pub team: TeamConfig,
@@ -518,6 +520,7 @@ impl Config {
         cfg.retry_window()?;
         cfg.sync_interval()?;
         cfg.sync_full_every()?;
+        cfg.jira.interval()?;
         cfg.council.validate()?;
         cfg.coord.port_range()?;
         cfg.coord.process_idle()?;

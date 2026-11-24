@@ -29,7 +29,7 @@ pub fn status(r: &dyn Reader, ctx: &Ctx) -> Result<Status> {
         review_owner: load("review.owner").map_or(0, |l| l.load),
         model_weekly_pct: weekly.and(r.latest_usage("seven_day")?.map(|s| s.pct)),
         full_access: super::grant::active(r, ctx.now)?,
-        sync_stalled: crate::gh::pipeline::stale_warning(r, ctx.cfg, ctx.now)?,
+        sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
         line: String::new(),
     };
     Ok(Status { line: line(&s), ..s })
@@ -59,4 +59,13 @@ fn line(s: &Status) -> String {
         parts.push("GitHub sync stalled".into());
     }
     parts.join(" · ")
+}
+
+/// Every synced source's stall warning (GitHub, then Jira), one per line, or none while all are fresh.
+pub fn sync_stalled(r: &dyn Reader, cfg: &crate::config::Config, now: crate::clock::Ts) -> Result<Option<String>> {
+    let all: Vec<String> = [crate::gh::pipeline::stale_warning(r, cfg, now)?, crate::jira::stale_warning(r, cfg, now)?]
+        .into_iter()
+        .flatten()
+        .collect();
+    Ok((!all.is_empty()).then(|| all.join("\n")))
 }

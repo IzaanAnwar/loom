@@ -51,11 +51,17 @@ pub struct SyncHealth {
 
 impl SyncHealth {
     pub fn read(r: &dyn Reader) -> Result<SyncHealth> {
-        Ok(r.meta(HEALTH_KEY)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+        SyncHealth::read_at(r, HEALTH_KEY)
     }
 
+    pub fn read_at(r: &dyn Reader, key: &str) -> Result<SyncHealth> {
+        Ok(r.meta(key)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+    }
+
+    /// A success clears `error`, so an error still set is the latest outcome when it isn't older than the last
+    /// success (equal under a fixed clock).
     pub fn failing(&self) -> bool {
-        self.error_at.is_some_and(|e| self.ok_at.is_none_or(|ok| e > ok))
+        self.error.is_some() && self.error_at.is_some_and(|e| self.ok_at.is_none_or(|ok| e >= ok))
     }
 
     /// Whether a hook should start a sync: none ran or started within `interval`, or a hook's request is older than
@@ -72,6 +78,26 @@ impl SyncHealth {
     /// A warning with its cause and fix once the last success is `stale_after` old: a failing call says why, a
     /// started sync that never finished says so, and so does a sync nothing started. None before the first success.
     pub fn stalled(&self, now: Ts, stale_after: Duration) -> Option<String> {
+        self.stalled_for(&GITHUB, now, stale_after)
+    }
+
+    /// `stalled` for any synced source. A source with `loud_at_once` warns from its first failing attempt, before
+    /// any success too: a missing CLI or a signed-out one is not a passing blip.
+    pub fn stalled_for(&self, feed: &Feed, now: Ts, stale_after: Duration) -> Option<String> {
+        let retry = feed.retry;
+        if feed.loud_at_once
+            && self.failing()
+            && let Some(e) = &self.error
+        {
+            let since = self.ok_at.map_or("never".to_string(), |t| format!("{} ago", minutes(now.secs_since(t))));
+            return Some(format!(
+                "{} sync failing: the last success was {since}, so {} may be stale. Cause: {}. Fix: {}.",
+                feed.name,
+                feed.stale_data,
+                clip(e, 160),
+                if e.contains("sign-in") { feed.sign_in.to_string() } else { format!("{retry} to retry now") }
+            ));
+        }
         let age = now.secs_since(self.ok_at?);
         if age < stale_after.as_secs() as i64 {
             return None;
@@ -81,37 +107,77 @@ impl SyncHealth {
         let unfinished = self.started_at.filter(|s| self.attempt_at.is_none_or(|a| a < *s)).map(|s| now.secs_since(s));
         let (cause, fix) = match (&self.error, unfinished) {
             (Some(e), _) if self.failing() && e.contains("sign-in") => {
-                ("gh is not signed in to GitHub".to_string(), "`gh auth status`, then `gh auth login`".to_string())
+                (format!("{} is not signed in to {}", feed.tool, feed.name), feed.sign_in.to_string())
             }
             (Some(e), _) if self.failing() && e.contains("no answer within") => (
-                "a gh call hung and was stopped at its deadline".to_string(),
-                "check the network, then `loom sync gh`".to_string(),
+                format!("a {} call hung and was stopped at its deadline", feed.tool),
+                format!("check the network, then {retry}"),
             ),
-            (Some(e), _) if self.failing() => (clip(e, 160), "`loom sync gh` to retry now".to_string()),
+            (Some(e), _) if self.failing() => (clip(e, 160), format!("{retry} to retry now")),
             (_, Some(s)) if s >= stale_after.as_secs() as i64 => (
                 format!("the sync a hook started {} ago never finished (stuck, or stopped)", minutes(s)),
-                "`loom sync gh` to see the error".to_string(),
+                format!("{retry} to see the error"),
             ),
-            (_, Some(s)) => (
-                format!("a sync started {} ago is still running", minutes(s)),
-                "wait a minute, or `loom sync gh`".to_string(),
-            ),
+            (_, Some(s)) => {
+                (format!("a sync started {} ago is still running", minutes(s)), format!("wait a minute, or {retry}"))
+            }
             _ if tried.is_none_or(|t| t >= stale_after.as_secs() as i64) => (
-                format!(
-                    "no sync has started for {}: a session's next tool call starts one, and so does loom serve",
-                    tried.map_or("ever".to_string(), minutes)
-                ),
-                "`loom sync gh` syncs once now".to_string(),
+                format!("no sync has started for {}: {}", tried.map_or("ever".to_string(), minutes), feed.who_starts),
+                format!("{retry} syncs once now"),
             ),
-            _ => ("the last syncs read no PRs".to_string(), "`loom sync gh` to see the error".to_string()),
+            _ => (feed.empty.to_string(), format!("{retry} to see the error")),
         };
         Some(format!(
-            "GitHub sync stalled: the last success was {} ago, so PR heads, CI and reviews may be stale. Cause: {cause}. \
-             Fix: {fix}.",
-            minutes(age)
+            "{} sync stalled: the last success was {} ago, so {} may be stale. Cause: {cause}. Fix: {fix}.",
+            feed.name,
+            minutes(age),
+            feed.stale_data
         ))
     }
+
+    /// Records this attempt's outcome under `key`: a first failure emits `sync.failed` and a success after failures
+    /// `sync.recovered`, once each, as `ctx`'s service actor.
+    pub fn settle(mut self, tx: &mut dyn Tx, ctx: &Ctx, key: &str, was_failing: bool, ok: bool) -> Result<SyncHealth> {
+        if ok {
+            if was_failing {
+                ops::emit(tx, ctx, ctx.event(ty::SYNC_RECOVERED).subject(key).data(json!({"error": self.error})))?;
+            }
+            self.error = None;
+        } else if !was_failing {
+            let ev = ctx.event(ty::SYNC_FAILED).subject(key).outcome("fail").data(json!({"error": self.error}));
+            ops::emit(tx, ctx, ev)?;
+        }
+        tx.set_meta(key, &serde_json::to_string(&self)?)?;
+        Ok(self)
+    }
 }
+
+/// How a synced source names itself in a stall warning.
+pub struct Feed {
+    pub name: &'static str,
+    pub tool: &'static str,
+    /// The command that syncs it once, in backticks.
+    pub retry: &'static str,
+    pub sign_in: &'static str,
+    /// What goes stale with it.
+    pub stale_data: &'static str,
+    /// What starts its syncs, for "no sync has started".
+    pub who_starts: &'static str,
+    /// Why syncs that ran read nothing.
+    pub empty: &'static str,
+    pub loud_at_once: bool,
+}
+
+pub const GITHUB: Feed = Feed {
+    name: "GitHub",
+    tool: "gh",
+    retry: "`loom sync gh`",
+    sign_in: "`gh auth status`, then `gh auth login`",
+    stale_data: "PR heads, CI and reviews",
+    who_starts: "a session's next tool call starts one, and so does loom serve",
+    empty: "the last syncs read no PRs",
+    loud_at_once: false,
+};
 
 /// `SyncHealth::stalled` against the `sync.stale_after` setting in force.
 pub fn stale_warning(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Option<String>> {
@@ -610,16 +676,9 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
         if plan.full {
             health.full_at = Some(caller.now);
         }
-        if was_failing {
-            ops::emit(tx, &ctx, ctx.event(ty::SYNC_RECOVERED).data(json!({"error": health.error})))?;
-        }
-        health.error = None;
-    } else if !was_failing {
-        let ev = ctx.event(ty::SYNC_FAILED).outcome("fail").data(json!({"error": health.error}));
-        ops::emit(tx, &ctx, ev)?;
     }
-    tx.set_meta(HEALTH_KEY, &serde_json::to_string(&health)?)?;
-    out.health = health;
+    let ok = out.prs.is_some();
+    out.health = health.settle(tx, &ctx, HEALTH_KEY, was_failing, ok)?;
     Ok(out)
 }
 
@@ -640,12 +699,8 @@ pub fn record_failure(tx: &mut dyn Tx, caller: &Ctx, error: &str) -> Result<Sync
     health.attempt_at = Some(caller.now);
     health.error = Some(error.to_string());
     health.error_at = Some(caller.now);
-    if !was_failing {
-        let ctx = sync_ctx(tx, caller)?;
-        ops::emit(tx, &ctx, ctx.event(ty::SYNC_FAILED).outcome("fail").data(json!({"error": error})))?;
-    }
-    tx.set_meta(HEALTH_KEY, &serde_json::to_string(&health)?)?;
-    Ok(health)
+    let ctx = sync_ctx(tx, caller)?;
+    health.settle(tx, &ctx, HEALTH_KEY, was_failing, false)
 }
 
 fn sync_ctx<'a>(tx: &dyn Tx, caller: &Ctx<'a>) -> Result<Ctx<'a>> {
@@ -837,9 +892,14 @@ mod tests {
         let mut h = SyncHealth { ok_at: t("2026-11-04T10:00:00Z"), ..Default::default() };
         assert!(!h.failing());
         h.error_at = t("2026-11-04T10:02:00Z");
+        h.error = Some("HTTP 502".into());
         assert!(h.failing());
         h.ok_at = t("2026-11-04T10:04:00Z");
         assert!(!h.failing());
-        assert!(SyncHealth { error_at: t("2026-11-04T10:00:00Z"), ..Default::default() }.failing());
+        let err = Some("HTTP 502".to_string());
+        assert!(SyncHealth { error_at: t("2026-11-04T10:00:00Z"), error: err.clone(), ..Default::default() }.failing());
+        let same = t("2026-11-04T10:00:00Z");
+        assert!(SyncHealth { ok_at: same, error_at: same, error: err, ..Default::default() }.failing(), "fixed clock");
+        assert!(!SyncHealth { ok_at: same, error_at: same, ..Default::default() }.failing(), "a success clears it");
     }
 }

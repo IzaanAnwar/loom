@@ -330,6 +330,30 @@ rdap = "acme-rdap"
 [gh.clone_dirs]
 acme-deploy = "acme-deploy-clone"
 
+
+# Jira (CER-480): off while project is empty; the Jira tests fill it in.
+[jira]
+site = ""
+project = ""
+board = ""
+type = "Task"
+labels = ["loom"]
+interval = "5m"
+max_writes = 20
+skip_repos = []
+skip_areas = []
+
+[jira.status]
+planned = "To Do"
+building = "In Progress"
+in_pr = "In Progress"
+merged = "In Progress"
+on_qa = "In Progress"
+qa_verified = "In Progress"
+in_prod = "Done"
+
+[jira.accounts]
+
 [kpi]
 # Check names (case-insensitive substrings) counted as E2E failures.
 e2e_checks = ["e2e"]

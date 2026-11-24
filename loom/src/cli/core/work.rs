@@ -107,6 +107,12 @@ pub enum WorkCmd {
         #[arg(long)]
         rank: Option<f64>,
     },
+    /// CER-480: what goes to Jira. Items with children go on their own; `mark` sends a single item, `link` makes
+    /// an item an issue someone already made (owner only).
+    Jira {
+        #[command(subcommand)]
+        cmd: JiraCmd,
+    },
     /// The item's handoff note: where it stands, the next step, gotchas, branch and worktree, how to resume.
     /// Prints it without --set or --append.
     Handoff {
@@ -275,6 +281,49 @@ pub struct CommentEditArgs {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Subcommand)]
+pub enum JiraCmd {
+    /// Send this item to Jira although it has no children (never a bug), under an epic with --parent.
+    Mark {
+        id: String,
+        #[arg(long)]
+        parent: Option<String>,
+    },
+    /// No card for this item, a parent included; a card already made keeps its link.
+    Unmark { id: String },
+    /// This item is the existing issue KEY: loom writes its status, labels and loom block, not its summary or
+    /// assignee. Owner only.
+    Link { id: String, key: String },
+    /// loom stops writing to the item's issue; the issue stays in Jira. Owner only.
+    Unlink { id: String },
+}
+
+fn jira(app: &mut App, cmd: JiraCmd) -> Result<Out> {
+    use crate::jira::map;
+    match cmd {
+        JiraCmd::Mark { id, parent } => {
+            app.write(Source::Cli, |tx, ctx| map::mark(tx, ctx, &id, parent.as_deref()))?;
+            Out::new(&serde_json::json!({"work_id": id, "marked": true}), format!("{id} goes to Jira on the next sync"))
+        }
+        JiraCmd::Unmark { id } => {
+            app.write(Source::Cli, |tx, ctx| map::unmark(tx, ctx, &id))?;
+            Out::new(&serde_json::json!({"work_id": id, "marked": false}), format!("{id} gets no new Jira card"))
+        }
+        JiraCmd::Link { id, key } => {
+            let l = app.write(Source::Cli, |tx, ctx| map::link(tx, ctx, &id, &key))?;
+            Out::new(&l, format!("{id} is {} in Jira; the next sync writes its status and loom block", l.key))
+        }
+        JiraCmd::Unlink { id } => {
+            let key = app.write(Source::Cli, |tx, ctx| map::unlink(tx, ctx, &id))?;
+            let text = match &key {
+                Some(k) => format!("{id} no longer writes to {k}"),
+                None => format!("{id} had no Jira issue"),
+            };
+            Out::new(&serde_json::json!({"work_id": id, "key": key}), text)
+        }
+    }
+}
+
 pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
     match cmd {
         WorkCmd::New(a) => {
@@ -403,6 +452,7 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
         WorkCmd::Plan { id, horizon, rank } => {
             one(app, |tx, ctx| crate::domain::ops::plan::plan(tx, ctx, &id, horizon, rank))
         }
+        WorkCmd::Jira { cmd } => jira(app, cmd),
         WorkCmd::Handoff { id, set, append, message, history } => handoff(app, &id, set, append, message, history),
         WorkCmd::Link { id, pr } => {
             let pr = app.cfg.gh.pr_url(&pr)?;

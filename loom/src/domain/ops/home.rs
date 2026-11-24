@@ -166,6 +166,9 @@ pub struct Teammate {
     pub gh_login: Option<String>,
     pub prs: Vec<Pr>,
     pub issues: Vec<GhIssue>,
+    /// CER-480: their open Jira issues that no loom board of ours owns (read back by `loom sync jira`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jira: Vec<crate::jira::External>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,7 +197,7 @@ pub fn home(r: &dyn Reader, ctx: &Ctx) -> Result<Home> {
         needs_me: needs_me(r, ctx)?,
         live: live(r, ctx)?,
         up_next: up_next(r, ctx)?,
-        sync_stalled: crate::gh::pipeline::stale_warning(r, ctx.cfg, ctx.now)?,
+        sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
         reach: super::reach::reach(r, ctx)?,
         sync,
     })
@@ -478,6 +481,7 @@ fn order_tree(runs: Vec<Run>) -> Vec<Run> {
 fn teammates(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Teammate>> {
     let open = r.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })?;
     let issues = r.issues(&IssueQuery { state: Some(IssueState::Open), ..Default::default() })?;
+    let jira = crate::jira::external(r)?;
     let mut out = Vec::new();
     for m in &ctx.cfg.team.members {
         let logins = m.logins();
@@ -497,6 +501,7 @@ fn teammates(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Teammate>> {
                 .filter(|i| i.author.as_deref().is_some_and(same) || i.assignees.iter().any(|a| same(a)))
                 .cloned()
                 .collect(),
+            jira: jira.iter().filter(|j| j.open() && j.person.as_deref() == Some(m.id.as_str())).cloned().collect(),
         });
     }
     Ok(out)

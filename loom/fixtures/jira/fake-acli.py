@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""A stand-in for the Atlassian CLI in loom's tests: one Jira project kept in a JSON file ($FAKE_ACLI_STATE), every
+call appended to $FAKE_ACLI_LOG (argv and stdin), so a test can check what reached Jira."""
+import json
+import os
+import re
+import sys
+
+state_path = os.environ["FAKE_ACLI_STATE"]
+args = sys.argv[1:]
+stdin = sys.stdin.read() if "/dev/stdin" in args else ""
+with open(os.environ["FAKE_ACLI_LOG"], "a") as log:
+    log.write(json.dumps({"argv": args, "stdin": stdin}) + "\n")
+with open(state_path) as f:
+    state = json.load(f)
+
+
+def save():
+    with open(state_path, "w") as f:
+        json.dump(state, f)
+
+
+def flag(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def out(v):
+    print(json.dumps(v))
+    sys.exit(0)
+
+
+if args[:3] == ["jira", "auth", "status"]:
+    if state.get("logged_out"):
+        print("✗ Not authenticated: run acli jira auth login", file=sys.stderr)
+        sys.exit(1)
+    print("✓ Authenticated\n  Site: " + state["site"] + "\n  Authentication Type: oauth_global")
+    sys.exit(0)
+
+issues = state["issues"]
+cmd = args[2] if len(args) > 2 else ""
+if cmd == "search":
+    jql, fields = flag("--jql"), flag("--fields").split(",")
+    chosen = list(issues.values())
+    m = re.search(r'labels = "([^"]+)"', jql)
+    if m:
+        keys = re.search(r"key in \(([^)]*)\)", jql)
+        keys = [k.strip() for k in keys.group(1).split(",")] if keys else []
+        chosen = [i for i in chosen if m.group(1) in i["labels"] or i["key"] in keys]
+    if "updated >=" in jql:
+        chosen = [i for i in chosen if i.get("comments")]
+    rows = []
+    for i in sorted(chosen, key=lambda i: int(i["key"].split("-")[1])):
+        f = {"summary": i["summary"], "labels": i["labels"], "issuetype": {"name": i["type"]},
+             "status": {"name": i["status"], "statusCategory": {"key": "done" if i["status"] == "Done" else "indeterminate"}},
+             "assignee": {"accountId": i["assignee"], "displayName": i["assignee"]} if i.get("assignee") else None}
+        if "description" in fields:
+            f["description"] = i.get("description")
+        rows.append({"key": i["key"], "id": i["key"], "fields": f})
+    out(rows)
+if cmd == "create":
+    state["next"] = state.get("next", 1)
+    key = "%s-%d" % (flag("--project"), state["next"])
+    state["next"] += 1
+    issues[key] = {"key": key, "summary": flag("--summary"), "type": flag("--type"), "status": "To Do",
+                   "labels": flag("--label").split(",") if flag("--label") else [], "assignee": flag("--assignee"),
+                   "description": json.loads(flag("--description")), "parent": flag("--parent")}
+    save()
+    out({"key": key, "id": "1"})
+if cmd == "edit":
+    body = json.loads(stdin)
+    for key in body["issues"]:
+        i = issues[key]
+        for k in ("summary", "description", "assignee"):
+            if k in body:
+                i[k] = body[k]
+        i["labels"] += [l for l in body.get("labelsToAdd", []) if l not in i["labels"]]
+    save()
+    out({"totalCount": len(body["issues"]), "successCount": len(body["issues"])})
+if cmd == "transition":
+    issues[flag("--key")]["status"] = flag("--status")
+    save()
+    out({"ok": True})
+if cmd == "comment":
+    out({"comments": issues[flag("--key")].get("comments", [])})
+print("fake acli: unknown call " + " ".join(args), file=sys.stderr)
+sys.exit(2)

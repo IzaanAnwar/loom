@@ -392,6 +392,23 @@ fn generated(v: &str) -> bool {
     letters && (digits || symbols || inner_caps)
 }
 
+/// Text loom sends to another system (a Jira card): command-line secrets masked, lines that look like they carry a
+/// credential withheld, and paths into a user config directory (`~/.config/...`) replaced, since those name where a
+/// login lives.
+pub fn for_export(text: &str) -> String {
+    let masked: Vec<String> = text.lines().map(mask_command).collect();
+    let lines: Vec<String> = withhold_lines(&masked.join("\n"))
+        .lines()
+        .map(|l| {
+            l.split(' ')
+                .map(|w| if w.contains(".config/") { "[path withheld]" } else { w })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{credential_in, mask_command, withhold_lines};

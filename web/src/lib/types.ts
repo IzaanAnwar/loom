@@ -358,6 +358,8 @@ export interface Teammate {
   gh_login: string | null;
   prs: Pr[];
   issues: GhIssue[];
+  /** CER-480: their open Jira issues. */
+  jira?: JiraExternal[];
 }
 
 export interface UpNextRow {
@@ -492,6 +494,29 @@ export interface Coord {
   facts: HostFacts;
   health: Verdict;
   guard: { min_free_memory_pct: number; max_swap_gb: number; min_disk_gb: number; max_load_1m: number; wait: string };
+  /** CER-480: teammates' open Jira issues on a repo or area of work under way here. */
+  external?: ExternalOverlap[];
+}
+
+/** CER-480: a Jira issue no loom board of ours owns, read back by `loom sync jira`. */
+export interface JiraExternal {
+  key: string;
+  url: string;
+  summary: string;
+  status: string;
+  category: string;
+  issue_type: string;
+  assignee: string | null;
+  person: string | null;
+  labels: string[];
+  repos: string[];
+  board: string | null;
+}
+
+export interface ExternalOverlap {
+  issue: JiraExternal;
+  items: string[];
+  shared: string[];
 }
 
 /** CER-311: a session loom can't reach, with the cause and the fix. */

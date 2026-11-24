@@ -154,14 +154,18 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
     let sweeper = state.db.clone();
     let syncer = (!args.no_sync).then(|| state.db.clone());
     let interval = app.cfg.sync_interval()?;
+    let jira_interval = Some(app.cfg.jira.interval()?).filter(|t| app.cfg.jira.enabled() && !t.is_zero());
     let router = router(state);
     std::thread::Builder::new().name("loom-http".into()).spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
         let result = rt.map_err(|e| e.to_string()).and_then(|rt| {
             rt.block_on(async move {
                 tokio::spawn(sweep_lost_runs(sweeper));
-                if let Some(db) = syncer.filter(|_| !interval.is_zero()) {
+                if let Some(db) = syncer.clone().filter(|_| !interval.is_zero()) {
                     tokio::spawn(background::sync_github(db, interval));
+                }
+                if let (Some(db), Some(every)) = (syncer, jira_interval) {
+                    tokio::spawn(background::sync_jira(db, every));
                 }
                 let l = tokio::net::TcpListener::from_std(listener)?;
                 axum::serve(l, router).await

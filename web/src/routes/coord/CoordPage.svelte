@@ -160,6 +160,21 @@
         {/if}
       </section>
 
+      {#if data.external?.length}
+        <section aria-labelledby="external">
+          <h2 id="external">Teammates' Jira work here <span class="count">{data.external.length}</span></h2>
+          <ul class="rows">
+            {#each data.external as x (x.issue.key)}
+              <li>
+                <a class="mono id" href={safeUrl(x.issue.url)} target="_blank" rel="noopener noreferrer">{x.issue.key}</a>
+                <span class="text">{x.issue.summary}</span>
+                <span class="muted">{x.issue.assignee ?? 'unassigned'} · {x.issue.status} · shares {x.shared.join(', ')} with {x.items.join(', ')}</span>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+
       <section aria-labelledby="topics">
         <h2 id="topics">Topics <span class="count">{data.topics.length}</span></h2>
         {#if data.topics.length === 0}

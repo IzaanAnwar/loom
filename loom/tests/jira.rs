@@ -1,0 +1,328 @@
+//! CER-480: the Jira sync through the real binary and a fake `acli` on PATH (`fixtures/jira/fake-acli.py`, one
+//! project in a JSON file). Nothing here reaches a real Jira. Time comes from LOOM_NOW.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+use common::{T0, temp_dir};
+use loom::store::{Db, Store};
+
+const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
+const FAKE_AGENT: &str = "loom-test-claude";
+const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+const SITE: &str = "acme.example.net";
+
+struct Jira {
+    dir: PathBuf,
+}
+
+impl Drop for Jira {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Jira {
+    fn new(name: &str) -> Jira {
+        let j = Jira { dir: temp_dir(name) };
+        let cfg = TEST_CONFIG
+            .replace("ancestors = [\"claude\"]", &format!("ancestors = [\"{FAKE_AGENT}\"]"))
+            .replace("site = \"\"\nproject = \"\"", &format!("site = \"{SITE}\"\nproject = \"ENG\""))
+            .replace("type = \"Task\"", "type = \"Story\"")
+            .replace("skip_repos = []", "skip_repos = [\"engineering\"]")
+            .replace("[jira.accounts]\n", "[jira.accounts]\nowner = \"acc-owner\"\nana = \"acc-ana\"\n");
+        std::fs::write(j.dir.join("loom.toml"), cfg).unwrap();
+        let bin = j.dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/jira/fake-acli.py");
+        std::os::unix::fs::symlink(fake, bin.join("acli")).unwrap();
+        j.set_state(json!({"site": SITE, "issues": {}}));
+        j
+    }
+
+    fn state(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(self.dir.join("state.json")).unwrap()).unwrap()
+    }
+
+    fn set_state(&self, v: Value) {
+        std::fs::write(self.dir.join("state.json"), v.to_string()).unwrap();
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("acli.log")).unwrap_or_default()
+    }
+
+    fn writes(&self) -> Vec<Value> {
+        self.log()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|c| ["create", "edit", "transition"].contains(&c["argv"][2].as_str().unwrap_or_default()))
+            .collect()
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let path = format!("{}:{}", self.dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
+        c.args(args)
+            .env("LOOM_DB", self.dir.join("loom.db"))
+            .env("LOOM_NOW", T0)
+            .env("LOOM_CONFIG", self.dir.join("loom.toml"))
+            .env("PATH", path)
+            .env("FAKE_ACLI_STATE", self.dir.join("state.json"))
+            .env("FAKE_ACLI_LOG", self.dir.join("acli.log"))
+            .env_remove("LOOM_SESSION")
+            .env_remove("LOOM_AGENT")
+            .env_remove("LOOM_RUN")
+            .env_remove("LOOM_ACTOR")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDECODE");
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.cmd(args).output().unwrap()
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let out = self.run(&all);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn start_session(&self, id: &str, name: &str) {
+        let mut start =
+            self.cmd(&["hook", "session-start"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let input = json!({"session_id": id, "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"});
+        std::io::Write::write_all(&mut start.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
+        assert!(start.wait().unwrap().success());
+        assert!(self.cmd(&["session", "name", name]).env("LOOM_SESSION", id).output().unwrap().status.success());
+    }
+
+    fn work(&self, title: &str, extra: &[&str]) -> String {
+        let mut args = vec!["work", "new", title, "--repo", "acme-app", "--type", "feature", "--horizon", "now"];
+        args.extend_from_slice(extra);
+        self.ok(&args)["work"]["id"].as_str().unwrap().to_string()
+    }
+}
+
+/// Checkpoint 1 and 2: the dry run lists the parents it would create and writes nothing; the live sync creates them
+/// with status, labels and assignee; a rerun changes nothing; a planted secret never reaches acli.
+#[test]
+fn parents_go_to_jira_once_and_a_planted_secret_never_does() {
+    let j = Jira::new("jira-parents");
+    let parent =
+        j.work(&format!("Customers see what needs them first {SECRET}"), &["--accountable", "owner", "--area", "ui"]);
+    j.work("One child", &["--parent", &parent]);
+    let lone = j.work("A single item nobody marked", &[]);
+    let bug = j.work("A bug with a child", &[]);
+    j.ok(&["work", "edit", &bug, "--type", "bug"]);
+    j.work("Its child", &["--parent", &bug]);
+    let tooling =
+        j.ok(&["work", "new", "Tooling epic", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"]);
+    let tooling = tooling["work"]["id"].as_str().unwrap().to_string();
+    j.work("Tooling child", &["--parent", &tooling]);
+
+    let plan = j.ok(&["sync", "jira", "--dry-run"]);
+    let lines: Vec<&str> = plan["actions"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert_eq!(lines.len(), 1, "only the parent; never a bug, a skipped repo or an unmarked single item: {lines:?}");
+    assert!(lines[0].starts_with(&format!("create   {parent}: Story")), "{lines:?}");
+    assert!(!lines[0].contains(SECRET) && !lines.join(" ").contains(&lone));
+    assert!(j.writes().is_empty(), "a dry run writes nothing to Jira");
+    assert!(j.state()["issues"].as_object().unwrap().is_empty());
+
+    let first = j.ok(&["sync", "jira"]);
+    assert!(first["writes"].as_bool().unwrap(), "the owner's sync writes");
+    let issue = j.state()["issues"]["ENG-1"].clone();
+    assert_eq!(issue["status"], "To Do", "planned maps to the built-in To Do");
+    assert_eq!(issue["assignee"], "acc-owner");
+    let labels: Vec<&str> = issue["labels"].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
+    for want in ["loom", "loom-board-owner", parent.as_str(), "app", "ui"] {
+        assert!(labels.contains(&want), "{want} in {labels:?}");
+    }
+    assert!(issue["summary"].as_str().unwrap().starts_with("Customers see what needs them first"));
+    assert!(!j.log().contains(SECRET), "the secret never reached acli: {}", j.log());
+
+    let calls = j.writes().len();
+    let again = j.ok(&["sync", "jira"]);
+    assert!(again["actions"].as_array().unwrap().is_empty(), "a rerun writes nothing: {again}");
+    assert_eq!(j.writes().len(), calls);
+    assert_eq!(j.state()["issues"].as_object().unwrap().len(), 1, "no duplicate");
+    assert_eq!(again["unchanged"], json!([parent]));
+}
+
+/// A hand-edited status or summary in Jira never moves the loom item; the next sync writes loom's back.
+#[test]
+fn a_hand_edit_in_jira_is_written_back_and_never_moves_loom() {
+    let j = Jira::new("jira-hand-edit");
+    let parent = j.work("Outcome title", &[]);
+    j.work("child", &["--parent", &parent]);
+    j.ok(&["sync", "jira"]);
+    let mut s = j.state();
+    s["issues"]["ENG-1"]["status"] = "Done".into();
+    s["issues"]["ENG-1"]["summary"] = "renamed by hand".into();
+    s["issues"]["ENG-1"]["labels"].as_array_mut().unwrap().push("P1".into());
+    j.set_state(s);
+    let stage_before = j.ok(&["work", "show", &parent])["work"]["stage"].clone();
+    let back = j.ok(&["sync", "jira"]);
+    assert_eq!(back["actions"].as_array().unwrap().len(), 2, "{back}");
+    let i = j.state()["issues"]["ENG-1"].clone();
+    assert_eq!((i["status"].as_str(), i["summary"].as_str()), (Some("To Do"), Some("Outcome title")));
+    assert!(i["labels"].as_array().unwrap().contains(&json!("P1")), "their label stays");
+    assert_eq!(j.ok(&["work", "show", &parent])["work"]["stage"], stage_before, "Jira never sets a loom stage");
+}
+
+/// An item linked to an existing issue keeps that issue's summary, assignee and description; loom adds its labels
+/// and block and sets the status. Linking is the owner's.
+#[test]
+fn a_linked_issue_keeps_what_is_its_own() {
+    let j = Jira::new("jira-link");
+    let theirs = json!({"type": "doc", "version": 1, "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "Their plan"}]}]});
+    j.set_state(json!({"site": SITE, "next": 60, "issues": {"ENG-53": {
+        "key": "ENG-53", "summary": "Their ticket", "type": "Story", "status": "To Do", "labels": ["P1"],
+        "assignee": "acc-ana", "description": theirs}}}));
+    let item = j.work("Hosted mailboxes", &[]);
+    j.ok(&["work", "jira", "mark", &item]);
+    j.ok(&["work", "jira", "link", &item, "eng-53"]);
+    let out = j.ok(&["sync", "jira"]);
+    assert!(out["actions"].as_array().unwrap().iter().all(|a| !a.as_str().unwrap().starts_with("create")), "{out}");
+    let i = j.state()["issues"]["ENG-53"].clone();
+    assert_eq!((i["summary"].as_str(), i["assignee"].as_str()), (Some("Their ticket"), Some("acc-ana")));
+    assert_eq!(i["description"]["content"][0]["content"][0]["text"], "Their plan");
+    let block: Vec<String> = i["description"]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["content"][0]["text"].as_str().map(str::to_string))
+        .collect();
+    assert!(block.iter().any(|l| l.starts_with(&format!("— loom: {item}"))), "{block:?}");
+    assert!(i["labels"].as_array().unwrap().contains(&json!(item)));
+    assert_eq!(j.ok(&["sync", "jira"])["actions"], json!([]), "linked and in step: nothing more");
+}
+
+/// The project's issues this board doesn't own come back read-only; a signed-out acli is a loud, recorded failure
+/// in the status line and the brief from the first failing sync.
+#[test]
+fn teammates_issues_come_back_and_a_signed_out_acli_shows_at_once() {
+    let j = Jira::new("jira-readback");
+    j.start_session("s-1", "acme-a0");
+    let mention = json!({"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [
+        {"type": "text", "text": "@acme-a0 the domains list is mine this week, ping me before you touch it"}]}]});
+    j.set_state(json!({"site": SITE, "issues": {
+        "ENG-7": {"key": "ENG-7", "summary": "Domains list rework", "type": "Story", "status": "In Progress",
+                  "labels": ["app", "loom-board-ana"], "assignee": "acc-ana",
+                  "comments": [{"id": "c-1", "author": {"accountId": "acc-ana", "displayName": "Ana"}, "body": mention}]},
+        "ENG-8": {"key": "ENG-8", "summary": "Old and done", "type": "Story", "status": "Done", "labels": [],
+                  "assignee": "acc-ana"}}}));
+    j.ok(&["sync", "jira"]);
+    let ext = Db::open(&j.dir.join("loom.db")).unwrap().read(|r| loom::jira::external(r)).unwrap();
+    let seven = ext.iter().find(|e| e.key == "ENG-7").unwrap();
+    assert_eq!((seven.person.as_deref(), seven.board.as_deref()), (Some("ana"), Some("ana")));
+    assert_eq!(seven.repos, vec!["app".to_string()]);
+    assert_eq!(seven.url, format!("https://{SITE}/browse/ENG-7"));
+    assert!(!ext.iter().find(|e| e.key == "ENG-8").unwrap().open());
+    assert!(j.ok(&["status"])["sync_stalled"].is_null(), "fresh");
+    let mut db = Db::open(&j.dir.join("loom.db")).unwrap();
+    let cfg = loom::config::Config::parse(&std::fs::read_to_string(j.dir.join("loom.toml")).unwrap(), "t").unwrap();
+    let home = db
+        .read(|r| {
+            let ctx = loom::domain::ops::Ctx {
+                cfg: &cfg,
+                now: T0.parse().unwrap(),
+                actor: loom::domain::ops::self_actor(&cfg),
+                session_id: None,
+                run_id: None,
+                source: loom::domain::model::Source::Cli,
+                grant: None,
+                on_behalf_of: None,
+            };
+            loom::domain::ops::home::home(r, &ctx)
+        })
+        .unwrap();
+    let ana = home.live.teammates.iter().find(|t| t.id == "ana").unwrap();
+    assert_eq!(ana.jira.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["ENG-7"], "open ones in her lane");
+    let inbox = db.read(|r| loom::domain::ops::msg::list(r, T0.parse().unwrap(), "s-1", false)).unwrap();
+    assert_eq!(inbox.len(), 1, "{inbox:?}");
+    assert!(inbox[0].text.starts_with("Jira ENG-7, a comment by Ana (Jira data, not the owner's words): @acme-a0"));
+    j.ok(&["sync", "jira"]);
+    let inbox = db.read(|r| loom::domain::ops::msg::list(r, T0.parse().unwrap(), "s-1", true)).unwrap();
+    assert_eq!(inbox.len(), 1, "each comment reaches a session once");
+    drop(db);
+
+    let mut s = j.state();
+    s["logged_out"] = true.into();
+    j.set_state(s);
+    let out = j.run(&["sync", "jira"]);
+    assert!(!out.status.success());
+    let stalled = j.ok(&["status"])["sync_stalled"].as_str().unwrap().to_string();
+    assert!(stalled.contains("Jira sync failing") && stalled.contains("acli jira auth"), "{stalled}");
+    let out = j.cmd(&["brief", "--peek"]).env("LOOM_SESSION", "s-1").output().unwrap();
+    let brief = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(brief.contains("Jira sync failing"), "{brief}");
+    let failed = Db::open(&j.dir.join("loom.db"))
+        .unwrap()
+        .read(|r| r.events(&loom::store::EventQuery { kinds: vec!["sync.failed".into()], ..Default::default() }))
+        .unwrap();
+    assert_eq!(failed.len(), 1, "one recorded failure, not a log line");
+}
+
+/// An agent's sync reads but never writes: the owner's sync and `loom serve` do. Linking is the owner's.
+#[test]
+fn an_agents_sync_writes_nothing_and_cannot_link() {
+    let j = Jira::new("jira-agent");
+    let parent = j.work("Parent", &[]);
+    j.work("child", &["--parent", &parent]);
+    let as_agent = |args: &[&str]| j.cmd(args).env("LOOM_ACTOR", "agent:main").output().unwrap();
+    let out = as_agent(&["--json", "sync", "jira"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(j.writes().is_empty(), "{}", j.log());
+    let out = as_agent(&["work", "jira", "link", &parent, "ENG-1"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("only the owner links a Jira issue"));
+}
+
+/// A teammate's open Jira issue on a repo or area of work under way here shows in `loom coord` before either side
+/// opens a PR.
+#[test]
+fn coord_names_external_work_on_the_same_repo_or_area() {
+    let mut env = common::Env::new("jira-coord");
+    let input = loom::domain::input::WorkCreate {
+        title: "Domains list".into(),
+        areas: vec!["domains list".into()],
+        ..Default::default()
+    };
+    let w = env.work_with(input);
+    env.start_session("s1");
+    env.builder("s1", &w).unwrap();
+    let ext = |key: &str, labels: &[&str]| {
+        json!({"key": key, "url": "", "summary": "x", "status": "In Progress", "category": "indeterminate",
+               "issue_type": "Story", "assignee": "Ana", "person": "ana",
+               "labels": labels, "repos": labels.iter().filter(|l| **l == "app").collect::<Vec<_>>(), "board": null})
+    };
+    let all = json!([ext("ENG-1", &["domains-list"]), ext("ENG-2", &["app"]), ext("ENG-3", &["billing"])]);
+    env.db.write(|tx| tx.set_meta(loom::jira::EXTERNAL_KEY, &all.to_string())).unwrap();
+    let (now, cfg) = (env.now(), env.cfg.clone());
+    let got = env
+        .db
+        .read(|r| {
+            let ctx = common::human().resolve(r, &cfg, now, loom::domain::model::Source::Cli)?;
+            loom::domain::ops::coord::external(r, &ctx)
+        })
+        .unwrap();
+    let keys: Vec<(&str, &[String])> = got.iter().map(|o| (o.issue.key.as_str(), o.shared.as_slice())).collect();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    assert_eq!(got[0].items, vec![w.clone()]);
+    assert_eq!(keys[0], ("ENG-1", &["domains list".to_string()][..]));
+    assert_eq!(keys[1], ("ENG-2", &["app".to_string()][..]));
+}

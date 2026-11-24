@@ -386,7 +386,7 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         messages,
         others,
         left,
-        sync_stalled: crate::gh::pipeline::stale_warning(r, ctx.cfg, ctx.now)?,
+        sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
         lessons,
         rules,
         text: String::new(),

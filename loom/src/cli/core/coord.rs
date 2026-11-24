@@ -374,6 +374,17 @@ pub fn coord(app: &mut App, a: CoordArgs) -> Result<Out> {
         let side = |s: &overlap::Side| format!("{} ({})", s.branch, s.holder.as_deref().unwrap_or("?"));
         lines.push(format!("overlap {}: {} × {}: {}", o.repo, side(&o.a), side(&o.b), o.files.join(", ")));
     }
+    for x in &c.external {
+        let who = x.issue.assignee.as_deref().unwrap_or("unassigned");
+        lines.push(format!(
+            "jira {} ({who}, {}): {} · shares {} with {}",
+            x.issue.key,
+            x.issue.status,
+            x.issue.summary,
+            x.shared.join(", "),
+            x.items.join(", ")
+        ));
+    }
     lines.extend(c.topics.iter().map(hold_line));
     lines.extend(c.reservations.iter().map(hold_line));
     for p in &c.processes {
