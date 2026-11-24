@@ -181,54 +181,59 @@ fn hold(
     let started = Instant::now();
     let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
     let mut said = None;
-    loop {
-        match app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &claim, priority, &holder_alive))? {
-            Ok(_) => {
-                let others: Vec<String> = app
-                    .read(|r, ctx| lock::held(r, domain, ctx.now))?
-                    .into_iter()
-                    .filter(|l| !(l.pid == pid && l.host == host))
-                    .map(|l| {
-                        format!(
-                            "pid {} ({})",
-                            l.pid,
-                            l.command.unwrap_or_default().chars().take(60).collect::<String>()
-                        )
-                    })
-                    .collect();
-                if !others.is_empty() {
-                    let n = app.read(|r, ctx| lock::holders(r, ctx.cfg, domain))?;
-                    eprintln!(
-                        "loom: {domain} runs {n} at once (the owner's `loom capacity set {domain} N`); also running: {}",
-                        others.join(", ")
-                    );
+    'admitted: loop {
+        if domain == HEAVY {
+            wait_for_machine(app, wait.map(|w| w.saturating_sub(started.elapsed())), pid, &host)?;
+        }
+        loop {
+            match app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &claim, priority, &holder_alive))? {
+                Ok(_) => {
+                    let others: Vec<String> = app
+                        .read(|r, ctx| lock::held(r, domain, ctx.now))?
+                        .into_iter()
+                        .filter(|l| !(l.pid == pid && l.host == host))
+                        .map(|l| {
+                            format!(
+                                "pid {} ({})",
+                                l.pid,
+                                l.command.unwrap_or_default().chars().take(60).collect::<String>()
+                            )
+                        })
+                        .collect();
+                    if !others.is_empty() {
+                        let n = app.read(|r, ctx| lock::holders(r, ctx.cfg, domain))?;
+                        eprintln!(
+                            "loom: {domain} runs {n} at once (the owner's `loom capacity set {domain} N`); also running: {}",
+                            others.join(", ")
+                        );
+                    }
+                    break;
                 }
-                break;
-            }
-            Err((l, place)) => {
-                let line = (place.position, place.of);
-                if said != Some(line) {
-                    let eta = place.eta_secs.map(|s| format!(", about {} min", s.div_ceil(60))).unwrap_or_default();
-                    let first = if place.priority > 0 { " (release-blocking: ahead of the rest)" } else { "" };
-                    eprintln!(
-                        "loom: waiting for {domain}: {} of {} in the queue{eta}{first}; pid {} holds a slot since {} (`loom coord` shows the queue)",
-                        place.position, place.of, l.pid, l.acquired_at
-                    );
-                    said = Some(line);
+                Err((l, place)) => {
+                    let line = (place.position, place.of);
+                    if said != Some(line) {
+                        let eta = place.eta_secs.map(|s| format!(", about {} min", s.div_ceil(60))).unwrap_or_default();
+                        let first = if place.priority > 0 { " (release-blocking: ahead of the rest)" } else { "" };
+                        eprintln!(
+                            "loom: waiting for {domain}: {} of {} in the queue{eta}{first}; pid {} holds a slot since {} (`loom coord` shows the queue)",
+                            place.position, place.of, l.pid, l.acquired_at
+                        );
+                        said = Some(line);
+                    }
+                    if wait.is_some_and(|w| started.elapsed() >= w) {
+                        let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
+                        return Err(Error::new(ErrorCode::Timeout, format!("{domain} is still held by pid {}", l.pid)));
+                    }
+                    std::thread::sleep(POLL);
                 }
-                if wait.is_some_and(|w| started.elapsed() >= w) {
-                    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, &host));
-                    return Err(Error::new(ErrorCode::Timeout, format!("{domain} is still held by pid {}", l.pid)));
-                }
-                std::thread::sleep(POLL);
             }
         }
-    }
-    if domain == HEAVY
-        && let Err(e) = wait_for_machine(app, ttl, wait, pid, &host)
-    {
+        // The machine can fill up again while a run waits in the queue: a slot is only kept when it can start now.
+        if domain != HEAVY || machine_has_room(app, pid, &host)? {
+            break 'admitted;
+        }
+        eprintln!("loom: the machine filled up while this run waited for a slot; the slot goes back until it has room");
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None))?;
-        return Err(e);
     }
     forward_signals();
     let mut cmd = Command::new(&command[0]);
@@ -267,11 +272,20 @@ fn hold(
     Ok(code)
 }
 
-/// Holds the heavy lease, renewing it, while free memory, swap, disk or load is past `[guard]` (stricter while another
-/// heavy run's command is going, `health::admit`; a lease still waiting here is not one, so two waiters never hold
-/// each other back); low disk is cleaned first and measured again. Exit 3 once `wait` (default
+fn machine_has_room(app: &mut App, pid: i64, host: &str) -> Result<bool> {
+    let others = app
+        .read(|r, ctx| lock::held(r, HEAVY, ctx.now))?
+        .iter()
+        .filter(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some())
+        .count() as u32;
+    Ok(crate::server::machine::admit(&app.cfg, others).1.ok)
+}
+
+/// Waits, before taking a heavy slot, while free memory, swap, disk or load is past `[guard]` (stricter while another
+/// heavy run's command is going, `health::admit`); low disk is cleaned first and measured again. A run waiting on the
+/// machine holds no slot, so it never jams the queue for runs that could start. Exit 3 once `wait` (default
 /// `[guard] wait`) runs out.
-fn wait_for_machine(app: &mut App, ttl: Duration, wait: Option<Duration>, pid: i64, host: &str) -> Result<()> {
+fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str) -> Result<()> {
     let limit = wait.unwrap_or_else(|| crate::server::machine::guard_wait(&app.cfg.guard));
     let started = Instant::now();
     let mut said = String::new();
@@ -312,7 +326,6 @@ fn wait_for_machine(app: &mut App, ttl: Duration, wait: Option<Duration>, pid: i
             .with_details(serde_json::json!({"limit": "machine", "verdict": v})));
         }
         std::thread::sleep(GUARD_POLL.min(left));
-        app.write(Source::Cli, |tx, ctx| lock::renew(tx, ctx, HEAVY, ttl, pid, host))?;
     }
 }
 

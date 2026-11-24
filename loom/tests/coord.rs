@@ -1381,16 +1381,63 @@ fn review_two_waiting_heavy_runs_do_not_block_each_other() {
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
     let one = b.cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped()).spawn().unwrap();
-    until("the first lease", 5, || held(&b) == 1);
     let two = b.cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
         .stderr(Stdio::piped()).spawn().unwrap();
-    until("the second lease", 5, || held(&b) == 2);
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert_eq!(held(&b), 0, "runs waiting on the machine hold no slot, so neither can block the other");
     write(2.0);
     let a = one.wait_with_output().unwrap();
     let c = two.wait_with_output().unwrap();
-    let ok = [a.status.code(), c.status.code()].iter().filter(|x| **x == Some(0)).count();
-    eprintln!("ONE {:?}: {}\nTWO {:?}: {}", a.status.code(), String::from_utf8_lossy(&a.stderr), c.status.code(), String::from_utf8_lossy(&c.stderr));
-    assert_eq!(a.status.code(), Some(0), "the first run came first and a lone run would start now");
-    assert!(ok >= 1, "a lone run would start now; one of them must: {}\n{}",
+    assert_eq!((a.status.code(), c.status.code()), (Some(0), Some(0)), "both start once the machine recovers: {}\n{}",
         String::from_utf8_lossy(&a.stderr), String::from_utf8_lossy(&c.stderr));
+}
+
+/// A heavy run waiting on the machine holds no slot: it never jams the queue for runs that can start.
+#[test]
+fn a_run_waiting_on_the_machine_holds_no_heavy_slot() {
+    let b = Bin::new("coord-wait-no-slot", 3);
+    let (ok, low_disk) = (b.facts(60.0), b.facts_disk(60.0, 5));
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let waiter = b
+        .cmd(&["lock", "run", "heavy", "--wait", "3s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(held(&b), 0, "a run waiting on disk holds no lease");
+    let out =
+        b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = waiter.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "the waiter still times out on disk");
+}
+
+/// The machine can fill up while a run waits in the queue: on getting its slot it checks again, gives the slot back
+/// and starts only once there is room.
+#[test]
+fn a_run_rechecks_the_machine_when_its_slot_comes_up() {
+    let b = Bin::new("coord-recheck", 3);
+    let (code, _, _) = b.json(&["capacity", "set", "heavy", "1"], &[]);
+    assert_eq!(code, 0, "one heavy slot, so the second run queues");
+    let facts = b.dir.join("facts.json");
+    write_facts(&facts, 60.0, 1.0, 40);
+    let f = facts.display().to_string();
+    let first = b
+        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "sleep", "2"], &[("LOOM_HOST_FACTS", &f)])
+        .spawn()
+        .unwrap();
+    until("the first run's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
+    let second = b
+        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    write_facts(&facts, 60.0, 1.0, 5);
+    assert!(first.wait_with_output().unwrap().status.success());
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    write_facts(&facts, 60.0, 1.0, 40);
+    let out = second.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(err.contains("filled up while this run waited for a slot"), "{err}");
 }
