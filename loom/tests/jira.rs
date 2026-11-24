@@ -437,8 +437,8 @@ fn issue_of(j: &Jira, work: &str) -> Value {
     issues.into_values().find(|i| labels_of(i).contains(&work.to_string())).expect("its card")
 }
 
-/// CER-500: a card says when its item is likely done (only from an approved plan's forecast), its phase, its place
-/// on the hill and who is on it; the phase and at-risk labels follow the item, and loom takes off only the ones it
+/// CER-500: a card says when its item is likely done (only from an approved plan's forecast), its phase, how much
+/// is live and who is on it; the phase and at-risk labels follow the item, and loom takes off only the ones it
 /// put on. A rerun with nothing moved writes nothing.
 #[test]
 fn a_card_says_when_its_item_is_likely_done_and_its_status_labels_follow_it() {
@@ -463,14 +463,13 @@ fn a_card_says_when_its_item_is_likely_done_and_its_status_labels_follow_it() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let lone = j.work("Hosted mailboxes", &["--accountable", "ana"]);
     j.ok(&["work", "jira", "mark", &lone]);
-    let stuck = json!({"x": 8.3, "since": "2026-10-29T10:00:00Z"}).to_string();
-    Db::open(&j.dir.join("loom.db")).unwrap().write(|tx| tx.set_meta(&format!("hill.{parent}"), &stuck)).unwrap();
 
     j.ok(&["sync", "jira"]);
     let epic = block_of(&issue_of(&j, &parent));
     let has = |lines: &[String], want: &str| lines.iter().any(|l| l.starts_with(want));
     assert!(has(&epic, "On it: Owner with sessions acme-a0"), "{epic:?}");
-    assert!(has(&epic, "Hill: figuring it out, 17% of the way up, stuck since Thu 29 Oct"), "{epic:?}");
+    assert!(has(&epic, "Progress: 0% · 0 of 3 parts live"), "{epic:?}");
+    assert!(!epic.iter().any(|l| l.starts_with("Hill") || l.starts_with("Scope")), "no hill on a card: {epic:?}");
     let likely = epic.iter().find(|l| l.starts_with("Likely done ")).expect("the plan's dates");
     assert!(likely.contains(", at the latest ") && likely.ends_with(", as approved"), "{likely}");
     assert!(!epic.iter().any(|l| l.contains("P50") || l.contains("P85")), "{epic:?}");
