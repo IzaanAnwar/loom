@@ -11,7 +11,7 @@
   const ago = (t: string | null | undefined) => (t ? agoText(t, clock.now) : '');
   const latestCi = $derived(facts.ci[0]);
   const ciSummary = $derived(
-    latestCi ? `CI ${latestCi.state} at ${latestCi.head.slice(0, 7)}${latestCi.failed.length ? `, failed: ${latestCi.failed.join(', ')}` : ''} · ${facts.ci.length} runs` : 'no CI run seen',
+    latestCi ? `CI ${latestCi.state} at ${latestCi.head.slice(0, 7)}${latestCi.failed.length ? `, failed: ${latestCi.failed.join(', ')}` : ''}` + ` · ${facts.ci.length} run${facts.ci.length === 1 ? "" : "s"}` : 'no CI run seen',
   );
   const shipSummary = $derived(
     facts.releases.length

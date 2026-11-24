@@ -111,7 +111,7 @@
                   <span class="chip {tone(p.status)}">{p.status === 'Green' ? 'On plan' : p.status === 'Amber' ? 'At risk' : 'Late'}</span>
                   <span class="title">{p.work.title}</span>
                   <span class="when">
-                    {#if p.likely}likely done {p.likely}{#if p.latest && p.latest !== p.likely} (at the latest {p.latest}){/if}{:else}done{/if}
+                    {p.likely ? `likely done ${p.likely}${p.latest && p.latest !== p.likely ? ` (at the latest ${p.latest})` : ''}` : 'done'}
                   </span>
                   {#if p.status !== 'Green'}<span class="why">{p.why}</span>{/if}
                 </a>

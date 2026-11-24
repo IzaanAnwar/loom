@@ -37,7 +37,7 @@
     <h2 id="plan-h" class="section-title">Plan</h2>
     <p class="line" data-plan-line>
       {#if report}<span class="chip {tone(report.status)}">{word(report.status)}</span>{/if}
-      {#if report?.likely}likely done <strong>{report.likely}</strong>{#if report.latest && report.latest !== report.likely} (at the latest {report.latest}){/if}{:else}done{/if}
+      {#if report?.likely}<span>likely done <strong>{report.likely}</strong>{report.latest && report.latest !== report.likely ? ` (at the latest ${report.latest})` : ''}</span>{:else}<span>done</span>{/if}
       · {done} of {plan.items.length} done
       {#if report && report.status !== 'Green'}<span class="why">{report.why}</span>{/if}
     </p>

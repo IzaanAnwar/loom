@@ -17,6 +17,17 @@
       .join(' '),
   );
   const pct = (x: number) => Math.round(x);
+  // Dots at the same spot step aside so each number stays readable.
+  const xs = $derived.by(() => {
+    const seen: number[] = [];
+    return hills.map((h) => {
+      let x = (h.x * W) / 100;
+      while (seen.some((s) => Math.abs(s - x) < 8)) x += 9;
+      seen.push(x);
+      return x;
+    });
+  });
+  const yAt = (px: number) => y((px * 100) / W);
   const stuckFor = (h: Hill) => (h.since ? Math.max(1, Math.round((Date.now() - Date.parse(h.since)) / 86_400_000)) : 0);
 </script>
 
@@ -27,9 +38,9 @@
       <line x1={W / 2} y1={top - 4} x2={W / 2} y2={base + 2} class="mid" />
       {#each hills as h, n (h.work_id)}
         <g class:stuck={h.stuck}>
-          {#if h.stuck}<circle cx={(h.x * W) / 100} cy={y(h.x)} r="7" class="ring" />{/if}
-          <circle cx={(h.x * W) / 100} cy={y(h.x)} r="4.5" class="dot"><title>{h.title}: {pct(h.x)} of 100{h.stuck ? `, not moved for ${stuckFor(h)} days` : ''}</title></circle>
-          {#if !compact}<text x={(h.x * W) / 100} y={y(h.x) + 2.5} class="num" text-anchor="middle">{n + 1}</text>{/if}
+          {#if h.stuck}<circle cx={xs[n]} cy={yAt(xs[n])} r="7" class="ring" />{/if}
+          <circle cx={xs[n]} cy={yAt(xs[n])} r="4.5" class="dot"><title>{h.title}: {pct(h.x)} of 100{h.stuck ? `, not moved for ${stuckFor(h)} days` : ''}</title></circle>
+          {#if !compact}<text x={xs[n]} y={yAt(xs[n]) + 2} class="num" text-anchor="middle">{n + 1}</text>{/if}
         </g>
       {/each}
       <text x="0" y={H - 2} class="label">working out what to build</text>
@@ -41,7 +52,7 @@
           {#each hills as h (h.work_id)}
             <li class:stuck={h.stuck}>
               <a href={workPath(h.work_id)} onclick={link}>{h.title}</a>
-              <span class="muted">{pct(h.x)} of 100{#if h.children} · {h.shipped} of {h.children} shipped{/if}</span>
+              <span class="muted">{`${pct(h.x)} of 100${h.children ? ` · ${h.shipped} of ${h.children} shipped` : ''}`}</span>
               {#if h.stuck}<span class="flag">⚠ stuck {stuckFor(h)}d</span>{/if}
             </li>
           {/each}
