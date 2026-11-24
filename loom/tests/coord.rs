@@ -1410,3 +1410,34 @@ fn a_run_waiting_on_the_machine_holds_no_heavy_slot() {
     let out = waiter.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(3), "the waiter still times out on disk");
 }
+
+/// The machine can fill up while a run waits in the queue: on getting its slot it checks again, gives the slot back
+/// and starts only once there is room.
+#[test]
+fn a_run_rechecks_the_machine_when_its_slot_comes_up() {
+    let b = Bin::new("coord-recheck", 3);
+    let (code, _, _) = b.json(&["capacity", "set", "heavy", "1"], &[]);
+    assert_eq!(code, 0, "one heavy slot, so the second run queues");
+    let facts = b.dir.join("facts.json");
+    write_facts(&facts, 60.0, 1.0, 40);
+    let f = facts.display().to_string();
+    let first = b
+        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "sleep", "2"], &[("LOOM_HOST_FACTS", &f)])
+        .spawn()
+        .unwrap();
+    until("the first run's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
+    let second = b
+        .cmd(&["lock", "run", "heavy", "--wait", "20s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    write_facts(&facts, 60.0, 1.0, 5);
+    assert!(first.wait_with_output().unwrap().status.success());
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    write_facts(&facts, 60.0, 1.0, 40);
+    let out = second.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(err.contains("filled up while this run waited for a slot"), "{err}");
+}
