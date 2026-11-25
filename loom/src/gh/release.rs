@@ -58,6 +58,8 @@ pub struct Amended {
 pub struct Range {
     pub commits: u32,
     pub prs: Vec<i64>,
+    /// Every commit in the range: a merged PR whose merge commit is one of them is in it, whatever its subject says.
+    pub shas: Vec<String>,
     pub branches: Vec<String>,
     pub text: String,
 }
@@ -158,16 +160,18 @@ pub fn read_range(dir: &Path, arg: &TagArg, released: &[&str]) -> Result<(String
             })?
         }
     };
-    let log = git(dir, &["log", "--format=%s%x1f%b%x1e", &format!("refs/tags/{prev}..refs/tags/{}", arg.tag)])?;
+    let log = git(dir, &["log", "--format=%H%x1f%s%x1f%b%x1e", &format!("refs/tags/{prev}..refs/tags/{}", arg.tag)])?;
     Ok((prev, parse_log(&log)))
 }
 
-/// `%s\x1f%b\x1e` records: merge subjects name the PR and branch, squash subjects end in `(#N)`.
+/// `%H\x1f%s\x1f%b\x1e` records: merge subjects name the PR and branch, squash subjects end in `(#N)`.
 pub fn parse_log(log: &str) -> Range {
     let mut r = Range::default();
     for rec in log.split('\x1e').map(str::trim).filter(|s| !s.is_empty()) {
         r.commits += 1;
-        let (subject, body) = rec.split_once('\x1f').unwrap_or((rec, ""));
+        let (sha, rest) = rec.split_once('\x1f').unwrap_or((rec, ""));
+        r.shas.push(sha.to_string());
+        let (subject, body) = rest.split_once('\x1f').unwrap_or((rest, ""));
         if let Some(rest) = subject.strip_prefix("Merge pull request #") {
             let num: String = rest.chars().take_while(char::is_ascii_digit).collect();
             if let Ok(n) = num.parse() {
@@ -193,11 +197,28 @@ pub fn parse_log(log: &str) -> Range {
     r
 }
 
+/// The PRs the range carries, by URL: those its subjects name, and merged PRs whose merge commit is in it (a rebase
+/// merge names none).
+pub fn range_prs(r: &dyn Reader, owner: &str, repo: &str, range: &Range) -> Result<Vec<String>> {
+    let mut urls: BTreeSet<String> =
+        range.prs.iter().map(|n| format!("https://github.com/{owner}/{repo}/pull/{n}")).collect();
+    if !range.shas.is_empty() {
+        let full = format!("{owner}/{repo}");
+        let shas: BTreeSet<&str> = range.shas.iter().map(String::as_str).collect();
+        for p in r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })? {
+            if p.repo == full && p.merge_sha.as_deref().is_some_and(|m| shas.contains(m)) {
+                urls.insert(p.url);
+            }
+        }
+    }
+    Ok(urls.into_iter().collect())
+}
+
 /// Work items the range links to that exist, in id order.
-pub fn shipped_work(r: &dyn Reader, prefix: &str, owner: &str, repo: &str, range: &Range) -> Result<Vec<String>> {
+pub fn shipped_work(r: &dyn Reader, prefix: &str, prs: &[String], range: &Range) -> Result<Vec<String>> {
     let mut ids: Vec<String> = Vec::new();
-    for n in &range.prs {
-        if let Some(p) = r.pr(&format!("https://github.com/{owner}/{repo}/pull/{n}"))? {
+    for url in prs {
+        if let Some(p) = r.pr(url)? {
             ids.extend(p.work_id.into_iter().chain(p.also_work));
         }
     }
@@ -254,9 +275,14 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, shipped: Vec<Shipped>, ranges: &[Range
 }
 
 fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[Range]) -> Result<ReleaseRecorded> {
+    let mut prs: Vec<String> = Vec::new();
     for (s, range) in shipped.iter_mut().zip(ranges) {
-        s.work_ids = shipped_work(tx, &ctx.cfg.work.prefix, &ctx.cfg.gh.owner, &s.repo, range)?;
+        let urls = range_prs(tx, &ctx.cfg.gh.owner, &s.repo, range)?;
+        s.work_ids = shipped_work(tx, &ctx.cfg.work.prefix, &urls, range)?;
+        prs.extend(urls);
     }
+    prs.sort();
+    prs.dedup();
     let tags: BTreeMap<String, String> = shipped.iter().map(|s| (s.key.clone(), s.tag.clone())).collect();
     let mut work_ids: Vec<String> = Vec::new();
     for id in shipped.iter().flat_map(|s| &s.work_ids) {
@@ -279,7 +305,9 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
             ops::emit(
                 tx,
                 ctx,
-                ctx.event(ty::RELEASE_AMENDED).subject(release.id.as_str()).data(json!({"work_ids": added})),
+                ctx.event(ty::RELEASE_AMENDED)
+                    .subject(release.id.as_str())
+                    .data(json!({"work_ids": added, "prs": prs})),
             )?;
         }
         return Ok(ReleaseRecorded { release, existing: true, shipped, added, amended: Vec::new() });
@@ -315,7 +343,7 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
         ctx,
         ctx.event(ty::RELEASE_RECORDED)
             .subject(release.id.as_str())
-            .data(json!({"tags": tags, "work_ids": work_ids, "rollback": rollback}))
+            .data(json!({"tags": tags, "work_ids": work_ids, "rollback": rollback, "prs": prs}))
             .dedupe(format!("{}:{}", ty::RELEASE_RECORDED, key.join(","))),
     )?;
     Ok(ReleaseRecorded { release, existing: false, shipped, added: Vec::new(), amended: Vec::new() })
@@ -550,10 +578,11 @@ mod tests {
 
     #[test]
     fn log_records_name_prs_branches_and_lines() {
-        let log = "Merge pull request #19 from acme/cer-110-loom-contract\x1fContract\x1e\n\
-                   feat: thing (#21)\x1fCloses CER-7\x1e\nchore: tidy\x1f\x1e";
+        let log = "a1\x1fMerge pull request #19 from acme/cer-110-loom-contract\x1fContract\x1e\n\
+                   b2\x1ffeat: thing (#21)\x1fCloses CER-7\x1e\nc3\x1fchore: tidy\x1f\x1e";
         let r = parse_log(log);
         assert_eq!(r.commits, 3);
+        assert_eq!(r.shas, vec!["a1", "b2", "c3"]);
         assert_eq!(r.prs, vec![19, 21]);
         assert_eq!(r.branches, vec!["cer-110-loom-contract"]);
         assert!(r.text.contains("Closes CER-7"));

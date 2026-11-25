@@ -946,8 +946,29 @@ fn a_release_ships_every_item_its_prs_link() {
         detail: PrDetail::default(),
     };
     env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+    // CER-506: a rebase merge names no PR in its subject; its merge commit in the range carries it.
+    let c = env.work("Gamma");
+    let rebased_url = format!("https://github.com/{}/repo-landing/pull/121", env.cfg.gh.owner);
+    let rebased = Pr {
+        url: rebased_url.clone(),
+        number: 121,
+        work_id: Some(c.clone()),
+        also_work: vec![],
+        merge_sha: Some("c0ffee1".into()),
+        ..pr.clone()
+    };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&rebased));
     let (landing, _) = shipped("landing", "v35", &[]);
-    let range = loom::gh::release::Range { prs: vec![120], ..Default::default() };
+    let range = loom::gh::release::Range {
+        prs: vec![120],
+        shas: vec!["c0ffee1".into(), "d00d002".into()],
+        ..Default::default()
+    };
     let rel = env.as_(&human(), |tx, ctx| record(tx, ctx, vec![landing], &[range]));
-    assert_eq!(rel.release.work_ids, vec![a, b]);
+    assert_eq!(rel.release.work_ids, vec![a, b, c]);
+    let recorded = env
+        .db
+        .read(|r| r.events(&EventQuery { kinds: vec![ty::RELEASE_RECORDED.into()], ..Default::default() }))
+        .unwrap();
+    assert_eq!(recorded[0].data["prs"], serde_json::json!([url, rebased_url]), "the release names the PRs it carries");
 }
