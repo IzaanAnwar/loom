@@ -1564,6 +1564,9 @@ pub struct PlanItem {
     pub blocked_by: Vec<String>,
     pub domains: Vec<String>,
     pub proofs: Vec<String>,
+    /// The plan item names a child the parent already has (`existing`): `--apply` keeps it instead of creating one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub existing: bool,
 }
 
 /// `work decompose` (dry run and `--apply`).

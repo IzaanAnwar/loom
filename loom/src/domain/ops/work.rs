@@ -523,14 +523,43 @@ pub fn find(r: &dyn Reader, q: &str, limit: usize) -> Result<Vec<FindHit>> {
         .collect())
 }
 
+/// A plan item's `existing` child: it must already sit under `parent`, and only one item may stand for it.
+fn existing_child(
+    r: &dyn Reader,
+    parent: &Work,
+    key: &str,
+    id: &str,
+    taken: &BTreeMap<String, String>,
+) -> Result<String> {
+    let child = need_work(r, id).map_err(|_| Error::usage(format!("{key}: existing {id} is not a work item")))?;
+    if child.parent_id.as_deref() != Some(parent.id.as_str()) {
+        return Err(Error::usage(format!(
+            "{key}: existing {id} is not a child of {p}; link it first with `loom work edit {id} --parent {p}`",
+            p = parent.id
+        )));
+    }
+    if taken.values().any(|v| *v == child.id) {
+        return Err(Error::usage(format!("{key}: existing {id} is named by two plan items")));
+    }
+    Ok(child.id)
+}
+
 /// The children a plan would create under `parent`, with the ids they would get now.
 pub(super) fn plan_items(r: &dyn Reader, ctx: &Ctx, parent: &Work, plan: &PlanFile) -> Result<Vec<PlanItem>> {
     if plan.items.is_empty() {
         return Err(Error::usage("the plan has no [[item]]"));
     }
     let mut ids = BTreeMap::new();
-    for (num, item) in (r.max_work_num()? + 1..).zip(&plan.items) {
-        if ids.insert(item.key.clone(), format!("{}-{num}", ctx.cfg.work.prefix)).is_some() {
+    let mut next = r.max_work_num()? + 1;
+    for item in &plan.items {
+        let id = match &item.existing {
+            Some(id) => existing_child(r, parent, &item.key, id, &ids)?,
+            None => {
+                next += 1;
+                format!("{}-{}", ctx.cfg.work.prefix, next - 1)
+            }
+        };
+        if ids.insert(item.key.clone(), id).is_some() {
             return Err(Error::usage(format!("plan key {} is used twice", item.key)));
         }
     }
@@ -560,6 +589,7 @@ pub(super) fn plan_items(r: &dyn Reader, ctx: &Ctx, parent: &Work, plan: &PlanFi
             blocked_by,
             domains: item.domains.clone(),
             proofs: item.proofs.clone(),
+            existing: item.existing.is_some(),
         });
     }
     Ok(items)
@@ -626,7 +656,7 @@ pub fn decompose(
     if applied.iter().any(|e| e.data.get("approved_by").and_then(|a| a.as_str()) == Some(approval)) {
         return Err(Error::refused(format!("{approval} is already applied: its children exist under {parent_id}")));
     }
-    for (item, plan_item) in items.iter().zip(&plan.items) {
+    for (item, plan_item) in items.iter().zip(&plan.items).filter(|(i, _)| !i.existing) {
         let created = create(
             tx,
             ctx,
@@ -659,7 +689,7 @@ pub fn decompose(
             super::project::refresh_work(tx, &item.id)?;
         }
     }
-    let children: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    let children: Vec<&str> = items.iter().filter(|i| !i.existing).map(|i| i.id.as_str()).collect();
     emit(
         tx,
         ctx,
