@@ -7,6 +7,7 @@
 pub mod about;
 pub mod acli;
 pub mod adf;
+pub mod brief;
 pub mod card;
 pub mod map;
 pub mod progress;
@@ -80,7 +81,7 @@ impl Default for JiraConfig {
             project: String::new(),
             board: String::new(),
             issue_type: "Task".into(),
-            labels: vec!["loom".into()],
+            labels: Vec::new(),
             interval: "5m".into(),
             max_writes: 20,
             status: BTreeMap::new(),
@@ -186,6 +187,8 @@ impl JiraConfig {
 }
 
 pub const BOARD_PREFIX: &str = "loom-board-";
+/// The tool's own name as a label: old cards carry it; new cards never get it (CER-507).
+pub const TOOL_LABEL: &str = "loom";
 pub const NOT_SET_UP: &str = "Jira sync is off: set `[jira] project` and `site` in your loom config \
      (`loom config set jira.project <KEY>`, `loom config set jira.site <site>`)";
 

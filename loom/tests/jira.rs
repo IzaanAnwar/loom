@@ -149,8 +149,11 @@ fn parents_go_to_jira_once_and_a_planted_secret_never_does() {
     assert_eq!(issue["status"], "To Do", "planned maps to the built-in To Do");
     assert_eq!(issue["assignee"], "acc-owner");
     let labels: Vec<&str> = issue["labels"].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
-    for want in ["loom", "loom-board-owner", parent.as_str(), "app", "ui"] {
+    for want in ["app", "ui"] {
         assert!(labels.contains(&want), "{want} in {labels:?}");
+    }
+    for gone in ["loom", "loom-board-owner", parent.as_str()] {
+        assert!(!labels.contains(&gone), "CER-507: no tool labels on a card: {labels:?}");
     }
     assert!(issue["summary"].as_str().unwrap().starts_with("Customers see what needs them first"));
     assert!(!j.log().contains(SECRET), "the secret never reached acli: {}", j.log());
@@ -209,7 +212,8 @@ fn a_linked_issue_keeps_what_is_its_own() {
         .filter_map(|p| p["content"][0]["text"].as_str().map(str::to_string))
         .collect();
     assert!(block.iter().any(|l| l.starts_with(&format!("— loom: {item}"))), "{block:?}");
-    assert!(i["labels"].as_array().unwrap().contains(&json!(item)));
+    assert!(!i["labels"].as_array().unwrap().contains(&json!(item)), "CER-507: the block, not a label, marks it");
+    assert!(i["labels"].as_array().unwrap().contains(&json!("P1")), "their label stays");
     assert_eq!(j.ok(&["sync", "jira"])["actions"], json!([]), "linked and in step: nothing more");
 }
 
@@ -434,7 +438,10 @@ fn labels_of(issue: &Value) -> Vec<String> {
 
 fn issue_of(j: &Jira, work: &str) -> Value {
     let issues = j.state()["issues"].as_object().unwrap().clone();
-    issues.into_values().find(|i| labels_of(i).contains(&work.to_string())).expect("its card")
+    issues
+        .into_values()
+        .find(|i| loom::jira::adf::block_owner(Some(&i["description"])).is_some_and(|(id, _)| id == work))
+        .expect("its card")
 }
 
 /// CER-500: a card says when its item is likely done (only from an approved plan's forecast), its phase, how much
@@ -465,6 +472,9 @@ fn a_card_says_when_its_item_is_likely_done_and_its_status_labels_follow_it() {
     j.ok(&["work", "jira", "mark", &lone]);
 
     j.ok(&["sync", "jira"]);
+    let due = issue_of(&j, &parent)["duedate"].clone();
+    assert!(due.as_str().is_some_and(|d| d.len() == 10), "CER-507: the plan's latest date is the due date: {due}");
+    assert!(issue_of(&j, &lone)["duedate"].is_null(), "no plan, no due date");
     let epic = block_of(&issue_of(&j, &parent));
     let has = |lines: &[String], want: &str| lines.iter().any(|l| l.starts_with(want));
     assert!(has(&epic, "On it: Owner, with agent session acme-a0"), "{epic:?}");

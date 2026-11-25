@@ -403,6 +403,21 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
                         `loom work decompose <parent> --plan <file> --check` until no BLOCK remains, then --propose.";
             named = [named, note.to_string()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n");
         }
+        // A nudge is a hint: a failed read never costs the prompt its context.
+        let ids: Vec<String> = match (&input.agent_id, input.prompt.as_deref()) {
+            (None, Some(p)) => {
+                ops::channel::mentions(p).into_iter().filter(|id| !id.starts_with("D-")).take(NAMED_MAX).collect()
+            }
+            _ => Vec::new(),
+        };
+        if !ids.is_empty() {
+            let proposed = ops::proposal::open(&*tx, ctx).unwrap_or_default();
+            for id in ids {
+                if let Some(note) = ops::epic_rows::plan_nudge(&*tx, ctx, &id, &proposed).ok().flatten() {
+                    named = [named, note].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n");
+                }
+            }
+        }
         if let (None, Some(sid), Some(p)) = (&input.agent_id, input.session_id.as_deref(), input.prompt.as_deref())
             && !ops::cockpit::is_loom_prompt(p)
             && let Some(d) = ops::correction::draft_from_prompt(tx, ctx, sid, p)?

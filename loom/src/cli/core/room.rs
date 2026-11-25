@@ -18,7 +18,8 @@ const HEARTBEAT: Duration = Duration::from_secs(60);
 #[derive(Debug, Subcommand)]
 pub enum RoomCmd {
     /// Who is here: busy, idle or quiet, the item each works on, what it is doing in plain words, what it waits on
-    /// and owes. Sessions quiet for over a day are counted, not listed, unless --all.
+    /// and owes. Sessions quiet for over a day are listed in one line each with their unread count and who closes
+    /// them; --all shows them in full.
     Who {
         #[arg(long)]
         all: bool,
@@ -430,16 +431,10 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                     .filter(|m| all || !gone(m))
                     .map(|m| member_line(m, words(m).as_deref())),
             );
-            if !hidden.is_empty() {
-                let names: Vec<String> =
-                    hidden.iter().map(|m| format!("{} ({})", m.handle, cards::ago(now, m.last_seen_at))).collect();
-                let unread: usize = hidden.iter().map(|m| m.unread).sum();
-                lines.push(format!(
-                    "{} quiet for over a day, not shown: {}; {unread} unread between them (`loom room who --all`)",
-                    if hidden.len() == 1 { "1 session".to_string() } else { format!("{} sessions", hidden.len()) },
-                    names.join(", ")
-                ));
-            }
+            let owner = app.cfg.me.name.clone().unwrap_or_else(|| app.cfg.me.id.clone());
+            let quiet: Vec<(String, String, usize)> =
+                hidden.iter().map(|m| (m.handle.clone(), cards::ago(now, m.last_seen_at), m.unread)).collect();
+            lines.extend(quiet_lines(&owner, &quiet));
             Out::new(&room, lines.join("\n"))
         }
         RoomCmd::Channels => {
@@ -734,9 +729,36 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
     }
 }
 
+/// Sessions quiet for over a day, one line each with what piled up, and the person who closes them (CER-507: they
+/// were only counted while 199 messages piled up unread).
+fn quiet_lines(owner: &str, quiet: &[(String, String, usize)]) -> Vec<String> {
+    if quiet.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!(
+        "Quiet for over a day ({owner} closes them: exit each in its terminal, its end hook leaves the room; `loom \
+         room who --all` shows them in full):"
+    )];
+    out.extend(quiet.iter().map(|(handle, ago, unread)| format!("  {handle} · last seen {ago} · {unread} unread")));
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ask_wait;
+    use super::{ask_wait, quiet_lines};
+
+    #[test]
+    fn quiet_sessions_are_listed_with_who_closes_them() {
+        let quiet =
+            vec![("Mika".to_string(), "13 d ago".to_string(), 110), ("f8e89fdc".into(), "13 d ago".into(), 89)];
+        let lines = quiet_lines("Ana", &quiet);
+        assert!(lines[0].starts_with("Quiet for over a day (Ana closes them"), "{lines:?}");
+        assert_eq!(
+            &lines[1..],
+            &["  Mika · last seen 13 d ago · 110 unread", "  f8e89fdc · last seen 13 d ago · 89 unread"]
+        );
+        assert!(quiet_lines("Ana", &[]).is_empty());
+    }
     use std::time::Duration;
 
     /// CER-308 (Sora 9): `room ask --wait 10m` waits ten minutes; a bare --wait still takes --timeout.

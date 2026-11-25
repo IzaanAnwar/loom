@@ -7,8 +7,10 @@
   /** CER-493: everything behind an item's stage, each part folded behind a one-line summary: what set the stage and
    * how fresh it is, what it waits on, CI per head, QA deploys and releases with rollback, commits with who made
    * them, files, overlaps, mistakes, its room thread and its Jira card. */
-  let { facts }: { facts: ItemFacts } = $props();
+  let { facts, waits = [] }: { facts: ItemFacts; waits?: string[] } = $props();
   const ago = (t: string | null | undefined) => (t ? agoText(t, clock.now) : '');
+  /** Dependencies the waits line doesn't already name, so none is listed twice. */
+  const others = $derived(facts.prereqs.filter((p) => !waits.some((w) => w.includes(`(${p.work.id})`))));
   const latestCi = $derived(facts.ci[0]);
   const ciSummary = $derived(
     latestCi ? `CI ${latestCi.state} at ${latestCi.head.slice(0, 7)}${latestCi.failed.length ? `, failed: ${latestCi.failed.join(', ')}` : ''}` + ` · ${facts.ci.length} run${facts.ci.length === 1 ? "" : "s"}` : 'no CI run seen',
@@ -34,9 +36,12 @@
     {#if facts.no_qa_proof}<span class="warn">no QA proof: shipped through its release's prod checks</span>{/if}
     {#if facts.jira}<span>Jira <a href={safeUrl(facts.jira.url)} target="_blank" rel="noopener noreferrer">{facts.jira.key}</a></span>{/if}
   </p>
-  <details open={facts.prereqs.some((p) => p.stage !== 'in_prod')}>
-    <summary>Waits on {facts.prereqs.length ? facts.prereqs.length : 'nothing'}</summary>
-    <ul>{#each facts.prereqs as p (p.work.id)}<li><a href={workPath(p.work.id)} onclick={link}>{p.work.title}</a> <span class="muted">{p.owner ?? 'no owner'} · {p.stage.replace('_', ' ')}</span></li>{/each}</ul>
+  <details open={waits.length > 0 || facts.prereqs.some((p) => p.stage !== 'in_prod')}>
+    <summary>{waits.length ? `Waits: ${waits[0]}${waits.length > 1 ? ` and ${waits.length - 1} more` : ''}` : facts.prereqs.length ? `Waits on ${facts.prereqs.length}` : 'Waits on nothing'}</summary>
+    <ul>
+      {#each waits as wt (wt)}<li>{wt}</li>{/each}
+      {#each others as p (p.work.id)}<li><a href={workPath(p.work.id)} onclick={link}>{p.work.title}</a> <span class="muted">{p.owner ?? 'no owner'} · {p.stage.replace('_', ' ')}</span></li>{/each}
+    </ul>
   </details>
   <details>
     <summary>{ciSummary}</summary>

@@ -131,6 +131,8 @@ export interface WorkCard extends Work {
   paused?: boolean;
   /** An imported state nothing in loom backs: it needs a look. */
   frozen?: WorkState;
+  /** What blocks it, in the words every surface prints (board only). */
+  blocked_why?: string;
 }
 
 export interface Event {
@@ -371,7 +373,7 @@ export interface UpNextRow {
   title: string;
   state: WorkState;
   priority: Priority;
-  status: 'queued' | 'resume' | 'ready' | 'waiting' | 'blocked' | 'review';
+  status: 'fix' | 'queued' | 'resume' | 'ready' | 'waiting' | 'blocked' | 'review';
   why: string;
 }
 
@@ -622,7 +624,7 @@ export interface EpicRow {
   status: 'at_risk' | 'waiting' | 'on_track' | 'done_this_week' | 'done' | 'not_started';
   /** Why it is at risk, in plain words. */
   reasons: string[];
-  /** "likely Thu 3 Dec (latest Mon 7 Dec)", "no date yet: no plan", "live". */
+  /** "live for customers likely Mon 7 Dec (latest Wed 9 Dec)", "no date yet: Ana owes the plan", "live". */
   when: string;
   likely_in?: number;
 }
@@ -898,7 +900,7 @@ export interface WorkView {
   /** The proof matrix, from facts. */
   matrix?: ProofMatrix;
   /** Where it stands: stage, paused, children shipped. */
-  standing?: { stage: Stage; paused?: boolean; unverified?: boolean; parts?: Parts };
+  standing?: { stage: Stage; paused?: boolean; unverified?: boolean; parts?: Parts; waits?: string[]; failing?: string[] };
   /** The next step and who owns it. */
   next?: NextStep;
   /** PRs naming the item whose author isn't on it: proposed, not linked (CER-275). */

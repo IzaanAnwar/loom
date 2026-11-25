@@ -126,15 +126,9 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
     })?;
     let mut blocked: Vec<String> = Vec::new();
     for w in open.iter().filter(|w| w.blocked) {
-        let Some(reason) = w.blocked_reasons.first() else { continue };
-        let why = match reason {
-            BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } => {
-                let who = super::load::holder(r, ctx, work_id)?.map(|n| format!(", held by {n}")).unwrap_or_default();
-                format!("waits on {}{who}", named(r, work_id)?)
-            }
-            other => other.text(),
-        };
-        blocked.push(format!("{} {why}", named(r, &w.id)?));
+        if let Some(why) = super::standing::blocked_why(r, ctx.cfg, ctx.now, w)? {
+            blocked.push(format!("{} {why}", named(r, &w.id)?));
+        }
     }
     let text = if blocked.is_empty() {
         "Nothing on now is blocked.".to_string()

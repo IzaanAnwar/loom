@@ -45,7 +45,9 @@ if cmd == "search":
     if m:
         keys = re.search(r"key in \(([^)]*)\)", jql)
         keys = [k.strip() for k in keys.group(1).split(",")] if keys else []
-        chosen = [i for i in chosen if m.group(1) in i["labels"] or i["key"] in keys]
+        marked = "written by loom" in jql
+        chosen = [i for i in chosen if m.group(1) in i["labels"] or i["key"] in keys
+                  or (marked and "written by loom" in json.dumps(i.get("description")))]
     one = re.search(r"^key = ([A-Z]+-[0-9]+)", jql)
     if one:
         if one.group(1) not in issues:
@@ -68,11 +70,25 @@ if cmd == "create":
         sys.stderr.write("✗ Error: invalid format for assignee email: mail: missing '@' or angle-addr\n")
         sys.exit(1)
     state["next"] = state.get("next", 1)
-    key = "%s-%d" % (flag("--project"), state["next"])
+    if flag("--from-json"):
+        # `acli jira workitem create --generate-json`: the fields as JSON, extra fields under additionalAttributes.
+        body = json.loads(stdin)
+        unknown = set(body) - {"projectKey", "type", "summary", "description", "labels", "parentIssueId",
+                               "assignee", "additionalAttributes"}
+        if unknown:
+            print("fake acli: create JSON has no field " + ", ".join(sorted(unknown)), file=sys.stderr)
+            sys.exit(1)
+        key = "%s-%d" % (body["projectKey"], state["next"])
+        issues[key] = {"key": key, "summary": body["summary"], "type": body["type"], "status": "To Do",
+                       "labels": body.get("labels", []), "assignee": body.get("assignee"),
+                       "description": body["description"], "parent": body.get("parentIssueId"),
+                       "duedate": body.get("additionalAttributes", {}).get("duedate")}
+    else:
+        key = "%s-%d" % (flag("--project"), state["next"])
+        issues[key] = {"key": key, "summary": flag("--summary"), "type": flag("--type"), "status": "To Do",
+                       "labels": flag("--label").split(",") if flag("--label") else [], "assignee": flag("--assignee"),
+                       "description": json.loads(flag("--description")), "parent": flag("--parent")}
     state["next"] += 1
-    issues[key] = {"key": key, "summary": flag("--summary"), "type": flag("--type"), "status": "To Do",
-                   "labels": flag("--label").split(",") if flag("--label") else [], "assignee": flag("--assignee"),
-                   "description": json.loads(flag("--description")), "parent": flag("--parent")}
     save()
     out({"key": key, "id": "1"})
 if cmd == "edit":

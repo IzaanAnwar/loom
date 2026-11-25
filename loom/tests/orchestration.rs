@@ -1180,10 +1180,140 @@ fn the_management_report_comes_from_live_data_and_says_what_moved() {
     let blocked = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
     assert_eq!(blocked.status, "Amber", "never Green with an open blocker:\n{}", blocked.markdown);
     assert!(
-        blocked.markdown.contains("Reminder scheduler (owner) waits on the vendor's sending domain is not verified yet"),
+        blocked
+            .markdown
+            .contains("Reminder scheduler (owner) blocked: the vendor's sending domain is not verified yet"),
         "{}",
         blocked.markdown
     );
+}
+
+/// CER-507: one verdict per item. A part blocked by a note and a part waiting on its sibling read the same on the
+/// parent's standing (the item page's Facts), its progress row, `today` and the report's Blocked list: never "waits
+/// on nothing" beside a blocked part, never "Blocked: Nothing" beside "W7 waits on W6".
+#[test]
+fn blocked_reads_the_same_on_every_surface() {
+    let mut env = Env::new("orch-one-verdict");
+    let parent = env.work("Renewal counters");
+    let make = |env: &mut Env, title: &str, blocked_by: Vec<String>| {
+        env.work_with(WorkCreate {
+            title: title.into(),
+            parent_id: Some(parent.clone()),
+            blocked_by,
+            ..Default::default()
+        })
+    };
+    let first = make(&mut env, "Expose the renewal counter", Vec::new());
+    let second = make(&mut env, "Chart the counter", vec![first.clone()]);
+    env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &first, "the platform team opens port 9102"));
+    let standing = read(&mut env, &human(), |r, ctx| {
+        let w = ops::need_work(r, &parent)?;
+        ops::standing::of(r, ctx.cfg, ctx.now, &w)
+    });
+    let note = format!("sub-item \"Expose the renewal counter\" ({first}) blocked: the platform team opens port 9102");
+    let order = format!("waits on \"Expose the renewal counter\" ({first}), held by");
+    assert_eq!(standing.waits.len(), 2, "{:?}", standing.waits);
+    assert_eq!(standing.waits[0], note);
+    assert!(
+        standing.waits[1].starts_with(&format!("sub-item \"Chart the counter\" ({second}) {order}")),
+        "{:?}",
+        standing.waits
+    );
+    let row = read(&mut env, &human(), |r, ctx| ops::epic_rows::row(r, ctx, &parent)).expect("an epic row");
+    assert!(
+        row.reasons.contains(&note),
+        "the progress row says the part's blocker in the same words: {:?}",
+        row.reasons
+    );
+    let today = read(&mut env, &human(), |r, ctx| ops::today::today(r, ctx));
+    let blocked = today.answers.iter().find(|a| a.question == ops::today::Question::Blocked).unwrap();
+    assert!(blocked.text.contains(&order), "{}", blocked.text);
+}
+
+/// CER-507: 12 of 13 epics had no date because nobody proposed a plan. A big epic without an approved plan names who
+/// owes it, and the plan nudge fires when a prompt names it; a small one stays quiet.
+#[test]
+fn a_big_unplanned_epic_names_who_owes_the_plan_and_is_nudged() {
+    let mut env = Env::new("orch-plan-nudge");
+    let epic = |env: &mut Env, title: &str, parts: usize| {
+        let e = env.work(title);
+        for n in 0..parts {
+            env.work_with(WorkCreate {
+                title: format!("{title} {n}"),
+                parent_id: Some(e.clone()),
+                ..Default::default()
+            });
+        }
+        e
+    };
+    let big = epic(&mut env, "Support console", 3);
+    let small = epic(&mut env, "One fix", 2);
+    let row = read(&mut env, &human(), |r, ctx| ops::epic_rows::row(r, ctx, &big)).unwrap();
+    assert_eq!(row.when, "no date yet: Owner owes the plan");
+    let nudge =
+        read(&mut env, &human(), |r, ctx| ops::epic_rows::plan_nudge(r, ctx, &big, &ops::proposal::open(r, ctx)?))
+            .expect("a nudge");
+    assert!(
+        nudge.contains(&format!("loom work decompose {big} --plan")) && nudge.contains("Owner owes the plan"),
+        "{nudge}"
+    );
+    assert!(
+        read(&mut env, &human(), |r, ctx| ops::epic_rows::plan_nudge(r, ctx, &small, &ops::proposal::open(r, ctx)?))
+            .is_none()
+    );
+}
+
+/// A PR row in acme-domains by the owner, as sync writes it.
+fn pr_row(n: i64, work: Option<&str>, state: PrState, at: loom::clock::Ts) -> Pr {
+    Pr {
+        url: format!("https://github.com/acme/acme-domains/pull/{n}"),
+        repo: "acme/acme-domains".into(),
+        number: n,
+        author_id: Some("owner".into()),
+        branch: Some(format!("b{n}")),
+        base: Some("release".into()),
+        work_id: work.map(str::to_string),
+        also_work: Vec::new(),
+        title: Some(format!("pr {n}")),
+        state,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::Success,
+        checks: json!([]),
+        head_sha: Some(format!("aaaaaaa000{n}")),
+        merge_sha: (state == PrState::Merged).then(|| format!("bbbbbbb000{n}")),
+        opened_at: Some(at),
+        merged_at: (state == PrState::Merged).then_some(at),
+        synced_at: at,
+        detail: Default::default(),
+    }
+}
+
+/// CER-507 review S2: a person's queue is their open PRs on open items touched lately, never every PR left open:
+/// 14 of the owner's 17 open PRs linked no item, and the false queue made an epic at risk.
+#[test]
+fn only_live_open_prs_on_open_items_count_as_queued_work() {
+    let mut env = Env::new("orch-queue-prs");
+    let parent = env.work("Reminders");
+    let open_item = env.work("Open item");
+    let shipped = env.work("Dropped item");
+    env.as_(&human(), |tx, ctx| ops::work::cancel(tx, ctx, &shipped, "done elsewhere"));
+    let now = env.now();
+    let old = now.minus(std::time::Duration::from_secs(20 * 86_400));
+    let mut stale = pr_row(4, Some(&open_item), PrState::Open, old);
+    stale.detail.updated_at = Some(old);
+    for row in [
+        pr_row(1, Some(&open_item), PrState::Open, now),
+        pr_row(2, None, PrState::Open, now),
+        pr_row(3, Some(&open_item), PrState::Draft, now),
+        stale,
+        pr_row(5, Some(&shipped), PrState::Open, now),
+    ] {
+        env.as_(&human(), |tx, _| tx.upsert_pr(&row));
+    }
+    let facts = read(&mut env, &human(), |r, ctx| ops::plan_facts::facts(r, ctx.cfg, &parent, &plan_file(), ctx.now));
+    assert_eq!(facts.load.get("owner").copied(), Some(1.0), "{:?}", facts.load);
 }
 
 /// CER-503: `loom next` offered a domains developer a staff login, a dunning and a trademark item. Run inside a repo
@@ -1217,9 +1347,36 @@ fn next_offers_the_callers_repo_and_a_teammates_own_items() {
     assert_eq!(n.items.iter().map(|i| i.work_id.clone()).collect::<Vec<_>>(), vec![mine.clone()], "a teammate's own");
     let all = read(&mut env, &human(), |r, ctx| ops::next::scoped(r, ctx, 10, &Default::default()));
     assert_eq!((all.next.items.len(), all.hidden), (3, 0));
-    let first: Vec<&String> = all.next.items.iter().take(all.next.free_slots as usize).map(|i| &i.work_id).collect();
-    let scoped_now = scoped(&mut env, &human(), Some("acme-domains")).now;
-    assert!(scoped_now.iter().all(|id| first.contains(&id)), "now in a scoped list is what --claim would take");
+
+    // CER-507: what is broken in the caller's repo comes first, red CI before urgent before the rest, and `--claim`
+    // takes from the same scope as the list.
+    let red = make(&mut env, "Saved-card payments", "acme-domains", "owner");
+    let urgent = env.work_with(loom::domain::input::WorkCreate {
+        title: "Expired session loop".into(),
+        repo: Some("acme-domains".into()),
+        priority: Some(Priority::Urgent),
+        ..Default::default()
+    });
+    let mut row = pr_row(9, Some(&red), PrState::Merged, env.now());
+    row.ci = CiState::Failure;
+    env.as_(&human(), |tx, _| tx.upsert_pr(&row));
+    let s = scoped(&mut env, &human(), Some("acme-domains"));
+    let got: Vec<(&str, &str)> = s.next.items.iter().map(|i| (i.work_id.as_str(), i.reason.as_str())).collect();
+    assert_eq!(&got[..2], &[(red.as_str(), "red CI"), (urgent.as_str(), "ready")], "{got:?}");
+    env.start_session("s1");
+    let domains = ops::next::Scope { repo: Some("acme-domains".into()), ..Default::default() };
+    let claimed = env.as_(&session("s1"), |tx, ctx| ops::next::claim_next(tx, ctx, 10, &domains));
+    assert_eq!(claimed.claimed.map(|c| c.target), Some(red.clone()), "--claim honours the list's scope");
+    env.start_session("s2");
+    let other = env.as_(&session("s2"), |tx, ctx| ops::next::claim_next(tx, ctx, 10, &domains));
+    let fixes: Vec<&str> =
+        other.next.items.iter().filter(|i| i.reason == "red CI").map(|i| i.work_id.as_str()).collect();
+    assert!(fixes.is_empty(), "a red item another live session claims isn't put first: {fixes:?}");
+    assert_eq!(other.claimed.map(|c| c.target), Some(urgent.clone()), "the claim walks on to the next free item");
+    let app_only = env.as_(&session("s1"), |tx, ctx| {
+        ops::next::claim_next(tx, ctx, 10, &ops::next::Scope { repo: Some("acme-app".into()), ..Default::default() })
+    });
+    assert_eq!(app_only.claimed.map(|c| c.target), Some(app.clone()), "never an item outside the scope");
 }
 
 /// CER-503: nobody could say who was overloaded (Hoshi held ten items, found by counting `room who`), and "waits on
@@ -1238,20 +1395,27 @@ fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
         });
         held.push(w);
     }
+    let epic = env.work("Epic of the waiting part");
     let waiting = env.work_with(loom::domain::input::WorkCreate {
         title: "Waits on Hoshi's".into(),
         blocked_by: vec![held[0].clone()],
+        parent_id: Some(epic.clone()),
         ..Default::default()
     });
     let team = read(&mut env, &human(), |r, ctx| ops::load::team(r, ctx));
     let hoshi = team.sessions.iter().find(|l| l.name == "Hoshi").expect("its load");
     assert_eq!((hoshi.open.len(), hoshi.over), (7, true), "{hoshi:?}");
-    let owner = team.people.iter().find(|l| l.name == "Owner");
-    assert!(owner.is_none_or(|o| !o.over && o.open.is_empty()), "accountable for every item is no load: {owner:?}");
+    let owner = team.people.iter().find(|l| l.name == "Owner").expect("the owner holds what no session took");
+    assert_eq!(
+        (owner.open.clone(), owner.over),
+        (vec![waiting.clone()], false),
+        "items Hoshi claims are Hoshi's, and an epic counts through its parts, not again: {epic}"
+    );
     let today = read(&mut env, &human(), |r, ctx| ops::today::today(r, ctx));
     let say = |q: ops::today::Question| today.answers.iter().find(|a| a.question == q).unwrap().text.clone();
-    assert!(say(ops::today::Question::Load).contains("Hoshi works on 7 open items"), "{}", say(ops::today::Question::Load));
-    assert!(!say(ops::today::Question::Load).contains("Owner"), "{}", say(ops::today::Question::Load));
+    let load = say(ops::today::Question::Load);
+    assert!(load.contains("Hoshi (AI agent session) works on 7 open items"), "{load}");
+    assert!(load.contains("Owner (person) 1"), "CER-507: humans count, each name labelled: {load}");
     let blocked = say(ops::today::Question::Blocked);
     let names = format!("\"Waits on Hoshi's\" ({waiting}) waits on \"Item 0\" ({})", held[0]);
     assert!(blocked.contains(&names) && blocked.contains("held by Hoshi"), "{blocked}");

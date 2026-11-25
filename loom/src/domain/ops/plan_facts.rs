@@ -15,6 +15,25 @@ use crate::store::{PrQuery, Reader, RunQuery, WorkQuery};
 
 /// History this old counts half, and half again per period (the CER-489 design review, Q1).
 const HALF_LIFE_DAYS: f64 = 30.0;
+/// An open PR with no activity for this long is parked, not queued work.
+const QUEUED_WITHIN_DAYS: i64 = 14;
+
+/// An open PR that is someone's queued work (CER-507: 14 of 17 counted PRs linked no item, some open since June):
+/// not a draft, touched in the last two weeks, and linking an item still open and not yet verified or shipped.
+fn queued_work(r: &dyn Reader, p: &Pr, now: Ts) -> Result<bool> {
+    let touched = p.detail.updated_at.or(p.opened_at).unwrap_or(p.synced_at);
+    if p.state != PrState::Open || now.secs_since(touched) > QUEUED_WITHIN_DAYS * 86_400 {
+        return Ok(false);
+    }
+    for id in p.work_id.iter().chain(&p.also_work) {
+        if r.work(id)?
+            .is_some_and(|w| !w.stage.is_terminal() && !matches!(w.state, WorkState::Done | WorkState::Cancelled))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: Ts) -> Result<Facts> {
     let people: Vec<String> =
@@ -41,7 +60,7 @@ pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: T
         let open = matches!(p.state, PrState::Open | PrState::Draft);
         // Review B5: a PR for one of the plan's own items is the plan being built, not a collision with it.
         let the_plans_own = p.work_id.iter().chain(&p.also_work).any(|w| children.contains(w) || w == parent);
-        if open {
+        if open && queued_work(r, &p, now)? {
             *load.entry(person.clone()).or_default() += 1.0;
             if person != cfg.me.id && !the_plans_own {
                 running.push(Running {

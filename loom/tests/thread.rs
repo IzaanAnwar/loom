@@ -173,9 +173,9 @@ fn next_claim_takes_the_first_startable_item_once() {
     env.start_session("s2");
     let a = env.work("First");
     let _b = env.work("Second");
-    let c1 = env.as_(&session("s1"), |tx, ctx| ops::next::claim_next(tx, ctx, 3));
+    let c1 = env.as_(&session("s1"), |tx, ctx| ops::next::claim_next(tx, ctx, 3, &Default::default()));
     assert_eq!(c1.claimed.as_ref().map(|c| c.target.as_str()), Some(a.as_str()));
-    let c2 = env.as_(&session("s2"), |tx, ctx| ops::next::claim_next(tx, ctx, 3));
+    let c2 = env.as_(&session("s2"), |tx, ctx| ops::next::claim_next(tx, ctx, 3, &Default::default()));
     let second = c2.claimed.map(|c| c.target);
     assert!(second.is_some() && second.as_deref() != Some(a.as_str()), "s2 skips s1's claim: {second:?}");
 }

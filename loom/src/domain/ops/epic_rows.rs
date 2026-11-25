@@ -50,7 +50,7 @@ pub struct EpicRow {
     /// Who an open decision on it or a part waits on, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<String>,
-    /// "ready to ship likely Thu 3 Dec (latest Mon 7 Dec)", "no date yet: no plan", "live".
+    /// "live for customers likely Mon 7 Dec (latest Wed 9 Dec)", "no date yet: Ana owes the plan", "live".
     pub when: String,
     /// Working days to the likely date, for the order; None without a forecast.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,9 +102,10 @@ pub fn rows(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<EpicRow>> {
     let parents: BTreeSet<&str> =
         all.iter().filter(|w| w.stage != Stage::Cancelled).filter_map(|w| w.parent_id.as_deref()).collect();
     let truth = Truth::read(r)?;
+    let wait = super::progress::release_wait(r, ctx)?;
     let mut out = Vec::new();
     for w in all.iter().filter(|w| parents.contains(w.id.as_str()) && w.stage != Stage::Cancelled) {
-        if let Some(row) = row_of(r, ctx, &truth, w)?
+        if let Some(row) = row_of(r, ctx, &truth, wait, w)?
             && row.status != Status::Done
         {
             out.push(row);
@@ -117,7 +118,8 @@ pub fn rows(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<EpicRow>> {
 /// One epic's row, or None for an item without children.
 pub fn row(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Option<EpicRow>> {
     let Some(w) = r.work(id)? else { return Ok(None) };
-    row_of(r, ctx, &Truth::read(r)?, &w)
+    let wait = super::progress::release_wait(r, ctx)?;
+    row_of(r, ctx, &Truth::read(r)?, wait, &w)
 }
 
 /// Every part live: the epic is finished, whatever its rolled-up stage says.
@@ -145,7 +147,7 @@ fn order(a: &EpicRow, b: &EpicRow) -> Ordering {
         .then(a.work.id.cmp(&b.work.id))
 }
 
-fn row_of(r: &dyn Reader, ctx: &Ctx, truth: &Truth, w: &Work) -> Result<Option<EpicRow>> {
+fn row_of(r: &dyn Reader, ctx: &Ctx, truth: &Truth, wait: Option<f64>, w: &Work) -> Result<Option<EpicRow>> {
     let Some(parts) = super::standing::parts(r, ctx.cfg, ctx.now, w)? else { return Ok(None) };
     let all_live = finished(&parts);
     // A finished epic needs no plan read: most epics on a long-lived board are finished.
@@ -170,10 +172,11 @@ fn row_of(r: &dyn Reader, ctx: &Ctx, truth: &Truth, w: &Work) -> Result<Option<E
     } else {
         Status::OnTrack
     };
-    let when = match &eta {
+    let when = match (&eta, &plan) {
         _ if all_live => "live".to_string(),
-        Some(e) => ready_words(e),
-        None => "no date yet: no plan".to_string(),
+        (Some(e), _) => when_words(e, ctx.now, wait),
+        (None, Some(_)) => "no date yet: the plan has no forecast".to_string(),
+        (None, None) => no_plan(ctx.cfg, w),
     };
     Ok(Some(EpicRow {
         work: WorkRef::from(w),
@@ -189,13 +192,57 @@ fn row_of(r: &dyn Reader, ctx: &Ctx, truth: &Truth, w: &Work) -> Result<Option<E
     }))
 }
 
-/// The forecast runs to QA verified, not to prod, so it is a ready-to-ship date (CER-503, S2).
-pub fn ready_words(e: &super::report::Eta) -> String {
-    if e.latest != e.likely {
-        format!("ready to ship likely {} (latest {})", e.likely, e.latest)
+/// The forecast runs to QA verified, not to prod, so on its own it is a ready-to-ship date (CER-503, S2); with the
+/// release forecast it is when customers likely have it (CER-507).
+pub fn when_words(e: &super::report::Eta, now: crate::clock::Ts, wait: Option<f64>) -> String {
+    let (what, likely, latest) = match wait {
+        Some(w) => {
+            let (l, x) = e.live(now, w);
+            ("live for customers", l, x)
+        }
+        None => ("ready to ship", e.likely.clone(), e.latest.clone()),
+    };
+    if latest != likely {
+        format!("{what} likely {likely} (latest {latest})")
     } else {
-        format!("ready to ship likely {}", e.likely)
+        format!("{what} likely {likely}")
     }
+}
+
+/// An epic without an approved plan has no date; it says who owes the plan, its accountable person (CER-507).
+pub fn no_plan(cfg: &crate::config::Config, w: &Work) -> String {
+    match &w.accountable_id {
+        Some(a) => format!("no date yet: {} owes the plan", super::load::person_name(cfg, a)),
+        None => "no date yet: no plan and nobody accountable".into(),
+    }
+}
+
+/// Parts at which an epic without an approved plan is big enough that the plan nudge names it.
+const BIG_EPIC_PARTS: u32 = 3;
+
+/// The plan nudge for a big epic without an approved plan (CER-507: 12 of 13 epics had no date because nobody
+/// proposed a plan): what it is, who owes the plan, and how to propose one. None for a small, finished or planned one.
+/// `proposed`: the open plan proposals by item (`proposal::open`), read once by the caller.
+pub fn plan_nudge<T>(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    id: &str,
+    proposed: &std::collections::BTreeMap<String, T>,
+) -> Result<Option<String>> {
+    let Some(w) = r.work(id)? else { return Ok(None) };
+    let Some(parts) = super::standing::parts(r, ctx.cfg, ctx.now, &w)? else { return Ok(None) };
+    if parts.total < BIG_EPIC_PARTS || finished(&parts) || proposed.contains_key(id) {
+        return Ok(None);
+    }
+    if super::proposal::live(r, ctx, id)?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "loom: {id} has {} parts and no approved plan, so it has no date ({}). Plan it with the plan-work skill: a \
+         plan file, `loom work decompose {id} --plan <file> --check` until no BLOCK remains, then --propose.",
+        parts.total,
+        no_plan(ctx.cfg, &w)
+    )))
 }
 
 /// When its last part reached prod: the newest stage change to in prod among its children and itself.
@@ -256,7 +303,10 @@ pub fn risks(
     if let Some(s) = slip.filter(|s| super::report::slipping(*s)) {
         out.push(format!("the date moved {s:.0} working days since the plan was approved"));
     }
-    if let Some(why) = blocked_why(r, ctx, w)? {
+    if let Some(p) = plan {
+        out.extend(overloaded(ctx.cfg, p));
+    }
+    if let Some(why) = super::standing::blocked_why(r, ctx.cfg, ctx.now, w)? {
         out.push(why);
     }
     let kids = r.works(&WorkQuery { parent_id: Some(w.id.clone()), ..Default::default() })?;
@@ -265,8 +315,8 @@ pub fn risks(
         let inside = k.blocked_reasons.iter().all(|b| {
             matches!(b, BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } if ours.contains(&work_id.as_str()))
         });
-        if !inside && let Some(why) = blocked_why(r, ctx, k)? {
-            out.push(format!("\"{}\" {why}", short_title(&for_export(&k.title), 60)));
+        if !inside && let Some(why) = super::standing::blocked_why(r, ctx.cfg, ctx.now, k)? {
+            out.push(super::standing::part_waits(k, &why));
         }
     }
     let quiet = std::iter::once(w)
@@ -279,21 +329,39 @@ pub fn risks(
     Ok((out, late))
 }
 
-/// What blocks an item that hasn't shipped, in words: "waits on "<title>" (<who>)", "blocked by <note>".
-fn blocked_why(r: &dyn Reader, ctx: &Ctx, w: &Work) -> Result<Option<String>> {
-    if !w.blocked || w.stage.is_shipped() {
-        return Ok(None);
+/// One person alone on the path that sets the finish date with more than about two weeks of work queued (the
+/// planner's `overload` finding, from loom's load and capacity numbers), in plain words: "Ana alone carries "W6
+/// Portfolio…" and "W7 Words…", with about 3 weeks of work queued: the date holds only if someone else takes one of
+/// them". The row is at risk while it stands, so the report is never Green beside it.
+pub fn overloaded(cfg: &crate::config::Config, plan: &LivePlan) -> Vec<String> {
+    let mut by: std::collections::BTreeMap<&str, (f64, Vec<String>)> = std::collections::BTreeMap::new();
+    for f in plan.report.findings.iter().filter(|f| !f.accepted) {
+        let (Some(q), Some(key)) = (&f.queued, &f.item) else { continue };
+        let title = plan.items.iter().find(|i| &i.key == key).map_or_else(|| key.clone(), |i| for_export(&i.title));
+        let e = by.entry(q.who.as_str()).or_default();
+        e.0 = e.0.max(q.weeks);
+        e.1.push(format!("\"{}\"", short_title(&title, 40)));
     }
-    Ok(Some(match w.blocked_reasons.first() {
-        Some(BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. }) => {
-            let title = r.work(work_id)?.map_or_else(|| work_id.clone(), |o| for_export(&o.title));
-            let who = super::load::holder(r, ctx, work_id)?;
-            format!("waits on \"{}\"{}", short_title(&title, 60), who.map(|n| format!(" ({n})")).unwrap_or_default())
-        }
-        Some(BlockReason::Gate { .. }) => "waits on the owner's sign-off".into(),
-        Some(BlockReason::Note { text }) => format!("blocked by {}", for_export(text)),
-        None => "blocked by something outside the plan".into(),
-    }))
+    by.into_iter()
+        .map(|(who, (weeks, items))| {
+            let them = if items.len() == 1 { "it" } else { "one of them" };
+            format!(
+                "{} alone carries {}, with about {weeks:.0} weeks of work queued: the date holds only if someone else \
+                 takes {them}",
+                super::load::person_name(cfg, who),
+                and_list(&items)
+            )
+        })
+        .collect()
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [head @ .., last] => format!("{} and {last}", head.join(", ")),
+    }
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -308,6 +376,76 @@ fn clip(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CER-507: the owner alone on the last two steps with weeks queued is a risk in plain words, said once.
+    #[test]
+    fn one_person_alone_on_the_finish_path_with_weeks_queued_is_a_risk() {
+        use crate::domain::planning::{Finding, Queued, Report, Severity};
+        let cfg = crate::config::Config::parse(crate::config::TEST_CONFIG, "test").unwrap();
+        let item = |key: &str, title: &str| super::super::proposal::LiveItem {
+            key: key.into(),
+            title: title.into(),
+            kind: "task".into(),
+            phase: None,
+            accountable: Some(cfg.me.id.clone()),
+            child: None,
+            stage: None,
+        };
+        let finding = |key: &str, weeks: f64| Finding {
+            id: format!("overload:{key}"),
+            check: "overload".into(),
+            severity: Severity::Warn,
+            item: Some(key.into()),
+            items: vec![key.into()],
+            text: String::new(),
+            accepted: false,
+            queued: Some(Queued { who: cfg.me.id.clone(), weeks }),
+        };
+        let report = Report {
+            assignments: Vec::new(),
+            forecast: crate::domain::planning::Forecast {
+                p50: 0.0,
+                p85: 0.0,
+                items: Vec::new(),
+                phases: Default::default(),
+                critical_path: Vec::new(),
+                basis: String::new(),
+            },
+            findings: vec![finding("w6", 2.6), finding("w7", 3.2)],
+            blocking: 0,
+        };
+        let plan = LivePlan {
+            decision_id: "D-1".into(),
+            outcome: String::new(),
+            ask: String::new(),
+            deadline: None,
+            items: vec![item("w6", "W6 Portfolio and search"), item("w7", "W7 Words and phone pass")],
+            phases: Vec::new(),
+            baseline: None,
+            report,
+            slip: None,
+            item_slips: Default::default(),
+        };
+        let name = super::super::load::person_name(&cfg, &cfg.me.id);
+        assert_eq!(
+            overloaded(&cfg, &plan),
+            vec![format!(
+                "{name} alone carries \"W6 Portfolio and search\" and \"W7 Words and phone pass\", with about 3 weeks of \
+                 work queued: the date holds only if someone else takes one of them"
+            )]
+        );
+    }
+
+    /// CER-507: with the release forecast the date is when customers likely have it, else when it is ready.
+    #[test]
+    fn the_date_is_live_for_customers_once_a_release_forecast_exists() {
+        use super::super::report::{Eta, working_date};
+        let now: crate::clock::Ts = "2026-11-25T09:00:00Z".parse().unwrap();
+        let e = Eta { likely: working_date(now, 3.0), latest: working_date(now, 5.0), slip: None, days: (3.0, 5.0) };
+        assert_eq!(when_words(&e, now, None), format!("ready to ship likely {} (latest {})", e.likely, e.latest));
+        let live = format!("live for customers likely {} (latest {})", working_date(now, 4.5), working_date(now, 6.5));
+        assert_eq!(when_words(&e, now, Some(1.5)), live);
+    }
 
     #[test]
     fn a_short_title_ends_at_its_first_clause() {

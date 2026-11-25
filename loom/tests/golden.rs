@@ -224,7 +224,7 @@ fn capacity_queue_and_next_order() {
     });
     let next = next.unwrap();
     let order: Vec<&str> = next.items.iter().map(|i| i.work_id.as_str()).collect();
-    assert_eq!(order, [fourth.as_str(), urgent.as_str(), low.as_str()]);
+    assert_eq!(order, [urgent.as_str(), fourth.as_str(), low.as_str()], "CER-507: urgent first, then the queue");
     assert_eq!(next.free_slots, 0);
 
     env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &started[0].id, RunOutcome::Completed, None));
@@ -747,6 +747,49 @@ fn the_board_shows_done_for_the_last_fourteen_days_by_default() {
     assert_eq!(done(Some(T0.parse().unwrap()), &mut env), vec![old, recent]);
 }
 
+/// D-724: an item with no real owner stays unassigned: `work new --unassigned` and `--accountable ""` store none,
+/// the edit is an event that a rebuild keeps, and its Jira card has no assignee though the owner has an account.
+#[test]
+fn an_unassigned_item_stays_unassigned_through_a_rebuild_and_in_jira() {
+    let mut env = Env::new("golden-unassigned");
+    env.cfg.jira.accounts.insert("owner".into(), "acc-owner".into());
+    let epic = env.work_with(WorkCreate { title: "Parent".into(), unassigned: true, ..Default::default() });
+    assert_eq!(env.state(&epic).accountable_id, None);
+    let both = env.try_as(&human(), Source::Cli, |tx, ctx| {
+        ops::work::create(
+            tx,
+            ctx,
+            &WorkCreate {
+                title: "Both".into(),
+                accountable_id: Some("owner".into()),
+                unassigned: true,
+                ..Default::default()
+            },
+        )
+    });
+    assert_eq!(both.unwrap_err().exit, 2, "accountable and unassigned at once is refused");
+    let child = env.work_with(WorkCreate { title: "Part".into(), parent_id: Some(epic.clone()), ..Default::default() });
+    let clear: loom::domain::input::WorkEdit = serde_json::from_str(r#"{"accountable_id": ""}"#).unwrap();
+    env.as_(&human(), |tx, ctx| ops::work::edit(tx, ctx, &child, &clear));
+    let edited = env.db.read(|r| {
+        r.events(&EventQuery {
+            kinds: vec![ty::WORK_EDITED.into()],
+            work_id: Some(child.clone()),
+            ..Default::default()
+        })
+    });
+    assert_eq!(edited.unwrap()[0].data["accountable_id"], serde_json::Value::Null, "the edit records the unassignment");
+    env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!((env.state(&epic).accountable_id, env.state(&child).accountable_id), (None, None), "a rebuild keeps it");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let cards = env.db.read(|r| loom::jira::card::cards(r, &human().resolve(r, &cfg, now, Source::Cli)?)).unwrap();
+    let assignee = |id: &str| cards.iter().find(|c| c.work_id == id).map(|c| c.assignee.clone());
+    assert_eq!(assignee(&epic), Some(None), "an unassigned card gets no assignee");
+    let team = env.db.read(|r| ops::load::team(r, &human().resolve(r, &cfg, now, Source::Cli)?)).unwrap();
+    let carried: Vec<&String> = team.people.iter().chain(&team.sessions).flat_map(|l| &l.open).collect();
+    assert!(!carried.contains(&&child) && !carried.contains(&&epic), "nobody's load: {carried:?}");
+}
+
 #[test]
 fn an_edit_can_clear_parent_accountable_and_repo() {
     let mut env = Env::new("golden-edit-clear");
@@ -757,7 +800,7 @@ fn an_edit_can_clear_parent_accountable_and_repo() {
         serde_json::from_str(include_str!("../fixtures/api/work-edit-clear-request.json")).unwrap();
     let w = env.as_(&human(), |tx, ctx| ops::work::edit(tx, ctx, &child, &cleared));
     assert_eq!((w.parent_id, w.repo), (None, None));
-    assert_eq!(w.accountable_id.as_deref(), Some("owner"), "an unassigned item belongs to the [self] human");
+    assert_eq!(w.accountable_id, None, "D-724: a cleared accountable stays unassigned, never the [self] human");
     let blank: loom::domain::input::WorkEdit = serde_json::from_str(r#"{"parent_id": ""}"#).unwrap();
     env.as_(&human(), |tx, ctx| {
         ops::work::edit(

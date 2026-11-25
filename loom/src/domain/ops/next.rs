@@ -2,20 +2,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::model::*;
 use crate::error::Result;
-use crate::store::{Reader, RunQuery, Tx, WorkQuery};
+use crate::store::{PrQuery, Reader, RunQuery, Tx, WorkQuery};
 
 use super::{Ctx, capacity, claim, live_states};
 
-/// `next`, then a work claim for the caller's session on the first item that can start now and that no other
-/// live session owns: one transaction, so two sessions never take the same item.
-pub fn claim_next(tx: &mut dyn Tx, ctx: &Ctx, n: usize) -> Result<NextClaimed> {
+/// `next` in the caller's scope (CER-507: the list was scoped to the repo, the claim was not), then a work claim
+/// for the caller's session on the first item that can start now and that no other live session owns: one
+/// transaction, so two sessions never take the same item. An empty scope (`--all`) is the whole queue.
+pub fn claim_next(tx: &mut dyn Tx, ctx: &Ctx, n: usize, scope: &Scope) -> Result<NextClaimed> {
     let session = ctx
         .session_id
         .clone()
         .ok_or_else(|| crate::error::Error::usage("next --claim runs inside a Claude Code session"))?;
-    let next = next(&*tx, ctx, n.max(1))?;
+    let Scoped { mut next, .. } = scoped(&*tx, ctx, usize::MAX, scope)?;
     let mut claimed = None;
-    for it in next.items.iter().take(next.free_slots as usize) {
+    // A slot free: the first item in scope no other live session owns, walking past those that are taken.
+    for it in next.items.iter().filter(|_| next.free_slots > 0) {
         let owner = claim::owner(&*tx, ctx.now, ClaimKind::Work, &it.work_id)?;
         if owner.is_some_and(|o| o.claim.session_id != session) {
             continue;
@@ -23,6 +25,7 @@ pub fn claim_next(tx: &mut dyn Tx, ctx: &Ctx, n: usize) -> Result<NextClaimed> {
         claimed = claim::claim(tx, ctx, ClaimKind::Work, &it.work_id, ClaimHow::Explicit, Some(&session))?;
         break;
     }
+    next.items.truncate(n.max(1));
     Ok(NextClaimed { next, claimed })
 }
 
@@ -33,8 +36,11 @@ pub(super) fn open_parents(r: &dyn Reader) -> Result<BTreeSet<String>> {
     Ok(r.works(&WorkQuery { states: open, ..Default::default() })?.into_iter().filter_map(|w| w.parent_id).collect())
 }
 
-/// Queued work first (queue order), then runnable work by priority, resume before ready, the owner's rank and
-/// age. The first `free_slots` items can start now; `held_by` names the limit when none can.
+/// What is broken first (CER-507: an urgent item red on CI was missing from its repo's `next`): open items on now
+/// whose open or merged PR (the owner's or an agent's; teammates own theirs) is red on CI, that haven't shipped and
+/// that no other live session claims, held back like any other item; then urgent work, then queued work (queue order),
+/// then runnable work by priority, resume before ready, the owner's rank and age. The first `free_slots` items can
+/// start now; `held_by` names the limit when none can.
 pub fn next(r: &dyn Reader, ctx: &Ctx, n: usize) -> Result<Next> {
     let busy: BTreeSet<String> = r
         .runs(&RunQuery { states: live_states(), ..Default::default() })?
@@ -45,16 +51,47 @@ pub fn next(r: &dyn Reader, ctx: &Ctx, n: usize) -> Result<Next> {
         r.runs(&RunQuery { states: vec![ExecState::Queued], kind: Some(RunKind::Builder), ..Default::default() })?;
     let mut items = Vec::new();
     let mut seen = BTreeSet::new();
+    let window_start = ctx.now.minus(ctx.cfg.retry_window()?);
+    let parents = open_parents(r)?;
+    // Held back the same way for every item offered: blocked, running, an open parent, or failed too often lately.
+    let held = |w: &Work| -> Result<Option<Vec<Run>>> {
+        if w.blocked || busy.contains(&w.id) || parents.contains(&w.id) {
+            return Ok(None);
+        }
+        let runs = r.runs(&RunQuery { work_id: Some(w.id.clone()), ..Default::default() })?;
+        let failures = runs
+            .iter()
+            .filter(|r| matches!(r.exec_state, ExecState::Failed | ExecState::Lost) && r.started_at >= window_start)
+            .count() as u32;
+        Ok((failures < ctx.cfg.capacity.retry.max_failures).then_some(runs))
+    };
+    let red = r.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft, PrState::Merged], ..Default::default() })?;
+    let teammate = |a: &str| a != ctx.cfg.me.id && ctx.cfg.team.members.iter().any(|m| m.id == a);
+    let ours = |p: &Pr| super::people::pr_author(ctx.cfg, p).is_none_or(|a| !teammate(&a));
+    let mut fixes = Vec::new();
+    for id in
+        red.iter().filter(|p| p.ci == CiState::Failure && ours(p)).flat_map(|p| p.work_id.iter().chain(&p.also_work))
+    {
+        let Some(w) = r.work(id)? else { continue };
+        let open = w.horizon == Horizon::Now
+            && !matches!(w.stage, Stage::InProd | Stage::Cancelled)
+            && w.state != WorkState::Cancelled;
+        let taken = claim::owner(r, ctx.now, ClaimKind::Work, &w.id)?
+            .is_some_and(|o| ctx.session_id.as_deref() != Some(o.claim.session_id.as_str()));
+        if open && !taken && !seen.contains(&w.id) && held(&w)?.is_some() {
+            seen.insert(w.id.clone());
+            fixes.push(item(&w, "red CI", None));
+        }
+    }
+    fixes.sort_by(|a, b| (a.priority, a.created_at, &a.work_id).cmp(&(b.priority, b.created_at, &b.work_id)));
     for q in &queued {
         let Some(w) = q.work_id.as_deref().map(|w| r.work(w)).transpose()?.flatten() else { continue };
         if seen.insert(w.id.clone()) {
             items.push(item(&w, "queued", Some(q.id.clone())));
         }
     }
-    let window_start = ctx.now.minus(ctx.cfg.retry_window()?);
     let review_full = capacity::refusal(r, ctx, None, &[])?
         .is_some_and(|e| e.details.get("limit").and_then(|l| l.as_str()) == Some("review.owner"));
-    let parents = open_parents(r)?;
     let mut rank = BTreeMap::new();
     let mut rest = Vec::new();
     let works = r.works(&WorkQuery {
@@ -63,17 +100,10 @@ pub fn next(r: &dyn Reader, ctx: &Ctx, n: usize) -> Result<Next> {
         ..Default::default()
     })?;
     for w in works {
-        if w.blocked || busy.contains(&w.id) || seen.contains(&w.id) || parents.contains(&w.id) {
+        if seen.contains(&w.id) {
             continue;
         }
-        let runs = r.runs(&RunQuery { work_id: Some(w.id.clone()), ..Default::default() })?;
-        let failures = runs
-            .iter()
-            .filter(|r| matches!(r.exec_state, ExecState::Failed | ExecState::Lost) && r.started_at >= window_start)
-            .count() as u32;
-        if failures >= ctx.cfg.capacity.retry.max_failures {
-            continue;
-        }
+        let Some(runs) = held(&w)? else { continue };
         let resumable = runs.iter().rev().find(|r| {
             r.resumed_by.is_none()
                 && r.kind == RunKind::Builder
@@ -101,6 +131,9 @@ pub fn next(r: &dyn Reader, ctx: &Ctx, n: usize) -> Result<Next> {
         rest.retain(|it| !matches!(it.priority, Priority::Low | Priority::None));
     }
     items.extend(rest);
+    let (urgent, others): (Vec<NextItem>, Vec<NextItem>) =
+        items.into_iter().partition(|it| it.priority == Priority::Urgent);
+    let mut items: Vec<NextItem> = fixes.into_iter().chain(urgent).chain(others).collect();
     items.truncate(n);
     let live =
         r.runs(&RunQuery { kind: Some(RunKind::Builder), states: live_states(), ..Default::default() })?.len() as u32;
@@ -163,12 +196,10 @@ impl Scope {
 }
 
 /// `next` for one caller: the queue in the scheduler's order, only the items in `scope`, how many it left out, and
-/// which of the shown items can start now. Startable is the whole queue's verdict (its first `free_slots`), the same
-/// items `next --claim` takes, so a scoped list never marks "now" what a claim would skip (CER-503 review N1).
+/// which of the shown items can start now: the scope's first `free_slots`, the items `next --claim` in the same
+/// scope takes, so a scoped list never marks "now" what a claim would skip (CER-503 review N1).
 pub fn scoped(r: &dyn Reader, ctx: &Ctx, n: usize, scope: &Scope) -> Result<Scoped> {
     let mut all = next(r, ctx, usize::MAX)?;
-    let startable: BTreeSet<String> =
-        all.items.iter().take(all.free_slots as usize).map(|it| it.work_id.clone()).collect();
     let before = all.items.len();
     let mut kept = Vec::new();
     for it in all.items {
@@ -178,7 +209,7 @@ pub fn scoped(r: &dyn Reader, ctx: &Ctx, n: usize, scope: &Scope) -> Result<Scop
     }
     let hidden = before - kept.len();
     kept.truncate(n);
-    let now = kept.iter().filter(|it| startable.contains(&it.work_id)).map(|it| it.work_id.clone()).collect();
+    let now = kept.iter().take(all.free_slots as usize).map(|it| it.work_id.clone()).collect();
     all.items = kept;
     Ok(Scoped { next: all, hidden, now })
 }

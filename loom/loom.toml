@@ -274,8 +274,9 @@ name_prefixes = []
 # keeps no token). Each item with children, and each item marked with `loom work jira mark`, is one issue; loom writes
 # its summary, status, assignee, labels and a loom block in its description, and leaves the rest of the issue alone.
 # The project's other issues come back read-only as teammates' work (team lane, `loom coord`). Off while `project` is
-# empty. `site` is the Atlassian site acli must be signed in to; `board` names this board in the `loom-board-<board>`
-# label (default: [self] id; unique per board); `type` is the issue type of new cards; `interval` is how often
+# empty. `site` is the Atlassian site acli must be signed in to; `board` names this board in each card's loom block
+# ("· board <board>"; default: [self] id; unique per board, so two boards never take each other's cards); `labels` are
+# extra labels for every card (product words; cards carry their repos and areas and never the tool's own labels); `type` is the issue type of new cards; `interval` is how often
 # `loom serve` syncs; `max_writes` caps Jira writes per sync; `skip_repos` ([gh.repos] keys or names) and `skip_areas` never get a card
 # (work on the tooling itself, say). `[jira.status]` maps a loom stage to a status name of
 # your workflow; `[jira.accounts]` maps a person id ([self], [team]) to their Jira account id or email.
@@ -284,7 +285,7 @@ site = ""
 project = ""
 board = ""
 type = "Task"
-labels = ["loom"]
+labels = []
 interval = "5m"
 max_writes = 20
 skip_repos = []

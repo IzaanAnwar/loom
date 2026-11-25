@@ -9,32 +9,13 @@
 
   let { limit = 6 }: { limit?: number } = $props();
 
-  /** What it waits on by its short title, and who holds that: the session that claims it, else whoever is
-   *  accountable (CER-503: name the work and the person, not only an id). */
-  function waitsOn(id: string): string {
-    const c = live.cards().find((x) => x.id === id);
-    const who = c?.owner?.session_name ?? c?.accountable_id;
-    const title = c ? (c.title.length > 40 ? `${c.title.slice(0, 39)}…` : c.title) : id;
-    return `"${title}"${who ? ` (${who})` : ''}`;
-  }
-
-  /** The first reason it is blocked that isn't a gate waiting on review. */
-  function blockedBy(c: WorkCard): string {
-    for (const b of c.blocked_reasons) {
-      if (b.kind === 'dep') return `waits on ${waitsOn(b.work_id)}`;
-      if (b.kind === 'after') return `after ${waitsOn(b.work_id)} merges`;
-      if (b.kind === 'note') return b.text.length > 48 ? `${b.text.slice(0, 47)}…` : b.text;
-    }
-    return 'gate open';
-  }
-
   /** Why an open item is at risk, worst first; none when it is fine. */
   function risks(c: WorkCard, now: number): { word: string; tone: 'critical' | 'warning' }[] {
     const out: { word: string; tone: 'critical' | 'warning' }[] = [];
     const lost = (c.exec_summary.counts.lost ?? 0) + (c.exec_summary.counts.interrupted ?? 0);
     if (lost) out.push({ word: `${lost} stopped ${lost === 1 ? 'agent' : 'agents'}`, tone: 'critical' });
     if (c.prs.some((p) => p.ci === 'failure' && (p.state === 'open' || p.state === 'draft'))) out.push({ word: 'CI failing', tone: 'critical' });
-    if (c.blocked_reasons.length > c.gates_waiting) out.push({ word: `blocked: ${blockedBy(c)}`, tone: 'critical' });
+    if (c.blocked_reasons.length > c.gates_waiting) out.push({ word: c.blocked_why ?? 'blocked', tone: 'critical' });
     if (c.decisions_open > c.gates_waiting) out.push({ word: 'waiting on you', tone: 'warning' });
     if (c.prs.some((p) => p.review === 'changes_requested' && p.state === 'open')) out.push({ word: 'changes requested', tone: 'warning' });
     // The truth check's staleness, the same rule the card and the item page show.

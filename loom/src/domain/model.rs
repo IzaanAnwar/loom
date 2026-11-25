@@ -593,6 +593,9 @@ pub struct WorkCard {
     /// Its state was imported (Linear) and nothing has happened on it in loom since: it needs a look.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen: Option<WorkState>,
+    /// What blocks it, in the words every surface prints (`ops::standing::blocked_why`; board only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_why: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {

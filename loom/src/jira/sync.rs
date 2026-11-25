@@ -34,7 +34,10 @@ const MENTION_CHARS: usize = 400;
 pub struct Plan {
     pub project: String,
     pub site: String,
+    /// The label earlier looms put on this board's cards; new cards are known by their block (`adf::block_owner`).
     pub board_label: String,
+    /// The board's name, as each block's stage line says it.
+    pub board: String,
     pub issue_type: String,
     pub max_writes: u32,
     pub cards: Vec<Card>,
@@ -83,6 +86,7 @@ pub fn plan(r: &dyn Reader, ctx: &Ctx) -> Result<Plan> {
         project: cfg.jira.project.clone(),
         site: cfg.jira.site.clone(),
         board_label: cfg.jira.board_label(cfg),
+        board: cfg.jira.board(cfg),
         issue_type: cfg.jira.issue_type.clone(),
         max_writes: cfg.jira.max_writes,
         cards: card::cards(r, ctx)?,
@@ -151,8 +155,12 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         return Fetched { at, all: Err(e.clone()), ours: Err(e), comments: Vec::new() };
     }
     let p = &plan.project;
-    let all = acli::search(&format!("project = {p} ORDER BY key ASC"), acli::FIELDS, t);
-    let ours_jql = format!("project = {p} AND labels = \"{}\" ORDER BY key ASC", plan.board_label);
+    let all = acli::search(&format!("project = {p} ORDER BY key ASC"), acli::FIELDS_WITH_DESCRIPTION, t);
+    // This board's cards: the label earlier looms put on them, or loom's block (filtered to this board below).
+    let ours_jql = format!(
+        "project = {p} AND (labels = \"{}\" OR description ~ \"\\\"written by loom\\\"\") ORDER BY key ASC",
+        plan.board_label
+    );
     // Linked issues without the board's label are read one by one: a deleted one is then missing, not an error
     // that stops every sync (`key in (…)` fails as a whole).
     let ours = acli::search(&ours_jql, acli::FIELDS_WITH_DESCRIPTION, t).map(|mut found| {
@@ -164,6 +172,7 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
                 found.extend(one);
             }
         }
+        found.retain(|i| ours(plan, i) || plan.links.values().any(|l| l.key == i.key));
         found
     });
     let mut comments = Vec::new();
@@ -191,6 +200,8 @@ pub enum Action {
         work_id: String,
         create: Create,
         status: Option<String>,
+        /// The hash of the human section it is created with (`adf::about_hash`).
+        about: Option<String>,
     },
     /// An issue loom made for the item but never recorded (a crash between create and record).
     Adopt {
@@ -201,6 +212,8 @@ pub enum Action {
         work_id: String,
         edit: Edit,
         changed: Vec<&'static str>,
+        /// The hash of the human section it writes, when it writes one.
+        about: Option<String>,
     },
     Transition {
         work_id: String,
@@ -227,7 +240,7 @@ impl Action {
 
     pub fn line(&self) -> String {
         match self {
-            Action::Create { work_id, create, status } => format!(
+            Action::Create { work_id, create, status, .. } => format!(
                 "create   {work_id}: {} \"{}\"{} labels {}{}",
                 create.issue_type,
                 create.summary,
@@ -238,7 +251,7 @@ impl Action {
             Action::Adopt { work_id, key } => {
                 format!("adopt    {work_id}: {key} (made by this board, not recorded yet)")
             }
-            Action::Edit { work_id, edit, changed } => {
+            Action::Edit { work_id, edit, changed, .. } => {
                 format!("update   {work_id}: {} {}", edit.key, changed.join(", "))
             }
             Action::Transition { work_id, key, from, to } => format!("status   {work_id}: {key} {from} → {to}"),
@@ -272,10 +285,10 @@ pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
             },
             None => {
                 let mine = |i: &&&Issue| {
-                    has(&i.fields.labels, &plan.board_label)
-                        && has(&i.fields.labels, &c.work_id)
-                        && !plan.never_adopt.contains(&i.key)
-                        && !ignored(i)
+                    let labelled = has(&i.fields.labels, &plan.board_label) && has(&i.fields.labels, &c.work_id);
+                    let block = adf::block_owner(i.fields.description.as_ref())
+                        .is_some_and(|(id, board)| id == c.work_id && board.as_deref() == Some(plan.board.as_str()));
+                    (labelled || block) && !plan.never_adopt.contains(&i.key) && !ignored(i)
                 };
                 match by_key.values().find(mine) {
                     Some(i) => {
@@ -293,11 +306,13 @@ pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
                     project: plan.project.clone(),
                     issue_type: plan.issue_type.clone(),
                     summary: c.summary.clone(),
-                    description: adf::splice(adf::with_about(None, &c.about, &[]).as_ref(), &c.block),
+                    description: adf::splice(adf::with_about(None, &c.about, &[], None).as_ref(), &c.block),
                     labels: c.labels.clone(),
                     assignee: c.assignee.clone(),
                     parent: c.parent.clone(),
+                    due: c.due.clone(),
                 },
+                about: (!c.about.is_empty()).then(|| adf::about_hash(&c.about)),
                 status: c.status.clone(),
             }),
             Some(i) => card_actions.extend(compare(c, i)),
@@ -316,6 +331,13 @@ pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
 
 fn has(labels: &[String], l: &str) -> bool {
     labels.iter().any(|x| x.eq_ignore_ascii_case(l))
+}
+
+/// One of this board's cards: the board's label earlier looms put on, or a loom block naming this board.
+fn ours(plan: &Plan, i: &Issue) -> bool {
+    has(&i.fields.labels, &plan.board_label)
+        || adf::block_owner(i.fields.description.as_ref())
+            .is_some_and(|(_, b)| b.as_deref() == Some(plan.board.as_str()))
 }
 
 /// The loom-owned fields that differ: the summary and assignee of a card loom made, the status, the labels it adds,
@@ -340,7 +362,7 @@ fn compare(c: &Card, i: &Issue) -> Vec<Action> {
     if !edit.labels_to_add.is_empty() || !edit.labels_to_remove.is_empty() {
         changed.push("labels");
     }
-    let with_about = adf::with_about(i.fields.description.as_ref(), &c.about, &c.about_first);
+    let with_about = adf::with_about(i.fields.description.as_ref(), &c.about, &c.earlier, c.about_last.as_deref());
     if with_about.is_some() {
         changed.push("description");
     }
@@ -350,7 +372,8 @@ fn compare(c: &Card, i: &Issue) -> Vec<Action> {
     }
     let mut out = Vec::new();
     if !edit.is_empty() {
-        out.push(Action::Edit { work_id: c.work_id.clone(), edit, changed });
+        let about = with_about.is_some().then(|| adf::about_hash(&c.about));
+        out.push(Action::Edit { work_id: c.work_id.clone(), edit, changed, about });
     }
     if let Some(s) = &c.status
         && !i.status().eq_ignore_ascii_case(s)
@@ -457,7 +480,7 @@ fn unchanged(plan: &Plan, actions: &[Action]) -> Vec<String> {
 fn externals(plan: &Plan, all: &[Issue]) -> Vec<External> {
     let linked: BTreeSet<&str> = plan.links.values().map(|l| l.key.as_str()).collect();
     all.iter()
-        .filter(|i| !linked.contains(i.key.as_str()) && !has(&i.fields.labels, &plan.board_label))
+        .filter(|i| !linked.contains(i.key.as_str()) && !ours(plan, i))
         .filter(|i| !plan.ignore_labels.iter().any(|l| has(&i.fields.labels, l)))
         .map(|i| {
             let assignee = i.fields.assignee.as_ref();
@@ -477,7 +500,9 @@ fn externals(plan: &Plan, all: &[Issue]) -> Vec<External> {
                 person,
                 labels: i.fields.labels.clone(),
                 repos,
-                board: i.fields.labels.iter().find_map(|l| l.strip_prefix(BOARD_PREFIX).map(str::to_string)),
+                board: adf::block_owner(i.fields.description.as_ref())
+                    .and_then(|(_, b)| b)
+                    .or_else(|| i.fields.labels.iter().find_map(|l| l.strip_prefix(BOARD_PREFIX).map(str::to_string))),
             }
         })
         .collect()
@@ -533,7 +558,9 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
         let ev = match a {
             Action::Create { work_id, .. } | Action::Adopt { work_id, .. } => {
                 let data = match a {
-                    Action::Create { create, .. } => json!({"board": board, "how": "created", "labels": create.labels}),
+                    Action::Create { create, about, .. } => {
+                        json!({"board": board, "how": "created", "labels": create.labels, "about": about})
+                    }
                     _ => json!({"board": board, "how": "adopted"}),
                 };
                 ctx.event(ty::JIRA_LINKED)
@@ -542,9 +569,12 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
                     .data(data)
                     .dedupe(format!("{}:{work_id}:{key}", ty::JIRA_LINKED))
             }
-            Action::Edit { work_id, changed, edit } => {
-                let data = json!({"changed": changed, "labels_added": edit.labels_to_add,
+            Action::Edit { work_id, changed, edit, about } => {
+                let mut data = json!({"changed": changed, "labels_added": edit.labels_to_add,
                     "labels_removed": edit.labels_to_remove});
+                if let Some(h) = about {
+                    data["about"] = h.clone().into();
+                }
                 ctx.event(ty::JIRA_WRITTEN).work(Some(work_id)).subject(key.clone()).data(data)
             }
             Action::Transition { work_id, to, .. } => ctx
@@ -651,11 +681,13 @@ mod tests {
             summary: format!("Outcome {id}"),
             status: status.map(str::to_string),
             assignee: Some("acc-1".into()),
-            labels: vec!["loom".into(), "loom-board-ana".into(), id.into()],
+            labels: vec!["app".into()],
             loom_labels: Vec::new(),
-            block: adf::lines_with_markers(id, &["Stage: building".into()]),
+            block: adf::lines_with_markers(id, &["Stage: building · board ana".into()]),
             about: Vec::new(),
-            about_first: Vec::new(),
+            earlier: Vec::new(),
+            about_last: None,
+            due: None,
             parent: None,
             link: None,
         }
@@ -687,6 +719,7 @@ mod tests {
             project: "ENG".into(),
             site: "acme.example.net".into(),
             board_label: "loom-board-ana".into(),
+            board: "ana".into(),
             issue_type: "Story".into(),
             max_writes: 20,
             cards,
@@ -745,6 +778,58 @@ mod tests {
         assert!(edit.labels_to_add.is_empty(), "a hand-added label stays and nothing is removed");
     }
 
+    /// CER-507: a card whose plan has a date is created with it as the due date; a card without one has none.
+    #[test]
+    fn a_create_carries_the_plans_date_as_its_due_date() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.due = Some("2026-12-07".into());
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[]);
+        let [Action::Create { create, .. }] = &actions[..] else { panic!("{actions:?}") };
+        assert_eq!(create.body()["additionalAttributes"]["duedate"], "2026-12-07");
+        assert!(create.argv().contains(&"--from-json".to_string()));
+        c.due = None;
+        let (actions, _) = decide(&plan(vec![c]), &[]);
+        let [Action::Create { create, .. }] = &actions[..] else { panic!("{actions:?}") };
+        assert!(
+            !create.argv().contains(&"--from-json".to_string()) && create.body().get("additionalAttributes").is_none()
+        );
+    }
+
+    /// CER-507: loom keeps the section it wrote current, and leaves one a person wrote or edited alone.
+    #[test]
+    fn a_hand_written_section_is_never_touched_and_loom_s_own_is_kept_current() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
+        let old: Vec<String> = ["## Parts", "- ENG-2 Check · Being built"].map(String::from).into();
+        c.about = ["## Parts", "- ENG-2 Check · Live since Tue 24 Nov"].map(String::from).into();
+        let mut i = as_jira(&c, "ENG-9", "In Progress");
+        i.fields.description = adf::with_about(Some(&adf::splice(None, &c.block)), &old, &[], None);
+        c.about_last = Some(adf::about_hash(&old));
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[i.clone()]);
+        let Some(Action::Edit { changed, about, .. }) = actions.first() else { panic!("{actions:?}") };
+        assert!(changed.contains(&"description") && about.is_some(), "{actions:?}");
+        let theirs = json!({"type": "doc", "version": 1, "content": [
+            {"type": "heading", "attrs": {"level": 3}, "content": [{"type": "text", "text": "What this is"}]},
+            {"type": "paragraph", "content": [{"type": "text", "text": "Written by hand"}]}]});
+        i.fields.description = Some(adf::splice(Some(&theirs), &c.block));
+        let (actions, _) = decide(&plan(vec![c]), &[i]);
+        assert!(actions.is_empty(), "a hand-written card is left as it is: {actions:?}");
+    }
+
+    /// D-724: a card with no accountable person is created without an assignee, and the sync never sets or clears
+    /// the assignee someone gave its issue.
+    #[test]
+    fn an_unassigned_card_never_gets_or_loses_an_assignee() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.assignee = None;
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[]);
+        let [Action::Create { create, .. }] = &actions[..] else { panic!("{actions:?}") };
+        assert_eq!(create.assignee, None);
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "In Progress")]);
+        assert!(actions.is_empty(), "someone's assignee on its issue stays: {actions:?}");
+    }
+
     #[test]
     fn a_linked_issue_keeps_its_own_summary_and_assignee() {
         let mut c = card("ENG-1", Some("In Progress"));
@@ -787,7 +872,7 @@ mod tests {
         );
 
         // CER-511 H: that bare section, read again from the item's prose, is replaced once by the fuller one.
-        c.about_first = c.about.clone();
+        c.earlier = vec![c.about.clone()];
         c.about.extend(["## Why".to_string(), "Customers missed renewals.".to_string()]);
         let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&old));
         let Some(Action::Edit { edit, .. }) = actions.first() else { panic!("{actions:?}") };
@@ -802,6 +887,41 @@ mod tests {
         let c = card("ENG-1", None);
         let (actions, _) = decide(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "To Do")]);
         assert_eq!(actions, vec![Action::Adopt { work_id: "ENG-1".into(), key: "ENG-9".into() }]);
+    }
+
+    /// CER-507: loom knows its cards by their block, not a label: another board's card for the same item is never
+    /// adopted, and read-back leaves this board's cards out of external work while another board's comes back.
+    #[test]
+    fn own_cards_are_known_by_their_block_and_boards_never_adopt_each_other() {
+        let c = card("ENG-1", None);
+        let mut other = as_jira(&c, "ENG-9", "To Do");
+        other.fields.description =
+            Some(adf::splice(None, &adf::lines_with_markers("ENG-1", &["Stage: building · board bo".into()])));
+        let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&other));
+        assert!(matches!(&actions[..], [Action::Create { .. }]), "another board's card isn't ours: {actions:?}");
+        let mine = as_jira(&c, "ENG-8", "To Do");
+        let ext = externals(&plan(vec![c]), &[mine, other]);
+        assert_eq!(
+            ext.iter().map(|e| (e.key.as_str(), e.board.as_deref())).collect::<Vec<_>>(),
+            [("ENG-9", Some("bo"))]
+        );
+    }
+
+    /// CER-507: the tool's own labels (the tool's name, the board, the item id) come off an existing card once, only
+    /// those loom put on; a label a person added stays.
+    #[test]
+    fn the_tool_labels_come_off_once_and_a_human_label_stays() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
+        c.loom_labels = vec!["loom".into(), "loom-board-ana".into(), "eng-1".into()];
+        let mut i = as_jira(&c, "ENG-9", "In Progress");
+        i.fields.labels = ["loom", "loom-board-ana", "ENG-1", "app", "P1"].map(String::from).into();
+        let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&i));
+        let Some(Action::Edit { edit, .. }) = actions.first() else { panic!("{actions:?}") };
+        assert_eq!(edit.labels_to_remove, ["loom", "loom-board-ana", "ENG-1"]);
+        assert!(edit.labels_to_add.is_empty());
+        i.fields.labels = ["app", "P1"].map(String::from).into();
+        assert!(decide(&plan(vec![c]), &[i]).0.is_empty(), "once: the person's P1 stays");
     }
 
     #[test]

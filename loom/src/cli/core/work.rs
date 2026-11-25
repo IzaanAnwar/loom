@@ -178,6 +178,9 @@ pub struct NewArgs {
     pub parent: Option<String>,
     #[arg(long)]
     pub accountable: Option<String>,
+    /// No accountable person: the item stays unassigned (D-724), never the owner by default.
+    #[arg(long, conflicts_with = "accountable")]
+    pub unassigned: bool,
     #[arg(long = "blocked-by")]
     pub blocked_by: Vec<String>,
     #[arg(long = "domain")]
@@ -217,7 +220,7 @@ pub struct ListArgs {
 }
 
 /// Lists given on the command line replace the stored list; `--repo ""`, `--parent ""` and
-/// `--accountable ""` clear.
+/// `--accountable ""` clear (an item without an accountable person is unassigned, D-724).
 #[derive(Debug, Args)]
 pub struct EditArgs {
     pub id: String,
@@ -346,6 +349,7 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                 risk: a.risk,
                 parent_id: a.parent,
                 accountable_id: a.accountable,
+                unassigned: a.unassigned,
                 state: Some(a.state),
                 horizon: a.horizon,
                 blocked_by: a.blocked_by,
@@ -644,9 +648,14 @@ fn runs_text(d: &WorkDetail, full: bool) -> Vec<String> {
 fn decisions_text(d: &WorkDetail, full: bool) -> Vec<String> {
     let (open, settled): (Vec<&Decision>, Vec<&Decision>) =
         d.decisions.iter().partition(|x| matches!(x.state, DecisionState::Open));
-    let mut t: Vec<String> = open.iter().map(|x| text::decision_line(x)).collect();
+    let line = |x: &Decision| {
+        let note = d.matrix.as_ref().and_then(|m| crate::domain::ops::standing::contradicts(m, &x.what));
+        let line = text::decision_line(x);
+        note.map_or_else(|| line.clone(), |n| format!("{line} [{n}]"))
+    };
+    let mut t: Vec<String> = open.iter().map(|x| line(x)).collect();
     let shown = if full { settled.len() } else { SETTLED_SHOWN };
-    t.extend(settled.iter().rev().take(shown).rev().map(|x| text::decision_line(x)));
+    t.extend(settled.iter().rev().take(shown).rev().map(|x| line(x)));
     if settled.len() > shown {
         t.push(format!("{} earlier settled decisions (`--full` lists them)", settled.len() - shown));
     }
@@ -655,9 +664,12 @@ fn decisions_text(d: &WorkDetail, full: bool) -> Vec<String> {
 
 fn show_text(d: &WorkDetail, full: bool) -> String {
     let w = &d.work;
-    let mut t = vec![text::work_line(w)];
-    if d.standing.paused || d.standing.parts.is_some() {
-        t.push(d.standing.label());
+    let mut t = vec![text::work_line_as(w, &d.standing.verdict())];
+    if let Some(p) = &d.standing.parts {
+        t.push(p.words());
+    }
+    if !d.standing.waits.is_empty() {
+        t.push(format!("waits: {}", d.standing.waits.join("; ")));
     }
     if let Some(n) = &d.next {
         t.push(n.line());
@@ -668,11 +680,8 @@ fn show_text(d: &WorkDetail, full: bool) -> String {
         w.repo.as_deref().unwrap_or("-"),
         w.priority,
         w.risk,
-        w.accountable_id.as_deref().unwrap_or("-")
+        w.accountable_id.as_deref().unwrap_or("unassigned")
     ));
-    for b in &w.blocked_reasons {
-        t.push(format!("blocked: {}", b.text()));
-    }
     if !d.blocks.is_empty() {
         let ids: Vec<&str> = d.blocks.iter().map(|b| b.id.as_str()).collect();
         t.push(format!("holds: {} wait{} on this", ids.join(", "), if ids.len() == 1 { "s" } else { "" }));

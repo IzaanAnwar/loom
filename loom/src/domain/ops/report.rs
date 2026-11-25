@@ -41,8 +41,8 @@ pub struct Snapshot {
     pub latest: Option<String>,
 }
 
-/// The calendar day `days` working days after `from`, as "Fri 5 Dec".
-pub fn working_date(from: Ts, days: f64) -> String {
+/// The day `days` working days after `from`.
+pub fn working_day(from: Ts, days: f64) -> Ts {
     let mut t = from;
     let mut left = days.ceil().max(0.0) as i64;
     let day = std::time::Duration::from_secs(86_400);
@@ -53,6 +53,13 @@ pub fn working_date(from: Ts, days: f64) -> String {
             left -= 1;
         }
     }
+    t
+}
+
+/// The calendar day `days` working days after `from`, as "Fri 5 Dec".
+pub fn working_date(from: Ts, days: f64) -> String {
+    let t = working_day(from, days);
+    let weekday = |t: Ts| (t.unix_ms().div_euclid(86_400_000) + 3).rem_euclid(7);
     let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let s = t.to_string();
@@ -60,42 +67,14 @@ pub fn working_date(from: Ts, days: f64) -> String {
     format!("{} {d} {}", names[weekday(t) as usize], months[m.saturating_sub(1).min(11)])
 }
 
-/// A blocker outside the plan's own order: what the item waits on, named, with its owner and stage.
-struct Blocker {
-    item: String,
-    owner: String,
-    on: String,
-}
-
-fn blockers(r: &dyn Reader, live: &LivePlan) -> Result<Vec<Blocker>> {
-    let ours: Vec<&str> = live.items.iter().filter_map(|i| i.child.as_deref()).collect();
+/// Each plan item that is blocked, with what it waits on in the words `today` and the item page print
+/// (`standing::blocked_why`): an item waiting on an earlier one of the same plan is blocked too.
+fn blockers(r: &dyn Reader, ctx: &Ctx, live: &LivePlan) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for i in &live.items {
         let Some(c) = &i.child else { continue };
-        let w = super::need_work(r, c)?;
-        if !w.blocked || w.stage.is_shipped() {
-            continue;
-        }
-        for reason in &w.blocked_reasons {
-            let on = match reason {
-                // Waiting on an earlier item of the same plan is its order, not a blocker.
-                BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } if ours.contains(&work_id.as_str()) => {
-                    continue;
-                }
-                BlockReason::Dep { work_id, stage, .. } | BlockReason::After { work_id, stage } => {
-                    let other = r.work(work_id)?;
-                    let title = other.as_ref().map_or(work_id.clone(), |o| o.title.clone());
-                    let who = other.and_then(|o| o.accountable_id).unwrap_or_else(|| "no owner".into());
-                    format!("\"{}\" ({who}, {})", for_export(&title), stage.words())
-                }
-                BlockReason::Gate { gate_for, .. } => format!("the owner's {} sign-off", gate_for.as_str()),
-                BlockReason::Note { text } => for_export(text),
-            };
-            out.push(Blocker {
-                item: for_export(&i.title),
-                owner: i.accountable.clone().unwrap_or_else(|| "no owner".into()),
-                on,
-            });
+        if let Some(why) = super::standing::blocked_why(r, ctx.cfg, ctx.now, &super::need_work(r, c)?)? {
+            out.push(format!("- {} ({}) {why}", for_export(&i.title), i.accountable.as_deref().unwrap_or("no owner")));
         }
     }
     Ok(out)
@@ -152,6 +131,15 @@ pub struct Eta {
     pub latest: String,
     /// Working days later than approved (negative is earlier); None without an approved forecast to compare.
     pub slip: Option<f64>,
+    /// Working days from now to the likely and the latest date.
+    pub days: (f64, f64),
+}
+
+impl Eta {
+    /// When customers likely have it: the ready dates plus the release forecast (`progress::release_wait`).
+    pub fn live(&self, now: Ts, wait: f64) -> (String, String) {
+        (working_date(now, self.days.0 + wait), working_date(now, self.days.1 + wait))
+    }
 }
 
 pub fn eta(live: &LivePlan, key: Option<&str>, now: Ts) -> Option<Eta> {
@@ -167,7 +155,7 @@ pub fn eta(live: &LivePlan, key: Option<&str>, now: Ts) -> Option<Eta> {
             (x.p50, x.p85, live.item_slips.get(k).copied())
         }
     };
-    (p50 > 0.0).then(|| Eta { likely: working_date(now, p50), latest: working_date(now, p85), slip })
+    (p50 > 0.0).then(|| Eta { likely: working_date(now, p50), latest: working_date(now, p85), slip, days: (p50, p85) })
 }
 
 /// More than a working day later than approved: the report's Amber and a card's at-risk.
@@ -182,7 +170,6 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     let truth = super::truth::Truth::read(r)?;
     let children: Vec<&str> = live.items.iter().filter_map(|i| i.child.as_deref()).collect();
     let stale: Vec<&str> = children.iter().copied().filter(|c| truth.stale.contains_key(*c)).collect();
-    let blocked = blockers(r, &live)?;
     // One rule (CER-503): the report's colour and why come from the epic's progress row, which the Roadmap, Home,
     // `today` and the Jira card show too, so Red never sits beside "on track".
     let progress = super::epic_rows::row(r, ctx, work_id)?;
@@ -196,11 +183,19 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     let mut md = Vec::new();
     md.push(format!("# {}", t(if live.outcome.is_empty() { &parent.title } else { &live.outcome })));
     md.push(format!("**Status: {rag}.** {why}. Report of {}.", working_date(ctx.now, 0.0)));
-    match (&snap.likely, &snap.latest) {
-        (Some(l), Some(x)) => md.push(format!(
-            "Ready to ship likely **{l}**, at the latest **{x}**.{}",
-            live.deadline.as_deref().map(|d| format!(" The deadline is {d}.")).unwrap_or_default()
-        )),
+    let deadline = live.deadline.as_deref().map(|d| format!(" The deadline is {d}.")).unwrap_or_default();
+    let wait = super::progress::release_wait(r, ctx)?;
+    match (eta(&live, None, ctx.now), wait) {
+        (Some(e), Some(w)) => {
+            let (l, x) = e.live(ctx.now, w);
+            md.push(format!(
+                "Live for customers likely **{l}**, at the latest **{x}** (ready to ship likely {}).{deadline}",
+                e.likely
+            ));
+        }
+        (Some(e), None) => {
+            md.push(format!("Ready to ship likely **{}**, at the latest **{}**.{deadline}", e.likely, e.latest))
+        }
         _ => md.push("Every planned item is done.".into()),
     }
     if let Some(row) = &progress {
@@ -263,20 +258,21 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
         }
     }
     md.push("## Blocked".into());
-    let mut b: Vec<String> =
-        blocked.iter().map(|x| format!("- {} ({}) waits on {}", x.item, x.owner, x.on)).collect();
+    let mut b = blockers(r, ctx, &live)?;
     for i in live.items.iter().filter(|i| i.child.as_deref().is_some_and(|c| stale.contains(&c))) {
         let hours = i.child.as_deref().and_then(|c| truth.stale.get(c)).copied().unwrap_or(0);
         b.push(format!("- {} ({}): no news for {} days", t(&i.title), i.accountable.as_deref().unwrap_or("no owner"), hours / 24));
     }
     md.push(if b.is_empty() { "Nothing.".into() } else { b.join("\n") });
     md.push("## Risks".into());
-    let mut risks: Vec<String> = live
-        .items
-        .iter()
-        .filter(|i| i.kind == "risk")
-        .map(|i| format!("- {} ({})", t(&i.title), i.accountable.as_deref().unwrap_or("no owner")))
-        .collect();
+    let mut risks: Vec<String> =
+        super::epic_rows::overloaded(ctx.cfg, &live).into_iter().map(|x| format!("- {}", capitalised(&x))).collect();
+    risks.extend(
+        live.items
+            .iter()
+            .filter(|i| i.kind == "risk")
+            .map(|i| format!("- {} ({})", t(&i.title), i.accountable.as_deref().unwrap_or("no owner"))),
+    );
     for i in &live.items {
         if let Some(c) = &i.child
             && super::standing::unverified(r, &super::need_work(r, c)?)?
@@ -334,6 +330,11 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
         latest: snap.latest,
         markdown: md.join("\n\n"),
     })
+}
+
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// Sends the report: the same page, and a `report.recorded` event keeping each item's stage and the forecast, so

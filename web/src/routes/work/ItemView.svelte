@@ -216,7 +216,7 @@
       {/if}
 
       {#if view.progress}<PlanPanel {id} />{/if}
-      {#if view.facts}<ItemFacts facts={view.facts} />{/if}
+      {#if view.facts}<ItemFacts facts={view.facts} waits={view.standing?.waits ?? []} />{/if}
 
       {#if view.proposed_prs?.length}<ProposedLinks {id} links={view.proposed_prs} />{/if}
 

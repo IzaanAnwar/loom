@@ -150,7 +150,7 @@ fn without_refs(text: &str) -> String {
 
 /// The first plain paragraph of free prose, a second when the first is short: no headings, lists, labelled blocks
 /// ("Decided:", "Done when:"), metadata, quotes, or lines that are only links and references.
-fn prose_why(body: &str) -> Option<String> {
+pub(super) fn prose_why(body: &str) -> Option<String> {
     let mut picked: Vec<String> = Vec::new();
     for p in paragraphs(body) {
         let first = p[0];
@@ -197,7 +197,7 @@ fn to_sentence_end(text: &str, max: usize) -> String {
 
 /// What "done" means when the template's `## Proof` checklist is missing: a "Done when:" line (with the rest of its
 /// paragraph), else the items under an acceptance or proof heading or label.
-fn done_when(body: &str) -> Vec<String> {
+pub(super) fn done_when(body: &str) -> Vec<String> {
     let paras = paragraphs(body);
     for p in &paras {
         let joined = p.join(" ");
@@ -279,7 +279,7 @@ fn without_code_asides(text: &str) -> String {
 }
 
 /// Sentences end at `.`, `!` or `?` before a space.
-fn sentences(text: &str) -> Vec<String> {
+pub(super) fn sentences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut chars = text.chars().peekable();
@@ -295,7 +295,7 @@ fn sentences(text: &str) -> Vec<String> {
     out
 }
 
-fn trailing(word: &str) -> &str {
+pub(super) fn trailing(word: &str) -> &str {
     let end = word.trim_end_matches(['.', ',', ';', ':', ')']);
     &word[end.len()..]
 }
@@ -313,7 +313,7 @@ fn is_path(word: &str) -> bool {
     w.starts_with(['/', '~', '.']) || extension
 }
 
-fn is_email(word: &str) -> bool {
+pub(super) fn is_email(word: &str) -> bool {
     let w = word
         .trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | ':' | '"' | '\'' | '<' | '>'))
         .trim_end_matches('.');
@@ -321,7 +321,7 @@ fn is_email(word: &str) -> bool {
 }
 
 /// An IPv4 address (with an optional port or prefix length), or a host inside a network, alone or as a URL's host.
-fn is_address(word: &str) -> bool {
+pub(super) fn is_address(word: &str) -> bool {
     let w = word.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | '"' | '\'')).trim_end_matches('.');
     let w = w.split_once("://").map_or(w, |(_, rest)| rest);
     let w = w.split_once('@').map_or(w, |(_, host)| host);
