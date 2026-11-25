@@ -293,7 +293,7 @@ pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
                     project: plan.project.clone(),
                     issue_type: plan.issue_type.clone(),
                     summary: c.summary.clone(),
-                    description: adf::splice(adf::with_about(None, &c.about).as_ref(), &c.block),
+                    description: adf::splice(adf::with_about(None, &c.about, &[]).as_ref(), &c.block),
                     labels: c.labels.clone(),
                     assignee: c.assignee.clone(),
                     parent: c.parent.clone(),
@@ -340,7 +340,7 @@ fn compare(c: &Card, i: &Issue) -> Vec<Action> {
     if !edit.labels_to_add.is_empty() || !edit.labels_to_remove.is_empty() {
         changed.push("labels");
     }
-    let with_about = adf::with_about(i.fields.description.as_ref(), &c.about);
+    let with_about = adf::with_about(i.fields.description.as_ref(), &c.about, &c.about_first);
     if with_about.is_some() {
         changed.push("description");
     }
@@ -655,6 +655,7 @@ mod tests {
             loom_labels: Vec::new(),
             block: adf::lines_with_markers(id, &["Stage: building".into()]),
             about: Vec::new(),
+            about_first: Vec::new(),
             parent: None,
             link: None,
         }
@@ -780,7 +781,20 @@ mod tests {
         assert_eq!(adf::text_of(&d["content"][0]), "Outcome");
         assert_eq!(adf::block_lines(Some(&d)).unwrap(), c.block, "the block is unchanged");
         old.fields.description = Some(d);
-        assert!(decide(&plan(vec![c]), &[old]).0.is_empty(), "added once: a rerun writes nothing");
+        assert!(
+            decide(&plan(vec![c.clone()]), std::slice::from_ref(&old)).0.is_empty(),
+            "added once: a rerun writes nothing"
+        );
+
+        // CER-511 H: that bare section, read again from the item's prose, is replaced once by the fuller one.
+        c.about_first = c.about.clone();
+        c.about.extend(["## Why".to_string(), "Customers missed renewals.".to_string()]);
+        let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&old));
+        let Some(Action::Edit { edit, .. }) = actions.first() else { panic!("{actions:?}") };
+        let d = edit.description.clone().unwrap();
+        assert_eq!(adf::text_of(&d["content"][3]), "Customers missed renewals.");
+        old.fields.description = Some(d);
+        assert!(decide(&plan(vec![c]), &[old]).0.is_empty(), "replaced once");
     }
 
     #[test]

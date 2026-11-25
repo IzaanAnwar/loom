@@ -1,20 +1,47 @@
 //! A new card's human section (CER-511 F): what the item delivers, why, and when it is done, taken once from the
 //! item's own text so a person reading Jira sees a proper description above the loom block. After that it is the
-//! card's own: loom writes it only into a description that has nothing but its block. Only these three sections of
-//! the item leave loom, cleaned for a reader outside engineering: no commands, file paths, addresses or internal host
-//! names, and the export mask over all of it.
+//! card's own: loom writes it only into a description that has nothing but its block, or once over the bare section an
+//! earlier loom wrote. Only these three parts of the item leave loom, cleaned for a reader outside engineering: no
+//! commands, file paths, addresses, internal host names, emails or item references, and the export mask over all of it.
+//! An item written as free prose gives its first plain paragraph as the why and its "Done when:" line or acceptance
+//! list as the done-when.
 
 use crate::domain::mask::for_export;
 
 const WHY_MAX: usize = 600;
+/// A why taken from free prose is a short paragraph, cut at a sentence end.
+const PROSE_WHY_MAX: usize = 400;
+/// Paragraphs that open with one of these (any case) are not the why.
+const NOT_WHY: [&str; 9] =
+    ["done when", "acceptance", "decided", "decision", "proof", "evidence", "handoff", "run ", "see "];
 const DONE_WHEN_MAX: usize = 8;
 const ITEM_MAX: usize = 200;
 /// Host suffixes that name machines inside a network, never a public site.
 const INTERNAL_HOSTS: [&str; 6] = [".internal", ".local", ".lan", ".corp", ".svc", ".intranet"];
 
-/// The section as lines: `## ` starts a heading, `- ` a list item, anything else a paragraph. `body` follows the
-/// item templates (`# Outcome:`, `## Proof`, `## Context and constraints`); a missing part is left out.
+/// The section as lines: `## ` starts a heading, `- ` a list item, anything else a paragraph. The template's parts
+/// (`from_template`) come first; a why or done-when it lacks is read from the body's free prose.
 pub fn about(title: &str, body: &str) -> Vec<String> {
+    let mut out = from_template(title, body);
+    let has = |out: &[String], h: &str| out.iter().any(|l| l == h);
+    if !has(&out, "## Why")
+        && let Some(why) = prose_why(body)
+    {
+        out.splice(2..2, ["## Why".to_string(), why]);
+    }
+    if !has(&out, "## Done when") {
+        let done = done_when(body);
+        if !done.is_empty() {
+            out.push("## Done when".to_string());
+            out.extend(done.into_iter().map(|d| format!("- {d}")));
+        }
+    }
+    out
+}
+
+/// The section from the item templates alone (`# Outcome:`, `## Proof`, `## Context and constraints`): what cards
+/// got before free prose was read, so a card holding only that can be given the fuller one once.
+pub fn from_template(title: &str, body: &str) -> Vec<String> {
     let sections = sections(body);
     let outcome = sections
         .iter()
@@ -73,6 +100,134 @@ fn prose(lines: &[String]) -> String {
         .filter(|l| !l.starts_with(['*', '<', '|', '>', '-']) && !l.starts_with(|c: char| c.is_ascii_digit()))
         .collect();
     kept.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Paragraphs of a body (blank-line separated), fenced code left out.
+fn paragraphs(body: &str) -> Vec<Vec<&str>> {
+    let mut out: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut fenced = false;
+    for line in body.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if fenced {
+        } else if line.trim().is_empty() {
+            out.push(Vec::new());
+        } else if let Some(last) = out.last_mut() {
+            last.push(line.trim());
+        }
+    }
+    out.retain(|p| !p.is_empty());
+    out
+}
+
+/// An item or decision reference such as `ENG-12` or `D-354`.
+fn is_ref(word: &str) -> bool {
+    let w = word.trim_matches(|c: char| !c.is_alphanumeric());
+    w.split_once('-').is_some_and(|(p, n)| {
+        !p.is_empty()
+            && p.chars().all(|c| c.is_ascii_uppercase())
+            && n.split("..").all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+/// `text` without parentheses that name a reference, and without bare references.
+fn without_refs(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('(') {
+        let Some(len) = rest[open..].find(')') else { break };
+        let inside = &rest[open + 1..open + len];
+        out.push_str(&rest[..open]);
+        if !inside.split_whitespace().any(is_ref) {
+            out.push_str(&rest[open..=open + len]);
+        }
+        rest = &rest[open + len + 1..];
+    }
+    out.push_str(rest);
+    let words: Vec<&str> = out.split_whitespace().filter(|w| !is_ref(w)).collect();
+    words.join(" ").replace(" ,", ",").replace(" .", ".").replace(" :", ":")
+}
+
+/// The first plain paragraph of free prose, a second when the first is short: no headings, lists, labelled blocks
+/// ("Decided:", "Done when:"), metadata, quotes, or lines that are only links and references.
+fn prose_why(body: &str) -> Option<String> {
+    let mut picked: Vec<String> = Vec::new();
+    for p in paragraphs(body) {
+        let first = p[0];
+        let lower = first.to_ascii_lowercase();
+        if first.starts_with(['#', '-', '*', '>', '|', '<', '['])
+            || first.starts_with(|c: char| c.is_ascii_digit())
+            || NOT_WHY.iter().any(|w| lower.starts_with(w))
+            || (first.ends_with(':') && p.len() == 1)
+        {
+            continue;
+        }
+        let lines: Vec<&str> = p.iter().copied().filter(|l| !l.starts_with(['-', '*', '|', '>'])).collect();
+        let text = without_refs(&lines.join(" "));
+        let words = text.split_whitespace().filter(|w| !w.contains("://")).count();
+        if words < 4 {
+            continue;
+        }
+        picked.push(text);
+        if picked.iter().map(String::len).sum::<usize>() >= PROSE_WHY_MAX / 2 || picked.len() == 2 {
+            break;
+        }
+    }
+    let text = clean(&picked.join(" "), usize::MAX);
+    (!text.is_empty()).then(|| to_sentence_end(&text, PROSE_WHY_MAX))
+}
+
+/// At most `max` characters, ended at the last sentence end that fits; cut at a word when no sentence fits.
+fn to_sentence_end(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut kept = String::new();
+    for s in sentences(text) {
+        if kept.chars().count() + s.chars().count() + 1 > max {
+            break;
+        }
+        if !kept.is_empty() {
+            kept.push(' ');
+        }
+        kept.push_str(&s);
+    }
+    if kept.is_empty() { clean(text, max) } else { kept }
+}
+
+/// What "done" means when the template's `## Proof` checklist is missing: a "Done when:" line (with the rest of its
+/// paragraph), else the items under an acceptance or proof heading or label.
+fn done_when(body: &str) -> Vec<String> {
+    let paras = paragraphs(body);
+    for p in &paras {
+        let joined = p.join(" ");
+        if joined.to_ascii_lowercase().starts_with("done when") {
+            let rest = joined["done when".len()..].trim_start_matches([':', ' ']);
+            let item = clean(&without_refs(rest), WHY_MAX);
+            return if item.is_empty() { Vec::new() } else { vec![item] };
+        }
+    }
+    let mut out = Vec::new();
+    let mut under = false;
+    for line in body.lines().map(str::trim) {
+        let label = line.trim_start_matches('#').trim().trim_end_matches(':').to_ascii_lowercase();
+        if line.starts_with('#') || (line.ends_with(':') && !line.starts_with('-')) {
+            under = matches!(label.as_str(), "acceptance" | "acceptance criteria" | "proof" | "done when");
+            continue;
+        }
+        if !under {
+            continue;
+        }
+        let item = match line.strip_prefix("- [") {
+            Some(_) => checklist_item(line),
+            None => line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).filter(|i| !i.starts_with('<')),
+        };
+        if let Some(item) = item.map(|i| clean(&without_refs(i), ITEM_MAX)).filter(|i| !i.is_empty()) {
+            out.push(item);
+        }
+    }
+    out.truncate(DONE_WHEN_MAX);
+    out
 }
 
 fn checklist_item(line: &str) -> Option<&str> {
@@ -145,14 +300,17 @@ fn trailing(word: &str) -> &str {
     &word[end.len()..]
 }
 
-/// A file path rather than a word: rooted, home-relative or dotted, or with a file name after a slash; a URL is not one.
+/// A file path rather than a word: rooted, home-relative or dotted, or a file name with an extension after a slash;
+/// a URL is not one, nor a list such as "tests/lint/build".
 fn is_path(word: &str) -> bool {
     let w = word.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | ':' | '"' | '\''));
     if w.contains("://") || !w.contains('/') {
         return false;
     }
     let last = w.rsplit('/').next().unwrap_or_default();
-    w.starts_with(['/', '~', '.']) || w.matches('/').count() >= 2 || last.contains('.')
+    let extension =
+        last.rsplit_once('.').is_some_and(|(name, ext)| !name.is_empty() && ext.chars().any(char::is_alphabetic));
+    w.starts_with(['/', '~', '.']) || extension
 }
 
 fn is_email(word: &str) -> bool {
@@ -220,6 +378,57 @@ mod tests {
         assert_eq!(about("From the template", t), ["## Outcome", "From the template"], "placeholders say nothing");
         let ctx = "# Outcome: x\n\nprose here\n\n## Context and constraints\nOnly weekdays count.\n";
         assert_eq!(about("t", ctx)[3], "Only weekdays count.", "the context section wins over prose");
+    }
+
+    /// CER-511 H: an item written as free prose: its first plain paragraph is the why, its "Done when:" line the
+    /// done-when; decisions, references and research links stay out.
+    #[test]
+    fn free_prose_gives_its_why_and_done_when() {
+        let body = "Owner complaint (2026-11-19): the start page doesn't say that a search runs several checks \
+                    (price, look-alikes, mail), and the map is hidden behind six cards.\n\n\
+                    Decided:\n- Positioning (D-354..356): small teams first.\n- Layout (D-358): the search answers in the \
+                    hero.\n- Research: notes/hero-research/REPORT.md\n\n\
+                    Done when: the new hero ships on QA with desktop and mobile screenshots, the finish review passes, \
+                    tests/typecheck/lint/build are green, and the designer has had a heads-up (the cards are their ENG-19 \
+                    work).\n";
+        let a = about("A start page that shows the checks", body);
+        assert_eq!(a[..2], ["## Outcome", "A start page that shows the checks"]);
+        assert_eq!(a[2], "## Why");
+        assert_eq!(
+            a[3],
+            "Owner complaint (2026-11-19): the start page doesn't say that a search runs several checks (price, \
+             look-alikes, mail), and the map is hidden behind six cards."
+        );
+        assert_eq!(
+            a[4..],
+            [
+                "## Done when",
+                "- the new hero ships on QA with desktop and mobile screenshots, the finish review passes, \
+                 tests/typecheck/lint/build are green, and the designer has had a heads-up."
+            ]
+        );
+        for gone in ["D-35", "ENG-19", "Decided", "REPORT", "Positioning"] {
+            assert!(!a.join("\n").contains(gone), "{gone} in {a:?}");
+        }
+        assert_eq!(from_template("A start page that shows the checks", body), a[..2], "what cards got before");
+    }
+
+    #[test]
+    fn decisions_alone_give_only_the_outcome_and_an_acceptance_list_is_the_done_when() {
+        let decided = "Decided:\n- Keep the old URL (D-12).\n- Ship behind a flag.\n\nSee https://example.test/x\n";
+        assert_eq!(about("Old links keep working", decided), ["## Outcome", "Old links keep working"]);
+        let accepted = "## Acceptance\n- Old links redirect\n- [ ] New links resolve\n- <placeholder>\n";
+        assert_eq!(
+            about("Old links keep working", accepted),
+            ["## Outcome", "Old links keep working", "## Done when", "- Old links redirect", "- New links resolve"]
+        );
+    }
+
+    #[test]
+    fn a_long_why_ends_at_a_sentence() {
+        let body = format!("{}\n", "This sentence explains a little more of the reason. ".repeat(20));
+        let why = &about("t", &body)[3];
+        assert!(why.ends_with("reason.") && why.chars().count() <= PROSE_WHY_MAX, "{why}");
     }
 
     #[test]
