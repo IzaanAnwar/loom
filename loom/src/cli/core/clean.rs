@@ -277,8 +277,7 @@ fn builders(build: &Path) -> Vec<PathBuf> {
 /// whose directory is gone, never a main clone's, which has no worktree event. A path with a shell variable left in
 /// it names no real directory.
 fn gone_worktrees(r: &dyn Reader) -> Result<std::collections::BTreeSet<String>> {
-    let q =
-        crate::store::EventQuery { kinds: vec![crate::domain::event::ty::WORKTREE_ADDED.into()], ..Default::default() };
+    let q = crate::store::EventQuery { kinds: vec![crate::domain::event::ty::WORKTREE_ADDED.into()], ..Default::default() };
     Ok(r.events(&q)?
         .into_iter()
         .filter_map(|e| e.subject)
@@ -290,8 +289,7 @@ fn gone_worktrees(r: &dyn Reader) -> Result<std::collections::BTreeSet<String>> 
 /// Nothing under `dir` (three levels down, where cargo writes while it builds) changed within `idle`.
 fn quiet_for(dir: &Path, idle: std::time::Duration) -> bool {
     let mins = (idle.as_secs() / 60).max(1).to_string();
-    let recent =
-        run(None, "find", &[&dir.to_string_lossy(), "-maxdepth", "3", "-mmin", &format!("-{mins}"), "-print", "-quit"]);
+    let recent = run(None, "find", &[&dir.to_string_lossy(), "-maxdepth", "3", "-mmin", &format!("-{mins}"), "-print", "-quit"]);
     recent.is_some_and(|out| out.trim().is_empty())
 }
 

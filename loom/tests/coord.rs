@@ -1063,10 +1063,7 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     let age = |dir: &std::path::Path| {
         let _ = Command::new("find").arg(dir).args(["-exec", "touch", "-t", "202001010000", "{}", "+"]).status();
     };
-    b.hook(
-        "session-start",
-        json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "SessionStart", "source": "startup"}),
-    );
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "SessionStart", "source": "startup"}));
     for name in ["gone-worktree", "busy-worktree"] {
         let worktree = b.dir.join("worktrees").join(name);
         b.hook(
@@ -1334,9 +1331,7 @@ fn resume_all_uses_the_runs_worktree_and_one_run_per_item() {
         ids.push(r.id);
         env.advance(1);
     }
-    env.emit(&human(), Source::Cli, |ctx| {
-        ctx.event(ty::WORK_MOVED).work(Some(&merged)).data(json!({"to": "in_review"}))
-    });
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::WORK_MOVED).work(Some(&merged)).data(json!({"to": "in_review"})));
     env.as_(&human(), |tx, _| {
         let mut m = tx.work(&merged)?.unwrap();
         m.stage = Stage::Merged;
@@ -1384,28 +1379,17 @@ fn review_two_waiting_heavy_runs_do_not_block_each_other() {
     write(30.0);
     let f = facts.display().to_string();
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let one = b
-        .cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let two = b
-        .cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let one = b.cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped()).spawn().unwrap();
+    let two = b.cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped()).spawn().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(800));
     assert_eq!(held(&b), 0, "runs waiting on the machine hold no slot, so neither can block the other");
     write(2.0);
     let a = one.wait_with_output().unwrap();
     let c = two.wait_with_output().unwrap();
-    assert_eq!(
-        (a.status.code(), c.status.code()),
-        (Some(0), Some(0)),
-        "both start once the machine recovers: {}\n{}",
-        String::from_utf8_lossy(&a.stderr),
-        String::from_utf8_lossy(&c.stderr)
-    );
+    assert_eq!((a.status.code(), c.status.code()), (Some(0), Some(0)), "both start once the machine recovers: {}\n{}",
+        String::from_utf8_lossy(&a.stderr), String::from_utf8_lossy(&c.stderr));
 }
 
 /// A heavy run waiting on the machine holds no slot: it never jams the queue for runs that can start.

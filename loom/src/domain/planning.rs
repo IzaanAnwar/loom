@@ -223,26 +223,8 @@ fn words(s: &str) -> Vec<&str> {
 /// item. Read from the grammar of the sentence, not from a list of nouns. Returns the sentence it saw.
 fn outside_wait(i: &PlanFileItem, plan: &PlanFile, f: &Facts) -> Option<String> {
     const ACTS: &[&str] = &[
-        "issues",
-        "issued",
-        "issue",
-        "hands",
-        "hand",
-        "grants",
-        "grant",
-        "approves",
-        "approve",
-        "signs",
-        "sign",
-        "verifies",
-        "verify",
-        "confirms",
-        "confirm",
-        "certifies",
-        "certify",
-        "enables",
-        "enable",
-        "releases",
+        "issues", "issued", "issue", "hands", "hand", "grants", "grant", "approves", "approve", "signs", "sign",
+        "verifies", "verify", "confirms", "confirm", "certifies", "certify", "enables", "enable", "releases",
     ];
     const MUST: &[&str] = &["has to", "have to", "must first", "needs to pass", "before they can", "until they"];
     let ours = |w: &str| {
@@ -281,22 +263,8 @@ fn outside_wait(i: &PlanFileItem, plan: &PlanFile, f: &Facts) -> Option<String> 
 /// How many open questions a build item's own text admits to: hedges and unanswered `whether`s.
 fn open_questions(i: &PlanFileItem) -> usize {
     const HEDGES: &[&str] = &[
-        "whether",
-        "not looked",
-        "not sure",
-        "unclear",
-        "unknown",
-        "may have to",
-        "might",
-        "if not",
-        "somewhere",
-        "thinks",
-        "we think",
-        "tbd",
-        "figure out",
-        "find out",
-        "no idea",
-        "depends on what",
+        "whether", "not looked", "not sure", "unclear", "unknown", "may have to", "might", "if not", "somewhere",
+        "thinks", "we think", "tbd", "figure out", "find out", "no idea", "depends on what",
     ];
     let text = text_of(i);
     HEDGES.iter().map(|h| text.matches(h).count()).sum::<usize>() + text.matches('?').count()
@@ -307,26 +275,13 @@ fn open_questions(i: &PlanFileItem) -> usize {
 /// layer.
 fn integrated(proof: &str) -> bool {
     let p = proof.to_lowercase();
-    let layer_only =
-        ["unit test", "screenshot", "the mock", "return 200", "returns 200", "migration applies", "golden"]
-            .iter()
-            .any(|x| p.contains(x));
-    let together = [
-        "in qa",
-        "qa ",
-        "end-to-end",
-        "end to end",
-        "production",
-        "journey",
-        "customer",
-        "user",
-        "inbox",
-        "deployed",
-        "a support login",
-        "support sees",
-    ]
-    .iter()
-    .any(|x| p.contains(x));
+    let layer_only = ["unit test", "screenshot", "the mock", "return 200", "returns 200", "migration applies", "golden"]
+        .iter()
+        .any(|x| p.contains(x));
+    let together = ["in qa", "qa ", "end-to-end", "end to end", "production", "journey", "customer", "user",
+        "inbox", "deployed", "a support login", "support sees"]
+        .iter()
+        .any(|x| p.contains(x));
     together && !layer_only
 }
 
@@ -337,15 +292,9 @@ fn layer(i: &PlanFileItem) -> Option<&'static str> {
         let p = p.to_lowercase();
         if ["migration", "schema", "/db/", "models/", ".sql"].iter().any(|x| p.contains(x)) {
             Some("data")
-        } else if ["controller", "handler", "/http/", "routes", "service", "endpoint", "openapi"]
-            .iter()
-            .any(|x| p.contains(x))
-        {
+        } else if ["controller", "handler", "/http/", "routes", "service", "endpoint", "openapi"].iter().any(|x| p.contains(x)) {
             Some("endpoints")
-        } else if ["web/", "/app/", "components", "pages", "screens", ".tsx", ".svelte", ".vue"]
-            .iter()
-            .any(|x| p.contains(x))
-        {
+        } else if ["web/", "/app/", "components", "pages", "screens", ".tsx", ".svelte", ".vue"].iter().any(|x| p.contains(x)) {
             Some("screens")
         } else {
             None
@@ -597,9 +546,7 @@ fn durations(plan: &PlanFile, facts: &Facts, rng: Option<&mut Rng>) -> (Vec<f64>
             continue;
         }
         let who = resource(i);
-        let factor = shared
-            .as_ref()
-            .map_or(1.0, |s| s.person.get(&who).copied().unwrap_or(1.0) * s.kind.get(k).copied().unwrap_or(1.0));
+        let factor = shared.as_ref().map_or(1.0, |s| s.person.get(&who).copied().unwrap_or(1.0) * s.kind.get(k).copied().unwrap_or(1.0));
         // Days a week someone has stretch an item over calendar days.
         let stretch = FULL_WEEK / capacity(facts, &who);
         let build = draw(i.estimate.unwrap_or(DEFAULT_ESTIMATE)) * pace_of(facts, &who) * factor * stretch;
@@ -676,11 +623,7 @@ pub fn forecast(plan: &PlanFile, facts: &Facts) -> Forecast {
         }
     }
     let measured = !facts.pace.is_empty() || !facts.cycle_days.is_empty();
-    let basis = if measured {
-        "measured pace, pooled with the team's"
-    } else {
-        "cold start: no measured pace, estimates as given"
-    };
+    let basis = if measured { "measured pace, pooled with the team's" } else { "cold start: no measured pace, estimates as given" };
     Forecast {
         p50: pct(&mut totals.clone(), 0.5),
         p85: pct(&mut totals, 0.85),
@@ -773,10 +716,7 @@ fn finding_on(check: &str, sev: Severity, items: &[&str], text: String) -> Findi
 /// A loom item id (`ENG-12`) a plan item may wait on besides the plan's own keys.
 fn loom_id(d: &str) -> bool {
     d.split_once('-').is_some_and(|(p, n)| {
-        !p.is_empty()
-            && p.chars().all(|c| c.is_ascii_uppercase())
-            && !n.is_empty()
-            && n.chars().all(|c| c.is_ascii_digit())
+        !p.is_empty() && p.chars().all(|c| c.is_ascii_uppercase()) && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
     })
 }
 
@@ -865,10 +805,7 @@ pub fn check(plan: &PlanFile, facts: &Facts, fc: &Forecast) -> Vec<Finding> {
             ));
         }
         let asks = open_questions(i);
-        let researched = i
-            .blocked_by
-            .iter()
-            .any(|d| plan.items.iter().any(|x| x.key == *d && matches!(kind(x), "research" | "competitor")));
+        let researched = i.blocked_by.iter().any(|d| plan.items.iter().any(|x| x.key == *d && matches!(kind(x), "research" | "competitor")));
         if kd == "task" && asks >= 2 && !researched {
             out.push(finding(
                 "unknowns",
@@ -988,18 +925,15 @@ pub fn check(plan: &PlanFile, facts: &Facts, fc: &Forecast) -> Vec<Finding> {
     if let Some(app) = plan.plan.appetite_days
         && fc.p50 > app
     {
-        out.push(Finding {
-            id: "appetite".into(),
-            ..finding(
-                "deadline",
-                Block,
-                None,
-                format!(
-                    "likely {} working days is over the appetite of {app}: propose a scope cut or re-sequence first",
-                    fc.p50
-                ),
-            )
-        });
+        out.push(Finding { id: "appetite".into(), ..finding(
+            "deadline",
+            Block,
+            None,
+            format!(
+                "likely {} working days is over the appetite of {app}: propose a scope cut or re-sequence first",
+                fc.p50
+            ),
+        ) });
     }
     out
 }
@@ -1042,9 +976,7 @@ fn people_on_the_path(plan: &PlanFile, facts: &Facts, fc: &Forecast, out: &mut V
     let on_path: Vec<&PlanFileItem> = plan
         .items
         .iter()
-        .filter(|i| {
-            crit.contains(i.key.as_str()) && !is_wait(i) && kind(i) != "research" && !facts.done.contains(&i.key)
-        })
+        .filter(|i| crit.contains(i.key.as_str()) && !is_wait(i) && kind(i) != "research" && !facts.done.contains(&i.key))
         .collect();
     let mut owners: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for i in on_path.iter().filter(|i| kind(i) != "checkpoint") {
@@ -1062,8 +994,11 @@ fn people_on_the_path(plan: &PlanFile, facts: &Facts, fc: &Forecast, out: &mut V
     }
     let total: usize = owners.values().map(Vec::len).sum();
     for (who, items) in &owners {
-        let alone: Vec<&str> =
-            items.iter().copied().filter(|k| plan.items.iter().any(|i| i.key == *k && i.second.is_none())).collect();
+        let alone: Vec<&str> = items
+            .iter()
+            .copied()
+            .filter(|k| plan.items.iter().any(|i| i.key == *k && i.second.is_none()))
+            .collect();
         if alone.len() > 1 && alone.len() * 2 > total {
             out.push(finding_on(
                 "concentration",
@@ -1225,22 +1160,9 @@ pub fn nudge_score(prompt: &str, prefix: &str) -> i32 {
     let mut score = 0;
     // A plain ask for a plan, a breakdown, owners or a timeline.
     if has(&[
-        "plan this",
-        "plan it",
-        "plan these",
-        "plan properly",
-        "plan out",
-        "break it down",
-        "breaking it into",
-        "into parts",
-        "work items",
-        "what tasks",
-        "assign owners",
-        "assign an owner",
-        "owners and dates",
-        "timeline",
-        "how do we do this",
-        "divide the",
+        "plan this", "plan it", "plan these", "plan properly", "plan out", "break it down", "breaking it into",
+        "into parts", "work items", "what tasks", "assign owners", "assign an owner", "owners and dates", "timeline",
+        "how do we do this", "divide the",
     ]) {
         score += 3;
     }
@@ -1248,27 +1170,8 @@ pub fn nudge_score(prompt: &str, prefix: &str) -> i32 {
     let numbered = (1..=12).filter(|n| p.contains(&format!("{n}. ")) || p.contains(&format!("{n}) "))).count();
     let listed = p.split([',', ':', ';']).count() - 1 + p.matches(" and ").count() + p.matches(" also ").count();
     let making = [
-        "add ",
-        "build",
-        "make ",
-        "create",
-        "implement",
-        "support",
-        "integrate",
-        "migrate",
-        "move ",
-        "rebuild",
-        "redo",
-        "rewrite",
-        "switch",
-        "wire",
-        "hook up",
-        "retry",
-        "need ",
-        "needs ",
-        "want ",
-        "get ",
-        "parity",
+        "add ", "build", "make ", "create", "implement", "support", "integrate", "migrate", "move ", "rebuild",
+        "redo", "rewrite", "switch", "wire", "hook up", "retry", "need ", "needs ", "want ", "get ", "parity",
     ]
     .iter()
     .filter(|v| p.contains(*v))
@@ -1281,30 +1184,8 @@ pub fn nudge_score(prompt: &str, prefix: &str) -> i32 {
         score += 1;
     }
     // A squeeze on time or people, other people in it, or more than one system.
-    let dated = has(&[
-        "by the ",
-        "by spring",
-        "by mid",
-        "this month",
-        "next month",
-        "launch",
-        "deadline",
-        "promised",
-        "before the",
-    ]);
-    let staffed = has(&[
-        "builders",
-        "part-time",
-        "part time",
-        "is out",
-        "nobody has",
-        "coordinate",
-        "with him",
-        "with her",
-        "my team",
-        "the team",
-        "teammate",
-    ]);
+    let dated = has(&["by the ", "by spring", "by mid", "this month", "next month", "launch", "deadline", "promised", "before the"]);
+    let staffed = has(&["builders", "part-time", "part time", "is out", "nobody has", "coordinate", "with him", "with her", "my team", "the team", "teammate"]);
     let named = prompt
         .split_whitespace()
         .skip(1)
@@ -1313,18 +1194,8 @@ pub fn nudge_score(prompt: &str, prefix: &str) -> i32 {
             w.len() > 2 && w.chars().next().is_some_and(char::is_uppercase) && w.chars().skip(1).all(char::is_lowercase)
         })
         .count();
-    let systems =
-        has(&["repo and", "repos", "in qa and prod", "qa and prod", "across the", "every ", "all the", "whole"]);
-    let careful = has(&[
-        "without losing",
-        "without breaking",
-        "without anyone",
-        "a way back",
-        "end to end",
-        "left off",
-        "in flight",
-        "inflight",
-    ]);
+    let systems = has(&["repo and", "repos", "in qa and prod", "qa and prod", "across the", "every ", "all the", "whole"]);
+    let careful = has(&["without losing", "without breaking", "without anyone", "a way back", "end to end", "left off", "in flight", "inflight"]);
     score += i32::from(dated) + i32::from(staffed || named >= 1) + i32::from(systems) + i32::from(careful);
     // Not work to plan: a question, an operation, a single small fix, or an owner saying not to plan.
     let question = p.trim_end().ends_with('?')
@@ -1335,34 +1206,14 @@ pub fn nudge_score(prompt: &str, prefix: &str) -> i32 {
         score -= 3;
     }
     if has(&[
-        "no need for a plan",
-        "just build",
-        "just add",
-        "don't build",
-        "do not build",
-        "not want it in phases",
-        "not in phases",
-        "one big pr",
-        "single pr",
-        "one builder to build",
-        "it's tiny",
-        "small one",
+        "no need for a plan", "just build", "just add", "don't build", "do not build", "not want it in phases",
+        "not in phases", "one big pr", "single pr", "one builder to build", "it's tiny", "small one",
     ]) {
         score -= 4;
     }
     if has(&[
-        "restart",
-        "merge it",
-        "push to prod",
-        "bump ",
-        "clean up",
-        "free up",
-        "draft a reply",
-        "write up",
-        "tag all",
-        "status update",
-        "the status",
-        "progress of",
+        "restart", "merge it", "push to prod", "bump ", "clean up", "free up", "draft a reply", "write up", "tag all",
+        "status update", "the status", "progress of",
     ]) {
         score -= 2;
     }
@@ -1582,10 +1433,7 @@ mod tests {
         assert!(states_outcome("we need 1. a partner portal 2. reseller billing 3. support tools, by january", "ENG"));
         assert!(!states_outcome("plan the ENG-12 fix and ship it to qa today please", "ENG"), "an item's own talk");
         assert!(!states_outcome("what is the status of the payments work?", "ENG"));
-        assert!(!states_outcome(
-            "just build it, it's tiny: a copy button next to each record, no need for a plan",
-            "ENG"
-        ));
+        assert!(!states_outcome("just build it, it's tiny: a copy button next to each record, no need for a plan", "ENG"));
     }
 
     #[test]
@@ -1664,10 +1512,7 @@ mod tests {
         {
             let case: EvalCase = toml::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
             let s = score(&case);
-            eprintln!(
-                "{}: {}/{} missed {:?}, false blocks {:?}",
-                case.name, s.found, s.expected, s.missed, s.false_blocks
-            );
+            eprintln!("{}: {}/{} missed {:?}, false blocks {:?}", case.name, s.found, s.expected, s.missed, s.false_blocks);
             expected += s.expected;
             found += s.found;
             false_blocks += s.false_blocks.len();

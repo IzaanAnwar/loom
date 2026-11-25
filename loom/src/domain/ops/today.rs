@@ -54,9 +54,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// An item as a reader names it: its short title, then its id ("\"Alert settings page\" (CER-12)").
 fn named(r: &dyn Reader, id: &str) -> Result<String> {
     Ok(match r.work(id)? {
-        Some(w) => {
-            format!("\"{}\" ({id})", super::epic_rows::short_title(&crate::domain::mask::for_export(&w.title), 40))
-        }
+        Some(w) => format!("\"{}\" ({id})", super::epic_rows::short_title(&crate::domain::mask::for_export(&w.title), 40)),
         None => id.to_string(),
     })
 }
@@ -172,11 +170,7 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
     };
     answers.push(Answer { question: Question::Waits, text, href: "/progress".into() });
 
-    answers.push(Answer {
-        question: Question::Trend,
-        text: trend(r, ctx, &changes, &this_week, &last_week)?,
-        href: "/insights".into(),
-    });
+    answers.push(Answer { question: Question::Trend, text: trend(r, ctx, &changes, &this_week, &last_week)?, href: "/insights".into() });
     answers.push(Answer { question: Question::Plans, text: plans(r, ctx)?, href: "/roadmap".into() });
     let team = super::load::team(r, ctx)?;
     answers.push(Answer { question: Question::Load, text: team.sentence(), href: "/".into() });

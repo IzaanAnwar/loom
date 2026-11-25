@@ -539,8 +539,10 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
     let ctx = &guard_gate(ctx, &d, "answer")?;
     guard_relay(&*tx, ctx, &d, how)?;
     // The same gate bar as a direct answer; the twin's own answer is the owner's word, so it is the reason shown.
-    let copied =
-        How { relayed: true, context: how.context.clone().or_else(|| Some(format!("the owner's answer to {twin}"))) };
+    let copied = How {
+        relayed: true,
+        context: how.context.clone().or_else(|| Some(format!("the owner's answer to {twin}"))),
+    };
     guard_agent_gate(&*tx, ctx, &d, &copied)?;
     let (Some(answer), Some(source)) = (t.answer.clone(), t.answer_from.clone()) else {
         return Err(Error::refused(format!("{twin} has no answer to copy")));

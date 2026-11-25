@@ -198,6 +198,7 @@ pub struct Shipped {
     pub unverified: bool,
 }
 
+
 /// The owner's looks at Home (`{prev, last}`), kept when the board records a Home view: "since you last looked" is
 /// since `prev`, the look before this one.
 pub const HOME_LOOKED: &str = "home.looked";
@@ -226,11 +227,7 @@ fn shipped(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Shipped>> {
         .works(&q)?
         .into_iter()
         .filter(|w| w.stage.is_shipped() && w.stage_since.is_some_and(|t| t > since))
-        .map(|w| Shipped {
-            unverified: w.state != WorkState::Done,
-            at: w.stage_since.unwrap_or(ctx.now),
-            work: WorkRef::from(&w),
-        })
+        .map(|w| Shipped { unverified: w.state != WorkState::Done, at: w.stage_since.unwrap_or(ctx.now), work: WorkRef::from(&w) })
         .collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.at));
     out.truncate(12);

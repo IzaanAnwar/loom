@@ -158,8 +158,7 @@ fn row_of(r: &dyn Reader, ctx: &Ctx, truth: &Truth, wait: Option<f64>, w: &Work)
     } else {
         risks(r, ctx, truth, w, plan.as_ref(), eta.as_ref().and_then(|e| e.slip))?
     };
-    let started =
-        parts.live + parts.tested + parts.started > 0 || !matches!(w.stage, Stage::Planned | Stage::Cancelled);
+    let started = parts.live + parts.tested + parts.started > 0 || !matches!(w.stage, Stage::Planned | Stage::Cancelled);
     let waiting_on = if all_live { None } else { waits_on(r, ctx, w)? };
     let status = if all_live {
         let since = last_part_live(r, w)?.or(w.stage_since);
@@ -293,12 +292,12 @@ pub fn risks(
         let f = &p.report.forecast;
         if f.p50 > left {
             late = true;
-            out.push(format!("likely ready {}, after the deadline {end}", super::report::working_date(ctx.now, f.p50)));
-        } else if f.p85 > left {
             out.push(format!(
-                "may miss the deadline {end} (at the latest {})",
-                super::report::working_date(ctx.now, f.p85)
+                "likely ready {}, after the deadline {end}",
+                super::report::working_date(ctx.now, f.p50)
             ));
+        } else if f.p85 > left {
+            out.push(format!("may miss the deadline {end} (at the latest {})", super::report::working_date(ctx.now, f.p85)));
         }
     }
     if let Some(s) = slip.filter(|s| super::report::slipping(*s)) {

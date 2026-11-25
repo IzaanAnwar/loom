@@ -165,7 +165,11 @@ impl Scope {
     /// so the owner and agents see every item).
     pub fn of_caller(ctx: &Ctx, repo: Option<String>) -> Scope {
         let teammate = ctx.is_human() && ctx.actor.id != ctx.cfg.me.id;
-        Scope { repo, person: teammate.then(|| ctx.actor.id.clone()), session: ctx.session_id.clone() }
+        Scope {
+            repo,
+            person: teammate.then(|| ctx.actor.id.clone()),
+            session: ctx.session_id.clone(),
+        }
     }
 
     pub fn is_all(&self) -> bool {

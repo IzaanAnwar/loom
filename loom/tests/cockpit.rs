@@ -108,15 +108,13 @@ fn a_question_back_is_never_recorded_as_the_answer() {
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Open);
     let now = env.now();
     let told = env.db.read(|r| ops::msg::list(r, now, "s1", false)).unwrap();
-    assert!(
-        told.iter().any(|m| m.text.contains("asked back") && m.text.contains(&decision)),
-        "the asker is told: {told:?}"
-    );
+    assert!(told.iter().any(|m| m.text.contains("asked back") && m.text.contains(&decision)), "the asker is told: {told:?}");
     let how = ops::decide::How::default();
     let typed = env.as_(&human(), |tx, ctx| ops::decide::answer_with(tx, ctx, &decision, "which tag?", &how));
     assert_eq!(typed.unwrap_err().code, loom::error::ErrorCode::Refused);
-    let real =
-        env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Tag now, it is ready. Any objection?"));
+    let real = env.as_(&human(), |tx, ctx| {
+        ops::decide::answer(tx, ctx, &decision, "Tag now, it is ready. Any objection?")
+    });
     assert_eq!(real.answer.as_deref(), Some("Tag now, it is ready. Any objection?"), "a choice, then a question");
 }
 

@@ -773,8 +773,7 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
 /// The card's last real act, and whether an imported state still has nothing behind it.
 /// CER-447: the item's pushed branches no PR carries yet, newest first.
 fn pushed(r: &dyn Reader, c: &WorkCard) -> Result<Vec<PushedBranch>> {
-    let q =
-        |kind: &str| EventQuery { kinds: vec![kind.into()], work_id: Some(c.work.id.clone()), ..Default::default() };
+    let q = |kind: &str| EventQuery { kinds: vec![kind.into()], work_id: Some(c.work.id.clone()), ..Default::default() };
     let pushes = r.events(&q(ty::GIT_PUSH))?;
     if pushes.is_empty() {
         return Ok(Vec::new());

@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use super::as_label;
 use crate::domain::mask::for_export;
 use crate::domain::model::*;
+use crate::domain::ops::{Ctx, epic_rows};
 use crate::domain::ops::proposal::{self, LivePlan};
 use crate::domain::ops::report::{self, Eta};
 use crate::domain::ops::truth::Truth;
-use crate::domain::ops::{Ctx, epic_rows};
 use crate::error::Result;
 use crate::store::Reader;
 

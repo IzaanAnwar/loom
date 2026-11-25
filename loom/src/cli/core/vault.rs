@@ -98,11 +98,7 @@ pub fn run(app: &mut App, cmd: SecretCmd) -> Result<Out> {
                 rows.iter()
                     .map(|r| {
                         let you = if r["yours"] == true { ", this session included" } else { "" };
-                        format!(
-                            "{} · granted to {} session(s){you}",
-                            r["name"].as_str().unwrap_or(""),
-                            r["granted_sessions"]
-                        )
+                        format!("{} · granted to {} session(s){you}", r["name"].as_str().unwrap_or(""), r["granted_sessions"])
                     })
                     .collect::<Vec<_>>()
                     .join("\n")

@@ -696,9 +696,8 @@ mod tests {
     /// Review S7: one live sync at a time; a lease left by a crashed sync expires.
     #[test]
     fn one_sync_holds_the_lease() {
-        let mut db =
-            crate::store::Db::open(&std::env::temp_dir().join(format!("loom-jira-lease-{}.db", std::process::id())))
-                .unwrap();
+        let mut db = crate::store::Db::open(&std::env::temp_dir().join(format!("loom-jira-lease-{}.db", std::process::id())))
+            .unwrap();
         let t0: Ts = "2026-11-24T10:00:00Z".parse().unwrap();
         let later = t0.plus(Duration::from_secs(11 * 60));
         use crate::store::Store;

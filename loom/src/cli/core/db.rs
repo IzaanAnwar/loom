@@ -67,9 +67,8 @@ pub fn run(app: &mut App, cmd: DbCmd) -> Result<Out> {
 /// store returns.
 fn desk_hidden(app: &mut App) -> Result<Vec<i64>> {
     use crate::domain::event::ty;
-    let kinds: Vec<String> = [ty::MSG_SENT, ty::MSG_RECEIVED, ty::MSG_CHASED, ty::MSG_ESCALATED, ty::ARTEFACT_ADDED]
-        .map(String::from)
-        .to_vec();
+    let kinds: Vec<String> =
+        [ty::MSG_SENT, ty::MSG_RECEIVED, ty::MSG_CHASED, ty::MSG_ESCALATED, ty::ARTEFACT_ADDED].map(String::from).to_vec();
     let q = crate::store::EventQuery { kinds: kinds.clone(), ..Default::default() };
     let seen: std::collections::BTreeSet<i64> = app.read(|r, _| r.events(&q))?.into_iter().map(|e| e.seq).collect();
     let placeholders = vec!["?"; kinds.len()].join(",");

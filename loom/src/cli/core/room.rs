@@ -425,7 +425,12 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 }
             };
             let hidden: Vec<&room::RoomMember> = room.members.iter().filter(|m| !all && gone(m)).collect();
-            lines.extend(room.members.iter().filter(|m| all || !gone(m)).map(|m| member_line(m, words(m).as_deref())));
+            lines.extend(
+                room.members
+                    .iter()
+                    .filter(|m| all || !gone(m))
+                    .map(|m| member_line(m, words(m).as_deref())),
+            );
             let owner = app.cfg.me.name.clone().unwrap_or_else(|| app.cfg.me.id.clone());
             let quiet: Vec<(String, String, usize)> =
                 hidden.iter().map(|m| (m.handle.clone(), cards::ago(now, m.last_seen_at), m.unread)).collect();
@@ -744,7 +749,8 @@ mod tests {
 
     #[test]
     fn quiet_sessions_are_listed_with_who_closes_them() {
-        let quiet = vec![("Mika".to_string(), "13 d ago".to_string(), 110), ("f8e89fdc".into(), "13 d ago".into(), 89)];
+        let quiet =
+            vec![("Mika".to_string(), "13 d ago".to_string(), 110), ("f8e89fdc".into(), "13 d ago".into(), 89)];
         let lines = quiet_lines("Ana", &quiet);
         assert!(lines[0].starts_with("Quiet for over a day (Ana closes them"), "{lines:?}");
         assert_eq!(

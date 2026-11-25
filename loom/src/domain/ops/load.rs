@@ -95,18 +95,7 @@ pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
         let critical = open.iter().filter(|id| works.get(*id).is_some_and(is_critical)).cloned().collect();
         let reviews = open.iter().map(|id| reviews_of.get(id).copied().unwrap_or(0)).sum();
         let over = open.len() as u32 > max;
-        Load {
-            id,
-            name,
-            holder,
-            open,
-            critical,
-            reviews,
-            shipped_week: done,
-            over,
-            accountable: 0,
-            tickets: Vec::new(),
-        }
+        Load { id, name, holder, open, critical, reviews, shipped_week: done, over, accountable: 0, tickets: Vec::new() }
     };
 
     // Who worked on each item shipped this week: the sessions whose runs were on it, live or ended since.
@@ -128,8 +117,7 @@ pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
     for s in r.live_sessions()? {
         let mut ids: Vec<String> =
             r.claims(Some(&s.id))?.into_iter().filter(|c| c.kind == ClaimKind::Work).map(|c| c.target).collect();
-        let runs =
-            r.runs(&RunQuery { session_id: Some(s.id.clone()), states: super::live_states(), ..Default::default() })?;
+        let runs = r.runs(&RunQuery { session_id: Some(s.id.clone()), states: super::live_states(), ..Default::default() })?;
         ids.extend(runs.into_iter().filter_map(|run| run.work_id));
         taken.extend(ids.iter().cloned());
         let done = shipped_by.remove(&s.id).unwrap_or_default();
@@ -178,16 +166,11 @@ pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
                 .cloned()
                 .collect();
             let mut l = load(p.id.clone(), p.name.clone(), Holder::Person, ids, done);
-            l.tickets = external
-                .iter()
-                .filter(|e| e.open() && e.person.as_deref() == Some(p.id.as_str()))
-                .map(|e| e.key.clone())
-                .collect();
+            l.tickets = external.iter().filter(|e| e.open() && e.person.as_deref() == Some(p.id.as_str())).map(|e| e.key.clone()).collect();
             l.over = (l.open.len() + l.tickets.len()) as u32 > max;
             l
         };
-        l.accountable =
-            works.values().filter(|w| w.accountable_id.as_deref() == Some(p.id.as_str()) && is_open(w)).count() as u32;
+        l.accountable = works.values().filter(|w| w.accountable_id.as_deref() == Some(p.id.as_str()) && is_open(w)).count() as u32;
         if !l.open.is_empty() || !l.tickets.is_empty() || l.reviews > 0 || !l.shipped_week.is_empty() {
             people.push(l);
         }

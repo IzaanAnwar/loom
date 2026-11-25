@@ -435,10 +435,7 @@ mod tests {
         let all = Parts::count([InProd, InProd]);
         assert_eq!((all.headline().as_str(), all.board_stage(QaVerified)), ("Live: all 2 parts", InProd));
         let tested = Parts::count([QaVerified, QaVerified]);
-        assert_eq!(
-            (tested.headline().as_str(), tested.board_stage(QaVerified)),
-            ("Tested, waiting to go live", QaVerified)
-        );
+        assert_eq!((tested.headline().as_str(), tested.board_stage(QaVerified)), ("Tested, waiting to go live", QaVerified));
         let follow_up = Parts::count([QaVerified, Planned]);
         assert_eq!(follow_up.board_stage(QaVerified), Building, "a planned part isn't ready to ship");
         assert_eq!(Parts::count([Planned, Planned]).board_stage(Planned), Planned);

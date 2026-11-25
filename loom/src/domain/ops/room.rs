@@ -216,18 +216,20 @@ fn doing(r: &dyn Reader, run: &str) -> Result<Option<String>> {
     })?;
     // Bookkeeping says nothing about the work: "last: run.usage" (CER-503) was a usage sample.
     let bookkeeping = ["msg.", "session.", "claim.", "area.", "run.", "usage."];
-    Ok(tail.into_iter().find(|e| !bookkeeping.iter().any(|p| e.kind.starts_with(p))).map(|e| {
-        let what = match (e.kind.as_str(), e.subject) {
-            (ty::TOOL_BASH, Some(s)) => unattributed(&s).to_string(),
-            (k, Some(s)) => format!("{k} {s}"),
-            (k, None) => k.to_string(),
-        };
-        let mut s: String = what.chars().take(DOING_CHARS).collect();
-        if what.chars().count() > DOING_CHARS {
-            s.push('…');
-        }
-        s
-    }))
+    Ok(tail.into_iter().find(|e| !bookkeeping.iter().any(|p| e.kind.starts_with(p))).map(
+        |e| {
+            let what = match (e.kind.as_str(), e.subject) {
+                (ty::TOOL_BASH, Some(s)) => unattributed(&s).to_string(),
+                (k, Some(s)) => format!("{k} {s}"),
+                (k, None) => k.to_string(),
+            };
+            let mut s: String = what.chars().take(DOING_CHARS).collect();
+            if what.chars().count() > DOING_CHARS {
+                s.push('…');
+            }
+            s
+        },
+    ))
 }
 
 /// A session silent this long is gone (CER-503: two sessions quiet for 13 days, 96 and 97 unread, sat in every
@@ -237,9 +239,7 @@ pub const GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 
 impl RoomMember {
     /// A session (never a subagent) quiet for longer than `GONE_AFTER`.
     pub fn gone(&self, now: Ts) -> bool {
-        self.parent.is_none()
-            && self.status == "quiet"
-            && now.secs_since(self.last_seen_at) >= GONE_AFTER.as_secs() as i64
+        self.parent.is_none() && self.status == "quiet" && now.secs_since(self.last_seen_at) >= GONE_AFTER.as_secs() as i64
     }
 }
 

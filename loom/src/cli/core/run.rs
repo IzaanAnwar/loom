@@ -302,13 +302,7 @@ pub fn resume_all(app: &mut App, dry_run: bool) -> Result<Out> {
     let mut briefs = Vec::new();
     for (r, why_not) in candidates {
         let cwd = run_worktree(app, &r)?;
-        let mut row = ResumeRow {
-            run: r.id.clone(),
-            work_id: r.work_id.clone(),
-            cwd: cwd.clone(),
-            resumed: None,
-            skipped: why_not,
-        };
+        let mut row = ResumeRow { run: r.id.clone(), work_id: r.work_id.clone(), cwd: cwd.clone(), resumed: None, skipped: why_not };
         if row.skipped.is_none() {
             row.skipped = match cwd.as_deref().map(std::path::Path::new) {
                 None => Some("no worktree recorded".into()),

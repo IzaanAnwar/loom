@@ -547,7 +547,10 @@ fn roadmap_text(map: &crate::domain::ops::roadmap::Roadmap) -> String {
     let mut t = Vec::new();
     for e in &map.epics {
         let p = &e.progress;
-        let mut facts = vec![p.parts.words(), format!("proofs {}/{}", p.proofs_met, p.proofs_total)];
+        let mut facts = vec![
+            p.parts.words(),
+            format!("proofs {}/{}", p.proofs_met, p.proofs_total),
+        ];
         if p.stuck > 0 {
             facts.push(format!("{} stuck", p.stuck));
         }
@@ -823,15 +826,9 @@ fn facts_text(f: &crate::domain::ops::item_facts::ItemFacts) -> String {
         format!("  {} {} {}{failed}", &c.head[..c.head.len().min(8)], c.state, c.at)
     }));
     out.push(format!("QA deploys ({}):", f.deploys.len()));
-    out.extend(
-        f.deploys
-            .iter()
-            .map(|d| format!("  {} {}", d.revision.as_deref().unwrap_or("?"), if d.ok { "ok" } else { "failed" })),
-    );
+    out.extend(f.deploys.iter().map(|d| format!("  {} {}", d.revision.as_deref().unwrap_or("?"), if d.ok { "ok" } else { "failed" })));
     out.push(format!("Releases ({}):", f.releases.len()));
-    out.extend(f.releases.iter().map(|x| {
-        format!("  {} {} {}", x.id, x.tags, if x.checked { "prod checks passed" } else { "prod checks not recorded" })
-    }));
+    out.extend(f.releases.iter().map(|x| format!("  {} {} {}", x.id, x.tags, if x.checked { "prod checks passed" } else { "prod checks not recorded" })));
     if !f.rollback.is_empty() {
         out.push(format!("Rollback: {}", f.rollback.join(" → ")));
     }

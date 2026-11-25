@@ -35,8 +35,7 @@ impl Cli {
     fn new(name: &str) -> Cli {
         let cli = Cli { dir: temp_dir(name) };
         std::fs::write(cli.config(), test_config()).unwrap();
-        let roomy =
-            json!({"free_memory_pct": 60.0, "swap_used_bytes": 0, "disk_free_bytes": 100u64 << 30, "load_1m": 1.0});
+        let roomy = json!({"free_memory_pct": 60.0, "swap_used_bytes": 0, "disk_free_bytes": 100u64 << 30, "load_1m": 1.0});
         std::fs::write(cli.facts(), roomy.to_string()).unwrap();
         cli
     }
@@ -1348,10 +1347,7 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
         assert!(child.wait().unwrap().success());
     };
     drop(Db::open(&cli.db()).unwrap());
-    send(
-        "session-start",
-        json!({"session_id": "s-clean", "cwd": repo, "hook_event_name": "SessionStart", "source": "startup"}),
-    );
+    send("session-start", json!({"session_id": "s-clean", "cwd": repo, "hook_event_name": "SessionStart", "source": "startup"}));
     let hook = |command: &str, agent: Option<&str>| {
         let mut input = json!({
             "session_id": "s-clean", "cwd": repo, "hook_event_name": "PostToolUse", "tool_name": "Bash",
@@ -1413,9 +1409,7 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
     // Folders from before the note: only a recorded path that is gone makes one an orphan, never one left with a shell
     // variable in it.
     let t = trees.display();
-    for command in
-        [format!("git worktree add -q -b legacy {t}/legacy"), "git worktree add -q -b kept \"$X/kept\"".into()]
-    {
+    for command in [format!("git worktree add -q -b legacy {t}/legacy"), "git worktree add -q -b kept \"$X/kept\"".into()] {
         hook(&command, None);
     }
     std::fs::create_dir_all(builds.join("legacy/debug")).unwrap();
