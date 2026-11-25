@@ -254,7 +254,9 @@ fn prod_only_prs_in_verified_releases_reach_done_without_qa_evidence() {
     let why = moved.err().map(|e| e.message).unwrap_or_default();
     assert!(why.contains("release verify") && why.contains("prod checks"), "the refusal names the D-642 path: {why}");
     for rel in ["REL-46", "REL-47"] {
-        env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject(rel).data(json!({"body_md": "ok"})));
+        env.emit(&human(), Source::Cli, |ctx| {
+            ctx.event(ty::RELEASE_VERIFIED).subject(rel).data(json!({"body_md": "ok"}))
+        });
     }
     assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
     assert!(card(&mut env, &w).unverified, "it says it has no QA proof");
@@ -275,7 +277,9 @@ fn a_merged_releases_items_follow_the_release_it_went_into() {
     env.emit(&human(), Source::Cli, |ctx| {
         ctx.event(ty::RELEASE_MERGED).subject("REL-2").data(json!({"into": "REL-3", "work_ids": [&w]}))
     });
-    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-3").data(json!({"body_md": "ok"})));
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-3").data(json!({"body_md": "ok"}))
+    });
     assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
 }
 
@@ -712,6 +716,9 @@ fn a_paused_item_says_paused_until_a_run_picks_it_up() {
     env.start_session("s1");
     let w = env.work("Held for the release");
     let run = env.builder("s1", &w).unwrap();
+    let branch = format!("{}-held", w.to_lowercase());
+    env.emit(&session("s1"), Source::Hook, |ctx| ctx.event(ty::GIT_PUSH).run(Some(&run.id)).subject(branch.as_str()))
+        .unwrap();
     env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
     assert!(!card(&mut env, &w).paused);
     env.as_(&session("s1"), |tx, ctx| {
@@ -1460,7 +1467,8 @@ fn review_partly_live_epic_from_last_week_is_missing_from_rows() {
 
 /// CER-511 G (the shape of a shipped epic with a follow-up nobody started): its parts leave the follow-up out, as the
 /// stage rollup does, so the card, the parts and the stage agree: live, Done. A parent still being built keeps its
-/// planned child as a part; a QA-verified epic with an unstarted follow-up maps to the QA-verified status.
+/// planned child as a part, but with nobody working on it the card is To Do (CER-547); a QA-verified epic with an
+/// unstarted follow-up maps to the QA-verified status.
 #[test]
 fn a_shipped_epic_does_not_count_a_follow_up_nobody_started() {
     let mut env = Env::new("stages-follow-up");
@@ -1519,7 +1527,7 @@ fn a_shipped_epic_does_not_count_a_follow_up_nobody_started() {
     let (stage, parts, status) = look(&mut env, &building);
     assert_eq!(stage, Stage::Building, "{d} is not started yet");
     assert_eq!(parts.map(|p| (p.live, p.total)), Some((1, 2)), "a planned part still counts while it is built");
-    assert_eq!(status.as_deref(), Some("In Progress"));
+    assert_eq!(status.as_deref(), Some("To Do"), "partly live, and nobody works on the rest");
 
     let (stage, _, status) = look(&mut env, &verified);
     assert_eq!((stage, status.as_deref()), (Stage::QaVerified, Some("Release Ready")));

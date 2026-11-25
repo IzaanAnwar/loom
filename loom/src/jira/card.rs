@@ -87,9 +87,9 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
             && !cfg.jira.skips(cfg, w.repo.as_deref(), &w.areas);
         // A new card only for work under way or on now; a partly live epic is still under way.
         let fresh_ok = |w: &Work| -> Result<bool> {
-            let parts = crate::domain::ops::standing::parts(r, cfg, ctx.now, w)?;
-            let stage = parts.map_or(w.stage, |p| p.board_stage(w.stage));
-            Ok(!matches!(stage, Stage::InProd | Stage::Cancelled) && (stage != Stage::Planned || w.horizon == Horizon::Now))
+            let stage = crate::domain::ops::standing::shown_stage(r, cfg, ctx.now, w)?;
+            Ok(!matches!(stage, Stage::InProd | Stage::Cancelled)
+                && (stage != Stage::Planned || w.horizon == Horizon::Now))
         };
         if link.is_none() && (!selected || unlinked.contains(&w.id) || !fresh_ok(w)?) {
             continue;
@@ -213,7 +213,7 @@ fn card(
     // Detail a manager doesn't need, last.
     lines.push(String::new());
     lines.push("For engineers:".into());
-    let stage = parts.map_or(w.stage, |p| p.board_stage(w.stage));
+    let stage = crate::domain::ops::standing::shown_stage(r, cfg, now, w)?;
     lines.push(format!("Stage: {} · board {}", stage.words(), jira.board(cfg)));
     if !repos.is_empty() {
         lines.push(format!("Repos: {}", repos.iter().cloned().collect::<Vec<_>>().join(", ")));
