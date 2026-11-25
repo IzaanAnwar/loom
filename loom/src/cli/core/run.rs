@@ -185,10 +185,14 @@ pub fn run(app: &mut App, cmd: RunCmd) -> Result<Out> {
 }
 
 pub fn next(app: &mut App, args: NextArgs) -> Result<Out> {
+    let here = std::env::current_dir().ok().and_then(|d| app.cfg.gh.repo_for_path(&d.display().to_string()));
+    let scope_of = |ctx: &ops::Ctx| {
+        if args.all { ops::next::Scope::default() } else { ops::next::Scope::of_caller(ctx, here.clone()) }
+    };
     if args.claim {
         let c = app.write(Source::Cli, |tx, ctx| {
             run::sweep(tx, ctx)?;
-            ops::next::claim_next(tx, ctx, args.n)
+            ops::next::claim_next(tx, ctx, args.n, &scope_of(ctx))
         })?;
         let text = match &c.claimed {
             Some(cl) => format!("Claimed {} for session {}", cl.target, cl.session_id),
@@ -196,11 +200,9 @@ pub fn next(app: &mut App, args: NextArgs) -> Result<Out> {
         };
         return Out::new(&c, text);
     }
-    let here = std::env::current_dir().ok().and_then(|d| app.cfg.gh.repo_for_path(&d.display().to_string()));
     let (s, scope) = app.write(Source::Cli, |tx, ctx| {
         run::sweep(tx, ctx)?;
-        let scope =
-            if args.all { ops::next::Scope::default() } else { ops::next::Scope::of_caller(ctx, here.clone()) };
+        let scope = scope_of(ctx);
         Ok((ops::next::scoped(&*tx, ctx, args.n, &scope)?, scope))
     })?;
     let (n, hidden) = (&s.next, s.hidden);
@@ -231,7 +233,12 @@ pub fn next(app: &mut App, args: NextArgs) -> Result<Out> {
         if hidden > 0 {
             t.push(format!("Showing {whose}; {hidden} more in the whole queue (`loom next --all`)."));
         }
-        t.push("`loom next --claim` takes the first item marked now in the whole queue.".into());
+        t.push(format!(
+            "`loom next --claim` takes the first item marked now here ({whose}); `--claim --all` takes from the whole \
+             queue."
+        ));
+    } else if !args.all {
+        t.push("Showing the whole queue: run it inside a repo for that repo's items.".into());
     }
     Out::new(n, t.join("\n"))
 }

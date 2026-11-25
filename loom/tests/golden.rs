@@ -224,7 +224,7 @@ fn capacity_queue_and_next_order() {
     });
     let next = next.unwrap();
     let order: Vec<&str> = next.items.iter().map(|i| i.work_id.as_str()).collect();
-    assert_eq!(order, [fourth.as_str(), urgent.as_str(), low.as_str()]);
+    assert_eq!(order, [urgent.as_str(), fourth.as_str(), low.as_str()], "CER-507: urgent first, then the queue");
     assert_eq!(next.free_slots, 0);
 
     env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &started[0].id, RunOutcome::Completed, None));

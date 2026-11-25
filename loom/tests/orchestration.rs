@@ -1289,9 +1289,52 @@ fn next_offers_the_callers_repo_and_a_teammates_own_items() {
     assert_eq!(n.items.iter().map(|i| i.work_id.clone()).collect::<Vec<_>>(), vec![mine.clone()], "a teammate's own");
     let all = read(&mut env, &human(), |r, ctx| ops::next::scoped(r, ctx, 10, &Default::default()));
     assert_eq!((all.next.items.len(), all.hidden), (3, 0));
-    let first: Vec<&String> = all.next.items.iter().take(all.next.free_slots as usize).map(|i| &i.work_id).collect();
-    let scoped_now = scoped(&mut env, &human(), Some("acme-domains")).now;
-    assert!(scoped_now.iter().all(|id| first.contains(&id)), "now in a scoped list is what --claim would take");
+
+    // CER-507: what is broken in the caller's repo comes first, red CI before urgent before the rest, and `--claim`
+    // takes from the same scope as the list.
+    let red = make(&mut env, "Saved-card payments", "acme-domains", "owner");
+    let urgent = env.work_with(loom::domain::input::WorkCreate {
+        title: "Expired session loop".into(),
+        repo: Some("acme-domains".into()),
+        priority: Some(Priority::Urgent),
+        ..Default::default()
+    });
+    let at = env.now();
+    let row = Pr {
+        url: "https://github.com/acme/acme-domains/pull/9".into(),
+        repo: "acme/acme-domains".into(),
+        number: 9,
+        author_id: Some("owner".into()),
+        branch: Some(format!("{}-saved-card", red.to_lowercase())),
+        base: Some("release".into()),
+        work_id: Some(red.clone()),
+        also_work: Vec::new(),
+        title: Some("saved card".into()),
+        state: PrState::Merged,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::Failure,
+        checks: json!([]),
+        head_sha: Some("aaaaaaa0009".into()),
+        merge_sha: Some("bbbbbbb0009".into()),
+        opened_at: Some(at),
+        merged_at: Some(at),
+        synced_at: at,
+        detail: Default::default(),
+    };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&row));
+    let s = scoped(&mut env, &human(), Some("acme-domains"));
+    let got: Vec<(&str, &str)> = s.next.items.iter().map(|i| (i.work_id.as_str(), i.reason.as_str())).collect();
+    assert_eq!(&got[..2], &[(red.as_str(), "red CI"), (urgent.as_str(), "ready")], "{got:?}");
+    env.start_session("s1");
+    let domains = ops::next::Scope { repo: Some("acme-domains".into()), ..Default::default() };
+    let claimed = env.as_(&session("s1"), |tx, ctx| ops::next::claim_next(tx, ctx, 10, &domains));
+    assert_eq!(claimed.claimed.map(|c| c.target), Some(red.clone()), "--claim honours the list's scope");
+    let app_only = env.as_(&session("s1"), |tx, ctx| {
+        ops::next::claim_next(tx, ctx, 10, &ops::next::Scope { repo: Some("acme-app".into()), ..Default::default() })
+    });
+    assert_eq!(app_only.claimed.map(|c| c.target), Some(app.clone()), "never an item outside the scope");
 }
 
 /// CER-503: nobody could say who was overloaded (Hoshi held ten items, found by counting `room who`), and "waits on
