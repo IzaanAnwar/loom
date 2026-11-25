@@ -1,8 +1,9 @@
 //! The board keeps itself true (CER-493). `loom serve` runs `sweep` after each GitHub sync and on a schedule: every
 //! open item whose stored stage or state is behind what its facts say now is set to the facts (`work.checked`, a
 //! derived event, so nobody runs anything), claims of sessions that truly ended are released, and items
-//! with no act past their stage's normal time are marked stale and their session is asked once for a line. What it
-//! measured is kept in meta `truth`, which the board shows as a quiet freshness mark.
+//! with no act past their stage's normal time are marked stale and their session is asked once for a line. A prod
+//! release 12h without prod checks, which no later checked release covers, is told to the room once (CER-506). What
+//! it measured is kept in meta `truth`, which the board shows as a quiet freshness mark.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -21,6 +22,10 @@ pub const KEY: &str = "truth";
 const HOUR: u64 = 3600;
 /// An item with a fact or an act this recent counts as confirmed.
 const CONFIRMED_FOR: Duration = Duration::from_secs(72 * HOUR);
+/// A release's prod checks are due this long after it was recorded.
+pub const CHECKS_DUE: Duration = Duration::from_secs(12 * HOUR);
+/// Older releases are only marked, not told: the first sweep after an upgrade must not flood the room.
+const CHECKS_TOLD_WITHIN: Duration = Duration::from_secs(7 * 24 * HOUR);
 
 /// How long a stage normally goes without a fact before the item counts as stale.
 fn normal(stage: Stage) -> Option<Duration> {
@@ -49,6 +54,9 @@ pub struct Truth {
     /// Items the check set to their facts in the last 24 hours.
     #[serde(default)]
     pub corrected_24h: u32,
+    /// Releases past `CHECKS_DUE` with no prod checks, none covering them.
+    #[serde(default)]
+    pub checks_missing: Vec<String>,
 }
 
 impl Truth {
@@ -75,7 +83,7 @@ pub fn is_fact(kind: &str) -> bool {
     const FACT_PREFIXES: &[&str] =
         &["run.", "git.", "worktree.", "pr.", "evidence.", "release.", "deploy.", "install.", "decision.", "work."];
     FACT_PREFIXES.iter().any(|p| kind.starts_with(p))
-        && !matches!(kind, ty::RUN_USAGE | ty::WORK_CHECKED | ty::WORK_STALE)
+        && !matches!(kind, ty::RUN_USAGE | ty::WORK_CHECKED | ty::WORK_STALE | ty::RELEASE_UNCHECKED)
 }
 
 /// The newest fact or act on an item.
@@ -151,6 +159,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
             }
         }
     }
+    t.checks_missing = checks_missing(tx, ctx, fix)?;
     let day_ago = ctx.now.minus(Duration::from_secs(24 * HOUR));
     let checked = EventQuery { kinds: vec![ty::WORK_CHECKED.into()], since: Some(day_ago), ..Default::default() };
     t.corrected_24h = tx.events(&checked)?.len() as u32;
@@ -184,4 +193,59 @@ fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, w: &Work, hours: u64) -> Result<()> {
         emit(tx, ctx, ctx.event(ty::WORK_STALE).work(Some(&w.id)).data(json!({"hours": hours})).dedupe(key))?;
     }
     Ok(())
+}
+
+/// The releases whose prod checks are overdue (D-642): recorded `CHECKS_DUE` ago, not verified and covered by no later
+/// checked release. With `fix`, the room hears of each recent one that items wait on, once: the session that
+/// recorded it, or everyone for one the sync detected. No decision is opened; the board only marks the release.
+pub fn checks_missing(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Vec<String>> {
+    let checked = crate::domain::project::checked_releases(&*tx, i64::MAX - 1)?;
+    let recorded = tx.events(&EventQuery { kinds: vec![ty::RELEASE_RECORDED.into()], ..Default::default() })?;
+    let mut missing = Vec::new();
+    for rel in tx.releases()? {
+        let age = ctx.now.secs_since(rel.recorded_at).max(0) as u64;
+        if checked.contains(&rel.id) || age < CHECKS_DUE.as_secs() {
+            continue;
+        }
+        missing.push(rel.id.clone());
+        let key = format!("{}:{}", ty::RELEASE_UNCHECKED, rel.id);
+        if !fix || age > CHECKS_TOLD_WITHIN.as_secs() || tx.has_dedupe(&key)? {
+            continue;
+        }
+        let mut waiting = Vec::new();
+        for id in &rel.work_ids {
+            if tx.work(id)?.is_some_and(|w| !matches!(w.state, WorkState::Done | WorkState::Cancelled)) {
+                waiting.push(id.clone());
+            }
+        }
+        if waiting.is_empty() {
+            continue;
+        }
+        let by =
+            recorded.iter().find(|e| e.subject.as_deref() == Some(rel.id.as_str())).and_then(|e| e.session_id.clone());
+        let to = match by.map(|s| tx.session(&s)).transpose()?.flatten() {
+            Some(s) => s.name.unwrap_or(s.id),
+            None => "all".to_string(),
+        };
+        let tags: Vec<String> = rel.tags.iter().map(|(k, t)| format!("{k} {t}")).collect();
+        let text = format!(
+            "{} ({}) has had no prod checks for {}h, and no later release of its services passed any. Waiting on it: \
+             {}. Run the prod checks, fill templates/release.md, then `loom release verify {} --file checks.md`.",
+            rel.id,
+            tags.join(", "),
+            age / HOUR,
+            waiting.join(", "),
+            rel.id
+        );
+        let post = super::msg::Post { to: Some(to.clone()), text, ..Default::default() };
+        if super::msg::post(tx, ctx, &post).is_ok() {
+            let ev = ctx
+                .event(ty::RELEASE_UNCHECKED)
+                .subject(rel.id.as_str())
+                .data(json!({"hours": age / HOUR, "work_ids": waiting, "to": to}))
+                .dedupe(key);
+            emit(tx, ctx, ev)?;
+        }
+    }
+    Ok(missing)
 }

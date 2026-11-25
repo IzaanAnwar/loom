@@ -366,10 +366,15 @@ impl Names<'_, '_> {
                     .map(|m| m.iter().map(|(k, v)| format!("{k} {}", v.as_str().unwrap_or(""))).collect())
                     .unwrap_or_default();
                 let id = s(d, "release").unwrap_or("a release");
-                if d.get("detected").and_then(Value::as_bool) == Some(true) {
+                let line = if d.get("detected").and_then(Value::as_bool) == Some(true) {
                     format!("{id} detected in prod from its passing deploy: {}", tags.join(", "))
                 } else {
                     format!("{who} recorded {id} for prod: {}", tags.join(", "))
+                };
+                if super::truth::Truth::read(self.r)?.checks_missing.iter().any(|m| m == id) {
+                    format!("{line} · prod checks missing")
+                } else {
+                    line
                 }
             }
             ("release", "verified") => {

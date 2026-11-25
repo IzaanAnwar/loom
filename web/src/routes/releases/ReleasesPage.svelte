@@ -7,7 +7,7 @@
   import { agoText, clockTime, prName, safeUrl } from '../../lib/format';
   import { link, sessionPath, workPath } from '../../lib/router.svelte';
   import { throttle } from '../../lib/throttle';
-  import type { ReleasesView, ServiceStatus } from '../../lib/types';
+  import type { ReleaseRow, ReleasesView, ServiceStatus } from '../../lib/types';
   import StatusIcon from '../../lib/icons/StatusIcon.svelte';
   import SyncedAt from '../shared/SyncedAt.svelte';
 
@@ -54,7 +54,14 @@
       return r && s.tag ? [{ key: s.key, tag: s.tag, release: r.id, prev: b?.prev ?? s.before, steps: b?.steps ?? [] }] : [];
     }),
   );
-  const unverified = $derived(view?.releases.filter((r) => !r.verified_at) ?? []);
+  const unverified = $derived(view?.releases.filter((r) => r.checks_missing) ?? []);
+  /** D-642: its own checks, a later release's that cover it, overdue (12h), or not yet run. */
+  const checks = (r: ReleaseRow | undefined) =>
+    !r ? null
+    : r.verified_at ? { tone: 'ok', text: 'verified' }
+    : r.checked ? { tone: 'ok', text: 'covered by a later check' }
+    : r.checks_missing ? { tone: 'warning', text: 'prod checks missing' }
+    : { tone: 'warning', text: 'not verified' };
   const others = (s: ServiceStatus) =>
     Object.entries(s.merged_since).reduce((n, [b, prs]) => (FLOW.includes(b) ? n : n + prs.length), 0);
 </script>
@@ -67,7 +74,7 @@
   {#if view}
     {#if unverified.length}
       <p class="nag" role="status" data-unverified={unverified.length}>
-        <span class="chip warning">not verified</span> <strong>{unverified.length} of {view.releases.length} releases not verified.</strong>
+        <span class="chip warning">prod checks missing</span> <strong>{unverified.length} of {view.releases.length} releases have no prod checks after 12 hours.</strong>
         After the prod checks, fill <code>templates/release.md</code> and run <code>loom release verify {unverified[0].id} -f release.md</code>{unverified.length > 1 ? ' for each' : ''}.
       </p>
     {/if}
@@ -93,6 +100,9 @@
                 <td>
                   {#if s.verified_at}
                     <span class="chip ok" title={s.verified_at}>verified</span>
+                  {:else if checks(view.releases.find((r) => r.id === s.release_id))}
+                    {@const c = checks(view.releases.find((r) => r.id === s.release_id))!}
+                    <span class="chip {c.tone}">{c.text}</span>
                   {:else}
                     <span class="chip warning">not verified</span>
                   {/if}
@@ -169,7 +179,7 @@
             {#each Object.entries(r.tags) as [k, t] (k)}<span class="tag"><span class="muted">{k}</span> <span class="mono">{t}</span></span>{/each}
             <span class="spacer"></span>
             {#if r.detected}<span class="chip" title="Recorded by the sync when the tag's prod deploy passed">detected</span>{/if}
-            {#if r.verified_at}<span class="chip ok">verified</span>{:else}<span class="chip warning" title="loom release verify {r.id} -f release.md">not verified</span>{/if}
+            <span class="chip {checks(r)!.tone}" title={r.verified_at ? r.verified_at : `loom release verify ${r.id} -f release.md`}>{checks(r)!.text}</span>
             <span class="muted" title={r.recorded_at}>{agoText(r.recorded_at, clock.now)}</span>
           </header>
           {#if r.work.length}

@@ -872,6 +872,77 @@ fn the_truth_check_keeps_the_board_true_by_itself() {
     assert!(later.line().unwrap().contains("active items have news in the last 3 days"), "{:?}", later.line());
 }
 
+/// A release row and its record, as `release record` (a session) or the sync's tag detection writes them.
+fn recorded(env: &mut Env, who: &loom::cli::app::Caller, source: Source, id: &str, tag: &str, works: &[&str]) {
+    let num: i64 = id.trim_start_matches("REL-").parse().unwrap();
+    let rel = Release {
+        id: id.into(),
+        tags: [("app".to_string(), tag.to_string())].into(),
+        recorded_at: env.now(),
+        verified_at: None,
+        work_ids: works.iter().map(|w| w.to_string()).collect(),
+        merged_into: None,
+        rollback: Default::default(),
+    };
+    env.as_(&human(), |tx, _| tx.insert_release(&rel, num));
+    env.emit(who, source, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject(id).data(json!({"tags": {"app": tag}, "work_ids": works}))
+    });
+}
+
+/// CER-506: 12 hours after a release with no prod checks, which no later checked release covers, the truth check
+/// tells the room once: the session that recorded it, or everyone for one the sync detected. It names the items that
+/// wait and the command; it opens no decision; the release is marked on the board.
+#[test]
+fn missing_prod_checks_are_told_to_the_room_once() {
+    let mut env = Env::new("stages-checks-missing");
+    let (a, b, c) = (env.work("Shipped by a session"), env.work("Shipped by a teammate"), env.work("Covered"));
+    for (n, w) in [(1, &a), (2, &b), (3, &c)] {
+        pr(&mut env, APP, n, &[w], PrState::Merged, "x");
+    }
+    env.start_session("s1");
+    env.start_session("s2");
+    recorded(&mut env, &session("s1"), Source::Cli, "REL-1", "rel-v0.3.1", &[&c]);
+    recorded(&mut env, &session("s1"), Source::Cli, "REL-2", "rel-v0.3.2", &[&a]);
+    recorded(&mut env, &sync(), Source::Sync, "REL-3", "ent-v0.3.3", &[&b]);
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-2").data(json!({"body_md": "ok"})));
+    env.advance(11 * 60);
+    let early = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(early.checks_missing.is_empty(), "not due before 12 hours");
+    env.advance(2 * 60);
+    let decisions = env.db.read(|r| r.decisions(&Default::default())).unwrap().len();
+    let t = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert_eq!(t.checks_missing, vec!["REL-3"], "REL-1 is covered by REL-2's checks");
+    let told = |env: &mut Env| -> Vec<(String, String)> {
+        let q = loom::store::EventQuery { kinds: vec![ty::MSG_SENT.into()], ..Default::default() };
+        env.db
+            .read(|r| r.events(&q))
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.data["text"].as_str().is_some_and(|t| t.contains("no prod checks")))
+            .map(|e| (e.data["to"].as_str().unwrap_or("").to_string(), e.data["text"].as_str().unwrap().to_string()))
+            .collect()
+    };
+    let msgs = told(&mut env);
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert_eq!(msgs[0].0, "all", "a detected release has no session that recorded it");
+    assert!(msgs[0].1.contains("REL-3") && msgs[0].1.contains(&b), "{}", msgs[0].1);
+    assert!(msgs[0].1.contains("loom release verify REL-3 --file checks.md"), "{}", msgs[0].1);
+    assert_eq!(env.db.read(|r| r.decisions(&Default::default())).unwrap().len(), decisions, "the board stays quiet");
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert_eq!(told(&mut env).len(), 1, "once per release");
+
+    let d = env.work("Shipped later by the session");
+    pr(&mut env, APP, 4, &[&d], PrState::Merged, "x");
+    recorded(&mut env, &session("s1"), Source::Cli, "REL-4", "hot-v0.1.1", &[&d]);
+    env.advance(13 * 60);
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    let msgs = told(&mut env);
+    assert_eq!(msgs.len(), 2);
+    assert!(msgs[1].1.starts_with("REL-4"), "the recording session hears of its own release: {msgs:?}");
+    assert_ne!(msgs[1].0, "all");
+}
+
 /// CER-503: the progress row replaced the hill chart. Each open epic reads as its percent and parts live, its
 /// date (the approved plan's forecast, else "no date yet: no plan") and one status: on track, at risk with its
 /// reason (blocked from outside, no movement for days), not started, done this week. At risk first, then by date,
