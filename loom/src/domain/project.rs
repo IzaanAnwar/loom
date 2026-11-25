@@ -282,6 +282,7 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
                     r.transcript_path = transcript;
                 }
             })?;
+            run_stopped(tx, cfg, &mut a, ev)?;
         }
         ty::RUN_LOST => {
             let why = data_str(ev, "reason").unwrap_or("no heartbeat").to_string();
@@ -289,6 +290,7 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
                 r.ended_at = Some(ev.ts);
                 r.end_reason = Some(why);
             })?;
+            run_stopped(tx, cfg, &mut a, ev)?;
         }
         ty::RUN_REVIVED => exec(tx, &mut a, run_id(ev)?, ExecSignal::Revived, |r| {
             r.ended_at = None;
@@ -511,6 +513,16 @@ fn run_work_started(tx: &mut dyn Tx, cfg: &Config, a: &mut Applied, ev: &Event) 
     Ok(())
 }
 
+/// A run on an item stopped: the item leaves building when nothing else is on it and the run built nothing.
+fn run_stopped(tx: &mut dyn Tx, cfg: &Config, a: &mut Applied, ev: &Event) -> Result<()> {
+    if let Some(wid) = ev.work_id.as_deref()
+        && tx.work(wid)?.is_some()
+    {
+        restage(tx, cfg, a, wid, ev, Step::Fact, None)?;
+    }
+    Ok(())
+}
+
 fn exec(tx: &mut dyn Tx, a: &mut Applied, id: &str, sig: ExecSignal, edit: impl FnOnce(&mut Run)) -> Result<()> {
     let mut r = run(tx, id)?;
     let Some(next) = derive::exec_state(r.exec_state, sig) else { return Ok(()) };
@@ -555,9 +567,13 @@ pub fn refresh_work(tx: &mut dyn Tx, id: &str) -> Result<()> {
 }
 
 /// The events an item's stage is derived from (release events name their items in data, so they are read apart).
-const FACT_KINDS: [&str; 14] = [
+const FACT_KINDS: [&str; 18] = [
     ty::RUN_STARTED,
     ty::RUN_BOUND,
+    ty::RUN_ENDED,
+    ty::RUN_LOST,
+    ty::RUN_REVIVED,
+    ty::RUN_REOPENED,
     ty::GIT_PUSH,
     ty::GIT_COMMIT,
     ty::WORKTREE_ADDED,
@@ -571,6 +587,28 @@ const FACT_KINDS: [&str; 14] = [
     ty::ISSUE_CLOSED,
     ty::ISSUE_REOPENED,
 ];
+
+/// A run is on the item now: started (a session's own run once bound to it) and not ended or lost since. An ended
+/// run that left no commit, push or worktree built nothing, so it does not keep the item in progress (CER-547).
+fn live_run(evs: &[&Event]) -> bool {
+    let mut live: BTreeMap<&str, bool> = BTreeMap::new();
+    for e in evs {
+        let Some(run) = e.run_id.as_deref() else { continue };
+        match e.kind.as_str() {
+            ty::RUN_STARTED if data_str(e, "kind") != Some("session") => {
+                live.insert(run, true);
+            }
+            ty::RUN_BOUND | ty::RUN_REVIVED | ty::RUN_REOPENED => {
+                live.insert(run, true);
+            }
+            ty::RUN_ENDED | ty::RUN_LOST => {
+                live.insert(run, false);
+            }
+            _ => {}
+        }
+    }
+    live.values().any(|l| *l)
+}
 
 fn cause(ev: &Event) -> StageCause {
     StageCause {
@@ -683,11 +721,8 @@ impl Gathered {
             .unwrap_or(0);
         let counts = |e: &Event| e.seq > cutoff;
         let mut f = Facts {
-            activity: evs.iter().any(|e| match e.kind.as_str() {
-                ty::RUN_STARTED => data_str(e, "kind") != Some("session"),
-                ty::RUN_BOUND | ty::GIT_PUSH | ty::GIT_COMMIT | ty::WORKTREE_ADDED => true,
-                _ => false,
-            }),
+            activity: evs.iter().any(|e| matches!(e.kind.as_str(), ty::GIT_PUSH | ty::GIT_COMMIT | ty::WORKTREE_ADDED))
+                || live_run(&evs),
             released: self.releases.iter().filter(|e| e.seq <= upto && counts(e)).map(|e| e.seq).max(),
             ..Default::default()
         };

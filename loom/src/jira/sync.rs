@@ -349,9 +349,10 @@ fn compare(c: &Card, i: &Issue) -> Vec<Action> {
         edit.summary = Some(c.summary.clone());
         changed.push("summary");
     }
+    // People are assigned in Jira (D-718): loom fills an empty assignee and never replaces one someone set.
     if c.owns_summary()
         && let Some(a) = &c.assignee
-        && !i.fields.assignee.as_ref().is_some_and(|x| x.is(a))
+        && i.fields.assignee.is_none()
     {
         edit.assignee = Some(a.clone());
         changed.push("assignee");

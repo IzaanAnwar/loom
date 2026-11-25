@@ -109,23 +109,21 @@ impl Parts {
         }
     }
 
-    /// Where the work stands for a shared board: all live is in prod, partly live is still in progress, all tested
-    /// (none live) waits to ship; otherwise the item's own stage (an epic built on its own before any PR is in
-    /// progress, never back to planned), and a shipped stage with parts left is in progress.
+    /// Where the work stands for a shared board: all live is in prod; a part under way is in progress; otherwise
+    /// nothing is being worked on, so a tested part waits to ship and the rest is planned, however much is live
+    /// already (CER-547: "In Progress" only while someone works on it).
     pub fn board_stage(&self, stage: Stage) -> Stage {
         if self.total == 0 || stage == Stage::Cancelled {
             return stage;
         }
         if self.live == self.total {
             Stage::InProd
-        } else if self.live > 0 {
+        } else if self.started > 0 {
             Stage::Building
-        } else if self.tested == self.total {
+        } else if self.tested > 0 {
             Stage::QaVerified
-        } else if stage.is_shipped() || (stage == Stage::Planned && self.tested + self.started > 0) {
-            Stage::Building
         } else {
-            stage
+            Stage::Planned
         }
     }
 }
@@ -310,11 +308,14 @@ pub fn parts(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Option<P
     if children.iter().all(|c| c.stage == Stage::Cancelled) {
         return Ok(None);
     }
-    let kids: Vec<Stage> = children
-        .into_iter()
-        .map(|c| c.stage)
-        .filter(|s| *s != Stage::Cancelled && !(w.stage.is_shipped() && *s == Stage::Planned))
-        .collect();
+    let mut kids = Vec::new();
+    for c in children {
+        // A paused part is not under way (CER-547): it counts as planned.
+        let s = if paused(r, &c)? { Stage::Planned } else { c.stage };
+        if s != Stage::Cancelled && !(w.stage.is_shipped() && s == Stage::Planned) {
+            kids.push(s);
+        }
+    }
     let own = r.prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?;
     let own = if own.iter().any(|p| p.state != PrState::Closed) {
         Some(crate::domain::project::own_stage(r, cfg, &w.id, now)?)
@@ -325,6 +326,18 @@ pub fn parts(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Option<P
         return Ok(None);
     }
     Ok(Some(Parts::count(kids.into_iter().chain(own))))
+}
+
+/// The stage a shared board (Jira) shows: an epic by its parts (`board_stage`), a paused item as planned, anything
+/// else by its stage. "In Progress" there means someone is working on it (CER-547).
+pub fn shown_stage(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Stage> {
+    let own_run = w.exec_summary.counts.keys().any(|s| s.is_live());
+    Ok(match parts(r, cfg, now, w)? {
+        Some(p) if own_run && matches!(p.board_stage(w.stage), Stage::Planned | Stage::QaVerified) => Stage::Building,
+        Some(p) => p.board_stage(w.stage),
+        None if paused(r, w)? => Stage::Planned,
+        None => w.stage,
+    })
 }
 
 /// In prod and not done: still waiting on QA verification or its release's prod checks.
@@ -415,7 +428,10 @@ mod tests {
     fn the_headline_reads_the_parts_with_the_stage() {
         use Stage::*;
         assert_eq!(headline(QaVerified, None, None), "Tested, waiting to go live");
-        assert_eq!(headline(QaVerified, None, Some(&Parts::count([QaVerified, Planned]))), "Being built");
+        assert_eq!(
+            headline(QaVerified, None, Some(&Parts::count([QaVerified, Planned]))),
+            "Tested, waiting to go live"
+        );
         assert_eq!(headline(InProd, None, Some(&Parts::count([InProd, Planned]))), "Partly live");
         assert_eq!(headline(Planned, None, Some(&Parts::count([OnQa, Planned]))), "Being built", "a started part");
         assert_eq!(headline(Planned, None, Some(&Parts::count([Planned]))), "Not started");
@@ -430,14 +446,26 @@ mod tests {
         assert_eq!(p.words(), "25% · 1 of 4 parts live");
         assert_eq!(Parts::count([InProd, InProd, Planned]).pct(), 66, "rounded down, never ahead of the facts");
         assert_eq!(p.headline(), "Partly live: 1 of 4 parts, 1 more tested and waiting to go live");
-        assert_eq!(p.board_stage(Building), Building, "partly live is in progress");
-        assert_eq!(Parts::count([Planned, Planned]).board_stage(Building), Building, "an epic built before its PR");
+        assert_eq!(p.board_stage(Building), Building, "a part under way is in progress");
+        assert_eq!(
+            Parts::count([InProd, Planned]).board_stage(Building),
+            Planned,
+            "nothing under way is not in progress"
+        );
+        assert_eq!(Parts::count([InProd, QaVerified, Planned]).board_stage(Building), QaVerified);
         let all = Parts::count([InProd, InProd]);
         assert_eq!((all.headline().as_str(), all.board_stage(QaVerified)), ("Live: all 2 parts", InProd));
         let tested = Parts::count([QaVerified, QaVerified]);
-        assert_eq!((tested.headline().as_str(), tested.board_stage(QaVerified)), ("Tested, waiting to go live", QaVerified));
+        assert_eq!(
+            (tested.headline().as_str(), tested.board_stage(QaVerified)),
+            ("Tested, waiting to go live", QaVerified)
+        );
         let follow_up = Parts::count([QaVerified, Planned]);
-        assert_eq!(follow_up.board_stage(QaVerified), Building, "a planned part isn't ready to ship");
+        assert_eq!(
+            follow_up.board_stage(QaVerified),
+            QaVerified,
+            "the tested part waits to ship; nobody builds the rest"
+        );
         assert_eq!(Parts::count([Planned, Planned]).board_stage(Planned), Planned);
         assert_eq!(Parts::count([Planned]).headline(), "Not started");
         assert_eq!(Parts::count([OnQa, Planned]).headline(), "Being built: 1 of 2 parts under way, none live yet");
