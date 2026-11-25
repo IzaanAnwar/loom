@@ -5,6 +5,7 @@ pub mod client;
 pub mod cmd;
 pub mod gate;
 pub mod heads;
+pub mod jira_note;
 pub mod lineage;
 pub mod link;
 pub mod mirror;

@@ -109,6 +109,16 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
             .await
             .map_err(|e| e.message)?;
     }
+    let notes = db.read(|r, _| crate::gh::jira_note::plan(r)).await.map_err(|e| e.message)?;
+    for n in notes {
+        let result = {
+            let n = n.clone();
+            tokio::task::spawn_blocking(move || crate::gh::jira_note::perform(&n, t)).await.map_err(|e| e.to_string())?
+        };
+        db.write_as(ACTOR, Source::Sync, move |tx, ctx| crate::gh::jira_note::record(tx, ctx, &n, &result))
+            .await
+            .map_err(|e| e.message)?;
+    }
     Ok(())
 }
 
