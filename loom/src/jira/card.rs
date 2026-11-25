@@ -38,6 +38,8 @@ pub struct Card {
     pub block: Vec<String>,
     /// The human section a card gets once, above the block, while its description has no text of its own.
     pub about: Vec<String>,
+    /// The bare section an earlier loom wrote for the item (`about::from_template`), which `about` may replace once.
+    pub about_first: Vec<String>,
     /// The epic a new card sits under (`work jira mark --parent`).
     pub parent: Option<String>,
     pub link: Option<Link>,
@@ -216,6 +218,7 @@ fn card(
     // Lists carry no bodies; only a card's own item is read whole.
     let body = r.work(&w.id)?.map(|x| x.body_md).unwrap_or_default();
     let about = super::about::about(&w.title, &body);
+    let about_first = super::about::from_template(&w.title, &body);
     Ok(Card {
         work_id: w.id.clone(),
         stage: w.stage,
@@ -226,6 +229,7 @@ fn card(
         loom_labels: Vec::new(),
         block: adf::lines_with_markers(&w.id, &lines),
         about,
+        about_first,
         parent,
         link,
     })

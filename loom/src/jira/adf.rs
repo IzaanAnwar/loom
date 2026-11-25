@@ -116,15 +116,27 @@ fn is_empty_paragraph(node: &Value) -> bool {
         })
 }
 
+/// Each node's kind and text: what a reader sees, whatever attributes Jira adds when it stores a description.
+fn shape(nodes: &[Value]) -> Vec<(String, String)> {
+    nodes.iter().map(|n| (n["type"].as_str().unwrap_or_default().to_string(), text_of(n))).collect()
+}
+
 /// The description with `about` above its loom block, when it has nothing of its own (only the block, rules and
-/// empty paragraphs); None when it has anything else (text, a picture, a date, an emoji), which stays the card's.
-pub fn with_about(desc: Option<&Value>, about: &[String]) -> Option<Value> {
+/// empty paragraphs), or once when all it has is exactly `replaces` (the section an earlier loom wrote, which `about`
+/// now says more fully); None when it has anything else (text, a picture, a date, an emoji), which stays the card's.
+pub fn with_about(desc: Option<&Value>, about: &[String], replaces: &[String]) -> Option<Value> {
     let nodes = top(desc);
     let span = span(&nodes);
-    let own = nodes.iter().enumerate().any(|(i, n)| {
-        !span.is_some_and(|(s, e)| (s..=e).contains(&i)) && n["type"] != "rule" && !is_empty_paragraph(n)
-    });
-    if own || about.is_empty() {
+    let own: Vec<Value> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(i, n)| {
+            !span.is_some_and(|(s, e)| (s..=e).contains(i)) && n["type"] != "rule" && !is_empty_paragraph(n)
+        })
+        .map(|(_, n)| n.clone())
+        .collect();
+    let earlier = !replaces.is_empty() && replaces != about && shape(&own) == shape(&about_nodes(replaces));
+    if (!own.is_empty() && !earlier) || about.is_empty() {
         return None;
     }
     let block: Vec<Value> = span.map(|(s, e)| nodes[s..=e].to_vec()).unwrap_or_default();
@@ -183,22 +195,51 @@ mod tests {
             ["## Outcome", "Reminders arrive", "## Done when", "- one", "- two"].map(String::from).into();
         let block = lines_with_markers("ENG-1", &["Being built".into()]);
         let bare = splice(None, &block);
-        let added = with_about(Some(&bare), &about).expect("a block-only card gets one");
+        let added = with_about(Some(&bare), &about, &[]).expect("a block-only card gets one");
         assert_eq!(added["content"][0]["type"], "heading");
         assert_eq!(added["content"][3]["content"].as_array().unwrap().len(), 2, "one list of two items");
         assert_eq!(block_lines(Some(&added)).unwrap(), block, "the block is kept as it was");
-        assert_eq!(with_about(Some(&added), &about), None, "once");
+        assert_eq!(with_about(Some(&added), &about, &[]), None, "once");
         let theirs = json!({"type": "doc", "version": 1, "content": [
             {"type": "paragraph", "content": [{"type": "text", "text": "Their words"}]}]});
-        assert_eq!(with_about(Some(&splice(Some(&theirs), &block)), &about), None, "their text stays theirs");
+        assert_eq!(with_about(Some(&splice(Some(&theirs), &block)), &about, &[]), None, "their text stays theirs");
         let picture = json!({"type": "doc", "version": 1, "content": [
             {"type": "mediaSingle", "content": [{"type": "media", "attrs": {"id": "abc", "type": "file"}}]},
             {"type": "paragraph", "content": [{"type": "emoji", "attrs": {"shortName": ":tada:"}}]}]});
-        assert_eq!(with_about(Some(&splice(Some(&picture), &block)), &about), None, "a pasted picture stays theirs");
+        assert_eq!(
+            with_about(Some(&splice(Some(&picture), &block)), &about, &[]),
+            None,
+            "a pasted picture stays theirs"
+        );
         let blank = json!({"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": []},
             {"type": "paragraph", "content": [{"type": "text", "text": "  "}]}]});
-        assert!(with_about(Some(&splice(Some(&blank), &block)), &about).is_some(), "blank lines are nothing");
-        assert!(with_about(None, &about).is_some(), "a new card");
+        assert!(with_about(Some(&splice(Some(&blank), &block)), &about, &[]).is_some(), "blank lines are nothing");
+        assert!(with_about(None, &about, &[]).is_some(), "a new card");
+    }
+
+    /// CER-511 H: a card holding exactly the bare section an earlier loom wrote gets the fuller one once; a section a
+    /// person edited stays theirs.
+    #[test]
+    fn an_earlier_bare_section_is_replaced_once_and_an_edited_one_never() {
+        let bare: Vec<String> = ["## Outcome", "Reminders arrive"].map(String::from).into();
+        let full: Vec<String> =
+            ["## Outcome", "Reminders arrive", "## Why", "Customers missed renewals."].map(String::from).into();
+        let block = lines_with_markers("ENG-1", &["Being built".into()]);
+        let written = splice(with_about(None, &bare, &[]).as_ref(), &block);
+        let upgraded = with_about(Some(&written), &full, &bare).expect("replaced once");
+        assert_eq!(text_of(&upgraded["content"][3]), "Customers missed renewals.");
+        assert_eq!(block_lines(Some(&upgraded)).unwrap(), block);
+        assert_eq!(with_about(Some(&upgraded), &full, &bare), None, "once");
+        assert_eq!(with_about(Some(&written), &bare, &bare), None, "nothing fuller to say");
+        let mut edited = written.clone();
+        edited["content"][1]["content"][0]["text"] = "Reminders arrive, even offline".into();
+        assert_eq!(with_about(Some(&edited), &full, &bare), None, "a person's edit stays");
+        let mut added = written.clone();
+        added["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "paragraph", "content": [{"type": "text", "text": "Note"}]}));
+        assert_eq!(with_about(Some(&added), &full, &bare), None, "a person's addition stays");
     }
 
     #[test]
