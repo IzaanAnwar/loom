@@ -124,12 +124,17 @@ pub fn sync_pr(app: &mut App, url: &str) -> Result<SyncReport> {
     app.write(Source::Sync, |tx, ctx| gh::sync::apply(tx, ctx, &resp, fetched_at, Some(url)))
 }
 
-/// The owner's sync closes the loop to linked GitHub issues; an agent's sync leaves that to `loom serve`.
+/// The owner's sync closes the loop to linked GitHub issues and names Jira cards in open PRs (CER-550); an agent's
+/// sync leaves that to `loom serve`.
 fn write_back(app: &mut App) -> Result<()> {
     let (writes, t) = app.read(|r, ctx| Ok((writeback::plan(r)?, gh::cmd::timeout(r, ctx.cfg))))?;
     for w in writes {
         let result = writeback::perform(&w, t);
         app.write(Source::Sync, |tx, ctx| writeback::record(tx, ctx, &w, &result))?;
+    }
+    for n in app.read(|r, _| gh::jira_note::plan(r))? {
+        let result = gh::jira_note::perform(&n, t);
+        app.write(Source::Sync, |tx, ctx| gh::jira_note::record(tx, ctx, &n, &result))?;
     }
     Ok(())
 }

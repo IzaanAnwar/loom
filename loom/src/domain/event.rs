@@ -133,6 +133,10 @@ pub mod ty {
     pub const ISSUE_PARKED: &str = "issue.parked";
     pub const ISSUE_WRITTEN: &str = "issue.written";
     pub const ISSUE_WRITE_FAILED: &str = "issue.write_failed";
+    /// CER-550: an open PR names its item's Jira card (subject the PR url; data `key`, `added`), so the GitHub for
+    /// Jira app links it; `pr.jira_note_failed` when `gh` refused.
+    pub const PR_JIRA_NOTED: &str = "pr.jira_noted";
+    pub const PR_JIRA_NOTE_FAILED: &str = "pr.jira_note_failed";
 
     /// CER-480: an item goes to Jira although it has no children (`jira.marked`), or no longer (`jira.unmarked`).
     pub const JIRA_MARKED: &str = "jira.marked";
