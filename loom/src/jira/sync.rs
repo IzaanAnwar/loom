@@ -745,6 +745,20 @@ mod tests {
         assert!(edit.labels_to_add.is_empty(), "a hand-added label stays and nothing is removed");
     }
 
+    /// D-724: a card with no accountable person is created without an assignee, and the sync never sets or clears
+    /// the assignee someone gave its issue.
+    #[test]
+    fn an_unassigned_card_never_gets_or_loses_an_assignee() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.assignee = None;
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[]);
+        let [Action::Create { create, .. }] = &actions[..] else { panic!("{actions:?}") };
+        assert_eq!(create.assignee, None);
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "In Progress")]);
+        assert!(actions.is_empty(), "someone's assignee on its issue stays: {actions:?}");
+    }
+
     #[test]
     fn a_linked_issue_keeps_its_own_summary_and_assignee() {
         let mut c = card("ENG-1", Some("In Progress"));

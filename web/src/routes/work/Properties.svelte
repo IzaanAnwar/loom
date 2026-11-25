@@ -63,7 +63,7 @@
   <dt>Assignee</dt>
   <dd>
     <button class="val" onclick={() => menu('assignee')} title="Set assignee  A">
-      {#if w.accountable_id}<Avatar who={w.accountable_id} size={18} /><span>{w.accountable_id}</span>{:else}<Icon name="me" size={14} /><span class="faint">Unassigned</span>{/if}
+      {#if w.accountable_id}<Avatar who={w.accountable_id} size={18} /><span>{w.accountable_id}</span>{:else}<Icon name="me" size={14} /><span class="faint">unassigned</span>{/if}
     </button>
   </dd>
 

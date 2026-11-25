@@ -55,7 +55,7 @@
       {#each plan.items as i (i.key)}
         <li>
           {#if i.child}<a href={workPath(i.child)} onclick={link} class="t">{i.title}</a>{:else}<span class="t">{i.title}</span>{/if}
-          <span class="muted">{i.stage ? i.stage.replace('_', ' ') : 'not created'} · owner {i.accountable ?? 'none'}{plan.report.forecast.critical_path.includes(i.key) ? ' · sets the finish date' : ''}</span>
+          <span class="muted">{i.stage ? i.stage.replace('_', ' ') : 'not created'} · owner {i.accountable ?? 'unassigned'}{plan.report.forecast.critical_path.includes(i.key) ? ' · sets the finish date' : ''}</span>
         </li>
       {/each}
     </ul>

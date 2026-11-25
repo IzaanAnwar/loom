@@ -44,7 +44,7 @@
     <span class="id">{card.id}</span>
     <span class="grow"></span>
     {#if session}<Avatar who={session} kind="session" label="Owned by {session}" size={16} />{/if}
-    {#if card.accountable_id}<Avatar who={card.accountable_id} label="Assignee: {card.accountable_id}" size={16} />{/if}
+    {#if card.accountable_id}<Avatar who={card.accountable_id} label="Assignee: {card.accountable_id}" size={16} />{:else}<span class="id">unassigned</span>{/if}
   </div>
 
   <button class="title" onclick={open} tabindex="-1">{card.title}</button>

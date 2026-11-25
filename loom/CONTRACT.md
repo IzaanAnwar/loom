@@ -58,7 +58,7 @@ Caller resolution, inside the write transaction: actor = `LOOM_ACTOR`, else the 
 
 | Command | `--json` output (fixture) |
 |---|---|
-| `work new "<title>" --repo R --type T [--area A]... [--priority P] [--risk R] [--parent ID] [--accountable A] [--blocked-by ID]... [--domain D]... [--proof "..."]... [--body-file F] [--state backlog\|todo] [--horizon now\|next\|later]` | `WorkCreated` (`cli/work-new.json`); `similar` lists near-duplicate titles (a warning, not a refusal). `work create` is the same command. A command that fails to parse for a flag agents often miss (`work cancel --reason`, `work plan --horizon`, `work block --reason`, `work link`, `room say|ask|reply`) prints clap's error and then a `hint:` line with a full example (`cli::usage_hint`) |
+| `work new "<title>" --repo R --type T [--area A]... [--priority P] [--risk R] [--parent ID] [--accountable A \| --unassigned] [--blocked-by ID]... [--domain D]... [--proof "..."]... [--body-file F] [--state backlog\|todo] [--horizon now\|next\|later]` | `WorkCreated` (`cli/work-new.json`); `similar` lists near-duplicate titles (a warning, not a refusal). `work create` is the same command. A command that fails to parse for a flag agents often miss (`work cancel --reason`, `work plan --horizon`, `work block --reason`, `work link`, `room say|ask|reply`) prints clap's error and then a `hint:` line with a full example (`cli::usage_hint`) |
 | `work find <q> [--limit N]` | `[FindHit]` (`cli/work-find.json`) |
 | `work show <id>` | `WorkDetail` (`cli/work-show.json`) with `matrix` (`ops::proof::Matrix`, below); text: the item, then the matrix one line per cell and the council per PR |
 | `feed [--work ID] [--repo R] [--person P] [--session S] [--kind K] [--before CURSOR] [--limit N]` | `Feed` (`api/feed.json`); text: one line per row, then the next page's command |
@@ -236,7 +236,7 @@ Caller resolution, inside the write transaction: actor = `LOOM_ACTOR`, else the 
 | `POST /api/work/:id/issues` `{issue}`, `POST /api/work/:id/issues/unlink` `{issue}` | `IssueLink` (201) / `{unlinked}` |
 | `POST /api/claims/release` `{kind, target}`, `POST /api/sessions/:id/name` `{name}` | `{released}` / `Session` |
 | `POST /api/work` | `WorkCreate` (`api/work-create-request.json`) → `WorkCreated` |
-| `PATCH /api/work/:id` | `WorkEdit` (`api/work-edit-request.json`) → `Work`. Absent fields stay; `repo`, `parent_id` and `accountable_id` clear with `null` or "" (`api/work-edit-clear-request.json`); a cleared accountable owner falls back to the `[self]` human |
+| `PATCH /api/work/:id` | `WorkEdit` (`api/work-edit-request.json`) → `Work`. Absent fields stay; `repo`, `parent_id` and `accountable_id` clear with `null` or "" (`api/work-edit-clear-request.json`); a cleared accountable leaves the item unassigned (D-724; `work.edited` carries `accountable_id`), as does `work new --unassigned` (`WorkCreate.unassigned`); an unassigned item is in nobody's load, and its Jira card has no assignee that the sync ever sets or clears |
 | `POST /api/work/:id/move` | `MoveRequest` {to, reason?, accept?} (`api/move-request.json`) → `Work`, as `work move` (done without evidence is 409 unless `accept` with a `reason`) |
 | `POST /api/work/:id/comments` | `CommentRequest` (`api/comment-request.json`; `mirror: true` also posts it to GitHub in the background, `api/comment-mirror-request.json`) → `Comment` (201) |
 | `PATCH /api/comments/:id`, `DELETE /api/comments/:id` | `CommentEdit` (`api/comment-edit-request.json`) / no body → `Comment`; in loom only |

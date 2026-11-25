@@ -178,6 +178,9 @@ pub struct NewArgs {
     pub parent: Option<String>,
     #[arg(long)]
     pub accountable: Option<String>,
+    /// No accountable person: the item stays unassigned (D-724), never the owner by default.
+    #[arg(long, conflicts_with = "accountable")]
+    pub unassigned: bool,
     #[arg(long = "blocked-by")]
     pub blocked_by: Vec<String>,
     #[arg(long = "domain")]
@@ -217,7 +220,7 @@ pub struct ListArgs {
 }
 
 /// Lists given on the command line replace the stored list; `--repo ""`, `--parent ""` and
-/// `--accountable ""` clear.
+/// `--accountable ""` clear (an item without an accountable person is unassigned, D-724).
 #[derive(Debug, Args)]
 pub struct EditArgs {
     pub id: String,
@@ -346,6 +349,7 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                 risk: a.risk,
                 parent_id: a.parent,
                 accountable_id: a.accountable,
+                unassigned: a.unassigned,
                 state: Some(a.state),
                 horizon: a.horizon,
                 blocked_by: a.blocked_by,
@@ -676,7 +680,7 @@ fn show_text(d: &WorkDetail, full: bool) -> String {
         w.repo.as_deref().unwrap_or("-"),
         w.priority,
         w.risk,
-        w.accountable_id.as_deref().unwrap_or("-")
+        w.accountable_id.as_deref().unwrap_or("unassigned")
     ));
     if !d.blocks.is_empty() {
         let ids: Vec<&str> = d.blocks.iter().map(|b| b.id.as_str()).collect();

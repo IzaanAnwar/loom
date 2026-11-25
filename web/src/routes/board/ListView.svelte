@@ -52,7 +52,7 @@
               {#if c.proofs_total}<span class="proofs wide" title="Proofs met">{c.proofs_done}/{c.proofs_total}</span>{/if}
             </span>
             {#if c.repo}<span class="wide"><RepoIcon repo={c.repo} size={16} /></span>{/if}
-            {#if c.accountable_id}<Avatar who={c.accountable_id} label="Assignee: {c.accountable_id}" size={18} />{:else}<span class="nobody"></span>{/if}
+            {#if c.accountable_id}<Avatar who={c.accountable_id} label="Assignee: {c.accountable_id}" size={18} />{:else}<span class="nobody faint">unassigned</span>{/if}
             <span class="when" title={c.state_since ?? c.created_at}>{ago(c.state_since ?? c.created_at, clock.now)}</span>
           </div>
         {/each}
@@ -167,7 +167,7 @@
     font-variant-numeric: tabular-nums;
   }
   .nobody {
-    width: 18px;
+    font-size: var(--text-xs);
   }
   .when {
     flex: none;

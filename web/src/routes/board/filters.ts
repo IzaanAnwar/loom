@@ -58,7 +58,7 @@ export function laneOf(c: WorkCard, g: Grouping): { key: string; label: string }
     case 'repo':
       return { key: c.repo ?? '~', label: c.repo ?? 'No repo' };
     case 'person':
-      return { key: c.accountable_id ?? '~', label: c.accountable_id ?? 'Unassigned' };
+      return { key: c.accountable_id ?? '~', label: c.accountable_id ?? 'unassigned' };
     case 'session':
       return c.owner
         ? { key: c.owner.session_id, label: c.owner.session_name ?? `session ${c.owner.session_id.slice(0, 8)}` }

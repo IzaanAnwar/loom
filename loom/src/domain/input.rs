@@ -18,6 +18,9 @@ pub struct WorkCreate {
     pub risk: Option<Risk>,
     pub parent_id: Option<String>,
     pub accountable_id: Option<String>,
+    /// No accountable person (D-724): the item stays unassigned instead of falling to the [self] human.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unassigned: bool,
     /// backlog or todo (default todo).
     pub state: Option<WorkState>,
     /// Default next; now is the owner's (agents' items wait on the Planned page until promoted).
@@ -31,7 +34,7 @@ pub struct WorkCreate {
 }
 
 /// `work edit` and `PATCH /api/work/:id`. Absent fields stay as they are; lists replace. `repo`,
-/// `parent_id` and `accountable_id` clear with `null` or ""; a cleared accountable owner is the [self] human.
+/// `parent_id` and `accountable_id` clear with `null` or ""; a cleared accountable leaves the item unassigned (D-724).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkEdit {

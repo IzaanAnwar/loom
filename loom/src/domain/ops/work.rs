@@ -38,8 +38,15 @@ pub fn create(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate) -> Result<WorkCrea
     for b in &input.blocked_by {
         need_work(tx, b)?;
     }
-    let accountable = input.accountable_id.clone().unwrap_or_else(|| ctx.cfg.me.id.clone());
-    need_actor(tx, ctx, &accountable)?;
+    let accountable = match (&input.accountable_id, input.unassigned) {
+        (Some(_), true) => return Err(Error::usage("an item is accountable to someone or unassigned, not both")),
+        (Some(a), false) => Some(a.clone()),
+        (None, true) => None,
+        (None, false) => Some(ctx.cfg.me.id.clone()),
+    };
+    if let Some(a) = &accountable {
+        need_actor(tx, ctx, a)?;
+    }
     let similar = similar(tx, title, None)?;
     let horizon = input.horizon.unwrap_or(Horizon::Next);
     let w = Work {
@@ -52,7 +59,7 @@ pub fn create(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate) -> Result<WorkCrea
         priority: input.priority.unwrap_or(Priority::None),
         risk: input.risk.unwrap_or(Risk::Medium),
         parent_id: input.parent_id.clone(),
-        accountable_id: Some(accountable),
+        accountable_id: accountable,
         created_by: ctx.actor.id.clone(),
         created_at: ctx.now,
         ext_source: input.ext_source,
@@ -77,8 +84,10 @@ pub fn create(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate) -> Result<WorkCrea
     for p in &input.proofs {
         tx.add_proof(&id, p)?;
     }
-    let mut ev =
-        ctx.event(ty::WORK_CREATED).work(Some(&id)).data(json!({"state": state, "title": w.title, "horizon": horizon}));
+    let mut ev = ctx
+        .event(ty::WORK_CREATED)
+        .work(Some(&id))
+        .data(json!({"state": state, "title": w.title, "horizon": horizon, "accountable_id": w.accountable_id}));
     if ctx.notifies() {
         ev = ev.notify(None);
     }
@@ -180,7 +189,7 @@ pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Wo
         need_work(tx, p)?;
     }
     set!(parent_id, "parent_id", parent);
-    let accountable = cleared(&input.accountable_id).map(|a| a.or_else(|| Some(ctx.cfg.me.id.clone())));
+    let accountable = cleared(&input.accountable_id);
     if let Some(Some(a)) = &accountable {
         need_actor(tx, ctx, a)?;
     }
@@ -210,6 +219,9 @@ pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Wo
         return Ok(w);
     }
     let mut data = json!({"fields": fields});
+    if fields.contains(&"accountable_id") {
+        data["accountable_id"] = w.accountable_id.clone().into();
+    }
     if fields.contains(&"parent_id")
         && let Some(p) = &old_parent
     {
