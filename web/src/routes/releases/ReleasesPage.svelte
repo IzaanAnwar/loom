@@ -62,7 +62,7 @@
 <main data-page="releases">
   <PageHeader title="Releases" icon="release">{#if view}<SyncedAt at={view.synced_at} />{/if}</PageHeader>
   <div class="page">
-  <p class="muted lead">What runs in prod per service, what merged since, and the work each release shipped. Read-only: <code>loom release record</code> writes it. A prod tag is cut under its release lease: <code>loom lock run release:&lt;service&gt; -- &lt;cmd&gt;</code>.</p>
+  <p class="muted lead">What runs in prod per service, what merged since, and the work each release shipped. Read-only: the sync records a release once a new tag's prod deploy passes, and <code>loom release record</code> writes one by hand. A prod tag is cut under its release lease: <code>loom lock run release:&lt;service&gt; -- &lt;cmd&gt;</code>.</p>
 
   {#if view}
     {#if unverified.length}
@@ -168,6 +168,7 @@
             <strong class="mono">{r.id}</strong>
             {#each Object.entries(r.tags) as [k, t] (k)}<span class="tag"><span class="muted">{k}</span> <span class="mono">{t}</span></span>{/each}
             <span class="spacer"></span>
+            {#if r.detected}<span class="chip" title="Recorded by the sync when the tag's prod deploy passed">detected</span>{/if}
             {#if r.verified_at}<span class="chip ok">verified</span>{:else}<span class="chip warning" title="loom release verify {r.id} -f release.md">not verified</span>{/if}
             <span class="muted" title={r.recorded_at}>{agoText(r.recorded_at, clock.now)}</span>
           </header>

@@ -58,6 +58,7 @@ fn fetched(env: &Env, prs: Result<&str, &str>) -> pipeline::Fetched {
         tags: vec![("acme/acme-app".into(), SHA.into(), Ok(vec!["rel-v0.3.26".into()]))],
         threads: vec![],
         contained: vec![],
+        releases: vec![],
     }
 }
 
@@ -171,6 +172,7 @@ fn sync_head(env: &mut Env, head: &str) -> pipeline::SyncAll {
         tags: vec![],
         threads: vec![],
         contained,
+        releases: vec![],
     };
     env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &p, f)).unwrap()
 }
@@ -488,6 +490,7 @@ fn sync_answer(env: &mut Env, p: &pipeline::Plan, resp: &str) -> pipeline::SyncA
         tags: vec![],
         threads: vec![],
         contained,
+        releases: vec![],
     };
     let p = p.clone();
     env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &p, f)).unwrap()
@@ -673,4 +676,116 @@ fn a_red_run_on_a_merge_is_an_escaped_code_defect_until_a_rerun_of_that_commit_p
     assert_eq!(flakes[0].hits[0].provenance, Provenance::Observed);
     let m = env.db.read(|r| r.mistake(&ms[0].id)).unwrap().unwrap();
     assert_eq!(m.kind, MistakeKind::FlakyTest, "the red run was the test, not the change");
+}
+
+/// A lineage answer listing tags of the plan's tag ask 0, each with one run of `workflow` on itself.
+fn tags_answer(tags: &[(&str, &str, &str)]) -> String {
+    let nodes: Vec<_> = tags
+        .iter()
+        .enumerate()
+        .map(|(i, (name, sha, conclusion))| {
+            serde_json::json!({"name": name, "target": {"oid": sha,
+                "checkSuites": {"nodes": [suite(100 + i as u32, "Build and Deploy", name, conclusion)]}}})
+        })
+        .collect();
+    serde_json::json!({"data": {"t0": {"refs": {"nodes": nodes}}}}).to_string()
+}
+
+/// The fetch and apply of one sync whose lineage call answered `resp`.
+fn sync_tags(env: &Env, p: &pipeline::Plan, resp: &str) -> (pipeline::Fetched, pipeline::Plan) {
+    let resp: lineage::Response = serde_json::from_str(resp).unwrap();
+    let releases = pipeline::prod_releases(p, &resp, env.now());
+    let f = pipeline::Fetched {
+        at: env.now(),
+        prs: Err("not asked in this test".into()),
+        lineage: Some(Ok(resp)),
+        tags: vec![],
+        threads: vec![],
+        contained: vec![],
+        releases,
+    };
+    (f, p.clone())
+}
+
+fn apply(env: &mut Env, (f, p): (pipeline::Fetched, pipeline::Plan)) -> pipeline::SyncAll {
+    env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &p, f)).unwrap()
+}
+
+fn record_by_hand(env: &mut Env, tag: &str, prev: &str) -> loom::gh::release::ReleaseRecorded {
+    let clone = env.dir.join("clones").join("acme-app");
+    let arg = loom::gh::release::parse_tag_arg(&env.cfg.gh, &format!("app={prev}..{tag}")).unwrap();
+    let (prev, range) = loom::gh::release::read_range(&clone, &arg, &[]).unwrap();
+    let shipped = loom::gh::release::Shipped {
+        key: "app".into(),
+        repo: "acme-app".into(),
+        tag: tag.into(),
+        prev,
+        commits: range.commits,
+        prs: range.prs.clone(),
+        work_ids: vec![],
+    };
+    env.as_(&human(), |tx, ctx| loom::gh::release::record(tx, ctx, vec![shipped], &[range]))
+}
+
+/// CER-506: the sync records a prod release once a new tag's deploy passed on it, with the work and PRs of its range,
+/// marked as the sync's. It never backfills a family nothing recorded, nor flags older tags, QA tags or a failed
+/// deploy; a tag recorded by hand before or after the sync sees it is recorded once.
+#[test]
+fn a_new_prod_tag_whose_deploy_passed_is_recorded_by_the_sync_once() {
+    let mut env = Env::new("lineage-prod-tag");
+    env.cfg.deploy.qa_tags.insert("app".into(), vec!["pre.v*".into()]);
+    let root = env.dir.join("clones");
+    let [(earlier, _), (head, _), _] = three_merges(&mut env, &root);
+    let clone = root.join("acme-app");
+    git(&clone, &["tag", "rel-v0.3.8", "HEAD~2"]);
+    git(&clone, &["tag", "rel-v0.3.9", "HEAD~2"]);
+    git(&clone, &["tag", "rel-v0.3.10", "HEAD"]);
+    let next = commit(&clone, "Merge pull request #12");
+    git(&clone, &["tag", "rel-v0.3.11", &next]);
+    git(&clone, &["tag", "pre.v0.3.12", &next]);
+
+    assert!(plan(&mut env).lineage.tags.is_empty(), "no family recorded yet: nothing is backfilled");
+    record_by_hand(&mut env, "rel-v0.3.9", "rel-v0.3.8");
+    let p = plan(&mut env);
+    assert_eq!(p.lineage.tags, vec![lineage::TagAsk { repo: "acme/acme-app".into(), family: "rel-v".into() }]);
+
+    let answer = tags_answer(&[
+        ("pre.v0.3.12", &next, "SUCCESS"),
+        ("rel-v0.3.11", &next, "FAILURE"),
+        ("rel-v0.3.10", "c0ffee10", "SUCCESS"),
+        ("rel-v0.3.8", "c0ffee08", "SUCCESS"),
+    ]);
+    let fetched = sync_tags(&env, &p, &answer);
+    let all = apply(&mut env, fetched);
+    assert_eq!(all.releases, vec!["REL-2"], "only the newer tag whose deploy passed: {:?}", all.health.warnings);
+    let rel = env.db.read(|r| r.release("REL-2")).unwrap().unwrap();
+    assert_eq!(rel.tags.get("app").map(String::as_str), Some("rel-v0.3.10"));
+    assert_eq!(rel.work_ids, vec![earlier.clone(), head.clone()]);
+    let ev = env
+        .db
+        .read(|r| r.events(&loom::store::EventQuery { kinds: vec!["release.recorded".into()], ..Default::default() }))
+        .unwrap()
+        .into_iter()
+        .find(|e| e.subject.as_deref() == Some("REL-2"))
+        .unwrap();
+    assert_eq!((ev.source, ev.actor_id.starts_with("service:")), (Source::Sync, true), "marked as detected");
+    assert_eq!(
+        ev.data["prs"],
+        serde_json::json!(["https://github.com/acme/acme-app/pull/10", "https://github.com/acme/acme-app/pull/9"])
+    );
+
+    let again = sync_tags(&env, &p, &answer);
+    assert!(apply(&mut env, again).releases.is_empty(), "recorded once");
+    let by_hand = record_by_hand(&mut env, "rel-v0.3.10", "rel-v0.3.9");
+    assert!(by_hand.existing && by_hand.release.id == "REL-2", "a later `release record` joins the detected one");
+
+    // The deploy of rel-v0.3.11 is re-run and passes; someone records it by hand before the sync applies.
+    let p = plan(&mut env);
+    let passed = tags_answer(&[("rel-v0.3.11", &next, "SUCCESS")]);
+    let fetched = sync_tags(&env, &p, &passed);
+    assert_eq!(fetched.0.releases.len(), 1);
+    assert_eq!(record_by_hand(&mut env, "rel-v0.3.11", "rel-v0.3.10").release.id, "REL-3");
+    assert!(apply(&mut env, fetched).releases.is_empty(), "the tag a person recorded meanwhile is not doubled");
+    let ids: Vec<String> = env.db.read(|r| r.releases()).unwrap().into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, vec!["REL-1", "REL-2", "REL-3"]);
 }

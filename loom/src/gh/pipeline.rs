@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{SyncReport, client, cmd, lineage, sync, thread};
+use super::{SyncReport, client, cmd, lineage, prod_tag, sync, thread};
 use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
@@ -235,6 +235,8 @@ pub struct Plan {
     pub undeployed: Vec<Undeployed>,
     /// Which runs deploy QA, for `contained`.
     pub deploy: crate::config::DeployConfig,
+    /// CER-506: the keys whose new prod tags are recorded once their deploy passed.
+    pub prod_tags: Vec<prod_tag::Watch>,
     /// The deadline of each `gh` call.
     pub gh_timeout: Duration,
 }
@@ -330,7 +332,9 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
     }
     let since = if full { None } else { health.ok_at.map(|t| t.minus(OVERLAP)) };
     let jobs = cfg.deploy.jobs();
-    let lineage = lineage::Ask { people, since, linked, commits, all_issues: true, branches, jobs };
+    let prod_tags = prod_tag::watches(r, cfg)?;
+    let tags_asked = prod_tag::asks(&prod_tags);
+    let lineage = lineage::Ask { people, since, linked, commits, all_issues: true, branches, jobs, tags: tags_asked };
     let lineage_query = lineage::query(&cfg.gh, &lineage)?;
     let threads = thread_asks(r, now, full)?;
     let gh_timeout = cmd::timeout(r, cfg);
@@ -343,6 +347,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
         threads,
         undeployed,
         deploy: cfg.deploy.clone(),
+        prod_tags,
         gh_timeout,
     })
 }
@@ -489,6 +494,8 @@ pub struct Fetched {
     pub threads: Vec<(thread::RepoAsk, std::result::Result<thread::Response, String>)>,
     /// (owner/name, sha with a passing run, the plan's undeployed merges it contains).
     pub contained: Vec<(String, String, std::result::Result<Vec<String>, String>)>,
+    /// CER-506: each new prod tag whose deploy passed (`key=tag`), and the range read for it.
+    pub releases: Vec<(String, std::result::Result<prod_tag::Detected, String>)>,
 }
 
 pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
@@ -505,11 +512,21 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         .iter()
         .filter_map(|a| thread::query(a).map(|q| (a.clone(), thread::run(&q, t).map_err(|e| e.message))))
         .collect();
-    let contained = match &lineage {
-        Some(Ok(resp)) => contained(plan, resp, at),
-        _ => Vec::new(),
+    let (contained, releases) = match &lineage {
+        Some(Ok(resp)) => (contained(plan, resp, at), prod_releases(plan, resp, at)),
+        _ => (Vec::new(), Vec::new()),
     };
-    Fetched { at, prs, lineage, tags, threads, contained }
+    Fetched { at, prs, lineage, tags, threads, contained, releases }
+}
+
+/// The new prod tags whose deploy passed, with the range each ships (read from the clone).
+pub fn prod_releases(
+    plan: &Plan,
+    resp: &lineage::Response,
+    at: Ts,
+) -> Vec<(String, std::result::Result<prod_tag::Detected, String>)> {
+    let rows = lineage::parse(resp, &plan.lineage, at);
+    plan.prod_tags.iter().flat_map(|w| prod_tag::ranges(w, &prod_tag::deployed(w, &rows.tags, &plan.deploy))).collect()
 }
 
 /// For each commit read (merge commits, then branch commits newest first) with a passing run that deploys QA for
@@ -559,6 +576,9 @@ pub struct SyncAll {
     pub thread: u32,
     /// qa_deploy evidence this sync recorded, by evidence id.
     pub qa_deploys: Vec<String>,
+    /// CER-506: releases this sync recorded from prod tags whose deploy passed.
+    #[serde(default)]
+    pub releases: Vec<String>,
     pub health: SyncHealth,
 }
 
@@ -575,6 +595,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
         tags: 0,
         thread: 0,
         qa_deploys: Vec::new(),
+        releases: Vec::new(),
         health: SyncHealth::default(),
     };
 
@@ -639,6 +660,15 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
     for (repo, sha, found) in &f.contained {
         if let Err(e) = found {
             health.warnings.push(format!("merges in {repo}@{}: {e}", &sha[..sha.len().min(7)]));
+        }
+    }
+    for (tag, found) in f.releases {
+        match found {
+            Ok(d) => match prod_tag::record(tx, &ctx, d) {
+                Ok(rec) => out.releases.extend(rec.map(|r| r.release.id)),
+                Err(e) => health.warnings.push(format!("prod tag {tag}: {}", e.message)),
+            },
+            Err(e) => health.warnings.push(format!("prod tag {tag}: {e}")),
         }
     }
     for (repo, sha, tags) in f.tags {

@@ -119,7 +119,7 @@ fn ensure_tag(dir: &Path, tag: &str) -> Result<()> {
 }
 
 /// The version parts after the tag's prefix: `rel-v0.3.19` is (`rel-v`, [0, 3, 19]).
-fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
+pub(crate) fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
     let start = tag.char_indices().rev().take_while(|(_, c)| c.is_ascii_digit() || *c == '.').last()?.0;
     let start = start + tag[start..].find(|c: char| c.is_ascii_digit())?;
     let parts: Option<Vec<u64>> = tag[start..].split('.').map(|p| p.parse().ok()).collect();

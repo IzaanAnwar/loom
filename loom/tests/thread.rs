@@ -61,6 +61,7 @@ fn synced(name: &str) -> (Env, String) {
         tags: vec![],
         threads: vec![(ask, Ok(serde_json::from_str::<thread::Response>(THREAD).unwrap()))],
         contained: vec![],
+        releases: vec![],
     };
     let all = env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &plan, f)).unwrap();
     assert_eq!(all.thread, 11);
