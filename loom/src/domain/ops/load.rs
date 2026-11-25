@@ -136,15 +136,18 @@ pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
 
     // A person carries what they do and what they hold (CER-507: the owner was missing from the load line while
     // holding the last two steps of an epic): the open items they are accountable for that no live session claims
-    // or runs (`holder`'s rule), a teammate also the items of their open PRs and their open Jira tickets, and the
+    // or runs (`holder`'s rule) and that aren't an epic with open parts, a teammate also the items of their open PRs and their open Jira tickets, and the
     // owner, whose agents write as them, the reviews and decisions that wait on them.
     let external = crate::jira::external(r)?;
     let needs = super::home::needs_me(r, ctx)?;
     let mut people = Vec::new();
+    // An epic with open parts is held through its parts, never counted again itself.
+    let parents = super::next::open_parents(r)?;
     for p in super::people::people(ctx.cfg) {
         let held = works
             .values()
-            .filter(|w| w.accountable_id.as_deref() == Some(p.id.as_str()) && !taken.contains(&w.id))
+            .filter(|w| w.accountable_id.as_deref() == Some(p.id.as_str()))
+            .filter(|w| !taken.contains(&w.id) && !parents.contains(&w.id))
             .map(|w| w.id.clone());
         let mut l = if p.is_self {
             let mut l = load(p.id.clone(), p.name.clone(), Holder::Person, held.collect(), Vec::new());

@@ -373,7 +373,7 @@ export interface UpNextRow {
   title: string;
   state: WorkState;
   priority: Priority;
-  status: 'queued' | 'resume' | 'ready' | 'waiting' | 'blocked' | 'review';
+  status: 'fix' | 'queued' | 'resume' | 'ready' | 'waiting' | 'blocked' | 'review';
   why: string;
 }
 

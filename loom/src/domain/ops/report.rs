@@ -177,7 +177,7 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     md.push(format!("# {}", t(if live.outcome.is_empty() { &parent.title } else { &live.outcome })));
     md.push(format!("**Status: {rag}.** {why}. Report of {}.", working_date(ctx.now, 0.0)));
     let deadline = live.deadline.as_deref().map(|d| format!(" The deadline is {d}.")).unwrap_or_default();
-    let wait = super::progress::release_wait(r, ctx, &r.works(&crate::store::WorkQuery::default())?)?;
+    let wait = super::progress::release_wait(r, ctx)?;
     match (eta(&live, None, ctx.now), wait) {
         (Some(e), Some(w)) => {
             let (l, x) = e.live(ctx.now, w);

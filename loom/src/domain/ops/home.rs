@@ -582,7 +582,8 @@ fn up_next(r: &dyn Reader, ctx: &Ctx) -> Result<UpNext> {
     let mut ready_seen = 0u32;
     for it in &n.items {
         let (status, why) = match it.reason.as_str() {
-            "queued" => ("queued", "queued for a builder slot; starts first".to_string()),
+            "red CI" => ("fix", "CI is red on its PR; fix it before anything new".to_string()),
+            "queued" => ("queued", "queued for a builder slot; starts after red CI and urgent work".to_string()),
             "resume" if ready_seen < n.free_slots => ("resume", "a run stopped part way; resume it".to_string()),
             "ready" if ready_seen < n.free_slots => ("ready", "can start now".to_string()),
             _ => ("waiting", n.held_by.clone().unwrap_or_else(|| "waits for a free builder slot".into())),

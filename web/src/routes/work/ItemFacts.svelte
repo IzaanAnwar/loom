@@ -9,6 +9,8 @@
    * them, files, overlaps, mistakes, its room thread and its Jira card. */
   let { facts, waits = [] }: { facts: ItemFacts; waits?: string[] } = $props();
   const ago = (t: string | null | undefined) => (t ? agoText(t, clock.now) : '');
+  /** Dependencies the waits line doesn't already name, so none is listed twice. */
+  const others = $derived(facts.prereqs.filter((p) => !waits.some((w) => w.includes(`(${p.work.id})`))));
   const latestCi = $derived(facts.ci[0]);
   const ciSummary = $derived(
     latestCi ? `CI ${latestCi.state} at ${latestCi.head.slice(0, 7)}${latestCi.failed.length ? `, failed: ${latestCi.failed.join(', ')}` : ''}` + ` · ${facts.ci.length} run${facts.ci.length === 1 ? "" : "s"}` : 'no CI run seen',
@@ -38,7 +40,7 @@
     <summary>{waits.length ? `Waits: ${waits[0]}${waits.length > 1 ? ` and ${waits.length - 1} more` : ''}` : facts.prereqs.length ? `Waits on ${facts.prereqs.length}` : 'Waits on nothing'}</summary>
     <ul>
       {#each waits as wt (wt)}<li>{wt}</li>{/each}
-      {#each facts.prereqs as p (p.work.id)}<li><a href={workPath(p.work.id)} onclick={link}>{p.work.title}</a> <span class="muted">{p.owner ?? 'no owner'} · {p.stage.replace('_', ' ')}</span></li>{/each}
+      {#each others as p (p.work.id)}<li><a href={workPath(p.work.id)} onclick={link}>{p.work.title}</a> <span class="muted">{p.owner ?? 'no owner'} · {p.stage.replace('_', ' ')}</span></li>{/each}
     </ul>
   </details>
   <details>

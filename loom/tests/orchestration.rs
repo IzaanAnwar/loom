@@ -1250,12 +1250,70 @@ fn a_big_unplanned_epic_names_who_owes_the_plan_and_is_nudged() {
     let small = epic(&mut env, "One fix", 2);
     let row = read(&mut env, &human(), |r, ctx| ops::epic_rows::row(r, ctx, &big)).unwrap();
     assert_eq!(row.when, "no date yet: Owner owes the plan");
-    let nudge = read(&mut env, &human(), |r, ctx| ops::epic_rows::plan_nudge(r, ctx, &big)).expect("a nudge");
+    let nudge =
+        read(&mut env, &human(), |r, ctx| ops::epic_rows::plan_nudge(r, ctx, &big, &ops::proposal::open(r, ctx)?))
+            .expect("a nudge");
     assert!(
         nudge.contains(&format!("loom work decompose {big} --plan")) && nudge.contains("Owner owes the plan"),
         "{nudge}"
     );
-    assert!(read(&mut env, &human(), |r, ctx| ops::epic_rows::plan_nudge(r, ctx, &small)).is_none());
+    assert!(
+        read(&mut env, &human(), |r, ctx| ops::epic_rows::plan_nudge(r, ctx, &small, &ops::proposal::open(r, ctx)?))
+            .is_none()
+    );
+}
+
+/// A PR row in acme-domains by the owner, as sync writes it.
+fn pr_row(n: i64, work: Option<&str>, state: PrState, at: loom::clock::Ts) -> Pr {
+    Pr {
+        url: format!("https://github.com/acme/acme-domains/pull/{n}"),
+        repo: "acme/acme-domains".into(),
+        number: n,
+        author_id: Some("owner".into()),
+        branch: Some(format!("b{n}")),
+        base: Some("release".into()),
+        work_id: work.map(str::to_string),
+        also_work: Vec::new(),
+        title: Some(format!("pr {n}")),
+        state,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::Success,
+        checks: json!([]),
+        head_sha: Some(format!("aaaaaaa000{n}")),
+        merge_sha: (state == PrState::Merged).then(|| format!("bbbbbbb000{n}")),
+        opened_at: Some(at),
+        merged_at: (state == PrState::Merged).then_some(at),
+        synced_at: at,
+        detail: Default::default(),
+    }
+}
+
+/// CER-507 review S2: a person's queue is their open PRs on open items touched lately, never every PR left open:
+/// 14 of the owner's 17 open PRs linked no item, and the false queue made an epic at risk.
+#[test]
+fn only_live_open_prs_on_open_items_count_as_queued_work() {
+    let mut env = Env::new("orch-queue-prs");
+    let parent = env.work("Reminders");
+    let open_item = env.work("Open item");
+    let shipped = env.work("Dropped item");
+    env.as_(&human(), |tx, ctx| ops::work::cancel(tx, ctx, &shipped, "done elsewhere"));
+    let now = env.now();
+    let old = now.minus(std::time::Duration::from_secs(20 * 86_400));
+    let mut stale = pr_row(4, Some(&open_item), PrState::Open, old);
+    stale.detail.updated_at = Some(old);
+    for row in [
+        pr_row(1, Some(&open_item), PrState::Open, now),
+        pr_row(2, None, PrState::Open, now),
+        pr_row(3, Some(&open_item), PrState::Draft, now),
+        stale,
+        pr_row(5, Some(&shipped), PrState::Open, now),
+    ] {
+        env.as_(&human(), |tx, _| tx.upsert_pr(&row));
+    }
+    let facts = read(&mut env, &human(), |r, ctx| ops::plan_facts::facts(r, ctx.cfg, &parent, &plan_file(), ctx.now));
+    assert_eq!(facts.load.get("owner").copied(), Some(1.0), "{:?}", facts.load);
 }
 
 /// CER-503: `loom next` offered a domains developer a staff login, a dunning and a trademark item. Run inside a repo
@@ -1299,30 +1357,8 @@ fn next_offers_the_callers_repo_and_a_teammates_own_items() {
         priority: Some(Priority::Urgent),
         ..Default::default()
     });
-    let at = env.now();
-    let row = Pr {
-        url: "https://github.com/acme/acme-domains/pull/9".into(),
-        repo: "acme/acme-domains".into(),
-        number: 9,
-        author_id: Some("owner".into()),
-        branch: Some(format!("{}-saved-card", red.to_lowercase())),
-        base: Some("release".into()),
-        work_id: Some(red.clone()),
-        also_work: Vec::new(),
-        title: Some("saved card".into()),
-        state: PrState::Merged,
-        review: PrReview::None,
-        awaiting: PrAwaiting::None,
-        review_rounds: 0,
-        ci: CiState::Failure,
-        checks: json!([]),
-        head_sha: Some("aaaaaaa0009".into()),
-        merge_sha: Some("bbbbbbb0009".into()),
-        opened_at: Some(at),
-        merged_at: Some(at),
-        synced_at: at,
-        detail: Default::default(),
-    };
+    let mut row = pr_row(9, Some(&red), PrState::Merged, env.now());
+    row.ci = CiState::Failure;
     env.as_(&human(), |tx, _| tx.upsert_pr(&row));
     let s = scoped(&mut env, &human(), Some("acme-domains"));
     let got: Vec<(&str, &str)> = s.next.items.iter().map(|i| (i.work_id.as_str(), i.reason.as_str())).collect();
@@ -1331,6 +1367,12 @@ fn next_offers_the_callers_repo_and_a_teammates_own_items() {
     let domains = ops::next::Scope { repo: Some("acme-domains".into()), ..Default::default() };
     let claimed = env.as_(&session("s1"), |tx, ctx| ops::next::claim_next(tx, ctx, 10, &domains));
     assert_eq!(claimed.claimed.map(|c| c.target), Some(red.clone()), "--claim honours the list's scope");
+    env.start_session("s2");
+    let other = env.as_(&session("s2"), |tx, ctx| ops::next::claim_next(tx, ctx, 10, &domains));
+    let fixes: Vec<&str> =
+        other.next.items.iter().filter(|i| i.reason == "red CI").map(|i| i.work_id.as_str()).collect();
+    assert!(fixes.is_empty(), "a red item another live session claims isn't put first: {fixes:?}");
+    assert_eq!(other.claimed.map(|c| c.target), Some(urgent.clone()), "the claim walks on to the next free item");
     let app_only = env.as_(&session("s1"), |tx, ctx| {
         ops::next::claim_next(tx, ctx, 10, &ops::next::Scope { repo: Some("acme-app".into()), ..Default::default() })
     });
@@ -1353,16 +1395,22 @@ fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
         });
         held.push(w);
     }
+    let epic = env.work("Epic of the waiting part");
     let waiting = env.work_with(loom::domain::input::WorkCreate {
         title: "Waits on Hoshi's".into(),
         blocked_by: vec![held[0].clone()],
+        parent_id: Some(epic.clone()),
         ..Default::default()
     });
     let team = read(&mut env, &human(), |r, ctx| ops::load::team(r, ctx));
     let hoshi = team.sessions.iter().find(|l| l.name == "Hoshi").expect("its load");
     assert_eq!((hoshi.open.len(), hoshi.over), (7, true), "{hoshi:?}");
     let owner = team.people.iter().find(|l| l.name == "Owner").expect("the owner holds what no session took");
-    assert_eq!((owner.open.clone(), owner.over), (vec![waiting.clone()], false), "items Hoshi claims are Hoshi's");
+    assert_eq!(
+        (owner.open.clone(), owner.over),
+        (vec![waiting.clone()], false),
+        "items Hoshi claims are Hoshi's, and an epic counts through its parts, not again: {epic}"
+    );
     let today = read(&mut env, &human(), |r, ctx| ops::today::today(r, ctx));
     let say = |q: ops::today::Question| today.answers.iter().find(|a| a.question == q).unwrap().text.clone();
     let load = say(ops::today::Question::Load);

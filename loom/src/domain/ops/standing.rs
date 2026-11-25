@@ -179,12 +179,13 @@ impl Standing {
         s
     }
 
-    /// Takes the matrix's ✗ rows the stage claims past: review and CI on the head always, the QA deploy from on QA,
-    /// QA verified, the deploy audit and the rollout order from QA verified. A stage short of a row is its next step,
-    /// not a contradiction.
-    pub fn with_matrix(&mut self, m: &Matrix) {
+    /// Takes the matrix's ✗ rows the stage claims past: review and CI on the head from merged on, the QA deploy from
+    /// on QA, QA verified, the deploy audit and the rollout order from QA verified. Before the merge only a red CI
+    /// (`ci_red`) is a ✗: checks still running or a review not yet recorded is the next step, not a contradiction.
+    pub fn with_matrix(&mut self, m: &Matrix, ci_red: bool) {
         let claimed = |k: CellKey| match k {
-            CellKey::Review | CellKey::Ci => true,
+            CellKey::Review => self.stage >= Stage::Merged,
+            CellKey::Ci => self.stage >= Stage::Merged || ci_red,
             CellKey::QaDeploy => self.stage >= Stage::OnQa,
             CellKey::QaVerified | CellKey::DeployAudit | CellKey::Rollout => self.stage >= Stage::QaVerified,
         };
@@ -197,14 +198,24 @@ impl Standing {
 /// verified" above "✗ QA verified"): the note every surface puts beside it.
 pub fn contradicts(m: &Matrix, text: &str) -> Option<&'static str> {
     let unverified = m.cells.iter().any(|c| c.key == CellKey::QaVerified && c.mark == Mark::No);
-    (unverified && text.to_lowercase().contains("qa verified"))
-        .then_some("says QA verified; the proof matrix has no QA verification")
+    (unverified && claims_qa_verified(text)).then_some("says QA verified; the proof matrix has no QA verification")
+}
+
+/// The text states "QA verified" as a fact: not "not QA verified", "once QA verified", "until QA verified".
+fn claims_qa_verified(text: &str) -> bool {
+    const NOT_A_CLAIM: [&str; 12] =
+        ["not", "once", "until", "before", "after", "when", "if", "no", "be", "needs", "awaiting", "unless"];
+    let lower = text.to_lowercase();
+    lower.match_indices("qa verified").any(|(at, _)| {
+        let before = lower[..at].split(|c: char| !c.is_alphanumeric()).rfind(|w| !w.is_empty()).unwrap_or("");
+        !NOT_A_CLAIM.contains(&before)
+    })
 }
 
 /// What blocks an item that hasn't shipped, the words every surface prints: `waits on "<title>" (CER-n), held by
 /// <who>`, "waits on the owner's merge sign-off", "blocked: <note>".
 pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Option<String>> {
-    if !w.blocked || w.stage.is_shipped() {
+    if !w.blocked || w.stage.is_shipped() || w.stage == Stage::Cancelled {
         return Ok(None);
     }
     let mut out = Vec::new();
@@ -383,13 +394,19 @@ mod tests {
     fn a_cross_the_stage_claims_past_leads_the_verdict() {
         let m = matrix(&[(CellKey::Ci, Mark::No), (CellKey::QaVerified, Mark::No), (CellKey::Review, Mark::Yes)]);
         let mut verified = Standing { stage: Stage::QaVerified, ..Default::default() };
-        verified.with_matrix(&m);
+        verified.with_matrix(&m, false);
         assert_eq!(verified.verdict(), "qa verified · ✗ Ci, ✗ QaVerified");
-        let mut building = Standing { stage: Stage::Building, ..Default::default() };
-        building.with_matrix(&m);
-        assert_eq!(building.failing, vec!["Ci".to_string()], "QA verified is a building item's next step, not a ✗");
+        let pending = matrix(&[(CellKey::Ci, Mark::No), (CellKey::Review, Mark::No), (CellKey::QaVerified, Mark::No)]);
+        let mut in_pr = Standing { stage: Stage::InPr, ..Default::default() };
+        in_pr.with_matrix(&pending, false);
+        assert!(in_pr.failing.is_empty(), "checks running and no review yet are next steps: {:?}", in_pr.failing);
+        in_pr.with_matrix(&pending, true);
+        assert_eq!(in_pr.failing, vec!["Ci".to_string()], "a red CI is a ✗ before the merge too");
         assert!(contradicts(&m, "#610 is on QA and QA verified").is_some());
         assert!(contradicts(&m, "#610 is on QA").is_none());
+        assert!(contradicts(&m, "#611 is not QA verified yet").is_none());
+        assert!(contradicts(&m, "ship it once QA verified").is_none());
+        assert!(contradicts(&m, "#610 is QA verified; #611 is not QA verified").is_some());
         assert!(contradicts(&matrix(&[(CellKey::QaVerified, Mark::Yes)]), "QA verified").is_none());
     }
 

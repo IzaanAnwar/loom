@@ -305,17 +305,35 @@ fn person_at(rows: &mut Vec<PersonFlow>, id: &str, weeks: usize) -> usize {
     rows.len() - 1
 }
 
-/// Time in each stage: from entering it (a change to it, or an item's creation for planned) to the next change,
-/// for changes in the window; and what waits in each now.
-/// The release forecast (CER-507): the measured median wait from QA verified to prod over the two weeks `today`
-/// reads, in working days; None until an item made that step in the window. A ready-to-ship date plus this is when
-/// customers likely have it.
-pub fn release_wait(r: &dyn Reader, ctx: &Ctx, works: &[Work]) -> Result<Option<f64>> {
-    let flows = stage_flow(ctx, &week_starts(ctx.now, 2), &stage_changes(r)?, works);
-    let hours = flows.into_iter().find(|s| s.stage == Stage::QaVerified).and_then(|s| s.median_h);
-    Ok(hours.map(|h| h / 24.0 * 5.0 / 7.0))
+/// The release forecast (CER-507): the median wait of the items that went from QA verified straight to prod inside
+/// the two weeks `today` reads, in working days; None when none did, so a date stays "ready to ship". A ready date
+/// plus this is when customers likely have it.
+pub fn release_wait(r: &dyn Reader, ctx: &Ctx) -> Result<Option<f64>> {
+    let hours = release_hours(&stage_changes(r)?, week_starts(ctx.now, 2)[0], ctx.now);
+    Ok(stat(hours).median_s.map(|h| h / 24.0 * 5.0 / 7.0))
 }
 
+/// Hours from reaching QA verified to prod, for each such step made in `[since, now]`.
+fn release_hours(changes: &Changes, since: Ts, now: Ts) -> Vec<f64> {
+    let mut hours = Vec::new();
+    for v in changes.values() {
+        let mut verified_at: Option<Ts> = None;
+        for (t, from, to) in v {
+            if (*from, *to) == (Stage::QaVerified, Stage::InProd)
+                && *t >= since
+                && *t <= now
+                && let Some(at) = verified_at
+            {
+                hours.push(t.secs_since(at).max(0) as f64 / 3600.0);
+            }
+            verified_at = (*to == Stage::QaVerified).then_some(*t);
+        }
+    }
+    hours
+}
+
+/// Time in each stage: from entering it (a change to it, or an item's creation for planned) to the next change,
+/// for changes in the window; and what waits in each now.
 fn stage_flow(ctx: &Ctx, starts: &[Ts], changes: &Changes, works: &[Work]) -> Vec<StageFlow> {
     let created: BTreeMap<&str, Ts> = works.iter().map(|w| (w.id.as_str(), w.created_at)).collect();
     let mut dwell: BTreeMap<Stage, Vec<(usize, f64)>> = BTreeMap::new();
@@ -519,5 +537,35 @@ mod tests {
         assert_eq!(slot(&s, "2026-11-01T23:59:59Z".parse().unwrap()), Some(1));
         assert_eq!(slot(&s, "2026-10-18T23:00:00Z".parse().unwrap()), None);
         assert_eq!(slot(&s, "2026-11-09T00:00:00Z".parse().unwrap()), None);
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    /// CER-507 review S5: only QA verified → prod steps inside the window count; none leaves the date "ready".
+    #[test]
+    fn the_release_wait_counts_only_verified_to_prod_steps_in_the_window() {
+        let t = |s: &str| -> Ts { s.parse().unwrap() };
+        let mut changes = Changes::new();
+        changes.insert(
+            "ENG-1".into(),
+            vec![
+                (t("2026-11-20T08:00:00Z"), Stage::OnQa, Stage::QaVerified),
+                (t("2026-11-20T16:00:00Z"), Stage::QaVerified, Stage::InProd),
+            ],
+        );
+        changes.insert(
+            "ENG-2".into(),
+            vec![
+                (t("2026-11-01T08:00:00Z"), Stage::OnQa, Stage::QaVerified),
+                (t("2026-11-02T08:00:00Z"), Stage::QaVerified, Stage::InProd),
+                (t("2026-11-21T08:00:00Z"), Stage::QaVerified, Stage::Building),
+            ],
+        );
+        let (since, now) = (t("2026-11-16T00:00:00Z"), t("2026-11-25T00:00:00Z"));
+        assert_eq!(release_hours(&changes, since, now), vec![8.0], "ENG-2's step was before the window");
+        assert!(release_hours(&changes, t("2026-11-21T00:00:00Z"), now).is_empty());
     }
 }

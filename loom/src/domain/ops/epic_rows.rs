@@ -102,7 +102,7 @@ pub fn rows(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<EpicRow>> {
     let parents: BTreeSet<&str> =
         all.iter().filter(|w| w.stage != Stage::Cancelled).filter_map(|w| w.parent_id.as_deref()).collect();
     let truth = Truth::read(r)?;
-    let wait = super::progress::release_wait(r, ctx, &all)?;
+    let wait = super::progress::release_wait(r, ctx)?;
     let mut out = Vec::new();
     for w in all.iter().filter(|w| parents.contains(w.id.as_str()) && w.stage != Stage::Cancelled) {
         if let Some(row) = row_of(r, ctx, &truth, wait, w)?
@@ -118,7 +118,7 @@ pub fn rows(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<EpicRow>> {
 /// One epic's row, or None for an item without children.
 pub fn row(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Option<EpicRow>> {
     let Some(w) = r.work(id)? else { return Ok(None) };
-    let wait = super::progress::release_wait(r, ctx, &r.works(&WorkQuery::default())?)?;
+    let wait = super::progress::release_wait(r, ctx)?;
     row_of(r, ctx, &Truth::read(r)?, wait, &w)
 }
 
@@ -222,13 +222,19 @@ const BIG_EPIC_PARTS: u32 = 3;
 
 /// The plan nudge for a big epic without an approved plan (CER-507: 12 of 13 epics had no date because nobody
 /// proposed a plan): what it is, who owes the plan, and how to propose one. None for a small, finished or planned one.
-pub fn plan_nudge(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Option<String>> {
+/// `proposed`: the open plan proposals by item (`proposal::open`), read once by the caller.
+pub fn plan_nudge<T>(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    id: &str,
+    proposed: &std::collections::BTreeMap<String, T>,
+) -> Result<Option<String>> {
     let Some(w) = r.work(id)? else { return Ok(None) };
     let Some(parts) = super::standing::parts(r, ctx.cfg, ctx.now, &w)? else { return Ok(None) };
-    if parts.total < BIG_EPIC_PARTS || finished(&parts) || super::proposal::live(r, ctx, id)?.is_some() {
+    if parts.total < BIG_EPIC_PARTS || finished(&parts) || proposed.contains_key(id) {
         return Ok(None);
     }
-    if super::proposal::open(r, ctx)?.contains_key(id) {
+    if super::proposal::live(r, ctx, id)?.is_some() {
         return Ok(None);
     }
     Ok(Some(format!(

@@ -292,10 +292,16 @@ pub fn carrier(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<bool> {
 pub fn fill(r: &dyn Reader, cfg: &Config, now: crate::clock::Ts, d: &mut WorkDetail) -> Result<()> {
     let m = for_work(r, cfg, &d.work)?;
     d.standing = super::standing::of(r, cfg, now, &d.work)?;
-    d.standing.with_matrix(&m);
+    d.standing.with_matrix(&m, ci_red(r, &d.work.id)?);
     d.next = Some(super::next_step::derive(r, cfg, now, &d.work, &d.standing, &m)?);
     d.matrix = Some(m);
     Ok(())
+}
+
+/// A PR of the item that isn't closed has failed checks: the one CI ✗ that counts before the merge.
+pub fn ci_red(r: &dyn Reader, work_id: &str) -> Result<bool> {
+    let prs = r.prs(&PrQuery { work_id: Some(work_id.to_string()), ..Default::default() })?;
+    Ok(prs.iter().any(|p| p.state != PrState::Closed && p.ci == CiState::Failure))
 }
 
 pub fn for_work(r: &dyn Reader, cfg: &Config, work: &Work) -> Result<Matrix> {

@@ -132,7 +132,7 @@ pub fn packet(r: &dyn Reader, cfg: &Config, id: &str, now: Ts) -> Result<Brief> 
         .collect();
     let mut standing = super::standing::of(r, cfg, now, &work)?;
     let matrix = super::proof::matrix(r, cfg, &super::proof::Facts::read(r, cfg)?, &work)?;
-    standing.with_matrix(&matrix);
+    standing.with_matrix(&matrix, super::proof::ci_red(r, &work.id)?);
     let next_step = super::next_step::derive(r, cfg, now, &work, &standing, &matrix)?;
     let handoff = super::handoff::get(r, id)?.map(|h| match super::handoff::lead(&h, HANDOFF_CHARS) {
         (text, true) => format!("{text} … (the whole note: loom work handoff {id})"),
