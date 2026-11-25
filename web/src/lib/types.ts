@@ -624,7 +624,7 @@ export interface EpicRow {
   status: 'at_risk' | 'waiting' | 'on_track' | 'done_this_week' | 'done' | 'not_started';
   /** Why it is at risk, in plain words. */
   reasons: string[];
-  /** "likely Thu 3 Dec (latest Mon 7 Dec)", "no date yet: no plan", "live". */
+  /** "live for customers likely Mon 7 Dec (latest Wed 9 Dec)", "no date yet: Ana owes the plan", "live". */
   when: string;
   likely_in?: number;
 }

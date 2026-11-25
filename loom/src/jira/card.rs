@@ -178,7 +178,8 @@ fn card(
     match (&progress.eta, live) {
         (Some(eta), false) => lines.push(eta.clone()),
         (None, false) if parts_shown.is_some() && w.stage != Stage::Cancelled => {
-            lines.push("No target date yet".into())
+            let words = crate::domain::ops::epic_rows::no_plan(cfg, w);
+            lines.push(words[..1].to_uppercase() + &words[1..])
         }
         _ => {}
     }

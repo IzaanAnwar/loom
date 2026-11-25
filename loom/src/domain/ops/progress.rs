@@ -307,6 +307,15 @@ fn person_at(rows: &mut Vec<PersonFlow>, id: &str, weeks: usize) -> usize {
 
 /// Time in each stage: from entering it (a change to it, or an item's creation for planned) to the next change,
 /// for changes in the window; and what waits in each now.
+/// The release forecast (CER-507): the measured median wait from QA verified to prod over the two weeks `today`
+/// reads, in working days; None until an item made that step in the window. A ready-to-ship date plus this is when
+/// customers likely have it.
+pub fn release_wait(r: &dyn Reader, ctx: &Ctx, works: &[Work]) -> Result<Option<f64>> {
+    let flows = stage_flow(ctx, &week_starts(ctx.now, 2), &stage_changes(r)?, works);
+    let hours = flows.into_iter().find(|s| s.stage == Stage::QaVerified).and_then(|s| s.median_h);
+    Ok(hours.map(|h| h / 24.0 * 5.0 / 7.0))
+}
+
 fn stage_flow(ctx: &Ctx, starts: &[Ts], changes: &Changes, works: &[Work]) -> Vec<StageFlow> {
     let created: BTreeMap<&str, Ts> = works.iter().map(|w| (w.id.as_str(), w.created_at)).collect();
     let mut dwell: BTreeMap<Stage, Vec<(usize, f64)>> = BTreeMap::new();

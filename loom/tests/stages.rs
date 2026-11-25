@@ -995,7 +995,7 @@ fn missing_prod_checks_are_told_to_the_room_once() {
 }
 
 /// CER-503: the progress row replaced the hill chart. Each open epic reads as its percent and parts live, its
-/// date (the approved plan's forecast, else "no date yet: no plan") and one status: on track, at risk with its
+/// date (the approved plan's forecast, else who owes the plan) and one status: on track, at risk with its
 /// reason (blocked from outside, no movement for days), not started, done this week. At risk first, then by date,
 /// not started last.
 #[test]
@@ -1029,7 +1029,11 @@ fn an_epics_row_says_how_much_is_live_when_and_whether_it_is_at_risk() {
     assert_eq!(order, vec![stuck.as_str(), going.as_str(), shipped.as_str(), idle.as_str()], "{rows:#?}");
     let row = |id: &str| rows.iter().find(|r| r.work.id == id).unwrap();
     assert_eq!(row(&going).parts.words(), "33% · 1 of 3 parts live");
-    assert_eq!((row(&going).status_words().as_str(), row(&going).when.as_str()), ("on track", "no date yet: no plan"));
+    assert_eq!(
+        (row(&going).status_words().as_str(), row(&going).when.as_str()),
+        ("on track", "no date yet: Owner owes the plan"),
+        "CER-507: who owes the plan, never a bare \"no plan\""
+    );
     let stuck_part = &stuck_kids[1];
     assert_eq!(
         row(&stuck).status_words(),
@@ -1037,7 +1041,9 @@ fn an_epics_row_says_how_much_is_live_when_and_whether_it_is_at_risk() {
     );
     assert_eq!(row(&shipped).status_words(), "done this week");
     assert_eq!((row(&idle).status_words().as_str(), row(&idle).parts.pct()), ("not started", 0));
-    assert!(row(&going).line().starts_with("Going · 33% · 1 of 3 parts live · no date yet: no plan · on track"));
+    assert!(
+        row(&going).line().starts_with("Going · 33% · 1 of 3 parts live · no date yet: Owner owes the plan · on track")
+    );
 
     // The truth check's staleness folds in as "no movement for N days".
     env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
@@ -1306,7 +1312,7 @@ fn red_ci_on_the_head_wins_over_verified_and_the_verification_names_its_run() {
 }
 
 /// CER-503: a Jira card a manager can read. Where the work is comes first in plain words ("Partly live: 1 of 2
-/// parts", never "Stage: in prod" or "Released in REL-1"), then the date or "No target date yet" for an item with parts,
+/// parts", never "Stage: in prod" or "Released in REL-1"), then the date or who owes the plan for an item with parts,
 /// the risk in business words, who is on it; PR links and release ids sit under "For engineers". A partly live epic
 /// is in progress, a live one done.
 #[test]
@@ -1336,7 +1342,7 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
     let summary = &text[..engineers];
     assert_eq!(
         &summary[1..4],
-        &["Partly live", "Progress: 50% · 1 of 2 parts live", "No target date yet"],
+        &["Partly live", "Progress: 50% · 1 of 2 parts live", "No date yet: Owner owes the plan"],
         "{text:#?}"
     );
     let inside = &text[1..text.len() - 1];
@@ -1361,7 +1367,7 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
     let live = card(&mut env);
     assert_eq!(live.status.as_deref(), Some("Done"), "every part live is done: {:#?}", live.block);
     assert!(live.block.iter().any(|l| l.starts_with("Live since ")), "{:#?}", live.block);
-    assert!(!live.block.iter().any(|l| l.starts_with("No target date")), "a live card needs no date");
+    assert!(!live.block.iter().any(|l| l.starts_with("No date")), "a live card needs no date");
 }
 
 /// CER-511 F (the shape of a single item in a PR, no parts, no plan): its card reads for a manager. No "0 of 1 part"

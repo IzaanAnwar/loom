@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn the_date_line_says_the_slip_in_working_days() {
-        let e = |slip| Eta { likely: "Wed 2 Dec".into(), latest: "Thu 3 Dec".into(), slip };
+        let e = |slip| Eta { likely: "Wed 2 Dec".into(), latest: "Thu 3 Dec".into(), slip, days: (5.0, 6.0) };
         assert_eq!(eta_line(&e(None)), "Ready to ship likely Wed 2 Dec, at the latest Thu 3 Dec");
         assert_eq!(eta_line(&e(Some(0.3))), "Ready to ship likely Wed 2 Dec, at the latest Thu 3 Dec, as approved");
         assert!(eta_line(&e(Some(2.4))).ends_with(", 2 working day(s) later than approved"));

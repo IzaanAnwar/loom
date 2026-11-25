@@ -124,6 +124,15 @@ pub struct Eta {
     pub latest: String,
     /// Working days later than approved (negative is earlier); None without an approved forecast to compare.
     pub slip: Option<f64>,
+    /// Working days from now to the likely and the latest date.
+    pub days: (f64, f64),
+}
+
+impl Eta {
+    /// When customers likely have it: the ready dates plus the release forecast (`progress::release_wait`).
+    pub fn live(&self, now: Ts, wait: f64) -> (String, String) {
+        (working_date(now, self.days.0 + wait), working_date(now, self.days.1 + wait))
+    }
 }
 
 pub fn eta(live: &LivePlan, key: Option<&str>, now: Ts) -> Option<Eta> {
@@ -139,7 +148,7 @@ pub fn eta(live: &LivePlan, key: Option<&str>, now: Ts) -> Option<Eta> {
             (x.p50, x.p85, live.item_slips.get(k).copied())
         }
     };
-    (p50 > 0.0).then(|| Eta { likely: working_date(now, p50), latest: working_date(now, p85), slip })
+    (p50 > 0.0).then(|| Eta { likely: working_date(now, p50), latest: working_date(now, p85), slip, days: (p50, p85) })
 }
 
 /// More than a working day later than approved: the report's Amber and a card's at-risk.
@@ -167,11 +176,19 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     let mut md = Vec::new();
     md.push(format!("# {}", t(if live.outcome.is_empty() { &parent.title } else { &live.outcome })));
     md.push(format!("**Status: {rag}.** {why}. Report of {}.", working_date(ctx.now, 0.0)));
-    match (&snap.likely, &snap.latest) {
-        (Some(l), Some(x)) => md.push(format!(
-            "Ready to ship likely **{l}**, at the latest **{x}**.{}",
-            live.deadline.as_deref().map(|d| format!(" The deadline is {d}.")).unwrap_or_default()
-        )),
+    let deadline = live.deadline.as_deref().map(|d| format!(" The deadline is {d}.")).unwrap_or_default();
+    let wait = super::progress::release_wait(r, ctx, &r.works(&crate::store::WorkQuery::default())?)?;
+    match (eta(&live, None, ctx.now), wait) {
+        (Some(e), Some(w)) => {
+            let (l, x) = e.live(ctx.now, w);
+            md.push(format!(
+                "Live for customers likely **{l}**, at the latest **{x}** (ready to ship likely {}).{deadline}",
+                e.likely
+            ));
+        }
+        (Some(e), None) => {
+            md.push(format!("Ready to ship likely **{}**, at the latest **{}**.{deadline}", e.likely, e.latest))
+        }
         _ => md.push("Every planned item is done.".into()),
     }
     if let Some(row) = &progress {

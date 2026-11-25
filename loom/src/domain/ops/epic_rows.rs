@@ -50,7 +50,7 @@ pub struct EpicRow {
     /// Who an open decision on it or a part waits on, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<String>,
-    /// "ready to ship likely Thu 3 Dec (latest Mon 7 Dec)", "no date yet: no plan", "live".
+    /// "live for customers likely Mon 7 Dec (latest Wed 9 Dec)", "no date yet: Ana owes the plan", "live".
     pub when: String,
     /// Working days to the likely date, for the order; None without a forecast.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,9 +102,10 @@ pub fn rows(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<EpicRow>> {
     let parents: BTreeSet<&str> =
         all.iter().filter(|w| w.stage != Stage::Cancelled).filter_map(|w| w.parent_id.as_deref()).collect();
     let truth = Truth::read(r)?;
+    let wait = super::progress::release_wait(r, ctx, &all)?;
     let mut out = Vec::new();
     for w in all.iter().filter(|w| parents.contains(w.id.as_str()) && w.stage != Stage::Cancelled) {
-        if let Some(row) = row_of(r, ctx, &truth, w)?
+        if let Some(row) = row_of(r, ctx, &truth, wait, w)?
             && row.status != Status::Done
         {
             out.push(row);
@@ -117,7 +118,8 @@ pub fn rows(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<EpicRow>> {
 /// One epic's row, or None for an item without children.
 pub fn row(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Option<EpicRow>> {
     let Some(w) = r.work(id)? else { return Ok(None) };
-    row_of(r, ctx, &Truth::read(r)?, &w)
+    let wait = super::progress::release_wait(r, ctx, &r.works(&WorkQuery::default())?)?;
+    row_of(r, ctx, &Truth::read(r)?, wait, &w)
 }
 
 /// Every part live: the epic is finished, whatever its rolled-up stage says.
@@ -145,7 +147,7 @@ fn order(a: &EpicRow, b: &EpicRow) -> Ordering {
         .then(a.work.id.cmp(&b.work.id))
 }
 
-fn row_of(r: &dyn Reader, ctx: &Ctx, truth: &Truth, w: &Work) -> Result<Option<EpicRow>> {
+fn row_of(r: &dyn Reader, ctx: &Ctx, truth: &Truth, wait: Option<f64>, w: &Work) -> Result<Option<EpicRow>> {
     let Some(parts) = super::standing::parts(r, ctx.cfg, ctx.now, w)? else { return Ok(None) };
     let all_live = finished(&parts);
     // A finished epic needs no plan read: most epics on a long-lived board are finished.
@@ -170,10 +172,11 @@ fn row_of(r: &dyn Reader, ctx: &Ctx, truth: &Truth, w: &Work) -> Result<Option<E
     } else {
         Status::OnTrack
     };
-    let when = match &eta {
+    let when = match (&eta, &plan) {
         _ if all_live => "live".to_string(),
-        Some(e) => ready_words(e),
-        None => "no date yet: no plan".to_string(),
+        (Some(e), _) => when_words(e, ctx.now, wait),
+        (None, Some(_)) => "no date yet: the plan has no forecast".to_string(),
+        (None, None) => no_plan(ctx.cfg, w),
     };
     Ok(Some(EpicRow {
         work: WorkRef::from(w),
@@ -189,13 +192,51 @@ fn row_of(r: &dyn Reader, ctx: &Ctx, truth: &Truth, w: &Work) -> Result<Option<E
     }))
 }
 
-/// The forecast runs to QA verified, not to prod, so it is a ready-to-ship date (CER-503, S2).
-pub fn ready_words(e: &super::report::Eta) -> String {
-    if e.latest != e.likely {
-        format!("ready to ship likely {} (latest {})", e.likely, e.latest)
+/// The forecast runs to QA verified, not to prod, so on its own it is a ready-to-ship date (CER-503, S2); with the
+/// release forecast it is when customers likely have it (CER-507).
+pub fn when_words(e: &super::report::Eta, now: crate::clock::Ts, wait: Option<f64>) -> String {
+    let (what, likely, latest) = match wait {
+        Some(w) => {
+            let (l, x) = e.live(now, w);
+            ("live for customers", l, x)
+        }
+        None => ("ready to ship", e.likely.clone(), e.latest.clone()),
+    };
+    if latest != likely {
+        format!("{what} likely {likely} (latest {latest})")
     } else {
-        format!("ready to ship likely {}", e.likely)
+        format!("{what} likely {likely}")
     }
+}
+
+/// An epic without an approved plan has no date; it says who owes the plan, its accountable person (CER-507).
+pub fn no_plan(cfg: &crate::config::Config, w: &Work) -> String {
+    match &w.accountable_id {
+        Some(a) => format!("no date yet: {} owes the plan", super::load::person_name(cfg, a)),
+        None => "no date yet: no plan and nobody accountable".into(),
+    }
+}
+
+/// Parts at which an epic without an approved plan is big enough that the plan nudge names it.
+const BIG_EPIC_PARTS: u32 = 3;
+
+/// The plan nudge for a big epic without an approved plan (CER-507: 12 of 13 epics had no date because nobody
+/// proposed a plan): what it is, who owes the plan, and how to propose one. None for a small, finished or planned one.
+pub fn plan_nudge(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Option<String>> {
+    let Some(w) = r.work(id)? else { return Ok(None) };
+    let Some(parts) = super::standing::parts(r, ctx.cfg, ctx.now, &w)? else { return Ok(None) };
+    if parts.total < BIG_EPIC_PARTS || finished(&parts) || super::proposal::live(r, ctx, id)?.is_some() {
+        return Ok(None);
+    }
+    if super::proposal::open(r, ctx)?.contains_key(id) {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "loom: {id} has {} parts and no approved plan, so it has no date ({}). Plan it with the plan-work skill: a \
+         plan file, `loom work decompose {id} --plan <file> --check` until no BLOCK remains, then --propose.",
+        parts.total,
+        no_plan(ctx.cfg, &w)
+    )))
 }
 
 /// When its last part reached prod: the newest stage change to in prod among its children and itself.
@@ -387,6 +428,17 @@ mod tests {
                  work queued: the date holds only if someone else takes one of them"
             )]
         );
+    }
+
+    /// CER-507: with the release forecast the date is when customers likely have it, else when it is ready.
+    #[test]
+    fn the_date_is_live_for_customers_once_a_release_forecast_exists() {
+        use super::super::report::{Eta, working_date};
+        let now: crate::clock::Ts = "2026-11-25T09:00:00Z".parse().unwrap();
+        let e = Eta { likely: working_date(now, 3.0), latest: working_date(now, 5.0), slip: None, days: (3.0, 5.0) };
+        assert_eq!(when_words(&e, now, None), format!("ready to ship likely {} (latest {})", e.likely, e.latest));
+        let live = format!("live for customers likely {} (latest {})", working_date(now, 4.5), working_date(now, 6.5));
+        assert_eq!(when_words(&e, now, Some(1.5)), live);
     }
 
     #[test]

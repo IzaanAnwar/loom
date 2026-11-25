@@ -403,6 +403,13 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
                         `loom work decompose <parent> --plan <file> --check` until no BLOCK remains, then --propose.";
             named = [named, note.to_string()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n");
         }
+        if let (None, Some(p)) = (&input.agent_id, input.prompt.as_deref()) {
+            for id in ops::channel::mentions(p).into_iter().filter(|id| !id.starts_with("D-")).take(NAMED_MAX) {
+                if let Some(note) = ops::epic_rows::plan_nudge(&*tx, ctx, &id)? {
+                    named = [named, note].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n");
+                }
+            }
+        }
         if let (None, Some(sid), Some(p)) = (&input.agent_id, input.session_id.as_deref(), input.prompt.as_deref())
             && !ops::cockpit::is_loom_prompt(p)
             && let Some(d) = ops::correction::draft_from_prompt(tx, ctx, sid, p)?

@@ -1230,6 +1230,34 @@ fn blocked_reads_the_same_on_every_surface() {
     assert!(blocked.text.contains(&order), "{}", blocked.text);
 }
 
+/// CER-507: 12 of 13 epics had no date because nobody proposed a plan. A big epic without an approved plan names who
+/// owes it, and the plan nudge fires when a prompt names it; a small one stays quiet.
+#[test]
+fn a_big_unplanned_epic_names_who_owes_the_plan_and_is_nudged() {
+    let mut env = Env::new("orch-plan-nudge");
+    let epic = |env: &mut Env, title: &str, parts: usize| {
+        let e = env.work(title);
+        for n in 0..parts {
+            env.work_with(WorkCreate {
+                title: format!("{title} {n}"),
+                parent_id: Some(e.clone()),
+                ..Default::default()
+            });
+        }
+        e
+    };
+    let big = epic(&mut env, "Support console", 3);
+    let small = epic(&mut env, "One fix", 2);
+    let row = read(&mut env, &human(), |r, ctx| ops::epic_rows::row(r, ctx, &big)).unwrap();
+    assert_eq!(row.when, "no date yet: Owner owes the plan");
+    let nudge = read(&mut env, &human(), |r, ctx| ops::epic_rows::plan_nudge(r, ctx, &big)).expect("a nudge");
+    assert!(
+        nudge.contains(&format!("loom work decompose {big} --plan")) && nudge.contains("Owner owes the plan"),
+        "{nudge}"
+    );
+    assert!(read(&mut env, &human(), |r, ctx| ops::epic_rows::plan_nudge(r, ctx, &small)).is_none());
+}
+
 /// CER-503: `loom next` offered a domains developer a staff login, a dunning and a trademark item. Run inside a repo
 /// it offers that repo's items; a teammate sees their own; `--all` (an empty scope) is the whole queue.
 #[test]
