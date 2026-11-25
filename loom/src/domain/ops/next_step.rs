@@ -129,7 +129,10 @@ pub fn derive(
         if let Some(c) = matrix.cells.iter().find(|c| c.key == CellKey::Ci && c.mark == Mark::No) {
             let prs = r.prs(&PrQuery { work_id: Some(id.clone()), ..Default::default() })?;
             let step = if prs.iter().any(|p| p.state != PrState::Closed && p.ci == CiState::Failure) {
-                agent(NextStep::new(format!("CI is red on the head: {}; fix it before the prod tag", clip(&c.text, 80)), Owes::Agent))
+                agent(NextStep::new(
+                    format!("CI is red on the head: {}; fix it before the prod tag", clip(&c.text, 80)),
+                    Owes::Agent,
+                ))
             } else {
                 NextStep::new(format!("CI is not green yet: {}", clip(&c.text, 80)), Owes::Waits)
             };

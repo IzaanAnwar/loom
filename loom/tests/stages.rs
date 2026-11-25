@@ -254,7 +254,9 @@ fn prod_only_prs_in_verified_releases_reach_done_without_qa_evidence() {
     let why = moved.err().map(|e| e.message).unwrap_or_default();
     assert!(why.contains("release verify") && why.contains("prod checks"), "the refusal names the D-642 path: {why}");
     for rel in ["REL-46", "REL-47"] {
-        env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject(rel).data(json!({"body_md": "ok"})));
+        env.emit(&human(), Source::Cli, |ctx| {
+            ctx.event(ty::RELEASE_VERIFIED).subject(rel).data(json!({"body_md": "ok"}))
+        });
     }
     assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
     assert!(card(&mut env, &w).unverified, "it says it has no QA proof");
@@ -275,7 +277,9 @@ fn a_merged_releases_items_follow_the_release_it_went_into() {
     env.emit(&human(), Source::Cli, |ctx| {
         ctx.event(ty::RELEASE_MERGED).subject("REL-2").data(json!({"into": "REL-3", "work_ids": [&w]}))
     });
-    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-3").data(json!({"body_md": "ok"})));
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-3").data(json!({"body_md": "ok"}))
+    });
     assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
 }
 

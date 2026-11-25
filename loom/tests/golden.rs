@@ -8,7 +8,7 @@ use loom::domain::input::{DecisionAsk, EvidenceAdd, WorkCreate};
 use loom::domain::model::*;
 use loom::domain::ops;
 use loom::error::ErrorCode;
-use loom::store::{EventQuery, Store};
+use loom::store::{EventQuery, Store, WorkQuery};
 
 fn pr_event(kind: &str, work: &str) -> impl FnOnce(&ops::Ctx) -> NewEvent {
     let work = work.to_string();
@@ -674,6 +674,43 @@ fn decompose_needs_the_owners_approval_of_this_plan() {
     let child = env.state(&applied.items[1].id);
     assert_eq!(child.parent_id.as_deref(), Some(parent.as_str()));
     assert!(child.blocked, "the second child waits for the first");
+}
+
+#[test]
+fn decompose_keeps_a_plan_item_that_names_an_existing_child() {
+    let mut env = Env::new("golden-decompose-existing");
+    env.start_session("s1");
+    let parent = env.work("Expiry alerts");
+    let core = env.work_with(WorkCreate {
+        title: "Reminder scheduler".into(),
+        parent_id: Some(parent.clone()),
+        ..Default::default()
+    });
+    let stray = env.work("Not a child");
+    let mut plan: loom::domain::input::PlanFile = toml::from_str(include_str!("../fixtures/cli/plan.toml")).unwrap();
+    plan.items[0].existing = Some(stray.clone());
+    let wrong =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &parent, Some(&plan), None));
+    assert_eq!(wrong.unwrap_err().code, ErrorCode::Usage, "an existing item outside the parent is refused");
+    plan.items[0].existing = Some(core.clone());
+    let ask = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Approve the plan".into(),
+        ask: "Approve".into(),
+        unblocks: "the children".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: Some(parent.clone()),
+    };
+    let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Approve"));
+    let applied = env.as_(&session("s1"), |tx, ctx| ops::work::decompose(tx, ctx, &parent, Some(&plan), Some(&d.id)));
+    assert_eq!(applied.items[0].id, core, "the plan item is the existing child");
+    assert!(applied.items[0].existing);
+    let children =
+        env.db.read(|r| r.works(&WorkQuery { parent_id: Some(parent.clone()), ..Default::default() })).unwrap();
+    assert_eq!(children.len(), plan.items.len(), "no duplicate of the existing child: {children:?}");
+    assert!(env.state(&applied.items[1].id).blocked, "a new child still waits on the existing one");
 }
 
 #[test]

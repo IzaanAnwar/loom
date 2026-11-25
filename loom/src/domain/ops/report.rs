@@ -87,7 +87,8 @@ fn titled(text: &str, live: &LivePlan) -> String {
         out = out
             .split_inclusive(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
             .map(|w| {
-                let (word, tail) = w.split_at(w.trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).len());
+                let (word, tail) =
+                    w.split_at(w.trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).len());
                 if word == i.key { format!("\"{}\"{tail}", i.title) } else { w.to_string() }
             })
             .collect();
@@ -224,7 +225,9 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     } else {
         live.phases
             .iter()
-            .map(|p| (p.title.clone(), live.items.iter().filter(|i| i.phase.as_deref() == Some(p.key.as_str())).collect()))
+            .map(|p| {
+                (p.title.clone(), live.items.iter().filter(|i| i.phase.as_deref() == Some(p.key.as_str())).collect())
+            })
             .filter(|(_, items): &(String, Vec<_>)| !items.is_empty())
             .collect()
     };
@@ -261,7 +264,12 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     let mut b = blockers(r, ctx, &live)?;
     for i in live.items.iter().filter(|i| i.child.as_deref().is_some_and(|c| stale.contains(&c))) {
         let hours = i.child.as_deref().and_then(|c| truth.stale.get(c)).copied().unwrap_or(0);
-        b.push(format!("- {} ({}): no news for {} days", t(&i.title), i.accountable.as_deref().unwrap_or("no owner"), hours / 24));
+        b.push(format!(
+            "- {} ({}): no news for {} days",
+            t(&i.title),
+            i.accountable.as_deref().unwrap_or("no owner"),
+            hours / 24
+        ));
     }
     md.push(if b.is_empty() { "Nothing.".into() } else { b.join("\n") });
     md.push("## Risks".into());

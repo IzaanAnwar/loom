@@ -89,7 +89,8 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
         let fresh_ok = |w: &Work| -> Result<bool> {
             let parts = crate::domain::ops::standing::parts(r, cfg, ctx.now, w)?;
             let stage = parts.map_or(w.stage, |p| p.board_stage(w.stage));
-            Ok(!matches!(stage, Stage::InProd | Stage::Cancelled) && (stage != Stage::Planned || w.horizon == Horizon::Now))
+            Ok(!matches!(stage, Stage::InProd | Stage::Cancelled)
+                && (stage != Stage::Planned || w.horizon == Horizon::Now))
         };
         if link.is_none() && (!selected || unlinked.contains(&w.id) || !fresh_ok(w)?) {
             continue;

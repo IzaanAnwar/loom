@@ -284,10 +284,9 @@ impl SqliteStore {
             store.conn.pragma_update(None, "foreign_keys", "ON")?;
         }
         if born && std::env::var(crate::owner::BIRTH_VAR).is_ok_and(|v| v == "off") {
-            store.conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'off')",
-                [crate::owner::META_KEY],
-            )?;
+            store
+                .conn
+                .execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'off')", [crate::owner::META_KEY])?;
         }
         Ok(store)
     }

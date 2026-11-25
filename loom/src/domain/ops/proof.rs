@@ -242,7 +242,10 @@ fn verified_by(r: &dyn Reader, work_id: &str, e: &Evidence) -> Result<(String, V
         text.push_str(&format!(" at {}", rev.chars().take(7).collect::<String>()));
     }
     let field = |name: &str| {
-        e.body_md.lines().find_map(|l| l.trim().strip_prefix(name).map(|v| v.trim().to_string())).filter(|v| !v.is_empty())
+        e.body_md
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(name).map(|v| v.trim().to_string()))
+            .filter(|v| !v.is_empty())
     };
     if let Some(checks) = field("Checks:").or_else(|| field("Result:")) {
         let short: String = checks.chars().take(80).collect();
@@ -252,7 +255,11 @@ fn verified_by(r: &dyn Reader, work_id: &str, e: &Evidence) -> Result<(String, V
     if let Some(run) = &run {
         links.push(Link { label: "the run".into(), url: format!("/runs/{}", run.id) });
     }
-    let output = e.reference.clone().filter(|u| u.starts_with("http")).or_else(|| field("Evidence:").filter(|u| u.starts_with("http")));
+    let output = e
+        .reference
+        .clone()
+        .filter(|u| u.starts_with("http"))
+        .or_else(|| field("Evidence:").filter(|u| u.starts_with("http")));
     match output {
         Some(url) => links.push(Link { label: "its output".into(), url }),
         None if run.is_none() => text.push_str(" (no run or output linked)"),

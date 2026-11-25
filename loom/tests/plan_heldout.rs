@@ -62,9 +62,9 @@ fn f(v: &Value, k: &str) -> Option<f64> {
 }
 
 fn list(v: &Value, k: &str) -> Vec<String> {
-    v.get(k).and_then(Value::as_array).map_or_else(Vec::new, |a| {
-        a.iter().filter_map(Value::as_str).map(str::to_string).collect()
-    })
+    v.get(k)
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
 }
 
 fn range(v: &Value) -> Option<Range3> {

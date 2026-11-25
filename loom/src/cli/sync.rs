@@ -174,7 +174,13 @@ fn jira(app: &mut App, dry_run: bool, preview: Preview) -> Result<Out> {
     out
 }
 
-fn jira_locked(app: &mut App, cfg: &crate::config::Config, dry_run: bool, preview: &Preview, now: crate::clock::Ts) -> Result<Out> {
+fn jira_locked(
+    app: &mut App,
+    cfg: &crate::config::Config,
+    dry_run: bool,
+    preview: &Preview,
+    now: crate::clock::Ts,
+) -> Result<Out> {
     use crate::jira::sync;
     let plan = match app.read(|r, ctx| sync::plan(r, &crate::domain::ops::Ctx { cfg, now, ..ctx.clone() })) {
         Ok(mut p) => {

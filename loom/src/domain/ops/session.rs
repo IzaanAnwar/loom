@@ -127,9 +127,7 @@ pub fn rest(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Session> {
 /// for the hook's PR guard. Owner-only and proven at the terminal (D-648), never under full access; `None` clears it.
 pub fn work_as(tx: &mut dyn Tx, ctx: &Ctx, id: &str, login: Option<&str>) -> Result<()> {
     if !ctx.is_human() {
-        return Err(Error::refused(
-            "only the owner sets a session to work as a teammate; ask with `loom decide ask`",
-        ));
+        return Err(Error::refused("only the owner sets a session to work as a teammate; ask with `loom decide ask`"));
     }
     ctx.prove_owner()?;
     tx.session(id)?.ok_or_else(|| Error::not_found("session", id))?;

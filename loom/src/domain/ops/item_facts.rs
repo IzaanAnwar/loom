@@ -174,7 +174,12 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
     let last_fact_at = super::truth::last_fact(r, id)?;
     let stage_set_by = match w.stage_since {
         Some(since) => r
-            .events(&EventQuery { work_id: Some(id.to_string()), newest_first: true, limit: Some(400), ..Default::default() })?
+            .events(&EventQuery {
+                work_id: Some(id.to_string()),
+                newest_first: true,
+                limit: Some(400),
+                ..Default::default()
+            })?
             .into_iter()
             .find(|e| e.ts <= since && super::truth::is_fact(&e.kind))
             .map(|e| StageFact { kind: e.kind.replace(['.', '_'], " "), at: e.ts }),
@@ -191,9 +196,11 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
                 state: s("state").unwrap_or_default(),
                 passed: e.data.get("passed").and_then(|v| v.as_u64()),
                 total: e.data.get("total").and_then(|v| v.as_u64()),
-                failed: e.data.get("failed").and_then(|v| v.as_array()).map_or_else(Vec::new, |a| {
-                    a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()
-                }),
+                failed: e
+                    .data
+                    .get("failed")
+                    .and_then(|v| v.as_array())
+                    .map_or_else(Vec::new, |a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
                 at: e.ts,
             }
         })
@@ -207,12 +214,20 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
         .collect();
     let verified = crate::domain::project::checked_releases(r, i64::MAX - 1)?;
     let releases: Vec<ReleaseRow> = r
-        .events(&EventQuery { kinds: vec![ty::RELEASE_RECORDED.into(), ty::RELEASE_AMENDED.into()], ..Default::default() })?
+        .events(&EventQuery {
+            kinds: vec![ty::RELEASE_RECORDED.into(), ty::RELEASE_AMENDED.into()],
+            ..Default::default()
+        })?
         .into_iter()
         .filter(|e| e.data.get("work_ids").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|x| x == id)))
         .map(|e| {
             let rel = e.subject.clone().unwrap_or_default();
-            ReleaseRow { checked: verified.contains(&rel), id: rel, tags: e.data.get("tags").cloned().unwrap_or_default(), at: e.ts }
+            ReleaseRow {
+                checked: verified.contains(&rel),
+                id: rel,
+                tags: e.data.get("tags").cloned().unwrap_or_default(),
+                at: e.ts,
+            }
         })
         .collect();
     let rollback = match &w.repo {
