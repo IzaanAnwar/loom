@@ -644,9 +644,14 @@ fn runs_text(d: &WorkDetail, full: bool) -> Vec<String> {
 fn decisions_text(d: &WorkDetail, full: bool) -> Vec<String> {
     let (open, settled): (Vec<&Decision>, Vec<&Decision>) =
         d.decisions.iter().partition(|x| matches!(x.state, DecisionState::Open));
-    let mut t: Vec<String> = open.iter().map(|x| text::decision_line(x)).collect();
+    let line = |x: &Decision| {
+        let note = d.matrix.as_ref().and_then(|m| crate::domain::ops::standing::contradicts(m, &x.what));
+        let line = text::decision_line(x);
+        note.map_or_else(|| line.clone(), |n| format!("{line} [{n}]"))
+    };
+    let mut t: Vec<String> = open.iter().map(|x| line(x)).collect();
     let shown = if full { settled.len() } else { SETTLED_SHOWN };
-    t.extend(settled.iter().rev().take(shown).rev().map(|x| text::decision_line(x)));
+    t.extend(settled.iter().rev().take(shown).rev().map(|x| line(x)));
     if settled.len() > shown {
         t.push(format!("{} earlier settled decisions (`--full` lists them)", settled.len() - shown));
     }
@@ -655,9 +660,12 @@ fn decisions_text(d: &WorkDetail, full: bool) -> Vec<String> {
 
 fn show_text(d: &WorkDetail, full: bool) -> String {
     let w = &d.work;
-    let mut t = vec![text::work_line(w)];
-    if d.standing.paused || d.standing.parts.is_some() {
-        t.push(d.standing.label());
+    let mut t = vec![text::work_line_as(w, &d.standing.verdict())];
+    if let Some(p) = &d.standing.parts {
+        t.push(p.words());
+    }
+    if !d.standing.waits.is_empty() {
+        t.push(format!("waits: {}", d.standing.waits.join("; ")));
     }
     if let Some(n) = &d.next {
         t.push(n.line());
@@ -670,9 +678,6 @@ fn show_text(d: &WorkDetail, full: bool) -> String {
         w.risk,
         w.accountable_id.as_deref().unwrap_or("-")
     ));
-    for b in &w.blocked_reasons {
-        t.push(format!("blocked: {}", b.text()));
-    }
     if !d.blocks.is_empty() {
         let ids: Vec<&str> = d.blocks.iter().map(|b| b.id.as_str()).collect();
         t.push(format!("holds: {} wait{} on this", ids.join(", "), if ids.len() == 1 { "s" } else { "" }));

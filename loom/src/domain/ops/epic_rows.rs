@@ -256,7 +256,7 @@ pub fn risks(
     if let Some(s) = slip.filter(|s| super::report::slipping(*s)) {
         out.push(format!("the date moved {s:.0} working days since the plan was approved"));
     }
-    if let Some(why) = blocked_why(r, ctx, w)? {
+    if let Some(why) = super::standing::blocked_why(r, ctx.cfg, ctx.now, w)? {
         out.push(why);
     }
     let kids = r.works(&WorkQuery { parent_id: Some(w.id.clone()), ..Default::default() })?;
@@ -265,8 +265,8 @@ pub fn risks(
         let inside = k.blocked_reasons.iter().all(|b| {
             matches!(b, BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } if ours.contains(&work_id.as_str()))
         });
-        if !inside && let Some(why) = blocked_why(r, ctx, k)? {
-            out.push(format!("\"{}\" {why}", short_title(&for_export(&k.title), 60)));
+        if !inside && let Some(why) = super::standing::blocked_why(r, ctx.cfg, ctx.now, k)? {
+            out.push(super::standing::part_waits(k, &why));
         }
     }
     let quiet = std::iter::once(w)
@@ -277,23 +277,6 @@ pub fn risks(
         out.push(format!("no movement for {} days", hours / 24));
     }
     Ok((out, late))
-}
-
-/// What blocks an item that hasn't shipped, in words: "waits on "<title>" (<who>)", "blocked by <note>".
-fn blocked_why(r: &dyn Reader, ctx: &Ctx, w: &Work) -> Result<Option<String>> {
-    if !w.blocked || w.stage.is_shipped() {
-        return Ok(None);
-    }
-    Ok(Some(match w.blocked_reasons.first() {
-        Some(BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. }) => {
-            let title = r.work(work_id)?.map_or_else(|| work_id.clone(), |o| for_export(&o.title));
-            let who = super::load::holder(r, ctx, work_id)?;
-            format!("waits on \"{}\"{}", short_title(&title, 60), who.map(|n| format!(" ({n})")).unwrap_or_default())
-        }
-        Some(BlockReason::Gate { .. }) => "waits on the owner's sign-off".into(),
-        Some(BlockReason::Note { text }) => format!("blocked by {}", for_export(text)),
-        None => "blocked by something outside the plan".into(),
-    }))
 }
 
 fn clip(s: &str, n: usize) -> String {

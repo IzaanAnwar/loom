@@ -60,42 +60,14 @@ pub fn working_date(from: Ts, days: f64) -> String {
     format!("{} {d} {}", names[weekday(t) as usize], months[m.saturating_sub(1).min(11)])
 }
 
-/// A blocker outside the plan's own order: what the item waits on, named, with its owner and stage.
-struct Blocker {
-    item: String,
-    owner: String,
-    on: String,
-}
-
-fn blockers(r: &dyn Reader, live: &LivePlan) -> Result<Vec<Blocker>> {
-    let ours: Vec<&str> = live.items.iter().filter_map(|i| i.child.as_deref()).collect();
+/// Each plan item that is blocked, with what it waits on in the words `today` and the item page print
+/// (`standing::blocked_why`): an item waiting on an earlier one of the same plan is blocked too.
+fn blockers(r: &dyn Reader, ctx: &Ctx, live: &LivePlan) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for i in &live.items {
         let Some(c) = &i.child else { continue };
-        let w = super::need_work(r, c)?;
-        if !w.blocked || w.stage.is_shipped() {
-            continue;
-        }
-        for reason in &w.blocked_reasons {
-            let on = match reason {
-                // Waiting on an earlier item of the same plan is its order, not a blocker.
-                BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } if ours.contains(&work_id.as_str()) => {
-                    continue;
-                }
-                BlockReason::Dep { work_id, stage, .. } | BlockReason::After { work_id, stage } => {
-                    let other = r.work(work_id)?;
-                    let title = other.as_ref().map_or(work_id.clone(), |o| o.title.clone());
-                    let who = other.and_then(|o| o.accountable_id).unwrap_or_else(|| "no owner".into());
-                    format!("\"{}\" ({who}, {})", for_export(&title), stage.words())
-                }
-                BlockReason::Gate { gate_for, .. } => format!("the owner's {} sign-off", gate_for.as_str()),
-                BlockReason::Note { text } => for_export(text),
-            };
-            out.push(Blocker {
-                item: for_export(&i.title),
-                owner: i.accountable.clone().unwrap_or_else(|| "no owner".into()),
-                on,
-            });
+        if let Some(why) = super::standing::blocked_why(r, ctx.cfg, ctx.now, &super::need_work(r, c)?)? {
+            out.push(format!("- {} ({}) {why}", for_export(&i.title), i.accountable.as_deref().unwrap_or("no owner")));
         }
     }
     Ok(out)
@@ -182,7 +154,6 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     let truth = super::truth::Truth::read(r)?;
     let children: Vec<&str> = live.items.iter().filter_map(|i| i.child.as_deref()).collect();
     let stale: Vec<&str> = children.iter().copied().filter(|c| truth.stale.contains_key(*c)).collect();
-    let blocked = blockers(r, &live)?;
     // One rule (CER-503): the report's colour and why come from the epic's progress row, which the Roadmap, Home,
     // `today` and the Jira card show too, so Red never sits beside "on track".
     let progress = super::epic_rows::row(r, ctx, work_id)?;
@@ -263,8 +234,7 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
         }
     }
     md.push("## Blocked".into());
-    let mut b: Vec<String> =
-        blocked.iter().map(|x| format!("- {} ({}) waits on {}", x.item, x.owner, x.on)).collect();
+    let mut b = blockers(r, ctx, &live)?;
     for i in live.items.iter().filter(|i| i.child.as_deref().is_some_and(|c| stale.contains(&c))) {
         let hours = i.child.as_deref().and_then(|c| truth.stale.get(c)).copied().unwrap_or(0);
         b.push(format!("- {} ({}): no news for {} days", t(&i.title), i.accountable.as_deref().unwrap_or("no owner"), hours / 24));

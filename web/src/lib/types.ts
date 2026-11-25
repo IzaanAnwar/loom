@@ -131,6 +131,8 @@ export interface WorkCard extends Work {
   paused?: boolean;
   /** An imported state nothing in loom backs: it needs a look. */
   frozen?: WorkState;
+  /** What blocks it, in the words every surface prints (board only). */
+  blocked_why?: string;
 }
 
 export interface Event {
@@ -898,7 +900,7 @@ export interface WorkView {
   /** The proof matrix, from facts. */
   matrix?: ProofMatrix;
   /** Where it stands: stage, paused, children shipped. */
-  standing?: { stage: Stage; paused?: boolean; unverified?: boolean; parts?: Parts };
+  standing?: { stage: Stage; paused?: boolean; unverified?: boolean; parts?: Parts; waits?: string[]; failing?: string[] };
   /** The next step and who owns it. */
   next?: NextStep;
   /** PRs naming the item whose author isn't on it: proposed, not linked (CER-275). */

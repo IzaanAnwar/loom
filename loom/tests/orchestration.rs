@@ -1180,10 +1180,54 @@ fn the_management_report_comes_from_live_data_and_says_what_moved() {
     let blocked = read(&mut env, &human(), |r, ctx| ops::report::plan_report(r, ctx, &parent));
     assert_eq!(blocked.status, "Amber", "never Green with an open blocker:\n{}", blocked.markdown);
     assert!(
-        blocked.markdown.contains("Reminder scheduler (owner) waits on the vendor's sending domain is not verified yet"),
+        blocked
+            .markdown
+            .contains("Reminder scheduler (owner) blocked: the vendor's sending domain is not verified yet"),
         "{}",
         blocked.markdown
     );
+}
+
+/// CER-507: one verdict per item. A part blocked by a note and a part waiting on its sibling read the same on the
+/// parent's standing (the item page's Facts), its progress row, `today` and the report's Blocked list: never "waits
+/// on nothing" beside a blocked part, never "Blocked: Nothing" beside "W7 waits on W6".
+#[test]
+fn blocked_reads_the_same_on_every_surface() {
+    let mut env = Env::new("orch-one-verdict");
+    let parent = env.work("Renewal counters");
+    let make = |env: &mut Env, title: &str, blocked_by: Vec<String>| {
+        env.work_with(WorkCreate {
+            title: title.into(),
+            parent_id: Some(parent.clone()),
+            blocked_by,
+            ..Default::default()
+        })
+    };
+    let first = make(&mut env, "Expose the renewal counter", Vec::new());
+    let second = make(&mut env, "Chart the counter", vec![first.clone()]);
+    env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &first, "the platform team opens port 9102"));
+    let standing = read(&mut env, &human(), |r, ctx| {
+        let w = ops::need_work(r, &parent)?;
+        ops::standing::of(r, ctx.cfg, ctx.now, &w)
+    });
+    let note = format!("sub-item \"Expose the renewal counter\" ({first}) blocked: the platform team opens port 9102");
+    let order = format!("waits on \"Expose the renewal counter\" ({first}), held by");
+    assert_eq!(standing.waits.len(), 2, "{:?}", standing.waits);
+    assert_eq!(standing.waits[0], note);
+    assert!(
+        standing.waits[1].starts_with(&format!("sub-item \"Chart the counter\" ({second}) {order}")),
+        "{:?}",
+        standing.waits
+    );
+    let row = read(&mut env, &human(), |r, ctx| ops::epic_rows::row(r, ctx, &parent)).expect("an epic row");
+    assert!(
+        row.reasons.contains(&note),
+        "the progress row says the part's blocker in the same words: {:?}",
+        row.reasons
+    );
+    let today = read(&mut env, &human(), |r, ctx| ops::today::today(r, ctx));
+    let blocked = today.answers.iter().find(|a| a.question == ops::today::Question::Blocked).unwrap();
+    assert!(blocked.text.contains(&order), "{}", blocked.text);
 }
 
 /// CER-503: `loom next` offered a domains developer a staff login, a dunning and a trademark item. Run inside a repo
@@ -1250,7 +1294,11 @@ fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
     assert!(owner.is_none_or(|o| !o.over && o.open.is_empty()), "accountable for every item is no load: {owner:?}");
     let today = read(&mut env, &human(), |r, ctx| ops::today::today(r, ctx));
     let say = |q: ops::today::Question| today.answers.iter().find(|a| a.question == q).unwrap().text.clone();
-    assert!(say(ops::today::Question::Load).contains("Hoshi works on 7 open items"), "{}", say(ops::today::Question::Load));
+    assert!(
+        say(ops::today::Question::Load).contains("Hoshi works on 7 open items"),
+        "{}",
+        say(ops::today::Question::Load)
+    );
     assert!(!say(ops::today::Question::Load).contains("Owner"), "{}", say(ops::today::Question::Load));
     let blocked = say(ops::today::Question::Blocked);
     let names = format!("\"Waits on Hoshi's\" ({waiting}) waits on \"Item 0\" ({})", held[0]);

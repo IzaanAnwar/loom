@@ -13,11 +13,18 @@ pub fn card_line(c: &WorkCard) -> String {
 /// The item's stage, never its coarse state: an unverified prod item reads "in prod, QA unverified".
 fn line(w: &Work, paused: bool) -> String {
     use crate::domain::ops::standing::{self, Standing};
+    work_line_as(
+        w,
+        &Standing { stage: w.stage, paused, unverified: standing::waits_on_qa(w), ..Default::default() }.verdict(),
+    )
+}
+
+/// The line with its standing's verdict for the stage (`work show`: a ✗ the stage claims past leads).
+pub fn work_line_as(w: &Work, verdict: &str) -> String {
     let blocked = if w.blocked { " [blocked]" } else { "" };
     let over = if w.overridden { " (owner override)" } else { "" };
     let horizon = if w.horizon == Horizon::Now { String::new() } else { format!(" ({})", w.horizon) };
-    let stage = Standing { stage: w.stage, paused, unverified: standing::waits_on_qa(w), parts: None }.label();
-    format!("{:<8} {:<12} {}{horizon}{over}{blocked}", w.id, stage, w.title)
+    format!("{:<8} {:<12} {}{horizon}{over}{blocked}", w.id, verdict, w.title)
 }
 
 pub fn run_line(r: &Run) -> String {

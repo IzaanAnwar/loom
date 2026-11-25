@@ -195,7 +195,8 @@ fn card(
     // Detail a manager doesn't need, last.
     lines.push(String::new());
     lines.push("For engineers:".into());
-    lines.push(format!("Stage: {} · board {}", w.stage.words(), jira.board(cfg)));
+    let stage = parts.map_or(w.stage, |p| p.board_stage(w.stage));
+    lines.push(format!("Stage: {} · board {}", stage.words(), jira.board(cfg)));
     if !repos.is_empty() {
         lines.push(format!("Repos: {}", repos.iter().cloned().collect::<Vec<_>>().join(", ")));
     }
@@ -223,7 +224,7 @@ fn card(
         work_id: w.id.clone(),
         stage: w.stage,
         summary,
-        status: jira.status_for(parts.map_or(w.stage, |p| p.board_stage(w.stage))).map(str::to_string),
+        status: jira.status_for(stage).map(str::to_string),
         assignee: w.accountable_id.as_ref().and_then(|a| jira.accounts.get(a)).cloned(),
         labels,
         loom_labels: Vec::new(),
@@ -257,18 +258,8 @@ fn and_list(items: &[String]) -> String {
     }
 }
 
-/// Where the work is, in a manager's words (CER-503): "Live since Tue 24 Nov", "Partly live", "Tested, waiting to
-/// go live", "Being built", "Not started"; the counts follow on the Progress line, never twice.
+/// Where the work is, in a manager's words (CER-503), as every surface says it (`standing::headline`); the counts
+/// follow on the Progress line, never twice.
 fn where_it_is(w: &Work, parts: Option<&Parts>) -> String {
-    let since = w.stage_since.filter(|_| w.stage == Stage::InProd);
-    match parts {
-        Some(p) if p.total > 0 && p.live == p.total => crate::domain::ops::standing::plain_words(Stage::InProd, since),
-        Some(p) if p.live > 0 => "Partly live".into(),
-        Some(p) if p.total > 0 && p.tested == p.total => "Tested, waiting to go live".into(),
-        Some(p) if p.tested + p.started > 0 || !matches!(w.stage, Stage::Planned | Stage::Cancelled) => {
-            "Being built".into()
-        }
-        Some(_) => "Not started".into(),
-        None => crate::domain::ops::standing::plain_words(w.stage, since),
-    }
+    crate::domain::ops::standing::headline(w.stage, w.stage_since.filter(|_| w.stage == Stage::InProd), parts)
 }

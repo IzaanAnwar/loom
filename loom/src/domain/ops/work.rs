@@ -479,6 +479,7 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             stale: false,
             stale_hours: None,
             pushed: Vec::new(),
+            blocked_why: None,
             work,
         });
     }
@@ -700,6 +701,7 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
             continue;
         }
         c.owner = super::claim::owner(r, ctx.now, ClaimKind::Work, &c.work.id)?;
+        c.blocked_why = super::standing::blocked_why(r, ctx.cfg, ctx.now, &c.work)?;
         cards.push(c);
     }
     let columns = shown

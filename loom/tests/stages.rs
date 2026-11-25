@@ -1030,7 +1030,11 @@ fn an_epics_row_says_how_much_is_live_when_and_whether_it_is_at_risk() {
     let row = |id: &str| rows.iter().find(|r| r.work.id == id).unwrap();
     assert_eq!(row(&going).parts.words(), "33% · 1 of 3 parts live");
     assert_eq!((row(&going).status_words().as_str(), row(&going).when.as_str()), ("on track", "no date yet: no plan"));
-    assert_eq!(row(&stuck).status_words(), "at risk: \"Stuck part 1\" blocked by the vendor has not answered");
+    let stuck_part = &stuck_kids[1];
+    assert_eq!(
+        row(&stuck).status_words(),
+        format!("at risk: sub-item \"Stuck part 1\" ({stuck_part}) blocked: the vendor has not answered")
+    );
     assert_eq!(row(&shipped).status_words(), "done this week");
     assert_eq!((row(&idle).status_words().as_str(), row(&idle).parts.pct()), ("not started", 0));
     assert!(row(&going).line().starts_with("Going · 33% · 1 of 3 parts live · no date yet: no plan · on track"));
@@ -1346,14 +1350,9 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
 
     env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &follow, "the tenant admin has not consented yet"));
     let blocked = card(&mut env);
-    assert!(
-        blocked
-            .block
-            .iter()
-            .any(|l| l == "At risk: \"Staff sign-in\" blocked by the tenant admin has not consented yet"),
-        "{:#?}",
-        blocked.block
-    );
+    let want =
+        format!("At risk: sub-item \"Staff sign-in\" ({follow}) blocked: the tenant admin has not consented yet");
+    assert!(blocked.block.contains(&want), "{:#?}", blocked.block);
     env.as_(&human(), |tx, ctx| ops::work::unblock(tx, ctx, &follow, None));
     // Its card exists in Jira by now; a card for work already live is never created, only kept up to date.
     env.as_(&human(), |tx, ctx| loom::jira::map::link(tx, ctx, &epic, "ENG-7"));

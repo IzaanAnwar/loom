@@ -292,6 +292,7 @@ pub fn carrier(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<bool> {
 pub fn fill(r: &dyn Reader, cfg: &Config, now: crate::clock::Ts, d: &mut WorkDetail) -> Result<()> {
     let m = for_work(r, cfg, &d.work)?;
     d.standing = super::standing::of(r, cfg, now, &d.work)?;
+    d.standing.with_matrix(&m);
     d.next = Some(super::next_step::derive(r, cfg, now, &d.work, &d.standing, &m)?);
     d.matrix = Some(m);
     Ok(())

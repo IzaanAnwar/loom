@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::Ctx;
+use crate::clock::Ts;
+use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;
@@ -55,15 +57,15 @@ pub struct Team {
 }
 
 /// The person or session holding an item: the live session that claims it, else its accountable person's name.
-pub fn holder(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Option<String>> {
-    if let Some(name) = super::claim::owner(r, ctx.now, ClaimKind::Work, work_id)?.and_then(|o| o.session_name) {
+pub fn holder(r: &dyn Reader, cfg: &Config, now: Ts, work_id: &str) -> Result<Option<String>> {
+    if let Some(name) = super::claim::owner(r, now, ClaimKind::Work, work_id)?.and_then(|o| o.session_name) {
         return Ok(Some(name));
     }
-    Ok(r.work(work_id)?.and_then(|w| w.accountable_id).map(|a| person_name(ctx, &a)))
+    Ok(r.work(work_id)?.and_then(|w| w.accountable_id).map(|a| person_name(cfg, &a)))
 }
 
-fn person_name(ctx: &Ctx, id: &str) -> String {
-    super::people::people(ctx.cfg).into_iter().find(|p| p.id == id).map_or_else(|| id.to_string(), |p| p.name)
+pub fn person_name(cfg: &Config, id: &str) -> String {
+    super::people::people(cfg).into_iter().find(|p| p.id == id).map_or_else(|| id.to_string(), |p| p.name)
 }
 
 fn is_open(w: &Work) -> bool {

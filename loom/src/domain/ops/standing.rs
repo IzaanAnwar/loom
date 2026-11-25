@@ -1,11 +1,14 @@
 //! Where an item stands, the one reading every surface prints: its derived stage (never the coarse state, which
-//! keeps an unverified prod item in review), paused when nobody builds it and its newest note says so, and for a
-//! parent its parts: how many are live in prod (CER-503, the one progress measure of an epic).
+//! keeps an unverified prod item in review), paused when nobody builds it and its newest note says so, for a
+//! parent its parts: how many are live in prod (CER-503, the one progress measure of an epic), what it and its
+//! parts wait on, and the proof matrix's ✗ that the stage claims past (CER-507: any ✗ wins the headline).
 
 use serde::{Deserialize, Serialize};
 
+use super::proof::{CellKey, Mark, Matrix};
 use crate::clock::Ts;
 use crate::config::Config;
+use crate::domain::mask::for_export;
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::{PrQuery, Reader, RunQuery, WorkQuery};
@@ -119,7 +122,7 @@ impl Parts {
             Stage::Building
         } else if self.tested == self.total {
             Stage::QaVerified
-        } else if stage.is_shipped() {
+        } else if stage.is_shipped() || (stage == Stage::Planned && self.tested + self.started > 0) {
             Stage::Building
         } else {
             stage
@@ -138,6 +141,12 @@ pub struct Standing {
     /// Its parts, for an item with children; None for one with none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parts: Option<Parts>,
+    /// What it and its open parts wait on (`waits`); empty is nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<String>,
+    /// The proof matrix's ✗ rows its stage claims past (`with_matrix`), by label; read only where the matrix is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failing: Vec<String>,
 }
 
 impl Standing {
@@ -146,8 +155,8 @@ impl Standing {
         self.stage.is_terminal() && !self.unverified
     }
 
-    /// "in prod, QA unverified · 50% · 1 of 2 parts live", "building, paused".
-    pub fn label(&self) -> String {
+    /// The headline without the parts: "in prod, QA unverified · ✗ CI green on head", "building, paused".
+    pub fn verdict(&self) -> String {
         let mut s = self.stage.words();
         if self.paused {
             s.push_str(", paused");
@@ -155,10 +164,89 @@ impl Standing {
         if self.unverified {
             s.push_str(", QA unverified");
         }
+        if !self.failing.is_empty() {
+            s.push_str(&format!(" · ✗ {}", self.failing.join(", ✗ ")));
+        }
+        s
+    }
+
+    /// "in prod, QA unverified · 50% · 1 of 2 parts live", "building, paused".
+    pub fn label(&self) -> String {
+        let mut s = self.verdict();
         if let Some(p) = &self.parts {
             s.push_str(&format!(" · {}", p.words()));
         }
         s
+    }
+
+    /// Takes the matrix's ✗ rows the stage claims past: review and CI on the head always, the QA deploy from on QA,
+    /// QA verified, the deploy audit and the rollout order from QA verified. A stage short of a row is its next step,
+    /// not a contradiction.
+    pub fn with_matrix(&mut self, m: &Matrix) {
+        let claimed = |k: CellKey| match k {
+            CellKey::Review | CellKey::Ci => true,
+            CellKey::QaDeploy => self.stage >= Stage::OnQa,
+            CellKey::QaVerified | CellKey::DeployAudit | CellKey::Rollout => self.stage >= Stage::QaVerified,
+        };
+        self.failing =
+            m.cells.iter().filter(|c| c.mark == Mark::No && claimed(c.key)).map(|c| c.label.clone()).collect();
+    }
+}
+
+/// A text that says the item is QA verified while the matrix has no QA verification (CER-507: D-617 said "QA
+/// verified" above "✗ QA verified"): the note every surface puts beside it.
+pub fn contradicts(m: &Matrix, text: &str) -> Option<&'static str> {
+    let unverified = m.cells.iter().any(|c| c.key == CellKey::QaVerified && c.mark == Mark::No);
+    (unverified && text.to_lowercase().contains("qa verified"))
+        .then_some("says QA verified; the proof matrix has no QA verification")
+}
+
+/// What blocks an item that hasn't shipped, the words every surface prints: `waits on "<title>" (CER-n), held by
+/// <who>`, "waits on the owner's merge sign-off", "blocked: <note>".
+pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Option<String>> {
+    if !w.blocked || w.stage.is_shipped() {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    for b in &w.blocked_reasons {
+        out.push(match b {
+            BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } => {
+                let title = r.work(work_id)?.map_or_else(|| work_id.clone(), |o| for_export(&o.title));
+                let who =
+                    super::load::holder(r, cfg, now, work_id)?.map(|n| format!(", held by {n}")).unwrap_or_default();
+                format!("waits on \"{}\" ({work_id}){who}", super::epic_rows::short_title(&title, 40))
+            }
+            BlockReason::Gate { gate_for, .. } => format!("waits on the owner's {} sign-off", gate_for.as_str()),
+            BlockReason::Note { text } => format!("blocked: {}", for_export(text)),
+        });
+    }
+    Ok(Some(if out.is_empty() { "blocked by something not recorded".into() } else { out.join("; ") }))
+}
+
+/// What the item waits on, its own blocker first, then each open part's: `sub-item "X" (CER-13) blocked: …`. The
+/// item page's Facts, the progress row and `work show` read it, so none says "waits on nothing" beside a blocked part.
+pub fn waits(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Vec<String>> {
+    let mut out: Vec<String> = blocked_why(r, cfg, now, w)?.into_iter().collect();
+    for k in r.works(&WorkQuery { parent_id: Some(w.id.clone()), ..Default::default() })? {
+        if let Some(why) = blocked_why(r, cfg, now, &k)? {
+            out.push(part_waits(&k, &why));
+        }
+    }
+    Ok(out)
+}
+
+/// A part's blocker as the parent says it: `sub-item "Expose the counter" (CER-13) blocked: …`.
+pub fn part_waits(part: &Work, why: &str) -> String {
+    format!("sub-item \"{}\" ({}) {why}", super::epic_rows::short_title(&for_export(&part.title), 40), part.id)
+}
+
+/// Where the work is in a manager's words, the same on every surface: an epic by its parts ("Partly live", "Tested,
+/// waiting to go live", "Being built"), anything else by its stage (`plain_words`).
+pub fn headline(stage: Stage, since: Option<Ts>, parts: Option<&Parts>) -> String {
+    match parts.filter(|p| p.total > 0) {
+        Some(p) if p.live > 0 && p.live < p.total => "Partly live".into(),
+        Some(p) => plain_words(p.board_stage(stage), since.filter(|_| p.live == p.total)),
+        None => plain_words(stage, since),
     }
 }
 
@@ -247,12 +335,12 @@ pub fn unverified(r: &dyn Reader, w: &Work) -> Result<bool> {
 }
 
 pub fn of(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Standing> {
-    Ok(Standing { parts: parts(r, cfg, now, w)?, ..plain(r, w)? })
+    Ok(Standing { parts: parts(r, cfg, now, w)?, waits: waits(r, cfg, now, w)?, ..plain(r, w)? })
 }
 
-/// The standing without its parts, for a reader without the config; `of` is the whole of it.
+/// The standing without its parts and waits, for a reader without the config; `of` is the whole of it.
 pub fn plain(r: &dyn Reader, w: &Work) -> Result<Standing> {
-    Ok(Standing { stage: w.stage, paused: paused(r, w)?, unverified: unverified(r, w)?, parts: None })
+    Ok(Standing { stage: w.stage, paused: paused(r, w)?, unverified: unverified(r, w)?, ..Default::default() })
 }
 
 #[cfg(test)]
@@ -274,6 +362,46 @@ mod tests {
         assert_eq!(s.label(), "in prod, QA unverified · 50% · 1 of 2 parts live");
         let p = Standing { stage: Stage::Building, paused: true, ..Default::default() };
         assert_eq!(p.label(), "building, paused");
+    }
+
+    fn matrix(cells: &[(CellKey, Mark)]) -> Matrix {
+        let cells = cells
+            .iter()
+            .map(|(key, mark)| super::super::proof::Cell {
+                key: *key,
+                label: format!("{key:?}"),
+                mark: *mark,
+                text: String::new(),
+                links: Vec::new(),
+            })
+            .collect();
+        Matrix { work_id: "ENG-1".into(), cells, deps: Vec::new(), council: Vec::new(), ready: false }
+    }
+
+    /// CER-507: any ✗ the stage claims past wins the headline; a row the stage hasn't reached is its next step.
+    #[test]
+    fn a_cross_the_stage_claims_past_leads_the_verdict() {
+        let m = matrix(&[(CellKey::Ci, Mark::No), (CellKey::QaVerified, Mark::No), (CellKey::Review, Mark::Yes)]);
+        let mut verified = Standing { stage: Stage::QaVerified, ..Default::default() };
+        verified.with_matrix(&m);
+        assert_eq!(verified.verdict(), "qa verified · ✗ Ci, ✗ QaVerified");
+        let mut building = Standing { stage: Stage::Building, ..Default::default() };
+        building.with_matrix(&m);
+        assert_eq!(building.failing, vec!["Ci".to_string()], "QA verified is a building item's next step, not a ✗");
+        assert!(contradicts(&m, "#610 is on QA and QA verified").is_some());
+        assert!(contradicts(&m, "#610 is on QA").is_none());
+        assert!(contradicts(&matrix(&[(CellKey::QaVerified, Mark::Yes)]), "QA verified").is_none());
+    }
+
+    /// CER-507: the manager's words come from the parts and the stage together, never one without the other.
+    #[test]
+    fn the_headline_reads_the_parts_with_the_stage() {
+        use Stage::*;
+        assert_eq!(headline(QaVerified, None, None), "Tested, waiting to go live");
+        assert_eq!(headline(QaVerified, None, Some(&Parts::count([QaVerified, Planned]))), "Being built");
+        assert_eq!(headline(InProd, None, Some(&Parts::count([InProd, Planned]))), "Partly live");
+        assert_eq!(headline(Planned, None, Some(&Parts::count([OnQa, Planned]))), "Being built", "a started part");
+        assert_eq!(headline(Planned, None, Some(&Parts::count([Planned]))), "Not started");
     }
 
     /// CER-503: one measure, said three ways from the same counts, and the board column it puts a card in.

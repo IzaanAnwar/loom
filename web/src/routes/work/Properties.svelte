@@ -33,6 +33,7 @@
       ><StatusIcon state={STAGE_STATE[w.stage]} label={STAGE_LABEL[w.stage]} /><span>{STAGE_LABEL[w.stage]}</span></button
     >
     {#if w.stage === 'in_prod' && w.state !== 'done'}<span class="chip warning" title="No passing QA verification after its last merge">not QA verified</span>{/if}
+    {#each view.standing?.failing ?? [] as f (f)}<span class="chip warning" title="The proof matrix has a ✗ here">✗ {f}</span>{/each}
     {#if w.stage_cause?.imported}<span class="chip warning" title="Imported as {human(w.stage_cause.imported)}; nothing in loom backs it">needs a look</span>{/if}
     {#if moved}<span class="why" class:warn={w.overridden || w.stage_cause?.accepted}>{moved}</span>{/if}
   </dd>
