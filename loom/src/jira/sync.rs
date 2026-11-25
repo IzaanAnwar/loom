@@ -293,7 +293,7 @@ pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
                     project: plan.project.clone(),
                     issue_type: plan.issue_type.clone(),
                     summary: c.summary.clone(),
-                    description: adf::splice(None, &c.block),
+                    description: adf::splice(adf::with_about(None, &c.about).as_ref(), &c.block),
                     labels: c.labels.clone(),
                     assignee: c.assignee.clone(),
                     parent: c.parent.clone(),
@@ -340,8 +340,12 @@ fn compare(c: &Card, i: &Issue) -> Vec<Action> {
     if !edit.labels_to_add.is_empty() || !edit.labels_to_remove.is_empty() {
         changed.push("labels");
     }
-    if adf::block_lines(i.fields.description.as_ref()).as_deref() != Some(c.block.as_slice()) {
-        edit.description = Some(adf::splice(i.fields.description.as_ref(), &c.block));
+    let with_about = adf::with_about(i.fields.description.as_ref(), &c.about);
+    if with_about.is_some() {
+        changed.push("description");
+    }
+    if with_about.is_some() || adf::block_lines(i.fields.description.as_ref()).as_deref() != Some(c.block.as_slice()) {
+        edit.description = Some(adf::splice(with_about.as_ref().or(i.fields.description.as_ref()), &c.block));
         changed.push("loom block");
     }
     let mut out = Vec::new();
@@ -650,6 +654,7 @@ mod tests {
             labels: vec!["loom".into(), "loom-board-ana".into(), id.into()],
             loom_labels: Vec::new(),
             block: adf::lines_with_markers(id, &["Stage: building".into()]),
+            about: Vec::new(),
             parent: None,
             link: None,
         }
@@ -753,6 +758,29 @@ mod tests {
         assert_eq!(changed, &vec!["loom block"]);
         let d = edit.description.as_ref().unwrap();
         assert_eq!(adf::text_of(&d["content"][0]), "Their notes", "their description stays above the block");
+    }
+
+    /// CER-511 F: a card made before cards had a human section (only loom's block) gets one, once; the block-only
+    /// description of a new card starts with it.
+    #[test]
+    fn a_block_only_card_gets_its_human_section_once() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.about = vec!["## Outcome".into(), "Reminders arrive".into()];
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[]);
+        let Some(Action::Create { create, .. }) = actions.first() else { panic!("{actions:?}") };
+        assert_eq!(adf::text_of(&create.description["content"][1]), "Reminders arrive");
+        assert_eq!(adf::block_lines(Some(&create.description)).unwrap(), c.block);
+
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
+        let mut old = as_jira(&c, "ENG-9", "In Progress");
+        let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&old));
+        let Some(Action::Edit { edit, changed, .. }) = actions.first() else { panic!("{actions:?}") };
+        assert_eq!(changed, &vec!["description", "loom block"]);
+        let d = edit.description.clone().unwrap();
+        assert_eq!(adf::text_of(&d["content"][0]), "Outcome");
+        assert_eq!(adf::block_lines(Some(&d)).unwrap(), c.block, "the block is unchanged");
+        old.fields.description = Some(d);
+        assert!(decide(&plan(vec![c]), &[old]).0.is_empty(), "added once: a rerun writes nothing");
     }
 
     #[test]

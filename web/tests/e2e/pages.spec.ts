@@ -201,8 +201,8 @@ test('the Releases page shows each service in prod, what merged since, and the w
           service('rdap', {}),
         ],
         releases: [
-          { id: 'REL-2', tags: { app: 'rel-v0.3.16', cm: 'rel-v0.1.17' }, recorded_at: '2026-11-02T12:00:00.000Z', verified_at: null, work_ids: [s.alerts], work: [{ id: s.alerts, title: 'Expiring-certificate alerts', state: 'in_progress' }] },
-          { id: 'REL-1', tags: { app: 'rel-v0.3.15' }, recorded_at: '2026-10-29T12:00:00.000Z', verified_at: null, work_ids: [], work: [] },
+          { id: 'REL-2', tags: { app: 'rel-v0.3.16', cm: 'rel-v0.1.17' }, recorded_at: '2026-11-02T12:00:00.000Z', verified_at: null, work_ids: [s.alerts], work: [{ id: s.alerts, title: 'Expiring-certificate alerts', state: 'in_progress' }], detected: true, checked: false, checks_missing: false },
+          { id: 'REL-1', tags: { app: 'rel-v0.3.15' }, recorded_at: '2026-10-29T12:00:00.000Z', verified_at: null, work_ids: [], work: [], detected: false, checked: false, checks_missing: true },
         ],
         leases: [],
       },
@@ -227,6 +227,9 @@ test('the Releases page shows each service in prod, what merged since, and the w
   await expect(page).toHaveURL(`/work/${s.alerts}`);
   await page.goBack();
   await expect(page.locator('[data-release="REL-1"]')).toContainText('No work items linked');
+  await expect(page.locator('[data-release="REL-1"]')).toContainText('prod checks missing');
+  await expect(page.locator('[data-release="REL-2"] header')).toContainText('detected');
+  await expect(page.locator('[data-unverified]')).toContainText('1 of 2 releases have no prod checks');
 });
 
 test('the real Releases API answers with every configured service', async ({ page }) => {

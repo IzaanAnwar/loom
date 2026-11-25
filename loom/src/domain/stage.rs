@@ -16,6 +16,9 @@ pub struct PrFact {
     pub deployed: bool,
     /// An install record (`release installed`) names it.
     pub installed: bool,
+    /// A prod release naming the item carries it: its git range lists the PR, or, for a release recorded before
+    /// ranges listed PRs, the PR merged before the release was recorded.
+    pub released: bool,
     /// It is a `Revert "…"` PR, or a merged revert names it.
     pub revert: bool,
     pub reverted: bool,
@@ -86,7 +89,8 @@ fn own_stage(f: &Facts) -> Settled {
         let last_merge = merged.iter().filter_map(|p| p.merged_seq).max().unwrap_or(0);
         let qa: Vec<&&PrFact> = merged.iter().filter(|p| p.needs_qa).collect();
         let last_qa_merge = qa.iter().filter_map(|p| p.merged_seq).max().unwrap_or(0);
-        let released = f.released.is_some_and(|s| s > last_merge);
+        // Which release carries which PR, not the order loom saw the events in: a merge synced late is still shipped.
+        let released = f.released.is_some() && merged.iter().all(|p| p.released || p.installed);
         let verified = latest_qa.is_some_and(|(s, ok)| ok && s > last_qa_merge);
         if latest_qa.is_some_and(|(s, ok)| !ok && s > last_merge) {
             Stage::Building
@@ -217,6 +221,7 @@ mod tests {
             needs_qa: true,
             deployed: false,
             installed: false,
+            released: false,
             revert: false,
             reverted: false,
         }
@@ -251,6 +256,7 @@ mod tests {
         f.qa.push((7, true));
         assert_eq!(stage(&f), QaVerified);
         f.released = Some(9);
+        f.prs[0].released = true;
         assert_eq!(settle(&f), Settled { stage: InProd, unverified: false, checked: false });
     }
 
@@ -265,7 +271,7 @@ mod tests {
 
     #[test]
     fn in_prod_without_verification_is_flagged() {
-        let f = Facts { prs: vec![merged(5)], released: Some(9), ..Default::default() };
+        let f = Facts { prs: vec![PrFact { released: true, ..merged(5) }], released: Some(9), ..Default::default() };
         assert_eq!(settle(&f), Settled { stage: InProd, unverified: true, checked: false });
         assert_eq!(state_of(InProd, true, WorkState::InReview), WorkState::InReview);
         assert_eq!(state_of(InProd, false, WorkState::InReview), WorkState::Done);
@@ -273,8 +279,27 @@ mod tests {
 
     #[test]
     fn a_release_before_the_last_merge_does_not_ship_it() {
-        let f = Facts { prs: vec![merged(5), merged(12)], released: Some(9), ..Default::default() };
+        let f = Facts {
+            prs: vec![PrFact { released: true, ..merged(5) }, merged(12)],
+            released: Some(9),
+            ..Default::default()
+        };
         assert_eq!(stage(&f), Merged);
+    }
+
+    /// CER-506: the release that carries a PR ships it, whichever order loom saw the merge and the release in; a
+    /// merge no release carries waits.
+    #[test]
+    fn a_release_ships_the_prs_it_carries_whatever_order_loom_saw_them() {
+        let synced_late =
+            Facts { prs: vec![PrFact { released: true, ..merged(20) }], released: Some(9), ..Default::default() };
+        assert_eq!(stage(&synced_late), InProd);
+        let merged_after = Facts {
+            prs: vec![PrFact { released: true, ..merged(5) }, merged(20)],
+            released: Some(9),
+            ..Default::default()
+        };
+        assert_eq!(stage(&merged_after), Merged);
     }
 
     #[test]
@@ -334,8 +359,11 @@ mod tests {
         assert_eq!(stage(&f), Merged);
         f.prs[0].installed = true;
         assert_eq!(settle(&f), Settled { stage: InProd, unverified: false, checked: false });
-        let released =
-            Facts { prs: vec![PrFact { needs_qa: false, ..merged(5) }], released: Some(6), ..Default::default() };
+        let released = Facts {
+            prs: vec![PrFact { needs_qa: false, released: true, ..merged(5) }],
+            released: Some(6),
+            ..Default::default()
+        };
         assert_eq!(stage(&released), InProd);
         assert_eq!(state_of(InProd, false, WorkState::InReview), WorkState::Done);
     }

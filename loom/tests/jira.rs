@@ -467,7 +467,7 @@ fn a_card_says_when_its_item_is_likely_done_and_its_status_labels_follow_it() {
     j.ok(&["sync", "jira"]);
     let epic = block_of(&issue_of(&j, &parent));
     let has = |lines: &[String], want: &str| lines.iter().any(|l| l.starts_with(want));
-    assert!(has(&epic, "On it: Owner with sessions acme-a0"), "{epic:?}");
+    assert!(has(&epic, "On it: Owner, with agent session acme-a0"), "{epic:?}");
     assert!(has(&epic, "Progress: 0% · 0 of 3 parts live"), "{epic:?}");
     assert!(!epic.iter().any(|l| l.starts_with("Hill") || l.starts_with("Scope")), "no hill on a card: {epic:?}");
     let likely = epic.iter().find(|l| l.starts_with("Ready to ship likely ")).expect("the plan's dates");

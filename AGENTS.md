@@ -44,7 +44,8 @@ Anything that needs the owner must be brought to the owner. A status table, a fi
 - Every Agent prompt for an item starts with `Work: <PREFIX>-n`; branches are `<prefix>-n-short-outcome`; PR bodies say `Work: <PREFIX>-n`. Comment only for blockers, deployment, plan changes and handoffs, not as a daily diary.
 - Every new item names its repo, type and areas, from the documented set in `loom-work`.
 - Capacity is checked, not remembered: `loom capacity` before spawning builders (3 at once), new builder work waits while the owner's review queue is full, and heavy local tests run only as `loom lock run heavy -- <command>`.
-- A prod release is recorded with `loom release record --tag <service>=<tag>...`, which marks every shipped item; its prod checks with `loom release verify`.
+- A prod release is recorded with `loom release record --tag <service>=<tag>...`, which marks every shipped item (the sync records one by itself once a new prod tag's deploy passed, one release per service; a later `release record` of the joint tags names each holding release); its prod checks with `loom release verify` on each.
+- A Jira card for an item comes from loom, never by hand: find or create the item, `loom work jira mark <ID> [--parent <EPIC-KEY>]`, then `loom sync jira` (`loom-work` skill).
 - Distinguish **implemented**, **reviewed**, **integrated**, **deployed to QA**, **QA verified**, and **released**. A merged PR is not a delivered capability.
 - Never mark QA verified from code review, merge or deployment alone. `loom evidence add --kind qa_verified` takes the filled `templates/verification.md`: a run against the deployed revision or explicit authorized acceptance.
 - If `loom` is unavailable, continue local engineering when appropriate and report the pending record; do not invent ids or claim a successful write.

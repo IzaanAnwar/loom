@@ -62,6 +62,9 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
                 .to_string(),
         );
     }
+    if let Some(project) = simples.iter().find_map(|s| acli_creates_in(cfg, &s.words, cwd)) {
+        return Some(jira_by_hand(&project));
+    }
     for simple in &simples {
         if let Some(reason) = deny_simple(cfg, simple) {
             return Some(reason);
@@ -77,6 +80,64 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
         }
     }
     None
+}
+
+/// CER-511: why a hand-made card in loom's Jira project is refused, and the loom way to make one.
+pub fn jira_by_hand(project: &str) -> String {
+    format!(
+        "Cards in the Jira project {project} come from loom, so they carry its labels, dates, people, epic and status; \
+         a card made by hand is bare and nothing keeps it current. Find or create the loom item (`loom work find \
+         \"...\"`, `loom work new`), send it with `loom work jira mark <ID> [--parent <EPIC-KEY>]`, then `loom sync \
+         jira`."
+    )
+}
+
+/// The configured Jira project, when a tool call (the Atlassian MCP `createJiraIssue`) would create an issue in it. A
+/// `cloudId` that names a site (a host name, not an opaque id) must be `[jira] site` too.
+pub fn jira_tool_creates_in(cfg: &Config, tool: &str, input: &serde_json::Value) -> Option<String> {
+    let project = input.get("projectKey").and_then(serde_json::Value::as_str)?;
+    let host = |s: &str| s.trim().trim_start_matches("https://").trim_end_matches('/').to_ascii_lowercase();
+    let other_site = input
+        .get("cloudId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|c| c.contains('.') && !cfg.jira.site.is_empty())
+        .is_some_and(|c| host(c) != host(&cfg.jira.site));
+    (tool.ends_with("__createJiraIssue") && !other_site && is_loom_project(cfg, project))
+        .then(|| cfg.jira.project.clone())
+}
+
+/// A `--from-json` file larger than this is not read: a work item definition is small.
+const FROM_JSON_MAX: u64 = 256 * 1024;
+
+fn is_loom_project(cfg: &Config, project: &str) -> bool {
+    !cfg.jira.project.is_empty() && project.trim().eq_ignore_ascii_case(&cfg.jira.project)
+}
+
+/// The configured Jira project, when `acli jira workitem create` names it: `--project`/`-p`, or the `projectKey` of
+/// its `--from-json` file.
+fn acli_creates_in(cfg: &Config, cmd: &[String], cwd: &str) -> Option<String> {
+    let (prog, args) = shell::split_program(cmd)?;
+    if prog != "acli" || args.iter().take(3).map(String::as_str).ne(["jira", "workitem", "create"]) {
+        return None;
+    }
+    let value = |names: &[&str]| {
+        args.iter().enumerate().find_map(|(i, a)| {
+            names.iter().find_map(|n| match a.strip_prefix(n) {
+                Some("") => args.get(i + 1).cloned(),
+                Some(v) => v.strip_prefix('=').map(str::to_string),
+                None => None,
+            })
+        })
+    };
+    let project = value(&["--project", "-p"]).or_else(|| {
+        let file = value(&["--from-json"])?;
+        let path = std::path::Path::new(cwd).join(file);
+        std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() <= FROM_JSON_MAX)?;
+        let text = std::fs::read_to_string(&path).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        v.get("projectKey").and_then(serde_json::Value::as_str).map(str::to_string)
+    })?;
+    is_loom_project(cfg, &project).then(|| cfg.jira.project.clone())
 }
 
 /// A name loom reads to attribute a call, or one whose target is computed (`$v`, `$(…)`) and so can't be known.
@@ -413,6 +474,57 @@ mod tests {
     fn deny(c: &Config, command: &str, authors: &dyn Authors) -> Option<String> {
         let paths = Paths::new("/Users/me/.local/share/acme", "/Users/me");
         super::deny(c, command, authors, &paths, "/Users/me/Work/acme-engineering")
+    }
+
+    /// CER-511: a card made by hand in loom's Jira project is refused with the loom way; other projects pass, and
+    /// nothing is refused while no project is configured.
+    #[test]
+    fn a_hand_made_jira_card_in_looms_project_is_refused() {
+        let mut c = cfg();
+        let dir = std::env::temp_dir().join(format!("loom-jira-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("card.json"), r#"{"projectKey": "eng", "summary": "x"}"#).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let paths = Paths::new("/Users/me/.local/share/acme", "/Users/me");
+        let check = |c: &Config, cmd: &str| super::deny(c, cmd, &Fixed(None), &paths, &cwd);
+        let cmds = [
+            "acli jira workitem create --project ENG --type Task --summary x",
+            "acli jira workitem create -p ENG -t Task -s x",
+            "cd x && acli jira workitem create --project=eng --summary x",
+            "acli jira workitem create --from-json card.json",
+        ];
+        for cmd in cmds {
+            assert!(check(&c, cmd).is_none(), "no project configured: {cmd}");
+        }
+        c.jira.project = "ENG".into();
+        for cmd in cmds {
+            let why = check(&c, cmd).unwrap_or_default();
+            assert!(why.contains("loom work jira mark") && why.contains("loom sync jira"), "{cmd}: {why}");
+        }
+        for cmd in [
+            "acli jira workitem create --project OPS --summary x",
+            "acli jira workitem edit --key ENG-1 --summary x",
+            "acli jira workitem search --jql 'project = ENG'",
+        ] {
+            assert!(check(&c, cmd).is_none(), "{cmd}");
+        }
+        let mcp = |tool: &str, key: &str| jira_tool_creates_in(&c, tool, &serde_json::json!({"projectKey": key}));
+        assert_eq!(mcp("mcp__claude_ai_Atlassian__createJiraIssue", "ENG").as_deref(), Some("ENG"));
+        assert_eq!(mcp("mcp__atlassian__createJiraIssue", "eng").as_deref(), Some("ENG"));
+        assert_eq!(mcp("mcp__claude_ai_Atlassian__createJiraIssue", "OPS"), None);
+        assert_eq!(mcp("mcp__claude_ai_Atlassian__editJiraIssue", "ENG"), None);
+        c.jira.site = "acme.example.net".into();
+        let at = |cloud: &str| {
+            let input = serde_json::json!({"projectKey": "ENG", "cloudId": cloud});
+            jira_tool_creates_in(&c, "mcp__claude_ai_Atlassian__createJiraIssue", &input)
+        };
+        assert!(at("acme.example.net").is_some() && at("https://ACME.example.net/").is_some());
+        assert_eq!(at("other.example.net"), None, "another site's project of the same key is not loom's");
+        assert!(at("6b1e2f3a-0000-4000-8000-000000000000").is_some(), "an opaque cloud id can't be told apart");
+        std::fs::write(dir.join("big.json"), format!(r#"{{"projectKey": "ENG", "pad": "{}"}}"#, "x".repeat(300_000)))
+            .unwrap();
+        assert!(check(&c, "acli jira workitem create --from-json big.json").is_none(), "a huge file is not read");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -75,6 +75,12 @@ chk "Glob in the data dir: denied" "$(read_as Glob "$glob_in" | decision)" deny
 chk "Glob elsewhere: allowed" "$(read_as Glob "$(jq -nc '{pattern: "*.tok*", path: "/repo/loom/src"}')" | decision)" allow
 chk "Read of loom.db: allowed" "$(read_as Read "$(jq -nc --arg p "$t/loom.db" '{file_path: $p}')" | decision)" allow
 chk "Read elsewhere: allowed" "$(read_as Read "$(jq -nc '{file_path: "/repo/loom/src/server/auth.rs"}')" | decision)" allow
+sed '/^\[jira\]/,/^\[/ s/^project = ""/project = "ENG"/' "$LOOM_CONFIG" >"$t/jira.toml"
+mcp_create() { LOOM_CONFIG="$t/jira.toml" read_as mcp__claude_ai_Atlassian__createJiraIssue "{\"projectKey\": \"$1\", \"summary\": \"x\"}"; }
+chk "Jira create in loom's project by hand: denied" "$(mcp_create ENG | decision)" deny
+has "the refusal says the loom way" "loom work jira mark" "$(reason "$(mcp_create ENG)")"
+chk "Jira create in another project: allowed" "$(mcp_create OPS | decision)" allow
+chk "Jira create with no project configured: allowed" "$(read_as mcp__claude_ai_Atlassian__createJiraIssue '{"projectKey": "ENG"}' | decision)" allow
 chk "Bash on the token path: denied" "$(jq --arg c "cat $t/serve.tok*" '.tool_input.command = $c' "$F/pre-bash-loom.json" | "$H" pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
 # Without LOOM_DB the database, and so the guarded data dir, is `[store] path` from the config.
 printf '[store]\npath = "~/.local/share/acme/loom.db"\n' >"$t/store.toml"

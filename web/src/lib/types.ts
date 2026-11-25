@@ -1036,6 +1036,12 @@ export interface ReleaseRow {
   work: WorkRef[];
   /** CER-224: per service, the tag this release replaced and the steps back to it. */
   rollback?: Record<string, { prev: string; steps: string[] }>;
+  /** CER-506: the sync recorded it from its tag's passing prod deploy. */
+  detected: boolean;
+  /** It passed its prod checks, or a later checked release of its services covers it. */
+  checked: boolean;
+  /** Not checked 12h after it was recorded. */
+  checks_missing: boolean;
 }
 
 /** A release key: its tag in prod (null if never released), the tag before, and the PRs merged since, by

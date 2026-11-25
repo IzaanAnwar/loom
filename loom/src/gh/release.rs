@@ -58,6 +58,8 @@ pub struct Amended {
 pub struct Range {
     pub commits: u32,
     pub prs: Vec<i64>,
+    /// Every commit in the range: a merged PR whose merge commit is one of them is in it, whatever its subject says.
+    pub shas: Vec<String>,
     pub branches: Vec<String>,
     pub text: String,
 }
@@ -117,7 +119,7 @@ fn ensure_tag(dir: &Path, tag: &str) -> Result<()> {
 }
 
 /// The version parts after the tag's prefix: `rel-v0.3.19` is (`rel-v`, [0, 3, 19]).
-fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
+pub(crate) fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
     let start = tag.char_indices().rev().take_while(|(_, c)| c.is_ascii_digit() || *c == '.').last()?.0;
     let start = start + tag[start..].find(|c: char| c.is_ascii_digit())?;
     let parts: Option<Vec<u64>> = tag[start..].split('.').map(|p| p.parse().ok()).collect();
@@ -158,16 +160,18 @@ pub fn read_range(dir: &Path, arg: &TagArg, released: &[&str]) -> Result<(String
             })?
         }
     };
-    let log = git(dir, &["log", "--format=%s%x1f%b%x1e", &format!("refs/tags/{prev}..refs/tags/{}", arg.tag)])?;
+    let log = git(dir, &["log", "--format=%H%x1f%s%x1f%b%x1e", &format!("refs/tags/{prev}..refs/tags/{}", arg.tag)])?;
     Ok((prev, parse_log(&log)))
 }
 
-/// `%s\x1f%b\x1e` records: merge subjects name the PR and branch, squash subjects end in `(#N)`.
+/// `%H\x1f%s\x1f%b\x1e` records: merge subjects name the PR and branch, squash subjects end in `(#N)`.
 pub fn parse_log(log: &str) -> Range {
     let mut r = Range::default();
     for rec in log.split('\x1e').map(str::trim).filter(|s| !s.is_empty()) {
         r.commits += 1;
-        let (subject, body) = rec.split_once('\x1f').unwrap_or((rec, ""));
+        let (sha, rest) = rec.split_once('\x1f').unwrap_or((rec, ""));
+        r.shas.push(sha.to_string());
+        let (subject, body) = rest.split_once('\x1f').unwrap_or((rest, ""));
         if let Some(rest) = subject.strip_prefix("Merge pull request #") {
             let num: String = rest.chars().take_while(char::is_ascii_digit).collect();
             if let Ok(n) = num.parse() {
@@ -193,11 +197,28 @@ pub fn parse_log(log: &str) -> Range {
     r
 }
 
+/// The PRs the range carries, by URL: those its subjects name, and merged PRs whose merge commit is in it (a rebase
+/// merge names none).
+pub fn range_prs(r: &dyn Reader, owner: &str, repo: &str, range: &Range) -> Result<Vec<String>> {
+    let mut urls: BTreeSet<String> =
+        range.prs.iter().map(|n| format!("https://github.com/{owner}/{repo}/pull/{n}")).collect();
+    if !range.shas.is_empty() {
+        let full = format!("{owner}/{repo}");
+        let shas: BTreeSet<&str> = range.shas.iter().map(String::as_str).collect();
+        for p in r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })? {
+            if p.repo == full && p.merge_sha.as_deref().is_some_and(|m| shas.contains(m)) {
+                urls.insert(p.url);
+            }
+        }
+    }
+    Ok(urls.into_iter().collect())
+}
+
 /// Work items the range links to that exist, in id order.
-pub fn shipped_work(r: &dyn Reader, prefix: &str, owner: &str, repo: &str, range: &Range) -> Result<Vec<String>> {
+pub fn shipped_work(r: &dyn Reader, prefix: &str, prs: &[String], range: &Range) -> Result<Vec<String>> {
     let mut ids: Vec<String> = Vec::new();
-    for n in &range.prs {
-        if let Some(p) = r.pr(&format!("https://github.com/{owner}/{repo}/pull/{n}"))? {
+    for url in prs {
+        if let Some(p) = r.pr(url)? {
             ids.extend(p.work_id.into_iter().chain(p.also_work));
         }
     }
@@ -254,9 +275,14 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, shipped: Vec<Shipped>, ranges: &[Range
 }
 
 fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[Range]) -> Result<ReleaseRecorded> {
+    let mut prs: Vec<String> = Vec::new();
     for (s, range) in shipped.iter_mut().zip(ranges) {
-        s.work_ids = shipped_work(tx, &ctx.cfg.work.prefix, &ctx.cfg.gh.owner, &s.repo, range)?;
+        let urls = range_prs(tx, &ctx.cfg.gh.owner, &s.repo, range)?;
+        s.work_ids = shipped_work(tx, &ctx.cfg.work.prefix, &urls, range)?;
+        prs.extend(urls);
     }
+    prs.sort();
+    prs.dedup();
     let tags: BTreeMap<String, String> = shipped.iter().map(|s| (s.key.clone(), s.tag.clone())).collect();
     let mut work_ids: Vec<String> = Vec::new();
     for id in shipped.iter().flat_map(|s| &s.work_ids) {
@@ -279,7 +305,9 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
             ops::emit(
                 tx,
                 ctx,
-                ctx.event(ty::RELEASE_AMENDED).subject(release.id.as_str()).data(json!({"work_ids": added})),
+                ctx.event(ty::RELEASE_AMENDED)
+                    .subject(release.id.as_str())
+                    .data(json!({"work_ids": added, "prs": prs})),
             )?;
         }
         return Ok(ReleaseRecorded { release, existing: true, shipped, added, amended: Vec::new() });
@@ -315,7 +343,7 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
         ctx,
         ctx.event(ty::RELEASE_RECORDED)
             .subject(release.id.as_str())
-            .data(json!({"tags": tags, "work_ids": work_ids, "rollback": rollback}))
+            .data(json!({"tags": tags, "work_ids": work_ids, "rollback": rollback, "prs": prs}))
             .dedupe(format!("{}:{}", ty::RELEASE_RECORDED, key.join(","))),
     )?;
     Ok(ReleaseRecorded { release, existing: false, shipped, added: Vec::new(), amended: Vec::new() })
@@ -352,6 +380,25 @@ pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Relea
             .dedupe(format!("{}:{from}", ty::RELEASE_MERGED)),
     )?;
     Ok(keep)
+}
+
+/// The releases whose prod checks passed: `verified`, and those whose every tag a verified release covers with the
+/// same tag or a later one of its family. Those later checks ran against prod with the earlier code still running.
+pub fn prod_checked(releases: &[(String, BTreeMap<String, String>)], verified: &BTreeSet<String>) -> BTreeSet<String> {
+    let checked: Vec<(&String, &String)> =
+        releases.iter().filter(|(id, _)| verified.contains(id)).flat_map(|(_, tags)| tags.iter()).collect();
+    let covers = |later: &str, earlier: &str| match (version(later), version(earlier)) {
+        (Some((lp, lv)), Some((ep, ev))) => lp == ep && lv >= ev,
+        _ => later == earlier,
+    };
+    let mut out = verified.clone();
+    for (id, tags) in releases {
+        let all = tags.iter().all(|(k, t)| checked.iter().any(|(ck, ct)| *ck == k && covers(ct, t)));
+        if !tags.is_empty() && all {
+            out.insert(id.clone());
+        }
+    }
+    out
 }
 
 /// The first verification stamps `verified_at` (the release row is this module's snapshot); a repeat is a no-op.
@@ -550,13 +597,40 @@ mod tests {
 
     #[test]
     fn log_records_name_prs_branches_and_lines() {
-        let log = "Merge pull request #19 from acme/cer-110-loom-contract\x1fContract\x1e\n\
-                   feat: thing (#21)\x1fCloses CER-7\x1e\nchore: tidy\x1f\x1e";
+        let log = "a1\x1fMerge pull request #19 from acme/cer-110-loom-contract\x1fContract\x1e\n\
+                   b2\x1ffeat: thing (#21)\x1fCloses CER-7\x1e\nc3\x1fchore: tidy\x1f\x1e";
         let r = parse_log(log);
         assert_eq!(r.commits, 3);
+        assert_eq!(r.shas, vec!["a1", "b2", "c3"]);
         assert_eq!(r.prs, vec![19, 21]);
         assert_eq!(r.branches, vec!["cer-110-loom-contract"]);
         assert!(r.text.contains("Closes CER-7"));
+    }
+
+    /// CER-506: a later checked release of the same service and tag family covers an earlier one; another family,
+    /// an older tag, or one service of two does not.
+    #[test]
+    fn a_later_checked_release_covers_earlier_ones() {
+        let rel = |id: &str, tags: &[(&str, &str)]| {
+            (id.to_string(), tags.iter().map(|(k, t)| (k.to_string(), t.to_string())).collect())
+        };
+        let releases = vec![
+            rel("REL-1", &[("app", "rel-v0.3.9")]),
+            rel("REL-2", &[("app", "rel-v0.3.10"), ("cm", "rel-v0.1.4")]),
+            rel("REL-3", &[("infra", "obs.v0.9.1")]),
+            rel("REL-4", &[("infra", "core.v0.8.1")]),
+            rel("REL-5", &[("app", "rel-v0.3.12")]),
+            rel("REL-6", &[("infra", "core.v0.8.2")]),
+            rel("REL-7", &[("app", "rel-v0.3.2")]),
+        ];
+        let verified: BTreeSet<String> = ["REL-5".to_string(), "REL-6".to_string()].into();
+        let checked = prod_checked(&releases, &verified);
+        let ids: Vec<&str> = checked.iter().map(String::as_str).collect();
+        assert_eq!(ids, vec!["REL-1", "REL-4", "REL-5", "REL-6", "REL-7"]);
+        assert!(!checked.contains("REL-2"), "its cm tag has no later checks");
+        assert!(!checked.contains("REL-3"), "another tag family of the same service");
+        let none = prod_checked(&releases, &BTreeSet::new());
+        assert!(none.is_empty());
     }
 
     #[test]

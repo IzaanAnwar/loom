@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use loom::clock::Ts;
 use loom::domain::event::{NewEvent, ty};
 use loom::domain::input::{EvidenceAdd, MoveRequest};
 use loom::domain::model::*;
@@ -30,6 +31,12 @@ fn sha(n: i64) -> String {
 /// A PR row as the sync writes it, and the lifecycle events the sync emits for each item it links.
 fn pr(env: &mut Env, repo: &str, n: i64, works: &[&str], state: PrState, title: &str) {
     let at = env.now();
+    pr_merged_at(env, repo, n, works, state, title, at);
+}
+
+/// `pr`, with GitHub's merge time: a sync that sees a merge late still records when it merged.
+fn pr_merged_at(env: &mut Env, repo: &str, n: i64, works: &[&str], state: PrState, title: &str, merged: Ts) {
+    let at = env.now();
     let row = Pr {
         url: url(repo, n),
         repo: repo.into(),
@@ -49,7 +56,7 @@ fn pr(env: &mut Env, repo: &str, n: i64, works: &[&str], state: PrState, title: 
         head_sha: Some("aaaaaaa0001".into()),
         merge_sha: (state == PrState::Merged).then(|| sha(n)),
         opened_at: Some(at),
-        merged_at: (state == PrState::Merged).then_some(at),
+        merged_at: (state == PrState::Merged).then_some(merged),
         synced_at: at,
         detail: PrDetail { files: vec!["src/x.rs".into()], changed_files: Some(1), ..Default::default() },
     };
@@ -272,6 +279,37 @@ fn a_merged_releases_items_follow_the_release_it_went_into() {
     assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
 }
 
+/// CER-506: a release whose own prod checks were never recorded counts as checked once a later release of the same
+/// service and tag family passes its checks: those ran against prod with its code still running. Another family's
+/// checks do not count.
+#[test]
+fn a_later_checked_release_closes_the_items_of_earlier_ones() {
+    let mut env = Env::new("stages-later-checks");
+    let (early, other, later) = (env.work("Shipped first"), env.work("Other stack"), env.work("Shipped next"));
+    for (n, w) in [(1, &early), (2, &other), (3, &later)] {
+        pr(&mut env, APP, n, &[w], PrState::Merged, "x");
+    }
+    let rel = |env: &mut Env, id: &str, key: &str, tag: &str, w: &str| {
+        env.emit(&human(), Source::Cli, |ctx| {
+            ctx.event(ty::RELEASE_RECORDED).subject(id).data(json!({"tags": {key: tag}, "work_ids": [w]}))
+        });
+    };
+    rel(&mut env, "REL-1", "app", "rel-v0.3.9", &early);
+    rel(&mut env, "REL-2", "app", "ent-v0.3.9", &other);
+    rel(&mut env, "REL-3", "app", "rel-v0.3.10", &later);
+    assert_eq!(stage(&mut env, &early), (Stage::InProd, WorkState::InReview));
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-3").data(json!({"body_md": "ok"}))
+    });
+    assert_eq!(stage(&mut env, &later), (Stage::InProd, WorkState::Done));
+    assert_eq!(stage(&mut env, &early), (Stage::InProd, WorkState::Done), "REL-3's checks cover REL-1");
+    assert_eq!(stage(&mut env, &other), (Stage::InProd, WorkState::InReview), "another tag family");
+    let facts = env.as_(&human(), |tx, ctx| ops::item_facts::for_work(&*tx, ctx, &early));
+    assert!(facts.releases.iter().all(|r| r.checked), "{:?}", facts.releases);
+    let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!(report.changed, 0);
+}
+
 #[test]
 fn a_repo_without_qa_is_done_once_merged_and_installed() {
     let mut env = Env::new("stages-install");
@@ -485,6 +523,92 @@ fn rebuild_lands_on_the_live_stages() {
     assert_eq!(after[0].0, Stage::OnQa);
 }
 
+/// CER-506 (the CER-399 shape): a PR merged on GitHub before a prod release that carries it, which the sync only saw
+/// after the release was recorded, is in prod: by the PR list of the release's git range, and for a release recorded
+/// before ranges listed PRs, by GitHub's merge time. A replay lands on the same stage.
+#[test]
+fn a_merge_synced_after_the_release_that_carries_it_is_in_prod() {
+    let mut env = Env::new("stages-late-merge");
+    let listed = env.work("Carried by the range");
+    let old = env.work("Released before ranges listed PRs");
+    let merged_on_github = env.now();
+    env.advance(60);
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED)
+            .subject("REL-1")
+            .data(json!({"tags": {"app": "v2"}, "work_ids": [&listed], "prs": [url(APP, 1)]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-2").data(json!({"tags": {"infra": "v8"}, "work_ids": [&old]}))
+    });
+    env.advance(3 * 24 * 60);
+    pr_merged_at(&mut env, APP, 1, &[&listed], PrState::Merged, "listed", merged_on_github);
+    pr_merged_at(&mut env, APP, 2, &[&old], PrState::Merged, "old", merged_on_github);
+    assert_eq!(stage(&mut env, &listed), (Stage::InProd, WorkState::InReview));
+    assert_eq!(stage(&mut env, &old), (Stage::InProd, WorkState::InReview));
+    let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!(report.changed, 0, "a replay lands where the live projection did");
+    assert_eq!(stage(&mut env, &listed).0, Stage::InProd);
+}
+
+/// Review S1: an old two-service release with no PR list on its record keeps the merged-at reading for every item
+/// after a one-service re-record amends it with that service's PR list; verifying it re-stages nothing back.
+#[test]
+fn an_amendment_s_pr_list_does_not_override_an_old_release() {
+    let mut env = Env::new("stages-amend-old");
+    let (app, cm, late) = (env.work("App part"), env.work("Cert part"), env.work("Found by the re-record"));
+    pr(&mut env, APP, 1, &[&app], PrState::Merged, "app");
+    pr(&mut env, "acme/acme-cert-manager", 2, &[&cm], PrState::Merged, "cm");
+    pr(&mut env, APP, 3, &[&late], PrState::Merged, "late");
+    env.advance(5);
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED)
+            .subject("REL-5")
+            .data(json!({"tags": {"app": "v1", "cm": "v2"}, "work_ids": [&app, &cm]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_AMENDED)
+            .subject("REL-5")
+            .data(json!({"work_ids": [&late], "prs": [url(APP, 1), url(APP, 3)]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-5").data(json!({"body_md": "ok"}))
+    });
+    for w in [&app, &cm, &late] {
+        assert_eq!(stage(&mut env, w).0, Stage::InProd, "{w}");
+    }
+    let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!(report.changed, 0);
+}
+/// CER-506 (the CER-497 shape): a merge after the newest release that names the item, which no release carries,
+/// stays merged; so does a merge the release's range does not list, though loom saw it before the release.
+#[test]
+fn a_merge_no_release_carries_stays_merged() {
+    let mut env = Env::new("stages-merge-after");
+    let w = env.work("Fixed again after its release");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "first");
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-1").data(json!({"tags": {"dns": "v22"}, "work_ids": [&w]}))
+    });
+    assert_eq!(stage(&mut env, &w).0, Stage::InProd);
+    env.advance(80);
+    pr(&mut env, APP, 2, &[&w], PrState::Merged, "fix after the release");
+    assert_eq!(stage(&mut env, &w), (Stage::Merged, WorkState::InReview), "the fix is in no tag yet");
+
+    let cut = env.work("Merged after its tag was cut");
+    pr(&mut env, APP, 3, &[&cut], PrState::Merged, "in the tag");
+    pr(&mut env, APP, 4, &[&cut], PrState::Merged, "after the tag");
+    env.advance(5);
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED)
+            .subject("REL-2")
+            .data(json!({"tags": {"app": "v3"}, "work_ids": [&cut], "prs": [url(APP, 3)]}))
+    });
+    assert_eq!(stage(&mut env, &cut).0, Stage::Merged, "the range lists #3 only");
+    let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!(report.changed, 0);
+}
+
 #[test]
 fn the_overview_counts_every_record_not_a_capped_list() {
     let mut env = Env::new("stages-overview");
@@ -567,8 +691,12 @@ fn a_shipped_parent_is_not_held_back_by_a_child_nobody_started() {
         })
         .unwrap();
     let parts = detail.standing.parts.unwrap();
-    assert_eq!((parts.live, parts.total), (1, 2), "its own shipped work is a part, the follow-up another");
-    assert!(detail.standing.label().contains("50% · 1 of 2 parts live"), "{}", detail.standing.label());
+    assert_eq!(
+        (parts.live, parts.total),
+        (1, 1),
+        "its own shipped work is a part; the follow-up nobody started is later work"
+    );
+    assert!(detail.standing.label().contains("100% · 1 of 1 part live"), "{}", detail.standing.label());
     let progress = env
         .db
         .read(|r| ops::roadmap::progress_of(r, &human().resolve(r, &cfg, now, Source::Cli)?, &parent))
@@ -683,7 +811,10 @@ fn overview_progress_insights_and_today_count_alike() {
     let merges_of_c = o.moved.iter().filter(|e| e.work_id.as_deref() == Some(c.as_str())).filter(merge).count();
     assert_eq!(merges_of_c, 1, "a merge that moved the stage is one move: {:?}", o.moved);
     let shipped = &t.answers.iter().find(|x| x.question == ops::today::Question::Shipped).unwrap().text;
-    assert!(shipped.starts_with(&format!("1 item reached prod this week (\"Shipped\" ({a})); 2 PRs merged")), "{shipped}");
+    assert!(
+        shipped.starts_with(&format!("1 item reached prod this week (\"Shipped\" ({a})); 2 PRs merged")),
+        "{shipped}"
+    );
 }
 
 /// Persona audit 2026-11-07: Team credited every agent PR to the owner and Agents showed "Main agent" four times.
@@ -774,6 +905,93 @@ fn the_truth_check_keeps_the_board_true_by_itself() {
     let later = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
     assert!(later.stale.contains_key(&w), "merged with no fact for 5 days: {:?}", later.stale);
     assert!(later.line().unwrap().contains("active items have news in the last 3 days"), "{:?}", later.line());
+}
+
+/// A release row and its record, as `release record` (a session) or the sync's tag detection writes them.
+fn recorded(env: &mut Env, who: &loom::cli::app::Caller, source: Source, id: &str, tag: &str, works: &[&str]) {
+    let num: i64 = id.trim_start_matches("REL-").parse().unwrap();
+    let rel = Release {
+        id: id.into(),
+        tags: [("app".to_string(), tag.to_string())].into(),
+        recorded_at: env.now(),
+        verified_at: None,
+        work_ids: works.iter().map(|w| w.to_string()).collect(),
+        merged_into: None,
+        rollback: Default::default(),
+    };
+    env.as_(&human(), |tx, _| tx.insert_release(&rel, num));
+    env.emit(who, source, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject(id).data(json!({"tags": {"app": tag}, "work_ids": works}))
+    });
+}
+
+/// CER-506: 12 hours after a release with no prod checks, which no later checked release covers, the truth check
+/// tells the room once: the session that recorded it, or everyone for one the sync detected. It names the items that
+/// wait and the command; it opens no decision; the release is marked on the board.
+#[test]
+fn missing_prod_checks_are_told_to_the_room_once() {
+    let mut env = Env::new("stages-checks-missing");
+    let (a, b, c) = (env.work("Shipped by a session"), env.work("Shipped by a teammate"), env.work("Covered"));
+    for (n, w) in [(1, &a), (2, &b), (3, &c)] {
+        pr(&mut env, APP, n, &[w], PrState::Merged, "x");
+    }
+    env.start_session("s1");
+    env.start_session("s2");
+    recorded(&mut env, &session("s1"), Source::Cli, "REL-1", "rel-v0.3.1", &[&c]);
+    recorded(&mut env, &session("s1"), Source::Cli, "REL-2", "rel-v0.3.2", &[&a]);
+    recorded(&mut env, &sync(), Source::Sync, "REL-3", "ent-v0.3.3", &[&b]);
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-2").data(json!({"body_md": "ok"}))
+    });
+    env.advance(11 * 60);
+    let early = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(early.checks_missing.is_empty(), "not due before 12 hours");
+    env.advance(2 * 60);
+    let decisions = env.db.read(|r| r.decisions(&Default::default())).unwrap().len();
+    let t = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert_eq!(t.checks_missing, vec!["REL-3"], "REL-1 is covered by REL-2's checks");
+    let told = |env: &mut Env| -> Vec<(String, String)> {
+        let q = loom::store::EventQuery { kinds: vec![ty::MSG_SENT.into()], ..Default::default() };
+        env.db
+            .read(|r| r.events(&q))
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.data["text"].as_str().is_some_and(|t| t.contains("no prod checks")))
+            .map(|e| (e.data["to"].as_str().unwrap_or("").to_string(), e.data["text"].as_str().unwrap().to_string()))
+            .collect()
+    };
+    let msgs = told(&mut env);
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert_eq!(msgs[0].0, "all", "a detected release has no session that recorded it");
+    assert!(msgs[0].1.contains("REL-3") && msgs[0].1.contains(&b), "{}", msgs[0].1);
+    assert!(msgs[0].1.contains("loom release verify REL-3 --file checks.md"), "{}", msgs[0].1);
+    assert_eq!(env.db.read(|r| r.decisions(&Default::default())).unwrap().len(), decisions, "the board stays quiet");
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert_eq!(told(&mut env).len(), 1, "once per release");
+
+    let d = env.work("Shipped later by the session");
+    pr(&mut env, APP, 4, &[&d], PrState::Merged, "x");
+    recorded(&mut env, &session("s1"), Source::Cli, "REL-4", "hot-v0.1.1", &[&d]);
+    env.advance(13 * 60);
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    let msgs = told(&mut env);
+    assert_eq!(msgs.len(), 2);
+    assert!(msgs[1].1.starts_with("REL-4"), "the recording session hears of its own release: {msgs:?}");
+    assert_ne!(msgs[1].0, "all");
+
+    let (e, f) = (env.work("Detected one"), env.work("Detected two"));
+    pr(&mut env, APP, 5, &[&e], PrState::Merged, "x");
+    pr(&mut env, APP, 6, &[&f], PrState::Merged, "x");
+    recorded(&mut env, &sync(), Source::Sync, "REL-5", "core-v0.2.1", &[&e]);
+    recorded(&mut env, &sync(), Source::Sync, "REL-6", "edge-v0.4.1", &[&f]);
+    env.advance(13 * 60);
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    let msgs = told(&mut env);
+    assert_eq!(msgs.len(), 3, "one message per sweep: {msgs:?}");
+    assert!(
+        msgs[2].1.starts_with("2 releases") && msgs[2].1.contains("REL-5") && msgs[2].1.contains("REL-6"),
+        "{msgs:?}"
+    );
 }
 
 /// CER-503: the progress row replaced the hill chart. Each open epic reads as its percent and parts live, its
@@ -871,11 +1089,17 @@ fn review_stale_mark_survives_the_next_sweep() {
     pr(&mut env, APP, 1, &[&w], PrState::Merged, "x");
     env.as_(&session("s9"), |tx, ctx| ops::run::stop(tx, ctx, &r.id, RunOutcome::Completed, None));
     env.advance(5 * 24 * 60);
-    env.as_(&human(), |tx, ctx| { let now = ctx.now; tx.touch_session("s9", now) });
+    env.as_(&human(), |tx, ctx| {
+        let now = ctx.now;
+        tx.touch_session("s9", now)
+    });
     let first = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
     assert!(first.stale.contains_key(&w), "first sweep marks it stale: {:?}", first.stale);
     env.advance(10);
-    env.as_(&human(), |tx, ctx| { let now = ctx.now; tx.touch_session("s9", now) });
+    env.as_(&human(), |tx, ctx| {
+        let now = ctx.now;
+        tx.touch_session("s9", now)
+    });
     let second = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
     assert!(second.stale.contains_key(&w), "10 minutes later nothing happened, still stale: {:?}", second.stale);
 }
@@ -918,11 +1142,16 @@ fn an_items_page_says_who_committed_what_set_its_stage_and_how_it_shipped() {
         ctx.event(ty::GIT_COMMIT).work(Some(&w)).subject("abc1234").data(json!({"repo": APP, "sha": "abc1234"}))
     });
     env.emit(&human(), Source::Sync, |ctx| {
-        ctx.event(ty::PR_CI).work(Some(&w)).subject(url.as_str()).data(json!({"head_sha": "aaaa1111", "state": "failure",
+        ctx.event(ty::PR_CI)
+            .work(Some(&w))
+            .subject(url.as_str())
+            .data(json!({"head_sha": "aaaa1111", "state": "failure",
             "total": 3, "passed": 2, "failed": ["e2e"]}))
     });
     release(&mut env, &[&w]);
-    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-1").data(json!({"body_md": "ok"})));
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-1").data(json!({"body_md": "ok"}))
+    });
     let (cfg, now) = (env.cfg.clone(), env.now());
     let f = env
         .db
@@ -973,28 +1202,43 @@ fn an_epics_progress_is_one_number_everywhere() {
     assert_eq!(words, "25% · 1 of 4 parts live");
     let id = epic.clone();
     let surfaces: Vec<(&str, String)> = vec![
-        ("work show", read(&mut env, &|r, ctx| {
-            let mut d = ops::work::show(r, &id)?;
-            ops::proof::fill(r, ctx.cfg, ctx.now, &mut d)?;
-            Ok(d.standing.label())
-        })),
+        (
+            "work show",
+            read(&mut env, &|r, ctx| {
+                let mut d = ops::work::show(r, &id)?;
+                ops::proof::fill(r, ctx.cfg, ctx.now, &mut d)?;
+                Ok(d.standing.label())
+            }),
+        ),
         ("roadmap", read(&mut env, &|r, ctx| Ok(ops::roadmap::progress_of(r, ctx, &id)?.unwrap().parts.words()))),
-        ("progress rows", read(&mut env, &|r, ctx| {
-            Ok(ops::epic_rows::rows(r, ctx)?.into_iter().find(|e| e.work.id == id).unwrap().line())
-        })),
-        ("home", read(&mut env, &|r, ctx| {
-            let home = ops::home::home(r, ctx)?;
-            Ok(home.epics.iter().find(|e| e.work.id == id).unwrap().line())
-        })),
-        ("today", read(&mut env, &|r, ctx| {
-            let t = ops::today::today(r, ctx)?;
-            Ok(t.answers.into_iter().find(|a| a.question == ops::today::Question::Plans).unwrap().text)
-        })),
+        (
+            "progress rows",
+            read(&mut env, &|r, ctx| {
+                Ok(ops::epic_rows::rows(r, ctx)?.into_iter().find(|e| e.work.id == id).unwrap().line())
+            }),
+        ),
+        (
+            "home",
+            read(&mut env, &|r, ctx| {
+                let home = ops::home::home(r, ctx)?;
+                Ok(home.epics.iter().find(|e| e.work.id == id).unwrap().line())
+            }),
+        ),
+        (
+            "today",
+            read(&mut env, &|r, ctx| {
+                let t = ops::today::today(r, ctx)?;
+                Ok(t.answers.into_iter().find(|a| a.question == ops::today::Question::Plans).unwrap().text)
+            }),
+        ),
         ("report", read(&mut env, &|r, ctx| Ok(ops::report::plan_report(r, ctx, &id)?.markdown))),
-        ("jira card", read(&mut env, &|r, ctx| {
-            let card = loom::jira::card::cards(r, ctx)?.into_iter().find(|c| c.work_id == id).unwrap();
-            Ok(card.block.join("\n"))
-        })),
+        (
+            "jira card",
+            read(&mut env, &|r, ctx| {
+                let card = loom::jira::card::cards(r, ctx)?.into_iter().find(|c| c.work_id == id).unwrap();
+                Ok(card.block.join("\n"))
+            }),
+        ),
     ];
     let lower = |s: &str| s.to_lowercase();
     for (surface, text) in &surfaces {
@@ -1010,13 +1254,15 @@ fn an_epics_progress_is_one_number_everywhere() {
         parent_id: Some(epic.clone()),
         ..Default::default()
     });
-    let report = env
-        .db
-        .read(|r| ops::report::plan_report(r, &human().resolve(r, &cfg, now, Source::Cli)?, &epic))
-        .unwrap();
+    let report =
+        env.db.read(|r| ops::report::plan_report(r, &human().resolve(r, &cfg, now, Source::Cli)?, &epic)).unwrap();
     assert_ne!(report.status, "Red", "{}", report.markdown);
     assert!(report.markdown.contains("20% · 1 of 5 parts live"), "the new child is a part:\n{}", report.markdown);
-    assert!(report.markdown.contains("the date may move") && report.markdown.contains("## For engineers"), "{}", report.markdown);
+    assert!(
+        report.markdown.contains("the date may move") && report.markdown.contains("## For engineers"),
+        "{}",
+        report.markdown
+    );
 }
 
 /// CER-503 (CER-469 on 2026-11-24): a verified item whose CI went red on its head after the merge read "nothing:
@@ -1056,7 +1302,7 @@ fn red_ci_on_the_head_wins_over_verified_and_the_verification_names_its_run() {
 }
 
 /// CER-503: a Jira card a manager can read. Where the work is comes first in plain words ("Partly live: 1 of 2
-/// parts", never "Stage: in prod" or "Released in REL-1"), then the date or "No date yet: no plan" with the nudge,
+/// parts", never "Stage: in prod" or "Released in REL-1"), then the date or "No target date yet" for an item with parts,
 /// the risk in business words, who is on it; PR links and release ids sit under "For engineers". A partly live epic
 /// is in progress, a live one done.
 #[test]
@@ -1070,6 +1316,7 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
         parent_id: Some(epic.clone()),
         ..Default::default()
     });
+    pr(&mut env, APP, 2, &[&follow], PrState::Open, "staff sign-in");
     let (cfg, now) = (env.cfg.clone(), env.now());
     let card = |env: &mut Env| {
         env.db
@@ -1083,8 +1330,13 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
     let text: Vec<&str> = c.block.iter().map(String::as_str).collect();
     let engineers = text.iter().position(|l| *l == "For engineers:").expect("an engineers' section");
     let summary = &text[..engineers];
-    assert_eq!(&summary[1..4], &["Partly live", "Progress: 50% · 1 of 2 parts live", "No date yet: no plan"], "{text:#?}");
-    assert!(text[engineers..].iter().any(|l| l.starts_with("Plan it: `loom work decompose")), "{text:#?}");
+    assert_eq!(
+        &summary[1..4],
+        &["Partly live", "Progress: 50% · 1 of 2 parts live", "No target date yet"],
+        "{text:#?}"
+    );
+    let inside = &text[1..text.len() - 1];
+    assert!(!inside.iter().any(|l| l.contains("loom ") || l.contains('`')), "no commands in Jira: {text:#?}");
     assert!(summary.iter().any(|l| l.starts_with("On track")) && summary.iter().any(|l| l.starts_with("On it: Owner")));
     for jargon in ["Stage:", "REL-", "https://", "qa verified", "Hill", "loom "] {
         assert!(!summary.iter().any(|l| l.contains(jargon)), "{jargon} in the summary: {summary:#?}");
@@ -1095,24 +1347,77 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
     env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &follow, "the tenant admin has not consented yet"));
     let blocked = card(&mut env);
     assert!(
-        blocked.block.iter().any(|l| l == "At risk: \"Staff sign-in\" blocked by the tenant admin has not consented yet"),
+        blocked
+            .block
+            .iter()
+            .any(|l| l == "At risk: \"Staff sign-in\" blocked by the tenant admin has not consented yet"),
         "{:#?}",
         blocked.block
     );
     env.as_(&human(), |tx, ctx| ops::work::unblock(tx, ctx, &follow, None));
     // Its card exists in Jira by now; a card for work already live is never created, only kept up to date.
     env.as_(&human(), |tx, ctx| loom::jira::map::link(tx, ctx, &epic, "ENG-7"));
+    pr(&mut env, APP, 2, &[&follow], PrState::Merged, "staff sign-in");
     release(&mut env, &[&follow]);
     let live = card(&mut env);
     assert_eq!(live.status.as_deref(), Some("Done"), "every part live is done: {:#?}", live.block);
     assert!(live.block.iter().any(|l| l.starts_with("Live since ")), "{:#?}", live.block);
-    assert!(!live.block.iter().any(|l| l.starts_with("No date yet")), "a live card needs no date");
+    assert!(!live.block.iter().any(|l| l.starts_with("No target date")), "a live card needs no date");
+}
+
+/// CER-511 F (the shape of a single item in a PR, no parts, no plan): its card reads for a manager. No "0 of 1 part"
+/// progress, no date line, no commands; people as people; and a human section from the item's outcome, context and
+/// proof, without its commands, paths or evidence.
+#[test]
+fn a_single_item_in_a_pr_has_a_card_a_person_can_read() {
+    let mut env = Env::new("stages-jira-single");
+    let w = env.work_with(loom::domain::input::WorkCreate {
+        title: "Readable cards".into(),
+        body_md: "# Outcome: every card says what it delivers and when it is done\n\n**Repo:** acme/acme-app\n\n\
+                  Managers read the cards; today they open on internal notes. See `docs/cards.md`.\n\n\
+                  ## Proof\n- [ ] A new card starts with its outcome (`loom sync jira`)\n\n\
+                  ## Evidence / handoff\nreviewed on head abc123\n"
+            .into(),
+        accountable_id: Some("owner".into()),
+        ..Default::default()
+    });
+    env.as_(&human(), |tx, ctx| loom::jira::map::mark(tx, ctx, &w, None));
+    env.start_session("s1");
+    env.builder("s1", &w).unwrap();
+    pr(&mut env, APP, 7, &[&w], PrState::Open, "readable cards");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let c = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            Ok(loom::jira::card::cards(r, &ctx)?.into_iter().find(|c| c.work_id == w).unwrap())
+        })
+        .unwrap();
+    let text = c.block[1..c.block.len() - 1].join("\n");
+    for gone in ["Progress:", "0 of 1", "No date", "No target date", "Plan it", "loom ", "`"] {
+        assert!(!text.contains(gone), "{gone} in {text}");
+    }
+    assert!(c.block.iter().any(|l| l.starts_with("Being built") || l.starts_with("In review")), "{text}");
+    assert!(c.block.iter().any(|l| l.starts_with("On it: Owner, with agent session")), "{text}");
+    assert!(c.block.iter().any(|l| l.starts_with("Open PRs: https://")), "{text}");
+    assert_eq!(
+        c.about,
+        [
+            "## Outcome",
+            "every card says what it delivers and when it is done",
+            "## Why",
+            "Managers read the cards; today they open on internal notes. See a file.",
+            "## Done when",
+            "- A new card starts with its outcome",
+        ]
+    );
 }
 
 // ---- review CER-503 repros ----
 
-/// R1: an epic whose own work went live last week with its follow-ups still planned is "partly live" on the Jira
-/// card (In Progress), but the progress rows (Roadmap, Home, today) drop it as finished.
+/// R1, revised by CER-511 G: an epic whose own work went live last week with a follow-up nobody started reads the same
+/// everywhere: live, Done on the Jira card, and finished in the progress rows (the follow-up is later work, as in
+/// `stage::rollup`).
 #[test]
 fn review_partly_live_epic_from_last_week_is_missing_from_rows() {
     let mut env = Env::new("review-r1");
@@ -1125,6 +1430,7 @@ fn review_partly_live_epic_from_last_week_is_missing_from_rows() {
         ..Default::default()
     });
     env.advance(9 * 24 * 60);
+    env.as_(&human(), |tx, ctx| loom::jira::map::link(tx, ctx, &epic, "ENG-7"));
     let (cfg, now) = (env.cfg.clone(), env.now());
     let (stage, card_status, card_where, rows) = env
         .db
@@ -1132,12 +1438,81 @@ fn review_partly_live_epic_from_last_week_is_missing_from_rows() {
             let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
             let w = ops::need_work(r, &epic)?;
             let c = loom::jira::card::cards(r, &ctx)?.into_iter().find(|c| c.work_id == epic).unwrap();
-            Ok((w.stage, c.status.clone(), c.block[0].clone(), ops::epic_rows::rows(r, &ctx)?))
+            Ok((w.stage, c.status.clone(), c.block[1].clone(), ops::epic_rows::rows(r, &ctx)?))
         })
         .unwrap();
     eprintln!("epic stage={stage:?} card status={card_status:?} card first line={card_where:?}");
     eprintln!("rows={:?}", rows.iter().map(|r| r.line()).collect::<Vec<_>>());
-    assert!(rows.iter().any(|r| r.work.id == epic), "partly live epic missing from the progress rows");
+    assert_eq!((stage, card_status.as_deref()), (Stage::InProd, Some("Done")));
+    assert!(card_where.contains("Live"), "{card_where}");
+    assert!(!rows.iter().any(|r| r.work.id == epic), "a finished epic leaves the progress rows");
+}
+
+/// CER-511 G (the shape of a shipped epic with a follow-up nobody started): its parts leave the follow-up out, as the
+/// stage rollup does, so the card, the parts and the stage agree: live, Done. A parent still being built keeps its
+/// planned child as a part; a QA-verified epic with an unstarted follow-up maps to the QA-verified status.
+#[test]
+fn a_shipped_epic_does_not_count_a_follow_up_nobody_started() {
+    let mut env = Env::new("stages-follow-up");
+    env.cfg.jira.status.insert("qa_verified".into(), "Release Ready".into());
+    let child = |env: &mut Env, parent: &str, title: &str| {
+        env.work_with(loom::domain::input::WorkCreate {
+            title: title.into(),
+            parent_id: Some(parent.to_string()),
+            ..Default::default()
+        })
+    };
+    let shipped = env.work("Shipped epic");
+    pr(&mut env, APP, 1, &[&shipped], PrState::Merged, "core");
+    let (a, b) = (child(&mut env, &shipped, "Part A"), child(&mut env, &shipped, "Part B"));
+    pr(&mut env, APP, 2, &[&a], PrState::Merged, "a");
+    pr(&mut env, APP, 3, &[&b], PrState::Merged, "b");
+    release(&mut env, &[&shipped, &a, &b]);
+    let later = child(&mut env, &shipped, "Follow-up nobody started");
+
+    let building = env.work("Epic under way");
+    let (c, d) = (child(&mut env, &building, "Part C"), child(&mut env, &building, "Part D"));
+    pr(&mut env, APP, 4, &[&c], PrState::Merged, "c");
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-2").data(json!({"tags": {"app": "v2"}, "work_ids": [&c]}))
+    });
+
+    let verified = env.work("Verified epic");
+    pr(&mut env, APP, 5, &[&verified], PrState::Merged, "core");
+    evidence(&mut env, &verified, EvidenceKind::QaDeploy, &sha(5), true);
+    evidence(&mut env, &verified, EvidenceKind::QaVerified, &sha(5), true);
+    child(&mut env, &verified, "Verified epic follow-up");
+
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let look = |env: &mut Env, id: &str| {
+        env.db
+            .read(|r| {
+                let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+                let w = ops::need_work(r, id)?;
+                let parts = ops::standing::parts(r, &cfg, now, &w)?;
+                let card = loom::jira::card::cards(r, &ctx)?.into_iter().find(|c| c.work_id == id);
+                Ok((w.stage, parts, card.and_then(|c| c.status)))
+            })
+            .unwrap()
+    };
+    for id in [&shipped, &building, &verified] {
+        env.as_(&human(), |tx, ctx| {
+            loom::jira::map::link(tx, ctx, id, &format!("ENG-{}", id.trim_start_matches("CER-")))
+        });
+    }
+    let (stage, parts, status) = look(&mut env, &shipped);
+    assert_eq!(stage, Stage::InProd);
+    let parts = parts.unwrap();
+    assert_eq!((parts.live, parts.total), (3, 3), "its own work and two parts, not {later}: {parts:?}");
+    assert_eq!(status.as_deref(), Some("Done"));
+
+    let (stage, parts, status) = look(&mut env, &building);
+    assert_eq!(stage, Stage::Building, "{d} is not started yet");
+    assert_eq!(parts.map(|p| (p.live, p.total)), Some((1, 2)), "a planned part still counts while it is built");
+    assert_eq!(status.as_deref(), Some("In Progress"));
+
+    let (stage, _, status) = look(&mut env, &verified);
+    assert_eq!((stage, status.as_deref()), (Stage::QaVerified, Some("Release Ready")));
 }
 
 /// R2: a plan whose likely date misses its deadline reads Red in the report, while the progress row printed in the
@@ -1167,8 +1542,17 @@ fn review_report_red_but_row_on_track() {
             Ok((ops::report::plan_report(r, &ctx, &epic)?, ops::epic_rows::row(r, &ctx, &epic)?.unwrap()))
         })
         .unwrap();
-    eprintln!("report status={} why={}\nrow={}", report.status, report.markdown.lines().nth(1).unwrap_or(""), row.line());
-    assert!(!(report.status == "Red" && row.status_words() == "on track"), "Red report, on-track row:\n{}", report.markdown);
+    eprintln!(
+        "report status={} why={}\nrow={}",
+        report.status,
+        report.markdown.lines().nth(1).unwrap_or(""),
+        row.line()
+    );
+    assert!(
+        !(report.status == "Red" && row.status_words() == "on track"),
+        "Red report, on-track row:\n{}",
+        report.markdown
+    );
 }
 
 /// R3: a QA verification whose revision (unchecked for qa_verified) has a multi-byte character near byte 7 panics
@@ -1284,7 +1668,10 @@ fn a_missed_deadline_reads_the_same_on_the_report_home_today_and_jira() {
         .unwrap();
     assert_eq!(report.status, "Red", "{}", report.markdown);
     let progress = report.markdown.lines().find(|l| l.starts_with("Progress:")).unwrap();
-    assert!(progress.contains("at risk: likely ready") && progress.contains("after the deadline 2026-11-04"), "{progress}");
+    assert!(
+        progress.contains("at risk: likely ready") && progress.contains("after the deadline 2026-11-04"),
+        "{progress}"
+    );
     assert!(home.late && home.status == ops::epic_rows::Status::AtRisk, "{home:?}");
     assert!(today.contains("at risk: likely ready"), "{today}");
     assert!(card.contains("At risk: likely ready") && !card.contains("On track"), "{card}");

@@ -179,6 +179,8 @@ pub mod ty {
     pub const RELEASE_VERIFIED: &str = "release.verified";
     pub const RELEASE_AMENDED: &str = "release.amended";
     pub const RELEASE_MERGED: &str = "release.merged";
+    /// CER-506: a release 12h without prod checks, none covering it; the room was told once (data: hours, work_ids).
+    pub const RELEASE_UNCHECKED: &str = "release.unchecked";
     /// CER-242: the owner acknowledged a merged PR that names no item (subject its URL, data `reason`).
     pub const TRAIN_ACKED: &str = "train.acked";
     pub const INSTALL_RECORDED: &str = "install.recorded";

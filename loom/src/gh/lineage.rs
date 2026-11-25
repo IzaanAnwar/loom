@@ -47,7 +47,18 @@ pub struct Ask {
     /// (workflow, job) pairs a `[deploy.repos]` entry `workflow/job` names (CER-170): each such job's own result
     /// is read as a run named `workflow/job`.
     pub jobs: Vec<(String, String)>,
+    /// CER-506: tag families whose newest tags and their runs are read, to see a prod deploy pass.
+    pub tags: Vec<TagAsk>,
 }
+
+/// The newest `TAGS_PER_FAMILY` tags of `repo` (owner/name) whose name holds `family` (`rel-v`, `obs.v`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TagAsk {
+    pub repo: String,
+    pub family: String,
+}
+
+pub const TAGS_PER_FAMILY: u32 = 5;
 
 /// The commits on `branch` of `repo` (owner/name) since `since`, at most `BRANCH_COMMITS`.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +74,7 @@ impl Ask {
             && self.linked.is_empty()
             && self.commits.is_empty()
             && self.branches.is_empty()
+            && self.tags.is_empty()
             && !self.all_issues
     }
 }
@@ -153,6 +165,18 @@ pub fn query(cfg: &GhConfig, ask: &Ask) -> Result<Option<String>> {
             b.branch
         ));
     }
+    for (i, t) in ask.tags.iter().enumerate() {
+        let Some((owner, name)) = t.repo.split_once('/').filter(|(o, n)| is_slug(o) && is_slug(n)) else { continue };
+        if !is_branch(&t.family) {
+            continue;
+        }
+        parts.push(format!(
+            "t{i}: repository(owner: \"{owner}\", name: \"{name}\") {{ refs(refPrefix: \"refs/tags/\", query: \"{}\", \
+             first: {TAGS_PER_FAMILY}, orderBy: {{field: TAG_COMMIT_DATE, direction: DESC}}) {{ nodes {{ name target {{ \
+             ... on Commit {{ oid {suites} }} ... on Tag {{ target {{ ... on Commit {{ oid {suites} }} }} }} }} }} }} }}",
+            t.family
+        ));
+    }
     if parts.is_empty() {
         return Ok(None);
     }
@@ -237,6 +261,16 @@ pub struct Rows {
     pub heads: Vec<((String, String), Vec<Deploy>)>,
     /// Commits on the branches asked for that no PR brought: pushed straight to the branch.
     pub direct: Vec<DirectCommit>,
+    /// The tags of the families asked for, with the runs on each tag's commit.
+    pub tags: Vec<TagRow>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct TagRow {
+    pub repo: String,
+    pub name: String,
+    pub sha: String,
+    pub runs: Vec<Deploy>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -359,6 +393,23 @@ pub fn parse(resp: &Response, ask: &Ask, now: Ts) -> Rows {
             }
         }
     }
+    for (key, v) in data {
+        let Some(t) = key.strip_prefix('t').and_then(|i| i.parse::<usize>().ok()).and_then(|i| ask.tags.get(i)) else {
+            continue;
+        };
+        for node in v.pointer("/refs/nodes").and_then(Value::as_array).into_iter().flatten() {
+            let (Some(name), Some(target)) = (node.get("name").and_then(Value::as_str), node.get("target")) else {
+                continue;
+            };
+            // An annotated tag points at a tag object, which points at the commit.
+            let commit = if target.get("oid").is_some() { target } else { &target["target"] };
+            let Some(sha) = commit.get("oid").and_then(Value::as_str) else { continue };
+            if !rows.tags.iter().any(|r| r.repo == t.repo && r.name == name) {
+                let runs = suite_runs(commit, &t.repo, sha, now, &ask.jobs);
+                rows.tags.push(TagRow { repo: t.repo.clone(), name: name.to_string(), sha: sha.to_string(), runs });
+            }
+        }
+    }
     rows
 }
 
@@ -460,8 +511,14 @@ mod tests {
                 },
             ],
             jobs: vec![],
+            tags: vec![
+                TagAsk { repo: "acme/acme-app".into(), family: "rel-v".into() },
+                TagAsk { repo: "acme/acme-app".into(), family: "v\" evil".into() },
+            ],
         };
         let q = query(&cfg(), &ask).unwrap().unwrap();
+        assert!(q.contains("t0: repository(owner: \"acme\", name: \"acme-app\") { refs(refPrefix: \"refs/tags/\", query: \"rel-v\", first: 5, orderBy: {field: TAG_COMMIT_DATE, direction: DESC})"));
+        assert!(!q.contains("t1:"));
         assert!(!q.contains("checkRuns"), "jobs are read only when a config entry names one");
         assert!(q.contains(
             "p0a: search(query: \"is:issue updated:>=2026-11-04T10:00:00Z author:owner-login repo:acme/acme-app\""
@@ -537,6 +594,25 @@ mod tests {
         assert_eq!(d.jobs(), jobs);
         assert!(d.deploys_qa_for(Some("landing"), "CI/qa", Some("main"), Some("main")));
         assert!(!d.deploys_qa_for(Some("landing"), "CI", Some("main"), Some("main")), "the whole run is not it");
+    }
+
+    /// CER-506: a lightweight tag points at its commit, an annotated one through a tag object; both answer runs.
+    #[test]
+    fn tags_of_a_family_are_read_with_their_runs() {
+        let now: Ts = "2026-11-25T10:00:00Z".parse().unwrap();
+        let ask = Ask { tags: vec![TagAsk { repo: "o/r".into(), family: "rel-v".into() }], ..Default::default() };
+        let suites = serde_json::json!({"nodes": [{"id": "s1", "status": "COMPLETED", "conclusion": "SUCCESS",
+            "branch": {"name": "rel-v0.3.46"},
+            "workflowRun": {"url": "https://x/1", "event": "push", "workflow": {"name": "Deploy"}}}]});
+        let resp: Response = serde_json::from_value(serde_json::json!({"data": {"t0": {"refs": {"nodes": [
+            {"name": "rel-v0.3.46", "target": {"oid": "aaa1111", "checkSuites": suites}},
+            {"name": "rel-v0.3.45", "target": {"target": {"oid": "bbb2222", "checkSuites": {"nodes": []}}}},
+        ]}}}}))
+        .unwrap();
+        let rows = parse(&resp, &ask, now);
+        let names: Vec<(&str, &str)> = rows.tags.iter().map(|t| (t.name.as_str(), t.sha.as_str())).collect();
+        assert_eq!(names, vec![("rel-v0.3.46", "aaa1111"), ("rel-v0.3.45", "bbb2222")]);
+        assert!(rows.tags[0].runs[0].passed() && rows.tags[0].runs[0].branch.as_deref() == Some("rel-v0.3.46"));
     }
 
     #[test]

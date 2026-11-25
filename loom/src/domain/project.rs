@@ -1,7 +1,7 @@
 //! Applies one event to the projection columns. `emit` calls it live; `rebuild` replays every event.
 //! It reads only rows and events that precede the event, so a replay lands on the same columns.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -135,15 +135,18 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
         }
         ty::WORK_CHECKED => restage(tx, cfg, &mut a, work_id(ev)?, ev, Step::Check, None)?,
         ty::RELEASE_VERIFIED => {
+            // Every release this verification checks: itself, those merged into it, and earlier ones it covers.
+            let before = checked_releases(&*tx, ev.seq - 1)?;
+            let now = checked_releases(&*tx, ev.seq)?;
             let recorded = tx.events(&EventQuery {
                 kinds: vec![ty::RELEASE_RECORDED.to_string(), ty::RELEASE_AMENDED.to_string()],
-                subject: ev.subject.clone(),
+                before_seq: Some(ev.seq),
                 ..Default::default()
             })?;
             let mut ids: BTreeSet<String> = BTreeSet::new();
-            let merged_in = tx.events(&EventQuery { kinds: vec![ty::RELEASE_MERGED.to_string()], ..Default::default() })?;
-            let merged_in = merged_in.iter().filter(|m| data_str(m, "into") == ev.subject.as_deref());
-            for r in recorded.iter().chain(merged_in) {
+            for r in
+                recorded.iter().filter(|r| r.subject.as_ref().is_some_and(|s| now.contains(s) && !before.contains(s)))
+            {
                 ids.extend(
                     r.data
                         .get("work_ids")
@@ -586,7 +589,10 @@ fn cause(ev: &Event) -> StageCause {
 struct Gathered {
     work: Work,
     events: Vec<Event>,
+    /// The release records and amendments that name the item.
     releases: Vec<Event>,
+    /// Every release record and amendment: the PRs each release's git range carries.
+    release_events: Vec<Event>,
     /// Releases that passed their prod checks, by id.
     verified: BTreeSet<String>,
     prs: Vec<Pr>,
@@ -594,39 +600,15 @@ struct Gathered {
     children: Vec<Work>,
 }
 
-fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result<Gathered> {
-    let work = tx.work(id)?.ok_or_else(|| Error::internal(format!("event for missing work {id}")))?;
-    let events = tx.events(&EventQuery {
-        kinds: FACT_KINDS.iter().map(|k| k.to_string()).collect(),
-        work_id: Some(id.to_string()),
-        before_seq: Some(upto + 1),
-        ..Default::default()
-    })?;
-    let releases = tx
-        .events(&EventQuery {
-            kinds: vec![ty::RELEASE_RECORDED.to_string(), ty::RELEASE_AMENDED.to_string()],
-            before_seq: Some(upto + 1),
-            ..Default::default()
-        })?
-        .into_iter()
-        .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
-        .collect();
-    let mut verified: BTreeSet<String> = tx
-        .events(&EventQuery {
-            kinds: vec![ty::RELEASE_VERIFIED.to_string()],
-            before_seq: Some(upto + 1),
-            ..Default::default()
-        })?
-        .into_iter()
-        .filter_map(|e| e.subject)
-        .collect();
-    // A release merged into another is verified when the one it went into is (D-642, review S5).
-    let merges: Vec<(String, String)> = tx
-        .events(&EventQuery {
-            kinds: vec![ty::RELEASE_MERGED.to_string()],
-            before_seq: Some(upto + 1),
-            ..Default::default()
-        })?
+/// D-642: the releases, as of `upto`, whose prod checks passed: those `release verify` recorded, those merged into one
+/// (review S5), and those every service of which a later checked release of the same tag family covers.
+pub fn checked_releases(r: &dyn Reader, upto: i64) -> Result<BTreeSet<String>> {
+    let before =
+        |kind: &str| EventQuery { kinds: vec![kind.to_string()], before_seq: Some(upto + 1), ..Default::default() };
+    let mut verified: BTreeSet<String> =
+        r.events(&before(ty::RELEASE_VERIFIED))?.into_iter().filter_map(|e| e.subject).collect();
+    let merges: Vec<(String, String)> = r
+        .events(&before(ty::RELEASE_MERGED))?
         .into_iter()
         .filter_map(|e| Some((e.subject.clone()?, data_str(&e, "into")?.to_string())))
         .collect();
@@ -641,6 +623,33 @@ fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Re
         }
         verified.extend(more);
     }
+    let tags: Vec<(String, BTreeMap<String, String>)> = r
+        .events(&before(ty::RELEASE_RECORDED))?
+        .into_iter()
+        .filter_map(|e| Some((e.subject?, serde_json::from_value(e.data.get("tags")?.clone()).ok()?)))
+        .collect();
+    Ok(crate::gh::release::prod_checked(&tags, &verified))
+}
+
+fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result<Gathered> {
+    let work = tx.work(id)?.ok_or_else(|| Error::internal(format!("event for missing work {id}")))?;
+    let events = tx.events(&EventQuery {
+        kinds: FACT_KINDS.iter().map(|k| k.to_string()).collect(),
+        work_id: Some(id.to_string()),
+        before_seq: Some(upto + 1),
+        ..Default::default()
+    })?;
+    let release_events = tx.events(&EventQuery {
+        kinds: vec![ty::RELEASE_RECORDED.to_string(), ty::RELEASE_AMENDED.to_string()],
+        before_seq: Some(upto + 1),
+        ..Default::default()
+    })?;
+    let releases = release_events
+        .iter()
+        .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
+        .cloned()
+        .collect();
+    let verified = checked_releases(tx, upto)?;
     let mut prs = Vec::new();
     for url in events.iter().filter(|e| e.kind.starts_with("pr.")).filter_map(|e| e.subject.as_deref()) {
         if !prs.iter().any(|p: &Pr| p.url == url)
@@ -655,7 +664,7 @@ fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Re
         // A replay sees every row: children created after this event don't count yet.
         .filter(|c| c.id != id && c.created_at <= upto_ts)
         .collect();
-    Ok(Gathered { evidence: tx.evidence(id)?, work, events, releases, verified, prs, children })
+    Ok(Gathered { evidence: tx.evidence(id)?, work, events, releases, release_events, verified, prs, children })
 }
 
 const OPEN_STATES: [&str; 4] = ["backlog", "todo", "in_progress", "in_review"];
@@ -723,6 +732,7 @@ impl Gathered {
                                         let name = p.repo.rsplit('/').next().unwrap_or(&p.repo);
                                         cfg.deploy.merge_ships(cfg.gh.resolve(name).map(|(k, _)| k).as_deref())
                                     }),
+                                released: false,
                                 revert: row.and_then(|p| p.title.as_deref()).is_some_and(|t| revert_of(t).is_some()),
                                 reverted: false,
                             });
@@ -775,6 +785,7 @@ impl Gathered {
                     || num.as_ref().is_some_and(|(repo, n)| *repo == row.repo && *n == row.number)
             });
         }
+        self.mark_released(&mut f, upto, &counts);
         for c in &self.children {
             let stage = match child {
                 Some((id, before)) if id == c.id => before,
@@ -784,6 +795,37 @@ impl Gathered {
             f.child_unverified |= stage == Stage::InProd && c.state != WorkState::Done;
         }
         f
+    }
+}
+
+impl Gathered {
+    /// A merged PR is released when a release naming the item carries it: listed in that release's git range, or,
+    /// for a release recorded before ranges listed PRs, merged (on GitHub, or as loom saw it) before the release. Only
+    /// a release whose own record lists PRs is decided by its list; a later amendment's list adds to the fallback.
+    fn mark_released(&self, f: &mut Facts, upto: i64, counts: &dyn Fn(&Event) -> bool) {
+        let naming: Vec<&Event> = self.releases.iter().filter(|e| e.seq <= upto && counts(e)).collect();
+        if naming.is_empty() {
+            return;
+        }
+        let mut listed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut decided: BTreeSet<&str> = BTreeSet::new();
+        for e in self.release_events.iter().filter(|e| e.seq <= upto) {
+            if let (Some(id), Some(prs)) = (e.subject.as_deref(), e.data.get("prs").and_then(Value::as_array)) {
+                listed.entry(id).or_default().extend(prs.iter().filter_map(Value::as_str));
+                if e.kind == ty::RELEASE_RECORDED {
+                    decided.insert(id);
+                }
+            }
+        }
+        for p in f.prs.iter_mut().filter(|p| p.state == PrState::Merged) {
+            let merged_at = self.prs.iter().find(|r| r.url == p.url).and_then(|r| r.merged_at);
+            p.released = naming.iter().any(|e| {
+                let id = e.subject.as_deref().unwrap_or_default();
+                let in_list = listed.get(id).is_some_and(|urls| urls.contains(p.url.as_str()));
+                let before = p.merged_seq.is_some_and(|m| m < e.seq) || merged_at.is_some_and(|m| m < e.ts);
+                in_list || (!decided.contains(id) && before)
+            });
+        }
     }
 }
 

@@ -881,6 +881,12 @@ pub struct ReleaseRow {
     #[serde(flatten)]
     pub release: Release,
     pub work: Vec<WorkRef>,
+    /// CER-506: the sync recorded it from its tag's passing prod deploy; nobody ran `release record`.
+    pub detected: bool,
+    /// D-642: it passed its prod checks, or a later checked release of its services covers it.
+    pub checked: bool,
+    /// Not checked `CHECKS_DUE` after it was recorded.
+    pub checks_missing: bool,
 }
 
 /// `GET /api/releases`: each service's prod tag and what merged into each branch since (`gh::release::status`),
@@ -902,6 +908,17 @@ pub async fn releases(State(s): State<Shared>) -> ApiResult<Json<ReleasesView>> 
             let mut releases = r.releases()?;
             releases.sort_by_key(|r| std::cmp::Reverse(r.recorded_at));
             let services = crate::gh::release::status(r, &ctx.cfg.gh)?;
+            let detected: std::collections::BTreeSet<String> = r
+                .events(&EventQuery {
+                    kinds: vec![crate::domain::event::ty::RELEASE_RECORDED.into()],
+                    ..Default::default()
+                })?
+                .into_iter()
+                .filter(|e| e.source == Source::Sync)
+                .filter_map(|e| e.subject)
+                .collect();
+            let checked = crate::domain::project::checked_releases(r, i64::MAX - 1)?;
+            let due = ops::truth::CHECKS_DUE.as_secs() as i64;
             let rows = releases
                 .into_iter()
                 .map(|release| {
@@ -910,7 +927,14 @@ pub async fn releases(State(s): State<Shared>) -> ApiResult<Json<ReleasesView>> 
                         .iter()
                         .filter_map(|id| work_ref(r, Some(id)).transpose())
                         .collect::<crate::error::Result<Vec<_>>>()?;
-                    Ok(ReleaseRow { release, work })
+                    let is_checked = checked.contains(&release.id);
+                    Ok(ReleaseRow {
+                        detected: detected.contains(&release.id),
+                        checked: is_checked,
+                        checks_missing: !is_checked && ctx.now.secs_since(release.recorded_at) >= due,
+                        release,
+                        work,
+                    })
                 })
                 .collect::<crate::error::Result<Vec<_>>>()?;
             Ok(ReleasesView {

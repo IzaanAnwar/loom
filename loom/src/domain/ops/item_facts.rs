@@ -205,11 +205,7 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
         .filter(|x| x.kind.as_str() == "qa_deploy")
         .map(|x| DeployRow { revision: x.revision, reference: x.reference, ok: x.ok, at: x.created_at })
         .collect();
-    let verified: BTreeSet<String> = r
-        .events(&EventQuery { kinds: vec![ty::RELEASE_VERIFIED.into()], ..Default::default() })?
-        .into_iter()
-        .filter_map(|e| e.subject)
-        .collect();
+    let verified = crate::domain::project::checked_releases(r, i64::MAX - 1)?;
     let releases: Vec<ReleaseRow> = r
         .events(&EventQuery { kinds: vec![ty::RELEASE_RECORDED.into(), ty::RELEASE_AMENDED.into()], ..Default::default() })?
         .into_iter()

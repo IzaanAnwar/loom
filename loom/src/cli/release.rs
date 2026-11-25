@@ -130,6 +130,9 @@ pub fn run(app: &mut App, cmd: ReleaseCmd) -> Result<Out> {
             if !rec.release.rollback.is_empty() {
                 text.push_str(&format!("\n`loom release rollback {}` prints the steps.", rec.release.id));
             }
+            if let Some(more) = holders_text(&rec) {
+                text.push_str(&format!("\n{more}"));
+            }
             Out::new(&rec, text)
         }
         ReleaseCmd::List { limit } => {
@@ -227,6 +230,20 @@ fn status_line(s: &release::ServiceStatus) -> String {
     format!("{:<12} {prod}  {merged}", s.key)
 }
 
+/// CER-506: tags given together that sit in more than one release (the sync recorded each service on its own): every
+/// holding release, and the verify command for each.
+fn holders_text(rec: &release::ReleaseRecorded) -> Option<String> {
+    if rec.amended.is_empty() {
+        return None;
+    }
+    let mine: Vec<String> = rec.release.tags.iter().map(|(k, t)| format!("{k}={t}")).collect();
+    let mut held = vec![(rec.release.id.as_str(), mine.join(", "))];
+    held.extend(rec.amended.iter().map(|a| (a.release.as_str(), a.tags.join(", "))));
+    let mut out = vec![format!("These tags sit in {} releases; run the prod checks and verify each:", held.len())];
+    out.extend(held.iter().map(|(id, tags)| format!("  {id} ({tags}): `loom release verify {id} -f release.md`")));
+    Some(out.join("\n"))
+}
+
 fn rollback_text(found: &release::RollbackFound) -> String {
     let mut out = Vec::new();
     for (key, r) in &found.services {
@@ -239,4 +256,31 @@ fn rollback_text(found: &release::RollbackFound) -> String {
     }
     out.push("loom only shows these: a person runs them, with the owner's go for prod.".to_string());
     out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::model::Release;
+
+    #[test]
+    fn tags_split_over_releases_name_each_release_and_its_verify() {
+        let release = Release {
+            id: "REL-8".into(),
+            tags: [("cm".to_string(), "v2".to_string())].into(),
+            recorded_at: "2026-11-25T10:00:00Z".parse().unwrap(),
+            verified_at: None,
+            work_ids: vec![],
+            merged_into: None,
+            rollback: Default::default(),
+        };
+        let amended = vec![release::Amended { release: "REL-7".into(), tags: vec!["app=v1".into()], added: vec![] }];
+        let rec = release::ReleaseRecorded { release, existing: true, shipped: vec![], added: vec![], amended };
+        let text = holders_text(&rec).unwrap();
+        assert!(text.starts_with("These tags sit in 2 releases"), "{text}");
+        assert!(text.contains("REL-8 (cm=v2): `loom release verify REL-8 -f release.md`"), "{text}");
+        assert!(text.contains("REL-7 (app=v1): `loom release verify REL-7 -f release.md`"), "{text}");
+        let one = release::ReleaseRecorded { amended: vec![], ..rec };
+        assert_eq!(holders_text(&one), None);
+    }
 }

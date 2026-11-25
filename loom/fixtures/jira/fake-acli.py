@@ -77,6 +77,12 @@ if cmd == "create":
     out({"key": key, "id": "1"})
 if cmd == "edit":
     body = json.loads(stdin)
+    # acli's edit JSON (`acli jira workitem edit --generate-json`, 1.3.x) has no raw-field map: no due date, priority
+    # or custom field can be changed on an existing issue, so anything else is refused as acli would ignore it.
+    unknown = set(body) - {"issues", "summary", "description", "assignee", "labelsToAdd", "labelsToRemove", "type"}
+    if unknown:
+        print("fake acli: edit JSON has no field " + ", ".join(sorted(unknown)), file=sys.stderr)
+        sys.exit(1)
     for key in body["issues"]:
         i = issues[key]
         for k in ("summary", "description", "assignee"):

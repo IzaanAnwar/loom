@@ -391,7 +391,7 @@ fn release(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<()> {
     let r = match ev.kind.as_str() {
         ty::RELEASE_RECORDED => {
             let mut r = new_row(cfg, ev, format!("release:{subject}"), "release", "recorded");
-            r.data = json!({"release": subject, "tags": ev.data.get("tags")});
+            r.data = json!({"release": subject, "tags": ev.data.get("tags"), "detected": ev.source == Source::Sync});
             add_works(&mut r, ids(&ev.data));
             r
         }

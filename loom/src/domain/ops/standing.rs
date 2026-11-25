@@ -11,9 +11,9 @@ use crate::error::Result;
 use crate::store::{PrQuery, Reader, RunQuery, WorkQuery};
 
 /// An epic's progress (CER-503), the one measure the board, `today`, the report, `work show`, the progress rows and
-/// the Jira card print: its parts (every child not cancelled, and its own work once it has a PR of its own), how many are
-/// live in prod, how many are tested and wait to go live, and how many are being built. Live, not "done": a part
-/// only QA verified isn't in customers' hands yet.
+/// the Jira card print: its parts (every child not cancelled nor, for a shipped item, unstarted, and its own work once
+/// it has a PR of its own), how many are live in prod, how many are tested and wait to go live, and how many are being
+/// built. Live, not "done": a part only QA verified isn't in customers' hands yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "PartsOut", from = "PartsOut")]
 pub struct Parts {
@@ -204,23 +204,27 @@ pub fn paused(r: &dyn Reader, w: &Work) -> Result<bool> {
 }
 
 /// An item's parts: its children not cancelled, and its own work as one more part once it has a PR of its own (an
-/// epic that shipped its core and planned follow-ups is partly live, never "0%"). None for an item with no children.
+/// epic that shipped its core and planned follow-ups is partly live, never "0%"). A shipped item's children nobody
+/// started are later work, not parts of it, as in `stage::rollup`. None for an item with no parts.
 pub fn parts(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Option<Parts>> {
-    let kids: Vec<Stage> = r
-        .works(&WorkQuery { parent_id: Some(w.id.clone()), ..Default::default() })?
-        .into_iter()
-        .map(|c| c.stage)
-        .filter(|s| *s != Stage::Cancelled)
-        .collect();
-    if kids.is_empty() {
+    let children = r.works(&WorkQuery { parent_id: Some(w.id.clone()), ..Default::default() })?;
+    if children.iter().all(|c| c.stage == Stage::Cancelled) {
         return Ok(None);
     }
+    let kids: Vec<Stage> = children
+        .into_iter()
+        .map(|c| c.stage)
+        .filter(|s| *s != Stage::Cancelled && !(w.stage.is_shipped() && *s == Stage::Planned))
+        .collect();
     let own = r.prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?;
     let own = if own.iter().any(|p| p.state != PrState::Closed) {
         Some(crate::domain::project::own_stage(r, cfg, &w.id, now)?)
     } else {
         None
     };
+    if kids.is_empty() && own.is_none() {
+        return Ok(None);
+    }
     Ok(Some(Parts::count(kids.into_iter().chain(own))))
 }
 

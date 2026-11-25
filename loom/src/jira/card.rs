@@ -1,7 +1,7 @@
 //! What each selected item's Jira card should say, derived from events and the projections over them. Only the
-//! outcome title, the mapped status, the accountable person, labels and a few counted facts and links leave loom:
-//! never an item's body, evidence, handoffs, decisions' text, room messages or mistakes. Every string passes the
-//! export mask.
+//! outcome title, the mapped status, the accountable person, labels, a few counted facts and links, and a new card's
+//! human section (its outcome, why and proof, `about`) leave loom: never the rest of an item's body, evidence,
+//! handoffs, decisions' text, room messages or mistakes. Every string passes the export mask.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,6 +36,8 @@ pub struct Card {
     pub loom_labels: Vec<String>,
     /// The loom block's lines, markers included.
     pub block: Vec<String>,
+    /// The human section a card gets once, above the block, while its description has no text of its own.
+    pub about: Vec<String>,
     /// The epic a new card sits under (`work jira mark --parent`).
     pub parent: Option<String>,
     pub link: Option<Link>,
@@ -166,13 +168,16 @@ fn card(
     let started = parts.is_some_and(|p| p.live + p.tested + p.started > 0)
         || !matches!(w.stage, Stage::Planned | Stage::Cancelled);
     let mut lines = vec![where_it_is(w, parts.as_ref())];
-    if let Some(p) = &parts {
+    // Parts are counted only where there are some: a single item's "0 of 1 part" says nothing.
+    let parts_shown = parts.filter(|_| !kids.is_empty());
+    if let Some(p) = &parts_shown {
         lines.push(format!("Progress: {}", p.words()));
     }
-    let no_plan = progress.eta.is_none() && !live && w.stage != Stage::Cancelled;
     match (&progress.eta, live) {
         (Some(eta), false) => lines.push(eta.clone()),
-        _ if no_plan => lines.push("No date yet: no plan".into()),
+        (None, false) if parts_shown.is_some() && w.stage != Stage::Cancelled => {
+            lines.push("No target date yet".into())
+        }
         _ => {}
     }
     if !progress.risks.is_empty() {
@@ -189,9 +194,6 @@ fn card(
     lines.push(String::new());
     lines.push("For engineers:".into());
     lines.push(format!("Stage: {} · board {}", w.stage.words(), jira.board(cfg)));
-    if no_plan && parts.is_some() {
-        lines.push(format!("Plan it: `loom work decompose {} --propose`", w.id));
-    }
     if !repos.is_empty() {
         lines.push(format!("Repos: {}", repos.iter().cloned().collect::<Vec<_>>().join(", ")));
     }
@@ -211,6 +213,9 @@ fn card(
     let lines: Vec<String> = lines.iter().map(|l| for_export(l)).collect();
 
     let summary = crate::domain::ops::epic_rows::short_title(&for_export(&w.title), SUMMARY_MAX);
+    // Lists carry no bodies; only a card's own item is read whole.
+    let body = r.work(&w.id)?.map(|x| x.body_md).unwrap_or_default();
+    let about = super::about::about(&w.title, &body);
     Ok(Card {
         work_id: w.id.clone(),
         stage: w.stage,
@@ -220,23 +225,32 @@ fn card(
         labels,
         loom_labels: Vec::new(),
         block: adf::lines_with_markers(&w.id, &lines),
+        about,
         parent,
         link,
     })
 }
 
-/// "On it: Ana with sessions a0, b2 and teammates Bo": the accountable person, the live sessions running or
-/// claiming the item or its children, and teammates with a PR on it lately.
+/// "On it: Ana and Bo, with agent sessions a0 and b2": the accountable person and teammates with a PR on it lately,
+/// then the live agent sessions running or claiming the item or its children.
 fn on_it(accountable: Option<&str>, sessions: &BTreeSet<String>, teammates: &BTreeSet<String>) -> String {
-    let mut s = format!("On it: {}", accountable.unwrap_or("no one accountable yet"));
-    let list = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>().join(", ");
+    let people: Vec<String> = accountable.map(str::to_string).into_iter().chain(teammates.iter().cloned()).collect();
+    let mut s =
+        format!("On it: {}", if people.is_empty() { "no one accountable yet".into() } else { and_list(&people) });
     if !sessions.is_empty() {
-        s.push_str(&format!(" with sessions {}", list(sessions)));
-    }
-    if !teammates.is_empty() {
-        s.push_str(&format!("{} teammates {}", if sessions.is_empty() { " with" } else { " and" }, list(teammates)));
+        let list: Vec<String> = sessions.iter().cloned().collect();
+        s.push_str(&format!(", with agent session{} {}", if list.len() == 1 { "" } else { "s" }, and_list(&list)));
     }
     s
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [head @ .., last] => format!("{} and {last}", head.join(", ")),
+    }
 }
 
 /// Where the work is, in a manager's words (CER-503): "Live since Tue 24 Nov", "Partly live", "Tested, waiting to
