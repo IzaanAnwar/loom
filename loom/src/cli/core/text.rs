@@ -41,7 +41,10 @@ pub fn decision_line(d: &Decision) -> String {
     let answer = d.answer.as_deref().map(|a| format!(" → {a}")).unwrap_or_default();
     let from =
         d.answer_from.as_ref().map(|f| format!(" ({})", crate::domain::ops::decide::describe(f))).unwrap_or_default();
-    format!("{:<6} {:<9} {}{gate}{answer}{from}", d.id, d.state.as_str(), d.what)
+    let unexplained = d.gate_for.is_some()
+        && d.answer_from.as_ref().is_some_and(|f| f.via == AnswerVia::Session && f.context.is_none());
+    let why = if unexplained { " [agent approval, no reason recorded]" } else { "" };
+    format!("{:<6} {:<9} {}{gate}{answer}{from}{why}", d.id, d.state.as_str(), d.what)
 }
 
 /// The proof matrix as one line per cell, links after it.
@@ -87,4 +90,27 @@ pub fn council_lines(v: &crate::domain::ops::council::Verdict) -> Vec<String> {
 
 pub fn lines<T>(items: &[T], f: fn(&T) -> String, empty: &str) -> String {
     if items.is_empty() { empty.to_string() } else { items.iter().map(f).collect::<Vec<_>>().join("\n") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CER-507: an agent's gate approval says why, or that it recorded no reason; the owner's needs neither.
+    #[test]
+    fn an_agent_gate_approval_without_a_reason_says_so() {
+        let d = |via: &str, context: Option<&str>| -> Decision {
+            serde_json::from_value(serde_json::json!({
+                "id": "D-1", "kind": "approval", "what": "Merge gate: app#1 changes billing paths", "ask": "",
+                "unblocks": "", "options": ["Approve"], "gate_for": "merge", "work_id": null, "run_id": null,
+                "asked_by_session": null, "asked_by": "service:council", "opened_at": "2026-11-23T10:00:00Z",
+                "state": "done", "answer": "Approve", "answered_by": "agent:main", "answered_at": null,
+                "closed_at": null, "answer_from": {"via": via, "actor": "agent:main", "context": context}
+            }))
+            .unwrap()
+        };
+        assert!(decision_line(&d("session", None)).ends_with("[agent approval, no reason recorded]"));
+        assert!(decision_line(&d("session", Some("owner rule R-3"))).ends_with("context owner rule R-3)"));
+        assert!(!decision_line(&d("terminal", None)).contains("no reason"));
+    }
 }

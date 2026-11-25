@@ -18,6 +18,8 @@
   const waiting = $derived(open && d.stage === 'awaiting_review');
   const here = $derived(route.path === decisionPath(d.id));
   const task = $derived(d.kind === 'task');
+  /** CER-507: an agent passing a gate says why; the board shows it, or that none was recorded. */
+  const agentGate = $derived(!!d.gate_for && d.answer_from?.via === 'session');
 
   async function run(fn: () => Promise<unknown>) {
     busy = true;
@@ -95,6 +97,7 @@
     <p class="answer">
       <span class="muted">{d.answered_by ?? 'Answered'}{d.answered_grant ? ' (full access)' : ''}:</span>
       {d.answer}
+      {#if agentGate}{#if d.answer_from?.context}<span class="muted"> · why: {d.answer_from.context}</span>{:else}<span class="chip warning">no reason recorded</span>{/if}{/if}
     </p>
   {/if}
 </article>
