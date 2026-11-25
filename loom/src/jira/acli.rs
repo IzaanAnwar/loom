@@ -160,10 +160,31 @@ pub struct Create {
     pub labels: Vec<String>,
     pub assignee: Option<String>,
     pub parent: Option<String>,
+    /// The due date ("2026-12-03"), set only here: acli's edit can't change it on an existing card.
+    pub due: Option<String>,
 }
 
 impl Create {
+    /// The `--from-json` body a create with a due date is made from: the due date goes in as an extra field.
+    pub fn body(&self) -> Value {
+        let mut b = json!({"projectKey": self.project, "type": self.issue_type, "summary": self.summary,
+            "description": self.description});
+        if !self.labels.is_empty() {
+            b["labels"] = json!(self.labels);
+        }
+        if let Some(p) = &self.parent {
+            b["parentIssueId"] = p.clone().into();
+        }
+        if let Some(d) = &self.due {
+            b["additionalAttributes"] = json!({"duedate": d});
+        }
+        b
+    }
+
     pub fn argv(&self) -> Vec<String> {
+        if self.due.is_some() {
+            return ["jira", "workitem", "create", "--from-json", "/dev/stdin", "--json"].map(String::from).into();
+        }
         let mut a: Vec<String> = ["jira", "workitem", "create", "--project", &self.project, "--type", &self.issue_type]
             .into_iter()
             .map(String::from)
@@ -185,7 +206,8 @@ impl Create {
 pub fn create(c: &Create, deadline: Duration) -> Result<String, String> {
     let argv = c.argv();
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let out = call(&args, None, deadline)?;
+    let body = c.due.is_some().then(|| c.body().to_string());
+    let out = call(&args, body.as_deref().map(str::as_bytes), deadline)?;
     let v: Value = serde_json::from_slice(&out).map_err(|e| format!("acli create: not the JSON loom reads ({e})"))?;
     let key = v
         .get("key")

@@ -41,8 +41,8 @@ pub struct Snapshot {
     pub latest: Option<String>,
 }
 
-/// The calendar day `days` working days after `from`, as "Fri 5 Dec".
-pub fn working_date(from: Ts, days: f64) -> String {
+/// The day `days` working days after `from`.
+pub fn working_day(from: Ts, days: f64) -> Ts {
     let mut t = from;
     let mut left = days.ceil().max(0.0) as i64;
     let day = std::time::Duration::from_secs(86_400);
@@ -53,6 +53,13 @@ pub fn working_date(from: Ts, days: f64) -> String {
             left -= 1;
         }
     }
+    t
+}
+
+/// The calendar day `days` working days after `from`, as "Fri 5 Dec".
+pub fn working_date(from: Ts, days: f64) -> String {
+    let t = working_day(from, days);
+    let weekday = |t: Ts| (t.unix_ms().div_euclid(86_400_000) + 3).rem_euclid(7);
     let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let s = t.to_string();

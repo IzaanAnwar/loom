@@ -29,6 +29,8 @@ pub struct Progress {
     pub phase: Option<String>,
     /// "Ready to ship likely Wed 2 Dec, at the latest Thu 3 Dec"; None without an approved plan's forecast.
     pub eta: Option<String>,
+    /// The latest date as the card's due date ("2026-12-03"), from the same forecast.
+    pub due: Option<String>,
     /// Why it is at risk, in business words; empty when nothing is.
     pub risks: Vec<String>,
     pub labels: Vec<String>,
@@ -67,6 +69,7 @@ impl Outlook {
             }
         }
         out.eta = eta.as_ref().map(eta_line);
+        out.due = eta.as_ref().map(|e| report::working_day(ctx.now, e.days.1).to_string()[..10].to_string());
         let slip = eta.as_ref().and_then(|e| e.slip);
         let own = self.plan(r, ctx, &w.id)?.cloned();
         out.risks = epic_rows::risks(r, ctx, &self.truth, w, own.as_ref(), slip)?.0;

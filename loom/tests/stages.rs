@@ -1372,7 +1372,7 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
 
 /// CER-511 F (the shape of a single item in a PR, no parts, no plan): its card reads for a manager. No "0 of 1 part"
 /// progress, no date line, no commands; people as people; and a human section from the item's outcome, context and
-/// proof, without its commands, paths or evidence.
+/// proof, without its evidence notes.
 #[test]
 fn a_single_item_in_a_pr_has_a_card_a_person_can_read() {
     let mut env = Env::new("stages-jira-single");
@@ -1408,13 +1408,18 @@ fn a_single_item_in_a_pr_has_a_card_a_person_can_read() {
     assert_eq!(
         c.about,
         [
-            "## Outcome",
+            "## Summary",
             "every card says what it delivers and when it is done",
-            "## Why",
-            "Managers read the cards; today they open on internal notes. See a file.",
+            "## Problem",
+            "Managers read the cards; today they open on internal notes. See docs/cards.md.",
             "## Done when",
-            "- A new card starts with its outcome",
-        ]
+            "- A new card starts with its outcome (loom sync jira)",
+            "## Who does what",
+            "- Owner (person): accountable",
+            "## Links",
+            "- https://github.com/acme/acme-app/pull/7",
+        ],
+        "CER-507: the item's own words whole, item ids and commands kept, evidence notes left out"
     );
 }
 

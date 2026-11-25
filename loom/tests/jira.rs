@@ -465,6 +465,9 @@ fn a_card_says_when_its_item_is_likely_done_and_its_status_labels_follow_it() {
     j.ok(&["work", "jira", "mark", &lone]);
 
     j.ok(&["sync", "jira"]);
+    let due = issue_of(&j, &parent)["duedate"].clone();
+    assert!(due.as_str().is_some_and(|d| d.len() == 10), "CER-507: the plan's latest date is the due date: {due}");
+    assert!(issue_of(&j, &lone)["duedate"].is_null(), "no plan, no due date");
     let epic = block_of(&issue_of(&j, &parent));
     let has = |lines: &[String], want: &str| lines.iter().any(|l| l.starts_with(want));
     assert!(has(&epic, "On it: Owner, with agent session acme-a0"), "{epic:?}");

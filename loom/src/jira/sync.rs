@@ -191,6 +191,8 @@ pub enum Action {
         work_id: String,
         create: Create,
         status: Option<String>,
+        /// The hash of the human section it is created with (`adf::about_hash`).
+        about: Option<String>,
     },
     /// An issue loom made for the item but never recorded (a crash between create and record).
     Adopt {
@@ -201,6 +203,8 @@ pub enum Action {
         work_id: String,
         edit: Edit,
         changed: Vec<&'static str>,
+        /// The hash of the human section it writes, when it writes one.
+        about: Option<String>,
     },
     Transition {
         work_id: String,
@@ -227,7 +231,7 @@ impl Action {
 
     pub fn line(&self) -> String {
         match self {
-            Action::Create { work_id, create, status } => format!(
+            Action::Create { work_id, create, status, .. } => format!(
                 "create   {work_id}: {} \"{}\"{} labels {}{}",
                 create.issue_type,
                 create.summary,
@@ -238,7 +242,7 @@ impl Action {
             Action::Adopt { work_id, key } => {
                 format!("adopt    {work_id}: {key} (made by this board, not recorded yet)")
             }
-            Action::Edit { work_id, edit, changed } => {
+            Action::Edit { work_id, edit, changed, .. } => {
                 format!("update   {work_id}: {} {}", edit.key, changed.join(", "))
             }
             Action::Transition { work_id, key, from, to } => format!("status   {work_id}: {key} {from} → {to}"),
@@ -293,11 +297,13 @@ pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
                     project: plan.project.clone(),
                     issue_type: plan.issue_type.clone(),
                     summary: c.summary.clone(),
-                    description: adf::splice(adf::with_about(None, &c.about, &[]).as_ref(), &c.block),
+                    description: adf::splice(adf::with_about(None, &c.about, &[], None).as_ref(), &c.block),
                     labels: c.labels.clone(),
                     assignee: c.assignee.clone(),
                     parent: c.parent.clone(),
+                    due: c.due.clone(),
                 },
+                about: (!c.about.is_empty()).then(|| adf::about_hash(&c.about)),
                 status: c.status.clone(),
             }),
             Some(i) => card_actions.extend(compare(c, i)),
@@ -340,7 +346,7 @@ fn compare(c: &Card, i: &Issue) -> Vec<Action> {
     if !edit.labels_to_add.is_empty() || !edit.labels_to_remove.is_empty() {
         changed.push("labels");
     }
-    let with_about = adf::with_about(i.fields.description.as_ref(), &c.about, &c.about_first);
+    let with_about = adf::with_about(i.fields.description.as_ref(), &c.about, &c.earlier, c.about_last.as_deref());
     if with_about.is_some() {
         changed.push("description");
     }
@@ -350,7 +356,8 @@ fn compare(c: &Card, i: &Issue) -> Vec<Action> {
     }
     let mut out = Vec::new();
     if !edit.is_empty() {
-        out.push(Action::Edit { work_id: c.work_id.clone(), edit, changed });
+        let about = with_about.is_some().then(|| adf::about_hash(&c.about));
+        out.push(Action::Edit { work_id: c.work_id.clone(), edit, changed, about });
     }
     if let Some(s) = &c.status
         && !i.status().eq_ignore_ascii_case(s)
@@ -533,7 +540,9 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
         let ev = match a {
             Action::Create { work_id, .. } | Action::Adopt { work_id, .. } => {
                 let data = match a {
-                    Action::Create { create, .. } => json!({"board": board, "how": "created", "labels": create.labels}),
+                    Action::Create { create, about, .. } => {
+                        json!({"board": board, "how": "created", "labels": create.labels, "about": about})
+                    }
                     _ => json!({"board": board, "how": "adopted"}),
                 };
                 ctx.event(ty::JIRA_LINKED)
@@ -542,9 +551,12 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
                     .data(data)
                     .dedupe(format!("{}:{work_id}:{key}", ty::JIRA_LINKED))
             }
-            Action::Edit { work_id, changed, edit } => {
-                let data = json!({"changed": changed, "labels_added": edit.labels_to_add,
+            Action::Edit { work_id, changed, edit, about } => {
+                let mut data = json!({"changed": changed, "labels_added": edit.labels_to_add,
                     "labels_removed": edit.labels_to_remove});
+                if let Some(h) = about {
+                    data["about"] = h.clone().into();
+                }
                 ctx.event(ty::JIRA_WRITTEN).work(Some(work_id)).subject(key.clone()).data(data)
             }
             Action::Transition { work_id, to, .. } => ctx
@@ -655,7 +667,9 @@ mod tests {
             loom_labels: Vec::new(),
             block: adf::lines_with_markers(id, &["Stage: building".into()]),
             about: Vec::new(),
-            about_first: Vec::new(),
+            earlier: Vec::new(),
+            about_last: None,
+            due: None,
             parent: None,
             link: None,
         }
@@ -745,6 +759,44 @@ mod tests {
         assert!(edit.labels_to_add.is_empty(), "a hand-added label stays and nothing is removed");
     }
 
+    /// CER-507: a card whose plan has a date is created with it as the due date; a card without one has none.
+    #[test]
+    fn a_create_carries_the_plans_date_as_its_due_date() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.due = Some("2026-12-07".into());
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[]);
+        let [Action::Create { create, .. }] = &actions[..] else { panic!("{actions:?}") };
+        assert_eq!(create.body()["additionalAttributes"]["duedate"], "2026-12-07");
+        assert!(create.argv().contains(&"--from-json".to_string()));
+        c.due = None;
+        let (actions, _) = decide(&plan(vec![c]), &[]);
+        let [Action::Create { create, .. }] = &actions[..] else { panic!("{actions:?}") };
+        assert!(
+            !create.argv().contains(&"--from-json".to_string()) && create.body().get("additionalAttributes").is_none()
+        );
+    }
+
+    /// CER-507: loom keeps the section it wrote current, and leaves one a person wrote or edited alone.
+    #[test]
+    fn a_hand_written_section_is_never_touched_and_loom_s_own_is_kept_current() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
+        let old: Vec<String> = ["## Parts", "- ENG-2 Check · Being built"].map(String::from).into();
+        c.about = ["## Parts", "- ENG-2 Check · Live since Tue 24 Nov"].map(String::from).into();
+        let mut i = as_jira(&c, "ENG-9", "In Progress");
+        i.fields.description = adf::with_about(Some(&adf::splice(None, &c.block)), &old, &[], None);
+        c.about_last = Some(adf::about_hash(&old));
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[i.clone()]);
+        let Some(Action::Edit { changed, about, .. }) = actions.first() else { panic!("{actions:?}") };
+        assert!(changed.contains(&"description") && about.is_some(), "{actions:?}");
+        let theirs = json!({"type": "doc", "version": 1, "content": [
+            {"type": "heading", "attrs": {"level": 3}, "content": [{"type": "text", "text": "What this is"}]},
+            {"type": "paragraph", "content": [{"type": "text", "text": "Written by hand"}]}]});
+        i.fields.description = Some(adf::splice(Some(&theirs), &c.block));
+        let (actions, _) = decide(&plan(vec![c]), &[i]);
+        assert!(actions.is_empty(), "a hand-written card is left as it is: {actions:?}");
+    }
+
     /// D-724: a card with no accountable person is created without an assignee, and the sync never sets or clears
     /// the assignee someone gave its issue.
     #[test]
@@ -801,7 +853,7 @@ mod tests {
         );
 
         // CER-511 H: that bare section, read again from the item's prose, is replaced once by the fuller one.
-        c.about_first = c.about.clone();
+        c.earlier = vec![c.about.clone()];
         c.about.extend(["## Why".to_string(), "Customers missed renewals.".to_string()]);
         let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&old));
         let Some(Action::Edit { edit, .. }) = actions.first() else { panic!("{actions:?}") };

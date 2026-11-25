@@ -63,6 +63,19 @@ pub fn loom_labels(r: &dyn Reader) -> Result<BTreeMap<String, BTreeSet<String>>>
     Ok(out)
 }
 
+/// The hash of the human section loom last wrote on each issue (by key), from the create and the edits that wrote
+/// one (`adf::about_hash`): a section still matching it is loom's to keep current; any other is a person's.
+pub fn abouts(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
+    let q = EventQuery { kinds: vec![ty::JIRA_LINKED.into(), ty::JIRA_WRITTEN.into()], ..Default::default() };
+    let mut out = BTreeMap::new();
+    for e in r.events(&q)? {
+        if let (Some(key), Some(h)) = (e.subject, e.data.get("about").and_then(|h| h.as_str())) {
+            out.insert(key, h.to_string());
+        }
+    }
+    Ok(out)
+}
+
 /// Items whose issue the owner unlinked (and not linked again): loom writes to no issue for them, never makes a new
 /// one and never adopts one (review B3).
 pub fn unlinked(r: &dyn Reader) -> Result<BTreeSet<String>> {

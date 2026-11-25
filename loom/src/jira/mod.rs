@@ -7,6 +7,7 @@
 pub mod about;
 pub mod acli;
 pub mod adf;
+pub mod brief;
 pub mod card;
 pub mod map;
 pub mod progress;
