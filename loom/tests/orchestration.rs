@@ -1290,16 +1290,13 @@ fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
     let team = read(&mut env, &human(), |r, ctx| ops::load::team(r, ctx));
     let hoshi = team.sessions.iter().find(|l| l.name == "Hoshi").expect("its load");
     assert_eq!((hoshi.open.len(), hoshi.over), (7, true), "{hoshi:?}");
-    let owner = team.people.iter().find(|l| l.name == "Owner");
-    assert!(owner.is_none_or(|o| !o.over && o.open.is_empty()), "accountable for every item is no load: {owner:?}");
+    let owner = team.people.iter().find(|l| l.name == "Owner").expect("the owner holds what no session took");
+    assert_eq!((owner.open.clone(), owner.over), (vec![waiting.clone()], false), "items Hoshi claims are Hoshi's");
     let today = read(&mut env, &human(), |r, ctx| ops::today::today(r, ctx));
     let say = |q: ops::today::Question| today.answers.iter().find(|a| a.question == q).unwrap().text.clone();
-    assert!(
-        say(ops::today::Question::Load).contains("Hoshi works on 7 open items"),
-        "{}",
-        say(ops::today::Question::Load)
-    );
-    assert!(!say(ops::today::Question::Load).contains("Owner"), "{}", say(ops::today::Question::Load));
+    let load = say(ops::today::Question::Load);
+    assert!(load.contains("Hoshi (AI agent session) works on 7 open items"), "{load}");
+    assert!(load.contains("Owner (person) 1"), "CER-507: humans count, each name labelled: {load}");
     let blocked = say(ops::today::Question::Blocked);
     let names = format!("\"Waits on Hoshi's\" ({waiting}) waits on \"Item 0\" ({})", held[0]);
     assert!(blocked.contains(&names) && blocked.contains("held by Hoshi"), "{blocked}");

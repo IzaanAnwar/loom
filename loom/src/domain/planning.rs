@@ -78,6 +78,15 @@ pub struct Finding {
     pub text: String,
     /// The owner accepted it (`[plan] accepted`); it stays visible.
     pub accepted: bool,
+    /// An overloaded person alone on the path that sets the finish date: who, and their queue in weeks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<Queued>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Queued {
+    pub who: String,
+    pub weeks: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,8 +139,8 @@ const MAX_ITEM_DAYS: f64 = 5.0;
 /// Working days a week a person has when nobody said otherwise.
 const FULL_WEEK: f64 = 5.0;
 /// A person whose queue (open items and reviews waiting, per day a week they have) is longer than this many weeks
-/// is overloaded: anything waiting on them waits that long first.
-const QUEUE_WEEKS: f64 = 3.0;
+/// is overloaded: anything waiting on them waits that long first (CER-507: about two weeks, the owner's line).
+const QUEUE_WEEKS: f64 = 2.0;
 /// Reviews a person gives per working day of their time, for turning a review queue into days.
 const REVIEWS_PER_DAY: f64 = 2.0;
 /// Weight of the team's pace against one person's measured pace (partial pooling: few measurements lean on the team).
@@ -686,7 +695,16 @@ fn finding(check: &str, sev: Severity, item: Option<&str>, text: String) -> Find
         None => check.to_string(),
     };
     let items = item.map(|i| vec![i.to_string()]).unwrap_or_default();
-    Finding { id, check: check.into(), severity: sev, item: item.map(str::to_string), items, text, accepted: false }
+    Finding {
+        id,
+        check: check.into(),
+        severity: sev,
+        item: item.map(str::to_string),
+        items,
+        text,
+        accepted: false,
+        queued: None,
+    }
 }
 
 fn finding_on(check: &str, sev: Severity, items: &[&str], text: String) -> Finding {
@@ -1002,7 +1020,7 @@ fn people_on_the_path(plan: &PlanFile, facts: &Facts, fc: &Forecast, out: &mut V
         }
         let weeks = queue_days(facts, &who) / FULL_WEEK;
         if weeks > QUEUE_WEEKS {
-            out.push(finding(
+            let mut f = finding(
                 "overload",
                 Warn,
                 Some(&i.key),
@@ -1012,7 +1030,9 @@ fn people_on_the_path(plan: &PlanFile, facts: &Facts, fc: &Forecast, out: &mut V
                     i.key,
                     capacity(facts, &who)
                 ),
-            ));
+            );
+            f.queued = Some(Queued { who: who.clone(), weeks });
+            out.push(f);
         }
     }
     if fc.p50 <= 0.0 {
@@ -1355,6 +1375,24 @@ mod tests {
         let s = report(&plan(spread), &facts());
         assert!(s.forecast.p50 < r.forecast.p50, "{} vs {}", s.forecast.p50, r.forecast.p50);
         assert!(!s.findings.iter().any(|f| f.check == "concentration"));
+    }
+
+    /// CER-507: a person alone on the finish path with more than about two weeks queued is named with their queue.
+    #[test]
+    fn a_person_queued_past_two_weeks_alone_on_the_path_is_overloaded() {
+        let mut f = facts();
+        f.load.insert("ana".into(), 12.0);
+        let r = report(&plan(vec![item("a", "ana", &[], 2.0), cp("e", &["a"])]), &f);
+        let over = r.findings.iter().find(|x| x.check == "overload" && x.item.as_deref() == Some("a"));
+        assert_eq!(
+            over.and_then(|x| x.queued.clone()),
+            Some(Queued { who: "ana".into(), weeks: 2.4 }),
+            "{:?}",
+            ids(&r)
+        );
+        f.load.insert("ana".into(), 8.0);
+        let r = report(&plan(vec![item("a", "ana", &[], 2.0), cp("e", &["a"])]), &f);
+        assert!(!r.findings.iter().any(|x| x.queued.is_some()), "under two weeks: {:?}", ids(&r));
     }
 
     #[test]

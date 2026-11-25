@@ -256,6 +256,9 @@ pub fn risks(
     if let Some(s) = slip.filter(|s| super::report::slipping(*s)) {
         out.push(format!("the date moved {s:.0} working days since the plan was approved"));
     }
+    if let Some(p) = plan {
+        out.extend(overloaded(ctx.cfg, p));
+    }
     if let Some(why) = super::standing::blocked_why(r, ctx.cfg, ctx.now, w)? {
         out.push(why);
     }
@@ -279,6 +282,41 @@ pub fn risks(
     Ok((out, late))
 }
 
+/// One person alone on the path that sets the finish date with more than about two weeks of work queued (the
+/// planner's `overload` finding, from loom's load and capacity numbers), in plain words: "Ana alone carries "W6
+/// Portfolio…" and "W7 Words…", with about 3 weeks of work queued: the date holds only if someone else takes one of
+/// them". The row is at risk while it stands, so the report is never Green beside it.
+pub fn overloaded(cfg: &crate::config::Config, plan: &LivePlan) -> Vec<String> {
+    let mut by: std::collections::BTreeMap<&str, (f64, Vec<String>)> = std::collections::BTreeMap::new();
+    for f in plan.report.findings.iter().filter(|f| !f.accepted) {
+        let (Some(q), Some(key)) = (&f.queued, &f.item) else { continue };
+        let title = plan.items.iter().find(|i| &i.key == key).map_or_else(|| key.clone(), |i| for_export(&i.title));
+        let e = by.entry(q.who.as_str()).or_default();
+        e.0 = e.0.max(q.weeks);
+        e.1.push(format!("\"{}\"", short_title(&title, 40)));
+    }
+    by.into_iter()
+        .map(|(who, (weeks, items))| {
+            let them = if items.len() == 1 { "it" } else { "one of them" };
+            format!(
+                "{} alone carries {}, with about {weeks:.0} weeks of work queued: the date holds only if someone else \
+                 takes {them}",
+                super::load::person_name(cfg, who),
+                and_list(&items)
+            )
+        })
+        .collect()
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [head @ .., last] => format!("{} and {last}", head.join(", ")),
+    }
+}
+
 fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         return s.to_string();
@@ -291,6 +329,65 @@ fn clip(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CER-507: the owner alone on the last two steps with weeks queued is a risk in plain words, said once.
+    #[test]
+    fn one_person_alone_on_the_finish_path_with_weeks_queued_is_a_risk() {
+        use crate::domain::planning::{Finding, Queued, Report, Severity};
+        let cfg = crate::config::Config::parse(crate::config::TEST_CONFIG, "test").unwrap();
+        let item = |key: &str, title: &str| super::super::proposal::LiveItem {
+            key: key.into(),
+            title: title.into(),
+            kind: "task".into(),
+            phase: None,
+            accountable: Some(cfg.me.id.clone()),
+            child: None,
+            stage: None,
+        };
+        let finding = |key: &str, weeks: f64| Finding {
+            id: format!("overload:{key}"),
+            check: "overload".into(),
+            severity: Severity::Warn,
+            item: Some(key.into()),
+            items: vec![key.into()],
+            text: String::new(),
+            accepted: false,
+            queued: Some(Queued { who: cfg.me.id.clone(), weeks }),
+        };
+        let report = Report {
+            assignments: Vec::new(),
+            forecast: crate::domain::planning::Forecast {
+                p50: 0.0,
+                p85: 0.0,
+                items: Vec::new(),
+                phases: Default::default(),
+                critical_path: Vec::new(),
+                basis: String::new(),
+            },
+            findings: vec![finding("w6", 2.6), finding("w7", 3.2)],
+            blocking: 0,
+        };
+        let plan = LivePlan {
+            decision_id: "D-1".into(),
+            outcome: String::new(),
+            ask: String::new(),
+            deadline: None,
+            items: vec![item("w6", "W6 Portfolio and search"), item("w7", "W7 Words and phone pass")],
+            phases: Vec::new(),
+            baseline: None,
+            report,
+            slip: None,
+            item_slips: Default::default(),
+        };
+        let name = super::super::load::person_name(&cfg, &cfg.me.id);
+        assert_eq!(
+            overloaded(&cfg, &plan),
+            vec![format!(
+                "{name} alone carries \"W6 Portfolio and search\" and \"W7 Words and phone pass\", with about 3 weeks of \
+                 work queued: the date holds only if someone else takes one of them"
+            )]
+        );
+    }
 
     #[test]
     fn a_short_title_ends_at_its_first_clause() {

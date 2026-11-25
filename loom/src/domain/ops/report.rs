@@ -241,12 +241,14 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     }
     md.push(if b.is_empty() { "Nothing.".into() } else { b.join("\n") });
     md.push("## Risks".into());
-    let mut risks: Vec<String> = live
-        .items
-        .iter()
-        .filter(|i| i.kind == "risk")
-        .map(|i| format!("- {} ({})", t(&i.title), i.accountable.as_deref().unwrap_or("no owner")))
-        .collect();
+    let mut risks: Vec<String> =
+        super::epic_rows::overloaded(ctx.cfg, &live).into_iter().map(|x| format!("- {}", capitalised(&x))).collect();
+    risks.extend(
+        live.items
+            .iter()
+            .filter(|i| i.kind == "risk")
+            .map(|i| format!("- {} ({})", t(&i.title), i.accountable.as_deref().unwrap_or("no owner"))),
+    );
     for i in &live.items {
         if let Some(c) = &i.child
             && super::standing::unverified(r, &super::need_work(r, c)?)?
@@ -304,6 +306,11 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
         latest: snap.latest,
         markdown: md.join("\n\n"),
     })
+}
+
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// Sends the report: the same page, and a `report.recorded` event keeping each item's stage and the forecast, so
