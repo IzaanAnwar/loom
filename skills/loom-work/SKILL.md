@@ -143,5 +143,13 @@ A repo without QA reaches `done` the same way, with evidence from where the merg
 ## Prod releases
 The sync records a release by itself once a new prod tag's deploy workflow passed on it (for a service and tag family a release already recorded); the release shows as detected. Otherwise, when a prod release ships: `loom release record --tag cm=v0.1.18 --tag app=v0.3.17` (every service tag that went out). It works out the shipped items from the merges in each tag range (from the last tag recorded as released for that service) and marks them released. A tag is recorded once: re-recording a service's corrected range (`--tag domains=rel-v0.1.25..rel-v0.1.27`) adds the missed work to the release that already holds the tag, and `loom release merge REL-7 --into REL-6` folds a duplicate release into the one holding its tags. After the prod checks: fill `../../templates/release.md` and `loom release verify REL-n -f release.md`; a later release of the same service and tag family that passed its checks covers earlier ones. A release still unchecked 12 hours after it was recorded is marked "prod checks missing" and the room is told once.
 
+## Jira
+Jira cards for loom items come from loom, never by hand: loom writes their labels, dates, people, epic and status and keeps them current. When someone asks for a Jira ticket:
+1. Find the loom item (`loom work find "<words>"`), or create it (`loom work new`) with its repo, type and areas.
+2. `loom work jira mark <ID>` sends it, under an epic with `--parent <EPIC-KEY>`; an item with children goes on its own.
+3. `loom sync jira` makes or updates the card now (`loom serve` also syncs on its interval). Answer with the card's key from the item.
+
+A create in the configured Jira project by hand (the Atlassian MCP tool, `acli jira workitem create`) is refused; other projects are not loom's. Linking an issue someone already made is the owner's (`loom work jira link`).
+
 ## Repos with GitHub issues
 Every configured repo's work is in loom. Repos whose engineers keep GitHub issues are synced read-only with `loom import gh-issues --repo <owner>/<repo>`: each open issue is an item with its `ext_ref`; a closed issue closes its item on the next sync. Work on them like any item; the PR also says `Closes #<number>` so GitHub closes the issue on merge. Never write to those issues yourself. An issue the owner links (`loom work link-issue CER-n owner/repo#N`, or on the board; agents are refused) gets a comment from loom when the item is done and is closed when it is released.

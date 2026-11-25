@@ -77,7 +77,7 @@
         ]
       },
       {
-        "matcher": "Read|Grep|Glob|NotebookRead|Write|Edit|MultiEdit|NotebookEdit",
+        "matcher": "Read|Grep|Glob|NotebookRead|Write|Edit|MultiEdit|NotebookEdit|mcp__.*__createJiraIssue",
         "hooks": [
           {
             "type": "command",

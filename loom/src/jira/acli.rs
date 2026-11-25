@@ -203,7 +203,8 @@ pub fn create(c: &Create, deadline: Duration) -> Result<String, String> {
     Ok(key)
 }
 
-/// The fields one edit changes; None leaves a field as it is.
+/// The fields one edit changes; None leaves a field as it is. acli's edit (1.3.x) has no raw-field map, so the due
+/// date and priority of an existing card can't be kept current: the card's text carries the dates (`progress`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Edit {
     pub key: String,

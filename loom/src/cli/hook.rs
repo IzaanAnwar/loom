@@ -540,10 +540,14 @@ fn data_paths(app: &App) -> paths::Paths {
 }
 
 /// PreToolUse for the file tools: loom's data directory holds the board's token, and a file in the user config
-/// directory would replace the config.
+/// directory would replace the config. Also for a tool that creates a Jira issue: cards in loom's project come from
+/// loom (CER-511).
 fn pre_read(app: &mut App, input: &Input) -> Result<Out> {
     let cwd = input.cwd.clone().unwrap_or_else(|| "/".to_string());
     let tool = input.tool_name.as_deref().unwrap_or("");
+    if let Some(project) = policy::jira_tool_creates_in(&app.cfg, tool, &input.tool_input) {
+        return Ok(guard_block(app, input, policy::jira_by_hand(&project)));
+    }
     if policy::read_denied(tool, &input.tool_input, &data_paths(app), &cwd) {
         return Ok(guard_block(app, input, policy::DATA_DIR_DENIED.to_string()));
     }
