@@ -298,7 +298,9 @@ fn a_later_checked_release_closes_the_items_of_earlier_ones() {
     rel(&mut env, "REL-2", "app", "ent-v0.3.9", &other);
     rel(&mut env, "REL-3", "app", "rel-v0.3.10", &later);
     assert_eq!(stage(&mut env, &early), (Stage::InProd, WorkState::InReview));
-    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-3").data(json!({"body_md": "ok"})));
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-3").data(json!({"body_md": "ok"}))
+    });
     assert_eq!(stage(&mut env, &later), (Stage::InProd, WorkState::Done));
     assert_eq!(stage(&mut env, &early), (Stage::InProd, WorkState::Done), "REL-3's checks cover REL-1");
     assert_eq!(stage(&mut env, &other), (Stage::InProd, WorkState::InReview), "another tag family");
@@ -660,8 +662,12 @@ fn a_shipped_parent_is_not_held_back_by_a_child_nobody_started() {
         })
         .unwrap();
     let parts = detail.standing.parts.unwrap();
-    assert_eq!((parts.live, parts.total), (1, 2), "its own shipped work is a part, the follow-up another");
-    assert!(detail.standing.label().contains("50% · 1 of 2 parts live"), "{}", detail.standing.label());
+    assert_eq!(
+        (parts.live, parts.total),
+        (1, 1),
+        "its own shipped work is a part; the follow-up nobody started is later work"
+    );
+    assert!(detail.standing.label().contains("100% · 1 of 1 part live"), "{}", detail.standing.label());
     let progress = env
         .db
         .read(|r| ops::roadmap::progress_of(r, &human().resolve(r, &cfg, now, Source::Cli)?, &parent))
@@ -905,7 +911,9 @@ fn missing_prod_checks_are_told_to_the_room_once() {
     recorded(&mut env, &session("s1"), Source::Cli, "REL-1", "rel-v0.3.1", &[&c]);
     recorded(&mut env, &session("s1"), Source::Cli, "REL-2", "rel-v0.3.2", &[&a]);
     recorded(&mut env, &sync(), Source::Sync, "REL-3", "ent-v0.3.3", &[&b]);
-    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-2").data(json!({"body_md": "ok"})));
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-2").data(json!({"body_md": "ok"}))
+    });
     env.advance(11 * 60);
     let early = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
     assert!(early.checks_missing.is_empty(), "not due before 12 hours");
@@ -1265,6 +1273,7 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
         parent_id: Some(epic.clone()),
         ..Default::default()
     });
+    pr(&mut env, APP, 2, &[&follow], PrState::Open, "staff sign-in");
     let (cfg, now) = (env.cfg.clone(), env.now());
     let card = |env: &mut Env| {
         env.db
@@ -1305,6 +1314,7 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
     env.as_(&human(), |tx, ctx| ops::work::unblock(tx, ctx, &follow, None));
     // Its card exists in Jira by now; a card for work already live is never created, only kept up to date.
     env.as_(&human(), |tx, ctx| loom::jira::map::link(tx, ctx, &epic, "ENG-7"));
+    pr(&mut env, APP, 2, &[&follow], PrState::Merged, "staff sign-in");
     release(&mut env, &[&follow]);
     let live = card(&mut env);
     assert_eq!(live.status.as_deref(), Some("Done"), "every part live is done: {:#?}", live.block);
@@ -1362,8 +1372,9 @@ fn a_single_item_in_a_pr_has_a_card_a_person_can_read() {
 
 // ---- review CER-503 repros ----
 
-/// R1: an epic whose own work went live last week with its follow-ups still planned is "partly live" on the Jira
-/// card (In Progress), but the progress rows (Roadmap, Home, today) drop it as finished.
+/// R1, revised by CER-511 G: an epic whose own work went live last week with a follow-up nobody started reads the same
+/// everywhere: live, Done on the Jira card, and finished in the progress rows (the follow-up is later work, as in
+/// `stage::rollup`).
 #[test]
 fn review_partly_live_epic_from_last_week_is_missing_from_rows() {
     let mut env = Env::new("review-r1");
@@ -1376,6 +1387,7 @@ fn review_partly_live_epic_from_last_week_is_missing_from_rows() {
         ..Default::default()
     });
     env.advance(9 * 24 * 60);
+    env.as_(&human(), |tx, ctx| loom::jira::map::link(tx, ctx, &epic, "ENG-7"));
     let (cfg, now) = (env.cfg.clone(), env.now());
     let (stage, card_status, card_where, rows) = env
         .db
@@ -1383,12 +1395,81 @@ fn review_partly_live_epic_from_last_week_is_missing_from_rows() {
             let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
             let w = ops::need_work(r, &epic)?;
             let c = loom::jira::card::cards(r, &ctx)?.into_iter().find(|c| c.work_id == epic).unwrap();
-            Ok((w.stage, c.status.clone(), c.block[0].clone(), ops::epic_rows::rows(r, &ctx)?))
+            Ok((w.stage, c.status.clone(), c.block[1].clone(), ops::epic_rows::rows(r, &ctx)?))
         })
         .unwrap();
     eprintln!("epic stage={stage:?} card status={card_status:?} card first line={card_where:?}");
     eprintln!("rows={:?}", rows.iter().map(|r| r.line()).collect::<Vec<_>>());
-    assert!(rows.iter().any(|r| r.work.id == epic), "partly live epic missing from the progress rows");
+    assert_eq!((stage, card_status.as_deref()), (Stage::InProd, Some("Done")));
+    assert!(card_where.contains("Live"), "{card_where}");
+    assert!(!rows.iter().any(|r| r.work.id == epic), "a finished epic leaves the progress rows");
+}
+
+/// CER-511 G (the shape of a shipped epic with a follow-up nobody started): its parts leave the follow-up out, as the
+/// stage rollup does, so the card, the parts and the stage agree: live, Done. A parent still being built keeps its
+/// planned child as a part; a QA-verified epic with an unstarted follow-up maps to the QA-verified status.
+#[test]
+fn a_shipped_epic_does_not_count_a_follow_up_nobody_started() {
+    let mut env = Env::new("stages-follow-up");
+    env.cfg.jira.status.insert("qa_verified".into(), "Release Ready".into());
+    let child = |env: &mut Env, parent: &str, title: &str| {
+        env.work_with(loom::domain::input::WorkCreate {
+            title: title.into(),
+            parent_id: Some(parent.to_string()),
+            ..Default::default()
+        })
+    };
+    let shipped = env.work("Shipped epic");
+    pr(&mut env, APP, 1, &[&shipped], PrState::Merged, "core");
+    let (a, b) = (child(&mut env, &shipped, "Part A"), child(&mut env, &shipped, "Part B"));
+    pr(&mut env, APP, 2, &[&a], PrState::Merged, "a");
+    pr(&mut env, APP, 3, &[&b], PrState::Merged, "b");
+    release(&mut env, &[&shipped, &a, &b]);
+    let later = child(&mut env, &shipped, "Follow-up nobody started");
+
+    let building = env.work("Epic under way");
+    let (c, d) = (child(&mut env, &building, "Part C"), child(&mut env, &building, "Part D"));
+    pr(&mut env, APP, 4, &[&c], PrState::Merged, "c");
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-2").data(json!({"tags": {"app": "v2"}, "work_ids": [&c]}))
+    });
+
+    let verified = env.work("Verified epic");
+    pr(&mut env, APP, 5, &[&verified], PrState::Merged, "core");
+    evidence(&mut env, &verified, EvidenceKind::QaDeploy, &sha(5), true);
+    evidence(&mut env, &verified, EvidenceKind::QaVerified, &sha(5), true);
+    child(&mut env, &verified, "Verified epic follow-up");
+
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let look = |env: &mut Env, id: &str| {
+        env.db
+            .read(|r| {
+                let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+                let w = ops::need_work(r, id)?;
+                let parts = ops::standing::parts(r, &cfg, now, &w)?;
+                let card = loom::jira::card::cards(r, &ctx)?.into_iter().find(|c| c.work_id == id);
+                Ok((w.stage, parts, card.and_then(|c| c.status)))
+            })
+            .unwrap()
+    };
+    for id in [&shipped, &building, &verified] {
+        env.as_(&human(), |tx, ctx| {
+            loom::jira::map::link(tx, ctx, id, &format!("ENG-{}", id.trim_start_matches("CER-")))
+        });
+    }
+    let (stage, parts, status) = look(&mut env, &shipped);
+    assert_eq!(stage, Stage::InProd);
+    let parts = parts.unwrap();
+    assert_eq!((parts.live, parts.total), (3, 3), "its own work and two parts, not {later}: {parts:?}");
+    assert_eq!(status.as_deref(), Some("Done"));
+
+    let (stage, parts, status) = look(&mut env, &building);
+    assert_eq!(stage, Stage::Building, "{d} is not started yet");
+    assert_eq!(parts.map(|p| (p.live, p.total)), Some((1, 2)), "a planned part still counts while it is built");
+    assert_eq!(status.as_deref(), Some("In Progress"));
+
+    let (stage, _, status) = look(&mut env, &verified);
+    assert_eq!((stage, status.as_deref()), (Stage::QaVerified, Some("Release Ready")));
 }
 
 /// R2: a plan whose likely date misses its deadline reads Red in the report, while the progress row printed in the
