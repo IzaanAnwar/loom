@@ -551,6 +551,35 @@ fn a_merge_synced_after_the_release_that_carries_it_is_in_prod() {
     assert_eq!(stage(&mut env, &listed).0, Stage::InProd);
 }
 
+/// Review S1: an old two-service release with no PR list on its record keeps the merged-at reading for every item
+/// after a one-service re-record amends it with that service's PR list; verifying it re-stages nothing back.
+#[test]
+fn an_amendment_s_pr_list_does_not_override_an_old_release() {
+    let mut env = Env::new("stages-amend-old");
+    let (app, cm, late) = (env.work("App part"), env.work("Cert part"), env.work("Found by the re-record"));
+    pr(&mut env, APP, 1, &[&app], PrState::Merged, "app");
+    pr(&mut env, "acme/acme-cert-manager", 2, &[&cm], PrState::Merged, "cm");
+    pr(&mut env, APP, 3, &[&late], PrState::Merged, "late");
+    env.advance(5);
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED)
+            .subject("REL-5")
+            .data(json!({"tags": {"app": "v1", "cm": "v2"}, "work_ids": [&app, &cm]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_AMENDED)
+            .subject("REL-5")
+            .data(json!({"work_ids": [&late], "prs": [url(APP, 1), url(APP, 3)]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_VERIFIED).subject("REL-5").data(json!({"body_md": "ok"}))
+    });
+    for w in [&app, &cm, &late] {
+        assert_eq!(stage(&mut env, w).0, Stage::InProd, "{w}");
+    }
+    let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!(report.changed, 0);
+}
 /// CER-506 (the CER-497 shape): a merge after the newest release that names the item, which no release carries,
 /// stays merged; so does a merge the release's range does not list, though loom saw it before the release.
 #[test]
@@ -949,6 +978,20 @@ fn missing_prod_checks_are_told_to_the_room_once() {
     assert_eq!(msgs.len(), 2);
     assert!(msgs[1].1.starts_with("REL-4"), "the recording session hears of its own release: {msgs:?}");
     assert_ne!(msgs[1].0, "all");
+
+    let (e, f) = (env.work("Detected one"), env.work("Detected two"));
+    pr(&mut env, APP, 5, &[&e], PrState::Merged, "x");
+    pr(&mut env, APP, 6, &[&f], PrState::Merged, "x");
+    recorded(&mut env, &sync(), Source::Sync, "REL-5", "core-v0.2.1", &[&e]);
+    recorded(&mut env, &sync(), Source::Sync, "REL-6", "edge-v0.4.1", &[&f]);
+    env.advance(13 * 60);
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    let msgs = told(&mut env);
+    assert_eq!(msgs.len(), 3, "one message per sweep: {msgs:?}");
+    assert!(
+        msgs[2].1.starts_with("2 releases") && msgs[2].1.contains("REL-5") && msgs[2].1.contains("REL-6"),
+        "{msgs:?}"
+    );
 }
 
 /// CER-503: the progress row replaced the hill chart. Each open epic reads as its percent and parts live, its

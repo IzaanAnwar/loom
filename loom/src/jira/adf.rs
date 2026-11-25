@@ -108,13 +108,21 @@ fn about_nodes(lines: &[String]) -> Vec<Value> {
     nodes
 }
 
-/// The description with `about` above its loom block, when it has no text of its own (nothing but the block, rules
-/// and empty paragraphs); None when it has some, which stays the card's.
+/// A paragraph with nothing in it but blank text.
+fn is_empty_paragraph(node: &Value) -> bool {
+    node["type"] == "paragraph"
+        && node.get("content").and_then(Value::as_array).is_none_or(|kids| {
+            kids.iter().all(|k| k["type"] == "text" && k["text"].as_str().is_none_or(|t| t.trim().is_empty()))
+        })
+}
+
+/// The description with `about` above its loom block, when it has nothing of its own (only the block, rules and
+/// empty paragraphs); None when it has anything else (text, a picture, a date, an emoji), which stays the card's.
 pub fn with_about(desc: Option<&Value>, about: &[String]) -> Option<Value> {
     let nodes = top(desc);
     let span = span(&nodes);
     let own = nodes.iter().enumerate().any(|(i, n)| {
-        !span.is_some_and(|(s, e)| (s..=e).contains(&i)) && n["type"] != "rule" && !text_of(n).trim().is_empty()
+        !span.is_some_and(|(s, e)| (s..=e).contains(&i)) && n["type"] != "rule" && !is_empty_paragraph(n)
     });
     if own || about.is_empty() {
         return None;
@@ -183,6 +191,13 @@ mod tests {
         let theirs = json!({"type": "doc", "version": 1, "content": [
             {"type": "paragraph", "content": [{"type": "text", "text": "Their words"}]}]});
         assert_eq!(with_about(Some(&splice(Some(&theirs), &block)), &about), None, "their text stays theirs");
+        let picture = json!({"type": "doc", "version": 1, "content": [
+            {"type": "mediaSingle", "content": [{"type": "media", "attrs": {"id": "abc", "type": "file"}}]},
+            {"type": "paragraph", "content": [{"type": "emoji", "attrs": {"shortName": ":tada:"}}]}]});
+        assert_eq!(with_about(Some(&splice(Some(&picture), &block)), &about), None, "a pasted picture stays theirs");
+        let blank = json!({"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": []},
+            {"type": "paragraph", "content": [{"type": "text", "text": "  "}]}]});
+        assert!(with_about(Some(&splice(Some(&blank), &block)), &about).is_some(), "blank lines are nothing");
         assert!(with_about(None, &about).is_some(), "a new card");
     }
 

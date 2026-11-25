@@ -92,11 +92,22 @@ pub fn jira_by_hand(project: &str) -> String {
     )
 }
 
-/// The configured Jira project, when a tool call (the Atlassian MCP `createJiraIssue`) would create an issue in it.
+/// The configured Jira project, when a tool call (the Atlassian MCP `createJiraIssue`) would create an issue in it. A
+/// `cloudId` that names a site (a host name, not an opaque id) must be `[jira] site` too.
 pub fn jira_tool_creates_in(cfg: &Config, tool: &str, input: &serde_json::Value) -> Option<String> {
     let project = input.get("projectKey").and_then(serde_json::Value::as_str)?;
-    (tool.ends_with("__createJiraIssue") && is_loom_project(cfg, project)).then(|| cfg.jira.project.clone())
+    let host = |s: &str| s.trim().trim_start_matches("https://").trim_end_matches('/').to_ascii_lowercase();
+    let other_site = input
+        .get("cloudId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|c| c.contains('.') && !cfg.jira.site.is_empty())
+        .is_some_and(|c| host(c) != host(&cfg.jira.site));
+    (tool.ends_with("__createJiraIssue") && !other_site && is_loom_project(cfg, project))
+        .then(|| cfg.jira.project.clone())
 }
+
+/// A `--from-json` file larger than this is not read: a work item definition is small.
+const FROM_JSON_MAX: u64 = 256 * 1024;
 
 fn is_loom_project(cfg: &Config, project: &str) -> bool {
     !cfg.jira.project.is_empty() && project.trim().eq_ignore_ascii_case(&cfg.jira.project)
@@ -120,7 +131,9 @@ fn acli_creates_in(cfg: &Config, cmd: &[String], cwd: &str) -> Option<String> {
     };
     let project = value(&["--project", "-p"]).or_else(|| {
         let file = value(&["--from-json"])?;
-        let text = std::fs::read_to_string(std::path::Path::new(cwd).join(file)).ok()?;
+        let path = std::path::Path::new(cwd).join(file);
+        std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() <= FROM_JSON_MAX)?;
+        let text = std::fs::read_to_string(&path).ok()?;
         let v: serde_json::Value = serde_json::from_str(&text).ok()?;
         v.get("projectKey").and_then(serde_json::Value::as_str).map(str::to_string)
     })?;
@@ -500,6 +513,17 @@ mod tests {
         assert_eq!(mcp("mcp__atlassian__createJiraIssue", "eng").as_deref(), Some("ENG"));
         assert_eq!(mcp("mcp__claude_ai_Atlassian__createJiraIssue", "OPS"), None);
         assert_eq!(mcp("mcp__claude_ai_Atlassian__editJiraIssue", "ENG"), None);
+        c.jira.site = "acme.example.net".into();
+        let at = |cloud: &str| {
+            let input = serde_json::json!({"projectKey": "ENG", "cloudId": cloud});
+            jira_tool_creates_in(&c, "mcp__claude_ai_Atlassian__createJiraIssue", &input)
+        };
+        assert!(at("acme.example.net").is_some() && at("https://ACME.example.net/").is_some());
+        assert_eq!(at("other.example.net"), None, "another site's project of the same key is not loom's");
+        assert!(at("6b1e2f3a-0000-4000-8000-000000000000").is_some(), "an opaque cloud id can't be told apart");
+        std::fs::write(dir.join("big.json"), format!(r#"{{"projectKey": "ENG", "pad": "{}"}}"#, "x".repeat(300_000)))
+            .unwrap();
+        assert!(check(&c, "acli jira workitem create --from-json big.json").is_none(), "a huge file is not read");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

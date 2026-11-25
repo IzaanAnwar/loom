@@ -96,6 +96,7 @@ pub fn clean(text: &str, max: usize) -> String {
             .map(|w| w.trim_matches('*'))
             .filter(|w| !w.is_empty())
             .map(|w| match () {
+                _ if is_email(w) => format!("an email address{}", trailing(w)),
                 _ if is_path(w) => format!("a file{}", trailing(w)),
                 _ if is_address(w) => format!("an internal host{}", trailing(w)),
                 _ => w.to_string(),
@@ -154,9 +155,18 @@ fn is_path(word: &str) -> bool {
     w.starts_with(['/', '~', '.']) || w.matches('/').count() >= 2 || last.contains('.')
 }
 
-/// An IPv4 address (with an optional port or prefix length), or a host inside a network.
+fn is_email(word: &str) -> bool {
+    let w = word
+        .trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | ':' | '"' | '\'' | '<' | '>'))
+        .trim_end_matches('.');
+    !w.contains("://") && w.split_once('@').is_some_and(|(user, host)| !user.is_empty() && host.contains('.'))
+}
+
+/// An IPv4 address (with an optional port or prefix length), or a host inside a network, alone or as a URL's host.
 fn is_address(word: &str) -> bool {
     let w = word.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | '"' | '\'')).trim_end_matches('.');
+    let w = w.split_once("://").map_or(w, |(_, rest)| rest);
+    let w = w.split_once('@').map_or(w, |(_, host)| host);
     let host = w.split([':', '/']).next().unwrap_or(w);
     let octets: Vec<&str> = host.split('.').collect();
     let ipv4 = octets.len() == 4 && octets.iter().all(|o| !o.is_empty() && o.len() <= 3 && o.parse::<u8>().is_ok());
@@ -172,7 +182,8 @@ mod tests {
         let body = "# Outcome: a renewal reminder reaches the customer even when the mail provider is down\n\n\
              **Repo:** acme/acme-app\n\n\
              Found during an outage: reminders queued in `src/notify/queue.rs` were lost when the relay at \
-             10.0.3.7 and mail.corp were unreachable. Run `loom work show ENG-1` for the history.\n\n\
+             10.0.3.7 and mail.corp were unreachable. Run `loom work show ENG-1` for the history. The health page \
+             http://10.0.3.9:8080/health said so; ask ops@example.com.\n\n\
              ## Proof\n- [ ] A reminder sent while the provider is down arrives within 10 minutes (`make e2e`)\n\
              - [x] The retry queue survives a restart\n\n\
              ## Evidence / handoff\nPR https://example.test/pr/1 merged; QA run 42 passed\n";
@@ -186,7 +197,7 @@ mod tests {
             [
                 "## Why",
                 "Found during an outage: reminders queued in a file were lost when the relay at an internal host and \
-                 an internal host were unreachable."
+                 an internal host were unreachable. The health page an internal host said so; ask an email address."
             ]
         );
         assert_eq!(
@@ -197,7 +208,7 @@ mod tests {
                 "- The retry queue survives a restart"
             ]
         );
-        for gone in ["src/", "10.0.3.7", "mail.corp", "loom work", "Repo", "make e2e", "QA run", "example.test"] {
+        for gone in ["src/", "10.0.3", "mail.corp", "loom work", "Repo", "make e2e", "QA run", "example", "ops@"] {
             assert!(!a.join("\n").contains(gone), "{gone} in {a:?}");
         }
     }

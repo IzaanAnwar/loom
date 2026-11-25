@@ -396,9 +396,10 @@ Envelope: `Event` (`api/events.json`). `dedupe` is unique: re-fired hooks and sy
 | `pr.link_dismissed` | work; subject PR URL; `{reason, by}` (`work unlink` of a proposed pair) | the proposal leaves the item |
 | `pr.updated` | work; subject PR URL; `{changed}` | none |
 | `issue.closed` / `issue.reopened` | work; subject `OWNER/REPO#n`; `{reason: completed}`; source sync | a github-sourced item → done (no override) / done or cancelled → todo; ignored for other items or sources |
-| `release.recorded` | subject release id; `{tags, work_ids}` | each work's `released_in`, and its stage (in prod when it came after the last merge) |
+| `release.recorded` | subject release id; `{tags, work_ids, rollback, prs}` (`prs`: the PR URLs the range carries; none on releases recorded before CER-506); source cli, or sync for a release detected from a passing prod deploy | each work's `released_in`, and its stage: a merged PR is in prod when the release's `prs` lists it, or, for a release whose record has no `prs`, when it merged before the release was recorded (an amendment's `prs` adds to that) |
 | `release.verified` | subject release id; `{body_md}` | none (the first one stamps `release.verified_at`, a snapshot column) |
-| `release.amended` | subject release id; `{work_ids}` (work the release missed) | each work's `released_in` |
+| `release.amended` | subject release id; `{work_ids, prs}` (work the release missed; the corrected range's PR URLs) | each work's `released_in` |
+| `release.unchecked` | subject release id; `{hours, work_ids, to}` (12h with no prod checks and no later checked release; the waiting items; who the room was told); dedupe `release.unchecked:<REL>` | none (the truth sweep's one notice per release) |
 | `release.merged` | subject the duplicate release id; `{into, work_ids}` | each listed work released in the duplicate → `into` (the op sets the snapshot columns `release.merged_into` and the kept release's work) |
 | `pr.reviewed` | work; subject PR URL; `{via: github\|body, state?, round?, at}` | none (KPIs: review wait, first-pass acceptance) |
 | `pr.ready` | work; subject PR URL | none (a draft became ready; KPIs: review wait) |

@@ -196,12 +196,14 @@ fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, w: &Work, hours: u64) -> Result<()> {
 }
 
 /// The releases whose prod checks are overdue (D-642): recorded `CHECKS_DUE` ago, not verified and covered by no later
-/// checked release. With `fix`, the room hears of each recent one that items wait on, once: the session that
-/// recorded it, or everyone for one the sync detected. No decision is opened; the board only marks the release.
+/// checked release. With `fix`, the room hears once of each recent one that items wait on, in at most one message per
+/// sweep: to the session that recorded them all, else everyone (a release the sync detected has no session). No
+/// decision is opened; the board only marks the release.
 pub fn checks_missing(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Vec<String>> {
     let checked = crate::domain::project::checked_releases(&*tx, i64::MAX - 1)?;
     let recorded = tx.events(&EventQuery { kinds: vec![ty::RELEASE_RECORDED.into()], ..Default::default() })?;
     let mut missing = Vec::new();
+    let mut tell: Vec<(Release, u64, Vec<String>, Option<String>)> = Vec::new();
     for rel in tx.releases()? {
         let age = ctx.now.secs_since(rel.recorded_at).max(0) as u64;
         if checked.contains(&rel.id) || age < CHECKS_DUE.as_secs() {
@@ -223,27 +225,55 @@ pub fn checks_missing(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Vec<Strin
         }
         let by =
             recorded.iter().find(|e| e.subject.as_deref() == Some(rel.id.as_str())).and_then(|e| e.session_id.clone());
-        let to = match by.map(|s| tx.session(&s)).transpose()?.flatten() {
-            Some(s) => s.name.unwrap_or(s.id),
-            None => "all".to_string(),
+        let by = match by.map(|s| tx.session(&s)).transpose()?.flatten() {
+            Some(s) => Some(s.name.unwrap_or(s.id)),
+            None => None,
         };
+        tell.push((rel, age, waiting, by));
+    }
+    if tell.is_empty() {
+        return Ok(missing);
+    }
+    let to = match tell[0].3.clone() {
+        Some(s) if tell.iter().all(|t| t.3.as_deref() == Some(s.as_str())) => s,
+        _ => "all".to_string(),
+    };
+    let line = |(rel, age, waiting, _): &(Release, u64, Vec<String>, Option<String>)| {
         let tags: Vec<String> = rel.tags.iter().map(|(k, t)| format!("{k} {t}")).collect();
-        let text = format!(
-            "{} ({}) has had no prod checks for {}h, and no later release of its services passed any. Waiting on it: \
-             {}. Run the prod checks, fill templates/release.md, then `loom release verify {} --file checks.md`.",
-            rel.id,
-            tags.join(", "),
-            age / HOUR,
-            waiting.join(", "),
-            rel.id
-        );
-        let post = super::msg::Post { to: Some(to.clone()), text, ..Default::default() };
-        if super::msg::post(tx, ctx, &post).is_ok() {
+        (format!("{} ({})", rel.id, tags.join(", ")), age / HOUR, waiting.join(", "), rel.id.clone())
+    };
+    let text = match tell.as_slice() {
+        [one] => {
+            let (name, hours, waiting, id) = line(one);
+            format!(
+                "{name} has had no prod checks for {hours}h, and no later release of its services passed any. Waiting \
+                 on it: {waiting}. Run the prod checks, fill templates/release.md, then `loom release verify {id} --file \
+                 checks.md`."
+            )
+        }
+        many => {
+            let mut t = format!(
+                "{} releases have had no prod checks for 12h or more, and no later release of their services passed any:",
+                many.len()
+            );
+            for one in many {
+                let (name, hours, waiting, id) = line(one);
+                t.push_str(&format!(
+                    "\n- {name}, {hours}h; waiting on it: {waiting}; `loom release verify {id} --file checks.md`"
+                ));
+            }
+            t.push_str("\nRun the prod checks and fill templates/release.md for each.");
+            t
+        }
+    };
+    let post = super::msg::Post { to: Some(to.clone()), text, ..Default::default() };
+    if super::msg::post(tx, ctx, &post).is_ok() {
+        for (rel, age, waiting, _) in &tell {
             let ev = ctx
                 .event(ty::RELEASE_UNCHECKED)
                 .subject(rel.id.as_str())
                 .data(json!({"hours": age / HOUR, "work_ids": waiting, "to": to}))
-                .dedupe(key);
+                .dedupe(format!("{}:{}", ty::RELEASE_UNCHECKED, rel.id));
             emit(tx, ctx, ev)?;
         }
     }

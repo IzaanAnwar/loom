@@ -800,23 +800,30 @@ impl Gathered {
 
 impl Gathered {
     /// A merged PR is released when a release naming the item carries it: listed in that release's git range, or,
-    /// for a release recorded before ranges listed PRs, merged (on GitHub, or as loom saw it) before the release.
+    /// for a release recorded before ranges listed PRs, merged (on GitHub, or as loom saw it) before the release. Only
+    /// a release whose own record lists PRs is decided by its list; a later amendment's list adds to the fallback.
     fn mark_released(&self, f: &mut Facts, upto: i64, counts: &dyn Fn(&Event) -> bool) {
         let naming: Vec<&Event> = self.releases.iter().filter(|e| e.seq <= upto && counts(e)).collect();
         if naming.is_empty() {
             return;
         }
         let mut listed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut decided: BTreeSet<&str> = BTreeSet::new();
         for e in self.release_events.iter().filter(|e| e.seq <= upto) {
             if let (Some(id), Some(prs)) = (e.subject.as_deref(), e.data.get("prs").and_then(Value::as_array)) {
                 listed.entry(id).or_default().extend(prs.iter().filter_map(Value::as_str));
+                if e.kind == ty::RELEASE_RECORDED {
+                    decided.insert(id);
+                }
             }
         }
         for p in f.prs.iter_mut().filter(|p| p.state == PrState::Merged) {
             let merged_at = self.prs.iter().find(|r| r.url == p.url).and_then(|r| r.merged_at);
-            p.released = naming.iter().any(|e| match e.subject.as_deref().and_then(|id| listed.get(id)) {
-                Some(urls) => urls.contains(p.url.as_str()),
-                None => p.merged_seq.is_some_and(|m| m < e.seq) || merged_at.is_some_and(|m| m < e.ts),
+            p.released = naming.iter().any(|e| {
+                let id = e.subject.as_deref().unwrap_or_default();
+                let in_list = listed.get(id).is_some_and(|urls| urls.contains(p.url.as_str()));
+                let before = p.merged_seq.is_some_and(|m| m < e.seq) || merged_at.is_some_and(|m| m < e.ts);
+                in_list || (!decided.contains(id) && before)
             });
         }
     }
