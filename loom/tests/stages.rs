@@ -279,6 +279,35 @@ fn a_merged_releases_items_follow_the_release_it_went_into() {
     assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
 }
 
+/// CER-506: a release whose own prod checks were never recorded counts as checked once a later release of the same
+/// service and tag family passes its checks: those ran against prod with its code still running. Another family's
+/// checks do not count.
+#[test]
+fn a_later_checked_release_closes_the_items_of_earlier_ones() {
+    let mut env = Env::new("stages-later-checks");
+    let (early, other, later) = (env.work("Shipped first"), env.work("Other stack"), env.work("Shipped next"));
+    for (n, w) in [(1, &early), (2, &other), (3, &later)] {
+        pr(&mut env, APP, n, &[w], PrState::Merged, "x");
+    }
+    let rel = |env: &mut Env, id: &str, key: &str, tag: &str, w: &str| {
+        env.emit(&human(), Source::Cli, |ctx| {
+            ctx.event(ty::RELEASE_RECORDED).subject(id).data(json!({"tags": {key: tag}, "work_ids": [w]}))
+        });
+    };
+    rel(&mut env, "REL-1", "app", "rel-v0.3.9", &early);
+    rel(&mut env, "REL-2", "app", "ent-v0.3.9", &other);
+    rel(&mut env, "REL-3", "app", "rel-v0.3.10", &later);
+    assert_eq!(stage(&mut env, &early), (Stage::InProd, WorkState::InReview));
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-3").data(json!({"body_md": "ok"})));
+    assert_eq!(stage(&mut env, &later), (Stage::InProd, WorkState::Done));
+    assert_eq!(stage(&mut env, &early), (Stage::InProd, WorkState::Done), "REL-3's checks cover REL-1");
+    assert_eq!(stage(&mut env, &other), (Stage::InProd, WorkState::InReview), "another tag family");
+    let facts = env.as_(&human(), |tx, ctx| ops::item_facts::for_work(&*tx, ctx, &early));
+    assert!(facts.releases.iter().all(|r| r.checked), "{:?}", facts.releases);
+    let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
+    assert_eq!(report.changed, 0);
+}
+
 #[test]
 fn a_repo_without_qa_is_done_once_merged_and_installed() {
     let mut env = Env::new("stages-install");

@@ -382,6 +382,25 @@ pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Relea
     Ok(keep)
 }
 
+/// The releases whose prod checks passed: `verified`, and those whose every tag a verified release covers with the
+/// same tag or a later one of its family. Those later checks ran against prod with the earlier code still running.
+pub fn prod_checked(releases: &[(String, BTreeMap<String, String>)], verified: &BTreeSet<String>) -> BTreeSet<String> {
+    let checked: Vec<(&String, &String)> =
+        releases.iter().filter(|(id, _)| verified.contains(id)).flat_map(|(_, tags)| tags.iter()).collect();
+    let covers = |later: &str, earlier: &str| match (version(later), version(earlier)) {
+        (Some((lp, lv)), Some((ep, ev))) => lp == ep && lv >= ev,
+        _ => later == earlier,
+    };
+    let mut out = verified.clone();
+    for (id, tags) in releases {
+        let all = tags.iter().all(|(k, t)| checked.iter().any(|(ck, ct)| *ck == k && covers(ct, t)));
+        if !tags.is_empty() && all {
+            out.insert(id.clone());
+        }
+    }
+    out
+}
+
 /// The first verification stamps `verified_at` (the release row is this module's snapshot); a repeat is a no-op.
 pub fn verify(tx: &mut dyn Tx, ctx: &Ctx, id: &str, body_md: &str) -> Result<Release> {
     let mut release = tx.release(id)?.ok_or_else(|| Error::not_found("release", id))?;
@@ -586,6 +605,32 @@ mod tests {
         assert_eq!(r.prs, vec![19, 21]);
         assert_eq!(r.branches, vec!["cer-110-loom-contract"]);
         assert!(r.text.contains("Closes CER-7"));
+    }
+
+    /// CER-506: a later checked release of the same service and tag family covers an earlier one; another family,
+    /// an older tag, or one service of two does not.
+    #[test]
+    fn a_later_checked_release_covers_earlier_ones() {
+        let rel = |id: &str, tags: &[(&str, &str)]| {
+            (id.to_string(), tags.iter().map(|(k, t)| (k.to_string(), t.to_string())).collect())
+        };
+        let releases = vec![
+            rel("REL-1", &[("app", "rel-v0.3.9")]),
+            rel("REL-2", &[("app", "rel-v0.3.10"), ("cm", "rel-v0.1.4")]),
+            rel("REL-3", &[("infra", "obs.v0.9.1")]),
+            rel("REL-4", &[("infra", "core.v0.8.1")]),
+            rel("REL-5", &[("app", "rel-v0.3.12")]),
+            rel("REL-6", &[("infra", "core.v0.8.2")]),
+            rel("REL-7", &[("app", "rel-v0.3.2")]),
+        ];
+        let verified: BTreeSet<String> = ["REL-5".to_string(), "REL-6".to_string()].into();
+        let checked = prod_checked(&releases, &verified);
+        let ids: Vec<&str> = checked.iter().map(String::as_str).collect();
+        assert_eq!(ids, vec!["REL-1", "REL-4", "REL-5", "REL-6", "REL-7"]);
+        assert!(!checked.contains("REL-2"), "its cm tag has no later checks");
+        assert!(!checked.contains("REL-3"), "another tag family of the same service");
+        let none = prod_checked(&releases, &BTreeSet::new());
+        assert!(none.is_empty());
     }
 
     #[test]

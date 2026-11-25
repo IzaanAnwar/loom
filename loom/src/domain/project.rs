@@ -135,15 +135,18 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
         }
         ty::WORK_CHECKED => restage(tx, cfg, &mut a, work_id(ev)?, ev, Step::Check, None)?,
         ty::RELEASE_VERIFIED => {
+            // Every release this verification checks: itself, those merged into it, and earlier ones it covers.
+            let before = checked_releases(&*tx, ev.seq - 1)?;
+            let now = checked_releases(&*tx, ev.seq)?;
             let recorded = tx.events(&EventQuery {
                 kinds: vec![ty::RELEASE_RECORDED.to_string(), ty::RELEASE_AMENDED.to_string()],
-                subject: ev.subject.clone(),
+                before_seq: Some(ev.seq),
                 ..Default::default()
             })?;
             let mut ids: BTreeSet<String> = BTreeSet::new();
-            let merged_in = tx.events(&EventQuery { kinds: vec![ty::RELEASE_MERGED.to_string()], ..Default::default() })?;
-            let merged_in = merged_in.iter().filter(|m| data_str(m, "into") == ev.subject.as_deref());
-            for r in recorded.iter().chain(merged_in) {
+            for r in
+                recorded.iter().filter(|r| r.subject.as_ref().is_some_and(|s| now.contains(s) && !before.contains(s)))
+            {
                 ids.extend(
                     r.data
                         .get("work_ids")
@@ -597,6 +600,37 @@ struct Gathered {
     children: Vec<Work>,
 }
 
+/// D-642: the releases, as of `upto`, whose prod checks passed: those `release verify` recorded, those merged into one
+/// (review S5), and those every service of which a later checked release of the same tag family covers.
+pub fn checked_releases(r: &dyn Reader, upto: i64) -> Result<BTreeSet<String>> {
+    let before =
+        |kind: &str| EventQuery { kinds: vec![kind.to_string()], before_seq: Some(upto + 1), ..Default::default() };
+    let mut verified: BTreeSet<String> =
+        r.events(&before(ty::RELEASE_VERIFIED))?.into_iter().filter_map(|e| e.subject).collect();
+    let merges: Vec<(String, String)> = r
+        .events(&before(ty::RELEASE_MERGED))?
+        .into_iter()
+        .filter_map(|e| Some((e.subject.clone()?, data_str(&e, "into")?.to_string())))
+        .collect();
+    loop {
+        let more: Vec<String> = merges
+            .iter()
+            .filter(|(from, into)| verified.contains(into) && !verified.contains(from))
+            .map(|(from, _)| from.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        verified.extend(more);
+    }
+    let tags: Vec<(String, BTreeMap<String, String>)> = r
+        .events(&before(ty::RELEASE_RECORDED))?
+        .into_iter()
+        .filter_map(|e| Some((e.subject?, serde_json::from_value(e.data.get("tags")?.clone()).ok()?)))
+        .collect();
+    Ok(crate::gh::release::prod_checked(&tags, &verified))
+}
+
 fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result<Gathered> {
     let work = tx.work(id)?.ok_or_else(|| Error::internal(format!("event for missing work {id}")))?;
     let events = tx.events(&EventQuery {
@@ -615,36 +649,7 @@ fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Re
         .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
         .cloned()
         .collect();
-    let mut verified: BTreeSet<String> = tx
-        .events(&EventQuery {
-            kinds: vec![ty::RELEASE_VERIFIED.to_string()],
-            before_seq: Some(upto + 1),
-            ..Default::default()
-        })?
-        .into_iter()
-        .filter_map(|e| e.subject)
-        .collect();
-    // A release merged into another is verified when the one it went into is (D-642, review S5).
-    let merges: Vec<(String, String)> = tx
-        .events(&EventQuery {
-            kinds: vec![ty::RELEASE_MERGED.to_string()],
-            before_seq: Some(upto + 1),
-            ..Default::default()
-        })?
-        .into_iter()
-        .filter_map(|e| Some((e.subject.clone()?, data_str(&e, "into")?.to_string())))
-        .collect();
-    loop {
-        let more: Vec<String> = merges
-            .iter()
-            .filter(|(from, into)| verified.contains(into) && !verified.contains(from))
-            .map(|(from, _)| from.clone())
-            .collect();
-        if more.is_empty() {
-            break;
-        }
-        verified.extend(more);
-    }
+    let verified = checked_releases(tx, upto)?;
     let mut prs = Vec::new();
     for url in events.iter().filter(|e| e.kind.starts_with("pr.")).filter_map(|e| e.subject.as_deref()) {
         if !prs.iter().any(|p: &Pr| p.url == url)
