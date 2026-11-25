@@ -4,6 +4,7 @@
 //! external work (the team lane, `loom coord`), and comments naming a session reach it as room messages. Jira never
 //! sets a loom state and never creates a loom item. Off until `[jira] project` is set.
 
+pub mod about;
 pub mod acli;
 pub mod adf;
 pub mod card;

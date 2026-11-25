@@ -1251,7 +1251,7 @@ fn red_ci_on_the_head_wins_over_verified_and_the_verification_names_its_run() {
 }
 
 /// CER-503: a Jira card a manager can read. Where the work is comes first in plain words ("Partly live: 1 of 2
-/// parts", never "Stage: in prod" or "Released in REL-1"), then the date or "No date yet: no plan" with the nudge,
+/// parts", never "Stage: in prod" or "Released in REL-1"), then the date or "No target date yet" for an item with parts,
 /// the risk in business words, who is on it; PR links and release ids sit under "For engineers". A partly live epic
 /// is in progress, a live one done.
 #[test]
@@ -1280,10 +1280,11 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
     let summary = &text[..engineers];
     assert_eq!(
         &summary[1..4],
-        &["Partly live", "Progress: 50% · 1 of 2 parts live", "No date yet: no plan"],
+        &["Partly live", "Progress: 50% · 1 of 2 parts live", "No target date yet"],
         "{text:#?}"
     );
-    assert!(text[engineers..].iter().any(|l| l.starts_with("Plan it: `loom work decompose")), "{text:#?}");
+    let inside = &text[1..text.len() - 1];
+    assert!(!inside.iter().any(|l| l.contains("loom ") || l.contains('`')), "no commands in Jira: {text:#?}");
     assert!(summary.iter().any(|l| l.starts_with("On track")) && summary.iter().any(|l| l.starts_with("On it: Owner")));
     for jargon in ["Stage:", "REL-", "https://", "qa verified", "Hill", "loom "] {
         assert!(!summary.iter().any(|l| l.contains(jargon)), "{jargon} in the summary: {summary:#?}");
@@ -1308,7 +1309,55 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
     let live = card(&mut env);
     assert_eq!(live.status.as_deref(), Some("Done"), "every part live is done: {:#?}", live.block);
     assert!(live.block.iter().any(|l| l.starts_with("Live since ")), "{:#?}", live.block);
-    assert!(!live.block.iter().any(|l| l.starts_with("No date yet")), "a live card needs no date");
+    assert!(!live.block.iter().any(|l| l.starts_with("No target date")), "a live card needs no date");
+}
+
+/// CER-511 F (the shape of a single item in a PR, no parts, no plan): its card reads for a manager. No "0 of 1 part"
+/// progress, no date line, no commands; people as people; and a human section from the item's outcome, context and
+/// proof, without its commands, paths or evidence.
+#[test]
+fn a_single_item_in_a_pr_has_a_card_a_person_can_read() {
+    let mut env = Env::new("stages-jira-single");
+    let w = env.work_with(loom::domain::input::WorkCreate {
+        title: "Readable cards".into(),
+        body_md: "# Outcome: every card says what it delivers and when it is done\n\n**Repo:** acme/acme-app\n\n\
+                  Managers read the cards; today they open on internal notes. See `docs/cards.md`.\n\n\
+                  ## Proof\n- [ ] A new card starts with its outcome (`loom sync jira`)\n\n\
+                  ## Evidence / handoff\nreviewed on head abc123\n"
+            .into(),
+        accountable_id: Some("owner".into()),
+        ..Default::default()
+    });
+    env.as_(&human(), |tx, ctx| loom::jira::map::mark(tx, ctx, &w, None));
+    env.start_session("s1");
+    env.builder("s1", &w).unwrap();
+    pr(&mut env, APP, 7, &[&w], PrState::Open, "readable cards");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let c = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            Ok(loom::jira::card::cards(r, &ctx)?.into_iter().find(|c| c.work_id == w).unwrap())
+        })
+        .unwrap();
+    let text = c.block[1..c.block.len() - 1].join("\n");
+    for gone in ["Progress:", "0 of 1", "No date", "No target date", "Plan it", "loom ", "`"] {
+        assert!(!text.contains(gone), "{gone} in {text}");
+    }
+    assert!(c.block.iter().any(|l| l.starts_with("Being built") || l.starts_with("In review")), "{text}");
+    assert!(c.block.iter().any(|l| l.starts_with("On it: Owner, with agent session")), "{text}");
+    assert!(c.block.iter().any(|l| l.starts_with("Open PRs: https://")), "{text}");
+    assert_eq!(
+        c.about,
+        [
+            "## Outcome",
+            "every card says what it delivers and when it is done",
+            "## Why",
+            "Managers read the cards; today they open on internal notes. See a file.",
+            "## Done when",
+            "- A new card starts with its outcome",
+        ]
+    );
 }
 
 // ---- review CER-503 repros ----
