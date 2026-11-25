@@ -34,7 +34,10 @@ const MENTION_CHARS: usize = 400;
 pub struct Plan {
     pub project: String,
     pub site: String,
+    /// The label earlier looms put on this board's cards; new cards are known by their block (`adf::block_owner`).
     pub board_label: String,
+    /// The board's name, as each block's stage line says it.
+    pub board: String,
     pub issue_type: String,
     pub max_writes: u32,
     pub cards: Vec<Card>,
@@ -83,6 +86,7 @@ pub fn plan(r: &dyn Reader, ctx: &Ctx) -> Result<Plan> {
         project: cfg.jira.project.clone(),
         site: cfg.jira.site.clone(),
         board_label: cfg.jira.board_label(cfg),
+        board: cfg.jira.board(cfg),
         issue_type: cfg.jira.issue_type.clone(),
         max_writes: cfg.jira.max_writes,
         cards: card::cards(r, ctx)?,
@@ -151,8 +155,12 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         return Fetched { at, all: Err(e.clone()), ours: Err(e), comments: Vec::new() };
     }
     let p = &plan.project;
-    let all = acli::search(&format!("project = {p} ORDER BY key ASC"), acli::FIELDS, t);
-    let ours_jql = format!("project = {p} AND labels = \"{}\" ORDER BY key ASC", plan.board_label);
+    let all = acli::search(&format!("project = {p} ORDER BY key ASC"), acli::FIELDS_WITH_DESCRIPTION, t);
+    // This board's cards: the label earlier looms put on them, or loom's block (filtered to this board below).
+    let ours_jql = format!(
+        "project = {p} AND (labels = \"{}\" OR description ~ \"\\\"written by loom\\\"\") ORDER BY key ASC",
+        plan.board_label
+    );
     // Linked issues without the board's label are read one by one: a deleted one is then missing, not an error
     // that stops every sync (`key in (…)` fails as a whole).
     let ours = acli::search(&ours_jql, acli::FIELDS_WITH_DESCRIPTION, t).map(|mut found| {
@@ -164,6 +172,7 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
                 found.extend(one);
             }
         }
+        found.retain(|i| ours(plan, i) || plan.links.values().any(|l| l.key == i.key));
         found
     });
     let mut comments = Vec::new();
@@ -276,10 +285,10 @@ pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
             },
             None => {
                 let mine = |i: &&&Issue| {
-                    has(&i.fields.labels, &plan.board_label)
-                        && has(&i.fields.labels, &c.work_id)
-                        && !plan.never_adopt.contains(&i.key)
-                        && !ignored(i)
+                    let labelled = has(&i.fields.labels, &plan.board_label) && has(&i.fields.labels, &c.work_id);
+                    let block = adf::block_owner(i.fields.description.as_ref())
+                        .is_some_and(|(id, board)| id == c.work_id && board.as_deref() == Some(plan.board.as_str()));
+                    (labelled || block) && !plan.never_adopt.contains(&i.key) && !ignored(i)
                 };
                 match by_key.values().find(mine) {
                     Some(i) => {
@@ -322,6 +331,13 @@ pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
 
 fn has(labels: &[String], l: &str) -> bool {
     labels.iter().any(|x| x.eq_ignore_ascii_case(l))
+}
+
+/// One of this board's cards: the board's label earlier looms put on, or a loom block naming this board.
+fn ours(plan: &Plan, i: &Issue) -> bool {
+    has(&i.fields.labels, &plan.board_label)
+        || adf::block_owner(i.fields.description.as_ref())
+            .is_some_and(|(_, b)| b.as_deref() == Some(plan.board.as_str()))
 }
 
 /// The loom-owned fields that differ: the summary and assignee of a card loom made, the status, the labels it adds,
@@ -464,7 +480,7 @@ fn unchanged(plan: &Plan, actions: &[Action]) -> Vec<String> {
 fn externals(plan: &Plan, all: &[Issue]) -> Vec<External> {
     let linked: BTreeSet<&str> = plan.links.values().map(|l| l.key.as_str()).collect();
     all.iter()
-        .filter(|i| !linked.contains(i.key.as_str()) && !has(&i.fields.labels, &plan.board_label))
+        .filter(|i| !linked.contains(i.key.as_str()) && !ours(plan, i))
         .filter(|i| !plan.ignore_labels.iter().any(|l| has(&i.fields.labels, l)))
         .map(|i| {
             let assignee = i.fields.assignee.as_ref();
@@ -484,7 +500,9 @@ fn externals(plan: &Plan, all: &[Issue]) -> Vec<External> {
                 person,
                 labels: i.fields.labels.clone(),
                 repos,
-                board: i.fields.labels.iter().find_map(|l| l.strip_prefix(BOARD_PREFIX).map(str::to_string)),
+                board: adf::block_owner(i.fields.description.as_ref())
+                    .and_then(|(_, b)| b)
+                    .or_else(|| i.fields.labels.iter().find_map(|l| l.strip_prefix(BOARD_PREFIX).map(str::to_string))),
             }
         })
         .collect()
@@ -663,9 +681,9 @@ mod tests {
             summary: format!("Outcome {id}"),
             status: status.map(str::to_string),
             assignee: Some("acc-1".into()),
-            labels: vec!["loom".into(), "loom-board-ana".into(), id.into()],
+            labels: vec!["app".into()],
             loom_labels: Vec::new(),
-            block: adf::lines_with_markers(id, &["Stage: building".into()]),
+            block: adf::lines_with_markers(id, &["Stage: building · board ana".into()]),
             about: Vec::new(),
             earlier: Vec::new(),
             about_last: None,
@@ -701,6 +719,7 @@ mod tests {
             project: "ENG".into(),
             site: "acme.example.net".into(),
             board_label: "loom-board-ana".into(),
+            board: "ana".into(),
             issue_type: "Story".into(),
             max_writes: 20,
             cards,
@@ -868,6 +887,41 @@ mod tests {
         let c = card("ENG-1", None);
         let (actions, _) = decide(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "To Do")]);
         assert_eq!(actions, vec![Action::Adopt { work_id: "ENG-1".into(), key: "ENG-9".into() }]);
+    }
+
+    /// CER-507: loom knows its cards by their block, not a label: another board's card for the same item is never
+    /// adopted, and read-back leaves this board's cards out of external work while another board's comes back.
+    #[test]
+    fn own_cards_are_known_by_their_block_and_boards_never_adopt_each_other() {
+        let c = card("ENG-1", None);
+        let mut other = as_jira(&c, "ENG-9", "To Do");
+        other.fields.description =
+            Some(adf::splice(None, &adf::lines_with_markers("ENG-1", &["Stage: building · board bo".into()])));
+        let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&other));
+        assert!(matches!(&actions[..], [Action::Create { .. }]), "another board's card isn't ours: {actions:?}");
+        let mine = as_jira(&c, "ENG-8", "To Do");
+        let ext = externals(&plan(vec![c]), &[mine, other]);
+        assert_eq!(
+            ext.iter().map(|e| (e.key.as_str(), e.board.as_deref())).collect::<Vec<_>>(),
+            [("ENG-9", Some("bo"))]
+        );
+    }
+
+    /// CER-507: the tool's own labels (the tool's name, the board, the item id) come off an existing card once, only
+    /// those loom put on; a label a person added stays.
+    #[test]
+    fn the_tool_labels_come_off_once_and_a_human_label_stays() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
+        c.loom_labels = vec!["loom".into(), "loom-board-ana".into(), "eng-1".into()];
+        let mut i = as_jira(&c, "ENG-9", "In Progress");
+        i.fields.labels = ["loom", "loom-board-ana", "ENG-1", "app", "P1"].map(String::from).into();
+        let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&i));
+        let Some(Action::Edit { edit, .. }) = actions.first() else { panic!("{actions:?}") };
+        assert_eq!(edit.labels_to_remove, ["loom", "loom-board-ana", "ENG-1"]);
+        assert!(edit.labels_to_add.is_empty());
+        i.fields.labels = ["app", "P1"].map(String::from).into();
+        assert!(decide(&plan(vec![c]), &[i]).0.is_empty(), "once: the person's P1 stays");
     }
 
     #[test]

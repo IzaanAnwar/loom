@@ -81,6 +81,18 @@ pub fn block_lines(desc: Option<&Value>) -> Option<Vec<String>> {
     Some(nodes[s..=e].iter().map(text_of).collect())
 }
 
+/// Whose block a description holds: the item its first line names and the board its stage line names ("Stage: … ·
+/// board ana"). How loom knows its own cards without a label on them.
+pub fn block_owner(desc: Option<&Value>) -> Option<(String, Option<String>)> {
+    let lines = block_lines(desc)?;
+    let id = lines.first()?.strip_prefix(START)?.split(" (").next()?.trim().to_string();
+    let board = lines
+        .iter()
+        .filter(|l| l.starts_with("Stage: "))
+        .find_map(|l| l.rsplit_once(" · board ").map(|(_, b)| b.trim().to_string()));
+    Some((id, board))
+}
+
 /// The block for `work_id` with `lines`, markers included, as its text lines.
 pub fn lines_with_markers(work_id: &str, lines: &[String]) -> Vec<String> {
     let mut out = vec![format!("{START}{work_id}{START_TAIL}")];

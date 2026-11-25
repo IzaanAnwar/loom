@@ -45,7 +45,9 @@ if cmd == "search":
     if m:
         keys = re.search(r"key in \(([^)]*)\)", jql)
         keys = [k.strip() for k in keys.group(1).split(",")] if keys else []
-        chosen = [i for i in chosen if m.group(1) in i["labels"] or i["key"] in keys]
+        marked = "written by loom" in jql
+        chosen = [i for i in chosen if m.group(1) in i["labels"] or i["key"] in keys
+                  or (marked and "written by loom" in json.dumps(i.get("description")))]
     one = re.search(r"^key = ([A-Z]+-[0-9]+)", jql)
     if one:
         if one.group(1) not in issues:

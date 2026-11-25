@@ -98,7 +98,14 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
         let mut c = card(r, ctx, w, kids, link, marked.get(&w.id).cloned().flatten(), outlook.of(r, ctx, w)?)?;
         c.about_last = c.link.as_ref().and_then(|l| abouts.get(&l.key)).cloned();
         if let Some(ours) = c.link.as_ref().and_then(|l| loom_labels.get(&l.key)) {
-            c.loom_labels = ours.iter().filter(|l| progress::is_status_label(l)).cloned().collect();
+            let board = cfg.jira.board_label(cfg);
+            // The status labels it moves, and the tool labels earlier looms put on, which come off once.
+            let internal = |l: &str| {
+                l.eq_ignore_ascii_case(super::TOOL_LABEL)
+                    || l.eq_ignore_ascii_case(&board)
+                    || l.eq_ignore_ascii_case(&w.id)
+            };
+            c.loom_labels = ours.iter().filter(|l| progress::is_status_label(l) || internal(l)).cloned().collect();
         }
         out.push(c);
     }
@@ -122,9 +129,9 @@ fn card(
     let repos: BTreeSet<String> = family.iter().filter_map(|x| x.repo.as_deref()).map(repo_key).collect();
     let releases: BTreeSet<String> = family.iter().filter_map(|x| x.released_in.clone()).collect();
 
-    let mut labels: Vec<String> = jira.labels.clone();
-    labels.push(jira.board_label(cfg));
-    labels.push(w.id.clone());
+    // Product and area words only (CER-507): never the tool's name, the board or the item's id.
+    let mut labels: Vec<String> =
+        jira.labels.iter().filter(|l| !l.eq_ignore_ascii_case(super::TOOL_LABEL)).cloned().collect();
     labels.extend(repos.iter().filter_map(|r| as_label(r)));
     labels.extend(w.areas.iter().filter_map(|a| as_label(&for_export(a))));
     labels.extend(progress.labels);
