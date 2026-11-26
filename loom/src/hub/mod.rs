@@ -29,8 +29,9 @@ use model::*;
 /// Every laptop token starts with this, so a leaked one is easy to spot and a scanner can match it.
 pub const TOKEN_PREFIX: &str = "lhub_";
 /// The fact kinds the hub keeps; anything else is refused whatever a laptop sends.
-pub const FACT_KINDS: [&str; 9] = [
+pub const FACT_KINDS: [&str; 10] = [
     board::ITEM_STAGE,
+    board::ITEM_LEFT,
     "pr.opened",
     insights::PR_MERGED,
     "deploy.qa",

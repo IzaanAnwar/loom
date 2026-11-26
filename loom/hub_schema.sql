@@ -68,6 +68,26 @@ CREATE INDEX IF NOT EXISTS fact_outcome ON fact (outcome_id, seq);
 CREATE INDEX IF NOT EXISTS fact_kind_at ON fact (kind, at);
 CREATE INDEX IF NOT EXISTS fact_person_at ON fact (person_id, at);
 
+-- F-69: the current state each outcome rolls up from, kept as facts arrive (rebuildable from `fact`): each laptop
+-- item's newest stage, and the owner questions asked under it that no answer closed yet.
+CREATE TABLE IF NOT EXISTS outcome_item (
+  outcome_id   TEXT NOT NULL,
+  person_id    TEXT NOT NULL,
+  work_id      TEXT NOT NULL,
+  repo         TEXT,
+  stage        TEXT NOT NULL,
+  since        TEXT NOT NULL,
+  prs          TEXT NOT NULL DEFAULT '[]',
+  PRIMARY KEY (outcome_id, person_id, work_id)
+);
+CREATE TABLE IF NOT EXISTS outcome_decision (
+  outcome_id   TEXT NOT NULL,
+  person_id    TEXT NOT NULL,
+  decision     TEXT NOT NULL,
+  asked_at     TEXT NOT NULL,
+  PRIMARY KEY (outcome_id, person_id, decision)
+);
+
 -- Outcomes people assign to people on the team board. The id is the same on every board (`<prefix>-<num>`).
 CREATE TABLE IF NOT EXISTS outcome (
   id           TEXT PRIMARY KEY,

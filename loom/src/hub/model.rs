@@ -49,6 +49,18 @@ pub struct Fact {
     pub data: Value,
 }
 
+/// One laptop item under an outcome, as its newest stage fact left it (`outcome_item`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemState {
+    pub outcome_id: String,
+    pub person_id: String,
+    pub work_id: String,
+    pub repo: Option<String>,
+    pub stage: String,
+    pub since: Ts,
+    pub prs: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {
     pub id: String,

@@ -16,6 +16,8 @@ use crate::store::hub::HubStore;
 
 /// The fact a laptop sends when one of its items under a team outcome changes stage.
 pub const ITEM_STAGE: &str = "item.stage";
+/// The fact a laptop sends when one of its items leaves a team outcome (moved under another parent).
+pub const ITEM_LEFT: &str = "item.left";
 /// A decision asked or answered (ids and times only).
 pub const DECISION_ASKED: &str = "decision.asked";
 pub const DECISION_ANSWERED: &str = "decision.answered";
@@ -78,29 +80,23 @@ pub struct TeamBoard {
     pub reservations: Vec<Reservation>,
 }
 
-/// The children of an outcome from its facts: the newest stage fact per laptop item.
-pub fn children(facts: &[Fact]) -> Vec<Child> {
-    let mut by: BTreeMap<(String, String), Child> = BTreeMap::new();
-    for f in facts.iter().filter(|f| f.kind == ITEM_STAGE) {
-        let (Some(work), Some(stage)) =
-            (f.work_id.clone(), f.data.get("stage").and_then(|s| s.as_str()).and_then(|s| s.parse::<Stage>().ok()))
-        else {
-            continue;
-        };
-        let since = f.data.get("since").and_then(|s| s.as_str()).and_then(|s| s.parse().ok()).unwrap_or(f.at);
-        let prs: Vec<String> = f
-            .data
-            .get("prs")
-            .and_then(|p| p.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-            .unwrap_or_default();
-        let key = (f.person_id.clone(), work.clone());
-        if by.get(&key).is_some_and(|c| c.since > since) {
-            continue;
-        }
-        by.insert(key, Child { person_id: f.person_id.clone(), work_id: work, repo: f.repo.clone(), stage, since, prs });
-    }
-    by.into_values().collect()
+/// The children of an outcome from its current state (`outcome_item`): every item a laptop said is under it, as
+/// its newest stage fact left it (F-69: a projection kept as facts arrive, so no history is cut short).
+pub fn children(db: &dyn HubStore, outcome: &str) -> Result<Vec<Child>> {
+    Ok(db
+        .outcome_items(outcome)?
+        .into_iter()
+        .filter_map(|i| {
+            Some(Child {
+                stage: i.stage.parse::<Stage>().ok()?,
+                person_id: i.person_id,
+                work_id: i.work_id,
+                repo: i.repo,
+                since: i.since,
+                prs: i.prs,
+            })
+        })
+        .collect())
 }
 
 /// An outcome's stage from its children: the least advanced live child; planned with none. Shipped (in prod) only
@@ -115,30 +111,13 @@ pub fn rolled_up(children: &[Child]) -> Stage {
     }
 }
 
-fn open_decisions(facts: &[Fact]) -> Vec<String> {
-    let mut open: BTreeMap<String, ()> = BTreeMap::new();
-    for f in facts {
-        let Some(id) = f.data.get("decision").and_then(|d| d.as_str()) else { continue };
-        match f.kind.as_str() {
-            DECISION_ASKED => {
-                open.insert(id.to_string(), ());
-            }
-            DECISION_ANSWERED => {
-                open.remove(id);
-            }
-            _ => {}
-        }
-    }
-    open.into_keys().collect()
-}
-
 /// Closes an outcome whose every live child is in prod (at the time the last of them got there, as its fact says),
 /// and reopens one that gained a child not in prod; the rows that changed.
 pub fn settle(db: &dyn HubStore, ids: &[String], now: Ts) -> Result<Vec<Outcome>> {
     let mut changed = Vec::new();
     for id in ids {
         let Some(mut o) = db.outcome(id)? else { continue };
-        let kids = children(&db.facts_of_outcome(id)?);
+        let kids = children(db, id)?;
         let shipped = !kids.is_empty() && rolled_up(&kids) == Stage::InProd;
         let last = kids.iter().filter(|c| c.stage == Stage::InProd).map(|c| c.since).max().unwrap_or(now);
         let closed = match (shipped, o.closed_at) {
@@ -162,9 +141,8 @@ pub fn board(db: &dyn HubStore, now: Ts) -> Result<TeamBoard> {
     let mut lanes: BTreeMap<String, Lane> = BTreeMap::new();
     let mut qa = Vec::new();
     for o in outcomes {
-        let facts = db.facts_of_outcome(&o.id)?;
-        let kids = children(&facts);
-        let waiting = open_decisions(&facts);
+        let kids = children(db, &o.id)?;
+        let waiting = db.open_decisions(&o.id)?;
         if let Some(a) = &o.assignee_id {
             let lane = lanes.entry(a.clone()).or_insert_with(|| Lane { person_id: a.clone(), ..Default::default() });
             if !waiting.is_empty() {

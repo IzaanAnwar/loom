@@ -261,8 +261,10 @@ fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in
     // Rolled up from facts: one child in prod and one planned is not shipped.
     let b = hub::board::board(&*h.db, now).unwrap();
     let v = b.outcomes.iter().find(|v| v.outcome.id == "TEAM-1").unwrap();
-    assert_eq!(v.children.len(), 1, "c2 has no stage fact yet: {:?}", v.children);
-    assert_eq!(v.stage, Stage::InProd);
+    // F-73: c2 is planned, so it is a child already; one child in prod and one planned is building, not shipped.
+    assert_eq!(v.children.len(), 2, "c2 joined the outcome when it was created: {:?}", v.children);
+    assert_eq!(v.stage, Stage::Building);
+    assert_eq!(h.db.outcome("TEAM-1").unwrap().unwrap().closed_at, None, "a planned child keeps the outcome open");
     assert_eq!(v.waiting_on_owner, 1, "the question is open");
     // c2 starts: the outcome goes back to building and is not closed.
     let s = a.write(Source::Cli, |tx, ctx| ops::session::start(tx, ctx, "s-a", Some("/w"), "startup", None)).unwrap();
@@ -444,6 +446,7 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
 /// F-68: a team outcome kept under its hub number (negated locally) never shifts local numbering.
 #[test]
 fn a_team_outcome_never_shifts_local_numbering() {
@@ -463,6 +466,38 @@ fn a_team_outcome_never_shifts_local_numbering() {
         .collect();
     assert_eq!(ids.last().map(String::as_str), Some("TEAM-12"), "team items list after local ones: {ids:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// F-69: an item's latest stage rolls up however long its history is (no silent cap on the facts read).
+#[test]
+fn the_latest_stage_rolls_up_after_a_long_history() {
+    let h = start_hub("hub-long");
+    let now: Ts = T0.parse().unwrap();
+    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Alerts", None, None, now).unwrap();
+    let mut facts = Vec::new();
+    for n in 0..5_001u64 {
+        let at = now.plus(std::time::Duration::from_secs(n));
+        let stage = if n == 5_000 { "in_prod" } else { "on_qa" };
+        facts.push(loom::hub::model::Fact {
+            id: format!("e{n}"),
+            person_id: "acme-ana".into(),
+            kind: "item.stage".into(),
+            outcome_id: Some("TEAM-1".into()),
+            work_id: Some("ENG-1".into()),
+            repo: None,
+            at,
+            data: json!({"stage": stage, "since": at}),
+        });
+    }
+    for chunk in facts.chunks(1_000) {
+        h.db.insert_facts(chunk).unwrap();
+    }
+    hub::board::settle(&*h.db, &["TEAM-1".to_string()], now).unwrap();
+    let b = hub::board::board(&*h.db, now).unwrap();
+    let v = b.outcomes.iter().find(|v| v.outcome.id == "TEAM-1").unwrap();
+    assert_eq!(v.children.len(), 1);
+    assert_eq!(v.children[0].stage, Stage::InProd, "the 5,001st fact counts");
+    assert!(h.db.outcome("TEAM-1").unwrap().unwrap().closed_at.is_some());
 }
 
 /// F-70: a migration number is one number however it is written: `01` is `1`.

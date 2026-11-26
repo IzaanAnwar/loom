@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::clock::Ts;
 use crate::error::{Error, Result};
+use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_LEFT, ITEM_STAGE};
 use crate::hub::model::*;
 
 pub const HUB_SCHEMA: &str = include_str!("../../hub_schema.sql");
@@ -42,10 +43,14 @@ pub trait HubStore: Send + Sync {
     /// Envelopes for `person` after `after`, oldest first, at most `limit`, and the highest seq looked at.
     fn envelopes_for(&self, person: &str, after: i64, limit: usize) -> Result<(Vec<Value>, i64)>;
 
-    /// Stores facts once per id; returns how many were new.
+    /// Stores facts once per id and keeps each outcome's current state (`outcome_item`, `outcome_decision`) with
+    /// them in one transaction; returns how many were new.
     fn insert_facts(&self, facts: &[Fact]) -> Result<usize>;
-    fn facts_of_outcome(&self, outcome: &str) -> Result<Vec<Fact>>;
-    /// Facts of these kinds at or after `since`, oldest first, bounded.
+    /// The items under an outcome as their newest stage facts left them.
+    fn outcome_items(&self, outcome: &str) -> Result<Vec<ItemState>>;
+    /// The owner questions asked under an outcome that no answer closed.
+    fn open_decisions(&self, outcome: &str) -> Result<Vec<String>>;
+    /// Every fact of these kinds at or after `since`, oldest first (read in pages, never cut short).
     fn facts_since(&self, kinds: &[&str], since: Ts) -> Result<Vec<Fact>>;
 
     fn insert_outcome(&self, o: &Outcome) -> Result<()>;
@@ -120,19 +125,6 @@ fn token_row(r: &Row) -> rusqlite::Result<LaptopToken> {
 }
 
 const FACT: &str = "id, person_id, kind, outcome_id, work_id, repo, at, data";
-fn fact_row(r: &Row) -> rusqlite::Result<Fact> {
-    let data: String = r.get(7)?;
-    Ok(Fact {
-        id: r.get(0)?,
-        person_id: r.get(1)?,
-        kind: r.get(2)?,
-        outcome_id: r.get(3)?,
-        work_id: r.get(4)?,
-        repo: r.get(5)?,
-        at: r.get(6)?,
-        data: serde_json::from_str(&data).unwrap_or(Value::Null),
-    })
-}
 
 const OUTCOME: &str =
     "id, num, title, repo, assignee_id, created_by, created_at, assigned_at, jira_key, jira_status, closed_at";
@@ -309,31 +301,124 @@ impl HubStore for SqliteHub {
         let tx = c.transaction()?;
         let mut n = 0;
         for f in facts {
-            n += tx.execute(
+            let new = tx.execute(
                 &format!("INSERT OR IGNORE INTO fact ({FACT}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
                 params![f.id, f.person_id, f.kind, f.outcome_id, f.work_id, f.repo, f.at, f.data.to_string()],
             )?;
+            n += new;
+            if new == 0 {
+                continue;
+            }
+            let (Some(outcome), Some(work)) = (f.outcome_id.as_deref(), f.work_id.as_deref()) else { continue };
+            let s = |k: &str| f.data.get(k).and_then(Value::as_str).map(str::to_string);
+            match f.kind.as_str() {
+                ITEM_STAGE => {
+                    let Some(stage) = s("stage") else { continue };
+                    let since = s("since").unwrap_or_else(|| f.at.to_string());
+                    let prs = f.data.get("prs").cloned().unwrap_or_else(|| Value::Array(vec![])).to_string();
+                    // The newest stage wins, whatever order facts arrive in (a resend, a slow laptop).
+                    tx.execute(
+                        "INSERT INTO outcome_item (outcome_id, person_id, work_id, repo, stage, since, prs) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (outcome_id, person_id, work_id) DO UPDATE SET \
+                         repo = excluded.repo, stage = excluded.stage, since = excluded.since, prs = excluded.prs \
+                         WHERE excluded.since >= outcome_item.since",
+                        params![outcome, f.person_id, work, f.repo, stage, since, prs],
+                    )?;
+                }
+                ITEM_LEFT => {
+                    tx.execute(
+                        "DELETE FROM outcome_item WHERE outcome_id = ? AND person_id = ? AND work_id = ? AND since <= ?",
+                        params![outcome, f.person_id, work, f.at],
+                    )?;
+                }
+                DECISION_ASKED => {
+                    if let Some(d) = s("decision") {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO outcome_decision (outcome_id, person_id, decision, asked_at) \
+                             VALUES (?, ?, ?, ?)",
+                            params![outcome, f.person_id, d, f.at],
+                        )?;
+                    }
+                }
+                DECISION_ANSWERED => {
+                    if let Some(d) = s("decision") {
+                        tx.execute(
+                            "DELETE FROM outcome_decision WHERE outcome_id = ? AND person_id = ? AND decision = ?",
+                            params![outcome, f.person_id, d],
+                        )?;
+                    }
+                }
+                _ => {}
+            }
         }
         tx.commit()?;
         Ok(n)
     }
 
-    fn facts_of_outcome(&self, outcome: &str) -> Result<Vec<Fact>> {
+    fn outcome_items(&self, outcome: &str) -> Result<Vec<ItemState>> {
         let c = self.c.lock()?;
-        // fact_outcome (outcome_id, seq).
-        let mut st =
-            c.prepare(&format!("SELECT {FACT} FROM fact WHERE outcome_id = ? ORDER BY seq LIMIT {LIST_MAX}"))?;
-        Ok(st.query_map([outcome], fact_row)?.collect::<rusqlite::Result<_>>()?)
+        // The primary key (outcome_id, person_id, work_id): one row per item, every one of them.
+        let mut st = c.prepare(
+            "SELECT outcome_id, person_id, work_id, repo, stage, since, prs FROM outcome_item WHERE outcome_id = ? \
+             ORDER BY person_id, work_id",
+        )?;
+        let rows = st.query_map([outcome], |r| {
+            let prs: String = r.get(6)?;
+            Ok(ItemState {
+                outcome_id: r.get(0)?,
+                person_id: r.get(1)?,
+                work_id: r.get(2)?,
+                repo: r.get(3)?,
+                stage: r.get(4)?,
+                since: r.get(5)?,
+                prs: serde_json::from_str(&prs).unwrap_or_default(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn open_decisions(&self, outcome: &str) -> Result<Vec<String>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare("SELECT decision FROM outcome_decision WHERE outcome_id = ? ORDER BY decision")?;
+        Ok(st.query_map([outcome], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
     fn facts_since(&self, kinds: &[&str], since: Ts) -> Result<Vec<Fact>> {
         let c = self.c.lock()?;
         let mut out = Vec::new();
-        // fact_kind_at (kind, at), one kind at a time.
-        let mut st =
-            c.prepare(&format!("SELECT {FACT} FROM fact WHERE kind = ? AND at >= ? ORDER BY at LIMIT {LIST_MAX}"))?;
+        // fact_kind_at (kind, at), one kind at a time, a page at a time by seq: every row, never a silent cut.
+        let mut st = c.prepare(&format!(
+            "SELECT seq, {FACT} FROM fact WHERE kind = ? AND at >= ? AND seq > ? ORDER BY seq LIMIT {LIST_MAX}"
+        ))?;
         for k in kinds {
-            out.extend(st.query_map(params![k, since], fact_row)?.collect::<rusqlite::Result<Vec<_>>>()?);
+            let mut after: i64 = 0;
+            loop {
+                let page: Vec<(i64, Fact)> = st
+                    .query_map(params![k, since, after], |r| {
+                        let seq: i64 = r.get(0)?;
+                        let data: String = r.get(8)?;
+                        Ok((
+                            seq,
+                            Fact {
+                                id: r.get(1)?,
+                                person_id: r.get(2)?,
+                                kind: r.get(3)?,
+                                outcome_id: r.get(4)?,
+                                work_id: r.get(5)?,
+                                repo: r.get(6)?,
+                                at: r.get(7)?,
+                                data: serde_json::from_str(&data).unwrap_or(Value::Null),
+                            },
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                let full = page.len() == LIST_MAX;
+                after = page.last().map(|(s, _)| *s).unwrap_or(after);
+                out.extend(page.into_iter().map(|(_, f)| f));
+                if !full {
+                    break;
+                }
+            }
         }
         out.sort_by_key(|f| f.at);
         Ok(out)

@@ -9,14 +9,14 @@ use super::Linked;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;
-use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_STAGE};
+use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_LEFT, ITEM_STAGE};
 use crate::hub::insights::{MISTAKE, PR_MERGED, USAGE};
 use crate::hub::model::Fact;
 use crate::store::{PrQuery, Reader};
 
-/// Turns a local event into the fact the hub may have, or nothing.
+/// Turns a local event into the facts the hub may have (none for most).
 pub trait Outbound {
-    fn fact(&self, r: &dyn Reader, link: &Linked, e: &Event) -> Result<Option<Fact>>;
+    fn fact(&self, r: &dyn Reader, link: &Linked, e: &Event) -> Result<Vec<Fact>>;
 }
 
 /// The built-in allow-list.
@@ -44,17 +44,53 @@ fn short_repo(repo: &str) -> String {
     repo.rsplit('/').next().unwrap_or(repo).to_string()
 }
 
+/// A child item's stage as the hub keeps it: its stage, since when, and its PRs.
+fn stage_fact(r: &dyn Reader, e: &Event, id: String, outcome: String, w: &Work, stage: String) -> Result<Fact> {
+    let prs: Vec<String> =
+        r.prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?.into_iter().take(20).map(|p| p.url).collect();
+    let mut f = fact(e, ITEM_STAGE, outcome, Some(w.id.clone()), w.repo.clone(), json!({"stage": stage, "since": e.ts, "prs": prs}));
+    f.id = id;
+    Ok(f)
+}
+
 impl Outbound for AllowList {
-    fn fact(&self, r: &dyn Reader, link: &Linked, e: &Event) -> Result<Option<Fact>> {
-        let Some(work_id) = e.work_id.clone() else { return Ok(None) };
-        let Some(outcome) = outcome_of(r, link, &work_id)? else { return Ok(None) };
+    fn fact(&self, r: &dyn Reader, link: &Linked, e: &Event) -> Result<Vec<Fact>> {
+        let Some(work_id) = e.work_id.clone() else { return Ok(vec![]) };
+        // F-73: an item joins its outcome when it is created under it or moved under it, planned or not, and
+        // leaves the one it moved away from: a parent closes only when every child it has is in prod.
+        if e.kind == ty::WORK_EDITED
+            && e.data.get("fields").and_then(Value::as_array).is_some_and(|f| f.iter().any(|x| x.as_str() == Some("parent_id")))
+        {
+            let mut out = Vec::new();
+            let old = match e.data.get("old_parent").and_then(Value::as_str) {
+                Some(p) => outcome_of(r, link, p)?,
+                None => None,
+            };
+            let now = outcome_of(r, link, &work_id)?.filter(|o| *o != work_id);
+            if let Some(old) = old.filter(|o| Some(o) != now.as_ref() && *o != work_id) {
+                let mut left = fact(e, ITEM_LEFT, old, Some(work_id.clone()), None, json!({}));
+                left.id = format!("{}:left", e.id);
+                out.push(left);
+            }
+            if let (Some(now), Some(w)) = (now, r.work(&work_id)?) {
+                let stage = w.stage.to_string();
+                out.push(stage_fact(r, e, format!("{}:joined", e.id), now, &w, stage)?);
+            }
+            return Ok(out);
+        }
+        let Some(outcome) = outcome_of(r, link, &work_id)? else { return Ok(vec![]) };
         // The outcome's own mirror item is the team board's; only its children's facts roll it up.
         let child = (work_id != outcome).then(|| work_id.clone());
         let work = r.work(&work_id)?;
         let repo = work.as_ref().and_then(|w| w.repo.clone());
         Ok(match e.kind.as_str() {
+            ty::WORK_CREATED => {
+                let (Some(_), Some(w)) = (child, work) else { return Ok(vec![]) };
+                let stage = w.stage.to_string();
+                Some(stage_fact(r, e, e.id.clone(), outcome, &w, stage)?)
+            }
             ty::WORK_STAGE_CHANGED => {
-                let (Some(child), Some(w)) = (child, work) else { return Ok(None) };
+                let (Some(child), Some(w)) = (child, work) else { return Ok(vec![]) };
                 let prs: Vec<String> = r
                     .prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?
                     .into_iter()
@@ -65,7 +101,7 @@ impl Outbound for AllowList {
                 Some(fact(e, ITEM_STAGE, outcome, Some(child), repo, json!({"stage": stage, "since": e.ts, "prs": prs})))
             }
             ty::PR_OPENED | ty::PR_MERGED => {
-                let Some(url) = e.subject.clone() else { return Ok(None) };
+                let Some(url) = e.subject.clone() else { return Ok(vec![]) };
                 let pr = r.pr(&url)?;
                 let pr_repo = pr.as_ref().map(|p| short_repo(&p.repo)).or(repo);
                 let mut data = json!({"pr": url});
@@ -78,7 +114,7 @@ impl Outbound for AllowList {
                 Some(fact(e, kind, outcome, child, pr_repo, data))
             }
             ty::DECISION_ASKED | ty::DECISION_ANSWERED => {
-                let Some(d) = e.decision_id.clone() else { return Ok(None) };
+                let Some(d) = e.decision_id.clone() else { return Ok(vec![]) };
                 let kind = if e.kind == ty::DECISION_ASKED { DECISION_ASKED } else { DECISION_ANSWERED };
                 Some(fact(e, kind, outcome, child, repo, json!({"decision": d})))
             }
@@ -92,6 +128,8 @@ impl Outbound for AllowList {
                 Some(fact(e, USAGE, outcome, child, repo, json!({"tokens": tokens})))
             }
             _ => None,
-        })
+        }
+        .into_iter()
+        .collect())
     }
 }
