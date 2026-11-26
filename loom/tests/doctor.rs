@@ -241,3 +241,38 @@ fn bench_seeds_a_synthetic_history_and_times_every_board_read() {
     let refused = b.cmd(&["bench", "board", "--db", real.to_str().unwrap()]).output().unwrap();
     assert_eq!(refused.status.code(), Some(3), "never the configured database");
 }
+
+/// Not a check: measures what an agent's `loom db query` pays for its filtered temp copy of `event` on a database the
+/// size of a busy one. Run by hand on a `loom bench seed` database with a release binary:
+/// `BENCH_LOOM_BIN=<release loom> BENCH_DB=<seeded file> cargo test --test doctor -- --ignored --nocapture agent_db_query`.
+#[test]
+#[ignore]
+fn agent_db_query_temp_copy_cost() {
+    let (Ok(bin), Ok(db)) = (std::env::var("BENCH_LOOM_BIN"), std::env::var("BENCH_DB")) else {
+        eprintln!("set BENCH_LOOM_BIN and BENCH_DB");
+        return;
+    };
+    let b = Bin::new("doctor-dbquery");
+    let run = |session: Option<&str>| {
+        let mut c = Command::new(&bin);
+        c.args(["--json", "db", "query", "select count(*) as n from event"])
+            .env("LOOM_DB", &db)
+            .env("LOOM_CONFIG", b.dir.join("loom.toml"))
+            .env_remove("LOOM_SESSION")
+            .env_remove("LOOM_AGENT")
+            .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_CODE_SESSION_ID");
+        if let Some(s) = session {
+            c.env("CLAUDE_CODE_SESSION_ID", s);
+        }
+        let t = std::time::Instant::now();
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        (t.elapsed().as_secs_f64(), String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    for (label, session) in [("owner (no copy)", None), ("agent (temp copy)", Some("bench-session"))] {
+        let mut times: Vec<f64> = (0..5).map(|_| run(session).0).collect();
+        times.sort_by(f64::total_cmp);
+        println!("{label}: median {:.3} s, max {:.3} s, rows {}", times[2], times[4], run(session).1);
+    }
+}
