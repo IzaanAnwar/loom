@@ -179,7 +179,7 @@ impl Rerun {
     /// review r2): every `NAME=value` masked, the JSON cut at the text cap, the hook's `export LOOM_SESSION=…;` in
     /// front; so the repro is masked the same way and spacing is ignored. Review r3: arguments match whole (a test
     /// named `review_f44_x` is not `review_f44`); the only additions allowed after the repro's command are output
-    /// flags (`-q`, `--nocapture`, `--exact`, …), `2>&1`, and a pipe to `tail`, `head` or `grep`.
+    /// flags (`-q`, `--nocapture`, …), `2>&1`, and a pipe to `tail`, `head` or `grep`.
     fn matches(&self, repro: &str) -> bool {
         let Some(input) = self.call.tool_input.as_deref() else { return false };
         let cmd = command_of(input);
@@ -201,8 +201,9 @@ impl Rerun {
 }
 
 /// Output-only additions a rerun may make to the repro's command.
-const OUTPUT_FLAGS: [&str; 9] =
-    ["--", "-q", "--quiet", "--nocapture", "--exact", "--show-output", "--no-fail-fast", "2>&1", "--color=never"];
+/// Review r4: `--exact` changes which tests run, so it is an argument, never one of these.
+const OUTPUT_FLAGS: [&str; 8] =
+    ["--", "-q", "--quiet", "--nocapture", "--show-output", "--no-fail-fast", "2>&1", "--color=never"];
 
 /// A command's words without what only shapes its output: a pipe to `tail`, `head` or `grep` (and all after it, which
 /// a clipped record may cut anywhere) and trailing output flags.
@@ -363,7 +364,9 @@ mod rerun_tests {
         assert!(!rerun("cargo test --locked --test team review_f44 && rm -rf x").matches(repro), "more commands");
         assert!(!rerun("cargo test --locked --test team").matches(repro), "fewer arguments");
         assert!(rerun("cargo test --locked --test team review_f44 -- --nocapture").matches(repro));
-        assert!(rerun("cargo test --locked --test team review_f44 -q --exact 2>&1 | tail -20").matches(repro));
+        assert!(rerun("cargo test --locked --test team review_f44 -q --nocapture 2>&1 | tail -20").matches(repro));
+        // Review r4: `--exact` changes which tests run, so it is an argument, never an output flag.
+        assert!(!rerun("cargo test --locked --test team review_f44 -- --exact").matches(repro));
         assert!(rerun("cargo test --locked --test team review_f44 | grep -E 'FAILED|test result'").matches(repro));
     }
 }

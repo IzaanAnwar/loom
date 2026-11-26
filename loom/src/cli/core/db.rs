@@ -65,7 +65,7 @@ pub fn run(app: &mut App, cmd: DbCmd) -> Result<Out> {
 
 /// The events of other sessions' desks this caller's reads leave out: every room event minus those the filtered
 /// store returns.
-fn desk_hidden(app: &mut App) -> Result<Vec<i64>> {
+fn desk_hidden(app: &mut App) -> Result<readonly::Hidden> {
     use crate::domain::event::ty;
     // CER-561 review r1 (F-44): teammates' envelopes held for the owner too.
     let kinds: Vec<String> = [
@@ -78,14 +78,9 @@ fn desk_hidden(app: &mut App) -> Result<Vec<i64>> {
     ]
     .map(String::from)
     .to_vec();
+    // Review r4 (F-80): the bound first, so every event up to it is there for the filtered read to judge.
+    let upto = readonly::max_seq(app.db.path())?;
     let q = crate::store::EventQuery { kinds: kinds.clone(), ..Default::default() };
     let seen: std::collections::BTreeSet<i64> = app.read(|r, _| r.events(&q))?.into_iter().map(|e| e.seq).collect();
-    let placeholders = vec!["?"; kinds.len()].join(",");
-    let (rows, _) = readonly::query(
-        app.db.path(),
-        &format!("SELECT seq FROM event WHERE type IN ({placeholders})"),
-        &kinds,
-        usize::MAX,
-    )?;
-    Ok(rows.iter().filter_map(|r| r.get("seq").and_then(Value::as_i64)).filter(|s| !seen.contains(s)).collect())
+    readonly::hidden(app.db.path(), &kinds, &seen, upto)
 }

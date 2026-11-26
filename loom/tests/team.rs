@@ -288,15 +288,17 @@ fn review_f44_held_text_is_hidden_from_an_agents_reads() {
     assert!(seen.is_empty(), "an agent's store reads leave held envelopes out: {seen:?}");
     let path = b.db.path().to_path_buf();
     let sql = "SELECT json_extract(data, '$.envelope.text') AS t FROM main.event WHERE type = 'team.held'";
-    let q = loom::store::readonly::query_as_agent(&path, sql, &[], 10);
+    let q = loom::store::readonly::query_as_agent(&path, sql, &Default::default(), 10);
     assert!(q.is_err(), "an agent's db query can't read past the filtered view: {q:?}");
     // Review round 2: however the raw table is spelled or reached.
-    let hidden: Vec<i64> =
+    let upto = loom::store::readonly::max_seq(&path).unwrap();
+    let seqs: Vec<i64> =
         b.db.read(|r| r.events(&loom::store::EventQuery { kinds: vec![team::HELD.into()], ..Default::default() }))
             .unwrap()
             .iter()
             .map(|e| e.seq)
             .collect();
+    let hidden = loom::store::readonly::Hidden { seqs, upto };
     for sql in [
         r#"SELECT data AS t FROM "MAIN".event WHERE type = 'team.held'"#,
         "SELECT data AS t FROM [main].[event] WHERE type = 'team.held'",
@@ -623,4 +625,28 @@ fn review_r2_f47_the_owners_cancel_reaches_the_remote_receiver() {
         room::show(r, &ctx, &original)
     });
     assert_eq!(status.unwrap().status, Some(request::Status::Cancelled));
+}
+
+/// F-80 (review round 4): an event committed after the hidden list was worked out is never in an agent's copy.
+#[test]
+fn review_r4_f80_an_event_committed_after_the_judgment_stays_out() {
+    let (mut a, mut b, hub) = two_laptops("r4f80");
+    send(&mut a, "a1", "bo/Umi", Kind::Request, "first held request");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let path = b.db.path().to_path_buf();
+    let q = loom::store::EventQuery { kinds: vec![team::HELD.into()], ..Default::default() };
+    // The judgment, as `loom db query` makes it: the bound first, then every held event up to it is hidden.
+    let upto = loom::store::readonly::max_seq(&path).unwrap();
+    let hidden = loom::store::readonly::Hidden {
+        seqs: b.db.read(|r| r.events(&q)).unwrap().iter().map(|e| e.seq).collect(),
+        upto,
+    };
+    // Another process commits a new held envelope before the agent's copy is taken.
+    send(&mut a, "a1", "bo/Umi", Kind::Request, "HIDDEN-NEW second held request");
+    sync(&mut a, &hub);
+    assert_eq!(sync(&mut b, &hub).held, 1);
+    let rows = loom::store::readonly::query_as_agent(&path, "SELECT data AS t FROM event", &hidden, 1000).unwrap();
+    let text = serde_json::to_string(&rows.0).unwrap();
+    assert!(!text.contains("HIDDEN-NEW"), "a row committed after the judgment entered the copy");
 }
