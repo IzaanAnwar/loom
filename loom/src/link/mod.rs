@@ -570,18 +570,25 @@ fn room_step(app: &mut App, t: &mut dyn TeamTransport, holder: &str) -> Result<o
             ops::team::set_cursor(tx, cur)?;
         }
         Ok(c)
-    })?;
+    });
+    let counts = match counts {
+        Ok(c) => c,
+        Err(e) => return offline(app, e, out),
+    };
     out.pulled = counts.pulled;
     out.delivered = counts.delivered;
     out.held = counts.held;
     out.dropped = counts.dropped;
     out.answered = counts.answered;
     // Answers to status questions go out in the same pass.
+    // Round 8: an answer the hub can't take now goes through the same backoff as the first sends; the room's deadline
+    // is cleared only once everything went.
     let answers = app.read(|r, _| ops::team::pending(r))?;
-    if !answers.is_empty()
-        && let Ok(taken) = send_room(app, t, &answers, now)
-    {
-        out.pushed += taken.len();
+    if !answers.is_empty() {
+        match send_room(app, t, &answers, now, holder) {
+            Ok(taken) => out.pushed += taken.len(),
+            Err(e) => return offline(app, e, out),
+        }
     }
     app.write(Source::Sync, |tx, _| tx.delete_meta(ROOM_RETRY_AT))?;
     Ok(out)

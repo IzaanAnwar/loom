@@ -1513,3 +1513,54 @@ fn a_pass_that_lost_the_lease_never_moves_the_room_back() {
     let cursor = a.read(|r, _| r.meta("team.cursor")).unwrap();
     assert_eq!(cursor.as_deref(), Some("2"), "B's cursor stands");
 }
+
+/// Round 8: a status answer the hub can't take now (429) keeps its Retry-After and the room's deadline; nothing is
+/// cleared and the next pass waits.
+#[test]
+fn a_busy_hub_on_a_status_answer_keeps_the_rooms_deadline() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let posts = Arc::new(AtomicUsize::new(0));
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let p = posts.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let question = Envelope { kind: TeamKind::Status, text: String::new(), ..fyi("01JSTATUSQ0000000000000001", "") };
+            let app = axum::Router::new()
+                .route("/hub/v1/outcomes", axum::routing::get(|| async { axum::Json(json!([])) }))
+                .route("/hub/v1/facts", axum::routing::post(|| async { axum::Json(json!({"new": 0})) }))
+                .route(
+                    "/hub/v1/envelopes",
+                    axum::routing::get(move || {
+                        let q = question.clone();
+                        async move { axum::Json(json!({"envelopes": [q], "cursor": "1"})) }
+                    })
+                    .post(move || {
+                        p.fetch_add(1, Ordering::SeqCst);
+                        async {
+                            (
+                                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                [("retry-after", "120")],
+                                axum::Json(json!({"error": {"message": "slow down"}})),
+                            )
+                        }
+                    }),
+                );
+            axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), app).await.unwrap();
+        });
+    });
+    let dir = temp_dir("hub-answer-429");
+    let mut b = bo_laptop(&dir, "bo", &url);
+    let hub = HttpTransport::new(&url, "lhub_x");
+    let first = link::pass(&mut b, &hub, &link::rules::AllowList).unwrap();
+    let room = first.room.expect("the room ran");
+    assert_eq!(room.answered, 1, "{room:?}");
+    assert!(room.offline.is_some(), "the answer's 429 is reported: {room:?}");
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    assert!(b.read(|r, _| r.meta("link.room_retry_at")).unwrap().is_some(), "the deadline is kept");
+    link::pass(&mut b, &hub, &link::rules::AllowList).unwrap();
+    assert_eq!(posts.load(Ordering::SeqCst), 1, "the next pass waits for the deadline");
+    let _ = std::fs::remove_dir_all(&dir);
+}
