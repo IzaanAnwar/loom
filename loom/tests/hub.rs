@@ -995,6 +995,115 @@ fn jira_syncs_take_turns_and_a_status_belongs_to_its_card() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A fake hub whose /hub/v1/facts always answers 429 with `Retry-After: 120`; its URL and how many facts POSTs it saw.
+fn busy_hub() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let posts = Arc::new(AtomicUsize::new(0));
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let p = posts.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let app = axum::Router::new()
+                .route("/hub/v1/outcomes", axum::routing::get(|| async { axum::Json(json!([])) }))
+                .route(
+                    "/hub/v1/facts",
+                    axum::routing::post(move || {
+                        p.fetch_add(1, Ordering::SeqCst);
+                        async {
+                            (
+                                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                [("retry-after", "120")],
+                                axum::Json(json!({"error": {"message": "slow down"}})),
+                            )
+                        }
+                    }),
+                );
+            axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), app).await.unwrap();
+        });
+    });
+    (url, posts)
+}
+
+/// Round 6: a clock set back (a wrong clock corrected) never leaves a hub's delay years away.
+#[test]
+fn a_clock_set_back_voids_a_far_retry_deadline() {
+    use std::sync::atomic::Ordering;
+    let (url, posts) = busy_hub();
+    let dir = temp_dir("hub-clock-back");
+    let mut a = laptop(&dir, "a");
+    a.clock = Box::new(FixedClock::new("2036-01-01T00:00:00Z".parse().unwrap()));
+    let l = Linked { url: url.clone(), person: "acme-ana".into(), prefix: "TEAM".into() };
+    a.write(Source::Cli, |tx, _| link::set_linked(tx, &l)).unwrap();
+    let input = WorkCreate { title: "Export".into(), kind: Some(WorkType::Feature), ..Default::default() };
+    a.write(Source::Sync, |tx, ctx| ops::work::create_team(tx, ctx, &input, "TEAM-1", 1)).unwrap();
+    work(&mut a, "a task", Some("TEAM-1"));
+    let hub = HttpTransport::new(&url, "lhub_x");
+    link::pass(&mut a, &hub, &link::rules::AllowList).unwrap();
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    // The clock is corrected ten years back: the saved deadline is void, and the pass tries again.
+    a.clock = Box::new(FixedClock::new("2026-01-01T00:00:00Z".parse().unwrap()));
+    link::pass(&mut a, &hub, &link::rules::AllowList).unwrap();
+    assert_eq!(posts.load(Ordering::SeqCst), 2, "a deadline set in the clock's future is void");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Round 6: two link passes never overlap (the background loop and a manual `loom link sync`), so an old pass's
+/// answer can't clear a newer batch. A pass that starts while another runs says so and does nothing.
+#[test]
+fn link_passes_take_turns() {
+    struct Overlapping<'a> {
+        inner: &'a HttpTransport,
+        other: std::cell::RefCell<Option<App>>,
+        seen: std::cell::RefCell<Option<link::Pass>>,
+    }
+    impl link::HubLink for Overlapping<'_> {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            self.inner.outcomes()
+        }
+        fn push_facts(&self, facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            // A second process starts a pass while this one waits on the hub.
+            if let Some(mut b) = self.other.borrow_mut().take() {
+                let p = link::pass(&mut b, self.inner, &link::rules::AllowList).unwrap();
+                *self.seen.borrow_mut() = Some(p);
+            }
+            self.inner.push_facts(facts)
+        }
+    }
+    let h = start_hub("hub-overlap");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    for t in ["Export", "Import", "Billing"] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", t, None, Some("acme-ana".into()), now).unwrap();
+    }
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let c = work(&mut a, "the task", Some("TEAM-1"));
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let mv = |a: &mut App, to: &str| {
+        let e = loom::domain::input::WorkEdit { parent_id: Some(Some(to.into())), ..Default::default() };
+        a.write(Source::Cli, |tx, ctx| ops::work::edit(tx, ctx, &c, &e)).unwrap();
+    };
+    mv(&mut a, "TEAM-2");
+    let racing = Overlapping {
+        inner: &to_a,
+        other: std::cell::RefCell::new(Some(laptop(&h.dir, "a"))),
+        seen: std::cell::RefCell::new(None),
+    };
+    let p = link::pass(&mut a, &racing, &link::rules::AllowList).unwrap();
+    assert!(p.offline.is_none(), "{p:?}");
+    let second = racing.seen.borrow_mut().take().expect("the second pass ran");
+    assert!(second.offline.as_deref().is_some_and(|w| w.contains("another link pass")), "{second:?}");
+    mv(&mut a, "TEAM-3");
+    while link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().facts > 0 {}
+    let ids = |o: &str| -> Vec<String> { h.db.outcome_items(o).unwrap().into_iter().map(|i| i.work_id).collect() };
+    assert_eq!((ids("TEAM-1"), ids("TEAM-2"), ids("TEAM-3")), (vec![], vec![], vec![c.clone()]));
+}
+
 /// Round 6: a long Jira sync renews its lease before each Jira call, so no second sync starts behind it; and a sync
 /// whose lease was lost stops.
 #[test]

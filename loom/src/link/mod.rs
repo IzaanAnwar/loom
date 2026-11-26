@@ -35,8 +35,17 @@ const OUTBOX: &str = "link.outbox";
 /// When the hub said to come back (Retry-After).
 const RETRY_AT: &str = "link.retry_at";
 
+/// One link pass at a time across processes (round 6: the board's loop and a manual `loom link sync`).
+const LEASE: &str = "link.lease";
+const LEASE_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// The longest a hub's Retry-After is honoured.
+const RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(3_600);
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Batch {
+    /// Which pass prepared it: only that batch's acknowledgement commits or clears it.
+    #[serde(default)]
+    id: String,
     facts: Vec<Fact>,
     cursor: i64,
     sent: std::collections::BTreeMap<String, Option<String>>,
@@ -243,7 +252,39 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
 
 /// One pass: pull the assigned outcomes, then push the shared facts after the cursor. A hub out of reach leaves
 /// everything queued and says so; a refused token is an error.
+/// `value` = `<holder>|<until>`: free when missing, expired, or set further ahead than a lease can be (a clock set
+/// back).
+fn lease_free(value: Option<&str>, now: crate::clock::Ts) -> bool {
+    match value.and_then(|v| v.split_once('|')).and_then(|(_, t)| t.parse::<crate::clock::Ts>().ok()) {
+        None => true,
+        Some(until) => until <= now || until.secs_since(now) > LEASE_FOR.as_secs() as i64,
+    }
+}
+
 pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Result<Pass> {
+    let holder = crate::server::random_hex(8)?;
+    let now = app.clock.now();
+    let taken = app.write(Source::Sync, |tx, _| {
+        if !lease_free(tx.meta(LEASE)?.as_deref(), now) {
+            return Ok(false);
+        }
+        tx.set_meta(LEASE, &format!("{holder}|{}", now.plus(LEASE_FOR)))?;
+        Ok(true)
+    })?;
+    if !taken {
+        return Ok(Pass { offline: Some("another link pass is running; this one waits its turn".into()), ..Default::default() });
+    }
+    let done = pass_held(app, hub, rules, &holder);
+    let _ = app.write(Source::Sync, |tx, _| {
+        if tx.meta(LEASE)?.is_some_and(|v| v.starts_with(&format!("{holder}|"))) {
+            tx.delete_meta(LEASE)?;
+        }
+        Ok(())
+    });
+    done
+}
+
+fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, holder: &str) -> Result<Pass> {
     let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
     let mut out = Pass::default();
     match hub.outcomes() {
@@ -256,10 +297,17 @@ pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Re
             out.offline = Some(e.message);
         }
     }
-    // The hub asked to come back later: nothing is sent before then.
+    // The hub asked to come back later: nothing is sent before then. A deadline set in the clock's future, or
+    // further ahead than the cap, is void (round 6: a clock set back must not hold the queue for years).
     let now = app.clock.now();
-    if let Some(at) = app.read(|r, _| Ok(r.meta(RETRY_AT)?.and_then(|t| t.parse::<crate::clock::Ts>().ok())))?
+    let deadline = app.read(|r, _| Ok(r.meta(RETRY_AT)?))?.and_then(|v| {
+        let (set, at) = v.split_once('|')?;
+        Some((set.parse::<crate::clock::Ts>().ok()?, at.parse::<crate::clock::Ts>().ok()?))
+    });
+    if let Some((set, at)) = deadline
+        && now >= set
         && now < at
+        && at.secs_since(now) <= RETRY_CAP.as_secs() as i64
     {
         out.offline = Some(format!("the hub asked to wait until {at}; facts stay queued"));
         return Ok(out);
@@ -279,7 +327,7 @@ pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Re
                 for e in &events {
                     facts.extend(rules.fact(r, &link, e, &mut sent)?);
                 }
-                Ok(Batch { facts, cursor: last, sent: sent.changes() })
+                Ok(Batch { id: holder.to_string(), facts, cursor: last, sent: sent.changes() })
             })?;
             let saved = serde_json::to_string(&b)?;
             app.write(Source::Sync, |tx, _| tx.set_meta(OUTBOX, &saved))?;
@@ -289,8 +337,8 @@ pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Re
     out.cursor = batch.cursor;
     let wait = |app: &mut App, e: &Error| -> Result<()> {
         if let Some(secs) = e.details.get("retry_after").and_then(Value::as_u64) {
-            let at = now.plus(std::time::Duration::from_secs(secs.min(3_600)));
-            app.write(Source::Sync, |tx, _| tx.set_meta(RETRY_AT, &at.to_string()))?;
+            let at = now.plus(std::time::Duration::from_secs(secs).min(RETRY_CAP));
+            app.write(Source::Sync, |tx, _| tx.set_meta(RETRY_AT, &format!("{now}|{at}")))?;
         }
         Ok(())
     };
@@ -325,6 +373,12 @@ pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Re
     }
     out.set_aside = refused.iter().map(|(f, _)| f.id.clone()).collect();
     app.write(Source::Sync, |tx, _| {
+        // Only the pass that holds this batch acknowledges it: a batch replaced since (never, under the lease) is
+        // left alone.
+        let current = tx.meta(OUTBOX)?.and_then(|b| serde_json::from_str::<Batch>(&b).ok()).map(|b| b.id);
+        if current.as_deref() != Some(batch.id.as_str()) {
+            return Ok(());
+        }
         for (f, why) in &refused {
             let row = json!({"kind": f.kind, "work": f.work_id, "outcome": f.outcome_id, "reason": why, "at": now});
             tx.set_meta(&format!("{QUARANTINE}{}", f.id), &row.to_string())?;
