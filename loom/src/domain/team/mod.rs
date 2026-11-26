@@ -7,6 +7,7 @@
 //! in-memory one in tests.
 
 pub mod envelope;
+pub mod rules;
 pub mod transport;
 
 pub use envelope::{Address, Envelope, TeamKind};

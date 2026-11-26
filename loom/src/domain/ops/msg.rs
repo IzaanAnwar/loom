@@ -147,6 +147,9 @@ pub enum To {
     /// CER-561: the members a message reached, for its sender's follow-up (`reply` to its own message): a status
     /// change or a cancel goes to whoever got the request. The label is the original's `to`.
     Members(Vec<Member>, String),
+    /// CER-561: a teammate on another laptop (`person`) or one of their sessions (`person/session`): the message is
+    /// queued as a team envelope, under this laptop's outbound rules.
+    Team(crate::domain::team::Address),
 }
 
 /// Roles a message can name instead of a session; each resolves to the live session that holds it, else waits.
@@ -176,6 +179,9 @@ impl To {
                 Some(Member { session, agent: Some(_) }) => Ok(To::Session(session)),
                 _ => Err(Error::usage("`--to parent` is for a subagent: it names the session that started it")),
             };
+        }
+        if let Some(a) = super::team::teammate(ctx.cfg, spec) {
+            return Ok(To::Team(a));
         }
         if let Some((s, a)) = spec.split_once('/') {
             let session = resolve_session(r, ctx, s)?;
@@ -215,6 +221,7 @@ impl To {
             To::Owner(id) => id.clone(),
             To::Mailbox(n) => n.clone(),
             To::Members(_, label) => label.clone(),
+            To::Team(a) => a.label(),
         })
     }
 }
@@ -405,6 +412,8 @@ pub struct Post {
     pub desk: Option<String>,
     /// CER-561: the decision (`D-n`) that covers a request: the approval it acts under.
     pub covered_by: Option<String>,
+    /// CER-561: the teammate envelope this message delivers (`{id, from, kind}`), when it came from another laptop.
+    pub team: Option<Value>,
 }
 
 fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
@@ -417,7 +426,7 @@ fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
             area::session_repos(r, ctx.cfg, s)?.iter().any(|x| name(x) == want)
         }
         To::Session(x) => s.id == *x || s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(x)),
-        To::Agent(_) | To::Owner(_) | To::Mailbox(_) | To::Members(..) => false,
+        To::Agent(_) | To::Owner(_) | To::Mailbox(_) | To::Members(..) | To::Team(_) => false,
     })
 }
 
@@ -487,6 +496,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         return Err(Error::usage("a handoff names its work item (--work CER-n)"));
     }
     let from = me(&*tx, ctx)?;
+    let mut team_reply: Option<String> = None;
     let (to, to_label, reply_to) = match &p.reply_to {
         Some(id) => {
             // Only to a message the caller may read: never into another session's desk thread (CER-316 r4 audit).
@@ -511,6 +521,12 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 }
                 Some(m) if m.agent.is_some() => Some(To::Agent(m)),
                 Some(m) => Some(To::Session(m.session)),
+                // CER-561: a teammate's message is answered on their laptop.
+                None if super::team::origin(&orig).is_some() => {
+                    let (id, from, _) = super::team::origin(&orig).expect("checked");
+                    team_reply = Some(id);
+                    Some(To::Team(from))
+                }
                 None if names_owner(ctx.cfg, &orig.actor_id) => Some(To::Owner(ctx.cfg.me.id.clone())),
                 None => {
                     return Err(Error::usage(format!(
@@ -630,8 +646,16 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     };
     let from_handle = match &from {
         Some(m) => Some(handle(&*tx, m)?),
-        None => None,
+        None => p
+            .team
+            .as_ref()
+            .and_then(|t| t.get("from"))
+            .and_then(|f| serde_json::from_value::<crate::domain::team::Address>(f.clone()).ok())
+            .map(|a| format!("{} (a teammate's laptop)", a.label())),
     };
+    if matches!(to, Some(To::Team(_))) && !p.files.is_empty() {
+        return Err(Error::refused("files never leave this laptop: a team message carries text only"));
+    }
     let to_agent = match &to {
         Some(To::Agent(m)) => m.agent.clone(),
         _ => None,
@@ -671,6 +695,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         ("via", (ctx.is_human() && ctx.source == Source::Ui).then(|| Value::from("board"))),
         ("desk", desk.map(Value::from)),
         ("files", (!p.files.is_empty()).then(|| json!(p.files))),
+        ("team", p.team.clone()),
     ] {
         if let Some(v) = v {
             data[k] = v;
@@ -681,6 +706,30 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         .ok_or_else(|| Error::internal("msg.sent was dropped"))?;
     for m in &recipients {
         deliver(tx, ctx, &sent, m)?;
+    }
+    if let Some(To::Team(addr)) = &to {
+        let kind = match p.kind {
+            Kind::Fyi => crate::domain::team::TeamKind::Fyi,
+            Kind::Request => crate::domain::team::TeamKind::Request,
+            Kind::Reply => crate::domain::team::TeamKind::Reply,
+            Kind::Ack => crate::domain::team::TeamKind::Ack,
+            Kind::Handoff => crate::domain::team::TeamKind::Handoff,
+        };
+        // An accepted hand-over says only that: which local sessions kept what stays on this laptop.
+        let detail = match p.kind {
+            Kind::Ack => p.detail.as_ref().and_then(|d| d.get("accepted")).map(|a| json!({"accepted": a})),
+            _ => p.detail.clone(),
+        };
+        let out = super::team::Outgoing {
+            kind,
+            text: text.to_string(),
+            work: work.clone(),
+            covered_by: sent.data.get("covered_by").and_then(Value::as_str).map(str::to_string),
+            reply_to: team_reply.clone(),
+            detail,
+            msg: Some(format!("M-{}", sent.seq)),
+        };
+        super::team::queue(tx, ctx, addr, &out)?;
     }
     if p.kind == Kind::Handoff {
         for m in &recipients {
@@ -705,6 +754,10 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         post(tx, ctx, &Post { to: Some(sup), text, ..Default::default() })?;
     }
     let note = match routing_note(&*tx, from.as_ref(), to.as_ref(), p.kind)? {
+        None if matches!(to, Some(To::Team(_))) => Some(format!(
+            "queued for {label}'s laptop under this laptop's outbound rules; it leaves when this laptop syncs with the \
+             team hub, and their laptop's inbound rules decide whether it reaches an agent"
+        )),
         None if for_agent.is_some() => {
             let session = handle(&*tx, &Member::main(&for_agent.as_ref().expect("checked").session))?;
             Some(format!(
@@ -824,7 +877,7 @@ fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Ki
         }
         To::Agent(_) | To::Owner(_) => true,
         To::All | To::Repo(_) | To::Mailbox(_) => false,
-        To::Members(..) => true,
+        To::Members(..) | To::Team(_) => true,
     };
     if to_parent {
         return Ok(None);

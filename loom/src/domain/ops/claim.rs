@@ -216,6 +216,24 @@ fn retire(tx: &mut dyn Tx, ctx: &Ctx, kind: ClaimKind, target: &str, why: &str, 
     Ok(true)
 }
 
+/// CER-561: a teammate on another laptop accepted this laptop's hand-over: the claims it covered leave whichever
+/// local session held them (the receiver's laptop took them on accept).
+pub fn hand_away(tx: &mut dyn Tx, ctx: &Ctx, targets: &[(ClaimKind, String)], why: &str) -> Result<u32> {
+    let mut n = 0;
+    for (kind, target) in targets {
+        let Some(held) = tx.claim(*kind, target)? else { continue };
+        tx.delete_claim(*kind, target)?;
+        let ev = ctx
+            .event(ty::CLAIM_RELEASED)
+            .session(Some(&held.session_id))
+            .subject(target.as_str())
+            .data(json!({"kind": kind, "by": "loom", "how": "handed over", "why": why}));
+        emit(tx, ctx, ev)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// A merged or closed PR's claim retires on its own, and so does its head branch's once no open PR uses it.
 pub fn retire_pr(tx: &mut dyn Tx, ctx: &Ctx, url: &str, cause: i64) -> Result<u32> {
     let Some(pr) = tx.pr(url)? else { return Ok(0) };

@@ -8,7 +8,7 @@ use crate::clock::{Ts, parse_duration};
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, run};
+use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, run, team};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -193,6 +193,11 @@ pub enum RoomCmd {
     /// Guests: room members that reach the board over HTTP with their own token (the owner's Desk session).
     #[command(subcommand)]
     Guest(GuestCmd),
+    /// The team room across laptops (CER-561): `room say|ask --to <teammate>[/<session>]` queues a team message;
+    /// these show what is held for the owner, release or drop it, ask a teammate's laptop for its status, and list
+    /// what waits to leave.
+    #[command(subcommand)]
+    Team(TeamCmd),
     /// Ask the owner to paste a secret into a session; loom never carries the secret itself.
     Secret {
         /// The session that needs it.
@@ -205,6 +210,69 @@ pub enum RoomCmd {
         #[arg(long)]
         work: Option<String>,
     },
+}
+
+/// `loom room team`.
+#[derive(Debug, Subcommand)]
+pub enum TeamCmd {
+    /// Teammates' messages held for you by this laptop's inbound rules (the owner only).
+    Held,
+    /// Let a held message in: it reaches the session it names as a teammate's data (the owner only).
+    Release { id: String },
+    /// Turn a held message away; its text is not kept (the owner only).
+    Drop {
+        id: String,
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// Ask a teammate's laptop what it works on; it answers by itself with what its outbound rules allow.
+    Status { person: String },
+    /// What waits to leave this laptop for the team hub.
+    Outbox,
+}
+
+fn team_cmd(app: &mut App, cmd: TeamCmd) -> Result<Out> {
+    let env_line = |e: &crate::domain::team::Envelope| {
+        format!("{} {} {} → {}: {}", e.id, e.kind.as_str(), e.from.label(), e.to.label(), e.text)
+    };
+    match cmd {
+        TeamCmd::Held => {
+            let held = app.read(|r, ctx| team::held(r, ctx))?;
+            let text = if held.is_empty() {
+                "Nothing held.".to_string()
+            } else {
+                held.iter().map(|h| format!("{} ({})", env_line(&h.envelope), h.why)).collect::<Vec<_>>().join("\n")
+            };
+            Out::new(&held, text)
+        }
+        TeamCmd::Release { id } => {
+            let s = app.write(Source::Cli, |tx, ctx| team::release(tx, ctx, &id))?;
+            let line = format!("{id} released as {}", sent_line(&s));
+            Out::new(&s, line)
+        }
+        TeamCmd::Drop { id, why } => {
+            app.write(Source::Cli, |tx, ctx| team::drop_held(tx, ctx, &id, why.as_deref()))?;
+            Out::new(&json!({"dropped": id}), format!("{id} dropped; its text is not kept"))
+        }
+        TeamCmd::Status { person } => {
+            let to = crate::domain::team::Address::parse(&person)
+                .filter(|a| team::teammate(&app.cfg, &a.label()).is_some())
+                .ok_or_else(|| Error::usage(format!("{person:?} is not a [team] member")))?;
+            let out = team::Outgoing { kind: crate::domain::team::TeamKind::Status, ..Default::default() };
+            let e = app.write(Source::Cli, |tx, ctx| team::queue(tx, ctx, &to, &out))?;
+            let line = format!("{}: queued; the answer reaches you after this laptop's next team sync", e.id);
+            Out::new(&e, line)
+        }
+        TeamCmd::Outbox => {
+            let queued = app.read(|r, _| team::pending(r))?;
+            let text = if queued.is_empty() {
+                "Nothing waits to leave.".to_string()
+            } else {
+                queued.iter().map(env_line).collect::<Vec<_>>().join("\n")
+            };
+            Out::new(&queued, text)
+        }
+    }
 }
 
 /// `loom room guest`: the owner's (agents only under full access).
@@ -805,6 +873,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&sup, line)
         }
         RoomCmd::Guest(cmd) => guest(app, cmd),
+        RoomCmd::Team(cmd) => team_cmd(app, cmd),
         RoomCmd::Secret { for_session, what, why, work } => {
             let (d, s) = app.write(Source::Cli, |tx, ctx| {
                 room::secret(tx, ctx, &for_session, &what, why.as_deref(), work.as_deref())

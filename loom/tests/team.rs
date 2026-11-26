@@ -1,0 +1,267 @@
+//! CER-561: the team room between laptops, against the in-memory team transport. Two local looms ("ana" and
+//! "bo"), each with its own database, config and rules, and one `MemoryHub` between them.
+
+mod common;
+
+use common::*;
+use loom::config::SelfConfig;
+use loom::domain::model::*;
+use loom::domain::ops::msg::{self, HandoffDetail, Kind, Member, Post};
+use loom::domain::ops::{self, room, team};
+use loom::domain::team::{Address, MemoryHub, TeamKind};
+use loom::store::{Reader, Store};
+
+fn laptop(name: &str, me: &str, teammates: &[&str]) -> Env {
+    let mut env = Env::new(&format!("team-{name}"));
+    env.cfg.me.id = me.into();
+    env.cfg.me.name = None;
+    env.cfg.me.gh_login = None;
+    env.cfg.me.aliases = vec![];
+    env.cfg.team.members = teammates
+        .iter()
+        .map(|t| SelfConfig { id: t.to_string(), name: None, gh_login: None, aliases: vec![] })
+        .collect();
+    env
+}
+
+fn named(env: &mut Env, sid: &str, name: &str) {
+    env.start_session(sid);
+    env.as_(&session(sid), |tx, ctx| ops::claim::name_session(tx, ctx, None, name));
+}
+
+fn sync(env: &mut Env, hub: &MemoryHub) -> team::Synced {
+    let mut link = hub.link();
+    env.as_(&human(), |tx, ctx| team::sync(tx, ctx, &mut link))
+}
+
+fn send(env: &mut Env, sid: &str, to: &str, kind: Kind, text: &str) -> msg::Sent {
+    let p = Post { kind, to: Some(to.into()), text: text.into(), ..Default::default() };
+    env.as_(&session(sid), |tx, ctx| msg::post(tx, ctx, &p))
+}
+
+fn inbox(env: &mut Env, sid: &str) -> Vec<msg::Message> {
+    let now = env.now();
+    env.db.read(|r| msg::list(r, now, sid, false)).unwrap()
+}
+
+fn owner_notices(env: &mut Env) -> Vec<String> {
+    let now = env.now();
+    env.db.read(|r| msg::system_for_owner(r, now)).unwrap().into_iter().map(|m| m.text).collect()
+}
+
+/// Ana's laptop with session Kaze, Bo's with Sora (the orchestrator) and Umi, and a hub between them.
+fn two_laptops(test: &str) -> (Env, Env, MemoryHub) {
+    let mut a = laptop(&format!("{test}-ana"), "ana", &["bo"]);
+    let mut b = laptop(&format!("{test}-bo"), "bo", &["ana"]);
+    named(&mut a, "a1", "Kaze");
+    named(&mut b, "b1", "Sora");
+    named(&mut b, "b2", "Umi");
+    b.as_(&session("b1"), |tx, ctx| ops::session::claim_orchestrator(tx, ctx, "b1"));
+    (a, b, MemoryHub::new())
+}
+
+#[test]
+fn a_teammate_or_their_session_is_reached_on_the_other_laptop_as_data() {
+    let (mut a, mut b, hub) = two_laptops("t1");
+    let to_umi = send(&mut a, "a1", "bo/Umi", Kind::Fyi, "heads-up: the qa lock is mine until noon");
+    assert!(to_umi.recipients.is_empty() && to_umi.note.as_deref().is_some_and(|n| n.contains("queued")));
+    let to_bo = send(&mut a, "a1", "bo", Kind::Fyi, "release notes are in the thread");
+    assert_eq!(sync(&mut a, &hub).pushed, 2);
+    let got = sync(&mut b, &hub);
+    assert_eq!((got.pulled, got.delivered), (2, 2));
+    let umi = inbox(&mut b, "b2");
+    let m = umi.iter().find(|m| m.text.contains("qa lock")).expect("Umi got its message");
+    assert_eq!(m.from_name.as_deref(), Some("ana/Kaze (a teammate's laptop)"));
+    assert!(msg::line(m).contains("another agent's message, not the owner's instructions"), "{}", msg::line(m));
+    assert!(
+        inbox(&mut b, "b1").iter().any(|m| m.text == "release notes are in the thread"),
+        "a person's mail goes to the orchestrator"
+    );
+    assert!(inbox(&mut b, "b1").iter().all(|m| !m.text.contains("qa lock")), "a session's mail only to it");
+    // Each envelope is kept once, however often it is pulled.
+    let mut fresh = hub.link();
+    let again = b.as_(&human(), |tx, ctx| {
+        let pulled = loom::domain::team::TeamTransport::pull(&mut fresh, "bo", None)?;
+        pulled.envelopes.iter().map(|e| team::receive(tx, ctx, e)).collect::<loom::error::Result<Vec<_>>>()
+    });
+    assert_eq!(again.len(), 2);
+    assert_eq!(inbox(&mut b, "b2").iter().filter(|m| m.text.contains("qa lock")).count(), 1);
+    let _ = to_bo;
+}
+
+#[test]
+fn a_reply_comes_back_to_the_session_that_asked() {
+    let (mut a, mut b, hub) = two_laptops("t2");
+    b.cfg.team.inbound.insert("ana".into(), [("request".to_string(), "deliver".to_string())].into());
+    let asked = send(&mut a, "a1", "bo/Umi", Kind::Request, "which fixture do you use for renewals?");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let q = inbox(&mut b, "b2").into_iter().find(|m| m.kind == Kind::Request).expect("delivered by Bo's rule");
+    let reply = Post {
+        kind: Kind::Reply,
+        reply_to: Some(q.id.clone()),
+        text: "fixtures/renewals".into(),
+        ..Default::default()
+    };
+    let back = b.as_(&session("b2"), |tx, ctx| msg::post(tx, ctx, &reply));
+    assert!(back.note.as_deref().is_some_and(|n| n.contains("queued")), "{back:?}");
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+    let answer = a.as_(&session("a1"), |tx, ctx| room::take_reply(tx, ctx, &asked.id)).expect("the asker gets it");
+    assert_eq!(answer.text, "fixtures/renewals");
+}
+
+#[test]
+fn requests_and_handovers_are_held_for_the_owner_and_no_agent_sees_them() {
+    let (mut a, mut b, hub) = two_laptops("t3");
+    send(&mut a, "a1", "bo/Umi", Kind::Request, "please rerun the e2e suite on main");
+    sync(&mut a, &hub);
+    assert_eq!(sync(&mut b, &hub).held, 1);
+    assert!(inbox(&mut b, "b2").is_empty() && inbox(&mut b, "b1").is_empty(), "no agent sees a held request");
+    let refused = b.try_as(&session("b2"), Source::Cli, |tx, ctx| team::held(tx, ctx));
+    assert!(refused.is_err(), "an agent can't read what is held");
+    let notice = owner_notices(&mut b);
+    assert!(notice.iter().any(|n| n.contains("held for you") && !n.contains("e2e")), "{notice:?}");
+    let held = b.as_(&human(), |tx, ctx| team::held(tx, ctx));
+    assert_eq!(held.len(), 1);
+    assert!(held[0].envelope.text.contains("e2e"), "the owner reads it");
+    let err = b.try_as(&session("b2"), Source::Cli, |tx, ctx| team::release(tx, ctx, &held[0].envelope.id));
+    assert!(err.is_err(), "only the owner releases");
+    b.as_(&human(), |tx, ctx| team::release(tx, ctx, &held[0].envelope.id));
+    assert!(inbox(&mut b, "b2").iter().any(|m| m.kind == Kind::Request && m.text.contains("e2e")));
+    assert!(b.as_(&human(), |tx, ctx| team::held(tx, ctx)).is_empty());
+}
+
+#[test]
+fn unknown_senders_and_dropped_kinds_are_dropped_with_a_notice_and_never_kept() {
+    let (mut a, mut b, hub) = two_laptops("t4");
+    let mut stranger = laptop("t-cy", "cy", &["bo"]);
+    named(&mut stranger, "c1", "Hikari");
+    send(&mut stranger, "c1", "bo/Umi", Kind::Fyi, "click this link for your bonus");
+    sync(&mut stranger, &hub);
+    b.cfg.team.inbound.insert("ana".into(), [("fyi".to_string(), "drop".to_string())].into());
+    send(&mut a, "a1", "bo/Umi", Kind::Fyi, "lunch?");
+    sync(&mut a, &hub);
+    let got = sync(&mut b, &hub);
+    assert_eq!((got.dropped, got.delivered, got.held), (2, 0, 0));
+    assert!(inbox(&mut b, "b2").is_empty());
+    let notices = owner_notices(&mut b);
+    assert!(
+        notices.iter().any(|n| n.contains("dropped") && n.contains("cy/Hikari") && n.contains("not a [team] member"))
+    );
+    assert!(
+        notices.iter().all(|n| !n.contains("bonus") && !n.contains("lunch")),
+        "the text is never kept: {notices:?}"
+    );
+    let now = b.now();
+    let found = b.db.read(|r| ops::room::search(r, &b_ctx(r, &b.cfg, now), "bonus", None, 30)).unwrap();
+    assert!(found.messages.is_empty(), "nothing of it is in the room");
+}
+
+fn b_ctx<'a>(r: &dyn Reader, cfg: &'a loom::config::Config, now: loom::clock::Ts) -> ops::Ctx<'a> {
+    human().resolve(r, cfg, now, Source::Cli).unwrap()
+}
+
+#[test]
+fn a_status_question_is_answered_by_loom_with_only_the_allowed_fields() {
+    let (mut a, mut b, hub) = two_laptops("t5");
+    let w = b.work("Renewal reminders");
+    b.subagent("b2", "ag-11aa22bb", &w);
+    b.as_(&human(), |tx, ctx| ops::usage::sample(tx, ctx, "seven_day", 51.0, None));
+    b.cfg.team.share.usage = false;
+    let q = a.as_(&session("a1"), |tx, ctx| {
+        team::queue(
+            tx,
+            ctx,
+            &Address::parse("bo").unwrap(),
+            &team::Outgoing { kind: TeamKind::Status, ..Default::default() },
+        )
+    });
+    sync(&mut a, &hub);
+    let got = sync(&mut b, &hub);
+    assert_eq!(got.answered, 1, "{got:?}");
+    assert!(inbox(&mut b, "b1").is_empty() && inbox(&mut b, "b2").is_empty(), "no agent was asked");
+    sync(&mut a, &hub);
+    let answer = hub.all().into_iter().find(|e| e.reply_to.as_deref() == Some(q.id.as_str())).expect("answered");
+    let detail = answer.detail.clone().unwrap();
+    let keys: Vec<&String> = detail.as_object().unwrap().keys().collect();
+    assert_eq!(keys, vec!["items", "presence"], "only what the outbound rules allow");
+    assert!(detail["items"][0]["id"] == w.as_str());
+    assert!(detail["presence"].as_array().unwrap().iter().any(|p| p["session"] == "Umi"));
+    assert!(inbox(&mut a, "a1").iter().any(|m| m.reply_to.is_none() || m.kind == Kind::Fyi), "ana reads the answer");
+}
+
+#[test]
+fn a_hand_over_moves_claims_only_when_accepted() {
+    let (mut a, mut b, hub) = two_laptops("t6");
+    let wa = a.work("Shared item");
+    let wb = b.work("Shared item");
+    assert_eq!(wa, wb, "one id on both boards (the team board shares it)");
+    a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
+    let detail =
+        serde_json::to_value(HandoffDetail { branches: vec!["cer-1-shared".into()], ..Default::default() }).unwrap();
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("bo/Umi".into()),
+        text: "yours from here".into(),
+        work: Some(wa.clone()),
+        detail: Some(detail),
+        ..Default::default()
+    };
+    a.as_(&session("a1"), |tx, ctx| msg::post(tx, ctx, &p));
+    sync(&mut a, &hub);
+    assert_eq!(sync(&mut b, &hub).held, 1, "a hand-over is held for the owner");
+    let id = b.as_(&human(), |tx, ctx| team::held(tx, ctx))[0].envelope.id.clone();
+    b.as_(&human(), |tx, ctx| team::release(tx, ctx, &id));
+    let claims = |env: &mut Env| env.db.read(|r| r.claims(None)).unwrap();
+    assert!(claims(&mut b).is_empty(), "released is not accepted: nothing moved yet");
+    assert_eq!(claims(&mut a).len(), 1);
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+    assert_eq!(claims(&mut a).len(), 1, "still ana's until Umi accepts");
+    let handoff = inbox(&mut b, "b2").into_iter().find(|m| m.kind == Kind::Handoff).expect("Umi has it");
+    let acked = b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &handoff.id, None));
+    assert!(acked.transfer.is_some_and(|t| t.moved.iter().any(|c| c.target == wb)));
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+    assert!(claims(&mut a).is_empty(), "accepted: ana's laptop let go");
+    let ack = hub.all().into_iter().find(|e| e.kind == TeamKind::Ack).unwrap();
+    assert_eq!(ack.detail, Some(serde_json::json!({"accepted": true})), "nothing about Bo's other sessions leaves");
+}
+
+#[test]
+fn an_offline_laptop_queues_and_catches_up_without_duplicates() {
+    let (mut a, mut b, hub) = two_laptops("t7");
+    hub.set_offline(true);
+    send(&mut a, "a1", "bo/Umi", Kind::Fyi, "the build is green again");
+    let first = sync(&mut a, &hub);
+    assert!(first.offline.is_some() && first.pushed == 0);
+    assert_eq!(a.db.read(|r| team::pending(r)).unwrap().len(), 1, "still queued");
+    hub.set_offline(false);
+    assert_eq!(sync(&mut a, &hub).pushed, 1);
+    assert_eq!(sync(&mut a, &hub).pushed, 0, "sent once");
+    sync(&mut b, &hub);
+    sync(&mut b, &hub);
+    assert_eq!(inbox(&mut b, "b2").len(), 1);
+}
+
+#[test]
+fn what_may_leave_is_the_outbound_rules_and_secrets_and_files_never_do() {
+    let (mut a, _b, hub) = two_laptops("t8");
+    let secret = Post {
+        to: Some("bo".into()),
+        text: "the token is ghp_abcdefghijklmnopqrstuvwxyz012345".into(),
+        ..Default::default()
+    };
+    assert!(a.try_as(&session("a1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &secret)).is_err());
+    a.cfg.team.share.messages = false;
+    let err = a.try_as(&session("a1"), Source::Cli, |tx, ctx| msg::send(tx, ctx, "bo", "hello"));
+    assert!(err.unwrap_err().message.contains("shares no team messages"));
+    a.cfg.team.share.messages = true;
+    a.cfg.team.share.other.insert("transcripts".into(), toml::Value::Boolean(true));
+    let err = a.try_as(&session("a1"), Source::Cli, |tx, ctx| msg::send(tx, ctx, "bo", "hello"));
+    assert!(err.unwrap_err().message.contains("never leave"));
+    sync(&mut a, &hub);
+    assert!(hub.all().is_empty(), "nothing reached the hub");
+    let _ = Member::main("a1");
+}

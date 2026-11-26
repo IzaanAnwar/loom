@@ -75,6 +75,7 @@ pub mod session;
 pub mod settings;
 pub mod standing;
 pub mod status;
+pub mod team;
 pub mod thread;
 pub mod today;
 pub mod topic;
