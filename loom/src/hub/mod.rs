@@ -251,6 +251,11 @@ pub enum HubCmd {
         #[arg(long = "type", default_value = "Story")]
         issue_type: String,
     },
+    /// Rebuild the outcome projection from the stored facts (open does it by itself when the projection is older).
+    Rebuild {
+        #[arg(long)]
+        db: PathBuf,
+    },
     /// Create an outcome and, optionally, assign it (run on the hub's host; the team board does the same).
     Assign {
         #[arg(long)]
@@ -394,6 +399,10 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             let s = jira::sync(&h, &project, &issue_type, clock.now())?;
             let text = format!("{} created, {} moved, {} failed", s.created.len(), s.moved.len(), s.failed.len());
             Out::new(&s, text)
+        }
+        HubCmd::Rebuild { db } => {
+            let n = SqliteHub::open(&db)?.rebuild_projection()?;
+            Out::new(&json!({"facts": n}), format!("rebuilt the outcome projection from {n} facts"))
         }
         HubCmd::Assign { db, title, to, repo, prefix } => {
             let h = SqliteHub::open(&db)?;

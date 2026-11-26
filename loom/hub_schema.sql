@@ -68,23 +68,27 @@ CREATE INDEX IF NOT EXISTS fact_outcome ON fact (outcome_id, seq);
 CREATE INDEX IF NOT EXISTS fact_kind_at ON fact (kind, at);
 CREATE INDEX IF NOT EXISTS fact_person_at ON fact (person_id, at);
 
--- F-69: the current state each outcome rolls up from, kept as facts arrive (rebuildable from `fact`): each laptop
--- item's newest stage, and the owner questions asked under it that no answer closed yet.
+-- F-69, F-74, F-75: the current state each outcome rolls up from, kept as facts arrive and rebuilt from `fact` on
+-- open when it is older than `projection.version` (or by `loom hub rebuild`). Each laptop item's newest stage and
+-- when it last left (a tombstone: a stage older than the leave never brings it back), and each owner question's
+-- newest ask and answer (an ask older than the answer never reopens it). Facts apply in any order.
 CREATE TABLE IF NOT EXISTS outcome_item (
   outcome_id   TEXT NOT NULL,
   person_id    TEXT NOT NULL,
   work_id      TEXT NOT NULL,
   repo         TEXT,
-  stage        TEXT NOT NULL,
-  since        TEXT NOT NULL,
+  stage        TEXT,
+  since        TEXT,
   prs          TEXT NOT NULL DEFAULT '[]',
+  left_at      TEXT,
   PRIMARY KEY (outcome_id, person_id, work_id)
 );
 CREATE TABLE IF NOT EXISTS outcome_decision (
   outcome_id   TEXT NOT NULL,
   person_id    TEXT NOT NULL,
   decision     TEXT NOT NULL,
-  asked_at     TEXT NOT NULL,
+  asked_at     TEXT,
+  answered_at  TEXT,
   PRIMARY KEY (outcome_id, person_id, decision)
 );
 

@@ -46,6 +46,8 @@ pub trait HubStore: Send + Sync {
     /// Stores facts once per id and keeps each outcome's current state (`outcome_item`, `outcome_decision`) with
     /// them in one transaction; returns how many were new.
     fn insert_facts(&self, facts: &[Fact]) -> Result<usize>;
+    /// Rebuilds the outcome projection from every stored fact, in one transaction; the facts replayed.
+    fn rebuild_projection(&self) -> Result<usize>;
     /// The items under an outcome as their newest stage facts left them.
     fn outcome_items(&self, outcome: &str) -> Result<Vec<ItemState>>;
     /// The owner questions asked under an outcome that no answer closed.
@@ -95,8 +97,61 @@ impl SqliteHub {
         c.pragma_update(None, "synchronous", "NORMAL")?;
         c.pragma_update(None, "foreign_keys", "ON")?;
         c.execute_batch(HUB_SCHEMA)?;
-        Ok(SqliteHub { c: Mutex::new(c) })
+        let hub = SqliteHub { c: Mutex::new(c) };
+        // F-74: a hub whose projection is older than this binary's (or missing) rebuilds it from its facts.
+        if hub.meta(PROJECTION_KEY)?.as_deref() != Some(PROJECTION_VERSION) {
+            hub.rebuild_projection()?;
+        }
+        Ok(hub)
     }
+}
+
+const PROJECTION_KEY: &str = "projection.version";
+const PROJECTION_VERSION: &str = "2";
+
+/// Applies one fact to the outcome projection. Every write keeps the newest time per key, so a fact applies the same
+/// whatever order it arrives in and however often (F-74: a resend; F-75: a late, older fact).
+fn apply(tx: &rusqlite::Transaction, f: &Fact) -> Result<()> {
+    let Some(outcome) = f.outcome_id.as_deref() else { return Ok(()) };
+    let s = |k: &str| f.data.get(k).and_then(Value::as_str).map(str::to_string);
+    let at = f.at.to_string();
+    match (f.kind.as_str(), f.work_id.as_deref()) {
+        (ITEM_STAGE, Some(work)) => {
+            let Some(stage) = s("stage") else { return Ok(()) };
+            let since = s("since").unwrap_or(at);
+            let prs = f.data.get("prs").cloned().unwrap_or_else(|| Value::Array(vec![])).to_string();
+            tx.execute(
+                "INSERT INTO outcome_item (outcome_id, person_id, work_id, repo, stage, since, prs) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (outcome_id, person_id, work_id) DO UPDATE SET \
+                 repo = excluded.repo, stage = excluded.stage, since = excluded.since, prs = excluded.prs \
+                 WHERE outcome_item.since IS NULL OR excluded.since >= outcome_item.since",
+                params![outcome, f.person_id, work, f.repo, stage, since, prs],
+            )?;
+        }
+        (ITEM_LEFT, Some(work)) => {
+            tx.execute(
+                "INSERT INTO outcome_item (outcome_id, person_id, work_id, left_at) VALUES (?, ?, ?, ?) \
+                 ON CONFLICT (outcome_id, person_id, work_id) DO UPDATE SET left_at = excluded.left_at \
+                 WHERE outcome_item.left_at IS NULL OR excluded.left_at > outcome_item.left_at",
+                params![outcome, f.person_id, work, at],
+            )?;
+        }
+        // F-77: a question may be on the outcome itself, with no laptop item.
+        (DECISION_ASKED, _) | (DECISION_ANSWERED, _) => {
+            let Some(d) = s("decision") else { return Ok(()) };
+            let col = if f.kind == DECISION_ASKED { "asked_at" } else { "answered_at" };
+            tx.execute(
+                &format!(
+                    "INSERT INTO outcome_decision (outcome_id, person_id, decision, {col}) VALUES (?, ?, ?, ?) \
+                     ON CONFLICT (outcome_id, person_id, decision) DO UPDATE SET {col} = excluded.{col} \
+                     WHERE outcome_decision.{col} IS NULL OR excluded.{col} > outcome_decision.{col}"
+                ),
+                params![outcome, f.person_id, d, at],
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 const PERSON: &str = "id, name, email, issuer, subject, created_at";
@@ -125,6 +180,24 @@ fn token_row(r: &Row) -> rusqlite::Result<LaptopToken> {
 }
 
 const FACT: &str = "id, person_id, kind, outcome_id, work_id, repo, at, data";
+
+/// `seq, {FACT}`.
+fn seq_fact_row(r: &Row) -> rusqlite::Result<(i64, Fact)> {
+    let data: String = r.get(8)?;
+    Ok((
+        r.get(0)?,
+        Fact {
+            id: r.get(1)?,
+            person_id: r.get(2)?,
+            kind: r.get(3)?,
+            outcome_id: r.get(4)?,
+            work_id: r.get(5)?,
+            repo: r.get(6)?,
+            at: r.get(7)?,
+            data: serde_json::from_str(&data).unwrap_or(Value::Null),
+        },
+    ))
+}
 
 const OUTCOME: &str =
     "id, num, title, repo, assignee_id, created_by, created_at, assigned_at, jira_key, jira_status, closed_at";
@@ -306,51 +379,38 @@ impl HubStore for SqliteHub {
                 params![f.id, f.person_id, f.kind, f.outcome_id, f.work_id, f.repo, f.at, f.data.to_string()],
             )?;
             n += new;
-            if new == 0 {
-                continue;
+            // Applied whether or not the fact was new: a resend still reaches the projection (F-74).
+            apply(&tx, f)?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    fn rebuild_projection(&self) -> Result<usize> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        // Older projections lack the tombstone columns: the tables come back from the schema, then every fact
+        // replays by seq (a page at a time), independent of the ingestion's dedupe.
+        tx.execute_batch("DROP TABLE IF EXISTS outcome_item; DROP TABLE IF EXISTS outcome_decision;")?;
+        tx.execute_batch(HUB_SCHEMA)?;
+        let mut after: i64 = 0;
+        let mut n = 0;
+        loop {
+            let page: Vec<(i64, Fact)> = {
+                let mut st = tx.prepare(&format!("SELECT seq, {FACT} FROM fact WHERE seq > ? ORDER BY seq LIMIT {LIST_MAX}"))?;
+                st.query_map([after], seq_fact_row)?.collect::<rusqlite::Result<_>>()?
+            };
+            for (_, f) in &page {
+                apply(&tx, f)?;
             }
-            let (Some(outcome), Some(work)) = (f.outcome_id.as_deref(), f.work_id.as_deref()) else { continue };
-            let s = |k: &str| f.data.get(k).and_then(Value::as_str).map(str::to_string);
-            match f.kind.as_str() {
-                ITEM_STAGE => {
-                    let Some(stage) = s("stage") else { continue };
-                    let since = s("since").unwrap_or_else(|| f.at.to_string());
-                    let prs = f.data.get("prs").cloned().unwrap_or_else(|| Value::Array(vec![])).to_string();
-                    // The newest stage wins, whatever order facts arrive in (a resend, a slow laptop).
-                    tx.execute(
-                        "INSERT INTO outcome_item (outcome_id, person_id, work_id, repo, stage, since, prs) \
-                         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (outcome_id, person_id, work_id) DO UPDATE SET \
-                         repo = excluded.repo, stage = excluded.stage, since = excluded.since, prs = excluded.prs \
-                         WHERE excluded.since >= outcome_item.since",
-                        params![outcome, f.person_id, work, f.repo, stage, since, prs],
-                    )?;
-                }
-                ITEM_LEFT => {
-                    tx.execute(
-                        "DELETE FROM outcome_item WHERE outcome_id = ? AND person_id = ? AND work_id = ? AND since <= ?",
-                        params![outcome, f.person_id, work, f.at],
-                    )?;
-                }
-                DECISION_ASKED => {
-                    if let Some(d) = s("decision") {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO outcome_decision (outcome_id, person_id, decision, asked_at) \
-                             VALUES (?, ?, ?, ?)",
-                            params![outcome, f.person_id, d, f.at],
-                        )?;
-                    }
-                }
-                DECISION_ANSWERED => {
-                    if let Some(d) = s("decision") {
-                        tx.execute(
-                            "DELETE FROM outcome_decision WHERE outcome_id = ? AND person_id = ? AND decision = ?",
-                            params![outcome, f.person_id, d],
-                        )?;
-                    }
-                }
-                _ => {}
+            n += page.len();
+            let full = page.len() == LIST_MAX;
+            after = page.last().map(|(s, _)| *s).unwrap_or(after);
+            if !full {
+                break;
             }
         }
+        tx.execute("INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, ?)", [PROJECTION_KEY, PROJECTION_VERSION])?;
         tx.commit()?;
         Ok(n)
     }
@@ -360,7 +420,7 @@ impl HubStore for SqliteHub {
         // The primary key (outcome_id, person_id, work_id): one row per item, every one of them.
         let mut st = c.prepare(
             "SELECT outcome_id, person_id, work_id, repo, stage, since, prs FROM outcome_item WHERE outcome_id = ? \
-             ORDER BY person_id, work_id",
+             AND stage IS NOT NULL AND (left_at IS NULL OR since > left_at) ORDER BY person_id, work_id",
         )?;
         let rows = st.query_map([outcome], |r| {
             let prs: String = r.get(6)?;
@@ -379,7 +439,10 @@ impl HubStore for SqliteHub {
 
     fn open_decisions(&self, outcome: &str) -> Result<Vec<String>> {
         let c = self.c.lock()?;
-        let mut st = c.prepare("SELECT decision FROM outcome_decision WHERE outcome_id = ? ORDER BY decision")?;
+        let mut st = c.prepare(
+            "SELECT decision FROM outcome_decision WHERE outcome_id = ? AND asked_at IS NOT NULL \
+             AND (answered_at IS NULL OR asked_at > answered_at) ORDER BY decision",
+        )?;
         Ok(st.query_map([outcome], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -394,23 +457,7 @@ impl HubStore for SqliteHub {
             let mut after: i64 = 0;
             loop {
                 let page: Vec<(i64, Fact)> = st
-                    .query_map(params![k, since, after], |r| {
-                        let seq: i64 = r.get(0)?;
-                        let data: String = r.get(8)?;
-                        Ok((
-                            seq,
-                            Fact {
-                                id: r.get(1)?,
-                                person_id: r.get(2)?,
-                                kind: r.get(3)?,
-                                outcome_id: r.get(4)?,
-                                work_id: r.get(5)?,
-                                repo: r.get(6)?,
-                                at: r.get(7)?,
-                                data: serde_json::from_str(&data).unwrap_or(Value::Null),
-                            },
-                        ))
-                    })?
+                    .query_map(params![k, since, after], seq_fact_row)?
                     .collect::<rusqlite::Result<_>>()?;
                 let full = page.len() == LIST_MAX;
                 after = page.last().map(|(s, _)| *s).unwrap_or(after);
@@ -528,5 +575,102 @@ impl HubStore for SqliteHub {
     fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.c.lock()?.execute("INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, ?)", [key, value])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn hub(name: &str) -> (SqliteHub, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("loom-hubstore-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("hub.db");
+        (SqliteHub::open(&path).unwrap(), path)
+    }
+
+    fn fact(id: &str, kind: &str, outcome: &str, work: Option<&str>, at: &str, data: Value) -> Fact {
+        Fact {
+            id: id.into(),
+            person_id: "acme-ana".into(),
+            kind: kind.into(),
+            outcome_id: Some(outcome.into()),
+            work_id: work.map(str::to_string),
+            repo: None,
+            at: at.parse().unwrap(),
+            data,
+        }
+    }
+
+    const T1: &str = "2026-11-26T00:00:01.000Z";
+    const T2: &str = "2026-11-26T00:00:02.000Z";
+
+    /// F-74: a hub whose facts predate the projection (or whose projection is gone) fills it on open, and a resend
+    /// of a stored fact still reaches the projection.
+    #[test]
+    fn an_existing_hub_backfills_its_projection_and_a_resend_reaches_it() {
+        let (h, path) = hub("backfill");
+        let stage = fact("e1", ITEM_STAGE, "TEAM-1", Some("ENG-1"), T1, json!({"stage": "on_qa", "since": T1}));
+        let asked = fact("e2", DECISION_ASKED, "TEAM-1", Some("ENG-1"), T1, json!({"decision": "D-1"}));
+        h.insert_facts(&[stage.clone(), asked.clone()]).unwrap();
+        h.c.lock().unwrap().execute_batch("DELETE FROM outcome_item; DELETE FROM outcome_decision; DELETE FROM hub_meta;").unwrap();
+        drop(h);
+        let h = SqliteHub::open(&path).unwrap();
+        assert_eq!(h.outcome_items("TEAM-1").unwrap().len(), 1, "backfilled on open");
+        assert_eq!(h.open_decisions("TEAM-1").unwrap(), vec!["D-1".to_string()]);
+        h.c.lock().unwrap().execute_batch("DELETE FROM outcome_item;").unwrap();
+        h.insert_facts(&[stage]).unwrap();
+        assert_eq!(h.outcome_items("TEAM-1").unwrap().len(), 1, "a resend reaches the projection");
+        // The rebuild replays every stored fact, whatever the projection holds.
+        h.c.lock().unwrap().execute_batch("DELETE FROM outcome_item; DELETE FROM outcome_decision;").unwrap();
+        assert_eq!(h.rebuild_projection().unwrap(), 2);
+        assert_eq!(h.outcome_items("TEAM-1").unwrap().len(), 1);
+        assert_eq!(h.open_decisions("TEAM-1").unwrap(), vec!["D-1".to_string()]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// F-75: late facts never undo newer ones: a child that left stays gone, an answered question stays answered.
+    #[test]
+    fn late_facts_never_restore_a_departed_child_or_reopen_an_answer() {
+        let (h, path) = hub("tombstones");
+        h.insert_facts(&[
+            fact("s1", ITEM_STAGE, "TEAM-1", Some("ENG-1"), T1, json!({"stage": "on_qa", "since": T1})),
+            fact("l2", ITEM_LEFT, "TEAM-1", Some("ENG-1"), T2, json!({})),
+            fact("j2", ITEM_STAGE, "TEAM-2", Some("ENG-1"), T2, json!({"stage": "on_qa", "since": T2})),
+            fact("a1", DECISION_ASKED, "TEAM-1", Some("ENG-1"), T1, json!({"decision": "D-1"})),
+            fact("n2", DECISION_ANSWERED, "TEAM-1", Some("ENG-1"), T2, json!({"decision": "D-1"})),
+        ])
+        .unwrap();
+        // Delivered late, older than what is already applied.
+        h.insert_facts(&[
+            fact("s1b", ITEM_STAGE, "TEAM-1", Some("ENG-1"), T1, json!({"stage": "in_pr", "since": T1})),
+            fact("a1b", DECISION_ASKED, "TEAM-1", Some("ENG-1"), T1, json!({"decision": "D-1"})),
+        ])
+        .unwrap();
+        assert!(h.outcome_items("TEAM-1").unwrap().is_empty(), "the child left TEAM-1");
+        assert_eq!(h.outcome_items("TEAM-2").unwrap().len(), 1);
+        assert!(h.open_decisions("TEAM-1").unwrap().is_empty(), "the answer stands");
+        // A later return is a real one.
+        let t3 = "2026-11-26T00:00:03.000Z";
+        h.insert_facts(&[fact("s3", ITEM_STAGE, "TEAM-1", Some("ENG-1"), t3, json!({"stage": "building", "since": t3}))])
+            .unwrap();
+        assert_eq!(h.outcome_items("TEAM-1").unwrap().len(), 1);
+        // The rebuild replays by arrival order and lands on the same state.
+        let before = (h.outcome_items("TEAM-1").unwrap(), h.outcome_items("TEAM-2").unwrap(), h.open_decisions("TEAM-1").unwrap());
+        h.rebuild_projection().unwrap();
+        let after = (h.outcome_items("TEAM-1").unwrap(), h.outcome_items("TEAM-2").unwrap(), h.open_decisions("TEAM-1").unwrap());
+        assert_eq!(before, after);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// F-77: a question on the outcome itself (no laptop item) is in its owner queue.
+    #[test]
+    fn a_question_on_the_outcome_itself_counts() {
+        let (h, path) = hub("outcome-question");
+        h.insert_facts(&[fact("q", DECISION_ASKED, "TEAM-1", None, T1, json!({"decision": "D-2"}))]).unwrap();
+        assert_eq!(h.open_decisions("TEAM-1").unwrap(), vec!["D-2".to_string()]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
