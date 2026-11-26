@@ -171,9 +171,12 @@ pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool) -> Result<Ver
         return Ok(Verdict::Reuse(reask::owner_answer(d).unwrap_or_default()));
     }
     let own = asked_or_joined(r, d, ctx.session_id.as_deref())?;
-    // A named reference only ever refuses (review r2 S1), and so do scopes that overlap but differ (review r3):
-    // joining would give the new question's answer to D-n.
-    if d.state == DecisionState::Open && own && d.gate_for.is_none() && m.how != reask::How::Named && m.same_scope {
+    // Scopes that overlap but differ only ever refuse (review r3): joining would give the new question's answer to
+    // D-n. CER-561: the session's own open question (asked, joined, or taken up with `decide present`) named in a
+    // pop-up with its own options is that question shown to the owner: one approval, one decision.
+    let named_plainly = m.how == reask::How::Named && reask::labels(&m.options) == reask::labels(&d.options);
+    let scoped = (m.same_scope && m.how != reask::How::Named) || named_plainly;
+    if d.state == DecisionState::Open && own && d.gate_for.is_none() && scoped {
         return Ok(Verdict::Join);
     }
     let handle = reask::handle_of(r, d.asked_by_session.as_deref())?;
@@ -353,6 +356,30 @@ fn open(
         "multi": q.multi, "handle": handle, "question": q.question,
     });
     super::decide::ask_with(tx, ctx, &input, extra)
+}
+
+/// `loom decide present D-n` (CER-561): this session takes another session's open question to the owner. It joins
+/// it, so the question is this session's to present (its Needs-you block) and a pop-up with its words is D-n, whose
+/// answer there answers it. A gate is passed on the board or in a terminal, never presented.
+pub fn present(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
+    let d = need_decision(&*tx, id)?;
+    if d.state != DecisionState::Open {
+        return Err(crate::error::Error::refused(format!("{} is {}: nothing to present", d.id, d.state.as_str())));
+    }
+    if let Some(g) = d.gate_for {
+        return Err(crate::error::Error::refused(format!(
+            "{} is a {g} gate: the owner passes it on the board or in a terminal",
+            d.id
+        )));
+    }
+    if ctx.session_id.is_none() {
+        return Err(crate::error::Error::usage("present a question from inside a session"));
+    }
+    if !asked_or_joined(&*tx, &d, ctx.session_id.as_deref())? {
+        let ev = ctx.event(ty::DECISION_JOINED).decision(&d.id).work(d.work_id.as_deref());
+        emit(tx, ctx, ev.data(json!({"presented": true, "question": d.ask})))?;
+    }
+    Ok(d)
 }
 
 fn join(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, tool_use_id: Option<&str>, key: &str, question: &str) -> Result<()> {

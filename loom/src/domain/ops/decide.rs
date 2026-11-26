@@ -267,11 +267,14 @@ fn guard_gate<'a>(ctx: &Ctx<'a>, d: &Decision, verb: &str) -> Result<Ctx<'a>> {
     }
 }
 
-/// Tells the asking session, unless it is the one acting.
+/// Tells the asking session, unless it is the one acting. CER-561: another agent closing or dropping it is no
+/// "owner acted" news; the owner's own close is.
 fn owner_event(ctx: &Ctx, d: &Decision, kind: &str) -> crate::domain::event::NewEvent {
     let ev = ctx.event(kind).decision(&d.id).work(d.work_id.as_deref());
     let asker = d.asked_by_session.as_deref();
-    if ctx.source != Source::Import && asker.is_some() && asker != ctx.session_id.as_deref() {
+    let closing = matches!(kind, ty::DECISION_DONE | ty::DECISION_DROPPED);
+    let news = !closing || ctx.is_human() || ctx.on_behalf_of.is_some();
+    if news && ctx.source != Source::Import && asker.is_some() && asker != ctx.session_id.as_deref() {
         ev.notify(asker)
     } else {
         ev
@@ -403,15 +406,52 @@ pub fn same_answer(a: &str, b: &str) -> bool {
 }
 
 /// `same_answer`, or both pick the same one of the decision's options ("Yes, update the wording (Recommended)"
-/// and "Update wording, owner via Hikari" say one thing).
+/// and "Update wording, owner via Hikari" say one thing), or the same words but for a typo (CER-561: "not sure
+/// scheck once" relayed as "not sure, check once" was recorded as a conflict).
 pub fn same_answer_to(options: &[String], a: &str, b: &str) -> bool {
-    same_answer(a, b) || pick(options, a).is_some_and(|i| pick(options, b) == Some(i))
+    same_answer(a, b) || pick(options, a).is_some_and(|i| pick(options, b) == Some(i)) || typo_apart(a, b)
+}
+
+/// The same words in the same order, each equal or one slip apart (two for long words): a typo, not a change of mind.
+pub fn typo_apart(a: &str, b: &str) -> bool {
+    let (na, nb) = (normalized(a), normalized(b));
+    let (wa, wb): (Vec<&str>, Vec<&str>) = (na.split(' ').collect(), nb.split(' ').collect());
+    !na.is_empty()
+        && wa.len() == wb.len()
+        && wa.iter().zip(&wb).all(|(x, y)| {
+            let n = x.chars().count().min(y.chars().count());
+            x == y || (n >= 4 && edits(x, y) <= if n >= 8 { 2 } else { 1 })
+        })
+}
+
+/// Levenshtein distance with adjacent swaps (optimal string alignment).
+fn edits(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=b.len() {
+        d[0][j] = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 /// The one option an answer names: every word of the option that carries meaning is in the answer, and their
 /// yes or no don't disagree.
 fn pick(options: &[String], answer: &str) -> Option<usize> {
-    const FILLER: [&str; 9] = ["recommended", "the", "a", "an", "it", "yes", "no", "to", "and"];
+    // CER-561: "Allow me read-only prod" relayed as "Allow <session> read-only prod checks" picks the same option.
+    const FILLER: [&str; 16] =
+        ["recommended", "the", "a", "an", "it", "yes", "no", "to", "and", "me", "my", "i", "we", "us", "our", "you"];
     let said: BTreeSet<String> = normalized(answer).split(' ').map(str::to_string).collect();
     let hits: Vec<usize> = options
         .iter()
@@ -468,7 +508,38 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     let from = from_caller(&*tx, ctx, how)?;
     let data = json!({"answer": answer.trim(), "from": from});
     emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_ANSWERED).outcome("ok").data(data))?;
+    fold_twin(tx, ctx, &d, answer, how)?;
     Ok(Ok(need_decision(tx, id)?))
+}
+
+/// CER-561: one approval, one decision. A relayed answer whose context names another decision this session asked
+/// (a pop-up the owner answered) with the same answer closes that one as carried over: the session doesn't close
+/// both by hand, and nobody is pinged about the copy.
+fn fold_twin(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, answer: &str, how: &How) -> Result<()> {
+    let Some(context) = how.context.as_deref().filter(|_| how.relayed && !ctx.is_human()) else { return Ok(()) };
+    let ids: Vec<String> = context
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|w| w.strip_prefix("D-").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
+        .map(str::to_string)
+        .collect();
+    for id in ids.into_iter().filter(|x| *x != d.id) {
+        let Some(t) = tx.decision(&id)? else { continue };
+        let owners = super::reask::owner_answer(&t).is_some();
+        let same = t
+            .answer
+            .as_deref()
+            .is_some_and(|a| same_answer_to(&t.options, a, answer) || same_answer_to(&d.options, a, answer));
+        if t.state == DecisionState::Answered
+            && owners
+            && same
+            && t.asked_by_session == ctx.session_id
+            && t.gate_for.is_none()
+        {
+            let ev = ctx.event(ty::DECISION_DONE).decision(&t.id).work(t.work_id.as_deref());
+            emit(tx, ctx, ev.data(json!({"carried_to": d.id})))?;
+        }
+    }
+    Ok(())
 }
 
 /// CER-503: an agent passing a gate under full access says why, so the gate shows it: the owner rule that covers it

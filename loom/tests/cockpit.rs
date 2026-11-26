@@ -542,7 +542,12 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
     let first = ["D-163", "D-181", "D-205", "D-220", "D-228", "D-229", "D-232", "D-249", "D-250"];
     // D-243 is a follow-up; D-183 names gate D-181 but cites another item (CER-264 against the gate's CER-263), and
     // a scope conflict always wins over a name (review r2 S1).
-    let let_through = ["D-243", "D-183"];
+    // CER-561: D-225 and D-253 ask D-220's and D-250's questions with every option in other words ("After current
+    // prod steps" for "Go now", "Just api + acme.com" for "Without subdomains"). Two questions whose answers are not
+    // alike are two questions to loom now: the reported distinct pairs scored 61 to 83 on their words, above these
+    // copies' own scores, so words alone can't tell them apart and blocking distinct questions cost every session
+    // turns. Both are asked; D-225's own copy D-226 is refused against it.
+    let let_through = ["D-243", "D-183", "D-225", "D-253"];
 
     let mut env = Env::new("cockpit-replay");
     for _ in 0..10 {
@@ -660,8 +665,7 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
             "D-221->D-220",
             "D-222->D-220",
             "D-223->D-220",
-            "D-225->D-220",
-            "D-226->D-220",
+            "D-226->D-225",
             "D-230->D-229",
             "D-231->D-228",
             "D-233->D-232",
@@ -671,7 +675,6 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
             "D-244->D-228",
             "D-251->D-249",
             "D-252->D-250",
-            "D-253->D-250",
         ]
     );
 }
@@ -1175,4 +1178,159 @@ fn an_alike_refusal_names_every_match_so_one_retry_is_enough() {
         })
         .unwrap();
     assert!(again.is_none(), "one retry naming them all goes through");
+}
+
+fn plan() -> loom::domain::input::PlanFile {
+    toml::from_str(include_str!("../fixtures/cli/plan.toml")).unwrap()
+}
+
+fn decisions(env: &mut Env) -> usize {
+    read(env, |r, _| ops::decide::list(r, &Default::default())).len()
+}
+
+/// CER-561: questions as distinct as the reported pairs (alike in words, about other choices) are separate
+/// questions: likeness alone never refuses two questions whose answers differ.
+#[test]
+fn cer_561_distinct_questions_with_other_choices_are_asked_separately() {
+    let mut env = Env::new("cockpit-561-distinct");
+    env.start_session("s1");
+    env.start_session("s2");
+    let w = env.work("Egress guard");
+    let pairs = [
+        (
+            format!(
+                "From Sora, {w} QA check: the egress guard is merged and deploying to QA. May the QA subagent write on \
+                 the QA customer account: add monitors and integrations at internal addresses, send one real chat \
+                 test, then delete everything it created afterwards?"
+            ),
+            vec!["Allow with restore", "Refused requests only", "Wait for me"],
+            format!(
+                "From Sora, {w} QA check passed: the QA test copied the team's real chat webhook into the QA \
+                 integrations vault. Deleting an integration never deletes its vault secrets, so those copies stay on \
+                 the QA account after everything else was deleted. What should happen?"
+            ),
+            vec!["Purge + follow-up item", "Follow-up item only", "Leave it"],
+        ),
+        (
+            format!(
+                "From Sora, {w} blog: the bot is fixed and the drafts list is empty, but the two older approved drafts \
+                 about fake renewal bills and fake job offers are gone, not published and no longer in drafts. Was that \
+                 intended?"
+            ),
+            vec!["Yes, I deleted them", "No, find them"],
+            format!(
+                "From Sora, {w} blog, a follow-up: the two older approved drafts about fake renewal bills and fake job \
+                 offers were deleted from drafts, but storage keeps old versions, so both can be restored exactly as \
+                 they were. Restore them as drafts?"
+            ),
+            vec!["Restore as drafts (Recommended)", "Restore and publish", "Leave them deleted"],
+        ),
+    ];
+    for (n, (a, ao, b, bo)) in pairs.iter().enumerate() {
+        let qa = question(a, ao);
+        let qb = question(b, bo);
+        let (la, lb): (Vec<String>, Vec<String>) =
+            (ao.iter().map(|o| o.to_string()).collect(), bo.iter().map(|o| o.to_string()).collect());
+        let prefix = env.cfg.work.prefix.clone();
+        let score = reask::likeness(
+            &prefix,
+            &[],
+            reask::Side { text: b, question: b, options: &lb, work: Some(&w), handle: None },
+            reask::Side { text: a, question: a, options: &la, work: Some(&w), handle: None },
+        );
+        assert!(score >= 45, "pair {n} is alike in words, as the reported ones were ({score})");
+        let Asked::Opened { .. } = ask(&mut env, "s1", &qa, &format!("tu-a{n}")) else { panic!("opened") };
+        match ask(&mut env, "s2", &qb, &format!("tu-b{n}")) {
+            Asked::Opened { .. } => {}
+            other => panic!("pair {n} (likeness {score}) is another question: {other:?}"),
+        }
+    }
+}
+
+/// CER-561: another session's open question is not refused outright: the refusal offers to show it to the owner in
+/// this session, and `decide present` does, so the owner's answer here answers it (one need, one decision).
+#[test]
+fn cer_561_a_near_duplicate_can_be_shown_to_the_owner_here() {
+    let mut env = Env::new("cockpit-561-present");
+    env.start_session("s1");
+    env.start_session("s2");
+    let q = question("Free disk is 9 GB. Clean the Go cache now?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
+    let Asked::Refused { reason, .. } = ask(&mut env, "s2", &q, "tu-2") else { panic!("refused") };
+    assert!(reason.contains(&format!("loom decide present {decision}")), "{reason}");
+    let d = env.as_(&session("s2"), |tx, ctx| cockpit::present(tx, ctx, &decision));
+    assert_eq!(d.ask, q.question);
+    assert_eq!(ask(&mut env, "s2", &q, "tu-3"), Asked::Joined { decision: decision.clone() });
+    let response = json!({"answers": {q.question.clone(): "Clean it"}});
+    let done = env.as_(&session("s2"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-3", &response));
+    assert_eq!(done, vec![decision.clone()]);
+    assert_eq!(decisions(&mut env), 1, "one need, one decision");
+}
+
+/// CER-561: one owner approval is one decision: the session's own question named in its pop-up (with its options) is
+/// that question; a relayed answer naming a pop-up the owner answered closes that pop-up's copy.
+#[test]
+fn cer_561_one_approval_relayed_and_asked_makes_one_decision() {
+    let mut env = Env::new("cockpit-561-one");
+    env.start_session("s1");
+    let w = env.work("Expiry alerts");
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &w, &plan()));
+    let pop = question(
+        &format!(
+            "From Kaze, {w}: the plan {} proposes three items for expiry alerts, about a day each. Approve it?",
+            d.id
+        ),
+        &["Approve", "Change it"],
+    );
+    assert_eq!(ask(&mut env, "s1", &pop, "tu-1"), Asked::Joined { decision: d.id.clone() });
+    let response = json!({"answers": {pop.question.clone(): "Approve"}});
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response));
+    assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &d.id)).answer.as_deref(), Some("Approve"));
+    assert_eq!(decisions(&mut env), 1);
+
+    // A pop-up that became its own decision and was answered by the owner: relaying it closes the copy.
+    let mine = ask_with(&mut env, "s1", DecisionKind::Decision, None, "acme cache cleanup");
+    let other = question("Free disk is 9 GB on the build box. Clean the cache?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision: copy } = ask(&mut env, "s1", &other, "tu-2") else { panic!("opened") };
+    let response = json!({"answers": {other.question.clone(): "Clean it"}});
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-2", &response));
+    let how = ops::decide::How { relayed: true, context: Some(format!("AskUserQuestion, {copy}")) };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &mine, "Clean it", &how)).unwrap();
+    assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &copy)).state, DecisionState::Done, "carried over");
+}
+
+/// CER-561: answering again with the same meaning (a typo, a case, the same option in other words) is no conflict;
+/// another answer still is.
+#[test]
+fn cer_561_the_same_answer_with_a_typo_is_no_conflict() {
+    let mut env = Env::new("cockpit-561-typo");
+    env.start_session("s1");
+    let d = ask_with(&mut env, "s1", DecisionKind::Decision, None, "acme drafts lost");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "not sure scheck once"));
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
+    for again in ["not sure, check once", "Not Sure scheck once"] {
+        let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, again, &how));
+        assert!(r.is_ok(), "{again:?} says the same: {r:?}");
+    }
+    assert!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).is_empty());
+    let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, "yes, delete them", &how));
+    assert!(r.is_err(), "another answer is still a conflict");
+    assert!(ops::decide::same_answer_to(
+        &["You check it (Recommended)".into(), "Allow me read-only prod".into(), "Skip for now".into()],
+        "Allow me read-only prod",
+        "Allow acme-bot read-only prod checks (pods, logs, errors)"
+    ));
+    assert!(!ops::decide::typo_apart("hold", "gold merge"));
+}
+
+/// CER-561: no "owner acted" turn for a decision the session already closed.
+#[test]
+fn cer_561_no_owner_ping_for_a_decision_the_session_closed() {
+    let mut env = Env::new("cockpit-561-ping");
+    env.start_session("s1");
+    let d = ask_with(&mut env, "s1", DecisionKind::Decision, None, "acme ping");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "yes"));
+    env.as_(&session("s1"), |tx, ctx| ops::decide::done(tx, ctx, &d));
+    let items = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+    assert!(items.iter().all(|i| i.decision_id.as_deref() != Some(d.as_str())), "{items:?}");
 }

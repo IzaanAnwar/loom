@@ -42,6 +42,14 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
             Some(d) => tx.decision(d)?,
             None => None,
         };
+        // CER-561: news about a decision this session has closed since is stale: no "owner acted" turn for it.
+        if let Some(d) = &decision
+            && e.kind.starts_with("decision.")
+            && closed_by(&*tx, d, session_id, e.seq)?
+        {
+            stale.push(e.seq);
+            continue;
+        }
         let what = decision.as_ref().map(|d| d.what.clone()).unwrap_or_default();
         let stopped_agent = stopped_agent(&*tx, &e, decision.as_ref())?;
         out.push(InboxItem {
@@ -60,6 +68,22 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
         tx.set_delivered(&stale, session_id, ctx.now)?;
     }
     Ok(out)
+}
+
+/// Whether `session` closed (done or dropped) decision `d` after inbox item `seq`.
+fn closed_by(r: &dyn crate::store::Reader, d: &Decision, session: &str, seq: i64) -> Result<bool> {
+    if !matches!(d.state, DecisionState::Done | DecisionState::Dropped) {
+        return Ok(false);
+    }
+    let closes = r.events(&EventQuery {
+        kinds: vec![ty::DECISION_DONE.to_string(), ty::DECISION_DROPPED.to_string()],
+        decision_id: Some(d.id.clone()),
+        session_id: Some(session.to_string()),
+        after_seq: Some(seq),
+        limit: Some(1),
+        ..Default::default()
+    })?;
+    Ok(!closes.is_empty())
 }
 
 /// A room item the session's main agent sent itself: never a reason to wake it.

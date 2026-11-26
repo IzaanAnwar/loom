@@ -233,6 +233,28 @@ fn attribute_agent(db: &mut Db, caller: &mut Caller) -> Result<()> {
     Ok(())
 }
 
+impl App {
+    /// CER-561: a command the owner typed with `!` inside a Claude Code session. It runs in that session's shell, so
+    /// it looks like the agent's, but no Bash tool call in flight carries it, while every agent call is recorded by
+    /// the session's PreToolUse hook. Only for a session loom sees live (its hooks run).
+    pub fn owner_bang(&mut self) -> Result<bool> {
+        let Some(session) = self.caller.claude_session.clone() else { return Ok(false) };
+        if self.caller.agent_id.is_some() || self.caller.run_id.is_some() {
+            return Ok(false);
+        }
+        let (live, calls) = self.db.read(|r| {
+            Ok((r.session(&session)?.is_some_and(|s| s.ended_at.is_none()), ops::call::in_flight(r, Some(&session))?))
+        })?;
+        if !live {
+            return Ok(false);
+        }
+        let stop = std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok());
+        let mut lines = vec![std::env::args().collect::<Vec<_>>().join(" ")];
+        lines.extend(ancestry::ancestor_commands(stop));
+        Ok(!ops::call::any_holds(&calls, &lines))
+    }
+}
+
 /// A file's text; "-" reads stdin.
 pub fn read_text(path: &Path) -> Result<String> {
     if path == Path::new("-") {

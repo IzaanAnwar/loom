@@ -595,6 +595,23 @@ pub(super) fn plan_items(r: &dyn Reader, ctx: &Ctx, parent: &Work, plan: &PlanFi
     Ok(items)
 }
 
+/// The active owner rule that approves plan decision `d` on `parent`: its answer is Approve, its scope covers the
+/// parent's repo, and every one of its `when` words is in the decision's words. Only for a decision still open or
+/// answered Approve, never one the owner answered otherwise.
+fn approving_rule(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) -> Result<Option<Rule>> {
+    if d.answer.as_deref().is_some_and(|a| !a.trim().eq_ignore_ascii_case(super::proposal::APPROVE)) {
+        return Ok(None);
+    }
+    let text = format!("{} {} {}", d.what, d.ask, parent.id).to_lowercase();
+    Ok(r.rules(false)?.into_iter().find(|x| {
+        x.status == RuleStatus::Active
+            && x.answer.as_deref().is_some_and(|a| a.trim().eq_ignore_ascii_case(super::proposal::APPROVE))
+            && super::rule::covers(ctx.cfg, x, parent.repo.as_deref())
+            && !x.when_words.is_empty()
+            && x.when_words.iter().all(|w| text.contains(w.as_str()))
+    }))
+}
+
 /// Dry run unless `approved_by` names an answered decision; then creates every child in this transaction. A
 /// proposal decision carries its plan: `plan` may be left out, and one that differs from it is refused.
 pub fn decompose(
@@ -635,7 +652,18 @@ pub fn decompose(
         .map(|a| super::actor_for(tx, a))
         .transpose()?
         .is_some_and(|a| a.kind == ActorKind::Human);
-    if !matches!(d.state, DecisionState::Answered | DecisionState::Done) || !(human || d.answered_grant.is_some()) {
+    // CER-561: an active owner rule whose answer is Approve and whose scope and words cover the plan stands for the
+    // owner (R-n "plan approvals for this repo are the agents' call"); it is recorded as the approval's provenance.
+    let rule = if human || d.answered_grant.is_some() { None } else { approving_rule(tx, ctx, &d, &parent)? };
+    if let Some(r) = &rule
+        && d.state == DecisionState::Open
+    {
+        super::rule::answer_by(tx, ctx, &d, r, super::proposal::APPROVE)?;
+    }
+    let d = super::need_decision(tx, approval)?;
+    if !matches!(d.state, DecisionState::Answered | DecisionState::Done)
+        || !(human || d.answered_grant.is_some() || rule.is_some())
+    {
         return Err(Error::refused(format!("{approval} is not answered by the owner yet")));
     }
     if d.work_id.as_deref() != Some(parent_id) {
@@ -695,7 +723,7 @@ pub fn decompose(
         ctx,
         ctx.event(ty::WORK_DECOMPOSED)
             .work(Some(parent_id))
-            .data(json!({"children": children, "approved_by": approval})),
+            .data(json!({"children": children, "approved_by": approval, "rule": rule.as_ref().map(|r| r.id.clone())})),
     )?;
     Ok(Decomposition {
         parent_id: parent_id.to_string(),
