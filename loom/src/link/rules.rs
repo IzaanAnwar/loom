@@ -44,6 +44,29 @@ fn short_repo(repo: &str) -> String {
     repo.rsplit('/').next().unwrap_or(repo).to_string()
 }
 
+/// An item and the items under it, the item first: as deep as an outcome reaches (`outcome_of` looks three levels
+/// up), at most 200 items.
+fn subtree(r: &dyn Reader, root: &str) -> Result<Vec<Work>> {
+    let Some(w) = r.work(root)? else { return Ok(vec![]) };
+    let mut out = vec![w];
+    let mut level = vec![root.to_string()];
+    for _ in 0..2 {
+        let mut next = Vec::new();
+        for id in &level {
+            let q = crate::store::WorkQuery { parent_id: Some(id.clone()), ..Default::default() };
+            for c in r.works(&q)? {
+                if out.len() >= 200 {
+                    return Ok(out);
+                }
+                next.push(c.id.clone());
+                out.push(c);
+            }
+        }
+        level = next;
+    }
+    Ok(out)
+}
+
 /// A child item's stage as the hub keeps it: its stage, since when, and its PRs.
 fn stage_fact(r: &dyn Reader, e: &Event, id: String, outcome: String, w: &Work, stage: String) -> Result<Fact> {
     let prs: Vec<String> =
@@ -67,14 +90,18 @@ impl Outbound for AllowList {
                 None => None,
             };
             let now = outcome_of(r, link, &work_id)?.filter(|o| *o != work_id);
-            if let Some(old) = old.filter(|o| Some(o) != now.as_ref() && *o != work_id) {
-                let mut left = fact(e, ITEM_LEFT, old, Some(work_id.clone()), None, json!({}));
-                left.id = format!("{}:left", e.id);
-                out.push(left);
-            }
-            if let (Some(now), Some(w)) = (now, r.work(&work_id)?) {
-                let stage = w.stage.to_string();
-                out.push(stage_fact(r, e, format!("{}:joined", e.id), now, &w, stage)?);
+            // F-78: the item and every item under it move together.
+            for (n, w) in subtree(r, &work_id)?.iter().enumerate() {
+                let tag = if n == 0 { String::new() } else { format!(":{}", w.id) };
+                if let Some(old) = old.as_ref().filter(|o| Some(*o) != now.as_ref() && **o != work_id) {
+                    let mut left = fact(e, ITEM_LEFT, old.clone(), Some(w.id.clone()), None, json!({}));
+                    left.id = format!("{}:left{tag}", e.id);
+                    out.push(left);
+                }
+                if let Some(now) = &now {
+                    let stage = w.stage.to_string();
+                    out.push(stage_fact(r, e, format!("{}:joined{tag}", e.id), now.clone(), w, stage)?);
+                }
             }
             return Ok(out);
         }

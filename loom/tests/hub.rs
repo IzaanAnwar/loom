@@ -643,3 +643,29 @@ fn a_sign_in_callback_needs_the_browser_that_started_it() {
     assert!(headers.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("loom_hub=")), "{headers:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+/// F-78: moving a subtree moves every item in it: TEAM-1 → ENG-1 → ENG-2, then ENG-1 under TEAM-2.
+#[test]
+fn moving_a_subtree_moves_every_item_in_it() {
+    let h = start_hub("hub-subtree");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    for t in ["Export", "Import"] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", t, None, Some("acme-ana".into()), now).unwrap();
+    }
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let parent = work(&mut a, "first part", Some("TEAM-1"));
+    let child = work(&mut a, "second part", Some(&parent));
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let ids = |o: &str| -> Vec<String> { h.db.outcome_items(o).unwrap().into_iter().map(|i| i.work_id).collect() };
+    assert_eq!(ids("TEAM-1"), vec![parent.clone(), child.clone()]);
+    let edit = loom::domain::input::WorkEdit { parent_id: Some(Some("TEAM-2".into())), ..Default::default() };
+    a.write(Source::Cli, |tx, ctx| ops::work::edit(tx, ctx, &parent, &edit)).unwrap();
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    assert!(ids("TEAM-1").is_empty(), "both left TEAM-1: {:?}", ids("TEAM-1"));
+    assert_eq!(ids("TEAM-2"), vec![parent, child], "both joined TEAM-2");
+}
