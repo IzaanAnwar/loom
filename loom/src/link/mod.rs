@@ -29,6 +29,18 @@ const PERSON: &str = "link.person";
 const PREFIX: &str = "link.prefix";
 const CURSOR: &str = "link.cursor";
 const LAST: &str = "link.last";
+/// The batch prepared for the hub and not yet acknowledged: its exact facts, the cursor and the sent outcomes it
+/// moves to. A retry sends this batch again; the next one is prepared only once it is through (round 5).
+const OUTBOX: &str = "link.outbox";
+/// When the hub said to come back (Retry-After).
+const RETRY_AT: &str = "link.retry_at";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Batch {
+    facts: Vec<Fact>,
+    cursor: i64,
+    sent: std::collections::BTreeMap<String, Option<String>>,
+}
 /// The token file next to loom.db (0600): the hooks keep agents out of that directory.
 pub const TOKEN_FILE: &str = "hub.token";
 /// Events read per pass; a long offline spell catches up over several passes.
@@ -95,10 +107,12 @@ impl HttpTransport {
                 let why = r.json().ok().and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string));
                 let why = why.unwrap_or_default();
                 match s {
-                    // The hub read the request and said no: the request's fault, not an outage.
-                    400..=499 => Err(Error::usage(format!("the hub refused it ({s}): {why}"))
+                    // The hub read the request and said no for good: the request's fault, not an outage.
+                    400 | 403 | 404 | 409 | 413 | 422 => Err(Error::usage(format!("the hub refused it ({s}): {why}"))
                         .with_details(json!({"status": s, "reason": why}))),
-                    _ => Err(Error::internal(format!("the hub answered {s}: {why}"))),
+                    // Busy, slow or anything else: try again later with the same batch (round 5: 408, 425, 429).
+                    _ => Err(Error::internal(format!("the hub answered {s}: {why}"))
+                        .with_details(json!({"status": s, "retry_after": r.retry_after}))),
                 }
             }
         }
@@ -139,6 +153,21 @@ impl HttpTransport {
             )));
         }
         Ok(v)
+    }
+}
+
+/// What a pass needs from the hub: the outcomes assigned to this person, and taking facts.
+pub trait HubLink {
+    fn outcomes(&self) -> Result<Vec<Outcome>>;
+    fn push_facts(&self, facts: &[Fact]) -> Result<()>;
+}
+
+impl HubLink for HttpTransport {
+    fn outcomes(&self) -> Result<Vec<Outcome>> {
+        HttpTransport::outcomes(self)
+    }
+    fn push_facts(&self, facts: &[Fact]) -> Result<()> {
+        HttpTransport::push_facts(self, facts)
     }
 }
 
@@ -214,7 +243,7 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
 
 /// One pass: pull the assigned outcomes, then push the shared facts after the cursor. A hub out of reach leaves
 /// everything queued and says so; a refused token is an error.
-pub fn pass(app: &mut App, hub: &HttpTransport, rules: &dyn rules::Outbound) -> Result<Pass> {
+pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Result<Pass> {
     let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
     let mut out = Pass::default();
     match hub.outcomes() {
@@ -227,26 +256,49 @@ pub fn pass(app: &mut App, hub: &HttpTransport, rules: &dyn rules::Outbound) -> 
             out.offline = Some(e.message);
         }
     }
-    let (facts, last, sent) = app.read(|r, _| {
-        let cursor: i64 = r.meta(CURSOR)?.and_then(|c| c.parse().ok()).unwrap_or(0);
-        let q = EventQuery { after_seq: Some(cursor), limit: Some(BATCH), ..Default::default() };
-        let events = r.events(&q)?;
-        let last = events.last().map(|e| e.seq).unwrap_or(cursor);
-        let mut sent = rules::Sent::default();
-        let mut facts = Vec::new();
-        for e in &events {
-            facts.extend(rules.fact(r, &link, e, &mut sent)?);
-        }
-        Ok((facts, last, sent.changes()))
-    })?;
-    out.cursor = last;
-    if out.offline.is_some() {
+    // The hub asked to come back later: nothing is sent before then.
+    let now = app.clock.now();
+    if let Some(at) = app.read(|r, _| Ok(r.meta(RETRY_AT)?.and_then(|t| t.parse::<crate::clock::Ts>().ok())))?
+        && now < at
+    {
+        out.offline = Some(format!("the hub asked to wait until {at}; facts stay queued"));
         return Ok(out);
     }
-    // A batch the hub refuses is sent fact by fact: the refused ones are set aside with the hub's reason and the
-    // rest go, so one bad fact never holds the queue (final review). An outage stops the pass with nothing moved.
+    // The batch not yet acknowledged goes again exactly as it was (a lost answer must not turn into a different
+    // payload under the same fact ids); otherwise the next one is prepared and kept before it is sent.
+    let batch = match app.read(|r, _| r.meta(OUTBOX))?.and_then(|b| serde_json::from_str::<Batch>(&b).ok()) {
+        Some(b) => b,
+        None => {
+            let b = app.read(|r, _| {
+                let cursor: i64 = r.meta(CURSOR)?.and_then(|c| c.parse().ok()).unwrap_or(0);
+                let q = EventQuery { after_seq: Some(cursor), limit: Some(BATCH), ..Default::default() };
+                let events = r.events(&q)?;
+                let last = events.last().map(|e| e.seq).unwrap_or(cursor);
+                let mut sent = rules::Sent::default();
+                let mut facts = Vec::new();
+                for e in &events {
+                    facts.extend(rules.fact(r, &link, e, &mut sent)?);
+                }
+                Ok(Batch { facts, cursor: last, sent: sent.changes() })
+            })?;
+            let saved = serde_json::to_string(&b)?;
+            app.write(Source::Sync, |tx, _| tx.set_meta(OUTBOX, &saved))?;
+            b
+        }
+    };
+    out.cursor = batch.cursor;
+    let wait = |app: &mut App, e: &Error| -> Result<()> {
+        if let Some(secs) = e.details.get("retry_after").and_then(Value::as_u64) {
+            let at = now.plus(std::time::Duration::from_secs(secs.min(3_600)));
+            app.write(Source::Sync, |tx, _| tx.set_meta(RETRY_AT, &at.to_string()))?;
+        }
+        Ok(())
+    };
+    // A batch the hub refuses for good is sent fact by fact: the refused ones are set aside with the hub's reason and
+    // the rest go, so one bad fact never holds the queue. Anything else (an outage, a busy hub) leaves the batch to
+    // go again as it is.
     let mut refused: Vec<(Fact, String)> = Vec::new();
-    for chunk in facts.chunks(crate::hub::api::BATCH_MAX) {
+    for chunk in batch.facts.chunks(crate::hub::api::BATCH_MAX) {
         match hub.push_facts(chunk) {
             Ok(()) => out.facts += chunk.len(),
             Err(e) if e.code == crate::error::ErrorCode::Usage => {
@@ -256,6 +308,7 @@ pub fn pass(app: &mut App, hub: &HttpTransport, rules: &dyn rules::Outbound) -> 
                         Err(e) if e.code == crate::error::ErrorCode::Usage => refused.push((f.clone(), e.message)),
                         Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
                         Err(e) => {
+                            wait(app, &e)?;
                             out.offline = Some(e.message);
                             return Ok(out);
                         }
@@ -264,26 +317,28 @@ pub fn pass(app: &mut App, hub: &HttpTransport, rules: &dyn rules::Outbound) -> 
             }
             Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
             Err(e) => {
+                wait(app, &e)?;
                 out.offline = Some(e.message);
                 return Ok(out);
             }
         }
     }
-    let now = app.clock.now();
     out.set_aside = refused.iter().map(|(f, _)| f.id.clone()).collect();
     app.write(Source::Sync, |tx, _| {
         for (f, why) in &refused {
             let row = json!({"kind": f.kind, "work": f.work_id, "outcome": f.outcome_id, "reason": why, "at": now});
             tx.set_meta(&format!("{QUARANTINE}{}", f.id), &row.to_string())?;
         }
-        for (work, outcome) in &sent {
+        for (work, outcome) in &batch.sent {
             match outcome {
                 Some(o) => tx.set_meta(&format!("{}{work}", rules::SENT), o)?,
                 None => tx.delete_meta(&format!("{}{work}", rules::SENT))?,
             }
         }
-        tx.set_meta(CURSOR, &last.to_string())?;
-        tx.set_meta(LAST, &now.to_string())
+        tx.set_meta(CURSOR, &batch.cursor.to_string())?;
+        tx.set_meta(LAST, &now.to_string())?;
+        tx.delete_meta(OUTBOX)?;
+        tx.delete_meta(RETRY_AT)
     })?;
     Ok(out)
 }

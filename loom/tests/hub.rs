@@ -240,12 +240,14 @@ fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in
 
     ship(&mut a, &c1, 11);
     assert_eq!(stage(&mut a, &c1), Stage::InProd, "the child's own facts put it in prod on the laptop");
+    // Back online: the batch kept while offline goes first, exactly as prepared, then what happened since.
     let back = link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
     assert!(back.offline.is_none() && back.facts > 0, "{back:?}");
+    while link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().facts > 0 {}
     let sent = hub_facts(&h).len();
     // A lost answer: the laptop sends the same facts again; the hub keeps each once.
     a.write(Source::Cli, |tx, _| tx.set_meta("link.cursor", "0")).unwrap();
-    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    while link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().facts > 0 {}
     assert_eq!(hub_facts(&h).len(), sent, "no duplicates on reconnect");
 
     // Nothing outside the outbound rules is in the hub's tables.
@@ -846,6 +848,110 @@ fn a_refused_fact_is_set_aside_and_the_queue_moves_on() {
     assert!(set_aside[0].1.contains("credential"), "the hub's reason is kept: {set_aside:?}");
     let again = link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
     assert!(again.offline.is_none() && again.facts == 0, "the queue moved on: {again:?}");
+}
+
+/// Round 5: a busy or slow hub (429, 408, 425) is not a refusal. The queue stays, nothing is set aside, the batch
+/// isn't fanned out fact by fact, and Retry-After is honoured.
+#[test]
+fn a_busy_hub_keeps_the_queue_and_is_retried_after_its_delay() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let posts = Arc::new(AtomicUsize::new(0));
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    {
+        let posts = posts.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async move {
+                let app = axum::Router::new()
+                    .route("/hub/v1/outcomes", axum::routing::get(|| async { axum::Json(json!([])) }))
+                    .route(
+                        "/hub/v1/facts",
+                        axum::routing::post(move || {
+                            posts.fetch_add(1, Ordering::SeqCst);
+                            async {
+                                (
+                                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                    [("retry-after", "120")],
+                                    axum::Json(json!({"error": {"message": "slow down"}})),
+                                )
+                            }
+                        }),
+                    );
+                axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), app).await.unwrap();
+            });
+        });
+    }
+    let dir = temp_dir("hub-busy");
+    let mut a = laptop(&dir, "a");
+    let l = Linked { url: url.clone(), person: "acme-ana".into(), prefix: "TEAM".into() };
+    a.write(Source::Cli, |tx, _| link::set_linked(tx, &l)).unwrap();
+    let input = WorkCreate { title: "Export".into(), kind: Some(WorkType::Feature), ..Default::default() };
+    a.write(Source::Sync, |tx, ctx| ops::work::create_team(tx, ctx, &input, "TEAM-1", 1)).unwrap();
+    for n in 0..3 {
+        work(&mut a, &format!("task {n}"), Some("TEAM-1"));
+    }
+    let hub = HttpTransport::new(&url, "lhub_x");
+    let p = link::pass(&mut a, &hub, &link::rules::AllowList).unwrap();
+    assert!(p.offline.is_some() && p.set_aside.is_empty(), "{p:?}");
+    assert_eq!(posts.load(Ordering::SeqCst), 1, "one try, no fan-out");
+    assert!(a.read(|r, _| r.meta_prefix("link.quarantine.")).unwrap().is_empty(), "nothing set aside");
+    assert_eq!(a.read(|r, _| r.meta("link.cursor")).unwrap(), None, "the cursor stays");
+    link::pass(&mut a, &hub, &link::rules::AllowList).unwrap();
+    assert_eq!(posts.load(Ordering::SeqCst), 1, "Retry-After is honoured");
+    a.clock = Box::new(FixedClock::new(T0.parse::<Ts>().unwrap().plus(std::time::Duration::from_secs(121))));
+    link::pass(&mut a, &hub, &link::rules::AllowList).unwrap();
+    assert_eq!(posts.load(Ordering::SeqCst), 2, "tried again after the delay");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Round 5: the hub took a batch but its answer was lost. The retry sends that exact batch, not one rebuilt from
+/// the tree as it is now, so a later move lands: C goes TEAM-1 → TEAM-2 (answer lost) → TEAM-3, and ends in TEAM-3.
+#[test]
+fn a_lost_answer_resends_the_same_batch_and_a_later_move_still_lands() {
+    struct LostAnswer<'a> {
+        inner: &'a HttpTransport,
+        lose: std::cell::Cell<bool>,
+    }
+    impl link::HubLink for LostAnswer<'_> {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            self.inner.outcomes()
+        }
+        fn push_facts(&self, facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            self.inner.push_facts(facts)?;
+            if self.lose.replace(false) {
+                return Err(loom::error::Error::internal("the reply was lost"));
+            }
+            Ok(())
+        }
+    }
+    let h = start_hub("hub-lost-ack");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    for t in ["Export", "Import", "Billing"] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", t, None, Some("acme-ana".into()), now).unwrap();
+    }
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let c = work(&mut a, "the task", Some("TEAM-1"));
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let mv = |a: &mut App, to: &str| {
+        let e = loom::domain::input::WorkEdit { parent_id: Some(Some(to.into())), ..Default::default() };
+        a.write(Source::Cli, |tx, ctx| ops::work::edit(tx, ctx, &c, &e)).unwrap();
+    };
+    mv(&mut a, "TEAM-2");
+    let lossy = LostAnswer { inner: &to_a, lose: std::cell::Cell::new(true) };
+    let p = link::pass(&mut a, &lossy, &link::rules::AllowList).unwrap();
+    assert!(p.offline.is_some(), "{p:?}");
+    mv(&mut a, "TEAM-3");
+    for _ in 0..3 {
+        link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    }
+    let ids = |o: &str| -> Vec<String> { h.db.outcome_items(o).unwrap().into_iter().map(|i| i.work_id).collect() };
+    assert_eq!((ids("TEAM-1"), ids("TEAM-2"), ids("TEAM-3")), (vec![], vec![], vec![c.clone()]));
 }
 
 /// Round 5: two Jira syncs never interleave (a hub-side lease), and a card's status is kept only for the card the

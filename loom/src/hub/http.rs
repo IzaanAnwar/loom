@@ -14,6 +14,8 @@ use crate::error::{Error, Result};
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    /// Seconds from a `Retry-After: <seconds>` header, when the server sent one.
+    pub retry_after: Option<u64>,
 }
 
 impl Reply {
@@ -55,7 +57,7 @@ pub fn call(method: &str, url: &str, bearer: Option<&str>, json: Option<&Value>,
         "show-error".to_string(),
         "max-time = 30".to_string(),
         "proto = \"=https,http\"".to_string(),
-        format!("write-out = {}", quoted("\n%{http_code}")),
+        format!("write-out = {}", quoted("\n%{http_code} %header{retry-after}")),
     ];
     if let Some(t) = bearer {
         cfg.push(format!("header = {}", quoted(&format!("Authorization: Bearer {t}"))));
@@ -82,13 +84,15 @@ pub fn call(method: &str, url: &str, bearer: Option<&str>, json: Option<&Value>,
         .write_all(cfg.join("\n").as_bytes())?;
     let out = child.wait_with_output()?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
-    let status: u16 = code.trim().parse().unwrap_or(0);
+    let (body, tail) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
+    let mut tail = tail.split_whitespace();
+    let status: u16 = tail.next().and_then(|c| c.parse().ok()).unwrap_or(0);
+    let retry_after = tail.next().and_then(|s| s.parse::<u64>().ok());
     if status == 0 {
         let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(Error::internal(format!("{url} is out of reach: {why}")));
     }
-    Ok(Reply { status, body: body.to_string() })
+    Ok(Reply { status, body: body.to_string(), retry_after })
 }
 
 /// F-72: https anywhere; plain http only when the URL's real host is a loopback address. The authority is parsed,
