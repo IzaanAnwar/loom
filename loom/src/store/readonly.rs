@@ -27,8 +27,9 @@ pub type Rows = (Vec<Map<String, Value>>, Vec<String>);
 /// is read only through the filtered view of the same name.
 const RAW_TABLES: &[&str] = &["event", "mailbox", "feed"];
 
-/// `query` for an agent's session: `event` is a view without the events of other sessions' desks (`hidden`, as
-/// `store::Viewer` computes them), and statements naming the tables that hold room text another way are refused.
+/// `query` for an agent's session: `event` is a temp copy without the events it may not read (`hidden`, as
+/// `store::Viewer` computes them: other sessions' desks, held team envelopes), and SQLite's authorizer refuses any
+/// read of the raw tables that hold room text.
 pub fn query_as_agent(path: &Path, sql: &str, hidden: &[i64], limit: usize) -> Result<Rows> {
     let mut conn = open_unfiltered(path)?;
     conn.execute_batch("CREATE TEMP TABLE desk_hidden (seq INTEGER PRIMARY KEY)").map_err(internal)?;
@@ -38,15 +39,17 @@ pub fn query_as_agent(path: &Path, sql: &str, hidden: &[i64], limit: usize) -> R
             ins.execute([s]).map_err(internal)?;
         }
     }
+    // CER-561 review r3 (F-79): the rows an agent may read are copied into a temp table before its SQL runs, so
+    // the authorizer below can deny every read of the raw table with no exception a caller could name its way into.
     conn.execute_batch(
-        "CREATE TEMP VIEW event AS SELECT * FROM main.event WHERE seq NOT IN (SELECT seq FROM temp.desk_hidden)",
+        "CREATE TEMP TABLE event AS SELECT * FROM main.event WHERE seq NOT IN (SELECT seq FROM temp.desk_hidden)",
     )
     .map_err(internal)?;
     conn.pragma_update(None, "query_only", true).map_err(internal)?;
-    // CER-561 review r2 (F-44): the filter is enforced by SQLite as each statement is prepared, whatever its
-    // spelling (`"MAIN".event`, `[main].[event]`, a comment, a CTE, a subquery): only the filtered `event` view may
-    // read the raw event table; the other tables holding room text, attached databases and anything but reading are
-    // denied.
+    // CER-561 review r2/r3 (F-44, F-79): the filter is enforced by SQLite as each statement is prepared, whatever
+    // its spelling (`"MAIN".event`, `[main].[event]`, a comment, a CTE or subquery, one named `event`): the raw event,
+    // mailbox, feed and search tables are never read; the filtered copy (`temp.event`), the other tables, and
+    // nothing but reading.
     conn.authorizer(Some(agent_access)).map_err(internal)?;
     run_query(&conn, sql, &[], limit).map_err(|e| {
         if e.message.contains("prohibited") || e.message.contains("not authorized") {
@@ -66,11 +69,11 @@ fn agent_access(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Autho
     use rusqlite::hooks::{AuthAction, Authorization};
     match ctx.action {
         AuthAction::Select | AuthAction::Function { .. } | AuthAction::Recursive => Authorization::Allow,
-        AuthAction::Read { table_name, column_name } => match ctx.database_name.unwrap_or("") {
+        // A read of no column carries no text: `count(*)`, which SQLite runs on the table with no schema named. It
+        // tells a raw table's row count at most; any column, a `WHERE` too, is a named read and denied below.
+        AuthAction::Read { column_name: "", .. } => Authorization::Allow,
+        AuthAction::Read { table_name, .. } => match ctx.database_name.unwrap_or("") {
             "temp" => Authorization::Allow,
-            "main" if table_name == "event" && ctx.accessor == Some("event") => Authorization::Allow,
-            // A read of no column (`count(*)`, which SQLite runs on the table itself) carries no text.
-            "main" if column_name.is_empty() => Authorization::Allow,
             "main" if RAW_TABLES.contains(&table_name) || table_name.starts_with("search_") => Authorization::Deny,
             "main" => Authorization::Allow,
             _ => Authorization::Deny,

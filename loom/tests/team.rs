@@ -302,6 +302,9 @@ fn review_f44_held_text_is_hidden_from_an_agents_reads() {
         "SELECT data AS t FROM [main].[event] WHERE type = 'team.held'",
         "SELECT data AS t FROM main /*c*/ . event WHERE type = 'team.held'",
         "WITH x AS (SELECT data FROM main.event) SELECT data AS t FROM x",
+        // Review round 3 (F-79): a CTE named like the filtered object.
+        "WITH event AS (SELECT data FROM main.event) SELECT data AS t FROM event",
+        "WITH event AS (SELECT * FROM main.event WHERE type = 'team.held') SELECT data AS t FROM event",
         "SELECT (SELECT group_concat(data) FROM \"main\".\"event\" WHERE type = 'team.held') AS t",
         "SELECT data AS t FROM event WHERE type = 'team.held'",
         "SELECT group_concat(sql) AS t FROM sqlite_master",

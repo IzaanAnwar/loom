@@ -177,29 +177,43 @@ impl Rerun {
 
     /// The command it ran, as the repro names it. The call is stored as the record keeps every command (CER-561
     /// review r2): every `NAME=value` masked, the JSON cut at the text cap, the hook's `export LOOM_SESSION=…;` in
-    /// front. So the repro is masked the same way, spacing is ignored, and the call matches when the repro holds its
-    /// first line or one of the repro's lines starts it (a rerun that adds a pipe, or a clipped call).
+    /// front; so the repro is masked the same way and spacing is ignored. Review r3: arguments match whole (a test
+    /// named `review_f44_x` is not `review_f44`); the only additions allowed after the repro's command are output
+    /// flags (`-q`, `--nocapture`, `--exact`, …), `2>&1`, and a pipe to `tail`, `head` or `grep`.
     fn matches(&self, repro: &str) -> bool {
         let Some(input) = self.call.tool_input.as_deref() else { return false };
         let cmd = command_of(input);
-        let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let first = cmd.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
         let first = match first.strip_prefix("export LOOM_SESSION=").and_then(|r| r.split_once("; ")) {
             Some((_, rest)) => rest,
             None => first,
         };
-        let first = norm(first.trim_end_matches('…'));
-        if first.is_empty() {
-            return false;
-        }
+        let call = bare(first.split_whitespace().collect());
+        let Some(head) = call.first().copied() else { return false };
         let masked = crate::domain::mask::mask_command(repro);
         [repro, masked.as_str()].iter().any(|r| {
-            norm(r).contains(&first)
-                || r.lines()
-                    .map(|l| norm(l.trim().trim_start_matches("$ ")))
-                    .any(|l| l.len() >= 12 && first.starts_with(&l))
+            r.lines().any(|l| {
+                let words: Vec<&str> = l.split_whitespace().collect();
+                words.iter().position(|w| *w == head).is_some_and(|at| bare(words[at..].to_vec()) == call)
+            })
         })
     }
+}
+
+/// Output-only additions a rerun may make to the repro's command.
+const OUTPUT_FLAGS: [&str; 9] =
+    ["--", "-q", "--quiet", "--nocapture", "--exact", "--show-output", "--no-fail-fast", "2>&1", "--color=never"];
+
+/// A command's words without what only shapes its output: a pipe to `tail`, `head` or `grep` (and all after it, which
+/// a clipped record may cut anywhere) and trailing output flags.
+fn bare(mut words: Vec<&str>) -> Vec<&str> {
+    if let Some(at) = words.windows(2).position(|w| w[0] == "|" && matches!(w[1], "tail" | "head" | "grep")) {
+        words.truncate(at);
+    }
+    while words.last().is_some_and(|w| OUTPUT_FLAGS.contains(w) || w.starts_with("--test-threads=")) {
+        words.pop();
+    }
+    words
 }
 
 /// A stored tool input's `command`, also from JSON the record cut short.
@@ -335,10 +349,21 @@ mod rerun_tests {
                      cargo test --locked --manifest-path loom/Cargo.toml --test team review_f44";
         let repro = format!("Repro (on the reviewed head):\n    {first}\nExpect: the test fails.");
         assert!(rerun(first).matches(&repro), "the same command");
-        let long = format!("{first} 2>&1 | grep -E 'test result|panicked' {}", "&& echo checked ".repeat(400));
+        let long = format!("{first} 2>&1 | grep -E '{}panicked'", "test result|".repeat(400));
         assert!(rerun(&long).matches(&repro), "a long call the record clipped still names its command");
         assert!(rerun(&format!("export LOOM_SESSION=2c09b646; {first}")).matches(&repro), "the hook's prefix aside");
         assert!(rerun(&format!("  {}", first.replace(" && ", "  &&  "))).matches(&repro), "spacing aside");
         assert!(!rerun("cargo test --test room").matches(&repro), "another command never matches");
+    }
+
+    #[test]
+    fn review_r3_a_rerun_matches_whole_arguments_only() {
+        let repro = "Repro:\n    cargo test --locked --test team review_f44\nExpect: it fails.";
+        assert!(!rerun("cargo test --locked --test team review_f44_unrelated").matches(repro), "another test");
+        assert!(!rerun("cargo test --locked --test team review_f44 && rm -rf x").matches(repro), "more commands");
+        assert!(!rerun("cargo test --locked --test team").matches(repro), "fewer arguments");
+        assert!(rerun("cargo test --locked --test team review_f44 -- --nocapture").matches(repro));
+        assert!(rerun("cargo test --locked --test team review_f44 -q --exact 2>&1 | tail -20").matches(repro));
+        assert!(rerun("cargo test --locked --test team review_f44 | grep -E 'FAILED|test result'").matches(repro));
     }
 }
