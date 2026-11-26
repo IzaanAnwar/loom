@@ -1256,6 +1256,145 @@ fn the_team_room_crosses_the_hub_with_the_link() {
     assert!(err.message.contains("sends only as acme-ana"), "{}", err.message);
 }
 
+/// A fake hub for the room's timing tests: outcomes empty, facts answered with `facts`, envelopes taken (after the
+/// `probe` ran, when given) and none to pull. Its URL and how many envelope POSTs it saw.
+fn room_hub(
+    facts: axum::http::StatusCode,
+    probe: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::Mutex<Vec<bool>>>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let sends = Arc::new(AtomicUsize::new(0));
+    let probed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let (s, p) = (sends.clone(), probed.clone());
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async move {
+            let app = axum::Router::new()
+                .route("/hub/v1/outcomes", axum::routing::get(|| async { axum::Json(json!([])) }))
+                .route(
+                    "/hub/v1/facts",
+                    axum::routing::post(move || async move {
+                        (facts, [("retry-after", "120")], axum::Json(json!({"error": {"message": "slow down"}})))
+                    }),
+                )
+                .route(
+                    "/hub/v1/envelopes",
+                    axum::routing::post(move || {
+                        s.fetch_add(1, Ordering::SeqCst);
+                        let (probe, p) = (probe.clone(), p.clone());
+                        async move {
+                            if let Some(probe) = probe {
+                                let ok = tokio::task::spawn_blocking(move || probe()).await.unwrap();
+                                p.lock().unwrap().push(ok);
+                            }
+                            axum::Json(json!({"accepted": 1, "new": 1}))
+                        }
+                    })
+                    .get(|| async { axum::Json(json!({"envelopes": [], "cursor": "0"})) }),
+                );
+            axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), app).await.unwrap();
+        });
+    });
+    (url, sends, probed)
+}
+
+/// Ana's laptop linked to `url` (person acme-ana, teammate acme-bo) with session Kaze and one fyi queued to bo/Umi.
+fn room_laptop(dir: &PathBuf, url: &str) -> App {
+    use loom::domain::ops::msg::{self, Kind, Post};
+    let mut a = laptop(dir, "ana");
+    a.cfg.me.id = "acme-ana".into();
+    a.cfg.me.name = None;
+    a.cfg.me.gh_login = None;
+    a.cfg.me.aliases = vec![];
+    a.cfg.team.members = vec![loom::config::SelfConfig { id: "acme-bo".into(), name: None, gh_login: None, aliases: vec![] }];
+    let l = Linked { url: url.into(), person: "acme-ana".into(), prefix: "TEAM".into() };
+    a.write(Source::Cli, |tx, _| link::set_linked(tx, &l)).unwrap();
+    a.write(Source::Cli, |tx, ctx| ops::session::start(tx, ctx, "a1", Some("/w"), "startup", None).map(|_| ())).unwrap();
+    let who = Caller { session_id: Some("a1".into()), ..Default::default() };
+    let cfg = a.cfg.clone();
+    a.db.write(|tx| {
+        let ctx = who.resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Cli)?;
+        ops::claim::name_session(tx, &ctx, None, "Kaze")?;
+        let p = Post { kind: Kind::Fyi, to: Some("acme-bo/Umi".into()), text: "heads-up".into(), ..Default::default() };
+        msg::post(tx, &ctx, &p).map(|_| ())
+    })
+    .unwrap();
+    // A task under a team outcome, so the pass has facts to send too.
+    let input = WorkCreate { title: "Export".into(), kind: Some(WorkType::Feature), ..Default::default() };
+    a.write(Source::Sync, |tx, ctx| ops::work::create_team(tx, ctx, &input, "TEAM-1", 1)).unwrap();
+    work(&mut a, "a task", Some("TEAM-1"));
+    a
+}
+
+/// Round 7: no write transaction is held across network calls. While the hub takes its time with the room's POST,
+/// another process's write to the laptop's database goes through.
+#[test]
+fn a_slow_hub_never_holds_the_laptops_database() {
+    let dir = temp_dir("hub-slow-room");
+    let db_path = dir.join("ana").join("loom.db");
+    let probe: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = db_path.clone();
+        std::thread::spawn(move || {
+            let mut db = Db::open(&path).unwrap();
+            let r = db.write(|t| t.set_meta("probe.concurrent", "1"));
+            let _ = tx.send(r.is_ok());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or(false)
+    });
+    let (url, sends, probed) = room_hub(axum::http::StatusCode::OK, Some(probe));
+    let mut a = room_laptop(&dir, &url);
+    let p = link::pass(&mut a, &HttpTransport::new(&url, "lhub_x"), &link::rules::AllowList).unwrap();
+    assert_eq!(sends.load(std::sync::atomic::Ordering::SeqCst), 1, "{p:?}");
+    assert_eq!(*probed.lock().unwrap(), vec![true], "a local write went through while the hub was mid-POST");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Round 7: the room isn't held up by the facts: a facts Retry-After (or error) leaves the room's sync running.
+#[test]
+fn the_room_syncs_while_the_facts_wait() {
+    let dir = temp_dir("hub-room-indep");
+    let (url, sends, _) = room_hub(axum::http::StatusCode::TOO_MANY_REQUESTS, None);
+    let mut a = room_laptop(&dir, &url);
+    let hub = HttpTransport::new(&url, "lhub_x");
+    let p = link::pass(&mut a, &hub, &link::rules::AllowList).unwrap();
+    assert_eq!(p.room.as_ref().map(|r| r.pushed), Some(1), "{p:?}");
+    assert_eq!(sends.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // The facts' deadline doesn't stop the room either.
+    let again = link::pass(&mut a, &hub, &link::rules::AllowList).unwrap();
+    assert!(again.room.is_some(), "{again:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Round 7: the hub refuses an envelope for a person it doesn't know, that envelope alone, with a reason; the laptop
+/// sets it aside and the rest go.
+#[test]
+fn an_envelope_for_an_unknown_person_is_refused_and_set_aside() {
+    use loom::domain::ops::msg::{self, Kind, Post};
+    let h = start_hub("hub-unknown-to");
+    let ana = person(&h, "acme-ana");
+    let _bo = person(&h, "acme-bo");
+    let mut a = room_laptop(&h.dir, &h.url);
+    a.cfg.team.members.push(loom::config::SelfConfig { id: "acme-zed".into(), name: None, gh_login: None, aliases: vec![] });
+    let who = Caller { session_id: Some("a1".into()), ..Default::default() };
+    let cfg = a.cfg.clone();
+    a.db.write(|tx| {
+        let ctx = who.resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Cli)?;
+        let p = Post { kind: Kind::Fyi, to: Some("acme-zed".into()), text: "for nobody on the hub".into(), ..Default::default() };
+        msg::post(tx, &ctx, &p).map(|_| ())
+    })
+    .unwrap();
+    let p = link::pass(&mut a, &HttpTransport::new(&h.url, &ana), &link::rules::AllowList).unwrap();
+    assert_eq!(p.room.as_ref().map(|r| r.pushed), Some(1), "bo's envelope went: {p:?}");
+    let aside = a.read(|r, _| r.meta_prefix("link.quarantine.")).unwrap();
+    assert!(aside.iter().any(|(_, v)| v.contains("acme-zed")), "the envelope for zed is set aside: {aside:?}");
+    let again = link::pass(&mut a, &HttpTransport::new(&h.url, &ana), &link::rules::AllowList).unwrap();
+    assert_eq!(again.room.map(|r| r.pushed), Some(0), "it doesn't come again");
+}
+
 /// Round 7: the production Jira sync renews its lease with live time (not the time it started).
 #[test]
 fn the_production_jira_sync_renews_with_live_time() {

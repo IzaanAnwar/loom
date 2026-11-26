@@ -137,6 +137,24 @@ pub struct Synced {
     pub offline: Option<String>,
 }
 
+/// Records envelopes as taken by the hub, so `pending` no longer lists them.
+pub fn mark_pushed(tx: &mut dyn Tx, ctx: &Ctx, ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    emit(tx, ctx, ctx.event(PUSHED).data(json!({"ids": ids})))?;
+    Ok(())
+}
+
+/// Where this laptop's pulls continue from.
+pub fn cursor(r: &dyn Reader) -> Result<Option<String>> {
+    r.meta(CURSOR)
+}
+
+pub fn set_cursor(tx: &mut dyn Tx, cursor: &str) -> Result<()> {
+    tx.set_meta(CURSOR, cursor)
+}
+
 /// Pushes what is queued, then pulls and applies what arrived. A transport error leaves everything queued and the
 /// cursor where it was; the next sync sends and pulls again, and ids keep both ends from doubling anything.
 pub fn sync(tx: &mut dyn Tx, ctx: &Ctx, t: &mut dyn TeamTransport) -> Result<Synced> {

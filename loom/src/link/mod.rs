@@ -296,6 +296,30 @@ pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Re
     done
 }
 
+/// The deadline the hub set under `key` (Retry-After), while it holds: one set in the clock's future, or further
+/// ahead than the cap, is void (round 6: a clock set back must not hold the queue for years).
+fn waiting_until(app: &mut App, key: &str, now: crate::clock::Ts) -> Result<Option<crate::clock::Ts>> {
+    let deadline = app.read(|r, _| Ok(r.meta(key)?))?.and_then(|v| {
+        let (set, at) = v.split_once('|')?;
+        Some((set.parse::<crate::clock::Ts>().ok()?, at.parse::<crate::clock::Ts>().ok()?))
+    });
+    Ok(deadline
+        .filter(|(set, at)| now >= *set && now < *at && at.secs_since(now) <= RETRY_CAP.as_secs() as i64)
+        .map(|(_, at)| at))
+}
+
+/// Keeps the hub's Retry-After from `e` under `key`.
+fn wait_for(app: &mut App, key: &str, e: &Error, now: crate::clock::Ts) -> Result<()> {
+    if let Some(secs) = e.details.get("retry_after").and_then(Value::as_u64) {
+        let at = now.plus(std::time::Duration::from_secs(secs).min(RETRY_CAP));
+        app.write(Source::Sync, |tx, _| tx.set_meta(key, &format!("{now}|{at}")))?;
+    }
+    Ok(())
+}
+
+/// The pass: outcomes, then facts, then the team room, each on its own and none holding a write transaction across
+/// a network call (round 7: a slow hub must never hold the laptop's database, and facts waiting on the hub never
+/// hold the room up).
 fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, holder: &str) -> Result<Pass> {
     let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
     let mut out = Pass::default();
@@ -309,20 +333,29 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
             out.offline = Some(e.message);
         }
     }
-    // The hub asked to come back later: nothing is sent before then. A deadline set in the clock's future, or
-    // further ahead than the cap, is void (round 6: a clock set back must not hold the queue for years).
+    facts_step(app, hub, rules, holder, &link, &mut out)?;
+    if let Some(mut t) = hub.room() {
+        let room = room_step(app, &mut t)?;
+        if out.offline.is_none() {
+            out.offline = room.offline.clone();
+        }
+        out.room = Some(room);
+    }
+    Ok(out)
+}
+
+fn facts_step(
+    app: &mut App,
+    hub: &dyn HubLink,
+    rules: &dyn rules::Outbound,
+    holder: &str,
+    link: &Linked,
+    out: &mut Pass,
+) -> Result<()> {
     let now = app.clock.now();
-    let deadline = app.read(|r, _| Ok(r.meta(RETRY_AT)?))?.and_then(|v| {
-        let (set, at) = v.split_once('|')?;
-        Some((set.parse::<crate::clock::Ts>().ok()?, at.parse::<crate::clock::Ts>().ok()?))
-    });
-    if let Some((set, at)) = deadline
-        && now >= set
-        && now < at
-        && at.secs_since(now) <= RETRY_CAP.as_secs() as i64
-    {
+    if let Some(at) = waiting_until(app, RETRY_AT, now)? {
         out.offline = Some(format!("the hub asked to wait until {at}; facts stay queued"));
-        return Ok(out);
+        return Ok(());
     }
     // The batch not yet acknowledged goes again exactly as it was (a lost answer must not turn into a different
     // payload under the same fact ids); otherwise the next one is prepared and kept before it is sent.
@@ -337,7 +370,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
                 let mut sent = rules::Sent::default();
                 let mut facts = Vec::new();
                 for e in &events {
-                    facts.extend(rules.fact(r, &link, e, &mut sent)?);
+                    facts.extend(rules.fact(r, link, e, &mut sent)?);
                 }
                 Ok(Batch { id: holder.to_string(), facts, cursor: last, sent: sent.changes() })
             })?;
@@ -347,13 +380,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
         }
     };
     out.cursor = batch.cursor;
-    let wait = |app: &mut App, e: &Error| -> Result<()> {
-        if let Some(secs) = e.details.get("retry_after").and_then(Value::as_u64) {
-            let at = now.plus(std::time::Duration::from_secs(secs).min(RETRY_CAP));
-            app.write(Source::Sync, |tx, _| tx.set_meta(RETRY_AT, &format!("{now}|{at}")))?;
-        }
-        Ok(())
-    };
+    let wait = |app: &mut App, e: &Error| wait_for(app, RETRY_AT, e, now);
     // A batch the hub refuses for good is sent fact by fact: the refused ones are set aside with the hub's reason and
     // the rest go, so one bad fact never holds the queue. Anything else (an outage, a busy hub) leaves the batch to
     // go again as it is.
@@ -370,7 +397,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
                         Err(e) => {
                             wait(app, &e)?;
                             out.offline = Some(e.message);
-                            return Ok(out);
+                            return Ok(());
                         }
                     }
                 }
@@ -379,7 +406,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
             Err(e) => {
                 wait(app, &e)?;
                 out.offline = Some(e.message);
-                return Ok(out);
+                return Ok(());
             }
         }
     }
@@ -406,15 +433,106 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
         tx.delete_meta(OUTBOX)?;
         tx.delete_meta(RETRY_AT)
     })?;
-    // The team room rides the same pass, under the same lease: its outbox goes, what arrived is pulled and passed
-    // through this laptop's inbound rules (requests and hand-overs held for the owner by default).
-    if let Some(mut t) = hub.room() {
-        let room = app.write(Source::Sync, |tx, ctx| ops::team::sync(tx, ctx, &mut t))?;
-        if out.offline.is_none() {
-            out.offline = room.offline.clone();
+    Ok(())
+}
+
+/// When the hub asked the room to come back (its own deadline, apart from the facts').
+const ROOM_RETRY_AT: &str = "link.room_retry_at";
+
+/// Sends `envs` to the hub in chunks. A chunk the hub refuses for good goes envelope by envelope, and the refused
+/// ones are set aside (with the hub's reason) and counted as taken; an outage or a busy hub stops with the error.
+/// The ids taken.
+fn send_room(app: &mut App, t: &mut HttpTransport, envs: &[Envelope], now: crate::clock::Ts) -> Result<Vec<String>> {
+    let mut taken = Vec::new();
+    let mut refused: Vec<(Envelope, String)> = Vec::new();
+    for chunk in envs.chunks(crate::hub::api::BATCH_MAX) {
+        match t.send(chunk) {
+            Ok(()) => taken.extend(chunk.iter().map(|e| e.id.clone())),
+            Err(e) if e.code == crate::error::ErrorCode::Usage => {
+                for env in chunk {
+                    match t.send(std::slice::from_ref(env)) {
+                        Ok(()) => taken.push(env.id.clone()),
+                        Err(e) if e.code == crate::error::ErrorCode::Usage => refused.push((env.clone(), e.message)),
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            Err(e) => return Err(e),
         }
-        out.room = Some(room);
     }
+    if !refused.is_empty() || !taken.is_empty() {
+        let ids: Vec<String> = taken.iter().cloned().chain(refused.iter().map(|(e, _)| e.id.clone())).collect();
+        app.write(Source::Sync, |tx, ctx| {
+            for (env, why) in &refused {
+                let row = json!({"kind": "envelope", "to": env.to.label(), "reason": why, "at": now});
+                tx.set_meta(&format!("{QUARANTINE}{}", env.id), &row.to_string())?;
+            }
+            ops::team::mark_pushed(tx, ctx, &ids)
+        })?;
+    }
+    Ok(taken)
+}
+
+/// The team room's sync in short transactions: read what is queued, send it with no transaction open, mark it
+/// sent; pull with no transaction open, then apply what arrived and move the cursor in one short local transaction;
+/// send the status answers that produced. The same steps and rules as `ops::team::sync`.
+fn room_step(app: &mut App, t: &mut HttpTransport) -> Result<ops::team::Synced> {
+    let mut out = ops::team::Synced::default();
+    let now = app.clock.now();
+    if let Some(at) = waiting_until(app, ROOM_RETRY_AT, now)? {
+        out.offline = Some(format!("the hub asked the room to wait until {at}; messages stay queued"));
+        return Ok(out);
+    }
+    let offline = |app: &mut App, e: Error, mut out: ops::team::Synced| -> Result<ops::team::Synced> {
+        if e.code == crate::error::ErrorCode::Refused {
+            return Err(e);
+        }
+        wait_for(app, ROOM_RETRY_AT, &e, now)?;
+        out.offline = Some(e.message);
+        Ok(out)
+    };
+    let queued = app.read(|r, _| ops::team::pending(r))?;
+    if !queued.is_empty() {
+        match send_room(app, t, &queued, now) {
+            Ok(taken) => out.pushed = taken.len(),
+            Err(e) => return offline(app, e, out),
+        }
+    }
+    let cursor = app.read(|r, _| ops::team::cursor(r))?;
+    let me = app.cfg.me.id.clone();
+    let pulled = match t.pull(&me, cursor.as_deref()) {
+        Ok(p) => p,
+        Err(e) => return offline(app, e, out),
+    };
+    let counts = app.write(Source::Sync, |tx, ctx| {
+        let mut c = ops::team::Synced::default();
+        for env in &pulled.envelopes {
+            c.pulled += 1;
+            match ops::team::receive(tx, ctx, env)? {
+                Some(crate::domain::team::rules::Action::Deliver) => c.delivered += 1,
+                Some(crate::domain::team::rules::Action::Hold) => c.held += 1,
+                Some(crate::domain::team::rules::Action::Drop) => c.dropped += 1,
+                None => c.answered += 1,
+            }
+        }
+        if let Some(cur) = &pulled.cursor {
+            ops::team::set_cursor(tx, cur)?;
+        }
+        Ok(c)
+    })?;
+    out.pulled = counts.pulled;
+    out.delivered = counts.delivered;
+    out.held = counts.held;
+    out.dropped = counts.dropped;
+    out.answered = counts.answered;
+    // Answers to status questions go out in the same pass.
+    let answers = app.read(|r, _| ops::team::pending(r))?;
+    if !answers.is_empty()
+        && let Ok(taken) = send_room(app, t, &answers, now)
+    {
+        out.pushed += taken.len();
+    }
+    app.write(Source::Sync, |tx, _| tx.delete_meta(ROOM_RETRY_AT))?;
     Ok(out)
 }
 

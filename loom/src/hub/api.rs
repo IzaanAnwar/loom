@@ -124,11 +124,27 @@ pub async fn send(
     if envelopes.len() > BATCH_MAX {
         return Err(Error::usage(format!("at most {BATCH_MAX} envelopes per call")).into());
     }
+    // Every recipient must be a person on this hub (round 7): mail for nobody is refused, per envelope, with a
+    // reason the laptop keeps, never acknowledged and kept forever.
+    let (db, tos) = (s.db.clone(), envelopes.iter().map(|e| e.to.person.clone()).collect::<Vec<_>>());
+    let unknown: Vec<String> = blocking(move || {
+        let mut out = Vec::new();
+        for t in tos {
+            if !out.contains(&t) && db.person(&t)?.is_none() {
+                out.push(t);
+            }
+        }
+        Ok(out)
+    })
+    .await?;
     let mut rows = Vec::new();
     for e in &envelopes {
         e.check()?;
         if e.from.person != p {
             return Err(Error::refused(format!("{p}'s laptop sends only as {p}, not as {}", e.from.person)).into());
+        }
+        if unknown.contains(&e.to.person) {
+            return Err(Error::usage(format!("envelope {}: no person {} on this hub", e.id, e.to.person)).into());
         }
         rows.push((e.id.clone(), e.from.person.clone(), e.to.person.clone(), serde_json::to_string(e).map_err(Error::from)?));
     }
