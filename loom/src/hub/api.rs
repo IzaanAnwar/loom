@@ -412,11 +412,24 @@ pub struct Callback {
     state: Option<String>,
 }
 
+/// F-76: every callback answer, success or refusal, ends the sign-in in flight: the login cookie goes.
 pub async fn callback(
     State(s): State<Arc<HubState>>,
     headers: HeaderMap,
     Query(c): Query<Callback>,
-) -> ApiResult<Response> {
+) -> Response {
+    let done = format!("{LOGIN_COOKIE}=; Path=/hub; HttpOnly; SameSite=Lax; Max-Age=0");
+    let mut res = match finish_sign_in(s, headers, c).await {
+        Ok(r) => r,
+        Err(e) => e.into_response(),
+    };
+    if let Ok(v) = axum::http::HeaderValue::from_str(&done) {
+        res.headers_mut().append(header::SET_COOKIE, v);
+    }
+    res
+}
+
+async fn finish_sign_in(s: Arc<HubState>, headers: HeaderMap, c: Callback) -> ApiResult<Response> {
     let (Some(cfg), Some(code), Some(state)) = (s.cfg.oidc.clone(), c.code, c.state) else {
         return Ok(unauthorized("sign-in refused"));
     };
@@ -443,10 +456,7 @@ pub async fn callback(
         SESSION_HOURS * 3600,
         if secure { "; Secure" } else { "" }
     );
-    let done = format!("{LOGIN_COOKIE}=; Path=/hub; HttpOnly; SameSite=Lax; Max-Age=0");
-    // Both cookies: AppendHeaders keeps two Set-Cookie headers (an array would keep only the last).
-    let cookies = axum::response::AppendHeaders([(header::SET_COOKIE, cookie), (header::SET_COOKIE, done)]);
-    Ok((cookies, Redirect::to("/hub")).into_response())
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/hub")).into_response())
 }
 
 pub async fn logout(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {

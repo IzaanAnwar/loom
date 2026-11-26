@@ -630,6 +630,11 @@ fn a_sign_in_callback_needs_the_browser_that_started_it() {
     let (status, headers, _) = raw(&url, "GET", &path, None);
     assert!(status == 401 || status == 403, "{status}");
     assert!(!headers.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("loom_hub=")), "no session");
+    // F-76: a refused callback clears the login cookie too.
+    assert!(
+        headers.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("loom_hub_login=;") && v.contains("Max-Age=0")),
+        "{headers:?}"
+    );
     assert_eq!(exchanged.load(std::sync::atomic::Ordering::SeqCst), 0, "no code exchange without the cookie");
 
     // The browser that started it gets in.
