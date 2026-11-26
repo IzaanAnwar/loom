@@ -2,7 +2,7 @@
 
 loom is the control plane for agent-led work in a small team. The owner states intent, agents execute it, and loom keeps what happened, what proves it and what waits on a human. It is not a ticket tracker: nobody narrates status into it. State comes from events that hooks, the CLI and GitHub write as the work happens.
 
-v0 covers one owner, a handful of engineers' PRs and up to three builder agents on one laptop. It isn't a multi-user product, a CI system or a compliance archive.
+v0 covers one owner, a handful of engineers' PRs and up to three builder agents on one laptop. It isn't a CI system or a compliance archive. A team adds the optional team layer (below): each laptop's loom stays whole and works alone; the hub only shares what laptops choose to send.
 
 ## Four layers
 
@@ -252,3 +252,14 @@ The owner said he is rarely in the room, partly because of how it looked, and th
 - **Private from other sessions, not secret.** One filter at the store's event read layer keeps a session's desk out of every other session's views: an agent's process reads the store as its session, so whatever prints events (an item's history, run tails, a brief, the feed, search, the room) never shows another session's desk words or files. That is the whole promise. A process running as the same OS user can still read loom.db and the files beside it, so a real secret never goes through the desk: it goes through the vault, pasted by the owner into the one session that needs it.
 
 Left out on purpose: the harness half of the plan (permission prompts, stop and continue, live tool views), the gate and release-train views and the prod-lock banner inside the room (they have their own pages), reactions and editing sent messages.
+
+## The team layer, an optional add-on (2026-11-26, CER-561)
+
+loom on a laptop is complete without it: the local board and the personal room don't change and work offline. A team that wants a shared view runs a hub and links laptops to it.
+
+- **Local-first.** Each laptop's loom.db stays the source of truth. The hub (`loom hub serve`, the same binary on its own database) holds only shared copies of what laptops send, so it can be rebuilt from them. The main database never moves to a server.
+- **The link.** `loom link join <hub>` (the owner, with a laptop token on stdin) and then a pass a minute while the board runs (`loom link sync` by hand): it pulls the outcomes assigned to this person and pushes the shared facts after a cursor. The outbox is the event log itself, so an offline laptop queues by doing nothing and a retry is a no-op at the hub (a fact's id is its event's id). What may leave is an allow-list until the team room's outbound rules take over: facts about work under a team outcome (a child item's stage, its PRs, owner questions by id, mistakes by outcome, usage as a token count), never a local task's title, a decision's words, a message, a command, a file, a transcript or a secret.
+- **Sign-in.** People sign in to the team board with any OpenID Connect provider (authorization code with PKCE); nobody is admitted by default (an admin adds people, or allows an email domain). Laptops use revocable tokens of which the hub keeps only the SHA-256, like guest tokens.
+- **The team board.** People assign outcomes to people. An outcome keeps one id on every board: on the engineer's laptop it is the parent of their agent tasks. Its status rolls up only from facts (each child's stage, which the laptop derives from its PR, merge commit, CI, the QA deploy holding the merge, the prod tag holding it and owner answers), never from a typed state, and it closes only when every child is in prod. Per person: what they build, what waits in the QA queue and for how long, what waits on the owner; per repo: what merged and isn't in prod. Migration numbers and repo areas are reserved team-wide when a branch is cut (`loom link reserve`). The hub runs the Jira sync once for the team.
+- **Insights.** The hub keeps the summarised facts over time and shows, per team, repo and person (D-834), the time from assigned to released, review rounds, reverts, mistakes escaped and caught, flaky tests, tokens per merged change and time agents waited on people, with a daily merged / on QA / in prod / blocked report. Never transcripts or code.
+- **Deploying it** is the team's: `deploy/Dockerfile` and `deploy/helm/loom-hub` are generic (no organisation, host or cluster names); a team keeps its own values elsewhere.
