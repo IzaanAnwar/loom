@@ -164,6 +164,12 @@ pub fn doctor(app: &mut App) -> Result<Out> {
     }
     let setup = setup_check(app)?;
     problems.extend(setup.problems.iter().cloned());
+    let aside = app.read(|r, _| crate::link::set_aside(r))?.len();
+    if aside > 0 {
+        problems.push(format!(
+            "the team hub refused {aside} fact(s) from this laptop; they are set aside and the rest went: `loom link status` lists them with the hub's reason"
+        ));
+    }
     let d = Doctor {
         setup: Some(serde_json::to_value(&setup)?),
         db: app.db.path().display().to_string(),

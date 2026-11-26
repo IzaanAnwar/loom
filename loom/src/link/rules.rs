@@ -14,9 +14,37 @@ use crate::hub::insights::{MISTAKE, PR_MERGED, USAGE};
 use crate::hub::model::Fact;
 use crate::store::{PrQuery, Reader};
 
-/// Turns a local event into the facts the hub may have (none for most).
+/// Turns a local event into the facts the hub may have (none for most). `sent` is the outcome each item was last
+/// sent under: a move leaves that one, whatever the tree says by the time the link runs.
 pub trait Outbound {
-    fn fact(&self, r: &dyn Reader, link: &Linked, e: &Event) -> Result<Vec<Fact>>;
+    fn fact(&self, r: &dyn Reader, link: &Linked, e: &Event, sent: &mut Sent) -> Result<Vec<Fact>>;
+}
+
+/// Meta `link.sent.<item>`: the outcome the hub last heard an item is under. Changes stay here until the hub took the
+/// pass's facts (`changes`), so a failed push changes nothing.
+pub const SENT: &str = "link.sent.";
+
+#[derive(Default)]
+pub struct Sent {
+    changed: std::collections::BTreeMap<String, Option<String>>,
+}
+
+impl Sent {
+    pub fn get(&self, r: &dyn Reader, work: &str) -> Result<Option<String>> {
+        match self.changed.get(work) {
+            Some(v) => Ok(v.clone()),
+            None => r.meta(&format!("{SENT}{work}")),
+        }
+    }
+
+    fn set(&mut self, work: &str, outcome: Option<String>) {
+        self.changed.insert(work.to_string(), outcome);
+    }
+
+    /// What to write once the hub took the facts.
+    pub fn changes(self) -> std::collections::BTreeMap<String, Option<String>> {
+        self.changed
+    }
 }
 
 /// The built-in allow-list.
@@ -86,7 +114,21 @@ fn stage_fact(r: &dyn Reader, e: &Event, id: String, outcome: String, w: &Work, 
 }
 
 impl Outbound for AllowList {
-    fn fact(&self, r: &dyn Reader, link: &Linked, e: &Event) -> Result<Vec<Fact>> {
+    fn fact(&self, r: &dyn Reader, link: &Linked, e: &Event, sent: &mut Sent) -> Result<Vec<Fact>> {
+        let out = self.facts(r, link, e, sent)?;
+        for f in &out {
+            match (f.kind.as_str(), &f.work_id) {
+                (ITEM_STAGE, Some(w)) => sent.set(w, f.outcome_id.clone()),
+                (ITEM_LEFT, Some(w)) if sent.get(r, w)? == f.outcome_id => sent.set(w, None),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl AllowList {
+    fn facts(&self, r: &dyn Reader, link: &Linked, e: &Event, sent: &Sent) -> Result<Vec<Fact>> {
         let Some(work_id) = e.work_id.clone() else { return Ok(vec![]) };
         // F-73: an item joins its outcome when it is created under it or moved under it, planned or not, and
         // leaves the one it moved away from: a parent closes only when every child it has is in prod.
@@ -94,16 +136,17 @@ impl Outbound for AllowList {
             && e.data.get("fields").and_then(Value::as_array).is_some_and(|f| f.iter().any(|x| x.as_str() == Some("parent_id")))
         {
             let mut out = Vec::new();
-            let old = match e.data.get("old_parent").and_then(Value::as_str) {
-                Some(p) => outcome_of(r, link, p)?,
-                None => None,
-            };
             let now = outcome_of(r, link, &work_id)?.filter(|o| *o != work_id);
-            // F-78: the item and every item under it move together.
+            // F-78: the item and every item under it move together. Each leaves the outcome the hub last heard it
+            // is under (final review: two moves offline must not send the leave to the wrong outcome).
             for (n, w) in subtree(r, link, &work_id)?.iter().enumerate() {
                 let tag = if n == 0 { String::new() } else { format!(":{}", w.id) };
-                if let Some(old) = old.as_ref().filter(|o| Some(*o) != now.as_ref() && **o != work_id) {
-                    let mut left = fact(e, ITEM_LEFT, old.clone(), Some(w.id.clone()), None, json!({}));
+                let old = sent.get(r, &w.id)?;
+                if old == now {
+                    continue;
+                }
+                if let Some(old) = old {
+                    let mut left = fact(e, ITEM_LEFT, old, Some(w.id.clone()), None, json!({}));
                     left.id = format!("{}:left{tag}", e.id);
                     out.push(left);
                 }

@@ -792,3 +792,58 @@ fn the_jira_sync_never_undoes_a_reassignment_or_a_close_made_while_it_waited() {
     assert_eq!(cards.created, 1, "the card is made once");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Final review: the outcome an item leaves is the one the hub was last told, not what the tree says at sync time.
+/// Offline, C leaves P, then P moves under TEAM-2: C leaves TEAM-1, and only P joins TEAM-2.
+#[test]
+fn an_item_leaves_the_outcome_it_was_last_in_after_two_moves_offline() {
+    let h = start_hub("hub-two-moves");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    for t in ["Export", "Import"] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", t, None, Some("acme-ana".into()), now).unwrap();
+    }
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let p = work(&mut a, "the parent", Some("TEAM-1"));
+    let c = work(&mut a, "the child", Some(&p));
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let ids = |o: &str| -> Vec<String> { h.db.outcome_items(o).unwrap().into_iter().map(|i| i.work_id).collect() };
+    assert_eq!(ids("TEAM-1"), vec![p.clone(), c.clone()]);
+    let out = loom::domain::input::WorkEdit { parent_id: Some(None), ..Default::default() };
+    a.write(Source::Cli, |tx, ctx| ops::work::edit(tx, ctx, &c, &out)).unwrap();
+    let mv = loom::domain::input::WorkEdit { parent_id: Some(Some("TEAM-2".into())), ..Default::default() };
+    a.write(Source::Cli, |tx, ctx| ops::work::edit(tx, ctx, &p, &mv)).unwrap();
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    assert!(ids("TEAM-1").is_empty(), "C and P left TEAM-1: {:?}", ids("TEAM-1"));
+    assert_eq!(ids("TEAM-2"), vec![p]);
+}
+
+/// Final review: a fact the hub refuses (here a PR address that looks like it carries a token) is set aside on the
+/// laptop with the hub's reason, the rest go, and the queue moves on instead of reading as "out of reach".
+#[test]
+fn a_refused_fact_is_set_aside_and_the_queue_moves_on() {
+    let h = start_hub("hub-refused");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Export", None, Some("acme-ana".into()), now).unwrap();
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let bad = work(&mut a, "a task", Some("TEAM-1"));
+    let url = format!("https://github.com/acme/acme-app/pull/ghp_{}", "A1b2C3d4".repeat(5));
+    gh(&mut a, ty::PR_OPENED, &bad, &url, json!({}));
+    let good = work(&mut a, "another task", Some("TEAM-1"));
+    let p = link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    assert!(p.offline.is_none(), "a refusal is no outage: {p:?}");
+    let ids: Vec<String> = h.db.outcome_items("TEAM-1").unwrap().into_iter().map(|i| i.work_id).collect();
+    assert!(ids.contains(&good) && ids.contains(&bad), "the other facts went: {ids:?}");
+    let set_aside = a.read(|r, _| r.meta_prefix("link.quarantine.")).unwrap();
+    assert_eq!(set_aside.len(), 1, "{set_aside:?}");
+    assert!(set_aside[0].1.contains("credential"), "the hub's reason is kept: {set_aside:?}");
+    let again = link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    assert!(again.offline.is_none() && again.facts == 0, "the queue moved on: {again:?}");
+}

@@ -93,7 +93,13 @@ impl HttpTransport {
             409 => Ok(r.json().unwrap_or(Value::Null)),
             s => {
                 let why = r.json().ok().and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string));
-                Err(Error::internal(format!("the hub answered {s}: {}", why.unwrap_or_default())))
+                let why = why.unwrap_or_default();
+                match s {
+                    // The hub read the request and said no: the request's fault, not an outage.
+                    400..=499 => Err(Error::usage(format!("the hub refused it ({s}): {why}"))
+                        .with_details(json!({"status": s, "reason": why}))),
+                    _ => Err(Error::internal(format!("the hub answered {s}: {why}"))),
+                }
             }
         }
     }
@@ -165,6 +171,20 @@ pub struct Pass {
     /// Set when the hub was out of reach: the facts stay queued for the next pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline: Option<String>,
+    /// Facts the hub refused, set aside (`link status` lists them) so the queue moves on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<String>,
+}
+
+/// Meta `link.quarantine.<fact id>`: a fact the hub refused, with its reason, kept on this laptop only.
+pub const QUARANTINE: &str = "link.quarantine.";
+
+/// The facts the hub refused, as `(fact id, what and why)`.
+pub fn set_aside(r: &dyn Reader) -> Result<Vec<(String, Value)>> {
+    Ok(r.meta_prefix(QUARANTINE)?
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.strip_prefix(QUARANTINE)?.to_string(), serde_json::from_str(&v).ok()?)))
+        .collect())
 }
 
 /// The outcomes assigned to this person become local items with the same id (their agent tasks hang under them);
@@ -207,32 +227,64 @@ pub fn pass(app: &mut App, hub: &HttpTransport, rules: &dyn rules::Outbound) -> 
             out.offline = Some(e.message);
         }
     }
-    let (facts, last) = app.read(|r, _| {
+    let (facts, last, sent) = app.read(|r, _| {
         let cursor: i64 = r.meta(CURSOR)?.and_then(|c| c.parse().ok()).unwrap_or(0);
         let q = EventQuery { after_seq: Some(cursor), limit: Some(BATCH), ..Default::default() };
         let events = r.events(&q)?;
         let last = events.last().map(|e| e.seq).unwrap_or(cursor);
+        let mut sent = rules::Sent::default();
         let mut facts = Vec::new();
         for e in &events {
-            facts.extend(rules.fact(r, &link, e)?);
+            facts.extend(rules.fact(r, &link, e, &mut sent)?);
         }
-        Ok((facts, last))
+        Ok((facts, last, sent.changes()))
     })?;
     out.cursor = last;
-    if out.offline.is_none() {
-        match hub.push_facts(&facts) {
-            Ok(()) => {
-                out.facts = facts.len();
-                let now = app.clock.now();
-                app.write(Source::Sync, |tx, _| {
-                    tx.set_meta(CURSOR, &last.to_string())?;
-                    tx.set_meta(LAST, &now.to_string())
-                })?;
+    if out.offline.is_some() {
+        return Ok(out);
+    }
+    // A batch the hub refuses is sent fact by fact: the refused ones are set aside with the hub's reason and the
+    // rest go, so one bad fact never holds the queue (final review). An outage stops the pass with nothing moved.
+    let mut refused: Vec<(Fact, String)> = Vec::new();
+    for chunk in facts.chunks(crate::hub::api::BATCH_MAX) {
+        match hub.push_facts(chunk) {
+            Ok(()) => out.facts += chunk.len(),
+            Err(e) if e.code == crate::error::ErrorCode::Usage => {
+                for f in chunk {
+                    match hub.push_facts(std::slice::from_ref(f)) {
+                        Ok(()) => out.facts += 1,
+                        Err(e) if e.code == crate::error::ErrorCode::Usage => refused.push((f.clone(), e.message)),
+                        Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
+                        Err(e) => {
+                            out.offline = Some(e.message);
+                            return Ok(out);
+                        }
+                    }
+                }
             }
             Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
-            Err(e) => out.offline = Some(e.message),
+            Err(e) => {
+                out.offline = Some(e.message);
+                return Ok(out);
+            }
         }
     }
+    let now = app.clock.now();
+    out.set_aside = refused.iter().map(|(f, _)| f.id.clone()).collect();
+    app.write(Source::Sync, |tx, _| {
+        for (f, why) in &refused {
+            let row = json!({"kind": f.kind, "work": f.work_id, "outcome": f.outcome_id, "reason": why, "at": now});
+            tx.set_meta(&format!("{QUARANTINE}{}", f.id), &row.to_string())?;
+        }
+        for (work, outcome) in &sent {
+            match outcome {
+                Some(o) => tx.set_meta(&format!("{}{work}", rules::SENT), o)?,
+                None => tx.delete_meta(&format!("{}{work}", rules::SENT))?,
+            }
+        }
+        tx.set_meta(CURSOR, &last.to_string())?;
+        tx.set_meta(LAST, &now.to_string())
+    })?;
     Ok(out)
 }
 
@@ -307,18 +359,24 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
             let hub = HttpTransport::new(&link.url, &read_token(app)?);
             let p = pass(app, &hub, &rules::AllowList)?;
-            let text = match &p.offline {
+            let mut text = match &p.offline {
                 Some(why) => format!("the hub is out of reach ({why}); facts stay queued"),
                 None => format!("{} outcomes ({} new here), {} facts sent", p.outcomes.len(), p.adopted.len(), p.facts),
             };
+            if !p.set_aside.is_empty() {
+                text.push_str(&format!("; the hub refused {} (set aside: `loom link status`)", p.set_aside.len()));
+            }
             Out::new(&p, text)
         }
         LinkCmd::Status => {
             let s = app.read(|r, _| {
                 let cursor: i64 = r.meta(CURSOR)?.and_then(|c| c.parse().ok()).unwrap_or(0);
-                Ok(json!({"link": linked(r)?, "cursor": cursor, "queued_after": r.last_seq()? - cursor, "last": r.meta(LAST)?}))
+                let aside: Vec<Value> =
+                    set_aside(r)?.into_iter().map(|(id, v)| json!({"fact": id, "detail": v})).collect();
+                Ok(json!({"link": linked(r)?, "cursor": cursor, "queued_after": r.last_seq()? - cursor, "last": r.meta(LAST)?,
+                    "set_aside": aside}))
             })?;
-            let text = match s["link"].as_object() {
+            let mut text = match s["link"].as_object() {
                 None => "not linked".to_string(),
                 Some(l) => format!(
                     "linked to {} as {}; {} events since the last pass",
@@ -327,6 +385,16 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
                     s["queued_after"]
                 ),
             };
+            for a in s["set_aside"].as_array().into_iter().flatten() {
+                let d = &a["detail"];
+                text.push_str(&format!(
+                    "\nset aside {} ({} of {}): {}",
+                    a["fact"].as_str().unwrap_or(""),
+                    d["kind"].as_str().unwrap_or(""),
+                    d["work"].as_str().unwrap_or("-"),
+                    d["reason"].as_str().unwrap_or("")
+                ));
+            }
             Out::new(&s, text)
         }
         LinkCmd::Reserve { kind, repo, key, branch } => {
