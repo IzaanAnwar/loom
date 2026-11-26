@@ -847,3 +847,44 @@ fn a_refused_fact_is_set_aside_and_the_queue_moves_on() {
     let again = link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
     assert!(again.offline.is_none() && again.facts == 0, "the queue moved on: {again:?}");
 }
+
+/// Round 5: two Jira syncs never interleave (a hub-side lease), and a card's status is kept only for the card the
+/// outcome holds.
+#[test]
+fn jira_syncs_take_turns_and_a_status_belongs_to_its_card() {
+    struct Nested<'a> {
+        db: &'a SqliteHub,
+        now: Ts,
+        created: usize,
+        nested: Option<bool>,
+    }
+    impl loom::hub::jira::Cards for Nested<'_> {
+        fn create(&mut self, _c: &loom::jira::acli::Create) -> Result<String, String> {
+            self.created += 1;
+            if self.nested.is_none() {
+                // A second sync starts while the first one waits on Jira.
+                let mut inner = Nested { db: self.db, now: self.now, created: 0, nested: Some(true) };
+                let r = loom::hub::jira::sync_with(self.db, "ENG", "Story", self.now, &mut inner);
+                self.nested = Some(r.is_ok());
+                self.created += inner.created;
+            }
+            Ok(format!("ENG-{}", 90 + self.created))
+        }
+        fn transition(&mut self, _key: &str, _status: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let dir = temp_dir("hub-jira-lease");
+    let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
+    let now: Ts = T0.parse().unwrap();
+    hub::create_outcome(&db, "TEAM", "acme-lead", "Alerts", None, None, now).unwrap();
+    let mut first = Nested { db: &db, now, created: 0, nested: None };
+    loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut first).unwrap();
+    assert_eq!(first.nested, Some(false), "the second sync waits its turn");
+    assert_eq!(first.created, 1, "one card");
+    // A status for another card never lands on this outcome.
+    let _ = db.set_jira("TEAM-1", "ENG-99", "In Progress");
+    let o = db.outcome("TEAM-1").unwrap().unwrap();
+    assert_eq!((o.jira_key.as_deref(), o.jira_status.as_deref()), (Some("ENG-91"), Some("To Do")));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -67,6 +67,27 @@ pub fn sync_with(
     if project.is_empty() || !project.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
         return Err(Error::usage("--project is a Jira project key, such as ENG"));
     }
+    // One sync at a time across the hub (round 5): the server's loop and a `loom hub jira` run take turns.
+    let holder = super::random(8)?;
+    if !db.take_lease(LEASE, &holder, now.plus(LEASE_FOR), now)? {
+        return Err(Error::refused("another Jira sync is running on this hub; it runs again on its next turn"));
+    }
+    let done = sync_held(db, project, issue_type, now, cards);
+    db.drop_lease(LEASE, &holder)?;
+    done
+}
+
+const LEASE: &str = "jira";
+/// A lease outlives a sync that died holding it by this long at most.
+const LEASE_FOR: Duration = Duration::from_secs(30 * 60);
+
+fn sync_held(
+    db: &dyn HubStore,
+    project: &str,
+    issue_type: &str,
+    now: crate::clock::Ts,
+    cards: &mut dyn Cards,
+) -> Result<Synced> {
     let mut out = Synced::default();
     let b = board::board(db, now)?;
     for v in b.outcomes {
@@ -88,10 +109,17 @@ pub fn sync_with(
             match cards.create(&c) {
                 Ok(key) => {
                     let status = status_for(Stage::Planned);
-                    db.set_jira(&o.id, &key, status)?;
-                    o.jira_key = Some(key);
-                    o.jira_status = Some(status.to_string());
-                    out.created.push(o.id.clone());
+                    if db.set_jira(&o.id, &key, status)? {
+                        o.jira_key = Some(key);
+                        o.jira_status = Some(status.to_string());
+                        out.created.push(o.id.clone());
+                    } else {
+                        // Another writer set the outcome's card meanwhile: that one is the outcome's; this card is
+                        // left alone and named, never written to again.
+                        out.failed.push(format!("{}: {key} was made while another card was set; close {key} in Jira", o.id));
+                        let Some(fresh) = db.outcome(&o.id)? else { continue };
+                        o = fresh;
+                    }
                 }
                 Err(e) => {
                     out.failed.push(format!("{}: {e}", o.id));
@@ -105,8 +133,9 @@ pub fn sync_with(
         {
             match cards.transition(&key, want) {
                 Ok(()) => {
-                    db.set_jira(&o.id, &key, want)?;
-                    out.moved.push(format!("{} {want}", o.id));
+                    if db.set_jira(&o.id, &key, want)? {
+                        out.moved.push(format!("{} {want}", o.id));
+                    }
                 }
                 Err(e) => out.failed.push(format!("{}: {e}", o.id)),
             }

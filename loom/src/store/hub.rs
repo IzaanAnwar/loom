@@ -58,7 +58,12 @@ pub trait HubStore: Send + Sync {
     fn insert_outcome(&self, o: &Outcome) -> Result<()>;
     /// Each writer changes only its own columns, so none undoes another's write from a stale read (the Jira sync
     /// waits on Jira between its read and its write). The card's key, once set, stays.
-    fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<()>;
+    /// Sets the outcome's card: claims `key` when it has none, else records `status` only when `key` is its card.
+    /// Whether it applied (false: the outcome holds another card).
+    fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool>;
+    /// Takes the named lease for `holder` until `until` when it is free or expired; whether it was taken.
+    fn take_lease(&self, name: &str, holder: &str, until: Ts, now: Ts) -> Result<bool>;
+    fn drop_lease(&self, name: &str, holder: &str) -> Result<()>;
     fn set_closed(&self, id: &str, at: Option<Ts>) -> Result<()>;
     fn set_assignee(&self, id: &str, who: Option<&str>, at: Option<Ts>) -> Result<()>;
     fn outcome(&self, id: &str) -> Result<Option<Outcome>>;
@@ -504,10 +509,45 @@ impl HubStore for SqliteHub {
         Ok(())
     }
 
-    fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<()> {
-        self.c.lock()?.execute(
-            "UPDATE outcome SET jira_key = coalesce(jira_key, ?), jira_status = ? WHERE id = ?",
+    fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool> {
+        let c = self.c.lock()?;
+        let claimed = c.execute(
+            "UPDATE outcome SET jira_key = ?, jira_status = ? WHERE id = ? AND jira_key IS NULL",
             params![key, status, id],
+        )?;
+        if claimed > 0 {
+            return Ok(true);
+        }
+        let n = c.execute(
+            "UPDATE outcome SET jira_status = ? WHERE id = ? AND jira_key = ?",
+            params![status, id, key],
+        )?;
+        Ok(n > 0)
+    }
+
+    fn take_lease(&self, name: &str, holder: &str, until: Ts, now: Ts) -> Result<bool> {
+        let mut c = self.c.lock()?;
+        // IMMEDIATE: a `loom hub jira` run beside the server sees the same lease, check and set in one step.
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let key = format!("lease.{name}");
+        let held: Option<String> = tx.query_row("SELECT value FROM hub_meta WHERE key = ?", [&key], |r| r.get(0)).optional()?;
+        let free = held.as_deref().and_then(|v| v.split_once('|')).is_none_or(|(_, at)| {
+            at.parse::<Ts>().is_ok_and(|at| at <= now)
+        });
+        if free {
+            tx.execute(
+                "INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, ?)",
+                params![key, format!("{holder}|{until}")],
+            )?;
+        }
+        tx.commit()?;
+        Ok(free)
+    }
+
+    fn drop_lease(&self, name: &str, holder: &str) -> Result<()> {
+        self.c.lock()?.execute(
+            "DELETE FROM hub_meta WHERE key = ? AND value LIKE ? || '|%'",
+            params![format!("lease.{name}"), holder],
         )?;
         Ok(())
     }
