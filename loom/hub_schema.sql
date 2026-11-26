@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS outcome_item (
   repo         TEXT,
   stage        TEXT,
   since        TEXT,
+  stage_seq    INTEGER,                   -- the stage fact's arrival: two stages at one time order by it
   prs          TEXT NOT NULL DEFAULT '[]',
   left_at      TEXT,
   PRIMARY KEY (outcome_id, person_id, work_id)

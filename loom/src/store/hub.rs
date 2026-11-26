@@ -107,11 +107,12 @@ impl SqliteHub {
 }
 
 const PROJECTION_KEY: &str = "projection.version";
-const PROJECTION_VERSION: &str = "2";
+const PROJECTION_VERSION: &str = "3";
 
-/// Applies one fact to the outcome projection. Every write keeps the newest time per key, so a fact applies the same
-/// whatever order it arrives in and however often (F-74: a resend; F-75: a late, older fact).
-fn apply(tx: &rusqlite::Transaction, f: &Fact) -> Result<()> {
+/// Applies one stored fact (`seq` is its arrival) to the outcome projection. Every write keeps the newest time per
+/// key, ties broken by arrival, so a fact applies the same whatever order it arrives in and however often, at
+/// ingestion, on a resend and at rebuild (F-74, F-75, round 3).
+fn apply(tx: &rusqlite::Transaction, seq: i64, f: &Fact) -> Result<()> {
     let Some(outcome) = f.outcome_id.as_deref() else { return Ok(()) };
     let s = |k: &str| f.data.get(k).and_then(Value::as_str).map(str::to_string);
     let at = f.at.to_string();
@@ -121,11 +122,13 @@ fn apply(tx: &rusqlite::Transaction, f: &Fact) -> Result<()> {
             let since = s("since").unwrap_or(at);
             let prs = f.data.get("prs").cloned().unwrap_or_else(|| Value::Array(vec![])).to_string();
             tx.execute(
-                "INSERT INTO outcome_item (outcome_id, person_id, work_id, repo, stage, since, prs) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (outcome_id, person_id, work_id) DO UPDATE SET \
-                 repo = excluded.repo, stage = excluded.stage, since = excluded.since, prs = excluded.prs \
-                 WHERE outcome_item.since IS NULL OR excluded.since >= outcome_item.since",
-                params![outcome, f.person_id, work, f.repo, stage, since, prs],
+                "INSERT INTO outcome_item (outcome_id, person_id, work_id, repo, stage, since, stage_seq, prs) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (outcome_id, person_id, work_id) DO UPDATE SET \
+                 repo = excluded.repo, stage = excluded.stage, since = excluded.since, \
+                 stage_seq = excluded.stage_seq, prs = excluded.prs \
+                 WHERE outcome_item.since IS NULL OR excluded.since > outcome_item.since \
+                 OR (excluded.since = outcome_item.since AND excluded.stage_seq > outcome_item.stage_seq)",
+                params![outcome, f.person_id, work, f.repo, stage, since, seq, prs],
             )?;
         }
         (ITEM_LEFT, Some(work)) => {
@@ -379,8 +382,14 @@ impl HubStore for SqliteHub {
                 params![f.id, f.person_id, f.kind, f.outcome_id, f.work_id, f.repo, f.at, f.data.to_string()],
             )?;
             n += new;
-            // Applied whether or not the fact was new: a resend still reaches the projection (F-74).
-            apply(&tx, f)?;
+            // The stored fact under this id is the one projected, new or resent (F-74, round 3): a resend can't
+            // carry other data or a later arrival than the original.
+            let stored: Option<(i64, Fact)> = tx
+                .query_row(&format!("SELECT seq, {FACT} FROM fact WHERE id = ?"), [&f.id], seq_fact_row)
+                .optional()?;
+            if let Some((seq, stored)) = stored {
+                apply(&tx, seq, &stored)?;
+            }
         }
         tx.commit()?;
         Ok(n)
@@ -400,8 +409,8 @@ impl HubStore for SqliteHub {
                 let mut st = tx.prepare(&format!("SELECT seq, {FACT} FROM fact WHERE seq > ? ORDER BY seq LIMIT {LIST_MAX}"))?;
                 st.query_map([after], seq_fact_row)?.collect::<rusqlite::Result<_>>()?
             };
-            for (_, f) in &page {
-                apply(&tx, f)?;
+            for (seq, f) in &page {
+                apply(&tx, *seq, f)?;
             }
             n += page.len();
             let full = page.len() == LIST_MAX;
@@ -662,6 +671,27 @@ mod tests {
         h.rebuild_projection().unwrap();
         let after = (h.outcome_items("TEAM-1").unwrap(), h.outcome_items("TEAM-2").unwrap(), h.open_decisions("TEAM-1").unwrap());
         assert_eq!(before, after);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// Round 3: a resend of a stored fact never regresses the projection. Two stages at the same time are ordered by
+    /// arrival, the same at ingestion, on a resend and at rebuild.
+    #[test]
+    fn a_resend_never_regresses_a_stage_with_the_same_time() {
+        let (h, path) = hub("resend-tie");
+        let a = fact("a", ITEM_STAGE, "TEAM-1", Some("ENG-1"), T1, json!({"stage": "planned", "since": T1}));
+        let b = fact("b", ITEM_STAGE, "TEAM-1", Some("ENG-1"), T1, json!({"stage": "in_prod", "since": T1}));
+        let stage = |h: &SqliteHub| h.outcome_items("TEAM-1").unwrap()[0].stage.clone();
+        h.insert_facts(&[a.clone()]).unwrap();
+        h.insert_facts(&[b]).unwrap();
+        assert_eq!(stage(&h), "in_prod", "before the resend");
+        h.insert_facts(&[a.clone()]).unwrap();
+        assert_eq!(stage(&h), "in_prod", "after the resend");
+        let changed = Fact { data: json!({"stage": "building", "since": T1}), ..a };
+        h.insert_facts(&[changed]).unwrap();
+        assert_eq!(stage(&h), "in_prod", "a resend under a stored id projects the stored fact");
+        h.rebuild_projection().unwrap();
+        assert_eq!(stage(&h), "in_prod", "after the rebuild");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
