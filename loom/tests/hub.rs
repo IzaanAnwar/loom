@@ -464,3 +464,31 @@ fn a_team_outcome_never_shifts_local_numbering() {
     assert_eq!(ids.last().map(String::as_str), Some("TEAM-12"), "team items list after local ones: {ids:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// F-70: a migration number is one number however it is written: `01` is `1`.
+#[test]
+fn migration_reservations_are_canonical_numbers() {
+    let h = start_hub("hub-mig");
+    let a = HttpTransport::new(&h.url, &person(&h, "acme-ana"));
+    let b = HttpTransport::new(&h.url, &person(&h, "acme-ben"));
+    a.reserve("migration", "acme-web", Some("1"), None).unwrap();
+    let clash = b.reserve("migration", "acme-web", Some("01"), None).unwrap_err();
+    assert!(clash.message.contains("acme-ana"), "{}", clash.message);
+    assert!(b.reserve("migration", "acme-web", Some("x1"), None).is_err(), "not a number");
+    assert!(h.db.reservations(Some("acme-web")).unwrap().iter().all(|r| r.key == "1"), "stored canonical");
+    let release = |token: &str| {
+        let r = loom::hub::http::call(
+            "DELETE",
+            &format!("{}/hub/v1/reservations", h.url),
+            Some(token),
+            Some(&json!({"kind": "migration", "repo": "acme-web", "key": "001"})),
+            &[],
+        )
+        .unwrap();
+        r.json().unwrap()["released"].clone()
+    };
+    assert_eq!(release(&person(&h, "acme-ben")), json!(false), "only its holder releases it");
+    assert_eq!(release(&person(&h, "acme-ana")), json!(true), "`001` releases `1`");
+    assert!(h.db.reservations(Some("acme-web")).unwrap().is_empty());
+
+}

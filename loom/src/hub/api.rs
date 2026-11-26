@@ -209,10 +209,7 @@ pub async fn reserve(
     let (db, now) = (s.db.clone(), s.now());
     let out = blocking(move || {
         let key = match (&r.key, r.kind) {
-            (Some(k), ReservationKind::Migration) if !k.chars().all(|c| c.is_ascii_digit()) => {
-                return Err(Error::usage("a migration reservation's key is its number"));
-            }
-            (Some(k), _) => k.clone(),
+            (Some(k), kind) => canonical_key(kind, k)?,
             (None, ReservationKind::Migration) => (db.max_migration(&r.repo)?.unwrap_or(0) + 1).to_string(),
             (None, ReservationKind::Area) => return Err(Error::usage("an area reservation names its area")),
         };
@@ -226,6 +223,27 @@ pub async fn reserve(
     .await?;
     let status = if out["taken"] == json!(true) { StatusCode::OK } else { StatusCode::CONFLICT };
     Ok((status, Json(out)).into_response())
+}
+
+/// F-70: one reservation per thing however it is written: a migration number as its number (`01` is `1`), an
+/// area without surrounding slashes.
+pub fn canonical_key(kind: ReservationKind, key: &str) -> Result<String> {
+    let k = key.trim();
+    match kind {
+        ReservationKind::Migration => k
+            .parse::<u64>()
+            .ok()
+            .filter(|_| !k.is_empty() && k.chars().all(|c| c.is_ascii_digit()))
+            .map(|n| n.to_string())
+            .ok_or_else(|| Error::usage("a migration reservation's key is its number")),
+        ReservationKind::Area => {
+            let a = k.trim_matches('/');
+            if a.is_empty() || a.len() > 200 {
+                return Err(Error::usage("an area reservation names its area"));
+            }
+            Ok(a.to_string())
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -242,7 +260,8 @@ pub async fn release(
 ) -> ApiResult<Response> {
     let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
     let db = s.db.clone();
-    let gone = blocking(move || db.release(r.kind, &r.repo, &r.key, &p)).await?;
+    let key = canonical_key(r.kind, &r.key)?;
+    let gone = blocking(move || db.release(r.kind, &r.repo, &key, &p)).await?;
     Ok(Json(json!({"released": gone})).into_response())
 }
 
