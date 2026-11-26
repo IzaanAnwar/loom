@@ -22,14 +22,21 @@ pub trait Outbound {
 /// The built-in allow-list.
 pub struct AllowList;
 
-/// The team outcome a local item rolls up into: itself when it is one, else its parent or grandparent that is.
+fn is_team(link: &Linked, id: &str) -> bool {
+    id.split_once('-').is_some_and(|(p, n)| p == link.prefix && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The team outcome a local item rolls up into: itself when it is one, else the nearest ancestor that is, up the
+/// whole parent chain (round 3: one ancestry rule for joins and later facts; a cycle ends the walk).
 pub fn outcome_of(r: &dyn Reader, link: &Linked, work: &str) -> Result<Option<String>> {
-    let is_team = |id: &str| id.split_once('-').is_some_and(|(p, n)| p == link.prefix && n.chars().all(|c| c.is_ascii_digit()));
+    let mut seen = std::collections::BTreeSet::new();
     let mut at = Some(work.to_string());
-    for _ in 0..3 {
-        let Some(id) = at else { break };
-        if is_team(&id) {
+    while let Some(id) = at {
+        if is_team(link, &id) {
             return Ok(Some(id));
+        }
+        if !seen.insert(id.clone()) {
+            break;
         }
         at = r.work(&id)?.and_then(|w| w.parent_id);
     }
@@ -44,19 +51,21 @@ fn short_repo(repo: &str) -> String {
     repo.rsplit('/').next().unwrap_or(repo).to_string()
 }
 
-/// An item and the items under it, the item first: as deep as an outcome reaches (`outcome_of` looks three levels
-/// up), at most 200 items.
-fn subtree(r: &dyn Reader, root: &str) -> Result<Vec<Work>> {
+/// An item and every item under it, the item first, by level: the whole subtree (round 3: no cut at a page size,
+/// so no item is left behind in the outcome it moved from). An item that is itself a team outcome is its own root
+/// and isn't entered; a cycle is walked once.
+fn subtree(r: &dyn Reader, link: &Linked, root: &str) -> Result<Vec<Work>> {
     let Some(w) = r.work(root)? else { return Ok(vec![]) };
+    let mut seen = std::collections::BTreeSet::from([root.to_string()]);
     let mut out = vec![w];
     let mut level = vec![root.to_string()];
-    for _ in 0..2 {
+    while !level.is_empty() {
         let mut next = Vec::new();
         for id in &level {
             let q = crate::store::WorkQuery { parent_id: Some(id.clone()), ..Default::default() };
             for c in r.works(&q)? {
-                if out.len() >= 200 {
-                    return Ok(out);
+                if is_team(link, &c.id) || !seen.insert(c.id.clone()) {
+                    continue;
                 }
                 next.push(c.id.clone());
                 out.push(c);
@@ -91,7 +100,7 @@ impl Outbound for AllowList {
             };
             let now = outcome_of(r, link, &work_id)?.filter(|o| *o != work_id);
             // F-78: the item and every item under it move together.
-            for (n, w) in subtree(r, &work_id)?.iter().enumerate() {
+            for (n, w) in subtree(r, link, &work_id)?.iter().enumerate() {
                 let tag = if n == 0 { String::new() } else { format!(":{}", w.id) };
                 if let Some(old) = old.as_ref().filter(|o| Some(*o) != now.as_ref() && **o != work_id) {
                     let mut left = fact(e, ITEM_LEFT, old.clone(), Some(w.id.clone()), None, json!({}));

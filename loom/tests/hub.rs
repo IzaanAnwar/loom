@@ -669,3 +669,65 @@ fn moving_a_subtree_moves_every_item_in_it() {
     assert!(ids("TEAM-1").is_empty(), "both left TEAM-1: {:?}", ids("TEAM-1"));
     assert_eq!(ids("TEAM-2"), vec![parent, child], "both joined TEAM-2");
 }
+
+
+/// Round 3: a subtree moves whole, however many items it holds (no silent cut at a page size).
+#[test]
+fn a_large_subtree_moves_whole() {
+    let h = start_hub("hub-subtree-large");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    for t in ["Export", "Import"] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", t, None, Some("acme-ana".into()), now).unwrap();
+    }
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let root = work(&mut a, "the export", Some("TEAM-1"));
+    for n in 0..205 {
+        work(&mut a, &format!("part {n}"), Some(&root));
+    }
+    while link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().facts > 0 {}
+    assert_eq!(h.db.outcome_items("TEAM-1").unwrap().len(), 206);
+    let edit = loom::domain::input::WorkEdit { parent_id: Some(Some("TEAM-2".into())), ..Default::default() };
+    a.write(Source::Cli, |tx, ctx| ops::work::edit(tx, ctx, &root, &edit)).unwrap();
+    while link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().facts > 0 {}
+    assert_eq!(h.db.outcome_items("TEAM-1").unwrap().len(), 0, "every item left TEAM-1");
+    assert_eq!(h.db.outcome_items("TEAM-2").unwrap().len(), 206, "every item joined TEAM-2");
+}
+
+/// Round 3: one ancestry rule for joins and later facts: an item three levels under an outcome is its child, and
+/// its later stage changes reach it (TEAM-2 → ENG-1 → ENG-2 → ENG-3).
+#[test]
+fn a_deep_item_keeps_reporting_to_its_outcome() {
+    let h = start_hub("hub-deep");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    for t in ["Export", "Import"] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", t, None, Some("acme-ana".into()), now).unwrap();
+    }
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let e1 = work(&mut a, "level one", Some("TEAM-1"));
+    let e2 = work(&mut a, "level two", Some(&e1));
+    let e3 = work(&mut a, "level three", Some(&e2));
+    let edit = loom::domain::input::WorkEdit { parent_id: Some(Some("TEAM-2".into())), ..Default::default() };
+    a.write(Source::Cli, |tx, ctx| ops::work::edit(tx, ctx, &e1, &edit)).unwrap();
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let s = a.write(Source::Cli, |tx, ctx| ops::session::start(tx, ctx, "s-deep", Some("/w"), "startup", None)).unwrap();
+    let mut run = common::start(&e3);
+    run.enforce = false;
+    let who = Caller { session_id: Some(s.0.id.clone()), ..Default::default() };
+    a.db.write(|tx| {
+        let ctx = who.resolve(&*tx, &a.cfg, T0.parse().unwrap(), Source::Cli)?;
+        ops::run::start(tx, &ctx, &run)?.map(|_| ())
+    })
+    .unwrap();
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let items = h.db.outcome_items("TEAM-2").unwrap();
+    let deep = items.iter().find(|i| i.work_id == e3).expect("ENG-3 is under TEAM-2");
+    assert_eq!(deep.stage, "building", "its later stage change reached the hub: {items:?}");
+}
