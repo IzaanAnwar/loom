@@ -443,3 +443,24 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
     assert_eq!(state()["issues"]["ENG-1"]["status"], "Done");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// F-68: a team outcome kept under its hub number (negated locally) never shifts local numbering.
+#[test]
+fn a_team_outcome_never_shifts_local_numbering() {
+    let dir = temp_dir("hub-num");
+    let mut a = laptop(&dir, "a");
+    let input = WorkCreate { title: "Invoices export".into(), kind: Some(WorkType::Feature), ..Default::default() };
+    a.write(Source::Sync, |tx, ctx| ops::work::create_team(tx, ctx, &input, "TEAM-12", 12)).unwrap();
+    let id = work(&mut a, "a local task", Some("TEAM-12"));
+    assert_eq!(id, format!("{}-1", a.cfg.work.prefix), "the first local item is number 1");
+    let second = work(&mut a, "another local task", None);
+    assert_eq!(second, format!("{}-2", a.cfg.work.prefix));
+    let ids: Vec<String> = a
+        .read(|r, _| r.works(&loom::store::WorkQuery::default()))
+        .unwrap()
+        .into_iter()
+        .map(|w| w.id)
+        .collect();
+    assert_eq!(ids.last().map(String::as_str), Some("TEAM-12"), "team items list after local ones: {ids:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

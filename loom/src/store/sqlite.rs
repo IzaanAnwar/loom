@@ -1386,12 +1386,14 @@ impl Reader for SqliteTx<'_> {
             f.raw("(state != 'done' OR state_since >= ?)", [SqlValue::Text(t.to_string())]);
         }
         let cols = if q.with_body { WORK_COLS.to_string() } else { WORK_COLS.replacen("body_md", "'' AS body_md", 1) };
-        let sql = format!("SELECT {cols} FROM work{} ORDER BY num{}", f.sql(), limit(q.limit));
+        // Local items by number, then team outcomes (negated hub numbers) by theirs.
+        let sql = format!("SELECT {cols} FROM work{} ORDER BY num <= 0, abs(num){}", f.sql(), limit(q.limit));
         self.many(&sql, params_from_iter(f.args), work_row)
     }
 
     fn max_work_num(&self) -> Result<i64> {
-        self.max_num("work")
+        // F-68: a team outcome is kept under its hub number negated; local numbering counts local items only.
+        Ok(self.c.query_row("SELECT COALESCE(MAX(num), 0) FROM work WHERE num > 0", [], |r| r.get(0))?)
     }
 
     fn deps(&self, work_id: &str) -> Result<Vec<String>> {
