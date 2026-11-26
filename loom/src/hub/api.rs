@@ -21,6 +21,9 @@ pub const BATCH_MAX: usize = 1_000;
 /// The biggest fact's data a laptop may send.
 const FACT_DATA_MAX: usize = 4_096;
 const COOKIE: &str = "loom_hub";
+/// F-71: the sign-in in flight, bound to the browser that started it (its state, HttpOnly, ten minutes).
+const LOGIN_COOKIE: &str = "loom_hub_login";
+const LOGIN_SECS: u64 = 600;
 const SESSION_HOURS: u64 = 12;
 
 pub struct ApiError(Error);
@@ -73,9 +76,13 @@ async fn laptop(s: &HubState, headers: &HeaderMap) -> Result<Option<String>> {
 }
 
 fn cookie_value(headers: &HeaderMap) -> Option<String> {
+    cookie_named(headers, COOKIE)
+}
+
+fn cookie_named(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get_all(header::COOKIE).iter().filter_map(|h| h.to_str().ok()).flat_map(|h| h.split(';')).find_map(|c| {
         let (k, v) = c.trim().split_once('=')?;
-        (k == COOKIE && !v.is_empty() && v.len() < 200).then(|| v.to_string())
+        (k == name && !v.is_empty() && v.len() < 200).then(|| v.to_string())
     })
 }
 
@@ -384,14 +391,19 @@ pub async fn login(State(s): State<Arc<HubState>>) -> ApiResult<Response> {
         return Err(Error::refused("this hub has no sign-in provider: start it with --oidc-issuer and --oidc-client-id").into());
     };
     let (db, now) = (s.db.clone(), s.now());
-    let url = blocking(move || {
+    let secure = cfg.public_url.starts_with("https://");
+    let (url, state) = blocking(move || {
         let ep = oidc::discover(&cfg)?;
         let (state, nonce, verifier) = (super::random(24)?, super::random(24)?, super::random(48)?);
-        db.put_login_state(&state, &nonce, &verifier, now.plus(std::time::Duration::from_secs(600)))?;
-        Ok(oidc::authorize_url(&cfg, &ep, &state, &nonce, &verifier))
+        db.put_login_state(&state, &nonce, &verifier, now.plus(std::time::Duration::from_secs(LOGIN_SECS)))?;
+        Ok((oidc::authorize_url(&cfg, &ep, &state, &nonce, &verifier), state))
     })
     .await?;
-    Ok(Redirect::to(&url).into_response())
+    let cookie = format!(
+        "{LOGIN_COOKIE}={state}; Path=/hub; HttpOnly; SameSite=Lax; Max-Age={LOGIN_SECS}{}",
+        if secure { "; Secure" } else { "" }
+    );
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(&url)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -400,10 +412,19 @@ pub struct Callback {
     state: Option<String>,
 }
 
-pub async fn callback(State(s): State<Arc<HubState>>, Query(c): Query<Callback>) -> ApiResult<Response> {
+pub async fn callback(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Query(c): Query<Callback>,
+) -> ApiResult<Response> {
     let (Some(cfg), Some(code), Some(state)) = (s.cfg.oidc.clone(), c.code, c.state) else {
         return Ok(unauthorized("sign-in refused"));
     };
+    // F-71: only the browser that started this sign-in may finish it; checked before the code is traded.
+    let bound = cookie_named(&headers, LOGIN_COOKIE).is_some_and(|v| constant_eq(v.as_bytes(), state.as_bytes()));
+    if !bound {
+        return Ok(unauthorized("sign-in refused: start it again from /hub/login in this browser"));
+    }
     let (db, now) = (s.db.clone(), s.now());
     let secure = s.cfg.oidc.as_ref().is_some_and(|o| o.public_url.starts_with("https://"));
     let raw = blocking(move || {
@@ -422,7 +443,10 @@ pub async fn callback(State(s): State<Arc<HubState>>, Query(c): Query<Callback>)
         SESSION_HOURS * 3600,
         if secure { "; Secure" } else { "" }
     );
-    Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/hub")).into_response())
+    let done = format!("{LOGIN_COOKIE}=; Path=/hub; HttpOnly; SameSite=Lax; Max-Age=0");
+    // Both cookies: AppendHeaders keeps two Set-Cookie headers (an array would keep only the last).
+    let cookies = axum::response::AppendHeaders([(header::SET_COOKIE, cookie), (header::SET_COOKIE, done)]);
+    Ok((cookies, Redirect::to("/hub")).into_response())
 }
 
 pub async fn logout(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
@@ -432,6 +456,11 @@ pub async fn logout(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiRe
     }
     let cookie = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({"signed_out": true}))).into_response())
+}
+
+/// Compares without stopping at the first difference.
+fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 pub async fn health() -> Json<Value> {
