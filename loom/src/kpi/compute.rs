@@ -43,6 +43,10 @@ const fn spec(id: &'static str, class: KpiClass, label: &'static str, unit: Unit
 struct Index<'a> {
     d: &'a Dataset,
     works: HashMap<&'a str, &'a Work>,
+    /// CER-566: runs by id and decisions per run, looked up per decision and per run (a scan each was 22M steps at
+    /// 870k events).
+    runs: HashMap<&'a str, &'a Run>,
+    decisions_by_run: HashMap<&'a str, usize>,
     runs_by_work: HashMap<&'a str, Vec<&'a Run>>,
     prs_by_work: HashMap<&'a str, Vec<&'a Pr>>,
     changes_by_work: HashMap<&'a str, Vec<&'a Event>>,
@@ -56,6 +60,8 @@ impl<'a> Index<'a> {
         let mut ix = Index {
             d,
             works: d.works.iter().map(|w| (w.id.as_str(), w)).collect(),
+            runs: d.runs.iter().map(|r| (r.id.as_str(), r)).collect(),
+            decisions_by_run: HashMap::new(),
             runs_by_work: HashMap::new(),
             prs_by_work: HashMap::new(),
             changes_by_work: HashMap::new(),
@@ -66,6 +72,11 @@ impl<'a> Index<'a> {
         for r in &d.runs {
             if let Some(w) = &r.work_id {
                 ix.runs_by_work.entry(w).or_default().push(r);
+            }
+        }
+        for dec in &d.decisions {
+            if let Some(r) = &dec.run_id {
+                *ix.decisions_by_run.entry(r).or_default() += 1;
             }
         }
         for p in &d.prs {
@@ -140,7 +151,7 @@ impl<'a> Index<'a> {
 
     fn decision_dims(&self, dec: &Decision) -> Dims {
         let mut d = self.work_id_dims(dec.work_id.as_deref());
-        if let Some(r) = dec.run_id.as_deref().and_then(|id| self.d.runs.iter().find(|r| r.id == id)) {
+        if let Some(r) = dec.run_id.as_deref().and_then(|id| self.runs.get(id)) {
             d.agents = vec![agent_type(r)];
         }
         d
@@ -288,7 +299,7 @@ pub fn compute(d: &Dataset, cfg: &Config, now: Ts, window: &str, span: Duration,
 
     // CER-490: sessions ask most decisions (builders ask through the room), so every run counts here, sessions too.
     let escalations = d.runs.iter().map(|r| {
-        let n = d.decisions.iter().filter(|dec| dec.run_id.as_deref() == Some(r.id.as_str())).count();
+        let n = ix.decisions_by_run.get(r.id.as_str()).copied().unwrap_or(0);
         s(n as f64, r.started_at, ix.run_dims(r))
     });
     add(

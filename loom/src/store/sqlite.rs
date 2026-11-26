@@ -11,6 +11,10 @@ use crate::error::Error;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BEGIN_ATTEMPTS: u32 = 12;
+/// Distinct statements a connection keeps prepared (rusqlite's default is 16; one board read runs about 60).
+const STATEMENT_CACHE: usize = 256;
+/// How much of the database file a server connection maps (`map_for_reads`); the rest is read as before.
+const MMAP_BYTES: i64 = 1 << 30;
 /// Meta key set when a migration needs the log replayed (`ops::rebuild`), cleared by the replay.
 pub const REPLAY_KEY: &str = "rebuild.pending";
 /// A table's statement in the schema, created under `as_name` (SQLite's table rebuild: copy, drop, rename).
@@ -62,6 +66,7 @@ impl SqliteStore {
         retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL"))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        plan_once(&conn)?;
         let mut store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
         let born = store.schema_version()? == 0;
         if store.schema_version()? != SCHEMA_VERSION {
@@ -296,12 +301,42 @@ impl SqliteStore {
             store.conn.pragma_update(None, "foreign_keys", "ON")?;
         }
         if born && std::env::var(crate::owner::BIRTH_VAR).is_ok_and(|v| v == "off") {
-            store.conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'off')",
-                [crate::owner::META_KEY],
-            )?;
+            store
+                .conn
+                .execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'off')", [crate::owner::META_KEY])?;
         }
         Ok(store)
+    }
+
+    /// CER-566: one of `loom serve`'s read connections. The writer (`open`) has already brought the schema up to
+    /// date, so this one only reads: `query_only` refuses any write, and WAL lets it read beside the writer and the
+    /// other readers. Its reads see every commit made before they begin.
+    pub fn open_reader(path: &Path) -> Result<SqliteStore> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.pragma_update(None, "query_only", true)?;
+        plan_once(&conn)?;
+        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let v = store.schema_version()?;
+        if v != SCHEMA_VERSION {
+            return Err(Error::internal(format!("a read connection found schema v{v}, not v{SCHEMA_VERSION}")));
+        }
+        store.map_for_reads()?;
+        Ok(store)
+    }
+
+    /// CER-566: the server's connections read the file through a memory map instead of copying each page out of the
+    /// OS cache (SQLite's own page cache is 2 MB; the board's reads touch far more of an 870k-event log).
+    pub fn map_for_reads(&self) -> Result<()> {
+        self.conn.pragma_update(None, "mmap_size", MMAP_BYTES)?;
+        Ok(())
+    }
+
+    /// Ends a read a panic left open, so the connection's next read starts a transaction of its own.
+    pub fn end_open_read(&self) {
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
     }
 
     fn schema_version(&self) -> Result<i64> {
@@ -357,6 +392,16 @@ fn backfill_outcomes(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// CER-566: a cached statement is planned once. Without the planner stability guarantee SQLite marks nearly every
+/// `col = ?` filter as "re-plan when rebound", and rusqlite clears a statement's bindings when it goes back to the
+/// cache, so every read was parsed and planned again (a fifth of the board's time at 870k events). Loom keeps no
+/// ANALYZE statistics, so a bound value never changes a plan anyway. The cache holds the board's distinct reads.
+fn plan_once(conn: &Connection) -> Result<()> {
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+    Ok(())
+}
+
 /// The busy handler already waits `BUSY_TIMEOUT`; retrying covers longer contention and the startup
 /// steps (switching to WAL, reading the schema version) that can return busy without waiting.
 fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
@@ -394,7 +439,7 @@ fn is_busy(e: &rusqlite::Error) -> bool {
 impl Store for SqliteStore {
     fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx) -> Result<T>) -> Result<T> {
         self.begin_immediate()?;
-        let mut tx = SqliteTx { c: &self.conn, viewer: self.viewer.as_ref(), filtered: true };
+        let mut tx = SqliteTx { c: &self.conn, seen: None, viewer: self.viewer.as_ref(), filtered: true };
         let out = f(&mut tx);
         match out {
             Ok(v) => match self.conn.execute_batch("COMMIT") {
@@ -413,7 +458,8 @@ impl Store for SqliteStore {
 
     fn read<T>(&mut self, f: impl FnOnce(&dyn Reader) -> Result<T>) -> Result<T> {
         self.conn.execute_batch("BEGIN DEFERRED")?;
-        let out = f(&SqliteTx { c: &self.conn, viewer: self.viewer.as_ref(), filtered: true });
+        let seen = Memo::default();
+        let out = f(&SqliteTx { c: &self.conn, seen: Some(&seen), viewer: self.viewer.as_ref(), filtered: true });
         let _ = self.conn.execute_batch("COMMIT");
         out
     }
@@ -425,6 +471,8 @@ impl Store for SqliteStore {
 
 struct SqliteTx<'a> {
     c: &'a Connection,
+    /// CER-566: what this read already read, by query (`memo`); none in a write, whose reads must see its writes.
+    seen: Option<&'a Memo>,
     viewer: Option<&'a Viewer>,
     /// Off while a write derives state (projections, a rebuild): those read the whole log (review r6 S1).
     filtered: bool,
@@ -442,7 +490,24 @@ impl SqliteStore {
     }
 }
 
+/// CER-566: one read's answers by query. A read transaction sees one snapshot, so a query asked twice in it (the
+/// board's pages ask the same ones from several places: the week's messages, the stage history, the open PRs) is
+/// answered from the first read.
+type Memo = std::cell::RefCell<std::collections::HashMap<String, Box<dyn std::any::Any>>>;
+
 impl SqliteTx<'_> {
+    /// `read`'s answer, or the one this read already got for the same `key`.
+    fn memo<T: Clone + 'static>(&self, key: impl FnOnce() -> String, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        let Some(seen) = self.seen else { return read() };
+        let key = key();
+        if let Some(v) = seen.borrow().get(&key).and_then(|v| v.downcast_ref::<T>()) {
+            return Ok(v.clone());
+        }
+        let v = read()?;
+        seen.borrow_mut().insert(key, Box::new(v.clone()));
+        Ok(v)
+    }
+
     /// The viewer this read is filtered for, if any.
     fn view(&self) -> Option<&Viewer> {
         self.viewer.filter(|_| self.filtered)
@@ -498,8 +563,19 @@ impl SqliteTx<'_> {
         if q.no_run {
             f.raw("run_id IS NULL", []);
         }
-        if let Some(t) = q.since {
-            f.raw("ts >= ?", [SqlValue::Text(t.to_string())]);
+        match (q.since, &q.session_id) {
+            // CER-566: a session's window, newest first. The window's first seq comes from the (session, ts) index
+            // alone; the rows are then read by seq, newest first, so the read stops at the limit instead of reading
+            // (and sorting) every row of a long window. `+ts` keeps the outer read on the seq index.
+            (Some(t), Some(sid)) => {
+                let t = SqlValue::Text(t.to_string());
+                f.raw(
+                    "seq >= (SELECT min(seq) FROM event WHERE session_id = ? AND ts >= ?) AND +ts >= ?",
+                    [SqlValue::Text(sid.clone()), t.clone(), t],
+                );
+            }
+            (Some(t), None) => f.raw("ts >= ?", [SqlValue::Text(t.to_string())]),
+            (None, _) => {}
         }
         if let Some(t) = q.until {
             f.raw("ts < ?", [SqlValue::Text(t.to_string())]);
@@ -1297,7 +1373,7 @@ fn feed_row(r: &Row) -> rusqlite::Result<FeedRow> {
 
 impl SqliteTx<'_> {
     fn one<T>(&self, sql: &str, args: impl rusqlite::Params, f: fn(&Row) -> rusqlite::Result<T>) -> Result<Option<T>> {
-        Ok(self.c.query_row(sql, args, f).optional()?)
+        Ok(self.c.prepare_cached(sql)?.query_row(args, f).optional()?)
     }
 
     fn many<T>(&self, sql: &str, args: impl rusqlite::Params, f: fn(&Row) -> rusqlite::Result<T>) -> Result<Vec<T>> {
@@ -1359,7 +1435,10 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn work(&self, id: &str) -> Result<Option<Work>> {
-        self.one(&format!("SELECT {WORK_COLS} FROM work WHERE id = ?"), [id], work_row)
+        self.memo(
+            || format!("work {id}"),
+            || self.one(&format!("SELECT {WORK_COLS} FROM work WHERE id = ?"), [id], work_row),
+        )
     }
 
     fn work_by_ext(&self, source: ExtSource, ext_ref: &str) -> Result<Option<Work>> {
@@ -1371,26 +1450,35 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn works(&self, q: &WorkQuery) -> Result<Vec<Work>> {
-        let mut f = Filter::default();
-        let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
-        f.any_of("state", &states);
-        let horizons: Vec<&str> = q.horizons.iter().map(|h| h.as_str()).collect();
-        f.any_of("horizon", &horizons);
-        f.eq("repo", q.repo.as_deref());
-        f.eq("parent_id", q.parent_id.as_deref());
-        f.eq("accountable_id", q.accountable_id.as_deref());
-        if let Some(area) = &q.area {
-            f.raw("EXISTS (SELECT 1 FROM json_each(work.areas) WHERE value = ?)", [SqlValue::Text(area.clone())]);
-        }
-        let ids: Vec<&str> = q.ids.iter().map(String::as_str).collect();
-        f.any_of("id", &ids);
-        if let Some(t) = q.done_since {
-            f.raw("(state != 'done' OR state_since >= ?)", [SqlValue::Text(t.to_string())]);
-        }
-        let cols = if q.with_body { WORK_COLS.to_string() } else { WORK_COLS.replacen("body_md", "'' AS body_md", 1) };
-        // Local items by number, then team outcomes (negated hub numbers) by theirs.
-        let sql = format!("SELECT {cols} FROM work{} ORDER BY num <= 0, abs(num){}", f.sql(), limit(q.limit));
-        self.many(&sql, params_from_iter(f.args), work_row)
+        self.memo(
+            || format!("works {q:?}"),
+            || {
+                let mut f = Filter::default();
+                let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
+                f.any_of("state", &states);
+                let horizons: Vec<&str> = q.horizons.iter().map(|h| h.as_str()).collect();
+                f.any_of("horizon", &horizons);
+                f.eq("repo", q.repo.as_deref());
+                f.eq("parent_id", q.parent_id.as_deref());
+                f.eq("accountable_id", q.accountable_id.as_deref());
+                if let Some(area) = &q.area {
+                    f.raw(
+                        "EXISTS (SELECT 1 FROM json_each(work.areas) WHERE value = ?)",
+                        [SqlValue::Text(area.clone())],
+                    );
+                }
+                let ids: Vec<&str> = q.ids.iter().map(String::as_str).collect();
+                f.any_of("id", &ids);
+                if let Some(t) = q.done_since {
+                    f.raw("(state != 'done' OR state_since >= ?)", [SqlValue::Text(t.to_string())]);
+                }
+                let cols =
+                    if q.with_body { WORK_COLS.to_string() } else { WORK_COLS.replacen("body_md", "'' AS body_md", 1) };
+                // Local items by number, then team outcomes (negated hub numbers) by theirs.
+                let sql = format!("SELECT {cols} FROM work{} ORDER BY num <= 0, abs(num){}", f.sql(), limit(q.limit));
+                self.many(&sql, params_from_iter(f.args), work_row)
+            },
+        )
     }
 
     fn max_work_num(&self) -> Result<i64> {
@@ -1411,9 +1499,14 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn proofs(&self, work_id: &str) -> Result<Vec<Proof>> {
-        self.many("SELECT n, text, evidence_id FROM proof WHERE work_id = ? ORDER BY n", [work_id], |r| {
-            Ok(Proof { n: r.get(0)?, text: r.get(1)?, evidence_id: r.get(2)? })
-        })
+        self.memo(
+            || format!("proofs {work_id}"),
+            || {
+                self.many("SELECT n, text, evidence_id FROM proof WHERE work_id = ? ORDER BY n", [work_id], |r| {
+                    Ok(Proof { n: r.get(0)?, text: r.get(1)?, evidence_id: r.get(2)? })
+                })
+            },
+        )
     }
 
     fn comments(&self, work_id: &str) -> Result<Vec<Comment>> {
@@ -1454,7 +1547,10 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn session(&self, id: &str) -> Result<Option<Session>> {
-        self.one(&format!("SELECT {SESSION_COLS} FROM session WHERE id = ?"), [id], session_row)
+        self.memo(
+            || format!("session {id}"),
+            || self.one(&format!("SELECT {SESSION_COLS} FROM session WHERE id = ?"), [id], session_row),
+        )
     }
 
     fn sessions_since(&self, since: Ts) -> Result<Vec<Session>> {
@@ -1477,7 +1573,10 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn run(&self, id: &str) -> Result<Option<Run>> {
-        self.one(&format!("SELECT {RUN_COLS} FROM run WHERE id = ?"), [id], run_row)
+        self.memo(
+            || format!("run {id}"),
+            || self.one(&format!("SELECT {RUN_COLS} FROM run WHERE id = ?"), [id], run_row),
+        )
     }
 
     fn run_by_agent(&self, agent_id: &str) -> Result<Option<Run>> {
@@ -1485,28 +1584,33 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn runs(&self, q: &RunQuery) -> Result<Vec<Run>> {
-        let mut f = Filter::default();
-        f.eq("work_id", q.work_id.as_deref());
-        f.eq("session_id", q.session_id.as_deref());
-        f.eq("parent_run_id", q.parent_run_id.as_deref());
-        f.eq("kind", q.kind.map(|k| k.as_str()));
-        let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
-        f.any_of("exec_state", &states);
-        if let Some(t) = q.started_after {
-            f.raw("started_at >= ?", [SqlValue::Text(t.to_string())]);
-        }
-        if let Some(t) = q.seen_before {
-            f.raw("last_seen_at < ?", [SqlValue::Text(t.to_string())]);
-        }
-        if let Some(d) = &q.domain {
-            f.raw(
-                "EXISTS (SELECT 1 FROM run_domain d WHERE d.run_id = run.id AND d.domain = ?)",
-                [SqlValue::Text(d.clone())],
-            );
-        }
-        let order = if q.newest_first { "started_at DESC, id DESC" } else { "started_at, id" };
-        let sql = format!("SELECT {RUN_COLS} FROM run{} ORDER BY {order}{}", f.sql(), limit(q.limit));
-        self.many(&sql, params_from_iter(f.args), run_row)
+        self.memo(
+            || format!("runs {q:?}"),
+            || {
+                let mut f = Filter::default();
+                f.eq("work_id", q.work_id.as_deref());
+                f.eq("session_id", q.session_id.as_deref());
+                f.eq("parent_run_id", q.parent_run_id.as_deref());
+                f.eq("kind", q.kind.map(|k| k.as_str()));
+                let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
+                f.any_of("exec_state", &states);
+                if let Some(t) = q.started_after {
+                    f.raw("started_at >= ?", [SqlValue::Text(t.to_string())]);
+                }
+                if let Some(t) = q.seen_before {
+                    f.raw("last_seen_at < ?", [SqlValue::Text(t.to_string())]);
+                }
+                if let Some(d) = &q.domain {
+                    f.raw(
+                        "EXISTS (SELECT 1 FROM run_domain d WHERE d.run_id = run.id AND d.domain = ?)",
+                        [SqlValue::Text(d.clone())],
+                    );
+                }
+                let order = if q.newest_first { "started_at DESC, id DESC" } else { "started_at, id" };
+                let sql = format!("SELECT {RUN_COLS} FROM run{} ORDER BY {order}{}", f.sql(), limit(q.limit));
+                self.many(&sql, params_from_iter(f.args), run_row)
+            },
+        )
     }
 
     fn decision(&self, id: &str) -> Result<Option<Decision>> {
@@ -1514,19 +1618,24 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn decisions(&self, q: &DecisionQuery) -> Result<Vec<Decision>> {
-        let mut f = Filter::default();
-        let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
-        f.any_of("state", &states);
-        f.eq("work_id", q.work_id.as_deref());
-        f.eq("run_id", q.run_id.as_deref());
-        f.eq("gate_for", q.gate_for.map(|g| g.as_str()));
-        if q.gates_only {
-            f.raw("gate_for IS NOT NULL", []);
-        }
-        let kinds: Vec<&str> = q.kinds.iter().map(|k| k.as_str()).collect();
-        f.any_of("kind", &kinds);
-        let sql = format!("SELECT {DECISION_COLS} FROM decision{} ORDER BY num", f.sql());
-        self.many(&sql, params_from_iter(f.args), decision_row)
+        self.memo(
+            || format!("decisions {q:?}"),
+            || {
+                let mut f = Filter::default();
+                let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
+                f.any_of("state", &states);
+                f.eq("work_id", q.work_id.as_deref());
+                f.eq("run_id", q.run_id.as_deref());
+                f.eq("gate_for", q.gate_for.map(|g| g.as_str()));
+                if q.gates_only {
+                    f.raw("gate_for IS NOT NULL", []);
+                }
+                let kinds: Vec<&str> = q.kinds.iter().map(|k| k.as_str()).collect();
+                f.any_of("kind", &kinds);
+                let sql = format!("SELECT {DECISION_COLS} FROM decision{} ORDER BY num", f.sql());
+                self.many(&sql, params_from_iter(f.args), decision_row)
+            },
+        )
     }
 
     fn max_decision_num(&self) -> Result<i64> {
@@ -1534,11 +1643,13 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn evidence(&self, work_id: &str) -> Result<Vec<Evidence>> {
-        self.many(
-            &format!("SELECT {EVIDENCE_COLS} FROM evidence WHERE work_id = ? AND superseded_by IS NULL ORDER BY created_at, id"),
-            [work_id],
-            evidence_row,
-        )
+        self.memo(|| format!("evidence {work_id}"), || {
+            self.many(
+                &format!("SELECT {EVIDENCE_COLS} FROM evidence WHERE work_id = ? AND superseded_by IS NULL ORDER BY created_at, id"),
+                [work_id],
+                evidence_row,
+            )
+        })
     }
 
     fn evidence_of_kind(&self, kind: EvidenceKind) -> Result<Vec<Evidence>> {
@@ -1560,20 +1671,25 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn prs(&self, q: &PrQuery) -> Result<Vec<Pr>> {
-        let mut f = Filter::default();
-        let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
-        f.any_of("state", &states);
-        if let Some(w) = &q.work_id {
-            f.raw(
-                "(work_id = ? OR url IN (SELECT pr_url FROM pr_link WHERE work_id = ?))",
-                [SqlValue::Text(w.clone()), SqlValue::Text(w.clone())],
-            );
-        }
-        f.eq("author_id", q.author_id.as_deref());
-        f.eq("awaiting", q.awaiting.map(|a| a.as_str()));
-        f.eq("branch", q.branch.as_deref());
-        let sql = format!("SELECT {PR_SELECT} FROM pr{} ORDER BY repo, number", f.sql());
-        self.many(&sql, params_from_iter(f.args), pr_row)
+        self.memo(
+            || format!("prs {q:?}"),
+            || {
+                let mut f = Filter::default();
+                let states: Vec<&str> = q.states.iter().map(|s| s.as_str()).collect();
+                f.any_of("state", &states);
+                if let Some(w) = &q.work_id {
+                    f.raw(
+                        "(work_id = ? OR url IN (SELECT pr_url FROM pr_link WHERE work_id = ?))",
+                        [SqlValue::Text(w.clone()), SqlValue::Text(w.clone())],
+                    );
+                }
+                f.eq("author_id", q.author_id.as_deref());
+                f.eq("awaiting", q.awaiting.map(|a| a.as_str()));
+                f.eq("branch", q.branch.as_deref());
+                let sql = format!("SELECT {PR_SELECT} FROM pr{} ORDER BY repo, number", f.sql());
+                self.many(&sql, params_from_iter(f.args), pr_row)
+            },
+        )
     }
 
     fn prs_synced_at(&self) -> Result<Option<Ts>> {
@@ -1773,32 +1889,37 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>> {
-        if self.view().is_none() {
-            return self.raw_events(q);
-        }
-        // Filtered rows mustn't shorten a limited page (a pager reads a short page as the end): read on by seq
-        // until the page is full or the log ends.
-        let Some(want) = q.limit else { return self.visible_events(self.raw_events(q)?) };
-        let mut out = Vec::new();
-        let mut page = q.clone();
-        loop {
-            let rows = self.raw_events(&page)?;
-            let n = rows.len();
-            let last = rows.last().map(|e| e.seq);
-            out.extend(self.visible_events(rows)?);
-            match last {
-                Some(seq) if n == want && out.len() < want => {
-                    if q.newest_first {
-                        page.before_seq = Some(seq);
-                    } else {
-                        page.after_seq = Some(seq);
+        self.memo(
+            || format!("events {q:?} {}", self.view().is_some()),
+            || {
+                if self.view().is_none() {
+                    return self.raw_events(q);
+                }
+                // Filtered rows mustn't shorten a limited page (a pager reads a short page as the end): read on by seq
+                // until the page is full or the log ends.
+                let Some(want) = q.limit else { return self.visible_events(self.raw_events(q)?) };
+                let mut out = Vec::new();
+                let mut page = q.clone();
+                loop {
+                    let rows = self.raw_events(&page)?;
+                    let n = rows.len();
+                    let last = rows.last().map(|e| e.seq);
+                    out.extend(self.visible_events(rows)?);
+                    match last {
+                        Some(seq) if n == want && out.len() < want => {
+                            if q.newest_first {
+                                page.before_seq = Some(seq);
+                            } else {
+                                page.after_seq = Some(seq);
+                            }
+                        }
+                        _ => break,
                     }
                 }
-                _ => break,
-            }
-        }
-        out.truncate(want);
-        Ok(out)
+                out.truncate(want);
+                Ok(out)
+            },
+        )
     }
 
     fn issue(&self, reference: &str) -> Result<Option<GhIssue>> {
@@ -1838,21 +1959,31 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn claim(&self, kind: ClaimKind, target: &str) -> Result<Option<Claim>> {
-        self.one(
-            "SELECT kind, target, session_id, how, claimed_at FROM claim WHERE kind = ? AND target = ?",
-            params![kind.as_str(), target],
-            claim_row,
+        self.memo(
+            || format!("claim {kind:?} {target}"),
+            || {
+                self.one(
+                    "SELECT kind, target, session_id, how, claimed_at FROM claim WHERE kind = ? AND target = ?",
+                    params![kind.as_str(), target],
+                    claim_row,
+                )
+            },
         )
     }
 
     fn claims(&self, session_id: Option<&str>) -> Result<Vec<Claim>> {
-        let mut f = Filter::default();
-        f.eq("session_id", session_id);
-        let sql = format!(
-            "SELECT kind, target, session_id, how, claimed_at FROM claim{} ORDER BY claimed_at, kind, target",
-            f.sql()
-        );
-        self.many(&sql, params_from_iter(f.args), claim_row)
+        self.memo(
+            || format!("claims {session_id:?}"),
+            || {
+                let mut f = Filter::default();
+                f.eq("session_id", session_id);
+                let sql = format!(
+                    "SELECT kind, target, session_id, how, claimed_at FROM claim{} ORDER BY claimed_at, kind, target",
+                    f.sql()
+                );
+                self.many(&sql, params_from_iter(f.args), claim_row)
+            },
+        )
     }
 
     fn issue_links(&self, work_id: Option<&str>) -> Result<Vec<IssueLink>> {
@@ -1959,26 +2090,31 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>> {
-        if self.view().is_none() {
-            return self.raw_feed(q);
-        }
-        // As for events: hidden lines mustn't shorten a limited page, or the page looks like the feed's end and
-        // `next` is lost (review r6 S2). Read on by the (at, id) cursor until the page is full or the feed ends.
-        let Some(want) = q.limit else { return self.visible_feed(self.raw_feed(q)?) };
-        let mut out = Vec::new();
-        let mut page = q.clone();
-        loop {
-            let rows = self.raw_feed(&page)?;
-            let n = rows.len();
-            let last = rows.last().map(|r| (r.at, r.id.clone()));
-            out.extend(self.visible_feed(rows)?);
-            match last {
-                Some(cursor) if n == want && out.len() < want => page.before = Some(cursor),
-                _ => break,
-            }
-        }
-        out.truncate(want);
-        Ok(out)
+        self.memo(
+            || format!("feed {q:?} {}", self.view().is_some()),
+            || {
+                if self.view().is_none() {
+                    return self.raw_feed(q);
+                }
+                // As for events: hidden lines mustn't shorten a limited page, or the page looks like the feed's end and
+                // `next` is lost (review r6 S2). Read on by the (at, id) cursor until the page is full or the feed ends.
+                let Some(want) = q.limit else { return self.visible_feed(self.raw_feed(q)?) };
+                let mut out = Vec::new();
+                let mut page = q.clone();
+                loop {
+                    let rows = self.raw_feed(&page)?;
+                    let n = rows.len();
+                    let last = rows.last().map(|r| (r.at, r.id.clone()));
+                    out.extend(self.visible_feed(rows)?);
+                    match last {
+                        Some(cursor) if n == want && out.len() < want => page.before = Some(cursor),
+                        _ => break,
+                    }
+                }
+                out.truncate(want);
+                Ok(out)
+            },
+        )
     }
 
     fn has_dedupe(&self, key: &str) -> Result<bool> {
@@ -3500,5 +3636,110 @@ mod tests {
             let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
         }
     }
-}
 
+    /// A fresh database in a folder of its own, removed by the caller.
+    fn scratch(name: &str) -> SqliteStore {
+        let dir = std::env::temp_dir().join(format!("loom-cer566-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        SqliteStore::open(&dir.join("loom.db")).unwrap()
+    }
+
+    fn add(tx: &mut dyn Tx, n: usize, kind: &str, session: &str, ts: &str) {
+        let ev = NewEvent::new(kind, "owner", Source::Hook).session(Some(session));
+        tx.insert_event(&ev, &format!("ev-{n}"), ts.parse().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_session_window_holds_its_events_in_time_whatever_their_order() {
+        let mut store = scratch("window");
+        store
+            .write(|tx| {
+                add(tx, 1, "tool.bash", "s1", "2026-01-01T10:00:00Z");
+                add(tx, 2, "tool.bash", "s1", "2026-01-01T12:00:00Z");
+                // Written later with an older time (an import): still in the window, still newest by seq.
+                add(tx, 3, "tool.bash", "s1", "2026-01-01T11:00:00Z");
+                add(tx, 4, "tool.bash", "s2", "2026-01-01T12:30:00Z");
+                add(tx, 5, "test.ran", "s1", "2026-01-01T12:40:00Z");
+                Ok(())
+            })
+            .unwrap();
+        let q = |limit| EventQuery {
+            session_id: Some("s1".into()),
+            kinds: vec!["tool.bash".into()],
+            since: Some("2026-01-01T10:30:00Z".parse().unwrap()),
+            newest_first: true,
+            limit,
+            ..Default::default()
+        };
+        let ids = |es: Vec<Event>| es.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(store.read(|r| r.events(&q(Some(10)))).map(ids).unwrap(), ["ev-3", "ev-2"]);
+        assert_eq!(store.read(|r| r.events(&q(Some(1)))).map(ids).unwrap(), ["ev-3"]);
+        let empty = EventQuery { since: Some("2026-01-02T00:00:00Z".parse().unwrap()), ..q(None) };
+        assert!(store.read(|r| r.events(&empty)).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+
+    #[test]
+    fn a_read_answers_a_repeated_query_from_its_first_answer_and_the_next_read_sees_new_writes() {
+        let mut store = scratch("memo");
+        store
+            .write(|tx| {
+                add(tx, 1, "tool.bash", "s1", "2026-01-01T10:00:00Z");
+                Ok(())
+            })
+            .unwrap();
+        let q = EventQuery { session_id: Some("s1".into()), ..Default::default() };
+        let (a, b) = store.read(|r| Ok((r.events(&q)?, r.events(&q)?))).unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a, b);
+        store
+            .write(|tx| {
+                add(tx, 2, "tool.bash", "s1", "2026-01-01T10:01:00Z");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.read(|r| r.events(&q)).unwrap().len(), 2);
+        // A write reads what it wrote, never an earlier answer.
+        let seen = store
+            .write(|tx| {
+                let before = tx.events(&q)?.len();
+                add(tx, 3, "tool.bash", "s1", "2026-01-01T10:02:00Z");
+                Ok((before, tx.events(&q)?.len()))
+            })
+            .unwrap();
+        assert_eq!(seen, (2, 3));
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+
+    #[test]
+    fn a_read_connection_sees_every_commit_and_refuses_to_write() {
+        let mut store = scratch("reader");
+        let mut reader = SqliteStore::open_reader(store.path()).unwrap();
+        assert_eq!(reader.read(|r| r.last_seq()).unwrap(), 0);
+        store
+            .write(|tx| {
+                add(tx, 1, "tool.bash", "s1", "2026-01-01T10:00:00Z");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(reader.read(|r| r.last_seq()).unwrap(), 1);
+        let ev = NewEvent::new("tool.bash", "owner", Source::Hook).session(Some("s1"));
+        assert!(reader.write(|tx| tx.insert_event(&ev, "ev-2", "2026-01-01T10:01:00Z".parse().unwrap())).is_err());
+        assert_eq!(store.read(|r| r.last_seq()).unwrap(), 1);
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+
+    #[test]
+    fn a_cached_statement_is_planned_once_however_its_values_change() {
+        let store = scratch("plan");
+        let sql = "SELECT count(*) FROM event WHERE subject = ? AND +type = 'tool.bash'";
+        for v in ["a", "b", "c", "d"] {
+            let mut st = store.conn.prepare_cached(sql).unwrap();
+            let _: i64 = st.query_row([v], |r| r.get(0)).unwrap();
+        }
+        let st = store.conn.prepare_cached(sql).unwrap();
+        assert_eq!(st.get_status(rusqlite::StatementStatus::RePrepare), 0);
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+}

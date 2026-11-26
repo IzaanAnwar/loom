@@ -256,7 +256,7 @@ pub async fn session(State(s): State<Shared>, Path(id): Path<String>) -> ApiResu
     let view =
         s.db.read(move |r, ctx| {
             let session = r.session(&id)?.ok_or_else(|| Error::not_found("session", &id))?;
-            let lane = ops::home::home(r, ctx)?.live.sessions.into_iter().find(|l| l.session.id == id);
+            let lane = ops::home::lane(r, ctx, &session)?;
             Ok(SessionView {
                 areas: ops::area::active(r, ctx.now, Some(&id))?,
                 claims: r.claims(Some(&id))?,
@@ -1461,10 +1461,7 @@ pub async fn plan_report(State(s): State<Shared>, Path(id): Path<String>) -> Api
 }
 
 /// CER-491: sends the report: records it (`report.recorded`), so the next one says what moved since.
-pub async fn record_plan_report(
-    State(s): State<Shared>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+pub async fn record_plan_report(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
     let r = s.db.write(move |tx, ctx| ops::report::record(tx, ctx, &id)).await?;
     report_json(r)
 }

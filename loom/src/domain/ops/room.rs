@@ -191,15 +191,27 @@ fn running(calls: &[call::Call], m: &Member, now: Ts, acted: Option<Ts>) -> Opti
         })
 }
 
-/// When a run last acted (a command, an edit, a commit): what tells a finished call from a running one.
-fn last_action(r: &dyn Reader, run: Option<&str>) -> Result<Option<Ts>> {
+const ACTION_KINDS: [&str; 5] = [ty::TOOL_BASH, ty::FILE_CHANGED, ty::GIT_COMMIT, ty::GIT_PUSH, ty::WORKTREE_ADDED];
+const TAIL: usize = 20;
+
+/// A run's newest events, newest first: what it is doing and when it last acted both come from them (CER-566: one
+/// read per member instead of two).
+fn tail(r: &dyn Reader, run: Option<&str>) -> Result<Vec<Event>> {
+    let Some(run) = run else { return Ok(Vec::new()) };
+    r.events(&EventQuery { run_id: Some(run.to_string()), newest_first: true, limit: Some(TAIL), ..Default::default() })
+}
+
+/// When a run last acted (a command, an edit, a commit): what tells a finished call from a running one. Looked for in
+/// its `tail` first, then before it.
+fn last_action(r: &dyn Reader, run: Option<&str>, tail: &[Event]) -> Result<Option<Ts>> {
     let Some(run) = run else { return Ok(None) };
+    if let Some(e) = tail.iter().find(|e| ACTION_KINDS.contains(&e.kind.as_str())) {
+        return Ok(Some(e.ts));
+    }
     let q = EventQuery {
         run_id: Some(run.to_string()),
-        kinds: [ty::TOOL_BASH, ty::FILE_CHANGED, ty::GIT_COMMIT, ty::GIT_PUSH, ty::WORKTREE_ADDED]
-            .iter()
-            .map(|k| k.to_string())
-            .collect(),
+        kinds: ACTION_KINDS.iter().map(|k| k.to_string()).collect(),
+        before_seq: tail.last().map(|e| e.seq),
         newest_first: true,
         limit: Some(1),
         ..Default::default()
@@ -207,29 +219,22 @@ fn last_action(r: &dyn Reader, run: Option<&str>) -> Result<Option<Ts>> {
     Ok(r.events(&q)?.first().map(|e| e.ts))
 }
 
-fn doing(r: &dyn Reader, run: &str) -> Result<Option<String>> {
-    let tail = r.events(&EventQuery {
-        run_id: Some(run.to_string()),
-        newest_first: true,
-        limit: Some(20),
-        ..Default::default()
-    })?;
+/// What a run's `tail` says it does: its newest event that is about the work.
+fn doing(tail: &[Event]) -> Option<String> {
     // Bookkeeping says nothing about the work: "last: run.usage" (CER-503) was a usage sample.
     let bookkeeping = ["msg.", "session.", "claim.", "area.", "run.", "usage."];
-    Ok(tail.into_iter().find(|e| !bookkeeping.iter().any(|p| e.kind.starts_with(p))).map(
-        |e| {
-            let what = match (e.kind.as_str(), e.subject) {
-                (ty::TOOL_BASH, Some(s)) => unattributed(&s).to_string(),
-                (k, Some(s)) => format!("{k} {s}"),
-                (k, None) => k.to_string(),
-            };
-            let mut s: String = what.chars().take(DOING_CHARS).collect();
-            if what.chars().count() > DOING_CHARS {
-                s.push('…');
-            }
-            s
-        },
-    ))
+    tail.iter().find(|e| !bookkeeping.iter().any(|p| e.kind.starts_with(p))).map(|e| {
+        let what = match (e.kind.as_str(), e.subject.as_deref()) {
+            (ty::TOOL_BASH, Some(s)) => unattributed(s).to_string(),
+            (k, Some(s)) => format!("{k} {s}"),
+            (k, None) => k.to_string(),
+        };
+        let mut s: String = what.chars().take(DOING_CHARS).collect();
+        if what.chars().count() > DOING_CHARS {
+            s.push('…');
+        }
+        s
+    })
 }
 
 /// A session silent this long is gone (CER-503: two sessions quiet for 13 days, 96 and 97 unread, sat in every
@@ -239,7 +244,9 @@ pub const GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 
 impl RoomMember {
     /// A session (never a subagent) quiet for longer than `GONE_AFTER`.
     pub fn gone(&self, now: Ts) -> bool {
-        self.parent.is_none() && self.status == "quiet" && now.secs_since(self.last_seen_at) >= GONE_AFTER.as_secs() as i64
+        self.parent.is_none()
+            && self.status == "quiet"
+            && now.secs_since(self.last_seen_at) >= GONE_AFTER.as_secs() as i64
     }
 }
 
@@ -252,13 +259,27 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
     let calls = call::in_flight(r, None)?;
     let mut sessions = r.live_sessions()?;
     sessions.sort_by_key(|s| (!s.is_orchestrator, std::cmp::Reverse(s.last_seen_at)));
+    // CER-566: the live runs and the claims are read once for the whole room, not once per session.
+    let mut live_runs: BTreeMap<String, Vec<Run>> = BTreeMap::new();
+    for run in r.runs(&RunQuery { states: live_states(), ..Default::default() })? {
+        if let Some(sid) = run.session_id.clone() {
+            live_runs.entry(sid).or_default().push(run);
+        }
+    }
+    let mut all_claims: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
+    for c in r.claims(None)? {
+        all_claims.entry(c.session_id.clone()).or_default().push(c);
+    }
     let mut members = Vec::new();
     for s in &sessions {
         let main = Member::main(&s.id);
         let label = msg::session_label(s);
-        let runs = r.runs(&RunQuery { session_id: Some(s.id.clone()), states: live_states(), ..Default::default() })?;
+        let runs = live_runs.remove(&s.id).unwrap_or_default();
         let session_run = runs.iter().find(|run| run.kind == RunKind::Session);
-        let claims = r.claims(Some(&s.id))?;
+        let claims = all_claims.remove(&s.id).unwrap_or_default();
+        let inbox = msg::undelivered(r, &s.id)?;
+        let session_run_id = session_run.map(|run| run.id.as_str());
+        let session_tail = tail(r, session_run_id)?;
         let mut work: BTreeSet<String> =
             claims.iter().filter(|c| c.kind == ClaimKind::Work).map(|c| c.target.clone()).collect();
         work.extend(session_run.and_then(|run| run.work_id.clone()));
@@ -279,23 +300,31 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             last_seen_at: s.last_seen_at,
             is_orchestrator: s.is_orchestrator,
             work: work.into_iter().collect(),
-            doing: match session_run {
-                Some(run) => doing(r, &run.id)?,
-                None => None,
-            },
-            running: running(&calls, &main, ctx.now, last_action(r, session_run.map(|run| run.id.as_str()))?),
+            doing: doing(&session_tail),
+            running: running(&calls, &main, ctx.now, last_action(r, session_run_id, &session_tail)?),
             waiting_on: Vec::new(),
             queued: None,
             owes: Vec::new(),
-            unread: msg::list_for(r, ctx.now, &main, false)?.len(),
+            unread: msg::unread(r, &main, &inbox)?,
             claims: claims.len(),
         };
         waits.fill(&mut row, &main, session_run.map(|run| run.id.as_str()));
         members.push(row);
-        for run in runs.iter().filter(|run| run.kind != RunKind::Session && run.agent_id.is_some()) {
+        let agents: Vec<&Run> =
+            runs.iter().filter(|run| run.kind != RunKind::Session && run.agent_id.is_some()).collect();
+        let session_runs = match agents.is_empty() {
+            true => Vec::new(),
+            false => r.runs(&RunQuery {
+                session_id: Some(s.id.clone()),
+                states: ExecState::ALL.to_vec(),
+                ..Default::default()
+            })?,
+        };
+        for run in agents {
             let m = Member { session: s.id.clone(), agent: run.agent_id.clone() };
+            let run_tail = tail(r, Some(&run.id))?;
             let mut row = RoomMember {
-                handle: format!("{label}/{}", super::names::agent_name(r, run)?),
+                handle: format!("{label}/{}", super::names::agent_name_among(run, &session_runs)),
                 session_id: s.id.clone(),
                 agent_id: run.agent_id.clone(),
                 parent: Some(label.clone()),
@@ -310,12 +339,12 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 last_seen_at: run.last_seen_at,
                 is_orchestrator: false,
                 work: run.work_id.clone().into_iter().collect(),
-                doing: doing(r, &run.id)?,
-                running: running(&calls, &m, ctx.now, last_action(r, Some(&run.id))?),
+                doing: doing(&run_tail),
+                running: running(&calls, &m, ctx.now, last_action(r, Some(&run.id), &run_tail)?),
                 waiting_on: Vec::new(),
                 queued: None,
                 owes: Vec::new(),
-                unread: msg::list_for(r, ctx.now, &m, false)?.len(),
+                unread: msg::unread(r, &m, &inbox)?,
                 claims: 0,
             };
             waits.fill(&mut row, &m, Some(run.id.as_str()));

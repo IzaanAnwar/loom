@@ -1169,6 +1169,27 @@ pub fn recently_seen(r: &dyn Reader, now: Ts, m: &Member) -> Result<Vec<Message>
         .collect())
 }
 
+/// What waits for `session`'s members, not yet put in any context: read once for the session and its agents
+/// (`unread`). CER-566: the undelivered index, not every message the session ever got.
+pub fn undelivered(r: &dyn Reader, session: &str) -> Result<Vec<Event>> {
+    r.events(&EventQuery {
+        kinds: vec![ty::MSG_RECEIVED.to_string()],
+        inbox_for: Some(session.to_string()),
+        ..Default::default()
+    })
+}
+
+/// How many of `undelivered` (the member's session's) are `m`'s: `list_for(.., false)`'s length.
+pub fn unread(r: &dyn Reader, m: &Member, undelivered: &[Event]) -> Result<usize> {
+    let mut n = 0;
+    for e in undelivered.iter().filter(|e| e.to_session.as_deref() == Some(m.session.as_str())) {
+        if mine(r, m, e)? {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 /// Messages for a session's main agent; see `list_for`.
 pub fn list(r: &dyn Reader, now: Ts, session: &str, all: bool) -> Result<Vec<Message>> {
     list_for(r, now, &Member::main(session), all)
@@ -1176,12 +1197,16 @@ pub fn list(r: &dyn Reader, now: Ts, session: &str, all: bool) -> Result<Vec<Mes
 
 /// Messages for `m`, oldest first: unread ones, or with `all` everything it received and sent this week.
 pub fn list_for(r: &dyn Reader, now: Ts, m: &Member, all: bool) -> Result<Vec<Message>> {
-    let received = r.events(&EventQuery {
-        kinds: vec![ty::MSG_RECEIVED.to_string()],
-        to_session: Some(m.session.clone()),
-        since: all.then(|| now.minus(WAITS_FOR)),
-        ..Default::default()
-    })?;
+    let received = if all {
+        r.events(&EventQuery {
+            kinds: vec![ty::MSG_RECEIVED.to_string()],
+            to_session: Some(m.session.clone()),
+            since: Some(now.minus(WAITS_FOR)),
+            ..Default::default()
+        })?
+    } else {
+        undelivered(r, &m.session)?
+    };
     let mut out = Vec::new();
     for e in received.iter().filter(|e| all || e.delivered_at.is_none()) {
         if mine(r, m, e)? {

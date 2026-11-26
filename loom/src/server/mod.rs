@@ -140,7 +140,8 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
         None => token::load_or_create(app.db.path())?,
     };
 
-    let (db, jobs) = worker::channel();
+    app.db.map_for_reads()?;
+    let (db, jobs) = worker::channel(app, worker::READERS)?;
     let state = Shared {
         db,
         hub: stream::start_poller()?,
@@ -343,11 +344,12 @@ pub fn random_hex(bytes: usize) -> Result<String> {
     token::random_hex(bytes)
 }
 
-/// `loom bench board`: serves the routes over `app`'s database on a loopback port of its own (no sign-in, no sync,
-/// no search indexing, no event poller), asks each path `runs` times in turn and returns each path's status and
-/// times. The database thread is the server's own (`worker::run_jobs`), so a route waits on it as it does in use.
-pub fn bench(mut app: App, paths: &[String], runs: u32) -> Result<Vec<(String, u16, Vec<Duration>)>> {
-    let (db, jobs) = worker::channel();
+/// `loom bench`: serves the routes over `app`'s database on a loopback port of its own (no sign-in, no sync, no
+/// search indexing, no event poller) and runs `client` against it, returning what it returns. The database thread
+/// and read connections are the server's own (`worker`), so a route waits on them as it does in use.
+pub fn bench<T: Send + 'static>(mut app: App, client: impl FnOnce(SocketAddr) -> T + Send + 'static) -> Result<T> {
+    app.db.map_for_reads()?;
+    let (db, jobs) = worker::channel(&app, worker::READERS)?;
     let path = app.db.path().to_path_buf();
     let state = Shared {
         db,
@@ -372,21 +374,7 @@ pub fn bench(mut app: App, paths: &[String], runs: u32) -> Result<Vec<(String, u
             });
         }
     })?;
-    let paths = paths.to_vec();
-    let client = std::thread::Builder::new().name("loom-bench-client".into()).spawn(move || {
-        let mut out = Vec::new();
-        for p in &paths {
-            let mut times = Vec::new();
-            let mut status = 0;
-            for _ in 0..runs {
-                let started = std::time::Instant::now();
-                status = get_status(addr, p).unwrap_or(0);
-                times.push(started.elapsed());
-            }
-            out.push((p.clone(), status, times));
-        }
-        out
-    })?;
+    let client = std::thread::Builder::new().name("loom-bench-client".into()).spawn(move || client(addr))?;
     // The jobs run here until the client is done; the server's handle to the queue stays open, so stop on the
     // client's end instead of on the channel closing.
     loop {
@@ -400,11 +388,20 @@ pub fn bench(mut app: App, paths: &[String], runs: u32) -> Result<Vec<(String, u
     client.join().map_err(|_| Error::internal("the bench client panicked"))
 }
 
-/// One plain HTTP/1.1 GET on loopback: the response's status, the body read to its end.
-fn get_status(addr: SocketAddr, path: &str) -> std::io::Result<u16> {
+/// One plain HTTP/1.1 request on loopback (`body` makes it a JSON POST): the response's status, the body read to
+/// its end.
+pub fn bench_request(addr: SocketAddr, path: &str, body: Option<&str>) -> std::io::Result<u16> {
     let mut s = TcpStream::connect(addr)?;
     s.set_read_timeout(Some(Duration::from_secs(60)))?;
-    write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")?;
+    match body {
+        None => write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")?,
+        Some(b) => write!(
+            s,
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{b}",
+            b.len()
+        )?,
+    }
     let mut buf = Vec::new();
     s.read_to_end(&mut buf)?;
     let head = String::from_utf8_lossy(&buf[..buf.len().min(64)]).into_owned();
