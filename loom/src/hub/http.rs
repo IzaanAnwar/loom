@@ -47,9 +47,7 @@ fn quoted(v: &str) -> String {
 /// Sends one request. `bearer` goes in an Authorization header; `form` sends `application/x-www-form-urlencoded`
 /// pairs, else `json` a JSON body. A transport failure (no route, TLS) is an error; any HTTP status is a reply.
 pub fn call(method: &str, url: &str, bearer: Option<&str>, json: Option<&Value>, form: &[(&str, &str)]) -> Result<Reply> {
-    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")) {
-        return Err(Error::refused(format!("{url}: loom calls a hub or provider over https only (plain http on loopback)")));
-    }
+    check_url(url)?;
     let mut cfg = vec![
         format!("url = {}", quoted(url)),
         format!("request = {}", quoted(method)),
@@ -91,6 +89,31 @@ pub fn call(method: &str, url: &str, bearer: Option<&str>, json: Option<&Value>,
         return Err(Error::internal(format!("{url} is out of reach: {why}")));
     }
     Ok(Reply { status, body: body.to_string() })
+}
+
+/// F-72: https anywhere; plain http only when the URL's real host is a loopback address. The authority is parsed,
+/// so `http://127.0.0.1@elsewhere/` (userinfo) or `http://127.0.0.1.elsewhere/` is not loopback. A URL with
+/// userinfo is refused outright: loom never puts credentials in a URL.
+pub fn check_url(url: &str) -> Result<()> {
+    let refuse = || Error::refused(format!("{url}: loom calls a hub or provider over https only (plain http on loopback)"));
+    let (scheme, rest) = url.split_once("://").ok_or_else(refuse)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(|c| c.is_whitespace() || c == '\\') {
+        return Err(refuse());
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.rsplit_once(':').map_or(authority, |(h, port)| {
+            if port.chars().all(|c| c.is_ascii_digit()) { h } else { authority }
+        }),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        _ => Err(refuse()),
+    }
 }
 
 /// base64url without padding (PKCE's code challenge, random state).
@@ -136,5 +159,14 @@ mod tests {
     #[test]
     fn plain_http_only_on_loopback() {
         assert!(call("GET", "http://acme.example/x", None, None, &[]).is_err());
+        // F-72: a userinfo part makes the real host the one after `@`; 127.0.0.2:9 refuses, so nothing leaves.
+        for url in ["http://127.0.0.1@127.0.0.2:9/x", "http://localhost.acme.example/x", "http://127.0.0.1.acme.example/x"] {
+            let e = call("GET", url, Some("lhub_x"), None, &[]).unwrap_err();
+            assert!(e.message.contains("https only"), "{url}: {}", e.message);
+        }
+        for ok in ["https://hub.acme.example/x", "http://127.0.0.1:7979/hub", "http://[::1]:80/", "http://localhost/x"] {
+            assert!(check_url(ok).is_ok(), "{ok}");
+        }
+        assert!(check_url("https://user:pw@hub.acme.example/").is_err(), "no credentials in a URL");
     }
 }
