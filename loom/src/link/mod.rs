@@ -171,7 +171,7 @@ pub trait HubLink {
     fn outcomes(&self) -> Result<Vec<Outcome>>;
     fn push_facts(&self, facts: &[Fact]) -> Result<()>;
     /// The team room's transport over the same hub, when there is one.
-    fn room(&self) -> Option<HttpTransport> {
+    fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
         None
     }
 }
@@ -183,8 +183,8 @@ impl HubLink for HttpTransport {
     fn push_facts(&self, facts: &[Fact]) -> Result<()> {
         HttpTransport::push_facts(self, facts)
     }
-    fn room(&self) -> Option<HttpTransport> {
-        Some(self.clone())
+    fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
+        Some(Box::new(self.clone()))
     }
 }
 
@@ -335,7 +335,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
     }
     facts_step(app, hub, rules, holder, &link, &mut out)?;
     if let Some(mut t) = hub.room() {
-        let room = room_step(app, &mut t)?;
+        let room = room_step(app, &mut *t, holder)?;
         if out.offline.is_none() {
             out.offline = room.offline.clone();
         }
@@ -436,13 +436,50 @@ fn facts_step(
     Ok(())
 }
 
+/// What a pass says when it no longer holds the link lease: it stops without writing (round 8).
+const LOST: &str = "this link pass lost its lease to another one; it stopped without writing";
+
+fn lost() -> Error {
+    Error::internal(LOST)
+}
+
+fn is_lost(e: &Error) -> bool {
+    e.message == LOST
+}
+
+/// Whether `holder` holds the link lease now.
+fn holds(r: &dyn Reader, holder: &str) -> Result<bool> {
+    Ok(r.meta(LEASE)?.is_some_and(|v| v.starts_with(&format!("{holder}|"))))
+}
+
+/// Extends `holder`'s link lease from now; false when it no longer holds it.
+fn renew_link(app: &mut App, holder: &str) -> Result<bool> {
+    let until = app.clock.now().plus(LEASE_FOR);
+    app.write(Source::Sync, |tx, _| {
+        if !holds(&*tx, holder)? {
+            return Ok(false);
+        }
+        tx.set_meta(LEASE, &format!("{holder}|{until}"))?;
+        Ok(true)
+    })
+}
+
 /// When the hub asked the room to come back (its own deadline, apart from the facts').
 const ROOM_RETRY_AT: &str = "link.room_retry_at";
 
 /// Sends `envs` to the hub in chunks. A chunk the hub refuses for good goes envelope by envelope, and the refused
 /// ones are set aside (with the hub's reason) and counted as taken; an outage or a busy hub stops with the error.
 /// The ids taken.
-fn send_room(app: &mut App, t: &mut HttpTransport, envs: &[Envelope], now: crate::clock::Ts) -> Result<Vec<String>> {
+fn send_room(
+    app: &mut App,
+    t: &mut dyn TeamTransport,
+    envs: &[Envelope],
+    now: crate::clock::Ts,
+    holder: &str,
+) -> Result<Vec<String>> {
+    if !renew_link(app, holder)? {
+        return Err(lost());
+    }
     let mut taken = Vec::new();
     let mut refused: Vec<(Envelope, String)> = Vec::new();
     for chunk in envs.chunks(crate::hub::api::BATCH_MAX) {
@@ -463,6 +500,9 @@ fn send_room(app: &mut App, t: &mut HttpTransport, envs: &[Envelope], now: crate
     if !refused.is_empty() || !taken.is_empty() {
         let ids: Vec<String> = taken.iter().cloned().chain(refused.iter().map(|(e, _)| e.id.clone())).collect();
         app.write(Source::Sync, |tx, ctx| {
+            if !holds(&*tx, holder)? {
+                return Err(lost());
+            }
             for (env, why) in &refused {
                 let row = json!({"kind": "envelope", "to": env.to.label(), "reason": why, "at": now});
                 tx.set_meta(&format!("{QUARANTINE}{}", env.id), &row.to_string())?;
@@ -476,7 +516,7 @@ fn send_room(app: &mut App, t: &mut HttpTransport, envs: &[Envelope], now: crate
 /// The team room's sync in short transactions: read what is queued, send it with no transaction open, mark it
 /// sent; pull with no transaction open, then apply what arrived and move the cursor in one short local transaction;
 /// send the status answers that produced. The same steps and rules as `ops::team::sync`.
-fn room_step(app: &mut App, t: &mut HttpTransport) -> Result<ops::team::Synced> {
+fn room_step(app: &mut App, t: &mut dyn TeamTransport, holder: &str) -> Result<ops::team::Synced> {
     let mut out = ops::team::Synced::default();
     let now = app.clock.now();
     if let Some(at) = waiting_until(app, ROOM_RETRY_AT, now)? {
@@ -484,6 +524,10 @@ fn room_step(app: &mut App, t: &mut HttpTransport) -> Result<ops::team::Synced> 
         return Ok(out);
     }
     let offline = |app: &mut App, e: Error, mut out: ops::team::Synced| -> Result<ops::team::Synced> {
+        if is_lost(&e) {
+            out.offline = Some(e.message);
+            return Ok(out);
+        }
         if e.code == crate::error::ErrorCode::Refused {
             return Err(e);
         }
@@ -493,18 +537,25 @@ fn room_step(app: &mut App, t: &mut HttpTransport) -> Result<ops::team::Synced> 
     };
     let queued = app.read(|r, _| ops::team::pending(r))?;
     if !queued.is_empty() {
-        match send_room(app, t, &queued, now) {
+        match send_room(app, t, &queued, now, holder) {
             Ok(taken) => out.pushed = taken.len(),
             Err(e) => return offline(app, e, out),
         }
     }
     let cursor = app.read(|r, _| ops::team::cursor(r))?;
     let me = app.cfg.me.id.clone();
+    if !renew_link(app, holder)? {
+        return offline(app, lost(), out);
+    }
     let pulled = match t.pull(&me, cursor.as_deref()) {
         Ok(p) => p,
         Err(e) => return offline(app, e, out),
     };
+    // Applied only while this pass still holds the lease (round 8): one that lost it on the wire writes nothing.
     let counts = app.write(Source::Sync, |tx, ctx| {
+        if !holds(&*tx, holder)? {
+            return Err(lost());
+        }
         let mut c = ops::team::Synced::default();
         for env in &pulled.envelopes {
             c.pulled += 1;

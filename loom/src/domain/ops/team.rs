@@ -151,7 +151,15 @@ pub fn cursor(r: &dyn Reader) -> Result<Option<String>> {
     r.meta(CURSOR)
 }
 
+/// Moves the pull cursor forward, never back (round 8): a numeric cursor older than the stored one is ignored.
 pub fn set_cursor(tx: &mut dyn Tx, cursor: &str) -> Result<()> {
+    let older = match (tx.meta(CURSOR)?.and_then(|c| c.parse::<u64>().ok()), cursor.parse::<u64>().ok()) {
+        (Some(have), Some(new)) => new < have,
+        _ => false,
+    };
+    if older {
+        return Ok(());
+    }
     tx.set_meta(CURSOR, cursor)
 }
 

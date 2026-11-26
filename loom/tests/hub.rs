@@ -1430,3 +1430,86 @@ fn the_production_jira_sync_renews_with_live_time() {
     assert!(until.secs_since(start) > 1_800 + 59 * 3, "the last renewal used live time: {until}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Bo's laptop for the room's lease tests: person acme-bo, teammate acme-ana, linked to `url`, sessions Sora (the
+/// orchestrator) and Umi.
+fn bo_laptop(dir: &PathBuf, name: &str, url: &str) -> App {
+    let mut b = laptop(dir, name);
+    b.cfg.me.id = "acme-bo".into();
+    b.cfg.me.name = None;
+    b.cfg.me.gh_login = None;
+    b.cfg.me.aliases = vec![];
+    b.cfg.team.members = vec![loom::config::SelfConfig { id: "acme-ana".into(), name: None, gh_login: None, aliases: vec![] }];
+    let l = Linked { url: url.into(), person: "acme-bo".into(), prefix: "TEAM".into() };
+    b.write(Source::Cli, |tx, _| link::set_linked(tx, &l)).unwrap();
+    b
+}
+
+fn fyi(id: &str, text: &str) -> Envelope {
+    Envelope {
+        id: id.into(),
+        from: Address::parse("acme-ana/Kaze").unwrap(),
+        to: Address::parse("acme-bo").unwrap(),
+        kind: TeamKind::Fyi,
+        text: text.into(),
+        work: None,
+        covered_by: None,
+        reply_to: None,
+        detail: None,
+        sent_at: T0.parse().unwrap(),
+    }
+}
+
+/// Round 8: a pass that lost the link lease mid-room never writes back: A pulls, its lease lapses, B takes over and
+/// moves the room's cursor on; A's stale cursor and marks are fenced out.
+#[test]
+fn a_pass_that_lost_the_lease_never_moves_the_room_back() {
+    struct Racing<'a> {
+        inner: HttpTransport,
+        ana: HttpTransport,
+        other: std::cell::RefCell<Option<App>>,
+        hub_for_b: &'a HttpTransport,
+    }
+    impl TeamTransport for Racing<'_> {
+        fn send(&mut self, envs: &[Envelope]) -> loom::error::Result<()> {
+            self.inner.send(envs)
+        }
+        fn pull(&mut self, person: &str, cursor: Option<&str>) -> loom::error::Result<loom::domain::team::Pulled> {
+            let mine = self.inner.pull(person, cursor)?;
+            // While A's pull was on the wire its lease lapsed: B takes over, a second message arrives, B pulls it.
+            if let Some(mut b) = self.other.borrow_mut().take() {
+                self.ana.send(&[fyi("01JLEASE00000000000000002", "second")]).unwrap();
+                let p = link::pass(&mut b, self.hub_for_b, &link::rules::AllowList).unwrap();
+                assert!(p.offline.is_none(), "B ran: {p:?}");
+            }
+            Ok(mine)
+        }
+    }
+    struct A<'a>(&'a HttpTransport, std::cell::RefCell<Option<Racing<'a>>>);
+    impl link::HubLink for A<'_> {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            self.0.outcomes()
+        }
+        fn push_facts(&self, facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            self.0.push_facts(facts)
+        }
+        fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
+            self.1.borrow_mut().take().map(|r| Box::new(r) as Box<dyn TeamTransport + '_>)
+        }
+    }
+    let h = start_hub("hub-room-lease");
+    let ana = person(&h, "acme-ana");
+    let bo = person(&h, "acme-bo");
+    let mut ana_t = HttpTransport::new(&h.url, &ana);
+    ana_t.send(&[fyi("01JLEASE00000000000000001", "first")]).unwrap();
+    let mut a = bo_laptop(&h.dir, "bo", &h.url);
+    let mut b = bo_laptop(&h.dir, "bo", &h.url);
+    b.clock = Box::new(FixedClock::new(T0.parse::<Ts>().unwrap().plus(std::time::Duration::from_secs(11 * 60))));
+    let to_bo = HttpTransport::new(&h.url, &bo);
+    let racing = Racing { inner: to_bo.clone(), ana: ana_t, other: std::cell::RefCell::new(Some(b)), hub_for_b: &to_bo };
+    let hub_a = A(&to_bo, std::cell::RefCell::new(Some(racing)));
+    let p = link::pass(&mut a, &hub_a, &link::rules::AllowList).unwrap();
+    assert!(p.offline.as_deref().is_some_and(|w| w.contains("lease")), "A stopped: {p:?}");
+    let cursor = a.read(|r, _| r.meta("team.cursor")).unwrap();
+    assert_eq!(cursor.as_deref(), Some("2"), "B's cursor stands");
+}
