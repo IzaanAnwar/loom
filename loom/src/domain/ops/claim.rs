@@ -116,6 +116,19 @@ pub fn release(tx: &mut dyn Tx, ctx: &Ctx, kind: ClaimKind, target: &str) -> Res
     Ok(true)
 }
 
+/// What a session name may be: 1 to 60 letters, digits, spaces, '-', '_' and '.', with no space at either end. A
+/// name lands in prompts and in other sessions' context: one line of plain characters (CER-311). The team room's
+/// addresses take exactly these names (`team::Address::parse`).
+pub fn check_session_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.chars().count() > 60 || name.trim() != name {
+        return Err(Error::usage("a session name is 1 to 60 characters"));
+    }
+    if !name.chars().all(|c| c.is_alphanumeric() || " -_.".contains(c)) {
+        return Err(Error::usage("a session name is letters, digits, spaces, '-', '_' and '.' only"));
+    }
+    Ok(())
+}
+
 /// Names the caller's session (or `session`) for the board.
 pub fn name_session(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, name: &str) -> Result<Session> {
     if session.is_none() {
@@ -134,13 +147,7 @@ pub fn name_session(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, name: &st
     if guest_has_it {
         return Err(Error::refused(format!("{name:?} is a guest's name in the room; pick another")));
     }
-    if name.is_empty() || name.chars().count() > 60 {
-        return Err(Error::usage("a session name is 1 to 60 characters"));
-    }
-    // A name lands in prompts and in other sessions' context: one line of plain characters (CER-311).
-    if !name.chars().all(|c| c.is_alphanumeric() || " -_.".contains(c)) {
-        return Err(Error::usage("a session name is letters, digits, spaces, '-', '_' and '.' only"));
-    }
+    check_session_name(name)?;
     tx.set_session_name(id, Some(name))?;
     emit(tx, ctx, ctx.event(ty::SESSION_NAMED).session(Some(id)).subject(name))?;
     super::msg::deliver_held(tx, ctx, name, id)?;

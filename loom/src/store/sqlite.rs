@@ -1931,9 +1931,32 @@ impl Reader for SqliteTx<'_> {
     }
 }
 
+/// A savepoint's name goes into SQL as is: letters, digits and `_` only.
+fn savepoint_name(name: &str) -> Result<&str> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(Error::internal(format!("{name:?} is no savepoint name")));
+    }
+    Ok(name)
+}
+
 impl Tx for SqliteTx<'_> {
     fn set_filtered(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.filtered, on)
+    }
+
+    fn savepoint(&mut self, name: &str) -> Result<()> {
+        self.c.execute_batch(&format!("SAVEPOINT {}", savepoint_name(name)?))?;
+        Ok(())
+    }
+
+    fn rollback_to(&mut self, name: &str) -> Result<()> {
+        self.c.execute_batch(&format!("ROLLBACK TO SAVEPOINT {}", savepoint_name(name)?))?;
+        Ok(())
+    }
+
+    fn release_savepoint(&mut self, name: &str) -> Result<()> {
+        self.c.execute_batch(&format!("RELEASE SAVEPOINT {}", savepoint_name(name)?))?;
+        Ok(())
     }
 
     fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {

@@ -687,7 +687,7 @@ fn final_a_follow_up_to_a_dropped_message_is_dropped() {
     assert!(inbox(&mut b, "b2").is_empty() && inbox(&mut b, "b1").is_empty());
 }
 
-/// One envelope this laptop can't deliver never blocks the team inbox: it is dropped with a notice, the sync
+/// One envelope this laptop can't deliver as addressed never blocks the team inbox: it reaches the orchestrator, the sync
 /// succeeds, and later envelopes still arrive.
 #[test]
 fn final_an_undeliverable_envelope_never_blocks_the_inbox() {
@@ -704,13 +704,10 @@ fn final_an_undeliverable_envelope_never_blocks_the_inbox() {
         detail: None,
         sent_at: a.now(),
     };
-    // A name the room could never take is no address: the hub refuses it, and a laptop that gets one anyway drops it.
+    // A name no session here has (and a role) reaches the orchestrator; neither ever fails the sync.
     let mut link = hub.link();
-    let odd = raw("u1", "umi.2", "to a name no session can take");
-    assert!(loom::domain::team::TeamTransport::send(&mut link, std::slice::from_ref(&odd)).is_err());
-    let got = b.try_as(&human(), Source::Cli, |tx, ctx| team::receive(tx, ctx, &odd));
-    assert_eq!(got.unwrap(), Some(loom::domain::team::rules::Action::Drop));
-    loom::domain::team::TeamTransport::send(&mut link, &[raw("u2", "parent", "to a role")]).unwrap();
+    let odd = raw("u1", "umi.2", "to a name no session has");
+    loom::domain::team::TeamTransport::send(&mut link, &[odd, raw("u2", "parent", "to a role")]).unwrap();
     let mut b_link = hub.link();
     let first = b.try_as(&human(), Source::Cli, |tx, ctx| team::sync(tx, ctx, &mut b_link));
     assert!(first.is_ok(), "the sync succeeds: {first:?}");
@@ -719,9 +716,109 @@ fn final_an_undeliverable_envelope_never_blocks_the_inbox() {
     let second = b.try_as(&human(), Source::Cli, |tx, ctx| team::sync(tx, ctx, &mut b_link));
     assert!(second.is_ok(), "and the next one: {second:?}");
     assert!(inbox(&mut b, "b2").iter().any(|m| m.text == "the build is green again"), "later envelopes arrive");
-    assert!(inbox(&mut b, "b1").iter().any(|m| m.text == "to a role"), "a role it can't take reaches the orchestrator");
-    assert!(
-        owner_notices(&mut b).iter().any(|n| n.contains("dropped")),
-        "the undeliverable one is dropped with a notice"
+    let orchestrator: Vec<String> = inbox(&mut b, "b1").into_iter().map(|m| m.text).collect();
+    assert!(orchestrator.iter().any(|t| t == "to a role"), "a role it can't take reaches the orchestrator");
+    assert!(orchestrator.iter().any(|t| t == "to a name no session has"), "{orchestrator:?}");
+}
+
+// ---- Quick review of 78cff99: each test failed on 78cff99.
+
+fn env_from_ana(
+    id: &str,
+    kind: TeamKind,
+    text: &str,
+    reply_to: Option<&str>,
+    now: loom::clock::Ts,
+) -> loom::domain::team::Envelope {
+    loom::domain::team::Envelope {
+        id: id.into(),
+        from: Address::parse("ana/Kaze").unwrap(),
+        to: Address::parse("bo/Umi").unwrap(),
+        kind,
+        text: text.into(),
+        work: None,
+        covered_by: None,
+        reply_to: reply_to.map(str::to_string),
+        detail: None,
+        sent_at: now,
+    }
+}
+
+fn held_chain(test: &str) -> (Env, Env, MemoryHub) {
+    let (a, mut b, hub) = two_laptops(test);
+    let now = a.now();
+    let mut link = hub.link();
+    let chain = [
+        env_from_ana("chain-a", TeamKind::Request, "A: rerun the e2e suite", None, now),
+        env_from_ana("chain-b", TeamKind::Reply, "B: on main, please", Some("chain-a"), now),
+        env_from_ana("chain-c", TeamKind::Reply, "C: and post the result", Some("chain-b"), now),
+    ];
+    loom::domain::team::TeamTransport::send(&mut link, &chain).unwrap();
+    assert_eq!(sync(&mut b, &hub).held, 3);
+    (a, b, hub)
+}
+
+/// Releasing a held message releases its held follow-ups with it, in order.
+#[test]
+fn quick_releasing_a_held_message_releases_its_follow_ups() {
+    let (_a, mut b, _hub) = held_chain("q-release");
+    b.as_(&human(), |tx, ctx| team::release(tx, ctx, "chain-a"));
+    let umi: Vec<String> = inbox(&mut b, "b2").into_iter().map(|m| m.text).collect();
+    assert_eq!(
+        umi.iter().filter(|t| t.starts_with("A:") || t.starts_with("B:") || t.starts_with("C:")).count(),
+        3,
+        "{umi:?}"
     );
+    assert!(b.as_(&human(), |tx, ctx| team::held(tx, ctx)).is_empty(), "nothing stranded");
+}
+
+/// Cancelling a held message drops its held follow-ups with it.
+#[test]
+fn quick_cancelling_a_held_message_drops_its_follow_ups() {
+    let (a, mut b, hub) = held_chain("q-cancel");
+    let mut cancel = env_from_ana("chain-x", TeamKind::Reply, "cancelled: not needed", Some("chain-a"), a.now());
+    cancel.detail = Some(serde_json::json!({"status": "cancelled"}));
+    let mut link = hub.link();
+    loom::domain::team::TeamTransport::send(&mut link, &[cancel]).unwrap();
+    sync(&mut b, &hub);
+    assert!(b.as_(&human(), |tx, ctx| team::held(tx, ctx)).is_empty(), "nothing stranded");
+    assert!(inbox(&mut b, "b2").is_empty() && inbox(&mut b, "b1").is_empty());
+}
+
+/// A store failure while letting an envelope in aborts the sync (the cursor stays), never a silent drop: the next
+/// sync delivers it.
+#[test]
+fn quick_a_store_failure_aborts_the_sync_and_the_envelope_comes_again() {
+    let (a, mut b, hub) = two_laptops("q-store");
+    let mut link = hub.link();
+    let mut e = env_from_ana("mail-1", TeamKind::Fyi, "for whoever takes the name", None, a.now());
+    e.to = Address::parse("bo/Nobody").unwrap();
+    loom::domain::team::TeamTransport::send(&mut link, &[e]).unwrap();
+    let path = b.db.path().to_path_buf();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch("CREATE TRIGGER fail_mail BEFORE INSERT ON mailbox BEGIN SELECT RAISE(ABORT, 'injected'); END;")
+        .unwrap();
+    let mut b_link = hub.link();
+    let first = b.try_as(&human(), Source::Cli, |tx, ctx| team::sync(tx, ctx, &mut b_link));
+    assert!(first.is_err(), "a store error aborts the sync: {first:?}");
+    raw.execute_batch("DROP TRIGGER fail_mail;").unwrap();
+    let second = b.try_as(&human(), Source::Cli, |tx, ctx| team::sync(tx, ctx, &mut b_link)).unwrap();
+    assert_eq!(second.delivered, 1, "{second:?}");
+    named(&mut b, "b4", "Nobody");
+    assert!(inbox(&mut b, "b4").iter().any(|m| m.text == "for whoever takes the name"));
+}
+
+/// A session name with a dot (as the room allows) sends and receives across laptops.
+#[test]
+fn quick_a_dotted_session_name_sends_and_receives() {
+    let (mut a, mut b, hub) = two_laptops("q-dot");
+    named(&mut a, "a3", "kaze.2");
+    named(&mut b, "b3", "umi.2");
+    let sent = a.try_as(&session("a3"), Source::Cli, |tx, ctx| msg::send(tx, ctx, "bo/umi.2", "from a dotted name"));
+    assert!(sent.is_ok(), "{sent:?}");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let got = inbox(&mut b, "b3");
+    let m = got.iter().find(|m| m.text == "from a dotted name").expect("umi.2 has it");
+    assert_eq!(m.from_name.as_deref(), Some("ana/kaze.2 (a teammate's laptop)"));
 }

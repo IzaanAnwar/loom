@@ -70,13 +70,9 @@ impl Address {
         let ok = |s: &str| {
             !s.is_empty() && s.chars().count() <= 64 && s.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
         };
-        // A session is named as a room name or mailbox is (`msg::mailbox_name`): letters, digits, `-` and `_`, at most
-        // 40, at least one letter; a name the room could never take is no address (final review).
-        let session_ok = |s: &str| {
-            s.chars().count() <= 40
-                && s.chars().all(|c| c.is_alphanumeric() || "-_".contains(c))
-                && s.chars().any(|c| c.is_alphabetic())
-        };
+        // A session is any name a session can take (`claim::check_session_name`, one source of truth); whether one
+        // here has it is decided on delivery, which falls back to the orchestrator.
+        let session_ok = |s: &str| crate::domain::ops::claim::check_session_name(s).is_ok();
         if !ok(person) || session.is_some_and(|s| !session_ok(s)) {
             return None;
         }

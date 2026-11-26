@@ -276,6 +276,10 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
         (Err(e), _) => Verdict { action: Action::Drop, why: e.message },
         (Ok(()), Some(orig)) => match open_held(&*tx)?.into_iter().find(|h| h.envelope.id == *orig) {
             Some(h) if super::request::named(env.detail.as_ref()) == Some(super::request::Status::Cancelled) => {
+                // Quick review: its held follow-ups go with it, so nothing is left stranded.
+                for f in held_follow_ups(&*tx, &h.envelope)? {
+                    dropped(tx, &loom, &f, "its sender cancelled the message it followed")?;
+                }
                 dropped(tx, &loom, &h.envelope, "its sender cancelled it")?;
                 Verdict { action: Action::Drop, why: "a cancel of a message held here".into() }
             }
@@ -315,15 +319,52 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
         }
         // Final review: one envelope this laptop can't deliver is dropped with a notice; it never fails the sync,
         // which would keep the cursor and block every later envelope.
-        Action::Deliver => match admit(tx, ctx, env) {
-            Ok(Admitted::Answered) => Ok(None),
-            Ok(_) => Ok(Some(Action::Deliver)),
-            Err(_) => {
-                dropped(tx, &loom, env, "it could not be delivered here")?;
-                Ok(Some(Action::Drop))
+        // Quick review: a store error aborts the sync (the cursor stays, so the envelope comes again); only an
+        // envelope this laptop can't take is dropped, and what it half wrote is rolled back first.
+        Action::Deliver => {
+            tx.savepoint(ADMIT)?;
+            match admit(tx, ctx, env) {
+                Ok(a) => {
+                    tx.release_savepoint(ADMIT)?;
+                    Ok(if a == Admitted::Answered { None } else { Some(Action::Deliver) })
+                }
+                Err(e) if e.code == crate::error::ErrorCode::Internal => Err(e),
+                Err(_) => {
+                    tx.rollback_to(ADMIT)?;
+                    tx.release_savepoint(ADMIT)?;
+                    dropped(tx, &loom, env, "it could not be delivered here")?;
+                    Ok(Some(Action::Drop))
+                }
             }
-        },
+        }
     }
+}
+
+const ADMIT: &str = "team_admit";
+
+/// The held follow-ups of `orig` from its sender, then theirs, in arrival order: what waits on it.
+fn held_follow_ups(r: &dyn Reader, orig: &Envelope) -> Result<Vec<Envelope>> {
+    let open: Vec<Envelope> = open_held(r)?.into_iter().map(|h| h.envelope).collect();
+    let mut out: Vec<Envelope> = Vec::new();
+    let mut parents = vec![orig.id.clone()];
+    while let Some(p) = parents.pop() {
+        let next: Vec<Envelope> = open
+            .iter()
+            .filter(|e| {
+                e.reply_to.as_deref() == Some(p.as_str())
+                    && e.from.person.eq_ignore_ascii_case(&orig.from.person)
+                    && !out.iter().any(|o| o.id == e.id)
+            })
+            .cloned()
+            .collect();
+        for e in next {
+            parents.push(e.id.clone());
+            out.push(e);
+        }
+    }
+    let order: Vec<&str> = open.iter().map(|e| e.id.as_str()).collect();
+    out.sort_by_key(|e| order.iter().position(|id| *id == e.id));
+    Ok(out)
 }
 
 /// Records a drop: who, what kind and why, never the text; the owner gets a notice.
@@ -587,22 +628,30 @@ pub fn release(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Admitted> {
         "only the owner releases a held team message: `loom room team release` in a terminal, or the board",
     )?;
     let env = need_held(&*tx, &ctx, id)?;
-    emit(
-        tx,
-        &ctx,
-        ctx.event(RELEASED).subject(env.id.clone()).data(json!({"from": env.from.label(), "kind": env.kind})),
-    )?;
-    admit(tx, &ctx, &env)
+    // Quick review: its held follow-ups are released with it, in arrival order, each let in as delivery would.
+    let follow_ups = held_follow_ups(&*tx, &env)?;
+    let mut first = None;
+    for e in std::iter::once(&env).chain(&follow_ups) {
+        let ev = ctx.event(RELEASED).subject(e.id.clone()).data(json!({"from": e.from.label(), "kind": e.kind}));
+        emit(tx, &ctx, ev)?;
+        let admitted = admit(tx, &ctx, e)?;
+        first.get_or_insert(admitted);
+    }
+    Ok(first.expect("the released envelope"))
 }
 
 /// `loom team drop <id>`: the owner turns a held envelope away; its text is not kept in the record.
 pub fn drop_held(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: Option<&str>) -> Result<()> {
     let ctx = ctx.as_owner("only the owner drops a held team message")?;
     let env = need_held(&*tx, &ctx, id)?;
-    let ev = ctx.event(DROPPED).subject(env.id.clone()).data(json!({
-        "id": env.id, "from": env.from.label(), "kind": env.kind, "why": why.unwrap_or("the owner dropped it"),
-    }));
-    emit(tx, &ctx, ev)?;
+    // Quick review: its held follow-ups go with it.
+    let follow_ups = held_follow_ups(&*tx, &env)?;
+    for e in std::iter::once(&env).chain(&follow_ups) {
+        let ev = ctx.event(DROPPED).subject(e.id.clone()).data(json!({
+            "id": e.id, "from": e.from.label(), "kind": e.kind, "why": why.unwrap_or("the owner dropped it"),
+        }));
+        emit(tx, &ctx, ev)?;
+    }
     Ok(())
 }
 
