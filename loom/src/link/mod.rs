@@ -96,6 +96,7 @@ fn write_token(path: &std::path::Path, token: &str) -> Result<()> {
 }
 
 /// The hub's client for one laptop: its envelopes, facts and outcomes over HTTPS.
+#[derive(Clone)]
 pub struct HttpTransport {
     pub url: String,
     token: String,
@@ -169,6 +170,10 @@ impl HttpTransport {
 pub trait HubLink {
     fn outcomes(&self) -> Result<Vec<Outcome>>;
     fn push_facts(&self, facts: &[Fact]) -> Result<()>;
+    /// The team room's transport over the same hub, when there is one.
+    fn room(&self) -> Option<HttpTransport> {
+        None
+    }
 }
 
 impl HubLink for HttpTransport {
@@ -177,6 +182,9 @@ impl HubLink for HttpTransport {
     }
     fn push_facts(&self, facts: &[Fact]) -> Result<()> {
         HttpTransport::push_facts(self, facts)
+    }
+    fn room(&self) -> Option<HttpTransport> {
+        Some(self.clone())
     }
 }
 
@@ -212,6 +220,10 @@ pub struct Pass {
     /// Facts the hub refused, set aside (`link status` lists them) so the queue moves on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_aside: Vec<String>,
+    /// The team room's sync in the same pass: envelopes sent, pulled, delivered, held or dropped by this laptop's
+    /// inbound rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<ops::team::Synced>,
 }
 
 /// Meta `link.quarantine.<fact id>`: a fact the hub refused, with its reason, kept on this laptop only.
@@ -394,6 +406,15 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
         tx.delete_meta(OUTBOX)?;
         tx.delete_meta(RETRY_AT)
     })?;
+    // The team room rides the same pass, under the same lease: its outbox goes, what arrived is pulled and passed
+    // through this laptop's inbound rules (requests and hand-overs held for the owner by default).
+    if let Some(mut t) = hub.room() {
+        let room = app.write(Source::Sync, |tx, ctx| ops::team::sync(tx, ctx, &mut t))?;
+        if out.offline.is_none() {
+            out.offline = room.offline.clone();
+        }
+        out.room = Some(room);
+    }
     Ok(out)
 }
 
@@ -472,6 +493,12 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
                 Some(why) => format!("the hub is out of reach ({why}); facts stay queued"),
                 None => format!("{} outcomes ({} new here), {} facts sent", p.outcomes.len(), p.adopted.len(), p.facts),
             };
+            if let Some(r) = &p.room {
+                text.push_str(&format!(
+                    "; team room: {} sent, {} arrived ({} delivered, {} held for you, {} dropped)",
+                    r.pushed, r.pulled, r.delivered, r.held, r.dropped
+                ));
+            }
             if !p.set_aside.is_empty() {
                 text.push_str(&format!("; the hub refused {} (set aside: `loom link status`)", p.set_aside.len()));
             }

@@ -1166,3 +1166,92 @@ fn a_long_jira_sync_keeps_its_lease_and_stops_when_it_loses_it() {
     assert_eq!(lost.calls, 3, "no Jira call after the lease was lost");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Two laptops, a hub, real loopback HTTP: the team room rides the link pass. A message from ana's session to bo/Umi
+/// crosses the hub; an fyi arrives as data; a request waits for bo's owner by default; a laptop offline for a while
+/// catches up with no duplicates; and the hub refuses an envelope sent as someone else.
+#[test]
+fn the_team_room_crosses_the_hub_with_the_link() {
+    use loom::domain::ops::msg::{self, Kind, Post};
+    let h = start_hub("hub-room");
+    let ana_token = person(&h, "acme-ana");
+    let bo_token = person(&h, "acme-bo");
+    let team_laptop = |name: &str, me: &str, mate: &str, token: &str| {
+        let mut app = laptop(&h.dir, name);
+        app.cfg.me.id = me.into();
+        app.cfg.me.name = None;
+        app.cfg.me.gh_login = None;
+        app.cfg.me.aliases = vec![];
+        app.cfg.team.members =
+            vec![loom::config::SelfConfig { id: mate.into(), name: None, gh_login: None, aliases: vec![] }];
+        link_to(&mut app, &h, me);
+        (app, HttpTransport::new(&h.url, token))
+    };
+    let (mut a, to_a) = team_laptop("ana", "acme-ana", "acme-bo", &ana_token);
+    let (mut b, to_b) = team_laptop("bo", "acme-bo", "acme-ana", &bo_token);
+    let as_session = |app: &mut App, sid: &str, f: &dyn Fn(&mut dyn loom::store::Tx, &ops::Ctx) -> loom::error::Result<()>| {
+        let who = Caller { session_id: Some(sid.into()), ..Default::default() };
+        let (cfg, now) = (app.cfg.clone(), T0.parse::<Ts>().unwrap());
+        app.db
+            .write(|tx| {
+                let ctx = who.resolve(&*tx, &cfg, now, Source::Cli)?;
+                f(tx, &ctx)
+            })
+            .unwrap();
+    };
+    let name = |app: &mut App, sid: &str, n: &str| {
+        app.write(Source::Cli, |tx, ctx| ops::session::start(tx, ctx, sid, Some("/w"), "startup", None).map(|_| ()))
+            .unwrap();
+        as_session(app, sid, &|tx, ctx| ops::claim::name_session(tx, ctx, None, n).map(|_| ()));
+    };
+    name(&mut a, "a1", "Kaze");
+    name(&mut b, "b1", "Sora");
+    name(&mut b, "b2", "Umi");
+    as_session(&mut b, "b1", &|tx, ctx| ops::session::claim_orchestrator(tx, ctx, "b1").map(|_| ()));
+    let post = |kind: Kind, text: &'static str| {
+        move |tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx| {
+            let p = Post { kind, to: Some("acme-bo/Umi".into()), text: text.into(), ..Default::default() };
+            msg::post(tx, ctx, &p).map(|_| ())
+        }
+    };
+    as_session(&mut a, "a1", &post(Kind::Fyi, "heads-up: the qa lock is mine until noon"));
+    as_session(&mut a, "a1", &post(Kind::Request, "please rerun the e2e suite on main"));
+    let sent = link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    assert_eq!(sent.room.as_ref().map(|r| r.pushed), Some(2), "{sent:?}");
+
+    // Bo's laptop is offline for a while: nothing arrives, nothing is lost.
+    let dead = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
+    };
+    let off = link::pass(&mut b, &HttpTransport::new(&dead, &bo_token), &link::rules::AllowList).unwrap();
+    assert!(off.offline.is_some(), "{off:?}");
+    let got = link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let room = got.room.expect("the room synced");
+    assert_eq!((room.pulled, room.delivered, room.held), (2, 1, 1), "{room:?}");
+    let now: Ts = T0.parse().unwrap();
+    let umi = b.db.read(|r| msg::list(r, now, "b2", false)).unwrap();
+    assert!(umi.iter().any(|m| m.text.contains("qa lock")), "the fyi reached Umi: {umi:?}");
+    assert!(!umi.iter().any(|m| m.text.contains("e2e suite")), "the request waits for bo's owner");
+    let again = link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    assert_eq!(again.room.map(|r| (r.pulled, r.delivered)), Some((0, 0)), "no duplicates on catch-up");
+    let umi = b.db.read(|r| msg::list(r, now, "b2", false)).unwrap();
+    assert_eq!(umi.iter().filter(|m| m.text.contains("qa lock")).count(), 1);
+
+    // The hub signs the laptop in: ana's token can't send as bo.
+    let forged = Envelope {
+        id: "01JFORGED00000000000000001".into(),
+        from: Address::parse("acme-bo/Sora").unwrap(),
+        to: Address::parse("acme-ana").unwrap(),
+        kind: TeamKind::Fyi,
+        text: "from bo, honest".into(),
+        work: None,
+        covered_by: None,
+        reply_to: None,
+        detail: None,
+        sent_at: now,
+    };
+    let mut ta = to_a.clone();
+    let err = ta.send(&[forged]).unwrap_err();
+    assert!(err.message.contains("sends only as acme-ana"), "{}", err.message);
+}
