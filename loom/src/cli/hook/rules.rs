@@ -256,12 +256,79 @@ pub fn on_session_start(app: &mut App, input: &Input, how: &str) -> Result<Optio
     Ok(Some(text).filter(|t| !t.is_empty()))
 }
 
+/// The files the checkout at `root` changes against where it forked from the remote's main line, uncommitted edits
+/// included; None when git can't tell.
+fn diff_files(root: &Path) -> Option<Vec<String>> {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let base = ["origin/HEAD", "origin/release", "origin/main"]
+        .iter()
+        .find_map(|b| git(&["merge-base", "HEAD", b]).filter(|s| !s.is_empty()))?;
+    let files = git(&["diff", "--no-ext-diff", "--name-only", &base])?;
+    Some(files.lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
+}
+
+/// The rules files that apply to what a member's change holds now, per repo name: for each repo it edited in whose
+/// diff git can read, the files a packet for exactly the changed paths names (DESIGN.md only with a UI file in it).
+/// A repo git can't read is left out, and every rules file shown there still counts (26 Nov: the check named a
+/// file whose rules applied only to an edit the diff no longer had).
+pub fn diff_scope(app: &mut App, session: &str, agent: &str) -> Result<DiffScope> {
+    let st = app.read(|r, _| load(r, &key(session, Some(agent))))?;
+    let mut out = DiffScope::new();
+    for root in &st.edited {
+        let root = Path::new(root);
+        let Some(files) = diff_files(root) else { continue };
+        let tree = RepoTree::at(root);
+        let rules = repo_rules::load(&tree, &repo_name(app, root));
+        let ui = files.iter().any(|f| repo_rules::is_ui(f));
+        let applies: Vec<&'static str> = match files.is_empty() {
+            true => Vec::new(),
+            false => {
+                let text = repo_rules::packet(&rules, &repo_rules::path_lines(&tree, &files), usize::MAX);
+                repo_rules::named_files(&text).into_iter().filter(|f| ui || *f != repo_rules::DESIGN).collect()
+            }
+        };
+        out.insert(rules.name, applies);
+    }
+    Ok(out)
+}
+
+/// The rules files that apply to a member's diff, per repo name (`diff_scope`).
+pub type DiffScope = std::collections::BTreeMap<String, Vec<&'static str>>;
+
+/// Whether a subagent's last words are its final hand-back: a SubagentHandback call, or a report that ends with its
+/// "Owner needed" section. A progress note a builder ends a turn with is neither (26 Nov: the check fired on them).
+pub fn is_final_report(handback: bool, text: &str) -> bool {
+    handback || text.to_ascii_lowercase().contains("owner needed")
+}
+
 /// What a builder's final report misses: no "Rules followed" section, or one that leaves out rules files its
-/// edits were shown. None when it edited in no repo with rules, or its report names them all.
-pub fn report_gap(r: &dyn Reader, session: &str, agent: &str, report: &str) -> Result<Option<String>> {
+/// edits were shown and its diff still needs (`scope`). None when it edited in no repo with rules, or its report
+/// names them all.
+pub fn report_gap(
+    r: &dyn Reader,
+    session: &str,
+    agent: &str,
+    report: &str,
+    scope: &DiffScope,
+) -> Result<Option<String>> {
     let st = load(r, &key(session, Some(agent)))?;
-    let touched: Vec<(String, String)> =
-        st.named.iter().filter_map(|n| n.split_once('\t')).map(|(repo, f)| (repo.to_string(), f.to_string())).collect();
+    let touched: Vec<(String, String)> = st
+        .named
+        .iter()
+        .filter_map(|n| n.split_once('\t'))
+        .filter(|(repo, f)| scope.get(*repo).is_none_or(|applies| applies.contains(f)))
+        .map(|(repo, f)| (repo.to_string(), f.to_string()))
+        .collect();
     if touched.is_empty() {
         return Ok(None);
     }

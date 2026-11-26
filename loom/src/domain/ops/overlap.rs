@@ -4,8 +4,9 @@
 //! of one repo changing the same file (from the PR files sync stores, and from a worktree's own diff once the hooks
 //! see a commit or push there), unless one is stacked on the other, both are one person's or one session's own
 //! series, one already contains the other, or a PR has been idle past `[coord] overlap_idle`. A branch whose PR
-//! merged or closed takes no part. Both sessions hear it once per pair, in the room; the board shows every overlap
-//! that holds now.
+//! merged or closed takes no part. Both sessions hear it once per pair, in the room, only when it really conflicts:
+//! `git merge-tree` of the two heads stops, or both add one migration number (26 Nov); the board shows every overlap
+//! that holds now with what git says.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,12 +68,40 @@ impl Side {
     }
 }
 
+/// What landing both branches would do, as git tells it (26 Nov: notices on files that merged cleanly were noise;
+/// only a real conflict or a migration clash is worth a session's turn).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Conflict {
+    /// `git merge-tree` of the two heads stops on a conflict.
+    Merge,
+    /// Both add a migration with one number under different names.
+    Migration,
+    /// The heads merge cleanly.
+    Clean,
+    /// git can't tell (no clone, or a head it lacks): shown on the board, never a notice.
+    #[default]
+    Unchecked,
+}
+
+impl Conflict {
+    /// Whether the pair is worth a notice in the room.
+    pub fn real(self) -> bool {
+        matches!(self, Conflict::Merge | Conflict::Migration)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Overlap {
     pub repo: String,
     pub a: Side,
     pub b: Side,
     pub files: Vec<String>,
+    #[serde(default)]
+    pub conflict: Conflict,
+    /// The migration numbers both add under different names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migrations: Vec<u64>,
 }
 
 /// The files `session`'s worktrees change in `repo`, as the hooks last read them; empty when none were read.
@@ -266,7 +295,53 @@ fn contains(cfg: &crate::config::Config, repo: &str, a: &Side, b: &Side) -> bool
     ancestor(hb, ha) || ancestor(ha, hb)
 }
 
-/// Every pair of open branches of one repo that change a file in common, files sorted.
+/// Whether git merges the two heads cleanly: `merge-tree --write-tree` prints the merged tree and exits 0 on a clean
+/// merge, 1 on a conflict. It also exits 1 on a head it can't read, so both heads must be commits in the clone and a
+/// conflict must print its tree; anything else (no clone, a head the clone lacks) is unknown.
+fn merges(cfg: &crate::config::Config, repo: &str, a: &Side, b: &Side) -> Option<bool> {
+    let (ha, hb) = (a.head.as_deref()?, b.head.as_deref()?);
+    let dir = cfg.gh.clone_dir(repo).ok().filter(|d| d.join(".git").exists())?;
+    let git = |args: &[&str]| crate::gh::cmd::git(&dir, args, crate::gh::cmd::GIT_DEADLINE).ok();
+    for h in [ha, hb] {
+        git(&["cat-file", "-e", &format!("{h}^{{commit}}")]).filter(|o| o.status.success())?;
+    }
+    let out = git(&["merge-tree", "--write-tree", "--name-only", "--no-messages", ha, hb])?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let tree = stdout.lines().next().is_some_and(|l| l.len() >= 40 && l.chars().all(|c| c.is_ascii_hexdigit()));
+    match (out.status.code(), tree) {
+        (Some(0), true) => Some(true),
+        (Some(1), true) => Some(false),
+        _ => None,
+    }
+}
+
+/// The migration numbers both sides add under different file names (the `[domain.schema]` paths when set, else
+/// any numbered file under a folder named for migrations).
+fn migration_clash(cfg: &crate::config::Config, a: &Side, b: &Side) -> Vec<u64> {
+    let schema: Vec<&String> = cfg.domain.get("schema").map(|d| d.paths.iter().collect()).unwrap_or_default();
+    let numbered = |s: &Side| -> Vec<(u64, String)> {
+        s.files
+            .iter()
+            .filter(|f| match schema.is_empty() {
+                true => f.to_ascii_lowercase().contains("migration"),
+                false => schema.iter().any(|g| glob_match(g, f)),
+            })
+            .filter_map(|f| super::council::migration_number(f).map(|n| (n, f.clone())))
+            .collect()
+    };
+    let theirs = numbered(b);
+    let mut out: Vec<u64> = numbered(a)
+        .into_iter()
+        .filter(|(n, f)| theirs.iter().any(|(m, g)| m == n && g != f))
+        .map(|(n, _)| n)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Every pair of open branches of one repo that change a file in common or add one migration number, files
+/// sorted, each with what git says landing both would do.
 pub fn find(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Overlap>> {
     let mut out = Vec::new();
     for (repo, sides) in sides(r, ctx)? {
@@ -276,9 +351,17 @@ pub fn find(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Overlap>> {
                     continue;
                 }
                 let files: Vec<String> = a.files.intersection(&b.files).cloned().collect();
-                if !files.is_empty() && !contains(ctx.cfg, &repo, a, b) {
-                    out.push(Overlap { repo: repo.clone(), a: a.clone(), b: b.clone(), files });
+                let migrations = migration_clash(ctx.cfg, a, b);
+                if (files.is_empty() && migrations.is_empty()) || contains(ctx.cfg, &repo, a, b) {
+                    continue;
                 }
+                let conflict = match (migrations.is_empty(), merges(ctx.cfg, &repo, a, b)) {
+                    (false, _) => Conflict::Migration,
+                    (true, Some(false)) => Conflict::Merge,
+                    (true, Some(true)) => Conflict::Clean,
+                    (true, None) => Conflict::Unchecked,
+                };
+                out.push(Overlap { repo: repo.clone(), a: a.clone(), b: b.clone(), files, conflict, migrations });
             }
         }
     }
@@ -308,13 +391,18 @@ pub fn text(o: &Overlap, mine: &Side, other: &Side) -> String {
         (Some(_), Some(h)) => format!("`loom room say --to {h} \"...\"`"),
         _ => "the PR".to_string(),
     };
+    let what = match o.conflict {
+        Conflict::Migration => {
+            let n: Vec<String> = o.migrations.iter().map(u64::to_string).collect();
+            format!("both add migration {} under different names", n.join(", "))
+        }
+        _ => format!("conflict in {} (git can't merge them cleanly)", named(&o.files)),
+    };
     format!(
-        "loom: overlap in {}: your branch {} and {who}{} both change {}. Agree who lands first and rebase the other \
-         ({ask}).",
+        "loom: overlap in {}: your branch {} and {who}{} {what}. Agree who lands first and rebase the other ({ask}).",
         o.repo,
         mine.label(),
         other.label(),
-        named(&o.files)
     )
 }
 
@@ -335,12 +423,14 @@ fn service() -> Actor {
     }
 }
 
-/// Records each overlap not seen with these files before (`overlap.found`) and tells each session side in the room.
-/// Returns the new ones.
+/// Records each overlap that really conflicts (a merge git can't do cleanly, or a migration number taken twice) and
+/// wasn't told before (`overlap.found`), and tells each session side in the room. A clean or unchecked overlap is on
+/// the board only. Returns the new ones.
 pub fn warn(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Overlap>> {
     let found = find(&*tx, ctx)?;
     let mut fresh = Vec::new();
-    for o in found.into_iter().filter(|o| o.a.session_id.is_some() || o.b.session_id.is_some()) {
+    let worth = |o: &Overlap| o.conflict.real() && (o.a.session_id.is_some() || o.b.session_id.is_some());
+    for o in found.into_iter().filter(worth) {
         let k = key(&o);
         if tx.has_dedupe(&k)? {
             continue;
@@ -410,10 +500,17 @@ mod tests {
         );
         let files: Vec<String> = ["a.tsx", "b.ts", "c.ts", "d.ts"].iter().map(|s| s.to_string()).collect();
         let (a, b) = (side("cer-168-tabs", "release", "Kaze"), side("cer-159-tabs", "release", "Hikari"));
-        let o = Overlap { repo: "acme-app".into(), a: a.clone(), b: b.clone(), files };
+        let o = Overlap {
+            repo: "acme-app".into(),
+            a: a.clone(),
+            b: b.clone(),
+            files,
+            conflict: Conflict::Merge,
+            migrations: vec![],
+        };
         let t = text(&o, &a, &b);
         assert!(
-            t.contains("your branch cer-168-tabs and Hikari's cer-159-tabs both change a.tsx, b.ts, c.ts (+1 more)"),
+            t.contains("your branch cer-168-tabs and Hikari's cer-159-tabs conflict in a.tsx, b.ts, c.ts (+1 more)"),
             "{t}"
         );
         assert!(t.contains("loom room say --to Hikari"), "{t}");

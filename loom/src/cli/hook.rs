@@ -1200,20 +1200,27 @@ fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
 }
 
 /// CER-314: a builder's final report names the rules its change touched in a "Rules followed" section; when it
-/// doesn't, the parent hears it in the room. The member's rules window ends with it.
+/// doesn't, the parent hears it in the room. The member's rules window ends with it. Only the final hand-back is
+/// checked, and only against the rules files that apply to the files in its diff (26 Nov).
 fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str) {
     let transcript = input
         .agent_transcript_path
         .clone()
         .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
-    let report = transcript
-        .as_deref()
-        .and_then(system::last_handback)
-        .or_else(|| input.last_assistant_message.clone())
-        .unwrap_or_default();
+    let handback = transcript.as_deref().and_then(system::last_handback);
+    let final_report = rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
+    let report = handback.or_else(|| input.last_assistant_message.clone()).unwrap_or_default();
+    // A builder that ends a turn with a progress note isn't done: its window and its check wait for the hand-back.
+    if !final_report {
+        return;
+    }
+    let scope = match app.read(|r, _| Ok(r.run(run)?.is_some_and(|r| r.kind == RunKind::Builder))) {
+        Ok(true) => rules::diff_scope(app, sid, agent).unwrap_or_default(),
+        _ => rules::DiffScope::new(),
+    };
     let done = app.write(Source::Hook, |tx, ctx| {
         let builder = tx.run(run)?.is_some_and(|r| r.kind == RunKind::Builder);
-        let gap = if builder { rules::report_gap(&*tx, sid, agent, &report)? } else { None };
+        let gap = if builder { rules::report_gap(&*tx, sid, agent, &report, &scope)? } else { None };
         rules::forget(tx, sid, Some(agent))?;
         let Some(gap) = gap else { return Ok(()) };
         let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.into(), agent: Some(agent.into()) })?;

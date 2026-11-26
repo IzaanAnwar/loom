@@ -280,6 +280,53 @@ fn ports_are_reserved_once() {
     assert_eq!((a.value.as_str(), b.value.as_str()), ("7301", "7302"), "a listening port and a held one are skipped");
 }
 
+/// A clone of acme-app under the test's `[gh] clones`: commits on branches, for what `git merge-tree` says.
+struct GitClone {
+    dir: PathBuf,
+}
+
+impl GitClone {
+    fn new(env: &Env) -> GitClone {
+        let dir = env.dir.join("clones").join("acme-app");
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = GitClone { dir };
+        c.git(&["init", "-q", "-b", "release"]);
+        c.commit("web/src/lib/result-tabs.tsx", "one\ntwo\nthree\nfour\nfive\n", "base");
+        c
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&self.dir)
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(&self, file: &str, body: &str, msg: &str) -> String {
+        let path = self.dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        self.git(&["add", file]);
+        self.git(&["commit", "-q", "-m", msg]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// A branch off release with one commit writing `body` to `file`; its head.
+    fn branch(&self, name: &str, file: &str, body: &str) -> String {
+        self.git(&["checkout", "-q", "-b", name, "release"]);
+        let head = self.commit(file, body, name);
+        self.git(&["checkout", "-q", "release"]);
+        head
+    }
+}
+
+/// 26 Nov: overlap notices fired on files git merged cleanly. Sessions hear about a pair once, and only when
+/// `git merge-tree` of the two heads conflicts or both add one migration number; the board still shows the rest.
 #[test]
 fn overlapping_branches_warn_both_sessions_once() {
     let mut env = Env::new("coord-overlap");
@@ -287,12 +334,19 @@ fn overlapping_branches_warn_both_sessions_once() {
     env.start_session("s2");
     env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, Some("s1"), "Kaze"));
     env.as_(&session("s2"), |tx, ctx| ops::claim::name_session(tx, ctx, Some("s2"), "Hikari"));
+    let c = GitClone::new(&env);
     let tabs = "web/src/lib/result-tabs.tsx";
-    let a = pr(168, "cer-168-tabs", "release", &[tabs, "pnpm-lock.yaml", "web/a.ts"]);
-    let b = pr(159, "cer-159-tabs", "release", &[tabs, "pnpm-lock.yaml"]);
+    let mut a = pr(168, "cer-168-tabs", "release", &[tabs, "pnpm-lock.yaml", "web/a.ts"]);
+    a.head_sha = Some(c.branch("cer-168-tabs", tabs, "ONE\ntwo\nthree\nfour\nfive\n"));
+    let mut b = pr(159, "cer-159-tabs", "release", &[tabs, "pnpm-lock.yaml"]);
+    b.head_sha = Some(c.branch("cer-159-tabs", tabs, "uno\ntwo\nthree\nfour\nfive\n"));
     let stacked = pr(170, "cer-170-on-168", "cer-168-tabs", &[tabs]);
+    // Same file, other lines: git merges it cleanly.
+    let mut clean = pr(171, "cer-171-tabs-end", "release", &[tabs]);
+    clean.head_sha = Some(c.branch("cer-171-tabs-end", tabs, "one\ntwo\nthree\nfour\nFIVE\n"));
+    clean.author_id = Some("teammate".into());
     env.as_(&human(), |tx, _| {
-        for p in [&a, &b, &stacked] {
+        for p in [&a, &b, &stacked, &clean] {
             tx.upsert_pr(p)?;
         }
         Ok(())
@@ -301,25 +355,29 @@ fn overlapping_branches_warn_both_sessions_once() {
     env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &b.url, ClaimHow::Auto, None));
 
     let found = read(&mut env, ops::overlap::find);
-    let pairs: Vec<(String, String)> = found.iter().map(|o| (o.a.branch.clone(), o.b.branch.clone())).collect();
-    assert_eq!(found.len(), 2, "{pairs:?}");
+    let pairs: Vec<(String, String, ops::overlap::Conflict)> =
+        found.iter().map(|o| (o.a.branch.clone(), o.b.branch.clone(), o.conflict)).collect();
     assert!(
-        !pairs
-            .iter()
-            .any(|(x, y)| (x == "cer-168-tabs" && y == "cer-170-on-168")
-                || (y == "cer-168-tabs" && x == "cer-170-on-168")),
-        "a stack is no overlap"
+        !pairs.iter().any(|(x, y, _)| [x.as_str(), y.as_str()].contains(&"cer-170-on-168")
+            && [x.as_str(), y.as_str()].contains(&"cer-168-tabs")),
+        "a stack is no overlap: {pairs:?}"
     );
     assert!(found.iter().all(|o| o.files == vec![tabs.to_string()]), "the lockfile is ignored");
+    let between = |x: &str, y: &str| {
+        found.iter().find(|o| (o.a.branch == x && o.b.branch == y) || (o.a.branch == y && o.b.branch == x)).map(|o| o.conflict)
+    };
+    assert_eq!(between("cer-168-tabs", "cer-159-tabs"), Some(ops::overlap::Conflict::Merge), "{pairs:?}");
+    assert_eq!(between("cer-168-tabs", "cer-171-tabs-end"), Some(ops::overlap::Conflict::Clean), "{pairs:?}");
 
     let fresh = env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx));
-    assert_eq!(fresh.len(), 2, "both overlaps have a session on one side");
+    assert_eq!(fresh.len(), 1, "only the real conflict is told: {fresh:?}");
     for (sid, other) in [("s1", "Hikari's cer-159-tabs"), ("s2", "Kaze's cer-168-tabs")] {
         let inbox = env.as_(&session(sid), |tx, ctx| ops::inbox::list(tx, ctx, sid));
         let msg = inbox.iter().find(|i| i.text.contains(other)).unwrap_or_else(|| panic!("{sid}: {inbox:?}"));
         assert!(msg.text.contains("overlap in acme-app") && msg.text.contains(tabs), "{}", msg.text);
+        assert!(!inbox.iter().any(|i| i.text.contains("cer-171-tabs-end")), "a clean merge is no notice");
     }
-    assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per set of files");
+    assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per pair");
     // CER-308 (Raijin 9): a file more in common is no second notice for the same pair.
     let mut b2 = b.clone();
     b2.detail.files.push("web/a.ts".into());
@@ -328,24 +386,44 @@ fn overlapping_branches_warn_both_sessions_once() {
     assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per pair");
     env.as_(&human(), |tx, _| tx.upsert_pr(&b));
 
+    // A worktree's own diff counts before it has a PR; with no head git can read, it shows but is never told.
+    let local = |branch: &str, files: &[&str], head: Option<String>| ops::overlap::LocalBranch {
+        repo: "acme-app".into(),
+        branch: branch.into(),
+        base: Some("release".into()),
+        files: files.iter().map(|f| f.to_string()).collect(),
+        session_id: Some("s2".into()),
+        head,
+        at: T0.parse().unwrap(),
+    };
+    // The branch is in the clone (a branch the clone lacks is gone), but its record names no head.
+    c.branch("cer-172-local", "web/a.ts", "local\n");
+    c.branch("cer-173-mig", "db/migrations/000042_add_tabs.up.sql", "select 1;\n");
+    env.as_(&human(), |tx, _| ops::overlap::record_local(tx, &local("cer-172-local", &["web/a.ts"], None)));
+    let found = read(&mut env, ops::overlap::find);
+    let o = found.iter().find(|o| o.b.branch == "cer-172-local" || o.a.branch == "cer-172-local").expect("shown");
+    assert_eq!(o.conflict, ops::overlap::Conflict::Unchecked);
+    assert_eq!(o.b.work_id.as_deref().or(o.a.work_id.as_deref()), Some("CER-172"));
+    assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "unchecked is the board's only");
+
+    // Two branches adding migration 42 under different names clash, whatever git says about the files.
+    let mig = |n: &str| format!("db/migrations/000042_{n}.up.sql");
     env.as_(&human(), |tx, _| {
-        ops::overlap::record_local(
-            tx,
-            &ops::overlap::LocalBranch {
-                repo: "acme-app".into(),
-                branch: "cer-171-local".into(),
-                base: Some("release".into()),
-                files: vec!["web/a.ts".into()],
-                session_id: Some("s2".into()),
-                head: None,
-                at: T0.parse().unwrap(),
-            },
-        )
+        ops::overlap::record_local(tx, &local("cer-173-mig", &[mig("add_tabs").as_str()], None))?;
+        tx.upsert_pr(&pr(174, "cer-174-mig", "release", &[mig("add_cols").as_str()]))
+    });
+    env.as_(&session("s1"), |tx, ctx| {
+        ops::claim::claim(tx, ctx, ClaimKind::Pr, &url_of(174), ClaimHow::Auto, None)
     });
     let fresh = env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx));
-    assert_eq!(fresh.len(), 1, "a worktree's own diff counts before it has a PR");
-    assert_eq!(fresh[0].files, vec!["web/a.ts".to_string()]);
-    assert_eq!(fresh[0].b.work_id.as_deref(), Some("CER-171"));
+    assert_eq!(fresh.len(), 1, "{fresh:?}");
+    assert_eq!((fresh[0].conflict, fresh[0].migrations.clone()), (ops::overlap::Conflict::Migration, vec![42]));
+    let inbox = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
+    assert!(inbox.iter().any(|i| i.text.contains("both add migration 42")), "{inbox:?}");
+}
+
+fn url_of(n: i64) -> String {
+    format!("https://github.com/acme/acme-app/pull/{n}")
 }
 
 #[test]

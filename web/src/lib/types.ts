@@ -440,11 +440,16 @@ export interface OverlapSide {
   holder: string | null;
 }
 
+/** What landing both branches would do, as git tells it: only `merge` and `migration` reach the sessions. */
+export type OverlapConflict = 'merge' | 'migration' | 'clean' | 'unchecked';
+
 export interface Overlap {
   repo: string;
   a: OverlapSide;
   b: OverlapSide;
   files: string[];
+  conflict?: OverlapConflict;
+  migrations?: number[];
 }
 
 export interface ProcessView {

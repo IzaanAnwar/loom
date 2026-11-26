@@ -98,14 +98,14 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         }
         // Only a commit SHA names a revision (CER-503 review: "abc123→v0.3.40" was stored as one); else the
         // template's own Revision line, which the template check already holds to a SHA.
-        revision = revision.filter(|r| is_sha(r)).or_else(|| field(&input.body_md, "Revision"));
+        revision = revision.filter(|r| is_sha(&r.trim().to_ascii_lowercase())).or_else(|| revision_of(&input.body_md));
     }
     if input.kind == EvidenceKind::PreMergeE2e {
         let problems = e2e_problems(&input.body_md);
         if !problems.is_empty() {
             return Err(template_refusal("Pre-merge E2E", "templates/pre-merge-e2e.md", E2E_TEMPLATE, problems));
         }
-        revision = revision.or_else(|| field(&input.body_md, "Revision"));
+        revision = revision.or_else(|| revision_of(&input.body_md));
     }
     if input.kind == EvidenceKind::Review && revision.is_none() {
         let annotated = annotated_heads(input.reference.as_deref());
@@ -124,7 +124,9 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         if !problems.is_empty() {
             return Err(template_refusal("qa_verified", "templates/verification.md", VERIFICATION_TEMPLATE, problems));
         }
-        revision = revision.or_else(|| field(&input.body_md, "Revision"));
+        // The same commit ids `--revision` takes: any case, 7 to 40 characters, a short one widened to the full
+        // commit loom knows on the item (26 Nov: a short id was refused here and accepted everywhere else).
+        revision = revision.or_else(|| revision_of(&input.body_md)).map(|r| widen(&*tx, &input.work_id, &r)).transpose()?;
         if input.ok {
             let undeployed = undeployed_merges(tx, ctx, &input.work_id)?;
             if !undeployed.is_empty() {
@@ -236,12 +238,30 @@ pub fn e2e_problems(body_md: &str) -> Vec<String> {
     problems
 }
 
+/// The SHA-looking words of a Revision value, lowercased: `abc1234`, `ABC1234`, `` `abc1234` (merge of #12) ``.
+fn sha_words(v: &str) -> Vec<String> {
+    v.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '=' | '(' | ')' | '`' | '"' | '\''))
+        .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase())
+        .filter(|w| is_sha(w))
+        .collect()
+}
+
+/// The commit a templated body's one Revision line names, as `--revision` takes it (7 to 40 hex characters, any
+/// case): None unless the line holds exactly one.
+pub fn revision_of(body_md: &str) -> Option<String> {
+    let v = field(body_md, "Revision")?;
+    match sha_words(&v).as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
 fn sha_problem(body_md: &str, what: &str) -> Option<String> {
     let v = field(body_md, "Revision").filter(|v| !v.is_empty() && !is_placeholder(v))?;
-    if is_sha(&v) {
+    let shas = sha_words(&v).len();
+    if shas == 1 {
         return None;
     }
-    let shas = v.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '=').filter(|w| is_sha(w)).count();
     Some(match shas {
         0 | 1 => format!("'Revision:' must be {what}"),
         _ => format!(
@@ -275,6 +295,10 @@ fn field(body: &str, name: &str) -> Option<String> {
     let key = format!("{name}:");
     let mut lines = body.lines();
     let first = lines.by_ref().find_map(|l| l.strip_prefix(key.as_str()))?.trim();
+    // A revision is one line: a "Revision note:" or any line under it is never a second commit (26 Nov).
+    if name == "Revision" {
+        return Some(first.to_string());
+    }
     let mut value: Vec<&str> = if first.is_empty() { vec![] } else { vec![first] };
     let mut rest = lines.peekable();
     while first.is_empty() && value.is_empty() && rest.next_if(|l| l.trim().is_empty()).is_some() {}
@@ -369,6 +393,17 @@ fn same_commit(a: &str, b: &str) -> bool {
 pub fn revision_known(r: &dyn Reader, work_id: &str, rev: &str) -> Result<bool> {
     let known = known_commits(r, work_id)?;
     Ok(known.is_empty() || known.iter().any(|k| same_commit(k, rev.trim())))
+}
+
+/// A deployed revision as `--revision` writes it: lowercased, and a short id that names one commit loom knows on the
+/// item comes back as the full one. A commit loom doesn't know stays as given (QA may run a commit no PR names).
+fn widen(r: &dyn Reader, work_id: &str, rev: &str) -> Result<String> {
+    let rev = rev.trim().to_ascii_lowercase();
+    if !is_sha(&rev) {
+        return Err(Error::usage(format!("--revision takes a commit SHA (7 to 40 hex characters), not {rev:?}")));
+    }
+    let known = known_commits(r, work_id)?;
+    Ok(known.iter().filter(|k| same_commit(k, &rev)).max_by_key(|k| k.len()).map(|k| k.to_lowercase()).unwrap_or(rev))
 }
 
 /// A revision must be a commit SHA and, when loom knows any, a commit of the item's PR or branch; refused with the
@@ -487,6 +522,20 @@ mod tests {
         let wrapped = GOOD.replace("one email arrived", "(https://example.test/x)");
         assert_eq!(verification_problems(&wrapped).len(), 1);
         let upper = GOOD.replace("3f9a2c1", "3F9A2C1");
-        assert_eq!(verification_problems(&upper).len(), 1);
+        assert!(verification_problems(&upper).is_empty(), "any case, as --revision takes it");
+    }
+
+    /// 26 Nov: qa_verified refused a short id the other commands take, and read a "Revision note:" line under the
+    /// Revision as a second commit. The Revision is its one line, and one commit id on it in any case.
+    #[test]
+    fn the_revision_is_one_line_with_one_commit_id() {
+        let noted = GOOD.replace("Revision: 3f9a2c1\n", "Revision: 3f9a2c1\nRevision note: was 9e8d7c6 before the fix\n");
+        assert!(verification_problems(&noted).is_empty(), "{:?}", verification_problems(&noted));
+        assert_eq!(super::revision_of(&noted).as_deref(), Some("3f9a2c1"));
+        let ticked = GOOD.replace("Revision: 3f9a2c1", "Revision: `3F9A2C1` (the merge of #12)");
+        assert!(verification_problems(&ticked).is_empty(), "{:?}", verification_problems(&ticked));
+        assert_eq!(super::revision_of(&ticked).as_deref(), Some("3f9a2c1"));
+        let two = GOOD.replace("Revision: 3f9a2c1", "Revision: 3f9a2c1 9e8d7c6");
+        assert_eq!(super::revision_of(&two), None);
     }
 }
