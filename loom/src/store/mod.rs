@@ -2,6 +2,8 @@
 //! The traits hold no domain rules: projections and derivations live in `domain`, so a second backend
 //! (libSQL) implements rows and queries only.
 
+#[doc(hidden)]
+pub mod fault;
 pub mod hub;
 pub mod readonly;
 pub mod search;
@@ -295,6 +297,11 @@ pub trait Tx: Reader {
     /// Whether reads in this write leave out what the process's `Viewer` may not read; returns what it was. A write
     /// that derives state (a projection, a rebuild) turns it off, so derived state never depends on who wrote.
     fn set_filtered(&mut self, on: bool) -> bool;
+    /// A savepoint inside this write (CER-561): `rollback_to` undoes what was written since, keeping the savepoint
+    /// open; `release_savepoint` ends it, keeping what was written.
+    fn savepoint(&mut self, name: &str) -> Result<()>;
+    fn rollback_to(&mut self, name: &str) -> Result<()>;
+    fn release_savepoint(&mut self, name: &str) -> Result<()>;
     fn set_meta(&mut self, key: &str, value: &str) -> Result<()>;
     fn delete_meta(&mut self, key: &str) -> Result<()>;
 

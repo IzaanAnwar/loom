@@ -21,10 +21,35 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
             stale.push(e.seq);
             continue;
         }
+        let mut e = e;
+        if matches!(e.kind.as_str(), ty::MSG_RECEIVED | ty::MSG_CHASED) {
+            // CER-561: the session's own words never wake it: its reply to its finished subagent stays the
+            // subagent's, to read once resumed, with no "resume it" prompt.
+            if own_words(&e, session_id) {
+                continue;
+            }
+            // Mail for a subagent that finished before reading it is the session's own mail now: it wakes the
+            // session as a message (the prompt hook shows it), never as a resume prompt.
+            if let Some(agent) = e.data.get("to_agent").and_then(Value::as_str).map(str::to_string)
+                && !tx.run_by_agent(&agent)?.is_some_and(|run| run.exec_state.is_live())
+                && let Some(data) = e.data.as_object_mut()
+            {
+                data.remove("to_agent");
+                data.insert("for_agent".into(), agent.into());
+            }
+        }
         let decision = match &e.decision_id {
             Some(d) => tx.decision(d)?,
             None => None,
         };
+        // CER-561: news about a decision this session has closed since is stale: no "owner acted" turn for it.
+        if let Some(d) = &decision
+            && e.kind.starts_with("decision.")
+            && closed_by(&*tx, d, session_id, e.seq)?
+        {
+            stale.push(e.seq);
+            continue;
+        }
         let what = decision.as_ref().map(|d| d.what.clone()).unwrap_or_default();
         let stopped_agent = stopped_agent(&*tx, &e, decision.as_ref())?;
         out.push(InboxItem {
@@ -45,7 +70,30 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
     Ok(out)
 }
 
-/// The subagent an item is for (a message or chase to it, or the answer to its question), when it isn't running.
+/// Whether `session` closed (done or dropped) decision `d` after inbox item `seq`.
+fn closed_by(r: &dyn crate::store::Reader, d: &Decision, session: &str, seq: i64) -> Result<bool> {
+    if !matches!(d.state, DecisionState::Done | DecisionState::Dropped) {
+        return Ok(false);
+    }
+    let closes = r.events(&EventQuery {
+        kinds: vec![ty::DECISION_DONE.to_string(), ty::DECISION_DROPPED.to_string()],
+        decision_id: Some(d.id.clone()),
+        session_id: Some(session.to_string()),
+        after_seq: Some(seq),
+        limit: Some(1),
+        ..Default::default()
+    })?;
+    Ok(!closes.is_empty())
+}
+
+/// A room item the session's main agent sent itself: never a reason to wake it.
+fn own_words(e: &Event, session: &str) -> bool {
+    e.data.get("from_session").and_then(Value::as_str) == Some(session)
+        && e.data.get("from_agent").is_none_or(Value::is_null)
+}
+
+/// The subagent an item is for (the answer to its question), when it isn't running. Room mail for a stopped
+/// subagent is the session's own by now (`list`), so only a decision's answer names one.
 fn stopped_agent(r: &dyn crate::store::Reader, e: &Event, decision: Option<&Decision>) -> Result<Option<String>> {
     let agent = match e.data.get("to_agent").and_then(Value::as_str) {
         Some(a) => Some(a.to_string()),

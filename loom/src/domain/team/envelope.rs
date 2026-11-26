@@ -70,7 +70,10 @@ impl Address {
         let ok = |s: &str| {
             !s.is_empty() && s.chars().count() <= 64 && s.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
         };
-        if !ok(person) || session.is_some_and(|s| !ok(s)) {
+        // A session is any name a session can take (`claim::check_session_name`, one source of truth); whether one
+        // here has it is decided on delivery, which falls back to the orchestrator.
+        let session_ok = |s: &str| crate::domain::ops::claim::check_session_name(s).is_ok();
+        if !ok(person) || session.is_some_and(|s| !session_ok(s)) {
             return None;
         }
         Some(Address { person: person.to_string(), session: session.map(str::to_string) })
@@ -116,7 +119,19 @@ impl Envelope {
         }
         for a in [&self.from, &self.to] {
             if Address::parse(&a.label()).as_ref() != Some(a) {
-                return Err(Error::usage(format!("{:?} is not a person or person/session", a.label())));
+                return Err(Error::usage("a team envelope's sender or recipient is not a person or person/session"));
+            }
+        }
+        // Review r2 (F-51): every header is checked like the text; errors never repeat what was refused.
+        let headers = [Some(&self.id), Some(&self.from.person), self.from.session.as_ref(), Some(&self.to.person)]
+            .into_iter()
+            .chain([self.to.session.as_ref(), self.work.as_ref(), self.covered_by.as_ref(), self.reply_to.as_ref()])
+            .flatten();
+        for h in headers {
+            if let Some(what) = crate::domain::mask::credential_in(h) {
+                return Err(Error::refused(format!(
+                    "a team envelope's header looks like it carries a credential ({what}); loom never moves secrets"
+                )));
             }
         }
         if self.text.trim().is_empty() && self.kind != TeamKind::Status {
@@ -147,7 +162,80 @@ impl Envelope {
         if self.reply_to.as_deref().is_some_and(|r| r.trim().is_empty() || r.len() > 64) {
             return Err(Error::usage("an envelope's reply_to is another envelope's id"));
         }
+        self.check_detail()
+    }
+
+    /// Review r1 (F-51): each kind's detail has one fixed shape, and every string in it is checked like the text: a
+    /// hand-over's branches and PRs, an ack's acceptance, a reply's request status, a status answer's fields. Nothing
+    /// else rides along.
+    fn check_detail(&self) -> Result<()> {
+        let Some(d) = &self.detail else { return Ok(()) };
+        let shaped = match self.kind {
+            TeamKind::Handoff => serde_json::from_value::<HandoffShape>(d.clone()).is_ok(),
+            TeamKind::Ack => serde_json::from_value::<AckShape>(d.clone()).is_ok(),
+            TeamKind::Reply => serde_json::from_value::<ReplyShape>(d.clone())
+                .is_ok_and(|r| crate::domain::ops::request::Status::parse(&r.status).is_some()),
+            TeamKind::Status => {
+                self.reply_to.is_some() && serde_json::from_value::<super::rules::StatusAnswer>(d.clone()).is_ok()
+            }
+            TeamKind::Fyi | TeamKind::Request => false,
+        };
+        if !shaped {
+            // Review r2: the shape is named, never the refused content (it would land in agent-readable events).
+            return Err(Error::usage(format!(
+                "a team {}'s detail is not the shape that kind carries",
+                self.kind.as_str()
+            )));
+        }
+        let mut strings = Vec::new();
+        collect_strings(d, &mut strings);
+        for s in strings {
+            if s.chars().count() > MAX_TEXT {
+                return Err(Error::usage("a team envelope's detail holds a string over the size of a message"));
+            }
+            if let Some(what) = crate::domain::mask::credential_in(s) {
+                return Err(Error::refused(format!(
+                    "this team message's detail looks like it carries a credential ({what}); loom never moves secrets"
+                )));
+            }
+        }
         Ok(())
+    }
+}
+
+/// A hand-over's detail: the branches and PRs whose claims move on accept.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffShape {
+    #[serde(default)]
+    pub branches: Vec<String>,
+    #[serde(default)]
+    pub prs: Vec<String>,
+}
+
+/// An ack's detail: whether it accepts the hand-over it answers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AckShape {
+    pub accepted: bool,
+}
+
+/// A reply's detail: the status it gives the request it answers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyShape {
+    pub status: String,
+}
+
+fn collect_strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        Value::String(s) => out.push(s),
+        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out)),
+        Value::Object(o) => o.iter().for_each(|(k, x)| {
+            out.push(k);
+            collect_strings(x, out)
+        }),
+        _ => {}
     }
 }
 

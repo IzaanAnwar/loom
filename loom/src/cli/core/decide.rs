@@ -7,7 +7,7 @@ use crate::cli::app::{App, Out};
 use crate::clock::parse_duration;
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
-use crate::domain::ops::{artefact, decide, question, run};
+use crate::domain::ops::{artefact, cockpit, decide, question, run};
 use crate::error::{Error, ErrorCode, Result};
 use crate::store::DecisionQuery;
 
@@ -87,6 +87,11 @@ pub enum DecideCmd {
         fail: bool,
         /// What the check saw ("dig returns the new TXT value").
         note: String,
+    },
+    /// Show another session's open question to the owner in this session instead of asking a copy (CER-561): you
+    /// join it, and the owner's answer here (AskUserQuestion with its words and options, printed here) answers it.
+    Present {
+        id: String,
     },
     /// Improve an open question in place instead of asking a copy: its what, its question, the situation, why it
     /// matters, or what each option does (one --does per option, in order). The options and any answer stay; the
@@ -293,6 +298,20 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                     Out::new(&d, text)
                 }
             }
+        }
+        DecideCmd::Present { id } => {
+            let d = app.write(Source::Cli, |tx, ctx| cockpit::present(tx, ctx, &id))?;
+            let mut text = format!(
+                "{}\nYou present {} now: put it to the owner with AskUserQuestion in these words, and their answer \
+                 there answers it.\nQuestion: {}",
+                text::decision_line(&d),
+                d.id,
+                d.ask
+            );
+            for o in &d.options {
+                text.push_str(&format!("\nOption: {o}"));
+            }
+            Out::new(&d, text)
         }
         DecideCmd::Reword { id, what, ask, situation, why, does } => {
             let w = question::Reword { what, ask, why, situation, does };

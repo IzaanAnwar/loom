@@ -93,15 +93,13 @@ fn a_subagent_is_addressable_and_its_mail_falls_back_to_its_session() {
     let main = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
     assert!(main.iter().any(|m| m.id == late), "{main:?}");
 
-    // A finished subagent is still addressable: it reads the message when resumed, and the sender is told so.
+    // CER-561: a finished subagent is still addressable, but another member's message reaches its session, which
+    // decides whether to resume it; the sender is told so.
     let sent = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, "acme-a0/builder", "hello?"));
-    assert_eq!(sent.recipients, vec!["s2/ag-77aa88bb".to_string()]);
+    assert_eq!(sent.recipients, vec!["s2".to_string()]);
     let note = sent.note.unwrap();
-    assert!(note.contains("isn't running") && note.contains("ag-77aa88bb"), "{note}");
-    assert_eq!(
-        read(&mut env, |r, ctx| msg::list_for(r, ctx.now, &sub, false)).iter().filter(|m| m.id == sent.id).count(),
-        1
-    );
+    assert!(note.contains("isn't running") && note.contains("acme-a0"), "{note}");
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false)).iter().any(|m| m.id == sent.id));
 }
 
 #[test]
@@ -288,7 +286,8 @@ fn a_supervisor_takes_the_owners_questions_while_the_owner_is_away() {
     let away = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge?"));
     assert!(away.for_owner && away.recipients.is_empty(), "no supervisor: only the owner's inbox: {away:?}");
     env.as_(&session("s1"), |tx, ctx| room::set_supervisor(tx, ctx, "acme-12", None, Some("owner asked")));
-    let to_owner = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge?"));
+    // Other words: the same words within the hour are the first message (CER-561).
+    let to_owner = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge now?"));
     // CER-316 r4 S12: a session's words to the owner are the owner's desk; the supervisor hears only that they came.
     assert_eq!((to_owner.recipients.len(), to_owner.for_owner), (0, true));
     let told = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false));
@@ -993,4 +992,276 @@ fn review_reply_to_an_ended_named_session_reaches_its_successor() {
     env.as_(&session("s4"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
     let got = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s4", false));
     assert!(got.iter().any(|m| m.id == sent.id), "the restarted Umi gets the answer: {got:?} note {:?}", sent.note);
+}
+
+/// The inbox the hooks module polls, as it would see it: what wakes the session and what asks it to resume a subagent.
+fn inbox(env: &mut Env, sid: &str) -> Vec<loom::domain::model::InboxItem> {
+    env.as_(&session(sid), |tx, ctx| ops::inbox::list(tx, ctx, sid))
+}
+
+#[test]
+fn cer_561_a_reply_to_a_finished_subagents_question_reaches_its_session_with_no_resume_prompt() {
+    let mut env = two_sessions("room-561-reply");
+    let w = env.work("room");
+    let run = env.subagent("s1", "ag-aa11cc22", &w);
+    let q = ask(&mut env, &agent("s1", "ag-aa11cc22"), "acme-a0", "is the qa lock free?");
+    env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+
+    let reply = Post { kind: Kind::Reply, reply_to: Some(q.clone()), text: "free now".into(), ..Default::default() };
+    let back = env.as_(&session("s2"), |tx, ctx| msg::post(tx, ctx, &reply));
+    assert_eq!(back.recipients, vec!["s1".to_string()], "the session that asked, not a finished mailbox");
+    assert!(back.note.as_deref().is_some_and(|n| n.contains("reached its session")), "{:?}", back.note);
+    let main = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false));
+    assert!(main.iter().any(|m| m.id == back.id), "{main:?}");
+    let items = inbox(&mut env, "s1");
+    let it = items.iter().find(|i| i.data.get("msg").and_then(|v| v.as_str()) == Some(back.id.as_str())).unwrap();
+    assert!(it.stopped_agent.is_none() && it.data.get("to_agent").is_none(), "no resume prompt: {it:?}");
+
+    // The session's own reply to its finished subagent stays the subagent's and never wakes the session.
+    let q2 = ask(&mut env, &agent("s1", "ag-aa11cc22"), "parent", "which branch?");
+    let own = Post { kind: Kind::Reply, reply_to: Some(q2), text: "cer-1-x".into(), ..Default::default() };
+    let own = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &own));
+    assert_eq!(own.recipients, vec!["s1/ag-aa11cc22".to_string()]);
+    let items = inbox(&mut env, "s1");
+    assert!(
+        items.iter().all(|i| i.data.get("msg").and_then(|v| v.as_str()) != Some(own.id.as_str())),
+        "its own reply is no mail for it: {items:?}"
+    );
+}
+
+#[test]
+fn cer_561_mail_that_reached_a_subagent_before_it_finished_wakes_its_session_as_mail() {
+    let mut env = two_sessions("room-561-late");
+    let w = env.work("room");
+    let run = env.subagent("s2", "ag-77aa88bb", &w);
+    let id = ask(&mut env, &session("s1"), "acme-a0/builder-1", "which fixture?");
+    env.as_(&session("s2"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    let items = inbox(&mut env, "s2");
+    let it = items.iter().find(|i| i.data.get("msg").and_then(|v| v.as_str()) == Some(id.as_str())).unwrap();
+    assert!(it.stopped_agent.is_none(), "no resume prompt");
+    assert!(it.data.get("to_agent").is_none(), "it wakes the session as its own mail");
+    assert_eq!(it.data.get("for_agent").and_then(|v| v.as_str()), Some("ag-77aa88bb"));
+}
+
+#[test]
+fn cer_561_nobody_is_reminded_of_their_own_request() {
+    let mut env = two_sessions("room-561-own");
+    let w = env.work("room");
+    let run = env.subagent("s1", "ag-11bb22cc", &w);
+    // The main agent asks its own subagent, which finishes without answering.
+    ask(&mut env, &session("s1"), "acme-12/builder-1", "push when green");
+    env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    // A live subagent asks everyone: its own session is no one to chase.
+    let run2 = env.subagent("s1", "ag-33dd44ee", &w);
+    ask(&mut env, &agent("s1", "ag-33dd44ee"), "all", "anyone on the qa lock?");
+    env.advance(24 * 60);
+    let chased = env.as_(&human(), |tx, ctx| room::chase(tx, ctx));
+    assert_eq!(chased.resent, 1, "only the other session is reminded: {chased:?}");
+    let chases = |env: &mut Env, sid: &str| inbox(env, sid).into_iter().filter(|i| i.kind == ty::MSG_CHASED).count();
+    assert_eq!(chases(&mut env, "s1"), 0, "no 'still waiting for your reply' about its own questions");
+    assert_eq!(chases(&mut env, "s2"), 1);
+    let _ = run2;
+}
+
+#[test]
+fn cer_561_a_mid_turn_parent_gets_its_builders_message() {
+    let mut env = two_sessions("room-561-midturn");
+    let w = env.work("room");
+    env.subagent("s2", "ag-55dd66ee", &w);
+    // A process check on another session's start took the parent for gone while it ran a long turn.
+    env.as_(&human(), |tx, ctx| ops::session::end(tx, ctx, "s2", "process gone", None));
+    let up = env.as_(&agent("s2", "ag-55dd66ee"), |tx, ctx| msg::send(tx, ctx, "parent", "round 2 pushed"));
+    assert_eq!(up.recipients, vec!["s2".to_string()], "delivered, not put in a mailbox");
+    assert!(up.note.is_none(), "{:?}", up.note);
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false)).iter().any(|m| m.id == up.id));
+}
+
+#[test]
+fn cer_561_the_same_hand_back_is_delivered_once() {
+    let mut env = two_sessions("room-561-once");
+    let w = env.work("room");
+    env.subagent("s2", "ag-55dd66ee", &w);
+    let me = agent("s2", "ag-55dd66ee");
+    let report = "done: PR open, 4 commits, tests pass";
+    let first = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "parent", report));
+    env.advance(5);
+    let again = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "parent", report));
+    assert_eq!(again.id, first.id, "the second post is the first message");
+    assert!(again.note.as_deref().is_some_and(|n| n.contains("not sent again")), "{:?}", again.note);
+    let got = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
+    assert_eq!(got.iter().filter(|m| m.text == report).count(), 1, "{got:?}");
+    // Other words, or the same words an hour later, are new messages.
+    let other = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "parent", "round 2 pushed"));
+    assert_ne!(other.id, first.id);
+    env.advance(61);
+    let later = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "parent", report));
+    assert_ne!(later.id, first.id);
+}
+
+fn status_of(env: &mut Env, id: &str) -> Option<loom::domain::ops::request::Status> {
+    read(env, |r, ctx| room::show(r, ctx, id)).status
+}
+
+#[test]
+fn cer_561_a_request_moves_open_accepted_running_done_and_reminders_stop_once_accepted() {
+    use loom::domain::ops::request::{self, Status};
+    let mut env = two_sessions("room-561-status");
+    let id = ask(&mut env, &session("s1"), "acme-a0", "run the qa check on the new head");
+    assert_eq!(status_of(&mut env, &id), Some(Status::Open));
+    let acc = env.as_(&session("s2"), |tx, ctx| request::advance(tx, ctx, &id, Status::Accepted, None));
+    assert_eq!(acc.recipients, vec!["s1".to_string()], "the asker hears it");
+    assert_eq!(status_of(&mut env, &id), Some(Status::Accepted));
+    // Accepted: nobody is reminded any more, though the asker still waits on the result.
+    env.advance(30);
+    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).resent, 0);
+    let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
+    let s2 = who.members.iter().find(|m| m.handle == "acme-a0").unwrap();
+    assert!(s2.owes.iter().any(|o| o.contains("(accepted)")), "{:?}", s2.owes);
+    // A progress note is no answer for `ask --wait`.
+    assert!(env.as_(&session("s1"), |tx, ctx| room::take_reply(tx, ctx, &id)).is_none());
+    env.as_(&session("s2"), |tx, ctx| request::advance(tx, ctx, &id, Status::Running, Some("on it")));
+    assert_eq!(status_of(&mut env, &id), Some(Status::Running));
+    env.as_(&session("s2"), |tx, ctx| request::advance(tx, ctx, &id, Status::Done, Some("qa passed on 3f2a1c")));
+    assert_eq!(status_of(&mut env, &id), Some(Status::Done));
+    let got = env.as_(&session("s1"), |tx, ctx| room::take_reply(tx, ctx, &id)).expect("the result");
+    assert_eq!(got.text, "qa passed on 3f2a1c");
+    let err = env.try_as(&session("s2"), Source::Cli, |tx, ctx| request::advance(tx, ctx, &id, Status::Running, None));
+    assert!(err.unwrap_err().message.contains("already done"));
+    // Only a member it reached moves it on.
+    let other = ask(&mut env, &session("s1"), "acme-a0", "and the prod check?");
+    let err =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| request::advance(tx, ctx, &other, Status::Accepted, None));
+    assert!(err.unwrap_err().message.contains("wasn't addressed to you"));
+}
+
+#[test]
+fn cer_561_cancel_and_reroute_tell_the_receiver() {
+    use loom::domain::ops::request::{self, Status};
+    let mut env = two_sessions("room-561-cancel");
+    env.start_session("s3");
+    env.as_(&session("s3"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-b7"));
+    let id = ask(&mut env, &session("s1"), "acme-a0", "deploy cm to qa");
+    let err = env.try_as(&session("s2"), Source::Cli, |tx, ctx| request::cancel(tx, ctx, &id, None));
+    assert!(err.unwrap_err().message.contains("asker"), "only the asker cancels");
+    let moved = env.as_(&session("s1"), |tx, ctx| request::reroute(tx, ctx, &id, "acme-b7", Some("acme-a0 is busy")));
+    assert_eq!(moved.cancelled.recipients, vec!["s2".to_string()], "the old receiver is told");
+    assert_eq!(moved.asked.recipients, vec!["s3".to_string()]);
+    assert_eq!(status_of(&mut env, &id), Some(Status::Cancelled));
+    assert_eq!(status_of(&mut env, &moved.asked.id), Some(Status::Open));
+    let told = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
+    let line = told.iter().find(|m| m.id == moved.cancelled.id).expect("s2 hears where it went");
+    assert!(line.text.contains(&moved.asked.id) && msg::line(line).contains("status cancelled"), "{}", msg::line(line));
+    let new = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s3", false));
+    assert!(new.iter().any(|m| m.id == moved.asked.id && m.text == "deploy cm to qa"));
+    let gone = env.as_(&session("s1"), |tx, ctx| request::cancel(tx, ctx, &moved.asked.id, Some("done by hand")));
+    assert_eq!(gone.recipients, vec!["s3".to_string()]);
+    assert_eq!(status_of(&mut env, &moved.asked.id), Some(Status::Cancelled));
+    env.advance(24 * 60);
+    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).resent, 0, "nothing cancelled is chased");
+}
+
+#[test]
+fn cer_561_room_inbox_lists_unread_owed_asked_and_stuck_owner_questions() {
+    use loom::domain::ops::request;
+    let mut env = two_sessions("room-561-inbox");
+    let d = env.as_(&human(), |tx, ctx| {
+        ops::decide::ask(
+            tx,
+            ctx,
+            &loom::domain::input::DecisionAsk {
+                kind: DecisionKind::Approval,
+                what: "acme release approval".into(),
+                ask: "Approve the release?".into(),
+                unblocks: "the release".into(),
+                options: vec!["Approve".into(), "Hold".into()],
+                gate_for: None,
+                work_id: None,
+            },
+        )
+    });
+    let asked = ask(&mut env, &session("s2"), "acme-12", "review my PR");
+    let p = Post {
+        kind: Kind::Request,
+        to: Some("acme-12".into()),
+        text: "tag the release".into(),
+        covered_by: Some(d.id.clone()),
+        ..Default::default()
+    };
+    let covered = env.as_(&session("s2"), |tx, ctx| msg::post(tx, ctx, &p));
+    let mine = ask(&mut env, &session("s1"), "acme-a0", "which head?");
+    let ib = read_as(&mut env, &session("s1"), |r, ctx| request::inbox(r, ctx));
+    assert_eq!(ib.unread.len(), 2);
+    assert_eq!(ib.owes.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), vec![asked.as_str(), covered.id.as_str()]);
+    assert_eq!(ib.owes[1].covered_by.as_deref(), Some(d.id.as_str()), "a request names the approval that covers it");
+    assert_eq!(ib.asked.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), vec![mine.as_str()]);
+    let line = msg::line(&read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false))[1]);
+    assert!(line.contains(&format!("covered by {}", d.id)), "{line}");
+}
+
+#[test]
+fn cer_561_an_owner_question_open_over_an_hour_is_shown_to_its_asker_once() {
+    use loom::domain::ops::request;
+    let mut env = two_sessions("room-561-stuck");
+    let d = env.as_(&session("s2"), |tx, ctx| {
+        ops::decide::ask(
+            tx,
+            ctx,
+            &loom::domain::input::DecisionAsk {
+                kind: DecisionKind::Decision,
+                what: "acme vault cleanup".into(),
+                ask: "Purge the leftover test secrets?".into(),
+                unblocks: "the cleanup".into(),
+                options: vec!["Purge".into(), "Leave".into()],
+                gate_for: None,
+                work_id: None,
+            },
+        )
+    });
+    env.advance(30);
+    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).stuck, 0, "not yet");
+    assert!(read_as(&mut env, &session("s2"), |r, ctx| request::inbox(r, ctx)).stuck.is_empty());
+    env.advance(35);
+    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).stuck, 1);
+    assert_eq!(env.as_(&human(), |tx, ctx| room::chase(tx, ctx)).stuck, 0, "once");
+    let told = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
+    assert!(told.iter().any(|m| m.text.starts_with(&d.id) && m.text.contains("waited on the owner")), "{told:?}");
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false)).is_empty(), "only its asker");
+    let stuck = read_as(&mut env, &session("s2"), |r, ctx| request::inbox(r, ctx)).stuck;
+    assert_eq!(stuck.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec![d.id.as_str()]);
+}
+
+/// F-47 (review round 1): a cancel reaches a member that got the request after it was sent (from a mailbox).
+#[test]
+fn review_f47_cancel_reaches_a_member_that_got_it_from_a_mailbox() {
+    use loom::domain::ops::request::{self, Status};
+    let mut env = two_sessions("room-f47-mailbox");
+    let id = ask(&mut env, &session("s1"), "acme-qa", "run the qa check");
+    env.start_session("s3");
+    env.as_(&session("s3"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-qa"));
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s3", false)).iter().any(|m| m.id == id));
+    let gone = env.as_(&session("s1"), |tx, ctx| request::cancel(tx, ctx, &id, None));
+    assert_eq!(gone.recipients, vec!["s3".to_string()], "the member that has it is told");
+    assert_eq!(status_of(&mut env, &id), Some(Status::Cancelled));
+}
+
+/// F-48 (review round 1): accepting and then closing a request with the same words are two steps, not one message.
+#[test]
+fn review_f48_accept_then_done_with_the_same_words_both_count() {
+    use loom::domain::ops::request::{self, Status};
+    let mut env = two_sessions("room-f48");
+    let id = ask(&mut env, &session("s1"), "acme-a0", "deploy cm to qa");
+    env.as_(&session("s2"), |tx, ctx| request::advance(tx, ctx, &id, Status::Accepted, Some("on it")));
+    env.as_(&session("s2"), |tx, ctx| request::advance(tx, ctx, &id, Status::Done, Some("on it")));
+    assert_eq!(status_of(&mut env, &id), Some(Status::Done));
+}
+
+/// F-47 (review round 2): the owner cancels a session's request: the receiver is told, not the asker.
+#[test]
+fn review_r2_f47_the_owners_cancel_tells_the_receiver() {
+    use loom::domain::ops::request::{self, Status};
+    let mut env = two_sessions("room-r2-f47");
+    let id = ask(&mut env, &session("s1"), "acme-a0", "deploy cm to qa");
+    let gone = env.as_(&human(), |tx, ctx| request::cancel(tx, ctx, &id, Some("not needed")));
+    assert_eq!(gone.recipients, vec!["s2".to_string()], "{gone:?}");
+    assert_eq!(status_of(&mut env, &id), Some(Status::Cancelled));
 }

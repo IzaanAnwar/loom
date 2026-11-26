@@ -103,6 +103,12 @@ pub fn attribute(calls: &[Call], ancestors: &[String]) -> Option<Option<String>>
     }
 }
 
+/// CER-561: whether any Bash call in flight is the one an ancestor of this process runs. Every agent Bash call is
+/// recorded by PreToolUse; a command the owner typed with `!` in a Claude Code session never is.
+pub fn any_holds(calls: &[Call], ancestors: &[String]) -> bool {
+    calls.iter().any(|c| ancestors.iter().any(|a| held_in(&c.command, a).is_some()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +129,14 @@ mod tests {
             "/bin/zsh -c source /x/snapshot.sh 2>/dev/null || true && eval '{}' < /dev/null && pwd -P >| /tmp/c",
             command.replace('\'', "'\\''")
         )
+    }
+
+    #[test]
+    fn a_command_no_tool_call_carries_is_the_owners_bang_command() {
+        let calls = [call("t1", None, "loom room read"), call("t2", Some("a1"), "cargo test --lib")];
+        assert!(any_holds(&calls, &[shell("loom room read")]));
+        assert!(!any_holds(&calls, &["loom config set deploy.qa_tags.x [\"pre.v*\"]".into(), "claude".into()]));
+        assert!(!any_holds(&[], &[shell("loom room read")]), "no call in flight: nothing carries it");
     }
 
     #[test]

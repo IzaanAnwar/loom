@@ -110,16 +110,14 @@ struct Open {
     to_label: String,
     to: Vec<String>,
     by: Option<Ts>,
+    /// CER-561: accepted or running requests still wait on their result, but nobody is reminded about them.
+    status: super::request::Status,
 }
 
-/// Requests of the last week nobody answered (a reply or an ack to them).
+/// Requests of the last week that are not done or cancelled (CER-561: a reply from someone else is done; accepted
+/// and running ones stay, with their status).
 fn open_requests(r: &dyn Reader, now: Ts) -> Result<Vec<Open>> {
-    let sent = r.events(&EventQuery {
-        kinds: vec![ty::MSG_SENT.to_string()],
-        since: Some(now.minus(msg::WAITS_FOR)),
-        ..Default::default()
-    })?;
-    let answered: BTreeSet<&str> = sent.iter().filter_map(|e| e.data.get("reply_to").and_then(Value::as_str)).collect();
+    let recent = super::request::recent(r, now)?;
     let mut gone: BTreeMap<String, bool> = BTreeMap::new();
     let mut asker_gone = |m: &Message| -> Result<bool> {
         let key = format!("{}/{}", m.from_session.as_deref().unwrap_or(""), m.from_agent.as_deref().unwrap_or(""));
@@ -135,15 +133,17 @@ fn open_requests(r: &dyn Reader, now: Ts) -> Result<Vec<Open>> {
         Ok(g)
     };
     let mut open = Vec::new();
-    for m in sent.iter().map(msg::outgoing) {
+    for (e, _, status) in &recent {
+        let m = msg::outgoing(e);
         // Nobody waits on the reply to an asker that is gone.
-        if matches!(m.kind, Kind::Request | Kind::Handoff) && !answered.contains(m.id.as_str()) && !asker_gone(&m)? {
-            open.push(m);
+        if !status.is_final() && !asker_gone(&m)? {
+            open.push((m, *status));
         }
     }
     Ok(open
         .into_iter()
-        .map(|m| Open {
+        .map(|(m, status)| Open {
+            status,
             at: m.at,
             from: m.from_session.clone().map(|session| Member { session, agent: m.from_agent.clone() }),
             from_label: m.from_name.clone().unwrap_or_else(|| m.from_actor.clone()),
@@ -402,11 +402,15 @@ impl Waits {
         let blocked = row.running.as_ref().is_some_and(|x| awaits_reply(&x.command));
         for o in &self.open {
             let current = blocked || o.at >= self.now.minus(self.fresh) || o.by.is_some_and(|b| b > self.now);
+            let status = match o.status {
+                super::request::Status::Open => String::new(),
+                s => format!(" ({})", s.as_str()),
+            };
             if o.from.as_ref() == Some(m) && current {
-                row.waiting_on.push(format!("reply to {} from {}{}", o.id, o.to_label, due(o.by, self.now)));
+                row.waiting_on.push(format!("reply to {} from {}{status}{}", o.id, o.to_label, due(o.by, self.now)));
             }
             if o.to.contains(&m.key()) {
-                row.owes.push(format!("{} from {}{}", o.id, o.from_label, due(o.by, self.now)));
+                row.owes.push(format!("{} from {}{status}{}", o.id, o.from_label, due(o.by, self.now)));
             }
         }
         if let Some((w, at, of)) =
@@ -434,7 +438,7 @@ pub struct Acked {
     pub transfer: Option<claim::Transfer>,
 }
 
-fn addressed_to(r: &dyn Reader, orig: &Event, m: &Member) -> Result<bool> {
+pub(super) fn addressed_to(r: &dyn Reader, orig: &Event, m: &Member) -> Result<bool> {
     let key = |m: &Member| format!("msg:{}:{}", orig.seq, m.key());
     Ok(r.has_dedupe(&key(m))? || (m.agent.is_some() && r.has_dedupe(&key(&Member::main(&m.session)))?))
 }
@@ -539,7 +543,7 @@ pub fn replies(r: &dyn Reader, orig: &Event) -> Result<Vec<Message>> {
     Ok(replies_of(r, orig)?.iter().map(msg::outgoing).collect())
 }
 
-fn replies_of(r: &dyn Reader, orig: &Event) -> Result<Vec<Event>> {
+pub(super) fn replies_of(r: &dyn Reader, orig: &Event) -> Result<Vec<Event>> {
     let id = format!("M-{}", orig.seq);
     Ok(r.events(&EventQuery {
         kinds: vec![ty::MSG_SENT.to_string()],
@@ -552,12 +556,22 @@ fn replies_of(r: &dyn Reader, orig: &Event) -> Result<Vec<Event>> {
 }
 
 /// The first reply or ack to `M-n` from someone other than the caller, if one arrived; it is marked seen for the
-/// caller, so its hooks don't show it again.
+/// caller, so its hooks don't show it again. CER-561: a reply that only says the request was accepted or is running,
+/// or the asker's own follow-up (a cancel), is no answer to wait for.
 pub fn take_reply(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Option<Message>> {
     let mut desks = super::desk::Memo::default();
     let orig = readable(&*tx, ctx, id, &mut desks)?;
     let me = msg::me(&*tx, ctx)?;
-    let Some(reply) = readable_replies(&*tx, ctx, &orig, &mut desks)?.into_iter().next() else { return Ok(None) };
+    let asker = msg::sender(&orig);
+    let by_asker = |m: &Message| {
+        asker.as_ref().is_some_and(|a| m.from_session.as_deref() == Some(a.session.as_str()) && m.from_agent == a.agent)
+    };
+    let Some(reply) = readable_replies(&*tx, ctx, &orig, &mut desks)?
+        .into_iter()
+        .find(|m| !by_asker(m) && !super::request::is_progress(m))
+    else {
+        return Ok(None);
+    };
     if let Some(m) = &me {
         msg::mark_seen(tx, ctx, m, std::slice::from_ref(&reply.id))?;
     }
@@ -578,6 +592,9 @@ pub struct MessageView {
     pub message: Message,
     pub receipts: Vec<Receipt>,
     pub replies: Vec<Message>,
+    /// A request's status (CER-561): open, accepted, running, done or cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<super::request::Status>,
 }
 
 /// One message, its receipts and the replies the caller may read; a message the caller may not read is not found
@@ -597,7 +614,12 @@ pub fn show(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<MessageView> {
         receipts.push(Receipt { to: msg::handle(r, &m)?, delivered_at: e.ts, seen_at: e.delivered_at });
     }
     let replies = readable_replies(r, ctx, &orig, &mut desks)?;
-    Ok(MessageView { message: msg::outgoing(&orig), receipts, replies })
+    let message = msg::outgoing(&orig);
+    let status = match message.kind {
+        Kind::Request | Kind::Handoff => Some(super::request::status(r, &orig)?),
+        _ => None,
+    };
+    Ok(MessageView { message, receipts, replies, status })
 }
 
 /// `M-n`'s `msg.sent`, when the caller may read it (`desk::visible`); otherwise not found, as if it weren't there.
@@ -1014,6 +1036,9 @@ fn one_line(s: &str) -> String {
 pub struct Chased {
     pub resent: u32,
     pub escalated: u32,
+    /// Owner decisions shown to their askers as stuck (CER-561).
+    #[serde(default)]
+    pub stuck: u32,
 }
 
 /// When an open request is due: its `--by`, else `delivery.reply_by` after it was sent.
@@ -1030,17 +1055,28 @@ pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
     let after = super::settings::duration(&*tx, ctx.cfg, "delivery.escalate_after")?;
     let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
     let mut done = Chased::default();
-    for o in open_requests(&*tx, ctx.now)? {
+    for o in open_requests(&*tx, ctx.now)?.into_iter().filter(|o| o.status == super::request::Status::Open) {
         let due = reply_due(&o, reply_by);
         if due > ctx.now {
             continue;
         }
+        let split = |key: &str| match key.split_once('/') {
+            Some((s, a)) => (s.to_string(), Some(a.to_string())),
+            None => (key.to_string(), None),
+        };
+        let others: Vec<&String> =
+            o.to.iter()
+                .filter(|key| {
+                    let (session, agent) = split(key);
+                    !own_request(&*tx, &o, &session, agent.as_deref())
+                })
+                .collect();
+        if others.is_empty() {
+            continue;
+        }
         if !tx.has_dedupe(&format!("chase:{}", o.id))? {
-            for key in &o.to {
-                let (session, agent) = match key.split_once('/') {
-                    Some((s, a)) => (s.to_string(), Some(a.to_string())),
-                    None => (key.clone(), None),
-                };
+            for key in others {
+                let (session, agent) = split(key);
                 let text = format!(
                     "{} from {} is still waiting for your reply (sent {}): answer with `loom room reply --to {} \"...\"`, \
                      or say you can't",
@@ -1102,7 +1138,52 @@ pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
         emit(tx, &loom, ev.dedupe(format!("escalate:{}", o.id)))?;
         done.escalated += 1;
     }
+    done.stuck = stuck_decisions(tx, &loom)?;
     Ok(done)
+}
+
+/// CER-561: an owner decision open past `delivery.decision_stuck_after` is shown once to the live session that asked
+/// it (a decision once sat three hours unseen while its asker couldn't tell), so it can bring it to the owner again.
+fn stuck_decisions(tx: &mut dyn Tx, loom: &Ctx) -> Result<u32> {
+    let after = super::settings::duration(&*tx, loom.cfg, super::request::STUCK_KEY)?;
+    let mut n = 0;
+    for d in tx.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })? {
+        let Some(asker) = d.asked_by_session.clone() else { continue };
+        if d.kind == DecisionKind::Note || d.opened_at > loom.now.minus(after) {
+            continue;
+        }
+        if tx.has_dedupe(&format!("stuck:{}", d.id))? || claim::session_live(&*tx, &asker, loom.now)?.is_none() {
+            continue;
+        }
+        let text = format!(
+            "{} has waited on the owner for {} with no answer (\"{}\"). Put it to the owner again: in your Needs-you \
+             block and with AskUserQuestion naming {}, or improve it with `loom decide reword {}`",
+            d.id,
+            super::cards::ago(loom.now, d.opened_at).trim_end_matches(" ago"),
+            one_line(&d.what),
+            d.id,
+            d.id
+        );
+        let p = msg::Post { kind: Kind::Fyi, to: Some(asker), text, work: d.work_id.clone(), ..Default::default() };
+        msg::post(tx, loom, &p)?;
+        let ev = loom.event(ty::MSG_CHASED).decision(&d.id).subject(d.id.clone()).data(json!({"stuck": d.id}));
+        emit(tx, loom, ev.dedupe(format!("stuck:{}", d.id)))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// CER-561: whether a reminder about `o` would go back to its own asker: the recipient is the asker (its finished
+/// subagent's mail is the session's), or the asker's session got a subagent's question to everyone or a repo.
+/// Nobody is told "still waiting for your reply" about a question they asked.
+fn own_request(r: &dyn Reader, o: &Open, session: &str, agent: Option<&str>) -> bool {
+    let Some(asker) = &o.from else { return false };
+    let reader = match agent {
+        Some(a) if live_agent(r, a) => Member { session: session.to_string(), agent: Some(a.to_string()) },
+        _ => Member::main(session),
+    };
+    let broadcast = o.to_label == "all" || o.to_label.starts_with("repo:");
+    reader == *asker || (asker.session == session && reader.agent.is_none() && broadcast)
 }
 
 /// A session that was sent a request again and escalated, and still hasn't answered.
@@ -1126,7 +1207,7 @@ pub fn not_answering(
     unreachable: &[super::reach::Unreachable],
 ) -> Result<Vec<NotAnswering>> {
     let mut out = Vec::new();
-    for o in open_requests(r, ctx.now)? {
+    for o in open_requests(r, ctx.now)?.into_iter().filter(|o| o.status == super::request::Status::Open) {
         if !r.has_dedupe(&format!("escalate:{}", o.id))? {
             continue;
         }

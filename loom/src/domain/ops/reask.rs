@@ -204,6 +204,25 @@ fn scopes_conflict(a: &[BTreeSet<String>; 4], b: &[BTreeSet<String>; 4]) -> bool
         .any(|(k, (x, y))| !x.is_empty() && !y.is_empty() && if k == 0 { x.is_disjoint(y) } else { x != y })
 }
 
+/// CER-561: two questions that both offer answers are about one thing only when their answers are alike: two thirds
+/// of the shorter list the same (`(Recommended)` aside), or a quarter of all their answers' words shared (a copy that
+/// rewords its options keeps some: "Calm notice, hide log" and "Customer: calm note"). Distinct questions with other
+/// choices once scored 61 to 83 on their words and were refused, so sessions wrote "distinct from D-n" by hand.
+pub fn options_agree(a: &[String], b: &[String]) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return true;
+    }
+    let (la, lb) = (labels(a), labels(b));
+    let shared = la.iter().filter(|l| lb.contains(l)).count();
+    if shared * 3 >= la.len().min(lb.len()) * 2 {
+        return true;
+    }
+    let label_words = |l: &[String]| -> BTreeSet<String> { l.iter().flat_map(|x| words(x)).collect() };
+    let (wa, wb) = (label_words(&la), label_words(&lb));
+    let union = wa.union(&wb).count();
+    union > 0 && wa.intersection(&wb).count() * 4 >= union
+}
+
 /// The same item and the same options (`(Recommended)` aside).
 fn same_item_and_labels(a: Side, b: Side, sa: &[BTreeSet<String>; 4], sb: &[BTreeSet<String>; 4]) -> bool {
     !a.options.is_empty() && labels(a.options) == labels(b.options) && !sa[0].is_empty() && sa == sb
@@ -246,6 +265,8 @@ pub struct Match {
     /// CER-485 (B-7): every decision the ask is merely alike to, so one `--distinct-from` names them all and a new
     /// question needs one retry, not one per match (a hero question once needed nine).
     pub alike: Vec<String>,
+    /// The new ask's options, as given.
+    pub options: Vec<String>,
 }
 
 impl Match {
@@ -367,7 +388,12 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         // Scopes that conflict always win, checked before anything is picked, even when the ask names the decision
         // (review r2 S1: a prod question citing the QA decision is not the QA decision). Naming comes before the same
         // words, so a named reference is always `Named`, which only ever refuses.
-        if scopes_conflict(&sa, &sb) {
+        // CER-561: naming the decision with its own options is a reference to it, even when the two texts name
+        // different items (a plan's table names its children, the pop-up its parent); other environments, PRs or
+        // versions still make it another question.
+        let named_plainly = names_decision(&ask.text, &d.id) && labels(&ask.options) == labels(&d.options);
+        let beyond_items = |x: &[BTreeSet<String>; 4]| [BTreeSet::new(), x[1].clone(), x[2].clone(), x[3].clone()];
+        if scopes_conflict(&sa, &sb) && !(named_plainly && !scopes_conflict(&beyond_items(&sa), &beyond_items(&sb))) {
             continue;
         }
         let found = if names_decision(&ask.text, &d.id) {
@@ -378,7 +404,7 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
             Some((How::SameItem, 100))
         } else {
             let score = likeness(prefix, &distinct, me, other);
-            (score >= min).then_some((How::Alike, score))
+            (score >= min && options_agree(&ask.options, &d.options)).then_some((How::Alike, score))
         };
         let Some((how, score)) = found else { continue };
         if how == How::Alike {
@@ -389,15 +415,23 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
             // An open decision beats an answered one; then the stronger kind of match, then the higher score.
             Some(b) => {
                 let key = |m: &Match, open: bool| (open, std::cmp::Reverse(m.how), m.score);
-                let m = Match { decision: d.clone(), how, score, same_scope: sa == sb, alike: Vec::new() };
+                let m = Match {
+                    decision: d.clone(),
+                    how,
+                    score,
+                    same_scope: sa == sb,
+                    alike: Vec::new(),
+                    options: Vec::new(),
+                };
                 key(&m, d.state == DecisionState::Open) > key(b, b.decision.state == DecisionState::Open)
             }
         };
         if better {
-            best = Some(Match { decision: d, how, score, same_scope: sa == sb, alike: Vec::new() });
+            best =
+                Some(Match { decision: d, how, score, same_scope: sa == sb, alike: Vec::new(), options: Vec::new() });
         }
     }
-    Ok(best.map(|m| Match { alike, ..m }))
+    Ok(best.map(|m| Match { alike, options: ask.options.clone(), ..m }))
 }
 
 /// Whether two decisions are one question, strictly (review r1 S2): the same words and options about the same scope.
@@ -450,12 +484,22 @@ pub fn refusal(m: &Match, handle: Option<&str>, now: crate::clock::Ts, pop_up: b
         format!("add `--distinct-from {}`", ids.replace('/', ","))
     };
     let gate = d.gate_for.map(|g| format!(" It is a {g} gate: the owner passes it on the board or in a terminal."));
+    // CER-561: an open question another session asked can be put to the owner here instead of refused outright.
+    let here = if d.gate_for.is_none() {
+        format!(
+            " To show {id} to the owner in this session, run `loom decide present {id}`: you join it, and the owner's \
+             answer here answers it.",
+            id = d.id
+        )
+    } else {
+        String::new()
+    };
     match d.state {
         DecisionState::Open => format!(
-            "Not asked: {} (asked{who} {ago}, open) {why}: \"{}\".{} One question per need: read it (`loom decide show \
-             {id}`), wait for its answer (`loom decide wait {id}`; the answer also reaches this session as a message), \
-             or improve its wording or context for the owner (`loom decide reword {id} --help`). If yours is a \
-             different question, {override_hint}.",
+            "Not asked: {} (asked{who} {ago}, open) {why}: \"{}\".{}{here} One question per need: read it (`loom decide \
+             show {id}`), wait for its answer (`loom decide wait {id}`; the answer also reaches this session as a \
+             message), or improve its wording or context for the owner (`loom decide reword {id} --help`). If yours is \
+             a different question, {override_hint}.",
             d.id,
             d.what,
             gate.unwrap_or_default(),

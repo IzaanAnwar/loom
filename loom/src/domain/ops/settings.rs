@@ -114,6 +114,12 @@ pub const SPECS: &[Spec] = &[
         about: "A request still unanswered this long after it was sent again goes to the supervisor, and Home and Now show who isn't answering",
     },
     Spec {
+        key: "delivery.decision_stuck_after",
+        kind: Kind::Duration,
+        fallback: "1h",
+        about: "An owner decision open this long is shown to the session that asked it, once, so it can put it to you again",
+    },
+    Spec {
         key: "delivery.unreachable_after",
         kind: Kind::Duration,
         fallback: "5m",
