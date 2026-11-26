@@ -1255,3 +1255,39 @@ fn the_team_room_crosses_the_hub_with_the_link() {
     let err = ta.send(&[forged]).unwrap_err();
     assert!(err.message.contains("sends only as acme-ana"), "{}", err.message);
 }
+
+/// Round 7: the production Jira sync renews its lease with live time (not the time it started).
+#[test]
+fn the_production_jira_sync_renews_with_live_time() {
+    struct Ticking(std::cell::Cell<Ts>);
+    impl Clock for Ticking {
+        fn now(&self) -> Ts {
+            let t = self.0.get().plus(std::time::Duration::from_secs(59));
+            self.0.set(t);
+            t
+        }
+    }
+    let dir = temp_dir("hub-jira-live");
+    let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
+    let start: Ts = T0.parse().unwrap();
+    for n in 0..5 {
+        hub::create_outcome(&db, "TEAM", "acme-lead", &format!("outcome {n}"), None, None, start).unwrap();
+    }
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/jira/fake-acli.py"), bin.join("acli"))
+        .unwrap();
+    std::fs::write(dir.join("state.json"), json!({"site": "acme.example", "issues": {}}).to_string()).unwrap();
+    // The fake acli is found on PATH (prepended, so curl and the rest stay where they were).
+    unsafe {
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        std::env::set_var("FAKE_ACLI_STATE", dir.join("state.json"));
+        std::env::set_var("FAKE_ACLI_LOG", dir.join("acli.log"));
+    }
+    let clock = Ticking(std::cell::Cell::new(start));
+    let s = loom::hub::jira::sync(&db, "ENG", "Story", &clock).unwrap();
+    assert_eq!(s.created.len(), 5, "{s:?}");
+    let until = s.lease_until.expect("renewed");
+    assert!(until.secs_since(start) > 1_800 + 59 * 3, "the last renewal used live time: {until}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

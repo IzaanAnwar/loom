@@ -337,8 +337,7 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
                 let jira_db = store.clone();
                 std::thread::Builder::new().name("loom-hub-jira".into()).spawn(move || {
                     loop {
-                        let now = crate::clock::SystemClock.now();
-                        match jira::sync(&*jira_db, &project, "Story", now) {
+                        match jira::sync(&*jira_db, &project, "Story", &crate::clock::SystemClock) {
                             Ok(s) if !s.failed.is_empty() => eprintln!("loom hub: jira: {}", s.failed.join("; ")),
                             Ok(_) => {}
                             Err(e) => eprintln!("loom hub: jira: {}", e.message),
@@ -396,7 +395,7 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
         }
         HubCmd::Jira { db, project, issue_type } => {
             let h = SqliteHub::open(&db)?;
-            let s = jira::sync(&h, &project, &issue_type, clock.now())?;
+            let s = jira::sync(&h, &project, &issue_type, &*clock)?;
             let text = format!("{} created, {} moved, {} failed", s.created.len(), s.moved.len(), s.failed.len());
             Out::new(&s, text)
         }
