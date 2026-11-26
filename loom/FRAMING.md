@@ -261,4 +261,5 @@ Every session in the room reported the same empty turns on 26 Nov: replies sitti
 - **A running session is never a mailbox.** A tool call is proof the session runs: one marked ended comes back with the mail held for its name, and its live subagent's message reaches it at once.
 - **Once.** The same words from the same member to the same place within an hour are one message (the second post names the first), and the "Rules followed" notice is posted once per report.
 - **Nobody is nagged about their own question.** A reminder never goes to the asker, nor to the asker's session for its subagent's question to everyone.
-
+- **A request has a status.** Open, accepted, running, done or cancelled, each a reply to it, so its asker and the thread see it. Reminders stop once it is accepted; its asker cancels it or sends it to someone else, and whoever had it is told. A request can name the owner decision that covers it.
+- **A stuck question shows.** An owner decision open over an hour is shown once to the session that asked it, and `loom room inbox` lists it with the caller's unread mail and open requests.
