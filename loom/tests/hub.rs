@@ -731,3 +731,64 @@ fn a_deep_item_keeps_reporting_to_its_outcome() {
     let deep = items.iter().find(|i| i.work_id == e3).expect("ENG-3 is under TEAM-2");
     assert_eq!(deep.stage, "building", "its later stage change reached the hub: {items:?}");
 }
+
+/// Final review: the Jira sync writes only its own columns. A reassignment and a close that land while it waits on
+/// Jira are kept, and the card it made isn't made again.
+#[test]
+fn the_jira_sync_never_undoes_a_reassignment_or_a_close_made_while_it_waited() {
+    struct Racing<'a> {
+        db: &'a SqliteHub,
+        now: Ts,
+        created: usize,
+    }
+    impl loom::hub::jira::Cards for Racing<'_> {
+        fn create(&mut self, _c: &loom::jira::acli::Create) -> Result<String, String> {
+            self.created += 1;
+            if self.created == 1 {
+                // While the sync waits on Jira: the outcome is reassigned and its only item reaches prod.
+                hub::assign_outcome(self.db, "TEAM-1", Some("acme-ben".into()), self.now).unwrap();
+                self.db
+                    .insert_facts(&[loom::hub::model::Fact {
+                        id: "p1".into(),
+                        person_id: "acme-ben".into(),
+                        kind: "item.stage".into(),
+                        outcome_id: Some("TEAM-1".into()),
+                        work_id: Some("ENG-4".into()),
+                        repo: None,
+                        at: self.now,
+                        data: json!({"stage": "in_prod", "since": self.now}),
+                    }])
+                    .unwrap();
+                hub::board::settle(self.db, &["TEAM-1".to_string()], self.now).unwrap();
+            }
+            Ok(format!("ENG-{}", 90 + self.created))
+        }
+        fn transition(&mut self, _key: &str, _status: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let dir = temp_dir("hub-jira-race");
+    let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
+    let now: Ts = T0.parse().unwrap();
+    for p in ["acme-ana", "acme-ben"] {
+        db.upsert_person(&loom::hub::model::Person {
+            id: p.into(),
+            name: None,
+            email: None,
+            issuer: None,
+            subject: None,
+            created_at: now,
+        })
+        .unwrap();
+    }
+    hub::create_outcome(&db, "TEAM", "acme-lead", "Alerts", None, Some("acme-ana".into()), now).unwrap();
+    let mut cards = Racing { db: &db, now, created: 0 };
+    loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut cards).unwrap();
+    let o = db.outcome("TEAM-1").unwrap().unwrap();
+    assert_eq!(o.assignee_id.as_deref(), Some("acme-ben"), "the reassignment stands");
+    assert!(o.closed_at.is_some(), "the close stands");
+    assert_eq!(o.jira_key.as_deref(), Some("ENG-91"));
+    loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut cards).unwrap();
+    assert_eq!(cards.created, 1, "the card is made once");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -169,9 +169,9 @@ pub fn assign_outcome(db: &dyn HubStore, id: &str, assignee: Option<String>, now
         return Err(Error::usage(format!("no person {a} on this hub")));
     }
     if o.assignee_id != assignee {
-        o.assigned_at = assignee.as_ref().map(|_| now);
-        o.assignee_id = assignee;
-        db.update_outcome(&o)?;
+        let at = assignee.as_ref().map(|_| now);
+        db.set_assignee(&o.id, assignee.as_deref(), at)?;
+        o = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no outcome {id}")))?;
     }
     Ok(o)
 }

@@ -56,7 +56,11 @@ pub trait HubStore: Send + Sync {
     fn facts_since(&self, kinds: &[&str], since: Ts) -> Result<Vec<Fact>>;
 
     fn insert_outcome(&self, o: &Outcome) -> Result<()>;
-    fn update_outcome(&self, o: &Outcome) -> Result<()>;
+    /// Each writer changes only its own columns, so none undoes another's write from a stale read (the Jira sync
+    /// waits on Jira between its read and its write). The card's key, once set, stays.
+    fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<()>;
+    fn set_closed(&self, id: &str, at: Option<Ts>) -> Result<()>;
+    fn set_assignee(&self, id: &str, who: Option<&str>, at: Option<Ts>) -> Result<()>;
     fn outcome(&self, id: &str) -> Result<Option<Outcome>>;
     /// Open outcomes and those closed since `closed_since`, newest first.
     fn outcomes(&self, closed_since: Ts) -> Result<Vec<Outcome>>;
@@ -500,11 +504,23 @@ impl HubStore for SqliteHub {
         Ok(())
     }
 
-    fn update_outcome(&self, o: &Outcome) -> Result<()> {
+    fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<()> {
         self.c.lock()?.execute(
-            "UPDATE outcome SET title = ?, repo = ?, assignee_id = ?, assigned_at = ?, jira_key = ?, jira_status = ?, \
-             closed_at = ? WHERE id = ?",
-            params![o.title, o.repo, o.assignee_id, o.assigned_at, o.jira_key, o.jira_status, o.closed_at, o.id],
+            "UPDATE outcome SET jira_key = coalesce(jira_key, ?), jira_status = ? WHERE id = ?",
+            params![key, status, id],
+        )?;
+        Ok(())
+    }
+
+    fn set_closed(&self, id: &str, at: Option<Ts>) -> Result<()> {
+        self.c.lock()?.execute("UPDATE outcome SET closed_at = ? WHERE id = ?", params![at, id])?;
+        Ok(())
+    }
+
+    fn set_assignee(&self, id: &str, who: Option<&str>, at: Option<Ts>) -> Result<()> {
+        self.c.lock()?.execute(
+            "UPDATE outcome SET assignee_id = ?, assigned_at = ? WHERE id = ?",
+            params![who, at, id],
         )?;
         Ok(())
     }

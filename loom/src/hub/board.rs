@@ -127,7 +127,7 @@ pub fn settle(db: &dyn HubStore, ids: &[String], now: Ts) -> Result<Vec<Outcome>
         };
         if closed != o.closed_at {
             o.closed_at = closed;
-            db.update_outcome(&o)?;
+            db.set_closed(&o.id, closed)?;
             changed.push(o);
         }
     }

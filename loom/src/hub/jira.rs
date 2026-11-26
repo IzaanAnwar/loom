@@ -33,15 +33,45 @@ pub fn status_for(stage: Stage) -> &'static str {
     }
 }
 
-/// One pass: a card for each outcome without one, and each card's status moved to its outcome's stage.
+/// Where cards are written: `acli` on the hub's host, or a test's stand-in.
+pub trait Cards {
+    fn create(&mut self, c: &acli::Create) -> std::result::Result<String, String>;
+    fn transition(&mut self, key: &str, status: &str) -> std::result::Result<(), String>;
+}
+
+pub struct Acli;
+
+impl Cards for Acli {
+    fn create(&mut self, c: &acli::Create) -> std::result::Result<String, String> {
+        acli::create(c, DEADLINE)
+    }
+    fn transition(&mut self, key: &str, status: &str) -> std::result::Result<(), String> {
+        acli::transition(key, status, DEADLINE)
+    }
+}
+
+/// One pass through `acli`.
 pub fn sync(db: &dyn HubStore, project: &str, issue_type: &str, now: crate::clock::Ts) -> Result<Synced> {
+    sync_with(db, project, issue_type, now, &mut Acli)
+}
+
+/// One pass: a card for each outcome without one, and each card's status moved to its outcome's stage. It writes
+/// only the card's columns (`set_jira`), so an assignment or a close made while it waits on Jira stands.
+pub fn sync_with(
+    db: &dyn HubStore,
+    project: &str,
+    issue_type: &str,
+    now: crate::clock::Ts,
+    cards: &mut dyn Cards,
+) -> Result<Synced> {
     if project.is_empty() || !project.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
         return Err(Error::usage("--project is a Jira project key, such as ENG"));
     }
     let mut out = Synced::default();
     let b = board::board(db, now)?;
     for v in b.outcomes {
-        let mut o = v.outcome.clone();
+        // Read again right before acting: the board read may be minutes old by now (each Jira call can wait).
+        let Some(mut o) = db.outcome(&v.outcome.id)? else { continue };
         if o.jira_key.is_none() {
             let text = format!("{} on the team board (written by loom). Status follows its items' facts.", o.id);
             let c = acli::Create {
@@ -55,11 +85,12 @@ pub fn sync(db: &dyn HubStore, project: &str, issue_type: &str, now: crate::cloc
                 parent: None,
                 due: None,
             };
-            match acli::create(&c, DEADLINE) {
+            match cards.create(&c) {
                 Ok(key) => {
+                    let status = status_for(Stage::Planned);
+                    db.set_jira(&o.id, &key, status)?;
                     o.jira_key = Some(key);
-                    o.jira_status = Some(status_for(Stage::Planned).to_string());
-                    db.update_outcome(&o)?;
+                    o.jira_status = Some(status.to_string());
                     out.created.push(o.id.clone());
                 }
                 Err(e) => {
@@ -72,10 +103,9 @@ pub fn sync(db: &dyn HubStore, project: &str, issue_type: &str, now: crate::cloc
         if let Some(key) = o.jira_key.clone()
             && o.jira_status.as_deref() != Some(want)
         {
-            match acli::transition(&key, want, DEADLINE) {
+            match cards.transition(&key, want) {
                 Ok(()) => {
-                    o.jira_status = Some(want.to_string());
-                    db.update_outcome(&o)?;
+                    db.set_jira(&o.id, &key, want)?;
                     out.moved.push(format!("{} {want}", o.id));
                 }
                 Err(e) => out.failed.push(format!("{}: {e}", o.id)),
