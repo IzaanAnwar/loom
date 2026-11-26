@@ -70,7 +70,14 @@ impl Address {
         let ok = |s: &str| {
             !s.is_empty() && s.chars().count() <= 64 && s.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
         };
-        if !ok(person) || session.is_some_and(|s| !ok(s)) {
+        // A session is named as a room name or mailbox is (`msg::mailbox_name`): letters, digits, `-` and `_`, at most
+        // 40, at least one letter; a name the room could never take is no address (final review).
+        let session_ok = |s: &str| {
+            s.chars().count() <= 40
+                && s.chars().all(|c| c.is_alphanumeric() || "-_".contains(c))
+                && s.chars().any(|c| c.is_alphabetic())
+        };
+        if !ok(person) || session.is_some_and(|s| !session_ok(s)) {
             return None;
         }
         Some(Address { person: person.to_string(), session: session.map(str::to_string) })

@@ -650,3 +650,78 @@ fn review_r4_f80_an_event_committed_after_the_judgment_stays_out() {
     let text = serde_json::to_string(&rows.0).unwrap();
     assert!(!text.contains("HIDDEN-NEW"), "a row committed after the judgment entered the copy");
 }
+
+// ---- Final review (PR #100 at 98d6cbf): each test failed on 98d6cbf.
+
+/// A sender's follow-up to its own held message waits with it; nothing of it reaches an agent first.
+#[test]
+fn final_a_follow_up_to_a_held_message_is_held_with_it() {
+    let (mut a, mut b, hub) = two_laptops("fin-held");
+    let asked = send(&mut a, "a1", "bo/Umi", Kind::Request, "please rerun the e2e suite");
+    sync(&mut a, &hub);
+    assert_eq!(sync(&mut b, &hub).held, 1);
+    let nudge =
+        Post { kind: Kind::Reply, reply_to: Some(asked.id.clone()), text: "do it now".into(), ..Default::default() };
+    a.as_(&session("a1"), |tx, ctx| msg::post(tx, ctx, &nudge));
+    sync(&mut a, &hub);
+    let got = sync(&mut b, &hub);
+    assert_eq!((got.delivered, got.held), (0, 1), "{got:?}");
+    assert!(inbox(&mut b, "b2").is_empty() && inbox(&mut b, "b1").is_empty(), "no agent sees either");
+    assert_eq!(b.as_(&human(), |tx, ctx| team::held(tx, ctx)).len(), 2);
+}
+
+/// A sender's follow-up to its own dropped message is dropped too.
+#[test]
+fn final_a_follow_up_to_a_dropped_message_is_dropped() {
+    let (mut a, mut b, hub) = two_laptops("fin-drop");
+    b.cfg.team.inbound.insert("ana".into(), [("request".to_string(), "drop".to_string())].into());
+    let asked = send(&mut a, "a1", "bo/Umi", Kind::Request, "please rerun the e2e suite");
+    sync(&mut a, &hub);
+    assert_eq!(sync(&mut b, &hub).dropped, 1);
+    let nudge =
+        Post { kind: Kind::Reply, reply_to: Some(asked.id.clone()), text: "do it now".into(), ..Default::default() };
+    a.as_(&session("a1"), |tx, ctx| msg::post(tx, ctx, &nudge));
+    sync(&mut a, &hub);
+    let got = sync(&mut b, &hub);
+    assert_eq!((got.delivered, got.dropped), (0, 1), "{got:?}");
+    assert!(inbox(&mut b, "b2").is_empty() && inbox(&mut b, "b1").is_empty());
+}
+
+/// One envelope this laptop can't deliver never blocks the team inbox: it is dropped with a notice, the sync
+/// succeeds, and later envelopes still arrive.
+#[test]
+fn final_an_undeliverable_envelope_never_blocks_the_inbox() {
+    let (mut a, mut b, hub) = two_laptops("fin-block");
+    let raw = |id: &str, session: &str, text: &str| loom::domain::team::Envelope {
+        id: id.into(),
+        from: Address::parse("ana/Kaze").unwrap(),
+        to: Address { person: "bo".into(), session: Some(session.into()) },
+        kind: TeamKind::Fyi,
+        text: text.into(),
+        work: None,
+        covered_by: None,
+        reply_to: None,
+        detail: None,
+        sent_at: a.now(),
+    };
+    // A name the room could never take is no address: the hub refuses it, and a laptop that gets one anyway drops it.
+    let mut link = hub.link();
+    let odd = raw("u1", "umi.2", "to a name no session can take");
+    assert!(loom::domain::team::TeamTransport::send(&mut link, std::slice::from_ref(&odd)).is_err());
+    let got = b.try_as(&human(), Source::Cli, |tx, ctx| team::receive(tx, ctx, &odd));
+    assert_eq!(got.unwrap(), Some(loom::domain::team::rules::Action::Drop));
+    loom::domain::team::TeamTransport::send(&mut link, &[raw("u2", "parent", "to a role")]).unwrap();
+    let mut b_link = hub.link();
+    let first = b.try_as(&human(), Source::Cli, |tx, ctx| team::sync(tx, ctx, &mut b_link));
+    assert!(first.is_ok(), "the sync succeeds: {first:?}");
+    send(&mut a, "a1", "bo/Umi", Kind::Fyi, "the build is green again");
+    sync(&mut a, &hub);
+    let second = b.try_as(&human(), Source::Cli, |tx, ctx| team::sync(tx, ctx, &mut b_link));
+    assert!(second.is_ok(), "and the next one: {second:?}");
+    assert!(inbox(&mut b, "b2").iter().any(|m| m.text == "the build is green again"), "later envelopes arrive");
+    assert!(inbox(&mut b, "b1").iter().any(|m| m.text == "to a role"), "a role it can't take reaches the orchestrator");
+    assert!(
+        owner_notices(&mut b).iter().any(|n| n.contains("dropped")),
+        "the undeliverable one is dropped with a notice"
+    );
+}

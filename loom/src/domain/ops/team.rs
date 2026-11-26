@@ -257,13 +257,32 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
             Err(Error::refused(format!("it was for {}", env.to.person)))
         }
     });
+    // Final review: a sender's follow-up to its own message counts as answering only when that message was let in
+    // here; one to a held message waits with it (a cancel settles both), one to a message not let in is dropped.
+    let since = ctx.now.minus(msg::WAITS_FOR);
+    let mut follows: Option<String> = None;
     let answers = match &env.reply_to {
-        Some(id) => ours(&*tx, id, &env.from)?.is_some() || theirs(&*tx, id, &env.from)?,
-        None => false,
+        Some(id) if ours(&*tx, id, &env.from)?.is_some() => true,
+        Some(id) if theirs(&*tx, id, &env.from)? => {
+            let delivered = delivered_as(&*tx, id, since)?.is_some();
+            if !delivered {
+                follows = Some(id.clone());
+            }
+            delivered
+        }
+        _ => false,
     };
-    let verdict = match checked {
-        Err(e) => Verdict { action: Action::Drop, why: e.message },
-        Ok(()) => Inbound::from_config(&ctx.cfg.team)?.decide(env, answers),
+    let verdict = match (checked, &follows) {
+        (Err(e), _) => Verdict { action: Action::Drop, why: e.message },
+        (Ok(()), Some(orig)) => match open_held(&*tx)?.into_iter().find(|h| h.envelope.id == *orig) {
+            Some(h) if super::request::named(env.detail.as_ref()) == Some(super::request::Status::Cancelled) => {
+                dropped(tx, &loom, &h.envelope, "its sender cancelled it")?;
+                Verdict { action: Action::Drop, why: "a cancel of a message held here".into() }
+            }
+            Some(_) => Verdict { action: Action::Hold, why: "a follow-up to a message held here waits with it".into() },
+            None => Verdict { action: Action::Drop, why: "a follow-up to a message that was not let in here".into() },
+        },
+        (Ok(()), None) => Inbound::from_config(&ctx.cfg.team)?.decide(env, answers),
     };
     let id = safe_id(&env.id);
     let ev = loom.event(RECEIVED).subject(id.clone()).data(json!({
@@ -294,10 +313,16 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
             )?;
             Ok(Some(Action::Hold))
         }
-        Action::Deliver => Ok(match admit(tx, ctx, env)? {
-            Admitted::Answered => None,
-            _ => Some(Action::Deliver),
-        }),
+        // Final review: one envelope this laptop can't deliver is dropped with a notice; it never fails the sync,
+        // which would keep the cursor and block every later envelope.
+        Action::Deliver => match admit(tx, ctx, env) {
+            Ok(Admitted::Answered) => Ok(None),
+            Ok(_) => Ok(Some(Action::Deliver)),
+            Err(_) => {
+                dropped(tx, &loom, env, "it could not be delivered here")?;
+                Ok(Some(Action::Drop))
+            }
+        },
     }
 }
 
@@ -426,11 +451,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
     let reply_to = local.filter(|_| kind == Kind::Reply);
     let p = Post {
         kind: if reply_to.is_none() && kind == Kind::Reply { Kind::Fyi } else { kind },
-        to: if reply_to.is_some() {
-            None
-        } else {
-            Some(env.to.session.clone().unwrap_or_else(|| "orchestrator".into()))
-        },
+        to: if reply_to.is_some() { None } else { Some(target(&*tx, loom, env)) },
         text,
         work,
         follow_up: follow_up && reply_to.is_some(),
@@ -440,6 +461,15 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         ..Default::default()
     };
     msg::post(tx, loom, &p)
+}
+
+/// Where a teammate's envelope goes here: the session it names when that is a session or a name the room keeps mail
+/// for, else this laptop's orchestrator (a role, `all`, the owner, or a name the room can't take is never a target).
+fn target(r: &dyn Reader, loom: &Ctx, env: &Envelope) -> String {
+    match &env.to.session {
+        Some(s) if matches!(msg::To::parse(r, loom, s), Ok(msg::To::Session(_) | msg::To::Mailbox(_))) => s.clone(),
+        _ => "orchestrator".into(),
+    }
 }
 
 /// A teammate accepted this laptop's hand-over: the claims it named leave the session that sent it (the receiver's
@@ -524,6 +554,11 @@ pub fn held(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Held>> {
     if !ctx.is_human() {
         return Err(Error::refused("held team messages are the owner's to read and release"));
     }
+    open_held(r)
+}
+
+/// The held envelopes not yet released or dropped.
+fn open_held(r: &dyn Reader) -> Result<Vec<Held>> {
     let done = settled(r)?;
     Ok(r.events(&EventQuery { kinds: vec![HELD.into()], ..Default::default() })?
         .iter()
