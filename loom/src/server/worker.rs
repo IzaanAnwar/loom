@@ -9,17 +9,59 @@ use crate::config::Config;
 use crate::domain::model::Source;
 use crate::domain::ops::{self, Ctx};
 use crate::error::{Error, Result};
-use crate::store::{Reader, Store, Tx};
+use crate::store::{Db, Reader, Store, Tx};
 
 pub type Job = Box<dyn FnOnce(&mut App) + Send>;
+type ReadJob = Box<dyn FnOnce(&mut Db, &Config, Ts) + Send>;
 
-/// The server's write connection stays on the thread that runs `loom serve`; handlers send it closures.
+/// CER-566: the read connections `loom serve` opens beside its write connection.
+pub const READERS: usize = 3;
+
+/// The server's write connection stays on the thread that runs `loom serve`; handlers send it closures. Reads go to
+/// a few read-only connections of their own (CER-566): WAL lets them run beside the writer and each other, so a slow
+/// read no longer queues a page's other reads, or a write, behind it.
 #[derive(Clone)]
-pub struct DbHandle(mpsc::Sender<Job>);
+pub struct DbHandle {
+    jobs: mpsc::Sender<Job>,
+    reads: Option<mpsc::Sender<ReadJob>>,
+}
 
-pub fn channel() -> (DbHandle, mpsc::Receiver<Job>) {
+/// The handle and the write queue `run_jobs` drains, with `readers` read connections on threads of their own (none
+/// when the app's clock can't be handed to another thread: every read then runs on the write thread, as before).
+pub fn channel(app: &App, readers: usize) -> Result<(DbHandle, mpsc::Receiver<Job>)> {
     let (tx, rx) = mpsc::channel();
-    (DbHandle(tx), rx)
+    let reads = match app.clock.detached().filter(|_| readers > 0) {
+        Some(_) => Some(start_readers(app, readers)?),
+        None => None,
+    };
+    Ok((DbHandle { jobs: tx, reads }, rx))
+}
+
+fn start_readers(app: &App, n: usize) -> Result<mpsc::Sender<ReadJob>> {
+    let (tx, rx) = mpsc::channel::<ReadJob>();
+    let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+    for i in 0..n {
+        let mut db = Db::open_reader(app.db.path())?;
+        let clock = app.clock.detached().ok_or_else(|| Error::internal("the clock can't be shared"))?;
+        let cfg = app.cfg.clone();
+        let rx = rx.clone();
+        std::thread::Builder::new().name(format!("loom-read-{i}")).spawn(move || {
+            loop {
+                // One reader takes the next job; the lock is held only while waiting for it.
+                let job = match rx.lock() {
+                    Ok(q) => q.recv(),
+                    Err(_) => return,
+                };
+                let Ok(job) = job else { return };
+                let now = clock.now();
+                if std::panic::catch_unwind(AssertUnwindSafe(|| job(&mut db, &cfg, now))).is_err() {
+                    db.end_open_read();
+                    eprintln!("loom serve: a read panicked");
+                }
+            }
+        })?;
+    }
+    Ok(tx)
 }
 
 impl DbHandle {
@@ -30,7 +72,7 @@ impl DbHandle {
     {
         let (tx, rx) = oneshot::channel();
         let stopped = || Error::internal("the database thread stopped");
-        self.0
+        self.jobs
             .send(Box::new(move |app| {
                 let _ = tx.send(f(app));
             }))
@@ -76,6 +118,15 @@ impl DbHandle {
         T: Send + 'static,
         F: FnOnce(&dyn Reader, &Ctx) -> Result<T> + Send + 'static,
     {
+        if let Some(reads) = &self.reads {
+            let (tx, rx) = oneshot::channel();
+            reads
+                .send(Box::new(move |db, cfg, now| {
+                    let _ = tx.send(db.read(|r| f(r, &owner(cfg, now))));
+                }))
+                .map_err(|_| Error::internal("the read connections stopped"))?;
+            return rx.await.map_err(|_| Error::internal("a read failed on its connection"))?;
+        }
         self.call(move |app| {
             let now = app.clock.now();
             let App { db, cfg, .. } = app;

@@ -198,7 +198,6 @@ pub struct Shipped {
     pub unverified: bool,
 }
 
-
 /// The owner's looks at Home (`{prev, last}`), kept when the board records a Home view: "since you last looked" is
 /// since `prev`, the look before this one.
 pub const HOME_LOOKED: &str = "home.looked";
@@ -227,7 +226,11 @@ fn shipped(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Shipped>> {
         .works(&q)?
         .into_iter()
         .filter(|w| w.stage.is_shipped() && w.stage_since.is_some_and(|t| t > since))
-        .map(|w| Shipped { unverified: w.state != WorkState::Done, at: w.stage_since.unwrap_or(ctx.now), work: WorkRef::from(&w) })
+        .map(|w| Shipped {
+            unverified: w.state != WorkState::Done,
+            at: w.stage_since.unwrap_or(ctx.now),
+            work: WorkRef::from(&w),
+        })
         .collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.at));
     out.truncate(12);
@@ -313,16 +316,49 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     Ok(NeedsMe { decisions, waiting_on_review, reviews, conflicts, messages, system, count })
 }
 
-pub fn agent(r: &dyn Reader, ctx: &Ctx, run: Run) -> Result<Agent> {
-    let events = |kinds: &[&str], limit: Option<usize>| {
-        r.events(&EventQuery {
-            run_id: Some(run.id.clone()),
-            kinds: kinds.iter().map(|k| k.to_string()).collect(),
-            newest_first: true,
-            limit,
+/// What `agent` reads about many runs at once (CER-566): their background jobs of the last `CLAIM_TTL`, their newest
+/// error and their live subagents, one read each for a whole page instead of three per run.
+#[derive(Default)]
+pub struct RunFacts {
+    jobs: BTreeMap<String, Vec<Event>>,
+    errors: BTreeMap<String, Event>,
+    children: BTreeMap<String, u32>,
+}
+
+impl RunFacts {
+    pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<RunFacts> {
+        let mut f = RunFacts::default();
+        // A job open now started within `CLAIM_TTL`, and its end came after its start.
+        let jobs = EventQuery {
+            kinds: vec![ty::JOB_STARTED.into(), ty::JOB_ENDED.into()],
+            since: Some(ctx.now.minus(CLAIM_TTL)),
             ..Default::default()
-        })
-    };
+        };
+        for e in r.events(&jobs)? {
+            if let Some(run) = e.run_id.clone() {
+                f.jobs.entry(run).or_default().push(e);
+            }
+        }
+        for e in r.events(&EventQuery { kinds: vec![ty::RUN_ERROR.into()], ..Default::default() })? {
+            if let Some(run) = e.run_id.clone() {
+                f.errors.insert(run, e);
+            }
+        }
+        for run in r.runs(&RunQuery { states: live_states(), ..Default::default() })? {
+            if let Some(parent) = run.parent_run_id {
+                *f.children.entry(parent).or_default() += 1;
+            }
+        }
+        Ok(f)
+    }
+}
+
+pub fn agent(r: &dyn Reader, ctx: &Ctx, run: Run) -> Result<Agent> {
+    agent_with(r, ctx, run, &RunFacts::read(r, ctx)?)
+}
+
+/// `agent` with the facts about every run read once (`RunFacts`).
+pub fn agent_with(r: &dyn Reader, ctx: &Ctx, run: Run, facts: &RunFacts) -> Result<Agent> {
     // The last real action: the sweep's own marks say nothing about what the run did.
     let last = r
         .events(&EventQuery { run_id: Some(run.id.clone()), newest_first: true, limit: Some(8), ..Default::default() })?
@@ -330,8 +366,8 @@ pub fn agent(r: &dyn Reader, ctx: &Ctx, run: Run) -> Result<Agent> {
         .find(|e| ![ty::RUN_LOST, ty::RUN_REVIVED, ty::RUN_USAGE].contains(&e.kind.as_str()));
     let mut open: Vec<String> = Vec::new();
     let mut ended: Vec<String> = Vec::new();
-    for e in events(&[ty::JOB_STARTED, ty::JOB_ENDED], Some(200))?.into_iter().rev() {
-        let Some(s) = e.subject else { continue };
+    for e in facts.jobs.get(&run.id).into_iter().flatten() {
+        let Some(s) = e.subject.clone() else { continue };
         if e.kind == ty::JOB_ENDED {
             ended.push(s);
         } else if ctx.now.secs_since(e.ts) < CLAIM_TTL.as_secs() as i64 {
@@ -339,11 +375,9 @@ pub fn agent(r: &dyn Reader, ctx: &Ctx, run: Run) -> Result<Agent> {
         }
     }
     open.retain(|j| !ended.contains(j));
-    let children_live = r
-        .runs(&RunQuery { parent_run_id: Some(run.id.clone()), states: live_states(), ..Default::default() })?
-        .len() as u32;
+    let children_live = facts.children.get(&run.id).copied().unwrap_or(0);
     let quiet = last.as_ref().is_none_or(|e| ctx.now.secs_since(e.ts) >= IDLE_SECS);
-    let stop = stop(r, ctx, &run, &events(&[ty::RUN_ERROR], Some(1))?)?;
+    let stop = stop(r, ctx, &run, facts.errors.get(&run.id).as_slice())?;
     let mut resumes = 0;
     let mut cursor = run.resumes_run_id.clone();
     while let Some(id) = cursor.take() {
@@ -387,8 +421,8 @@ fn shell_quote(s: &str) -> String {
     }
 }
 
-fn stop(r: &dyn Reader, ctx: &Ctx, run: &Run, errors: &[Event]) -> Result<Option<Stop>> {
-    let err = errors.first();
+fn stop(r: &dyn Reader, ctx: &Ctx, run: &Run, errors: &[&Event]) -> Result<Option<Stop>> {
+    let err = errors.first().copied();
     let kind = err.and_then(|e| e.data.get("kind")).and_then(|k| k.as_str()).map(str::to_string);
     let message = err.and_then(|e| e.data.get("message")).and_then(|k| k.as_str()).map(str::to_string);
     // A run that hit a limit and then went silent is lost to the sweep, but the limit is why it stopped.
@@ -453,7 +487,8 @@ pub fn agents(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Agent>> {
             runs.push(g);
         }
     }
-    runs.into_iter().map(|run| agent(r, ctx, run)).collect()
+    let facts = RunFacts::read(r, ctx)?;
+    runs.into_iter().map(|run| agent_with(r, ctx, run, &facts)).collect()
 }
 
 pub fn moot(r: &dyn Reader, run: &Run) -> Result<bool> {
@@ -466,53 +501,69 @@ pub fn moot(r: &dyn Reader, run: &Run) -> Result<bool> {
     Ok(later.iter().any(|o| o.id != run.id && o.kind != RunKind::Session && o.started_at > run.started_at))
 }
 
+/// One session's lane on home, or none for a session quiet for `CLAIM_TTL` (`live`; `/api/sessions/<id>` reads only
+/// its own, CER-566).
+fn lane_of(r: &dyn Reader, ctx: &Ctx, s: Session, facts: &RunFacts, lost_after: i64) -> Result<Option<SessionLane>> {
+    let quiet = ctx.now.secs_since(s.last_seen_at);
+    if quiet >= CLAIM_TTL.as_secs() as i64 {
+        return Ok(None);
+    }
+    let status = if quiet >= lost_after { "idle" } else { "live" };
+    let runs = r.runs(&RunQuery { session_id: Some(s.id.clone()), ..Default::default() })?;
+    let all = runs.clone();
+    let shown: Vec<Run> = runs
+        .into_iter()
+        .filter(|run| {
+            run.exec_state.is_live()
+                || run.exec_state == ExecState::Queued
+                || (run.resumed_by.is_none()
+                    && run.ended_at.is_some_and(|t| ctx.now.secs_since(t) < GONE_FOR.as_secs() as i64)
+                    && run.kind != RunKind::Session)
+        })
+        .collect();
+    let mut agents = Vec::new();
+    for run in order_tree(shown) {
+        agents.push(agent_with(r, ctx, run, facts)?);
+    }
+    let claims = r.claims(Some(&s.id))?;
+    let repos = super::area::session_repos(r, ctx.cfg, &s)?;
+    let areas = super::area::active(r, ctx.now, Some(&s.id))?;
+    let unread = super::msg::list(r, ctx.now, &s.id, false)?.len() as u32;
+    let mut branches: Vec<String> =
+        claims.iter().filter(|c| c.kind == ClaimKind::Branch).map(|c| c.target.clone()).collect();
+    branches.extend(agents.iter().filter_map(|a| a.run.branch.clone()));
+    branches.sort();
+    branches.dedup();
+    let now = session_now(r, &agents, &claims, &all)?;
+    Ok(Some(SessionLane {
+        now,
+        session: s,
+        status: status.into(),
+        runs: agents,
+        claims,
+        areas,
+        repos,
+        branches,
+        unread,
+    }))
+}
+
+/// The lane `/api/sessions/<id>` shows: home's lane for that one session.
+pub fn lane(r: &dyn Reader, ctx: &Ctx, session: &Session) -> Result<Option<SessionLane>> {
+    if session.ended_at.is_some() {
+        return Ok(None);
+    }
+    let lost_after = ctx.cfg.lost_after()?.as_secs() as i64;
+    lane_of(r, ctx, session.clone(), &RunFacts::read(r, ctx)?, lost_after)
+}
+
 fn live(r: &dyn Reader, ctx: &Ctx) -> Result<Live> {
     let lost_after = ctx.cfg.lost_after()?.as_secs() as i64;
     let mut sessions = Vec::new();
     let mut attention = Vec::new();
+    let facts = RunFacts::read(r, ctx)?;
     for s in r.live_sessions()? {
-        let quiet = ctx.now.secs_since(s.last_seen_at);
-        if quiet >= CLAIM_TTL.as_secs() as i64 {
-            continue;
-        }
-        let status = if quiet >= lost_after { "idle" } else { "live" };
-        let runs = r.runs(&RunQuery { session_id: Some(s.id.clone()), ..Default::default() })?;
-        let all = runs.clone();
-        let shown: Vec<Run> = runs
-            .into_iter()
-            .filter(|run| {
-                run.exec_state.is_live()
-                    || run.exec_state == ExecState::Queued
-                    || (run.resumed_by.is_none()
-                        && run.ended_at.is_some_and(|t| ctx.now.secs_since(t) < GONE_FOR.as_secs() as i64)
-                        && run.kind != RunKind::Session)
-            })
-            .collect();
-        let mut agents = Vec::new();
-        for run in order_tree(shown) {
-            agents.push(agent(r, ctx, run)?);
-        }
-        let claims = r.claims(Some(&s.id))?;
-        let repos = super::area::session_repos(r, ctx.cfg, &s)?;
-        let areas = super::area::active(r, ctx.now, Some(&s.id))?;
-        let unread = super::msg::list(r, ctx.now, &s.id, false)?.len() as u32;
-        let mut branches: Vec<String> =
-            claims.iter().filter(|c| c.kind == ClaimKind::Branch).map(|c| c.target.clone()).collect();
-        branches.extend(agents.iter().filter_map(|a| a.run.branch.clone()));
-        branches.sort();
-        branches.dedup();
-        let now = session_now(r, &agents, &claims, &all)?;
-        sessions.push(SessionLane {
-            now,
-            session: s,
-            status: status.into(),
-            runs: agents,
-            claims,
-            areas,
-            repos,
-            branches,
-            unread,
-        });
+        sessions.extend(lane_of(r, ctx, s, &facts, lost_after)?);
     }
     let gone = r.runs(&RunQuery {
         states: vec![ExecState::Lost, ExecState::Interrupted, ExecState::Killed, ExecState::Stalled],
@@ -523,7 +574,7 @@ fn live(r: &dyn Reader, ctx: &Ctx) -> Result<Live> {
         let recent = run.exec_state == ExecState::Stalled
             || run.ended_at.is_some_and(|t| ctx.now.secs_since(t) < GONE_FOR.as_secs() as i64);
         if recent && !moot(r, &run)? {
-            attention.push(agent(r, ctx, run)?);
+            attention.push(agent_with(r, ctx, run, &facts)?);
         }
     }
     attention.sort_by_key(|a| std::cmp::Reverse(a.stop.as_ref().and_then(|s| s.at)));

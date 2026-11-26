@@ -40,16 +40,24 @@ pub fn role(run: &Run) -> String {
 
 /// `<role>-<n>`: the n-th subagent with that role its session started, from 1.
 pub fn agent_name(r: &dyn Reader, run: &Run) -> Result<String> {
+    let Some(session) = run.session_id.clone() else { return Ok(format!("{}-1", role(run))) };
+    let all = r.runs(&RunQuery { session_id: Some(session), states: ExecState::ALL.to_vec(), ..Default::default() })?;
+    Ok(agent_name_among(run, &all))
+}
+
+/// `agent_name` from every run of the run's session, read once for all of its agents (CER-566).
+pub fn agent_name_among(run: &Run, session_runs: &[Run]) -> String {
     let role = role(run);
-    let Some(session) = run.session_id.clone() else { return Ok(format!("{role}-1")) };
-    let mut same: Vec<Run> = r
-        .runs(&RunQuery { session_id: Some(session), states: ExecState::ALL.to_vec(), ..Default::default() })?
-        .into_iter()
+    if run.session_id.is_none() {
+        return format!("{role}-1");
+    }
+    let mut same: Vec<&Run> = session_runs
+        .iter()
         .filter(|x| x.kind != RunKind::Session && x.agent_id.is_some() && self::role(x) == role)
         .collect();
     same.sort_by(|a, b| a.started_at.cmp(&b.started_at).then(a.id.cmp(&b.id)));
     let n = same.iter().position(|x| x.id == run.id).map_or(same.len() + 1, |i| i + 1);
-    Ok(format!("{role}-{n}"))
+    format!("{role}-{n}")
 }
 
 /// How people name a run: its session (`Kaze`) for the session's own run, `Kaze/builder-1` for a subagent.

@@ -28,8 +28,9 @@ pub enum BenchCmd {
         /// The database to create; refused when the file exists.
         #[arg(long)]
         db: PathBuf,
-        /// Events to write, about 170,000 for three weeks of one laptop.
-        #[arg(long, default_value_t = 170_000)]
+        /// Events to write: about 870,000, a busy laptop's whole log (CER-566; 170,000 was three weeks of what an
+        /// agent may read of it).
+        #[arg(long, default_value_t = 870_000)]
         events: u64,
         /// The random seed: the same seed and size give the same history.
         #[arg(long, default_value_t = 1)]
@@ -43,11 +44,26 @@ pub enum BenchCmd {
         #[arg(long, default_value_t = 20)]
         runs: u32,
         /// The p95 every route must stay under; a route over it fails the run (exit 3).
-        #[arg(long, default_value_t = 300)]
+        #[arg(long, default_value_t = 150)]
         budget_ms: u64,
         /// Only routes whose path contains this.
         #[arg(long)]
         only: Option<String>,
+    },
+    /// Load the Now and Room pages as a browser does (every request a page makes on load, six at a time) while a
+    /// writer appends events like busy sessions do: p50, p95 and max per page.
+    Pages {
+        #[arg(long)]
+        db: PathBuf,
+        /// Loads per page.
+        #[arg(long, default_value_t = 20)]
+        runs: u32,
+        /// Events the writer appends per second, mostly tool calls (0: no writer).
+        #[arg(long, default_value_t = 5)]
+        writes_per_sec: u32,
+        /// The p95 every page must stay under; a page over it fails the run (exit 3).
+        #[arg(long, default_value_t = 500)]
+        budget_ms: u64,
     },
 }
 
@@ -83,7 +99,10 @@ pub fn run(cmd: BenchCmd, json: bool) -> Result<Out> {
         BenchCmd::Seed { db, events, seed } => {
             refuse_real(&user, &db)?;
             if db.exists() {
-                return Err(Error::refused(format!("{} exists: `loom bench seed` only creates a new database", db.display())));
+                return Err(Error::refused(format!(
+                    "{} exists: `loom bench seed` only creates a new database",
+                    db.display()
+                )));
             }
             let mut app = bench_app(cfg, &db, json)?;
             let started = Instant::now();
@@ -111,25 +130,209 @@ pub fn run(cmd: BenchCmd, json: bool) -> Result<Out> {
             let paths = routes(&mut app)?;
             let paths: Vec<String> =
                 paths.into_iter().filter(|p| only.as_deref().is_none_or(|o| p.contains(o))).collect();
-            let timed = crate::server::bench(app, &paths, runs.max(1))?;
+            let timed = crate::server::bench(app, move |addr| time_routes(addr, &paths, runs.max(1)))?;
             let budget = Duration::from_millis(budget_ms);
-            let rows: Vec<Timing> = timed.into_iter().map(|(path, status, times)| Timing::of(path, status, times)).collect();
-            let over: Vec<&Timing> = rows.iter().filter(|t| t.p95_ms > budget.as_millis() as f64 || t.status >= 400).collect();
-            let mut lines = vec![format!("{:<44} {:>6} {:>8} {:>8} {:>8}", "route", "status", "p50 ms", "p95 ms", "max ms")];
+            let rows: Vec<Timing> =
+                timed.into_iter().map(|(path, status, times)| Timing::of(path, status, times)).collect();
+            let over: Vec<&Timing> =
+                rows.iter().filter(|t| t.p95_ms > budget.as_millis() as f64 || t.status >= 400).collect();
+            let mut lines =
+                vec![format!("{:<44} {:>6} {:>8} {:>8} {:>8}", "route", "status", "p50 ms", "p95 ms", "max ms")];
             for t in &rows {
-                lines.push(format!("{:<44} {:>6} {:>8.1} {:>8.1} {:>8.1}", t.path, t.status, t.p50_ms, t.p95_ms, t.max_ms));
+                lines.push(format!(
+                    "{:<44} {:>6} {:>8.1} {:>8.1} {:>8.1}",
+                    t.path, t.status, t.p50_ms, t.p95_ms, t.max_ms
+                ));
             }
             let report = json!({"routes": rows, "runs": runs, "budget_ms": budget_ms});
             if !over.is_empty() {
-                let names: Vec<String> = over.iter().map(|t| format!("{} ({:.0} ms, {})", t.path, t.p95_ms, t.status)).collect();
+                let names: Vec<String> =
+                    over.iter().map(|t| format!("{} ({:.0} ms, {})", t.path, t.p95_ms, t.status)).collect();
                 println!("{}", lines.join("\n"));
-                return Err(Error::refused(format!("over the {budget_ms} ms p95 budget or failing: {}", names.join(", ")))
-                    .with_details(report));
+                return Err(Error::refused(format!(
+                    "over the {budget_ms} ms p95 budget or failing: {}",
+                    names.join(", ")
+                ))
+                .with_details(report));
             }
             lines.push(format!("every route under {budget_ms} ms at p95 ({runs} runs each)"));
             Out::new(&report, lines.join("\n"))
         }
+        BenchCmd::Pages { db, runs, writes_per_sec, budget_ms } => {
+            refuse_real(&user, &db)?;
+            if !db.is_file() {
+                return Err(Error::usage(format!("{} is no database: `loom bench seed --db {0}` first", db.display())));
+            }
+            let app = bench_app(cfg.clone(), &db, json)?;
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let writer = (writes_per_sec > 0).then(|| start_writer(cfg, db.clone(), writes_per_sec, stop.clone()));
+            let loads = crate::server::bench(app, move |addr| load_pages(addr, runs.max(1)));
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let written = match writer {
+                Some(w) => w.join().map_err(|_| Error::internal("the bench writer panicked"))??,
+                None => 0,
+            };
+            let loads = loads?;
+            let budget = Duration::from_millis(budget_ms);
+            let mut lines = vec![format!(
+                "{:<8} {:>8} {:>8} {:>8}   {}",
+                "page", "p50 ms", "p95 ms", "max ms", "slowest request at p95"
+            )];
+            let mut rows = Vec::new();
+            let mut over = Vec::new();
+            for (page, times, requests) in loads {
+                let t = Timing::of(page.to_string(), 200, times);
+                let mut slow: Vec<Timing> =
+                    requests.into_iter().map(|(path, status, times)| Timing::of(path, status, times)).collect();
+                slow.sort_by(|a, b| b.p95_ms.total_cmp(&a.p95_ms));
+                let failing: Vec<&Timing> = slow.iter().filter(|r| r.status >= 400 || r.status == 0).collect();
+                if t.p95_ms > budget.as_millis() as f64 || !failing.is_empty() {
+                    over.push(format!(
+                        "{page} ({:.0} ms{})",
+                        t.p95_ms,
+                        if failing.is_empty() { "" } else { ", a request failed" }
+                    ));
+                }
+                let worst = slow.first().map(|r| format!("{} {:.0} ms", r.path, r.p95_ms)).unwrap_or_default();
+                lines.push(format!("{:<8} {:>8.1} {:>8.1} {:>8.1}   {worst}", t.path, t.p50_ms, t.p95_ms, t.max_ms));
+                rows.push(json!({"page": t.path, "p50_ms": t.p50_ms, "p95_ms": t.p95_ms, "max_ms": t.max_ms, "requests": slow}));
+            }
+            lines.push(format!("writer: {written} events while the pages loaded ({writes_per_sec}/s asked)"));
+            let report = json!({"pages": rows, "runs": runs, "budget_ms": budget_ms, "events_written": written});
+            if !over.is_empty() {
+                println!("{}", lines.join("\n"));
+                return Err(Error::refused(format!(
+                    "over the {budget_ms} ms p95 budget or failing: {}",
+                    over.join(", ")
+                ))
+                .with_details(report));
+            }
+            lines.push(format!("every page under {budget_ms} ms at p95 ({runs} loads each)"));
+            Out::new(&report, lines.join("\n"))
+        }
     }
+}
+
+/// Each path `runs` times in turn: its last status and its times. One warm-up request per path first, untimed: the
+/// board's server runs for days, and its first read of a page after starting fills the OS's cache of the file.
+fn time_routes(addr: std::net::SocketAddr, paths: &[String], runs: u32) -> Vec<(String, u16, Vec<Duration>)> {
+    let mut out = Vec::new();
+    for p in paths {
+        let _ = crate::server::bench_request(addr, p, None);
+        let mut times = Vec::new();
+        let mut status = 0;
+        for _ in 0..runs {
+            let started = Instant::now();
+            status = crate::server::bench_request(addr, p, None).unwrap_or(0);
+            times.push(started.elapsed());
+        }
+        out.push((p.clone(), status, times));
+    }
+    out
+}
+
+/// What a page asks for when it opens: `live.svelte.ts`'s board, agents, home and directory, the page view, and the
+/// page's own reads (`NowPage.svelte`, `RoomPage.svelte`).
+const LIVE: [&str; 4] = ["/api/board", "/api/agents", "/api/home", "/api/directory"];
+const PAGES: [(&str, &[&str]); 2] = [
+    ("/now", &["/api/now"]),
+    ("/room", &["/api/room/channels", "/api/cards", "/api/room/pins", "/api/room/owner", "/api/room/items"]),
+];
+/// A browser's connections to one host over HTTP/1.1.
+const BROWSER_CONNECTIONS: usize = 6;
+const BETWEEN_LOADS: Duration = Duration::from_millis(250);
+
+type PageLoads = Vec<(&'static str, Vec<Duration>, Vec<(String, u16, Vec<Duration>)>)>;
+
+/// Opens each page `runs` times, its requests six at a time, after one untimed load each (see `time_routes`): how
+/// long each load took until its last response, and each request's status and times.
+fn load_pages(addr: std::net::SocketAddr, runs: u32) -> PageLoads {
+    let mut out: PageLoads = Vec::new();
+    for (page, own) in PAGES {
+        let mut requests: Vec<(String, Option<String>)> = LIVE.iter().map(|p| (p.to_string(), None)).collect();
+        requests.extend(own.iter().map(|p| (p.to_string(), None)));
+        requests.push(("/api/views".into(), Some(json!({ "page": page }).to_string())));
+        let mut loads = Vec::new();
+        let mut each: Vec<(u16, Vec<Duration>)> = vec![(0, Vec::new()); requests.len()];
+        for i in 0..=runs {
+            let started = Instant::now();
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let done = std::sync::Mutex::new(Vec::new());
+            std::thread::scope(|s| {
+                for _ in 0..BROWSER_CONNECTIONS.min(requests.len()) {
+                    s.spawn(|| {
+                        loop {
+                            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some((path, body)) = requests.get(n) else { return };
+                            let at = Instant::now();
+                            let status = crate::server::bench_request(addr, path, body.as_deref()).unwrap_or(0);
+                            if let Ok(mut d) = done.lock() {
+                                d.push((n, status, at.elapsed()));
+                            }
+                        }
+                    });
+                }
+            });
+            if i > 0 {
+                loads.push(started.elapsed());
+                for (n, status, t) in done.into_inner().unwrap_or_default() {
+                    each[n].0 = status;
+                    each[n].1.push(t);
+                }
+            }
+            std::thread::sleep(BETWEEN_LOADS);
+        }
+        let requests =
+            requests.into_iter().zip(each).map(|((path, _), (status, times))| (path, status, times)).collect();
+        out.push((page, loads, requests));
+    }
+    out
+}
+
+/// Appends events at `per_sec` on a connection of its own, as busy sessions' hooks do: mostly tool calls, then usage
+/// samples, test runs and messages, by the database's live builders. Returns how many it wrote.
+fn start_writer(
+    cfg: Config,
+    db: PathBuf,
+    per_sec: u32,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<Result<u64>> {
+    std::thread::spawn(move || {
+        let mut app = bench_app(cfg.clone(), &db, false)?;
+        let mut st = SeedState::default();
+        app.read(|r, _| {
+            let runs = r.runs(&crate::store::RunQuery {
+                kind: Some(RunKind::Builder),
+                states: crate::domain::ops::live_states(),
+                ..Default::default()
+            })?;
+            for run in runs {
+                if let (Some(sid), Some(work)) = (run.session_id, run.work_id) {
+                    st.sessions.push(sid.clone());
+                    st.live_runs.push((run.id, sid, work));
+                }
+            }
+            Ok(())
+        })?;
+        let mut rng = Rng(7);
+        let mut done = Seeded::default();
+        let every = Duration::from_secs_f64(1.0 / per_sec as f64);
+        let mut written = 0;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let step = match rng.below(100) {
+                0..80 => Step::Tool,
+                80..90 => Step::Usage,
+                90..95 => Step::Test,
+                _ => Step::Message,
+            };
+            let now = app.clock.now();
+            let before = app.read(|r, _| r.last_seq())?;
+            app.db.write(|tx| st.apply(tx, &cfg, now, &step, &mut rng, &mut done))?;
+            written += (app.read(|r, _| r.last_seq())? - before).max(0) as u64;
+            std::thread::sleep(every);
+        }
+        Ok(written)
+    })
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -166,10 +369,8 @@ fn routes(app: &mut App) -> Result<Vec<String>> {
         })?;
         let run = runs.first().map(|x| x.id.clone()).unwrap_or_default();
         let session = runs.first().and_then(|x| x.session_id.clone()).unwrap_or_default();
-        let decisions = r.decisions(&crate::store::DecisionQuery {
-            states: vec![DecisionState::Open],
-            ..Default::default()
-        })?;
+        let decisions =
+            r.decisions(&crate::store::DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
         let decision = decisions.first().map(|d| d.id.clone()).unwrap_or_else(|| "D-1".into());
         let msg = r
             .events(&crate::store::EventQuery {
@@ -279,9 +480,30 @@ impl Rng {
 }
 
 const WORDS: [&str; 24] = [
-    "billing", "alerts", "invoices", "login", "search", "export", "webhooks", "reports", "renewals", "dashboard",
-    "audit", "quota", "retries", "onboarding", "email", "tokens", "cache", "pagination", "import", "settings",
-    "metrics", "domains", "certificates", "schedules",
+    "billing",
+    "alerts",
+    "invoices",
+    "login",
+    "search",
+    "export",
+    "webhooks",
+    "reports",
+    "renewals",
+    "dashboard",
+    "audit",
+    "quota",
+    "retries",
+    "onboarding",
+    "email",
+    "tokens",
+    "cache",
+    "pagination",
+    "import",
+    "settings",
+    "metrics",
+    "domains",
+    "certificates",
+    "schedules",
 ];
 const VERBS: [&str; 8] = ["fix", "add", "speed up", "clean up", "split", "harden", "measure", "document"];
 const REPOS: [&str; 4] = ["acme-app", "acme-api", "acme-infra", "acme-web"];
@@ -352,8 +574,7 @@ fn seed_history(app: &mut App, events: u64, seed: u64) -> Result<Seeded> {
     add(&mut plan, &mut rng, span_ms, events.saturating_sub(others), || Step::Tool);
     plan.sort_by_key(|(t, _)| *t);
     // The first items and sessions come first: every other step needs one.
-    let (head, rest): (Vec<_>, Vec<_>) =
-        plan.into_iter().partition(|(_, s)| matches!(s, Step::Item | Step::Session));
+    let (head, rest): (Vec<_>, Vec<_>) = plan.into_iter().partition(|(_, s)| matches!(s, Step::Item | Step::Session));
     let first: Vec<(u64, Step)> = head;
     let start = app.clock.now().minus(Duration::from_millis(span_ms));
     let at = |t: u64| start.plus(Duration::from_millis(t));
@@ -506,7 +727,8 @@ impl SeedState {
                 };
                 tx.upsert_pr(&pr)?;
                 let ctx = ctx_of(tx, &owner)?;
-                let ev = NewEvent::new(ty::PR_OPENED, "service:gh", Source::Sync).work(Some(&work)).subject(url.as_str());
+                let ev =
+                    NewEvent::new(ty::PR_OPENED, "service:gh", Source::Sync).work(Some(&work)).subject(url.as_str());
                 ops::emit(tx, &ctx, ev.dedupe(format!("bench-open:{url}")))?;
                 self.open_prs.push((url, work));
                 done.prs += 1;
@@ -571,6 +793,12 @@ impl SeedState {
                 let text = format!("{}: done on my side, over to you for {}", phrase(rng), phrase(rng));
                 if ops::msg::send(tx, &ctx, &to, &text).is_ok() {
                     done.messages += 1;
+                    // CER-566: the recipient's next hook takes its mail, as in real use; a few stay waiting.
+                    if rng.chance(95) {
+                        let q = crate::store::EventQuery { inbox_for: Some(to.clone()), ..Default::default() };
+                        let seqs: Vec<i64> = tx.events(&q)?.iter().map(|e| e.seq).collect();
+                        tx.set_delivered(&seqs, &to, now)?;
+                    }
                 }
             }
             Step::Tool | Step::Usage | Step::Lock | Step::Test | Step::Commit => {
@@ -599,8 +827,12 @@ impl SeedState {
                 let ev = ev.work(Some(&work));
                 let ev = NewEvent { session_id: Some(sid.clone()), run_id: Some(run.clone()), ..ev };
                 ops::emit(tx, &ctx, ev)?;
+                // CER-566: a hook's call is the run's and its session's sign of life, as in real use; without it a
+                // session's last sign of life sat weeks before its newest events.
+                ops::run::heartbeat(tx, &ctx, &run)?;
                 if matches!(step, Step::Lock) {
-                    let rel = NewEvent::new(ty::LOCK_RELEASED, &ctx.actor.id, Source::Cli).subject("heavy").work(Some(&work));
+                    let rel =
+                        NewEvent::new(ty::LOCK_RELEASED, &ctx.actor.id, Source::Cli).subject("heavy").work(Some(&work));
                     ops::emit(tx, &ctx, NewEvent { session_id: Some(sid), run_id: Some(run), ..rel })?;
                 }
             }

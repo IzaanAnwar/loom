@@ -444,6 +444,8 @@ fn run_tree(nodes: Vec<RunNode>) -> Vec<RunNode> {
     roots.into_iter().map(|n| attach(n, &mut by_parent)).collect()
 }
 
+const FEW_CARDS: usize = 20;
+
 pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
     let mut claims: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for run in r.runs(&RunQuery { states: live_states(), ..Default::default() })? {
@@ -453,15 +455,34 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             }
         }
     }
+    // CER-566: the open decisions and the PRs are read once for every card, not once per card.
+    let mut open_by: BTreeMap<String, Vec<Decision>> = BTreeMap::new();
+    for d in r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })? {
+        if let Some(w) = d.work_id.clone() {
+            open_by.entry(w).or_default().push(d);
+        }
+    }
+    let works = r.works(q)?;
+    // Every PR once beats one read per card, except for a few cards.
+    let all_prs = works.len() > FEW_CARDS;
+    let mut prs_by: BTreeMap<String, Vec<Pr>> = BTreeMap::new();
+    if all_prs {
+        for p in r.prs(&PrQuery::default())? {
+            let mut on: Vec<&String> = p.work_id.iter().chain(p.also_work.iter()).collect();
+            on.dedup();
+            for w in on {
+                prs_by.entry(w.clone()).or_default().push(p.clone());
+            }
+        }
+    }
     let mut out = Vec::new();
-    for work in r.works(q)? {
+    for work in works {
         let proofs = r.proofs(&work.id)?;
-        let open = r.decisions(&DecisionQuery {
-            work_id: Some(work.id.clone()),
-            states: vec![DecisionState::Open],
-            ..Default::default()
-        })?;
-        let full_prs = r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })?;
+        let open = open_by.remove(&work.id).unwrap_or_default();
+        let full_prs = match all_prs {
+            true => prs_by.remove(&work.id).unwrap_or_default(),
+            false => r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })?,
+        };
         let prs = full_prs
             .iter()
             .cloned()
@@ -821,7 +842,8 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
 /// The card's last real act, and whether an imported state still has nothing behind it.
 /// CER-447: the item's pushed branches no PR carries yet, newest first.
 fn pushed(r: &dyn Reader, c: &WorkCard) -> Result<Vec<PushedBranch>> {
-    let q = |kind: &str| EventQuery { kinds: vec![kind.into()], work_id: Some(c.work.id.clone()), ..Default::default() };
+    let q =
+        |kind: &str| EventQuery { kinds: vec![kind.into()], work_id: Some(c.work.id.clone()), ..Default::default() };
     let pushes = r.events(&q(ty::GIT_PUSH))?;
     if pushes.is_empty() {
         return Ok(Vec::new());
