@@ -64,6 +64,8 @@ pub trait HubStore: Send + Sync {
     /// Takes the named lease for `holder` until `until` when it is free or expired; whether it was taken.
     fn take_lease(&self, name: &str, holder: &str, until: Ts, now: Ts) -> Result<bool>;
     fn drop_lease(&self, name: &str, holder: &str) -> Result<()>;
+    /// Extends `holder`'s lease to `until`; false when someone else holds it now.
+    fn renew_lease(&self, name: &str, holder: &str, until: Ts) -> Result<bool>;
     fn set_closed(&self, id: &str, at: Option<Ts>) -> Result<()>;
     fn set_assignee(&self, id: &str, who: Option<&str>, at: Option<Ts>) -> Result<()>;
     fn outcome(&self, id: &str) -> Result<Option<Outcome>>;
@@ -542,6 +544,13 @@ impl HubStore for SqliteHub {
         }
         tx.commit()?;
         Ok(free)
+    }
+
+    fn renew_lease(&self, name: &str, holder: &str, until: Ts) -> Result<bool> {
+        Ok(self.c.lock()?.execute(
+            "UPDATE hub_meta SET value = ? WHERE key = ? AND value LIKE ? || '|%'",
+            params![format!("{holder}|{until}"), format!("lease.{name}"), holder],
+        )? > 0)
     }
 
     fn drop_lease(&self, name: &str, holder: &str) -> Result<()> {

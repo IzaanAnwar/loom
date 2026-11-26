@@ -994,3 +994,66 @@ fn jira_syncs_take_turns_and_a_status_belongs_to_its_card() {
     assert_eq!((o.jira_key.as_deref(), o.jira_status.as_deref()), (Some("ENG-91"), Some("To Do")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Round 6: a long Jira sync renews its lease before each Jira call, so no second sync starts behind it; and a sync
+/// whose lease was lost stops.
+#[test]
+fn a_long_jira_sync_keeps_its_lease_and_stops_when_it_loses_it() {
+    struct Ticking(std::cell::Cell<Ts>);
+    impl Clock for Ticking {
+        fn now(&self) -> Ts {
+            self.0.get()
+        }
+    }
+    struct Slow<'a> {
+        db: &'a SqliteHub,
+        clock: &'a Ticking,
+        start: Ts,
+        calls: usize,
+        other_got: Option<bool>,
+        steal_at: Option<usize>,
+    }
+    impl loom::hub::jira::Cards for Slow<'_> {
+        fn create(&mut self, _c: &loom::jira::acli::Create) -> Result<String, String> {
+            self.calls += 1;
+            // Each Jira call takes 59 s.
+            let now = self.clock.0.get().plus(std::time::Duration::from_secs(59));
+            self.clock.0.set(now);
+            if self.other_got.is_none() && now.secs_since(self.start) > 1_800 {
+                self.other_got =
+                    Some(self.db.take_lease("jira", "other", now.plus(std::time::Duration::from_secs(1_800)), now).unwrap());
+            }
+            if self.steal_at == Some(self.calls) {
+                let far = now.plus(std::time::Duration::from_secs(100 * 86_400));
+                assert!(self.db.take_lease("jira", "other", far, far).unwrap(), "the lease is taken over");
+            }
+            Ok(format!("ENG-{}", 100 + self.calls))
+        }
+        fn transition(&mut self, _key: &str, _status: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let start: Ts = T0.parse().unwrap();
+    let outcomes = |db: &SqliteHub| {
+        for n in 0..40 {
+            hub::create_outcome(db, "TEAM", "acme-lead", &format!("outcome {n}"), None, None, start).unwrap();
+        }
+    };
+    let dir = temp_dir("hub-jira-renew");
+    let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
+    outcomes(&db);
+    let clock = Ticking(std::cell::Cell::new(start));
+    let mut slow = Slow { db: &db, clock: &clock, start, calls: 0, other_got: None, steal_at: None };
+    loom::hub::jira::sync_clocked(&db, "ENG", "Story", &clock, &mut slow).unwrap();
+    assert_eq!(slow.calls, 40);
+    assert_eq!(slow.other_got, Some(false), "past 30 minutes the running sync still holds the lease");
+
+    let db2 = SqliteHub::open(&dir.join("hub2.db")).unwrap();
+    outcomes(&db2);
+    let clock = Ticking(std::cell::Cell::new(start));
+    let mut lost = Slow { db: &db2, clock: &clock, start, calls: 0, other_got: Some(true), steal_at: Some(3) };
+    let r = loom::hub::jira::sync_clocked(&db2, "ENG", "Story", &clock, &mut lost);
+    assert!(r.is_err(), "a sync that lost its lease stops");
+    assert_eq!(lost.calls, 3, "no Jira call after the lease was lost");
+    let _ = std::fs::remove_dir_all(&dir);
+}

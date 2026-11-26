@@ -64,6 +64,26 @@ pub fn sync_with(
     now: crate::clock::Ts,
     cards: &mut dyn Cards,
 ) -> Result<Synced> {
+    sync_clocked(db, project, issue_type, &Fixed(now), cards)
+}
+
+struct Fixed(crate::clock::Ts);
+
+impl crate::clock::Clock for Fixed {
+    fn now(&self) -> crate::clock::Ts {
+        self.0
+    }
+}
+
+/// `sync_with` reading the time from `clock`.
+pub fn sync_clocked(
+    db: &dyn HubStore,
+    project: &str,
+    issue_type: &str,
+    clock: &dyn crate::clock::Clock,
+    cards: &mut dyn Cards,
+) -> Result<Synced> {
+    let now = clock.now();
     if project.is_empty() || !project.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
         return Err(Error::usage("--project is a Jira project key, such as ENG"));
     }
@@ -72,9 +92,17 @@ pub fn sync_with(
     if !db.take_lease(LEASE, &holder, now.plus(LEASE_FOR), now)? {
         return Err(Error::refused("another Jira sync is running on this hub; it runs again on its next turn"));
     }
-    let done = sync_held(db, project, issue_type, now, cards);
+    let done = sync_held(db, project, issue_type, clock, &holder, cards);
     db.drop_lease(LEASE, &holder)?;
     done
+}
+
+/// Before each Jira call (round 6): the lease is renewed with fresh time, and a sync that lost it stops.
+fn renew(db: &dyn HubStore, clock: &dyn crate::clock::Clock, holder: &str) -> Result<()> {
+    if db.renew_lease(LEASE, holder, clock.now().plus(LEASE_FOR))? {
+        return Ok(());
+    }
+    Err(Error::refused("this Jira sync lost its lease to another one; it stopped before writing more"))
 }
 
 const LEASE: &str = "jira";
@@ -85,9 +113,11 @@ fn sync_held(
     db: &dyn HubStore,
     project: &str,
     issue_type: &str,
-    now: crate::clock::Ts,
+    clock: &dyn crate::clock::Clock,
+    holder: &str,
     cards: &mut dyn Cards,
 ) -> Result<Synced> {
+    let now = clock.now();
     let mut out = Synced::default();
     let b = board::board(db, now)?;
     for v in b.outcomes {
@@ -106,6 +136,7 @@ fn sync_held(
                 parent: None,
                 due: None,
             };
+            renew(db, clock, holder)?;
             match cards.create(&c) {
                 Ok(key) => {
                     let status = status_for(Stage::Planned);
@@ -131,6 +162,7 @@ fn sync_held(
         if let Some(key) = o.jira_key.clone()
             && o.jira_status.as_deref() != Some(want)
         {
+            renew(db, clock, holder)?;
             match cards.transition(&key, want) {
                 Ok(()) => {
                     if db.set_jira(&o.id, &key, want)? {
