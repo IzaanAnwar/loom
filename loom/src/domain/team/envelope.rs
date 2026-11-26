@@ -147,7 +147,76 @@ impl Envelope {
         if self.reply_to.as_deref().is_some_and(|r| r.trim().is_empty() || r.len() > 64) {
             return Err(Error::usage("an envelope's reply_to is another envelope's id"));
         }
+        self.check_detail()
+    }
+
+    /// Review r1 (F-51): each kind's detail has one fixed shape, and every string in it is checked like the text: a
+    /// hand-over's branches and PRs, an ack's acceptance, a reply's request status, a status answer's fields. Nothing
+    /// else rides along.
+    fn check_detail(&self) -> Result<()> {
+        let Some(d) = &self.detail else { return Ok(()) };
+        let shaped = match self.kind {
+            TeamKind::Handoff => serde_json::from_value::<HandoffShape>(d.clone()).is_ok(),
+            TeamKind::Ack => serde_json::from_value::<AckShape>(d.clone()).is_ok(),
+            TeamKind::Reply => serde_json::from_value::<ReplyShape>(d.clone())
+                .is_ok_and(|r| crate::domain::ops::request::Status::parse(&r.status).is_some()),
+            TeamKind::Status => {
+                self.reply_to.is_some() && serde_json::from_value::<super::rules::StatusAnswer>(d.clone()).is_ok()
+            }
+            TeamKind::Fyi | TeamKind::Request => false,
+        };
+        if !shaped {
+            return Err(Error::usage(format!("a team {}'s detail has another shape: {d}", self.kind.as_str())));
+        }
+        let mut strings = Vec::new();
+        collect_strings(d, &mut strings);
+        for s in strings {
+            if s.chars().count() > MAX_TEXT {
+                return Err(Error::usage("a team envelope's detail holds a string over the size of a message"));
+            }
+            if let Some(what) = crate::domain::mask::credential_in(s) {
+                return Err(Error::refused(format!(
+                    "this team message's detail looks like it carries a credential ({what}); loom never moves secrets"
+                )));
+            }
+        }
         Ok(())
+    }
+}
+
+/// A hand-over's detail: the branches and PRs whose claims move on accept.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffShape {
+    #[serde(default)]
+    pub branches: Vec<String>,
+    #[serde(default)]
+    pub prs: Vec<String>,
+}
+
+/// An ack's detail: whether it accepts the hand-over it answers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AckShape {
+    pub accepted: bool,
+}
+
+/// A reply's detail: the status it gives the request it answers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyShape {
+    pub status: String,
+}
+
+fn collect_strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        Value::String(s) => out.push(s),
+        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out)),
+        Value::Object(o) => o.iter().for_each(|(k, x)| {
+            out.push(k);
+            collect_strings(x, out)
+        }),
+        _ => {}
     }
 }
 

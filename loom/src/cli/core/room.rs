@@ -246,9 +246,13 @@ fn team_cmd(app: &mut App, cmd: TeamCmd) -> Result<Out> {
             Out::new(&held, text)
         }
         TeamCmd::Release { id } => {
-            let s = app.write(Source::Cli, |tx, ctx| team::release(tx, ctx, &id))?;
-            let line = format!("{id} released as {}", sent_line(&s));
-            Out::new(&s, line)
+            let a = app.write(Source::Cli, |tx, ctx| team::release(tx, ctx, &id))?;
+            let line = match &a {
+                team::Admitted::Delivered { sent } => format!("{id} released as {}", sent_line(sent)),
+                team::Admitted::Answered => format!("{id} released: a status question, which loom answered"),
+                team::Admitted::Cancelled => format!("{id} released: a cancel of a message nobody here had"),
+            };
+            Out::new(&a, line)
         }
         TeamCmd::Drop { id, why } => {
             app.write(Source::Cli, |tx, ctx| team::drop_held(tx, ctx, &id, why.as_deref()))?;
@@ -652,8 +656,12 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
         RoomCmd::Done { id, text } => advance(app, &id, request::Status::Done, text),
         RoomCmd::Cancel { id, why } => {
             let s = app.write(Source::Cli, |tx, ctx| request::cancel(tx, ctx, &id, why.as_deref()))?;
-            let line = format!("{id} cancelled; told: {}", s.recipients.join(", "));
-            Out::new(&s, if s.recipients.is_empty() { format!("{id} cancelled; nobody had it yet") } else { line })
+            let line = match (s.recipients.is_empty(), &s.note) {
+                (_, Some(n)) if s.recipients.is_empty() => format!("{id} cancelled; {n}"),
+                (true, None) => format!("{id} cancelled; nobody had it yet"),
+                _ => format!("{id} cancelled; told: {}", s.recipients.join(", ")),
+            };
+            Out::new(&s, line)
         }
         RoomCmd::Reroute { id, to, why } => {
             let r = app.write(Source::Cli, |tx, ctx| request::reroute(tx, ctx, &id, &to, why.as_deref()))?;

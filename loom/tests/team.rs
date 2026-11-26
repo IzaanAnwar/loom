@@ -265,3 +265,252 @@ fn what_may_leave_is_the_outbound_rules_and_secrets_and_files_never_do() {
     assert!(hub.all().is_empty(), "nothing reached the hub");
     let _ = Member::main("a1");
 }
+
+// ---- Review round 1 (PR #100): each test failed on e62709e.
+
+fn as_agent<T>(env: &mut Env, sid: &str, f: impl FnOnce(&mut Env) -> T) -> T {
+    let owner = env.cfg.me.id.clone();
+    env.db.set_viewer(Some(loom::store::Viewer { owner, session: Some(sid.to_string()) }));
+    let out = f(env);
+    env.db.set_viewer(None);
+    out
+}
+
+/// F-44: a held envelope's text is out of every read an agent's process makes: the store's reads and `db query`.
+#[test]
+fn review_f44_held_text_is_hidden_from_an_agents_reads() {
+    let (mut a, mut b, hub) = two_laptops("f44");
+    send(&mut a, "a1", "bo/Umi", Kind::Request, "the vault password rotation plan, step by step");
+    sync(&mut a, &hub);
+    assert_eq!(sync(&mut b, &hub).held, 1);
+    let q = loom::store::EventQuery { kinds: vec![team::HELD.into()], ..Default::default() };
+    let seen = as_agent(&mut b, "b2", |env| env.db.read(|r| r.events(&q)).unwrap());
+    assert!(seen.is_empty(), "an agent's store reads leave held envelopes out: {seen:?}");
+    let path = b.db.path().to_path_buf();
+    let sql = "SELECT json_extract(data, '$.envelope.text') AS t FROM main.event WHERE type = 'team.held'";
+    let q = loom::store::readonly::query_as_agent(&path, sql, &[], 10);
+    assert!(q.is_err(), "an agent's db query can't read past the filtered view: {q:?}");
+    assert_eq!(b.as_(&human(), |tx, ctx| team::held(tx, ctx)).len(), 1, "the owner still reads it");
+}
+
+/// F-51: every outbound string is checked and every kind's detail has a fixed shape.
+#[test]
+fn review_f51_secrets_never_leave_through_detail() {
+    let (mut a, _b, hub) = two_laptops("f51");
+    let w = a.work("Shared item");
+    let detail = serde_json::to_value(HandoffDetail {
+        branches: vec!["ghp_abcdefghijklmnopqrstuvwxyz012345".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("bo/Umi".into()),
+        text: "handover".into(),
+        work: Some(w),
+        detail: Some(detail),
+        ..Default::default()
+    };
+    assert!(
+        a.try_as(&session("a1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &p)).is_err(),
+        "a token in a branch never leaves"
+    );
+    let mut e = hub.all().into_iter().next().unwrap_or_else(|| loom::domain::team::Envelope {
+        id: "e1".into(),
+        from: Address::parse("ana").unwrap(),
+        to: Address::parse("bo").unwrap(),
+        kind: TeamKind::Fyi,
+        text: "x".into(),
+        work: None,
+        covered_by: None,
+        reply_to: None,
+        detail: None,
+        sent_at: a.now(),
+    });
+    e.detail = Some(serde_json::json!({"anything": "goes"}));
+    assert!(e.check().is_err(), "an fyi carries no detail");
+    e.kind = TeamKind::Status;
+    e.reply_to = Some("q1".into());
+    e.detail = Some(
+        serde_json::json!({"items": [{"id": "CER-1", "title": "rotate ghp_abcdefghijklmnopqrstuvwxyz012345", "stage": "building"}]}),
+    );
+    assert!(e.check().is_err(), "a credential in a status answer's title is refused");
+}
+
+/// F-51: a status answer withholds a title that looks like a credential instead of sending it.
+#[test]
+fn review_f51_a_status_answer_withholds_credential_like_titles() {
+    let (mut a, mut b, hub) = two_laptops("f51s");
+    let w = b.work("rotate token ghp_abcdefghijklmnopqrstuvwxyz012345");
+    b.subagent("b2", "ag-11aa22bb", &w);
+    let q = a.as_(&session("a1"), |tx, ctx| {
+        team::queue(
+            tx,
+            ctx,
+            &Address::parse("bo").unwrap(),
+            &team::Outgoing { kind: TeamKind::Status, ..Default::default() },
+        )
+    });
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let answer = hub.all().into_iter().find(|e| e.reply_to.as_deref() == Some(q.id.as_str())).expect("answered");
+    assert!(!serde_json::to_string(&answer).unwrap().contains("ghp_"), "{answer:?}");
+}
+
+/// F-45: only the teammate a hand-over went to can accept it, and only an accepting ack moves claims.
+#[test]
+fn review_f45_a_forged_or_refusing_ack_moves_no_claims() {
+    let (mut a, mut b, hub) = two_laptops("f45");
+    a.cfg.team.members.push(SelfConfig { id: "cy".into(), name: None, gh_login: None, aliases: vec![] });
+    let wa = a.work("Shared item");
+    b.work("Shared item");
+    a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("bo/Umi".into()),
+        text: "yours".into(),
+        work: Some(wa.clone()),
+        ..Default::default()
+    };
+    a.as_(&session("a1"), |tx, ctx| msg::post(tx, ctx, &p));
+    sync(&mut a, &hub);
+    let handoff = hub.all().into_iter().find(|e| e.kind == TeamKind::Handoff).unwrap();
+    let forge = |from: &str, id: &str, accepted: bool| loom::domain::team::Envelope {
+        id: id.into(),
+        from: Address::parse(from).unwrap(),
+        to: Address::parse("ana/Kaze").unwrap(),
+        kind: TeamKind::Ack,
+        text: "accepted".into(),
+        work: Some(wa.clone()),
+        covered_by: None,
+        reply_to: Some(handoff.id.clone()),
+        detail: Some(serde_json::json!({"accepted": accepted})),
+        sent_at: a.now(),
+    };
+    let mut link = hub.link();
+    loom::domain::team::TeamTransport::send(
+        &mut link,
+        &[forge("cy/Hikari", "forged-1", true), forge("bo/Umi", "refused-1", false)],
+    )
+    .unwrap();
+    sync(&mut a, &hub);
+    assert_eq!(
+        a.db.read(|r| r.claims(None)).unwrap().len(),
+        1,
+        "cy can't accept bo's hand-over, and a refusal moves nothing"
+    );
+    let _ = &mut b;
+}
+
+/// F-46: an accepted remote hand-over releases only the sender's claims, never another live local session's.
+#[test]
+fn review_f46_a_remote_accept_keeps_another_live_sessions_claims() {
+    let (mut a, mut b, hub) = two_laptops("f46");
+    named(&mut a, "a2", "Hikari");
+    let wa = a.work("Shared item");
+    b.work("Shared item");
+    a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
+    a.as_(&session("a2"), |tx, ctx| {
+        ops::claim::claim(tx, ctx, ClaimKind::Branch, "cer-1-shared", ClaimHow::Explicit, None)
+    });
+    let detail =
+        serde_json::to_value(HandoffDetail { branches: vec!["cer-1-shared".into()], ..Default::default() }).unwrap();
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("bo/Umi".into()),
+        text: "yours".into(),
+        work: Some(wa.clone()),
+        detail: Some(detail),
+        ..Default::default()
+    };
+    a.as_(&session("a1"), |tx, ctx| msg::post(tx, ctx, &p));
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let id = b.as_(&human(), |tx, ctx| team::held(tx, ctx))[0].envelope.id.clone();
+    b.as_(&human(), |tx, ctx| team::release(tx, ctx, &id));
+    let handoff = inbox(&mut b, "b2").into_iter().find(|m| m.kind == Kind::Handoff).unwrap();
+    b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &handoff.id, None));
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+    let left = a.db.read(|r| r.claims(None)).unwrap();
+    assert_eq!(
+        left.iter().map(|c| (c.target.as_str(), c.session_id.as_str())).collect::<Vec<_>>(),
+        vec![("cer-1-shared", "a2")]
+    );
+}
+
+/// F-47: cancelling a request to a teammate reaches the teammate's laptop.
+#[test]
+fn review_f47_cancel_reaches_a_remote_receiver() {
+    use loom::domain::ops::request;
+    let (mut a, mut b, hub) = two_laptops("f47");
+    b.cfg.team.inbound.insert("ana".into(), [("request".to_string(), "deliver".to_string())].into());
+    let asked = send(&mut a, "a1", "bo/Umi", Kind::Request, "rerun the e2e suite on main");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let gone = a.as_(&session("a1"), |tx, ctx| request::cancel(tx, ctx, &asked.id, Some("fixed by hand")));
+    assert!(gone.note.as_deref().is_some_and(|n| n.contains("queued")), "{gone:?}");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let umi = inbox(&mut b, "b2");
+    let original = umi.iter().find(|m| m.kind == Kind::Request).unwrap().id.clone();
+    let now = b.now();
+    let status = b.db.read(|r| {
+        let ctx = human().resolve(r, &b.cfg, now, Source::Cli)?;
+        room::show(r, &ctx, &original)
+    });
+    assert_eq!(status.unwrap().status, Some(request::Status::Cancelled), "{umi:?}");
+}
+
+/// F-49: releasing a held status question answers it, as delivering it would have.
+#[test]
+fn review_f49_a_released_status_question_is_answered() {
+    let (mut a, mut b, hub) = two_laptops("f49");
+    b.cfg.team.inbound.insert("ana".into(), [("status".to_string(), "hold".to_string())].into());
+    let q = a.as_(&session("a1"), |tx, ctx| {
+        team::queue(
+            tx,
+            ctx,
+            &Address::parse("bo").unwrap(),
+            &team::Outgoing { kind: TeamKind::Status, ..Default::default() },
+        )
+    });
+    sync(&mut a, &hub);
+    assert_eq!(sync(&mut b, &hub).held, 1);
+    b.as_(&human(), |tx, ctx| team::release(tx, ctx, &q.id));
+    sync(&mut b, &hub);
+    assert!(
+        hub.all().iter().any(|e| e.reply_to.as_deref() == Some(q.id.as_str())),
+        "the released question is answered"
+    );
+    assert!(inbox(&mut b, "b1").is_empty(), "and no agent is asked");
+}
+
+/// F-49: releasing a held accepting ack lets the hand-over's claims go, as delivering it would have.
+#[test]
+fn review_f49_a_released_ack_releases_the_claims() {
+    let (mut a, mut b, hub) = two_laptops("f49a");
+    a.cfg.team.inbound.insert("bo".into(), [("ack".to_string(), "hold".to_string())].into());
+    let wa = a.work("Shared item");
+    b.work("Shared item");
+    a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("bo/Umi".into()),
+        text: "yours".into(),
+        work: Some(wa.clone()),
+        ..Default::default()
+    };
+    a.as_(&session("a1"), |tx, ctx| msg::post(tx, ctx, &p));
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let id = b.as_(&human(), |tx, ctx| team::held(tx, ctx))[0].envelope.id.clone();
+    b.as_(&human(), |tx, ctx| team::release(tx, ctx, &id));
+    let handoff = inbox(&mut b, "b2").into_iter().find(|m| m.kind == Kind::Handoff).unwrap();
+    b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &handoff.id, None));
+    sync(&mut b, &hub);
+    assert_eq!(sync(&mut a, &hub).held, 1);
+    let ack = a.as_(&human(), |tx, ctx| team::held(tx, ctx))[0].envelope.id.clone();
+    a.as_(&human(), |tx, ctx| team::release(tx, ctx, &ack));
+    assert!(a.db.read(|r| r.claims(None)).unwrap().is_empty(), "accepted: ana's laptop let go");
+}

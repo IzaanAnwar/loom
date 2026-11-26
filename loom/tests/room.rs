@@ -1229,3 +1229,28 @@ fn cer_561_an_owner_question_open_over_an_hour_is_shown_to_its_asker_once() {
     let stuck = read_as(&mut env, &session("s2"), |r, ctx| request::inbox(r, ctx)).stuck;
     assert_eq!(stuck.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec![d.id.as_str()]);
 }
+
+/// F-47 (review round 1): a cancel reaches a member that got the request after it was sent (from a mailbox).
+#[test]
+fn review_f47_cancel_reaches_a_member_that_got_it_from_a_mailbox() {
+    use loom::domain::ops::request::{self, Status};
+    let mut env = two_sessions("room-f47-mailbox");
+    let id = ask(&mut env, &session("s1"), "acme-qa", "run the qa check");
+    env.start_session("s3");
+    env.as_(&session("s3"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-qa"));
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s3", false)).iter().any(|m| m.id == id));
+    let gone = env.as_(&session("s1"), |tx, ctx| request::cancel(tx, ctx, &id, None));
+    assert_eq!(gone.recipients, vec!["s3".to_string()], "the member that has it is told");
+    assert_eq!(status_of(&mut env, &id), Some(Status::Cancelled));
+}
+
+/// F-48 (review round 1): accepting and then closing a request with the same words are two steps, not one message.
+#[test]
+fn review_f48_accept_then_done_with_the_same_words_both_count() {
+    use loom::domain::ops::request::{self, Status};
+    let mut env = two_sessions("room-f48");
+    let id = ask(&mut env, &session("s1"), "acme-a0", "deploy cm to qa");
+    env.as_(&session("s2"), |tx, ctx| request::advance(tx, ctx, &id, Status::Accepted, Some("on it")));
+    env.as_(&session("s2"), |tx, ctx| request::advance(tx, ctx, &id, Status::Done, Some("on it")));
+    assert_eq!(status_of(&mut env, &id), Some(Status::Done));
+}

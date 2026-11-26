@@ -216,12 +216,22 @@ fn retire(tx: &mut dyn Tx, ctx: &Ctx, kind: ClaimKind, target: &str, why: &str, 
     Ok(true)
 }
 
-/// CER-561: a teammate on another laptop accepted this laptop's hand-over: the claims it covered leave whichever
-/// local session held them (the receiver's laptop took them on accept).
-pub fn hand_away(tx: &mut dyn Tx, ctx: &Ctx, targets: &[(ClaimKind, String)], why: &str) -> Result<u32> {
+/// CER-561: a teammate on another laptop accepted this laptop's hand-over: the claims it covered leave the session
+/// that sent it, nobody's or a session no longer live (the receiver's laptop took them on accept). Another live
+/// session's claim stays, as `transfer` keeps it (review r1, F-46).
+pub fn hand_away(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    from: Option<&str>,
+    targets: &[(ClaimKind, String)],
+    why: &str,
+) -> Result<u32> {
     let mut n = 0;
     for (kind, target) in targets {
         let Some(held) = tx.claim(*kind, target)? else { continue };
+        if Some(held.session_id.as_str()) != from && session_live(&*tx, &held.session_id, ctx.now)?.is_some() {
+            continue;
+        }
         tx.delete_claim(*kind, target)?;
         let ev = ctx
             .event(ty::CLAIM_RELEASED)

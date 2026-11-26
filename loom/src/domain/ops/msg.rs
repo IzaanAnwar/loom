@@ -414,6 +414,9 @@ pub struct Post {
     pub covered_by: Option<String>,
     /// CER-561: the teammate envelope this message delivers (`{id, from, kind}`), when it came from another laptop.
     pub team: Option<Value>,
+    /// Review r1 (F-47): a reply that is the original sender's follow-up although loom posts it (a teammate's cancel
+    /// of their own message): it goes to whoever got the message, as the sender's own follow-up does.
+    pub follow_up: bool,
 }
 
 fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
@@ -497,6 +500,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     }
     let from = me(&*tx, ctx)?;
     let mut team_reply: Option<String> = None;
+    let mut follow_team: Option<(crate::domain::team::Address, String)> = None;
     let (to, to_label, reply_to) = match &p.reply_to {
         Some(id) => {
             // Only to a message the caller may read: never into another session's desk thread (CER-316 r4 audit).
@@ -514,10 +518,25 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                     })
                     .collect()
             };
+            let own_follow_up = p.follow_up || sender(&orig).is_some_and(|m| from.as_ref() == Some(&m));
             let to = match sender(&orig) {
-                // CER-561: the sender's own follow-up (a cancel, a reroute) goes to whoever got the message.
-                Some(m) if from.as_ref() == Some(&m) => {
-                    Some(To::Members(recipients_of(&orig), str_of(&orig, "to").unwrap_or_default()))
+                // CER-561: the sender's own follow-up (a cancel, a reroute) goes to whoever got the message: every
+                // member a receipt names (also those that took it from a mailbox later, review r1 F-47), and the
+                // teammate it went to.
+                _ if own_follow_up => {
+                    let mut members = recipients_of(&orig);
+                    for m in receipts(&*tx, &orig)? {
+                        if !members.contains(&m) {
+                            members.push(m);
+                        }
+                    }
+                    if let Some(addr) = orig.data.get("team_to").cloned().and_then(|a| serde_json::from_value(a).ok())
+                        && let Some(env) =
+                            super::team::queued_for(&*tx, &format!("M-{}", orig.seq), orig.ts.minus(REPEAT_WINDOW))?
+                    {
+                        follow_team = Some((addr, env.id));
+                    }
+                    Some(To::Members(members, str_of(&orig, "to").unwrap_or_default()))
                 }
                 Some(m) if m.agent.is_some() => Some(To::Agent(m)),
                 Some(m) => Some(To::Session(m.session)),
@@ -555,7 +574,18 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             (Some(to), label, None)
         }
     };
-    if let Some(same) = repeated(&*tx, ctx, from.as_ref(), p, text, &to_label, reply_to.as_deref())? {
+    let same = repeated(
+        &*tx,
+        ctx,
+        from.as_ref(),
+        p,
+        text,
+        &to_label,
+        reply_to.as_deref(),
+        work.as_deref(),
+        covered_by.as_deref(),
+    )?;
+    if let Some(same) = same {
         return Ok(same);
     }
     // CER-561: a message for a subagent that isn't running reaches the session that runs it, as that session's own
@@ -696,6 +726,13 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         ("desk", desk.map(Value::from)),
         ("files", (!p.files.is_empty()).then(|| json!(p.files))),
         ("team", p.team.clone()),
+        (
+            "team_to",
+            match &to {
+                Some(To::Team(a)) if team_reply.is_none() => Some(json!(a)),
+                _ => None,
+            },
+        ),
     ] {
         if let Some(v) = v {
             data[k] = v;
@@ -715,11 +752,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             Kind::Ack => crate::domain::team::TeamKind::Ack,
             Kind::Handoff => crate::domain::team::TeamKind::Handoff,
         };
-        // An accepted hand-over says only that: which local sessions kept what stays on this laptop.
-        let detail = match p.kind {
-            Kind::Ack => p.detail.as_ref().and_then(|d| d.get("accepted")).map(|a| json!({"accepted": a})),
-            _ => p.detail.clone(),
-        };
+        let detail = team_detail(p);
         let out = super::team::Outgoing {
             kind,
             text: text.to_string(),
@@ -728,6 +761,18 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             reply_to: team_reply.clone(),
             detail,
             msg: Some(format!("M-{}", sent.seq)),
+        };
+        super::team::queue(tx, ctx, addr, &out)?;
+    }
+    if let Some((addr, original)) = &follow_team {
+        let out = super::team::Outgoing {
+            kind: crate::domain::team::TeamKind::Reply,
+            text: text.to_string(),
+            work: work.clone(),
+            reply_to: Some(original.clone()),
+            detail: team_detail(&Post { kind: Kind::Reply, ..p.clone() }),
+            msg: Some(format!("M-{}", sent.seq)),
+            ..Default::default()
         };
         super::team::queue(tx, ctx, addr, &out)?;
     }
@@ -754,6 +799,10 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         post(tx, ctx, &Post { to: Some(sup), text, ..Default::default() })?;
     }
     let note = match routing_note(&*tx, from.as_ref(), to.as_ref(), p.kind)? {
+        None if follow_team.is_some() => Some(format!(
+            "queued for {}'s laptop too; it leaves when this laptop syncs with the team hub",
+            follow_team.as_ref().map(|(a, _)| a.label()).unwrap_or_default()
+        )),
         None if matches!(to, Some(To::Team(_))) => Some(format!(
             "queued for {label}'s laptop under this laptop's outbound rules; it leaves when this laptop syncs with the \
              team hub, and their laptop's inbound rules decide whether it reaches an agent"
@@ -785,6 +834,36 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     })
 }
 
+/// Review r1 (F-51): what a message's detail may carry to a teammate, one fixed shape per kind: a hand-over's
+/// branches and PRs (never its local ledger path), an ack's acceptance (never which local sessions kept what), a
+/// reply's request status; nothing for anything else.
+fn team_detail(p: &Post) -> Option<Value> {
+    let d = p.detail.as_ref()?;
+    match p.kind {
+        Kind::Handoff => {
+            let h: HandoffDetail = serde_json::from_value(d.clone()).ok()?;
+            Some(json!({"branches": h.branches, "prs": h.prs}))
+        }
+        Kind::Ack => d.get("accepted").and_then(Value::as_bool).map(|a| json!({"accepted": a})),
+        Kind::Reply => super::request::named(Some(d)).map(|s| json!({"status": s})),
+        Kind::Fyi | Kind::Request => None,
+    }
+}
+
+/// The members a message reached, by its delivery receipts (`msg.received`): those it reached when sent and those
+/// that got it later from a mailbox.
+fn receipts(r: &dyn Reader, orig: &Event) -> Result<Vec<Member>> {
+    let q = EventQuery {
+        kinds: vec![ty::MSG_RECEIVED.to_string()],
+        subject: Some(format!("M-{}", orig.seq)),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?
+        .into_iter()
+        .filter_map(|e| Some(Member { session: e.to_session.clone()?, agent: str_of(&e, "to_agent") }))
+        .collect())
+}
+
 /// CER-561: the same words from the same member to the same place within this long are one message. A builder
 /// whose report was posted again on every wake (a resumed subagent, a background job finishing) reached its parent
 /// three or four times.
@@ -801,6 +880,8 @@ fn repeated(
     text: &str,
     to_label: &str,
     reply_to: Option<&str>,
+    work: Option<&str>,
+    covered_by: Option<&str>,
 ) -> Result<Option<Sent>> {
     let Some(from) = from else { return Ok(None) };
     if !p.files.is_empty() || matches!(p.kind, Kind::Handoff | Kind::Ack) {
@@ -821,6 +902,11 @@ fn repeated(
             && e.data.get("text").and_then(Value::as_str).map(str::trim) == Some(text)
             && e.data.get("to").and_then(Value::as_str) == Some(to_label)
             && e.data.get("reply_to").and_then(Value::as_str) == reply_to
+            // Review r1 (F-48): the same words with another status, item, approval or deadline are another message.
+            && e.data.get("detail").filter(|d| !d.is_null()) == p.detail.as_ref()
+            && e.data.get("work").and_then(Value::as_str) == work
+            && e.data.get("covered_by").and_then(Value::as_str) == covered_by
+            && e.data.get("by").and_then(Value::as_str) == p.by.map(|b| b.to_string()).as_deref()
     }) else {
         return Ok(None);
     };

@@ -1334,3 +1334,13 @@ fn cer_561_no_owner_ping_for_a_decision_the_session_closed() {
     let items = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
     assert!(items.iter().all(|i| i.decision_id.as_deref() != Some(d.as_str())), "{items:?}");
 }
+
+/// F-50 (review round 1): answers that pick different options, or differ in a number, are different answers.
+#[test]
+fn review_f50_different_numbers_or_options_are_never_one_answer() {
+    let opts: Vec<String> = vec!["port 5432".into(), "port 5433".into()];
+    assert!(!ops::decide::same_answer_to(&opts, "port 5432", "port 5433"));
+    assert!(!ops::decide::same_answer_to(&[], "release v1.2.3", "release v1.2.4"));
+    assert!(!ops::decide::same_answer_to(&[], "merge CER-12", "merge CER-13"));
+    assert!(ops::decide::same_answer_to(&opts, "port 5432", "Port 5432"));
+}

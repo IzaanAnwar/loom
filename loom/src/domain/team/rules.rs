@@ -154,6 +154,7 @@ impl Share {
 
 /// A session as a status answer shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PresenceRow {
     pub session: String,
     pub status: String,
@@ -161,6 +162,7 @@ pub struct PresenceRow {
 
 /// An item as a status answer shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ItemRow {
     pub id: String,
     pub title: String,
@@ -169,6 +171,7 @@ pub struct ItemRow {
 
 /// A usage window as a status answer shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsageRow {
     pub window: String,
     pub pct: f64,
@@ -177,6 +180,7 @@ pub struct UsageRow {
 /// The answer to a status question: only the fields the outbound rules allow, each from a fixed shape, so nothing
 /// else can ride along.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StatusAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<Vec<PresenceRow>>,

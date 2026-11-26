@@ -409,7 +409,30 @@ pub fn same_answer(a: &str, b: &str) -> bool {
 /// and "Update wording, owner via Hikari" say one thing), or the same words but for a typo (CER-561: "not sure
 /// scheck once" relayed as "not sure, check once" was recorded as a conflict).
 pub fn same_answer_to(options: &[String], a: &str, b: &str) -> bool {
-    same_answer(a, b) || pick(options, a).is_some_and(|i| pick(options, b) == Some(i)) || typo_apart(a, b)
+    // Review r1 (F-50): two answers naming different options, or different numbers or ids, are different answers,
+    // however close their letters.
+    if let (Some(x), Some(y)) = (pick(options, a), pick(options, b)) {
+        return x == y;
+    }
+    if figures(a) != figures(b) {
+        return false;
+    }
+    if let (Some(x), Some(y)) = (polarity(a), polarity(b)) {
+        return x == y;
+    }
+    normalized(a) == normalized(b) || typo_apart(a, b)
+}
+
+/// The numbers, versions and ids an answer names, in order (a decision it cites as where the owner said it, `D-n`,
+/// aside): these never differ by a typo.
+fn figures(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '.'))
+        .map(|w| w.trim_matches(|c| c == '.' || c == '-'))
+        .filter(|w| w.chars().any(|c| c.is_ascii_digit()))
+        .filter(|w| !w.strip_prefix("d-").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())))
+        .map(str::to_string)
+        .collect()
 }
 
 /// The same words in the same order, each equal or one slip apart (two for long words): a typo, not a change of mind.

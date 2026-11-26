@@ -30,6 +30,13 @@ const DESK_TABLES: &[&str] = &["mailbox", "feed", "search_", "main.", "temp.", "
 /// `store::Viewer` computes them), and statements naming the tables that hold room text another way are refused.
 pub fn query_as_agent(path: &Path, sql: &str, hidden: &[i64], limit: usize) -> Result<Rows> {
     let lower = sql.to_ascii_lowercase();
+    // CER-561 review r1 (F-44): `main.event` would read past the filtered `event` view (held team envelopes,
+    // other sessions' desks).
+    if lower.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).any(|w| w.starts_with("main.")) {
+        return Err(Error::refused(
+            "an agent's `loom db query` reads the filtered tables by their plain names; `main.` is not available",
+        ));
+    }
     if let Some(t) = DESK_TABLES.iter().find(|t| lower.contains(*t)) {
         return Err(Error::refused(format!(
             "an agent's `loom db query` can't use {t}: it holds other sessions' desk messages; read the room with `loom room`"

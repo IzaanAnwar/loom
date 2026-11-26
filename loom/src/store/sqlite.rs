@@ -528,6 +528,8 @@ impl SqliteTx<'_> {
                 let d = e.data.get("desk").and_then(serde_json::Value::as_str);
                 return Ok(desk::visible_to(true, v.session.as_deref(), d));
             }
+            // CER-561 review r1 (F-44): a teammate's envelope held for the owner reaches no agent's read.
+            "team.held" => return Ok(false),
             _ => None,
         };
         let Some(m) = message else { return Ok(true) };

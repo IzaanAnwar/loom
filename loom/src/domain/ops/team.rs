@@ -98,7 +98,8 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
         sent_at: ctx.now,
     };
     env.check()?;
-    let data = json!({"envelope": env, "msg": out.msg});
+    // The local session it went out from: an accepted hand-over releases only that session's claims (review r1, F-46).
+    let data = json!({"envelope": env, "msg": out.msg, "session": ctx.session_id});
     emit(tx, ctx, ctx.event(QUEUED).subject(env.id.clone()).data(data).dedupe(format!("team.out:{}", env.id)))?;
     Ok(env)
 }
@@ -180,19 +181,70 @@ pub fn sync(tx: &mut dyn Tx, ctx: &Ctx, t: &mut dyn TeamTransport) -> Result<Syn
     Ok(out)
 }
 
-/// The envelope this laptop sent that `id` names, with the local message it went out as.
-fn ours(r: &dyn Reader, id: &str) -> Result<Option<(Envelope, Option<String>)>> {
+/// One envelope this laptop sent, as `team.queued` recorded it.
+struct Ours {
+    env: Envelope,
+    /// The local message it went out as (`M-n`).
+    msg: Option<String>,
+    /// The local session that sent it.
+    session: Option<String>,
+}
+
+/// The envelope this laptop sent that `id` names, when `from` is the person it went to. Review r1 (F-45): a reply or
+/// ack binds to the teammate the original was for, so another teammate can't answer or accept for them.
+fn ours(r: &dyn Reader, id: &str, from: &Address) -> Result<Option<Ours>> {
     let e = r.events(&EventQuery {
         kinds: vec![QUEUED.into()],
         subject: Some(id.to_string()),
         limit: Some(1),
         ..Default::default()
     })?;
-    Ok(e.first().and_then(|e| Some((envelope_of(e)?, e.data.get("msg").and_then(Value::as_str).map(str::to_string)))))
+    let s = |e: &Event, k: &str| e.data.get(k).and_then(Value::as_str).map(str::to_string);
+    Ok(e.first()
+        .and_then(|e| Some(Ours { env: envelope_of(e)?, msg: s(e, "msg"), session: s(e, "session") }))
+        .filter(|o| o.env.to.person.eq_ignore_ascii_case(&from.person)))
+}
+
+/// The queued envelope a local message (`M-n`) went out as, when it went to a teammate.
+pub fn queued_for(r: &dyn Reader, msg: &str, since: crate::clock::Ts) -> Result<Option<Envelope>> {
+    Ok(r.events(&EventQuery { kinds: vec![QUEUED.into()], since: Some(since), ..Default::default() })?
+        .iter()
+        .find(|e| e.data.get("msg").and_then(Value::as_str) == Some(msg))
+        .and_then(envelope_of))
+}
+
+/// Review r1 (F-47): `reply_to` names an envelope this laptop received from the same person: the sender's follow-up
+/// to its own message (a cancel, a reroute).
+fn theirs(r: &dyn Reader, id: &str, from: &Address) -> Result<bool> {
+    let e = r.events(&EventQuery {
+        kinds: vec![RECEIVED.into()],
+        subject: Some(id.to_string()),
+        limit: Some(1),
+        ..Default::default()
+    })?;
+    Ok(e.first().is_some_and(|e| {
+        e.data
+            .get("from")
+            .and_then(Value::as_str)
+            .and_then(|f| Address::parse(f))
+            .is_some_and(|a| a.person.eq_ignore_ascii_case(&from.person))
+    }))
+}
+
+/// The local message that delivered teammate envelope `id`, if it was delivered.
+fn delivered_as(r: &dyn Reader, id: &str, since: crate::clock::Ts) -> Result<Option<String>> {
+    Ok(r.events(&EventQuery {
+        kinds: vec![super::super::event::ty::MSG_SENT.into()],
+        since: Some(since),
+        ..Default::default()
+    })?
+    .iter()
+    .find(|e| e.actor_id == ACTOR && e.data.get("team").and_then(|t| t.get("id")).and_then(Value::as_str) == Some(id))
+    .map(|e| format!("M-{}", e.seq)))
 }
 
 /// Applies one arrived envelope, once: `Some(action)` for what the inbound rules did, `None` when loom answered it
-/// itself (a status question) or applied it (a teammate accepting this laptop's hand-over).
+/// itself (a status question).
 pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Action>> {
     let loom = service(tx, ctx)?;
     if tx.has_dedupe(&format!("team.in:{}", env.id))? {
@@ -206,12 +258,12 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
         }
     });
     let answers = match &env.reply_to {
-        Some(id) => ours(&*tx, id)?,
-        None => None,
+        Some(id) => ours(&*tx, id, &env.from)?.is_some() || theirs(&*tx, id, &env.from)?,
+        None => false,
     };
     let verdict = match checked {
         Err(e) => Verdict { action: Action::Drop, why: e.message },
-        Ok(()) => Inbound::from_config(&ctx.cfg.team)?.decide(env, answers.is_some()),
+        Ok(()) => Inbound::from_config(&ctx.cfg.team)?.decide(env, answers),
     };
     let ev = loom.event(RECEIVED).subject(env.id.clone()).data(json!({
         "id": env.id, "from": env.from.label(), "kind": env.kind, "action": verdict.action, "why": verdict.why,
@@ -219,20 +271,7 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
     emit(tx, &loom, ev.dedupe(format!("team.in:{}", env.id)))?;
     match verdict.action {
         Action::Drop => {
-            let ev = loom.event(DROPPED).subject(env.id.clone()).data(json!({
-                "id": env.id, "from": env.from.label(), "kind": env.kind, "why": verdict.why,
-            }));
-            emit(tx, &loom, ev)?;
-            notice(
-                tx,
-                &loom,
-                &format!(
-                    "loom dropped a team {} from {} ({}); its text was not kept",
-                    env.kind.as_str(),
-                    env.from.label(),
-                    verdict.why
-                ),
-            )?;
+            dropped(tx, &loom, env, &verdict.why)?;
             Ok(Some(Action::Drop))
         }
         Action::Hold => {
@@ -245,7 +284,8 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
                 tx,
                 &loom,
                 &format!(
-                    "a team {} from {} is held for you ({}); no agent sees it until you release it: `loom team held`",
+                    "a team {} from {} is held for you ({}); no agent sees it until you release it: `loom room team \
+                     held`",
                     env.kind.as_str(),
                     env.from.label(),
                     verdict.why
@@ -253,21 +293,82 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
             )?;
             Ok(Some(Action::Hold))
         }
-        Action::Deliver => {
-            if env.kind == TeamKind::Status && env.reply_to.is_none() {
-                answer_status(tx, ctx, env)?;
-                return Ok(None);
-            }
-            if env.kind == TeamKind::Ack
-                && let Some((sent, _)) = &answers
-                && sent.kind == TeamKind::Handoff
-            {
-                handed_away(tx, &loom, sent, env)?;
-            }
-            deliver(tx, &loom, env, answers.and_then(|(_, m)| m))?;
-            Ok(Some(Action::Deliver))
-        }
+        Action::Deliver => Ok(match admit(tx, ctx, env)? {
+            Admitted::Answered => None,
+            _ => Some(Action::Deliver),
+        }),
     }
+}
+
+/// Records a drop: who, what kind and why, never the text; the owner gets a notice.
+fn dropped(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, why: &str) -> Result<()> {
+    let ev = loom.event(DROPPED).subject(env.id.clone()).data(json!({
+        "id": env.id, "from": env.from.label(), "kind": env.kind, "why": why,
+    }));
+    emit(tx, loom, ev)?;
+    notice(
+        tx,
+        loom,
+        &format!("loom dropped a team {} from {} ({why}); its text was not kept", env.kind.as_str(), env.from.label()),
+    )
+}
+
+/// What letting an envelope in did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "as")]
+pub enum Admitted {
+    /// It reached the room as this local message.
+    Delivered { sent: Sent },
+    /// A status question loom answered itself; no agent saw it.
+    Answered,
+    /// A sender's follow-up cancelled its own message before anyone had it: both are dropped.
+    Cancelled,
+}
+
+/// Lets an envelope in, whether the inbound rules delivered it or the owner released it (review r1, F-49): a status
+/// question is answered by loom, an accepting ack from the teammate a hand-over went to releases its claims, a
+/// sender's follow-up reaches whoever has its message, anything else reaches the room as data.
+fn admit(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Admitted> {
+    let loom = service(tx, ctx)?;
+    if env.kind == TeamKind::Status && env.reply_to.is_none() {
+        answer_status(tx, ctx, env)?;
+        return Ok(Admitted::Answered);
+    }
+    let since = ctx.now.minus(msg::WAITS_FOR);
+    let ours = match &env.reply_to {
+        Some(id) => ours(&*tx, id, &env.from)?,
+        None => None,
+    };
+    if let Some(o) = &ours
+        && env.kind == TeamKind::Ack
+        && o.env.kind == TeamKind::Handoff
+        && accepts(env)
+    {
+        handed_away(tx, &loom, o, env)?;
+    }
+    if ours.is_none()
+        && let Some(id) = &env.reply_to
+        && theirs(&*tx, id, &env.from)?
+    {
+        let local = delivered_as(&*tx, id, since)?;
+        let cancels = super::request::named(env.detail.as_ref()) == Some(super::request::Status::Cancelled);
+        if local.is_none() && cancels {
+            // Still held (or never let in): the cancel settles it, and nobody is told about either.
+            let open = held(&*tx, &Ctx { actor: super::self_actor(ctx.cfg), ..ctx.clone() })?;
+            if let Some(h) = open.iter().find(|h| h.envelope.id == *id) {
+                dropped(tx, &loom, &h.envelope, "its sender cancelled it")?;
+            }
+            dropped(tx, &loom, env, "a cancel of a message nobody here had")?;
+            return Ok(Admitted::Cancelled);
+        }
+        return Ok(Admitted::Delivered { sent: deliver(tx, &loom, env, local, true)? });
+    }
+    Ok(Admitted::Delivered { sent: deliver(tx, &loom, env, ours.and_then(|o| o.msg), false)? })
+}
+
+/// An ack that accepts what it answers (`detail.accepted`).
+fn accepts(env: &Envelope) -> bool {
+    env.detail.as_ref().and_then(|d| d.get("accepted")).and_then(Value::as_bool) == Some(true)
 }
 
 /// A line to the owner from the team room: names and kinds, never a teammate's text.
@@ -278,8 +379,9 @@ fn notice(tx: &mut dyn Tx, loom: &Ctx, text: &str) -> Result<()> {
 
 /// Puts a teammate's envelope in the room: to the session it names (else this laptop's orchestrator; a name with
 /// no live session waits in its mailbox), as data from another laptop, never the owner's words. A reply to this
-/// laptop's message is a reply to it, so it reaches the session that sent it.
-fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>) -> Result<Sent> {
+/// laptop's message is a reply to it, so it reaches the session that sent it; a sender's follow-up to its own
+/// message (`follow_up`) reaches whoever got that message.
+fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, follow_up: bool) -> Result<Sent> {
     let kind = match env.kind {
         TeamKind::Fyi | TeamKind::Status => Kind::Fyi,
         TeamKind::Request => Kind::Request,
@@ -303,6 +405,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>) -
         },
         text,
         work,
+        follow_up: follow_up && reply_to.is_some(),
         reply_to,
         detail: env.detail.clone(),
         team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind})),
@@ -311,16 +414,17 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>) -
     msg::post(tx, loom, &p)
 }
 
-/// A teammate accepted this laptop's hand-over: the claims it named leave this laptop's sessions (the receiver's
-/// laptop moved them to its own on accept).
-fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Envelope, ack: &Envelope) -> Result<()> {
-    let Some(work) = &sent.work else { return Ok(()) };
+/// A teammate accepted this laptop's hand-over: the claims it named leave the session that sent it (the receiver's
+/// laptop moved them to its own on accept). Another live local session's claim stays, as a local handoff keeps it.
+fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Ours, ack: &Envelope) -> Result<()> {
+    let Some(work) = &sent.env.work else { return Ok(()) };
     let mut targets = vec![(ClaimKind::Work, work.clone())];
-    let d = sent.detail.clone().unwrap_or_default();
+    let d = sent.env.detail.clone().unwrap_or_default();
     let list = |k: &str| d.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
     targets.extend(list("branches").iter().filter_map(Value::as_str).map(|b| (ClaimKind::Branch, b.to_string())));
     targets.extend(list("prs").iter().filter_map(Value::as_str).map(|p| (ClaimKind::Pr, p.to_string())));
-    super::claim::hand_away(tx, loom, &targets, &format!("{} accepted {}", ack.from.label(), sent.id))?;
+    let why = format!("{} accepted {}", ack.from.label(), sent.env.id);
+    super::claim::hand_away(tx, loom, sent.session.as_deref(), &targets, &why)?;
     Ok(())
 }
 
@@ -330,12 +434,21 @@ pub fn status_fields(r: &dyn Reader) -> Result<StatusAnswer> {
     let mut items = std::collections::BTreeMap::new();
     for s in r.live_sessions()?.into_iter().filter(|s| !s.is_guest()) {
         let status = super::room::presence(r, &s.id)?.map(|(st, _)| st).unwrap_or_else(|| "live".into());
-        presence.push(PresenceRow { session: msg::session_label(&s), status });
+        let label = msg::session_label(&s);
+        let session =
+            if crate::domain::mask::credential_in(&label).is_some() { "(withheld)".to_string() } else { label };
+        presence.push(PresenceRow { session, status });
         let runs =
             r.runs(&RunQuery { session_id: Some(s.id.clone()), states: super::live_states(), ..Default::default() })?;
         for w in runs.iter().filter_map(|run| run.work_id.clone()) {
             if let Some(work) = r.work(&w)? {
-                items.insert(w.clone(), ItemRow { id: w, title: work.title, stage: work.stage.as_str().to_string() });
+                // Review r1 (F-51): a title that looks like a credential is withheld, never sent.
+                let title = if crate::domain::mask::credential_in(&work.title).is_some() {
+                    "(title withheld: it looks like it carries a credential)".to_string()
+                } else {
+                    work.title
+                };
+                items.insert(w.clone(), ItemRow { id: w, title, stage: work.stage.as_str().to_string() });
             }
         }
     }
@@ -404,22 +517,19 @@ fn need_held(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Envelope> {
         .ok_or_else(|| Error::not_found("held team message", id))
 }
 
-/// `loom team release <id>`: the owner lets a held envelope in; it is delivered as if the rules had said so.
-pub fn release(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Sent> {
-    let ctx =
-        ctx.as_owner("only the owner releases a held team message: `loom team release` in a terminal, or the board")?;
+/// `loom room team release <id>`: the owner lets a held envelope in; it is applied as if the rules had delivered it
+/// (`admit`): a status question is answered, an accepting ack releases its hand-over's claims.
+pub fn release(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Admitted> {
+    let ctx = ctx.as_owner(
+        "only the owner releases a held team message: `loom room team release` in a terminal, or the board",
+    )?;
     let env = need_held(&*tx, &ctx, id)?;
-    let loom = service(tx, &ctx)?;
     emit(
         tx,
         &ctx,
         ctx.event(RELEASED).subject(env.id.clone()).data(json!({"from": env.from.label(), "kind": env.kind})),
     )?;
-    let local = match &env.reply_to {
-        Some(r) => ours(&*tx, r)?.and_then(|(_, m)| m),
-        None => None,
-    };
-    deliver(tx, &loom, &env, local)
+    admit(tx, &ctx, &env)
 }
 
 /// `loom team drop <id>`: the owner turns a held envelope away; its text is not kept in the record.
