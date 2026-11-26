@@ -126,7 +126,12 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         }
         // The same commit ids `--revision` takes: any case, 7 to 40 characters, a short one widened to the full
         // commit loom knows on the item (26 Nov: a short id was refused here and accepted everywhere else).
-        revision = revision.or_else(|| revision_of(&input.body_md)).map(|r| widen(&*tx, &input.work_id, &r)).transpose()?;
+        // Only a commit id names a revision (CER-503 review: "abc123→v0.3.40"); else the template's Revision line.
+        revision = revision
+            .filter(|r| is_sha(&r.trim().to_ascii_lowercase()))
+            .or_else(|| revision_of(&input.body_md))
+            .map(|r| widen(&*tx, &input.work_id, &r))
+            .transpose()?;
         if input.ok {
             let undeployed = undeployed_merges(tx, ctx, &input.work_id)?;
             if !undeployed.is_empty() {
