@@ -795,13 +795,11 @@ fn quick_a_store_failure_aborts_the_sync_and_the_envelope_comes_again() {
     e.to = Address::parse("bo/Nobody").unwrap();
     loom::domain::team::TeamTransport::send(&mut link, &[e]).unwrap();
     let path = b.db.path().to_path_buf();
-    let raw = rusqlite::Connection::open(&path).unwrap();
-    raw.execute_batch("CREATE TRIGGER fail_mail BEFORE INSERT ON mailbox BEGIN SELECT RAISE(ABORT, 'injected'); END;")
-        .unwrap();
+    loom::store::fault::fail_inserts(&path, "mailbox").unwrap();
     let mut b_link = hub.link();
     let first = b.try_as(&human(), Source::Cli, |tx, ctx| team::sync(tx, ctx, &mut b_link));
     assert!(first.is_err(), "a store error aborts the sync: {first:?}");
-    raw.execute_batch("DROP TRIGGER fail_mail;").unwrap();
+    loom::store::fault::clear(&path, "mailbox").unwrap();
     let second = b.try_as(&human(), Source::Cli, |tx, ctx| team::sync(tx, ctx, &mut b_link)).unwrap();
     assert_eq!(second.delivered, 1, "{second:?}");
     named(&mut b, "b4", "Nobody");

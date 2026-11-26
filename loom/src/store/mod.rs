@@ -2,6 +2,8 @@
 //! The traits hold no domain rules: projections and derivations live in `domain`, so a second backend
 //! (libSQL) implements rows and queries only.
 
+#[doc(hidden)]
+pub mod fault;
 pub mod readonly;
 pub mod search;
 mod sqlite;
