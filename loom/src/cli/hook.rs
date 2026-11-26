@@ -1082,6 +1082,14 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
         return Ok(String::new());
     }
     let me = ops::msg::Member { session: sid.to_string(), agent: input.agent_id.clone() };
+    // CER-561: a tool call is proof the session runs. One marked ended (a process check that misjudged it) comes
+    // back, with the mail held for its name meanwhile, so its builders' messages reach it mid-turn.
+    if tx.session(sid)?.is_some_and(|s| s.ended_at.is_some()) {
+        ops::session::start(tx, ctx, sid, input.cwd.as_deref(), "tool", None)?;
+        if let Some(name) = tx.session(sid)?.and_then(|s| s.name) {
+            ops::msg::deliver_held(tx, ctx, &name, sid)?;
+        }
+    }
     if me.agent.is_none() {
         ops::room::set_presence(tx, sid, "busy", ctx.now)?;
     }
@@ -1216,6 +1224,11 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
         let gap = if builder { rules::report_gap(&*tx, sid, agent, &report)? } else { None };
         rules::forget(tx, sid, Some(agent))?;
         let Some(gap) = gap else { return Ok(()) };
+        // CER-561: a subagent woken again (a background job finishing, a resume) stops again with the same report;
+        // its parent hears about one report once.
+        if !first_notice(tx, agent, &report)? {
+            return Ok(());
+        }
         let handle = ops::msg::handle(&*tx, &ops::msg::Member { session: sid.into(), agent: Some(agent.into()) })?;
         let text = format!(
             "loom: {handle}'s final report {gap}. Check its change against those rules, or ask it which it followed."
@@ -1225,6 +1238,19 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
     if let Err(e) = done {
         eprintln!("loom hook: report check: {}", e.message);
     }
+}
+
+/// Whether this is the first notice about `report` from `agent` (meta keeps the last report's hash per agent).
+fn first_notice(tx: &mut dyn Tx, agent: &str, report: &str) -> Result<bool> {
+    use sha2::Digest;
+    let hash: String =
+        sha2::Sha256::digest(report.trim().as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let key = format!("report.notice.{agent}");
+    if tx.meta(&key)?.as_deref() == Some(hash.as_str()) {
+        return Ok(false);
+    }
+    tx.set_meta(&key, &hash)?;
+    Ok(true)
 }
 
 /// The live per-turn counts miss turns (an interrupt, a failed hook call), so an ended run is counted again from

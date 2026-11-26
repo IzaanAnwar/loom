@@ -23,32 +23,97 @@ pub fn open(path: &Path) -> Result<Connection> {
 /// Rows as objects by column name, and the column names in order.
 pub type Rows = (Vec<Map<String, Value>>, Vec<String>);
 
-/// Tables an agent's query may not name: they hold room text whose desk filter lives in loom, not in SQL.
-const DESK_TABLES: &[&str] = &["mailbox", "feed", "search_", "main.", "temp.", "attach", "sqlite_temp"];
+/// Tables an agent's query may not read: they hold room text whose desk filter lives in loom, not in SQL. `event`
+/// is read only through the filtered view of the same name.
+const RAW_TABLES: &[&str] = &["event", "mailbox", "feed"];
 
-/// `query` for an agent's session: `event` is a view without the events of other sessions' desks (`hidden`, as
-/// `store::Viewer` computes them), and statements naming the tables that hold room text another way are refused.
-pub fn query_as_agent(path: &Path, sql: &str, hidden: &[i64], limit: usize) -> Result<Rows> {
-    let lower = sql.to_ascii_lowercase();
-    if let Some(t) = DESK_TABLES.iter().find(|t| lower.contains(*t)) {
-        return Err(Error::refused(format!(
-            "an agent's `loom db query` can't use {t}: it holds other sessions' desk messages; read the room with `loom room`"
-        )));
-    }
-    let conn = open_unfiltered(path)?;
+/// `query` for an agent's session: `event` is a temp copy without the events it may not read (`hidden`, as
+/// `store::Viewer` computes them: other sessions' desks, held team envelopes), and SQLite's authorizer refuses any
+/// read of the raw tables that hold room text.
+/// What an agent's process may not read, as judged at one moment: the events it may not read among those that
+/// existed then (`seqs`), and the newest event that existed then (`upto`). Review r4 (F-80): an event committed after
+/// the judgment has not been judged, so the agent's copy leaves out everything after `upto` too.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hidden {
+    pub seqs: Vec<i64>,
+    pub upto: i64,
+}
+
+/// The newest event's seq now (0 with none): taken before a judgment, it bounds what the judgment saw.
+pub fn max_seq(path: &Path) -> Result<i64> {
+    let conn = open(path)?;
+    conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM event", [], |r| r.get(0)).map_err(internal)
+}
+
+/// The judgment for an agent's process: of the events of `kinds` up to `upto`, those its filtered read (`seen`) left
+/// out. `upto` must be taken before the filtered read, so every event up to it was there to be judged.
+pub fn hidden(path: &Path, kinds: &[String], seen: &std::collections::BTreeSet<i64>, upto: i64) -> Result<Hidden> {
+    let placeholders = vec!["?"; kinds.len()].join(",");
+    let mut params: Vec<String> = kinds.to_vec();
+    params.push(upto.to_string());
+    let (rows, _) = query(
+        path,
+        &format!("SELECT seq FROM event WHERE type IN ({placeholders}) AND seq <= CAST(? AS INTEGER)"),
+        &params,
+        usize::MAX,
+    )?;
+    let seqs = rows.iter().filter_map(|r| r.get("seq").and_then(Value::as_i64)).filter(|s| !seen.contains(s)).collect();
+    Ok(Hidden { seqs, upto })
+}
+
+pub fn query_as_agent(path: &Path, sql: &str, hidden: &Hidden, limit: usize) -> Result<Rows> {
+    let mut conn = open_unfiltered(path)?;
     conn.execute_batch("CREATE TEMP TABLE desk_hidden (seq INTEGER PRIMARY KEY)").map_err(internal)?;
     {
         let mut ins = conn.prepare("INSERT INTO temp.desk_hidden (seq) VALUES (?)").map_err(internal)?;
-        for s in hidden {
+        for s in &hidden.seqs {
             ins.execute([s]).map_err(internal)?;
         }
     }
-    conn.execute_batch(
-        "CREATE TEMP VIEW event AS SELECT * FROM main.event WHERE seq NOT IN (SELECT seq FROM temp.desk_hidden)",
-    )
+    // CER-561 review r3 (F-79): the rows an agent may read are copied into a temp table before its SQL runs, so
+    // the authorizer below can deny every read of the raw table with no exception a caller could name its way into.
+    // Review r4 (F-80): only events the judgment saw (`upto`), less those it hid.
+    conn.execute_batch(&format!(
+        "CREATE TEMP TABLE event AS SELECT * FROM main.event WHERE seq <= {} AND seq NOT IN (SELECT seq FROM \
+         temp.desk_hidden)",
+        hidden.upto
+    ))
     .map_err(internal)?;
     conn.pragma_update(None, "query_only", true).map_err(internal)?;
-    run_query(&conn, sql, &[], limit)
+    // CER-561 review r2/r3 (F-44, F-79): the filter is enforced by SQLite as each statement is prepared, whatever
+    // its spelling (`"MAIN".event`, `[main].[event]`, a comment, a CTE or subquery, one named `event`): the raw event,
+    // mailbox, feed and search tables are never read; the filtered copy (`temp.event`), the other tables, and
+    // nothing but reading.
+    conn.authorizer(Some(agent_access)).map_err(internal)?;
+    run_query(&conn, sql, &[], limit).map_err(|e| {
+        if e.message.contains("prohibited") || e.message.contains("not authorized") {
+            Error::refused(
+                "an agent's `loom db query` reads `event` only through loom's filter (other sessions' desks and \
+                 held team messages left out), and can't read the mailbox, feed or search tables: read the room \
+                 with `loom room`",
+            )
+        } else {
+            e
+        }
+    })
+}
+
+/// What an agent's read connection may do (`query_as_agent`).
+fn agent_access(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization {
+    use rusqlite::hooks::{AuthAction, Authorization};
+    match ctx.action {
+        AuthAction::Select | AuthAction::Function { .. } | AuthAction::Recursive => Authorization::Allow,
+        // A read of no column carries no text: `count(*)`, which SQLite runs on the table with no schema named. It
+        // tells a raw table's row count at most; any column, a `WHERE` too, is a named read and denied below.
+        AuthAction::Read { column_name: "", .. } => Authorization::Allow,
+        AuthAction::Read { table_name, .. } => match ctx.database_name.unwrap_or("") {
+            "temp" => Authorization::Allow,
+            "main" if RAW_TABLES.contains(&table_name) || table_name.starts_with("search_") => Authorization::Deny,
+            "main" => Authorization::Allow,
+            _ => Authorization::Deny,
+        },
+        _ => Authorization::Deny,
+    }
 }
 
 fn open_unfiltered(path: &Path) -> Result<Connection> {

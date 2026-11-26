@@ -1,0 +1,290 @@
+//! The team envelope: one room message between laptops. It carries only what the sender's outbound rules let leave
+//! (`team::rules`): who sent it, who it is for, its kind and text, the item it is about and the decision that covers
+//! it, by id only. A decision's question or answer, a desk chat, a command, a file, a transcript or a secret never
+//! rides in one: the type has no field for them, and `check` refuses a text that looks like a credential.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::clock::Ts;
+use crate::error::{Error, Result};
+
+/// What a team message is. `status` is a question about what the receiver works on: its laptop answers on its own
+/// with the fields its outbound rules allow (`team::status`), never the agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamKind {
+    #[default]
+    Fyi,
+    Request,
+    Reply,
+    Ack,
+    Handoff,
+    Status,
+}
+
+impl TeamKind {
+    pub const ALL: [TeamKind; 6] =
+        [TeamKind::Fyi, TeamKind::Request, TeamKind::Reply, TeamKind::Ack, TeamKind::Handoff, TeamKind::Status];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TeamKind::Fyi => "fyi",
+            TeamKind::Request => "request",
+            TeamKind::Reply => "reply",
+            TeamKind::Ack => "ack",
+            TeamKind::Handoff => "handoff",
+            TeamKind::Status => "status",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<TeamKind> {
+        TeamKind::ALL.into_iter().find(|k| k.as_str().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
+/// A sender: a person (their `[self]` id on their own laptop, the id the hub signs them in as) and, when a session
+/// sent it, that session's room name there.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Address {
+    pub person: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+impl Address {
+    /// `person`, or `person/session`: how `--to` names it.
+    pub fn label(&self) -> String {
+        match &self.session {
+            Some(s) => format!("{}/{s}", self.person),
+            None => self.person.clone(),
+        }
+    }
+
+    /// `person` or `person/session`, each part a short name (letters, digits, `-`, `_`, `.`).
+    pub fn parse(spec: &str) -> Option<Address> {
+        let (person, session) = match spec.trim().split_once('/') {
+            Some((p, s)) => (p, Some(s)),
+            None => (spec.trim(), None),
+        };
+        let ok = |s: &str| {
+            !s.is_empty() && s.chars().count() <= 64 && s.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
+        };
+        // A session is any name a session can take (`claim::check_session_name`, one source of truth); whether one
+        // here has it is decided on delivery, which falls back to the orchestrator.
+        let session_ok = |s: &str| crate::domain::ops::claim::check_session_name(s).is_ok();
+        if !ok(person) || session.is_some_and(|s| !session_ok(s)) {
+            return None;
+        }
+        Some(Address { person: person.to_string(), session: session.map(str::to_string) })
+    }
+}
+
+/// One message between laptops. `id` is unique per sender and stable across retries: the hub and every receiver
+/// keep an envelope once, however often it is sent or pulled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Envelope {
+    /// A ULID the sending laptop gave it.
+    pub id: String,
+    pub from: Address,
+    /// A person (their laptop's orchestrator reads it) or one of their sessions.
+    pub to: Address,
+    pub kind: TeamKind,
+    pub text: String,
+    /// The item it is about (`CER-n`): an id that means the same on both boards once the team board shares it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
+    /// The sender's decision that covers it (`D-n`, its id only): "the owner approved this" as a checkable reference
+    /// on the sender's board, never the decision's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_by: Option<String>,
+    /// The envelope it answers (`reply`, `ack`, a status answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// Kind-specific fields, each from a fixed shape: a handoff's branches and PRs, a status answer's allowed fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
+    pub sent_at: Ts,
+}
+
+/// A team message's text is at most this long, as a room message is.
+pub const MAX_TEXT: usize = crate::domain::ops::msg::MAX_CHARS;
+
+impl Envelope {
+    /// What both ends check before they keep or send it: an id, the addresses, a text of the room's size with no
+    /// credential in it, ids where ids go.
+    pub fn check(&self) -> Result<()> {
+        if self.id.trim().is_empty() || self.id.len() > 64 {
+            return Err(Error::usage("a team envelope needs an id of at most 64 characters"));
+        }
+        for a in [&self.from, &self.to] {
+            if Address::parse(&a.label()).as_ref() != Some(a) {
+                return Err(Error::usage("a team envelope's sender or recipient is not a person or person/session"));
+            }
+        }
+        // Review r2 (F-51): every header is checked like the text; errors never repeat what was refused.
+        let headers = [Some(&self.id), Some(&self.from.person), self.from.session.as_ref(), Some(&self.to.person)]
+            .into_iter()
+            .chain([self.to.session.as_ref(), self.work.as_ref(), self.covered_by.as_ref(), self.reply_to.as_ref()])
+            .flatten();
+        for h in headers {
+            if let Some(what) = crate::domain::mask::credential_in(h) {
+                return Err(Error::refused(format!(
+                    "a team envelope's header looks like it carries a credential ({what}); loom never moves secrets"
+                )));
+            }
+        }
+        if self.text.trim().is_empty() && self.kind != TeamKind::Status {
+            return Err(Error::usage("a team message needs text"));
+        }
+        if self.text.chars().count() > MAX_TEXT {
+            return Err(Error::usage(format!("a team message is at most {MAX_TEXT} characters")));
+        }
+        if let Some(what) = crate::domain::mask::credential_in(&self.text) {
+            return Err(Error::refused(format!(
+                "this team message looks like it carries a credential ({what}); loom never moves secrets"
+            )));
+        }
+        let shaped = |v: &Option<String>, prefix: &str| {
+            v.as_deref().is_none_or(|x| {
+                x.split_once('-').is_some_and(|(p, n)| {
+                    !p.is_empty()
+                        && (prefix.is_empty() || p == prefix)
+                        && p.chars().all(|c| c.is_ascii_alphanumeric())
+                        && !n.is_empty()
+                        && n.chars().all(|c| c.is_ascii_digit())
+                })
+            })
+        };
+        if !shaped(&self.work, "") || !shaped(&self.covered_by, "D") {
+            return Err(Error::usage("an envelope's work is an item id (CER-n) and covered_by a decision id (D-n)"));
+        }
+        if self.reply_to.as_deref().is_some_and(|r| r.trim().is_empty() || r.len() > 64) {
+            return Err(Error::usage("an envelope's reply_to is another envelope's id"));
+        }
+        self.check_detail()
+    }
+
+    /// Review r1 (F-51): each kind's detail has one fixed shape, and every string in it is checked like the text: a
+    /// hand-over's branches and PRs, an ack's acceptance, a reply's request status, a status answer's fields. Nothing
+    /// else rides along.
+    fn check_detail(&self) -> Result<()> {
+        let Some(d) = &self.detail else { return Ok(()) };
+        let shaped = match self.kind {
+            TeamKind::Handoff => serde_json::from_value::<HandoffShape>(d.clone()).is_ok(),
+            TeamKind::Ack => serde_json::from_value::<AckShape>(d.clone()).is_ok(),
+            TeamKind::Reply => serde_json::from_value::<ReplyShape>(d.clone())
+                .is_ok_and(|r| crate::domain::ops::request::Status::parse(&r.status).is_some()),
+            TeamKind::Status => {
+                self.reply_to.is_some() && serde_json::from_value::<super::rules::StatusAnswer>(d.clone()).is_ok()
+            }
+            TeamKind::Fyi | TeamKind::Request => false,
+        };
+        if !shaped {
+            // Review r2: the shape is named, never the refused content (it would land in agent-readable events).
+            return Err(Error::usage(format!(
+                "a team {}'s detail is not the shape that kind carries",
+                self.kind.as_str()
+            )));
+        }
+        let mut strings = Vec::new();
+        collect_strings(d, &mut strings);
+        for s in strings {
+            if s.chars().count() > MAX_TEXT {
+                return Err(Error::usage("a team envelope's detail holds a string over the size of a message"));
+            }
+            if let Some(what) = crate::domain::mask::credential_in(s) {
+                return Err(Error::refused(format!(
+                    "this team message's detail looks like it carries a credential ({what}); loom never moves secrets"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A hand-over's detail: the branches and PRs whose claims move on accept.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffShape {
+    #[serde(default)]
+    pub branches: Vec<String>,
+    #[serde(default)]
+    pub prs: Vec<String>,
+}
+
+/// An ack's detail: whether it accepts the hand-over it answers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AckShape {
+    pub accepted: bool,
+}
+
+/// A reply's detail: the status it gives the request it answers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyShape {
+    pub status: String,
+}
+
+fn collect_strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        Value::String(s) => out.push(s),
+        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out)),
+        Value::Object(o) => o.iter().for_each(|(k, x)| {
+            out.push(k);
+            collect_strings(x, out)
+        }),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env() -> Envelope {
+        Envelope {
+            id: "01JX0000000000000000000000".into(),
+            from: Address { person: "acme-ana".into(), session: Some("Kaze".into()) },
+            to: Address { person: "acme-bob".into(), session: None },
+            kind: TeamKind::Fyi,
+            text: "heads-up: the qa lock is mine until noon".into(),
+            work: Some("ENG-12".into()),
+            covered_by: Some("D-4".into()),
+            reply_to: None,
+            detail: None,
+            sent_at: "2026-11-26T10:00:00Z".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn an_envelope_round_trips_and_checks() {
+        let e = env();
+        e.check().unwrap();
+        let back: Envelope = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back, e);
+    }
+
+    #[test]
+    fn addresses_are_person_or_person_slash_session() {
+        assert_eq!(Address::parse("acme-bob/Sora").unwrap().label(), "acme-bob/Sora");
+        assert_eq!(Address::parse("acme-bob").unwrap().session, None);
+        assert!(Address::parse("acme bob").is_none());
+        assert!(Address::parse("/Sora").is_none());
+        assert!(Address::parse("acme-bob/").is_none());
+    }
+
+    #[test]
+    fn a_secret_or_a_wrong_id_never_rides() {
+        let mut e = env();
+        e.text = "token ghp_abcdefghijklmnopqrstuvwxyz012345".into();
+        assert!(e.check().unwrap_err().message.contains("credential"));
+        let mut e = env();
+        e.covered_by = Some("approve it".into());
+        assert!(e.check().is_err());
+        let mut e = env();
+        e.work = Some("ENG-12 and more".into());
+        assert!(e.check().is_err());
+    }
+}

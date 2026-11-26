@@ -8,7 +8,7 @@ use crate::clock::{Ts, parse_duration};
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, room, run};
+use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, run, team};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -64,7 +64,32 @@ pub enum RoomCmd {
         /// How long a bare --wait waits; keep it under the Bash tool's timeout, or run it in the background.
         #[arg(long, default_value = "5m")]
         timeout: String,
+        /// The owner decision (D-n) this request acts under: its receiver can check the approval.
+        #[arg(long)]
+        covered_by: Option<String>,
     },
+    /// Take on a request you got: its asker sees it accepted and is no longer reminded on your behalf.
+    Accept { id: String, text: Option<String> },
+    /// Say a request you accepted is being worked on now.
+    Running { id: String, text: Option<String> },
+    /// Close a request you got with its result (a plain `room reply` does too).
+    Done { id: String, text: Option<String> },
+    /// Withdraw your request; everyone it reached is told.
+    Cancel {
+        id: String,
+        /// Why it is no longer needed.
+        why: Option<String>,
+    },
+    /// Send your request to someone else instead: the old one is cancelled and its receivers are told where it went.
+    Reroute {
+        id: String,
+        #[arg(long)]
+        to: String,
+        why: Option<String>,
+    },
+    /// What you have to read and answer, the requests you wait on with their status, and your questions to the
+    /// owner that have waited too long. Marks nothing read.
+    Inbox,
     /// Answer a request (or any message): it goes to whoever sent M-n.
     Reply {
         /// The message answered (M-n).
@@ -168,6 +193,11 @@ pub enum RoomCmd {
     /// Guests: room members that reach the board over HTTP with their own token (the owner's Desk session).
     #[command(subcommand)]
     Guest(GuestCmd),
+    /// The team room across laptops (CER-561): `room say|ask --to <teammate>[/<session>]` queues a team message;
+    /// these show what is held for the owner, release or drop it, ask a teammate's laptop for its status, and list
+    /// what waits to leave.
+    #[command(subcommand)]
+    Team(TeamCmd),
     /// Ask the owner to paste a secret into a session; loom never carries the secret itself.
     Secret {
         /// The session that needs it.
@@ -180,6 +210,73 @@ pub enum RoomCmd {
         #[arg(long)]
         work: Option<String>,
     },
+}
+
+/// `loom room team`.
+#[derive(Debug, Subcommand)]
+pub enum TeamCmd {
+    /// Teammates' messages held for you by this laptop's inbound rules (the owner only).
+    Held,
+    /// Let a held message in: it reaches the session it names as a teammate's data (the owner only).
+    Release { id: String },
+    /// Turn a held message away; its text is not kept (the owner only).
+    Drop {
+        id: String,
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// Ask a teammate's laptop what it works on; it answers by itself with what its outbound rules allow.
+    Status { person: String },
+    /// What waits to leave this laptop for the team hub.
+    Outbox,
+}
+
+fn team_cmd(app: &mut App, cmd: TeamCmd) -> Result<Out> {
+    let env_line = |e: &crate::domain::team::Envelope| {
+        format!("{} {} {} → {}: {}", e.id, e.kind.as_str(), e.from.label(), e.to.label(), e.text)
+    };
+    match cmd {
+        TeamCmd::Held => {
+            let held = app.read(|r, ctx| team::held(r, ctx))?;
+            let text = if held.is_empty() {
+                "Nothing held.".to_string()
+            } else {
+                held.iter().map(|h| format!("{} ({})", env_line(&h.envelope), h.why)).collect::<Vec<_>>().join("\n")
+            };
+            Out::new(&held, text)
+        }
+        TeamCmd::Release { id } => {
+            let a = app.write(Source::Cli, |tx, ctx| team::release(tx, ctx, &id))?;
+            let line = match &a {
+                team::Admitted::Delivered { sent } => format!("{id} released as {}", sent_line(sent)),
+                team::Admitted::Answered => format!("{id} released: a status question, which loom answered"),
+                team::Admitted::Cancelled => format!("{id} released: a cancel of a message nobody here had"),
+            };
+            Out::new(&a, line)
+        }
+        TeamCmd::Drop { id, why } => {
+            app.write(Source::Cli, |tx, ctx| team::drop_held(tx, ctx, &id, why.as_deref()))?;
+            Out::new(&json!({"dropped": id}), format!("{id} dropped; its text is not kept"))
+        }
+        TeamCmd::Status { person } => {
+            let to = crate::domain::team::Address::parse(&person)
+                .filter(|a| team::teammate(&app.cfg, &a.label()).is_some())
+                .ok_or_else(|| Error::usage(format!("{person:?} is not a [team] member")))?;
+            let out = team::Outgoing { kind: crate::domain::team::TeamKind::Status, ..Default::default() };
+            let e = app.write(Source::Cli, |tx, ctx| team::queue(tx, ctx, &to, &out))?;
+            let line = format!("{}: queued; the answer reaches you after this laptop's next team sync", e.id);
+            Out::new(&e, line)
+        }
+        TeamCmd::Outbox => {
+            let queued = app.read(|r, _| team::pending(r))?;
+            let text = if queued.is_empty() {
+                "Nothing waits to leave.".to_string()
+            } else {
+                queued.iter().map(env_line).collect::<Vec<_>>().join("\n")
+            };
+            Out::new(&queued, text)
+        }
+    }
 }
 
 /// `loom room guest`: the owner's (agents only under full access).
@@ -358,6 +455,49 @@ fn member_line(m: &room::RoomMember, words: Option<&str>) -> String {
     parts.join(" · ")
 }
 
+fn advance(app: &mut App, id: &str, to: request::Status, text: Option<String>) -> Result<Out> {
+    let s = app.write(Source::Cli, |tx, ctx| request::advance(tx, ctx, id, to, text.as_deref()))?;
+    let line = format!("{id} is {} (told its asker as {})", to.as_str(), s.id);
+    Out::new(&s, line)
+}
+
+fn request_line(q: &request::Request) -> String {
+    let by = q.by.map(|b| format!(", reply by {b}")).unwrap_or_default();
+    let cov = q.covered_by.as_ref().map(|d| format!(", covered by {d}")).unwrap_or_default();
+    format!("{} [{}] {} → {}{by}{cov}: {}", q.id, q.status.as_str(), q.from, q.to, q.text)
+}
+
+fn inbox_text(i: &request::RoomInbox) -> String {
+    let mut lines = vec![format!("loom room inbox for \"{}\"", i.me)];
+    let section = |lines: &mut Vec<String>, head: &str, rows: Vec<String>, none: &str| {
+        lines.push(format!("{head}:"));
+        if rows.is_empty() {
+            lines.push(format!("  {none}"));
+        }
+        lines.extend(rows.into_iter().map(|r| format!("  {r}")));
+    };
+    section(&mut lines, "Unread", i.unread.iter().map(msg::short_line).collect(), "nothing unread");
+    section(
+        &mut lines,
+        "Requests to you (answer with `loom room reply --to M-n`, or accept, running, done)",
+        i.owes.iter().map(request_line).collect(),
+        "none open",
+    );
+    section(
+        &mut lines,
+        "Your requests (cancel or reroute them with `loom room cancel|reroute M-n`)",
+        i.asked.iter().map(request_line).collect(),
+        "none open",
+    );
+    section(
+        &mut lines,
+        "Your questions to the owner waiting too long (put them to the owner again)",
+        i.stuck.iter().map(|s| format!("{} waiting {}: {}", s.id, s.waiting, s.what)).collect(),
+        "none",
+    );
+    lines.join("\n")
+}
+
 fn message_line(m: &Message) -> String {
     let from = m.from_name.clone().unwrap_or_else(|| m.from_actor.clone());
     let re = m.reply_to.as_ref().map(|r| format!(" re {r}")).unwrap_or_default();
@@ -496,11 +636,12 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 None => Out::new(&s, line),
             }
         }
-        RoomCmd::Ask { to, text, work, by: deadline, wait: wait_arg, timeout } => {
+        RoomCmd::Ask { to, text, work, by: deadline, wait: wait_arg, timeout, covered_by } => {
             let (text, block, timeout) = ask_wait(text, wait_arg, &timeout)?;
             let s = app.write(Source::Cli, |tx, ctx| {
                 let by = by(deadline.as_deref(), ctx.now)?;
-                msg::post(tx, ctx, &Post { kind: Kind::Request, to, text, work, by, ..Default::default() })
+                let p = Post { kind: Kind::Request, to, text, work, by, covered_by, ..Default::default() };
+                msg::post(tx, ctx, &p)
             })?;
             if !block {
                 let line = format!("{}; `loom room wait {}` blocks for the reply", sent_line(&s), s.id);
@@ -509,6 +650,28 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             let reply = wait(app, &s.id, timeout)?;
             let line = msg::line(&reply);
             Out::new(&json!({"asked": s, "reply": reply}), line)
+        }
+        RoomCmd::Accept { id, text } => advance(app, &id, request::Status::Accepted, text),
+        RoomCmd::Running { id, text } => advance(app, &id, request::Status::Running, text),
+        RoomCmd::Done { id, text } => advance(app, &id, request::Status::Done, text),
+        RoomCmd::Cancel { id, why } => {
+            let s = app.write(Source::Cli, |tx, ctx| request::cancel(tx, ctx, &id, why.as_deref()))?;
+            let line = match (s.recipients.is_empty(), &s.note) {
+                (_, Some(n)) if s.recipients.is_empty() => format!("{id} cancelled; {n}"),
+                (true, None) => format!("{id} cancelled; nobody had it yet"),
+                _ => format!("{id} cancelled; told: {}", s.recipients.join(", ")),
+            };
+            Out::new(&s, line)
+        }
+        RoomCmd::Reroute { id, to, why } => {
+            let r = app.write(Source::Cli, |tx, ctx| request::reroute(tx, ctx, &id, &to, why.as_deref()))?;
+            let line = format!("{id} cancelled and sent again as {}\n{}", r.asked.id, sent_line(&r.asked));
+            Out::new(&r, line)
+        }
+        RoomCmd::Inbox => {
+            let i = app.read(|r, ctx| request::inbox(r, ctx))?;
+            let text = inbox_text(&i);
+            Out::new(&i, text)
         }
         RoomCmd::Reply { to, text } => {
             let s = post(app, Post { kind: Kind::Reply, reply_to: Some(to), text, ..Default::default() })?;
@@ -718,6 +881,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&sup, line)
         }
         RoomCmd::Guest(cmd) => guest(app, cmd),
+        RoomCmd::Team(cmd) => team_cmd(app, cmd),
         RoomCmd::Secret { for_session, what, why, work } => {
             let (d, s) = app.write(Source::Cli, |tx, ctx| {
                 room::secret(tx, ctx, &for_session, &what, why.as_deref(), work.as_deref())

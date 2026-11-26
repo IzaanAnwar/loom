@@ -319,6 +319,13 @@ fn write_checked_with(
             )));
         }
         let mut app = App::open(false)?;
+        // CER-561: the owner's own `!loom config set …` inside a session opened a duplicate decision for the owner.
+        if app.owner_bang()? {
+            return Err(Error::refused(format!(
+                "this looks like your own `!` command inside a Claude Code session: loom can't tell it from the \
+                 agent's, so it would only ask you again. Run this in a separate terminal: `{command}`"
+            )));
+        }
         let d = app.write(Source::Cli, |tx, ctx| crate::domain::ops::decide::ask(tx, ctx, &ask))?;
         return Err(Error::refused(format!(
             "{} {} the owner's to change; asked the owner as {} (they run `{command}`)",

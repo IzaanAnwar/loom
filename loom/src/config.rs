@@ -204,6 +204,36 @@ impl SelfConfig {
 pub struct TeamConfig {
     #[serde(default)]
     pub members: Vec<SelfConfig>,
+    /// CER-561, the team room's inbound rules: per sender (a member's id, or `*` for every member) and kind
+    /// (fyi, request, reply, ack, handoff, status), `deliver`, `hold` or `drop` (`domain::team::rules`).
+    #[serde(default)]
+    pub inbound: BTreeMap<String, BTreeMap<String, String>>,
+    /// CER-561, what may leave this laptop: items, presence, usage and messages, each on unless turned off.
+    #[serde(default)]
+    pub share: ShareConfig,
+}
+
+/// `[team.share]`: the four things a laptop may share. Anything else named here is refused when read
+/// (`domain::team::rules::Share`): decisions, approvals, desk chats, commands, files, transcripts and secrets never
+/// leave.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ShareConfig {
+    #[serde(default = "on")]
+    pub items: bool,
+    #[serde(default = "on")]
+    pub presence: bool,
+    #[serde(default = "on")]
+    pub usage: bool,
+    #[serde(default = "on")]
+    pub messages: bool,
+    #[serde(flatten)]
+    pub other: BTreeMap<String, toml::Value>,
+}
+
+impl Default for ShareConfig {
+    fn default() -> ShareConfig {
+        ShareConfig { items: true, presence: true, usage: true, messages: true, other: BTreeMap::new() }
+    }
 }
 
 /// How often GitHub is synced on its own; `full_every` re-reads everything, not only what changed. With `hooks`, a

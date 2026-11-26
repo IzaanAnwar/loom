@@ -55,7 +55,7 @@ impl Kind {
         }
     }
 
-    fn of(v: Option<&Value>) -> Kind {
+    pub(crate) fn of(v: Option<&Value>) -> Kind {
         v.cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
     }
 }
@@ -144,6 +144,12 @@ pub enum To {
     Owner(String),
     /// A name or role no live session has yet (v3): the message waits in its mailbox for the session that takes it.
     Mailbox(String),
+    /// CER-561: the members a message reached, for its sender's follow-up (`reply` to its own message): a status
+    /// change or a cancel goes to whoever got the request. The label is the original's `to`.
+    Members(Vec<Member>, String),
+    /// CER-561: a teammate on another laptop (`person`) or one of their sessions (`person/session`): the message is
+    /// queued as a team envelope, under this laptop's outbound rules.
+    Team(crate::domain::team::Address),
 }
 
 /// Roles a message can name instead of a session; each resolves to the live session that holds it, else waits.
@@ -173,6 +179,9 @@ impl To {
                 Some(Member { session, agent: Some(_) }) => Ok(To::Session(session)),
                 _ => Err(Error::usage("`--to parent` is for a subagent: it names the session that started it")),
             };
+        }
+        if let Some(a) = super::team::teammate(ctx.cfg, spec) {
+            return Ok(To::Team(a));
         }
         if let Some((s, a)) = spec.split_once('/') {
             let session = resolve_session(r, ctx, s)?;
@@ -211,6 +220,8 @@ impl To {
             To::Agent(m) => handle(r, m)?,
             To::Owner(id) => id.clone(),
             To::Mailbox(n) => n.clone(),
+            To::Members(_, label) => label.clone(),
+            To::Team(a) => a.label(),
         })
     }
 }
@@ -399,6 +410,13 @@ pub struct Post {
     pub files: Vec<MsgFile>,
     /// The owner's desk thread it belongs to (`desk::thread_of`): a session id or `all`.
     pub desk: Option<String>,
+    /// CER-561: the decision (`D-n`) that covers a request: the approval it acts under.
+    pub covered_by: Option<String>,
+    /// CER-561: the teammate envelope this message delivers (`{id, from, kind}`), when it came from another laptop.
+    pub team: Option<Value>,
+    /// Review r1 (F-47): a reply that is the original sender's follow-up although loom posts it (a teammate's cancel
+    /// of their own message): it goes to whoever got the message, as the sender's own follow-up does.
+    pub follow_up: bool,
 }
 
 fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
@@ -411,7 +429,7 @@ fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
             area::session_repos(r, ctx.cfg, s)?.iter().any(|x| name(x) == want)
         }
         To::Session(x) => s.id == *x || s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(x)),
-        To::Agent(_) | To::Owner(_) | To::Mailbox(_) => false,
+        To::Agent(_) | To::Owner(_) | To::Mailbox(_) | To::Members(..) | To::Team(_) => false,
     })
 }
 
@@ -435,7 +453,8 @@ fn live_agent(r: &dyn Reader, agent: &str) -> bool {
     r.run_by_agent(agent).ok().flatten().is_some_and(|run| run.exec_state.is_live())
 }
 
-fn sender(e: &Event) -> Option<Member> {
+/// The member that sent a `msg.sent`: its session, and its subagent when one sent it; none for loom and the owner.
+pub fn sender(e: &Event) -> Option<Member> {
     let session = e.session_id.clone()?;
     Some(Member { session, agent: e.data.get("from_agent").and_then(Value::as_str).map(str::to_string) })
 }
@@ -472,17 +491,61 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         Some(w) => Some(need_work(&*tx, w)?.id),
         None => None,
     };
+    let covered_by = match &p.covered_by {
+        Some(d) => Some(super::need_decision(&*tx, d.trim())?.id),
+        None => None,
+    };
     if p.kind == Kind::Handoff && work.is_none() {
         return Err(Error::usage("a handoff names its work item (--work CER-n)"));
     }
     let from = me(&*tx, ctx)?;
+    let mut team_reply: Option<String> = None;
+    let mut follow_team: Option<(crate::domain::team::Address, String)> = None;
     let (to, to_label, reply_to) = match &p.reply_to {
         Some(id) => {
             // Only to a message the caller may read: never into another session's desk thread (CER-316 r4 audit).
             let orig = super::room::readable(&*tx, ctx, id, &mut super::desk::Memo::default())?;
+            let recipients_of = |e: &Event| -> Vec<Member> {
+                e.data
+                    .get("recipients")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|k| match k.split_once('/') {
+                        Some((s, a)) => Member { session: s.to_string(), agent: Some(a.to_string()) },
+                        None => Member::main(k),
+                    })
+                    .collect()
+            };
+            let own_follow_up = p.follow_up || sender(&orig).is_some_and(|m| from.as_ref() == Some(&m));
             let to = match sender(&orig) {
+                // CER-561: the sender's own follow-up (a cancel, a reroute) goes to whoever got the message: every
+                // member a receipt names (also those that took it from a mailbox later, review r1 F-47), and the
+                // teammate it went to.
+                _ if own_follow_up => {
+                    let mut members = recipients_of(&orig);
+                    for m in receipts(&*tx, &orig)? {
+                        if !members.contains(&m) {
+                            members.push(m);
+                        }
+                    }
+                    if let Some(addr) = orig.data.get("team_to").cloned().and_then(|a| serde_json::from_value(a).ok())
+                        && let Some(env) =
+                            super::team::queued_for(&*tx, &format!("M-{}", orig.seq), orig.ts.minus(REPEAT_WINDOW))?
+                    {
+                        follow_team = Some((addr, env.id));
+                    }
+                    Some(To::Members(members, str_of(&orig, "to").unwrap_or_default()))
+                }
                 Some(m) if m.agent.is_some() => Some(To::Agent(m)),
                 Some(m) => Some(To::Session(m.session)),
+                // CER-561: a teammate's message is answered on their laptop.
+                None if super::team::origin(&orig).is_some() => {
+                    let (id, from, _) = super::team::origin(&orig).expect("checked");
+                    team_reply = Some(id);
+                    Some(To::Team(from))
+                }
                 None if names_owner(ctx.cfg, &orig.actor_id) => Some(To::Owner(ctx.cfg.me.id.clone())),
                 None => {
                     return Err(Error::usage(format!(
@@ -511,6 +574,35 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             (Some(to), label, None)
         }
     };
+    let same = repeated(
+        &*tx,
+        ctx,
+        from.as_ref(),
+        p,
+        text,
+        &to_label,
+        reply_to.as_deref(),
+        work.as_deref(),
+        covered_by.as_deref(),
+    )?;
+    if let Some(same) = same {
+        return Ok(same);
+    }
+    // CER-561: a message for a subagent that isn't running reaches the session that runs it, as that session's own
+    // mail (no resume prompt): it decides whether to resume the subagent. Only the session's own words to its
+    // finished subagent stay the subagent's, to read once the session resumes it.
+    let mut for_agent: Option<Member> = None;
+    let to = match to {
+        Some(To::Agent(m))
+            if m.agent.as_deref().is_some_and(|a| !live_agent(&*tx, a))
+                && from.as_ref() != Some(&Member::main(&m.session)) =>
+        {
+            let session = m.session.clone();
+            for_agent = Some(m);
+            Some(To::Session(session))
+        }
+        to => to,
+    };
     let mut recipients: Vec<Member> = Vec::new();
     let mut held_for_rest: Vec<Member> = Vec::new();
     let mut held_for_name: Option<String> = None;
@@ -519,6 +611,17 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     let mut tell_supervisor: Option<String> = None;
     match &to {
         Some(To::Agent(m)) => recipients.push(m.clone()),
+        Some(To::Members(ms, _)) => {
+            for m in ms {
+                let m = match m.agent.as_deref() {
+                    Some(a) if !live_agent(&*tx, a) => Member::main(&m.session),
+                    _ => m.clone(),
+                };
+                if Some(&m) != from.as_ref() && !recipients.contains(&m) {
+                    recipients.push(m);
+                }
+            }
+        }
         Some(To::Mailbox(_)) => {}
         Some(To::Owner(_)) => {
             let sup = super::room::supervisor(&*tx, ctx.now)?.map(|s| Member::main(&s.session_id));
@@ -547,8 +650,12 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 && from.as_ref() != Some(&Member::main(id))
             {
                 // Review S1: an ended named session (a reply after a usage-limit restart) is held for its name.
+                // CER-561: unless it is plainly running: its own live subagent is writing to it, or it acted after
+                // it was marked ended (a mid-turn parent once lost its builder's message to the mailbox).
+                let running = from.as_ref().is_some_and(|m| m.session == s.id && m.agent.is_some())
+                    || s.ended_at.is_some_and(|end| s.last_seen_at > end);
                 match (s.ended_at, s.name) {
-                    (Some(_), Some(name)) => held_for_name = Some(name),
+                    (Some(_), Some(name)) if !running => held_for_name = Some(name),
                     _ => recipients.push(Member::main(id)),
                 }
             }
@@ -569,8 +676,16 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     };
     let from_handle = match &from {
         Some(m) => Some(handle(&*tx, m)?),
-        None => None,
+        None => p
+            .team
+            .as_ref()
+            .and_then(|t| t.get("from"))
+            .and_then(|f| serde_json::from_value::<crate::domain::team::Address>(f.clone()).ok())
+            .map(|a| format!("{} (a teammate's laptop)", a.label())),
     };
+    if matches!(to, Some(To::Team(_))) && !p.files.is_empty() {
+        return Err(Error::refused("files never leave this laptop: a team message carries text only"));
+    }
     let to_agent = match &to {
         Some(To::Agent(m)) => m.agent.clone(),
         _ => None,
@@ -600,14 +715,24 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         ("from_handle", from_handle.map(Value::from)),
         ("from_agent", from.as_ref().and_then(|m| m.agent.clone()).map(Value::from)),
         ("to_agent", to_agent.map(Value::from)),
+        ("for_agent", for_agent.as_ref().and_then(|m| m.agent.clone()).map(Value::from)),
         ("reply_to", reply_to.map(Value::from)),
         ("work", work.clone().map(Value::from)),
+        ("covered_by", covered_by.map(Value::from)),
         ("by", p.by.map(|t| Value::from(t.to_string()))),
         ("to_owner", for_owner.then_some(Value::Bool(true))),
         ("detail", p.detail.clone()),
         ("via", (ctx.is_human() && ctx.source == Source::Ui).then(|| Value::from("board"))),
         ("desk", desk.map(Value::from)),
         ("files", (!p.files.is_empty()).then(|| json!(p.files))),
+        ("team", p.team.clone()),
+        (
+            "team_to",
+            match &to {
+                Some(To::Team(a)) if team_reply.is_none() => Some(json!(a)),
+                _ => None,
+            },
+        ),
     ] {
         if let Some(v) = v {
             data[k] = v;
@@ -618,6 +743,38 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         .ok_or_else(|| Error::internal("msg.sent was dropped"))?;
     for m in &recipients {
         deliver(tx, ctx, &sent, m)?;
+    }
+    if let Some(To::Team(addr)) = &to {
+        let kind = match p.kind {
+            Kind::Fyi => crate::domain::team::TeamKind::Fyi,
+            Kind::Request => crate::domain::team::TeamKind::Request,
+            Kind::Reply => crate::domain::team::TeamKind::Reply,
+            Kind::Ack => crate::domain::team::TeamKind::Ack,
+            Kind::Handoff => crate::domain::team::TeamKind::Handoff,
+        };
+        let detail = team_detail(p);
+        let out = super::team::Outgoing {
+            kind,
+            text: text.to_string(),
+            work: work.clone(),
+            covered_by: sent.data.get("covered_by").and_then(Value::as_str).map(str::to_string),
+            reply_to: team_reply.clone(),
+            detail,
+            msg: Some(format!("M-{}", sent.seq)),
+        };
+        super::team::queue(tx, ctx, addr, &out)?;
+    }
+    if let Some((addr, original)) = &follow_team {
+        let out = super::team::Outgoing {
+            kind: crate::domain::team::TeamKind::Reply,
+            text: text.to_string(),
+            work: work.clone(),
+            reply_to: Some(original.clone()),
+            detail: team_detail(&Post { kind: Kind::Reply, ..p.clone() }),
+            msg: Some(format!("M-{}", sent.seq)),
+            ..Default::default()
+        };
+        super::team::queue(tx, ctx, addr, &out)?;
     }
     if p.kind == Kind::Handoff {
         for m in &recipients {
@@ -642,6 +799,21 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         post(tx, ctx, &Post { to: Some(sup), text, ..Default::default() })?;
     }
     let note = match routing_note(&*tx, from.as_ref(), to.as_ref(), p.kind)? {
+        None if follow_team.is_some() => Some(format!(
+            "queued for {}'s laptop too; it leaves when this laptop syncs with the team hub",
+            follow_team.as_ref().map(|(a, _)| a.label()).unwrap_or_default()
+        )),
+        None if matches!(to, Some(To::Team(_))) => Some(format!(
+            "queued for {label}'s laptop under this laptop's outbound rules; it leaves when this laptop syncs with the \
+             team hub, and their laptop's inbound rules decide whether it reaches an agent"
+        )),
+        None if for_agent.is_some() => {
+            let session = handle(&*tx, &Member::main(&for_agent.as_ref().expect("checked").session))?;
+            Some(format!(
+                "{label} isn't running (finished or idle): this reached its session \"{session}\" instead, which \
+                 decides whether to resume it"
+            ))
+        }
         None if held_for_name.is_some() => Some(format!(
             "{label} has no live session now: it waits in {label}'s mailbox and arrives when a session takes that \
              name again (a restart or `loom session name {label}`), or hand it over with `loom room handoff`"
@@ -660,6 +832,97 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         note,
         for_owner,
     })
+}
+
+/// Review r1 (F-51): what a message's detail may carry to a teammate, one fixed shape per kind: a hand-over's
+/// branches and PRs (never its local ledger path), an ack's acceptance (never which local sessions kept what), a
+/// reply's request status; nothing for anything else.
+fn team_detail(p: &Post) -> Option<Value> {
+    let d = p.detail.as_ref()?;
+    match p.kind {
+        Kind::Handoff => {
+            let h: HandoffDetail = serde_json::from_value(d.clone()).ok()?;
+            Some(json!({"branches": h.branches, "prs": h.prs}))
+        }
+        Kind::Ack => d.get("accepted").and_then(Value::as_bool).map(|a| json!({"accepted": a})),
+        Kind::Reply => super::request::named(Some(d)).map(|s| json!({"status": s})),
+        Kind::Fyi | Kind::Request => None,
+    }
+}
+
+/// The members a message reached, by its delivery receipts (`msg.received`): those it reached when sent and those
+/// that got it later from a mailbox.
+fn receipts(r: &dyn Reader, orig: &Event) -> Result<Vec<Member>> {
+    let q = EventQuery {
+        kinds: vec![ty::MSG_RECEIVED.to_string()],
+        subject: Some(format!("M-{}", orig.seq)),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?
+        .into_iter()
+        .filter_map(|e| Some(Member { session: e.to_session.clone()?, agent: str_of(&e, "to_agent") }))
+        .collect())
+}
+
+/// CER-561: the same words from the same member to the same place within this long are one message. A builder
+/// whose report was posted again on every wake (a resumed subagent, a background job finishing) reached its parent
+/// three or four times.
+pub const REPEAT_WINDOW: Duration = Duration::from_secs(3600);
+
+/// The earlier message `p` repeats, as `Sent` with a note, when the caller sent the same kind and text to the same
+/// place (or in reply to the same message) within `REPEAT_WINDOW`. loom's own notices, handoffs, acks and messages
+/// with files are always sent.
+fn repeated(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    from: Option<&Member>,
+    p: &Post,
+    text: &str,
+    to_label: &str,
+    reply_to: Option<&str>,
+    work: Option<&str>,
+    covered_by: Option<&str>,
+) -> Result<Option<Sent>> {
+    let Some(from) = from else { return Ok(None) };
+    if !p.files.is_empty() || matches!(p.kind, Kind::Handoff | Kind::Ack) {
+        return Ok(None);
+    }
+    let sent = r.events(&EventQuery {
+        kinds: vec![ty::MSG_SENT.to_string()],
+        session_id: Some(from.session.clone()),
+        since: Some(ctx.now.minus(REPEAT_WINDOW)),
+        newest_first: true,
+        limit: Some(200),
+        ..Default::default()
+    })?;
+    let Some(e) = sent.into_iter().find(|e| {
+        sender(e).as_ref() == Some(from)
+            && e.actor_id == ctx.actor.id
+            && Kind::of(e.data.get("kind")) == p.kind
+            && e.data.get("text").and_then(Value::as_str).map(str::trim) == Some(text)
+            && e.data.get("to").and_then(Value::as_str) == Some(to_label)
+            && e.data.get("reply_to").and_then(Value::as_str) == reply_to
+            // Review r1 (F-48): the same words with another status, item, approval or deadline are another message.
+            && e.data.get("detail").filter(|d| !d.is_null()) == p.detail.as_ref()
+            && e.data.get("work").and_then(Value::as_str) == work
+            && e.data.get("covered_by").and_then(Value::as_str) == covered_by
+            && e.data.get("by").and_then(Value::as_str) == p.by.map(|b| b.to_string()).as_deref()
+    }) else {
+        return Ok(None);
+    };
+    let m = outgoing(&e);
+    Ok(Some(Sent {
+        note: Some(format!(
+            "the same message as {} ({}), so it was not sent again; `loom room show {}` shows who saw it",
+            m.id,
+            super::cards::ago(ctx.now, m.at),
+            m.id
+        )),
+        for_owner: e.data.get("to_owner").and_then(Value::as_bool) == Some(true),
+        to: m.to,
+        recipients: m.recipients,
+        id: m.id,
+    }))
 }
 
 const NO_TO: &str = "who is it for? `--to <name>` reaches one member (`loom room who` lists them), `--to all` \
@@ -700,6 +963,7 @@ fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Ki
         }
         To::Agent(_) | To::Owner(_) => true,
         To::All | To::Repo(_) | To::Mailbox(_) => false,
+        To::Members(..) | To::Team(_) => true,
     };
     if to_parent {
         return Ok(None);
@@ -711,8 +975,22 @@ fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Ki
     )))
 }
 
-const CARRIED: [&str; 12] =
-    ["to", "text", "kind", "from_agent", "to_agent", "to_owner", "reply_to", "work", "by", "via", "desk", "files"];
+const CARRIED: [&str; 14] = [
+    "to",
+    "text",
+    "kind",
+    "from_agent",
+    "to_agent",
+    "for_agent",
+    "to_owner",
+    "reply_to",
+    "work",
+    "by",
+    "via",
+    "desk",
+    "files",
+    "covered_by",
+];
 
 fn deliver(tx: &mut dyn Tx, ctx: &Ctx, sent: &Event, to: &Member) -> Result<()> {
     let mut data = json!({
@@ -755,7 +1033,10 @@ pub fn deliver_pending(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32>
     })?;
     let mut n = 0;
     for m in sent {
-        if ["to_agent", "to_owner", "reply_to"].iter().any(|k| m.data.get(*k).is_some_and(|v| !v.is_null())) {
+        if ["to_agent", "for_agent", "to_owner", "reply_to"]
+            .iter()
+            .any(|k| m.data.get(*k).is_some_and(|v| !v.is_null()))
+        {
             continue;
         }
         if sender(&m).as_ref() == Some(&me) || tx.has_dedupe(&me.dedupe(m.seq))? {
@@ -802,13 +1083,26 @@ pub fn incoming(e: &Event) -> Message {
         reply_to: str_of(e, "reply_to"),
         work: str_of(e, "work"),
         by: str_of(e, "by").and_then(|t| t.parse().ok()),
-        detail: e.data.get("detail").filter(|v| !v.is_null()).cloned(),
+        detail: detail_of(e),
         recipients: vec![],
         seq: Some(e.seq),
         acked_at: e.delivered_at,
         files: files_of(e),
         via: str_of(e, "via"),
         desk: str_of(e, "desk"),
+    }
+}
+
+/// A message's `detail`, with the decision covering it (`covered_by`) folded in so every reader sees it.
+fn detail_of(e: &Event) -> Option<Value> {
+    let detail = e.data.get("detail").filter(|v| !v.is_null()).cloned();
+    match (detail, e.data.get("covered_by").and_then(Value::as_str)) {
+        (Some(Value::Object(mut d)), Some(c)) => {
+            d.insert("covered_by".into(), c.into());
+            Some(Value::Object(d))
+        }
+        (None, Some(c)) => Some(json!({"covered_by": c})),
+        (d, _) => d,
     }
 }
 
@@ -833,7 +1127,7 @@ pub fn outgoing(e: &Event) -> Message {
         reply_to: str_of(e, "reply_to"),
         work: str_of(e, "work"),
         by: str_of(e, "by").and_then(|t| t.parse().ok()),
-        detail: e.data.get("detail").filter(|v| !v.is_null()).cloned(),
+        detail: detail_of(e),
         recipients: e
             .data
             .get("recipients")
@@ -985,6 +1279,12 @@ fn tags(m: &Message) -> String {
     t.extend(m.work.clone());
     t.extend(m.reply_to.as_ref().map(|r| format!("re {r}")));
     t.extend(m.by.map(|b| format!("reply by {b}")));
+    if let Some(s) = super::request::named(m.detail.as_ref()) {
+        t.push(format!("status {}", s.as_str()));
+    }
+    if let Some(d) = m.detail.as_ref().and_then(|d| d.get("covered_by")).and_then(Value::as_str) {
+        t.push(format!("covered by {d}"));
+    }
     t.join(", ")
 }
 

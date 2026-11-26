@@ -12,3 +12,4 @@ pub mod ops;
 pub mod planning;
 pub mod project;
 pub mod stage;
+pub mod team;

@@ -1420,3 +1420,63 @@ fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
     let names = format!("\"Waits on Hoshi's\" ({waiting}) waits on \"Item 0\" ({})", held[0]);
     assert!(blocked.contains(&names) && blocked.contains("held by Hoshi"), "{blocked}");
 }
+
+/// CER-561: an active owner rule that approves plans in its scope stands for the owner's approval of
+/// `work decompose --apply`, recorded as the approval's provenance; outside its scope or words it doesn't.
+#[test]
+fn an_owner_rule_approves_a_plan_in_its_scope_and_is_its_provenance() {
+    let mut env = Env::new("orch-rule-approves");
+    env.start_session("s1");
+    let parent = env.work("Expiry alerts");
+    let elsewhere = env.work_with(loom::domain::input::WorkCreate {
+        title: "Billing export".into(),
+        repo: Some("acme-billing".into()),
+        ..Default::default()
+    });
+    let rule = env.as_(&human(), |tx, ctx| {
+        ops::rule::add(
+            tx,
+            ctx,
+            &ops::rule::NewRule {
+                text: "Plan approvals for acme-app's own work are the agents' call".into(),
+                source: "the owner, in a session: approve plans yourselves".into(),
+                scope: "repo:acme-app".into(),
+                when_words: vec!["plan".into()],
+                answer: Some("Approve".into()),
+                ..Default::default()
+            },
+        )
+    });
+    let plan = plan_file();
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
+    let applied = env.as_(&session("s1"), |tx, ctx| ops::work::decompose(tx, ctx, &parent, None, Some(&d.id)));
+    assert!(applied.applied && applied.items.len() == 3);
+    let d = env.as_(&human(), |tx, _| ops::decide::get(tx, &d.id));
+    assert_eq!(d.answer.as_deref(), Some("Approve"));
+    let from = d.answer_from.clone().unwrap();
+    assert_eq!(from.via, AnswerVia::Rule, "the rule answered, never the owner");
+    assert!(from.context.as_deref().is_some_and(|c| c.starts_with(&rule.id)), "{from:?}");
+    let decomposed = env.db.read(|r| {
+        r.events(&loom::store::EventQuery {
+            kinds: vec![ty::WORK_DECOMPOSED.into()],
+            work_id: Some(parent.clone()),
+            ..Default::default()
+        })
+    });
+    assert_eq!(decomposed.unwrap()[0].data["rule"], json!(rule.id), "the rule is the approval's provenance");
+
+    // Another repo is outside the rule's scope: still the owner's.
+    let other = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &elsewhere, &plan));
+    let err = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &elsewhere, None, Some(&other.id)))
+        .unwrap_err();
+    assert_eq!(err.exit, 3, "{}", err.message);
+    // The owner's own Change-it is never overridden by the rule.
+    let second = env.work("Renewal reminders");
+    let mine = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &second, &plan));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &mine.id, "Change it: one item is enough"));
+    let err = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &second, None, Some(&mine.id)))
+        .unwrap_err();
+    assert_eq!(err.exit, 3);
+}
