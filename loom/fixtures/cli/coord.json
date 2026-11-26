@@ -5,7 +5,8 @@
       "repo": "acme-app",
       "a": {"branch": "cer-159-tabs", "base": "release", "pr": "https://github.com/acme/acme-app/pull/512", "pr_label": "app#512", "work_id": "CER-159", "session_id": "sid-2", "holder": "Hikari"},
       "b": {"branch": "cer-168-tabs", "base": "release", "pr": null, "pr_label": null, "work_id": "CER-168", "session_id": "sid-1", "holder": "Kaze"},
-      "files": ["web/src/routes/search/result-tabs.tsx"]
+      "files": ["web/src/routes/search/result-tabs.tsx"],
+      "conflict": "unchecked"
     }
   ],
   "topics": [
