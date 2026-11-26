@@ -147,6 +147,12 @@ impl SqliteStore {
                              ALTER TABLE work ADD COLUMN stage_cause TEXT;",
                         )?;
                     }
+                    // v20: a usage sample names its account, which joins the primary key: the old table moves
+                    // aside and its rows come back as the unknown account.
+                    let usage_old = v >= 1 && !has("usage_sample", "account")?;
+                    if usage_old {
+                        store.conn.execute_batch("ALTER TABLE usage_sample RENAME TO usage_sample_v19;")?;
+                    }
                     // v13, v18: SQLite can't change a CHECK, so an evidence table that doesn't know the newest kind
                     // moves aside and is copied into the new one.
                     let evidence_old = v >= 1 && store.conn.query_row(
@@ -224,6 +230,12 @@ impl SqliteStore {
                         ))?;
                     }
                     store.conn.execute_batch(SCHEMA)?;
+                    if usage_old {
+                        store.conn.execute_batch(
+                            "INSERT OR IGNORE INTO usage_sample (ts, window, pct, resets_at, account) \
+                             SELECT ts, window, pct, resets_at, '' FROM usage_sample_v19; DROP TABLE usage_sample_v19;",
+                        )?;
+                    }
                     if mistakes_old {
                         backfill_outcomes(&store.conn)?;
                     }
@@ -470,7 +482,14 @@ impl SqliteTx<'_> {
             f.raw("seq < ?", [SqlValue::Integer(s)]);
         }
         let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
-        f.any_of("type", &kinds);
+        // CER-561: with a session, run, decision or recipient named, its own index is the narrow one; SQLite (no
+        // ANALYZE) took the type index and scanned every event of the kind. `+type` keeps the type off the index.
+        let narrow = q.run_id.is_some()
+            || q.session_id.is_some()
+            || q.decision_id.is_some()
+            || q.inbox_for.is_some()
+            || q.to_session.is_some();
+        f.any_of(if narrow { "+type" } else { "type" }, &kinds);
         f.eq("work_id", q.work_id.as_deref());
         f.eq("run_id", q.run_id.as_deref());
         f.eq("session_id", q.session_id.as_deref());
@@ -1175,6 +1194,14 @@ fn mistake_note_row(r: &Row) -> rusqlite::Result<MistakeNote> {
     Ok(MistakeNote { n: r.get(0)?, provenance: r.get(1)?, actor_id: r.get(2)?, at: r.get(3)?, text: r.get(4)? })
 }
 
+const USAGE_COLS: &str = "ts, window, pct, resets_at, account";
+/// At most this many accounts are read for `latest_usage_each`: one per Claude config dir on the laptop.
+const USAGE_ACCOUNTS_MAX: usize = 32;
+
+fn usage_row(r: &Row) -> rusqlite::Result<UsageSample> {
+    Ok(UsageSample { ts: r.get(0)?, window: r.get(1)?, pct: r.get(2)?, resets_at: r.get(3)?, account: r.get(4)? })
+}
+
 const LOCK_COLS: &str = "domain, run_id, pid, child_pid, host, command, acquired_at, lease_until, pr";
 
 const HOLD_COLS: &str =
@@ -1361,12 +1388,14 @@ impl Reader for SqliteTx<'_> {
             f.raw("(state != 'done' OR state_since >= ?)", [SqlValue::Text(t.to_string())]);
         }
         let cols = if q.with_body { WORK_COLS.to_string() } else { WORK_COLS.replacen("body_md", "'' AS body_md", 1) };
-        let sql = format!("SELECT {cols} FROM work{} ORDER BY num{}", f.sql(), limit(q.limit));
+        // Local items by number, then team outcomes (negated hub numbers) by theirs.
+        let sql = format!("SELECT {cols} FROM work{} ORDER BY num <= 0, abs(num){}", f.sql(), limit(q.limit));
         self.many(&sql, params_from_iter(f.args), work_row)
     }
 
     fn max_work_num(&self) -> Result<i64> {
-        self.max_num("work")
+        // F-68: a team outcome is kept under its hub number negated; local numbering counts local items only.
+        Ok(self.c.query_row("SELECT COALESCE(MAX(num), 0) FROM work WHERE num > 0", [], |r| r.get(0))?)
     }
 
     fn deps(&self, work_id: &str) -> Result<Vec<String>> {
@@ -1694,19 +1723,49 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn latest_usage(&self, window: &str) -> Result<Option<UsageSample>> {
+        // usage_sample_window (window, ts).
         self.one(
-            "SELECT ts, window, pct, resets_at FROM usage_sample WHERE window = ? ORDER BY ts DESC LIMIT 1",
+            &format!("SELECT {USAGE_COLS} FROM usage_sample WHERE window = ? ORDER BY ts DESC LIMIT 1"),
             [window],
-            |r| Ok(UsageSample { ts: r.get(0)?, window: r.get(1)?, pct: r.get(2)?, resets_at: r.get(3)? }),
+            usage_row,
         )
     }
 
-    fn usage_since(&self, window: &str, since: Ts) -> Result<Vec<UsageSample>> {
-        self.many(
-            "SELECT ts, window, pct, resets_at FROM usage_sample WHERE window = ? AND ts >= ? ORDER BY ts",
-            params![window, since],
-            |r| Ok(UsageSample { ts: r.get(0)?, window: r.get(1)?, pct: r.get(2)?, resets_at: r.get(3)? }),
+    fn latest_usage_of(&self, window: &str, account: &str) -> Result<Option<UsageSample>> {
+        // The primary key (account, window, ts).
+        self.one(
+            &format!("SELECT {USAGE_COLS} FROM usage_sample WHERE account = ? AND window = ? ORDER BY ts DESC LIMIT 1"),
+            [account, window],
+            usage_row,
         )
+    }
+
+    fn latest_usage_each(&self, window: &str) -> Result<Vec<UsageSample>> {
+        // One row per account through the primary key: the accounts are few (one per Claude config dir).
+        let accounts: Vec<String> =
+            self.many("SELECT DISTINCT account FROM usage_sample ORDER BY account", [], |r| r.get(0))?;
+        let mut out = Vec::new();
+        for a in accounts.iter().take(USAGE_ACCOUNTS_MAX) {
+            out.extend(self.latest_usage_of(window, a)?);
+        }
+        Ok(out)
+    }
+
+    fn usage_since(&self, window: &str, account: Option<&str>, since: Ts) -> Result<Vec<UsageSample>> {
+        match account {
+            Some(a) => self.many(
+                &format!(
+                    "SELECT {USAGE_COLS} FROM usage_sample WHERE account = ? AND window = ? AND ts >= ? ORDER BY ts"
+                ),
+                params![a, window, since],
+                usage_row,
+            ),
+            None => self.many(
+                &format!("SELECT {USAGE_COLS} FROM usage_sample WHERE window = ? AND ts >= ? ORDER BY ts"),
+                params![window, since],
+                usage_row,
+            ),
+        }
     }
 
     fn event(&self, seq: i64) -> Result<Option<Event>> {
@@ -1873,8 +1932,8 @@ impl Reader for SqliteTx<'_> {
 
     fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>> {
         let rows = self.many(
-            "SELECT e.work_id, e.ts FROM event e JOIN (SELECT max(seq) AS s FROM event WHERE work_id IS NOT NULL \
-             GROUP BY work_id) m ON e.seq = m.s",
+            // CER-561: per item through event_work (work_id, seq), not a GROUP BY over the whole log.
+            "SELECT w.id, e.ts FROM work w JOIN event e ON e.seq = (SELECT max(x.seq) FROM event x WHERE x.work_id = w.id)",
             [],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Ts>(1)?)),
         )?;
@@ -1883,11 +1942,11 @@ impl Reader for SqliteTx<'_> {
 
     fn work_acted(&self) -> Result<std::collections::BTreeMap<String, (i64, Ts)>> {
         let rows = self.many(
-            "SELECT e.work_id, e.seq, e.ts FROM event e JOIN (SELECT max(seq) AS s FROM event \
-             WHERE work_id IS NOT NULL AND source NOT IN ('sync', 'import') AND type NOT IN ('run.usage', \
+            // CER-561: each item's newest real act, read backwards through event_work (work_id, seq).
+            "SELECT w.id, e.seq, e.ts FROM work w JOIN event e ON e.seq = (SELECT x.seq FROM event x \
+             WHERE x.work_id = w.id AND x.source NOT IN ('sync', 'import') AND x.type NOT IN ('run.usage', \
              'work.state_changed', 'work.stage_changed', 'claim.set', 'claim.released', 'hold.set', \
-             'hold.released') GROUP BY work_id) m \
-             ON e.seq = m.s",
+             'hold.released') ORDER BY x.seq DESC LIMIT 1)",
             [],
             |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, Ts>(2)?))),
         )?;
@@ -2622,8 +2681,8 @@ impl Tx for SqliteTx<'_> {
 
     fn insert_usage(&mut self, s: &UsageSample) -> Result<()> {
         self.c.execute(
-            "INSERT OR REPLACE INTO usage_sample (ts, window, pct, resets_at) VALUES (?, ?, ?, ?)",
-            params![s.ts, s.window, s.pct, s.resets_at],
+            "INSERT OR REPLACE INTO usage_sample (ts, window, pct, resets_at, account) VALUES (?, ?, ?, ?, ?)",
+            params![s.ts, s.window, s.pct, s.resets_at, s.account],
         )?;
         Ok(())
     }
@@ -3442,3 +3501,4 @@ mod tests {
         }
     }
 }
+

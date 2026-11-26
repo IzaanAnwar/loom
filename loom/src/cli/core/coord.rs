@@ -382,7 +382,13 @@ pub fn coord(app: &mut App, a: CoordArgs) -> Result<Out> {
     }
     for o in &c.overlaps {
         let side = |s: &overlap::Side| format!("{} ({})", s.branch, s.holder.as_deref().unwrap_or("?"));
-        lines.push(format!("overlap {}: {} × {}: {}", o.repo, side(&o.a), side(&o.b), o.files.join(", ")));
+        let how = match o.conflict {
+            overlap::Conflict::Merge => "conflicts".to_string(),
+            overlap::Conflict::Migration => format!("migration {:?} taken twice", o.migrations),
+            overlap::Conflict::Clean => "merges cleanly".to_string(),
+            overlap::Conflict::Unchecked => "not checked".to_string(),
+        };
+        lines.push(format!("overlap {}: {} × {} ({how}): {}", o.repo, side(&o.a), side(&o.b), o.files.join(", ")));
     }
     for x in &c.external {
         let who = x.issue.assignee.as_deref().unwrap_or("unassigned");

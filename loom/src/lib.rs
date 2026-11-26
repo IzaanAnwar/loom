@@ -6,6 +6,8 @@ pub mod domain;
 pub mod error;
 pub mod gh;
 pub mod host;
+pub mod hub;
+pub mod link;
 pub mod jira;
 pub mod kpi;
 pub mod owner;

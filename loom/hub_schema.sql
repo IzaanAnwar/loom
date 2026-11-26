@@ -1,0 +1,127 @@
+-- loom hub (CER-561): the team layer's own database. It holds only shared copies of what laptops chose to send, so it
+-- can be rebuilt from them; each laptop's loom.db stays the source of truth. Never transcripts, code or secrets.
+
+-- People sign in with an OpenID Connect provider; `issuer` + `subject` is who they are there.
+CREATE TABLE IF NOT EXISTS person (
+  id          TEXT PRIMARY KEY,           -- their loom id, the `[self] id` on their laptop
+  name        TEXT,
+  email       TEXT,
+  issuer      TEXT,
+  subject     TEXT,
+  created_at  TEXT NOT NULL,
+  UNIQUE (issuer, subject)
+);
+
+-- A laptop's token: only its SHA-256 is kept. Revoked tokens stay for the record.
+CREATE TABLE IF NOT EXISTS laptop_token (
+  id           TEXT PRIMARY KEY,          -- LT-<ulid>
+  person_id    TEXT NOT NULL REFERENCES person (id),
+  name         TEXT NOT NULL,
+  hash         TEXT NOT NULL UNIQUE,
+  created_at   TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS laptop_token_person ON laptop_token (person_id);
+
+-- A browser's signed-in session on the team board: the cookie's SHA-256.
+CREATE TABLE IF NOT EXISTS web_session (
+  hash        TEXT PRIMARY KEY,
+  person_id   TEXT NOT NULL REFERENCES person (id),
+  expires_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS web_session_expiry ON web_session (expires_at);
+
+-- An OpenID sign-in in flight: the state and nonce the provider must send back, once.
+CREATE TABLE IF NOT EXISTS login_state (
+  state       TEXT PRIMARY KEY,
+  nonce       TEXT NOT NULL,
+  verifier    TEXT NOT NULL,
+  expires_at  TEXT NOT NULL
+);
+
+-- Team room envelopes (`team::Envelope`), once per id, in arrival order: `seq` is the pull cursor.
+CREATE TABLE IF NOT EXISTS envelope (
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  id           TEXT NOT NULL UNIQUE,
+  from_person  TEXT NOT NULL,
+  to_person    TEXT NOT NULL,
+  body         TEXT NOT NULL,             -- the envelope as JSON
+  at           TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS envelope_to ON envelope (to_person, seq);
+
+-- Shared facts, once per id (the laptop's event id): what a PR, a merge, CI, a QA deploy, a prod release, an owner
+-- answer or a local item's stage says, with only the fields the laptop's outbound rules let out.
+CREATE TABLE IF NOT EXISTS fact (
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  id           TEXT NOT NULL UNIQUE,
+  person_id    TEXT NOT NULL,
+  kind         TEXT NOT NULL,
+  outcome_id   TEXT,                      -- the team outcome it rolls up into
+  work_id      TEXT,                      -- the laptop's own item
+  repo         TEXT,
+  at           TEXT NOT NULL,
+  data         TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS fact_outcome ON fact (outcome_id, seq);
+CREATE INDEX IF NOT EXISTS fact_kind_at ON fact (kind, at);
+CREATE INDEX IF NOT EXISTS fact_person_at ON fact (person_id, at);
+
+-- F-69, F-74, F-75: the current state each outcome rolls up from, kept as facts arrive and rebuilt from `fact` on
+-- open when it is older than `projection.version` (or by `loom hub rebuild`). Each laptop item's newest stage and
+-- when it last left (a tombstone: a stage older than the leave never brings it back), and each owner question's
+-- newest ask and answer (an ask older than the answer never reopens it). Facts apply in any order.
+CREATE TABLE IF NOT EXISTS outcome_item (
+  outcome_id   TEXT NOT NULL,
+  person_id    TEXT NOT NULL,
+  work_id      TEXT NOT NULL,
+  repo         TEXT,
+  stage        TEXT,
+  since        TEXT,
+  stage_seq    INTEGER,                   -- the stage fact's arrival: two stages at one time order by it
+  prs          TEXT NOT NULL DEFAULT '[]',
+  left_at      TEXT,
+  PRIMARY KEY (outcome_id, person_id, work_id)
+);
+CREATE TABLE IF NOT EXISTS outcome_decision (
+  outcome_id   TEXT NOT NULL,
+  person_id    TEXT NOT NULL,
+  decision     TEXT NOT NULL,
+  asked_at     TEXT,
+  answered_at  TEXT,
+  PRIMARY KEY (outcome_id, person_id, decision)
+);
+
+-- Outcomes people assign to people on the team board. The id is the same on every board (`<prefix>-<num>`).
+CREATE TABLE IF NOT EXISTS outcome (
+  id           TEXT PRIMARY KEY,
+  num          INTEGER NOT NULL UNIQUE,
+  title        TEXT NOT NULL,
+  repo         TEXT,
+  assignee_id  TEXT,
+  created_by   TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  assigned_at  TEXT,
+  jira_key     TEXT,
+  jira_status  TEXT,
+  closed_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS outcome_assignee ON outcome (assignee_id, closed_at);
+
+-- Team-wide reservations taken when a branch is cut: a migration number or a repo area, one holder at a time.
+CREATE TABLE IF NOT EXISTS reservation (
+  kind         TEXT NOT NULL CHECK (kind IN ('migration', 'area')),
+  repo         TEXT NOT NULL,
+  key          TEXT NOT NULL,
+  person_id    TEXT NOT NULL,
+  branch       TEXT,
+  at           TEXT NOT NULL,
+  PRIMARY KEY (kind, repo, key)
+);
+CREATE INDEX IF NOT EXISTS reservation_person ON reservation (person_id);
+
+CREATE TABLE IF NOT EXISTS hub_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);

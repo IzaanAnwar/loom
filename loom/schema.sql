@@ -378,13 +378,17 @@ CREATE TABLE IF NOT EXISTS lock (
   pr          TEXT                          -- v18: `qa borrow`: the PR the slot is lent to, held by lease alone
 );
 
+-- v20: each sample names its Claude account (the config dir's name; '' unknown), so one account's usage never
+-- stops another's builders.
 CREATE TABLE IF NOT EXISTS usage_sample (
   ts        TEXT NOT NULL,
   window    TEXT NOT NULL,                  -- "seven_day", "five_hour"
   pct       REAL NOT NULL,
   resets_at TEXT,
-  PRIMARY KEY (window, ts)
+  account   TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (account, window, ts)
 );
+CREATE INDEX IF NOT EXISTS usage_sample_window ON usage_sample (window, ts);
 
 -- v8: what went wrong, for fixing repos, instructions, skills and tooling. A row is facts and pointers: what a hook
 -- saw (provenance observed), or what a person or an agent wrote (human, agent_claim). Never a transcript copy or
@@ -584,6 +588,12 @@ CREATE INDEX IF NOT EXISTS event_work_type ON event (work_id, type, seq);
 CREATE INDEX IF NOT EXISTS event_run ON event (run_id, seq);
 CREATE INDEX IF NOT EXISTS event_type ON event (type, ts);
 CREATE INDEX IF NOT EXISTS event_inbox ON event (to_session, seq) WHERE notify = 1 AND delivered_at IS NULL;
+-- v20 (CER-561, `loom bench board`): the board's per-session reads (session cards, room members, a session's
+-- inbox), a decision's trail and "the latest event of a kind" each scanned the log.
+CREATE INDEX IF NOT EXISTS event_session ON event (session_id, seq) WHERE session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS event_to_session ON event (to_session, seq) WHERE notify = 1;
+CREATE INDEX IF NOT EXISTS event_decision ON event (decision_id, seq) WHERE decision_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS event_type_seq ON event (type, seq);
 -- v12 search (CER-158): a derived cache, rebuilt by `loom search reindex`; `loom rebuild` leaves it alone.
 -- One doc per thing a click opens; its chunks are the FTS rows. Owner prompts, final answers and subagent
 -- reports keep their (masked) text; doc sections keep only where they are in the file.

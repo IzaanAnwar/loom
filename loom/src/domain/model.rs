@@ -1332,6 +1332,24 @@ pub struct UsageSample {
     pub window: String,
     pub pct: f64,
     pub resets_at: Option<Ts>,
+    /// The Claude account the sample is of (its config dir's name, as `session.account`); empty when the caller's
+    /// account is unknown (samples from before v20). One account's usage never stops another's builders.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+}
+
+/// The newest sample of one account in one window, as `loom capacity` lists them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccountUsage {
+    pub account: String,
+    pub window: String,
+    pub pct: f64,
+    pub at: Ts,
+    pub resets_at: Option<Ts>,
+    /// Newer than `model.stale_after`.
+    pub fresh: bool,
+    /// At or over the weekly stop: this account's builders wait.
+    pub stopped: bool,
 }
 
 /// Token counts as the API reports them, for one turn or a whole transcript.
@@ -1458,6 +1476,9 @@ pub struct Capacity {
     pub domains: Vec<DomainLoad>,
     pub queued: Vec<QueuedRun>,
     pub line: String,
+    /// Each account's newest weekly sample (v20): `model.weekly` above is the caller's own account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<AccountUsage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1606,6 +1627,9 @@ pub struct Doctor {
     pub integrity: String,
     pub events: i64,
     pub problems: Vec<String>,
+    /// CER-561: the caller's settings folder, the plugin there, each hook's last run and how loom is found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Value>,
 }
 
 /// `/api/board`.

@@ -27,7 +27,7 @@ pub fn status(r: &dyn Reader, ctx: &Ctx) -> Result<Status> {
         runs_lost: unresumed(ExecState::Lost)?,
         runs_interrupted: unresumed(ExecState::Interrupted)?,
         review_owner: load("review.owner").map_or(0, |l| l.load),
-        model_weekly_pct: weekly.and(r.latest_usage("seven_day")?.map(|s| s.pct)),
+        model_weekly_pct: weekly.and(super::usage::latest_for(r, ctx, "seven_day")?.map(|s| s.pct)),
         full_access: super::grant::active(r, ctx.now)?,
         sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
         line: String::new(),

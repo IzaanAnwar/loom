@@ -126,7 +126,8 @@ pub fn next(r: &dyn Reader, ctx: &Ctx, n: usize) -> Result<Next> {
             .then(rank[&a.work_id].total_cmp(&rank[&b.work_id]))
             .then((a.created_at, &a.work_id).cmp(&(b.created_at, &b.work_id)))
     });
-    let usage_hold = usage_forecast(r, ctx.now)?;
+    let account = super::usage::account_of(r, ctx)?;
+    let usage_hold = usage_forecast(r, ctx.now, account.as_deref())?;
     if usage_hold.is_some() {
         rest.retain(|it| !matches!(it.priority, Priority::Low | Priority::None));
     }
@@ -226,8 +227,9 @@ const BURN_WINDOW: std::time::Duration = std::time::Duration::from_secs(12 * 360
 
 /// CER-488: why low-priority builder work waits, when the weekly usage window, burning at its rate over the last 12
 /// hours, would pass 100% before it resets. Needs two samples of the same reset an hour or more apart.
-pub fn usage_forecast(r: &dyn Reader, now: crate::clock::Ts) -> Result<Option<String>> {
-    let samples = r.usage_since("seven_day", now.minus(BURN_WINDOW))?;
+/// Only `account`'s samples when the caller's account is known.
+pub fn usage_forecast(r: &dyn Reader, now: crate::clock::Ts, account: Option<&str>) -> Result<Option<String>> {
+    let samples = r.usage_since("seven_day", account, now.minus(BURN_WINDOW))?;
     let (Some(last), Some(reset)) = (samples.last(), samples.last().and_then(|s| s.resets_at)) else { return Ok(None) };
     let Some(first) = samples.iter().find(|s| s.resets_at == Some(reset)) else { return Ok(None) };
     let hours = last.ts.secs_since(first.ts) as f64 / 3600.0;

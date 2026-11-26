@@ -1,0 +1,95 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "loom-hub.fullname" . }}
+  labels:
+    {{- include "loom-hub.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate  # one SQLite writer: the old pod stops before the new one opens the volume
+  selector:
+    matchLabels:
+      {{- include "loom-hub.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "loom-hub.selector" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: hub
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - hub
+            - serve
+            - --db
+            - /data/hub.db
+            - --bind
+            - 0.0.0.0:7979
+            - --prefix
+            - {{ .Values.hub.prefix | quote }}
+            {{- with .Values.hub.oidc }}
+            {{- if .issuer }}
+            - --oidc-issuer
+            - {{ .issuer | quote }}
+            - --oidc-client-id
+            - {{ required "hub.oidc.clientId is required with an issuer" .clientId | quote }}
+            - --public-url
+            - {{ required "hub.oidc.publicUrl is required with an issuer" .publicUrl | quote }}
+            {{- range .allowDomains }}
+            - --allow-domain
+            - {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+          command: ["loom"]
+          {{- if .Values.hub.oidc.clientSecret.existingSecret }}
+          env:
+            - name: LOOM_HUB_OIDC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.hub.oidc.clientSecret.existingSecret }}
+                  key: {{ .Values.hub.oidc.clientSecret.key }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 7979
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "loom-hub.fullname" . }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

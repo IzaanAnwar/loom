@@ -167,7 +167,7 @@ fn a_status_question_is_answered_by_loom_with_only_the_allowed_fields() {
     let (mut a, mut b, hub) = two_laptops("t5");
     let w = b.work("Renewal reminders");
     b.subagent("b2", "ag-11aa22bb", &w);
-    b.as_(&human(), |tx, ctx| ops::usage::sample(tx, ctx, "seven_day", 51.0, None));
+    b.as_(&human(), |tx, ctx| ops::usage::sample(tx, ctx, "seven_day", 51.0, None, None));
     b.cfg.team.share.usage = false;
     let q = a.as_(&session("a1"), |tx, ctx| {
         team::queue(
@@ -787,6 +787,8 @@ fn quick_cancelling_a_held_message_drops_its_follow_ups() {
 
 /// A store failure while letting an envelope in aborts the sync (the cursor stays), never a silent drop: the next
 /// sync delivers it.
+/// Needs the store's fault injection, built only with `--features test-fault` (`make -C loom test` turns it on).
+#[cfg(feature = "test-fault")]
 #[test]
 fn quick_a_store_failure_aborts_the_sync_and_the_envelope_comes_again() {
     let (a, mut b, hub) = two_laptops("q-store");

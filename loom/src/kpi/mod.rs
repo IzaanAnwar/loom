@@ -162,9 +162,31 @@ pub fn load(r: &dyn Reader) -> Result<Dataset> {
     })
 }
 
+/// How long the board keeps the clones' revert commits before reading them again (CER-561: two git calls per clone
+/// on every KPI request made the page take most of a second).
+const REVERTS_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Revert commits (`Revert "…"` subjects) on `origin/release` and `origin/main` of each configured clone, newest
-/// 200 per clone. A repo without a clone adds nothing.
+/// 200 per clone. A repo without a clone adds nothing. Read once per five minutes per set of clones in a process.
 pub fn reverts_from_clones(cfg: &Config) -> Vec<(String, Ts)> {
+    type Cached = Option<(std::time::Instant, String, Vec<(String, Ts)>)>;
+    static CACHE: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
+    let key = format!("{:?}|{:?}", cfg.gh.clones, cfg.gh.repo_names());
+    if let Ok(c) = CACHE.lock()
+        && let Some((at, k, v)) = c.as_ref()
+        && *k == key
+        && at.elapsed() < REVERTS_FOR
+    {
+        return v.clone();
+    }
+    let out = read_reverts(cfg);
+    if let Ok(mut c) = CACHE.lock() {
+        *c = Some((std::time::Instant::now(), key, out.clone()));
+    }
+    out
+}
+
+fn read_reverts(cfg: &Config) -> Vec<(String, Ts)> {
     let mut out = Vec::new();
     for name in cfg.gh.repo_names() {
         let Ok(dir) = cfg.gh.clone_dir(name) else { continue };

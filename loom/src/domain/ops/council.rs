@@ -364,6 +364,9 @@ pub fn about_other_pr(cfg: &Config, e: &Evidence, url: &str) -> bool {
     (!named.is_empty() && !named.iter().any(|n| n == url)) || names_other_pr(e.reference.as_deref(), url)
 }
 
+/// The latest evidence flagged by `c` about `pr`: on its head when the check is on the head, or on an older head
+/// the PR only merged its base into since (a base-only merge changes nothing the evidence proved, so it carries
+/// like a review does). The second value names the older head it carried from.
 pub fn flagged(
     cfg: &Config,
     evidence: &[Evidence],
@@ -372,14 +375,33 @@ pub fn flagged(
     head: Option<&str>,
 ) -> (bool, String, Option<String>) {
     let flag = c.flag.as_deref().unwrap_or_default().replace('-', "_");
-    let latest = evidence.iter().rev().find(|e| {
-        e.flags.contains(&flag)
-            && !about_other_pr(cfg, e, &pr.url)
-            && (!c.on_head || head.zip(e.revision.as_deref()).is_some_and(|(h, rev)| same_sha(rev, h)))
-    });
+    let about: Vec<&Evidence> =
+        evidence.iter().filter(|e| e.flags.contains(&flag) && !about_other_pr(cfg, e, &pr.url)).collect();
+    let on_head = |e: &&&Evidence| head.zip(e.revision.as_deref()).is_some_and(|(h, rev)| same_sha(rev, h));
+    let mut carried: Option<String> = None;
+    let latest = match c.on_head {
+        false => about.last().copied(),
+        true => about.iter().rev().find(on_head).copied().or_else(|| {
+            let clone = crate::gh::heads::PrClone::open(&cfg.gh, pr)?;
+            let mut tried = std::collections::BTreeSet::new();
+            about.iter().rev().find_map(|e| {
+                let rev = e.revision.as_deref()?;
+                (tried.insert(rev) && clone.carries(rev)).then(|| {
+                    carried = Some(rev.to_string());
+                    *e
+                })
+            })
+        }),
+    };
+    let at = |why: String| match (&carried, head) {
+        (Some(old), Some(h)) => {
+            format!("{why} on {} (head {} only merges {} in)", short(old), short(h), pr.base.as_deref().unwrap_or("its base"))
+        }
+        _ => why,
+    };
     match latest {
-        Some(e) if e.ok => (true, format!("{flag}: {} evidence by {}", e.kind, e.created_by), Some(e.id.clone())),
-        Some(e) => (false, format!("{flag}: the latest {} evidence failed", e.kind), Some(e.id.clone())),
+        Some(e) if e.ok => (true, at(format!("{flag}: {} evidence by {}", e.kind, e.created_by)), Some(e.id.clone())),
+        Some(e) => (false, at(format!("{flag}: the latest {} evidence failed", e.kind)), Some(e.id.clone())),
         None if c.on_head => {
             let at = head.map(short).unwrap_or("the head");
             (false, format!("no evidence flagged {flag} on {at}"), None)

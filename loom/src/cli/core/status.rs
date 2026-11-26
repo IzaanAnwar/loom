@@ -98,13 +98,41 @@ pub fn capacity(app: &mut App, a: CapacityArgs) -> Result<Out> {
         run::sweep(tx, ctx)?;
         capacity::compute(&*tx, ctx)
     })?;
-    let line = c.line.clone();
+    let mut line = c.line.clone();
+    for u in &c.accounts {
+        let who = if u.account.is_empty() { "unknown account" } else { u.account.as_str() };
+        let state = match (u.fresh, u.stopped) {
+            (false, _) => "stale",
+            (true, true) => "builders stop",
+            (true, false) => "ok",
+        };
+        line.push_str(&format!("\n  {who}: {} {}% at {} ({state})", u.window, u.pct, u.at));
+    }
     Out::new(&c, line)
 }
 
 pub fn rebuild(app: &mut App) -> Result<Out> {
     let r = app.write(Source::Cli, rebuild::rebuild)?;
     Out::new(&r, format!("Replayed {} events; {} rows corrected.", r.events, r.changed))
+}
+
+/// The caller's settings folder: CLAUDE_CONFIG_DIR, else its session's (the folder its transcript is in), else
+/// the default; then the setup check against it.
+fn setup_check(app: &mut App) -> Result<super::setup::Setup> {
+    let env_dir = std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|d| !d.trim().is_empty());
+    let session = app.caller.session_id.clone().or_else(|| app.caller.claude_session.clone());
+    let account = match &session {
+        Some(s) => app.read(|r, _| Ok(r.session(s)?.and_then(|s| s.account)))?,
+        None => None,
+    };
+    let (folder, from) = match (&env_dir, account) {
+        (Some(d), _) => (super::setup::folder_name(Some(d), None), "from CLAUDE_CONFIG_DIR".to_string()),
+        (None, Some(a)) => (a, "the folder this session's transcript is in".to_string()),
+        (None, None) => (".claude".to_string(), "the default: no CLAUDE_CONFIG_DIR and no session seen".to_string()),
+    };
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let path = std::env::var("PATH").unwrap_or_default();
+    app.read(|r, ctx| super::setup::check(r, ctx.now, &folder, &from, &home, &path))
 }
 
 pub fn doctor(app: &mut App) -> Result<Out> {
@@ -134,7 +162,16 @@ pub fn doctor(app: &mut App) -> Result<Out> {
             None => format!("{} has the plugin only under its old name: `loom plugin update`", d.dir),
         });
     }
+    let setup = setup_check(app)?;
+    problems.extend(setup.problems.iter().cloned());
+    let aside = app.read(|r, _| crate::link::set_aside(r))?.len();
+    if aside > 0 {
+        problems.push(format!(
+            "the team hub refused {aside} fact(s) from this laptop; they are set aside and the rest went: `loom link status` lists them with the hub's reason"
+        ));
+    }
     let d = Doctor {
+        setup: Some(serde_json::to_value(&setup)?),
         db: app.db.path().display().to_string(),
         config: app.cfg.source.clone(),
         schema_version: SCHEMA_VERSION,
@@ -143,7 +180,27 @@ pub fn doctor(app: &mut App) -> Result<Out> {
         events,
         problems,
     };
-    let text =
-        if d.problems.is_empty() { format!("ok: {} ({} events)", d.db, d.events) } else { d.problems.join("\n") };
+    let mut lines = vec![
+        format!("database: {} ({} events)", d.db, d.events),
+        format!("settings folder: {} ({})", setup.folder_path, setup.folder_from),
+        format!("plugin there: {} (this binary: {})", setup.plugin.as_deref().unwrap_or("none"), setup.plugin_built),
+        format!(
+            "loom: this binary {}; on PATH: {}",
+            setup.binary,
+            setup.on_path.as_deref().unwrap_or("not found")
+        ),
+        "hooks (last run there):".to_string(),
+    ];
+    for h in &setup.hooks {
+        let via = h.via.as_deref().map(|v| format!(", found loom via {v}")).unwrap_or_default();
+        lines.push(format!("  {:<20} {}{via}", h.hook, h.last.map(|t| t.to_string()).unwrap_or_else(|| "never".into())));
+    }
+    if d.problems.is_empty() {
+        lines.push("ok".into());
+    } else {
+        lines.push("problems:".into());
+        lines.extend(d.problems.iter().map(|p| format!("- {p}")));
+    }
+    let text = lines.join("\n");
     Ok(Out::new(&d, text)?.exit(if d.problems.is_empty() { 0 } else { 3 }))
 }

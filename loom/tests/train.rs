@@ -798,6 +798,55 @@ fn a_review_carries_over_a_merge_that_only_brings_the_base_in() {
     assert_eq!(mark(&matrix(&mut env, &w), proof::CellKey::Review).mark, No, "a commit of its own needs a review");
 }
 
+/// 26 Nov: qa_verified refused the short commit id `evidence --revision` takes; it now takes it in any case and
+/// records the full merge commit it names.
+#[test]
+fn qa_verified_takes_a_short_commit_id_and_records_the_full_one() {
+    let mut env = Env::new("train-qa-short");
+    let w = env.work("Invoices");
+    let merge = "c0ffee1234567890abcdef1234567890abcdef12";
+    merged_pr(&mut env, APP, 602, Some(&w), "aaaaaaa1111", merge, &["src/x.ts"]);
+    deployed(&mut env, &w, merge);
+    let body = qa_body("C0FFEE1").replace("Accepted by: owner\n", "Accepted by: owner\nRevision note: an older try was 1234567\n");
+    let e = evidence(&mut env, &session("s1"), &w, EvidenceKind::QaVerified, "C0FFEE1", &body, &[]).unwrap();
+    assert_eq!(e.revision.as_deref(), Some(merge), "the short id widens to the merge commit loom knows");
+    assert_eq!(mark(&matrix(&mut env, &w), proof::CellKey::QaVerified).mark, Yes);
+}
+
+/// 26 Nov: merge-when-green timed out because the council re-asked "fails without fix" on a head that only merged
+/// release in. The flagged evidence carries over that merge like the review does, and only over that.
+#[test]
+fn fails_without_fix_carries_over_a_merge_that_only_brings_the_base_in() {
+    let mut env = Env::new("train-carry-flag");
+    let c = AppClone::new(&env);
+    c.checkout(&["-b", "cer-1-x"]);
+    let reviewed = c.commit("a.ts", "one\nTWO\nthree\n", "the fix");
+    c.checkout(&["release"]);
+    c.commit("c.ts", "elsewhere\n", "another PR on release");
+    c.checkout(&["cer-1-x"]);
+    let updated = c.merge("release", "Merge branch 'release' into cer-1-x");
+    c.push();
+
+    let bug = env.work_with(WorkCreate { title: "Refund bug".into(), kind: Some(WorkType::Bug), ..Default::default() });
+    open_pr(&mut env, APP, 519, &bug, &reviewed, "SUCCESS", &["a.ts"]);
+    review(&mut env, &bug, &reviewed);
+    evidence(&mut env, &session("s1"), &bug, EvidenceKind::Manual, &reviewed, "red before, green after", &["fails_without_fix"])
+        .unwrap();
+    open_pr(&mut env, APP, 519, &bug, &updated, "SUCCESS", &["a.ts"]);
+    let m = matrix(&mut env, &bug);
+    let check = |m: &proof::Matrix, id: &str| m.council[0].checks.iter().find(|c| c.id == id).unwrap().clone();
+    let flag = check(&m, "fails-without-fix");
+    assert_eq!(flag.mark, council::Mark::Pass, "{}", flag.why);
+    assert!(flag.why.contains(&format!("head {} only merges release in", &updated[..7])), "{}", flag.why);
+    assert_eq!(check(&m, "review").mark, council::Mark::Pass, "the review carries too");
+
+    let own = c.commit("a.ts", "one\nTWO\nTHREE\n", "a change after the proof");
+    c.push();
+    open_pr(&mut env, APP, 519, &bug, &own, "SUCCESS", &["a.ts"]);
+    let m = matrix(&mut env, &bug);
+    assert_ne!(check(&m, "fails-without-fix").mark, council::Mark::Pass, "a commit of its own needs the proof again");
+}
+
 #[test]
 fn a_merge_that_changes_the_prs_own_lines_does_not_carry_the_review() {
     let mut env = Env::new("train-carry-evil");

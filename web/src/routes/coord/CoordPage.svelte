@@ -53,6 +53,18 @@
     return `:${h.value}${h.label ? ` ${h.label}` : ''}`;
   }
 
+  function conflictText(o: Overlap): string {
+    switch (o.conflict) {
+      case 'merge':
+        return 'conflicts';
+      case 'migration':
+        return `migration ${(o.migrations ?? []).join(', ')} taken twice`;
+      case 'clean':
+        return 'merges cleanly';
+      default:
+        return 'not checked';
+    }
+  }
   const sessions = $derived(data ? data.overlaps.filter((o) => o.a.session_id || o.b.session_id) : []);
   const people = $derived(data ? data.overlaps.filter((o) => !o.a.session_id && !o.b.session_id) : []);
 
@@ -70,6 +82,7 @@
         <span class="repo mono">{repoName(o.repo)}</span>
         <span class="pair">{side(o.a)} <span class="muted">and</span> {side(o.b)}</span>
         <span class="files mono" title={o.files.join('\n')}>{o.files.slice(0, 2).join(', ')}{o.files.length > 2 ? ` +${o.files.length - 2}` : ''}</span>
+        <span class="muted" data-conflict={o.conflict ?? 'unchecked'}>{conflictText(o)}</span>
       </li>
     {/each}
   </ul>

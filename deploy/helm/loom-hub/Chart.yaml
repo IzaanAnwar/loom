@@ -1,0 +1,6 @@
+apiVersion: v2
+name: loom-hub
+description: The loom team hub (`loom hub serve`) - a team board and team room over laptops that stay the source of truth.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

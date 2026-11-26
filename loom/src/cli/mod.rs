@@ -1,5 +1,6 @@
 pub mod ancestry;
 pub mod app;
+pub mod bench;
 pub mod core;
 pub mod hook;
 pub mod import;
@@ -33,7 +34,6 @@ const SYNONYMS: &[(&str, &str, &str)] = &[
     ("work", "ls", "did you mean `loom work list`?"),
     ("work", "after", "did you mean `loom work order CER-a --after CER-b`?"),
     ("release", "ls", "did you mean `loom release list`?"),
-    ("release", "show", "did you mean `loom release list` or `loom release rollback <service|REL-n>`?"),
     ("pr", "ls", "did you mean `loom pr list`?"),
     ("decide", "get", "did you mean `loom decide show D-n`?"),
     ("decide", "view", "did you mean `loom decide show D-n`?"),
@@ -245,6 +245,15 @@ pub enum Command {
     Config(core::config::ConfigCmd),
     /// Check the database and config.
     Doctor,
+    /// The team hub: the server mode on its own database, its people and laptop tokens.
+    #[command(subcommand)]
+    Hub(crate::hub::HubCmd),
+    /// This laptop's link to the team hub: join, sync (push shared facts, pull assigned outcomes), status.
+    #[command(subcommand)]
+    Link(crate::link::LinkCmd),
+    /// Board speed: seed a synthetic database, time every board read on one.
+    #[command(subcommand)]
+    Bench(bench::BenchCmd),
     /// The loom plugin in every Claude config dir: status, update (the install runs it).
     #[command(subcommand)]
     Plugin(core::plugin::PluginCmd),
@@ -370,6 +379,8 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Capacity(a) => core::status::capacity(app, a),
         C::Rebuild => core::status::rebuild(app),
         C::Doctor => core::status::doctor(app),
+        C::Bench(_) | C::Hub(_) => Err(crate::error::Error::internal("this command runs before the database opens")),
+        C::Link(c) => crate::link::run(app, c),
         C::Config(c) => core::config::run(c),
         C::Plugin(c) => core::plugin::run(app, c),
         C::Release(c) => release::run(app, c),

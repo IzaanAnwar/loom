@@ -61,6 +61,21 @@ pub fn start(path: PathBuf, cfg: Config, files: bool) -> Result<SearchHandle> {
     Ok(SearchHandle { tx, path: db_path_for_writes, embedder })
 }
 
+/// The query thread alone, lexical: no indexer, no embedding model, no `search.sock` (`loom bench`).
+pub fn queries_only(path: PathBuf, cfg: Config) -> Result<SearchHandle> {
+    let (tx, rx) = mpsc::channel::<Job>();
+    let embedder = Arc::new(Embedder::new(models_dir(&path)));
+    let db_path = path.clone();
+    std::thread::Builder::new().name("loom-search".into()).spawn(move || {
+        let Ok(db) = SearchDb::open(&db_path, true) else { return };
+        let Ok(clock) = clock::from_env() else { return };
+        for job in rx {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&db, &cfg, clock.now())));
+        }
+    })?;
+    Ok(SearchHandle { tx, path, embedder })
+}
+
 impl SearchHandle {
     /// A short write to the search tables (`search_log`) on a connection of its own, off the search thread.
     pub async fn write<T, F>(&self, f: F) -> Result<T>

@@ -206,7 +206,7 @@ fn review_owner_load(r: &dyn Reader, ctx: &Ctx) -> Result<(u32, u32)> {
 
 /// The weekly sample, unless it is older than `model.stale_after`.
 fn fresh_weekly(r: &dyn Reader, ctx: &Ctx) -> Result<(Option<UsageSample>, bool)> {
-    let s = r.latest_usage(WEEKLY)?;
+    let s = super::usage::latest_for(r, ctx, WEEKLY)?;
     let fresh = s.as_ref().is_some_and(|s| s.ts >= ctx.now.minus(ctx.cfg.usage_stale_after().unwrap_or_default()));
     Ok((s, fresh))
 }
@@ -320,7 +320,21 @@ pub fn compute(r: &dyn Reader, ctx: &Ctx) -> Result<Capacity> {
         .map(|r| QueuedRun { run_id: r.id, work_id: r.work_id, kind: r.kind, since: r.started_at })
         .collect();
     let line = line(&limits);
-    Ok(Capacity { at: ctx.now, limits, domains, queued, line })
+    let stale = ctx.now.minus(ctx.cfg.usage_stale_after().unwrap_or_default());
+    let accounts = r
+        .latest_usage_each(WEEKLY)?
+        .into_iter()
+        .map(|s| AccountUsage {
+            fresh: s.ts >= stale,
+            stopped: s.ts >= stale && s.pct >= stop,
+            account: s.account,
+            window: s.window,
+            pct: s.pct,
+            at: s.ts,
+            resets_at: s.resets_at,
+        })
+        .collect();
+    Ok(Capacity { at: ctx.now, limits, domains, queued, line, accounts })
 }
 
 fn line(limits: &[Limit]) -> String {

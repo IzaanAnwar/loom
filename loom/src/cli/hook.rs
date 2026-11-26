@@ -87,6 +87,7 @@ pub fn run(app: &mut App, cmd: HookCmd) -> Result<Out> {
     let input: Input = serde_json::from_str(&raw).unwrap_or_default();
     app.caller = hook_caller(&input);
     app.read_as_caller();
+    note_ran(app, &cmd, &input);
     let done = match cmd {
         HookCmd::SessionStart => session_start(app, &input),
         HookCmd::Context => context(app, &input),
@@ -113,6 +114,44 @@ pub fn run(app: &mut App, cmd: HookCmd) -> Result<Out> {
         eprintln!("loom hook: {}", e.message);
         silent()
     }))
+}
+
+/// The hook's name as hooks.json calls it.
+fn hook_name(cmd: &HookCmd) -> &'static str {
+    match cmd {
+        HookCmd::SessionStart => "session-start",
+        HookCmd::Context => "context",
+        HookCmd::PreBash => "pre-bash",
+        HookCmd::PreRead => "pre-read",
+        HookCmd::PreAgent => "pre-agent",
+        HookCmd::PreAsk => "pre-ask",
+        HookCmd::PostTool => "post-tool",
+        HookCmd::SubagentStart => "subagent-start",
+        HookCmd::SubagentStop => "subagent-stop",
+        HookCmd::Stop => "stop",
+        HookCmd::StopFailure => "stop-failure",
+        HookCmd::SessionEnd => "session-end",
+        HookCmd::InstructionsLoaded => "instructions-loaded",
+        HookCmd::PermissionDenied => "permission-denied",
+    }
+}
+
+/// CER-561: the mark `loom doctor` reads: this hook ran under this settings folder, found the binary this way.
+/// Never fails the hook.
+fn note_ran(app: &mut App, cmd: &HookCmd, input: &Input) {
+    let dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let folder = crate::cli::core::setup::folder_name(dir.as_deref(), input.transcript_path.as_deref());
+    let via = std::env::var("LOOM_FOUND_VIA").ok();
+    let name = hook_name(cmd);
+    // A read first: the write transaction is taken only when the mark is due (once a minute per hook).
+    let due = app.read(|r, ctx| crate::cli::core::setup::due(r, &folder, name, via.as_deref(), ctx.now)).unwrap_or(true);
+    if !due {
+        return;
+    }
+    let r = app.write(Source::Hook, |tx, ctx| crate::cli::core::setup::mark(tx, &folder, name, via.as_deref(), ctx.now));
+    if let Err(e) = r {
+        eprintln!("loom hook: mark: {}", e.message);
+    }
 }
 
 /// Hooks always run under Claude Code, so a hook never acts as the owner, even with no session in its input; the
@@ -1208,20 +1247,27 @@ fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
 }
 
 /// CER-314: a builder's final report names the rules its change touched in a "Rules followed" section; when it
-/// doesn't, the parent hears it in the room. The member's rules window ends with it.
+/// doesn't, the parent hears it in the room. The member's rules window ends with it. Only the final hand-back is
+/// checked, and only against the rules files that apply to the files in its diff (26 Nov).
 fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str) {
     let transcript = input
         .agent_transcript_path
         .clone()
         .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
-    let report = transcript
-        .as_deref()
-        .and_then(system::last_handback)
-        .or_else(|| input.last_assistant_message.clone())
-        .unwrap_or_default();
+    let handback = transcript.as_deref().and_then(system::last_handback);
+    let final_report = rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
+    let report = handback.or_else(|| input.last_assistant_message.clone()).unwrap_or_default();
+    // A builder that ends a turn with a progress note isn't done: its window and its check wait for the hand-back.
+    if !final_report {
+        return;
+    }
+    let scope = match app.read(|r, _| Ok(r.run(run)?.is_some_and(|r| r.kind == RunKind::Builder))) {
+        Ok(true) => rules::diff_scope(app, sid, agent).unwrap_or_default(),
+        _ => rules::DiffScope::new(),
+    };
     let done = app.write(Source::Hook, |tx, ctx| {
         let builder = tx.run(run)?.is_some_and(|r| r.kind == RunKind::Builder);
-        let gap = if builder { rules::report_gap(&*tx, sid, agent, &report)? } else { None };
+        let gap = if builder { rules::report_gap(&*tx, sid, agent, &report, &scope)? } else { None };
         rules::forget(tx, sid, Some(agent))?;
         let Some(gap) = gap else { return Ok(()) };
         // CER-561: a subagent woken again (a background job finishing, a resume) stops again with the same report;

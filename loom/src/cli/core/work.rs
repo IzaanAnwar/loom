@@ -79,6 +79,9 @@ pub enum WorkCmd {
         id: String,
         /// The PR: its URL, owner/name#N, or a [gh.repos] key or repo name with #N (app#522).
         pr: String,
+        /// Why the PR delivers the item (recorded with who linked it).
+        #[arg(long)]
+        reason: Option<String>,
     },
     /// Remove a wrong PR link: the PR's facts leave the item's stage, and sync never links the pair again (only a
     /// later `work link` does).
@@ -474,12 +477,14 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
         }
         WorkCmd::Jira { cmd } => jira(app, cmd),
         WorkCmd::Handoff { id, set, append, message, history } => handoff(app, &id, set, append, message, history),
-        WorkCmd::Link { id, pr } => {
+        WorkCmd::Link { id, pr, reason } => {
             let pr = app.cfg.gh.pr_url(&pr)?;
             if app.read(|r, _| r.pr(&pr))?.is_none() {
                 crate::cli::sync::sync_pr(app, &pr)?;
             }
-            let p = app.write(Source::Cli, |tx, ctx| crate::gh::sync::link_pr(tx, ctx, &id, &pr))?;
+            let p = app.write(Source::Cli, |tx, ctx| {
+                crate::gh::sync::link_pr_why(tx, ctx, &id, &pr, reason.as_deref())
+            })?;
             Out::new(&p, format!("{} linked to {id} (stage follows its facts now)", p.url))
         }
         WorkCmd::Unlink { id, pr, reason } => {

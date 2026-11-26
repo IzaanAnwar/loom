@@ -1,0 +1,771 @@
+//! The hub's database (CER-561): SQLite on a volume for a first version, behind `HubStore` so another backend can
+//! take its place. Every query names the index it uses; every list is bounded.
+
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::Value;
+
+use crate::clock::Ts;
+use crate::error::{Error, Result};
+use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_LEFT, ITEM_STAGE};
+use crate::hub::model::*;
+
+pub const HUB_SCHEMA: &str = include_str!("../../hub_schema.sql");
+/// The most rows one list returns.
+pub const LIST_MAX: usize = 5_000;
+
+/// What the hub needs from its database.
+pub trait HubStore: Send + Sync {
+    fn upsert_person(&self, p: &Person) -> Result<()>;
+    fn person(&self, id: &str) -> Result<Option<Person>>;
+    fn person_by_subject(&self, issuer: &str, subject: &str) -> Result<Option<Person>>;
+    fn people(&self) -> Result<Vec<Person>>;
+
+    fn insert_token(&self, t: &LaptopToken) -> Result<()>;
+    /// The live (not revoked) token with this hash, its last use stamped.
+    fn use_token(&self, hash: &str, now: Ts) -> Result<Option<LaptopToken>>;
+    fn tokens_of(&self, person: &str) -> Result<Vec<LaptopToken>>;
+    /// Revokes one of `person`'s tokens; false when it isn't theirs or was revoked already.
+    fn revoke_token(&self, person: &str, id: &str, now: Ts) -> Result<bool>;
+
+    fn put_web_session(&self, hash: &str, person: &str, expires: Ts) -> Result<()>;
+    fn web_session(&self, hash: &str, now: Ts) -> Result<Option<String>>;
+    fn drop_web_session(&self, hash: &str) -> Result<()>;
+    fn put_login_state(&self, state: &str, nonce: &str, verifier: &str, expires: Ts) -> Result<()>;
+    /// Takes the sign-in state once: (nonce, verifier) while it hasn't expired.
+    fn take_login_state(&self, state: &str, now: Ts) -> Result<Option<(String, String)>>;
+
+    /// Stores envelopes once per id; returns how many were new.
+    fn insert_envelopes(&self, rows: &[(String, String, String, String)], now: Ts) -> Result<usize>;
+    /// Envelopes for `person` after `after`, oldest first, at most `limit`, and the highest seq looked at.
+    fn envelopes_for(&self, person: &str, after: i64, limit: usize) -> Result<(Vec<Value>, i64)>;
+
+    /// Stores facts once per id and keeps each outcome's current state (`outcome_item`, `outcome_decision`) with
+    /// them in one transaction; returns how many were new.
+    fn insert_facts(&self, facts: &[Fact]) -> Result<usize>;
+    /// Rebuilds the outcome projection from every stored fact, in one transaction; the facts replayed.
+    fn rebuild_projection(&self) -> Result<usize>;
+    /// The items under an outcome as their newest stage facts left them.
+    fn outcome_items(&self, outcome: &str) -> Result<Vec<ItemState>>;
+    /// The owner questions asked under an outcome that no answer closed.
+    fn open_decisions(&self, outcome: &str) -> Result<Vec<String>>;
+    /// Every fact of these kinds at or after `since`, oldest first (read in pages, never cut short).
+    fn facts_since(&self, kinds: &[&str], since: Ts) -> Result<Vec<Fact>>;
+
+    fn insert_outcome(&self, o: &Outcome) -> Result<()>;
+    /// Each writer changes only its own columns, so none undoes another's write from a stale read (the Jira sync
+    /// waits on Jira between its read and its write). The card's key, once set, stays.
+    /// Sets the outcome's card: claims `key` when it has none, else records `status` only when `key` is its card.
+    /// Whether it applied (false: the outcome holds another card).
+    fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool>;
+    /// Takes the named lease for `holder` until `until` when it is free or expired; whether it was taken.
+    fn take_lease(&self, name: &str, holder: &str, until: Ts, now: Ts) -> Result<bool>;
+    fn drop_lease(&self, name: &str, holder: &str) -> Result<()>;
+    /// Extends `holder`'s lease to `until`; false when someone else holds it now.
+    fn renew_lease(&self, name: &str, holder: &str, until: Ts) -> Result<bool>;
+    fn set_closed(&self, id: &str, at: Option<Ts>) -> Result<()>;
+    fn set_assignee(&self, id: &str, who: Option<&str>, at: Option<Ts>) -> Result<()>;
+    fn outcome(&self, id: &str) -> Result<Option<Outcome>>;
+    /// Open outcomes and those closed since `closed_since`, newest first.
+    fn outcomes(&self, closed_since: Ts) -> Result<Vec<Outcome>>;
+    fn outcomes_of(&self, assignee: &str) -> Result<Vec<Outcome>>;
+    fn max_outcome_num(&self) -> Result<i64>;
+
+    /// Takes a reservation: None when it's free (now taken), else the holder's row.
+    fn reserve(&self, r: &Reservation) -> Result<Option<Reservation>>;
+    fn release(&self, kind: ReservationKind, repo: &str, key: &str, person: &str) -> Result<bool>;
+    fn reservations(&self, repo: Option<&str>) -> Result<Vec<Reservation>>;
+    /// The highest migration number reserved in `repo`.
+    fn max_migration(&self, repo: &str) -> Result<Option<u64>>;
+
+    fn meta(&self, key: &str) -> Result<Option<String>>;
+    fn set_meta(&self, key: &str, value: &str) -> Result<()>;
+}
+
+pub struct SqliteHub {
+    c: Mutex<Connection>,
+}
+
+impl From<std::sync::PoisonError<std::sync::MutexGuard<'_, Connection>>> for Error {
+    fn from(_: std::sync::PoisonError<std::sync::MutexGuard<'_, Connection>>) -> Error {
+        Error::internal("the hub database lock was poisoned")
+    }
+}
+
+impl SqliteHub {
+    pub fn open(path: &Path) -> Result<SqliteHub> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        }
+        let _ = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+        let c = Connection::open(path)?;
+        c.busy_timeout(Duration::from_secs(5))?;
+        c.pragma_update(None, "journal_mode", "WAL")?;
+        c.pragma_update(None, "synchronous", "NORMAL")?;
+        c.pragma_update(None, "foreign_keys", "ON")?;
+        c.execute_batch(HUB_SCHEMA)?;
+        let hub = SqliteHub { c: Mutex::new(c) };
+        // F-74: a hub whose projection is older than this binary's (or missing) rebuilds it from its facts.
+        if hub.meta(PROJECTION_KEY)?.as_deref() != Some(PROJECTION_VERSION) {
+            hub.rebuild_projection()?;
+        }
+        Ok(hub)
+    }
+}
+
+const PROJECTION_KEY: &str = "projection.version";
+const PROJECTION_VERSION: &str = "3";
+
+/// Applies one stored fact (`seq` is its arrival) to the outcome projection. Every write keeps the newest time per
+/// key, ties broken by arrival, so a fact applies the same whatever order it arrives in and however often, at
+/// ingestion, on a resend and at rebuild (F-74, F-75, round 3).
+fn apply(tx: &rusqlite::Transaction, seq: i64, f: &Fact) -> Result<()> {
+    let Some(outcome) = f.outcome_id.as_deref() else { return Ok(()) };
+    let s = |k: &str| f.data.get(k).and_then(Value::as_str).map(str::to_string);
+    let at = f.at.to_string();
+    match (f.kind.as_str(), f.work_id.as_deref()) {
+        (ITEM_STAGE, Some(work)) => {
+            let Some(stage) = s("stage") else { return Ok(()) };
+            let since = s("since").unwrap_or(at);
+            let prs = f.data.get("prs").cloned().unwrap_or_else(|| Value::Array(vec![])).to_string();
+            tx.execute(
+                "INSERT INTO outcome_item (outcome_id, person_id, work_id, repo, stage, since, stage_seq, prs) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (outcome_id, person_id, work_id) DO UPDATE SET \
+                 repo = excluded.repo, stage = excluded.stage, since = excluded.since, \
+                 stage_seq = excluded.stage_seq, prs = excluded.prs \
+                 WHERE outcome_item.since IS NULL OR excluded.since > outcome_item.since \
+                 OR (excluded.since = outcome_item.since AND excluded.stage_seq > outcome_item.stage_seq)",
+                params![outcome, f.person_id, work, f.repo, stage, since, seq, prs],
+            )?;
+        }
+        (ITEM_LEFT, Some(work)) => {
+            tx.execute(
+                "INSERT INTO outcome_item (outcome_id, person_id, work_id, left_at) VALUES (?, ?, ?, ?) \
+                 ON CONFLICT (outcome_id, person_id, work_id) DO UPDATE SET left_at = excluded.left_at \
+                 WHERE outcome_item.left_at IS NULL OR excluded.left_at > outcome_item.left_at",
+                params![outcome, f.person_id, work, at],
+            )?;
+        }
+        // F-77: a question may be on the outcome itself, with no laptop item.
+        (DECISION_ASKED, _) | (DECISION_ANSWERED, _) => {
+            let Some(d) = s("decision") else { return Ok(()) };
+            let col = if f.kind == DECISION_ASKED { "asked_at" } else { "answered_at" };
+            tx.execute(
+                &format!(
+                    "INSERT INTO outcome_decision (outcome_id, person_id, decision, {col}) VALUES (?, ?, ?, ?) \
+                     ON CONFLICT (outcome_id, person_id, decision) DO UPDATE SET {col} = excluded.{col} \
+                     WHERE outcome_decision.{col} IS NULL OR excluded.{col} > outcome_decision.{col}"
+                ),
+                params![outcome, f.person_id, d, at],
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+const PERSON: &str = "id, name, email, issuer, subject, created_at";
+fn person_row(r: &Row) -> rusqlite::Result<Person> {
+    Ok(Person {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        email: r.get(2)?,
+        issuer: r.get(3)?,
+        subject: r.get(4)?,
+        created_at: r.get(5)?,
+    })
+}
+
+const TOKEN: &str = "id, person_id, name, hash, created_at, last_used_at, revoked_at";
+fn token_row(r: &Row) -> rusqlite::Result<LaptopToken> {
+    Ok(LaptopToken {
+        id: r.get(0)?,
+        person_id: r.get(1)?,
+        name: r.get(2)?,
+        hash: r.get(3)?,
+        created_at: r.get(4)?,
+        last_used_at: r.get(5)?,
+        revoked_at: r.get(6)?,
+    })
+}
+
+const FACT: &str = "id, person_id, kind, outcome_id, work_id, repo, at, data";
+
+/// `seq, {FACT}`.
+fn seq_fact_row(r: &Row) -> rusqlite::Result<(i64, Fact)> {
+    let data: String = r.get(8)?;
+    Ok((
+        r.get(0)?,
+        Fact {
+            id: r.get(1)?,
+            person_id: r.get(2)?,
+            kind: r.get(3)?,
+            outcome_id: r.get(4)?,
+            work_id: r.get(5)?,
+            repo: r.get(6)?,
+            at: r.get(7)?,
+            data: serde_json::from_str(&data).unwrap_or(Value::Null),
+        },
+    ))
+}
+
+const OUTCOME: &str =
+    "id, num, title, repo, assignee_id, created_by, created_at, assigned_at, jira_key, jira_status, closed_at";
+fn outcome_row(r: &Row) -> rusqlite::Result<Outcome> {
+    Ok(Outcome {
+        id: r.get(0)?,
+        num: r.get(1)?,
+        title: r.get(2)?,
+        repo: r.get(3)?,
+        assignee_id: r.get(4)?,
+        created_by: r.get(5)?,
+        created_at: r.get(6)?,
+        assigned_at: r.get(7)?,
+        jira_key: r.get(8)?,
+        jira_status: r.get(9)?,
+        closed_at: r.get(10)?,
+    })
+}
+
+const RESERVATION: &str = "kind, repo, key, person_id, branch, at";
+fn reservation_row(r: &Row) -> rusqlite::Result<Reservation> {
+    let kind: String = r.get(0)?;
+    Ok(Reservation {
+        kind: if kind == "area" { ReservationKind::Area } else { ReservationKind::Migration },
+        repo: r.get(1)?,
+        key: r.get(2)?,
+        person_id: r.get(3)?,
+        branch: r.get(4)?,
+        at: r.get(5)?,
+    })
+}
+
+impl HubStore for SqliteHub {
+    fn upsert_person(&self, p: &Person) -> Result<()> {
+        self.c.lock()?.execute(
+            &format!(
+                "INSERT INTO person ({PERSON}) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
+                 name = excluded.name, email = excluded.email, issuer = coalesce(excluded.issuer, person.issuer), \
+                 subject = coalesce(excluded.subject, person.subject)"
+            ),
+            params![p.id, p.name, p.email, p.issuer, p.subject, p.created_at],
+        )?;
+        Ok(())
+    }
+
+    fn person(&self, id: &str) -> Result<Option<Person>> {
+        Ok(self.c.lock()?.query_row(&format!("SELECT {PERSON} FROM person WHERE id = ?"), [id], person_row).optional()?)
+    }
+
+    fn person_by_subject(&self, issuer: &str, subject: &str) -> Result<Option<Person>> {
+        // The UNIQUE (issuer, subject) index.
+        Ok(self
+            .c
+            .lock()?
+            .query_row(&format!("SELECT {PERSON} FROM person WHERE issuer = ? AND subject = ?"), [issuer, subject], person_row)
+            .optional()?)
+    }
+
+    fn people(&self) -> Result<Vec<Person>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare(&format!("SELECT {PERSON} FROM person ORDER BY id LIMIT {LIST_MAX}"))?;
+        Ok(st.query_map([], person_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn insert_token(&self, t: &LaptopToken) -> Result<()> {
+        self.c.lock()?.execute(
+            &format!("INSERT INTO laptop_token ({TOKEN}) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+            params![t.id, t.person_id, t.name, t.hash, t.created_at, t.last_used_at, t.revoked_at],
+        )?;
+        Ok(())
+    }
+
+    fn use_token(&self, hash: &str, now: Ts) -> Result<Option<LaptopToken>> {
+        let c = self.c.lock()?;
+        // The UNIQUE (hash) index.
+        let t = c
+            .query_row(
+                &format!("SELECT {TOKEN} FROM laptop_token WHERE hash = ? AND revoked_at IS NULL"),
+                [hash],
+                token_row,
+            )
+            .optional()?;
+        if let Some(t) = &t
+            && t.last_used_at.is_none_or(|u| now.secs_since(u) >= 60)
+        {
+            c.execute("UPDATE laptop_token SET last_used_at = ? WHERE id = ?", params![now, t.id])?;
+        }
+        Ok(t)
+    }
+
+    fn tokens_of(&self, person: &str) -> Result<Vec<LaptopToken>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare(&format!(
+            "SELECT {TOKEN} FROM laptop_token WHERE person_id = ? ORDER BY created_at DESC LIMIT {LIST_MAX}"
+        ))?;
+        Ok(st.query_map([person], token_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn revoke_token(&self, person: &str, id: &str, now: Ts) -> Result<bool> {
+        Ok(self.c.lock()?.execute(
+            "UPDATE laptop_token SET revoked_at = ? WHERE id = ? AND person_id = ? AND revoked_at IS NULL",
+            params![now, id, person],
+        )? > 0)
+    }
+
+    fn put_web_session(&self, hash: &str, person: &str, expires: Ts) -> Result<()> {
+        let c = self.c.lock()?;
+        c.execute("DELETE FROM web_session WHERE expires_at < ?", params![expires.minus(Duration::from_secs(30 * 86_400))])?;
+        c.execute("INSERT INTO web_session (hash, person_id, expires_at) VALUES (?, ?, ?)", params![hash, person, expires])?;
+        Ok(())
+    }
+
+    fn web_session(&self, hash: &str, now: Ts) -> Result<Option<String>> {
+        Ok(self
+            .c
+            .lock()?
+            .query_row("SELECT person_id FROM web_session WHERE hash = ? AND expires_at > ?", params![hash, now], |r| r.get(0))
+            .optional()?)
+    }
+
+    fn drop_web_session(&self, hash: &str) -> Result<()> {
+        self.c.lock()?.execute("DELETE FROM web_session WHERE hash = ?", [hash])?;
+        Ok(())
+    }
+
+    fn put_login_state(&self, state: &str, nonce: &str, verifier: &str, expires: Ts) -> Result<()> {
+        let c = self.c.lock()?;
+        c.execute("DELETE FROM login_state WHERE expires_at < ?", params![expires.minus(Duration::from_secs(3600))])?;
+        c.execute(
+            "INSERT INTO login_state (state, nonce, verifier, expires_at) VALUES (?, ?, ?, ?)",
+            params![state, nonce, verifier, expires],
+        )?;
+        Ok(())
+    }
+
+    fn take_login_state(&self, state: &str, now: Ts) -> Result<Option<(String, String)>> {
+        let c = self.c.lock()?;
+        let got: Option<(String, String, Ts)> = c
+            .query_row("SELECT nonce, verifier, expires_at FROM login_state WHERE state = ?", [state], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        c.execute("DELETE FROM login_state WHERE state = ?", [state])?;
+        Ok(got.filter(|(_, _, exp)| *exp > now).map(|(n, v, _)| (n, v)))
+    }
+
+    fn insert_envelopes(&self, rows: &[(String, String, String, String)], now: Ts) -> Result<usize> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        let mut n = 0;
+        for (id, from, to, body) in rows {
+            n += tx.execute(
+                "INSERT OR IGNORE INTO envelope (id, from_person, to_person, body, at) VALUES (?, ?, ?, ?, ?)",
+                params![id, from, to, body, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    fn envelopes_for(&self, person: &str, after: i64, limit: usize) -> Result<(Vec<Value>, i64)> {
+        let c = self.c.lock()?;
+        // envelope_to (to_person, seq).
+        let mut st = c.prepare("SELECT seq, body FROM envelope WHERE to_person = ? AND seq > ? ORDER BY seq LIMIT ?")?;
+        let rows: Vec<(i64, String)> =
+            st.query_map(params![person, after, limit.min(LIST_MAX) as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+        let last = rows.last().map(|(s, _)| *s).unwrap_or(after);
+        Ok((rows.into_iter().filter_map(|(_, b)| serde_json::from_str(&b).ok()).collect(), last))
+    }
+
+    fn insert_facts(&self, facts: &[Fact]) -> Result<usize> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        let mut n = 0;
+        for f in facts {
+            let new = tx.execute(
+                &format!("INSERT OR IGNORE INTO fact ({FACT}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
+                params![f.id, f.person_id, f.kind, f.outcome_id, f.work_id, f.repo, f.at, f.data.to_string()],
+            )?;
+            n += new;
+            // The stored fact under this id is the one projected, new or resent (F-74, round 3): a resend can't
+            // carry other data or a later arrival than the original.
+            let stored: Option<(i64, Fact)> = tx
+                .query_row(&format!("SELECT seq, {FACT} FROM fact WHERE id = ?"), [&f.id], seq_fact_row)
+                .optional()?;
+            if let Some((seq, stored)) = stored {
+                apply(&tx, seq, &stored)?;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    fn rebuild_projection(&self) -> Result<usize> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        // Older projections lack the tombstone columns: the tables come back from the schema, then every fact
+        // replays by seq (a page at a time), independent of the ingestion's dedupe.
+        tx.execute_batch("DROP TABLE IF EXISTS outcome_item; DROP TABLE IF EXISTS outcome_decision;")?;
+        tx.execute_batch(HUB_SCHEMA)?;
+        let mut after: i64 = 0;
+        let mut n = 0;
+        loop {
+            let page: Vec<(i64, Fact)> = {
+                let mut st = tx.prepare(&format!("SELECT seq, {FACT} FROM fact WHERE seq > ? ORDER BY seq LIMIT {LIST_MAX}"))?;
+                st.query_map([after], seq_fact_row)?.collect::<rusqlite::Result<_>>()?
+            };
+            for (seq, f) in &page {
+                apply(&tx, *seq, f)?;
+            }
+            n += page.len();
+            let full = page.len() == LIST_MAX;
+            after = page.last().map(|(s, _)| *s).unwrap_or(after);
+            if !full {
+                break;
+            }
+        }
+        tx.execute("INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, ?)", [PROJECTION_KEY, PROJECTION_VERSION])?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    fn outcome_items(&self, outcome: &str) -> Result<Vec<ItemState>> {
+        let c = self.c.lock()?;
+        // The primary key (outcome_id, person_id, work_id): one row per item, every one of them.
+        let mut st = c.prepare(
+            "SELECT outcome_id, person_id, work_id, repo, stage, since, prs FROM outcome_item WHERE outcome_id = ? \
+             AND stage IS NOT NULL AND (left_at IS NULL OR since > left_at) ORDER BY person_id, work_id",
+        )?;
+        let rows = st.query_map([outcome], |r| {
+            let prs: String = r.get(6)?;
+            Ok(ItemState {
+                outcome_id: r.get(0)?,
+                person_id: r.get(1)?,
+                work_id: r.get(2)?,
+                repo: r.get(3)?,
+                stage: r.get(4)?,
+                since: r.get(5)?,
+                prs: serde_json::from_str(&prs).unwrap_or_default(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn open_decisions(&self, outcome: &str) -> Result<Vec<String>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare(
+            "SELECT decision FROM outcome_decision WHERE outcome_id = ? AND asked_at IS NOT NULL \
+             AND (answered_at IS NULL OR asked_at > answered_at) ORDER BY decision",
+        )?;
+        Ok(st.query_map([outcome], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn facts_since(&self, kinds: &[&str], since: Ts) -> Result<Vec<Fact>> {
+        let c = self.c.lock()?;
+        let mut out = Vec::new();
+        // fact_kind_at (kind, at), one kind at a time, a page at a time by seq: every row, never a silent cut.
+        let mut st = c.prepare(&format!(
+            "SELECT seq, {FACT} FROM fact WHERE kind = ? AND at >= ? AND seq > ? ORDER BY seq LIMIT {LIST_MAX}"
+        ))?;
+        for k in kinds {
+            let mut after: i64 = 0;
+            loop {
+                let page: Vec<(i64, Fact)> = st
+                    .query_map(params![k, since, after], seq_fact_row)?
+                    .collect::<rusqlite::Result<_>>()?;
+                let full = page.len() == LIST_MAX;
+                after = page.last().map(|(s, _)| *s).unwrap_or(after);
+                out.extend(page.into_iter().map(|(_, f)| f));
+                if !full {
+                    break;
+                }
+            }
+        }
+        out.sort_by_key(|f| f.at);
+        Ok(out)
+    }
+
+    fn insert_outcome(&self, o: &Outcome) -> Result<()> {
+        self.c.lock()?.execute(
+            &format!("INSERT INTO outcome ({OUTCOME}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![
+                o.id,
+                o.num,
+                o.title,
+                o.repo,
+                o.assignee_id,
+                o.created_by,
+                o.created_at,
+                o.assigned_at,
+                o.jira_key,
+                o.jira_status,
+                o.closed_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool> {
+        let c = self.c.lock()?;
+        let claimed = c.execute(
+            "UPDATE outcome SET jira_key = ?, jira_status = ? WHERE id = ? AND jira_key IS NULL",
+            params![key, status, id],
+        )?;
+        if claimed > 0 {
+            return Ok(true);
+        }
+        let n = c.execute(
+            "UPDATE outcome SET jira_status = ? WHERE id = ? AND jira_key = ?",
+            params![status, id, key],
+        )?;
+        Ok(n > 0)
+    }
+
+    fn take_lease(&self, name: &str, holder: &str, until: Ts, now: Ts) -> Result<bool> {
+        let mut c = self.c.lock()?;
+        // IMMEDIATE: a `loom hub jira` run beside the server sees the same lease, check and set in one step.
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let key = format!("lease.{name}");
+        let held: Option<String> = tx.query_row("SELECT value FROM hub_meta WHERE key = ?", [&key], |r| r.get(0)).optional()?;
+        let free = held.as_deref().and_then(|v| v.split_once('|')).is_none_or(|(_, at)| {
+            at.parse::<Ts>().is_ok_and(|at| at <= now)
+        });
+        if free {
+            tx.execute(
+                "INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, ?)",
+                params![key, format!("{holder}|{until}")],
+            )?;
+        }
+        tx.commit()?;
+        Ok(free)
+    }
+
+    fn renew_lease(&self, name: &str, holder: &str, until: Ts) -> Result<bool> {
+        Ok(self.c.lock()?.execute(
+            "UPDATE hub_meta SET value = ? WHERE key = ? AND value LIKE ? || '|%'",
+            params![format!("{holder}|{until}"), format!("lease.{name}"), holder],
+        )? > 0)
+    }
+
+    fn drop_lease(&self, name: &str, holder: &str) -> Result<()> {
+        self.c.lock()?.execute(
+            "DELETE FROM hub_meta WHERE key = ? AND value LIKE ? || '|%'",
+            params![format!("lease.{name}"), holder],
+        )?;
+        Ok(())
+    }
+
+    fn set_closed(&self, id: &str, at: Option<Ts>) -> Result<()> {
+        self.c.lock()?.execute("UPDATE outcome SET closed_at = ? WHERE id = ?", params![at, id])?;
+        Ok(())
+    }
+
+    fn set_assignee(&self, id: &str, who: Option<&str>, at: Option<Ts>) -> Result<()> {
+        self.c.lock()?.execute(
+            "UPDATE outcome SET assignee_id = ?, assigned_at = ? WHERE id = ?",
+            params![who, at, id],
+        )?;
+        Ok(())
+    }
+
+    fn outcome(&self, id: &str) -> Result<Option<Outcome>> {
+        Ok(self.c.lock()?.query_row(&format!("SELECT {OUTCOME} FROM outcome WHERE id = ?"), [id], outcome_row).optional()?)
+    }
+
+    fn outcomes(&self, closed_since: Ts) -> Result<Vec<Outcome>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare(&format!(
+            "SELECT {OUTCOME} FROM outcome WHERE closed_at IS NULL OR closed_at >= ? ORDER BY num DESC LIMIT {LIST_MAX}"
+        ))?;
+        Ok(st.query_map([closed_since], outcome_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn outcomes_of(&self, assignee: &str) -> Result<Vec<Outcome>> {
+        let c = self.c.lock()?;
+        // outcome_assignee (assignee_id, closed_at).
+        let mut st = c.prepare(&format!(
+            "SELECT {OUTCOME} FROM outcome WHERE assignee_id = ? ORDER BY num LIMIT {LIST_MAX}"
+        ))?;
+        Ok(st.query_map([assignee], outcome_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn max_outcome_num(&self) -> Result<i64> {
+        Ok(self.c.lock()?.query_row("SELECT coalesce(max(num), 0) FROM outcome", [], |r| r.get(0))?)
+    }
+
+    fn reserve(&self, r: &Reservation) -> Result<Option<Reservation>> {
+        let c = self.c.lock()?;
+        let n = c.execute(
+            &format!("INSERT OR IGNORE INTO reservation ({RESERVATION}) VALUES (?, ?, ?, ?, ?, ?)"),
+            params![r.kind.as_str(), r.repo, r.key, r.person_id, r.branch, r.at],
+        )?;
+        if n > 0 {
+            return Ok(None);
+        }
+        Ok(c.query_row(
+            &format!("SELECT {RESERVATION} FROM reservation WHERE kind = ? AND repo = ? AND key = ?"),
+            params![r.kind.as_str(), r.repo, r.key],
+            reservation_row,
+        )
+        .optional()?)
+    }
+
+    fn release(&self, kind: ReservationKind, repo: &str, key: &str, person: &str) -> Result<bool> {
+        Ok(self.c.lock()?.execute(
+            "DELETE FROM reservation WHERE kind = ? AND repo = ? AND key = ? AND person_id = ?",
+            params![kind.as_str(), repo, key, person],
+        )? > 0)
+    }
+
+    fn reservations(&self, repo: Option<&str>) -> Result<Vec<Reservation>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare(&format!(
+            "SELECT {RESERVATION} FROM reservation WHERE ?1 IS NULL OR repo = ?1 ORDER BY kind, repo, key LIMIT {LIST_MAX}"
+        ))?;
+        Ok(st.query_map([repo], reservation_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn max_migration(&self, repo: &str) -> Result<Option<u64>> {
+        let c = self.c.lock()?;
+        // The primary key (kind, repo, key); keys are numbers for migrations.
+        let n: Option<i64> = c.query_row(
+            "SELECT max(CAST(key AS INTEGER)) FROM reservation WHERE kind = 'migration' AND repo = ?",
+            [repo],
+            |r| r.get(0),
+        )?;
+        Ok(n.map(|n| n as u64))
+    }
+
+    fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.c.lock()?.query_row("SELECT value FROM hub_meta WHERE key = ?", [key], |r| r.get(0)).optional()?)
+    }
+
+    fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.c.lock()?.execute("INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, ?)", [key, value])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn hub(name: &str) -> (SqliteHub, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("loom-hubstore-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("hub.db");
+        (SqliteHub::open(&path).unwrap(), path)
+    }
+
+    fn fact(id: &str, kind: &str, outcome: &str, work: Option<&str>, at: &str, data: Value) -> Fact {
+        Fact {
+            id: id.into(),
+            person_id: "acme-ana".into(),
+            kind: kind.into(),
+            outcome_id: Some(outcome.into()),
+            work_id: work.map(str::to_string),
+            repo: None,
+            at: at.parse().unwrap(),
+            data,
+        }
+    }
+
+    const T1: &str = "2026-11-26T00:00:01.000Z";
+    const T2: &str = "2026-11-26T00:00:02.000Z";
+
+    /// F-74: a hub whose facts predate the projection (or whose projection is gone) fills it on open, and a resend
+    /// of a stored fact still reaches the projection.
+    #[test]
+    fn an_existing_hub_backfills_its_projection_and_a_resend_reaches_it() {
+        let (h, path) = hub("backfill");
+        let stage = fact("e1", ITEM_STAGE, "TEAM-1", Some("ENG-1"), T1, json!({"stage": "on_qa", "since": T1}));
+        let asked = fact("e2", DECISION_ASKED, "TEAM-1", Some("ENG-1"), T1, json!({"decision": "D-1"}));
+        h.insert_facts(&[stage.clone(), asked.clone()]).unwrap();
+        h.c.lock().unwrap().execute_batch("DELETE FROM outcome_item; DELETE FROM outcome_decision; DELETE FROM hub_meta;").unwrap();
+        drop(h);
+        let h = SqliteHub::open(&path).unwrap();
+        assert_eq!(h.outcome_items("TEAM-1").unwrap().len(), 1, "backfilled on open");
+        assert_eq!(h.open_decisions("TEAM-1").unwrap(), vec!["D-1".to_string()]);
+        h.c.lock().unwrap().execute_batch("DELETE FROM outcome_item;").unwrap();
+        h.insert_facts(&[stage]).unwrap();
+        assert_eq!(h.outcome_items("TEAM-1").unwrap().len(), 1, "a resend reaches the projection");
+        // The rebuild replays every stored fact, whatever the projection holds.
+        h.c.lock().unwrap().execute_batch("DELETE FROM outcome_item; DELETE FROM outcome_decision;").unwrap();
+        assert_eq!(h.rebuild_projection().unwrap(), 2);
+        assert_eq!(h.outcome_items("TEAM-1").unwrap().len(), 1);
+        assert_eq!(h.open_decisions("TEAM-1").unwrap(), vec!["D-1".to_string()]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// F-75: late facts never undo newer ones: a child that left stays gone, an answered question stays answered.
+    #[test]
+    fn late_facts_never_restore_a_departed_child_or_reopen_an_answer() {
+        let (h, path) = hub("tombstones");
+        h.insert_facts(&[
+            fact("s1", ITEM_STAGE, "TEAM-1", Some("ENG-1"), T1, json!({"stage": "on_qa", "since": T1})),
+            fact("l2", ITEM_LEFT, "TEAM-1", Some("ENG-1"), T2, json!({})),
+            fact("j2", ITEM_STAGE, "TEAM-2", Some("ENG-1"), T2, json!({"stage": "on_qa", "since": T2})),
+            fact("a1", DECISION_ASKED, "TEAM-1", Some("ENG-1"), T1, json!({"decision": "D-1"})),
+            fact("n2", DECISION_ANSWERED, "TEAM-1", Some("ENG-1"), T2, json!({"decision": "D-1"})),
+        ])
+        .unwrap();
+        // Delivered late, older than what is already applied.
+        h.insert_facts(&[
+            fact("s1b", ITEM_STAGE, "TEAM-1", Some("ENG-1"), T1, json!({"stage": "in_pr", "since": T1})),
+            fact("a1b", DECISION_ASKED, "TEAM-1", Some("ENG-1"), T1, json!({"decision": "D-1"})),
+        ])
+        .unwrap();
+        assert!(h.outcome_items("TEAM-1").unwrap().is_empty(), "the child left TEAM-1");
+        assert_eq!(h.outcome_items("TEAM-2").unwrap().len(), 1);
+        assert!(h.open_decisions("TEAM-1").unwrap().is_empty(), "the answer stands");
+        // A later return is a real one.
+        let t3 = "2026-11-26T00:00:03.000Z";
+        h.insert_facts(&[fact("s3", ITEM_STAGE, "TEAM-1", Some("ENG-1"), t3, json!({"stage": "building", "since": t3}))])
+            .unwrap();
+        assert_eq!(h.outcome_items("TEAM-1").unwrap().len(), 1);
+        // The rebuild replays by arrival order and lands on the same state.
+        let before = (h.outcome_items("TEAM-1").unwrap(), h.outcome_items("TEAM-2").unwrap(), h.open_decisions("TEAM-1").unwrap());
+        h.rebuild_projection().unwrap();
+        let after = (h.outcome_items("TEAM-1").unwrap(), h.outcome_items("TEAM-2").unwrap(), h.open_decisions("TEAM-1").unwrap());
+        assert_eq!(before, after);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// Round 3: a resend of a stored fact never regresses the projection. Two stages at the same time are ordered by
+    /// arrival, the same at ingestion, on a resend and at rebuild.
+    #[test]
+    fn a_resend_never_regresses_a_stage_with_the_same_time() {
+        let (h, path) = hub("resend-tie");
+        let a = fact("a", ITEM_STAGE, "TEAM-1", Some("ENG-1"), T1, json!({"stage": "planned", "since": T1}));
+        let b = fact("b", ITEM_STAGE, "TEAM-1", Some("ENG-1"), T1, json!({"stage": "in_prod", "since": T1}));
+        let stage = |h: &SqliteHub| h.outcome_items("TEAM-1").unwrap()[0].stage.clone();
+        h.insert_facts(&[a.clone()]).unwrap();
+        h.insert_facts(&[b]).unwrap();
+        assert_eq!(stage(&h), "in_prod", "before the resend");
+        h.insert_facts(&[a.clone()]).unwrap();
+        assert_eq!(stage(&h), "in_prod", "after the resend");
+        let changed = Fact { data: json!({"stage": "building", "since": T1}), ..a };
+        h.insert_facts(&[changed]).unwrap();
+        assert_eq!(stage(&h), "in_prod", "a resend under a stored id projects the stored fact");
+        h.rebuild_projection().unwrap();
+        assert_eq!(stage(&h), "in_prod", "after the rebuild");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// F-77: a question on the outcome itself (no laptop item) is in its owner queue.
+    #[test]
+    fn a_question_on_the_outcome_itself_counts() {
+        let (h, path) = hub("outcome-question");
+        h.insert_facts(&[fact("q", DECISION_ASKED, "TEAM-1", None, T1, json!({"decision": "D-2"}))]).unwrap();
+        assert_eq!(h.open_decisions("TEAM-1").unwrap(), vec!["D-2".to_string()]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}
