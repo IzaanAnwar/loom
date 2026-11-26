@@ -411,10 +411,16 @@ pub fn same_answer(a: &str, b: &str) -> bool {
 pub fn same_answer_to(options: &[String], a: &str, b: &str) -> bool {
     // Review r1 (F-50): two answers naming different options, or different numbers or ids, are different answers,
     // however close their letters.
+    // Review r2: two answers that both name numbers, versions or ids name the same ones, even within one option
+    // ("Deploy v1.2.3" and "Deploy v1.2.4"); naming one where the other names none is no clash.
+    let (fa, fb) = (figures(a), figures(b));
+    if !fa.is_empty() && !fb.is_empty() && fa != fb {
+        return false;
+    }
     if let (Some(x), Some(y)) = (pick(options, a), pick(options, b)) {
         return x == y;
     }
-    if figures(a) != figures(b) {
+    if fa != fb {
         return false;
     }
     if let (Some(x), Some(y)) = (polarity(a), polarity(b)) {

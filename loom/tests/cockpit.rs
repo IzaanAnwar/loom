@@ -1344,3 +1344,12 @@ fn review_f50_different_numbers_or_options_are_never_one_answer() {
     assert!(!ops::decide::same_answer_to(&[], "merge CER-12", "merge CER-13"));
     assert!(ops::decide::same_answer_to(&opts, "port 5432", "Port 5432"));
 }
+
+/// F-50 (review round 2): one option with different numbers in it is two answers.
+#[test]
+fn review_r2_f50_the_same_option_with_other_numbers_is_another_answer() {
+    let opts: Vec<String> = vec!["Deploy (Recommended)".into(), "Hold".into()];
+    assert!(!ops::decide::same_answer_to(&opts, "Deploy version v1.2.3", "Deploy version v1.2.4"));
+    assert!(ops::decide::same_answer_to(&opts, "Deploy", "Deploy version v1.2.3"), "naming a version adds no clash");
+    assert!(ops::decide::same_answer_to(&opts, "Deploy version v1.2.3", "deploy, version v1.2.3"));
+}

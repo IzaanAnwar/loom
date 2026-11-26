@@ -247,7 +247,7 @@ fn delivered_as(r: &dyn Reader, id: &str, since: crate::clock::Ts) -> Result<Opt
 /// itself (a status question).
 pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Action>> {
     let loom = service(tx, ctx)?;
-    if tx.has_dedupe(&format!("team.in:{}", env.id))? {
+    if tx.has_dedupe(&format!("team.in:{}", safe_id(&env.id)))? {
         return Ok(Some(Action::Drop));
     }
     let checked = env.check().and_then(|_| {
@@ -265,10 +265,11 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
         Err(e) => Verdict { action: Action::Drop, why: e.message },
         Ok(()) => Inbound::from_config(&ctx.cfg.team)?.decide(env, answers),
     };
-    let ev = loom.event(RECEIVED).subject(env.id.clone()).data(json!({
-        "id": env.id, "from": env.from.label(), "kind": env.kind, "action": verdict.action, "why": verdict.why,
+    let id = safe_id(&env.id);
+    let ev = loom.event(RECEIVED).subject(id.clone()).data(json!({
+        "id": id, "from": safe_label(&env.from), "kind": env.kind, "action": verdict.action, "why": verdict.why,
     }));
-    emit(tx, &loom, ev.dedupe(format!("team.in:{}", env.id)))?;
+    emit(tx, &loom, ev.dedupe(format!("team.in:{id}")))?;
     match verdict.action {
         Action::Drop => {
             dropped(tx, &loom, env, &verdict.why)?;
@@ -302,15 +303,42 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
 
 /// Records a drop: who, what kind and why, never the text; the owner gets a notice.
 fn dropped(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, why: &str) -> Result<()> {
-    let ev = loom.event(DROPPED).subject(env.id.clone()).data(json!({
-        "id": env.id, "from": env.from.label(), "kind": env.kind, "why": why,
+    let ev = loom.event(DROPPED).subject(safe_id(&env.id)).data(json!({
+        "id": safe_id(&env.id), "from": safe_label(&env.from), "kind": env.kind, "why": why,
     }));
     emit(tx, loom, ev)?;
     notice(
         tx,
         loom,
-        &format!("loom dropped a team {} from {} ({why}); its text was not kept", env.kind.as_str(), env.from.label()),
+        &format!(
+            "loom dropped a team {} from {} ({why}); its text was not kept",
+            env.kind.as_str(),
+            safe_label(&env.from)
+        ),
     )
+}
+
+/// Review r2: an envelope's id as the record keeps it: itself when it passes the checks, else a digest, so nothing a
+/// refused envelope carried lands in an event.
+fn safe_id(id: &str) -> String {
+    if !id.trim().is_empty() && id.len() <= 64 && crate::domain::mask::credential_in(id).is_none() {
+        return id.to_string();
+    }
+    use sha2::Digest;
+    let h: String = sha2::Sha256::digest(id.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("rejected-{h}")
+}
+
+/// A sender as the record names it: its address when that passes the checks, else only its person when that does.
+fn safe_label(a: &Address) -> String {
+    let ok = |s: &str| Address::parse(s).is_some() && crate::domain::mask::credential_in(s).is_none();
+    if ok(&a.label()) {
+        a.label()
+    } else if ok(&a.person) {
+        a.person.clone()
+    } else {
+        "a sender whose address failed the checks".to_string()
+    }
 }
 
 /// What letting an envelope in did.

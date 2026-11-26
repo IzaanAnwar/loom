@@ -197,6 +197,8 @@ fn follow_up(tx: &mut dyn Tx, ctx: &Ctx, orig: &Event, id: &str, text: String, d
         reply_to: Some(id.to_string()),
         work,
         detail: Some(detail),
+        // Review r2 (F-47): the owner's cancel or reroute is the asker's follow-up too: it goes to whoever got it.
+        follow_up: true,
         ..Default::default()
     };
     msg::post(tx, ctx, &p)

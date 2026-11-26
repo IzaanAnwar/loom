@@ -23,26 +23,14 @@ pub fn open(path: &Path) -> Result<Connection> {
 /// Rows as objects by column name, and the column names in order.
 pub type Rows = (Vec<Map<String, Value>>, Vec<String>);
 
-/// Tables an agent's query may not name: they hold room text whose desk filter lives in loom, not in SQL.
-const DESK_TABLES: &[&str] = &["mailbox", "feed", "search_", "main.", "temp.", "attach", "sqlite_temp"];
+/// Tables an agent's query may not read: they hold room text whose desk filter lives in loom, not in SQL. `event`
+/// is read only through the filtered view of the same name.
+const RAW_TABLES: &[&str] = &["event", "mailbox", "feed"];
 
 /// `query` for an agent's session: `event` is a view without the events of other sessions' desks (`hidden`, as
 /// `store::Viewer` computes them), and statements naming the tables that hold room text another way are refused.
 pub fn query_as_agent(path: &Path, sql: &str, hidden: &[i64], limit: usize) -> Result<Rows> {
-    let lower = sql.to_ascii_lowercase();
-    // CER-561 review r1 (F-44): `main.event` would read past the filtered `event` view (held team envelopes,
-    // other sessions' desks).
-    if lower.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).any(|w| w.starts_with("main.")) {
-        return Err(Error::refused(
-            "an agent's `loom db query` reads the filtered tables by their plain names; `main.` is not available",
-        ));
-    }
-    if let Some(t) = DESK_TABLES.iter().find(|t| lower.contains(*t)) {
-        return Err(Error::refused(format!(
-            "an agent's `loom db query` can't use {t}: it holds other sessions' desk messages; read the room with `loom room`"
-        )));
-    }
-    let conn = open_unfiltered(path)?;
+    let mut conn = open_unfiltered(path)?;
     conn.execute_batch("CREATE TEMP TABLE desk_hidden (seq INTEGER PRIMARY KEY)").map_err(internal)?;
     {
         let mut ins = conn.prepare("INSERT INTO temp.desk_hidden (seq) VALUES (?)").map_err(internal)?;
@@ -55,7 +43,40 @@ pub fn query_as_agent(path: &Path, sql: &str, hidden: &[i64], limit: usize) -> R
     )
     .map_err(internal)?;
     conn.pragma_update(None, "query_only", true).map_err(internal)?;
-    run_query(&conn, sql, &[], limit)
+    // CER-561 review r2 (F-44): the filter is enforced by SQLite as each statement is prepared, whatever its
+    // spelling (`"MAIN".event`, `[main].[event]`, a comment, a CTE, a subquery): only the filtered `event` view may
+    // read the raw event table; the other tables holding room text, attached databases and anything but reading are
+    // denied.
+    conn.authorizer(Some(agent_access)).map_err(internal)?;
+    run_query(&conn, sql, &[], limit).map_err(|e| {
+        if e.message.contains("prohibited") || e.message.contains("not authorized") {
+            Error::refused(
+                "an agent's `loom db query` reads `event` only through loom's filter (other sessions' desks and \
+                 held team messages left out), and can't read the mailbox, feed or search tables: read the room \
+                 with `loom room`",
+            )
+        } else {
+            e
+        }
+    })
+}
+
+/// What an agent's read connection may do (`query_as_agent`).
+fn agent_access(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization {
+    use rusqlite::hooks::{AuthAction, Authorization};
+    match ctx.action {
+        AuthAction::Select | AuthAction::Function { .. } | AuthAction::Recursive => Authorization::Allow,
+        AuthAction::Read { table_name, column_name } => match ctx.database_name.unwrap_or("") {
+            "temp" => Authorization::Allow,
+            "main" if table_name == "event" && ctx.accessor == Some("event") => Authorization::Allow,
+            // A read of no column (`count(*)`, which SQLite runs on the table itself) carries no text.
+            "main" if column_name.is_empty() => Authorization::Allow,
+            "main" if RAW_TABLES.contains(&table_name) || table_name.starts_with("search_") => Authorization::Deny,
+            "main" => Authorization::Allow,
+            _ => Authorization::Deny,
+        },
+        _ => Authorization::Deny,
+    }
 }
 
 fn open_unfiltered(path: &Path) -> Result<Connection> {

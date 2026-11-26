@@ -175,16 +175,58 @@ impl Rerun {
         self.call.is_error == Some(true) || self.call.exit_code.is_some_and(|c| c != 0)
     }
 
-    /// The command it ran, as the repro names it.
+    /// The command it ran, as the repro names it. The call is stored as the record keeps every command (CER-561
+    /// review r2): every `NAME=value` masked, the JSON cut at the text cap, the hook's `export LOOM_SESSION=…;` in
+    /// front. So the repro is masked the same way, spacing is ignored, and the call matches when the repro holds its
+    /// first line or one of the repro's lines starts it (a rerun that adds a pipe, or a clipped call).
     fn matches(&self, repro: &str) -> bool {
         let Some(input) = self.call.tool_input.as_deref() else { return false };
-        let cmd = serde_json::from_str::<serde_json::Value>(input)
-            .ok()
-            .and_then(|v| v.get("command").and_then(|c| c.as_str()).map(str::to_string))
-            .unwrap_or_default();
+        let cmd = command_of(input);
+        let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let first = cmd.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-        !first.is_empty() && repro.contains(first)
+        let first = match first.strip_prefix("export LOOM_SESSION=").and_then(|r| r.split_once("; ")) {
+            Some((_, rest)) => rest,
+            None => first,
+        };
+        let first = norm(first.trim_end_matches('…'));
+        if first.is_empty() {
+            return false;
+        }
+        let masked = crate::domain::mask::mask_command(repro);
+        [repro, masked.as_str()].iter().any(|r| {
+            norm(r).contains(&first)
+                || r.lines()
+                    .map(|l| norm(l.trim().trim_start_matches("$ ")))
+                    .any(|l| l.len() >= 12 && first.starts_with(&l))
+        })
     }
+}
+
+/// A stored tool input's `command`, also from JSON the record cut short.
+fn command_of(input: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(input) {
+        return v.get("command").and_then(|c| c.as_str()).unwrap_or_default().to_string();
+    }
+    let Some(at) = input.find("\"command\":\"") else { return String::new() };
+    let mut out = String::new();
+    let mut chars = input[at + "\"command\":\"".len()..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('u') => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    out.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+                }
+                Some(other) => out.push(other),
+                None => break,
+            },
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -225,7 +267,9 @@ pub fn resolve(
         }
         if outcome == FindingOutcome::Fixed && !r.failed() {
             return Err(Error::refused(format!(
-                "the rerun passed: {} doesn't reproduce on that head; it is unproven",
+                "the rerun passed: {} doesn't reproduce on that head; it is unproven. loom reads the call's exit \
+                 status, and a piped rerun (`| tail`, `| grep`) reports the last command's: rerun it unpiped, or with \
+                 `set -o pipefail`",
                 f.id
             )));
         }
@@ -271,4 +315,30 @@ pub fn resolve(
     }));
     emit(tx, ctx, ev)?;
     Ok(Resolved { finding: f, mistake: recorded })
+}
+
+#[cfg(test)]
+mod rerun_tests {
+    use super::*;
+
+    /// The rerun as `loom finding resolve --tool-use` loads it: the call's input scrubbed and clipped for the record.
+    fn rerun(cmd: &str) -> Rerun {
+        let at = "2026-11-26T10:00:00Z".parse().unwrap();
+        let mut m = mistake::draft(MistakeKind::CodeDefect, Provenance::Observed, at);
+        m.tool_input = Some(mistake::scrub_input(&json!({"command": cmd, "description": "rerun the repro"})));
+        Rerun { call: m }
+    }
+
+    #[test]
+    fn review_r2_a_rerun_of_the_repro_matches_as_loom_loads_it() {
+        let first = "export PATH=/opt/homebrew/opt/rustup/bin:$PATH CARGO_INCREMENTAL=0 && loom lock run heavy -- \
+                     cargo test --locked --manifest-path loom/Cargo.toml --test team review_f44";
+        let repro = format!("Repro (on the reviewed head):\n    {first}\nExpect: the test fails.");
+        assert!(rerun(first).matches(&repro), "the same command");
+        let long = format!("{first} 2>&1 | grep -E 'test result|panicked' {}", "&& echo checked ".repeat(400));
+        assert!(rerun(&long).matches(&repro), "a long call the record clipped still names its command");
+        assert!(rerun(&format!("export LOOM_SESSION=2c09b646; {first}")).matches(&repro), "the hook's prefix aside");
+        assert!(rerun(&format!("  {}", first.replace(" && ", "  &&  "))).matches(&repro), "spacing aside");
+        assert!(!rerun("cargo test --test room").matches(&repro), "another command never matches");
+    }
 }

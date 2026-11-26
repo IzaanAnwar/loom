@@ -1254,3 +1254,14 @@ fn review_f48_accept_then_done_with_the_same_words_both_count() {
     env.as_(&session("s2"), |tx, ctx| request::advance(tx, ctx, &id, Status::Done, Some("on it")));
     assert_eq!(status_of(&mut env, &id), Some(Status::Done));
 }
+
+/// F-47 (review round 2): the owner cancels a session's request: the receiver is told, not the asker.
+#[test]
+fn review_r2_f47_the_owners_cancel_tells_the_receiver() {
+    use loom::domain::ops::request::{self, Status};
+    let mut env = two_sessions("room-r2-f47");
+    let id = ask(&mut env, &session("s1"), "acme-a0", "deploy cm to qa");
+    let gone = env.as_(&human(), |tx, ctx| request::cancel(tx, ctx, &id, Some("not needed")));
+    assert_eq!(gone.recipients, vec!["s2".to_string()], "{gone:?}");
+    assert_eq!(status_of(&mut env, &id), Some(Status::Cancelled));
+}

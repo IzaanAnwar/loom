@@ -290,6 +290,28 @@ fn review_f44_held_text_is_hidden_from_an_agents_reads() {
     let sql = "SELECT json_extract(data, '$.envelope.text') AS t FROM main.event WHERE type = 'team.held'";
     let q = loom::store::readonly::query_as_agent(&path, sql, &[], 10);
     assert!(q.is_err(), "an agent's db query can't read past the filtered view: {q:?}");
+    // Review round 2: however the raw table is spelled or reached.
+    let hidden: Vec<i64> =
+        b.db.read(|r| r.events(&loom::store::EventQuery { kinds: vec![team::HELD.into()], ..Default::default() }))
+            .unwrap()
+            .iter()
+            .map(|e| e.seq)
+            .collect();
+    for sql in [
+        r#"SELECT data AS t FROM "MAIN".event WHERE type = 'team.held'"#,
+        "SELECT data AS t FROM [main].[event] WHERE type = 'team.held'",
+        "SELECT data AS t FROM main /*c*/ . event WHERE type = 'team.held'",
+        "WITH x AS (SELECT data FROM main.event) SELECT data AS t FROM x",
+        "SELECT (SELECT group_concat(data) FROM \"main\".\"event\" WHERE type = 'team.held') AS t",
+        "SELECT data AS t FROM event WHERE type = 'team.held'",
+        "SELECT group_concat(sql) AS t FROM sqlite_master",
+        "SELECT group_concat(sql) AS t FROM sqlite_temp_master",
+    ] {
+        let rows = loom::store::readonly::query_as_agent(&path, sql, &hidden, 10);
+        let leaked =
+            rows.as_ref().is_ok_and(|(rows, _)| serde_json::to_string(rows).unwrap().contains("rotation plan"));
+        assert!(!leaked, "{sql}: {rows:?}");
+    }
     assert_eq!(b.as_(&human(), |tx, ctx| team::held(tx, ctx)).len(), 1, "the owner still reads it");
 }
 
@@ -513,4 +535,89 @@ fn review_f49_a_released_ack_releases_the_claims() {
     let ack = a.as_(&human(), |tx, ctx| team::held(tx, ctx))[0].envelope.id.clone();
     a.as_(&human(), |tx, ctx| team::release(tx, ctx, &ack));
     assert!(a.db.read(|r| r.claims(None)).unwrap().is_empty(), "accepted: ana's laptop let go");
+}
+
+// ---- Review round 2 (PR #100): each test failed on de0bb63.
+
+/// F-51 (r2): every header field is checked: a credential never rides in a session name or an id.
+#[test]
+fn review_r2_f51_headers_carry_no_credential() {
+    let (mut a, _b, hub) = two_laptops("r2f51");
+    let err = a.try_as(&session("a1"), Source::Cli, |tx, ctx| {
+        msg::send(tx, ctx, "bo/ghp_abcdefghijklmnopqrstuvwxyz012345", "hello")
+    });
+    assert!(err.is_err(), "a token-shaped session name never leaves");
+    sync(&mut a, &hub);
+    assert!(hub.all().is_empty());
+    let mut e = loom::domain::team::Envelope {
+        id: "e1".into(),
+        from: Address::parse("ana/ghp_abcdefghijklmnopqrstuvwxyz012345").unwrap(),
+        to: Address::parse("bo").unwrap(),
+        kind: TeamKind::Fyi,
+        text: "x".into(),
+        work: None,
+        covered_by: None,
+        reply_to: None,
+        detail: None,
+        sent_at: a.now(),
+    };
+    assert!(e.check().is_err(), "from.session");
+    e.from = Address::parse("ana").unwrap();
+    e.reply_to = Some("ghp_abcdefghijklmnopqrstuvwxyz012345".into());
+    assert!(e.check().is_err(), "reply_to");
+    e.reply_to = None;
+    e.id = "ghp_abcdefghijklmnopqrstuvwxyz012345".into();
+    assert!(e.check().is_err(), "id");
+}
+
+/// S1 (r2): what a rejected envelope carried appears in no event and no notice, only that its shape was wrong.
+#[test]
+fn review_r2_a_rejected_envelope_leaves_no_trace_of_its_content() {
+    let (mut a, mut b, hub) = two_laptops("r2s1");
+    let bad = loom::domain::team::Envelope {
+        id: "bad-1".into(),
+        from: Address::parse("ana/Kaze").unwrap(),
+        to: Address::parse("bo/Umi").unwrap(),
+        kind: TeamKind::Request,
+        text: "please look".into(),
+        work: None,
+        covered_by: None,
+        reply_to: None,
+        detail: Some(serde_json::json!({"unexpected": "DROP_PRIVATE_MARKER"})),
+        sent_at: a.now(),
+    };
+    let mut link = hub.link();
+    // Straight onto the hub, as a modified laptop could.
+    let mut raw = bad.clone();
+    raw.detail = None;
+    loom::domain::team::TeamTransport::send(&mut link, &[raw]).unwrap();
+    let got = b.as_(&human(), |tx, ctx| team::receive(tx, ctx, &bad));
+    assert_eq!(got, Some(loom::domain::team::rules::Action::Drop));
+    let all = b.db.read(|r| r.events(&Default::default())).unwrap();
+    let text = serde_json::to_string(&all.iter().map(|e| &e.data).collect::<Vec<_>>()).unwrap();
+    assert!(!text.contains("DROP_PRIVATE_MARKER"), "nothing of it is kept");
+    let _ = &mut a;
+}
+
+/// F-47 (r2): the owner's cancel of a session's request to a teammate reaches the teammate's laptop too.
+#[test]
+fn review_r2_f47_the_owners_cancel_reaches_the_remote_receiver() {
+    use loom::domain::ops::request;
+    let (mut a, mut b, hub) = two_laptops("r2f47");
+    b.cfg.team.inbound.insert("ana".into(), [("request".to_string(), "deliver".to_string())].into());
+    let asked = send(&mut a, "a1", "bo/Umi", Kind::Request, "rerun the e2e suite on main");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let gone = a.as_(&human(), |tx, ctx| request::cancel(tx, ctx, &asked.id, Some("not needed")));
+    assert!(gone.note.as_deref().is_some_and(|n| n.contains("queued")), "{gone:?}");
+    assert!(inbox(&mut a, "a1").iter().all(|m| m.id != gone.id), "not routed back to the asker");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let original = inbox(&mut b, "b2").iter().find(|m| m.kind == Kind::Request).unwrap().id.clone();
+    let now = b.now();
+    let status = b.db.read(|r| {
+        let ctx = human().resolve(r, &b.cfg, now, Source::Cli)?;
+        room::show(r, &ctx, &original)
+    });
+    assert_eq!(status.unwrap().status, Some(request::Status::Cancelled));
 }
