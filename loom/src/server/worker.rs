@@ -11,7 +11,7 @@ use crate::domain::ops::{self, Ctx};
 use crate::error::{Error, Result};
 use crate::store::{Reader, Store, Tx};
 
-type Job = Box<dyn FnOnce(&mut App) + Send>;
+pub type Job = Box<dyn FnOnce(&mut App) + Send>;
 
 /// The server's write connection stays on the thread that runs `loom serve`; handlers send it closures.
 #[derive(Clone)]
@@ -134,8 +134,12 @@ pub(super) fn owner(cfg: &Config, now: Ts) -> Ctx<'_> {
 /// Runs jobs until every handle is dropped. A panicking job fails its request, not the server.
 pub fn run_jobs(app: &mut App, jobs: mpsc::Receiver<Job>) {
     for job in jobs {
-        if std::panic::catch_unwind(AssertUnwindSafe(|| job(app))).is_err() {
-            eprintln!("loom serve: a request panicked; its transaction was rolled back");
-        }
+        run_one(app, job);
+    }
+}
+
+pub fn run_one(app: &mut App, job: Job) {
+    if std::panic::catch_unwind(AssertUnwindSafe(|| job(app))).is_err() {
+        eprintln!("loom serve: a request panicked; its transaction was rolled back");
     }
 }

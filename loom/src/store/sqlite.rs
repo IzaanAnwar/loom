@@ -482,7 +482,14 @@ impl SqliteTx<'_> {
             f.raw("seq < ?", [SqlValue::Integer(s)]);
         }
         let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
-        f.any_of("type", &kinds);
+        // CER-561: with a session, run, decision or recipient named, its own index is the narrow one; SQLite (no
+        // ANALYZE) took the type index and scanned every event of the kind. `+type` keeps the type off the index.
+        let narrow = q.run_id.is_some()
+            || q.session_id.is_some()
+            || q.decision_id.is_some()
+            || q.inbox_for.is_some()
+            || q.to_session.is_some();
+        f.any_of(if narrow { "+type" } else { "type" }, &kinds);
         f.eq("work_id", q.work_id.as_deref());
         f.eq("run_id", q.run_id.as_deref());
         f.eq("session_id", q.session_id.as_deref());
@@ -1921,8 +1928,8 @@ impl Reader for SqliteTx<'_> {
 
     fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>> {
         let rows = self.many(
-            "SELECT e.work_id, e.ts FROM event e JOIN (SELECT max(seq) AS s FROM event WHERE work_id IS NOT NULL \
-             GROUP BY work_id) m ON e.seq = m.s",
+            // CER-561: per item through event_work (work_id, seq), not a GROUP BY over the whole log.
+            "SELECT w.id, e.ts FROM work w JOIN event e ON e.seq = (SELECT max(x.seq) FROM event x WHERE x.work_id = w.id)",
             [],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Ts>(1)?)),
         )?;
@@ -1931,11 +1938,11 @@ impl Reader for SqliteTx<'_> {
 
     fn work_acted(&self) -> Result<std::collections::BTreeMap<String, (i64, Ts)>> {
         let rows = self.many(
-            "SELECT e.work_id, e.seq, e.ts FROM event e JOIN (SELECT max(seq) AS s FROM event \
-             WHERE work_id IS NOT NULL AND source NOT IN ('sync', 'import') AND type NOT IN ('run.usage', \
+            // CER-561: each item's newest real act, read backwards through event_work (work_id, seq).
+            "SELECT w.id, e.seq, e.ts FROM work w JOIN event e ON e.seq = (SELECT x.seq FROM event x \
+             WHERE x.work_id = w.id AND x.source NOT IN ('sync', 'import') AND x.type NOT IN ('run.usage', \
              'work.state_changed', 'work.stage_changed', 'claim.set', 'claim.released', 'hold.set', \
-             'hold.released') GROUP BY work_id) m \
-             ON e.seq = m.s",
+             'hold.released') ORDER BY x.seq DESC LIMIT 1)",
             [],
             |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, Ts>(2)?))),
         )?;
@@ -3467,3 +3474,4 @@ mod tests {
         }
     }
 }
+

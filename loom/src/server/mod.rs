@@ -204,6 +204,14 @@ async fn sweep_lost_runs(db: worker::DbHandle) {
 }
 
 fn router(state: Shared) -> Router {
+    routes()
+        .layer(middleware::from_fn_with_state(state.clone(), auth::guard))
+        .layer(middleware::map_response(security_headers))
+        .with_state(state)
+}
+
+/// Every route, without the sign-in guard (`router` adds it; `bench` times the handlers on their own).
+fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/board", get(api::board))
         .route("/api/coord", get(api::coord))
@@ -320,9 +328,84 @@ fn router(state: Shared) -> Router {
         .route("/login", get(auth::login))
         .route("/login/probe", get(auth::probe))
         .fallback(assets::serve)
-        .layer(middleware::from_fn_with_state(state.clone(), auth::guard))
-        .layer(middleware::map_response(security_headers))
-        .with_state(state)
+}
+
+/// The board's web app for any path no route takes (the hub serves the same app in its team view).
+pub async fn assets_fallback(uri: axum::http::Uri) -> Response {
+    assets::serve(uri).await
+}
+
+/// Random hex from the system's generator.
+pub fn random_hex(bytes: usize) -> Result<String> {
+    token::random_hex(bytes)
+}
+
+/// `loom bench board`: serves the routes over `app`'s database on a loopback port of its own (no sign-in, no sync,
+/// no search indexing, no event poller), asks each path `runs` times in turn and returns each path's status and
+/// times. The database thread is the server's own (`worker::run_jobs`), so a route waits on it as it does in use.
+pub fn bench(mut app: App, paths: &[String], runs: u32) -> Result<Vec<(String, u16, Vec<Duration>)>> {
+    let (db, jobs) = worker::channel();
+    let path = app.db.path().to_path_buf();
+    let state = Shared {
+        db,
+        hub: tokio::sync::broadcast::channel(16).0,
+        auth: Arc::new(auth::Auth::new(token::random_hex(32)?, 0, None)),
+        demo: false,
+        search: search::queries_only(path, app.cfg.clone())?,
+        facts: Arc::default(),
+        docs: Arc::new(crate::doc::Roots::from_config(&app.cfg, app.db.path())),
+        guests: Arc::default(),
+    };
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let addr = listener.local_addr()?;
+    let app_router = routes().with_state(state);
+    std::thread::Builder::new().name("loom-bench-http".into()).spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
+        if let Ok(rt) = rt {
+            let _ = rt.block_on(async move {
+                let l = tokio::net::TcpListener::from_std(listener)?;
+                axum::serve(l, app_router).await
+            });
+        }
+    })?;
+    let paths = paths.to_vec();
+    let client = std::thread::Builder::new().name("loom-bench-client".into()).spawn(move || {
+        let mut out = Vec::new();
+        for p in &paths {
+            let mut times = Vec::new();
+            let mut status = 0;
+            for _ in 0..runs {
+                let started = std::time::Instant::now();
+                status = get_status(addr, p).unwrap_or(0);
+                times.push(started.elapsed());
+            }
+            out.push((p.clone(), status, times));
+        }
+        out
+    })?;
+    // The jobs run here until the client is done; the server's handle to the queue stays open, so stop on the
+    // client's end instead of on the channel closing.
+    loop {
+        match jobs.recv_timeout(Duration::from_millis(20)) {
+            Ok(job) => worker::run_one(&mut app, job),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if client.is_finished() => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    client.join().map_err(|_| Error::internal("the bench client panicked"))
+}
+
+/// One plain HTTP/1.1 GET on loopback: the response's status, the body read to its end.
+fn get_status(addr: SocketAddr, path: &str) -> std::io::Result<u16> {
+    let mut s = TcpStream::connect(addr)?;
+    s.set_read_timeout(Some(Duration::from_secs(60)))?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")?;
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf)?;
+    let head = String::from_utf8_lossy(&buf[..buf.len().min(64)]).into_owned();
+    Ok(head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0))
 }
 
 /// A response that set its own policy keeps it (the doc reader's raw files, framed by the board).

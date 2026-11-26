@@ -1,5 +1,6 @@
 pub mod ancestry;
 pub mod app;
+pub mod bench;
 pub mod core;
 pub mod hook;
 pub mod import;
@@ -244,6 +245,9 @@ pub enum Command {
     Config(core::config::ConfigCmd),
     /// Check the database and config.
     Doctor,
+    /// Board speed: seed a synthetic database, time every board read on one.
+    #[command(subcommand)]
+    Bench(bench::BenchCmd),
     /// The loom plugin in every Claude config dir: status, update (the install runs it).
     #[command(subcommand)]
     Plugin(core::plugin::PluginCmd),
@@ -369,6 +373,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Capacity(a) => core::status::capacity(app, a),
         C::Rebuild => core::status::rebuild(app),
         C::Doctor => core::status::doctor(app),
+        C::Bench(_) => Err(crate::error::Error::internal("this command runs before the database opens")),
         C::Config(c) => core::config::run(c),
         C::Plugin(c) => core::plugin::run(app, c),
         C::Release(c) => release::run(app, c),

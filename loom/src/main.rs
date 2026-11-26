@@ -23,6 +23,8 @@ fn main() -> ExitCode {
         // CER-285: neither creates a database. A config command before the config is in place would make an empty
         // one at the default path; a hook with no database fails open.
         cli::Command::Config(c) => cli::core::config::run(c),
+        // Never opens the database the config names: it seeds and times scratch ones.
+        cli::Command::Bench(c) => cli::bench::run(c, json),
         cli::Command::Hook(_) if !App::db_exists() || legacy_hook() => Ok(cli::app::Out::silent()),
         cmd => App::open(json).and_then(|mut app| cli::dispatch(&mut app, cmd)),
     };

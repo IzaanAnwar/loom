@@ -211,3 +211,33 @@ fn release_show_and_work_link_reason() {
     let why = events.iter().find_map(|e| e.data.get("reason").and_then(Value::as_str).map(str::to_string));
     assert_eq!(why.as_deref(), Some("the export lands here"));
 }
+
+/// CER-561: the board's timing command. A small synthetic history seeds, every board read answers 200 on it, and
+/// the bench refuses the database the config names.
+#[test]
+fn bench_seeds_a_synthetic_history_and_times_every_board_read() {
+    let b = Bin::new("doctor-bench");
+    let db = b.dir.join("bench").join("bench.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let out = b.cmd(&["--json", "bench", "seed", "--db", db.to_str().unwrap(), "--events", "3000"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let seeded: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(seeded["events"].as_u64().unwrap() >= 2000, "{seeded}");
+    assert!(seeded["items"].as_u64().unwrap() >= 5, "{seeded}");
+    let again = b.cmd(&["bench", "seed", "--db", db.to_str().unwrap()]).output().unwrap();
+    assert_eq!(again.status.code(), Some(3), "an existing file is never seeded over");
+
+    let out = b
+        .cmd(&["--json", "bench", "board", "--db", db.to_str().unwrap(), "--runs", "1", "--budget-ms", "60000"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let routes = report["routes"].as_array().unwrap();
+    assert!(routes.len() >= 40, "{report}");
+    assert!(routes.iter().all(|r| r["status"] == 200), "{report}");
+
+    let real = b.dir.join("data/loom.db");
+    let refused = b.cmd(&["bench", "board", "--db", real.to_str().unwrap()]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(3), "never the configured database");
+}
