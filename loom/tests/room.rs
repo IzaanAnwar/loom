@@ -93,15 +93,13 @@ fn a_subagent_is_addressable_and_its_mail_falls_back_to_its_session() {
     let main = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
     assert!(main.iter().any(|m| m.id == late), "{main:?}");
 
-    // A finished subagent is still addressable: it reads the message when resumed, and the sender is told so.
+    // CER-561: a finished subagent is still addressable, but another member's message reaches its session, which
+    // decides whether to resume it; the sender is told so.
     let sent = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, "acme-a0/builder", "hello?"));
-    assert_eq!(sent.recipients, vec!["s2/ag-77aa88bb".to_string()]);
+    assert_eq!(sent.recipients, vec!["s2".to_string()]);
     let note = sent.note.unwrap();
-    assert!(note.contains("isn't running") && note.contains("ag-77aa88bb"), "{note}");
-    assert_eq!(
-        read(&mut env, |r, ctx| msg::list_for(r, ctx.now, &sub, false)).iter().filter(|m| m.id == sent.id).count(),
-        1
-    );
+    assert!(note.contains("isn't running") && note.contains("acme-a0"), "{note}");
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false)).iter().any(|m| m.id == sent.id));
 }
 
 #[test]
@@ -288,7 +286,8 @@ fn a_supervisor_takes_the_owners_questions_while_the_owner_is_away() {
     let away = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge?"));
     assert!(away.for_owner && away.recipients.is_empty(), "no supervisor: only the owner's inbox: {away:?}");
     env.as_(&session("s1"), |tx, ctx| room::set_supervisor(tx, ctx, "acme-12", None, Some("owner asked")));
-    let to_owner = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge?"));
+    // Other words: the same words within the hour are the first message (CER-561).
+    let to_owner = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge now?"));
     // CER-316 r4 S12: a session's words to the owner are the owner's desk; the supervisor hears only that they came.
     assert_eq!((to_owner.recipients.len(), to_owner.for_owner), (0, true));
     let told = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false));
@@ -993,4 +992,108 @@ fn review_reply_to_an_ended_named_session_reaches_its_successor() {
     env.as_(&session("s4"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
     let got = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s4", false));
     assert!(got.iter().any(|m| m.id == sent.id), "the restarted Umi gets the answer: {got:?} note {:?}", sent.note);
+}
+
+/// The inbox the hooks module polls, as it would see it: what wakes the session and what asks it to resume a subagent.
+fn inbox(env: &mut Env, sid: &str) -> Vec<loom::domain::model::InboxItem> {
+    env.as_(&session(sid), |tx, ctx| ops::inbox::list(tx, ctx, sid))
+}
+
+#[test]
+fn cer_561_a_reply_to_a_finished_subagents_question_reaches_its_session_with_no_resume_prompt() {
+    let mut env = two_sessions("room-561-reply");
+    let w = env.work("room");
+    let run = env.subagent("s1", "ag-aa11cc22", &w);
+    let q = ask(&mut env, &agent("s1", "ag-aa11cc22"), "acme-a0", "is the qa lock free?");
+    env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+
+    let reply = Post { kind: Kind::Reply, reply_to: Some(q.clone()), text: "free now".into(), ..Default::default() };
+    let back = env.as_(&session("s2"), |tx, ctx| msg::post(tx, ctx, &reply));
+    assert_eq!(back.recipients, vec!["s1".to_string()], "the session that asked, not a finished mailbox");
+    assert!(back.note.as_deref().is_some_and(|n| n.contains("reached its session")), "{:?}", back.note);
+    let main = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false));
+    assert!(main.iter().any(|m| m.id == back.id), "{main:?}");
+    let items = inbox(&mut env, "s1");
+    let it = items.iter().find(|i| i.data.get("msg").and_then(|v| v.as_str()) == Some(back.id.as_str())).unwrap();
+    assert!(it.stopped_agent.is_none() && it.data.get("to_agent").is_none(), "no resume prompt: {it:?}");
+
+    // The session's own reply to its finished subagent stays the subagent's and never wakes the session.
+    let q2 = ask(&mut env, &agent("s1", "ag-aa11cc22"), "parent", "which branch?");
+    let own = Post { kind: Kind::Reply, reply_to: Some(q2), text: "cer-1-x".into(), ..Default::default() };
+    let own = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &own));
+    assert_eq!(own.recipients, vec!["s1/ag-aa11cc22".to_string()]);
+    let items = inbox(&mut env, "s1");
+    assert!(
+        items.iter().all(|i| i.data.get("msg").and_then(|v| v.as_str()) != Some(own.id.as_str())),
+        "its own reply is no mail for it: {items:?}"
+    );
+}
+
+#[test]
+fn cer_561_mail_that_reached_a_subagent_before_it_finished_wakes_its_session_as_mail() {
+    let mut env = two_sessions("room-561-late");
+    let w = env.work("room");
+    let run = env.subagent("s2", "ag-77aa88bb", &w);
+    let id = ask(&mut env, &session("s1"), "acme-a0/builder-1", "which fixture?");
+    env.as_(&session("s2"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    let items = inbox(&mut env, "s2");
+    let it = items.iter().find(|i| i.data.get("msg").and_then(|v| v.as_str()) == Some(id.as_str())).unwrap();
+    assert!(it.stopped_agent.is_none(), "no resume prompt");
+    assert!(it.data.get("to_agent").is_none(), "it wakes the session as its own mail");
+    assert_eq!(it.data.get("for_agent").and_then(|v| v.as_str()), Some("ag-77aa88bb"));
+}
+
+#[test]
+fn cer_561_nobody_is_reminded_of_their_own_request() {
+    let mut env = two_sessions("room-561-own");
+    let w = env.work("room");
+    let run = env.subagent("s1", "ag-11bb22cc", &w);
+    // The main agent asks its own subagent, which finishes without answering.
+    ask(&mut env, &session("s1"), "acme-12/builder-1", "push when green");
+    env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+    // A live subagent asks everyone: its own session is no one to chase.
+    let run2 = env.subagent("s1", "ag-33dd44ee", &w);
+    ask(&mut env, &agent("s1", "ag-33dd44ee"), "all", "anyone on the qa lock?");
+    env.advance(24 * 60);
+    let chased = env.as_(&human(), |tx, ctx| room::chase(tx, ctx));
+    assert_eq!(chased.resent, 1, "only the other session is reminded: {chased:?}");
+    let chases = |env: &mut Env, sid: &str| inbox(env, sid).into_iter().filter(|i| i.kind == ty::MSG_CHASED).count();
+    assert_eq!(chases(&mut env, "s1"), 0, "no 'still waiting for your reply' about its own questions");
+    assert_eq!(chases(&mut env, "s2"), 1);
+    let _ = run2;
+}
+
+#[test]
+fn cer_561_a_mid_turn_parent_gets_its_builders_message() {
+    let mut env = two_sessions("room-561-midturn");
+    let w = env.work("room");
+    env.subagent("s2", "ag-55dd66ee", &w);
+    // A process check on another session's start took the parent for gone while it ran a long turn.
+    env.as_(&human(), |tx, ctx| ops::session::end(tx, ctx, "s2", "process gone", None));
+    let up = env.as_(&agent("s2", "ag-55dd66ee"), |tx, ctx| msg::send(tx, ctx, "parent", "round 2 pushed"));
+    assert_eq!(up.recipients, vec!["s2".to_string()], "delivered, not put in a mailbox");
+    assert!(up.note.is_none(), "{:?}", up.note);
+    assert!(read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false)).iter().any(|m| m.id == up.id));
+}
+
+#[test]
+fn cer_561_the_same_hand_back_is_delivered_once() {
+    let mut env = two_sessions("room-561-once");
+    let w = env.work("room");
+    env.subagent("s2", "ag-55dd66ee", &w);
+    let me = agent("s2", "ag-55dd66ee");
+    let report = "done: PR open, 4 commits, tests pass";
+    let first = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "parent", report));
+    env.advance(5);
+    let again = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "parent", report));
+    assert_eq!(again.id, first.id, "the second post is the first message");
+    assert!(again.note.as_deref().is_some_and(|n| n.contains("not sent again")), "{:?}", again.note);
+    let got = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
+    assert_eq!(got.iter().filter(|m| m.text == report).count(), 1, "{got:?}");
+    // Other words, or the same words an hour later, are new messages.
+    let other = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "parent", "round 2 pushed"));
+    assert_ne!(other.id, first.id);
+    env.advance(61);
+    let later = env.as_(&me, |tx, ctx| msg::send(tx, ctx, "parent", report));
+    assert_ne!(later.id, first.id);
 }

@@ -21,6 +21,23 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
             stale.push(e.seq);
             continue;
         }
+        let mut e = e;
+        if matches!(e.kind.as_str(), ty::MSG_RECEIVED | ty::MSG_CHASED) {
+            // CER-561: the session's own words never wake it: its reply to its finished subagent stays the
+            // subagent's, to read once resumed, with no "resume it" prompt.
+            if own_words(&e, session_id) {
+                continue;
+            }
+            // Mail for a subagent that finished before reading it is the session's own mail now: it wakes the
+            // session as a message (the prompt hook shows it), never as a resume prompt.
+            if let Some(agent) = e.data.get("to_agent").and_then(Value::as_str).map(str::to_string)
+                && !tx.run_by_agent(&agent)?.is_some_and(|run| run.exec_state.is_live())
+                && let Some(data) = e.data.as_object_mut()
+            {
+                data.remove("to_agent");
+                data.insert("for_agent".into(), agent.into());
+            }
+        }
         let decision = match &e.decision_id {
             Some(d) => tx.decision(d)?,
             None => None,
@@ -45,7 +62,14 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
     Ok(out)
 }
 
-/// The subagent an item is for (a message or chase to it, or the answer to its question), when it isn't running.
+/// A room item the session's main agent sent itself: never a reason to wake it.
+fn own_words(e: &Event, session: &str) -> bool {
+    e.data.get("from_session").and_then(Value::as_str) == Some(session)
+        && e.data.get("from_agent").is_none_or(Value::is_null)
+}
+
+/// The subagent an item is for (the answer to its question), when it isn't running. Room mail for a stopped
+/// subagent is the session's own by now (`list`), so only a decision's answer names one.
 fn stopped_agent(r: &dyn crate::store::Reader, e: &Event, decision: Option<&Decision>) -> Result<Option<String>> {
     let agent = match e.data.get("to_agent").and_then(Value::as_str) {
         Some(a) => Some(a.to_string()),

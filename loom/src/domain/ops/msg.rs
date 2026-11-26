@@ -511,6 +511,24 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             (Some(to), label, None)
         }
     };
+    if let Some(same) = repeated(&*tx, ctx, from.as_ref(), p, text, &to_label, reply_to.as_deref())? {
+        return Ok(same);
+    }
+    // CER-561: a message for a subagent that isn't running reaches the session that runs it, as that session's own
+    // mail (no resume prompt): it decides whether to resume the subagent. Only the session's own words to its
+    // finished subagent stay the subagent's, to read once the session resumes it.
+    let mut for_agent: Option<Member> = None;
+    let to = match to {
+        Some(To::Agent(m))
+            if m.agent.as_deref().is_some_and(|a| !live_agent(&*tx, a))
+                && from.as_ref() != Some(&Member::main(&m.session)) =>
+        {
+            let session = m.session.clone();
+            for_agent = Some(m);
+            Some(To::Session(session))
+        }
+        to => to,
+    };
     let mut recipients: Vec<Member> = Vec::new();
     let mut held_for_rest: Vec<Member> = Vec::new();
     let mut held_for_name: Option<String> = None;
@@ -547,8 +565,12 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 && from.as_ref() != Some(&Member::main(id))
             {
                 // Review S1: an ended named session (a reply after a usage-limit restart) is held for its name.
+                // CER-561: unless it is plainly running: its own live subagent is writing to it, or it acted after
+                // it was marked ended (a mid-turn parent once lost its builder's message to the mailbox).
+                let running = from.as_ref().is_some_and(|m| m.session == s.id && m.agent.is_some())
+                    || s.ended_at.is_some_and(|end| s.last_seen_at > end);
                 match (s.ended_at, s.name) {
-                    (Some(_), Some(name)) => held_for_name = Some(name),
+                    (Some(_), Some(name)) if !running => held_for_name = Some(name),
                     _ => recipients.push(Member::main(id)),
                 }
             }
@@ -600,6 +622,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         ("from_handle", from_handle.map(Value::from)),
         ("from_agent", from.as_ref().and_then(|m| m.agent.clone()).map(Value::from)),
         ("to_agent", to_agent.map(Value::from)),
+        ("for_agent", for_agent.as_ref().and_then(|m| m.agent.clone()).map(Value::from)),
         ("reply_to", reply_to.map(Value::from)),
         ("work", work.clone().map(Value::from)),
         ("by", p.by.map(|t| Value::from(t.to_string()))),
@@ -642,6 +665,13 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         post(tx, ctx, &Post { to: Some(sup), text, ..Default::default() })?;
     }
     let note = match routing_note(&*tx, from.as_ref(), to.as_ref(), p.kind)? {
+        None if for_agent.is_some() => {
+            let session = handle(&*tx, &Member::main(&for_agent.as_ref().expect("checked").session))?;
+            Some(format!(
+                "{label} isn't running (finished or idle): this reached its session \"{session}\" instead, which \
+                 decides whether to resume it"
+            ))
+        }
         None if held_for_name.is_some() => Some(format!(
             "{label} has no live session now: it waits in {label}'s mailbox and arrives when a session takes that \
              name again (a restart or `loom session name {label}`), or hand it over with `loom room handoff`"
@@ -660,6 +690,60 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         note,
         for_owner,
     })
+}
+
+/// CER-561: the same words from the same member to the same place within this long are one message. A builder
+/// whose report was posted again on every wake (a resumed subagent, a background job finishing) reached its parent
+/// three or four times.
+pub const REPEAT_WINDOW: Duration = Duration::from_secs(3600);
+
+/// The earlier message `p` repeats, as `Sent` with a note, when the caller sent the same kind and text to the same
+/// place (or in reply to the same message) within `REPEAT_WINDOW`. loom's own notices, handoffs, acks and messages
+/// with files are always sent.
+fn repeated(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    from: Option<&Member>,
+    p: &Post,
+    text: &str,
+    to_label: &str,
+    reply_to: Option<&str>,
+) -> Result<Option<Sent>> {
+    let Some(from) = from else { return Ok(None) };
+    if !p.files.is_empty() || matches!(p.kind, Kind::Handoff | Kind::Ack) {
+        return Ok(None);
+    }
+    let sent = r.events(&EventQuery {
+        kinds: vec![ty::MSG_SENT.to_string()],
+        session_id: Some(from.session.clone()),
+        since: Some(ctx.now.minus(REPEAT_WINDOW)),
+        newest_first: true,
+        limit: Some(200),
+        ..Default::default()
+    })?;
+    let Some(e) = sent.into_iter().find(|e| {
+        sender(e).as_ref() == Some(from)
+            && e.actor_id == ctx.actor.id
+            && Kind::of(e.data.get("kind")) == p.kind
+            && e.data.get("text").and_then(Value::as_str).map(str::trim) == Some(text)
+            && e.data.get("to").and_then(Value::as_str) == Some(to_label)
+            && e.data.get("reply_to").and_then(Value::as_str) == reply_to
+    }) else {
+        return Ok(None);
+    };
+    let m = outgoing(&e);
+    Ok(Some(Sent {
+        note: Some(format!(
+            "the same message as {} ({}), so it was not sent again; `loom room show {}` shows who saw it",
+            m.id,
+            super::cards::ago(ctx.now, m.at),
+            m.id
+        )),
+        for_owner: e.data.get("to_owner").and_then(Value::as_bool) == Some(true),
+        to: m.to,
+        recipients: m.recipients,
+        id: m.id,
+    }))
 }
 
 const NO_TO: &str = "who is it for? `--to <name>` reaches one member (`loom room who` lists them), `--to all` \
@@ -711,8 +795,21 @@ fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Ki
     )))
 }
 
-const CARRIED: [&str; 12] =
-    ["to", "text", "kind", "from_agent", "to_agent", "to_owner", "reply_to", "work", "by", "via", "desk", "files"];
+const CARRIED: [&str; 13] = [
+    "to",
+    "text",
+    "kind",
+    "from_agent",
+    "to_agent",
+    "for_agent",
+    "to_owner",
+    "reply_to",
+    "work",
+    "by",
+    "via",
+    "desk",
+    "files",
+];
 
 fn deliver(tx: &mut dyn Tx, ctx: &Ctx, sent: &Event, to: &Member) -> Result<()> {
     let mut data = json!({
@@ -755,7 +852,10 @@ pub fn deliver_pending(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32>
     })?;
     let mut n = 0;
     for m in sent {
-        if ["to_agent", "to_owner", "reply_to"].iter().any(|k| m.data.get(*k).is_some_and(|v| !v.is_null())) {
+        if ["to_agent", "for_agent", "to_owner", "reply_to"]
+            .iter()
+            .any(|k| m.data.get(*k).is_some_and(|v| !v.is_null()))
+        {
             continue;
         }
         if sender(&m).as_ref() == Some(&me) || tx.has_dedupe(&me.dedupe(m.seq))? {

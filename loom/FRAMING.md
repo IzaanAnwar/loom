@@ -252,3 +252,13 @@ The owner said he is rarely in the room, partly because of how it looked, and th
 - **Private from other sessions, not secret.** One filter at the store's event read layer keeps a session's desk out of every other session's views: an agent's process reads the store as its session, so whatever prints events (an item's history, run tails, a brief, the feed, search, the room) never shows another session's desk words or files. That is the whole promise. A process running as the same OS user can still read loom.db and the files beside it, so a real secret never goes through the desk: it goes through the vault, pasted by the owner into the one session that needs it.
 
 Left out on purpose: the harness half of the plan (permission prompts, stop and continue, live tool views), the gate and release-train views and the prod-lock banner inside the room (they have their own pages), reactions and editing sent messages.
+
+## The room stops wasting turns (2026-11-26, CER-561)
+
+Every session in the room reported the same empty turns on 26 Nov: replies sitting as "mail for subagents that aren't running" with loom asking to resume one (even for the session's own reply), a builder's message going to a mailbox while its parent was mid-turn, a hand-back arriving three or four times, and "still waiting for your reply" about the session's own question.
+
+- **A reply reaches whoever asked.** Mail for a subagent that isn't running is its session's mail, delivered as a message, never a resume prompt; the session decides whether to resume it. Only the session's own words to its finished subagent stay the subagent's, and they never wake the session.
+- **A running session is never a mailbox.** A tool call is proof the session runs: one marked ended comes back with the mail held for its name, and its live subagent's message reaches it at once.
+- **Once.** The same words from the same member to the same place within an hour are one message (the second post names the first), and the "Rules followed" notice is posted once per report.
+- **Nobody is nagged about their own question.** A reminder never goes to the asker, nor to the asker's session for its subagent's question to everyone.
+

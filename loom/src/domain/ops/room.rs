@@ -1035,12 +1035,23 @@ pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
         if due > ctx.now {
             continue;
         }
+        let split = |key: &str| match key.split_once('/') {
+            Some((s, a)) => (s.to_string(), Some(a.to_string())),
+            None => (key.to_string(), None),
+        };
+        let others: Vec<&String> =
+            o.to.iter()
+                .filter(|key| {
+                    let (session, agent) = split(key);
+                    !own_request(&*tx, &o, &session, agent.as_deref())
+                })
+                .collect();
+        if others.is_empty() {
+            continue;
+        }
         if !tx.has_dedupe(&format!("chase:{}", o.id))? {
-            for key in &o.to {
-                let (session, agent) = match key.split_once('/') {
-                    Some((s, a)) => (s.to_string(), Some(a.to_string())),
-                    None => (key.clone(), None),
-                };
+            for key in others {
+                let (session, agent) = split(key);
                 let text = format!(
                     "{} from {} is still waiting for your reply (sent {}): answer with `loom room reply --to {} \"...\"`, \
                      or say you can't",
@@ -1103,6 +1114,19 @@ pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
         done.escalated += 1;
     }
     Ok(done)
+}
+
+/// CER-561: whether a reminder about `o` would go back to its own asker: the recipient is the asker (its finished
+/// subagent's mail is the session's), or the asker's session got a subagent's question to everyone or a repo.
+/// Nobody is told "still waiting for your reply" about a question they asked.
+fn own_request(r: &dyn Reader, o: &Open, session: &str, agent: Option<&str>) -> bool {
+    let Some(asker) = &o.from else { return false };
+    let reader = match agent {
+        Some(a) if live_agent(r, a) => Member { session: session.to_string(), agent: Some(a.to_string()) },
+        _ => Member::main(session),
+    };
+    let broadcast = o.to_label == "all" || o.to_label.starts_with("repo:");
+    reader == *asker || (asker.session == session && reader.agent.is_none() && broadcast)
 }
 
 /// A session that was sent a request again and escalated, and still hasn't answered.
