@@ -98,7 +98,16 @@ pub fn capacity(app: &mut App, a: CapacityArgs) -> Result<Out> {
         run::sweep(tx, ctx)?;
         capacity::compute(&*tx, ctx)
     })?;
-    let line = c.line.clone();
+    let mut line = c.line.clone();
+    for u in &c.accounts {
+        let who = if u.account.is_empty() { "unknown account" } else { u.account.as_str() };
+        let state = match (u.fresh, u.stopped) {
+            (false, _) => "stale",
+            (true, true) => "builders stop",
+            (true, false) => "ok",
+        };
+        line.push_str(&format!("\n  {who}: {} {}% at {} ({state})", u.window, u.pct, u.at));
+    }
     Out::new(&c, line)
 }
 

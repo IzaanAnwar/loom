@@ -147,6 +147,12 @@ impl SqliteStore {
                              ALTER TABLE work ADD COLUMN stage_cause TEXT;",
                         )?;
                     }
+                    // v20: a usage sample names its account, which joins the primary key: the old table moves
+                    // aside and its rows come back as the unknown account.
+                    let usage_old = v >= 1 && !has("usage_sample", "account")?;
+                    if usage_old {
+                        store.conn.execute_batch("ALTER TABLE usage_sample RENAME TO usage_sample_v19;")?;
+                    }
                     // v13, v18: SQLite can't change a CHECK, so an evidence table that doesn't know the newest kind
                     // moves aside and is copied into the new one.
                     let evidence_old = v >= 1 && store.conn.query_row(
@@ -224,6 +230,12 @@ impl SqliteStore {
                         ))?;
                     }
                     store.conn.execute_batch(SCHEMA)?;
+                    if usage_old {
+                        store.conn.execute_batch(
+                            "INSERT OR IGNORE INTO usage_sample (ts, window, pct, resets_at, account) \
+                             SELECT ts, window, pct, resets_at, '' FROM usage_sample_v19; DROP TABLE usage_sample_v19;",
+                        )?;
+                    }
                     if mistakes_old {
                         backfill_outcomes(&store.conn)?;
                     }
@@ -1173,6 +1185,14 @@ fn mistake_note_row(r: &Row) -> rusqlite::Result<MistakeNote> {
     Ok(MistakeNote { n: r.get(0)?, provenance: r.get(1)?, actor_id: r.get(2)?, at: r.get(3)?, text: r.get(4)? })
 }
 
+const USAGE_COLS: &str = "ts, window, pct, resets_at, account";
+/// At most this many accounts are read for `latest_usage_each`: one per Claude config dir on the laptop.
+const USAGE_ACCOUNTS_MAX: usize = 32;
+
+fn usage_row(r: &Row) -> rusqlite::Result<UsageSample> {
+    Ok(UsageSample { ts: r.get(0)?, window: r.get(1)?, pct: r.get(2)?, resets_at: r.get(3)?, account: r.get(4)? })
+}
+
 const LOCK_COLS: &str = "domain, run_id, pid, child_pid, host, command, acquired_at, lease_until, pr";
 
 const HOLD_COLS: &str =
@@ -1692,19 +1712,49 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn latest_usage(&self, window: &str) -> Result<Option<UsageSample>> {
+        // usage_sample_window (window, ts).
         self.one(
-            "SELECT ts, window, pct, resets_at FROM usage_sample WHERE window = ? ORDER BY ts DESC LIMIT 1",
+            &format!("SELECT {USAGE_COLS} FROM usage_sample WHERE window = ? ORDER BY ts DESC LIMIT 1"),
             [window],
-            |r| Ok(UsageSample { ts: r.get(0)?, window: r.get(1)?, pct: r.get(2)?, resets_at: r.get(3)? }),
+            usage_row,
         )
     }
 
-    fn usage_since(&self, window: &str, since: Ts) -> Result<Vec<UsageSample>> {
-        self.many(
-            "SELECT ts, window, pct, resets_at FROM usage_sample WHERE window = ? AND ts >= ? ORDER BY ts",
-            params![window, since],
-            |r| Ok(UsageSample { ts: r.get(0)?, window: r.get(1)?, pct: r.get(2)?, resets_at: r.get(3)? }),
+    fn latest_usage_of(&self, window: &str, account: &str) -> Result<Option<UsageSample>> {
+        // The primary key (account, window, ts).
+        self.one(
+            &format!("SELECT {USAGE_COLS} FROM usage_sample WHERE account = ? AND window = ? ORDER BY ts DESC LIMIT 1"),
+            [account, window],
+            usage_row,
         )
+    }
+
+    fn latest_usage_each(&self, window: &str) -> Result<Vec<UsageSample>> {
+        // One row per account through the primary key: the accounts are few (one per Claude config dir).
+        let accounts: Vec<String> =
+            self.many("SELECT DISTINCT account FROM usage_sample ORDER BY account", [], |r| r.get(0))?;
+        let mut out = Vec::new();
+        for a in accounts.iter().take(USAGE_ACCOUNTS_MAX) {
+            out.extend(self.latest_usage_of(window, a)?);
+        }
+        Ok(out)
+    }
+
+    fn usage_since(&self, window: &str, account: Option<&str>, since: Ts) -> Result<Vec<UsageSample>> {
+        match account {
+            Some(a) => self.many(
+                &format!(
+                    "SELECT {USAGE_COLS} FROM usage_sample WHERE account = ? AND window = ? AND ts >= ? ORDER BY ts"
+                ),
+                params![a, window, since],
+                usage_row,
+            ),
+            None => self.many(
+                &format!("SELECT {USAGE_COLS} FROM usage_sample WHERE window = ? AND ts >= ? ORDER BY ts"),
+                params![window, since],
+                usage_row,
+            ),
+        }
     }
 
     fn event(&self, seq: i64) -> Result<Option<Event>> {
@@ -2597,8 +2647,8 @@ impl Tx for SqliteTx<'_> {
 
     fn insert_usage(&mut self, s: &UsageSample) -> Result<()> {
         self.c.execute(
-            "INSERT OR REPLACE INTO usage_sample (ts, window, pct, resets_at) VALUES (?, ?, ?, ?)",
-            params![s.ts, s.window, s.pct, s.resets_at],
+            "INSERT OR REPLACE INTO usage_sample (ts, window, pct, resets_at, account) VALUES (?, ?, ?, ?, ?)",
+            params![s.ts, s.window, s.pct, s.resets_at, s.account],
         )?;
         Ok(())
     }

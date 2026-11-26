@@ -66,7 +66,7 @@ fn a_session_stopped_on_a_usage_limit_shows_the_reset_and_that_loom_resumes_it()
     let main = env.start_session("s1");
     poll(&mut env, "s1");
     let resets = env.now().plus(std::time::Duration::from_secs(3600));
-    env.as_(&session("s1"), |tx, ctx| ops::usage::sample(tx, ctx, "five_hour", 100.0, Some(resets)));
+    env.as_(&session("s1"), |tx, ctx| ops::usage::sample(tx, ctx, "five_hour", 100.0, Some(resets), None));
     env.as_(&session("s1"), |tx, ctx| {
         ops::run::error(tx, ctx, &main.id, "usage_limit", "You have hit your limit", None)
     });

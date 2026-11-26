@@ -240,7 +240,7 @@ fn review_load_and_model_window_hold_new_builders() {
     let mut env = Env::new("golden-limits");
     env.start_session("s1");
     let w = env.work("Fresh");
-    env.as_(&human(), |tx, ctx| ops::usage::sample(tx, ctx, "seven_day", 86.0, None));
+    env.as_(&human(), |tx, ctx| ops::usage::sample(tx, ctx, "seven_day", 86.0, None, None));
     assert_eq!(env.builder("s1", &w).unwrap_err().code, ErrorCode::Capacity);
     env.advance(61);
     assert!(env.builder("s1", &w).is_ok(), "a stale sample warns, it does not refuse");

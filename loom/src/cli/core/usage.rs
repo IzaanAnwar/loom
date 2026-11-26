@@ -18,6 +18,9 @@ pub enum UsageCmd {
         pct: f64,
         #[arg(long)]
         resets_at: Option<String>,
+        /// The Claude account (config dir name) the sample is of; default the calling session's.
+        #[arg(long)]
+        account: Option<String>,
     },
     /// Add one turn's tokens to a run, as the API reported them.
     Add {
@@ -45,10 +48,11 @@ pub enum UsageCmd {
 
 pub fn run(app: &mut App, cmd: UsageCmd) -> Result<Out> {
     match cmd {
-        UsageCmd::Sample { window, pct, resets_at } => {
+        UsageCmd::Sample { window, pct, resets_at, account } => {
             let resets: Option<Ts> = resets_at.as_deref().map(str::parse).transpose()?;
-            let s = app.write(Source::Cli, |tx, ctx| usage::sample(tx, ctx, &window, pct, resets))?;
-            Out::new(&s, format!("{} {}%", s.window, s.pct))
+            let s = app.write(Source::Cli, |tx, ctx| usage::sample(tx, ctx, &window, pct, resets, account.as_deref()))?;
+            let of = if s.account.is_empty() { String::new() } else { format!(" ({})", s.account) };
+            Out::new(&s, format!("{} {}%{of}", s.window, s.pct))
         }
         UsageCmd::Add { run: id, tokens_in, tokens_out, cache_read, cache_write, model } => {
             let u = TokenUsage { tokens_in, tokens_out, cache_read, cache_write, model };

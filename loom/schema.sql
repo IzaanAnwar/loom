@@ -378,13 +378,17 @@ CREATE TABLE IF NOT EXISTS lock (
   pr          TEXT                          -- v18: `qa borrow`: the PR the slot is lent to, held by lease alone
 );
 
+-- v20: each sample names its Claude account (the config dir's name; '' unknown), so one account's usage never
+-- stops another's builders.
 CREATE TABLE IF NOT EXISTS usage_sample (
   ts        TEXT NOT NULL,
   window    TEXT NOT NULL,                  -- "seven_day", "five_hour"
   pct       REAL NOT NULL,
   resets_at TEXT,
-  PRIMARY KEY (window, ts)
+  account   TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (account, window, ts)
 );
+CREATE INDEX IF NOT EXISTS usage_sample_window ON usage_sample (window, ts);
 
 -- v8: what went wrong, for fixing repos, instructions, skills and tooling. A row is facts and pointers: what a hook
 -- saw (provenance observed), or what a person or an agent wrote (human, agent_claim). Never a transcript copy or

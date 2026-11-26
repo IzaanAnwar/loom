@@ -372,6 +372,7 @@ fn home_puts_lost_runs_first_groups_sessions_and_says_why_work_waits() {
             window: "five_hour".into(),
             pct: 100.0,
             resets_at: Some("2026-11-03T15:00:00Z".parse().unwrap()),
+            account: String::new(),
         })
     });
 

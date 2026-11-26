@@ -1302,6 +1302,7 @@ fn a_usage_forecast_that_runs_out_holds_low_priority_work() {
         window: "seven_day".into(),
         pct,
         resets_at: Some(reset),
+        account: String::new(),
     };
     env.db
         .write(|tx| {
@@ -1518,4 +1519,46 @@ fn a_run_rechecks_the_machine_when_its_slot_comes_up() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(err.contains("filled up while this run waited for a slot"), "{err}");
+}
+
+/// 26 Nov: one Claude account's weekly usage stopped another account's builders (loom read the newest sample of any
+/// account). Each sample names its account; a session is stopped only by its own account's usage.
+#[test]
+fn one_accounts_usage_stops_only_its_own_builders() {
+    let mut env = Env::new("coord-usage-accounts");
+    env.start_session("s1");
+    env.start_session("s2");
+    env.as_(&human(), |tx, _| {
+        tx.set_session_account("s1", ".claude-acme-a")?;
+        tx.set_session_account("s2", ".claude-acme-b")
+    });
+    env.as_(&session("s1"), |tx, ctx| ops::usage::sample(tx, ctx, "seven_day", 91.0, None, None));
+    env.advance(1);
+    env.as_(&session("s2"), |tx, ctx| ops::usage::sample(tx, ctx, "seven_day", 46.0, None, None));
+    let refused = |env: &mut Env, sid: &str| {
+        let now = env.now();
+        let cfg = env.cfg.clone();
+        env.db
+            .read(|r| {
+                let ctx = session(sid).resolve(r, &cfg, now, Source::Cli)?;
+                ops::capacity::refusal(r, &ctx, None, &[])
+            })
+            .unwrap()
+            .map(|e| e.message)
+    };
+    let a = refused(&mut env, "s1").expect("account a is over the stop");
+    assert!(a.contains("91% (stop at 85%)"), "{a}");
+    assert_eq!(refused(&mut env, "s2"), None, "account b at 46% starts builders though a's sample is older");
+
+    let cap = env.as_(&session("s2"), |tx, ctx| ops::capacity::compute(&*tx, ctx));
+    let weekly = cap.limits.iter().find(|l| l.name == "model.weekly").unwrap();
+    assert_eq!(weekly.load, 46, "the caller's own account");
+    let each: Vec<(String, f64, bool)> = cap.accounts.iter().map(|u| (u.account.clone(), u.pct, u.stopped)).collect();
+    assert_eq!(
+        each,
+        vec![(".claude-acme-a".into(), 91.0, true), (".claude-acme-b".into(), 46.0, false)],
+        "loom capacity shows each account"
+    );
+    let st = env.as_(&session("s2"), |tx, ctx| ops::status::status(&*tx, ctx));
+    assert_eq!(st.model_weekly_pct, Some(46.0), "the status line reads the session's account");
 }

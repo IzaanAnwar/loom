@@ -17,7 +17,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -243,9 +243,14 @@ pub trait Reader {
     fn lock(&self, domain: &str) -> Result<Option<Lock>>;
     fn locks(&self) -> Result<Vec<Lock>>;
 
+    /// The newest sample of a window from any account.
     fn latest_usage(&self, window: &str) -> Result<Option<UsageSample>>;
-    /// A window's samples since `since`, oldest first.
-    fn usage_since(&self, window: &str, since: Ts) -> Result<Vec<UsageSample>>;
+    /// The newest sample of a window from one account (`""` is the unknown account).
+    fn latest_usage_of(&self, window: &str, account: &str) -> Result<Option<UsageSample>>;
+    /// The newest sample of a window from each account, one row per account.
+    fn latest_usage_each(&self, window: &str) -> Result<Vec<UsageSample>>;
+    /// A window's samples since `since`, oldest first; only `account`'s when given.
+    fn usage_since(&self, window: &str, account: Option<&str>, since: Ts) -> Result<Vec<UsageSample>>;
 
     fn event(&self, seq: i64) -> Result<Option<Event>>;
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>>;
