@@ -3,6 +3,10 @@ name = "loom"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Store fault injection for the test suites only (`make -C loom test` turns it on); never in a built loom.
+test-fault = []
+
 [dependencies]
 ammonia = "4.2.4"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "json"] }

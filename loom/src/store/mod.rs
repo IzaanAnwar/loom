@@ -2,6 +2,7 @@
 //! The traits hold no domain rules: projections and derivations live in `domain`, so a second backend
 //! (libSQL) implements rows and queries only.
 
+#[cfg(feature = "test-fault")]
 #[doc(hidden)]
 pub mod fault;
 pub mod hub;

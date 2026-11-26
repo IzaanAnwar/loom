@@ -29,7 +29,7 @@ install: build
 	-@$(PREFIX)/bin/loom plugin update || true
 
 test: neutral
-	$(CARGO) test --locked
+	$(CARGO) test --locked --features test-fault
 
 # No org, product or person names in loom's code, tests or docs: they belong in the user's config.
 neutral:
