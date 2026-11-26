@@ -6,42 +6,32 @@
  * Kept free of imports: `scripts/refetch-rate.mjs` replays a busy stream through these rules.
  */
 
-/** What the board shows: items (stage, proofs, decisions, PRs, pushes), who works on them, releases, capacity and the
- *  sync's health. */
-const BOARD_PREFIXES = ['work.', 'pr.', 'decision.', 'evidence.', 'release.', 'deploy.', 'issue.', 'council.', 'capacity.', 'sync.'];
-
-/** Runs and sessions starting, ending or resting change who works on an item. */
-const BOARD_KINDS = new Set([
-  'run.started',
-  'run.ended',
-  'run.lost',
-  'run.resumed',
-  'run.reopened',
-  'run.bound',
-  'session.started',
-  'session.ended',
-  'session.rested',
-  'session.woke',
-  'session.named',
-  'install.recorded',
-  'train.acked',
-  'setting.set',
+/** Never shown on the board: every session's tool calls, usage, locks, claims, holds, messages, presence and job
+ *  bookkeeping, which make up nearly all of a busy stream. Every other kind refetches it, so a kind added later, or
+ *  one whose effect on a card or on capacity is indirect (a queued run, a check, a run error), never leaves it
+ *  stale. A state change always comes with the stage change the card shows. */
+const BOARD_QUIET_PREFIXES = ['tool.', 'lock.', 'claim.', 'hold.', 'msg.', 'instructions.', 'job.'];
+const BOARD_QUIET = new Set([
+  'run.usage',
+  'file.changed',
+  'test.ran',
+  'skill.invoked',
+  'session.process',
+  'overlap.found',
+  'work.state_changed',
+  'git.commit',
+  'git.push',
+  'worktree.added',
 ]);
 
-/** Under a board prefix but shown nowhere on it: a state change always comes with the stage change the card shows. */
-const BOARD_NEVER = new Set(['work.state_changed']);
-
-/** True when an event of this kind can change `/api/board`. Tool calls, usage, locks, claims, messages and presence
- *  never do. */
+/** True when an event of this kind can change `/api/board`. */
 export function changesBoard(kind: string): boolean {
-  if (BOARD_NEVER.has(kind)) return false;
-  return BOARD_KINDS.has(kind) || BOARD_PREFIXES.some((p) => kind.startsWith(p));
+  return !BOARD_QUIET.has(kind) && !BOARD_QUIET_PREFIXES.some((p) => kind.startsWith(p));
 }
 
 /** Bookkeeping: says nothing a person reads on the home page or the agents list. */
 const BOOKKEEPING = new Set([
   'run.usage',
-  'run.revived',
   'lock.acquired',
   'lock.released',
   'lock.reclaimed',

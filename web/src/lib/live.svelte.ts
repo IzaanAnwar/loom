@@ -108,6 +108,9 @@ class Live {
         },
         onSignedOut: () => (this.signedOut = true),
       });
+      // The agents read may predate the board's seq, and the stream replays only after it: read it once more, now
+      // that the stream covers everything later. Home heals through its poll.
+      void this.loadAgents();
     } catch (e) {
       this.#failed(e);
     }
