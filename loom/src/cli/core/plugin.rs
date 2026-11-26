@@ -86,6 +86,11 @@ fn installed(dir: &Path, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The plugin version installed in one config dir, if any.
+pub fn version_in(dir: &Path) -> Option<String> {
+    installed(dir, &format!("{}@{}", name(), marketplace()))
+}
+
 pub fn status(legacy: &[String]) -> Vec<ConfigDir> {
     let want = built();
     let key = format!("{}@{}", name(), marketplace());

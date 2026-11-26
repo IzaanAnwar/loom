@@ -1627,6 +1627,9 @@ pub struct Doctor {
     pub integrity: String,
     pub events: i64,
     pub problems: Vec<String>,
+    /// CER-561: the caller's settings folder, the plugin there, each hook's last run and how loom is found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Value>,
 }
 
 /// `/api/board`.

@@ -28,7 +28,9 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
     if let Some(var) = loom_env_write(&simples) {
         return Some(format!(
             "Commands may not set, unset or export loom's variables or Claude Code's session markers ({var} here): \
-             loom works out who runs each call itself. Run `loom` without it; tests set them inside a test script."
+             loom works out who runs each call itself. Run `loom` without it; tests set them inside a test script. \
+             `loom doctor` shows which binary, settings folder and database a session uses; `loom bench seed|board \
+             --db <file>` works on a scratch database."
         ));
     }
     if simples.iter().any(|s| reads_the_keychain_item(&s.words)) {
@@ -44,7 +46,8 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
     if simples.iter().any(|s| reaches_the_board(&s.words)) {
         return Some(
             "That reaches loom's web board, which acts as the owner (its port). Agents act through `loom` commands; \
-             the owner answers on the board."
+             the owner answers on the board. `loom health` lists what listens on which port, and `loom bench board \
+             --db <file>` times the board's reads on a scratch database."
                 .to_string(),
         );
     }
@@ -183,7 +186,8 @@ fn loom_env_write(simples: &[Simple]) -> Option<String> {
 pub const DATA_DIR_DENIED: &str = "That reaches loom's data directory, where the board's token lives (the board acts \
      as the owner), or loom's user config directory, which sets who the owner is. Agents act through `loom` \
      commands: `loom db query \"select ...\"` reads loom.db, `loom db backup <file>` copies it, `loom config show` \
-     reads the config, and the owner edits it.";
+     reads the config (`loom config path` names it and every loom database), `loom doctor` checks the setup, and the \
+     owner edits it.";
 
 /// Whether a file tool call (Read, Grep, Glob, Write, Edit, the notebook tools) reaches a guarded directory: the file
 /// or directory it names, and a Glob pattern or Grep glob taken from that directory (or `cwd`).

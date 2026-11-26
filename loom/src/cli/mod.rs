@@ -33,7 +33,6 @@ const SYNONYMS: &[(&str, &str, &str)] = &[
     ("work", "ls", "did you mean `loom work list`?"),
     ("work", "after", "did you mean `loom work order CER-a --after CER-b`?"),
     ("release", "ls", "did you mean `loom release list`?"),
-    ("release", "show", "did you mean `loom release list` or `loom release rollback <service|REL-n>`?"),
     ("pr", "ls", "did you mean `loom pr list`?"),
     ("decide", "get", "did you mean `loom decide show D-n`?"),
     ("decide", "view", "did you mean `loom decide show D-n`?"),

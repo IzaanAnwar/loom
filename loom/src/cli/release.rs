@@ -24,6 +24,9 @@ pub enum ReleaseCmd {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
+    /// One release: its tags, when, whether verified, each item it shipped with its title and stage, and the steps
+    /// back. Takes a release id (REL-n), a tag, or a service key (its newest release).
+    Show { target: String },
     /// Fold a duplicate release into the one that holds all its tags; its work joins that release.
     Merge {
         id: String,
@@ -149,6 +152,52 @@ pub fn run(app: &mut App, cmd: ReleaseCmd) -> Result<Out> {
                 .collect();
             let text = if text.is_empty() { "No release recorded.".to_string() } else { text.join("\n") };
             Out::new(&all, text)
+        }
+        ReleaseCmd::Show { target } => {
+            let all = app.read(|r, _| r.releases())?;
+            let mut live: Vec<&crate::domain::model::Release> = all.iter().filter(|r| r.merged_into.is_none()).collect();
+            live.sort_by_key(|r| std::cmp::Reverse(r.recorded_at));
+            let key = app.cfg.gh.resolve(&target).map(|(k, _)| k);
+            let rel = live
+                .iter()
+                .find(|r| r.id.eq_ignore_ascii_case(&target))
+                .or_else(|| live.iter().find(|r| r.tags.values().any(|t| t == &target)))
+                .or_else(|| live.iter().find(|r| key.as_ref().is_some_and(|k| r.tags.contains_key(k))))
+                .copied()
+                .ok_or_else(|| {
+                    Error::usage(format!(
+                        "no release {target}: `loom release list` names them; give a REL-n, a tag or a service key"
+                    ))
+                })?;
+            let items = app.read(|r, _| {
+                rel.work_ids
+                    .iter()
+                    .map(|w| Ok((w.clone(), r.work(w)?.map(|w| (w.title, w.stage.to_string())))))
+                    .collect::<Result<Vec<_>>>()
+            })?;
+            let tags: Vec<String> = rel.tags.iter().map(|(k, t)| format!("{k}={t}")).collect();
+            let mut lines = vec![format!(
+                "{} {} {} ({})",
+                rel.id,
+                rel.recorded_at,
+                tags.join(" "),
+                match rel.verified_at {
+                    Some(t) => format!("verified {t}"),
+                    None => format!("NOT VERIFIED: `loom release verify {} -f <filled templates/release.md>`", rel.id),
+                }
+            )];
+            for (id, w) in &items {
+                match w {
+                    Some((title, stage)) => lines.push(format!("  {id} {stage}: {title}")),
+                    None => lines.push(format!("  {id} (not on this board)")),
+                }
+            }
+            for (k, rb) in &rel.rollback {
+                lines.push(format!("  rollback {k} to {}: {}", rb.prev, rb.steps.join(" && ")));
+            }
+            let shown = serde_json::json!({"release": rel, "items": items.iter().map(|(id, w)| serde_json::json!({
+                "id": id, "title": w.as_ref().map(|x| &x.0), "stage": w.as_ref().map(|x| &x.1)})).collect::<Vec<_>>()});
+            Out::new(&shown, lines.join("\n"))
         }
         ReleaseCmd::Merge { id, into } => {
             let rel = app.write(Source::Cli, |tx, ctx| release::merge(tx, ctx, &id, &into))?;

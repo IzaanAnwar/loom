@@ -326,6 +326,8 @@ pub fn guard_key(signal: &str, error: &str) -> String {
     let exit_line =
         |l: &str| l.strip_prefix("Exit code ").is_some_and(|n| n.trim().chars().all(|c| c.is_ascii_digit()));
     let text = error.lines().map(str::trim).find(|l| !l.is_empty() && !exit_line(l)).unwrap_or("");
+    // CER-561: loom's own refusals start "loom: "; that word named 179 different stops as one guard.
+    let text = text.strip_prefix("loom:").map(str::trim_start).unwrap_or(text);
     let mut out = String::new();
     let mut depth = 0usize;
     let mut tick = false;
@@ -1238,6 +1240,11 @@ mod tests {
             "loom_guard: … belongs to another live session …"
         );
         assert_eq!(guard_key("hook_denied", "Exit code 1\nblocked: no tag outside the lease"), "hook_denied: blocked");
+        assert_eq!(
+            key("loom: Not asked: D-12 looks like the same question (likeness 74) and the owner answered it 5 min ago"),
+            "loom_guard: Not asked",
+            "loom's own prefix is not the guard"
+        );
         assert_ne!(
             key("Raw `gh pr merge` is not allowed: use the script"),
             key("Write to loom only through `loom`; x")

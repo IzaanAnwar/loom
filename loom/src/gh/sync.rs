@@ -553,6 +553,18 @@ fn not_synced(url: &str) -> Error {
 /// facts (opened, merged or closed) the PR's other items have. The sync keeps it, and it lifts an earlier unlink of
 /// the pair. Exit 2 for a PR not synced yet.
 pub fn link_pr(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str) -> Result<Pr> {
+    link_pr_why(tx, ctx, work_id, url, None)
+}
+
+/// `link_pr` with why the PR delivers the item (`work link --reason`), recorded on each fact the link writes.
+pub fn link_pr_why(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason: Option<&str>) -> Result<Pr> {
+    let reason = reason.map(str::trim).filter(|r| !r.is_empty());
+    if reason.is_some_and(|r| r.chars().count() > 500) {
+        return Err(Error::usage("--reason is at most 500 characters"));
+    }
+    if let Some(what) = reason.and_then(crate::domain::mask::credential_in) {
+        return Err(Error::refused(format!("the reason looks like it carries a credential ({what})")));
+    }
     ops::need_work(tx, work_id)?;
     let mut p = tx.pr(url)?.ok_or_else(|| not_synced(url))?;
     if p.work_id.as_deref() == Some(work_id) || p.also_work.iter().any(|w| w == work_id) {
@@ -582,7 +594,11 @@ pub fn link_pr(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str) -> Result<P
         if let Some(seq) = after_unlink {
             ev.dedupe = ev.dedupe.map(|k| format!("{k}:relinked:{seq}"));
         }
-        ops::emit(tx, &sync, ev.data_merge(json!({"how": "manual", "by": ctx.actor.id})))?;
+        let mut data = json!({"how": "manual", "by": ctx.actor.id});
+        if let Some(r) = reason {
+            data["reason"] = json!(r);
+        }
+        ops::emit(tx, &sync, ev.data_merge(data))?;
     }
     ops::evidence::share_qa_deploys(tx, &sync, &p, work_id)?;
     Ok(tx.pr(url)?.unwrap_or(p))
