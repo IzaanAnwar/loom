@@ -17,6 +17,23 @@ const SIMILAR_AT: f64 = 0.5;
 const BOARD_DONE_FOR: std::time::Duration = std::time::Duration::from_secs(3 * 86_400);
 
 pub fn create(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate) -> Result<WorkCreated> {
+    create_as(tx, ctx, input, None)
+}
+
+/// CER-561: a team outcome assigned to this laptop's person, kept here under the team board's id (`TEAM-12`) so its
+/// agent tasks hang under it and its stage rolls up from them. Its local number is the hub's, negated: local
+/// numbering (`max(num) + 1`) never meets it.
+pub fn create_team(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate, id: &str, hub_num: i64) -> Result<WorkCreated> {
+    if hub_num <= 0 || id.split_once('-').is_none_or(|(p, n)| p.is_empty() || n != hub_num.to_string()) {
+        return Err(Error::usage(format!("{id} is not a team outcome id")));
+    }
+    if tx.work(id)?.is_some() {
+        return Err(Error::usage(format!("{id} already exists")));
+    }
+    create_as(tx, ctx, input, Some((id.to_string(), -hub_num)))
+}
+
+fn create_as(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate, fixed: Option<(String, i64)>) -> Result<WorkCreated> {
     let title = input.title.trim();
     if title.is_empty() {
         return Err(Error::usage("a work item needs a title"));
@@ -31,7 +48,10 @@ pub fn create(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate) -> Result<WorkCrea
     {
         return Err(Error::usage(format!("{src} {r} is already {}", w.id)));
     }
-    let (id, num) = new_work_id(tx, ctx, input)?;
+    let (id, num) = match fixed {
+        Some(f) => f,
+        None => new_work_id(tx, ctx, input)?,
+    };
     if let Some(p) = &input.parent_id {
         need_work(tx, p)?;
     }

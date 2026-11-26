@@ -1,0 +1,97 @@
+//! What may leave this laptop for the hub (CER-561): a small allow-list until the team room's outbound rules land
+//! (`team::rules`), behind a trait so they swap in. Refuse by default: only facts about work under a team outcome,
+//! of the kinds below, with the fields named here, ever leave. Never a title of a local task, a decision's words, a
+//! message, a command, a file, a transcript or a secret.
+
+use serde_json::{Value, json};
+
+use super::Linked;
+use crate::domain::event::ty;
+use crate::domain::model::*;
+use crate::error::Result;
+use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_STAGE};
+use crate::hub::insights::{MISTAKE, PR_MERGED, USAGE};
+use crate::hub::model::Fact;
+use crate::store::{PrQuery, Reader};
+
+/// Turns a local event into the fact the hub may have, or nothing.
+pub trait Outbound {
+    fn fact(&self, r: &dyn Reader, link: &Linked, e: &Event) -> Result<Option<Fact>>;
+}
+
+/// The built-in allow-list.
+pub struct AllowList;
+
+/// The team outcome a local item rolls up into: itself when it is one, else its parent or grandparent that is.
+pub fn outcome_of(r: &dyn Reader, link: &Linked, work: &str) -> Result<Option<String>> {
+    let is_team = |id: &str| id.split_once('-').is_some_and(|(p, n)| p == link.prefix && n.chars().all(|c| c.is_ascii_digit()));
+    let mut at = Some(work.to_string());
+    for _ in 0..3 {
+        let Some(id) = at else { break };
+        if is_team(&id) {
+            return Ok(Some(id));
+        }
+        at = r.work(&id)?.and_then(|w| w.parent_id);
+    }
+    Ok(None)
+}
+
+fn fact(e: &Event, kind: &str, outcome: String, work: Option<String>, repo: Option<String>, data: Value) -> Fact {
+    Fact { id: e.id.clone(), person_id: String::new(), kind: kind.to_string(), outcome_id: Some(outcome), work_id: work, repo, at: e.ts, data }
+}
+
+fn short_repo(repo: &str) -> String {
+    repo.rsplit('/').next().unwrap_or(repo).to_string()
+}
+
+impl Outbound for AllowList {
+    fn fact(&self, r: &dyn Reader, link: &Linked, e: &Event) -> Result<Option<Fact>> {
+        let Some(work_id) = e.work_id.clone() else { return Ok(None) };
+        let Some(outcome) = outcome_of(r, link, &work_id)? else { return Ok(None) };
+        // The outcome's own mirror item is the team board's; only its children's facts roll it up.
+        let child = (work_id != outcome).then(|| work_id.clone());
+        let work = r.work(&work_id)?;
+        let repo = work.as_ref().and_then(|w| w.repo.clone());
+        Ok(match e.kind.as_str() {
+            ty::WORK_STAGE_CHANGED => {
+                let (Some(child), Some(w)) = (child, work) else { return Ok(None) };
+                let prs: Vec<String> = r
+                    .prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?
+                    .into_iter()
+                    .take(20)
+                    .map(|p| p.url)
+                    .collect();
+                let stage = e.data.get("to").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| w.stage.to_string());
+                Some(fact(e, ITEM_STAGE, outcome, Some(child), repo, json!({"stage": stage, "since": e.ts, "prs": prs})))
+            }
+            ty::PR_OPENED | ty::PR_MERGED => {
+                let Some(url) = e.subject.clone() else { return Ok(None) };
+                let pr = r.pr(&url)?;
+                let pr_repo = pr.as_ref().map(|p| short_repo(&p.repo)).or(repo);
+                let mut data = json!({"pr": url});
+                if e.kind == ty::PR_MERGED {
+                    let rounds = pr.as_ref().map(|p| p.review_rounds).unwrap_or(0);
+                    let revert = pr.as_ref().and_then(|p| p.title.as_deref()).is_some_and(|t| t.starts_with("Revert"));
+                    data = json!({"pr": url, "review_rounds": rounds, "revert": revert});
+                }
+                let kind = if e.kind == ty::PR_MERGED { PR_MERGED } else { "pr.opened" };
+                Some(fact(e, kind, outcome, child, pr_repo, data))
+            }
+            ty::DECISION_ASKED | ty::DECISION_ANSWERED => {
+                let Some(d) = e.decision_id.clone() else { return Ok(None) };
+                let kind = if e.kind == ty::DECISION_ASKED { DECISION_ASKED } else { DECISION_ANSWERED };
+                Some(fact(e, kind, outcome, child, repo, json!({"decision": d})))
+            }
+            ty::MISTAKE_RECORDED => {
+                let escaped = e.data.get("outcome").and_then(Value::as_str) == Some("escaped");
+                Some(fact(e, MISTAKE, outcome, child, repo, json!({"outcome": if escaped { "escaped" } else { "caught" }})))
+            }
+            ty::RUN_USAGE => {
+                let n = |k: &str| e.data.get(k).and_then(Value::as_i64).unwrap_or(0);
+                let tokens = n("tokens_in") + n("tokens_out") + n("cache_write");
+                Some(fact(e, USAGE, outcome, child, repo, json!({"tokens": tokens})))
+            }
+            _ => None,
+        })
+    }
+}

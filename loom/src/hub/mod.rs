@@ -1,0 +1,413 @@
+//! `loom hub` (CER-561): the team layer's server, the same binary in another mode with its own database. Laptops
+//! stay the source of truth: the hub holds only the shared copies they send (team room envelopes, summarised facts)
+//! and the outcomes people assign to people on the team board, so it can be rebuilt from the laptops. People sign in
+//! with any OpenID Connect provider; laptops use revocable tokens of which the hub keeps only the hash.
+
+pub mod api;
+pub mod board;
+pub mod http;
+pub mod insights;
+pub mod jira;
+pub mod model;
+pub mod oidc;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::routing::{get, post};
+use clap::Subcommand;
+use serde_json::json;
+
+use crate::cli::app::Out;
+use crate::clock::{Clock, Ts};
+use crate::error::{Error, Result};
+use crate::store::hub::{HubStore, SqliteHub};
+use model::*;
+
+/// Every laptop token starts with this, so a leaked one is easy to spot and a scanner can match it.
+pub const TOKEN_PREFIX: &str = "lhub_";
+/// The fact kinds the hub keeps; anything else is refused whatever a laptop sends.
+pub const FACT_KINDS: [&str; 9] = [
+    board::ITEM_STAGE,
+    "pr.opened",
+    insights::PR_MERGED,
+    "deploy.qa",
+    "release.prod",
+    board::DECISION_ASKED,
+    board::DECISION_ANSWERED,
+    insights::MISTAKE,
+    insights::USAGE,
+];
+
+#[derive(Clone, Debug)]
+pub struct HubConfig {
+    /// The outcome id prefix on every board: `TEAM-12`.
+    pub prefix: String,
+    pub oidc: Option<oidc::OidcConfig>,
+}
+
+pub struct HubState {
+    pub db: Arc<dyn HubStore>,
+    pub cfg: HubConfig,
+    pub clock: Box<dyn Clock + Send + Sync>,
+}
+
+impl HubState {
+    pub fn now(&self) -> Ts {
+        self.clock.now()
+    }
+
+    /// The origin a board write must come from.
+    pub fn origin(&self) -> String {
+        let url = self.cfg.oidc.as_ref().map(|o| o.public_url.trim_end_matches('/').to_string()).unwrap_or_default();
+        match url.split_once("://") {
+            Some((scheme, rest)) => format!("{scheme}://{}", rest.split('/').next().unwrap_or(rest)),
+            None => url,
+        }
+    }
+}
+
+pub fn router(state: Arc<HubState>) -> Router {
+    Router::new()
+        .route("/healthz", get(api::health))
+        .route("/hub/v1/whoami", get(api::whoami))
+        .route("/hub/v1/envelopes", post(api::send).get(api::pull))
+        .route("/hub/v1/facts", post(api::facts))
+        .route("/hub/v1/outcomes", get(api::my_outcomes))
+        .route("/hub/v1/reservations", post(api::reserve).delete(api::release))
+        .route("/hub/api/me", get(api::me))
+        .route("/hub/api/board", get(api::team_board))
+        .route("/hub/api/outcomes", post(api::new_outcome))
+        .route("/hub/api/outcomes/{id}/assign", post(api::assign))
+        .route("/hub/api/insights", get(api::team_insights))
+        .route("/hub/api/report", get(api::daily))
+        .route("/hub/api/tokens", get(api::tokens).post(api::new_token))
+        .route("/hub/api/tokens/{id}/revoke", post(api::revoke_token))
+        .route("/hub/login", get(api::login))
+        .route("/hub/callback", get(api::callback))
+        .route("/hub/logout", post(api::logout))
+        .fallback(crate::server::assets_fallback)
+        .with_state(state)
+}
+
+/// Random hex from the system's generator.
+pub fn random(bytes: usize) -> Result<String> {
+    crate::server::random_hex(bytes)
+}
+
+/// A new laptop token for `person`: the row (hash only) and the token, shown once.
+pub fn issue_token(db: &dyn HubStore, person: &str, name: &str, now: Ts) -> Result<(LaptopToken, String)> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err(Error::usage("a laptop token needs a name of up to 80 characters"));
+    }
+    if db.person(person)?.is_none() {
+        return Err(Error::usage(format!("no person {person} on this hub: `loom hub person add`")));
+    }
+    let raw = format!("{TOKEN_PREFIX}{}", random(32)?);
+    let row = LaptopToken {
+        id: format!("LT-{}", crate::domain::ops::new_id(now)),
+        person_id: person.to_string(),
+        name: name.to_string(),
+        hash: http::sha256_hex(&raw),
+        created_at: now,
+        last_used_at: None,
+        revoked_at: None,
+    };
+    db.insert_token(&row)?;
+    Ok((row, raw))
+}
+
+fn person_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+pub fn create_outcome(
+    db: &dyn HubStore,
+    prefix: &str,
+    by: &str,
+    title: &str,
+    repo: Option<String>,
+    assignee: Option<String>,
+    now: Ts,
+) -> Result<Outcome> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > 300 {
+        return Err(Error::usage("an outcome needs a title of up to 300 characters"));
+    }
+    if let Some(a) = &assignee
+        && db.person(a)?.is_none()
+    {
+        return Err(Error::usage(format!("no person {a} on this hub")));
+    }
+    let num = db.max_outcome_num()? + 1;
+    let o = Outcome {
+        id: format!("{prefix}-{num}"),
+        num,
+        title: title.to_string(),
+        repo: repo.filter(|r| !r.trim().is_empty()),
+        assigned_at: assignee.as_ref().map(|_| now),
+        assignee_id: assignee,
+        created_by: by.to_string(),
+        created_at: now,
+        jira_key: None,
+        jira_status: None,
+        closed_at: None,
+    };
+    db.insert_outcome(&o)?;
+    Ok(o)
+}
+
+pub fn assign_outcome(db: &dyn HubStore, id: &str, assignee: Option<String>, now: Ts) -> Result<Outcome> {
+    let mut o = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no outcome {id}")))?;
+    if let Some(a) = &assignee
+        && db.person(a)?.is_none()
+    {
+        return Err(Error::usage(format!("no person {a} on this hub")));
+    }
+    if o.assignee_id != assignee {
+        o.assigned_at = assignee.as_ref().map(|_| now);
+        o.assignee_id = assignee;
+        db.update_outcome(&o)?;
+    }
+    Ok(o)
+}
+
+/// Who may sign in: the person already known by this provider subject; else a person the admin added with this
+/// verified email; else, with a verified email in an allowed domain, a new person. Nobody else.
+pub fn admit(db: &dyn HubStore, cfg: &oidc::OidcConfig, who: &oidc::Identity, now: Ts) -> Result<Person> {
+    if let Some(p) = db.person_by_subject(&cfg.issuer, &who.subject)? {
+        return Ok(p);
+    }
+    let email = who.email.clone().filter(|_| who.email_verified);
+    let Some(email) = email else {
+        return Err(Error::refused("sign-in refused: the provider sent no verified email"));
+    };
+    let added = db.people()?.into_iter().find(|p| p.email.as_deref() == Some(email.as_str()) && p.subject.is_none());
+    let mut p = match added {
+        Some(p) => p,
+        None => {
+            let domain = email.rsplit_once('@').map(|(_, d)| d.to_string()).unwrap_or_default();
+            if !cfg.allow_domains.iter().any(|d| d.eq_ignore_ascii_case(&domain)) {
+                return Err(Error::refused("sign-in refused: ask the hub admin to add you (`loom hub person add`)"));
+            }
+            let id = oidc::id_from_email(&email).ok_or_else(|| Error::refused("sign-in refused: no usable id"))?;
+            if db.person(&id)?.is_some() {
+                return Err(Error::refused("sign-in refused: that id is someone else's; ask the hub admin to add you"));
+            }
+            Person { id, name: who.name.clone(), email: Some(email), issuer: None, subject: None, created_at: now }
+        }
+    };
+    p.issuer = Some(cfg.issuer.clone());
+    p.subject = Some(who.subject.clone());
+    if p.name.is_none() {
+        p.name = who.name.clone();
+    }
+    db.upsert_person(&p)?;
+    Ok(p)
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HubCmd {
+    /// Run the hub: its HTTP API and the team board, on its own database.
+    Serve {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:7979")]
+        bind: SocketAddr,
+        /// The outcome id prefix on every board.
+        #[arg(long, default_value = "TEAM")]
+        prefix: String,
+        /// The OpenID Connect issuer people sign in with (its discovery document is read from it).
+        #[arg(long)]
+        oidc_issuer: Option<String>,
+        #[arg(long)]
+        oidc_client_id: Option<String>,
+        /// Where people reach the hub: the sign-in redirect comes back here.
+        #[arg(long)]
+        public_url: Option<String>,
+        /// An email domain whose verified addresses may sign in without being added (repeatable).
+        #[arg(long = "allow-domain")]
+        allow_domains: Vec<String>,
+        /// Keep this Jira project in sync for the team (every 15 minutes, through `acli` on the hub's host).
+        #[arg(long)]
+        jira_project: Option<String>,
+    },
+    /// People on the hub (run on the hub's host).
+    #[command(subcommand)]
+    Person(PersonCmd),
+    /// Laptop tokens (run on the hub's host; people also make them on the team board).
+    #[command(subcommand)]
+    Token(TokenCmd),
+    /// Keep Jira in sync for the team once: a card per outcome, its status from the rolled-up stage.
+    Jira {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long = "type", default_value = "Story")]
+        issue_type: String,
+    },
+    /// Create an outcome and, optionally, assign it (run on the hub's host; the team board does the same).
+    Assign {
+        #[arg(long)]
+        db: PathBuf,
+        title: String,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long, default_value = "TEAM")]
+        prefix: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PersonCmd {
+    Add {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        email: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    List {
+        #[arg(long)]
+        db: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TokenCmd {
+    /// Prints the new token once; the hub keeps only its hash.
+    New {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        person: String,
+        #[arg(long, default_value = "laptop")]
+        name: String,
+    },
+    List {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        person: String,
+    },
+    Revoke {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        person: String,
+        id: String,
+    },
+}
+
+pub fn run(cmd: HubCmd) -> Result<Out> {
+    let clock = crate::clock::from_env()?;
+    match cmd {
+        HubCmd::Serve { db, bind, prefix, oidc_issuer, oidc_client_id, public_url, allow_domains, jira_project } => {
+            if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) || prefix.is_empty() {
+                return Err(Error::usage("--prefix is letters and digits, such as TEAM"));
+            }
+            let oidc = match (oidc_issuer, oidc_client_id, public_url) {
+                (Some(issuer), Some(client_id), Some(public_url)) => Some(oidc::OidcConfig {
+                    issuer,
+                    client_id,
+                    client_secret: std::env::var("LOOM_HUB_OIDC_SECRET").ok().filter(|s| !s.is_empty()),
+                    public_url,
+                    allow_domains,
+                }),
+                (None, None, _) => None,
+                _ => return Err(Error::usage("sign-in needs --oidc-issuer, --oidc-client-id and --public-url together")),
+            };
+            let store: Arc<dyn HubStore> = Arc::new(SqliteHub::open(&db)?);
+            if let Some(project) = jira_project {
+                let jira_db = store.clone();
+                std::thread::Builder::new().name("loom-hub-jira".into()).spawn(move || {
+                    loop {
+                        let now = crate::clock::SystemClock.now();
+                        match jira::sync(&*jira_db, &project, "Story", now) {
+                            Ok(s) if !s.failed.is_empty() => eprintln!("loom hub: jira: {}", s.failed.join("; ")),
+                            Ok(_) => {}
+                            Err(e) => eprintln!("loom hub: jira: {}", e.message),
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(900));
+                    }
+                })?;
+            }
+            let state = Arc::new(HubState { db: store, cfg: HubConfig { prefix, oidc }, clock: Box::new(crate::clock::SystemClock) });
+            drop(clock);
+            let listener = std::net::TcpListener::bind(bind).map_err(|e| Error::refused(format!("cannot listen on {bind}: {e}")))?;
+            listener.set_nonblocking(true)?;
+            eprintln!("loom hub: http://{}", listener.local_addr()?);
+            serve_on(listener, state)?;
+            Out::new(&json!({"stopped": true}), "loom hub: stopped")
+        }
+        HubCmd::Person(PersonCmd::Add { db, id, email, name }) => {
+            if !person_id_ok(&id) {
+                return Err(Error::usage("a person id is letters, digits, `-`, `_` and `.`"));
+            }
+            let h = SqliteHub::open(&db)?;
+            let p = Person {
+                id: id.clone(),
+                name,
+                email: email.map(|e| e.trim().to_ascii_lowercase()),
+                issuer: None,
+                subject: None,
+                created_at: clock.now(),
+            };
+            h.upsert_person(&p)?;
+            Out::new(&p, format!("{id} can sign in{}", p.email.as_deref().map(|e| format!(" as {e}")).unwrap_or_default()))
+        }
+        HubCmd::Person(PersonCmd::List { db }) => {
+            let people = SqliteHub::open(&db)?.people()?;
+            let text = people.iter().map(|p| p.id.clone()).collect::<Vec<_>>().join("\n");
+            Out::new(&people, text)
+        }
+        HubCmd::Token(TokenCmd::New { db, person, name }) => {
+            let h = SqliteHub::open(&db)?;
+            let (row, raw) = issue_token(&h, &person, &name, clock.now())?;
+            Out::new(&json!({"id": row.id, "token": raw}), format!("{raw}\n(shown once; `loom link join` takes it on stdin)"))
+        }
+        HubCmd::Token(TokenCmd::List { db, person }) => {
+            let rows = SqliteHub::open(&db)?.tokens_of(&person)?;
+            let text = rows
+                .iter()
+                .map(|t| format!("{} {} {}", t.id, t.name, if t.revoked_at.is_some() { "revoked" } else { "live" }))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Out::new(&rows, text)
+        }
+        HubCmd::Token(TokenCmd::Revoke { db, person, id }) => {
+            let done = SqliteHub::open(&db)?.revoke_token(&person, &id, clock.now())?;
+            Out::new(&json!({"revoked": done}), if done { format!("{id} revoked") } else { format!("{id}: no live token of {person}") })
+        }
+        HubCmd::Jira { db, project, issue_type } => {
+            let h = SqliteHub::open(&db)?;
+            let s = jira::sync(&h, &project, &issue_type, clock.now())?;
+            let text = format!("{} created, {} moved, {} failed", s.created.len(), s.moved.len(), s.failed.len());
+            Out::new(&s, text)
+        }
+        HubCmd::Assign { db, title, to, repo, prefix } => {
+            let h = SqliteHub::open(&db)?;
+            let o = create_outcome(&h, &prefix, "hub-admin", &title, repo, to, clock.now())?;
+            Out::new(&o, format!("{} {}", o.id, o.title))
+        }
+    }
+}
+
+/// Serves the hub on `listener` until the process stops (tests run it on a thread of their own).
+pub fn serve_on(listener: std::net::TcpListener, state: Arc<HubState>) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    rt.block_on(async move {
+        let l = tokio::net::TcpListener::from_std(listener)?;
+        axum::serve(l, router(state)).await
+    })?;
+    Ok(())
+}

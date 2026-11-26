@@ -1,0 +1,445 @@
+//! CER-561 proofs: two local looms and a hub on loopback. An outcome assigned on the team board reaches the
+//! engineer's laptop as a parent item with the same id; its local children's PR, merge, QA deploy and prod release
+//! roll it up, and it closes only when every child is in prod. A laptop offline for a while queues and catches up
+//! without duplicates; a revoked token gets 401; nothing outside the outbound rules reaches the hub (asserted on the
+//! hub's own tables); the team room's envelopes move over HTTP; the Jira sync runs once on the hub.
+
+mod common;
+
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use common::{T0, temp_dir};
+use loom::cli::app::{App, Caller};
+use loom::clock::{Clock, FixedClock, Ts};
+use loom::config::Config;
+use loom::domain::event::{NewEvent, ty};
+use loom::domain::input::{DecisionAsk, EvidenceAdd, WorkCreate};
+use loom::domain::model::*;
+use loom::domain::ops;
+use loom::domain::team::{Address, Envelope, TeamKind, TeamTransport};
+use loom::hub::model::Outcome;
+use loom::hub::{self, HubConfig, HubState};
+use loom::link::{self, HttpTransport, Linked};
+use loom::store::hub::{HubStore, SqliteHub};
+use loom::store::{Db, Store};
+
+const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
+
+struct At(Ts);
+impl Clock for At {
+    fn now(&self) -> Ts {
+        self.0
+    }
+}
+
+struct Hub {
+    url: String,
+    db: Arc<SqliteHub>,
+    dir: PathBuf,
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn start_hub(name: &str) -> Hub {
+    let dir = temp_dir(name);
+    let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
+    let state = Arc::new(HubState {
+        db: db.clone(),
+        cfg: HubConfig { prefix: "TEAM".into(), oidc: None },
+        clock: Box::new(At(T0.parse().unwrap())),
+    });
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    std::thread::spawn(move || hub::serve_on(l, state));
+    Hub { url, db, dir }
+}
+
+fn laptop(dir: &PathBuf, name: &str) -> App {
+    let d = dir.join(name);
+    std::fs::create_dir_all(&d).unwrap();
+    App {
+        db: Db::open(&d.join("loom.db")).unwrap(),
+        cfg: Config::parse(TEST_CONFIG, "test").unwrap(),
+        clock: Box::new(FixedClock::new(T0.parse().unwrap())),
+        caller: Caller::default(),
+        json: false,
+    }
+}
+
+fn person(h: &Hub, id: &str) -> String {
+    let now: Ts = T0.parse().unwrap();
+    h.db.upsert_person(&loom::hub::model::Person {
+        id: id.into(),
+        name: None,
+        email: Some(format!("{id}@acme.example")),
+        issuer: None,
+        subject: None,
+        created_at: now,
+    })
+    .unwrap();
+    hub::issue_token(&*h.db, id, "laptop", now).unwrap().1
+}
+
+fn link_to(app: &mut App, h: &Hub, who: &str) {
+    let l = Linked { url: h.url.clone(), person: who.into(), prefix: "TEAM".into() };
+    app.write(Source::Cli, |tx, _| link::set_linked(tx, &l)).unwrap();
+}
+
+fn work(app: &mut App, title: &str, parent: Option<&str>) -> String {
+    let input = WorkCreate {
+        title: title.into(),
+        kind: Some(WorkType::Feature),
+        repo: Some("acme-app".into()),
+        parent_id: parent.map(str::to_string),
+        horizon: Some(Horizon::Now),
+        ..Default::default()
+    };
+    app.write(Source::Cli, |tx, ctx| ops::work::create(tx, ctx, &input)).unwrap().work.id
+}
+
+fn gh(app: &mut App, kind: &str, work: &str, url: &str, data: Value) {
+    let ev = NewEvent::new(kind, "service:gh", Source::Sync).work(Some(work)).subject(url).data(data);
+    let ev = ev.dedupe(format!("{kind}:{url}"));
+    app.write(Source::Sync, |tx, ctx| {
+        if tx.actor("service:gh")?.is_none() {
+            tx.upsert_actor(&Actor {
+                id: "service:gh".into(),
+                kind: ActorKind::Service,
+                name: None,
+                gh_login: None,
+                linear_id: None,
+                is_self: false,
+            })?;
+        }
+        ops::emit(tx, ctx, ev).map(|_| ())
+    })
+    .unwrap();
+}
+
+/// Takes a child from a PR to prod through the facts loom reads: PR opened, merged, deployed to QA, released.
+fn ship(app: &mut App, child: &str, n: i64) {
+    let url = format!("https://github.com/acme/acme-app/pull/{n}");
+    let merge = format!("{:040x}", n * 7919);
+    let mut pr = Pr {
+        url: url.clone(),
+        repo: "acme/acme-app".into(),
+        number: n,
+        author_id: None,
+        branch: Some(format!("{}-x", child.to_lowercase())),
+        base: Some("main".into()),
+        work_id: Some(child.into()),
+        also_work: vec![],
+        title: Some("the change".into()),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 2,
+        ci: CiState::Success,
+        checks: json!([]),
+        head_sha: Some(format!("{:040x}", n)),
+        merge_sha: None,
+        opened_at: Some(T0.parse().unwrap()),
+        merged_at: None,
+        synced_at: T0.parse().unwrap(),
+        detail: Default::default(),
+    };
+    app.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
+    gh(app, ty::PR_OPENED, child, &url, json!({}));
+    pr.state = PrState::Merged;
+    pr.merge_sha = Some(merge.clone());
+    pr.merged_at = Some(T0.parse().unwrap());
+    app.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
+    gh(app, ty::PR_MERGED, child, &url, json!({"merge_sha": merge}));
+    let qa = EvidenceAdd {
+        work_id: child.into(),
+        kind: EvidenceKind::QaDeploy,
+        proof_n: None,
+        revision: Some(merge.clone()),
+        reference: Some("https://github.com/acme/acme-app/actions/runs/1".into()),
+        body_md: "deployed".into(),
+        ok: true,
+        flags: vec![],
+    };
+    app.write(Source::Sync, |tx, ctx| ops::evidence::add(tx, ctx, &qa)).unwrap();
+    let rel = Release {
+        id: format!("REL-{n}"),
+        tags: [("app".to_string(), format!("rel-v0.1.{n}"))].into(),
+        recorded_at: T0.parse().unwrap(),
+        verified_at: None,
+        work_ids: vec![child.into()],
+        merged_into: None,
+        rollback: Default::default(),
+    };
+    app.write(Source::Cli, |tx, ctx| {
+        tx.insert_release(&rel, n)?;
+        let ev = ctx.event(ty::RELEASE_RECORDED).subject(rel.id.clone()).data(json!({"work_ids": [child], "prs": [url]}));
+        ops::emit(tx, ctx, ev).map(|_| ())
+    })
+    .unwrap();
+}
+
+fn stage(app: &mut App, id: &str) -> Stage {
+    app.read(|r, _| ops::need_work(r, id)).unwrap().stage
+}
+
+fn hub_facts(h: &Hub) -> Vec<loom::hub::model::Fact> {
+    h.db.facts_since(&loom::hub::FACT_KINDS, "2000-01-01T00:00:00Z".parse().unwrap()).unwrap()
+}
+
+#[test]
+fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in_prod() {
+    let h = start_hub("hub-e2e");
+    let ana = person(&h, "acme-ana");
+    let ben = person(&h, "acme-ben");
+    let now: Ts = T0.parse().unwrap();
+    let o = hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Invoices export", Some("acme-app".into()), Some("acme-ana".into()), now)
+        .unwrap();
+    assert_eq!(o.id, "TEAM-1");
+
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    let p = link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    assert_eq!(p.adopted, vec!["TEAM-1".to_string()], "{p:?}");
+    let mirror = a.read(|r, _| ops::need_work(r, "TEAM-1")).unwrap();
+    assert_eq!(mirror.title, "Invoices export", "one id across boards");
+
+    // Two agent tasks under it, and a private item of ana's own that never leaves the laptop.
+    let c1 = work(&mut a, "private wording of the first task", Some("TEAM-1"));
+    let c2 = work(&mut a, "private wording of the second task", Some("TEAM-1"));
+    let mine = work(&mut a, "ana's side project", None);
+    ship(&mut a, &mine, 90);
+    let ask = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "secret wording of a question to the owner".into(),
+        ask: "Ship the export with the old format?".into(),
+        unblocks: "the export".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: None,
+        work_id: Some(c1.clone()),
+    };
+    let d = a.write(Source::Cli, |tx, ctx| ops::decide::ask(tx, ctx, &ask)).unwrap();
+
+    // The hub is out of reach for a while: the pass queues everything and says so.
+    let dead = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
+    };
+    let off = link::pass(&mut a, &HttpTransport::new(&dead, &ana), &link::rules::AllowList).unwrap();
+    assert!(off.offline.is_some(), "{off:?}");
+    assert!(hub_facts(&h).is_empty(), "nothing sent while offline");
+
+    ship(&mut a, &c1, 11);
+    assert_eq!(stage(&mut a, &c1), Stage::InProd, "the child's own facts put it in prod on the laptop");
+    let back = link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    assert!(back.offline.is_none() && back.facts > 0, "{back:?}");
+    let sent = hub_facts(&h).len();
+    // A lost answer: the laptop sends the same facts again; the hub keeps each once.
+    a.write(Source::Cli, |tx, _| tx.set_meta("link.cursor", "0")).unwrap();
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    assert_eq!(hub_facts(&h).len(), sent, "no duplicates on reconnect");
+
+    // Nothing outside the outbound rules is in the hub's tables.
+    let facts = hub_facts(&h);
+    let all = serde_json::to_string(&facts).unwrap();
+    assert!(facts.iter().all(|f| f.outcome_id.as_deref() == Some("TEAM-1") && f.person_id == "acme-ana"), "{all}");
+    assert!(!facts.iter().any(|f| f.work_id.as_deref() == Some(mine.as_str())), "a private item stays home: {all}");
+    for private in ["private wording", "side project", "secret wording", "Ship the export", "old format"] {
+        assert!(!all.contains(private), "{private} reached the hub: {all}");
+    }
+    assert!(facts.iter().any(|f| f.kind == "decision.asked" && f.data["decision"] == json!(d.id)), "{all}");
+
+    // Rolled up from facts: one child in prod and one planned is not shipped.
+    let b = hub::board::board(&*h.db, now).unwrap();
+    let v = b.outcomes.iter().find(|v| v.outcome.id == "TEAM-1").unwrap();
+    assert_eq!(v.children.len(), 1, "c2 has no stage fact yet: {:?}", v.children);
+    assert_eq!(v.stage, Stage::InProd);
+    assert_eq!(v.waiting_on_owner, 1, "the question is open");
+    // c2 starts: the outcome goes back to building and is not closed.
+    let s = a.write(Source::Cli, |tx, ctx| ops::session::start(tx, ctx, "s-a", Some("/w"), "startup", None)).unwrap();
+    let mut run = common::start(&c2);
+    run.enforce = false;
+    let who = Caller { session_id: Some(s.0.id.clone()), ..Default::default() };
+    a.db.write(|tx| {
+        let ctx = who.resolve(&*tx, &a.cfg, T0.parse().unwrap(), Source::Cli)?;
+        ops::run::start(tx, &ctx, &run)?.map(|_| ())
+    })
+    .unwrap();
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let o1: Outcome = h.db.outcome("TEAM-1").unwrap().unwrap();
+    assert_eq!(o1.closed_at, None, "not every child is in prod");
+    let b = hub::board::board(&*h.db, now).unwrap();
+    let v = b.outcomes.iter().find(|v| v.outcome.id == "TEAM-1").unwrap();
+    assert_eq!(v.stage, Stage::Building, "{:?}", v.children);
+    let lane = b.lanes.iter().find(|l| l.person_id == "acme-ana").unwrap();
+    assert!(lane.building.iter().any(|x| x.ends_with(&c2)) && lane.waiting_on_owner == vec!["TEAM-1".to_string()], "{lane:?}");
+
+    // c2 ships too: the outcome closes.
+    ship(&mut a, &c2, 12);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    assert!(h.db.outcome("TEAM-1").unwrap().unwrap().closed_at.is_some(), "every child in prod closes it");
+
+    // A revoked token gets 401, and the pass says so instead of queueing.
+    let tokens = h.db.tokens_of("acme-ana").unwrap();
+    assert!(h.db.revoke_token("acme-ana", &tokens[0].id, now).unwrap());
+    let r = loom::hub::http::call("GET", &format!("{}/hub/v1/outcomes", h.url), Some(&ana), None, &[]).unwrap();
+    assert_eq!(r.status, 401);
+    let err = link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap_err();
+    assert!(err.message.contains("revoked or unknown"), "{}", err.message);
+    let r = loom::hub::http::call("GET", &format!("{}/hub/v1/outcomes", h.url), Some("lhub_not-a-token"), None, &[]).unwrap();
+    assert_eq!(r.status, 401);
+
+    // The team room over HTTP: ana's envelope to ben, sent twice, pulled once; ana can't send as ben.
+    let ana2 = hub::issue_token(&*h.db, "acme-ana", "second", now).unwrap().1;
+    let env = Envelope {
+        id: "01JTEAMENVELOPE0000000001".into(),
+        from: Address { person: "acme-ana".into(), session: Some("Kaze".into()) },
+        to: Address::parse("acme-ben").unwrap(),
+        kind: TeamKind::Fyi,
+        text: "heads-up: the export lands today".into(),
+        work: Some("TEAM-1".into()),
+        covered_by: None,
+        reply_to: None,
+        detail: None,
+        sent_at: now,
+    };
+    let mut ta = HttpTransport::new(&h.url, &ana2);
+    ta.send(std::slice::from_ref(&env)).unwrap();
+    ta.send(std::slice::from_ref(&env)).unwrap();
+    let mut tb = HttpTransport::new(&h.url, &ben);
+    let got = tb.pull("acme-ben", None).unwrap();
+    assert_eq!(got.envelopes, vec![env.clone()]);
+    let again = tb.pull("acme-ben", got.cursor.as_deref()).unwrap();
+    assert!(again.envelopes.is_empty());
+    assert!(ta.pull("acme-ana", None).unwrap().envelopes.is_empty(), "ana never gets ben's mail");
+    let forged = Envelope { id: "01JTEAMENVELOPE0000000002".into(), from: Address::parse("acme-ben").unwrap(), ..env };
+    assert!(ta.send(&[forged]).is_err(), "a laptop sends only as its person");
+}
+
+#[test]
+fn reservations_hold_team_wide_and_insights_and_the_daily_report_read_the_facts() {
+    let h = start_hub("hub-insights");
+    let ana = person(&h, "acme-ana");
+    let ben = person(&h, "acme-ben");
+    let a = HttpTransport::new(&h.url, &ana);
+    let b = HttpTransport::new(&h.url, &ben);
+    let first = a.reserve("migration", "acme-app", None, Some("team-1-export")).unwrap();
+    assert_eq!(first["reservation"]["key"], "1");
+    let second = b.reserve("migration", "acme-app", None, None).unwrap();
+    assert_eq!(second["reservation"]["key"], "2", "the next free number");
+    let clash = b.reserve("migration", "acme-app", Some("1"), None).unwrap_err();
+    assert!(clash.message.contains("acme-ana"), "{}", clash.message);
+    a.reserve("area", "acme-app", Some("web/src/export"), None).unwrap();
+    assert!(b.reserve("area", "acme-app", Some("web/src/export"), None).is_err());
+
+    // Facts as laptops send them; numbers per team, repo and person.
+    let now: Ts = T0.parse().unwrap();
+    let at = |mins: u64| now.plus(std::time::Duration::from_secs(mins * 60));
+    let o = hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Alerts", Some("acme-api".into()), Some("acme-ben".into()), now)
+        .unwrap();
+    let f = |id: &str, kind: &str, data: Value, mins: u64| loom::hub::model::Fact {
+        id: id.into(),
+        person_id: String::new(),
+        kind: kind.into(),
+        outcome_id: Some(o.id.clone()),
+        work_id: Some("ENG-7".into()),
+        repo: Some("acme-api".into()),
+        at: at(mins),
+        data,
+    };
+    b.push_facts(&[
+        f("e1", "pr.merged", json!({"pr": "https://github.com/acme/acme-api/pull/3", "review_rounds": 3, "revert": false}), 10),
+        f("e2", "pr.merged", json!({"pr": "https://github.com/acme/acme-api/pull/4", "review_rounds": 1, "revert": true}), 20),
+        f("e3", "mistake.recorded", json!({"outcome": "escaped"}), 30),
+        f("e4", "mistake.recorded", json!({"outcome": "caught"}), 31),
+        f("e5", "run.usage", json!({"tokens": 5000}), 32),
+        f("e6", "decision.asked", json!({"decision": "D-4"}), 40),
+        f("e7", "decision.answered", json!({"decision": "D-4"}), 160),
+        f("e8", "item.stage", json!({"stage": "in_prod", "since": at(200), "prs": []}), 200),
+    ])
+    .unwrap();
+    assert!(
+        b.push_facts(&[f("e9", "transcript.line", json!({"text": "x"}), 1)]).is_err(),
+        "the hub refuses kinds it doesn't keep"
+    );
+    let i = hub::insights::insights(&*h.db, now, at(24 * 60)).unwrap();
+    let ben_n = &i.people["acme-ben"];
+    assert_eq!((ben_n.merged, ben_n.reverts, ben_n.released), (2, 1, 1));
+    assert_eq!(ben_n.review_rounds_avg, Some(2.0));
+    assert_eq!((ben_n.mistakes_escaped, ben_n.mistakes_caught), (1, 1));
+    assert_eq!(ben_n.tokens_per_merge, Some(2500.0));
+    assert_eq!(ben_n.waiting_on_people_h, 2.0);
+    assert_eq!(ben_n.assigned_to_released_h, Some(200.0 / 60.0), "assigned at T0, closed when the child reached prod");
+    assert_eq!(i.repos["acme-api"].merged, 2);
+    assert_eq!(i.team.merged, 2);
+
+    let day: Ts = format!("{}T00:00:00Z", &T0[..10]).parse().unwrap();
+    let r = hub::insights::daily(&*h.db, day).unwrap();
+    assert_eq!(r.merged.len(), 2);
+    assert!(r.text.contains("2 merged") && r.text.contains("1 in prod"), "{}", r.text);
+}
+
+/// The hub keeps Jira in sync once for the team (the laptop's sync is per laptop): one card per outcome, created
+/// once, its status moved from the rolled-up stage. Through the binary and the Jira fake (`fixtures/jira`).
+#[test]
+fn the_hub_runs_the_jira_sync_once_for_the_team() {
+    let dir = temp_dir("hub-jira");
+    let db_path = dir.join("hub.db");
+    let now: Ts = T0.parse().unwrap();
+    {
+        let db = SqliteHub::open(&db_path).unwrap();
+        hub::create_outcome(&db, "TEAM", "acme-lead", "Invoices export", None, None, now).unwrap();
+    }
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/jira/fake-acli.py"), bin.join("acli"))
+        .unwrap();
+    std::fs::write(dir.join("state.json"), json!({"site": "acme.example", "issues": {}}).to_string()).unwrap();
+    let run = || {
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_loom"))
+            .args(["--json", "hub", "jira", "--db", db_path.to_str().unwrap(), "--project", "ENG"])
+            .env("PATH", path)
+            .env("LOOM_NOW", T0)
+            .env("FAKE_ACLI_STATE", dir.join("state.json"))
+            .env("FAKE_ACLI_LOG", dir.join("acli.log"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let first = run();
+    assert_eq!(first["created"], json!(["TEAM-1"]), "{first}");
+    let state = || serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();
+    let issue = state()["issues"]["ENG-1"].clone();
+    assert_eq!(issue["summary"], "TEAM-1 Invoices export");
+    assert_eq!(issue["labels"], json!(["loom-team"]));
+    assert_eq!(run()["created"], json!([]), "once per outcome");
+
+    // A laptop's fact: the outcome's item is in prod, so the card moves to Done.
+    let db = SqliteHub::open(&db_path).unwrap();
+    db.insert_facts(&[loom::hub::model::Fact {
+        id: "e1".into(),
+        person_id: "acme-ana".into(),
+        kind: "item.stage".into(),
+        outcome_id: Some("TEAM-1".into()),
+        work_id: Some("ENG-3".into()),
+        repo: None,
+        at: now,
+        data: json!({"stage": "in_prod", "since": now}),
+    }])
+    .unwrap();
+    let moved = run();
+    assert_eq!(moved["moved"], json!(["TEAM-1 Done"]), "{moved}");
+    assert_eq!(state()["issues"]["ENG-1"]["status"], "Done");
+    let _ = std::fs::remove_dir_all(&dir);
+}

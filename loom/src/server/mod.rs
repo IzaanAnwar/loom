@@ -152,6 +152,9 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
         guests: Arc::default(),
     };
     let sweeper = state.db.clone();
+    if !args.no_sync {
+        crate::link::spawn_background(app.db.path().to_path_buf(), app.cfg.clone());
+    }
     let syncer = (!args.no_sync).then(|| state.db.clone());
     let interval = app.cfg.sync_interval()?;
     let jira_interval = Some(app.cfg.jira.interval()?).filter(|t| app.cfg.jira.enabled() && !t.is_zero());

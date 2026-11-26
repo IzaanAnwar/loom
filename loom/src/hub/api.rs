@@ -1,0 +1,420 @@
+//! The hub's HTTP API. Laptops call `/hub/v1/*` with a bearer laptop token; people call `/hub/api/*` from the team
+//! board with a signed-in cookie. Everything else is refused: no token, a revoked one or a wrong one is 401.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::model::*;
+use super::{HubState, board, insights, oidc};
+use crate::clock::Ts;
+use crate::domain::team::{Envelope, Pulled};
+use crate::error::{Error, ErrorCode, Result};
+
+/// The most envelopes or facts one call takes or returns.
+pub const BATCH_MAX: usize = 1_000;
+/// The biggest fact's data a laptop may send.
+const FACT_DATA_MAX: usize = 4_096;
+const COOKIE: &str = "loom_hub";
+const SESSION_HOURS: u64 = 12;
+
+pub struct ApiError(Error);
+
+impl From<Error> for ApiError {
+    fn from(e: Error) -> ApiError {
+        ApiError(e)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = match self.0.code {
+            ErrorCode::Usage | ErrorCode::NotFound => StatusCode::BAD_REQUEST,
+            ErrorCode::Refused => StatusCode::FORBIDDEN,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        if status == StatusCode::INTERNAL_SERVER_ERROR {
+            eprintln!("loom hub: {}", self.0.message);
+        }
+        (status, Json(json!({"error": {"message": self.0.message}}))).into_response()
+    }
+}
+
+type ApiResult<T> = std::result::Result<T, ApiError>;
+
+fn unauthorized(why: &str) -> Response {
+    (StatusCode::UNAUTHORIZED, Json(json!({"error": {"message": why}}))).into_response()
+}
+
+/// Runs a store call off the async workers.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| Error::internal(e.to_string()))?
+}
+
+/// The person a laptop's bearer token belongs to; None for no, a revoked or an unknown token.
+async fn laptop(s: &HubState, headers: &HeaderMap) -> Result<Option<String>> {
+    let Some(raw) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| t.starts_with(super::TOKEN_PREFIX) && t.len() < 200)
+        .map(str::to_string)
+    else {
+        return Ok(None);
+    };
+    let (db, now) = (s.db.clone(), s.now());
+    blocking(move || Ok(db.use_token(&super::http::sha256_hex(&raw), now)?.map(|t| t.person_id))).await
+}
+
+fn cookie_value(headers: &HeaderMap) -> Option<String> {
+    headers.get_all(header::COOKIE).iter().filter_map(|h| h.to_str().ok()).flat_map(|h| h.split(';')).find_map(|c| {
+        let (k, v) = c.trim().split_once('=')?;
+        (k == COOKIE && !v.is_empty() && v.len() < 200).then(|| v.to_string())
+    })
+}
+
+/// The signed-in person of a board request; a write must also come from the hub's own origin.
+async fn person(s: &HubState, headers: &HeaderMap, write: bool) -> Result<Option<String>> {
+    if write {
+        let origin = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
+        if origin != Some(s.origin().as_str()) {
+            return Err(Error::refused("cross-origin write refused"));
+        }
+    }
+    let Some(c) = cookie_value(headers) else { return Ok(None) };
+    let (db, now) = (s.db.clone(), s.now());
+    blocking(move || db.web_session(&super::http::sha256_hex(&c), now)).await
+}
+
+macro_rules! need {
+    ($e:expr, $why:expr) => {
+        match $e {
+            Some(p) => p,
+            None => return Ok(unauthorized($why)),
+        }
+    };
+}
+
+// ---- laptops
+
+pub async fn whoami(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
+    Ok(Json(json!({"person": p, "prefix": s.cfg.prefix})).into_response())
+}
+
+pub async fn send(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Json(envelopes): Json<Vec<Envelope>>,
+) -> ApiResult<Response> {
+    let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
+    if envelopes.len() > BATCH_MAX {
+        return Err(Error::usage(format!("at most {BATCH_MAX} envelopes per call")).into());
+    }
+    let mut rows = Vec::new();
+    for e in &envelopes {
+        e.check()?;
+        if e.from.person != p {
+            return Err(Error::refused(format!("{p}'s laptop sends only as {p}, not as {}", e.from.person)).into());
+        }
+        rows.push((e.id.clone(), e.from.person.clone(), e.to.person.clone(), serde_json::to_string(e).map_err(Error::from)?));
+    }
+    let (db, now) = (s.db.clone(), s.now());
+    let added = blocking(move || db.insert_envelopes(&rows, now)).await?;
+    Ok(Json(json!({"accepted": envelopes.len(), "new": added})).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct After {
+    after: Option<String>,
+}
+
+pub async fn pull(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(q): Query<After>) -> ApiResult<Response> {
+    let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
+    let after: i64 = match q.after.as_deref() {
+        Some(c) => c.parse().map_err(|_| Error::usage(format!("{c:?} is not a cursor of this hub")))?,
+        None => 0,
+    };
+    let db = s.db.clone();
+    let (rows, last) = blocking(move || db.envelopes_for(&p, after, BATCH_MAX)).await?;
+    let envelopes: Vec<Envelope> = rows.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+    Ok(Json(Pulled { envelopes, cursor: Some(last.to_string()) }).into_response())
+}
+
+pub async fn facts(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Json(mut facts): Json<Vec<Fact>>,
+) -> ApiResult<Response> {
+    let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
+    if facts.len() > BATCH_MAX {
+        return Err(Error::usage(format!("at most {BATCH_MAX} facts per call")).into());
+    }
+    for f in &mut facts {
+        // The hub keeps only the kinds it knows, whatever a laptop's rules let out (refuse by default).
+        if !super::FACT_KINDS.contains(&f.kind.as_str()) {
+            return Err(Error::refused(format!("the hub takes no {:?} facts", f.kind)).into());
+        }
+        if f.id.is_empty() || f.id.len() > 64 || f.data.to_string().len() > FACT_DATA_MAX {
+            return Err(Error::usage("a fact has an id of up to 64 characters and at most 4 KB of data").into());
+        }
+        if let Some(what) = crate::domain::mask::credential_in(&f.data.to_string()) {
+            return Err(Error::refused(format!("a fact looks like it carries a credential ({what})")).into());
+        }
+        f.person_id = p.clone();
+    }
+    let (db, now) = (s.db.clone(), s.now());
+    let added = blocking(move || {
+        let n = db.insert_facts(&facts)?;
+        let mut touched: Vec<String> = facts.iter().filter_map(|f| f.outcome_id.clone()).collect();
+        touched.sort();
+        touched.dedup();
+        board::settle(&*db, &touched, now)?;
+        Ok(n)
+    })
+    .await?;
+    Ok(Json(json!({"new": added})).into_response())
+}
+
+pub async fn my_outcomes(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
+    let db = s.db.clone();
+    Ok(Json(blocking(move || db.outcomes_of(&p)).await?).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct ReserveReq {
+    kind: ReservationKind,
+    repo: String,
+    /// A migration number, or an area (a top folder); for a migration with no key, the next free number.
+    key: Option<String>,
+    branch: Option<String>,
+}
+
+pub async fn reserve(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Json(r): Json<ReserveReq>,
+) -> ApiResult<Response> {
+    let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
+    if r.repo.is_empty() || r.repo.len() > 100 || r.key.as_ref().is_some_and(|k| k.is_empty() || k.len() > 200) {
+        return Err(Error::usage("a reservation names a repo and a key").into());
+    }
+    let (db, now) = (s.db.clone(), s.now());
+    let out = blocking(move || {
+        let key = match (&r.key, r.kind) {
+            (Some(k), ReservationKind::Migration) if !k.chars().all(|c| c.is_ascii_digit()) => {
+                return Err(Error::usage("a migration reservation's key is its number"));
+            }
+            (Some(k), _) => k.clone(),
+            (None, ReservationKind::Migration) => (db.max_migration(&r.repo)?.unwrap_or(0) + 1).to_string(),
+            (None, ReservationKind::Area) => return Err(Error::usage("an area reservation names its area")),
+        };
+        let row = Reservation { kind: r.kind, repo: r.repo.clone(), key, person_id: p.clone(), branch: r.branch, at: now };
+        Ok(match db.reserve(&row)? {
+            None => json!({"taken": true, "reservation": row}),
+            Some(h) if h.person_id == p => json!({"taken": true, "reservation": h}),
+            Some(h) => json!({"taken": false, "held_by": h}),
+        })
+    })
+    .await?;
+    let status = if out["taken"] == json!(true) { StatusCode::OK } else { StatusCode::CONFLICT };
+    Ok((status, Json(out)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct ReleaseReq {
+    kind: ReservationKind,
+    repo: String,
+    key: String,
+}
+
+pub async fn release(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Json(r): Json<ReleaseReq>,
+) -> ApiResult<Response> {
+    let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
+    let db = s.db.clone();
+    let gone = blocking(move || db.release(r.kind, &r.repo, &r.key, &p)).await?;
+    Ok(Json(json!({"released": gone})).into_response())
+}
+
+// ---- people (the team board)
+
+pub async fn me(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let db = s.db.clone();
+    let row = blocking(move || db.person(&p)).await?;
+    Ok(Json(row).into_response())
+}
+
+pub async fn team_board(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || board::board(&*db, now)).await?).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct NewOutcome {
+    title: String,
+    repo: Option<String>,
+    assignee: Option<String>,
+}
+
+pub async fn new_outcome(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Json(n): Json<NewOutcome>,
+) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let (db, now, prefix) = (s.db.clone(), s.now(), s.cfg.prefix.clone());
+    let o = blocking(move || super::create_outcome(&*db, &prefix, &p, &n.title, n.repo, n.assignee, now)).await?;
+    Ok((StatusCode::CREATED, Json(o)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct Assign {
+    assignee: Option<String>,
+}
+
+pub async fn assign(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(a): Json<Assign>,
+) -> ApiResult<Response> {
+    need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    let o = blocking(move || super::assign_outcome(&*db, &id, a.assignee, now)).await?;
+    Ok(Json(o).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct Window {
+    days: Option<u64>,
+    day: Option<String>,
+}
+
+pub async fn team_insights(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Query(w): Query<Window>,
+) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    let days = w.days.unwrap_or(30).clamp(1, 365);
+    let since = now.minus(std::time::Duration::from_secs(days * 86_400));
+    Ok(Json(blocking(move || insights::insights(&*db, since, now)).await?).into_response())
+}
+
+pub async fn daily(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(w): Query<Window>) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    let start: Ts = match w.day.as_deref() {
+        Some(d) => format!("{d}T00:00:00Z").parse().map_err(|_| Error::usage(format!("{d:?} is no YYYY-MM-DD day")))?,
+        None => format!("{}T00:00:00Z", &now.to_string()[..10]).parse()?,
+    };
+    Ok(Json(blocking(move || insights::daily(&*db, start)).await?).into_response())
+}
+
+pub async fn tokens(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let db = s.db.clone();
+    Ok(Json(blocking(move || db.tokens_of(&p)).await?).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct NewToken {
+    name: String,
+}
+
+pub async fn new_token(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Json(n): Json<NewToken>,
+) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    let (row, raw) = blocking(move || super::issue_token(&*db, &p, &n.name, now)).await?;
+    // The token is shown once, here; the hub keeps only its hash.
+    Ok((StatusCode::CREATED, Json(json!({"token": raw, "id": row.id, "name": row.name}))).into_response())
+}
+
+pub async fn revoke_token(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    let done = blocking(move || db.revoke_token(&p, &id, now)).await?;
+    Ok(Json(json!({"revoked": done})).into_response())
+}
+
+// ---- sign-in
+
+pub async fn login(State(s): State<Arc<HubState>>) -> ApiResult<Response> {
+    let Some(cfg) = s.cfg.oidc.clone() else {
+        return Err(Error::refused("this hub has no sign-in provider: start it with --oidc-issuer and --oidc-client-id").into());
+    };
+    let (db, now) = (s.db.clone(), s.now());
+    let url = blocking(move || {
+        let ep = oidc::discover(&cfg)?;
+        let (state, nonce, verifier) = (super::random(24)?, super::random(24)?, super::random(48)?);
+        db.put_login_state(&state, &nonce, &verifier, now.plus(std::time::Duration::from_secs(600)))?;
+        Ok(oidc::authorize_url(&cfg, &ep, &state, &nonce, &verifier))
+    })
+    .await?;
+    Ok(Redirect::to(&url).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct Callback {
+    code: Option<String>,
+    state: Option<String>,
+}
+
+pub async fn callback(State(s): State<Arc<HubState>>, Query(c): Query<Callback>) -> ApiResult<Response> {
+    let (Some(cfg), Some(code), Some(state)) = (s.cfg.oidc.clone(), c.code, c.state) else {
+        return Ok(unauthorized("sign-in refused"));
+    };
+    let (db, now) = (s.db.clone(), s.now());
+    let secure = s.cfg.oidc.as_ref().is_some_and(|o| o.public_url.starts_with("https://"));
+    let raw = blocking(move || {
+        let (_nonce, verifier) =
+            db.take_login_state(&state, now)?.ok_or_else(|| Error::refused("the sign-in expired or was used"))?;
+        let ep = oidc::discover(&cfg)?;
+        let who = oidc::finish(&cfg, &ep, &code, &verifier)?;
+        let p = super::admit(&*db, &cfg, &who, now)?;
+        let raw = super::random(32)?;
+        db.put_web_session(&super::http::sha256_hex(&raw), &p.id, now.plus(std::time::Duration::from_secs(SESSION_HOURS * 3600)))?;
+        Ok(raw)
+    })
+    .await?;
+    let cookie = format!(
+        "{COOKIE}={raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        SESSION_HOURS * 3600,
+        if secure { "; Secure" } else { "" }
+    );
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/hub")).into_response())
+}
+
+pub async fn logout(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    if let Some(c) = cookie_value(&headers) {
+        let db = s.db.clone();
+        blocking(move || db.drop_web_session(&super::http::sha256_hex(&c))).await?;
+    }
+    let cookie = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({"signed_out": true}))).into_response())
+}
+
+pub async fn health() -> Json<Value> {
+    Json(json!({"ok": true}))
+}

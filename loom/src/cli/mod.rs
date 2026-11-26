@@ -245,6 +245,12 @@ pub enum Command {
     Config(core::config::ConfigCmd),
     /// Check the database and config.
     Doctor,
+    /// The team hub: the server mode on its own database, its people and laptop tokens.
+    #[command(subcommand)]
+    Hub(crate::hub::HubCmd),
+    /// This laptop's link to the team hub: join, sync (push shared facts, pull assigned outcomes), status.
+    #[command(subcommand)]
+    Link(crate::link::LinkCmd),
     /// Board speed: seed a synthetic database, time every board read on one.
     #[command(subcommand)]
     Bench(bench::BenchCmd),
@@ -373,7 +379,8 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Capacity(a) => core::status::capacity(app, a),
         C::Rebuild => core::status::rebuild(app),
         C::Doctor => core::status::doctor(app),
-        C::Bench(_) => Err(crate::error::Error::internal("this command runs before the database opens")),
+        C::Bench(_) | C::Hub(_) => Err(crate::error::Error::internal("this command runs before the database opens")),
+        C::Link(c) => crate::link::run(app, c),
         C::Config(c) => core::config::run(c),
         C::Plugin(c) => core::plugin::run(app, c),
         C::Release(c) => release::run(app, c),
