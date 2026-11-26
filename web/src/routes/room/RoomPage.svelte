@@ -211,6 +211,7 @@
   });
 
   const ASKER_GONE = new Set(['run.ended', 'run.lost', 'session.ended']);
+  const ROOM_QUIET = new Set(['run.usage', 'session.process']);
   const msgLater = throttle(() => {
     void loadNewest(false);
     void loadChannels();
@@ -225,7 +226,8 @@
   const pinsLater = throttle(() => void loadPins(), 1000);
   $effect(() => {
     const e = live.lastEvent;
-    if (!e) return;
+    // A usage sample or a process note changes no card, desk or item here; busy sessions send them every few seconds.
+    if (!e || ROOM_QUIET.has(e.type)) return;
     if (e.type.startsWith('msg.')) {
       msgLater();
       ownerLater();

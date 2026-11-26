@@ -108,26 +108,6 @@ export const NOISY = new Set([
   'pr.updated',
 ]);
 
-/** Events that change no card, so the board is not refetched for them (a run's tail still is). */
-export const CARD_NEUTRAL = new Set([
-  'tool.bash',
-  'file.changed',
-  'run.usage',
-  'work.state_changed',
-  'test.ran',
-  'lock.acquired',
-  'lock.released',
-  'claim.set',
-  'claim.released',
-  'hold.set',
-  'hold.released',
-  'overlap.found',
-  'msg.received',
-  'git.commit',
-  'git.push',
-  'worktree.added',
-]);
-
 const STAGE_WORDS: Record<string, string> = {
   planned: 'planned',
   building: 'building',

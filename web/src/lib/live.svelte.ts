@@ -1,6 +1,6 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { ApiError, api } from './api';
-import { CARD_NEUTRAL, NOISY } from './format';
+import { changesAgents, changesBoard, changesHome } from './refetch';
 import { throttle } from './throttle';
 import { demo } from './demo.svelte';
 import { openStream } from './stream';
@@ -9,8 +9,9 @@ import { WORK_STATES, type AgentRow, type Board, type Home, type Event, type Run
 
 const BOARD_EVERY_MS = 500;
 const DETAIL_EVERY_MS = 300;
-const AGENTS_EVERY_MS = 1000;
-const HOME_EVERY_MS = 1000;
+/** Busy sessions send several events a second; what they change on these reads can wait this long (CER-566). */
+const AGENTS_EVERY_MS = 2000;
+const HOME_EVERY_MS = 2000;
 /** Data ages, the machine strip and sync health change without events; the home re-reads on this beat. */
 const HOME_POLL_MS = 30_000;
 
@@ -91,13 +92,13 @@ class Live {
 
   async #start() {
     try {
-      const board = await api.board(this.doneSince);
-      this.board = board;
+      // All four at once, as the page's own reads go: the server reads them side by side (CER-566).
       void api
         .directory()
         .then((d) => (this.directory = d))
         .catch(() => (this.directory = null));
-      await Promise.all([this.loadAgents(), this.loadHome()]);
+      const [board] = await Promise.all([api.board(this.doneSince), this.loadAgents(), this.loadHome()]);
+      this.board = board;
       setInterval(() => void this.loadHome(), HOME_POLL_MS);
       openStream(board.seq, {
         onEvent: (e) => this.#onEvent(e),
@@ -152,9 +153,10 @@ class Live {
 
   #onEvent(e: Event) {
     if (e.type === 'run.started' && e.run_id && typeof e.data.kind === 'string') this.runKinds.set(e.run_id, e.data.kind);
-    if (e.run_id || e.type.startsWith('run.') || e.type.startsWith('session.')) this.#agentsLater();
-    if (!NOISY.has(e.type) || e.type === 'tool.bash') this.#homeLater();
-    if (!CARD_NEUTRAL.has(e.type)) this.#boardLater();
+    // Only what the event can change is read again: a tool call never changes the board (`refetch.ts`).
+    if (changesAgents(e)) this.#agentsLater();
+    if (changesHome(e.type)) this.#homeLater();
+    if (changesBoard(e.type)) this.#boardLater();
     this.lastEvent = e;
     const watched = [...this.expanded, ...this.watching, ...(this.drawerId ? [this.drawerId] : [])].filter(
       (id, i, all) => all.indexOf(id) === i,
