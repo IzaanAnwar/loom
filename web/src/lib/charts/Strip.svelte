@@ -30,10 +30,13 @@
   const height = $derived(PAD.top + PAD.bottom + ROW * Math.max(1, rows.length));
   const max = $derived(Math.max(1, p85 ?? 0, ...rows.flatMap((r) => r.items.map((i) => i.hours))));
   const xTicks = $derived(durationTicks(max, Math.max(2, Math.floor((width - PAD.left) / 90))));
-  const x = $derived(linear([0, xTicks[xTicks.length - 1] ?? max], [PAD.left, width - PAD.right]));
+  const top = $derived(xTicks[xTicks.length - 1] ?? max);
+  /** 3% of air left of zero, so an item that just started does not sit on the axis. */
+  const x = $derived(linear([-top * 0.03, top], [PAD.left, width - PAD.right]));
   /** Dots at the same age in a row spread up and down a little, so none hides another. */
-  function jitter(i: number): number {
-    return ((i * 7) % 5) * 3 - 6;
+  function jitter(items: Item[], i: number): number {
+    const near = items.slice(0, i).filter((o) => Math.abs(x(o.hours) - x(items[i].hours)) < 8).length;
+    return near === 0 ? 0 : (near % 2 ? -1 : 1) * 4 * Math.ceil(near / 2);
   }
   const table = $derived({
     head: ['Item', 'Stage', 'Age'],
@@ -82,8 +85,8 @@
             onclick={() => onpick?.(it.id)}
             onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onpick?.(it.id))}
           >
-            <circle class="hit" cx={x(it.hours)} cy={cy + jitter(ii)} r="8" />
-            <circle class="dot" cx={x(it.hours)} cy={cy + jitter(ii)} r="4" />
+            <circle class="hit" cx={x(it.hours)} cy={cy + jitter(r.items, ii)} r="8" />
+            <circle class="dot" cx={x(it.hours)} cy={cy + jitter(r.items, ii)} r="4" />
           </g>
         {/each}
       {/each}

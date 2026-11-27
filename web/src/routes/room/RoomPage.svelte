@@ -510,7 +510,7 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 6px var(--s3);
+    padding: 6px var(--s3) 6px calc(var(--s3) + 4px);
     border-bottom: 1px solid var(--line);
     font-size: var(--text-xs);
   }
@@ -522,7 +522,8 @@
   }
   .filters label.on {
     background: var(--accent-soft);
-    color: var(--accent-ink);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
   .filters label:has(input:focus-visible) {
     outline: 2px solid var(--accent);

@@ -1,6 +1,6 @@
 <script lang="ts">
   import ChartFrame from './ChartFrame.svelte';
-  import { duration, durationTicks, linear, quantile, shortDay } from './scale';
+  import { dayTicks, duration, durationTicks, linear, quantile, shortDay } from './scale';
 
   /** CER-574: one dot per item, when it finished (x) against how long it took (y, hours), with the 50th and 85th
    *  percentile lines; a dot opens its item (`onpick`). The cycle-time scatter of flow planning. */
@@ -22,16 +22,14 @@
   const hours = $derived(points.map((p) => p.hours));
   const p50 = $derived(quantile(hours, 0.5));
   const p85 = $derived(quantile(hours, 0.85));
-  const max = $derived(Math.max(1, ...hours));
+  /** One tick of headroom over the slowest item, so it never sits on the top edge. */
+  const max = $derived(Math.max(1, ...hours) * 1.12);
   const yTicks = $derived(durationTicks(max, 4));
   const y = $derived(linear([0, yTicks[yTicks.length - 1] ?? max], [height - PAD.bottom, PAD.top]));
   /** 4% of air at each end, so no dot sits on an axis. */
   const slack = $derived(Math.max(1, (t1 - t0) * 0.04));
   const x = $derived(linear([t0 - slack, t1 + slack], [PAD.left, width - PAD.right]));
-  const xTicks = $derived.by(() => {
-    const n = Math.max(2, Math.min(6, Math.floor((width - PAD.left - PAD.right) / 80)));
-    return Array.from({ length: n }, (_, i) => t0 + ((t1 - t0) * i) / (n - 1));
-  });
+  const xTicks = $derived(dayTicks(t0 - slack, t1 + slack, Math.max(2, Math.floor((width - PAD.left - PAD.right) / 70))));
   const table = $derived({
     head: ['Item', 'Finished', 'Took'],
     rows: [...points].sort((a, b) => b.hours - a.hours).map((p) => [`${p.id} ${p.label}`, shortDay(p.at), duration(p.hours)]),
@@ -57,7 +55,7 @@
         <text class="tick" x={PAD.left - 6} y={y(t)} dy="0.32em" text-anchor="end">{duration(t)}</text>
       {/each}
       {#each xTicks as t, i (i)}
-        <text class="tick" x={x(t)} y={height - 6} text-anchor={i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}>
+        <text class="tick" x={x(t)} y={height - 6} text-anchor="middle" data-i={i}>
           {shortDay(new Date(t).toISOString())}
         </text>
       {/each}
@@ -65,7 +63,7 @@
       {#each [{ q: p50, name: '50%' }, { q: p85, name: '85%' }] as ref (ref.name)}
         {#if ref.q != null}
           <line class="ref" x1={PAD.left} x2={width - PAD.right} y1={y(ref.q)} y2={y(ref.q)} />
-          <text class="ref-label" x={PAD.left + 4} y={y(ref.q)} dy="-4">{ref.name} took {duration(ref.q)} or less</text>
+          <text class="ref-label" x={width - PAD.right} y={y(ref.q)} dy="-4" text-anchor="end">{ref.name} took {duration(ref.q)} or less</text>
         {/if}
       {/each}
       {#each points as p (p.id)}

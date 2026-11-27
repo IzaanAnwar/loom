@@ -92,7 +92,7 @@
         <text class="tick" x={PAD.left - 6} y={y(t)} dy="0.32em" text-anchor="end">{compact(t)}</text>
       {/each}
       {#each labels as l, i (i)}
-        {#if i % every === 0}
+        {#if (labels.length - 1 - i) % every === 0}
           <text class="tick" x={PAD.left + band * i + band / 2} y={height - 6} text-anchor="middle">{l}</text>
         {/if}
       {/each}

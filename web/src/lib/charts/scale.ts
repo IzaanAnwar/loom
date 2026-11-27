@@ -37,10 +37,24 @@ export function compact(n: number): string {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/** "27 Nov" from an ISO time (UTC, as the server writes it). */
-export function shortDay(iso: string): string {
+/** "27 Nov" from an ISO time (UTC, as the server writes it); "7 Mar 2028" outside the current year. */
+export function shortDay(iso: string, withYear = false): string {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+  if (Number.isNaN(d.getTime())) return iso;
+  const year = withYear || d.getUTCFullYear() !== new Date().getUTCFullYear() ? ` ${d.getUTCFullYear()}` : '';
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}${year}`;
+}
+
+/** Ticks on UTC day boundaries (week boundaries past two weeks) between t0 and t1 (ms), at most `max` of them. */
+export function dayTicks(t0: number, t1: number, max: number): number[] {
+  const DAY = 86_400_000;
+  const span = t1 - t0;
+  const step = span > 14 * DAY ? 7 * DAY : DAY;
+  let every = step;
+  while (span / every > Math.max(1, max)) every += step;
+  const out: number[] = [];
+  for (let t = Math.ceil(t0 / step) * step; t <= t1; t += every) out.push(t);
+  return out;
 }
 
 /** Hours as the most readable unit: "45 min", "6 h", "3.5 d". */
