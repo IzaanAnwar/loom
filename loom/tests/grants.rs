@@ -49,7 +49,7 @@ fn a_relay_citing_an_answer_whose_scope_does_not_cover_the_question_is_refused_w
 
     // A question the scope covers takes the relay.
     // Review PR #106 r3 A-S4: covered means every word is the scope's or a filler word.
-    let covered = ask(&mut env, "s1", DecisionKind::Approval, "Read-only kubectl on QA", "Please run read-only kubectl on QA now?");
+    let covered = ask(&mut env, "s1", DecisionKind::Approval, "Read-only kubectl on QA", "Please, read-only kubectl on QA?");
     let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &covered, "go", &how));
     assert!(r.is_ok(), "{r:?}");
 }
@@ -92,9 +92,9 @@ fn r1_a_s4_a_scope_refuses_a_question_that_asks_for_more() {
     ] {
         assert!(!grant_scope::covers(&ro, &nami, q), "{q}");
     }
-    assert!(grant_scope::covers(&ro, &nami, "Run read-only kubectl on QA?"));
-    assert!(grant_scope::covers(&ro, &nami, "May Nami run read-only kubectl on QA?"));
-    assert!(!grant_scope::covers(&ro, &["Hoshi".to_string()], "Run read-only kubectl on QA?"), "who");
+    assert!(grant_scope::covers(&ro, &nami, "Read-only kubectl on QA?"));
+    assert!(grant_scope::covers(&ro, &nami, "May Nami: read-only kubectl on QA?"));
+    assert!(!grant_scope::covers(&ro, &["Hoshi".to_string()], "Read-only kubectl on QA?"), "who");
     let deploy = scope("deploy acme-app to staging");
     assert!(grant_scope::covers(&deploy, &nami, "Deploy acme-app to staging?"));
     assert!(!grant_scope::covers(&deploy, &nami, "Deploy acme-app to staging and production?"));
@@ -112,7 +112,7 @@ fn r1_a_s3_a_scoped_answer_is_not_copied_to_a_session_it_does_not_cover() {
     env.start_session("s2");
     env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Nami"));
     env.as_(&session("s2"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Hoshi"));
-    let q = "May I run read-only kubectl on QA?";
+    let q = "May I: read-only kubectl on QA?";
     let granted = ask(&mut env, "s1", DecisionKind::Approval, "Read-only kubectl on QA", q);
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &granted, "yes"));
     env.as_(&human(), |tx, ctx| grant_scope::set(tx, ctx, &granted, &["Nami".into()], "read-only kubectl on QA"));
@@ -159,7 +159,7 @@ fn r2_a_s4_an_unrecognised_action_or_subcommand_is_refused() {
     ] {
         assert!(!grant_scope::covers(&ro, &nami, q), "{q}");
     }
-    for q in ["Please run read-only kubectl on QA?", "May Nami run read-only kubectl on QA?"] {
+    for q in ["Please, read-only kubectl on QA?", "May Nami: read-only kubectl on QA?"] {
         assert!(grant_scope::covers(&ro, &nami, q), "{q}");
     }
 }
@@ -173,7 +173,7 @@ fn r2_s1_the_incoming_header_is_checked_against_the_scope() {
     env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Nami"));
     let opts = vec![("Yes".to_string(), "go".to_string()), ("No".to_string(), "stop".to_string())];
     let pop = |header: &str| ops::cockpit::Question {
-        question: "May I proceed?".into(),
+        question: "May I?".into(),
         header: Some(header.into()),
         options: opts.clone(),
         multi: false,
@@ -208,7 +208,31 @@ fn r3_a_s4_every_word_of_the_request_is_the_scopes_or_a_filler() {
     ] {
         assert!(!grant_scope::covers(&ro, &nami, q), "{q}");
     }
-    for q in ["Please run read-only kubectl on QA?", "May Nami run read-only kubectl on QA?", "Read-only kubectl on QA, then?"] {
+    for q in ["Please, read-only kubectl on QA?", "May Nami: read-only kubectl on QA?", "Read-only kubectl on QA, ok?"] {
+        assert!(grant_scope::covers(&ro, &nami, q), "{q}");
+    }
+}
+
+/// Review PR #106 r4 A-S4: the filler words carry no action: `run`, `proceed`, `then` and every other verb are the
+/// scope's to allow, however the request is split (`;`, newlines, backticks, `$( )`).
+#[test]
+fn r4_a_s4_filler_words_carry_no_action() {
+    let scope = |may: &str| grant_scope::Scope { decision: "D-1".into(), who: vec!["Nami".into()], may: may.into() };
+    let nami = ["Nami".to_string()];
+    let docker = scope("read-only docker on qa");
+    for q in [
+        "Read-only docker on qa; docker run qa?",
+        "Read-only docker on qa\ndocker run qa",
+        "Read-only docker on qa `docker run qa`",
+        "Read-only docker on qa $(docker run qa)",
+    ] {
+        assert!(!grant_scope::covers(&docker, &nami, q), "{q:?}");
+    }
+    let ro = scope("read-only kubectl on QA");
+    for q in ["Read-only kubectl on QA, proceed?", "Read-only kubectl on QA, then delete it?", "Run read-only kubectl on QA?"] {
+        assert!(!grant_scope::covers(&ro, &nami, q), "{q}");
+    }
+    for q in ["Read-only kubectl on QA?", "May I, please: read-only kubectl on QA?", "Nami: read-only kubectl on QA, ok?"] {
         assert!(grant_scope::covers(&ro, &nami, q), "{q}");
     }
 }

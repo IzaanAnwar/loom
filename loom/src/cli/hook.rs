@@ -805,11 +805,11 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         }
         // Review PR #106 r3 S1: the HEAD of each repo the command may add commits to, for the post-tool hook to
         // compare: a commit is seen by HEAD moving, whatever git printed.
-        let heads: Vec<(String, Option<String>)> = coord::commit_dirs(command, &cwd)
+        let heads: Vec<(String, Option<String>, Vec<String>)> = coord::commit_dirs(command, &cwd)
             .into_iter()
             .map(|d| {
-                let h = system::head(&d);
-                (d, h)
+                let (h, r) = (system::head(&d), system::remote_tips(&d));
+                (d, h, r)
             })
             .collect();
         let key = format!("{PRE_HEAD}{id}");
@@ -1110,11 +1110,11 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         let seen = app.read(|r, _| r.meta(&key)).ok().flatten();
         if let Some(raw) = seen {
             let _ = app.write(Source::Hook, |tx, _| tx.delete_meta(&key));
-            let heads: Vec<(String, Option<String>)> = serde_json::from_str(&raw).unwrap_or_default();
-            for (dir, old) in heads {
+            let heads: Vec<(String, Option<String>, Vec<String>)> = serde_json::from_str(&raw).unwrap_or_default();
+            for (dir, old, remotes) in heads {
                 let Some(new) = system::head(&dir).filter(|n| Some(n) != old.as_ref()) else { continue };
                 let branch = system::current_branch(&dir);
-                for sha in system::new_commits(&dir, old.as_deref(), &new) {
+                for sha in system::new_commits(&dir, old.as_deref(), &new, &remotes) {
                     commits_made.push((dir.clone(), sha, branch.clone()));
                 }
             }

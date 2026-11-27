@@ -64,12 +64,13 @@ pub fn of(r: &dyn Reader, id: &str) -> Result<Option<Scope>> {
 
 const FILLER: [&str; 14] = ["a", "an", "the", "to", "on", "in", "for", "of", "and", "or", "with", "it", "only", "may"];
 
-/// Review PR #106 r3 A-S4: the words a request may hold beyond the scope's own: articles, prepositions, pronouns and
-/// asking words. Nothing that does anything.
+/// Review PR #106 r3/r4 A-S4: the words a request may hold beyond the scope's own: articles, prepositions,
+/// conjunctions, pronouns and asking words. No verb: `run`, `proceed`, `then` or any other action is the scope's to
+/// allow.
 const ALLOWED: &[&str] = &[
-    "a", "an", "the", "to", "on", "in", "at", "for", "of", "and", "or", "then", "with", "from", "by", "as", "into",
-    "please", "may", "can", "could", "should", "would", "i", "we", "me", "us", "my", "our", "you", "it", "this", "that",
-    "is", "be", "run", "proceed", "now", "also", "first", "only", "just", "ok", "okay", "so",
+    "a", "an", "the", "to", "on", "in", "at", "for", "of", "with", "from", "by", "into", "and", "or", "but", "i", "we",
+    "me", "us", "my", "our", "you", "your", "it", "this", "that", "may", "can", "could", "would", "should", "please",
+    "ok", "okay", "yes", "no",
 ];
 
 /// A request's words, lower-cased: split at anything but letters, digits and `-` (so after `;`, `&&`, `|`, inside
@@ -189,9 +190,9 @@ mod tests {
     fn a_scope_covers_the_named_session_and_its_own_words_only() {
         let s = Scope { decision: "D-798".into(), who: vec!["Nami".into()], may: "read-only kubectl on QA".into() };
         let nami = vec!["Nami".to_string()];
-        assert!(covers(&s, &nami, "Run read-only kubectl on QA?"));
-        assert!(!covers(&s, &nami, "Run read-only kubectl get pods on QA?"), "a word the scope doesn't say");
-        assert!(!covers(&s, &["Hoshi".to_string()], "Run read-only kubectl on QA?"), "another session");
+        assert!(covers(&s, &nami, "Read-only kubectl on QA?"));
+        assert!(!covers(&s, &nami, "Run read-only kubectl on QA?"), "a verb the scope doesn't say");
+        assert!(!covers(&s, &["Hoshi".to_string()], "Read-only kubectl on QA?"), "another session");
         assert!(!covers(&s, &nami, "Restart the QA pods with kubectl?"), "not read-only");
         assert_eq!(cited("owner said go in D-798, see M-12"), vec!["D-798".to_string()]);
     }

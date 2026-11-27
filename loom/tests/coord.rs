@@ -1662,3 +1662,47 @@ fn r3_s1_quiet_commits_are_seen_by_head_moving() {
         assert!(!c.is_empty() && sha.starts_with(c.as_str()), "{c} names {sha}");
     }
 }
+
+/// Review PR #106 r4 S1: committing and pushing in one call still shows the weakening: commits already on a remote
+/// are left out as the remote stood before the command, not after its push.
+#[test]
+fn r4_s1_commit_and_push_in_one_call_is_still_scanned() {
+    let b = Bin::new("weaken-push", 1);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let (_, w, _) =
+        b.json(&["work", "new", "Totals", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"], &[]);
+    let id = w["work"]["id"].as_str().unwrap().to_string();
+    let (bare, repo) = (b.dir.join("remote.git"), b.dir.join("repo"));
+    let git = |dir: &PathBuf, args: &[&str]| -> String {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    git(&b.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    let branch = format!("{}-totals", id.to_lowercase());
+    git(&repo, &["checkout", "-q", "-b", &branch]);
+    std::fs::write(repo.join("tests/a.rs"), "#[test]\nfn t() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "tests"]);
+    git(&repo, &["push", "-q", "-u", "origin", &branch]);
+    std::fs::write(repo.join("tests/a.rs"), "#[test]\nfn t() {\n}\n").unwrap();
+    git(&repo, &["add", "."]);
+    let command = "git commit -q -m drop && git push -q origin HEAD";
+    let input = |event: &str| {
+        json!({"session_id": "s1", "cwd": repo.display().to_string(), "hook_event_name": event, "tool_name": "Bash",
+               "tool_use_id": "tp-1", "tool_input": {"command": command}, "tool_response": {"stdout": "", "stderr": ""}})
+    };
+    b.hook("pre-bash", input("PreToolUse"));
+    git(&repo, &["commit", "-q", "-m", "drop"]);
+    git(&repo, &["push", "-q", "origin", "HEAD"]);
+    b.hook("post-tool", input("PostToolUse"));
+    let sha = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened'"], &[]);
+    let rows = v.as_array().cloned().unwrap_or_default();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(sha.starts_with(rows[0]["c"].as_str().unwrap_or("-")), "{rows:?} names {sha}");
+}
