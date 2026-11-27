@@ -1167,7 +1167,7 @@ fn an_alike_refusal_names_every_match_so_one_retry_is_enough() {
         .try_as(&session("s1"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &new(&third, vec![])))
         .unwrap()
         .expect("alike");
-    let why = reask::refusal(&m, None, env.now(), false);
+    let why = reask::refusal(&m, None, env.now(), false, false);
     assert!(
         why.contains(&format!("--distinct-from {a},{b}")) || why.contains(&format!("--distinct-from {b},{a}")),
         "{why}"
@@ -1265,6 +1265,41 @@ fn cer_561_a_near_duplicate_can_be_shown_to_the_owner_here() {
     let done = env.as_(&session("s2"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-3", &response));
     assert_eq!(done, vec![decision.clone()]);
     assert_eq!(decisions(&mut env), 1, "one need, one decision");
+}
+
+/// CER-573: a session that presents another session's open question names it in its own pop-up, in its own words and
+/// option labels: the pop-up shows that question, and never sends the session back to `decide present` in a loop.
+#[test]
+fn cer_573_a_presented_question_named_in_a_reworded_pop_up_is_shown() {
+    let mut env = Env::new("cockpit-573-present");
+    env.start_session("s1");
+    env.start_session("s2");
+    let q = question("Free disk is 9 GB. Clean the Go cache now?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
+    env.as_(&session("s2"), |tx, ctx| cockpit::present(tx, ctx, &decision));
+    let reworded = question(
+        &format!("From s2, relaying {decision}: the build laptop is at 9 GB free. Should the Go build cache be cleaned?"),
+        &["Yes, clean", "No, keep"],
+    );
+    assert_eq!(ask(&mut env, "s2", &reworded, "tu-2"), Asked::Joined { decision: decision.clone() });
+    let response = json!({"answers": {reworded.question.clone(): "Yes, clean"}});
+    let done = env.as_(&session("s2"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-2", &response));
+    assert_eq!(done, vec![decision.clone()]);
+    assert_eq!(decisions(&mut env), 1, "one need, one decision");
+}
+
+/// CER-573: the asker's own open question, named in a reworded pop-up, is shown too.
+#[test]
+fn cer_573_the_askers_own_question_named_with_new_labels_is_shown() {
+    let mut env = Env::new("cockpit-573-own");
+    env.start_session("s1");
+    let q = question("Free disk is 9 GB. Clean the Go cache now?", &["Clean it", "Leave it"]);
+    let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
+    let reworded = question(
+        &format!("From s1, {decision} again: free disk is 9 GB on the laptop. Should the Go build cache be cleaned now?"),
+        &["Clean now", "Keep it"],
+    );
+    assert_eq!(ask(&mut env, "s1", &reworded, "tu-2"), Asked::Joined { decision });
 }
 
 /// CER-561: one owner approval is one decision: the session's own question named in its pop-up (with its options) is
