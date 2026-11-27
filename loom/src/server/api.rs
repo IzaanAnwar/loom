@@ -1517,6 +1517,17 @@ pub(super) async fn shared_cards(s: &Shared) -> crate::error::Result<std::sync::
     s.cards.once(Duration::ZERO, || async move { db.read(ops::cards::cards).await }).await
 }
 
+#[derive(Deserialize)]
+pub struct FlowQuery {
+    weeks: Option<u32>,
+}
+
+/// CER-589: weekly throughput, cycle times, aging work, the Monte Carlo forecast and DORA's five (`ops::forecast`).
+pub async fn flow(State(s): State<Shared>, Query(q): Query<FlowQuery>) -> ApiResult<Json<ops::forecast::Flow>> {
+    let weeks = q.weeks.unwrap_or(12).clamp(2, 52);
+    Ok(Json(s.db.read(move |r, ctx| ops::forecast::flow(r, ctx, weeks)).await?))
+}
+
 /// CER-574: this server's own timing of each route since it started (`perf`).
 pub async fn perf(State(s): State<Shared>) -> Json<super::perf::Snapshot> {
     Json(s.perf.snapshot())

@@ -491,6 +491,7 @@ fn routes(app: &mut App) -> Result<Vec<String>> {
         "/api/kpi",
         "/api/status",
         "/api/perf",
+        "/api/flow",
         "/api/room/search?q=export",
     ]
     .iter()

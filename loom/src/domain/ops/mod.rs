@@ -27,6 +27,7 @@ pub mod epic_rows;
 pub mod feed;
 pub mod finding;
 pub mod flake;
+pub mod forecast;
 pub mod gate;
 pub mod grant;
 pub mod grant_scope;
