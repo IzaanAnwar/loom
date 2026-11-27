@@ -172,7 +172,7 @@
       if (scroller) scroller.scrollTop += scroller.scrollHeight - h;
     } catch {
       // A failed page stops the automatic paging until the owner asks again (no retry loop).
-      olderFailed = true;
+      if (want === channel) olderFailed = true;
     } finally {
       loadingOlder = false;
     }
@@ -377,6 +377,7 @@
   $effect(() => {
     void filter;
     void channel;
+    void notices;
     autoPages = 0;
     olderFailed = false;
   });

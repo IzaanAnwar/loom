@@ -26,9 +26,16 @@
   }
   const releasesLater = throttle(loadReleases, 1000);
   onMount(loadReleases);
+  // Also on every train reload: several events in one stream chunk show only the last as lastEvent.
   $effect(() => {
     const e = stream.lastEvent;
     if (e && e.type.startsWith('release.')) releasesLater();
+  });
+  let firstTrain = true;
+  $effect(() => {
+    void train;
+    if (firstTrain) firstTrain = false;
+    else releasesLater();
   });
 
   const WORD: Record<TrainState, string> = { ready: 'ready', ready_after: 'ready after', blocked: 'blocked', empty: 'nothing to ship' };

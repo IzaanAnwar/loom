@@ -12,11 +12,20 @@
   let {
     card,
     onanswered,
+    onsending,
     keys = false,
     title,
     busy = $bindable(false),
     locked = false,
-  }: { card: NowCard; onanswered?: () => void; keys?: boolean; title?: string; busy?: boolean; locked?: boolean } = $props();
+  }: {
+    card: NowCard;
+    onanswered?: () => void;
+    onsending?: (id: string) => void;
+    keys?: boolean;
+    title?: string;
+    busy?: boolean;
+    locked?: boolean;
+  } = $props();
   /** The page is sending an answer to this ask from a key or chip: the panel waits too. */
   const off = $derived(busy || locked);
   const isTask = $derived(card.kind === 'task' || card.kind === 'command');
@@ -27,6 +36,7 @@
 
   async function send(answer: string) {
     if (!answer.trim() || off) return;
+    onsending?.(card.id);
     busy = true;
     error = '';
     const ok = await live.resolveDecision(card.id, () => api.answer(card.id, answer.trim()), card.work_id);

@@ -28,21 +28,24 @@
   const READ_FIRST_MS = 700;
   const SETTLE_MS = 2000;
   let loadReq = 0;
+  /** Asks the owner answered here: their leaving the queue is the owner's own change, whichever read shows it. */
+  const mine: Record<string, true> = {};
 
-  /** `own`: the read follows the owner's own answer, so the queue changing is expected and needs no pause. */
-  async function load(own = false) {
+  async function load() {
     const req = ++loadReq;
     try {
       const n = await api.now();
       if (req !== loadReq) return;
-      apply(n, own);
+      apply(n);
       failed = false;
     } catch {
       if (req === loadReq) failed = true;
     }
   }
   async function away(on: boolean) {
-    now = await api.presence(on ? '12h' : null);
+    const req = ++loadReq;
+    const n = await api.presence(on ? '12h' : null);
+    if (req === loadReq) apply(n);
   }
   $effect(() => {
     void live.home?.seq;
@@ -66,11 +69,14 @@
   const selected = $derived(chosen ?? order[0] ?? null);
   /** Takes a new read of the queue. A change the owner did not make pauses the keys; a chosen ask that went away
    *  hands the choice to the ask that followed it (or, at the end, the one before). */
-  function apply(n: Now, own: boolean) {
+  function apply(n: Now) {
     const before = order.map((c) => c.id);
     now = n;
     const ids = order.map((c) => c.id);
-    if (before.length && !own && ids.join() !== before.join()) keysFrom = Math.max(keysFrom, Date.now() + SETTLE_MS);
+    // Pause the keys when an ask arrived, or one left that the owner did not answer here.
+    const arrived = ids.some((id) => !before.includes(id));
+    const leftElsewhere = before.some((id) => !ids.includes(id) && !mine[id]);
+    if (before.length && (arrived || leftElsewhere)) keysFrom = Math.max(keysFrom, Date.now() + SETTLE_MS);
     if (selectedId && !ids.includes(selectedId)) {
       const at = before.indexOf(selectedId);
       const next =
@@ -98,11 +104,13 @@
   async function answer(c: Card, option: string) {
     if (busy || cardBusy) return;
     busy = c.id;
+    mine[c.id] = true;
     const ok = await live.resolveDecision(c.id, () => api.answer(c.id, option), c.work_id);
     busy = null;
+    if (!ok) delete mine[c.id];
     // When the chosen ask was answered, the next one takes its place (after the read pause); answering another
     // row from its chip leaves the choice alone.
-    if (ok) await load(true);
+    if (ok) await load();
   }
 
   /** A task with no options is cleared with Done. */
@@ -296,7 +304,7 @@
         </div>
         {#if selected}
           <aside class="detail" aria-label="{selected.id} in full">
-            {#key selected.id}<NowCard card={selected} keys={!!chosen} title={first(selected.what || selected.ask)} bind:busy={cardBusy} locked={busy !== null} onanswered={() => load(true)} />{/key}
+            {#key selected.id}<NowCard card={selected} keys={!!chosen} title={first(selected.what || selected.ask)} bind:busy={cardBusy} locked={busy !== null} onsending={(id) => (mine[id] = true)} onanswered={() => load()} />{/key}
           </aside>
         {/if}
       </div>
