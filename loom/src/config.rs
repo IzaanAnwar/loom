@@ -311,6 +311,10 @@ pub struct DeployConfig {
     /// in prod, as an install is for loom.
     #[serde(default)]
     pub on_merge: Vec<String>,
+    /// CER-587: per tag line, `"<repo key>:<tag glob>"` (`"infra:obs.*"`), the path globs it deploys: a release of
+    /// that line claims only items whose merged PRs change one of them.
+    #[serde(default)]
+    pub tag_paths: BTreeMap<String, Vec<String>>,
 }
 
 impl DeployConfig {

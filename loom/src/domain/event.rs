@@ -184,6 +184,8 @@ pub mod ty {
     pub const RELEASE_RECORDED: &str = "release.recorded";
     pub const RELEASE_VERIFIED: &str = "release.verified";
     pub const RELEASE_AMENDED: &str = "release.amended";
+    /// CER-587: an item a release claimed but does not carry, taken off it (`loom release unlink`).
+    pub const RELEASE_UNLINKED: &str = "release.unlinked";
     pub const RELEASE_MERGED: &str = "release.merged";
     /// CER-506: a release 12h without prod checks, none covering it; the room was told once (data: hours, work_ids).
     pub const RELEASE_UNCHECKED: &str = "release.unchecked";

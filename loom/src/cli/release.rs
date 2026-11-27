@@ -33,6 +33,14 @@ pub enum ReleaseCmd {
         #[arg(long)]
         into: String,
     },
+    /// CER-587: take an item off a release that claimed it but does not carry it (`--reason` required): its stage is
+    /// derived again without the release.
+    Unlink {
+        id: String,
+        work: String,
+        #[arg(long)]
+        reason: String,
+    },
     /// Per service: the tag in prod and the PRs merged into release, patch-release and main since. No GitHub
     /// call: it reads the last `sync gh` and the recorded releases.
     Status,
@@ -202,6 +210,10 @@ pub fn run(app: &mut App, cmd: ReleaseCmd) -> Result<Out> {
         ReleaseCmd::Merge { id, into } => {
             let rel = app.write(Source::Cli, |tx, ctx| release::merge(tx, ctx, &id, &into))?;
             Out::new(&rel, format!("{id} merged into {}: {}", rel.id, rel.work_ids.join(", ")))
+        }
+        ReleaseCmd::Unlink { id, work, reason } => {
+            let rel = app.write(Source::Cli, |tx, ctx| release::unlink(tx, ctx, &id, &work, &reason))?;
+            Out::new(&rel, format!("{work} is off {}; it still claims: {}", rel.id, rel.work_ids.join(", ")))
         }
         ReleaseCmd::Status => {
             let gh = app.cfg.gh.clone();
