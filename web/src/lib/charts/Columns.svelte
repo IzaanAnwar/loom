@@ -13,6 +13,7 @@
     stacked = false,
     height = 160,
     onpick,
+    actions,
   }: {
     title: string;
     note?: string;
@@ -21,6 +22,8 @@
     stacked?: boolean;
     height?: number;
     onpick?: (index: number, key: string | null) => void;
+    /** Controls shown in the chart's caption (a switch of what the columns count). */
+    actions?: import('svelte').Snippet;
   } = $props();
 
   let width = $state(480);
@@ -33,7 +36,7 @@
   const yTicks = $derived(ticks(max, 4, 0, shown.every((s) => s.values.every((v) => Number.isInteger(v)))));
   const y = $derived(linear([0, yTicks[yTicks.length - 1] ?? max], [height - PAD.bottom, PAD.top]));
   const band = $derived((width - PAD.left - PAD.right) / Math.max(1, labels.length));
-  const barW = $derived(Math.min(24, Math.max(3, (band * 0.7) / (stacked ? 1 : shown.length))));
+  const barW = $derived(Math.min(stacked || shown.length > 1 ? 24 : 12, Math.max(3, (band * 0.7) / (stacked ? 1 : shown.length))));
   /** Every nth label, so they never collide. */
   const every = $derived(Math.max(1, Math.ceil(labels.length / Math.max(1, Math.floor((width - PAD.left) / 52)))));
 
@@ -85,7 +88,7 @@
   }
 </script>
 
-<ChartFrame {title} {note} legend={shown.map((s, k) => ({ label: s.label, color: SERIES[k] }))} {table}>
+<ChartFrame {title} {note} legend={shown.map((s, k) => ({ label: s.label, color: SERIES[k] }))} {table} {actions}>
   <div class="plot" bind:clientWidth={width}>
     <svg {width} {height} role="img" aria-label={summary}>
       {#each yTicks as t (t)}

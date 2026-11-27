@@ -23,9 +23,7 @@
 
 <figure class="chart" data-chart={title}>
   <figcaption>
-    <span class="title">{title}</span>
-    {#if note}<span class="note">{note}</span>{/if}
-    <span class="grow"></span>
+    <span class="head"><span class="title">{title}</span>{#if note}<span class="note">{note}</span>{/if}</span>
     {#if legend.length > 1}
       <ul class="legend" aria-label="Legend">
         {#each legend as l (l.label)}
@@ -75,8 +73,13 @@
   .note {
     color: var(--text-2);
   }
-  .grow {
+  .head {
     flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px var(--s3);
   }
   .legend {
     order: 2;
@@ -121,6 +124,12 @@
     font-size: var(--text-xs);
     padding: 2px 8px;
     cursor: pointer;
+  }
+  @media (max-width: 600px) {
+    .toggle {
+      min-height: 32px;
+      padding: 2px 12px;
+    }
   }
   .toggle:hover {
     color: var(--text);
