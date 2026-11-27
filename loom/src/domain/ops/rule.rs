@@ -1,7 +1,7 @@
 //! Owner rules as data (v3): typed, scoped records of what the owner decided once, in the owner's own words. They
 //! show in every brief, answer the owner questions they cover, and pass the gates they name once nothing fails.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::domain::event::ty;
 use crate::domain::model::*;
@@ -130,18 +130,49 @@ pub fn list(r: &dyn Reader, retired: bool) -> Result<Vec<Rule>> {
     r.rules(retired)
 }
 
-/// Whether a rule's scope covers a repo key (None: no repo known, which only `all` covers).
-pub fn covers(cfg: &crate::config::Config, rule: &Rule, repo: Option<&str>) -> bool {
+/// Whether a rule's scope covers a repo key (None: no repo known, which only `all` covers). CER-584: a `loom` rule
+/// covers loom's own repo (`loom_repo`); it read an unregistered setting and so never matched anything.
+pub fn covers(r: &dyn Reader, cfg: &crate::config::Config, rule: &Rule, repo: Option<&str>) -> Result<bool> {
+    Ok(covers_with(&loom_repo(r, cfg)?, rule, repo))
+}
+
+/// `covers` with loom's repo already looked up (`loom_repo`), for a loop over rules.
+pub fn covers_with(loom: &[String], rule: &Rule, repo: Option<&str>) -> bool {
     match rule.scope.as_str() {
         "all" => true,
-        "loom" => repo.is_some_and(|r| cfg.settings.get("rules.loom_repo").is_some_and(|l| l == r)),
+        "loom" => repo.is_some_and(|want| loom.iter().any(|l| l.eq_ignore_ascii_case(want))),
         s => s.strip_prefix("repo:").zip(repo).is_some_and(|(want, r)| want.eq_ignore_ascii_case(r)),
     }
 }
 
+/// The names loom's own repo goes by (its `[gh.repos]` key and its name): the `rules.loom_repo` setting, else the
+/// repo of loom's latest install record (`release installed` writes owner/name). Empty when neither is known.
+pub fn loom_repo(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<String>> {
+    let set = super::settings::get(r, cfg, "rules.loom_repo")?;
+    if !set.trim().is_empty() {
+        return Ok(vec![set.trim().to_string()]);
+    }
+    let q = crate::store::EventQuery {
+        kinds: vec![ty::INSTALL_RECORDED.into()],
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    let full = r.events(&q)?.first().and_then(|e| e.data.get("repo").and_then(Value::as_str).map(str::to_string));
+    let Some(full) = full else { return Ok(Vec::new()) };
+    let name = full.rsplit('/').next().unwrap_or(&full).to_string();
+    let mut out = vec![name.clone()];
+    out.extend(cfg.gh.resolve(&name).map(|(key, _)| key).filter(|k| *k != name));
+    Ok(out)
+}
+
 /// The rules in force for a repo, for a brief.
 pub fn in_force(r: &dyn Reader, cfg: &crate::config::Config, repo: Option<&str>) -> Result<Vec<Rule>> {
-    Ok(r.rules(false)?.into_iter().filter(|x| x.status == RuleStatus::Active && covers(cfg, x, repo)).collect())
+    let loom = loom_repo(r, cfg)?;
+    Ok(r.rules(false)?
+        .into_iter()
+        .filter(|x| x.status == RuleStatus::Active && covers_with(&loom, x, repo))
+        .collect())
 }
 
 fn has_words(rule: &Rule, text: &str) -> bool {
@@ -159,7 +190,10 @@ pub fn answering(r: &dyn Reader, ctx: &Ctx, q: &Question, work: Option<&str>) ->
     let repo = work.map(|w| r.work(w)).transpose()?.flatten().and_then(|w| w.repo);
     let text = format!("{} {}", q.header.as_deref().unwrap_or(""), q.question);
     let options: Vec<String> = q.options.iter().map(|(l, _)| l.clone()).collect();
-    for rule in rules.into_iter().filter(|x| x.status == RuleStatus::Active && covers(ctx.cfg, x, repo.as_deref())) {
+    let loom = loom_repo(r, ctx.cfg)?;
+    for rule in
+        rules.into_iter().filter(|x| x.status == RuleStatus::Active && covers_with(&loom, x, repo.as_deref()))
+    {
         let Some(answer) = rule.answer.clone() else { continue };
         if !has_words(&rule, &text) {
             continue;
@@ -216,9 +250,10 @@ pub fn passing_gate(
     gate: GateFor,
     repo: Option<&str>,
 ) -> Result<Option<Rule>> {
+    let loom = loom_repo(r, cfg)?;
     Ok(r.rules(false)?
         .into_iter()
-        .find(|x| x.status == RuleStatus::Active && x.gate == Some(gate) && covers(cfg, x, repo)))
+        .find(|x| x.status == RuleStatus::Active && x.gate == Some(gate) && covers_with(&loom, x, repo)))
 }
 
 /// One line for a brief.

@@ -408,6 +408,28 @@ pub fn same_answer(a: &str, b: &str) -> bool {
 /// `same_answer`, or both pick the same one of the decision's options ("Yes, update the wording (Recommended)"
 /// and "Update wording, owner via Hikari" say one thing), or the same words but for a typo (CER-561: "not sure
 /// scheck once" relayed as "not sure, check once" was recorded as a conflict).
+/// Two answers that say different things: they pick different options, say yes and no, or name different numbers,
+/// versions or ids. Other words with none of these are no contradiction (CER-584).
+pub fn contradicts(options: &[String], a: &str, b: &str) -> bool {
+    let (fa, fb) = (figures(a), figures(b));
+    if !fa.is_empty() && !fb.is_empty() && fa != fb {
+        return true;
+    }
+    if let (Some(x), Some(y)) = (pick(options, a), pick(options, b)) {
+        return x != y;
+    }
+    if let (Some(x), Some(y)) = (polarity(a), polarity(b)) {
+        return x != y;
+    }
+    // One says yes or no and the other doesn't: a "yes" to an answer that picks an option agrees with it; any other
+    // mix (yes after "not sure", no after an option) changes the answer.
+    match (polarity(a), polarity(b)) {
+        (Some(p), None) => !(p && pick(options, b).is_some()),
+        (None, Some(p)) => !(p && pick(options, a).is_some()),
+        _ => false,
+    }
+}
+
 pub fn same_answer_to(options: &[String], a: &str, b: &str) -> bool {
     // Review r1 (F-50): two answers naming different options, or different numbers or ids, are different answers,
     // however close their letters.
@@ -496,8 +518,9 @@ fn pick(options: &[String], answer: &str) -> Option<usize> {
     (hits.len() == 1).then(|| hits[0])
 }
 
-/// Answers an open decision. A second answer to one already answered is the same answer (nothing changes) or a
-/// conflict: recorded as a `decision.conflict` fact whoever gives it, and refused with the supersede command.
+/// Answers an open decision. A second answer to one already answered is the same answer (nothing changes), the same
+/// answer in other words (a `decision.noted` note, CER-584), or a conflict: recorded as a `decision.conflict` fact
+/// whoever gives it, and refused with the supersede command.
 pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How) -> Result<Outcome<Decision>> {
     let d = need_decision(tx, id)?;
     if answer.trim().is_empty() {
@@ -514,11 +537,20 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     }
     if d.state != DecisionState::Open {
         let standing = d.answer.clone().unwrap_or_default();
-        if d.state != DecisionState::Dropped && d.answer.is_some() && same_answer_to(&d.options, &standing, answer) {
-            return Ok(Ok(d));
-        }
         if d.state == DecisionState::Dropped || d.answer.is_none() {
             return Ok(Err(Error::refused(format!("{id} is already {}", d.state))));
+        }
+        let worded_alike = normalized(&standing) == normalized(answer) || typo_apart(&standing, answer);
+        if same_answer_to(&d.options, &standing, answer) && worded_alike {
+            return Ok(Ok(d));
+        }
+        // CER-584: other words that name no other option, no opposite yes or no and no other number are the same
+        // answer said again, with more to it: a note on the decision, not a conflict for the owner to settle.
+        if same_answer_to(&d.options, &standing, answer) || !contradicts(&d.options, &standing, answer) {
+            let from = from_caller(&*tx, ctx, how)?;
+            let data = json!({"note": answer.trim(), "standing": standing, "from": from});
+            emit(tx, ctx, ctx.event(ty::DECISION_NOTED).decision(&d.id).work(d.work_id.as_deref()).data(data))?;
+            return Ok(Ok(d));
         }
         let from = from_caller(&*tx, ctx, how)?;
         let data = json!({"answer": answer.trim(), "standing": standing, "standing_from": d.answer_from, "from": from});

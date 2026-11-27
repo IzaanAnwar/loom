@@ -384,6 +384,36 @@ fn deny_simple(cfg: &Config, simple: &Simple) -> Option<String> {
 /// Branches a command creates whose name starts with an item id (`cer-12-…` for prefix CER): `git checkout -b`,
 /// `git switch -c`, `git branch <new>`, `git worktree add -b <new>`, and `git worktree add <path>` with no commit,
 /// which names the branch after the path. Returns (branch, item id).
+/// CER-584: the item a simple command makes the session's own: `loom session claim work ID` or `loom run start
+/// --work ID`. A compound line is checked one command at a time, so a branch created after such a command in the
+/// same line is checked as if the claim were already made.
+pub fn claims_item(words: &[String]) -> Option<String> {
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    let start = w.iter().position(|x| *x == "loom" || x.ends_with("/loom"))?;
+    let rest = &w[start + 1..];
+    let args: Vec<&str> = rest.iter().copied().filter(|x| *x != "--json").collect();
+    match args.as_slice() {
+        ["session", "claim", "work", id, ..] => Some(id.to_uppercase()),
+        ["run", "start", tail @ ..] => {
+            tail.windows(2).find(|p| p[0] == "--work").map(|p| p[1].to_uppercase()).or_else(|| {
+                tail.iter().find_map(|x| x.strip_prefix("--work=")).map(str::to_uppercase)
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Each simple command of a compound line with the items the commands before it claim (`claims_item`).
+pub fn with_earlier_claims(command: &str) -> Vec<(String, Vec<String>)> {
+    let mut claimed: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for words in super::shell::commands(command) {
+        out.push((words.join(" "), claimed.clone()));
+        claimed.extend(claims_item(&words));
+    }
+    out
+}
+
 pub fn item_branches(command: &str, prefix: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let item = |b: &str| -> Option<String> {
@@ -762,6 +792,21 @@ mod tests {
             assert!(deny(&c, cmd, &Fixed(None)).unwrap().contains("LOOM_CONFIG here"), "{cmd}");
         }
         assert!(deny(&c, "cat $LOOM_CONFIG", &Fixed(None)).is_none());
+    }
+
+    // CER-584: `loom session claim work X; git worktree add -b x-…` is checked a command at a time.
+    #[test]
+    fn a_claim_earlier_in_the_line_counts_for_the_branch_after_it() {
+        let parts = with_earlier_claims("loom session claim work CER-9; git worktree add -b cer-9-fix ../w origin/main");
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0].1.is_empty());
+        assert_eq!(parts[1].1, vec!["CER-9".to_string()]);
+        assert_eq!(item_branches(&parts[1].0, "CER"), vec![("cer-9-fix".to_string(), "CER-9".to_string())]);
+        let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(claims_item(&w("loom --json run start --kind builder --work cer-4")), Some("CER-4".into()));
+        assert_eq!(claims_item(&w("loom work show CER-4")), None);
+        let after = with_earlier_claims("git switch -c cer-5-x && loom session claim work CER-5");
+        assert!(after[0].1.is_empty(), "a claim after the branch doesn't cover it");
     }
 
     #[test]

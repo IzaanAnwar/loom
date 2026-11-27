@@ -46,6 +46,59 @@ const SYNONYMS: &[(&str, &str, &str)] = &[
 ];
 
 /// An example of the command that failed to parse, for the flags agents most often miss.
+/// CER-584: for a flag the command doesn't take, the flags it does take that look like it (`-f` → `--file`,
+/// `--body` → `--message`), and its usage line, so the next try is right without reading `--help`.
+pub fn flag_hint(args: &[String], e: &clap::Error) -> Option<String> {
+    use clap::CommandFactory;
+    use clap::error::{ContextKind, ContextValue, ErrorKind as K};
+    if !matches!(e.kind(), K::UnknownArgument | K::MissingRequiredArgument) {
+        return None;
+    }
+    let mut cmd = Cli::command();
+    cmd.build();
+    let mut at = &cmd;
+    let mut path = vec!["loom".to_string()];
+    for w in args.iter().filter(|a| !a.starts_with('-')) {
+        match at.find_subcommand(w) {
+            Some(sub) => {
+                at = sub;
+                path.push(w.clone());
+            }
+            None => break,
+        }
+    }
+    if path.len() == 1 {
+        return None;
+    }
+    let longs: Vec<String> =
+        at.get_arguments().filter_map(|a| a.get_long().map(str::to_string)).filter(|l| l != "help" && l != "json").collect();
+    let bad = match e.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(s)) => s.split('=').next().unwrap_or_default().trim_start_matches('-').to_string(),
+        _ => String::new(),
+    };
+    let like: Vec<String> = if e.kind() == K::UnknownArgument && !bad.is_empty() {
+        let synonyms: &[(&str, &str)] = &[("body", "message"), ("text", "message"), ("msg", "message"), ("m", "message"), ("f", "file")];
+        longs
+            .iter()
+            .filter(|l| {
+                (bad.len() == 1 && l.starts_with(&bad))
+                    || (bad.len() > 1 && (l.starts_with(&bad) || bad.starts_with(l.as_str())))
+                    || synonyms.iter().any(|(b, g)| *b == bad && *g == l.as_str())
+            })
+            .map(|l| format!("--{l}"))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let flags = longs.iter().map(|l| format!("--{l}")).collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    if !like.is_empty() {
+        out.push_str(&format!("did you mean {}? ", like.join(" or ")));
+    }
+    out.push_str(&format!("`{}` takes: {flags}", path.join(" ")));
+    Some(out)
+}
+
 pub fn usage_hint(args: &[String], kind: clap::error::ErrorKind) -> Option<&'static str> {
     use clap::error::ErrorKind as K;
     if !matches!(kind, K::MissingRequiredArgument | K::UnknownArgument | K::InvalidSubcommand | K::TooManyValues) {
@@ -409,6 +462,28 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // CER-584: a wrong or missing flag says which flags the command takes, and the one it most likely meant.
+    #[test]
+    fn a_wrong_flag_names_the_ones_the_command_takes() {
+        use clap::Parser;
+        let hint = |a: &[&str]| {
+            let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            let mut full = vec!["loom".to_string()];
+            full.extend(args.iter().cloned());
+            let e = Cli::try_parse_from(&full).unwrap_err();
+            flag_hint(&args, &e)
+        };
+        let comment = hint(&["comment", "CER-1", "--text", "hi"]).unwrap();
+        assert!(comment.starts_with("did you mean --message?"), "{comment}");
+        assert!(comment.contains("`loom comment` takes:") && comment.contains("--file"), "{comment}");
+        let unlink = hint(&["work", "unlink", "CER-1", "acme/app#4"]).unwrap();
+        assert!(unlink.contains("--reason"), "a missing flag lists what the command takes: {unlink}");
+        let evidence = hint(&["evidence", "add", "--work", "CER-1", "--kind", "qa_verified", "--pass", "--fil", "x"]).unwrap();
+        assert!(evidence.starts_with("did you mean --file?"), "{evidence}");
+        assert!(Cli::try_parse_from(["loom", "comment", "CER-1", "--body", "hi"]).is_ok(), "--body is the message, as gh spells it");
+        assert!(Cli::try_parse_from(["loom", "evidence", "add", "--work", "CER-1", "--kind", "qa_verified", "-f", "x"]).is_ok());
+    }
 
     #[test]
     fn did_you_mean_for_the_words_agents_guess() {

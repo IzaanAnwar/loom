@@ -10,10 +10,14 @@ fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
-            let hint = cli::usage_hint(&std::env::args().skip(1).collect::<Vec<_>>(), e.kind());
+            let args = std::env::args().skip(1).collect::<Vec<_>>();
+            let hint = cli::usage_hint(&args, e.kind());
             let _ = e.print();
             if let Some(h) = hint {
                 eprintln!("\nhint: {h}");
+            }
+            if let Some(h) = cli::flag_hint(&args, &e) {
+                eprintln!("hint: {h}");
             }
             return ExitCode::from(if e.use_stderr() { 2 } else { 0 });
         }

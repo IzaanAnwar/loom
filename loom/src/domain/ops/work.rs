@@ -644,10 +644,11 @@ fn approving_rule(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) -> Res
         return Ok(None);
     }
     let text = format!("{} {} {}", d.what, d.ask, parent.id).to_lowercase();
+    let loom = super::rule::loom_repo(r, ctx.cfg)?;
     Ok(r.rules(false)?.into_iter().find(|x| {
         x.status == RuleStatus::Active
             && x.answer.as_deref().is_some_and(super::proposal::approves)
-            && super::rule::covers(ctx.cfg, x, parent.repo.as_deref())
+            && super::rule::covers_with(&loom, x, parent.repo.as_deref())
             && !x.when_words.is_empty()
             && x.when_words.iter().all(|w| text.contains(w.as_str()))
     }))

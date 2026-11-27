@@ -86,8 +86,8 @@ pub enum WorkCmd {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Remove a wrong PR link: the PR's facts leave the item's stage, and sync never links the pair again (only a
-    /// later `work link` does).
+    /// Remove a wrong PR link (`--reason` required): the PR's facts leave the item's stage, and sync never links the
+    /// pair again (only a later `work link` does).
     Unlink {
         id: String,
         /// The PR, as `work link` takes it.
@@ -280,9 +280,10 @@ pub struct CommentArgs {
     #[arg(required = true)]
     pub id: Option<String>,
     /// Markdown file ("-" reads stdin).
-    #[arg(short = 'f', long)]
+    #[arg(short = 'f', long, visible_alias = "body-file")]
     pub file: Option<PathBuf>,
-    #[arg(short = 'm', long)]
+    /// CER-584: `--body` too, as `gh` spells it.
+    #[arg(short = 'm', long, visible_alias = "body")]
     pub message: Option<String>,
     /// Also post it to the item's linked issue or PR; `loom serve` does that in the background.
     #[arg(long)]
@@ -293,9 +294,9 @@ pub struct CommentArgs {
 #[command(group(clap::ArgGroup::new("body").required(true).args(["file", "message"])))]
 pub struct CommentEditArgs {
     pub comment_id: String,
-    #[arg(short = 'f', long)]
+    #[arg(short = 'f', long, visible_alias = "body-file")]
     pub file: Option<PathBuf>,
-    #[arg(short = 'm', long)]
+    #[arg(short = 'm', long, visible_alias = "body")]
     pub message: Option<String>,
 }
 

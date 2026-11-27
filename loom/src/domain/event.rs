@@ -93,6 +93,8 @@ pub mod ty {
     pub const DECISION_WAITING: &str = "decision.waiting";
     /// A new ask its asker says is another question than the decisions in `data.distinct_from` (the override).
     pub const DECISION_DISTINCT: &str = "decision.distinct";
+    /// CER-584: a later answer in other words that picks no other option: kept as a note on the decision.
+    pub const DECISION_NOTED: &str = "decision.noted";
     /// The asking agent checked a task the owner marked done (CER-316): passed or failed, and what it saw.
     pub const DECISION_CHECKED: &str = "decision.checked";
     /// The owner said they are away (questions wait for the Now page first) or back.

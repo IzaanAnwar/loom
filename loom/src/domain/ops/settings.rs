@@ -132,6 +132,12 @@ pub const SPECS: &[Spec] = &[
         about: "A passing heavy run on the same tree and command is reused for this long",
     },
     Spec {
+        key: "rules.loom_repo",
+        kind: Kind::Text,
+        fallback: "",
+        about: "The repo key loom's own code lives in, for rules scoped to loom; empty: the repo of loom's latest install record",
+    },
+    Spec {
         key: "scheduler.target_root",
         kind: Kind::Text,
         fallback: "",

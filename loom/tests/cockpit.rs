@@ -1388,3 +1388,41 @@ fn review_r2_f50_the_same_option_with_other_numbers_is_another_answer() {
     assert!(ops::decide::same_answer_to(&opts, "Deploy", "Deploy version v1.2.3"), "naming a version adds no clash");
     assert!(ops::decide::same_answer_to(&opts, "Deploy version v1.2.3", "deploy, version v1.2.3"));
 }
+
+/// CER-584: an agent recording the owner's answer in other words (more detail, the option's own words) adds a note to
+/// the decision instead of a conflict for the owner to settle; a different option is still a conflict.
+#[test]
+fn an_answer_in_other_words_is_a_note_not_a_conflict() {
+    let mut env = Env::new("cockpit-584-note");
+    env.start_session("s1");
+    let d = env.as_(&session("s1"), |tx, ctx| {
+        ops::decide::ask(
+            tx,
+            ctx,
+            &loom::domain::input::DecisionAsk {
+                kind: DecisionKind::Decision,
+                what: "Ship the reminder copy".into(),
+                ask: "Which copy ships?".into(),
+                unblocks: "the reminder email".into(),
+                options: vec!["Approve (Recommended)".into(), "Rewrite it".into()],
+                gate_for: None,
+                work_id: None,
+            },
+        )
+    })
+    .id;
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "Approve (Recommended)"));
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
+    for again in ["Approve, and ship it after the QA run", "yes, go ahead"] {
+        let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, again, &how));
+        assert!(r.is_ok(), "{again:?} agrees: {r:?}");
+    }
+    assert!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).is_empty(), "no conflict to settle");
+    let notes = env
+        .db
+        .read(|r| r.events(&loom::store::EventQuery { decision_id: Some(d.clone()), kinds: vec!["decision.noted".into()], ..Default::default() }))
+        .unwrap();
+    assert_eq!(notes.len(), 2, "each kept as a note on the decision");
+    let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, "Rewrite it", &how));
+    assert!(r.is_err(), "another option is still a conflict");
+}

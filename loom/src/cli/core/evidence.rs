@@ -6,13 +6,18 @@ use crate::cli::app::{App, Out, read_text};
 use crate::domain::input::EvidenceAdd;
 use crate::domain::model::*;
 use crate::domain::ops::evidence;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::store::PrQuery;
 
 #[derive(Debug, Subcommand)]
 pub enum EvidenceCmd {
     /// Record evidence; a qa_verified file must be a filled-in templates/verification.md, a deploy_audit file a
     /// filled-in templates/deploy-audit.md, a pre_merge_e2e file a filled-in templates/pre-merge-e2e.md.
+    #[command(after_long_help = concat!(
+        "qa_verified --file (templates/verification.md; check it first with --dry-run):\n\n",
+        include_str!("../../../../templates/verification.md"),
+        "\ndeploy_audit --file: templates/deploy-audit.md; pre_merge_e2e --file: templates/pre-merge-e2e.md."
+    ))]
     Add(AddArgs),
     List {
         #[arg(long)]
@@ -30,7 +35,7 @@ pub struct AddArgs {
     #[arg(long)]
     pub proof: Option<u32>,
     /// Markdown body, e.g. a filled-in templates/verification.md ("-" reads stdin).
-    #[arg(long)]
+    #[arg(long, short = 'f')]
     pub file: Option<PathBuf>,
     /// The commit it is for: a full or short SHA. One loom doesn't know yet syncs the item's open PRs first.
     #[arg(long)]
@@ -53,6 +58,9 @@ pub struct AddArgs {
     /// (repeatable).
     #[arg(long = "flag")]
     pub flags: Vec<String>,
+    /// CER-584: check the body against its template and print each field with its line; record nothing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 /// A revision loom doesn't know on the item is usually a head pushed since the last sync: the PR `--ref` names, else
@@ -89,6 +97,9 @@ pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
                 Some(note) => format!("{}\n\n{note}\n", file.trim_end()),
                 None => file,
             };
+            if a.dry_run {
+                return dry_run(a.kind, &body_md);
+            }
             let input = EvidenceAdd {
                 work_id: a.work,
                 kind: a.kind,
@@ -124,4 +135,26 @@ pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
             Out::new(&items, if text.is_empty() { "No evidence.".to_string() } else { text.join("\n") })
         }
     }
+}
+
+/// `evidence add --dry-run`: each template field with the line it is on, and what would be refused (exit 3).
+fn dry_run(kind: EvidenceKind, body: &str) -> Result<Out> {
+    let fields = evidence::field_lines(kind, body);
+    let problems = evidence::template_problems(kind, body);
+    let mut lines = Vec::new();
+    for (name, line, value) in &fields {
+        let at = line.map(|l| format!("line {l}")).unwrap_or_else(|| "missing".into());
+        let v = value.as_deref().unwrap_or("").lines().next().unwrap_or("");
+        lines.push(format!("{at:>8}  {name}: {v}"));
+    }
+    let report = serde_json::json!({
+        "ok": problems.is_empty(),
+        "problems": problems,
+        "fields": fields.iter().map(|(n, l, v)| serde_json::json!({"field": n, "line": l, "value": v})).collect::<Vec<_>>(),
+    });
+    if problems.is_empty() {
+        lines.push(format!("{} would be accepted (nothing recorded: --dry-run)", kind.as_str()));
+        return Out::new(&report, lines.join("\n"));
+    }
+    Err(Error::refused(format!("{}\nwould be refused: {}", lines.join("\n"), problems.join("; "))).with_details(report))
 }

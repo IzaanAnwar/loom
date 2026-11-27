@@ -766,9 +766,15 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let prefix = cfg.work.prefix.clone();
-    for (branch, id) in policy::item_branches(command, &prefix) {
-        if let Some(reason) = app.read(|r, ctx| branch_refusal(r, ctx, &branch, &id))? {
-            return Ok(guard_block(app, input, reason));
+    // CER-584: a compound line is checked a command at a time: a claim earlier in the line covers a branch after it.
+    for (part, claimed) in policy::with_earlier_claims(command) {
+        for (branch, id) in policy::item_branches(&part, &prefix) {
+            if claimed.contains(&id) {
+                continue;
+            }
+            if let Some(reason) = app.read(|r, ctx| branch_refusal(r, ctx, &branch, &id))? {
+                return Ok(guard_block(app, input, reason));
+            }
         }
     }
     for url in policy::merges(command) {
