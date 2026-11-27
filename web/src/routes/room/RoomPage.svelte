@@ -166,9 +166,13 @@
       if (want !== channel) return;
       posts = [...p.posts, ...posts];
       older = p.before;
+      olderFailed = false;
       if (page) page = { ...page, refs: { ...p.refs, ...page.refs } };
       await tick();
       if (scroller) scroller.scrollTop += scroller.scrollHeight - h;
+    } catch {
+      // A failed page stops the automatic paging until the owner asks again (no retry loop).
+      olderFailed = true;
     } finally {
       loadingOlder = false;
     }
@@ -365,9 +369,22 @@
   const shownPosts = $derived(
     filter === 'all' ? posts : posts.filter((p) => (filter === 'requests' ? p.kind === 'request' || p.kind === 'handoff' : forMe(p))),
   );
-  // A filtered stream short enough not to scroll never reaches the top: load older pages until it fills or ends.
+  // A filtered stream short enough not to scroll never reaches the top: load older pages until it fills, ends,
+  // fails, or has read AUTO_PAGES pages for this filter (then "Older messages" goes on by hand).
+  const AUTO_PAGES = 10;
+  let olderFailed = $state(false);
+  let autoPages = 0;
   $effect(() => {
-    if (filter !== 'all' && shownPosts.length < 20 && older && !loadingOlder) void loadOlder();
+    void filter;
+    void channel;
+    autoPages = 0;
+    olderFailed = false;
+  });
+  $effect(() => {
+    if (filter !== 'all' && shownPosts.length < 20 && older && !loadingOlder && !olderFailed && autoPages < AUTO_PAGES) {
+      autoPages += 1;
+      void loadOlder();
+    }
   });
 </script>
 

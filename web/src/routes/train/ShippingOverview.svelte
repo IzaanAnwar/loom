@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { api } from '../../lib/api';
+  import { live as stream } from '../../lib/live.svelte';
+  import { throttle } from '../../lib/throttle';
   import Columns from '../../lib/charts/Columns.svelte';
   import { duration, shortDay } from '../../lib/charts/scale';
   import IdRef from '../../lib/IdRef.svelte';
@@ -12,10 +15,20 @@
   let { train, filter = $bindable('all') }: { train: Train; filter?: 'all' | 'blocked' | 'ready' } = $props();
   let releases = $state<ReleaseRow[]>([]);
   let list = $state<{ title: string; rows: { id: string; title: string }[] } | null>(null);
-  // Read again whenever the train is (a release recorded changes both).
+  // Read on open and again when a release is recorded; the newest read wins.
+  let relReq = 0;
+  function loadReleases() {
+    const mine = ++relReq;
+    void api.releases().then(
+      (r) => mine === relReq && (releases = r.releases),
+      () => {},
+    );
+  }
+  const releasesLater = throttle(loadReleases, 1000);
+  onMount(loadReleases);
   $effect(() => {
-    void train;
-    void api.releases().then((r) => (releases = r.releases), () => {});
+    const e = stream.lastEvent;
+    if (e && e.type.startsWith('release.')) releasesLater();
   });
 
   const WORD: Record<TrainState, string> = { ready: 'ready', ready_after: 'ready after', blocked: 'blocked', empty: 'nothing to ship' };
@@ -39,18 +52,17 @@
     return Object.entries(by).sort((a, b) => b[1].length - a[1].length);
   });
   // Release history: releases per week over twelve weeks, and the median merge-to-release time of their items.
-  const WEEK = 7 * 86_400_000;
   const weeks = $derived.by(() => {
-    // Weeks start on Monday (local time), the current week last.
-    const t = Date.now();
-    const n = new Date(t);
-    const midnight = t - (((n.getHours() * 60 + n.getMinutes()) * 60 + n.getSeconds()) * 1000 + n.getMilliseconds());
-    const start = midnight - ((n.getDay() + 6) % 7) * 86_400_000 - 11 * WEEK;
-    const out = Array.from({ length: 12 }, (_, i) => ({ start: start + i * WEEK, rels: [] as ReleaseRow[] }));
+    // Weeks start on Monday at local midnight, the current week last; built by calendar days, so a daylight-saving
+    // change moves no edge.
+    const n = new Date();
+    const monday = (back: number) =>
+      new Date(n.getFullYear(), n.getMonth(), n.getDate() - ((n.getDay() + 6) % 7) - 7 * back).getTime();
+    const out = Array.from({ length: 12 }, (_, i) => ({ start: monday(11 - i), end: monday(10 - i), rels: [] as ReleaseRow[] }));
     for (const r of releases) {
       const t = Date.parse(r.recorded_at);
-      const i = Math.floor((t - start) / WEEK);
-      if (i >= 0 && i < 12) out[i].rels.push(r);
+      const w = out.find((x) => t >= x.start && t < x.end);
+      if (w) w.rels.push(r);
     }
     return out;
   });

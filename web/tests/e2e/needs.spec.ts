@@ -62,15 +62,17 @@ test('ten open asks fit on one laptop screen and the keys answer them', async ({
 // CER-574 review: a key meant for one ask never lands on another.
 test('keys answer only the chosen ask, never one that moved under the owner', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const q1 = ask('Rename the nightly report', ['Yes', 'No']);
-  const q2 = ask('Archive the old dashboards', ['Yes', 'No']);
+  const q1 = ask('Rename the nightly report', ['Rename it', 'Keep the name']);
+  const q2 = ask('Archive the old dashboards', ['Archive them', 'Leave them']);
   await page.goto('/now');
+  // Each ask is its own decision (the queue may still hold earlier tests' asks).
+  expect(new Set([q1, q2]).size).toBe(2);
   await page.locator(`[data-row="${q1}"] .ask`).click();
   await expect(page.locator(`[data-row="${q1}"][data-chosen]`)).toHaveCount(1);
   await page.waitForTimeout(800);
 
   // A new ask arrives (it may sort first): the next key press waits, and the chosen ask stays chosen.
-  const q3 = ask('Rotate the deploy token', ['Yes', 'No']);
+  const q3 = ask('Rotate the deploy token', ['Rotate now', 'Rotate next week']);
   await expect(page.locator(`[data-row="${q3}"]`)).toHaveCount(1);
   await page.keyboard.press('1');
   await expect(page.locator('[data-key-hint]')).toContainText('changed');
@@ -97,10 +99,14 @@ test('keys answer only the chosen ask, never one that moved under the owner', as
 });
 
 test('Enter on a focused answer chip sends that answer', async ({ page }) => {
-  const q = ask('Turn off the legacy webhook', ['Yes', 'No']);
+  const q = ask('Turn off the legacy webhook', ['Turn it off', 'Leave it on']);
   await page.goto('/now');
-  await page.locator(`[data-row="${q}"] .chip`, { hasText: 'No' }).focus();
+  const row = page.locator(`[data-row="${q}"]`);
+  await expect(row).toHaveCount(1);
+  const chip = row.locator('.chip').last();
+  const label = (await chip.textContent())?.trim();
+  await chip.focus();
   await page.keyboard.press('Enter');
-  await expect(page.locator(`[data-row="${q}"]`)).toHaveCount(0);
-  expect(loom<{ answer: string }>(['decide', 'show', q]).answer).toBe('No');
+  await expect(row).toHaveCount(0);
+  expect(loom<{ answer: string }>(['decide', 'show', q]).answer).toBe(label);
 });

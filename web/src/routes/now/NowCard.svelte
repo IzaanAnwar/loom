@@ -15,7 +15,10 @@
     keys = false,
     title,
     busy = $bindable(false),
-  }: { card: NowCard; onanswered?: () => void; keys?: boolean; title?: string; busy?: boolean } = $props();
+    locked = false,
+  }: { card: NowCard; onanswered?: () => void; keys?: boolean; title?: string; busy?: boolean; locked?: boolean } = $props();
+  /** The page is sending an answer to this ask from a key or chip: the panel waits too. */
+  const off = $derived(busy || locked);
   const isTask = $derived(card.kind === 'task' || card.kind === 'command');
   const whyShown = $derived(!!card.why && card.why.trim() !== (card.unblocks ?? '').trim());
 
@@ -23,7 +26,7 @@
   let error = $state('');
 
   async function send(answer: string) {
-    if (!answer.trim() || busy) return;
+    if (!answer.trim() || off) return;
     busy = true;
     error = '';
     const ok = await live.resolveDecision(card.id, () => api.answer(card.id, answer.trim()), card.work_id);
@@ -49,7 +52,7 @@
   {/if}
   {#if !card.options.length && isTask}
     <div class="options" role="group" aria-label="Answers">
-      <button class="option first" disabled={busy} onclick={() => send('Done')} data-option="1">
+      <button class="option first" disabled={off} onclick={() => send('Done')} data-option="1">
         <span class="label">{#if keys}<kbd aria-hidden="true">1</kbd>{/if}Done</span>
       </button>
     </div>
@@ -57,7 +60,7 @@
   {#if card.options.length}
     <div class="options" role="group" aria-label="Answers">
       {#each card.options as o, i (o)}
-        <button class="option" class:first={i === 0} disabled={busy} onclick={() => send(o)} data-option={i + 1}>
+        <button class="option" class:first={i === 0} disabled={off} onclick={() => send(o)} data-option={i + 1}>
           <span class="label">{#if keys && i < 9}<kbd aria-hidden="true">{i + 1}</kbd>{/if}{o}</span>
           {#if card.descriptions[i]}<span class="desc">{card.descriptions[i]}</span>{/if}
         </button>
@@ -66,8 +69,8 @@
   {/if}
   <form class="other" onsubmit={(e) => { e.preventDefault(); void send(other); }}>
     <label class="sr" for="other-{card.id}">Answer in your own words</label>
-    <input id="other-{card.id}" data-other bind:value={other} placeholder={card.options.length ? 'Or say something else…' : 'Your answer…'} disabled={busy} />
-    <button class="btn small" type="submit" disabled={busy || !other.trim()}>Send</button>
+    <input id="other-{card.id}" data-other bind:value={other} placeholder={card.options.length ? 'Or say something else…' : 'Your answer…'} disabled={off} />
+    <button class="btn small" type="submit" disabled={off || !other.trim()}>Send</button>
   </form>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <footer>
