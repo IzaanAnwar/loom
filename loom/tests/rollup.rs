@@ -228,3 +228,20 @@ fn r2_d_s3_a_legacy_update_without_an_event_is_reconciled() {
     assert_eq!(check(&mut env), Vec::<String>::new());
     assert!(!env.db.write(|tx| tx.reconcile_rollups()).unwrap(), "nothing drifted the second time");
 }
+
+/// Re-review PR #106 F-S3: rows an earlier build computed under other rules (a desk file's name kept as a run's
+/// "doing") are recomputed at the next open, though the log and the watermark agree.
+#[test]
+fn f_s3_rows_from_earlier_rules_are_rebuilt_at_open() {
+    let (mut env, _, run) = history("rollup-earlier-rules");
+    let path = env.dir.join("loom.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let stale =
+        "UPDATE run_activity SET doing_kind = 'artefact.added', doing_subject = 'acme-plan.md' WHERE run_id = ?";
+    c.execute(stale, [&run.id]).unwrap();
+    c.execute("DELETE FROM meta WHERE key = 'rollup.rules'", []).unwrap();
+    drop(c);
+    assert!(!check(&mut env).is_empty(), "the stale row differs from the log");
+    env.db = loom::store::Db::open(&path).unwrap();
+    assert_eq!(check(&mut env), Vec::<String>::new(), "the next open rebuilt it");
+}

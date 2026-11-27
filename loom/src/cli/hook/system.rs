@@ -184,7 +184,8 @@ pub fn head(dir: &str) -> Option<String> {
 /// back when there was no `old`), merges left out, whose committer time is at or after `since` (when the command
 /// started, in Unix seconds, less a little slack). Commits a fetch brought in were made before it and drop out; a
 /// commit, rebase or cherry-pick made by the command stays, even when the same command pushes it. Oldest first. When
-/// git fails nothing is returned, and the failure is said on stderr.
+/// git fails nothing is returned, and the failure is said on stderr. A commit stamped earlier on purpose
+/// (`GIT_COMMITTER_DATE`) escapes it: the scan is a review hint, not a control.
 pub fn new_commits(dir: &str, old: Option<&str>, new: &str, since: i64) -> Vec<String> {
     const SLACK: i64 = 5;
     let range = match old {

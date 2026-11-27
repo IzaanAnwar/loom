@@ -60,6 +60,10 @@ fn scopes(e: &Event) -> Vec<(&'static str, String)> {
 /// neither, whatever `user_version` says; `behind` sees it and the next open rebuilds.
 const WATERMARK: &str = "rollup.seq";
 const STALE: &str = "rollup.stale";
+/// Re-review PR #106 F-S3: the version of `domain::rollup::facts` the rows were computed with. Raise it whenever what
+/// an event adds changes, so rows an earlier build wrote (a desk file's name as a run's "doing") are recomputed.
+const RULES_KEY: &str = "rollup.rules";
+const RULES: &str = "2";
 
 fn watermark(c: &Connection) -> Result<Option<i64>> {
     use rusqlite::OptionalExtension;
@@ -91,7 +95,9 @@ fn advance(c: &Connection, seq: i64) -> Result<()> {
 pub fn behind(c: &Connection) -> Result<bool> {
     let stale: i64 = c.query_row("SELECT count(*) FROM meta WHERE key = ?", [STALE], |r| r.get(0))?;
     let newest: i64 = c.query_row("SELECT COALESCE(MAX(seq), 0) FROM event", [], |r| r.get(0))?;
-    Ok(stale > 0 || newest > watermark(c)?.unwrap_or(0))
+    let rules: i64 =
+        c.query_row("SELECT count(*) FROM meta WHERE key = ? AND value = ?", [RULES_KEY, RULES], |r| r.get(0))?;
+    Ok(stale > 0 || rules == 0 || newest > watermark(c)?.unwrap_or(0))
 }
 
 /// Takes the earlier words of the comment `e` edits or deletes out of the index (`rollup::retires`).
@@ -320,6 +326,7 @@ pub fn rebuild(c: &Connection, mut events: impl FnMut(i64) -> Result<Vec<Event>>
         }
     }
     c.execute("DELETE FROM meta WHERE key = ?", [STALE])?;
+    c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [RULES_KEY, RULES])?;
     c.execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES (?, (SELECT CAST(COALESCE(MAX(seq), 0) AS TEXT) FROM event))",
         [WATERMARK],

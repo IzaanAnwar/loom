@@ -552,7 +552,15 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
         let says_standing = {
             let new: std::collections::BTreeSet<String> = normalized(answer).split(' ').map(str::to_string).collect();
             let old = normalized(&standing);
-            !old.is_empty() && old.split(' ').all(|w| new.contains(w))
+            // Re-review F-S1: "No, my earlier yes was a mistake" holds every word of "Yes" and still reverses it.
+            const REVERSING: [&str; 11] =
+                ["not", "no", "don", "dont", "never", "mistake", "instead", "wrong", "cancel", "undo", "unless"];
+            let said_before = |w: &str| old.split(' ').any(|o| o == w);
+            let reverses = normalized(answer).split(' ').any(|w| !said_before(w) && REVERSING.contains(&w));
+            !old.is_empty()
+                && old.split(' ').all(|w| new.contains(w))
+                && !reverses
+                && !contradicts(&d.options, &standing, answer)
         };
         if same_answer_to(&d.options, &standing, answer) || says_standing {
             let from = from_caller(&*tx, ctx, how)?;

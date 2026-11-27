@@ -162,8 +162,15 @@ fn r5_a_s4_a_scoped_answer_carries_only_to_the_same_request() {
 
     let mut env = board("grants-exact-docker");
     grant(&mut env, "Read-only docker on qa", "read-only docker on qa");
-    let repeat = ask(&mut env, "s1", pop("  read-only DOCKER on qa ", "read-only docker   on QA"), "repeat");
-    assert!(answered(&repeat), "the same request, normalised: {repeat:?}");
+    let repeat = ask(&mut env, "s1", pop("  Read-only docker on qa ", "Read-only docker on qa? "), "repeat");
+    assert!(answered(&repeat), "the same request, ends trimmed: {repeat:?}");
+    // Re-review A-S4: case, punctuation and inner spaces can name another target.
+    let near =
+        ["Read-only DOCKER on qa", "Read-only docker on qa*", "Read-only docker  on qa", "Read-only docker on qa."];
+    for (n, h) in near.into_iter().enumerate() {
+        let got = ask(&mut env, "s1", pop(h, &format!("{h}?")), &format!("k{n}"));
+        assert!(!answered(&got), "{h}: {got:?}");
+    }
     let other = ask(&mut env, "s2", pop("Read-only docker on qa", "Read-only docker on qa?"), "other");
     assert!(!answered(&other), "another session: {other:?}");
     for (n, h) in ["Read-only docker on qa; yes > qa", "Read-only docker on qa; docker run qa", "Read-only docker on qa now"]

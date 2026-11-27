@@ -1490,4 +1490,12 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
     // The standing answer said again with more to it stays a note.
     let more = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &p, "Use the blue palette, darker", &how));
     assert!(more.is_ok(), "{more:?}");
+    // Re-review F-S1: every word of the standing answer, and a reversal.
+    let y = ask(&mut env, "Send the reminder", "Send it today?", vec![]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &y, "Yes"));
+    for (d, again) in [(&y, "No, my earlier yes was a mistake"), (&p, "Use the blue palette, not now")] {
+        let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, d, again, &how));
+        assert!(r.is_err(), "{again}: {r:?}");
+    }
+    assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 4);
 }

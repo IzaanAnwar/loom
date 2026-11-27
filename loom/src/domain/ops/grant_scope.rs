@@ -1,9 +1,9 @@
 //! CER-588: scoped grants. The owner says who may act on an answer (`loom decide scope D-n --who Nami --may
 //! "read-only kubectl on QA"`), so another session can check a relayed "the owner said go" instead of trusting it.
 //! Review PR #106 r5: a scoped answer carries only to the very request the owner answered (its header and question,
-//! normalised), for the sessions the scope names; anything else, one word more included, is refused and becomes the
-//! owner's question. `--may` is the owner's note of what it allows, shown in refusals. And loom proposes standing
-//! rules from approvals the owner always gives.
+//! ends trimmed), for the sessions the scope names; anything else, one character more included, is refused and
+//! becomes the owner's question. `--may` is the owner's note of what it allows, shown in refusals. And loom proposes
+//! standing rules from approvals the owner always gives.
 
 use std::collections::BTreeMap;
 
@@ -29,10 +29,10 @@ pub struct Scope {
     pub request: String,
 }
 
-/// Review PR #106 r5: a request as compared: lower-cased, white space collapsed, end punctuation trimmed.
+/// Review PR #106 r5, re-review A-S4: a request as compared: only its ends trimmed. Case, punctuation and inner
+/// spaces stay, since any of them can name another target (`report` and `report*`, `K` and `K`).
 fn normalise(text: &str) -> String {
-    let t = text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
-    t.trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace()).trim().to_string()
+    text.trim().to_string()
 }
 
 /// The key of a request: its header (a decision's what) and its question, each normalised.
@@ -186,7 +186,9 @@ mod tests {
         let request = request_key("Read-only kubectl on QA", "May I?");
         let s = Scope { decision: "D-798".into(), who: vec!["Nami".into()], may: "read-only kubectl".into(), request };
         let nami = vec!["Nami".to_string()];
-        assert!(covers(&s, &nami, &request_key("  read-only KUBECTL on QA ", "may i")));
+        assert!(covers(&s, &nami, &request_key("  Read-only kubectl on QA ", "May I? ")));
+        assert!(!covers(&s, &nami, &request_key("read-only KUBECTL on QA", "May I?")), "case");
+        assert!(!covers(&s, &nami, &request_key("Read-only kubectl on QA*", "May I?")), "a wildcard");
         assert!(!covers(&s, &nami, &request_key("Read-only kubectl on QA now", "May I?")), "one word more");
         assert!(!covers(&s, &["Hoshi".to_string()], &request_key("Read-only kubectl on QA", "May I?")), "who");
         assert_eq!(cited("owner said go in D-798, see M-12"), vec!["D-798".to_string()]);
