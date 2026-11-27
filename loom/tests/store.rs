@@ -23,6 +23,7 @@ fn processes_opening_a_new_database_at_once_never_see_locked() {
                     .env_remove("LOOM_ACTOR")
                     .env_remove("CLAUDE_CODE_SESSION_ID")
                     .env_remove("CLAUDECODE")
+                    .env_remove("CODEX_THREAD_ID")
                     .stdout(Stdio::null())
                     .stderr(Stdio::piped())
                     .spawn()

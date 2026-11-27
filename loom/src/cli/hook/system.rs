@@ -1,9 +1,11 @@
-//! The processes and files hooks look at: the Claude Code process, `gh`, transcripts.
+//! The processes and files hooks look at: the agent runtime's process, `gh`, transcripts.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
+
+use crate::domain::runtime::Runtime;
 
 const GH_TIMEOUT_STEPS: u32 = 100;
 const GH_STEP: Duration = Duration::from_millis(50);
@@ -12,18 +14,23 @@ const TRANSCRIPT_TAIL: u64 = 256 * 1024;
 const SUMMARY_TAIL: u64 = 4 * 1024 * 1024;
 const MAX_ANCESTORS: usize = 8;
 
-/// The Claude Code process this hook runs under and its command name: `CLAUDE_PID` when Claude Code exports it,
-/// else the nearest ancestor named `claude`.
-pub fn claude_process() -> Option<(i64, String)> {
-    if let Some(pid) = std::env::var("CLAUDE_PID").ok().and_then(|p| p.trim().parse::<i64>().ok()) {
-        return command_name(pid).map(|comm| (pid, comm));
-    }
+/// The agent runtime process this hook runs under and its command name: the nearest ancestor that is one
+/// (`runtime::ALL`), else `CLAUDE_PID` when Claude Code exports it. The walk comes first: a runtime started from
+/// another's shell inherits that one's `CLAUDE_PID`.
+pub fn agent_process() -> Option<(i64, String)> {
+    nearest_runtime().or_else(|| {
+        let pid = std::env::var("CLAUDE_PID").ok()?.trim().parse::<i64>().ok()?;
+        command_name(pid).map(|comm| (pid, comm))
+    })
+}
+
+fn nearest_runtime() -> Option<(i64, String)> {
     let mut pid = i64::from(std::os::unix::process::parent_id());
     for _ in 0..MAX_ANCESTORS {
         let out = ps(&["-o", "ppid=,comm=", "-p", &pid.to_string()])?;
         let (ppid, comm) = out.trim().split_once(char::is_whitespace)?;
         let comm = comm.trim();
-        if comm.rsplit('/').next() == Some("claude") {
+        if Runtime::by_process(comm).is_some() {
             return Some((pid, comm.to_string()));
         }
         pid = ppid.trim().parse().ok()?;

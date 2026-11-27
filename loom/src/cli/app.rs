@@ -15,7 +15,7 @@ use crate::store::{Db, Reader, RunQuery, Store, Tx};
 /// Who runs a `loom` command, from its environment (and, in a Bash tool call, the call in flight).
 #[derive(Clone, Debug, Default)]
 pub struct Caller {
-    /// `LOOM_SESSION`: the Claude Code session id.
+    /// `LOOM_SESSION`: the agent session's id.
     pub session_id: Option<String>,
     /// `LOOM_AGENT`: the subagent's agent id; its run is the caller's run.
     pub agent_id: Option<String>,
@@ -23,11 +23,11 @@ pub struct Caller {
     pub run_id: Option<String>,
     /// `LOOM_ACTOR`: an explicit actor id, ahead of everything else; never a human inside an agent session.
     pub actor_id: Option<String>,
-    /// `CLAUDE_CODE_SESSION_ID`: Claude Code sets it for every Bash tool process, so the caller is an agent
-    /// whatever the LOOM_* variables say.
-    pub claude_session: Option<String>,
-    /// `CLAUDECODE`: also set inside Claude Code; an agent signal even without a session id.
-    pub in_claude: bool,
+    /// The session id an agent runtime sets for every shell its agent runs (`runtime::Runtime::session_var`), so
+    /// the caller is an agent whatever the LOOM_* variables say.
+    pub agent_session: Option<String>,
+    /// A runtime's session id or marker (`CLAUDECODE`) is set: an agent signal even without a session id.
+    pub in_agent: bool,
     /// Look for an `[agent] ancestors` process above this one. The CLI does; the server and library
     /// callers build their own context.
     pub check_ancestors: bool,
@@ -41,24 +41,24 @@ impl Caller {
             agent_id: var("LOOM_AGENT"),
             run_id: var("LOOM_RUN"),
             actor_id: var("LOOM_ACTOR"),
-            claude_session: var("CLAUDE_CODE_SESSION_ID"),
-            in_claude: var("CLAUDECODE").is_some(),
+            agent_session: crate::domain::runtime::env_session(var),
+            in_agent: crate::domain::runtime::session_markers().any(|m| var(m).is_some()),
             check_ancestors: true,
         }
     }
 
-    /// LOOM_SESSION, LOOM_AGENT, CLAUDE_CODE_SESSION_ID or CLAUDECODE: an agent without the process tree.
+    /// LOOM_SESSION, LOOM_AGENT or a runtime's session variable or marker: an agent without the process tree.
     pub fn has_env_signal(&self) -> bool {
-        self.session_id.is_some() || self.claude_session.is_some() || self.agent_id.is_some() || self.in_claude
+        self.session_id.is_some() || self.agent_session.is_some() || self.agent_id.is_some() || self.in_agent
     }
 
     /// The caller's actor, session and run, as recorded in the database right now. Inside an agent
     /// session the actor is never a human: the web UI is the owner's channel there.
     pub fn resolve<'a>(&self, r: &dyn Reader, cfg: &'a Config, now: Ts, source: Source) -> Result<Ctx<'a>> {
-        let session_id = self.session_id.clone().or_else(|| self.claude_session.clone());
+        let session_id = self.session_id.clone().or_else(|| self.agent_session.clone());
         let in_agent = session_id.is_some()
             || self.agent_id.is_some()
-            || self.in_claude
+            || self.in_agent
             || (self.check_ancestors && ancestry::agent_ancestor(&cfg.agent.ancestors));
         let run = if let Some(id) = &self.run_id {
             Some(ops::need_run(r, id)?)
@@ -147,7 +147,7 @@ impl App {
             || (self.caller.check_ancestors && ancestry::agent_ancestor(&self.cfg.agent.ancestors));
         let viewer = agent.then(|| crate::store::Viewer {
             owner: self.cfg.me.id.clone(),
-            session: self.caller.session_id.clone().or_else(|| self.caller.claude_session.clone()),
+            session: self.caller.session_id.clone().or_else(|| self.caller.agent_session.clone()),
         });
         self.db.set_viewer(viewer);
     }
@@ -219,7 +219,7 @@ fn attribute_agent(db: &mut Db, caller: &mut Caller) -> Result<()> {
     if caller.session_id.is_some() || caller.agent_id.is_some() || caller.run_id.is_some() {
         return Ok(());
     }
-    let Some(session) = caller.claude_session.clone() else { return Ok(()) };
+    let Some(session) = caller.agent_session.clone() else { return Ok(()) };
     let calls = db.read(|r| ops::call::in_flight(r, Some(&session)))?;
     if calls.iter().any(|c| c.calls_loom && c.agent.is_some()) {
         let stop = std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok());
@@ -238,7 +238,7 @@ impl App {
     /// it looks like the agent's, but no Bash tool call in flight carries it, while every agent call is recorded by
     /// the session's PreToolUse hook. Only for a session loom sees live (its hooks run).
     pub fn owner_bang(&mut self) -> Result<bool> {
-        let Some(session) = self.caller.claude_session.clone() else { return Ok(false) };
+        let Some(session) = self.caller.agent_session.clone() else { return Ok(false) };
         if self.caller.agent_id.is_some() || self.caller.run_id.is_some() {
             return Ok(false);
         }

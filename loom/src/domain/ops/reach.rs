@@ -10,6 +10,7 @@ use super::{Ctx, emit};
 use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::model::*;
+use crate::domain::runtime::{self, Runtime};
 use crate::error::Result;
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
 
@@ -95,11 +96,25 @@ pub struct Unreachable {
     pub resets_at: Option<Ts>,
 }
 
-fn resume_command(s: &Session) -> String {
-    match &s.cwd {
-        Some(cwd) => format!("cd {cwd} && claude --resume {}", s.id),
-        None => format!("claude --resume {}", s.id),
-    }
+/// The command that reopens the session in the runtime its recorded process is (Claude Code when none was).
+fn resume_command(r: &dyn Reader, s: &Session) -> Result<String> {
+    let q = EventQuery {
+        session_id: Some(s.id.clone()),
+        kinds: vec![ty::SESSION_PROCESS.into()],
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    let runtime = r
+        .events(&q)?
+        .pop()
+        .and_then(|e| e.data["comm"].as_str().and_then(Runtime::by_process))
+        .unwrap_or(runtime::CLAUDE_CODE);
+    let resume = runtime.resume_command(&s.id);
+    Ok(match &s.cwd {
+        Some(cwd) => format!("cd {cwd} && {resume}"),
+        None => resume,
+    })
 }
 
 /// When the used-up usage window resets, from the latest samples.
@@ -181,7 +196,7 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                     "type `continue` in its terminal{}; its wake module isn't running, so loom can't resume it \
                      (`loom plugin update`, then `/exit` and `{}`)",
                     if kind == "usage_limit" { " once the limit resets" } else { "" },
-                    resume_command(&s)
+                    resume_command(r, &s)?
                 ),
             };
             out.push(row(&kind, err.ts, why, fix, resets));
@@ -192,7 +207,7 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                 "no_wake_module",
                 s.started_at,
                 "it runs a loom plugin without the wake module (an old plugin), so nothing can wake it".into(),
-                format!("`loom plugin update`, then restart it: `/exit` and `{}`", resume_command(&s)),
+                format!("`loom plugin update`, then restart it: `/exit` and `{}`", resume_command(r, &s)?),
                 None,
             )),
             Some(t) if !module && quiet >= after => out.push(row(
@@ -202,14 +217,14 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                     "no sign of it since {}: the laptop slept or its terminal closed",
                     super::cards::ago(ctx.now, t)
                 ),
-                format!("open its terminal; if it closed, `{}`", resume_command(&s)),
+                format!("open its terminal; if it closed, `{}`", resume_command(r, &s)?),
                 None,
             )),
             Some(t) if !module => out.push(row(
                 "wake_module_stopped",
                 t,
                 format!("its hooks run, but its wake module stopped {}", super::cards::ago(ctx.now, t)),
-                format!("run `/reload-plugins` in it, or restart it: `/exit` and `{}`", resume_command(&s)),
+                format!("run `/reload-plugins` in it, or restart it: `/exit` and `{}`", resume_command(r, &s)?),
                 None,
             )),
             _ => {}

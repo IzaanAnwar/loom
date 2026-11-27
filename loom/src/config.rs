@@ -28,7 +28,7 @@ pub fn real_home() -> Option<PathBuf> {
     }
 }
 
-/// `HOME` and `XDG_CONFIG_HOME` as loom trusts them: inside Claude Code (its markers, which pre-bash keeps agents
+/// `HOME` and `XDG_CONFIG_HOME` as loom trusts them: inside an agent runtime (its markers, which pre-bash keeps agents
 /// from changing) a `HOME` other than the account's real one, or an `XDG_CONFIG_HOME` outside it, is ignored, so a
 /// command prefix can't point loom at a config or database the agent wrote.
 pub fn trusted_var(k: &str) -> Option<OsString> {
@@ -36,8 +36,7 @@ pub fn trusted_var(k: &str) -> Option<OsString> {
     if k != "HOME" && k != "XDG_CONFIG_HOME" {
         return v;
     }
-    let agent =
-        ["CLAUDE_CODE_SESSION_ID", "CLAUDECODE"].iter().any(|a| std::env::var_os(a).is_some_and(|x| !x.is_empty()));
+    let agent = crate::domain::runtime::session_markers().any(|a| std::env::var_os(a).is_some_and(|x| !x.is_empty()));
     // A passwd home that isn't a directory (containers, service users) would split the DB from the terminal's.
     let Some(home) = real_home().filter(|h| agent && h.is_dir()) else { return v };
     match k {
@@ -486,7 +485,7 @@ pub struct AgentConfig {
 
 impl Default for AgentConfig {
     fn default() -> AgentConfig {
-        AgentConfig { ancestors: vec!["claude".to_string()] }
+        AgentConfig { ancestors: crate::domain::runtime::ALL.iter().map(|r| r.process.to_string()).collect() }
     }
 }
 

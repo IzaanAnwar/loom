@@ -64,7 +64,8 @@ impl Bin {
             .env_remove("LOOM_FOUND_VIA")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("CLAUDECODE");
+            .env_remove("CLAUDECODE")
+            .env_remove("CODEX_THREAD_ID");
         c
     }
 
@@ -274,6 +275,7 @@ fn agent_db_query_temp_copy_cost() {
             .env_remove("LOOM_SESSION")
             .env_remove("LOOM_AGENT")
             .env_remove("CLAUDECODE")
+            .env_remove("CODEX_THREAD_ID")
             .env_remove("CLAUDE_CODE_SESSION_ID");
         if let Some(s) = session {
             c.env("CLAUDE_CODE_SESSION_ID", s);

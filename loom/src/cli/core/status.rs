@@ -120,7 +120,7 @@ pub fn rebuild(app: &mut App) -> Result<Out> {
 /// the default; then the setup check against it.
 fn setup_check(app: &mut App) -> Result<super::setup::Setup> {
     let env_dir = std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|d| !d.trim().is_empty());
-    let session = app.caller.session_id.clone().or_else(|| app.caller.claude_session.clone());
+    let session = app.caller.session_id.clone().or_else(|| app.caller.agent_session.clone());
     let account = match &session {
         Some(s) => app.read(|r, _| Ok(r.session(s)?.and_then(|s| s.account)))?,
         None => None,
