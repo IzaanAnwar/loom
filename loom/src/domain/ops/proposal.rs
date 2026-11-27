@@ -16,6 +16,14 @@ use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
 
 pub const APPROVE: &str = "Approve";
+
+/// An answer that approves a plan: "Approve", in any case, with or without the "(Recommended)" a pop-up adds to the
+/// option it recommends.
+pub fn approves(answer: &str) -> bool {
+    let a = answer.trim();
+    let a = a.strip_suffix("(Recommended)").or_else(|| a.strip_suffix("(recommended)")).unwrap_or(a);
+    a.trim().eq_ignore_ascii_case(APPROVE)
+}
 pub const CHANGE: &str = "Change it";
 
 pub fn sha256(plan: &PlanFile) -> Result<String> {
@@ -231,7 +239,7 @@ pub fn live(r: &dyn Reader, ctx: &Ctx, parent_id: &str) -> Result<Option<LivePla
     };
     let mut approved = None;
     for d in r.decisions(&q)? {
-        if d.answer.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(APPROVE))
+        if d.answer.as_deref().is_some_and(approves)
             && let Some((plan, _)) = stored(r, &d.id)?
             && approved.as_ref().is_none_or(|(x, _): &(Decision, PlanFile)| x.opened_at <= d.opened_at)
         {

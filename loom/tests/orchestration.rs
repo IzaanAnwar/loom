@@ -780,6 +780,23 @@ fn a_proposal_carries_its_plan_and_only_the_owners_approve_creates_it() {
     assert_eq!(map.epics[0].progress.children, 3);
 }
 
+/// CER-576: the owner picks "Approve (Recommended)" in a pop-up; that answer approves the plan.
+#[test]
+fn cer_576_approve_recommended_from_a_pop_up_approves_the_plan() {
+    let mut env = Env::new("orch-approve-recommended");
+    env.start_session("s1");
+    let parent = env.work("Expiry alerts");
+    let plan = plan_file();
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Approve (Recommended)"));
+    let applied = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &parent, None, Some(&d.id)))
+        .unwrap();
+    assert!(applied.applied && applied.items.len() == 3);
+    assert!(ops::proposal::approves(" approve (recommended) "));
+    assert!(!ops::proposal::approves("Approve later"));
+}
+
 #[test]
 fn the_board_approves_and_creates_in_one_step_and_agents_cannot() {
     let mut env = Env::new("orch-approve");

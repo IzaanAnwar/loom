@@ -640,13 +640,13 @@ pub(super) fn plan_items(r: &dyn Reader, ctx: &Ctx, parent: &Work, plan: &PlanFi
 /// parent's repo, and every one of its `when` words is in the decision's words. Only for a decision still open or
 /// answered Approve, never one the owner answered otherwise.
 fn approving_rule(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) -> Result<Option<Rule>> {
-    if d.answer.as_deref().is_some_and(|a| !a.trim().eq_ignore_ascii_case(super::proposal::APPROVE)) {
+    if d.answer.as_deref().is_some_and(|a| !super::proposal::approves(a)) {
         return Ok(None);
     }
     let text = format!("{} {} {}", d.what, d.ask, parent.id).to_lowercase();
     Ok(r.rules(false)?.into_iter().find(|x| {
         x.status == RuleStatus::Active
-            && x.answer.as_deref().is_some_and(|a| a.trim().eq_ignore_ascii_case(super::proposal::APPROVE))
+            && x.answer.as_deref().is_some_and(super::proposal::approves)
             && super::rule::covers(ctx.cfg, x, parent.repo.as_deref())
             && !x.when_words.is_empty()
             && x.when_words.iter().all(|w| text.contains(w.as_str()))
@@ -711,7 +711,7 @@ pub fn decompose(
         return Err(Error::refused(format!("{approval} is not a decision on {parent_id}")));
     }
     let approve = super::proposal::APPROVE;
-    if stored.is_some() && !d.answer.as_deref().is_some_and(|a| a.trim().eq_ignore_ascii_case(approve)) {
+    if stored.is_some() && !d.answer.as_deref().is_some_and(super::proposal::approves) {
         return Err(Error::refused(format!(
             "{approval} was answered {:?}, not {approve}: change the plan and propose it again",
             d.answer.as_deref().unwrap_or_default()
