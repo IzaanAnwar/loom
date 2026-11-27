@@ -805,16 +805,22 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         }
         // Review PR #106 r3 S1: the HEAD of each repo the command may add commits to, for the post-tool hook to
         // compare: a commit is seen by HEAD moving, whatever git printed.
-        let heads: Vec<(String, Option<String>, Vec<String>)> = coord::commit_dirs(command, &cwd)
+        let heads: Vec<(String, Option<String>)> = coord::commit_dirs(command, &cwd)
             .into_iter()
             .map(|d| {
-                let (h, r) = (system::head(&d), system::remote_tips(&d));
-                (d, h, r)
+                let h = system::head(&d);
+                (d, h)
             })
             .collect();
+        // Review PR #106 r5: when the command started, by the wall clock git stamps commits with (not loom's clock).
+        let start = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or_default();
         let key = format!("{PRE_HEAD}{id}");
+        let watch = json!({"start": start, "heads": heads}).to_string();
         if !heads.is_empty()
-            && let Err(e) = app.write(Source::Hook, |tx, _| tx.set_meta(&key, &json!(heads).to_string()))
+            && let Err(e) = app.write(Source::Hook, |tx, _| tx.set_meta(&key, &watch))
         {
             eprintln!("loom hook: commit watch: {}", e.message);
         }
@@ -1110,11 +1116,14 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         let seen = app.read(|r, _| r.meta(&key)).ok().flatten();
         if let Some(raw) = seen {
             let _ = app.write(Source::Hook, |tx, _| tx.delete_meta(&key));
-            let heads: Vec<(String, Option<String>, Vec<String>)> = serde_json::from_str(&raw).unwrap_or_default();
-            for (dir, old, remotes) in heads {
+            let watch: Value = serde_json::from_str(&raw).unwrap_or_default();
+            let start = watch.get("start").and_then(Value::as_i64).unwrap_or(i64::MAX);
+            let heads: Vec<(String, Option<String>)> =
+                watch.get("heads").cloned().and_then(|h| serde_json::from_value(h).ok()).unwrap_or_default();
+            for (dir, old) in heads {
                 let Some(new) = system::head(&dir).filter(|n| Some(n) != old.as_ref()) else { continue };
                 let branch = system::current_branch(&dir);
-                for sha in system::new_commits(&dir, old.as_deref(), &new, &remotes) {
+                for sha in system::new_commits(&dir, old.as_deref(), &new, start) {
                     commits_made.push((dir.clone(), sha, branch.clone()));
                 }
             }

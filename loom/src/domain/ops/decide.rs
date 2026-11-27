@@ -215,7 +215,7 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             distinct_from: extra.distinct_from.clone(),
         };
         if let Some(m) = super::reask::find(&*tx, ctx, &new)? {
-            match super::cockpit::verdict(&*tx, ctx, &m, false, &new.text)? {
+            match super::cockpit::verdict(&*tx, ctx, &m, false, (&input.what, &input.ask))? {
                 super::cockpit::Verdict::Reuse(answer) => {
                     let line = format!("{} already asks this and the owner answered \"{answer}\"", m.decision.id);
                     return Ok(Asked::Existing(m.decision, line));
@@ -705,12 +705,9 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
         };
     }
     // Review PR #106 r1 A-S3: a scoped answer is copied only to a question its scope covers.
-    if let Some(refused) = super::grant_scope::transfer_refusal(
-        &*tx,
-        &t.id,
-        d.asked_by_session.as_deref(),
-        &format!("{} {}", d.what, d.ask),
-    )? {
+    if let Some(refused) =
+        super::grant_scope::transfer_refusal(&*tx, &t.id, d.asked_by_session.as_deref(), &d.what, &d.ask)?
+    {
         return Err(refused);
     }
     if !super::reask::twins(&*tx, ctx, &d, &t)? {

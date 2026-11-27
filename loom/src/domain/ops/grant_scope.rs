@@ -1,7 +1,9 @@
-//! CER-588: scoped grants. The owner says who may do what on an answer (`loom decide scope D-n --who Nami --may
-//! "read-only kubectl on QA"`), so another session can check a relayed "the owner said go" instead of trusting it: a
-//! relayed answer that cites a scoped decision is refused when the scope doesn't cover the question it answers, with
-//! the scope shown. And loom proposes standing rules from approvals the owner always gives.
+//! CER-588: scoped grants. The owner says who may act on an answer (`loom decide scope D-n --who Nami --may
+//! "read-only kubectl on QA"`), so another session can check a relayed "the owner said go" instead of trusting it.
+//! Review PR #106 r5: a scoped answer carries only to the very request the owner answered (its header and question,
+//! normalised), for the sessions the scope names; anything else, one word more included, is refused and becomes the
+//! owner's question. `--may` is the owner's note of what it allows, shown in refusals. And loom proposes standing
+//! rules from approvals the owner always gives.
 
 use std::collections::BTreeMap;
 
@@ -21,8 +23,21 @@ pub struct Scope {
     pub decision: String,
     /// Session names or ids; `*` is anyone.
     pub who: Vec<String>,
-    /// The action in the owner's words; a question it covers names every word of it that is not a filler word.
+    /// What it allows, in the owner's words (shown, not matched).
     pub may: String,
+    /// The request the owner answered, normalised (`request_key` of its what and question): the only one it covers.
+    pub request: String,
+}
+
+/// Review PR #106 r5: a request as compared: lower-cased, white space collapsed, end punctuation trimmed.
+fn normalise(text: &str) -> String {
+    let t = text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    t.trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace()).trim().to_string()
+}
+
+/// The key of a request: its header (a decision's what) and its question, each normalised.
+pub fn request_key(what: &str, ask: &str) -> String {
+    format!("{}\n{}", normalise(what), normalise(ask))
 }
 
 /// The owner scopes an answered decision (the owner's own act; an agent only under full access).
@@ -35,7 +50,8 @@ pub fn set(tx: &mut dyn Tx, ctx: &Ctx, id: &str, who: &[String], may: &str) -> R
     }
     let data = json!({"who": who, "may": may.trim()});
     emit(tx, &ctx, ctx.event(DECISION_SCOPED).decision(&d.id).work(d.work_id.as_deref()).data(data))?;
-    Ok(Scope { decision: d.id, who: who.to_vec(), may: may.trim().to_string() })
+    let request = request_key(&d.what, &d.ask);
+    Ok(Scope { decision: d.id, who: who.to_vec(), may: may.trim().to_string(), request })
 }
 
 /// The newest scope the owner put on a decision.
@@ -47,7 +63,10 @@ pub fn of(r: &dyn Reader, id: &str) -> Result<Option<Scope>> {
         limit: Some(1),
         ..Default::default()
     })?;
+    let Some(d) = r.decision(id)? else { return Ok(None) };
+    let request = request_key(&d.what, &d.ask);
     Ok(ev.first().map(|e| Scope {
+        request,
         decision: id.to_string(),
         who: e
             .data
@@ -62,55 +81,32 @@ pub fn of(r: &dyn Reader, id: &str) -> Result<Option<Scope>> {
     }))
 }
 
-const FILLER: [&str; 14] = ["a", "an", "the", "to", "on", "in", "for", "of", "and", "or", "with", "it", "only", "may"];
-
-/// Review PR #106 r3/r4 A-S4: the words a request may hold beyond the scope's own: articles, prepositions,
-/// conjunctions, pronouns and asking words. No verb: `run`, `proceed`, `then` or any other action is the scope's to
-/// allow.
-const ALLOWED: &[&str] = &[
-    "a", "an", "the", "to", "on", "in", "at", "for", "of", "with", "from", "by", "into", "and", "or", "but", "i", "we",
-    "me", "us", "my", "our", "you", "your", "it", "this", "that", "may", "can", "could", "would", "should", "please",
-    "ok", "okay", "yes", "no",
-];
-
-/// A request's words, lower-cased: split at anything but letters, digits and `-` (so after `;`, `&&`, `|`, inside
-/// quotes, URLs and flags too); a word of dashes alone is punctuation.
-fn tokens(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric() && c != '-')
-        .filter(|w| !w.is_empty() && !w.chars().all(|c| c == '-'))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Whether the scope lets `session` (its names) do what `text` asks. Review PR #106 r3 A-S4: a word allow-list, no
-/// guessing which words are actions. The session is named (or `*`), every meaningful word of the scope is in the
-/// text, and every word of the text is the scope's own, a filler word (`ALLOWED`) or the session's name. Anything
-/// else is refused, and the request becomes the owner's question.
-pub fn covers(scope: &Scope, session_names: &[String], text: &str) -> bool {
+/// Whether the scope lets `session` (its names) act on `request` (`request_key` of the incoming what and question):
+/// the session is named (or `*`) and the request is the very one the owner answered.
+pub fn covers(scope: &Scope, session_names: &[String], request: &str) -> bool {
     let who_ok = scope.who.iter().any(|w| w == "*" || session_names.iter().any(|n| n.eq_ignore_ascii_case(w)));
-    let asked = tokens(text);
-    let allowed = tokens(&scope.may);
-    let names: Vec<String> = session_names.iter().flat_map(|n| tokens(n)).collect();
-    let all_named = allowed.iter().filter(|w| !FILLER.contains(&w.as_str())).all(|w| asked.contains(w));
-    let only_allowed =
-        asked.iter().all(|w| allowed.contains(w) || ALLOWED.contains(&w.as_str()) || names.contains(w));
-    who_ok && all_named && only_allowed
+    who_ok && scope.request == request
 }
 
 /// Review PR #106 r1 A-S3: the refusal when `source`'s owner answer would travel to a question (`text`, asked by
 /// `session`) its scope doesn't cover: copied to a twin, taken by a pop-up as a re-ask, or relayed. None when the
 /// source has no scope or the scope covers it.
-pub fn transfer_refusal(r: &dyn Reader, source: &str, session: Option<&str>, text: &str) -> Result<Option<Error>> {
+pub fn transfer_refusal(
+    r: &dyn Reader,
+    source: &str,
+    session: Option<&str>,
+    what: &str,
+    ask: &str,
+) -> Result<Option<Error>> {
     let Some(scope) = of(r, source)? else { return Ok(None) };
     let names: Vec<String> =
         super::reask::handle_of(r, session)?.into_iter().chain(session.map(str::to_string)).collect();
-    if covers(&scope, &names, text) {
+    if covers(&scope, &names, &request_key(what, ask)) {
         return Ok(None);
     }
     Ok(Some(Error::refused(format!(
-        "{source}'s answer lets {} do \"{}\"; this question is not covered, so the answer doesn't carry to it. Ask the \
-         owner (or the owner widens the scope: `loom decide scope {source} --who ... --may \"...\"`).",
+        "{source}'s answer lets {} do \"{}\", for that very request only; this is another request (or another \
+         session), so the answer doesn't carry to it. Ask the owner.",
         scope.who.join(", "),
         scope.may,
     ))))
@@ -127,9 +123,8 @@ pub fn cited(context: &str) -> Vec<String> {
 
 /// A relayed answer to `d` that cites a scoped decision the scope doesn't cover: the refusal, naming the scope.
 pub fn relay_refusal(r: &dyn Reader, d: &Decision, context: &str) -> Result<Option<Error>> {
-    let text = format!("{} {}", d.what, d.ask);
     for c in cited(context).into_iter().filter(|c| *c != d.id) {
-        if let Some(refused) = transfer_refusal(r, &c, d.asked_by_session.as_deref(), &text)? {
+        if let Some(refused) = transfer_refusal(r, &c, d.asked_by_session.as_deref(), &d.what, &d.ask)? {
             return Ok(Some(Error::refused(format!(
                 "{} {} asks something else: ask the owner for it.",
                 refused.message, d.id
@@ -187,13 +182,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_scope_covers_the_named_session_and_its_own_words_only() {
-        let s = Scope { decision: "D-798".into(), who: vec!["Nami".into()], may: "read-only kubectl on QA".into() };
+    fn a_scope_covers_the_named_session_and_its_own_request_only() {
+        let request = request_key("Read-only kubectl on QA", "May I?");
+        let s = Scope { decision: "D-798".into(), who: vec!["Nami".into()], may: "read-only kubectl".into(), request };
         let nami = vec!["Nami".to_string()];
-        assert!(covers(&s, &nami, "Read-only kubectl on QA?"));
-        assert!(!covers(&s, &nami, "Run read-only kubectl on QA?"), "a verb the scope doesn't say");
-        assert!(!covers(&s, &["Hoshi".to_string()], "Read-only kubectl on QA?"), "another session");
-        assert!(!covers(&s, &nami, "Restart the QA pods with kubectl?"), "not read-only");
+        assert!(covers(&s, &nami, &request_key("  read-only KUBECTL on QA ", "may i")));
+        assert!(!covers(&s, &nami, &request_key("Read-only kubectl on QA now", "May I?")), "one word more");
+        assert!(!covers(&s, &["Hoshi".to_string()], &request_key("Read-only kubectl on QA", "May I?")), "who");
         assert_eq!(cited("owner said go in D-798, see M-12"), vec!["D-798".to_string()]);
     }
 }

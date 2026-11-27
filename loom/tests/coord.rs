@@ -1706,3 +1706,60 @@ fn r4_s1_commit_and_push_in_one_call_is_still_scanned() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(sha.starts_with(rows[0]["c"].as_str().unwrap_or("-")), "{rows:?} names {sha}");
 }
+
+/// Review PR #106 r5 S1/S2: commits a command fetched are not its own. A fetch and merge of an upstream commit that
+/// weakens tests (committed before the command started) is not put on this item; the command's own commits are.
+#[test]
+fn r5_fetched_upstream_commits_are_not_attributed() {
+    let b = Bin::new("weaken-fetch", 1);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let (_, w, _) =
+        b.json(&["work", "new", "Totals", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"], &[]);
+    let id = w["work"]["id"].as_str().unwrap().to_string();
+    let (bare, repo, other) = (b.dir.join("remote.git"), b.dir.join("repo"), b.dir.join("other"));
+    let git = |dir: &PathBuf, args: &[&str], env: &[(&str, &str)]| -> String {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(dir).args(args);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        String::from_utf8_lossy(&c.output().unwrap().stdout).into_owned()
+    };
+    let ident = |dir: &PathBuf| {
+        git(dir, &["config", "user.email", "t@example.com"], &[]);
+        git(dir, &["config", "user.name", "t"], &[]);
+    };
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    git(&b.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()], &[]);
+    git(&repo, &["init", "-q", "-b", "main"], &[]);
+    ident(&repo);
+    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()], &[]);
+    std::fs::write(repo.join("tests/a.rs"), "#[test]\nfn t() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    git(&repo, &["add", "."], &[]);
+    git(&repo, &["commit", "-q", "-m", "tests"], &[]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"], &[]);
+    // A teammate removes the assertion upstream, before this session's command starts.
+    git(&b.dir, &["clone", "-q", bare.to_str().unwrap(), other.to_str().unwrap()], &[]);
+    ident(&other);
+    std::fs::write(other.join("tests/a.rs"), "#[test]\nfn t() {\n}\n").unwrap();
+    git(&other, &["add", "."], &[]);
+    let old = [("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z"), ("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")];
+    git(&other, &["commit", "-q", "-m", "upstream drop"], &old);
+    git(&other, &["push", "-q", "origin", "main"], &[]);
+    git(&repo, &["checkout", "-q", "-b", &format!("{}-totals", id.to_lowercase())], &[]);
+    std::fs::write(repo.join("notes.txt"), "mine").unwrap();
+    git(&repo, &["add", "."], &[]);
+    git(&repo, &["commit", "-q", "-m", "mine"], &[]);
+    let command = "git fetch -q origin && git merge -q --no-edit origin/main";
+    let input = |event: &str| {
+        json!({"session_id": "s1", "cwd": repo.display().to_string(), "hook_event_name": event, "tool_name": "Bash",
+               "tool_use_id": "tf-1", "tool_input": {"command": command}, "tool_response": {"stdout": "", "stderr": ""}})
+    };
+    b.hook("pre-bash", input("PreToolUse"));
+    git(&repo, &["fetch", "-q", "origin"], &[]);
+    git(&repo, &["merge", "-q", "--no-edit", "origin/main"], &[]);
+    b.hook("post-tool", input("PostToolUse"));
+    assert_ne!(git(&repo, &["rev-list", "--count", "HEAD"], &[]).trim(), "2", "the merge brought the upstream commit");
+    let (_, v, _) = b.json(&["db", "query", "SELECT count(*) AS n FROM event WHERE type = 'tests.weakened'"], &[]);
+    assert_eq!(v[0]["n"].as_i64(), Some(0), "the upstream weakening isn't this item's: {v}");
+}

@@ -180,47 +180,38 @@ pub fn head(dir: &str) -> Option<String> {
     (out.status.success() && !h.is_empty()).then_some(h)
 }
 
-/// Review PR #106 r4 S1: the commits the remote-tracking refs point at now, taken before a command runs.
-pub fn remote_tips(dir: &str) -> Vec<String> {
-    let out = Command::new("git")
-        .args(["-C", dir, "for-each-ref", "--format=%(objectname)", "refs/remotes"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            let mut tips: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect();
-            tips.sort();
-            tips.dedup();
-            tips
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// Review PR #106 r3/r4 S1: the commits HEAD gained from `old` to `new`, oldest first, merges and commits the remotes
-/// already had before the command (`remotes`, its `remote_tips`) left out: a merge of main brings others' work, but a
-/// push in the same command doesn't hide the new commits. Every commit from `new` back when there was no `old`.
-pub fn new_commits(dir: &str, old: Option<&str>, new: &str, remotes: &[String]) -> Vec<String> {
+/// Review PR #106 r5: the commits a command made: those HEAD gained from `old` to `new` (every commit from `new`
+/// back when there was no `old`), merges left out, whose committer time is at or after `since` (when the command
+/// started, in Unix seconds, less a little slack). Commits a fetch brought in were made before it and drop out; a
+/// commit, rebase or cherry-pick made by the command stays, even when the same command pushes it. Oldest first. When
+/// git fails nothing is returned, and the failure is said on stderr.
+pub fn new_commits(dir: &str, old: Option<&str>, new: &str, since: i64) -> Vec<String> {
+    const SLACK: i64 = 5;
     let range = match old {
         Some(o) => format!("{o}..{new}"),
         None => new.to_string(),
     };
-    let mut args = vec!["-C", dir, "rev-list", "--no-merges", "--reverse", range.as_str()];
-    if !remotes.is_empty() {
-        args.push("--not");
-        args.extend(remotes.iter().map(String::as_str));
-    }
     let out = Command::new("git")
-        .args(&args)
+        .args(["-C", dir, "rev-list", "--no-merges", "--reverse", "--timestamp", &range])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output();
     match out {
-        Ok(o) if o.status.success() => {
-            String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).take(200).collect()
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(|l| {
+                let (ts, sha) = l.split_once(' ')?;
+                (ts.parse::<i64>().ok()? >= since - SLACK).then(|| sha.to_string())
+            })
+            .take(200)
+            .collect(),
+        Ok(o) => {
+            eprintln!("loom hook: test check: git rev-list {range} in {dir}: {}", String::from_utf8_lossy(&o.stderr).trim());
+            Vec::new()
         }
-        _ => Vec::new(),
+        Err(e) => {
+            eprintln!("loom hook: test check: git rev-list in {dir}: {e}");
+            Vec::new()
+        }
     }
 }
 

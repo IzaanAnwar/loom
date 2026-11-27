@@ -167,13 +167,14 @@ pub enum Verdict {
     Refuse(String),
 }
 
-/// What a matched ask does. `incoming` is the new ask's own words (its header or what, and its question).
-pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool, incoming: &str) -> Result<Verdict> {
+/// What a matched ask does. `incoming` is the new ask's own what (a pop-up's header line, `popup_what`) and question.
+pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool, incoming: (&str, &str)) -> Result<Verdict> {
     let d = &m.decision;
     if m.reuses_answer() {
         // Review PR #106 r1 A-S3, r2 S1: an answer the owner scoped is taken only by a session its scope covers, for
         // the words this ask uses (its header too), not the earlier question's.
-        return Ok(match super::grant_scope::transfer_refusal(r, &d.id, ctx.session_id.as_deref(), incoming)? {
+        let (what, ask) = incoming;
+        return Ok(match super::grant_scope::transfer_refusal(r, &d.id, ctx.session_id.as_deref(), what, ask)? {
             Some(_) => Verdict::Open,
             None => Verdict::Reuse(reask::owner_answer(d).unwrap_or_default()),
         });
@@ -220,7 +221,7 @@ pub fn ask(tx: &mut dyn Tx, ctx: &Ctx, questions: &[Question], tool_use_id: Opti
         };
         let m = reask::find(&*tx, ctx, &new)?;
         let v = match &m {
-            Some(m) => Some(verdict(&*tx, ctx, m, true, &new.text)?),
+            Some(m) => Some(verdict(&*tx, ctx, m, true, (&popup_what(q), &q.question))?),
             None => None,
         };
         found.push((q, new.distinct_from, m, v));
@@ -344,7 +345,7 @@ fn open(
     work: Option<&str>,
     handle: &str,
 ) -> Result<Decision> {
-    let what = q.header.clone().map(|h| format!("{h}: {}", clip(&q.question, 160))).unwrap_or(clip(&q.question, 200));
+    let what = popup_what(q);
     let input = DecisionAsk {
         kind: DecisionKind::Decision,
         what,
@@ -393,6 +394,14 @@ fn join(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, tool_use_id: Option<&str>, key
     let ev = ctx.event(ty::DECISION_JOINED).decision(&d.id).work(d.work_id.as_deref());
     emit(tx, ctx, ev.data(json!({"ask_key": key, "tool_use_id": tool_use_id, "question": question})))?;
     Ok(())
+}
+
+/// A pop-up question's decision `what`: its header and the question, or the question alone.
+pub fn popup_what(q: &Question) -> String {
+    match q.header.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+        Some(h) => format!("{h}: {}", clip(&q.question, 160)),
+        None => clip(&q.question, 200),
+    }
 }
 
 fn clip(s: &str, n: usize) -> String {
