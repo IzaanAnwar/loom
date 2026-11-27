@@ -1322,3 +1322,45 @@ fn a_review_is_for_the_head_it_names_never_the_current_one() {
     assert_eq!(bare.unwrap_err().exit, 2, "a review names the head it read");
     assert_eq!(open_gate(&mut env, &w).stage, Some(GateStage::AwaitingReview));
 }
+
+/// A sync of PR `n` in `state` ("CLOSED" or "OPEN"), as `open_pr` does it for an open one.
+fn pr_in_state(env: &mut Env, n: i64, work: &str, head: &str, files: &[&str], state: &str) {
+    env.advance(1);
+    let files: Vec<_> = files.iter().map(|f| json!({"path": f})).collect();
+    let closed = (state == "CLOSED").then(|| env.now().to_string());
+    let node = json!({
+        "repository": {"nameWithOwner": APP},
+        "number": n, "title": format!("{work}: change"), "url": url(APP, n), "state": state, "isDraft": false,
+        "createdAt": "2026-11-03T09:00:00Z", "mergedAt": null, "closedAt": closed, "body": "",
+        "headRefName": format!("{}-change-{n}", work.to_lowercase()), "headRefOid": head, "baseRefName": "release",
+        "author": {"login": "owner-login", "__typename": "User"}, "mergeCommit": null, "reviewDecision": null,
+        "reviews": {"nodes": []},
+        "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}}]},
+        "reviewRequests": {"nodes": []}, "closingIssuesReferences": {"nodes": []},
+        "files": {"nodes": files},
+        "updatedAt": env.now().to_string(), "changedFiles": files.len()
+    });
+    let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
+    let at = env.now();
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
+}
+
+/// Final review F-S2: closing a PR drops its gate; reopening it asks the gate again, and the merge is held.
+#[test]
+fn f_s2_a_reopened_pr_asks_its_closed_gate_again() {
+    let mut env = Env::new("train-gate-close-reopen");
+    env.cfg.council.check.clear();
+    let c = AppClone::new(&env);
+    c.checkout(&["-b", "cer-1-x"]);
+    let head = c.commit("src/lib/payments/fee.ts", "fee\n", "a billing change");
+    c.push();
+    let w = env.work("Reopen after close");
+    let files = ["src/lib/payments/fee.ts"];
+    open_pr(&mut env, APP, 592, &w, &head, "SUCCESS", &files);
+    assert_eq!(open_gate(&mut env, &w).what, "Merge gate: acme-app#592 changes billing paths");
+    pr_in_state(&mut env, 592, &w, &head, &files, "CLOSED");
+    assert!(gates(&mut env, &w).iter().all(|d| d.state != DecisionState::Open), "closed: the gate is dropped");
+    pr_in_state(&mut env, 592, &w, &head, &files, "OPEN");
+    assert_eq!(open_gate(&mut env, &w).what, "Merge gate: acme-app#592 changes billing paths", "asked again");
+    assert!(!gate_check(&mut env, &url(APP, 592)).ok, "the merge is held again");
+}

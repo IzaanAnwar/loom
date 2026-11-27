@@ -25,7 +25,7 @@ pub type Rows = (Vec<Map<String, Value>>, Vec<String>);
 
 /// Tables an agent's query may not read: they hold room text whose desk filter lives in loom, not in SQL. `event`
 /// is read only through the filtered view of the same name.
-const RAW_TABLES: &[&str] = &["event", "mailbox", "feed", "inbox_count"];
+const RAW_TABLES: &[&str] = &["event", "mailbox", "feed", "inbox_count", "run_activity"];
 /// Review PR #106 r1 D-S1: and every table derived from them under their name: `event_fts` and its FTS5 shadow
 /// tables (`event_fts_data` holds each word), `event_archive`, the search index. A new table that copies message
 /// text must be named so too (tests/room.rs `r1_d_s1_…` searches every column of every table).

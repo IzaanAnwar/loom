@@ -100,9 +100,9 @@ fn stage_facts_and_room_search_come_from_the_rollups() {
     env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, &w, WorkState::Done));
     let facts = env.db.read(|r| r.stage_facts(None)).unwrap();
     assert!(facts.iter().any(|f| f.work_id == w && f.stage == "building"), "{facts:?}");
-    let found = env.db.read(|r| r.search_events("export tes", &[ty::MSG_SENT.into()], 10)).unwrap();
+    let found = env.db.read(|r| r.search_events("export tes", &[ty::MSG_SENT.into()], None, 10)).unwrap();
     assert_eq!(found.len(), 1, "the message by its words, the last one a prefix");
-    let items = env.db.read(|r| r.search_events("speed export", &[], 10)).unwrap();
+    let items = env.db.read(|r| r.search_events("speed export", &[], None, 10)).unwrap();
     assert!(!items.is_empty(), "an item's title is searchable history");
     assert_eq!(check(&mut env), Vec::<String>::new());
 }
@@ -180,7 +180,7 @@ fn r1_d_s3_an_older_writer_across_the_migration_leaves_no_stale_rollups() {
 fn r1_d_s5_comments_edits_and_deletes_are_indexed_as_they_stand() {
     let mut env = Env::new("rollup-fts-comments");
     let w = env.work("plain item");
-    let find = |env: &mut Env, q: &str| env.db.read(|r| r.search_events(q, &[], 10)).unwrap();
+    let find = |env: &mut Env, q: &str| env.db.read(|r| r.search_events(q, &[], None, 10)).unwrap();
     let c = env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &w, "the walrusfirst idea", false));
     assert!(!find(&mut env, "walrusfirst").is_empty(), "a comment's words are indexed");
     env.as_(&human(), |tx, ctx| ops::comment::edit(tx, ctx, &c.id, "the narwhalsecond idea"));
@@ -209,7 +209,7 @@ fn r2_d_s5_a_rebuild_indexes_comments_from_their_stored_bodies() {
     let path = env.dir.join("loom.db");
     loom::store::fault::legacy_comment_events(&path).unwrap();
     env.db.write(|tx| tx.rebuild_rollups()).unwrap();
-    let find = |env: &mut Env, q: &str| env.db.read(|r| r.search_events(q, &[], 10)).unwrap();
+    let find = |env: &mut Env, q: &str| env.db.read(|r| r.search_events(q, &[], None, 10)).unwrap();
     assert!(!find(&mut env, "narwhalsecond").is_empty(), "the comment as it stands");
     assert!(find(&mut env, "walrusfirst").is_empty(), "not its replaced words");
     assert!(find(&mut env, "pelicanthird").is_empty(), "not a deleted comment");

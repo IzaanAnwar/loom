@@ -1310,6 +1310,8 @@ fn r1_d_s1_no_table_leaks_another_sessions_desk_words_to_db_query() {
     use loom::store::readonly;
     let mut env = two_sessions("r1-ds1");
     env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "the privatecobaltlaunch plan", None, vec![]));
+    // Final review F-S3: a desk file's name too (it was a run's "doing" in `run_activity`).
+    desk_file(&mut env, &session("s1"), "s1", "zebrafinchcobaltlaunch.md");
     let kinds: Vec<String> =
         [ty::MSG_SENT, ty::MSG_RECEIVED, ty::MSG_CHASED, ty::MSG_ESCALATED, ty::ARTEFACT_ADDED, ops::team::HELD]
             .map(String::from)

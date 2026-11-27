@@ -444,11 +444,12 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, a: &str, b: &str, why: &str) 
             "only the owner or the sessions holding {a} and {b} settle their overlap; tell them in the room"
         )));
     }
+    // Final review F-N2: keyed by the overlap's own repo, as `find` reads it back, whatever spelling was typed.
     let ev = ctx
         .event(ty::OVERLAP_ACKED)
-        .subject(repo.to_string())
+        .subject(o.repo.clone())
         .data(json!({"a": a, "b": b, "why": why.trim()}))
-        .dedupe(ack_key(repo, a, b));
+        .dedupe(ack_key(&o.repo, a, b));
     Ok(emit(tx, ctx, ev)?.is_some())
 }
 

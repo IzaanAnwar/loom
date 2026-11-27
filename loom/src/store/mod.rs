@@ -310,7 +310,8 @@ pub trait Reader {
     /// When items reached stages: every row whose first or last time is at or after `since`, or every row.
     fn stage_facts(&self, since: Option<Ts>) -> Result<Vec<StageFact>>;
     /// The seqs of events whose words match `words` (every word, the last one as a prefix), newest first.
-    fn search_events(&self, words: &str, kinds: &[String], limit: usize) -> Result<Vec<i64>>;
+    /// Final review F-N1: `work` narrows to one item's events inside the query, before `limit`.
+    fn search_events(&self, words: &str, kinds: &[String], work: Option<&str>, limit: usize) -> Result<Vec<i64>>;
     /// How long each run of `kind` that ended in `state` and started at or after `since` took, in seconds: the
     /// columns a typical duration needs, not whole runs.
     fn run_durations(&self, kind: RunKind, state: ExecState, since: Ts) -> Result<Vec<u64>>;

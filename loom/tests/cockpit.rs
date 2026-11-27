@@ -1457,3 +1457,37 @@ fn r1_a_s8_a_follow_up_with_the_same_question_and_options_is_still_a_re_ask() {
     let new = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[next], Some("toolu_3")));
     assert!(matches!(new.first(), Some(ops::cockpit::Asked::Opened { .. })), "{new:?}");
 }
+
+/// Final review F-S1: a second answer in free text that doesn't clearly agree with the standing one is a conflict
+/// for the owner, not a note filed quietly: "Scrap the email entirely" after "Rewrite it", or another palette.
+#[test]
+fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
+    let mut env = Env::new("cockpit-fs1");
+    env.start_session("s1");
+    let ask = |env: &mut Env, what: &str, q: &str, options: Vec<String>| {
+        let input = loom::domain::input::DecisionAsk {
+            kind: DecisionKind::Decision,
+            what: what.into(),
+            ask: q.into(),
+            unblocks: "the reminder email".into(),
+            options,
+            gate_for: None,
+            work_id: None,
+        };
+        env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id
+    };
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
+    let d = ask(&mut env, "Ship the reminder copy", "Which copy ships?", vec!["Approve (Recommended)".into(), "Rewrite it".into()]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "Rewrite it"));
+    let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, "Scrap the email entirely", &how));
+    assert!(r.is_err(), "{r:?}");
+    let p = ask(&mut env, "Pick the chart colours", "Which palette for the charts?", vec![]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &p, "Use the blue palette"));
+    let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &p, "Use the green palette", &how));
+    assert!(r.is_err(), "{r:?}");
+    let open = read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now));
+    assert_eq!(open.len(), 2, "both are conflicts to settle: {open:?}");
+    // The standing answer said again with more to it stays a note.
+    let more = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &p, "Use the blue palette, darker", &how));
+    assert!(more.is_ok(), "{more:?}");
+}

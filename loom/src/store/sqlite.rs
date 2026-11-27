@@ -2282,13 +2282,14 @@ impl Reader for SqliteTx<'_> {
         }
     }
 
-    fn search_events(&self, words: &str, kinds: &[String], limit: usize) -> Result<Vec<i64>> {
+    fn search_events(&self, words: &str, kinds: &[String], work: Option<&str>, limit: usize) -> Result<Vec<i64>> {
         let Some(q) = crate::domain::rollup::match_query(words) else { return Ok(Vec::new()) };
         let kinds_json = serde_json::to_string(kinds).unwrap_or_else(|_| "[]".into());
         self.many(
             "SELECT f.rowid FROM event_fts f WHERE event_fts MATCH ?1 AND (?2 = '[]' OR EXISTS (SELECT 1 FROM event e \
-             WHERE e.seq = f.rowid AND e.type IN (SELECT value FROM json_each(?2)))) ORDER BY f.rowid DESC LIMIT ?3",
-            params![q, kinds_json, limit as i64],
+             WHERE e.seq = f.rowid AND e.type IN (SELECT value FROM json_each(?2)))) AND (?4 IS NULL OR EXISTS \
+             (SELECT 1 FROM event w WHERE w.seq = f.rowid AND w.work_id = ?4)) ORDER BY f.rowid DESC LIMIT ?3",
+            params![q, kinds_json, limit as i64, work],
             |r| r.get(0),
         )
     }

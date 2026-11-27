@@ -20,7 +20,9 @@ pub fn test_claims(report: &str) -> Vec<String> {
     let mut out = Vec::new();
     for sentence in report.split(['\n', '.', ';']) {
         let s = sentence.trim().to_lowercase();
-        if s.is_empty() || !s.contains("test") {
+        // Final review F-N3: the words test or tests, not letters inside another word ("latest", "contest").
+        let names_tests = s.split(|c: char| !c.is_alphanumeric()).any(|w| w == "test" || w == "tests");
+        if s.is_empty() || !names_tests {
             continue;
         }
         let negative = ["fail", "not run", "didn't run", "did not run", "skipped", "red", "broken", "todo"];
@@ -256,6 +258,9 @@ mod tests {
         assert_eq!(test_claims(r), vec!["All tests pass".to_string(), "I ran cargo test and it was green".to_string()]);
         assert!(test_claims("Tests were not run: no Docker.").is_empty());
         assert!(test_claims("Shipped the copy change.").is_empty());
+        // Final review F-N3: whole words only.
+        assert!(test_claims("The latest build passed the contest review.").is_empty());
+        assert_eq!(test_claims("Unit-tests pass."), vec!["Unit-tests pass".to_string()]);
     }
 
     #[test]

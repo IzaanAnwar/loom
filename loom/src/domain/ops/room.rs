@@ -894,7 +894,7 @@ pub fn search(r: &dyn Reader, ctx: &Ctx, q: &str, work: Option<&str>, limit: usi
     // CER-574: the words index over every message ever sent (`event_fts`), not a scan of the newest few thousand.
     let mut messages = Vec::new();
     let mut memo = super::desk::Memo::default();
-    let seqs = r.search_events(q, &[ty::MSG_SENT.to_string()], SEARCH_SCAN)?;
+    let seqs = r.search_events(q, &[ty::MSG_SENT.to_string()], work.as_deref(), SEARCH_SCAN)?;
     for seq in seqs {
         let Some(e) = r.event(seq)? else { continue };
         if work.as_ref().is_some_and(|w| e.work_id.as_ref() != Some(w)) {

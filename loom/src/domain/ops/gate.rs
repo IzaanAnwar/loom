@@ -15,13 +15,17 @@ pub fn pr_of(unblocks: &str) -> Option<&str> {
     url.starts_with("https://github.com/").then_some(url)
 }
 
+/// Why a gate was dropped when its PR closed without merging. Final review F-S2: a reopened PR asks such a gate
+/// again (`gh::sync`), as it does a gate dropped as moot.
+pub const CLOSED_PR_GATE: &str = "its PR was closed without merging";
+
 /// CER-583: a PR closed without merging leaves its gates moot: they are dropped, so no next step points at a
 /// review of a PR that is gone.
 pub fn retire_closed_pr(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
     let q = DecisionQuery { states: vec![DecisionState::Open], gates_only: true, ..Default::default() };
     for d in tx.decisions(&q)?.into_iter().filter(|d| pr_of(&d.unblocks) == Some(url)) {
         let ev = ctx.event(crate::domain::event::ty::DECISION_DROPPED).decision(&d.id).work(d.work_id.as_deref());
-        super::emit(tx, ctx, ev.data(serde_json::json!({"reason": "its PR was closed without merging"})))?;
+        super::emit(tx, ctx, ev.data(serde_json::json!({"reason": CLOSED_PR_GATE})))?;
     }
     Ok(())
 }

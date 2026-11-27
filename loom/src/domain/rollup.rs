@@ -10,8 +10,14 @@ use crate::domain::model::{Event, Source};
 /// Event kinds that are a run's own action: what tells a finished command from a running one.
 pub const ACTION_KINDS: [&str; 5] = [ty::TOOL_BASH, ty::FILE_CHANGED, ty::GIT_COMMIT, ty::GIT_PUSH, ty::WORKTREE_ADDED];
 
-/// Kind prefixes that say nothing about the work a run does ("last: run.usage" was a usage sample, CER-503).
-pub const BOOKKEEPING: [&str; 6] = ["msg.", "session.", "claim.", "area.", "run.", "usage."];
+/// Kind prefixes that say nothing about the work a run does ("last: run.usage" was a usage sample, CER-503), or
+/// whose subject is room text (final review F-S3: a desk file's name, a teammate's envelope).
+pub const BOOKKEEPING: [&str; 8] = ["msg.", "session.", "claim.", "area.", "run.", "usage.", "artefact.", "team."];
+
+/// Final review F-S3: an event its data marks as a desk's or private never shows as what a run is doing.
+fn private(e: &Event) -> bool {
+    e.data.get("desk").is_some_and(|d| !d.is_null()) || e.data.get("private").and_then(|p| p.as_bool()) == Some(true)
+}
 
 /// Kinds that are no act on an item: bookkeeping and the states and stages loom derives itself.
 const NOT_ACTS: [&str; 7] = [
@@ -74,7 +80,7 @@ pub fn facts(e: &Event) -> Facts {
     Facts {
         acted: !matches!(e.source, Source::Sync | Source::Import) && !NOT_ACTS.contains(&kind),
         action: ACTION_KINDS.contains(&kind),
-        doing: !BOOKKEEPING.iter().any(|p| kind.starts_with(p)),
+        doing: !BOOKKEEPING.iter().any(|p| kind.starts_with(p)) && !private(e),
         tool: (kind == ty::TOOL_BASH).then(|| ok(e)),
         test: (kind == ty::TEST_RAN).then(|| ok(e)),
         commit: kind == ty::GIT_COMMIT,
@@ -189,6 +195,16 @@ mod tests {
         e.outcome = Some("fail".into());
         let f = facts(&e);
         assert_eq!((f.action, f.doing, f.acted, f.tool), (true, true, true, Some(false)));
+    }
+
+    /// Final review F-S3: a desk file, a team envelope or anything marked private is never a run's "doing".
+    #[test]
+    fn f_s3_desk_and_private_events_are_never_what_a_run_is_doing() {
+        assert!(!facts(&ev(ty::ARTEFACT_ADDED, json!({"name": "plan.md", "desk": "s-1"}))).doing);
+        assert!(!facts(&ev("team.held", json!({}))).doing);
+        assert!(!facts(&ev(ty::TOOL_BASH, json!({"desk": "s-1"}))).doing);
+        assert!(!facts(&ev(ty::TOOL_BASH, json!({"private": true}))).doing);
+        assert!(facts(&ev(ty::TOOL_BASH, json!({"desk": null}))).doing);
     }
 
     #[test]

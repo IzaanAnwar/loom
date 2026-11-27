@@ -521,8 +521,8 @@ fn pick(options: &[String], answer: &str) -> Option<usize> {
 }
 
 /// Answers an open decision. A second answer to one already answered is the same answer (nothing changes), the same
-/// answer in other words (a `decision.noted` note, CER-584), or a conflict: recorded as a `decision.conflict` fact
-/// whoever gives it, and refused with the supersede command.
+/// answer in other words or the standing answer and more (a `decision.noted` note, CER-584, F-S1), or a conflict:
+/// recorded as a `decision.conflict` fact whoever gives it, and refused with the supersede command.
 pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How) -> Result<Outcome<Decision>> {
     let d = need_decision(tx, id)?;
     if answer.trim().is_empty() {
@@ -546,9 +546,15 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
         if same_answer_to(&d.options, &standing, answer) && worded_alike {
             return Ok(Ok(d));
         }
-        // CER-584: other words that name no other option, no opposite yes or no and no other number are the same
-        // answer said again, with more to it: a note on the decision, not a conflict for the owner to settle.
-        if same_answer_to(&d.options, &standing, answer) || !contradicts(&d.options, &standing, answer) {
+        // CER-584, final review F-S1: a note only when the answers clearly agree: the same answer (or option) in other
+        // words, or the new one saying the standing answer and more. Free text that merely names no other option is
+        // a conflict for the owner to settle, not a note filed quietly.
+        let says_standing = {
+            let new: std::collections::BTreeSet<String> = normalized(answer).split(' ').map(str::to_string).collect();
+            let old = normalized(&standing);
+            !old.is_empty() && old.split(' ').all(|w| new.contains(w))
+        };
+        if same_answer_to(&d.options, &standing, answer) || says_standing {
             let from = from_caller(&*tx, ctx, how)?;
             let data = json!({"note": answer.trim(), "standing": standing, "from": from});
             emit(tx, ctx, ctx.event(ty::DECISION_NOTED).decision(&d.id).work(d.work_id.as_deref()).data(data))?;

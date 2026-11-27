@@ -819,8 +819,19 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
             .unwrap_or_default();
         let key = format!("{PRE_HEAD}{id}");
         let watch = json!({"start": start, "heads": heads}).to_string();
+        // Final review F-N4: a watch whose call never reached the post-tool hook (killed, backgrounded) goes after an
+        // hour, with the next one written.
+        let keep = |tx: &mut dyn crate::store::Tx| -> Result<()> {
+            for (k, v) in tx.meta_prefix(PRE_HEAD)? {
+                let at = serde_json::from_str::<Value>(&v).ok().and_then(|w| w.get("start").and_then(Value::as_i64));
+                if at.is_none_or(|t| t < start - 3600) {
+                    tx.delete_meta(&k)?;
+                }
+            }
+            tx.set_meta(&key, &watch)
+        };
         if !heads.is_empty()
-            && let Err(e) = app.write(Source::Hook, |tx, _| tx.set_meta(&key, &watch))
+            && let Err(e) = app.write(Source::Hook, |tx, _| keep(tx))
         {
             eprintln!("loom hook: commit watch: {}", e.message);
         }
