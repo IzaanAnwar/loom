@@ -110,3 +110,21 @@ test('Enter on a focused answer chip sends that answer', async ({ page }) => {
   await expect(row).toHaveCount(0);
   expect(loom<{ answer: string }>(['decide', 'show', q]).answer).toBe(label);
 });
+
+// CER-574 review: two keyboard answers in a row keep the short read pause, not the "queue changed" one.
+test('answering with keys twice in a row needs only the read pause', async ({ page }) => {
+  const a = ask('Shrink the log retention', ['Shrink it', 'Keep thirty days']);
+  const b = ask('Enable the slow query log', ['Enable it', 'Leave it off']);
+  await page.goto('/now');
+  await page.locator(`[data-row="${a}"] .ask`).click();
+  await page.waitForTimeout(800);
+  await page.keyboard.press('1');
+  await expect(page.locator(`[data-row="${a}"]`)).toHaveCount(0);
+  const next = await page.locator('[data-row][data-chosen]').getAttribute('data-row');
+  expect(next).toBeTruthy();
+  await page.waitForTimeout(800);
+  await page.keyboard.press('1');
+  await expect(page.locator(`[data-row="${next}"]`)).toHaveCount(0);
+  await expect(page.locator('[data-key-hint]')).toHaveCount(0);
+  void b;
+});
