@@ -88,3 +88,13 @@ pub fn legacy_deliver_all(path: &Path) -> Result<()> {
     c.execute_batch("UPDATE event SET delivered_at = ts WHERE type = 'msg.received' AND delivered_at IS NULL;")
         .map_err(|e| Error::internal(e.to_string()))
 }
+
+/// Leaves a run's rollup row as an earlier build computed it (a desk file's name as its "doing") and drops the
+/// rules marker, as a database from before the marker has it.
+pub fn earlier_rules_row(path: &Path, run_id: &str) -> Result<()> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    let stale =
+        "UPDATE run_activity SET doing_kind = 'artefact.added', doing_subject = 'acme-plan.md' WHERE run_id = ?1";
+    c.execute(stale, [run_id]).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute("DELETE FROM meta WHERE key = 'rollup.rules'", []).map(|_| ()).map_err(|e| Error::internal(e.to_string()))
+}

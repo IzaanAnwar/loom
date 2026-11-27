@@ -235,12 +235,7 @@ fn r2_d_s3_a_legacy_update_without_an_event_is_reconciled() {
 fn f_s3_rows_from_earlier_rules_are_rebuilt_at_open() {
     let (mut env, _, run) = history("rollup-earlier-rules");
     let path = env.dir.join("loom.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
-    let stale =
-        "UPDATE run_activity SET doing_kind = 'artefact.added', doing_subject = 'acme-plan.md' WHERE run_id = ?";
-    c.execute(stale, [&run.id]).unwrap();
-    c.execute("DELETE FROM meta WHERE key = 'rollup.rules'", []).unwrap();
-    drop(c);
+    loom::store::fault::earlier_rules_row(&path, &run.id).unwrap();
     assert!(!check(&mut env).is_empty(), "the stale row differs from the log");
     env.db = loom::store::Db::open(&path).unwrap();
     assert_eq!(check(&mut env), Vec::<String>::new(), "the next open rebuilt it");
