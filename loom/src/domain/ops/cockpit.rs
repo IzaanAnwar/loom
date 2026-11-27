@@ -172,15 +172,14 @@ pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool) -> Result<Ver
     }
     let own = asked_or_joined(r, d, ctx.session_id.as_deref())?;
     // Scopes that overlap but differ only ever refuse (review r3): joining would give the new question's answer to
-    // D-n. CER-561: the session's own open question (asked, joined, or taken up with `decide present`) named in a
-    // pop-up with its own options is that question shown to the owner: one approval, one decision.
-    let named_plainly = m.how == reask::How::Named && reask::labels(&m.options) == reask::labels(&d.options);
-    let scoped = (m.same_scope && m.how != reask::How::Named) || named_plainly;
+    // D-n. CER-561/CER-573: the session's own open question (asked, joined, or taken up with `decide present`) named
+    // in a pop-up is that question shown to the owner, in whatever words and labels: one approval, one decision.
+    let scoped = (m.same_scope && m.how != reask::How::Named) || m.how == reask::How::Named;
     if d.state == DecisionState::Open && own && d.gate_for.is_none() && scoped {
         return Ok(Verdict::Join);
     }
     let handle = reask::handle_of(r, d.asked_by_session.as_deref())?;
-    Ok(Verdict::Refuse(reask::refusal(m, handle.as_deref(), ctx.now, pop_up)))
+    Ok(Verdict::Refuse(reask::refusal(m, handle.as_deref(), ctx.now, pop_up, own)))
 }
 
 /// The session waits on `d`'s answer (its ask was refused as a copy): the answer reaches it as a message.

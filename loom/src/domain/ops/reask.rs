@@ -467,7 +467,7 @@ pub fn distinct_from_text(text: &str) -> Vec<String> {
 }
 
 /// The text a refused ask gets: which decision it repeats, its state or answer, and the commands for the next step.
-pub fn refusal(m: &Match, handle: Option<&str>, now: crate::clock::Ts, pop_up: bool) -> String {
+pub fn refusal(m: &Match, handle: Option<&str>, now: crate::clock::Ts, pop_up: bool, own: bool) -> String {
     let d = &m.decision;
     let who = handle.map(|h| format!(" by {h}")).unwrap_or_default();
     let ago = super::cards::ago(now, d.opened_at);
@@ -485,7 +485,10 @@ pub fn refusal(m: &Match, handle: Option<&str>, now: crate::clock::Ts, pop_up: b
     };
     let gate = d.gate_for.map(|g| format!(" It is a {g} gate: the owner passes it on the board or in a terminal."));
     // CER-561: an open question another session asked can be put to the owner here instead of refused outright.
-    let here = if d.gate_for.is_none() {
+    // CER-573: a session that already asked, joined or presents it shows it by naming it, never by `present` again.
+    let here = if d.gate_for.is_none() && own {
+        format!(" It is this session's own question: to show it to the owner, name {} in the question.", d.id)
+    } else if d.gate_for.is_none() {
         format!(
             " To show {id} to the owner in this session, run `loom decide present {id}`: you join it, and the owner's \
              answer here answers it.",
