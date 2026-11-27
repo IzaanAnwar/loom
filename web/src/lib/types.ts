@@ -1505,6 +1505,8 @@ export interface Channel {
   stage?: Stage;
   messages: number;
   unread: number;
+  /** CER-580: unread messages that name the owner or are addressed to them. */
+  mentions: number;
   open: number;
   last_at?: string;
 }

@@ -54,8 +54,9 @@
   const pick = (e: MouseEvent) => (link(e), onpick?.());
 </script>
 
-{#snippet badge(unread: number, open: number)}
+{#snippet badge(unread: number, open: number, mentions = 0)}
   {#if open}<span class="mention" aria-label="{open} {open === 1 ? 'question' : 'questions'} for you">{open}</span>{/if}
+  {#if mentions}<span class="at" aria-label="{mentions} unread {mentions === 1 ? 'message names' : 'messages name'} you">@{mentions}</span>{/if}
   {#if unread}<span class="count" aria-label="{unread} unread">{unread}</span>{/if}
 {/snippet}
 
@@ -114,7 +115,7 @@
         <li>
           <a class="ch item" class:on={on(c.id)} class:unread={c.unread > 0} href={channelPath(c.id)} onclick={pick} data-channel={c.id} aria-current={on(c.id) ? 'page' : undefined} title="{c.id} {c.label}{c.stage ? ` · ${STAGE_LABEL[c.stage]}` : ''}">
             <span class="id">{c.id}</span><span class="label">{c.label}</span>
-            {@render badge(c.unread, c.open)}
+            {@render badge(c.unread, c.open, c.mentions)}
           </a>
         </li>
       {:else}
@@ -137,7 +138,7 @@
           <a class="ch" class:on={on(c.id)} class:unread={c.unread > 0} href={channelPath(c.id)} onclick={pick} data-channel={c.id} aria-current={on(c.id) ? 'page' : undefined}>
             <span class="glyph hash" aria-hidden="true">{c.kind === 'all' ? '∗' : '#'}</span>
             <span class="label">{c.kind === 'all' ? 'All agent talk' : c.label}</span>
-            {@render badge(c.unread, c.open)}
+            {@render badge(c.unread, c.open, c.mentions)}
           </a>
         </li>
       {/each}
@@ -292,6 +293,7 @@
     white-space: nowrap;
   }
   .count,
+  .at,
   .mention {
     flex: none;
     min-width: 18px;
@@ -309,6 +311,10 @@
   .mention {
     background: var(--red);
     color: #fff;
+  }
+  .at {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
   }
   .none {
     padding: var(--s1) var(--s2);

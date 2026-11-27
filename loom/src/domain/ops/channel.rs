@@ -35,6 +35,8 @@ pub struct Channel {
     pub stage: Option<String>,
     pub messages: usize,
     pub unread: usize,
+    /// CER-580: unread messages that name the owner (`@owner`, `@me` or the owner's name) or are addressed to them.
+    pub mentions: usize,
     /// Requests and handoffs nobody answered yet.
     pub open: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,6 +109,23 @@ fn repo_channel(cfg: &crate::config::Config, repo: &str) -> String {
 
 /// Whether a message is from loom itself (an overlap notice, an escalation): the board keeps those quiet unless
 /// the owner asks to see them (CER-316).
+/// CER-580: a message for the owner: addressed to them, or naming them with `@owner`, `@me` or `@<their name>`.
+pub fn names_owner(ctx: &Ctx, m: &Message) -> bool {
+    if m.to.eq_ignore_ascii_case(OWNER) || m.to.eq_ignore_ascii_case("owner") {
+        return true;
+    }
+    let mut handles = vec!["owner".to_string(), "me".to_string(), ctx.cfg.me.id.to_lowercase()];
+    if let Some(n) = ctx.cfg.me.name.as_deref() {
+        handles.push(n.to_lowercase());
+        handles.extend(n.split_whitespace().next().map(str::to_lowercase));
+    }
+    m.text.split(|c: char| c.is_whitespace() || "()[]{},;\"'`<>".contains(c)).any(|w| {
+        w.strip_prefix('@')
+            .map(|h| h.trim_end_matches(['.', ':', '!', '?']).to_lowercase())
+            .is_some_and(|h| handles.iter().any(|x| *x == h))
+    })
+}
+
 pub fn is_notice(e: &Event) -> bool {
     e.actor_id.starts_with("service:")
 }
@@ -245,6 +264,7 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
             ch.last_at = Some(m.at);
             if !is_owner(ctx, &m) && !is_notice(e) && e.seq > read.get(c).copied().unwrap_or(0) {
                 ch.unread += 1;
+                ch.mentions += usize::from(names_owner(ctx, &m));
             }
         }
     }
@@ -256,7 +276,7 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
 }
 
 fn channel(id: &str, label: String, kind: &'static str, stage: Option<String>) -> Channel {
-    Channel { id: id.to_string(), label, kind, stage, messages: 0, unread: 0, open: 0, last_at: None }
+    Channel { id: id.to_string(), label, kind, stage, messages: 0, unread: 0, mentions: 0, open: 0, last_at: None }
 }
 
 /// A top-level message in a stream, with its thread folded to a count.

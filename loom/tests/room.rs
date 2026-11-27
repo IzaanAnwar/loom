@@ -1265,3 +1265,27 @@ fn review_r2_f47_the_owners_cancel_tells_the_receiver() {
     assert_eq!(gone.recipients, vec!["s2".to_string()], "{gone:?}");
     assert_eq!(status_of(&mut env, &id), Some(Status::Cancelled));
 }
+
+// CER-580: a channel counts the unread messages that name the owner; reading the channel clears both counts, and
+// the owner's own words or a message about someone else never count.
+#[test]
+fn channels_count_unread_mentions_of_the_owner_until_read() {
+    use loom::domain::ops::channel;
+    let mut env = two_sessions("room-mentions");
+    let w = env.work("Mention counts");
+    let about = |text: &str| Post { to: Some("all".into()), text: text.into(), work: Some(w.clone()), ..Default::default() };
+    say(&mut env, &session("s1"), about("@owner the QA deploy is green, can I merge?"));
+    say(&mut env, &session("s2"), about("@acme-12 rebased on main"));
+    say(&mut env, &session("s1"), about("for @me: screenshots are in"));
+    say(&mut env, &human(), about("@owner noted"));
+    let get = |env: &mut Env, id: &str| {
+        read(env, |r, ctx| channel::channels(r, ctx)).into_iter().find(|c| c.id == id).unwrap()
+    };
+    let item = get(&mut env, &w);
+    assert_eq!((item.unread, item.mentions), (3, 2), "two name the owner; the owner's own message is read");
+    env.as_(&human(), |tx, ctx| channel::mark_read(tx, ctx, &w, None));
+    let item = get(&mut env, &w);
+    assert_eq!((item.unread, item.mentions), (0, 0));
+    say(&mut env, &session("s2"), about("@Owner one more question."));
+    assert_eq!(get(&mut env, &w).mentions, 1, "any case, trailing punctuation");
+}

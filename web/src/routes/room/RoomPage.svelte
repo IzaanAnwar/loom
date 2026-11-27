@@ -356,6 +356,12 @@
     e.stopPropagation();
     fn();
   }
+  /** CER-580: the stream narrowed to what is for the owner: requests and hand-overs, or messages that name them. */
+  let filter = $state<'all' | 'requests' | 'me'>('all');
+  const forMe = (p: { to: string; text: string }) => p.to === 'owner' || /(^|\s)@(owner|me)\b/i.test(p.text);
+  const shownPosts = $derived(
+    filter === 'all' ? posts : posts.filter((p) => (filter === 'requests' ? p.kind === 'request' || p.kind === 'handoff' : forMe(p))),
+  );
 </script>
 
 {#snippet header()}
@@ -415,6 +421,14 @@
           {/if}
         </ul>
       {/if}
+      {#if !found}
+        <div class="filters" role="radiogroup" aria-label="Show">
+          {#each [{ k: 'all', l: 'Everything' }, { k: 'requests', l: 'Requests' }, { k: 'me', l: 'For you' }] as const as f (f.k)}
+            <label class:on={filter === f.k}><input type="radio" name="room-filter" checked={filter === f.k} onchange={() => (filter = f.k)} />{f.l}</label>
+          {/each}
+          {#if filter !== 'all'}<span class="fcount">{shownPosts.length} of {posts.length}</span>{/if}
+        </div>
+      {/if}
       <div class="stream" bind:this={scroller} onscroll={() => {
         if (scroller && scroller.scrollTop < 60) void loadOlder();
         if (atBottom()) markRead();
@@ -433,17 +447,17 @@
         {:else}
           {#if streamError}<p class="err" role="alert">{streamError} <button class="btn ghost small" onclick={() => loadNewest(true)}>Try again</button></p>{/if}
           {#if older}<button class="btn ghost small older" onclick={loadOlder} disabled={loadingOlder}>{loadingOlder ? 'Loading…' : 'Older messages'}</button>{/if}
-          {#each posts as p, i (p.id)}
+          {#each shownPosts as p, i (p.id)}
             {#if p.id === firstNew && i > 0}<div class="new-line" role="separator" aria-label="New since you last read"><span>New</span></div>{/if}
             <Post
               m={p}
               refs={page?.refs ?? {}}
-              head={!continues(posts[i - 1], p) || p.id === firstNew}
+              head={!continues(shownPosts[i - 1], p) || p.id === firstNew}
               replies={p.replies}
               repliers={p.repliers}
               lastReplyAt={p.last_reply_at}
               open={p.open}
-              hide={hidden[i]}
+              hide={filter === 'all' ? hidden[i] : undefined}
               onthread={() => openThread(p.id)}
             />
           {:else}
@@ -492,6 +506,36 @@
 {#if switcher}<Switcher {places} onclose={() => (switcher = false)} />{/if}
 
 <style>
+  .filters {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px var(--s3);
+    border-bottom: 1px solid var(--line);
+    font-size: var(--text-xs);
+  }
+  .filters label {
+    padding: 2px 10px;
+    border-radius: var(--radius-pill);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .filters label.on {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+  .filters label:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+  }
+  .filters input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .fcount {
+    margin-left: auto;
+    color: var(--text-2);
+  }
   .room {
     display: flex;
     flex-direction: column;
