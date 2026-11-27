@@ -812,11 +812,9 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
                 (d, h)
             })
             .collect();
-        // Review PR #106 r5: when the command started, by the wall clock git stamps commits with (not loom's clock).
-        let start = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or_default();
+        // Review PR #106 r5: when the command started, by the wall clock git stamps commits with (`SystemClock`, not
+        // the app's clock, which tests and LOOM_NOW fix).
+        let start = crate::clock::Clock::now(&crate::clock::SystemClock).unix_ms() / 1000;
         let key = format!("{PRE_HEAD}{id}");
         let watch = json!({"start": start, "heads": heads}).to_string();
         // Final review F-N4: a watch whose call never reached the post-tool hook (killed, backgrounded) goes after an
