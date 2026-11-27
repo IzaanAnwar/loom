@@ -173,6 +173,20 @@ pub fn live_in(r: &dyn Reader, cfg: &crate::config::Config, pool: &Pool) -> Resu
     Ok(out)
 }
 
+/// Every live builder run, whatever its session's pool.
+fn all_live_builders(r: &dyn Reader) -> Result<u32> {
+    Ok(r.runs(&RunQuery { kind: Some(RunKind::Builder), states: live_states(), ..Default::default() })?.len() as u32)
+}
+
+/// The laptop-wide builders and their limit, when `capacity.laptop_builders` sets one.
+pub fn laptop(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Option<(u32, u32)>> {
+    let max = super::settings::count(r, cfg, "capacity.laptop_builders")? as u32;
+    if max == 0 {
+        return Ok(None);
+    }
+    Ok(Some((all_live_builders(r)?, max)))
+}
+
 fn count_live_builders(r: &dyn Reader, cfg: &crate::config::Config) -> Result<u32> {
     Ok(live_in(r, cfg, &Pool::Shared)?.len() as u32)
 }
@@ -218,6 +232,11 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
         Some(Error::capacity(msg).with_details(json!({"limit": limit, "load": load, "max": max})))
     };
     let pool = pool_of(r, ctx.cfg, ctx.session_id.as_deref())?;
+    // CER-586: the laptop's own limit holds across pools and accounts (3 builders ran against a limit of 2).
+    if let Some((live, max)) = laptop(r, ctx.cfg)?.filter(|(live, max)| live >= max) {
+        let msg = format!("builders on this laptop {live}/{max}, every pool together: finish a run first, or pass --queue");
+        return Ok(full("laptop", live as f64, max as f64, msg));
+    }
     if let Some(max) = pool.limit(r, ctx.cfg)? {
         let live = live_in(r, ctx.cfg, &pool)?.len() as u32;
         if live >= max {
@@ -263,6 +282,13 @@ pub fn compute(r: &dyn Reader, ctx: &Ctx) -> Result<Capacity> {
     let cap = &ctx.cfg.capacity;
     let shared = builders_limit(r, ctx.cfg)?;
     let mut limits = vec![limit("builders", count_live_builders(r, ctx.cfg)?, Some(shared), LimitMode::Refuse, None)];
+    // CER-586: every live builder on the laptop, whatever its pool, against `capacity.laptop_builders` when set.
+    // Shown when it can differ from the shared count: a laptop limit is set, or pools split the builders.
+    let laptop_max = laptop(r, ctx.cfg)?.map(|(_, m)| m);
+    if laptop_max.is_some() || !settings(r)?.pools.is_empty() {
+        let detail = Some("every pool and account together".to_string());
+        limits.push(limit("laptop", all_live_builders(r)?, laptop_max, LimitMode::Refuse, detail));
+    }
     for (name, p) in &settings(r)?.pools {
         let live = live_in(r, ctx.cfg, &Pool::Named(name.clone()))?.len() as u32;
         let detail = Some(format!("sessions {}", p.sessions.join(", ")));

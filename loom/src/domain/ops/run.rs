@@ -423,6 +423,8 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     super::queue::expire(tx, ctx)?;
     super::hold::sweep(tx, ctx)?;
     super::guest::sweep(tx, ctx)?;
+    // CER-586: alive but stuck, or looping on one failing command: said once to the run's session.
+    super::supervise::sweep(tx, ctx)?;
     Ok(lost)
 }
 
