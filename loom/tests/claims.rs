@@ -92,14 +92,58 @@ fn r1_a_s10_a_later_failing_run_undoes_an_earlier_pass() {
     assert_eq!(card_flags(&mut env, &w).0, None, "passing again proves it");
 }
 
-/// Review PR #106 r1 A-S11: a weakening flag clears when a review passes on a newer head, or when a later commit
-/// puts the assertions back.
+/// A command's test run on the run, with its command as the subject.
+fn ran(env: &mut Env, run: &Run, cmd: &str, ok: bool) {
+    let (rid, sid, cmd) = (run.id.clone(), run.session_id.clone().unwrap(), cmd.to_string());
+    env.emit(&session(&sid), Source::Hook, move |ctx| {
+        NewEvent::new(ty::TEST_RAN, &ctx.actor.id, Source::Hook)
+            .session(Some(&sid))
+            .run(Some(&rid))
+            .subject(cmd)
+            .outcome(if ok { "ok" } else { "fail" })
+    });
+}
+
+/// Review PR #106 r2 A-S10: the card's flag and the report check read the same results since the last edit: a
+/// failing `cargo test` before the claim isn't hidden by a later run of another command.
 #[test]
-fn r1_a_s11_a_weakening_clears_on_a_passing_review_or_restored_assertions() {
+fn r2_a_s10_the_card_and_the_report_check_agree() {
+    let mut env = Env::new("claims-agree");
+    env.start_session("s1");
+    let w = env.work("Invoice totals");
+    let run = env.builder("s1", &w).unwrap();
+    fact(&mut env, &run, ty::FILE_CHANGED, None);
+    ran(&mut env, &run, "cargo test", true);
+    ran(&mut env, &run, "cargo test", false);
+    let rid = run.id.clone();
+    let recorded =
+        env.as_(&session("s1"), |tx, ctx| ops::claim_check::check_report(tx, ctx, &rid, "Done. All tests pass."));
+    assert_eq!(recorded.len(), 1);
+    ran(&mut env, &run, "cargo test --lib", true);
+    let proven = env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap();
+    assert!(!proven, "cargo test still fails");
+    assert_eq!(card_flags(&mut env, &w).0.as_deref(), Some("All tests pass"), "the card agrees");
+    ran(&mut env, &run, "cargo test", true);
+    assert_eq!(card_flags(&mut env, &w).0, None);
+}
+
+fn commit_on(env: &mut Env, work: &str, sha: &str) {
+    let (w, sha) = (work.to_string(), sha.to_string());
+    env.emit(&human(), Source::Hook, move |ctx| {
+        NewEvent::new(ty::GIT_COMMIT, &ctx.actor.id, Source::Hook).work(Some(&w)).subject(sha).outcome("ok")
+    });
+}
+
+/// Review PR #106 r1 A-S11, r2 S2/S3/S4: a weakening names its commit and clears only on a passing review of a
+/// later commit on the item: not a failing review, not one of the weakening commit itself (a revision loom never saw
+/// committed is refused as evidence).
+#[test]
+fn r1_a_s11_a_weakening_clears_only_on_a_passing_review_of_a_later_commit() {
     use loom::domain::input::EvidenceAdd;
     let mut env = Env::new("claims-weakened-clears");
     env.start_session("s1");
     let w = env.work("Invoice totals");
+    commit_on(&mut env, &w, "abc1234");
     let weak = ops::claim_check::weakened_tests("+++ b/tests/totals.rs\n-    assert_eq!(total, 12);\n");
     let wid = w.clone();
     env.as_(&human(), |tx, ctx| ops::claim_check::record_weakened(tx, ctx, Some(&wid), Some("abc1234"), &weak));
@@ -114,21 +158,14 @@ fn r1_a_s11_a_weakening_clears_on_a_passing_review_or_restored_assertions() {
         ok,
         flags: vec![],
     };
+    let same_head = review(true, "abc1234");
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &same_head));
+    assert!(card_flags(&mut env, &w).1.is_some(), "a review of the weakening commit itself clears nothing");
+    commit_on(&mut env, &w, "def5678");
     let failed = review(false, "def5678");
     env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &failed));
     assert!(card_flags(&mut env, &w).1.is_some(), "a failing review clears nothing");
-    let same_head = review(true, "abc1234");
-    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &same_head));
-    assert!(card_flags(&mut env, &w).1.is_some(), "a review of the weakening head itself clears nothing");
     let passed = review(true, "def5678");
     env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &passed));
-    assert_eq!(card_flags(&mut env, &w).1, None, "a passing review on a newer head clears it");
-
-    let w2 = env.work("Tax lines");
-    let wid2 = w2.clone();
-    env.as_(&human(), |tx, ctx| ops::claim_check::record_weakened(tx, ctx, Some(&wid2), Some("aaa1111"), &weak));
-    let back = "+++ b/tests/totals.rs\n+    assert_eq!(total, 12);\n";
-    let wid2 = w2.clone();
-    env.as_(&human(), |tx, ctx| ops::claim_check::record_restored(tx, ctx, Some(&wid2), Some("bbb2222"), back));
-    assert_eq!(card_flags(&mut env, &w2).1, None, "the assertions are back");
+    assert_eq!(card_flags(&mut env, &w).1, None, "a passing review of a later commit clears it");
 }

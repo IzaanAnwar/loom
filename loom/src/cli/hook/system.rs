@@ -155,22 +155,11 @@ pub fn staged_files(dir: &str) -> Option<Vec<String>> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
 }
 
-/// The branch checked out in `dir`; none on a detached head.
-pub fn current_branch(dir: &str) -> Option<String> {
+/// CER-585, review PR #106 r2: what commit `sha` in `dir` changed, as a unified diff with no context lines (capped
+/// at 2 MB), read after the commit succeeded.
+pub fn commit_test_diff(dir: &str, sha: &str) -> Option<String> {
     let out = Command::new("git")
-        .args(["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !b.is_empty() && b != "HEAD").then_some(b)
-}
-
-/// CER-585: the staged change of the test files in `dir`, as a unified diff with no context lines (capped at 2 MB).
-pub fn staged_test_diff(dir: &str) -> Option<String> {
-    let out = Command::new("git")
-        .args(["-C", dir, "diff", "--cached", "--unified=0", "--no-color"])
+        .args(["-C", dir, "show", "--unified=0", "--no-color", "--format=", sha])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

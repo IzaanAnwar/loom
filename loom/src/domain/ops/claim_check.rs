@@ -13,8 +13,6 @@ use crate::store::{EventQuery, Reader, Tx};
 
 pub const CLAIM_UNPROVEN: &str = "claim.unproven";
 pub const TESTS_WEAKENED: &str = "tests.weakened";
-/// Review PR #106 r1 A-S11: a later commit put back assertions on an item with an open weakening.
-pub const TESTS_RESTORED: &str = "tests.restored";
 
 /// The claims about tests a report makes, in its own words ("all tests pass", "tests are green", "cargo test
 /// passed"). A sentence that says a test failed or did not run claims nothing.
@@ -171,11 +169,6 @@ pub fn weakened_tests(diff: &str) -> Vec<String> {
     out
 }
 
-/// The test files a diff adds assertions to (more added than removed) and skips nothing in.
-pub fn restored_tests(diff: &str) -> Vec<String> {
-    test_changes(diff).into_iter().filter(|c| c.added > c.removed && c.skips.is_empty()).map(|c| c.file).collect()
-}
-
 fn is_test_file(path: &str) -> bool {
     let p = path.to_lowercase();
     p.contains("/tests/")
@@ -187,7 +180,8 @@ fn is_test_file(path: &str) -> bool {
         || p.rsplit('/').next().is_some_and(|f| f.starts_with("test_"))
 }
 
-/// Records what a commit does to its item's tests, when it weakens them.
+/// Records what a commit does to its item's tests, when it weakens them. Review PR #106 r2: `sha` is the commit's,
+/// taken after it succeeded (the post-tool hook); a review must come after it to clear the flag.
 pub fn record_weakened(
     tx: &mut dyn Tx,
     ctx: &Ctx,
@@ -202,26 +196,17 @@ pub fn record_weakened(
     emit(tx, ctx, ev).map(|_| ())
 }
 
-/// Review PR #106 r1 A-S11: records that a commit put assertions back on an item whose tests were weakened, which
-/// clears the card's flag. Nothing when the diff restores none or no weakening is open.
-pub fn record_restored(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, sha: Option<&str>, diff: &str) -> Result<()> {
-    let Some(w) = work else { return Ok(()) };
-    let files = restored_tests(diff);
-    if files.is_empty() || !weakened_tests(diff).is_empty() || flags(&*tx, w)?.1.is_none() {
-        return Ok(());
-    }
-    let ev = ctx.event(TESTS_RESTORED).work(Some(w)).data(json!({"files": files, "commit": sha}));
-    emit(tx, ctx, ev).map(|_| ())
-}
-
 /// The items with a test claim or a test weakening on record, read once through the kind index.
 pub fn flagged_items(r: &dyn Reader) -> Result<std::collections::BTreeSet<String>> {
     let q = EventQuery { kinds: vec![CLAIM_UNPROVEN.into(), TESTS_WEAKENED.into()], ..Default::default() };
     Ok(r.events(&q)?.into_iter().filter_map(|e| e.work_id).collect())
 }
 
-/// An item's open flags for its card: a test claim with no proof since (no passing test run on the item after it),
-/// and a test weakening since its last passing review.
+/// An item's open flags for its card. Review PR #106 r2: one rule each, shared with the checks that raise them.
+/// - A test claim stands while its run's tests don't pass now (`tests_proven`: the newest run of each command since
+///   the run's last edit passed), the same rule the report check used.
+/// - A test weakening stands until a review passes for a later commit than the weakening one: a commit loom saw on
+///   the item after the weakening, or the head of one of its PRs synced after it, other than the weakening commit.
 pub fn flags(r: &dyn Reader, work_id: &str) -> Result<(Option<String>, Option<String>)> {
     let newest = |kinds: &[&str]| -> Result<Option<Event>> {
         Ok(r.events(&EventQuery {
@@ -234,60 +219,43 @@ pub fn flags(r: &dyn Reader, work_id: &str) -> Result<(Option<String>, Option<St
         .into_iter()
         .next())
     };
-    let claim = newest(&[CLAIM_UNPROVEN])?;
-    // A passing test run after the claim, on the item or in the run that made the claim, proves it.
-    let proven_after = |c: &Event| -> Result<bool> {
-        let mut q = EventQuery { kinds: vec![ty::TEST_RAN.into()], after_seq: Some(c.seq), ..Default::default() };
-        let mut found = Vec::new();
-        q.work_id = Some(work_id.to_string());
-        found.extend(r.events(&q)?);
-        if let Some(run) = &c.run_id {
-            q.work_id = None;
-            q.run_id = Some(run.clone());
-            found.extend(r.events(&q)?);
-        }
-        found.sort_by_key(|e| e.seq);
-        found.dedup_by_key(|e| e.seq);
-        Ok(pass_now(&found))
-    };
-    let claim = match claim {
-        Some(c) if !proven_after(&c)? => Some(c),
+    let unproven = match newest(&[CLAIM_UNPROVEN])? {
+        Some(c) if !c.run_id.as_deref().map(|run| tests_proven(r, run)).transpose()?.unwrap_or(false) => Some(
+            c.data.get("claims").and_then(|v| v.get(0)).and_then(|v| v.as_str()).unwrap_or("tests pass").to_string(),
+        ),
         _ => None,
     };
-    let unproven = claim.map(|c| {
-        c.data.get("claims").and_then(|v| v.get(0)).and_then(|v| v.as_str()).unwrap_or("tests pass").to_string()
-    });
-    // Review PR #106 r1 A-S11: a weakening stands until assertions come back in a later commit, or a review passes on
-    // a head other than the weakening commit, recorded after it.
-    let weakening = newest(&[TESTS_WEAKENED])?;
-    let resolved = |e: &Event| -> Result<bool> {
-        let restored = r.events(&EventQuery {
-            work_id: Some(work_id.to_string()),
-            kinds: vec![TESTS_RESTORED.into()],
-            after_seq: Some(e.seq),
-            limit: Some(1),
-            ..Default::default()
-        })?;
-        if !restored.is_empty() {
-            return Ok(true);
-        }
-        let commit = e.data.get("commit").and_then(|v| v.as_str());
-        Ok(r.evidence(work_id)?.iter().any(|x| {
-            x.kind == EvidenceKind::Review
-                && x.ok
-                && x.created_at >= e.ts
-                && x.revision
-                    .as_deref()
-                    .is_some_and(|rev| commit.is_none_or(|c| !rev.starts_with(c) && !c.starts_with(rev)))
-        }))
-    };
-    let weakened = match weakening {
-        Some(e) if !resolved(&e)? => {
+    let weakened = match newest(&[TESTS_WEAKENED])? {
+        Some(e) if !reviewed_after(r, work_id, &e)? => {
             e.data.get("findings").and_then(|v| v.get(0)).and_then(|v| v.as_str()).map(str::to_string)
         }
         _ => None,
     };
     Ok((unproven, weakened))
+}
+
+/// Whether a passing review covers a later commit than the weakening `e` records.
+fn reviewed_after(r: &dyn Reader, work_id: &str, e: &Event) -> Result<bool> {
+    let same = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a));
+    let weak = e.data.get("commit").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let mut later: Vec<String> = r
+        .events(&EventQuery {
+            work_id: Some(work_id.to_string()),
+            kinds: vec![ty::GIT_COMMIT.into()],
+            after_seq: Some(e.seq),
+            ..Default::default()
+        })?
+        .into_iter()
+        .map(|c| c.subject.unwrap_or_default())
+        .collect();
+    let prs = r.prs(&crate::store::PrQuery { work_id: Some(work_id.to_string()), ..Default::default() })?;
+    later.extend(prs.into_iter().filter(|p| p.synced_at >= e.ts).filter_map(|p| p.head_sha));
+    later.retain(|c| !same(c, &weak));
+    Ok(r.evidence(work_id)?.iter().any(|x| {
+        x.kind == EvidenceKind::Review
+            && x.ok
+            && x.revision.as_deref().is_some_and(|rev| !same(rev, &weak) && later.iter().any(|c| same(c, rev)))
+    }))
 }
 
 #[cfg(test)]

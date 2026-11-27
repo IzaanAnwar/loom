@@ -381,20 +381,25 @@ fn deny_simple(cfg: &Config, simple: &Simple) -> Option<String> {
     None
 }
 
-/// CER-584: the item a simple command makes the session's own: `loom session claim work ID` or `loom run start
-/// --work ID`, with loom the program the command runs (review PR #106 r1 A-S2: not a word `echo` prints).
+/// CER-584: the item a simple command makes the session's own. Review PR #106 r2 A-S2: only the exact shapes that
+/// claim when they run, `loom session claim work ID` and `loom run start --work ID [--kind K]` (flags in either
+/// order), with `loom` the first word: any other flag, `--help`, `--version`, `--dry-run`, a `help` word, an
+/// assignment or wrapper before it, or a path to loom is not counted, so the branch after it is checked.
 pub fn claims_item(words: &[String]) -> Option<String> {
-    let (prog, rest) = shell::split_program(words)?;
-    if prog != "loom" {
-        return None;
-    }
-    let args: Vec<&str> = rest.iter().map(String::as_str).filter(|x| *x != "--json").collect();
-    match args.as_slice() {
-        ["session", "claim", "work", id] => Some(id.to_uppercase()),
-        ["run", "start", tail @ ..] => {
-            tail.windows(2).find(|p| p[0] == "--work").map(|p| p[1].to_uppercase()).or_else(|| {
-                tail.iter().find_map(|x| x.strip_prefix("--work=")).map(str::to_uppercase)
-            })
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    let id = |s: &str| {
+        let (p, n) = s.split_once('-')?;
+        let prefix = !p.is_empty() && p.chars().all(|c| c.is_ascii_alphabetic());
+        (prefix && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| s.to_uppercase())
+    };
+    let kind = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    match w.as_slice() {
+        ["loom", "session", "claim", "work", x] => id(x),
+        ["loom", "run", "start", "--work", x] => id(x),
+        ["loom", "run", "start", "--work", x, "--kind", k] | ["loom", "run", "start", "--kind", k, "--work", x]
+            if kind(k) =>
+        {
+            id(x)
         }
         _ => None,
     }
@@ -853,7 +858,8 @@ mod tests {
         let line = "loom session claim work CER-9 && git worktree add -b cer-9-fix ../w origin/main";
         assert!(branches_to_check(line, "CER").is_empty());
         let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        assert_eq!(claims_item(&w("loom --json run start --kind builder --work cer-4")), Some("CER-4".into()));
+        assert_eq!(claims_item(&w("loom run start --kind builder --work cer-4")), Some("CER-4".into()));
+        assert_eq!(claims_item(&w("loom --json run start --kind builder --work cer-4")), None, "only the exact shape");
         assert_eq!(claims_item(&w("loom work show CER-4")), None);
         assert_eq!(claims_item(&w("echo loom session claim work CER-4")), None);
     }
@@ -883,6 +889,41 @@ mod tests {
         assert!(checked("loom session claim work CER-999 && git switch -c cer-999-x").is_empty());
         assert!(checked("loom session claim work cer-999 && cd r && git worktree add -b cer-999-x ../w origin/main").is_empty());
         assert!(checked("loom run start --kind builder --work CER-999 && git switch -c cer-999-x").is_empty());
+    }
+
+    /// Review PR #106 r2 A-S2: only the exact claim shapes count, so help, version, dry runs and any other flag
+    /// (anything clap would answer without claiming) leave the branch checked.
+    #[test]
+    fn r2_a_s2_only_the_exact_claim_shapes_cover_a_branch() {
+        let checked = |c: &str| branches_to_check(c, "CER").into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        for claim in [
+            "loom run start --help --work CER-999",
+            "loom run start --work CER-999 --help",
+            "loom run start -h --work CER-999",
+            "loom run start --work CER-999 --dry-run",
+            "loom run start --work CER-999 --version",
+            "loom run start --work CER-999 --kind builder --label x",
+            "loom session claim work CER-999 --help",
+            "loom session claim work CER-999 --dry-run",
+            "loom --help session claim work CER-999",
+            "loom --json session claim work CER-999",
+            "loom help session claim work CER-999",
+            "FOO=1 loom session claim work CER-999",
+            "env loom session claim work CER-999",
+            "/usr/local/bin/loom session claim work CER-999",
+        ] {
+            let line = format!("{claim} && git switch -c cer-999-x");
+            assert_eq!(checked(&line), vec!["CER-999"], "{line}");
+        }
+        for claim in [
+            "loom session claim work CER-999",
+            "loom run start --work CER-999",
+            "loom run start --work CER-999 --kind builder",
+            "loom run start --kind builder --work CER-999",
+        ] {
+            let line = format!("{claim} && git switch -c cer-999-x");
+            assert!(checked(&line).is_empty(), "{line}");
+        }
     }
 
     #[test]

@@ -1593,3 +1593,51 @@ fn one_accounts_usage_stops_only_its_own_builders() {
     let st = env.as_(&session("s2"), |tx, ctx| ops::status::status(&*tx, ctx));
     assert_eq!(st.model_weekly_pct, Some(46.0), "the status line reads the session's account");
 }
+
+/// Review PR #106 r2 S3/S4: a commit that weakens tests is recorded after it succeeded, from the commit itself, with
+/// its SHA (what a review must come after); a dry run records nothing.
+#[test]
+fn r2_a_weakening_is_recorded_after_the_commit_with_its_sha() {
+    let b = Bin::new("weaken-sha", 1);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let (_, w, _) =
+        b.json(&["work", "new", "Totals", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"], &[]);
+    let id = w["work"]["id"].as_str().unwrap().to_string();
+    let repo = b.dir.join("repo");
+    let git = |args: &[&str]| -> String {
+        let out = Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    git(&["checkout", "-q", "-b", &format!("{}-totals", id.to_lowercase())]);
+    std::fs::write(repo.join("tests/a.rs"), "#[test]\nfn t() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "a test"]);
+    std::fs::write(repo.join("tests/a.rs"), "#[test]\nfn t() {\n}\n").unwrap();
+    git(&["add", "."]);
+    let post = |command: &str, stdout: &str| {
+        b.hook(
+            "post-tool",
+            json!({"session_id": "s1", "cwd": repo.display().to_string(), "hook_event_name": "PostToolUse",
+                   "tool_name": "Bash", "tool_use_id": format!("t-{}", stdout.len()),
+                   "tool_input": {"command": command}, "tool_response": {"stdout": stdout, "stderr": ""}}),
+        );
+    };
+    let weakened = || {
+        let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened'"], &[]);
+        v.as_array().cloned().unwrap_or_default()
+    };
+    let dry = git(&["commit", "--dry-run", "-m", "drop the assert"]);
+    post("git commit --dry-run -m 'drop the assert'", &dry);
+    assert!(weakened().is_empty(), "a dry run commits nothing: {:?}", weakened());
+    let out = git(&["commit", "-m", "drop the assert"]);
+    let sha = git(&["rev-parse", "--short", "HEAD"]).trim().to_string();
+    post("git commit -m 'drop the assert'", &out);
+    let rows = weakened();
+    assert_eq!(rows.len(), 1, "{rows:?} after {out}");
+    let c = rows[0]["c"].as_str().unwrap_or_default();
+    assert!(!c.is_empty() && (c.starts_with(&sha) || sha.starts_with(c)), "the weakening names its commit {sha}: {c}");
+}

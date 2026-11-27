@@ -807,44 +807,6 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         true => None,
         false => rules::on_commit(app, input, &commits).unwrap_or_else(log_rules),
     };
-    // CER-585: a commit that deletes assertions or skips tests in a test file is recorded on its item and said.
-    let mut warnings = warnings;
-    for dir in &commits {
-        let diff = system::staged_test_diff(dir).unwrap_or_default();
-        let findings = ops::claim_check::weakened_tests(&diff);
-        if findings.is_empty() {
-            // Review PR #106 r1 A-S11: a commit that puts assertions back clears the item's weakening flag.
-            if !ops::claim_check::restored_tests(&diff).is_empty() {
-                let branch = system::current_branch(dir);
-                let restored = app.write(Source::Hook, |tx, ctx| {
-                    let work = match &branch {
-                        Some(b) => ops::bind::branch_work(&*tx, ctx.cfg, b)?,
-                        None => None,
-                    };
-                    ops::claim_check::record_restored(tx, ctx, work.as_deref(), None, &diff)
-                });
-                if let Err(e) = restored {
-                    eprintln!("loom hook: test check: {}", e.message);
-                }
-            }
-            continue;
-        }
-        let branch = system::current_branch(dir);
-        let recorded = app.write(Source::Hook, |tx, ctx| {
-            let work = match &branch {
-                Some(b) => ops::bind::branch_work(&*tx, ctx.cfg, b)?,
-                None => None,
-            };
-            ops::claim_check::record_weakened(tx, ctx, work.as_deref(), None, &findings)
-        });
-        if let Err(e) = recorded {
-            eprintln!("loom hook: test check: {}", e.message);
-        }
-        warnings.push(format!(
-            "loom: this commit weakens tests ({}); the item's card will show it until a review passes on a head without it",
-            findings.join("; ")
-        ));
-    }
     if warnings.is_empty() && advice.is_none() {
         return Ok(silent());
     }
@@ -1035,6 +997,16 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
+    // CER-585, review PR #106 r2: a commit that deletes assertions or skips tests is read from the commit itself once
+    // it succeeded (a dry run or a failed commit makes none), and recorded with its SHA.
+    let commits_made: Vec<(String, String, Option<String>)> = facts
+        .iter()
+        .filter(|f| f.kind == ty::GIT_COMMIT && f.outcome != Some("fail"))
+        .filter_map(|f| {
+            let dir = f.data.get("dir")?.as_str()?.to_string();
+            Some((dir, f.subject.clone(), f.data.get("branch").and_then(Value::as_str).map(str::to_string)))
+        })
+        .collect();
     let command = input.tool_input.get("command").and_then(Value::as_str).unwrap_or_default();
     let touches_github = facts.iter().any(|f| f.kind == ty::GIT_PUSH || f.kind == ty::PR_LINKED)
         || ["merge-when-green.sh", "gh pr merge", "gh pr ready", "gh pr create"].iter().any(|w| command.contains(w));
@@ -1122,6 +1094,28 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             eprintln!("loom hook: overlaps: {}", e.message);
         }
     }
+    let mut weakened_notes = Vec::new();
+    for (dir, sha, branch) in &commits_made {
+        let diff = system::commit_test_diff(dir, sha).unwrap_or_default();
+        let findings = ops::claim_check::weakened_tests(&diff);
+        if findings.is_empty() {
+            continue;
+        }
+        let recorded = app.write(Source::Hook, |tx, ctx| {
+            let work = match branch {
+                Some(b) => ops::bind::branch_work(&*tx, ctx.cfg, b)?,
+                None => None,
+            };
+            ops::claim_check::record_weakened(tx, ctx, work.as_deref(), Some(sha), &findings)
+        });
+        if let Err(e) = recorded {
+            eprintln!("loom hook: test check: {}", e.message);
+        }
+        weakened_notes.push(format!(
+            "loom: commit {sha} weakens tests ({}); the item's card shows it until a review passes on a later commit",
+            findings.join("; ")
+        ));
+    }
     // Its own transaction: a failure here loses only this delivery (the next tool call or prompt retries), never
     // the facts above, and it never blocks the call.
     let delivered = app.write(Source::Hook, |tx, ctx| mid_turn(tx, ctx, input)).unwrap_or_else(|e| {
@@ -1129,7 +1123,8 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         String::new()
     });
     let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
-    let text: Vec<String> = [delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
+    let text: Vec<String> =
+        [weakened_notes.join("\n"), delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
     Ok(added_context(input, "PostToolUse", text.join("\n\n")))
 }
 

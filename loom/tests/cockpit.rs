@@ -642,7 +642,7 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
         let verdict = env
             .try_as(&who, Source::Hook, |tx, ctx| {
                 Ok(match reask::find(&*tx, ctx, &new)? {
-                    Some(m) => match cockpit::verdict(&*tx, ctx, &m, r.pop_up)? {
+                    Some(m) => match cockpit::verdict(&*tx, ctx, &m, r.pop_up, &new.text)? {
                         cockpit::Verdict::Refuse(why) => Some((m.decision.id.clone(), why)),
                         _ => None,
                     },

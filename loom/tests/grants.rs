@@ -134,3 +134,59 @@ fn r1_a_s3_a_scoped_answer_is_not_copied_to_a_session_it_does_not_cover() {
     assert_eq!(env.db_decision(&twin).state, DecisionState::Open);
 
 }
+
+/// Review PR #106 r2 A-S4: an action word or a tool's subcommand the scope doesn't name refuses the question, even
+/// one loom has no word for (fail closed).
+#[test]
+fn r2_a_s4_an_unrecognised_action_or_subcommand_is_refused() {
+    let scope = |may: &str| grant_scope::Scope { decision: "D-1".into(), who: vec!["Nami".into()], may: may.into() };
+    let nami = ["Nami".to_string()];
+    let ro = scope("read-only kubectl on QA");
+    for q in [
+        "Run read-only kubectl on QA, then kubectl taint nodes --all dedicated=review:NoSchedule?",
+        "Run read-only kubectl on QA and cordon the QA node?",
+        "Read-only kubectl on QA: kubectl drain node-1 --ignore-daemonsets?",
+        "Read-only kubectl on QA, kubectl scale deploy/api --replicas=0?",
+        "Read-only kubectl on QA, then kubectl patch deploy api -p '{}'?",
+        "Read-only kubectl on QA and kubectl exec -it api -- sh?",
+        "Read-only kubectl on QA, then rm the old logs?",
+        "Read-only kubectl on QA, kubectl apply -f fix.yaml?",
+        "Read-only kubectl on QA, then kubectl frobnicate pods?",
+        "Read-only kubectl on QA, then helm upgrade api ./chart?",
+        "Read-only kubectl on QA, then az aks stop?",
+        "Read-only kubectl on QA, then git push --force?",
+    ] {
+        assert!(!grant_scope::covers(&ro, &nami, q), "{q}");
+    }
+    for q in [
+        "Run read-only kubectl get pods on QA?",
+        "Read-only kubectl on QA: kubectl describe pod api-1 and kubectl logs api-1?",
+        "May Nami run read-only kubectl on QA?",
+    ] {
+        assert!(grant_scope::covers(&ro, &nami, q), "{q}");
+    }
+}
+
+/// Review PR #106 r2 S1: a re-ask is checked against the scope with its own words: the same question and options
+/// under a header that asks for more is not answered from the scoped grant.
+#[test]
+fn r2_s1_the_incoming_header_is_checked_against_the_scope() {
+    let mut env = Env::new("grants-header");
+    env.start_session("s1");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Nami"));
+    let opts = vec![("Yes".to_string(), "go".to_string()), ("No".to_string(), "stop".to_string())];
+    let pop = |header: &str| ops::cockpit::Question {
+        question: "May I proceed?".into(),
+        header: Some(header.into()),
+        options: opts.clone(),
+        multi: false,
+    };
+    let first = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[pop("Read-only kubectl on QA")], Some("t1")));
+    let Some(ops::cockpit::Asked::Opened { decision }) = first.first().cloned() else { panic!("{first:?}") };
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Yes"));
+    env.as_(&human(), |tx, ctx| grant_scope::set(tx, ctx, &decision, &["Nami".into()], "read-only kubectl on QA"));
+    let same = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[pop("Read-only kubectl on QA")], Some("t3")));
+    assert!(matches!(same.first(), Some(ops::cockpit::Asked::Answered { .. })), "the covered words take it: {same:?}");
+    let again = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[pop("Delete namespace on QA")], Some("t2")));
+    assert!(!matches!(again.first(), Some(ops::cockpit::Asked::Answered { .. })), "{again:?}");
+}

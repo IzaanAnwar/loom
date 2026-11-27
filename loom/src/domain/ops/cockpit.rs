@@ -167,12 +167,13 @@ pub enum Verdict {
     Refuse(String),
 }
 
-pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool) -> Result<Verdict> {
+/// What a matched ask does. `incoming` is the new ask's own words (its header or what, and its question).
+pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool, incoming: &str) -> Result<Verdict> {
     let d = &m.decision;
     if m.reuses_answer() {
-        // Review PR #106 r1 A-S3: an answer the owner scoped is taken only by a session its scope covers.
-        let text = format!("{} {}", d.what, d.ask);
-        return Ok(match super::grant_scope::transfer_refusal(r, &d.id, ctx.session_id.as_deref(), &text)? {
+        // Review PR #106 r1 A-S3, r2 S1: an answer the owner scoped is taken only by a session its scope covers, for
+        // the words this ask uses (its header too), not the earlier question's.
+        return Ok(match super::grant_scope::transfer_refusal(r, &d.id, ctx.session_id.as_deref(), incoming)? {
             Some(_) => Verdict::Open,
             None => Verdict::Reuse(reask::owner_answer(d).unwrap_or_default()),
         });
@@ -219,7 +220,7 @@ pub fn ask(tx: &mut dyn Tx, ctx: &Ctx, questions: &[Question], tool_use_id: Opti
         };
         let m = reask::find(&*tx, ctx, &new)?;
         let v = match &m {
-            Some(m) => Some(verdict(&*tx, ctx, m, true)?),
+            Some(m) => Some(verdict(&*tx, ctx, m, true, &new.text)?),
             None => None,
         };
         found.push((q, new.distinct_from, m, v));

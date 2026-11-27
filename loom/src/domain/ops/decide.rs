@@ -215,7 +215,7 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             distinct_from: extra.distinct_from.clone(),
         };
         if let Some(m) = super::reask::find(&*tx, ctx, &new)? {
-            match super::cockpit::verdict(&*tx, ctx, &m, false)? {
+            match super::cockpit::verdict(&*tx, ctx, &m, false, &new.text)? {
                 super::cockpit::Verdict::Reuse(answer) => {
                     let line = format!("{} already asks this and the owner answered \"{answer}\"", m.decision.id);
                     return Ok(Asked::Existing(m.decision, line));
