@@ -67,8 +67,8 @@ fn an_observability_tag_line_does_not_claim_an_infra_item_and_unlink_takes_one_o
     let shipped = Shipped {
         key: "infra".into(),
         repo: "acme-infra".into(),
-        tag: "btoc.v0.8.50".into(),
-        prev: "btoc.v0.8.49".into(),
+        tag: "edge.v0.8.50".into(),
+        prev: "edge.v0.8.49".into(),
         commits: 2,
         prs: vec![1, 2],
         work_ids: vec![],
