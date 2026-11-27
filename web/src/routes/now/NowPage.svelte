@@ -27,15 +27,15 @@
   let keysFrom = 0;
   const READ_FIRST_MS = 700;
   const SETTLE_MS = 2000;
-  let ownChange = false;
   let loadReq = 0;
 
-  async function load() {
+  /** `own`: the read follows the owner's own answer, so the queue changing is expected and needs no pause. */
+  async function load(own = false) {
     const req = ++loadReq;
     try {
       const n = await api.now();
       if (req !== loadReq) return;
-      now = n;
+      apply(n, own);
       failed = false;
     } catch {
       if (req === loadReq) failed = true;
@@ -64,21 +64,22 @@
   /** The chosen ask; with none chosen the panel previews the first one, but keys do nothing. */
   const chosen = $derived(order.find((c) => c.id === selectedId) ?? null);
   const selected = $derived(chosen ?? order[0] ?? null);
-  let lastIds: string[] = [];
-  let lastIndex = -1;
-  $effect(() => {
+  /** Takes a new read of the queue. A change the owner did not make pauses the keys; a chosen ask that went away
+   *  hands the choice to the ask that followed it (or, at the end, the one before). */
+  function apply(n: Now, own: boolean) {
+    const before = order.map((c) => c.id);
+    now = n;
     const ids = order.map((c) => c.id);
-    const changed = ids.join() !== lastIds.join();
-    if (changed && lastIds.length && !ownChange) keysFrom = Math.max(keysFrom, Date.now() + SETTLE_MS);
+    if (before.length && !own && ids.join() !== before.join()) keysFrom = Math.max(keysFrom, Date.now() + SETTLE_MS);
     if (selectedId && !ids.includes(selectedId)) {
-      // The chosen ask went away (answered elsewhere): its old neighbour takes its place, after a pause.
-      selectedId = ids[Math.min(lastIndex, ids.length - 1)] ?? null;
-      keysFrom = Math.max(keysFrom, Date.now() + SETTLE_MS);
+      const at = before.indexOf(selectedId);
+      const next =
+        before.slice(at + 1).find((id) => ids.includes(id)) ??
+        before.slice(0, Math.max(at, 0)).reverse().find((id) => ids.includes(id)) ??
+        null;
+      choose(next);
     }
-    lastIndex = selectedId ? ids.indexOf(selectedId) : -1;
-    lastIds = ids;
-    ownChange = false;
-  });
+  }
   function choose(id: string | null) {
     if (id !== selectedId) keysFrom = Math.max(keysFrom, Date.now() + READ_FIRST_MS);
     selectedId = id;
@@ -97,15 +98,11 @@
   async function answer(c: Card, option: string) {
     if (busy || cardBusy) return;
     busy = c.id;
-    const i = order.findIndex((x) => x.id === c.id);
     const ok = await live.resolveDecision(c.id, () => api.answer(c.id, option), c.work_id);
     busy = null;
-    if (ok) {
-      // The next ask takes the answered one's place, so a run of answers needs no pointer (after the read pause).
-      choose(order[i + 1]?.id ?? order[i - 1]?.id ?? null);
-      ownChange = true;
-      await load();
-    }
+    // When the chosen ask was answered, the next one takes its place (after the read pause); answering another
+    // row from its chip leaves the choice alone.
+    if (ok) await load(true);
   }
 
   /** A task with no options is cleared with Done. */
@@ -132,6 +129,12 @@
 
   /** Why a number key did nothing, shown in the strip. */
   let hint = $state('');
+  let hintTimer: ReturnType<typeof setTimeout> | undefined;
+  function say(text: string) {
+    hint = text;
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => (hint = ''), 4000);
+  }
   /** `g` starts the app's go-to chords (`g o` is Room): the key after it belongs to the app, not to this page. */
   let leaderAt = 0;
   /** Runs before the app's own key handler (capture), so j, k and Enter here are this page's; a key it handles
@@ -139,19 +142,20 @@
   function keydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || ui.modal || ui.help || ui.peek) return;
     const t = e.target as HTMLElement | null;
-    // Typing, and Enter or Space on a focused control, belong to that control.
-    if (t?.closest('input, textarea, select, [contenteditable="true"], a, button, summary, [role="button"]')) return;
+    if (t?.closest('input, textarea, select, [contenteditable="true"]')) return;
     if (e.key === 'g') {
       leaderAt = Date.now();
       return;
     }
     if (Date.now() - leaderAt < 900) return;
+    // j and k move from anywhere on the page; Enter, Space and the answer keys belong to a focused control.
     if (e.key === 'j' || e.key === 'ArrowDown') move(1);
     else if (e.key === 'k' || e.key === 'ArrowUp') move(-1);
+    else if (t?.closest('a, button, summary, [role="button"]')) return;
     else if (/^[1-9]$/.test(e.key) || e.key === 'Enter' || e.key === 'o') {
       if (e.repeat) return e.preventDefault();
       if (!chosen) {
-        if (order.length) hint = 'Press j or click an ask to choose it before answering with a key.';
+        if (order.length) say('Press j or click an ask to choose it before answering with a key.');
         return;
       }
       if (e.key === 'o') {
@@ -161,7 +165,7 @@
         document.querySelector<HTMLInputElement>(`[data-now="${chosen.id}"] [data-other]`)?.focus();
       } else {
         if (Date.now() < keysFrom) {
-          hint = 'The queue just changed: check the ask on the right, then press the key again.';
+          say('The queue just changed: check the ask on the right, then press the key again.');
           return e.preventDefault();
         }
         const o = answers(chosen)[Number(e.key) - 1];
@@ -188,7 +192,7 @@
     {#if !now && !failed}
       <div class="skeleton" aria-busy="true"></div>
     {:else if failed && !now}
-      <p class="muted">Couldn't load what waits on you. <button class="btn small" onclick={load}>Retry</button></p>
+      <p class="muted">Couldn't load what waits on you. <button class="btn small" onclick={() => load()}>Retry</button></p>
     {:else if now}
       {#if now.sync_stalled}
         <p class="stale" role="status" data-sync="stalled">{now.sync_stalled}</p>
@@ -237,7 +241,7 @@
                         {#each answers(c).slice(0, 3) as o, i (o)}
                           <button
                             class="chip"
-                            disabled={busy !== null}
+                            disabled={busy !== null || cardBusy}
                             onclick={(e) => (e.stopPropagation(), void answer(c, o))}
                             title={c.descriptions[i] || o}
                             aria-label="{o}: answer {c.id}">{o}</button
@@ -292,7 +296,7 @@
         </div>
         {#if selected}
           <aside class="detail" aria-label="{selected.id} in full">
-            {#key selected.id}<NowCard card={selected} keys={!!chosen} title={first(selected.what || selected.ask)} bind:busy={cardBusy} onanswered={() => ((ownChange = true), load())} />{/key}
+            {#key selected.id}<NowCard card={selected} keys={!!chosen} title={first(selected.what || selected.ask)} bind:busy={cardBusy} locked={busy !== null} onanswered={() => load(true)} />{/key}
           </aside>
         {/if}
       </div>
