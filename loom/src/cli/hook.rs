@@ -766,15 +766,11 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let prefix = cfg.work.prefix.clone();
-    // CER-584: a compound line is checked a command at a time: a claim earlier in the line covers a branch after it.
-    for (part, claimed) in policy::with_earlier_claims(command) {
-        for (branch, id) in policy::item_branches(&part, &prefix) {
-            if claimed.contains(&id) {
-                continue;
-            }
-            if let Some(reason) = app.read(|r, ctx| branch_refusal(r, ctx, &branch, &id))? {
-                return Ok(guard_block(app, input, reason));
-            }
+    // CER-584, review PR #106 r1 A-S1/A-S2: the branches the line creates, read as the shell reads it; a claim run and
+    // succeeded first in an `&&` chain covers its branch, anything else is checked.
+    for (branch, id) in policy::branches_to_check(command, &prefix) {
+        if let Some(reason) = app.read(|r, ctx| branch_refusal(r, ctx, &branch, &id))? {
+            return Ok(guard_block(app, input, reason));
         }
     }
     for url in policy::merges(command) {
@@ -814,8 +810,23 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     // CER-585: a commit that deletes assertions or skips tests in a test file is recorded on its item and said.
     let mut warnings = warnings;
     for dir in &commits {
-        let findings = system::staged_test_diff(dir).map(|d| ops::claim_check::weakened_tests(&d)).unwrap_or_default();
+        let diff = system::staged_test_diff(dir).unwrap_or_default();
+        let findings = ops::claim_check::weakened_tests(&diff);
         if findings.is_empty() {
+            // Review PR #106 r1 A-S11: a commit that puts assertions back clears the item's weakening flag.
+            if !ops::claim_check::restored_tests(&diff).is_empty() {
+                let branch = system::current_branch(dir);
+                let restored = app.write(Source::Hook, |tx, ctx| {
+                    let work = match &branch {
+                        Some(b) => ops::bind::branch_work(&*tx, ctx.cfg, b)?,
+                        None => None,
+                    };
+                    ops::claim_check::record_restored(tx, ctx, work.as_deref(), None, &diff)
+                });
+                if let Err(e) = restored {
+                    eprintln!("loom hook: test check: {}", e.message);
+                }
+            }
             continue;
         }
         let branch = system::current_branch(dir);

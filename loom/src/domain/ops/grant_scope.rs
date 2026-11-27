@@ -64,19 +64,79 @@ pub fn of(r: &dyn Reader, id: &str) -> Result<Option<Scope>> {
 
 const FILLER: [&str; 14] = ["a", "an", "the", "to", "on", "in", "for", "of", "and", "or", "with", "it", "only", "may"];
 
-/// Whether the scope lets `session` (its names) do what `text` asks: the session is named (or `*`), and every
-/// meaningful word of the action is in the text.
+/// Review PR #106 r1 A-S4: the actions a question can ask for, each word to the one action it names. A scope covers a
+/// question only when every action the question names is one the scope names.
+const ACTIONS: &[(&str, &[&str])] = &[
+    ("read", &["read", "read-only", "readonly", "get", "list", "describe", "show", "view", "logs", "inspect", "watch"]),
+    ("delete", &["delete", "del", "rm", "remove", "drop", "destroy", "purge", "truncate", "wipe", "erase", "prune"]),
+    ("deploy", &["deploy", "release", "ship", "rollout", "roll-out", "promote", "publish"]),
+    ("restart", &["restart", "reboot", "bounce", "recycle"]),
+    ("scale", &["scale", "resize"]),
+    ("apply", &["apply"]),
+    ("create", &["create", "add", "provision"]),
+    ("change", &["update", "edit", "patch", "change", "modify", "set", "write", "replace", "rename", "move"]),
+    ("merge", &["merge", "approve"]),
+    ("push", &["push", "force-push", "tag"]),
+    ("rollback", &["rollback", "roll-back", "revert", "undo", "downgrade"]),
+    ("migrate", &["migrate", "migration"]),
+    ("rotate", &["rotate", "revoke", "regenerate"]),
+    ("install", &["install", "uninstall", "upgrade"]),
+    ("exec", &["exec", "ssh", "shell", "attach", "port-forward"]),
+    ("stop", &["stop", "kill", "halt", "disable", "pause", "suspend", "cordon", "drain"]),
+    ("start", &["start", "enable", "resume", "uncordon"]),
+];
+
+/// The environments a question can name, each word to the one it names.
+const ENVIRONMENTS: &[(&str, &[&str])] = &[
+    ("prod", &["prod", "production", "live", "prd"]),
+    ("qa", &["qa"]),
+    ("staging", &["staging", "stage", "stg", "preprod", "pre-prod"]),
+    ("dev", &["dev", "development", "sandbox"]),
+    ("local", &["local", "localhost", "laptop"]),
+];
+
+fn tokens(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The actions or environments (by `table`) that `words` name.
+fn named(table: &[(&'static str, &[&str])], words: &[String]) -> std::collections::BTreeSet<&'static str> {
+    words.iter().filter_map(|w| table.iter().find(|(_, ws)| ws.contains(&w.as_str())).map(|(k, _)| *k)).collect()
+}
+
+/// Whether the scope lets `session` (its names) do what `text` asks: the session is named (or `*`), every
+/// meaningful word of the scope is in the text, and the text names no action and no environment the scope doesn't
+/// (review PR #106 r1 A-S4: "read-only kubectl on QA" does not cover "... and delete the production namespace").
 pub fn covers(scope: &Scope, session_names: &[String], text: &str) -> bool {
     let who_ok = scope.who.iter().any(|w| w == "*" || session_names.iter().any(|n| n.eq_ignore_ascii_case(w)));
-    let t = text.to_lowercase();
-    let words: Vec<String> = scope
-        .may
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric() && c != '-')
-        .filter(|w| !w.is_empty() && !FILLER.contains(w))
-        .map(str::to_string)
-        .collect();
-    who_ok && words.iter().all(|w| t.contains(w.as_str()))
+    let asked = tokens(text);
+    let allowed = tokens(&scope.may);
+    let words: Vec<&String> = allowed.iter().filter(|w| !FILLER.contains(&w.as_str())).collect();
+    let all_named = words.iter().all(|w| asked.contains(w));
+    let within = |table| named(table, &asked).is_subset(&named(table, &allowed));
+    who_ok && all_named && within(ACTIONS) && within(ENVIRONMENTS)
+}
+
+/// Review PR #106 r1 A-S3: the refusal when `source`'s owner answer would travel to a question (`text`, asked by
+/// `session`) its scope doesn't cover: copied to a twin, taken by a pop-up as a re-ask, or relayed. None when the
+/// source has no scope or the scope covers it.
+pub fn transfer_refusal(r: &dyn Reader, source: &str, session: Option<&str>, text: &str) -> Result<Option<Error>> {
+    let Some(scope) = of(r, source)? else { return Ok(None) };
+    let names: Vec<String> =
+        super::reask::handle_of(r, session)?.into_iter().chain(session.map(str::to_string)).collect();
+    if covers(&scope, &names, text) {
+        return Ok(None);
+    }
+    Ok(Some(Error::refused(format!(
+        "{source}'s answer lets {} do \"{}\"; this question is not covered, so the answer doesn't carry to it. Ask the \
+         owner (or the owner widens the scope: `loom decide scope {source} --who ... --may \"...\"`).",
+        scope.who.join(", "),
+        scope.may,
+    ))))
 }
 
 /// The decision ids a relay's context cites (`D-n`).
@@ -90,20 +150,12 @@ pub fn cited(context: &str) -> Vec<String> {
 
 /// A relayed answer to `d` that cites a scoped decision the scope doesn't cover: the refusal, naming the scope.
 pub fn relay_refusal(r: &dyn Reader, d: &Decision, context: &str) -> Result<Option<Error>> {
-    let names =
-        super::reask::handle_of(r, d.asked_by_session.as_deref())?.into_iter().chain(d.asked_by_session.clone());
-    let names: Vec<String> = names.collect();
     let text = format!("{} {}", d.what, d.ask);
     for c in cited(context).into_iter().filter(|c| *c != d.id) {
-        let Some(scope) = of(r, &c)? else { continue };
-        if !covers(&scope, &names, &text) {
+        if let Some(refused) = transfer_refusal(r, &c, d.asked_by_session.as_deref(), &text)? {
             return Ok(Some(Error::refused(format!(
-                "{c}'s answer lets {} do \"{}\"; {} asks something else, so it is not covered. Ask the owner for {} \
-                 (or the owner widens the scope: `loom decide scope {c} --who ... --may \"...\"`).",
-                scope.who.join(", "),
-                scope.may,
-                d.id,
-                d.id
+                "{} {} asks something else: ask the owner for it.",
+                refused.message, d.id
             ))));
         }
     }

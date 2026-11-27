@@ -1426,3 +1426,34 @@ fn an_answer_in_other_words_is_a_note_not_a_conflict() {
     let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, "Rewrite it", &how));
     assert!(r.is_err(), "another option is still a conflict");
 }
+
+/// Review PR #106 r1 A-S8: "Follow-up to D-n" in front of the same question with the same options is the same
+/// question: it is not opened again for the owner.
+#[test]
+fn r1_a_s8_a_follow_up_with_the_same_question_and_options_is_still_a_re_ask() {
+    let mut env = Env::new("followup-same");
+    env.start_session("s1");
+    let opts = vec![("Monday".to_string(), "start of week".to_string()), ("Friday".to_string(), "end".to_string())];
+    let q = |header: Option<&str>| ops::cockpit::Question {
+        question: "Which day should the digest go out?".into(),
+        header: header.map(str::to_string),
+        options: opts.clone(),
+        multi: false,
+    };
+    let first = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[q(Some("Digest day"))], Some("toolu_1")));
+    let Some(ops::cockpit::Asked::Opened { decision }) = first.first().cloned() else { panic!("{first:?}") };
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Monday"));
+    let header = format!("Follow-up to {decision}");
+    let again =
+        env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[q(Some(header.as_str()))], Some("toolu_2")));
+    assert!(!matches!(again.first(), Some(ops::cockpit::Asked::Opened { .. })), "reopened: {again:?}");
+    // A follow-up that asks something new is opened.
+    let next = ops::cockpit::Question {
+        question: "Which hour on Monday should the digest go out?".into(),
+        header: Some(header.clone()),
+        options: vec![("9:00".into(), "".into()), ("17:00".into(), "".into())],
+        multi: false,
+    };
+    let new = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[next], Some("toolu_3")));
+    assert!(matches!(new.first(), Some(ops::cockpit::Asked::Opened { .. })), "{new:?}");
+}

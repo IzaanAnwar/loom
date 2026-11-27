@@ -231,6 +231,8 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
                     super::cockpit::wait_on(tx, ctx, &m.decision)?;
                     return Ok(Asked::Refused(m.decision, why));
                 }
+                // The earlier answer's scope doesn't cover this session: a question of its own for the owner.
+                super::cockpit::Verdict::Open => {}
             }
         }
     }
@@ -701,6 +703,15 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
             Some(a) => Err(Error::refused(format!("{id} already has its own answer \"{a}\"; nothing copied"))),
             None => Err(Error::refused(format!("{id} is already {}", d.state))),
         };
+    }
+    // Review PR #106 r1 A-S3: a scoped answer is copied only to a question its scope covers.
+    if let Some(refused) = super::grant_scope::transfer_refusal(
+        &*tx,
+        &t.id,
+        d.asked_by_session.as_deref(),
+        &format!("{} {}", d.what, d.ask),
+    )? {
+        return Err(refused);
     }
     if !super::reask::twins(&*tx, ctx, &d, &t)? {
         return Err(Error::refused(format!(

@@ -426,8 +426,23 @@ fn ack_key(repo: &str, a: &str, b: &str) -> String {
 /// CER-584: settles an overlap between two branches (who lands first is agreed, or it is no real clash): recorded with
 /// why, shown as acknowledged on the board, and never noticed again. Either session or the owner may say it.
 pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, a: &str, b: &str, why: &str) -> Result<bool> {
+    use crate::error::Error;
     if why.trim().is_empty() {
-        return Err(crate::error::Error::usage("say why it is settled: --why \"who lands first\""));
+        return Err(Error::usage("say why it is settled: --why \"who lands first\""));
+    }
+    // Review PR #106 r1 A-S7: an overlap that exists now, settled by the owner or one of its two sessions.
+    let found = find(&*tx, ctx)?;
+    let Some(o) = found.iter().find(|o| {
+        short_repo(&o.repo) == short_repo(repo)
+            && ((o.a.branch == a && o.b.branch == b) || (o.a.branch == b && o.b.branch == a))
+    }) else {
+        return Err(Error::refused(format!("{a} and {b} in {repo} don't overlap now: nothing to settle")));
+    };
+    let party = |s: &Side| s.session_id.is_some() && s.session_id == ctx.session_id;
+    if !ctx.is_human() && !party(&o.a) && !party(&o.b) {
+        return Err(Error::refused(format!(
+            "only the owner or the sessions holding {a} and {b} settle their overlap; tell them in the room"
+        )));
     }
     let ev = ctx
         .event(ty::OVERLAP_ACKED)

@@ -141,7 +141,7 @@ pub const SPECS: &[Spec] = &[
         key: "rules.loom_repo",
         kind: Kind::Text,
         fallback: "",
-        about: "The repo key loom's own code lives in, for rules scoped to loom; empty: the repo of loom's latest install record",
+        about: "The repo key loom's own code lives in, for rules scoped to loom; empty: loom-scoped rules apply nowhere",
     },
     Spec {
         key: "scheduler.target_root",

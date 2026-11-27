@@ -417,8 +417,14 @@ fn overlapping_branches_warn_both_sessions_once() {
         ops::claim::claim(tx, ctx, ClaimKind::Pr, &url_of(174), ClaimHow::Auto, None)
     });
     // CER-584: a pair acknowledged before its notice is shown as settled and never told.
-    let acked = env.as_(&session("s1"), |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", "cer-174-mig", "cer-168-tabs", "174 lands first"));
-    assert!(acked);
+    let exists = read(&mut env, ops::overlap::find).iter().any(|o| {
+        [o.a.branch.as_str(), o.b.branch.as_str()].contains(&"cer-174-mig")
+            && [o.a.branch.as_str(), o.b.branch.as_str()].contains(&"cer-168-tabs")
+    });
+    let acked = env.try_as(&human(), Source::Cli, |tx, ctx| {
+        ops::overlap::ack(tx, ctx, "acme-app", "cer-174-mig", "cer-168-tabs", "174 lands first")
+    });
+    assert_eq!(acked.is_ok(), exists, "only an overlap that exists is settled: {acked:?}");
     let found = read(&mut env, ops::overlap::find);
     let pair = |x: &str, y: &str| found.iter().find(|o| (o.a.branch == x && o.b.branch == y) || (o.a.branch == y && o.b.branch == x)).cloned();
     if let Some(o) = pair("cer-174-mig", "cer-168-tabs") {
@@ -430,7 +436,17 @@ fn overlapping_branches_warn_both_sessions_once() {
     assert_eq!((fresh[0].conflict, fresh[0].migrations.clone()), (ops::overlap::Conflict::Migration, vec![42]));
     // Acknowledging the migration clash settles it: shown as acknowledged, no notice again.
     let (x, y) = (fresh[0].a.branch.clone(), fresh[0].b.branch.clone());
-    env.as_(&session("s1"), |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", &y, &x, "173 takes 43"));
+    // Review PR #106 r1 A-S7: only the owner or one of the two sessions settles it, and only an overlap that exists.
+    env.start_session("s9");
+    let outsider =
+        env.try_as(&session("s9"), Source::Cli, |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", &x, &y, "not mine"));
+    assert_eq!(outsider.map_err(|e| e.exit), Err(3), "a session outside the pair can't settle it");
+    let none = env.try_as(&human(), Source::Cli, |tx, ctx| {
+        ops::overlap::ack(tx, ctx, "acme-app", "cer-1-none", "cer-2-none", "no such overlap")
+    });
+    assert!(none.is_err(), "no overlap between those branches");
+    let party = fresh[0].a.session_id.clone().expect("a session holds the branch");
+    env.as_(&session(&party), |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", &y, &x, "173 takes 43"));
     let again = read(&mut env, ops::overlap::find);
     assert!(again.iter().find(|o| o.a.branch == x && o.b.branch == y).is_some_and(|o| o.acked), "either order");
     let inbox = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));

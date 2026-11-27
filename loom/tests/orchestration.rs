@@ -1498,9 +1498,9 @@ fn an_owner_rule_approves_a_plan_in_its_scope_and_is_its_provenance() {
     assert_eq!(err.exit, 3);
 }
 
-/// CER-584: a rule scoped to "loom" covers loom's own repo, found from loom's latest install record (or the
-/// `rules.loom_repo` setting): it approves a plan there, and nowhere else. It read an unregistered setting and so
-/// never matched anything.
+/// CER-584: a rule scoped to "loom" covers loom's own repo, named by the owner (the `rules.loom_repo` setting or
+/// `[settings]`): it approves a plan there, and nowhere else. Review PR #106 r1 A-S6: an install record, which an
+/// agent can write, never names it.
 #[test]
 fn a_loom_scoped_rule_approves_a_plan_on_an_item_in_looms_repo() {
     let mut env = Env::new("orch-loom-rule");
@@ -1541,6 +1541,11 @@ fn a_loom_scoped_rule_approves_a_plan_on_an_item_in_looms_repo() {
             .subject("acme/acme-app@abc1234")
             .data(json!({"repo": "acme/acme-app", "sha": "abc1234", "prs": []}))
     });
+    let still = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &parent, None, Some(&before.id)))
+        .unwrap_err();
+    assert_eq!(still.exit, 3, "an install record names no repo loom's: {}", still.message);
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, "rules.loom_repo", Some("acme-app"), None));
     let applied = env.as_(&session("s1"), |tx, ctx| ops::work::decompose(tx, ctx, &parent, None, Some(&before.id)));
     assert!(applied.applied, "the loom rule approves a plan on loom's own repo");
     let other = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &elsewhere, &plan));

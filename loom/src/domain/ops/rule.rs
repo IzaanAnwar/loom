@@ -1,7 +1,7 @@
 //! Owner rules as data (v3): typed, scoped records of what the owner decided once, in the owner's own words. They
 //! show in every brief, answer the owner questions they cover, and pass the gates they name once nothing fails.
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::domain::event::ty;
 use crate::domain::model::*;
@@ -145,24 +145,17 @@ pub fn covers_with(loom: &[String], rule: &Rule, repo: Option<&str>) -> bool {
     }
 }
 
-/// The names loom's own repo goes by (its `[gh.repos]` key and its name): the `rules.loom_repo` setting, else the
-/// repo of loom's latest install record (`release installed` writes owner/name). Empty when neither is known.
+/// The names loom's own repo goes by: what the owner set, the `rules.loom_repo` setting (`loom setting set`, owner
+/// only) or `[settings]` in loom.toml, and its `[gh.repos]` key or name. Empty until the owner sets it, so rules
+/// scoped to loom apply nowhere. Review PR #106 r1 A-S6: never an install record, which an agent can write.
 pub fn loom_repo(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<String>> {
     let set = super::settings::get(r, cfg, "rules.loom_repo")?;
-    if !set.trim().is_empty() {
-        return Ok(vec![set.trim().to_string()]);
+    let set = set.trim();
+    if set.is_empty() {
+        return Ok(Vec::new());
     }
-    let q = crate::store::EventQuery {
-        kinds: vec![ty::INSTALL_RECORDED.into()],
-        newest_first: true,
-        limit: Some(1),
-        ..Default::default()
-    };
-    let full = r.events(&q)?.first().and_then(|e| e.data.get("repo").and_then(Value::as_str).map(str::to_string));
-    let Some(full) = full else { return Ok(Vec::new()) };
-    let name = full.rsplit('/').next().unwrap_or(&full).to_string();
-    let mut out = vec![name.clone()];
-    out.extend(cfg.gh.resolve(&name).map(|(key, _)| key).filter(|k| *k != name));
+    let mut out = vec![set.to_string()];
+    out.extend(cfg.gh.resolve(set).map(|(key, _)| key).filter(|k| k != set));
     Ok(out)
 }
 

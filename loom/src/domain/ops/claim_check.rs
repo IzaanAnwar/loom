@@ -13,6 +13,8 @@ use crate::store::{EventQuery, Reader, Tx};
 
 pub const CLAIM_UNPROVEN: &str = "claim.unproven";
 pub const TESTS_WEAKENED: &str = "tests.weakened";
+/// Review PR #106 r1 A-S11: a later commit put back assertions on an item with an open weakening.
+pub const TESTS_RESTORED: &str = "tests.restored";
 
 /// The claims about tests a report makes, in its own words ("all tests pass", "tests are green", "cargo test
 /// passed"). A sentence that says a test failed or did not run claims nothing.
@@ -35,7 +37,21 @@ pub fn test_claims(report: &str) -> Vec<String> {
     out
 }
 
-/// Whether the run has a passing test run after its last edit (a file change or a commit), as loom recorded them.
+/// Review PR #106 r1 A-S10: whether test runs pass now: at least one, and the newest run of each command (its subject)
+/// passed. A failing run after a pass of the same tests means they don't pass.
+fn pass_now(runs: &[Event]) -> bool {
+    let mut newest: std::collections::BTreeMap<Option<&str>, &Event> = std::collections::BTreeMap::new();
+    for e in runs {
+        let slot = newest.entry(e.subject.as_deref()).or_insert(e);
+        if e.seq > slot.seq {
+            *slot = e;
+        }
+    }
+    !newest.is_empty() && newest.values().all(|e| e.outcome.as_deref() != Some("fail"))
+}
+
+/// Whether the run's tests pass after its last edit (a file change or a commit), as loom recorded them: the newest
+/// run of each command since the edit passed.
 pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
     let q = |kinds: &[&str]| EventQuery {
         run_id: Some(run_id.to_string()),
@@ -45,14 +61,13 @@ pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
         ..Default::default()
     };
     let last_edit = r.events(&q(&[ty::FILE_CHANGED, ty::GIT_COMMIT]))?.first().map(|e| e.seq).unwrap_or(0);
-    let mut ok_after = r.events(&EventQuery {
+    let after = r.events(&EventQuery {
         run_id: Some(run_id.to_string()),
         kinds: vec![ty::TEST_RAN.into()],
         after_seq: Some(last_edit),
         ..Default::default()
     })?;
-    ok_after.retain(|e| e.outcome.as_deref() != Some("fail"));
-    Ok(!ok_after.is_empty())
+    Ok(pass_now(&after))
 }
 
 /// Checks a run's final report: each test claim without a passing test run behind it is recorded on the run's item.
@@ -72,33 +87,45 @@ pub fn check_report(tx: &mut dyn Tx, ctx: &Ctx, run_id: &str, report: &str) -> R
     Ok(claims)
 }
 
-/// What a diff of test files does to the tests: assertions removed (more removed than added), and tests skipped or
-/// ignored by lines it adds. Each finding names the file. Only files that look like tests are read.
-pub fn weakened_tests(diff: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut file = String::new();
-    let (mut removed, mut added) = (0usize, 0usize);
-    let mut skips: Vec<String> = Vec::new();
-    let flush = |file: &str, removed: usize, added: usize, skips: &mut Vec<String>, out: &mut Vec<String>| {
-        if file.is_empty() {
-            return;
-        }
-        if removed > added {
-            out.push(format!("{file}: {} assertion(s) removed", removed - added));
-        }
-        for s in skips.drain(..) {
-            out.push(format!("{file}: adds {s}"));
-        }
+/// One test file's changes in a diff: assertions removed and added, and skip markers added.
+struct FileChange {
+    file: String,
+    removed: usize,
+    added: usize,
+    skips: Vec<String>,
+}
+
+/// The test files a diff changes, each with its counts. Review PR #106 r1 A-S9: every file boundary (`diff --git`)
+/// starts afresh, and a deleted file (`+++ /dev/null`) is read under its old path (`--- a/`).
+fn test_changes(diff: &str) -> Vec<FileChange> {
+    let mut out: Vec<FileChange> = Vec::new();
+    let mut cur: Option<FileChange> = None;
+    let mut old = String::new();
+    let start = |path: &str| {
+        is_test_file(path).then(|| FileChange { file: path.to_string(), removed: 0, added: 0, skips: Vec::new() })
     };
     for line in diff.lines() {
-        if let Some(path) = line.strip_prefix("+++ b/") {
-            flush(&file, removed, added, &mut skips, &mut out);
-            file = if is_test_file(path) { path.to_string() } else { String::new() };
-            removed = 0;
-            added = 0;
+        if line.starts_with("diff --git ") {
+            out.extend(cur.take());
+            old.clear();
             continue;
         }
-        if file.is_empty() || line.starts_with("---") || line.starts_with("+++") {
+        if let Some(path) = line.strip_prefix("--- a/") {
+            old = path.to_string();
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            out.extend(cur.take());
+            cur = start(path);
+            continue;
+        }
+        if line.starts_with("+++ /dev/null") {
+            out.extend(cur.take());
+            cur = start(&old);
+            continue;
+        }
+        let Some(c) = cur.as_mut() else { continue };
+        if line.starts_with("--- ") || line.starts_with("+++ ") {
             continue;
         }
         let assertion = |l: &str| {
@@ -106,9 +133,9 @@ pub fn weakened_tests(diff: &str) -> Vec<String> {
             l.contains("assert") || l.contains("expect(") || l.starts_with("#[test]") || l.contains(".should")
         };
         if let Some(l) = line.strip_prefix('-') {
-            removed += usize::from(assertion(l));
+            c.removed += usize::from(assertion(l));
         } else if let Some(l) = line.strip_prefix('+') {
-            added += usize::from(assertion(l));
+            c.added += usize::from(assertion(l));
             let t = l.trim();
             for marker in [
                 "#[ignore]",
@@ -122,13 +149,31 @@ pub fn weakened_tests(diff: &str) -> Vec<String> {
                 "@Disabled",
             ] {
                 if t.contains(marker) {
-                    skips.push(format!("`{marker}`"));
+                    c.skips.push(format!("`{marker}`"));
                 }
             }
         }
     }
-    flush(&file, removed, added, &mut skips, &mut out);
+    out.extend(cur);
     out
+}
+
+/// What a diff of test files does to the tests: assertions removed (more removed than added), and tests skipped or
+/// ignored by lines it adds. Each finding names the file. Only files that look like tests are read.
+pub fn weakened_tests(diff: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in test_changes(diff) {
+        if c.removed > c.added {
+            out.push(format!("{}: {} assertion(s) removed", c.file, c.removed - c.added));
+        }
+        out.extend(c.skips.iter().map(|s| format!("{}: adds {s}", c.file)));
+    }
+    out
+}
+
+/// The test files a diff adds assertions to (more added than removed) and skips nothing in.
+pub fn restored_tests(diff: &str) -> Vec<String> {
+    test_changes(diff).into_iter().filter(|c| c.added > c.removed && c.skips.is_empty()).map(|c| c.file).collect()
 }
 
 fn is_test_file(path: &str) -> bool {
@@ -154,6 +199,18 @@ pub fn record_weakened(
         return Ok(());
     }
     let ev = ctx.event(TESTS_WEAKENED).work(work).data(json!({"findings": findings, "commit": sha}));
+    emit(tx, ctx, ev).map(|_| ())
+}
+
+/// Review PR #106 r1 A-S11: records that a commit put assertions back on an item whose tests were weakened, which
+/// clears the card's flag. Nothing when the diff restores none or no weakening is open.
+pub fn record_restored(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, sha: Option<&str>, diff: &str) -> Result<()> {
+    let Some(w) = work else { return Ok(()) };
+    let files = restored_tests(diff);
+    if files.is_empty() || !weakened_tests(diff).is_empty() || flags(&*tx, w)?.1.is_none() {
+        return Ok(());
+    }
+    let ev = ctx.event(TESTS_RESTORED).work(Some(w)).data(json!({"files": files, "commit": sha}));
     emit(tx, ctx, ev).map(|_| ())
 }
 
@@ -189,7 +246,9 @@ pub fn flags(r: &dyn Reader, work_id: &str) -> Result<(Option<String>, Option<St
             q.run_id = Some(run.clone());
             found.extend(r.events(&q)?);
         }
-        Ok(found.iter().any(|e| e.outcome.as_deref() != Some("fail")))
+        found.sort_by_key(|e| e.seq);
+        found.dedup_by_key(|e| e.seq);
+        Ok(pass_now(&found))
     };
     let claim = match claim {
         Some(c) if !proven_after(&c)? => Some(c),
@@ -198,8 +257,36 @@ pub fn flags(r: &dyn Reader, work_id: &str) -> Result<(Option<String>, Option<St
     let unproven = claim.map(|c| {
         c.data.get("claims").and_then(|v| v.get(0)).and_then(|v| v.as_str()).unwrap_or("tests pass").to_string()
     });
-    let weakened = newest(&[TESTS_WEAKENED])?
-        .and_then(|e| e.data.get("findings").and_then(|v| v.get(0)).and_then(|v| v.as_str()).map(str::to_string));
+    // Review PR #106 r1 A-S11: a weakening stands until assertions come back in a later commit, or a review passes on
+    // a head other than the weakening commit, recorded after it.
+    let weakening = newest(&[TESTS_WEAKENED])?;
+    let resolved = |e: &Event| -> Result<bool> {
+        let restored = r.events(&EventQuery {
+            work_id: Some(work_id.to_string()),
+            kinds: vec![TESTS_RESTORED.into()],
+            after_seq: Some(e.seq),
+            limit: Some(1),
+            ..Default::default()
+        })?;
+        if !restored.is_empty() {
+            return Ok(true);
+        }
+        let commit = e.data.get("commit").and_then(|v| v.as_str());
+        Ok(r.evidence(work_id)?.iter().any(|x| {
+            x.kind == EvidenceKind::Review
+                && x.ok
+                && x.created_at >= e.ts
+                && x.revision
+                    .as_deref()
+                    .is_some_and(|rev| commit.is_none_or(|c| !rev.starts_with(c) && !c.starts_with(rev)))
+        }))
+    };
+    let weakened = match weakening {
+        Some(e) if !resolved(&e)? => {
+            e.data.get("findings").and_then(|v| v.get(0)).and_then(|v| v.as_str()).map(str::to_string)
+        }
+        _ => None,
+    };
     Ok((unproven, weakened))
 }
 

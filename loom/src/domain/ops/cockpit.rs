@@ -161,6 +161,8 @@ pub fn asked_or_joined(r: &dyn Reader, d: &Decision, session: Option<&str>) -> R
 /// What a matched ask does: take the owner's answer, show the session's own open question again, or be refused.
 pub enum Verdict {
     Reuse(String),
+    /// A new question for the owner: the earlier answer's scope doesn't cover this session.
+    Open,
     Join,
     Refuse(String),
 }
@@ -168,7 +170,12 @@ pub enum Verdict {
 pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool) -> Result<Verdict> {
     let d = &m.decision;
     if m.reuses_answer() {
-        return Ok(Verdict::Reuse(reask::owner_answer(d).unwrap_or_default()));
+        // Review PR #106 r1 A-S3: an answer the owner scoped is taken only by a session its scope covers.
+        let text = format!("{} {}", d.what, d.ask);
+        return Ok(match super::grant_scope::transfer_refusal(r, &d.id, ctx.session_id.as_deref(), &text)? {
+            Some(_) => Verdict::Open,
+            None => Verdict::Reuse(reask::owner_answer(d).unwrap_or_default()),
+        });
     }
     let own = asked_or_joined(r, d, ctx.session_id.as_deref())?;
     // Scopes that overlap but differ only ever refuse (review r3): joining would give the new question's answer to

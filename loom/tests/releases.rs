@@ -90,3 +90,40 @@ fn an_observability_tag_line_does_not_claim_an_infra_item_and_unlink_takes_one_o
     assert_eq!(w.released_in, None, "the item is off the release");
     assert_ne!(w.stage, Stage::InProd, "and its stage is derived without it: {:?}", w.stage);
 }
+
+/// Review PR #106 r1 A-S5: the tag line's paths decide every source of shipped ids: a PR it does not deploy can't
+/// come back through its merge subject's branch or a "fixes" line in the range.
+#[test]
+fn r1_a_s5_an_excluded_pr_does_not_return_through_its_branch_or_commit_text() {
+    let mut env = Env::new("releases-lines-branch");
+    env.cfg.gh.repos.insert("infra".into(), "acme-infra".into());
+    env.cfg.deploy.tag_paths.insert("infra:obs.*".into(), vec!["observability/**".into()]);
+    let dashboards = env.work("Renewal dashboards");
+    let front_door = env.work("Front door rules");
+    let other = env.work("Edge cache");
+    let now = env.now();
+    env.as_(&human(), |tx, _| {
+        tx.upsert_pr(&pr(&dashboards, 1, "aaaa1111", &["observability/grafana/renewals.json"], now))?;
+        tx.upsert_pr(&pr(&front_door, 2, "bbbb2222", &["frontdoor/rules.tf"], now))
+    });
+    let log = format!(
+        "aaaa1111\x1fMerge pull request #1 from acme/{}-x\x1f\x1ebbbb2222\x1fMerge pull request #2 from acme/{}-x\x1f\
+         \x1ecccc3333\x1fTune edge cache\x1fFixes {}\x1e",
+        dashboards.to_lowercase(),
+        front_door.to_lowercase(),
+        other
+    );
+    let range = release::parse_log(&log);
+    assert!(range.branches.iter().any(|b| b.starts_with(&front_door.to_lowercase())), "{range:?}");
+    let shipped = Shipped {
+        key: "infra".into(),
+        repo: "acme-infra".into(),
+        tag: "obs.v0.9.70".into(),
+        prev: "obs.v0.9.69".into(),
+        commits: 3,
+        prs: vec![1, 2],
+        work_ids: vec![],
+    };
+    let rec = env.as_(&human(), |tx, ctx| release::record(tx, ctx, vec![shipped], &[range.clone()]));
+    assert_eq!(rec.release.work_ids, vec![dashboards.clone()], "only what the obs line deploys");
+}

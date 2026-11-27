@@ -255,14 +255,18 @@ pub fn unlink(tx: &mut dyn Tx, ctx: &Ctx, release: &str, work: &str, reason: &st
 
 /// CER-587: the merged PRs of a range a tag line deploys: with `[deploy] tag_paths` naming path globs for the line
 /// (`"<repo key>:<tag glob>"`), a PR whose changed files are known and match none of them is not in this release.
-pub fn deployed_by_line(r: &dyn Reader, cfg: &crate::config::Config, key: &str, tag: &str, urls: Vec<String>) -> Result<Vec<String>> {
-    let globs: Vec<&String> = cfg
-        .deploy
+/// The paths a tag line deploys (`[deploy] tag_paths`); empty when no line names this tag.
+fn line_globs<'a>(cfg: &'a crate::config::Config, key: &str, tag: &str) -> Vec<&'a String> {
+    cfg.deploy
         .tag_paths
         .iter()
         .filter(|(line, _)| line.split_once(':').is_some_and(|(k, t)| k == key && super::gate::glob_match(t, tag)))
         .flat_map(|(_, g)| g)
-        .collect();
+        .collect()
+}
+
+pub fn deployed_by_line(r: &dyn Reader, cfg: &crate::config::Config, key: &str, tag: &str, urls: Vec<String>) -> Result<Vec<String>> {
+    let globs = line_globs(cfg, key, tag);
     if globs.is_empty() {
         return Ok(urls);
     }
@@ -326,6 +330,10 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
     for (s, range) in shipped.iter_mut().zip(ranges) {
         let urls = range_prs(tx, &ctx.cfg.gh.owner, &s.repo, range)?;
         let urls = deployed_by_line(&*tx, ctx.cfg, &s.key, &s.tag, urls)?;
+        // Review PR #106 r1 A-S5: under a tag line's paths only its deployed PRs name items: a merge subject's
+        // branch or a "fixes" line can't be checked against the paths, so it would bring back what was left out.
+        let checked = Range::default();
+        let range = if line_globs(ctx.cfg, &s.key, &s.tag).is_empty() { range } else { &checked };
         s.work_ids = shipped_work(tx, &ctx.cfg.work.prefix, &urls, range)?;
         prs.extend(urls);
     }
