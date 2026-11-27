@@ -61,7 +61,21 @@ pub struct BoardQuery {
 
 pub async fn board(State(s): State<Shared>, Query(q): Query<BoardQuery>) -> ApiResult<Json<Board>> {
     let since: Option<Ts> = q.done_since.as_deref().map(str::parse).transpose()?;
-    Ok(Json(s.db.read(move |r, ctx| ops::work::board(r, ctx, since)).await?))
+    // CER-574: who works on what (the session cards) is read beside the rest, on another read connection.
+    let (working, rest) = tokio::try_join!(
+        async {
+            let cards = shared_cards(&s).await?;
+            Ok::<_, Error>(ops::work::working_of(&cards))
+        },
+        s.db.read(move |r, ctx| {
+            let seq = r.last_seq()?;
+            Ok((seq, ops::work::board_with(r, ctx, since, Default::default())?))
+        })
+    )?;
+    let (seq, mut board) = rest;
+    board.seq = board.seq.min(seq);
+    ops::work::set_working(&mut board, working);
+    Ok(Json(board))
 }
 
 /// `WorkDetail` plus every markdown field rendered and sanitised, so the page never renders markdown itself,
@@ -608,9 +622,20 @@ pub struct CoordView {
     pub guard: crate::domain::health::GuardConfig,
 }
 
-pub async fn coord(State(s): State<Shared>) -> ApiResult<Json<CoordView>> {
-    let cfg = s.db.read(|_, ctx| Ok(ctx.cfg.clone())).await?;
-    let (listeners, orbstack, host, facts, health) = tokio::task::spawn_blocking(move || {
+/// How long a probe of the machine's processes and ports is shown before it is taken again.
+const HOST_EVERY: Duration = Duration::from_secs(5);
+
+/// What `coord` shows of the machine: listening ports, OrbStack's processes, the host name, facts and health.
+pub type HostProbe = (
+    Vec<crate::host::Proc>,
+    Vec<crate::host::Proc>,
+    String,
+    crate::domain::health::Facts,
+    crate::domain::health::Verdict,
+);
+
+async fn probe_host(cfg: crate::config::Config) -> crate::error::Result<HostProbe> {
+    tokio::task::spawn_blocking(move || {
         let pids = crate::host::named(ops::process::ORBSTACK);
         let rss = crate::host::rss(&pids);
         let orb: Vec<crate::host::Proc> = pids
@@ -626,7 +651,13 @@ pub async fn coord(State(s): State<Shared>) -> ApiResult<Json<CoordView>> {
         (crate::host::listeners(), orb, crate::host::hostname(), facts, health)
     })
     .await
-    .map_err(|e| Error::internal(e.to_string()))?;
+    .map_err(|e| Error::internal(e.to_string()))
+}
+
+pub async fn coord(State(s): State<Shared>) -> ApiResult<Json<CoordView>> {
+    let cfg = s.db.read(|_, ctx| Ok(ctx.cfg.clone())).await?;
+    let probe = s.host.once(HOST_EVERY, || probe_host(cfg)).await?;
+    let (listeners, orbstack, host, facts, health) = probe.as_ref().clone();
     let (coord, guard) =
         s.db.read(move |r, ctx| {
             let seen = ops::process::Seen {
@@ -665,10 +696,16 @@ pub struct HomeView {
 }
 
 pub async fn home(State(s): State<Shared>) -> ApiResult<Json<HomeView>> {
-    let (home, locks, grant, cfg) = s
-        .db
-        .read(|r, ctx| Ok((ops::home::home(r, ctx)?, r.locks()?, ops::grant::active(r, ctx.now)?, ctx.cfg.clone())))
-        .await?;
+    use ops::home::{HomePart, home_part};
+    // CER-574: the three sections read side by side, each on a read connection of its own.
+    let head = s.db.read(|r, ctx| {
+        Ok((home_part(r, ctx, HomePart::Head)?, r.locks()?, ops::grant::active(r, ctx.now)?, ctx.cfg.clone(), ctx.now))
+    });
+    let live = s.db.read(|r, ctx| home_part(r, ctx, HomePart::Live));
+    let rest = s.db.read(|r, ctx| home_part(r, ctx, HomePart::Rest));
+    let ((head, locks, grant, cfg, now), live, rest) = tokio::try_join!(head, live, rest)?;
+    let ctx = super::worker::owner(&cfg, now);
+    let home = ops::home::assemble(&ctx, head, live, rest);
     let machine = tokio::task::spawn_blocking(move || super::machine::read(&cfg, locks, grant))
         .await
         .map_err(|e| Error::internal(e.to_string()))?;
@@ -1471,6 +1508,18 @@ fn report_json(r: ops::report::PlanReport) -> ApiResult<Json<serde_json::Value>>
     let mut v = serde_json::to_value(r).map_err(|e| Error::internal(e.to_string()))?;
     v["html"] = html.into();
     Ok(Json(v))
+}
+
+/// CER-574: the session cards, computed once for the reads a page opens at the same moment: a request that arrives
+/// while they are being computed takes that answer; one that comes after computes them again.
+pub(super) async fn shared_cards(s: &Shared) -> crate::error::Result<std::sync::Arc<Vec<ops::cards::Card>>> {
+    let db = s.db.clone();
+    s.cards.once(Duration::ZERO, || async move { db.read(ops::cards::cards).await }).await
+}
+
+/// CER-574: this server's own timing of each route since it started (`perf`).
+pub async fn perf(State(s): State<Shared>) -> Json<super::perf::Snapshot> {
+    Json(s.perf.snapshot())
 }
 
 /// CER-503: every open epic's progress row, at risk first (`ops::epic_rows`).

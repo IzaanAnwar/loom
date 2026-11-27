@@ -202,3 +202,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Whether the database at `path` has the meta row `key`, read without opening it for writes (a database with no
+/// meta table has none).
+pub fn has_meta(path: &Path, key: &str) -> Result<bool> {
+    let conn = open(path)?;
+    let tables: i64 = conn
+        .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'", [], |r| r.get(0))
+        .map_err(internal)?;
+    if tables == 0 {
+        return Ok(false);
+    }
+    let n: i64 = conn.query_row("SELECT count(*) FROM meta WHERE key = ?", [key], |r| r.get(0)).map_err(internal)?;
+    Ok(n > 0)
+}

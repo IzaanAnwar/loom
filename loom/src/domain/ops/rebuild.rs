@@ -47,6 +47,7 @@ fn rebuild_all(tx: &mut dyn Tx, ctx: &Ctx) -> Result<RebuildReport> {
     for w in &works {
         project::refresh_work(tx, &w.id)?;
     }
+    tx.rebuild_rollups()?;
     tx.set_meta(crate::store::REPLAY_KEY, "")?;
     let after = tx.projection_dump()?;
     let changed = after.iter().filter(|row| !before.contains(*row)).count() as u32;

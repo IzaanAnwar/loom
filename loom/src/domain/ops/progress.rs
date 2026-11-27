@@ -138,8 +138,7 @@ pub fn merged_prs(r: &dyn Reader, ctx: &Ctx, since: Ts, until: Ts) -> Result<Vec
 }
 
 fn stage_changes(r: &dyn Reader) -> Result<Changes> {
-    let q = EventQuery { kinds: vec![ty::WORK_STAGE_CHANGED.into()], ..Default::default() };
-    Ok(metrics::stage_changes(&r.events(&q)?))
+    metrics::read_changes(r)
 }
 
 pub fn progress(r: &dyn Reader, ctx: &Ctx, weeks: Option<u32>) -> Result<Progress> {
@@ -182,9 +181,14 @@ pub fn progress(r: &dyn Reader, ctx: &Ctx, weeks: Option<u32>) -> Result<Progres
             out[i].releases += 1;
         }
     }
-    let pushes = r.feed(&FeedQuery { kinds: vec!["push".into()], since: Some(since), ..Default::default() })?;
+    // CER-574: one read of the four kinds the page counts, not one of pushes and another of every feed line.
+    let lines = r.feed(&FeedQuery {
+        kinds: ["push", "pr", "stage", "evidence"].map(String::from).to_vec(),
+        since: Some(since),
+        ..Default::default()
+    })?;
     let count = |row: &FeedRow| row.data.get("count").and_then(Value::as_u64).unwrap_or(0) as u32;
-    for row in &pushes {
+    for row in lines.iter().filter(|l| l.kind == "push") {
         if let Some(i) = slot(&starts, row.at) {
             out[i].commits += count(row);
         }
@@ -227,7 +231,7 @@ pub fn progress(r: &dyn Reader, ctx: &Ctx, weeks: Option<u32>) -> Result<Progres
             people_out[at].opened[i] += 1;
         }
     }
-    for row in &pushes {
+    for row in lines.iter().filter(|l| l.kind == "push") {
         if let (Some(who), Some(i)) = (row.person.as_deref(), slot(&starts, row.at)) {
             let at = person_at(&mut people_out, who, starts.len());
             people_out[at].commits[i] += count(row);
@@ -235,9 +239,7 @@ pub fn progress(r: &dyn Reader, ctx: &Ctx, weeks: Option<u32>) -> Result<Progres
     }
 
     let mut sessions: BTreeMap<String, (u32, u32, BTreeSet<String>, Ts)> = BTreeMap::new();
-    let lines = r.feed(&FeedQuery { since: Some(since), ..Default::default() })?;
-    for row in lines.iter().filter(|l| l.kind == "push" || l.kind == "pr" || l.kind == "stage" || l.kind == "evidence")
-    {
+    for row in &lines {
         let Some(s) = &row.session_id else { continue };
         let e = sessions.entry(s.clone()).or_insert((0, 0, BTreeSet::new(), row.at));
         if row.kind == "push" {
@@ -309,7 +311,15 @@ fn person_at(rows: &mut Vec<PersonFlow>, id: &str, weeks: usize) -> usize {
 /// the two weeks `today` reads, in working days; None when none did, so a date stays "ready to ship". A ready date
 /// plus this is when customers likely have it.
 pub fn release_wait(r: &dyn Reader, ctx: &Ctx) -> Result<Option<f64>> {
-    let hours = release_hours(&stage_changes(r)?, week_starts(ctx.now, 2)[0], ctx.now);
+    let since = week_starts(ctx.now, 2)[0];
+    // CER-574: only items that reached prod in the window can count (`stage_fact`), so only their histories are read.
+    let reached: Vec<String> = r
+        .stage_facts(Some(since))?
+        .into_iter()
+        .filter(|f| f.stage == Stage::InProd.as_str() && f.last_at >= since)
+        .map(|f| f.work_id)
+        .collect();
+    let hours = release_hours(&metrics::read_changes_for(r, &reached)?, since, ctx.now);
     Ok(stat(hours).median_s.map(|h| h / 24.0 * 5.0 / 7.0))
 }
 

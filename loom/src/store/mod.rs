@@ -7,6 +7,7 @@
 pub mod fault;
 pub mod hub;
 pub mod readonly;
+mod rollup;
 pub mod search;
 mod sqlite;
 
@@ -21,7 +22,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -85,6 +86,8 @@ pub struct DecisionQuery {
     pub gate_for: Option<GateFor>,
     pub gates_only: bool,
     pub kinds: Vec<DecisionKind>,
+    /// Only decisions answered at or after this (CER-574: the recent answers, not every answer ever).
+    pub answered_since: Option<Ts>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -131,6 +134,8 @@ pub struct EventQuery {
     pub text: Option<String>,
     /// `data.reply_to` is one of these (an empty list doesn't filter).
     pub reply_to: Vec<String>,
+    /// CER-574: only room messages that open a thread (a request or a hand-over) or reply to one.
+    pub threaded: bool,
     /// Newest first, then `limit` (a tail); otherwise oldest first.
     pub newest_first: bool,
     pub limit: Option<usize>,
@@ -292,6 +297,61 @@ pub trait Reader {
     fn work_acted(&self) -> Result<std::collections::BTreeMap<String, (i64, Ts)>>;
     fn feed_row(&self, id: &str) -> Result<Option<FeedRow>>;
     fn feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>>;
+
+    /// CER-574 rollups (`schema.sql` v22). Each run's newest event, action and event about the work, for these runs.
+    fn run_activity(&self, run_ids: &[String]) -> Result<Vec<RunActivity>>;
+    /// A session's undelivered room messages, per addressed agent ("" the main agent) and whether it sent them itself.
+    fn inbox_counts(&self, session_id: &str) -> Result<Vec<(String, bool, i64)>>;
+    /// Daily counts for one scope (`all`, `item`, `session`), from `since` (a `YYYY-MM-DD` day) on; one key's, or
+    /// every key's with `key` none. Oldest day first.
+    fn activity_days(&self, scope: &str, key: Option<&str>, since: &str) -> Result<Vec<ActivityDay>>;
+    /// When items reached stages: every row whose first or last time is at or after `since`, or every row.
+    fn stage_facts(&self, since: Option<Ts>) -> Result<Vec<StageFact>>;
+    /// The seqs of events whose words match `words` (every word, the last one as a prefix), newest first.
+    fn search_events(&self, words: &str, kinds: &[String], limit: usize) -> Result<Vec<i64>>;
+    /// How long each run of `kind` that ended in `state` and started at or after `since` took, in seconds: the
+    /// columns a typical duration needs, not whole runs.
+    fn run_durations(&self, kind: RunKind, state: ExecState, since: Ts) -> Result<Vec<u64>>;
+    /// Every `work.stage_changed` as (item, when, from, to), oldest first: the four fields, not whole events; one
+    /// item's with `work_id`.
+    fn stage_changes(&self, work_id: Option<&str>) -> Result<Vec<(String, Ts, String, String)>>;
+    /// An archived tool call's command and data (`Tx::archive_tool_calls`).
+    fn archived(&self, seq: i64) -> Result<Option<(Option<String>, serde_json::Value)>>;
+}
+
+/// One run's rollup row (`run_activity`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunActivity {
+    pub run_id: String,
+    pub last_seq: i64,
+    pub last_at: Option<Ts>,
+    pub action_at: Option<Ts>,
+    pub doing_kind: Option<String>,
+    pub doing_subject: Option<String>,
+}
+
+/// One day's counts for an item, a session or the whole log (`activity_day`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct ActivityDay {
+    pub day: String,
+    pub key: String,
+    pub events: i64,
+    pub tools: i64,
+    pub tool_fails: i64,
+    pub tests: i64,
+    pub test_fails: i64,
+    pub commits: i64,
+    pub messages: i64,
+}
+
+/// When an item first and last reached a stage (`stage_fact`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct StageFact {
+    pub work_id: String,
+    pub stage: String,
+    pub first_at: Ts,
+    pub last_at: Ts,
+    pub times: i64,
 }
 
 pub trait Tx: Reader {
@@ -399,4 +459,11 @@ pub trait Tx: Reader {
     fn reset_projections(&mut self) -> Result<()>;
     /// One line per row: its key and every projection column, in key order. `rebuild` diffs it.
     fn projection_dump(&self) -> Result<Vec<String>>;
+    /// CER-574: recomputes every rollup from the log; returns the events read.
+    fn rebuild_rollups(&mut self) -> Result<u64>;
+    /// Every rollup row as one line, in key order: a rebuild must give the same lines.
+    fn rollup_dump(&self) -> Result<Vec<String>>;
+    /// Moves the commands and data of tool calls older than `before` to `event_archive` (their rows stay); at most
+    /// `limit` per call. Returns how many moved.
+    fn archive_tool_calls(&mut self, before: Ts, limit: usize) -> Result<u64>;
 }

@@ -58,6 +58,8 @@ export function changesHome(kind: string): boolean {
 
 /** The agents list shows each run's state and its newest action. */
 export function changesAgents(e: { type: string; run_id?: string | null }): boolean {
+  // A job's start and end change the run's row (its running job), though home never shows them (CER-566 review).
+  if (e.type.startsWith('job.')) return true;
   if (BOOKKEEPING.has(e.type)) return false;
   return !!e.run_id || e.type.startsWith('run.') || e.type.startsWith('session.');
 }

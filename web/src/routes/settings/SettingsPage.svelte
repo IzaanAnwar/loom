@@ -5,6 +5,7 @@
   import { setTheme, theme, type ThemeMode } from '../../lib/theme.svelte';
   import type { RuntimeSetting, Settings } from '../../lib/types';
   import PageHeader from '../../shell/PageHeader.svelte';
+  import PerfPanel from './PerfPanel.svelte';
 
   /** CER-202: the theme, and what loom runs with: its config file and the heavy-run limits, read-only (the owner
    *  changes them in the config). */
@@ -150,6 +151,7 @@
         </dl>
       </section>
     {/if}
+    <PerfPanel />
   </div>
 </main>
 

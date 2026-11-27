@@ -261,9 +261,11 @@ fn clipped(t: &str) -> String {
 
 /// Requests of the last week with their status, oldest first: (the request, its asker, its status).
 pub fn recent(r: &dyn Reader, now: Ts) -> Result<Vec<(Event, Option<Member>, Status)>> {
+    // CER-574: requests, hand-overs and replies only; the week's other messages say nothing about a request.
     let sent = r.events(&EventQuery {
         kinds: vec![ty::MSG_SENT.to_string()],
         since: Some(now.minus(msg::WAITS_FOR)),
+        threaded: true,
         ..Default::default()
     })?;
     let mut replies: std::collections::BTreeMap<&str, Vec<&Event>> = Default::default();

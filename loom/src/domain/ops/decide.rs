@@ -803,6 +803,7 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
     }
     let answered = r.decisions(&DecisionQuery {
         states: vec![DecisionState::Answered, DecisionState::Done],
+        answered_since: Some(since),
         ..Default::default()
     })?;
     let recent: Vec<&Decision> = answered.iter().filter(|d| d.answered_at.is_some_and(|a| a >= since)).collect();

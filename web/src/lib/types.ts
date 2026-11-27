@@ -2352,3 +2352,17 @@ export interface ItemFacts {
   prereqs: { work: WorkRef; owner: string | null; stage: string }[];
 }
 
+
+/** CER-574: one route's timings as the server measured them (`GET /api/perf`). */
+export interface RouteTiming {
+  route: string;
+  count: number;
+  p50_ms: number;
+  p95_ms: number;
+  max_ms: number;
+}
+
+export interface PerfSnapshot {
+  routes: RouteTiming[];
+  at?: string;
+}

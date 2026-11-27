@@ -190,14 +190,8 @@ pub fn notice_stale(r: &dyn Reader, now: Ts, queued_run: Option<&str>) -> Result
 
 /// The median duration of the builder runs that finished in the last 30 days.
 pub fn typical(r: &dyn Reader, now: Ts) -> Result<Option<u64>> {
-    let q = RunQuery {
-        kind: Some(RunKind::Builder),
-        states: vec![ExecState::Completed],
-        started_after: Some(now.minus(Duration::from_secs(TYPICAL_DAYS * 86_400))),
-        ..Default::default()
-    };
-    let mut d: Vec<u64> =
-        r.runs(&q)?.iter().filter_map(|run| run.ended_at.map(|e| e.secs_since(run.started_at).max(0) as u64)).collect();
+    let since = now.minus(Duration::from_secs(TYPICAL_DAYS * 86_400));
+    let mut d = r.run_durations(RunKind::Builder, ExecState::Completed, since)?;
     if d.len() < TYPICAL_MIN_RUNS {
         return Ok(None);
     }

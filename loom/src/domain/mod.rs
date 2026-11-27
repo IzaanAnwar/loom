@@ -11,5 +11,6 @@ pub mod model;
 pub mod ops;
 pub mod planning;
 pub mod project;
+pub mod rollup;
 pub mod stage;
 pub mod team;

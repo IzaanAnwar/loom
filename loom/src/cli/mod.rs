@@ -240,6 +240,11 @@ pub enum Command {
     Capacity(core::status::CapacityArgs),
     /// Recreate every projection column from the event log.
     Rebuild,
+    /// The rollups the board reads (CER-574): rebuild, check, archive old tool-call commands.
+    #[command(subcommand)]
+    Rollup(core::rollup::RollupCmd),
+    /// How fast the running board answers: p50 and p95 per route, as `loom serve` measured them itself (CER-574).
+    Perf,
     /// The user's config: path, show, get, set, unset, edit, import, init (a starter from gh and git).
     #[command(subcommand)]
     Config(core::config::ConfigCmd),
@@ -378,6 +383,8 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Status(a) => core::status::status(app, a),
         C::Capacity(a) => core::status::capacity(app, a),
         C::Rebuild => core::status::rebuild(app),
+        C::Rollup(c) => core::rollup::run(app, c),
+        C::Perf => core::rollup::perf(app),
         C::Doctor => core::status::doctor(app),
         C::Bench(_) | C::Hub(_) => Err(crate::error::Error::internal("this command runs before the database opens")),
         C::Link(c) => crate::link::run(app, c),

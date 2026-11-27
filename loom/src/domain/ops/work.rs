@@ -776,19 +776,20 @@ pub fn decompose(
 
 /// `/api/board`. The Done column holds items done since `done_since`, by default the last 3 days.
 pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board> {
-    let since = done_since.unwrap_or_else(|| ctx.now.minus(BOARD_DONE_FOR));
-    let shown = [WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview, WorkState::Done];
-    let q = WorkQuery {
-        states: shown.to_vec(),
-        horizons: vec![Horizon::Now],
-        done_since: Some(since),
-        ..Default::default()
-    };
-    let touched = r.work_touched()?;
-    let acted = r.work_acted()?;
-    // Who works on each item now, from the session cards' facts: an item in hand shows as active before any PR.
+    let working = working(r, ctx)?;
+    board_with(r, ctx, done_since, working)
+}
+
+/// Who works on each item now, from the session cards' facts: an item in hand shows as active before any PR. CER-574:
+/// `loom serve` reads it beside the rest of the board (`board_with`), on a read connection of its own.
+pub fn working(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<String>>> {
+    Ok(working_of(&super::cards::cards(r, ctx)?))
+}
+
+/// `working` from cards already read.
+pub fn working_of(cards: &[super::cards::Card]) -> BTreeMap<String, Vec<String>> {
     let mut working: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for s in super::cards::cards(r, ctx)?.into_iter().filter(|s| s.status == "working" || s.status == "waiting") {
+    for s in cards.iter().filter(|s| s.status == "working" || s.status == "waiting") {
         for (handle, item) in std::iter::once((s.handle.clone(), s.item.as_ref().map(|w| w.id.clone())))
             .chain(s.subs.iter().map(|x| (x.handle.clone(), x.item.as_ref().map(|w| w.id.clone()))))
         {
@@ -800,6 +801,37 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
             }
         }
     }
+    working
+}
+
+/// Puts `working` (from `working`) on a board read without it.
+pub fn set_working(board: &mut Board, mut working: BTreeMap<String, Vec<String>>) {
+    for col in &mut board.columns {
+        for c in &mut col.cards {
+            if let Some(w) = working.remove(&c.work.id) {
+                c.worked_by = w;
+            }
+        }
+    }
+}
+
+/// The board with `working` (from `working`) already read.
+pub fn board_with(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    done_since: Option<Ts>,
+    mut working: BTreeMap<String, Vec<String>>,
+) -> Result<Board> {
+    let since = done_since.unwrap_or_else(|| ctx.now.minus(BOARD_DONE_FOR));
+    let shown = [WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview, WorkState::Done];
+    let q = WorkQuery {
+        states: shown.to_vec(),
+        horizons: vec![Horizon::Now],
+        done_since: Some(since),
+        ..Default::default()
+    };
+    let touched = r.work_touched()?;
+    let acted = r.work_acted()?;
     let truth = super::truth::Truth::read(r)?;
     let mut cards = Vec::new();
     for mut c in list(r, &q)? {

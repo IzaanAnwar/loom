@@ -703,3 +703,83 @@ CREATE TABLE IF NOT EXISTS run_cache (
   ms       INTEGER NOT NULL,
   at       TEXT NOT NULL
 );
+
+-- v22 (CER-574): rollups, kept in the same write as each event (`store::insert_event`, rules in `domain::rollup`), so
+-- the board reads a few rows instead of walking the log. `loom rollup rebuild` recomputes them from the log and
+-- `loom rollup check` says whether that gives the same rows. None of them is a source of truth.
+-- Each item's newest event, and its newest act by an agent or a person (no sync, import, usage or derived state).
+CREATE TABLE IF NOT EXISTS work_activity (
+  work_id     TEXT PRIMARY KEY,
+  touched_seq INTEGER NOT NULL,
+  touched_at  TEXT NOT NULL,
+  acted_seq   INTEGER,
+  acted_at    TEXT
+) WITHOUT ROWID;
+-- Each run's newest event, newest action (a command, an edit, a commit, a push, a worktree) and newest event about
+-- the work: what a room member is doing, without reading its tail.
+CREATE TABLE IF NOT EXISTS run_activity (
+  run_id        TEXT PRIMARY KEY,
+  last_seq      INTEGER NOT NULL,
+  last_at       TEXT NOT NULL,
+  action_at     TEXT,
+  doing_seq     INTEGER,
+  doing_kind    TEXT,
+  doing_subject TEXT
+) WITHOUT ROWID;
+-- Counts per UTC day for an item, a session, or the whole log (`key` '').
+CREATE TABLE IF NOT EXISTS activity_day (
+  day        TEXT NOT NULL,                 -- YYYY-MM-DD
+  scope      TEXT NOT NULL CHECK (scope IN ('all', 'item', 'session')),
+  key        TEXT NOT NULL,
+  events     INTEGER NOT NULL DEFAULT 0,
+  tools      INTEGER NOT NULL DEFAULT 0,
+  tool_fails INTEGER NOT NULL DEFAULT 0,
+  tests      INTEGER NOT NULL DEFAULT 0,
+  test_fails INTEGER NOT NULL DEFAULT 0,
+  commits    INTEGER NOT NULL DEFAULT 0,
+  messages   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope, key, day)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS activity_day_by_day ON activity_day (scope, day);
+-- When each item first and last reached each stage: cycle times, weekly flow and aging work come from here.
+CREATE TABLE IF NOT EXISTS stage_fact (
+  work_id  TEXT NOT NULL,
+  stage    TEXT NOT NULL,
+  first_at TEXT NOT NULL,
+  last_at  TEXT NOT NULL,
+  times    INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (work_id, stage)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS stage_fact_first ON stage_fact (stage, first_at);
+-- Every stage change as four columns (`work.stage_changed`'s item, time, from and to): flow, cycle times and the
+-- weekly counts read these instead of the events' JSON.
+CREATE TABLE IF NOT EXISTS stage_change (
+  seq        INTEGER PRIMARY KEY,
+  work_id    TEXT NOT NULL,
+  at         TEXT NOT NULL,
+  from_stage TEXT NOT NULL,
+  to_stage   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS stage_change_work ON stage_change (work_id, seq);
+-- Covering reads for the board's hot lists: recent answers (answer conflicts), PRs by state.
+CREATE INDEX IF NOT EXISTS decision_answered ON decision (answered_at) WHERE answered_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS pr_state ON pr (state);
+-- Room messages not yet put in any context, per session, addressed agent ('' for the main agent) and whether the
+-- session sent it itself: a member's unread count is a few of these rows.
+CREATE TABLE IF NOT EXISTS inbox_count (
+  session_id TEXT NOT NULL,
+  to_agent   TEXT NOT NULL,
+  from_self  INTEGER NOT NULL,
+  n          INTEGER NOT NULL,
+  PRIMARY KEY (session_id, to_agent, from_self)
+) WITHOUT ROWID;
+-- Words of room messages and item history (titles, bodies, comments, decisions, evidence, handoffs), by event seq.
+CREATE VIRTUAL TABLE IF NOT EXISTS event_fts USING fts5 (
+  text, content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2');
+-- Old tool calls' commands and data moved out of `event` (`loom rollup archive`): the row, its time, run and outcome
+-- stay; a run's timeline reads the command from here.
+CREATE TABLE IF NOT EXISTS event_archive (
+  seq     INTEGER PRIMARY KEY,
+  subject TEXT,
+  data    TEXT NOT NULL
+);

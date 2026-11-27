@@ -1190,6 +1190,21 @@ pub fn unread(r: &dyn Reader, m: &Member, undelivered: &[Event]) -> Result<usize
     Ok(n)
 }
 
+/// `unread` from the session's inbox rollup (`Reader::inbox_counts`, CER-574): a subagent's are those addressed to
+/// it; the main agent's are those addressed to no agent, plus those to an agent that is no longer live, unless the
+/// session sent them itself (`mine`).
+pub fn unread_of(r: &dyn Reader, m: &Member, inbox: &[(String, bool, i64)]) -> usize {
+    let n: i64 = inbox
+        .iter()
+        .filter(|(agent, from_self, _)| match &m.agent {
+            Some(a) => agent == a,
+            None => agent.is_empty() || (!from_self && !live_agent(r, agent)),
+        })
+        .map(|(_, _, n)| *n)
+        .sum();
+    n.max(0) as usize
+}
+
 /// Messages for a session's main agent; see `list_for`.
 pub fn list(r: &dyn Reader, now: Ts, session: &str, all: bool) -> Result<Vec<Message>> {
     list_for(r, now, &Member::main(session), all)

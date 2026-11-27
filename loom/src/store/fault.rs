@@ -30,3 +30,27 @@ pub fn clear(path: &Path, table: &str) -> Result<()> {
     let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
     c.execute_batch(&format!("DROP TRIGGER IF EXISTS loom_fault_{t};")).map_err(|e| Error::internal(e.to_string()))
 }
+
+/// Sets the database's schema version, as another loom binary that migrated it would have.
+pub fn set_schema_version(path: &Path, version: i64) -> Result<()> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.pragma_update(None, "user_version", version).map_err(|e| Error::internal(e.to_string()))
+}
+
+/// Moves one rollup row off what the log says, as a bug in keeping it would.
+pub fn corrupt_rollup(path: &Path) -> Result<()> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute_batch("UPDATE activity_day SET events = events + 7 WHERE scope = 'all' AND day = (SELECT min(day) FROM activity_day);")
+        .map_err(|e| Error::internal(e.to_string()))
+}
+
+/// Makes the database look like one from before the rollups (schema v21): their tables gone, the version back.
+pub fn before_rollups(path: &Path) -> Result<()> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute_batch(
+        "DROP TABLE work_activity; DROP TABLE run_activity; DROP TABLE activity_day; DROP TABLE stage_fact; \
+         DROP TABLE stage_change; DROP TABLE inbox_count; DROP TABLE event_fts; DROP TABLE event_archive; \
+         PRAGMA user_version = 21;",
+    )
+    .map_err(|e| Error::internal(e.to_string()))
+}
