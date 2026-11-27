@@ -55,8 +55,65 @@ fn scopes(e: &Event) -> Vec<(&'static str, String)> {
     out
 }
 
+/// Review PR #106 r1 D-S3: the newest event the rollups hold (`meta`), and a mark that some older event was appended
+/// without them. A writer from before the rollups (v21) still running across the migration appends rows and keeps
+/// neither, whatever `user_version` says; `behind` sees it and the next open rebuilds.
+const WATERMARK: &str = "rollup.seq";
+const STALE: &str = "rollup.stale";
+
+fn watermark(c: &Connection) -> Result<Option<i64>> {
+    use rusqlite::OptionalExtension;
+    Ok(c.prepare_cached("SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?")?
+        .query_row([WATERMARK], |r| r.get(0))
+        .optional()?)
+}
+
+/// Moves the watermark to `seq`, marking the rollups stale when an event between the old mark and `seq` was appended
+/// without them.
+fn advance(c: &Connection, seq: i64) -> Result<()> {
+    if let Some(mark) = watermark(c)?
+        && mark < seq - 1
+    {
+        let missed: i64 = c
+            .prepare_cached("SELECT count(*) FROM event WHERE seq > ? AND seq < ?")?
+            .query_row(params![mark, seq], |r| r.get(0))?;
+        if missed > 0 {
+            c.prepare_cached("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')")?.execute([STALE])?;
+        }
+    }
+    c.prepare_cached("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)")?
+        .execute(params![WATERMARK, seq.to_string()])?;
+    Ok(())
+}
+
+/// Whether the rollups miss events of the log: marked stale, or the log goes past their watermark (also with no
+/// watermark yet and events in the log).
+pub fn behind(c: &Connection) -> Result<bool> {
+    let stale: i64 = c.query_row("SELECT count(*) FROM meta WHERE key = ?", [STALE], |r| r.get(0))?;
+    let newest: i64 = c.query_row("SELECT COALESCE(MAX(seq), 0) FROM event", [], |r| r.get(0))?;
+    Ok(stale > 0 || newest > watermark(c)?.unwrap_or(0))
+}
+
+/// Takes the earlier words of the comment `e` edits or deletes out of the index (`rollup::retires`).
+fn retire(c: &Connection, e: &Event) -> Result<()> {
+    let (Some(comment), Some(w)) = (rollup::retires(e), &e.work_id) else { return Ok(()) };
+    let seqs: Vec<i64> = c
+        .prepare_cached(
+            "SELECT seq FROM event WHERE work_id = ?1 AND type IN ('work.commented', 'comment.edited') \
+             AND json_extract(data, '$.comment_id') = ?2 AND seq < ?3",
+        )?
+        .query_map(params![w, comment, e.seq], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for s in seqs {
+        c.prepare_cached("DELETE FROM event_fts WHERE rowid = ?")?.execute([s])?;
+    }
+    Ok(())
+}
+
 /// Adds `e` to every rollup, in the caller's write.
 pub fn apply(c: &Connection, e: &Event) -> Result<()> {
+    advance(c, e.seq)?;
+    retire(c, e)?;
     let f = rollup::facts(e);
     if let Some(w) = &e.work_id {
         c.prepare_cached(
@@ -155,6 +212,7 @@ pub fn rebuild(c: &Connection, mut events: impl FnMut(i64) -> Result<Vec<Event>>
         after = last.seq;
         for e in &page {
             seen += 1;
+            retire(c, e)?;
             let f = rollup::facts(e);
             if let Some(w) = &e.work_id {
                 let row = work.entry(w.clone()).or_default();
@@ -232,6 +290,11 @@ pub fn rebuild(c: &Connection, mut events: impl FnMut(i64) -> Result<Vec<Event>>
         c.prepare_cached("INSERT INTO inbox_count (session_id, to_agent, from_self, n) VALUES (?, ?, ?, ?)")?
             .execute(params![s, a, from_self, n])?;
     }
+    c.execute("DELETE FROM meta WHERE key = ?", [STALE])?;
+    c.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, (SELECT CAST(COALESCE(MAX(seq), 0) AS TEXT) FROM event))",
+        [WATERMARK],
+    )?;
     Ok(seen)
 }
 

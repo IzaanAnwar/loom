@@ -25,11 +25,12 @@ const NOT_ACTS: [&str; 7] = [
 ];
 
 /// Event kinds whose words are searchable as room messages or item history.
-const TEXT_KINDS: [&str; 9] = [
+const TEXT_KINDS: [&str; 10] = [
     ty::MSG_SENT,
     ty::WORK_CREATED,
     ty::WORK_EDITED,
     ty::WORK_COMMENTED,
+    ty::COMMENT_EDITED,
     ty::WORK_HANDOFF,
     ty::DECISION_ASKED,
     ty::DECISION_ANSWERED,
@@ -95,6 +96,7 @@ pub fn text(e: &Event) -> Option<String> {
     }
     let mut parts: Vec<&str> = Vec::new();
     if e.kind != ty::MSG_SENT
+        && e.kind != ty::COMMENT_EDITED
         && let Some(s) = e.subject.as_deref()
     {
         parts.push(s);
@@ -106,6 +108,15 @@ pub fn text(e: &Event) -> Option<String> {
     }
     let words = parts.into_iter().map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
     (!words.is_empty()).then_some(words)
+}
+
+/// Review PR #106 r1 D-S5: the comment whose earlier words an event retires from the index: an edit (its new words
+/// are indexed in their place) or a delete.
+pub fn retires(e: &Event) -> Option<&str> {
+    if e.kind != ty::COMMENT_EDITED && e.kind != ty::COMMENT_DELETED {
+        return None;
+    }
+    e.data.get("comment_id").and_then(Value::as_str)
 }
 
 /// The inbox row a room message waiting for a session counts in: (session, addressed agent or "", sent by the

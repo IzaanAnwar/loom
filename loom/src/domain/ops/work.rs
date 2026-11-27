@@ -239,6 +239,13 @@ pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Wo
         return Ok(w);
     }
     let mut data = json!({"fields": fields});
+    // Review PR #106 r1 D-S5: the new words, so an edited title or body is searchable history.
+    if fields.contains(&"title") {
+        data["title"] = w.title.clone().into();
+    }
+    if fields.contains(&"body_md") {
+        data["body_md"] = w.body_md.clone().into();
+    }
     if fields.contains(&"accountable_id") {
         data["accountable_id"] = w.accountable_id.clone().into();
     }

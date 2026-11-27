@@ -293,7 +293,7 @@ pub enum Command {
     Capacity(core::status::CapacityArgs),
     /// Recreate every projection column from the event log.
     Rebuild,
-    /// The rollups the board reads (CER-574): rebuild, check, archive old tool-call commands.
+    /// The rollups the board reads (CER-574): rebuild and check.
     #[command(subcommand)]
     Rollup(core::rollup::RollupCmd),
     /// CER-589: the owner's daily digest from facts: reached prod, QA verified and waiting, blocked, aging decisions,

@@ -88,7 +88,7 @@ pub struct Shared {
     /// CER-574: each route's recent times, measured by the server itself.
     perf: Arc<perf::Perf>,
     /// CER-574: the session cards, shared by the reads a page opens at once (`api::shared_cards`).
-    cards: Arc<recent::Every<Vec<ops::cards::Card>>>,
+    cards: Arc<recent::Every<(i64, Vec<ops::cards::Card>)>>,
     /// CER-574: the machine's processes and ports, probed at most every few seconds.
     host: Arc<recent::Every<api::HostProbe>>,
 }

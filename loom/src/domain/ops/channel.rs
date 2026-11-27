@@ -294,6 +294,9 @@ pub struct Post {
     pub open: bool,
     /// The sender in plain words ("Kaze builder").
     pub who: String,
+    /// Review PR #106 r1 W-S6: the post names the owner (`names_owner`, the rule the channel's mention count uses),
+    /// so the board's "For you" filter needs no rule of its own.
+    pub for_owner: bool,
 }
 
 /// An item, decision, PR or file a message mentions, as one line.
@@ -414,7 +417,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
     }
     let more = if posts.len() == page { posts.last().map(|(e, _)| e.seq) } else { (!dry).then_some(cursor).flatten() };
     posts.reverse();
-    let posts = with_replies(r, posts)?;
+    let posts = for_owner(ctx, with_replies(r, posts)?);
     let open = open_ids(&sent);
     let mut waiting = Vec::new();
     for e in sent.iter().filter(|e| reply_to(e).is_none()) {
@@ -430,10 +433,17 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
         }
     }
     waiting.reverse();
-    let waiting = with_replies(r, waiting)?;
+    let waiting = for_owner(ctx, with_replies(r, waiting)?);
     let refs = refs(r, posts.iter().chain(&waiting).map(|p| p.message.text.as_str()))?;
     let read_upto = r.meta(&format!("{READ}{channel}"))?.and_then(|v| v.parse().ok()).unwrap_or(0);
     Ok(Page { channel: channel.to_string(), posts, before: more, waiting, refs, read_upto, notices_hidden })
+}
+
+fn for_owner(ctx: &Ctx, mut posts: Vec<Post>) -> Vec<Post> {
+    for p in &mut posts {
+        p.for_owner = names_owner(ctx, &p.message);
+    }
+    posts
 }
 
 fn with_replies(r: &dyn Reader, posts: Vec<(Event, Message)>) -> Result<Vec<Post>> {
@@ -479,6 +489,7 @@ fn with_replies(r: &dyn Reader, posts: Vec<(Event, Message)>) -> Result<Vec<Post
                 last_reply_at: rs.last().map(|x| x.at),
                 repliers,
                 who,
+                for_owner: false,
                 message: m,
             }
         })

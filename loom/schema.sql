@@ -776,8 +776,8 @@ CREATE TABLE IF NOT EXISTS inbox_count (
 -- Words of room messages and item history (titles, bodies, comments, decisions, evidence, handoffs), by event seq.
 CREATE VIRTUAL TABLE IF NOT EXISTS event_fts USING fts5 (
   text, content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2');
--- Old tool calls' commands and data moved out of `event` (`loom rollup archive`): the row, its time, run and outcome
--- stay; a run's timeline reads the command from here.
+-- Reserved and empty: nothing archives, every event keeps its subject and data (review PR #106 r1 D-S2). A rebuild
+-- reads it back if a later version fills it.
 CREATE TABLE IF NOT EXISTS event_archive (
   seq     INTEGER PRIMARY KEY,
   subject TEXT,

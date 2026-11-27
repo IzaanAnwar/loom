@@ -64,8 +64,8 @@ pub async fn board(State(s): State<Shared>, Query(q): Query<BoardQuery>) -> ApiR
     // CER-574: who works on what (the session cards) is read beside the rest, on another read connection.
     let (working, rest) = tokio::try_join!(
         async {
-            let cards = shared_cards(&s).await?;
-            Ok::<_, Error>(ops::work::working_of(&cards))
+            let cards = shared_cards_at(&s).await?;
+            Ok::<_, Error>((cards.0, ops::work::working_of(&cards.1)))
         },
         s.db.read(move |r, ctx| {
             let seq = r.last_seq()?;
@@ -73,9 +73,16 @@ pub async fn board(State(s): State<Shared>, Query(q): Query<BoardQuery>) -> ApiR
         })
     )?;
     let (seq, mut board) = rest;
-    board.seq = board.seq.min(seq);
+    let (cards_seq, working) = working;
+    board.seq = board_cursor(board.seq, seq, cards_seq);
     ops::work::set_working(&mut board, working);
     Ok(Json(board))
+}
+
+/// Review PR #106 r1 D-S4: the oldest snapshot the board was built from (its own, the read's, the cards'), so a
+/// stream opened after it misses no change any of them lacked.
+fn board_cursor(board: i64, read: i64, cards: i64) -> i64 {
+    board.min(read).min(cards)
 }
 
 /// `WorkDetail` plus every markdown field rendered and sanitised, so the page never renders markdown itself,
@@ -1512,9 +1519,16 @@ fn report_json(r: ops::report::PlanReport) -> ApiResult<Json<serde_json::Value>>
 
 /// CER-574: the session cards, computed once for the reads a page opens at the same moment: a request that arrives
 /// while they are being computed takes that answer; one that comes after computes them again.
-pub(super) async fn shared_cards(s: &Shared) -> crate::error::Result<std::sync::Arc<Vec<ops::cards::Card>>> {
+pub(super) async fn shared_cards(s: &Shared) -> crate::error::Result<Vec<ops::cards::Card>> {
+    Ok(shared_cards_at(s).await?.1.clone())
+}
+
+/// The session cards and the newest event their read saw (one computation shared by the requests waiting on it).
+pub(super) async fn shared_cards_at(s: &Shared) -> crate::error::Result<std::sync::Arc<(i64, Vec<ops::cards::Card>)>> {
     let db = s.db.clone();
-    s.cards.once(Duration::ZERO, || async move { db.read(ops::cards::cards).await }).await
+    s.cards
+        .once(Duration::ZERO, || async move { db.read(|r, ctx| Ok((r.last_seq()?, ops::cards::cards(r, ctx)?))).await })
+        .await
 }
 
 /// CER-581: the facts behind an item's stage, for the item page's "Why this state" (`ops::why`).
@@ -1595,5 +1609,17 @@ mod fact_cache_tests {
         assert_eq!(runs.load(Ordering::SeqCst), 1, "one computation for three concurrent misses");
         let again = rt.block_on(cache.once("room.items".into(), 8, || async { Ok(serde_json::json!([2])) })).unwrap();
         assert_eq!(again, serde_json::json!([2]), "a newer fact computes again");
+    }
+}
+
+#[cfg(test)]
+mod board_cursor_tests {
+    /// Review PR #106 r1 D-S4: the board's cursor is the oldest snapshot it was built from. Cards read at 5 (a waited
+    /// on computation), the rest at 6: the stream must start after 5, or the card change at 6 is skipped.
+    #[test]
+    fn r1_d_s4_the_board_cursor_is_the_oldest_of_its_reads() {
+        assert_eq!(super::board_cursor(6, 6, 5), 5);
+        assert_eq!(super::board_cursor(4, 6, 5), 4);
+        assert_eq!(super::board_cursor(7, 6, 9), 6);
     }
 }

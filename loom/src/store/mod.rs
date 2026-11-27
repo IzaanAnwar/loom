@@ -317,8 +317,6 @@ pub trait Reader {
     /// Every `work.stage_changed` as (item, when, from, to), oldest first: the four fields, not whole events; one
     /// item's with `work_id`.
     fn stage_changes(&self, work_id: Option<&str>) -> Result<Vec<(String, Ts, String, String)>>;
-    /// An archived tool call's command and data (`Tx::archive_tool_calls`).
-    fn archived(&self, seq: i64) -> Result<Option<(Option<String>, serde_json::Value)>>;
 }
 
 /// One run's rollup row (`run_activity`).
@@ -465,7 +463,4 @@ pub trait Tx: Reader {
     fn rebuild_rollups(&mut self) -> Result<u64>;
     /// Every rollup row as one line, in key order: a rebuild must give the same lines.
     fn rollup_dump(&self) -> Result<Vec<String>>;
-    /// Moves the commands and data of tool calls older than `before` to `event_archive` (their rows stay); at most
-    /// `limit` per call. Returns how many moved.
-    fn archive_tool_calls(&mut self, before: Ts, limit: usize) -> Result<u64>;
 }

@@ -1,5 +1,6 @@
 //! CER-574: `loom rollup`, the tables the board reads instead of the log (`schema.sql` v22): rebuild them from the
-//! log, check that a rebuild gives the rows kept as events arrived, and move old tool-call commands to the archive.
+//! log, and check that a rebuild gives the rows kept as events arrived. Nothing archives: full history stays in the
+//! log (review PR #106 r1 D-S2).
 
 use clap::Subcommand;
 use serde_json::json;
@@ -15,15 +16,6 @@ pub enum RollupCmd {
     Rebuild,
     /// Rebuild in a throwaway step and compare with the rows kept as events arrived; exit 3 when they differ.
     Check,
-    /// Move the commands and data of tool calls older than this to the archive table; their rows, times, runs and
-    /// outcomes stay, and a run's timeline still shows the command.
-    Archive {
-        #[arg(long, default_value = "30d")]
-        older_than: String,
-        /// At most this many per call.
-        #[arg(long, default_value_t = 50_000)]
-        limit: usize,
-    },
 }
 
 pub fn run(app: &mut App, cmd: RollupCmd) -> Result<Out> {
@@ -45,11 +37,6 @@ pub fn run(app: &mut App, cmd: RollupCmd) -> Result<Out> {
                 diff.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
             ))
             .with_details(report))
-        }
-        RollupCmd::Archive { older_than, limit } => {
-            let age = crate::clock::parse_duration(&older_than)?;
-            let moved = app.write(Source::Cli, |tx, ctx| tx.archive_tool_calls(ctx.now.minus(age), limit))?;
-            Out::new(&json!({ "archived": moved }), format!("Archived {moved} tool calls older than {older_than}."))
         }
     }
 }

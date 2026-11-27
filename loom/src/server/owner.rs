@@ -104,7 +104,7 @@ pub async fn set_setting(
 }
 
 pub async fn cards(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::cards::Card>>> {
-    Ok(Json(super::api::shared_cards(&s).await?.as_ref().clone()))
+    Ok(Json(super::api::shared_cards(&s).await?))
 }
 
 #[derive(Deserialize)]

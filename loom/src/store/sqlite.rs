@@ -306,6 +306,20 @@ impl SqliteStore {
             }
             store.conn.pragma_update(None, "foreign_keys", "ON")?;
         }
+        // Review PR #106 r1 D-S3: the rollups are checked against the log at every writer's open, not by
+        // `user_version` alone: an older writer that ran across the migration left events they don't hold.
+        if super::rollup::behind(&store.conn)? {
+            store.conn.execute_batch("BEGIN IMMEDIATE")?;
+            let done = super::rollup::behind(&store.conn)
+                .and_then(|b| if b { rebuild_rollups(&store.conn) } else { Ok(0) });
+            match done {
+                Ok(_) => store.conn.execute_batch("COMMIT")?,
+                Err(e) => {
+                    let _ = store.conn.execute_batch("ROLLBACK");
+                    return Err(e);
+                }
+            }
+        }
         if born && std::env::var(crate::owner::BIRTH_VAR).is_ok_and(|v| v == "off") {
             store
                 .conn
@@ -2300,9 +2314,6 @@ impl Reader for SqliteTx<'_> {
         }
     }
 
-    fn archived(&self, seq: i64) -> Result<Option<(Option<String>, serde_json::Value)>> {
-        self.one("SELECT subject, data FROM event_archive WHERE seq = ?", [seq], |r| Ok((r.get(0)?, from_json(r, 1)?)))
-    }
 }
 
 /// A savepoint's name goes into SQL as is: letters, digits and `_` only.
@@ -3294,27 +3305,6 @@ impl Tx for SqliteTx<'_> {
 
     fn rollup_dump(&self) -> Result<Vec<String>> {
         super::rollup::dump(self.c)
-    }
-
-    fn archive_tool_calls(&mut self, before: Ts, limit: usize) -> Result<u64> {
-        let seqs: Vec<i64> = self.many(
-            "SELECT seq FROM event INDEXED BY event_type WHERE type = 'tool.bash' AND ts < ? AND subject IS NOT NULL \
-             LIMIT ?",
-            params![before, limit as i64],
-            |r| r.get(0),
-        )?;
-        for &seq in &seqs {
-            self.c
-                .prepare_cached(
-                    "INSERT OR REPLACE INTO event_archive (seq, subject, data) SELECT seq, subject, data \
-                 FROM event WHERE seq = ?",
-                )?
-                .execute([seq])?;
-            self.c
-                .prepare_cached("UPDATE event SET subject = NULL, data = '{\"archived\":true}' WHERE seq = ?")?
-                .execute([seq])?;
-        }
-        Ok(seqs.len() as u64)
     }
 }
 

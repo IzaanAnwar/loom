@@ -1288,4 +1288,72 @@ fn channels_count_unread_mentions_of_the_owner_until_read() {
     assert_eq!((item.unread, item.mentions), (0, 0));
     say(&mut env, &session("s2"), about("@Owner one more question."));
     assert_eq!(get(&mut env, &w).mentions, 1, "any case, trailing punctuation");
+    // Review PR #106 r1 W-S6: each post says whether it names the owner, by the same rule, for "For you".
+    let page = read(&mut env, |r, ctx| channel::stream(r, ctx, &w, None, false));
+    let flagged: Vec<(&str, bool)> = page.posts.iter().map(|p| (p.message.text.as_str(), p.for_owner)).collect();
+    for (text, want) in [
+        ("@owner the QA deploy is green, can I merge?", true),
+        ("@acme-12 rebased on main", false),
+        ("for @me: screenshots are in", true),
+        ("@Owner one more question.", true),
+    ] {
+        assert!(flagged.contains(&(text, want)), "{text}: {flagged:?}");
+    }
+}
+
+/// Review PR #106 r1 D-S1: no table an agent's `db query` can read carries another session's desk words: not the
+/// message index (`event_fts` and its FTS5 shadow tables), not the archive, not any rollup. Every column of every
+/// table is searched for the hidden word, so a new table that copies message text fails here too.
+#[test]
+fn r1_d_s1_no_table_leaks_another_sessions_desk_words_to_db_query() {
+    use loom::domain::ops::desk;
+    use loom::store::readonly;
+    let mut env = two_sessions("r1-ds1");
+    env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "the privatecobaltlaunch plan", None, vec![]));
+    let kinds: Vec<String> =
+        [ty::MSG_SENT, ty::MSG_RECEIVED, ty::MSG_CHASED, ty::MSG_ESCALATED, ty::ARTEFACT_ADDED, ops::team::HELD]
+            .map(String::from)
+            .to_vec();
+    let path = env.db.path().to_path_buf();
+    let upto = readonly::max_seq(&path).unwrap();
+    let q = loom::store::EventQuery { kinds: kinds.clone(), ..Default::default() };
+    let owner = env.cfg.me.id.clone();
+    env.db.set_viewer(Some(loom::store::Viewer { owner, session: Some("s2".into()) }));
+    let seen = env.db.read(|r| r.events(&q)).unwrap().into_iter().map(|e| e.seq).collect();
+    env.db.set_viewer(None);
+    let hidden = readonly::hidden(&path, &kinds, &seen, upto).unwrap();
+    assert!(!hidden.seqs.is_empty(), "the desk message is hidden from s2");
+    let (tables, _) = readonly::query(
+        &path,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        &[],
+        usize::MAX,
+    )
+    .unwrap();
+    let mut checked = 0;
+    for t in tables.iter().filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_string)) {
+        let (cols, _) =
+            readonly::query(&path, &format!("SELECT name FROM pragma_table_info('{t}')"), &[], usize::MAX).unwrap();
+        for c in cols.iter().filter_map(|r| r.get("name").and_then(|v| v.as_str())) {
+            let sql = format!(
+                // The word's tail: FTS5 stores a term after the prefix it shares with the term before it.
+                "SELECT count(*) AS n FROM \"{t}\" WHERE instr(CAST(\"{c}\" AS BLOB), CAST('cobaltlaunch' AS BLOB)) > 0"
+            );
+            let got = readonly::query_as_agent(&path, &sql, &hidden, 10);
+            if let Ok((rows, _)) = got {
+                let n = rows[0].get("n").and_then(|v| v.as_i64()).unwrap_or(0);
+                assert_eq!(n, 0, "{t}.{c} gives an agent another session's desk words");
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 50, "every table was searched ({checked} columns)");
+    // The FTS index itself, by MATCH.
+    let m = readonly::query_as_agent(
+        &path,
+        "SELECT rowid FROM event_fts WHERE event_fts MATCH 'privatecobaltlaunch'",
+        &hidden,
+        10,
+    );
+    assert!(m.as_ref().map_or(true, |(rows, _)| rows.is_empty()), "{m:?}");
 }

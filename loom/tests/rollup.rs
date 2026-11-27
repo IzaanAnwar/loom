@@ -1,5 +1,5 @@
 //! CER-574: the rollups the board reads are kept in the same write as each event, and a rebuild from the log gives the
-//! same rows, also after old tool calls move to the archive.
+//! same rows.
 
 mod common;
 
@@ -107,33 +107,30 @@ fn stage_facts_and_room_search_come_from_the_rollups() {
     assert_eq!(check(&mut env), Vec::<String>::new());
 }
 
+/// Review PR #106 r1 D-S2: full history is a hard requirement, so nothing moves an old tool call's command out of
+/// the log: there is no `rollup archive`, and a run's 40-day-old commands still read back from its events.
 #[test]
-fn archived_tool_calls_keep_their_rows_and_a_rebuild_still_matches() {
-    let (mut env, _, run) = history("rollup-archive");
+fn r1_d_s2_old_tool_calls_keep_their_commands_and_nothing_archives_them() {
+    use clap::Parser;
+    let (mut env, _, run) = history("rollup-no-archive");
     env.advance(60 * 24 * 40);
-    let moved = env.db.write(|tx| tx.archive_tool_calls(env_later(), 100)).unwrap();
-    assert_eq!(moved, 2);
-    let (events, archived) = env
+    assert!(
+        loom::cli::Cli::try_parse_from(["loom", "rollup", "archive", "--older-than", "30d"]).is_err(),
+        "no command archives tool calls"
+    );
+    let events = env
         .db
         .read(|r| {
-            let q = loom::store::EventQuery {
+            r.events(&loom::store::EventQuery {
                 run_id: Some(run.id.clone()),
                 kinds: vec![ty::TOOL_BASH.into()],
                 ..Default::default()
-            };
-            let ev = r.events(&q)?;
-            let a = r.archived(ev[0].seq)?;
-            Ok((ev, a))
+            })
         })
         .unwrap();
-    assert_eq!(events.len(), 2, "the rows stay");
-    assert!(events.iter().all(|e| e.subject.is_none()));
-    assert_eq!(archived.and_then(|a| a.0).as_deref(), Some("cargo test -p acme-core export"));
-    assert_eq!(check(&mut env), Vec::<String>::new(), "the rebuild reads the archived commands back");
-}
-
-fn env_later() -> loom::clock::Ts {
-    "2026-12-30T00:00:00Z".parse().unwrap()
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().any(|e| e.subject.as_deref() == Some("cargo test -p acme-core export")), "{events:?}");
+    assert_eq!(check(&mut env), Vec::<String>::new());
 }
 
 #[test]
@@ -157,4 +154,44 @@ fn an_older_binary_in_between_leaves_no_stale_rollups() {
     loom::store::fault::set_schema_version(&path, 21).unwrap();
     env.db = loom::store::Db::open(&path).unwrap();
     assert_eq!(check(&mut env), Vec::<String>::new(), "reopening rebuilt them from the log");
+}
+
+/// Review PR #106 r1 D-S3: a v21 writer still running across the migration appends events without keeping the
+/// rollups and leaves the version at 22. The rollups keep a watermark of the log they hold, so the next open sees it
+/// is behind and rebuilds, and a v22 write after the gap marks them stale for the next open too.
+#[test]
+fn r1_d_s3_an_older_writer_across_the_migration_leaves_no_stale_rollups() {
+    let (mut env, w, _) = history("rollup-old-writer");
+    let path = env.dir.join("loom.db");
+    loom::store::fault::older_writer_appends(&path, &w, 5).unwrap();
+    assert!(!check(&mut env).is_empty(), "the old writer's event is missing from the rollups");
+    env.db = loom::store::Db::open(&path).unwrap();
+    assert_eq!(check(&mut env), Vec::<String>::new(), "the next open rebuilt them");
+    // An old write, then a v22 write before any open: the v22 write sees the gap and the next open rebuilds.
+    loom::store::fault::older_writer_appends(&path, &w, 10).unwrap();
+    env.work("after the old write");
+    env.db = loom::store::Db::open(&path).unwrap();
+    assert_eq!(check(&mut env), Vec::<String>::new(), "a gap behind a newer write is caught too");
+}
+
+/// Review PR #106 r1 D-S5: item history is searchable as promised: a comment's words, an edited comment's new words
+/// (its old ones no longer), an edited title, and nothing of a deleted comment; a rebuild gives the same index.
+#[test]
+fn r1_d_s5_comments_edits_and_deletes_are_indexed_as_they_stand() {
+    let mut env = Env::new("rollup-fts-comments");
+    let w = env.work("plain item");
+    let find = |env: &mut Env, q: &str| env.db.read(|r| r.search_events(q, &[], 10)).unwrap();
+    let c = env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &w, "the walrusfirst idea", false));
+    assert!(!find(&mut env, "walrusfirst").is_empty(), "a comment's words are indexed");
+    env.as_(&human(), |tx, ctx| ops::comment::edit(tx, ctx, &c.id, "the narwhalsecond idea"));
+    assert!(!find(&mut env, "narwhalsecond").is_empty(), "an edit's words are indexed");
+    assert!(find(&mut env, "walrusfirst").is_empty(), "the replaced words are not");
+    env.as_(&human(), |tx, ctx| {
+        ops::work::edit(tx, ctx, &w, &loom::domain::input::WorkEdit { title: Some("otterthird title".into()), ..Default::default() })
+    });
+    assert!(!find(&mut env, "otterthird").is_empty(), "an edited title is indexed");
+    assert_eq!(check(&mut env), Vec::<String>::new(), "a rebuild gives the same index");
+    env.as_(&human(), |tx, ctx| ops::comment::delete(tx, ctx, &c.id));
+    assert!(find(&mut env, "narwhalsecond").is_empty(), "a deleted comment's words are gone");
+    assert_eq!(check(&mut env), Vec::<String>::new());
 }

@@ -54,3 +54,19 @@ pub fn before_rollups(path: &Path) -> Result<()> {
     )
     .map_err(|e| Error::internal(e.to_string()))
 }
+
+/// Appends an event the way a binary from before the rollups (v21) still running beside the migration would: the row
+/// only, no rollup kept, the version left as the migration set it. A copy of the newest event on `work_id`, with a
+/// new id, `minutes` later.
+pub fn older_writer_appends(path: &Path, work_id: &str, minutes: i64) -> Result<()> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute(
+        "INSERT INTO event (id, ts, type, actor_id, session_id, run_id, work_id, decision_id, subject, outcome, data, \
+         source, notify) SELECT id || '-old', strftime('%Y-%m-%dT%H:%M:%fZ', ts, ?2 || ' minutes'), type, actor_id, \
+         session_id, run_id, work_id, decision_id, subject, outcome, data, source, 0 FROM event WHERE work_id = ?1 \
+         ORDER BY seq DESC LIMIT 1",
+        rusqlite::params![work_id, minutes],
+    )
+    .map_err(|e| Error::internal(e.to_string()))?;
+    Ok(())
+}
