@@ -364,6 +364,8 @@ fn routes() -> Router<Shared> {
         .route("/api/status", get(api::status))
         .route("/api/perf", get(api::perf))
         .route("/api/flow", get(api::flow))
+        .route("/api/digest", get(api::digest))
+        .route("/api/plans/{id}/burnup", get(api::burn_up))
         .route("/api/work/{id}/why", get(api::why))
         .route("/api/preview", post(api::preview))
         .route("/api/search", get(api::search))

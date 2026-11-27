@@ -30,6 +30,7 @@
   import DocView from './routes/docs/DocView.svelte';
   import NotFound from './routes/notfound/NotFound.svelte';
   import KitPage from './routes/kit/KitPage.svelte';
+  import DigestPage from './routes/digest/DigestPage.svelte';
   import Palette, { type Command } from './routes/board/Palette.svelte';
   import PreviewDrawer from './routes/search/PreviewDrawer.svelte';
   import SearchPage from './routes/search/SearchPage.svelte';
@@ -95,6 +96,7 @@
       ['/search', 'search'],
       ['/docs', 'docs'],
       ['/kit', 'kit'],
+      ['/digest', 'digest'],
     ] as const) {
       if (p.startsWith(prefix)) return name;
     }
@@ -320,6 +322,8 @@
       <SettingsPage />
     {:else if page === 'kit'}
       <KitPage />
+    {:else if page === 'digest'}
+      <DigestPage />
     {:else if page === 'notfound'}
       <NotFound />
     {:else if page === 'insights'}

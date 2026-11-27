@@ -296,6 +296,9 @@ pub enum Command {
     /// The rollups the board reads (CER-574): rebuild, check, archive old tool-call commands.
     #[command(subcommand)]
     Rollup(core::rollup::RollupCmd),
+    /// CER-589: the owner's daily digest from facts: reached prod, QA verified and waiting, blocked, aging decisions,
+    /// items untouched for a week.
+    Digest,
     /// CER-583: where an item's own work is: merged, in a QA image, in a prod tag, from commit containment.
     Where { id: String },
     /// How fast the running board answers: p50 and p95 per route, as `loom serve` measured them itself (CER-574).
@@ -441,6 +444,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Rollup(c) => core::rollup::run(app, c),
         C::Perf => core::rollup::perf(app),
         C::Where { id } => core::work::where_cmd(app, &id),
+        C::Digest => core::work::digest_cmd(app),
         C::Doctor => core::status::doctor(app),
         C::Bench(_) | C::Hub(_) => Err(crate::error::Error::internal("this command runs before the database opens")),
         C::Link(c) => crate::link::run(app, c),

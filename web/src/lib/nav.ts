@@ -21,6 +21,7 @@ export const PAGES: NavPage[] = [
   { href: '/roadmap', label: 'Roadmap', icon: 'group', chord: 'a', place: 'more' },
   { href: '/feed', label: 'Feed', icon: 'list', chord: 'f', place: 'more' },
   { href: '/progress', label: 'Progress', icon: 'check', chord: 'p', place: 'more' },
+  { href: '/digest', label: 'Digest', icon: 'list', chord: 'g', place: 'more' },
   { href: '/insights', label: 'Insights', icon: 'insights', chord: 'i', place: 'more' },
   { href: '/mistakes', label: 'Mistakes', icon: 'flag', chord: 'x', place: 'more' },
   { href: '/coord', label: 'Coordination', icon: 'agent', chord: 'c', place: 'more' },

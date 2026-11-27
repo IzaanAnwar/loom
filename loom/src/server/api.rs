@@ -1522,6 +1522,16 @@ pub async fn why(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<J
     Ok(Json(s.db.read(move |r, ctx| ops::why::why(r, ctx, &id)).await?))
 }
 
+/// CER-589: the owner's daily digest from facts (`ops::digest`).
+pub async fn digest(State(s): State<Shared>) -> ApiResult<Json<ops::digest::Digest>> {
+    Ok(Json(s.db.read(ops::digest::digest).await?))
+}
+
+/// CER-589: a plan's burn-up, its scope and what reached prod day by day.
+pub async fn burn_up(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<ops::digest::BurnUp>> {
+    Ok(Json(s.db.read(move |r, ctx| ops::digest::burn_up(r, ctx, &id)).await?))
+}
+
 #[derive(Deserialize)]
 pub struct FlowQuery {
     weeks: Option<u32>,

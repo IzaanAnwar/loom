@@ -20,6 +20,7 @@ pub mod correction;
 pub mod council;
 pub mod decide;
 pub mod desk;
+pub mod digest;
 pub mod directory;
 pub mod doc;
 pub mod evidence;

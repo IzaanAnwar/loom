@@ -1,0 +1,134 @@
+//! CER-589: the owner's daily digest, written from facts: what reached prod (and whether its release passed its prod
+//! checks), what is QA verified and waits for a release, what is blocked on whom and for how long, which decisions
+//! are aging, and items the owner holds that nobody touched for a week (keep, re-plan or drop). One page instead of
+//! asking every session for status. And a plan's burn-up: its scope and what reached prod, day by day.
+
+use std::time::Duration;
+
+use serde::Serialize;
+
+use super::Ctx;
+use crate::clock::Ts;
+use crate::domain::model::*;
+use crate::error::Result;
+use crate::store::{DecisionQuery, Reader, WorkQuery};
+
+const DAY: Duration = Duration::from_secs(86_400);
+/// An item the owner holds with no event for this long is asked about.
+pub const STALE_OWNED: Duration = Duration::from_secs(7 * 86_400);
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Line {
+    pub id: String,
+    pub title: String,
+    /// When it happened, or since when it has been so.
+    pub at: Option<Ts>,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Digest {
+    pub at: Ts,
+    pub reached_prod: Vec<Line>,
+    pub verified_waiting: Vec<Line>,
+    pub blocked: Vec<Line>,
+    pub aging_decisions: Vec<Line>,
+    pub stale_owned: Vec<Line>,
+}
+
+pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
+    let now = ctx.now;
+    let works = r.works(&WorkQuery::default())?;
+    let since = now.minus(DAY);
+    let prod_today: std::collections::BTreeMap<String, Ts> = r
+        .stage_facts(Some(since))?
+        .into_iter()
+        .filter(|f| f.stage == Stage::InProd.as_str() && f.first_at >= since)
+        .map(|f| (f.work_id, f.first_at))
+        .collect();
+    let releases = r.releases()?;
+    let mut reached_prod = Vec::new();
+    for w in works.iter().filter(|w| prod_today.contains_key(&w.id)) {
+        let rel = w.released_in.as_deref().and_then(|id| releases.iter().find(|x| x.id == id));
+        let note = match rel {
+            Some(x) if x.verified_at.is_some() => format!("{} passed its prod checks", x.id),
+            Some(x) => format!("{}: prod checks not recorded yet (`loom release verify {}`)", x.id, x.id),
+            None => "no release recorded".into(),
+        };
+        reached_prod.push(Line { id: w.id.clone(), title: w.title.clone(), at: prod_today.get(&w.id).copied(), note });
+    }
+    let verified_waiting = works
+        .iter()
+        .filter(|w| w.stage == Stage::QaVerified)
+        .map(|w| Line {
+            id: w.id.clone(),
+            title: w.title.clone(),
+            at: w.stage_since,
+            note: "QA verified, waits for a release".into(),
+        })
+        .collect();
+    let mut blocked = Vec::new();
+    for w in works.iter().filter(|w| w.blocked && !matches!(w.stage, Stage::InProd | Stage::Cancelled)) {
+        let why = super::standing::blocked_why(r, ctx.cfg, now, w)?.unwrap_or_else(|| "blocked".into());
+        blocked.push(Line { id: w.id.clone(), title: w.title.clone(), at: w.state_since, note: why });
+    }
+    blocked.sort_by_key(|l| l.at);
+    let mut aging_decisions: Vec<Line> = r
+        .decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?
+        .into_iter()
+        .filter(|d| now.secs_since(d.opened_at) >= DAY.as_secs() as i64)
+        .map(|d| Line {
+            id: d.id.clone(),
+            title: d.what.clone(),
+            at: Some(d.opened_at),
+            note: format!("open {} days", now.secs_since(d.opened_at) / 86_400),
+        })
+        .collect();
+    aging_decisions.sort_by_key(|l| l.at);
+    let touched = r.work_touched()?;
+    let mut stale_owned: Vec<Line> = works
+        .iter()
+        .filter(|w| w.accountable_id.as_deref() == Some(ctx.cfg.me.id.as_str()))
+        .filter(|w| matches!(w.stage, Stage::Planned | Stage::Building))
+        .filter_map(|w| {
+            let last = touched.get(&w.id).copied().unwrap_or(w.created_at);
+            (now.secs_since(last) >= STALE_OWNED.as_secs() as i64).then(|| Line {
+                id: w.id.clone(),
+                title: w.title.clone(),
+                at: Some(last),
+                note: format!("untouched {} days: keep, re-plan or drop", now.secs_since(last) / 86_400),
+            })
+        })
+        .collect();
+    stale_owned.sort_by_key(|l| l.at);
+    Ok(Digest { at: now, reached_prod, verified_waiting, blocked, aging_decisions, stale_owned })
+}
+
+/// A plan's burn-up, one point per day from its first child: how many children it had (its scope) and how many had
+/// reached prod.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BurnUp {
+    pub days: Vec<Ts>,
+    pub scope: Vec<u32>,
+    pub done: Vec<u32>,
+}
+
+pub fn burn_up(r: &dyn Reader, ctx: &Ctx, parent: &str) -> Result<BurnUp> {
+    let children = r.works(&WorkQuery { parent_id: Some(parent.to_string()), ..Default::default() })?;
+    let children: Vec<Work> = children.into_iter().filter(|c| c.stage != Stage::Cancelled).collect();
+    let Some(start) = children.iter().map(|c| c.created_at).min() else {
+        return Ok(BurnUp { days: vec![], scope: vec![], done: vec![] });
+    };
+    let facts = r.stage_facts(None)?;
+    let prod_at =
+        |id: &str| facts.iter().find(|f| f.work_id == id && f.stage == Stage::InProd.as_str()).map(|f| f.first_at);
+    let n = (ctx.now.secs_since(start) / 86_400).clamp(0, 365) as u32 + 1;
+    let mut out = BurnUp { days: vec![], scope: vec![], done: vec![] };
+    for i in 0..n {
+        let day = start.plus(DAY * (i + 1)).min(ctx.now);
+        out.days.push(day);
+        out.scope.push(children.iter().filter(|c| c.created_at <= day).count() as u32);
+        out.done.push(children.iter().filter(|c| prod_at(&c.id).is_some_and(|t| t <= day)).count() as u32);
+    }
+    Ok(out)
+}

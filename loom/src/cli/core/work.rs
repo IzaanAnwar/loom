@@ -915,3 +915,22 @@ pub fn where_cmd(app: &mut App, id: &str) -> Result<Out> {
     }
     Out::new(&w, lines.join("\n"))
 }
+
+/// `loom digest`: the owner's day in sections, each line an item or decision with what is true of it.
+pub fn digest_cmd(app: &mut App) -> Result<Out> {
+    let d = app.read(crate::domain::ops::digest::digest)?;
+    let mut lines = Vec::new();
+    for (title, rows) in [
+        ("Reached prod today", &d.reached_prod),
+        ("QA verified, waiting for a release", &d.verified_waiting),
+        ("Blocked", &d.blocked),
+        ("Decisions open a day or more", &d.aging_decisions),
+        ("Yours, untouched a week", &d.stale_owned),
+    ] {
+        lines.push(format!("{title}: {}", rows.len()));
+        for l in rows.iter() {
+            lines.push(format!("  {} {}: {}", l.id, l.title, l.note));
+        }
+    }
+    Out::new(&d, lines.join("\n"))
+}

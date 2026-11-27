@@ -21,7 +21,7 @@ import type {
 } from './types';
 import type { Coord, SearchLogStats, SearchPreview, SearchResults, SearchRow, ReviewProfile, Settings, CapacityView, CapacityPool, Today } from './types';
 import type { Now, SessionCard, Rule, RuntimeSetting, Channel, StreamPage, MessageView, Pr, LivePlan, EpicRow, PlanReport } from './types';
-import type { DocView, DocsRecent, FlowView, PerfSnapshot, WhyView } from './types';
+import type { BurnUp, Digest, DocView, DocsRecent, FlowView, PerfSnapshot, WhyView } from './types';
 import type { DeskPage, DeskThread, ItemStatus, OwnerRoom, Uploaded } from './types';
 import type { Train, Conflict, Decomposition, Directory, Feed, Handoff, Horizon, Insights, FlowProgress, Team, Learning, Mistake, Mistakes, Overview, Planned, Roadmap, Room, SavedView, SessionView, Sent, RoomFound, ThreadSummary, RoomThread, RoomDigest, Pin, PinKind, Artefact, TaskView } from './types';
 
@@ -84,6 +84,8 @@ export const api = {
   review: () => call<ReviewProfile[]>('GET', '/api/review'),
   settings: () => call<Settings>('GET', '/api/settings'),
   perf: () => call<PerfSnapshot>('GET', '/api/perf'),
+  digest: () => call<Digest>('GET', '/api/digest'),
+  burnUp: (id: string) => call<BurnUp>('GET', `/api/plans/${enc(id)}/burnup`),
   flow: (weeks = 12) => call<FlowView>('GET', `/api/flow?weeks=${weeks}`),
   setCapacity: (body: { builders?: number; heavy?: number; pool?: { name: string } & CapacityPool; remove_pool?: string; why?: string }) =>
     call<CapacityView>('POST', '/api/capacity', body),

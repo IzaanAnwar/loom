@@ -2428,3 +2428,24 @@ export interface WhyView {
   facts: { kind: string; reference: string; what: string; at: string | null; own: boolean; note?: string }[];
   warnings: string[];
 }
+
+/** CER-589: the owner's daily digest from facts (`GET /api/digest`, `loom digest`). */
+export interface DigestLine {
+  id: string;
+  title: string;
+  at: string | null;
+  note: string;
+}
+export interface Digest {
+  at: string;
+  reached_prod: DigestLine[];
+  verified_waiting: DigestLine[];
+  blocked: DigestLine[];
+  aging_decisions: DigestLine[];
+  stale_owned: DigestLine[];
+}
+export interface BurnUp {
+  days: string[];
+  scope: number[];
+  done: number[];
+}
