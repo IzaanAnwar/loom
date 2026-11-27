@@ -64,114 +64,37 @@ pub fn of(r: &dyn Reader, id: &str) -> Result<Option<Scope>> {
 
 const FILLER: [&str; 14] = ["a", "an", "the", "to", "on", "in", "for", "of", "and", "or", "with", "it", "only", "may"];
 
-/// Review PR #106 r1 A-S4: the actions a question can ask for, each word to the one action it names. A scope covers a
-/// question only when every action the question names is one the scope names.
-const ACTIONS: &[(&str, &[&str])] = &[
-    ("read", &["read", "read-only", "readonly", "get", "list", "describe", "show", "view", "logs", "inspect", "watch"]),
-    ("delete", &[
-        "delete", "del", "rm", "remove", "drop", "destroy", "purge", "truncate", "wipe", "erase", "prune", "evict", "unset",
-    ]),
-    ("deploy", &["deploy", "release", "ship", "rollout", "roll-out", "promote", "publish"]),
-    ("restart", &["restart", "reboot", "bounce", "recycle"]),
-    ("scale", &["scale", "resize"]),
-    ("apply", &["apply"]),
-    ("create", &["create", "add", "provision"]),
-    ("change", &[
-        "update", "edit", "patch", "change", "modify", "set", "write", "replace", "rename", "move", "taint", "untaint",
-        "label", "annotate", "expose", "autoscale", "mv", "cp", "chmod", "chown", "reset", "rebase", "commit",
-    ]),
-    ("merge", &["merge", "approve"]),
-    ("push", &["push", "force-push", "tag"]),
-    ("rollback", &["rollback", "roll-back", "revert", "undo", "downgrade"]),
-    ("migrate", &["migrate", "migration"]),
-    ("rotate", &["rotate", "revoke", "regenerate"]),
-    ("install", &["install", "uninstall", "upgrade"]),
-    ("exec", &["exec", "ssh", "shell", "attach", "port-forward", "debug", "proxy", "sudo"]),
-    ("stop", &["stop", "kill", "halt", "disable", "pause", "suspend", "cordon", "drain"]),
-    ("start", &["start", "enable", "resume", "uncordon"]),
+/// Review PR #106 r3 A-S4: the words a request may hold beyond the scope's own: articles, prepositions, pronouns and
+/// asking words. Nothing that does anything.
+const ALLOWED: &[&str] = &[
+    "a", "an", "the", "to", "on", "in", "at", "for", "of", "and", "or", "then", "with", "from", "by", "as", "into",
+    "please", "may", "can", "could", "should", "would", "i", "we", "me", "us", "my", "our", "you", "it", "this", "that",
+    "is", "be", "run", "proceed", "now", "also", "first", "only", "just", "ok", "okay", "so",
 ];
 
-/// The environments a question can name, each word to the one it names.
-const ENVIRONMENTS: &[(&str, &[&str])] = &[
-    ("prod", &["prod", "production", "live", "prd"]),
-    ("qa", &["qa"]),
-    ("staging", &["staging", "stage", "stg", "preprod", "pre-prod"]),
-    ("dev", &["dev", "development", "sandbox"]),
-    ("local", &["local", "localhost", "laptop"]),
-];
-
+/// A request's words, lower-cased: split at anything but letters, digits and `-` (so after `;`, `&&`, `|`, inside
+/// quotes, URLs and flags too); a word of dashes alone is punctuation.
 fn tokens(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric() && c != '-')
-        .filter(|w| !w.is_empty())
+        .filter(|w| !w.is_empty() && !w.chars().all(|c| c == '-'))
         .map(str::to_string)
         .collect()
 }
 
-/// The actions or environments (by `table`) that `words` name.
-fn named(table: &[(&'static str, &[&str])], words: &[String]) -> std::collections::BTreeSet<&'static str> {
-    words.iter().filter_map(|w| table.iter().find(|(_, ws)| ws.contains(&w.as_str())).map(|(k, _)| *k)).collect()
-}
-
-/// Review PR #106 r2 A-S4: command-line tools whose subcommand says what is done, and how many words after the
-/// tool name it takes (az, aws and gcloud name a group first).
-const TOOLS: &[(&str, usize)] = &[
-    ("kubectl", 1), ("oc", 1), ("helm", 1), ("git", 1), ("docker", 1), ("podman", 1), ("terraform", 1),
-    ("tofu", 1), ("flux", 1), ("argocd", 1), ("systemctl", 1), ("cargo", 1), ("npm", 1), ("pnpm", 1), ("yarn", 1),
-    ("psql", 1), ("gh", 2), ("az", 3), ("aws", 3), ("gcloud", 3),
-];
-
-/// Subcommands that only read.
-const READ_SUBCOMMANDS: &[&str] = &[
-    "get", "describe", "logs", "log", "top", "explain", "list", "ls", "show", "view", "status", "version", "events",
-    "inspect", "ps", "history", "plan", "diff", "api-resources", "api-versions", "cluster-info", "can-i", "whoami",
-    "search", "info", "images", "read", "read-only", "readonly", "watch", "query", "output", "validate",
-];
-
-/// Words that sit between a tool and the rest of a sentence without being its subcommand.
-const LINKING: &[&str] = &[
-    "a", "an", "the", "to", "on", "in", "for", "of", "and", "or", "with", "it", "only", "may", "then", "first", "after",
-    "before", "also", "please", "now", "again", "too", "as", "at", "by", "from", "is", "be",
-];
-
-/// The subcommand words of every tool the text runs: the word after the tool (or the last of its group words for
-/// az, aws and gcloud), flags skipped; none when the tool is only named in a sentence ("kubectl on QA").
-fn tool_words(words: &[String]) -> Vec<(String, Vec<String>)> {
-    let mut out = Vec::new();
-    for (i, w) in words.iter().enumerate() {
-        let Some((_, depth)) = TOOLS.iter().find(|(t, _)| *t == w.as_str()) else { continue };
-        let mut subs = Vec::new();
-        for x in words[i + 1..].iter().filter(|x| !x.starts_with('-')) {
-            let env = named(ENVIRONMENTS, std::slice::from_ref(x)).len() == 1;
-            if subs.len() == *depth || LINKING.contains(&x.as_str()) || env {
-                break;
-            }
-            subs.push(x.clone());
-        }
-        out.push((w.clone(), subs));
-    }
-    out
-}
-
-/// Whether the scope lets `session` (its names) do what `text` asks: the session is named (or `*`), every
-/// meaningful word of the scope is in the text, and the text names no action and no environment the scope doesn't
-/// (review PR #106 r1 A-S4: "read-only kubectl on QA" does not cover "... and delete the production namespace").
+/// Whether the scope lets `session` (its names) do what `text` asks. Review PR #106 r3 A-S4: a word allow-list, no
+/// guessing which words are actions. The session is named (or `*`), every meaningful word of the scope is in the
+/// text, and every word of the text is the scope's own, a filler word (`ALLOWED`) or the session's name. Anything
+/// else is refused, and the request becomes the owner's question.
 pub fn covers(scope: &Scope, session_names: &[String], text: &str) -> bool {
     let who_ok = scope.who.iter().any(|w| w == "*" || session_names.iter().any(|n| n.eq_ignore_ascii_case(w)));
     let asked = tokens(text);
     let allowed = tokens(&scope.may);
-    let words: Vec<&String> = allowed.iter().filter(|w| !FILLER.contains(&w.as_str())).collect();
-    let all_named = words.iter().all(|w| asked.contains(w));
-    let within = |table| named(table, &asked).is_subset(&named(table, &allowed));
-    // Review PR #106 r2 A-S4: every tool the text runs is one the scope names, and what it does is a reading the scope
-    // allows or a word the scope says; a subcommand loom has no word for is refused, never ignored.
-    let reads = named(ACTIONS, &allowed).contains("read");
-    let tools_ok = tool_words(&asked).iter().all(|(tool, subs)| {
-        allowed.contains(tool)
-            && subs.last().is_none_or(|v| allowed.contains(v) || (reads && READ_SUBCOMMANDS.contains(&v.as_str())))
-            && subs.iter().all(|v| named(ACTIONS, std::slice::from_ref(v)).is_subset(&named(ACTIONS, &allowed)))
-    });
-    who_ok && all_named && within(ACTIONS) && within(ENVIRONMENTS) && tools_ok
+    let names: Vec<String> = session_names.iter().flat_map(|n| tokens(n)).collect();
+    let all_named = allowed.iter().filter(|w| !FILLER.contains(&w.as_str())).all(|w| asked.contains(w));
+    let only_allowed =
+        asked.iter().all(|w| allowed.contains(w) || ALLOWED.contains(&w.as_str()) || names.contains(w));
+    who_ok && all_named && only_allowed
 }
 
 /// Review PR #106 r1 A-S3: the refusal when `source`'s owner answer would travel to a question (`text`, asked by
@@ -263,11 +186,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_scope_covers_the_named_session_and_the_action_words_only() {
+    fn a_scope_covers_the_named_session_and_its_own_words_only() {
         let s = Scope { decision: "D-798".into(), who: vec!["Nami".into()], may: "read-only kubectl on QA".into() };
         let nami = vec!["Nami".to_string()];
-        assert!(covers(&s, &nami, "Run read-only kubectl get pods on QA?"));
-        assert!(!covers(&s, &["Hoshi".to_string()], "Run read-only kubectl get pods on QA?"), "another session");
+        assert!(covers(&s, &nami, "Run read-only kubectl on QA?"));
+        assert!(!covers(&s, &nami, "Run read-only kubectl get pods on QA?"), "a word the scope doesn't say");
+        assert!(!covers(&s, &["Hoshi".to_string()], "Run read-only kubectl on QA?"), "another session");
         assert!(!covers(&s, &nami, "Restart the QA pods with kubectl?"), "not read-only");
         assert_eq!(cited("owner said go in D-798, see M-12"), vec!["D-798".to_string()]);
     }

@@ -751,6 +751,9 @@ fn topic_text(work: Option<&str>, headline: &str) -> String {
     }
 }
 
+/// The HEADs `pre_bash` saw for a call, by tool use id (`meta`), read and cleared by `post_tool`.
+const PRE_HEAD: &str = "hook.pre_head.";
+
 fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let Some(written) = input.tool_input.get("command").and_then(Value::as_str) else { return Ok(silent()) };
     let command = match input.session_id.as_deref() {
@@ -799,6 +802,21 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         };
         if let Err(e) = app.write(Source::Hook, |tx, _| ops::call::start(tx, &call)) {
             eprintln!("loom hook: call record: {}", e.message);
+        }
+        // Review PR #106 r3 S1: the HEAD of each repo the command may add commits to, for the post-tool hook to
+        // compare: a commit is seen by HEAD moving, whatever git printed.
+        let heads: Vec<(String, Option<String>)> = coord::commit_dirs(command, &cwd)
+            .into_iter()
+            .map(|d| {
+                let h = system::head(&d);
+                (d, h)
+            })
+            .collect();
+        let key = format!("{PRE_HEAD}{id}");
+        if !heads.is_empty()
+            && let Err(e) = app.write(Source::Hook, |tx, _| tx.set_meta(&key, &json!(heads).to_string()))
+        {
+            eprintln!("loom hook: commit watch: {}", e.message);
         }
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
@@ -997,16 +1015,6 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    // CER-585, review PR #106 r2: a commit that deletes assertions or skips tests is read from the commit itself once
-    // it succeeded (a dry run or a failed commit makes none), and recorded with its SHA.
-    let commits_made: Vec<(String, String, Option<String>)> = facts
-        .iter()
-        .filter(|f| f.kind == ty::GIT_COMMIT && f.outcome != Some("fail"))
-        .filter_map(|f| {
-            let dir = f.data.get("dir")?.as_str()?.to_string();
-            Some((dir, f.subject.clone(), f.data.get("branch").and_then(Value::as_str).map(str::to_string)))
-        })
-        .collect();
     let command = input.tool_input.get("command").and_then(Value::as_str).unwrap_or_default();
     let touches_github = facts.iter().any(|f| f.kind == ty::GIT_PUSH || f.kind == ty::PR_LINKED)
         || ["merge-when-green.sh", "gh pr merge", "gh pr ready", "gh pr create"].iter().any(|w| command.contains(w));
@@ -1092,6 +1100,24 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         });
         if let Err(e) = warned {
             eprintln!("loom hook: overlaps: {}", e.message);
+        }
+    }
+    // CER-585, review PR #106 r2/r3: the commits a call made are those HEAD gained since `pre_bash` looked (quiet
+    // commits too; a dry run or a failed commit moves nothing), each read from the commit and recorded with its SHA.
+    let mut commits_made: Vec<(String, String, Option<String>)> = Vec::new();
+    if let Some(id) = input.tool_use_id.as_deref() {
+        let key = format!("{PRE_HEAD}{id}");
+        let seen = app.read(|r, _| r.meta(&key)).ok().flatten();
+        if let Some(raw) = seen {
+            let _ = app.write(Source::Hook, |tx, _| tx.delete_meta(&key));
+            let heads: Vec<(String, Option<String>)> = serde_json::from_str(&raw).unwrap_or_default();
+            for (dir, old) in heads {
+                let Some(new) = system::head(&dir).filter(|n| Some(n) != old.as_ref()) else { continue };
+                let branch = system::current_branch(&dir);
+                for sha in system::new_commits(&dir, old.as_deref(), &new) {
+                    commits_made.push((dir.clone(), sha, branch.clone()));
+                }
+            }
         }
     }
     let mut weakened_notes = Vec::new();

@@ -202,12 +202,13 @@ pub fn flagged_items(r: &dyn Reader) -> Result<std::collections::BTreeSet<String
     Ok(r.events(&q)?.into_iter().filter_map(|e| e.work_id).collect())
 }
 
-/// An item's open flags for its card. Review PR #106 r2: one rule each, shared with the checks that raise them.
+/// An item's open flags for its card. Review PR #106 r2/r3: one rule each, shared with the checks that raise them.
 /// - A test claim stands while its run's tests don't pass now (`tests_proven`: the newest run of each command since
 ///   the run's last edit passed), the same rule the report check used.
-/// - A test weakening stands until a review passes for a later commit than the weakening one: a commit loom saw on
-///   the item after the weakening, or the head of one of its PRs synced after it, other than the weakening commit.
-pub fn flags(r: &dyn Reader, work_id: &str) -> Result<(Option<String>, Option<String>)> {
+/// - A test weakening stands until a review passes for a revision that has the weakening commit as a proper
+///   ancestor, read in the repo's clone (`gh::heads::follows`). When that can't be told (no clone, an unknown
+///   commit, no SHA recorded) it stands: no ordering by time.
+pub fn flags(r: &dyn Reader, cfg: &crate::config::Config, work_id: &str) -> Result<(Option<String>, Option<String>)> {
     let newest = |kinds: &[&str]| -> Result<Option<Event>> {
         Ok(r.events(&EventQuery {
             work_id: Some(work_id.to_string()),
@@ -226,7 +227,7 @@ pub fn flags(r: &dyn Reader, work_id: &str) -> Result<(Option<String>, Option<St
         _ => None,
     };
     let weakened = match newest(&[TESTS_WEAKENED])? {
-        Some(e) if !reviewed_after(r, work_id, &e)? => {
+        Some(e) if !reviewed_after(r, cfg, work_id, &e)? => {
             e.data.get("findings").and_then(|v| v.get(0)).and_then(|v| v.as_str()).map(str::to_string)
         }
         _ => None,
@@ -234,27 +235,14 @@ pub fn flags(r: &dyn Reader, work_id: &str) -> Result<(Option<String>, Option<St
     Ok((unproven, weakened))
 }
 
-/// Whether a passing review covers a later commit than the weakening `e` records.
-fn reviewed_after(r: &dyn Reader, work_id: &str, e: &Event) -> Result<bool> {
-    let same = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a));
-    let weak = e.data.get("commit").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let mut later: Vec<String> = r
-        .events(&EventQuery {
-            work_id: Some(work_id.to_string()),
-            kinds: vec![ty::GIT_COMMIT.into()],
-            after_seq: Some(e.seq),
-            ..Default::default()
-        })?
-        .into_iter()
-        .map(|c| c.subject.unwrap_or_default())
-        .collect();
-    let prs = r.prs(&crate::store::PrQuery { work_id: Some(work_id.to_string()), ..Default::default() })?;
-    later.extend(prs.into_iter().filter(|p| p.synced_at >= e.ts).filter_map(|p| p.head_sha));
-    later.retain(|c| !same(c, &weak));
+/// Whether a passing review covers a revision on top of the weakening commit `e` records.
+fn reviewed_after(r: &dyn Reader, cfg: &crate::config::Config, work_id: &str, e: &Event) -> Result<bool> {
+    let weak = e.data.get("commit").and_then(|v| v.as_str()).unwrap_or_default();
+    let Some(repo) = r.work(work_id)?.and_then(|w| w.repo) else { return Ok(false) };
     Ok(r.evidence(work_id)?.iter().any(|x| {
         x.kind == EvidenceKind::Review
             && x.ok
-            && x.revision.as_deref().is_some_and(|rev| !same(rev, &weak) && later.iter().any(|c| same(c, rev)))
+            && x.revision.as_deref().is_some_and(|rev| crate::gh::heads::follows(&cfg.gh, &repo, weak, rev))
     }))
 }
 

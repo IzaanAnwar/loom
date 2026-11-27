@@ -26,7 +26,8 @@ fn fact(env: &mut Env, run: &Run, kind: &str, outcome: Option<&str>) {
 
 fn card_flags(env: &mut Env, id: &str) -> (Option<String>, Option<String>) {
     let id = id.to_string();
-    env.db.read(|r| ops::claim_check::flags(r, &id)).unwrap()
+    let cfg = env.cfg.clone();
+    env.db.read(|r| ops::claim_check::flags(r, &cfg, &id)).unwrap()
 }
 
 #[test]
@@ -134,38 +135,85 @@ fn commit_on(env: &mut Env, work: &str, sha: &str) {
     });
 }
 
-/// Review PR #106 r1 A-S11, r2 S2/S3/S4: a weakening names its commit and clears only on a passing review of a
-/// later commit on the item: not a failing review, not one of the weakening commit itself (a revision loom never saw
-/// committed is refused as evidence).
+/// Review PR #106 r3 S2: a weakening clears only on a passing review of a revision that has the weakening commit as a
+/// proper ancestor, read in the repo's clone; a PR refresh, a review of an older head or of the weakening commit
+/// itself, or a revision the clone doesn't have clears nothing.
 #[test]
-fn r1_a_s11_a_weakening_clears_only_on_a_passing_review_of_a_later_commit() {
+fn r3_s2_a_weakening_clears_only_on_a_review_of_a_descendant() {
     use loom::domain::input::EvidenceAdd;
-    let mut env = Env::new("claims-weakened-clears");
+    let mut env = Env::new("claims-ancestry");
     env.start_session("s1");
     let w = env.work("Invoice totals");
-    commit_on(&mut env, &w, "abc1234");
-    let weak = ops::claim_check::weakened_tests("+++ b/tests/totals.rs\n-    assert_eq!(total, 12);\n");
-    let wid = w.clone();
-    env.as_(&human(), |tx, ctx| ops::claim_check::record_weakened(tx, ctx, Some(&wid), Some("abc1234"), &weak));
-    assert!(card_flags(&mut env, &w).1.is_some());
-    let review = |ok: bool, rev: &str| EvidenceAdd {
+    let root = env.dir.join("clones");
+    let clone = root.join("acme-app");
+    std::fs::create_dir_all(&clone).unwrap();
+    let git = |args: &[&str]| -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(&clone).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    let commit = |name: &str| {
+        std::fs::write(clone.join(format!("{name}.txt")), name).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", name]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let (a, weak, c) = (commit("a"), commit("weak"), commit("c"));
+    env.cfg.gh.clones = Some(root.to_string_lossy().into_owned());
+    for sha in [&a, &weak, &c] {
+        commit_on(&mut env, &w, sha);
+    }
+    let review = |rev: &str| EvidenceAdd {
         work_id: w.clone(),
         kind: EvidenceKind::Review,
         proof_n: None,
         revision: Some(rev.into()),
         reference: None,
         body_md: "two reviewers".into(),
-        ok,
+        ok: true,
         flags: vec![],
     };
-    let same_head = review(true, "abc1234");
-    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &same_head));
-    assert!(card_flags(&mut env, &w).1.is_some(), "a review of the weakening commit itself clears nothing");
-    commit_on(&mut env, &w, "def5678");
-    let failed = review(false, "def5678");
+    let old = review(&a);
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &old));
+    let findings = vec!["tests/totals.rs: 1 assertion(s) removed".to_string()];
+    let (wid, ws) = (w.clone(), weak.clone());
+    env.as_(&human(), |tx, ctx| ops::claim_check::record_weakened(tx, ctx, Some(&wid), Some(&ws), &findings));
+    // The still-unpushed PR refreshed after the weakening, its head the old reviewed one.
+    let now = env.now();
+    let pr = Pr {
+        also_work: vec![],
+        url: "https://github.com/acme/acme-app/pull/7".into(),
+        repo: "acme/acme-app".into(),
+        number: 7,
+        author_id: Some("owner".into()),
+        branch: Some(format!("{}-x", w.to_lowercase())),
+        base: Some("main".into()),
+        work_id: Some(w.clone()),
+        title: Some("Totals".into()),
+        state: PrState::Open,
+        review: PrReview::Approved,
+        awaiting: PrAwaiting::None,
+        review_rounds: 1,
+        ci: CiState::Success,
+        checks: serde_json::json!([]),
+        head_sha: Some(a.clone()),
+        merge_sha: None,
+        opened_at: Some(now),
+        merged_at: None,
+        synced_at: now,
+        detail: Default::default(),
+    };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+    assert!(card_flags(&mut env, &w).1.is_some(), "a refresh of an older reviewed head clears nothing");
+    let same = review(&weak);
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &same));
+    assert!(card_flags(&mut env, &w).1.is_some(), "the weakening commit itself clears nothing");
+    let failed = EvidenceAdd { ok: false, ..review(&c) };
     env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &failed));
     assert!(card_flags(&mut env, &w).1.is_some(), "a failing review clears nothing");
-    let passed = review(true, "def5678");
-    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &passed));
-    assert_eq!(card_flags(&mut env, &w).1, None, "a passing review of a later commit clears it");
+    let next = review(&c);
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &next));
+    assert_eq!(card_flags(&mut env, &w).1, None, "a review of a descendant clears it");
 }

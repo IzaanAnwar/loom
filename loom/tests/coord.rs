@@ -1594,11 +1594,11 @@ fn one_accounts_usage_stops_only_its_own_builders() {
     assert_eq!(st.model_weekly_pct, Some(46.0), "the status line reads the session's account");
 }
 
-/// Review PR #106 r2 S3/S4: a commit that weakens tests is recorded after it succeeded, from the commit itself, with
-/// its SHA (what a review must come after); a dry run records nothing.
+/// Review PR #106 r3 S1: a commit is seen by HEAD moving between the hooks, not by what git printed: quiet commits
+/// (`-q`, `--quiet`, output thrown away) that weaken tests are recorded with their SHAs; a dry run records nothing.
 #[test]
-fn r2_a_weakening_is_recorded_after_the_commit_with_its_sha() {
-    let b = Bin::new("weaken-sha", 1);
+fn r3_s1_quiet_commits_are_seen_by_head_moving() {
+    let b = Bin::new("weaken-quiet", 1);
     b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
     let (_, w, _) =
         b.json(&["work", "new", "Totals", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"], &[]);
@@ -1613,31 +1613,52 @@ fn r2_a_weakening_is_recorded_after_the_commit_with_its_sha() {
     git(&["config", "user.email", "t@example.com"]);
     git(&["config", "user.name", "t"]);
     git(&["checkout", "-q", "-b", &format!("{}-totals", id.to_lowercase())]);
-    std::fs::write(repo.join("tests/a.rs"), "#[test]\nfn t() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    for f in ["a", "b", "c"] {
+        std::fs::write(repo.join(format!("tests/{f}.rs")), "#[test]\nfn t() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    }
     git(&["add", "."]);
-    git(&["commit", "-q", "-m", "a test"]);
-    std::fs::write(repo.join("tests/a.rs"), "#[test]\nfn t() {\n}\n").unwrap();
-    git(&["add", "."]);
-    let post = |command: &str, stdout: &str| {
-        b.hook(
-            "post-tool",
-            json!({"session_id": "s1", "cwd": repo.display().to_string(), "hook_event_name": "PostToolUse",
-                   "tool_name": "Bash", "tool_use_id": format!("t-{}", stdout.len()),
-                   "tool_input": {"command": command}, "tool_response": {"stdout": stdout, "stderr": ""}}),
-        );
+    git(&["commit", "-q", "-m", "tests"]);
+    let cwd = repo.display().to_string();
+    let call = |n: usize, command: &str, run: &dyn Fn()| {
+        let input = |event: &str| {
+            json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
+                   "tool_use_id": format!("tq-{n}"), "tool_input": {"command": command},
+                   "tool_response": {"stdout": "", "stderr": ""}})
+        };
+        b.hook("pre-bash", input("PreToolUse"));
+        run();
+        b.hook("post-tool", input("PostToolUse"));
     };
     let weakened = || {
-        let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened'"], &[]);
-        v.as_array().cloned().unwrap_or_default()
+        let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened' ORDER BY seq"], &[]);
+        v.as_array().cloned().unwrap_or_default().iter().map(|r| r["c"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>()
     };
-    let dry = git(&["commit", "--dry-run", "-m", "drop the assert"]);
-    post("git commit --dry-run -m 'drop the assert'", &dry);
-    assert!(weakened().is_empty(), "a dry run commits nothing: {:?}", weakened());
-    let out = git(&["commit", "-m", "drop the assert"]);
-    let sha = git(&["rev-parse", "--short", "HEAD"]).trim().to_string();
-    post("git commit -m 'drop the assert'", &out);
-    let rows = weakened();
-    assert_eq!(rows.len(), 1, "{rows:?} after {out}");
-    let c = rows[0]["c"].as_str().unwrap_or_default();
-    assert!(!c.is_empty() && (c.starts_with(&sha) || sha.starts_with(c)), "the weakening names its commit {sha}: {c}");
+    let drop_assert = |f: &str| {
+        std::fs::write(repo.join(format!("tests/{f}.rs")), "#[test]\nfn t() {\n}\n").unwrap();
+        git(&["add", "."]);
+    };
+    drop_assert("a");
+    call(0, "git commit --dry-run -m x", &|| {
+        git(&["commit", "--dry-run", "-m", "x"]);
+    });
+    assert!(weakened().is_empty(), "a dry run moves no HEAD");
+    let mut shas = Vec::new();
+    for (n, (f, command, flag)) in
+        [("a", "git commit -q -m drop", "-q"), ("b", "git commit --quiet -m drop", "--quiet"), ("c", "git commit -m drop > /dev/null", "-q")]
+            .into_iter()
+            .enumerate()
+    {
+        if f != "a" {
+            drop_assert(f);
+        }
+        call(n + 1, command, &|| {
+            git(&["commit", flag, "-m", "drop"]);
+        });
+        shas.push(git(&["rev-parse", "HEAD"]).trim().to_string());
+    }
+    let got = weakened();
+    assert_eq!(got.len(), 3, "{got:?}");
+    for (c, sha) in got.iter().zip(&shas) {
+        assert!(!c.is_empty() && sha.starts_with(c.as_str()), "{c} names {sha}");
+    }
 }

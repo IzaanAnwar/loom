@@ -849,7 +849,7 @@ pub fn board_with(
     for mut c in list(r, &q)? {
         c.stale_hours = truth.stale.get(&c.work.id).copied();
         if flagged.contains(&c.work.id) {
-            (c.claimed_unproven, c.tests_weakened) = super::claim_check::flags(r, &c.work.id)?;
+            (c.claimed_unproven, c.tests_weakened) = super::claim_check::flags(r, ctx.cfg, &c.work.id)?;
         }
         c.pushed = pushed(r, &c)?;
         c.touched_at = touched.get(&c.work.id).copied();

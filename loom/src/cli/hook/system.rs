@@ -168,6 +168,50 @@ pub fn commit_test_diff(dir: &str, sha: &str) -> Option<String> {
     out.status.success().then(|| text.chars().take(2 << 20).collect())
 }
 
+/// The commit HEAD points at in `dir`; none outside a repo or before its first commit.
+pub fn head(dir: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["-C", dir, "rev-parse", "--verify", "--quiet", "HEAD"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let h = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !h.is_empty()).then_some(h)
+}
+
+/// Review PR #106 r3 S1: the commits HEAD gained from `old` to `new`, oldest first, merges and commits already on a
+/// remote left out (a merge of main brings others' work); every commit from `new` back when there was no `old`.
+pub fn new_commits(dir: &str, old: Option<&str>, new: &str) -> Vec<String> {
+    let range = match old {
+        Some(o) => format!("{o}..{new}"),
+        None => new.to_string(),
+    };
+    let out = Command::new("git")
+        .args(["-C", dir, "rev-list", "--no-merges", "--reverse", &range, "--not", "--remotes"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).take(200).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The branch checked out in `dir`; none on a detached head.
+pub fn current_branch(dir: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !b.is_empty()).then_some(b)
+}
+
 /// Where Claude Code keeps a subagent's transcript, next to its session's: `<session>/subagents/agent-<id>.jsonl`.
 pub fn subagent_transcript(session_transcript: &str, agent_id: &str) -> String {
     let base = session_transcript.strip_suffix(".jsonl").unwrap_or(session_transcript);

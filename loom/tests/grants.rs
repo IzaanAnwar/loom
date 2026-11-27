@@ -48,7 +48,8 @@ fn a_relay_citing_an_answer_whose_scope_does_not_cover_the_question_is_refused_w
     assert_eq!(env.db_decision(&other).state, DecisionState::Open);
 
     // A question the scope covers takes the relay.
-    let covered = ask(&mut env, "s1", DecisionKind::Approval, "Pods on QA", "Run read-only kubectl get pods on QA?");
+    // Review PR #106 r3 A-S4: covered means every word is the scope's or a filler word.
+    let covered = ask(&mut env, "s1", DecisionKind::Approval, "Read-only kubectl on QA", "Please run read-only kubectl on QA now?");
     let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &covered, "go", &how));
     assert!(r.is_ok(), "{r:?}");
 }
@@ -91,9 +92,9 @@ fn r1_a_s4_a_scope_refuses_a_question_that_asks_for_more() {
     ] {
         assert!(!grant_scope::covers(&ro, &nami, q), "{q}");
     }
-    assert!(grant_scope::covers(&ro, &nami, "Run read-only kubectl get pods on QA?"));
+    assert!(grant_scope::covers(&ro, &nami, "Run read-only kubectl on QA?"));
     assert!(grant_scope::covers(&ro, &nami, "May Nami run read-only kubectl on QA?"));
-    assert!(!grant_scope::covers(&ro, &["Hoshi".to_string()], "Run read-only kubectl get pods on QA?"), "who");
+    assert!(!grant_scope::covers(&ro, &["Hoshi".to_string()], "Run read-only kubectl on QA?"), "who");
     let deploy = scope("deploy acme-app to staging");
     assert!(grant_scope::covers(&deploy, &nami, "Deploy acme-app to staging?"));
     assert!(!grant_scope::covers(&deploy, &nami, "Deploy acme-app to staging and production?"));
@@ -158,11 +159,7 @@ fn r2_a_s4_an_unrecognised_action_or_subcommand_is_refused() {
     ] {
         assert!(!grant_scope::covers(&ro, &nami, q), "{q}");
     }
-    for q in [
-        "Run read-only kubectl get pods on QA?",
-        "Read-only kubectl on QA: kubectl describe pod api-1 and kubectl logs api-1?",
-        "May Nami run read-only kubectl on QA?",
-    ] {
+    for q in ["Please run read-only kubectl on QA?", "May Nami run read-only kubectl on QA?"] {
         assert!(grant_scope::covers(&ro, &nami, q), "{q}");
     }
 }
@@ -189,4 +186,29 @@ fn r2_s1_the_incoming_header_is_checked_against_the_scope() {
     assert!(matches!(same.first(), Some(ops::cockpit::Asked::Answered { .. })), "the covered words take it: {same:?}");
     let again = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[pop("Delete namespace on QA")], Some("t2")));
     assert!(!matches!(again.first(), Some(ops::cockpit::Asked::Answered { .. })), "{again:?}");
+}
+
+/// Review PR #106 r3 A-S4: a scope is a word allow-list. A request is covered only when every word in it (after `;`,
+/// `&&`, `|`, inside quotes, URLs and flags too) is the scope's own or a filler word; anything else is refused and
+/// becomes the owner's question.
+#[test]
+fn r3_a_s4_every_word_of_the_request_is_the_scopes_or_a_filler() {
+    let scope = |may: &str| grant_scope::Scope { decision: "D-1".into(), who: vec!["Nami".into()], may: may.into() };
+    let nami = ["Nami".to_string()];
+    let aws = scope("read-only aws on QA");
+    assert!(!grant_scope::covers(&aws, &nami, "Read-only aws on QA; aws s3api put-object --bucket logs --key report --body report.txt?"));
+    let ro = scope("read-only kubectl on QA");
+    for q in [
+        "Run read-only kubectl on QA && curl -X POST https://qa.example.test/reindex?",
+        "Run read-only kubectl on QA, then kubectl taint nodes --all dedicated=review:NoSchedule?",
+        "Run read-only kubectl on QA, then frobctl wipe?",
+        "Run read-only kubectl on prod?",
+        "Run read-only kubectl on QA | sh",
+        "Run read-only kubectl on QA \"and delete it\"",
+    ] {
+        assert!(!grant_scope::covers(&ro, &nami, q), "{q}");
+    }
+    for q in ["Please run read-only kubectl on QA?", "May Nami run read-only kubectl on QA?", "Read-only kubectl on QA, then?"] {
+        assert!(grant_scope::covers(&ro, &nami, q), "{q}");
+    }
 }
