@@ -123,11 +123,14 @@ test('the Now page answers a question in one tap, and the away switch is the own
     '--situation', 'The Go module cache holds 4 GB a rebuild downloads again',
     '--option', 'Clean it', '--does', 'frees 4 GB now', '--option', 'Leave it', '--does', 'the heavy run keeps waiting', '--work', s.retry], { LOOM_SESSION: SESSION }).id;
   await page.goto('/now');
+  // CER-579: the queue row opens the ask in full beside it.
+  await page.locator(`[data-row="${d}"]`).click();
   const card = page.locator(`[data-now="${d}"]`);
   await expect(card).toContainText('Free disk is 9 GB. Clean it?');
   // CER-306: the context comes first, then the options with what each does.
   await expect(card.locator('[data-part="situation"]')).toContainText('The Go module cache holds 4 GB');
-  await expect(card.locator('[data-part="why"]')).toContainText('the heavy run waits for 10 GB');
+  // CER-579: what it blocks shows once, on its queue row; the card leaves out a "why" that only repeats it.
+  await expect(page.locator(`[data-row="${d}"]`)).toContainText('blocks the heavy run waits for 10 GB');
   await expect(card.getByRole('button', { name: /Leave it/ })).toContainText('the heavy run keeps waiting');
   await page.getByRole('button', { name: "I'm away" }).click();
   await expect(page.getByRole('button', { name: 'Away: questions come here first' })).toBeVisible();
