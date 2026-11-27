@@ -790,3 +790,59 @@ fn a_new_prod_tag_whose_deploy_passed_is_recorded_by_the_sync_once() {
     let ids: Vec<String> = env.db.read(|r| r.releases()).unwrap().into_iter().map(|r| r.id).collect();
     assert_eq!(ids, vec!["REL-1", "REL-2", "REL-3"]);
 }
+
+/// CER-584: a reviewed head carries over each later head that only merges the base in, also when the same process
+/// (a long-lived `loom serve`) already fetched the PR once: every new head is fetched, so evidence is not re-asked.
+#[test]
+fn each_base_only_merge_head_carries_the_review_in_one_process() {
+    let env = Env::new("lineage-carry-heads");
+    let root = env.dir.join("clones");
+    let origin = env.dir.join("origin.git");
+    let work = env.dir.join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&env.dir, &["init", "-q", "--bare", "-b", "release", origin.to_str().unwrap()]);
+    git(&env.dir, &["clone", "-q", origin.to_str().unwrap(), work.to_str().unwrap()]);
+    for d in [&work] {
+        git(d, &["config", "user.email", "t@example.com"]);
+        git(d, &["config", "user.name", "t"]);
+    }
+    git(&work, &["checkout", "-q", "-b", "release"]);
+    std::fs::write(work.join("a.txt"), "base\n").unwrap();
+    git(&work, &["add", "."]);
+    commit(&work, "base");
+    git(&work, &["push", "-q", "origin", "release"]);
+    git(&work, &["checkout", "-q", "-b", "cer-1-x"]);
+    std::fs::write(work.join("b.txt"), "change\n").unwrap();
+    git(&work, &["add", "."]);
+    let reviewed = commit(&work, "the change");
+    git(&work, &["push", "-q", "origin", "HEAD:refs/pull/9/head"]);
+    let clone = root.join("acme-app");
+    git(&env.dir, &["clone", "-q", origin.to_str().unwrap(), clone.to_str().unwrap()]);
+
+    let mut cfg = env.cfg.clone();
+    cfg.gh.clones = Some(root.to_string_lossy().into_owned());
+    let pr = |head: &str| Pr {
+        state: PrState::Open,
+        merge_sha: None,
+        merged_at: None,
+        head_sha: Some(head.into()),
+        base: Some("release".into()),
+        ..merged_pr("CER-1", env.now())
+    };
+    // The first look fetches the PR's head once.
+    assert!(loom::gh::heads::PrClone::open(&cfg.gh, &pr(&reviewed)).is_some_and(|c| c.carries(&reviewed)));
+    // Twice more the base moves and the PR merges it in ("update branch"): each new head is fetched and carries.
+    for n in 0..2 {
+        git(&work, &["checkout", "-q", "release"]);
+        std::fs::write(work.join(format!("base{n}.txt")), "more\n").unwrap();
+        git(&work, &["add", "."]);
+        commit(&work, "base moves");
+        git(&work, &["push", "-q", "origin", "release"]);
+        git(&work, &["checkout", "-q", "cer-1-x"]);
+        git(&work, &["merge", "-q", "--no-edit", "release"]);
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/9/head"]);
+        let c = loom::gh::heads::PrClone::open(&cfg.gh, &pr(&head));
+        assert!(c.is_some_and(|c| c.carries(&reviewed)), "merge head {n} carries the review on {reviewed}");
+    }
+}

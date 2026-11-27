@@ -180,6 +180,8 @@ pub mod ty {
     pub const HOLD_SET: &str = "hold.set";
     pub const HOLD_RELEASED: &str = "hold.released";
     pub const OVERLAP_FOUND: &str = "overlap.found";
+    /// CER-584: a session or the owner settled an overlap notice (who lands first is agreed).
+    pub const OVERLAP_ACKED: &str = "overlap.acked";
 
     pub const RELEASE_RECORDED: &str = "release.recorded";
     pub const RELEASE_VERIFIED: &str = "release.verified";

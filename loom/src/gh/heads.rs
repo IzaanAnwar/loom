@@ -55,7 +55,9 @@ impl PrClone {
         if has(&self.dir, &self.head) {
             return;
         }
-        let key = format!("{}\0{}", self.dir.display(), self.number);
+        // CER-584: once per head, not once per PR: in a long-lived `loom serve` the PR's next head (each "update
+        // branch" merge of the base) was never fetched, so the review and fails_without_fix evidence stopped carrying.
+        let key = format!("{}\0{}\0{}", self.dir.display(), self.number, self.head);
         if !FETCHED.lock().is_ok_and(|mut f| f.insert(key)) {
             return;
         }

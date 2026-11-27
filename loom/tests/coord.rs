@@ -376,6 +376,7 @@ fn overlapping_branches_warn_both_sessions_once() {
         let msg = inbox.iter().find(|i| i.text.contains(other)).unwrap_or_else(|| panic!("{sid}: {inbox:?}"));
         assert!(msg.text.contains("overlap in acme-app") && msg.text.contains(tabs), "{}", msg.text);
         assert!(!inbox.iter().any(|i| i.text.contains("cer-171-tabs-end")), "a clean merge is no notice");
+        assert!(msg.text.contains("loom coord ack acme-app"), "the notice says how to settle it: {}", msg.text);
     }
     assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per pair");
     // CER-308 (Raijin 9): a file more in common is no second notice for the same pair.
@@ -415,9 +416,23 @@ fn overlapping_branches_warn_both_sessions_once() {
     env.as_(&session("s1"), |tx, ctx| {
         ops::claim::claim(tx, ctx, ClaimKind::Pr, &url_of(174), ClaimHow::Auto, None)
     });
+    // CER-584: a pair acknowledged before its notice is shown as settled and never told.
+    let acked = env.as_(&session("s1"), |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", "cer-174-mig", "cer-168-tabs", "174 lands first"));
+    assert!(acked);
+    let found = read(&mut env, ops::overlap::find);
+    let pair = |x: &str, y: &str| found.iter().find(|o| (o.a.branch == x && o.b.branch == y) || (o.a.branch == y && o.b.branch == x)).cloned();
+    if let Some(o) = pair("cer-174-mig", "cer-168-tabs") {
+        assert!(o.acked, "{o:?}");
+    }
+    assert!(env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", "a", "b", " ")).is_err(), "a reason is needed");
     let fresh = env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx));
     assert_eq!(fresh.len(), 1, "{fresh:?}");
     assert_eq!((fresh[0].conflict, fresh[0].migrations.clone()), (ops::overlap::Conflict::Migration, vec![42]));
+    // Acknowledging the migration clash settles it: shown as acknowledged, no notice again.
+    let (x, y) = (fresh[0].a.branch.clone(), fresh[0].b.branch.clone());
+    env.as_(&session("s1"), |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", &y, &x, "173 takes 43"));
+    let again = read(&mut env, ops::overlap::find);
+    assert!(again.iter().find(|o| o.a.branch == x && o.b.branch == y).is_some_and(|o| o.acked), "either order");
     let inbox = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
     assert!(inbox.iter().any(|i| i.text.contains("both add migration 42")), "{inbox:?}");
 }
