@@ -836,10 +836,14 @@ pub fn board_with(
     let touched = r.work_touched()?;
     let acted = r.work_acted()?;
     let truth = super::truth::Truth::read(r)?;
+    // CER-585: only items with a claim or a test weakening on record are checked, read once by kind.
+    let flagged = super::claim_check::flagged_items(r)?;
     let mut cards = Vec::new();
     for mut c in list(r, &q)? {
         c.stale_hours = truth.stale.get(&c.work.id).copied();
-        (c.claimed_unproven, c.tests_weakened) = super::claim_check::flags(r, &c.work.id)?;
+        if flagged.contains(&c.work.id) {
+            (c.claimed_unproven, c.tests_weakened) = super::claim_check::flags(r, &c.work.id)?;
+        }
         c.pushed = pushed(r, &c)?;
         c.touched_at = touched.get(&c.work.id).copied();
         c.worked_by = working.remove(&c.work.id).unwrap_or_default();

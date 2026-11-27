@@ -157,6 +157,12 @@ pub fn record_weakened(
     emit(tx, ctx, ev).map(|_| ())
 }
 
+/// The items with a test claim or a test weakening on record, read once through the kind index.
+pub fn flagged_items(r: &dyn Reader) -> Result<std::collections::BTreeSet<String>> {
+    let q = EventQuery { kinds: vec![CLAIM_UNPROVEN.into(), TESTS_WEAKENED.into()], ..Default::default() };
+    Ok(r.events(&q)?.into_iter().filter_map(|e| e.work_id).collect())
+}
+
 /// An item's open flags for its card: a test claim with no proof since (no passing test run on the item after it),
 /// and a test weakening since its last passing review.
 pub fn flags(r: &dyn Reader, work_id: &str) -> Result<(Option<String>, Option<String>)> {
