@@ -29,7 +29,8 @@
   const shown = $derived(series.slice(0, SERIES.length));
   const totals = $derived(labels.map((_, i) => shown.reduce((s, x) => s + (x.values[i] ?? 0), 0)));
   const max = $derived(Math.max(1, ...(stacked ? totals : shown.flatMap((s) => s.values))));
-  const yTicks = $derived(ticks(max, 4));
+  /** Counts: whole-number ticks only. */
+  const yTicks = $derived(ticks(max, 4, 0, shown.every((s) => s.values.every((v) => Number.isInteger(v)))));
   const y = $derived(linear([0, yTicks[yTicks.length - 1] ?? max], [height - PAD.bottom, PAD.top]));
   const band = $derived((width - PAD.left - PAD.right) / Math.max(1, labels.length));
   const barW = $derived(Math.min(24, Math.max(3, (band * 0.7) / (stacked ? 1 : shown.length))));

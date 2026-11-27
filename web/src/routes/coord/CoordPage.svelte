@@ -1,4 +1,10 @@
 <script lang="ts">
+  import Meter from '../../lib/charts/Meter.svelte';
+  import DataTable from '../../lib/table/DataTable.svelte';
+  import type { Column } from '../../lib/table/column';
+  import IdRef from '../../lib/IdRef.svelte';
+  import { compact } from '../../lib/charts/scale';
+  import type { AgentRow } from '../../lib/types';
   import { onMount } from 'svelte';
   import { api } from '../../lib/api';
   import { clock } from '../../lib/clock.svelte';
@@ -73,6 +79,16 @@
       ? `builders ${data.builders}/${data.builders_limit} · ${data.queue.length} queued · ${data.overlaps.length} overlaps · ${data.topics.length} topics`
       : undefined,
   );
+  /** CER-582: live runs for the table, and processes grouped by the session that holds them. */
+  const runs = $derived(live.agents.filter((r) => ['running', 'awaiting_owner', 'queued', 'validating', 'stalled'].includes(r.exec_state)));
+  const groups = $derived.by(() => {
+    const by: Record<string, NonNullable<typeof data>['processes']> = {};
+    for (const p of data?.processes ?? []) {
+      const k = p.holder ?? 'No session';
+      by[k] = [...(by[k] ?? []), p];
+    }
+    return Object.entries(by);
+  });
 </script>
 
 {#snippet list(rows: Overlap[])}
@@ -88,6 +104,10 @@
   </ul>
 {/snippet}
 
+{#snippet whoCell(r: AgentRow)}<span class="one" title={r.name ?? r.session_name ?? ''}>{r.name ?? r.session_name ?? r.session_id ?? r.id}</span>{/snippet}
+{#snippet stateCell(r: AgentRow)}<span class="st {r.exec_state}">{r.exec_state.replace(/_/g, ' ')}</span>{/snippet}
+{#snippet itemCell(r: AgentRow)}{#if r.work}<IdRef id={r.work.id} title={r.work.title} />{:else}<span class="muted">none</span>{/if}{/snippet}
+
 <main>
   <PageHeader title="Coordination" icon="group" {sub}></PageHeader>
   {#if live.board}<CapacityStrip capacity={live.board.capacity} />{/if}
@@ -97,13 +117,17 @@
     {:else if !data}
       <p class="muted">Loading…</p>
     {:else}
+      <div class="col">
       <section aria-labelledby="machine">
         <h2 id="machine">Machine</h2>
         <p class="lead" data-health={data.health.ok ? 'ok' : 'wait'}>
           <span class="mark {data.health.ok ? 'ok' : 'critical'}" aria-hidden="true"></span>
           {data.health.ok ? 'Heavy runs can start.' : `Heavy runs wait: ${data.health.why}.`}
-          <span class="muted">`loom lock run heavy` waits up to {data.guard.wait} for room.</span>
+          <span class="muted"><code>loom lock run heavy</code> waits up to {data.guard.wait} for room.</span>
         </p>
+        <div class="gauges" data-gauges>
+          <Meter label="Builders" used={data.builders} limit={data.builders_limit} />
+        </div>
         <ul class="checks">
           {#each data.health.checks as c (c.name)}
             <li class:bad={!c.ok}>
@@ -118,7 +142,7 @@
       <section aria-labelledby="qa-slot">
         <h2 id="qa-slot">QA slot</h2>
         {#if !data.qa}
-          <p class="lead" data-qa="free"><span class="mark ok" aria-hidden="true"></span> Free. <span class="muted">`loom qa borrow &lt;pr&gt; --for 45m` takes it to run a PR's E2E before merge.</span></p>
+          <p class="lead" data-qa="free"><span class="mark ok" aria-hidden="true"></span> Free. <span class="muted"><code>loom qa borrow &lt;pr&gt; --for 45m</code> takes it to run a PR's E2E before merge.</span></p>
         {:else}
           <p class="lead" data-qa={data.qa.pr ? 'lent' : 'held'}>
             <span class="mark critical" aria-hidden="true"></span>
@@ -152,6 +176,31 @@
         {#if data.typical_builder_secs}
           <p class="muted note">A builder run takes {eta(data.typical_builder_secs).replace('about ', '')} typically (median of the last 30 days).</p>
         {/if}
+      </section>
+
+      </div>
+      <div class="col">
+      <section aria-labelledby="runs-h" class="wide" data-live-runs>
+        <h2 id="runs-h">Live sessions and runs <span class="count">{runs.length}</span></h2>
+        <DataTable
+          label="Live sessions and runs"
+          noun="runs"
+          rows={runs}
+          rowKey={(r) => r.id}
+          filter={runs.length > 8}
+          sort={{ key: 'seen', desc: true }}
+          columns={[
+            { key: 'who', label: 'Session', value: (r) => r.name ?? r.session_name ?? r.session_id ?? r.id, cell: whoCell },
+            { key: 'item', label: 'Item', value: (r) => r.work?.id ?? '', text: (r) => (r.work ? `${r.work.id} ${r.work.title}` : ''), cell: itemCell },
+            { key: 'state', label: 'State', value: (r) => r.exec_state, text: (r) => r.exec_state.replace(/_/g, ' '), cell: stateCell, fit: true },
+            { key: 'last', label: 'Last action', value: (r) => r.last?.subject ?? r.last?.type ?? '', text: (r) => (r.last ? `${r.last.type} ${r.last.subject ?? ''}` : '') },
+            { key: 'seen', label: 'Seen', value: (r) => r.last_seen_at, text: (r) => ago(r.last_seen_at, clock.now), align: 'right', fit: true },
+            ...(runs.some((r) => r.tokens_in + r.tokens_out > 0)
+              ? [{ key: 'tokens', label: 'Tokens', value: (r: AgentRow) => r.tokens_in + r.tokens_out, text: (r: AgentRow) => compact(r.tokens_in + r.tokens_out), align: 'right' as const, fit: true }]
+              : []),
+          ] satisfies Column<AgentRow>[]}
+          empty="No session or run is live."
+        />
       </section>
 
       <section aria-labelledby="overlaps">
@@ -191,7 +240,7 @@
       <section aria-labelledby="topics">
         <h2 id="topics">Topics <span class="count">{data.topics.length}</span></h2>
         {#if data.topics.length === 0}
-          <p class="muted empty">No one has claimed a topic. `loom claim topic "CER-88 audit"` warns the next session starting the same work.</p>
+          <p class="muted empty">No one has claimed a topic. <code>loom claim topic "CER-88 audit"</code> warns the next session starting the same work.</p>
         {:else}
           <ul class="rows">
             {#each data.topics as t (t.id)}
@@ -208,7 +257,7 @@
       <section aria-labelledby="reservations">
         <h2 id="reservations">Reservations <span class="count">{data.reservations.length}</span></h2>
         {#if data.reservations.length === 0}
-          <p class="muted empty">No numbers or ports held. `loom reserve migration &lt;repo&gt;` takes the next migration number for your branch.</p>
+          <p class="muted empty">No numbers or ports held. <code>loom reserve migration &lt;repo&gt;</code> takes the next migration number for your branch.</p>
         {:else}
           <ul class="rows">
             {#each data.reservations as r (r.id)}
@@ -226,28 +275,82 @@
       <section aria-labelledby="processes">
         <h2 id="processes">Processes <span class="count">{data.processes.length}</span></h2>
         {#if data.processes.length === 0}
-          <p class="muted empty">No dev servers or OrbStack running. `loom run register-process --name "app dev" --port 5173` puts yours here.</p>
+          <p class="muted empty">No dev servers or OrbStack running. <code>loom run register-process --name "app dev" --port 5173</code> puts yours here.</p>
         {:else}
-          <ul class="rows">
-            {#each data.processes as p (p.pid)}
-              <li class:idle={!!p.stop_hint}>
-                <span class="text">{p.name}</span>
-                <span class="mono muted">pid {p.pid}{p.ports.length ? ` · ${p.ports.map((x) => `:${x}`).join(' ')}` : ''}{p.rss_bytes ? ` · ${bytes(p.rss_bytes)}` : ''}</span>
-                <span>{p.holder ?? 'no session'}</span>
-                {#if p.stop_hint}<span class="hint">{p.stop_hint}</span>{/if}
-              </li>
-            {/each}
-          </ul>
+          {#each groups as [who, procs] (who)}
+            <h3 class="group">{who} <span class="count">{procs.length}</span></h3>
+            <ul class="rows">
+              {#each procs as p (p.pid)}
+                <li class:idle={!!p.stop_hint}>
+                  <span class="text">{p.name}</span>
+                  <span class="mono muted">pid {p.pid}{p.ports.length ? ` · ${p.ports.map((x) => `:${x}`).join(' ')}` : ''}{p.rss_bytes ? ` · ${bytes(p.rss_bytes)}` : ''}</span>
+                  <span>{p.holder ?? 'no session'}</span>
+                  {#if p.stop_hint}<span class="hint">{p.stop_hint}</span>{/if}
+                </li>
+              {/each}
+            </ul>
+          {/each}
         {/if}
       </section>
+      </div>
     {/if}
   </div>
 </main>
 
 <style>
+  /* CER-582: two columns: the machine and its limits on the left, what runs and who holds what on the right. */
   .page {
-    max-width: 880px;
+    max-width: 1320px;
     padding: 16px 24px 48px;
+    display: grid;
+    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+    column-gap: 32px;
+    align-items: start;
+  }
+  .col {
+    min-width: 0;
+  }
+  .page > :global(p) {
+    grid-column: 1 / -1;
+  }
+  .gauges {
+    display: grid;
+    gap: 10px;
+    margin: 8px 0 12px;
+  }
+  .one {
+    display: inline-block;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+  }
+  .st.stalled,
+  .st.failed,
+  .st.lost {
+    color: var(--critical-ink);
+  }
+  .st.awaiting_owner {
+    color: var(--warning-ink);
+  }
+  code {
+    font-family: var(--mono);
+    font-size: 0.92em;
+    padding: 0 3px;
+    border-radius: 3px;
+    background: var(--surface-sunken);
+  }
+  h3.group {
+    margin: 10px 0 4px;
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+  @media (max-width: 900px) {
+    .page {
+      grid-template-columns: minmax(0, 1fr);
+      padding: 16px;
+    }
   }
   section {
     margin-bottom: 28px;

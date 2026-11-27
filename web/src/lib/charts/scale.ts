@@ -17,11 +17,12 @@ export function linear(domain: [number, number], range: [number, number]): Scale
 }
 
 /** About `count` round ticks from 0 (or `min`) to at least `max`: 1, 2 or 5 times a power of ten apart. */
-export function ticks(max: number, count = 4, min = 0): number[] {
+export function ticks(max: number, count = 4, min = 0, integer = false): number[] {
   if (!(max > min)) return [min];
   const raw = (max - min) / count;
   const pow = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 5, 10].map((m) => m * pow).find((s) => s >= raw) ?? raw;
+  let step = [1, 2, 5, 10].map((m) => m * pow).find((s) => s >= raw) ?? raw;
+  if (integer) step = Math.max(1, Math.round(step));
   const out: number[] = [];
   for (let v = Math.floor(min / step) * step; v < max + step * 0.999; v += step) out.push(Number(v.toFixed(10)));
   return out;
