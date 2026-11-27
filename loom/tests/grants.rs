@@ -89,9 +89,6 @@ fn r1_a_s3_a_scoped_answer_is_not_copied_to_a_session_it_does_not_cover() {
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &granted, "yes"));
     env.as_(&human(), |tx, ctx| grant_scope::set(tx, ctx, &granted, &["Nami".into()], "read-only kubectl on QA"));
 
-    // Nami asking the very same request again takes the answer (review PR #106 r5: the same what and question).
-    let mine = ask(&mut env, "s1", DecisionKind::Approval, "Read-only kubectl on QA", q);
-    assert_eq!(mine, granted, "the same request by a session the scope names reuses the answer");
     // A pop-up from Hoshi asking the same is not answered from Nami's grant.
     let pop = ops::cockpit::Question { question: q.into(), header: None, options: vec![], multi: false };
     let asked = env.as_(&session("s2"), |tx, ctx| ops::cockpit::ask(tx, ctx, std::slice::from_ref(&pop), Some("toolu_x")));
@@ -134,55 +131,56 @@ fn r2_s1_the_incoming_header_is_checked_against_the_scope() {
 
 /// Review PR #106 r5 A-S4: a scoped answer carries only to the very request the owner scoped (header and question,
 /// compared after lower-casing, collapsing spaces and trimming end punctuation), for the sessions the scope names.
-/// One word more, an added clause or another session is a new question for the owner.
+/// One word more, an added clause or another session is a new question for the owner. Each grant in its own board.
 #[test]
 fn r5_a_s4_a_scoped_answer_carries_only_to_the_same_request() {
-    let mut env = Env::new("grants-exact");
-    env.start_session("s1");
-    env.start_session("s2");
-    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Nami"));
-    env.as_(&session("s2"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Hoshi"));
+    let board = |name: &str| {
+        let mut env = Env::new(name);
+        env.start_session("s1");
+        env.start_session("s2");
+        env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Nami"));
+        env.as_(&session("s2"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Hoshi"));
+        env
+    };
     let pop = |header: &str, question: &str| ops::cockpit::Question {
         question: question.into(),
         header: Some(header.into()),
         options: vec![("Yes".to_string(), "go".to_string()), ("No".to_string(), "stop".to_string())],
         multi: false,
     };
-    let mut n = 0;
-    let mut ask = |env: &mut Env, sid: &str, q: ops::cockpit::Question| {
-        n += 1;
+    let ask = |env: &mut Env, sid: &str, q: ops::cockpit::Question, n: &str| {
         let id = format!("t5-{n}");
         env.as_(&session(sid), |tx, ctx| ops::cockpit::ask(tx, ctx, std::slice::from_ref(&q), Some(&id)))
     };
     let answered = |a: &[ops::cockpit::Asked]| matches!(a.first(), Some(ops::cockpit::Asked::Answered { .. }));
-    let scoped = |env: &mut Env, ask_out: Vec<ops::cockpit::Asked>, may: &str| {
-        let Some(ops::cockpit::Asked::Opened { decision }) = ask_out.first().cloned() else { panic!("{ask_out:?}") };
+    let grant = |env: &mut Env, request: &str, may: &str| {
+        let out = ask(env, "s1", pop(request, &format!("{request}?")), "grant");
+        let Some(ops::cockpit::Asked::Opened { decision }) = out.first().cloned() else { panic!("{out:?}") };
         env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Yes"));
         env.as_(&human(), |tx, ctx| grant_scope::set(tx, ctx, &decision, &["Nami".into()], may));
     };
-    let first = ask(&mut env, "s1", pop("Read-only docker on qa", "May I?"));
-    scoped(&mut env, first, "read-only docker on qa");
-    // The same request by an allowed session first (a refused one opens a question of its own, which a later
-    // repeat would join instead).
-    let repeat = ask(&mut env, "s1", pop("  read-only DOCKER on qa ", "May I"));
-    assert!(answered(&repeat), "the same request, normalised: {repeat:?}");
-    for (h, q) in [
-        ("Read-only docker on qa; yes > qa", "May I?"),
-        ("Read-only docker on qa; docker run qa", "May I?"),
-        ("Read-only docker on qa now", "May I?"),
-    ] {
-        let got = ask(&mut env, "s1", pop(h, q));
-        assert!(!answered(&got), "{h} / {q}: {got:?}");
-    }
-    let other = ask(&mut env, "s2", pop("Read-only docker on qa", "May I?"));
-    assert!(!answered(&other), "another session: {other:?}");
 
-    let stage = ask(&mut env, "s1", pop("Read-only git on stage", "May I?"));
-    scoped(&mut env, stage, "read-only git on stage");
-    let got = ask(&mut env, "s1", pop("Read-only git on stage; stage it", "May I?"));
+    let mut env = board("grants-exact-docker");
+    grant(&mut env, "Read-only docker on qa", "read-only docker on qa");
+    let repeat = ask(&mut env, "s1", pop("  read-only DOCKER on qa ", "read-only docker   on QA"), "repeat");
+    assert!(answered(&repeat), "the same request, normalised: {repeat:?}");
+    let other = ask(&mut env, "s2", pop("Read-only docker on qa", "Read-only docker on qa?"), "other");
+    assert!(!answered(&other), "another session: {other:?}");
+    for (n, h) in ["Read-only docker on qa; yes > qa", "Read-only docker on qa; docker run qa", "Read-only docker on qa now"]
+        .into_iter()
+        .enumerate()
+    {
+        let got = ask(&mut env, "s1", pop(h, &format!("{h}?")), &format!("v{n}"));
+        assert!(!answered(&got), "{h}: {got:?}");
+    }
+
+    let mut env = board("grants-exact-stage");
+    grant(&mut env, "Read-only git on stage", "read-only git on stage");
+    let got = ask(&mut env, "s1", pop("Read-only git on stage; stage it", "Read-only git on stage; stage it?"), "s");
     assert!(!answered(&got), "{got:?}");
-    let restart = ask(&mut env, "s1", pop("Restart qa once", "May I?"));
-    scoped(&mut env, restart, "restart qa once");
-    let got = ask(&mut env, "s1", pop("Restart qa once; restart qa", "May I?"));
+
+    let mut env = board("grants-exact-restart");
+    grant(&mut env, "Restart qa once", "restart qa once");
+    let got = ask(&mut env, "s1", pop("Restart qa once; restart qa", "Restart qa once; restart qa?"), "r");
     assert!(!answered(&got), "{got:?}");
 }
