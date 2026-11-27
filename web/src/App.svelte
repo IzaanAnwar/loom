@@ -161,6 +161,8 @@
       if (e.key === 'Escape') el.blur();
       return;
     }
+    // Enter and Space activate the focused button or link; a shortcut never takes them away from it.
+    if ((e.key === 'Enter' || e.key === ' ') && el.closest('a, button, summary, [role="button"]')) return;
     if (Date.now() - leader < 900 && GO[e.key]) {
       e.preventDefault();
       leader = 0;

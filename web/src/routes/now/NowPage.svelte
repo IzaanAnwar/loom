@@ -132,11 +132,20 @@
 
   /** Why a number key did nothing, shown in the strip. */
   let hint = $state('');
+  /** `g` starts the app's go-to chords (`g o` is Room): the key after it belongs to the app, not to this page. */
+  let leaderAt = 0;
+  /** Runs before the app's own key handler (capture), so j, k and Enter here are this page's; a key it handles
+   *  is marked done and the app's handler leaves it alone. */
   function keydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || ui.modal || ui.help || ui.peek) return;
     const t = e.target as HTMLElement | null;
     // Typing, and Enter or Space on a focused control, belong to that control.
     if (t?.closest('input, textarea, select, [contenteditable="true"], a, button, summary, [role="button"]')) return;
+    if (e.key === 'g') {
+      leaderAt = Date.now();
+      return;
+    }
+    if (Date.now() - leaderAt < 900) return;
     if (e.key === 'j' || e.key === 'ArrowDown') move(1);
     else if (e.key === 'k' || e.key === 'ArrowUp') move(-1);
     else if (/^[1-9]$/.test(e.key) || e.key === 'Enter' || e.key === 'o') {
@@ -165,7 +174,7 @@
   }
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window onkeydowncapture={keydown} />
 
 <main data-page="now">
   <PageHeader title="Needs you" icon="inbox">

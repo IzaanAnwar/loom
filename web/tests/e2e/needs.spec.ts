@@ -48,7 +48,7 @@ test('ten open asks fit on one laptop screen and the keys answer them', async ({
 
   // 2 answers the selected ask with its second option, and the next ask takes its place.
   const target = ids.includes(secondId!) ? secondId! : ids[1];
-  if (target !== secondId) await page.locator(`[data-row="${target}"]`).click();
+  if (target !== secondId) await page.locator(`[data-row="${target}"] .ask`).click();
   // A number key right after the selection moved is ignored, so a doubled press never answers an unread ask.
   await page.keyboard.press('2');
   await expect(page.locator(`[data-row="${target}"]`)).toHaveCount(1);
@@ -65,7 +65,7 @@ test('keys answer only the chosen ask, never one that moved under the owner', as
   const q1 = ask('Rename the nightly report', ['Yes', 'No']);
   const q2 = ask('Archive the old dashboards', ['Yes', 'No']);
   await page.goto('/now');
-  await page.locator(`[data-row="${q1}"]`).click();
+  await page.locator(`[data-row="${q1}"] .ask`).click();
   await expect(page.locator(`[data-row="${q1}"][data-chosen]`)).toHaveCount(1);
   await page.waitForTimeout(800);
 
@@ -86,7 +86,7 @@ test('keys answer only the chosen ask, never one that moved under the owner', as
   await page.keyboard.press('Escape');
 
   // Holding a key answers one ask, not the next one too.
-  await page.locator(`[data-row="${q1}"]`).click();
+  await page.locator(`[data-row="${q1}"] .ask`).click();
   await page.waitForTimeout(800);
   await page.keyboard.down('1');
   await page.waitForTimeout(1500);
