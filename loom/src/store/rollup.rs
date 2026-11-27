@@ -110,6 +110,21 @@ fn retire(c: &Connection, e: &Event) -> Result<()> {
     Ok(())
 }
 
+/// Review PR #106 r2 D-S3: whether cheap counts disagree with their sources, as an older binary that changed rows
+/// without an event leaves them: waiting messages counted against the undelivered ones in the log, and the events
+/// counted per day against the log's.
+pub fn drifted(c: &Connection) -> Result<bool> {
+    let n = |sql: &str| -> Result<i64> { Ok(c.query_row(sql, [], |r| r.get(0))?) };
+    let inbox = n("SELECT COALESCE(SUM(n), 0) FROM inbox_count")?;
+    let waiting = n("SELECT count(*) FROM event WHERE type = 'msg.received' AND notify = 1 \
+                     AND delivered_at IS NULL AND to_session IS NOT NULL")?;
+    if inbox != waiting {
+        return Ok(true);
+    }
+    let days = n("SELECT COALESCE(SUM(events), 0) FROM activity_day WHERE scope = 'all'")?;
+    Ok(days != n("SELECT count(*) FROM event")?)
+}
+
 /// Adds `e` to every rollup, in the caller's write.
 pub fn apply(c: &Connection, e: &Event) -> Result<()> {
     advance(c, e.seq)?;
@@ -251,7 +266,7 @@ pub fn rebuild(c: &Connection, mut events: impl FnMut(i64) -> Result<Vec<Event>>
             if let Some(key) = rollup::inbox_key(e) {
                 *inboxes.entry(key).or_default() += 1;
             }
-            if let Some(text) = &f.text {
+            if let Some(text) = f.text.as_ref().filter(|_| !rollup::comment_text(e)) {
                 c.prepare_cached("INSERT INTO event_fts (rowid, text) VALUES (?, ?)")?.execute(params![e.seq, text])?;
             }
         }
@@ -289,6 +304,20 @@ pub fn rebuild(c: &Connection, mut events: impl FnMut(i64) -> Result<Vec<Event>>
     for ((s, a, from_self), n) in inboxes {
         c.prepare_cached("INSERT INTO inbox_count (session_id, to_agent, from_self, n) VALUES (?, ?, ?, ?)")?
             .execute(params![s, a, from_self, n])?;
+    }
+    // Review PR #106 r2 D-S5: each comment as it stands, under its newest event (the row incremental upkeep keeps).
+    let comments: Vec<(Option<i64>, String)> = c
+        .prepare(
+            "SELECT (SELECT max(e.seq) FROM event e WHERE e.work_id = m.work_id \
+             AND e.type IN ('work.commented', 'comment.edited') AND json_extract(e.data, '$.comment_id') = m.id), \
+             m.body_md FROM comment m WHERE m.deleted_at IS NULL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (seq, body) in comments {
+        if let Some(seq) = seq.filter(|_| !body.trim().is_empty()) {
+            c.prepare_cached("INSERT INTO event_fts (rowid, text) VALUES (?, ?)")?.execute(params![seq, body.trim()])?;
+        }
     }
     c.execute("DELETE FROM meta WHERE key = ?", [STALE])?;
     c.execute(

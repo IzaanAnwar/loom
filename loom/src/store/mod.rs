@@ -463,4 +463,7 @@ pub trait Tx: Reader {
     fn rebuild_rollups(&mut self) -> Result<u64>;
     /// Every rollup row as one line, in key order: a rebuild must give the same lines.
     fn rollup_dump(&self) -> Result<Vec<String>>;
+    /// Review PR #106 r2 D-S3: compares cheap rollup counts with their sources and rebuilds when they drifted (an
+    /// older binary changed rows without an event). Returns whether it rebuilt.
+    fn reconcile_rollups(&mut self) -> Result<bool>;
 }

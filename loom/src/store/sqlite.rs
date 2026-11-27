@@ -3306,6 +3306,14 @@ impl Tx for SqliteTx<'_> {
     fn rollup_dump(&self) -> Result<Vec<String>> {
         super::rollup::dump(self.c)
     }
+
+    fn reconcile_rollups(&mut self) -> Result<bool> {
+        if !super::rollup::drifted(self.c)? {
+            return Ok(false);
+        }
+        rebuild_rollups(self.c)?;
+        Ok(true)
+    }
 }
 
 /// CER-574: every rollup recomputed from the log, archived commands put back, a page of events at a time.

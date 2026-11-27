@@ -70,3 +70,21 @@ pub fn older_writer_appends(path: &Path, work_id: &str, minutes: i64) -> Result<
     .map_err(|e| Error::internal(e.to_string()))?;
     Ok(())
 }
+
+/// Comment events as a binary from before the text in their payloads wrote them: `work.commented` with its excerpt
+/// only, `comment.edited` with the comment id only.
+pub fn legacy_comment_events(path: &Path) -> Result<()> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute_batch(
+        "UPDATE event SET data = json_remove(data, '$.body') WHERE type IN ('work.commented', 'comment.edited');",
+    )
+    .map_err(|e| Error::internal(e.to_string()))
+}
+
+/// Marks every waiting room message delivered the way an older binary's `room ack` did: the row updated, no event,
+/// no rollup kept.
+pub fn legacy_deliver_all(path: &Path) -> Result<()> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute_batch("UPDATE event SET delivered_at = ts WHERE type = 'msg.received' AND delivered_at IS NULL;")
+        .map_err(|e| Error::internal(e.to_string()))
+}

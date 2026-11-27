@@ -25,6 +25,11 @@ pub fn run(app: &mut App, cmd: RollupCmd) -> Result<Out> {
             Out::new(&json!({ "events": events }), format!("Rebuilt the rollups from {events} events."))
         }
         RollupCmd::Check => {
+            // Review PR #106 r2 D-S3: cheap counts that drifted from the log are rebuilt first, and said.
+            let rebuilt = app.write(Source::Cli, |tx, _| tx.reconcile_rollups())?;
+            if rebuilt {
+                eprintln!("loom: the rollups had drifted from the log (an older binary?); rebuilt them");
+            }
             let diff = app.write(Source::Cli, |tx, _| check(tx))?;
             let report =
                 json!({ "same": diff.is_empty(), "differences": diff.len(), "sample": &diff[..diff.len().min(10)] });

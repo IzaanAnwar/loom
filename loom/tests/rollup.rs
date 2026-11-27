@@ -195,3 +195,36 @@ fn r1_d_s5_comments_edits_and_deletes_are_indexed_as_they_stand() {
     assert!(find(&mut env, "narwhalsecond").is_empty(), "a deleted comment's words are gone");
     assert_eq!(check(&mut env), Vec::<String>::new());
 }
+
+/// Review PR #106 r2 D-S5: a rebuild indexes comments from their stored bodies, as they stand now (edits applied,
+/// deletes left out), also when their events come from before the text was in the payload.
+#[test]
+fn r2_d_s5_a_rebuild_indexes_comments_from_their_stored_bodies() {
+    let mut env = Env::new("rollup-legacy-comments");
+    let w = env.work("plain item");
+    let c = env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &w, "the walrusfirst idea", false));
+    env.as_(&human(), |tx, ctx| ops::comment::edit(tx, ctx, &c.id, "the narwhalsecond idea"));
+    let gone = env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &w, "the pelicanthird idea", false));
+    env.as_(&human(), |tx, ctx| ops::comment::delete(tx, ctx, &gone.id));
+    let path = env.dir.join("loom.db");
+    loom::store::fault::legacy_comment_events(&path).unwrap();
+    env.db.write(|tx| tx.rebuild_rollups()).unwrap();
+    let find = |env: &mut Env, q: &str| env.db.read(|r| r.search_events(q, &[], 10)).unwrap();
+    assert!(!find(&mut env, "narwhalsecond").is_empty(), "the comment as it stands");
+    assert!(find(&mut env, "walrusfirst").is_empty(), "not its replaced words");
+    assert!(find(&mut env, "pelicanthird").is_empty(), "not a deleted comment");
+}
+
+/// Review PR #106 r2 D-S3: an older binary that changes rows without an event (a legacy `room ack`) leaves counts
+/// the log no longer says; reconciling compares cheap counts with their sources and rebuilds what drifted.
+#[test]
+fn r2_d_s3_a_legacy_update_without_an_event_is_reconciled() {
+    let (mut env, _, _) = history("rollup-legacy-update");
+    let path = env.dir.join("loom.db");
+    loom::store::fault::legacy_deliver_all(&path).unwrap();
+    assert!(!check(&mut env).is_empty(), "the inbox counts drifted from the log");
+    let rebuilt = env.db.write(|tx| tx.reconcile_rollups()).unwrap();
+    assert!(rebuilt, "the drift was found");
+    assert_eq!(check(&mut env), Vec::<String>::new());
+    assert!(!env.db.write(|tx| tx.reconcile_rollups()).unwrap(), "nothing drifted the second time");
+}

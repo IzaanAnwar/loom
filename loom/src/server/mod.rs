@@ -247,6 +247,14 @@ async fn write_perf(db: worker::DbHandle, perf: Arc<perf::Perf>) {
         {
             eprintln!("loom serve: housekeeping: {}", e.message);
         }
+        // Review PR #106 r2 D-S3: rollups an older binary left behind without an event are rebuilt.
+        if minutes % 60 == 0 {
+            match db.call(|app| app.db.write(|tx| tx.reconcile_rollups())).await {
+                Ok(true) => eprintln!("loom serve: the rollups had drifted from the log; rebuilt them"),
+                Ok(false) => {}
+                Err(e) => eprintln!("loom serve: rollup check: {}", e.message),
+            }
+        }
         let mut snap = perf.snapshot();
         if snap.routes.is_empty() {
             continue;

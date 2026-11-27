@@ -110,6 +110,12 @@ pub fn text(e: &Event) -> Option<String> {
     (!words.is_empty()).then_some(words)
 }
 
+/// Review PR #106 r2 D-S5: an event that carries a comment's words. A rebuild indexes comments from their stored
+/// bodies instead (edits applied, deletes left out), so events written before the text was in the payload count too.
+pub fn comment_text(e: &Event) -> bool {
+    e.kind == ty::WORK_COMMENTED || e.kind == ty::COMMENT_EDITED
+}
+
 /// Review PR #106 r1 D-S5: the comment whose earlier words an event retires from the index: an edit (its new words
 /// are indexed in their place) or a delete.
 pub fn retires(e: &Event) -> Option<&str> {
