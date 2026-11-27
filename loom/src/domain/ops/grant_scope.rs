@@ -35,9 +35,10 @@ fn normalise(text: &str) -> String {
     text.trim().to_string()
 }
 
-/// The key of a request: its header (a decision's what) and its question, each normalised.
+/// The key of a request: its header (a decision's what) and its question, each normalised, as a JSON pair so no
+/// text in one field can pass for the other (re-review r7 S1: a newline moved across the boundary).
 pub fn request_key(what: &str, ask: &str) -> String {
-    format!("{}\n{}", normalise(what), normalise(ask))
+    serde_json::to_string(&[normalise(what), normalise(ask)]).unwrap_or_default()
 }
 
 /// The owner scopes an answered decision (the owner's own act; an agent only under full access).
@@ -189,6 +190,8 @@ mod tests {
         assert!(covers(&s, &nami, &request_key("  Read-only kubectl on QA ", "May I? ")));
         assert!(!covers(&s, &nami, &request_key("read-only KUBECTL on QA", "May I?")), "case");
         assert!(!covers(&s, &nami, &request_key("Read-only kubectl on QA*", "May I?")), "a wildcard");
+        let (one, two) = (request_key("Heading\nDetail", "Question?"), request_key("Heading", "Detail\nQuestion?"));
+        assert_ne!(one, two, "a newline moved across the boundary");
         assert!(!covers(&s, &nami, &request_key("Read-only kubectl on QA now", "May I?")), "one word more");
         assert!(!covers(&s, &["Hoshi".to_string()], &request_key("Read-only kubectl on QA", "May I?")), "who");
         assert_eq!(cited("owner said go in D-798, see M-12"), vec!["D-798".to_string()]);

@@ -1498,4 +1498,21 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
         assert!(r.is_err(), "{again}: {r:?}");
     }
     assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 4);
+    // Re-review r7: a reversal behind the same yes is a conflict; a yes before the standing words or a separate
+    // remark is a note.
+    let z = ask(&mut env, "Send the digest", "Send it now?", vec![]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &z, "Yes"));
+    let r = env.as_(&session("s1"), |tx, ctx| {
+        ops::decide::answer_with(tx, ctx, &z, "Yes was a mistake. Hold the reminder.", &how)
+    });
+    assert!(r.is_err(), "{r:?}");
+    let k = ask(&mut env, "The reminder copy", "Which copy?", vec![]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &k, "Keep the current copy"));
+    for (d, again) in
+        [(&k, "Keep the current copy. No rush on the handoff."), (&p, "Sure, use the blue palette, darker")]
+    {
+        let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, d, again, &how));
+        assert!(r.is_ok(), "{again}: {r:?}");
+    }
+    assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 5);
 }

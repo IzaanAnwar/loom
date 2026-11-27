@@ -399,6 +399,26 @@ fn normalized(text: &str) -> String {
         .join(" ")
 }
 
+/// Re-review F-S1: whether a second answer that repeats the standing one turns it around: an opposite yes or no
+/// ("No, my earlier yes was a mistake" after "Yes"), a no after a plain instruction, another option, other figures,
+/// or a reversing word the standing answer didn't say ("Yes was a mistake"). A yes before the standing words ("Sure,
+/// use the blue palette") and a separate remark ("No rush") turn nothing around.
+fn reverses(options: &[String], standing: &str, answer: &str) -> bool {
+    const REVERSING: [&str; 10] =
+        ["not", "don", "dont", "never", "mistake", "instead", "wrong", "cancel", "undo", "unless"];
+    let old = normalized(standing);
+    let said_before = |w: &str| old.split(' ').any(|o| o == w);
+    let words = normalized(answer).split(' ').any(|w| !said_before(w) && REVERSING.contains(&w));
+    let flips = match (polarity(standing), polarity(answer)) {
+        (Some(x), Some(y)) => x != y,
+        (_, Some(false)) => true,
+        _ => false,
+    };
+    let other_option = matches!((pick(options, standing), pick(options, answer)), (Some(x), Some(y)) if x != y);
+    let (fa, fb) = (figures(standing), figures(answer));
+    words || flips || other_option || (!fa.is_empty() && !fb.is_empty() && fa != fb)
+}
+
 /// Two answers that say the same thing: the same yes or no, else the same words.
 pub fn same_answer(a: &str, b: &str) -> bool {
     match (polarity(a), polarity(b)) {
@@ -552,17 +572,10 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
         let says_standing = {
             let new: std::collections::BTreeSet<String> = normalized(answer).split(' ').map(str::to_string).collect();
             let old = normalized(&standing);
-            // Re-review F-S1: "No, my earlier yes was a mistake" holds every word of "Yes" and still reverses it.
-            const REVERSING: [&str; 11] =
-                ["not", "no", "don", "dont", "never", "mistake", "instead", "wrong", "cancel", "undo", "unless"];
-            let said_before = |w: &str| old.split(' ').any(|o| o == w);
-            let reverses = normalized(answer).split(' ').any(|w| !said_before(w) && REVERSING.contains(&w));
-            !old.is_empty()
-                && old.split(' ').all(|w| new.contains(w))
-                && !reverses
-                && !contradicts(&d.options, &standing, answer)
+            !old.is_empty() && old.split(' ').all(|w| new.contains(w))
         };
-        if same_answer_to(&d.options, &standing, answer) || says_standing {
+        let agrees = same_answer_to(&d.options, &standing, answer) || says_standing;
+        if agrees && !reverses(&d.options, &standing, answer) {
             let from = from_caller(&*tx, ctx, how)?;
             let data = json!({"note": answer.trim(), "standing": standing, "from": from});
             emit(tx, ctx, ctx.event(ty::DECISION_NOTED).decision(&d.id).work(d.work_id.as_deref()).data(data))?;
@@ -846,7 +859,9 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
         // A closed decision was acted on: its old disagreement is history, not something for the owner (CER-306).
         let Some(d) = r.decision(id)?.filter(|d| !settled && d.state == DecisionState::Answered) else { continue };
         let later = ev.data["answer"].as_str().unwrap_or_default();
-        if d.answer.as_deref().is_some_and(|a| same_answer_to(&d.options, a, later)) {
+        // Re-review r7: a later answer that turns the standing one around stays listed, whatever words they share.
+        let agrees = |a: &str| same_answer_to(&d.options, a, later) && !reverses(&d.options, a, later);
+        if d.answer.as_deref().is_some_and(agrees) {
             continue;
         }
         out.push(Conflict {
