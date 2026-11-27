@@ -7,7 +7,6 @@ use common::*;
 use loom::clock::Ts;
 use loom::domain::model::*;
 use loom::gh::release::{self, Range, Shipped};
-use loom::store::Store;
 
 fn pr(work: &str, n: i64, sha: &str, files: &[&str], at: Ts) -> Pr {
     let mut detail: loom::domain::model::PrDetail = Default::default();

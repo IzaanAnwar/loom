@@ -126,6 +126,14 @@ impl Env {
         self.as_(&who, |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap()
     }
 
+    pub fn db_decision(&mut self, id: &str) -> Decision {
+        self.db.read(|r| ops::need_decision(r, id)).unwrap()
+    }
+
+    pub fn db_read<T>(&mut self, f: impl FnOnce(&dyn loom::store::Reader) -> Result<T>) -> T {
+        self.db.read(f).unwrap()
+    }
+
     pub fn emit(&mut self, who: &Caller, source: Source, ev: impl FnOnce(&Ctx) -> NewEvent) -> Option<Event> {
         self.try_as(who, source, |tx, ctx| {
             let e = ev(ctx);

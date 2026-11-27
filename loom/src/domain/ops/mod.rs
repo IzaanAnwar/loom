@@ -29,6 +29,7 @@ pub mod finding;
 pub mod flake;
 pub mod gate;
 pub mod grant;
+pub mod grant_scope;
 pub mod guest;
 pub mod handoff;
 pub mod hold;

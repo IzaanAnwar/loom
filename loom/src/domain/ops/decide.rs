@@ -647,6 +647,13 @@ fn guard_relay(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()>
         return Ok(());
     }
     let said_where = how.context.as_deref().is_some_and(|c| !c.trim().is_empty());
+    // CER-588: a relay that cites a scoped owner answer is checked against its scope, not trusted.
+    if how.relayed
+        && let Some(c) = how.context.as_deref()
+        && let Some(refused) = super::grant_scope::relay_refusal(r, d, c)?
+    {
+        return Err(refused);
+    }
     if super::cockpit::asked_or_joined(r, d, ctx.session_id.as_deref())? || (how.relayed && said_where) {
         return Ok(());
     }
