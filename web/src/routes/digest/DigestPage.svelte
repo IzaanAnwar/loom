@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { throttle } from '../../lib/throttle';
   import { api } from '../../lib/api';
   import { live } from '../../lib/live.svelte';
   import { clock } from '../../lib/clock.svelte';
@@ -20,9 +22,12 @@
       failed = true;
     }
   }
+  // Only what a digest shows changes it: stages, releases, decisions, evidence and runs, not every tool call.
+  const later = throttle(() => void load(), 2000);
+  onMount(() => void load());
   $effect(() => {
-    void live.home?.seq;
-    void load();
+    const e = live.lastEvent;
+    if (e && /^(work\.stage|release\.|decision\.|evidence\.|run\.(started|ended|lost))/.test(e.type)) later();
   });
   const sections = $derived(
     digest

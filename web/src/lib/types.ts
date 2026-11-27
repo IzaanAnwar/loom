@@ -1523,6 +1523,8 @@ export interface StreamPost extends Message {
   open: boolean;
   /** The sender in plain words ("Kaze builder"). */
   who: string;
+  /** The post names the owner, by the rule the channel's mention count uses (CER-580). */
+  for_owner?: boolean;
 }
 
 /** An item, decision, PR or file a message mentions, as one line. */

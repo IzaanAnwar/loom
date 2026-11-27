@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { api } from './api';
   import { clock } from './clock.svelte';
   import { agoText } from './format';
@@ -20,6 +21,7 @@
   let open = $state(false);
   let item = $state<Pick<Work, 'id' | 'title' | 'stage' | 'repo' | 'stage_since'> | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(timer));
 
   function load() {
     const card = live.cards().find((c) => c.id === id);
@@ -29,9 +31,13 @@
     }
     let p = cache[id];
     if (!p) {
+      // A failed read is not kept: the next hover asks again.
       p = api.work(id).then(
         (w) => w.work,
-        () => null,
+        () => {
+          delete cache[id];
+          return null;
+        },
       );
       cache[id] = p;
     }

@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { api } from '../../lib/api';
+  import { throttle } from '../../lib/throttle';
   import { live } from '../../lib/live.svelte';
   import { STAGE_LABEL } from '../../lib/stages';
   import type { WhyView } from '../../lib/types';
@@ -8,9 +10,24 @@
    *  linked from another item, and what does not add up. `loom work why` prints the same. */
   let { id }: { id: string } = $props();
   let why = $state<WhyView | null>(null);
+  // Read again on any event about the item (a new gate, PR or deploy changes the facts, not only the stage); the
+  // newest read wins.
+  let req = 0;
+  function load() {
+    const mine = ++req;
+    void api.why(id).then(
+      (w) => mine === req && (why = w),
+      () => mine === req && (why = null),
+    );
+  }
+  const later = throttle(load, 1500);
   $effect(() => {
-    void live.details.get(id)?.work.stage;
-    void api.why(id).then((w) => (why = w), () => (why = null));
+    void id;
+    untrack(load);
+  });
+  $effect(() => {
+    const e = live.lastEvent;
+    if (e && e.work_id === untrack(() => id)) later();
   });
   const linked = $derived(why?.facts.filter((f) => !f.own).length ?? 0);
 </script>

@@ -29,10 +29,16 @@ test('ten open asks fit on one laptop screen and the keys answer them', async ({
   const box = await last.boundingBox();
   expect(box && box.y + box.height).toBeLessThanOrEqual(900);
 
-  // The first row is selected; j moves to the next one, k back.
+  // The first row is only previewed: a number key does nothing until the owner chooses an ask.
   const rows = page.locator('[data-row]');
   const firstId = await rows.first().getAttribute('data-row');
   await expect(page.locator(`[data-now="${firstId}"]`)).toBeVisible();
+  await page.keyboard.press('1');
+  await expect(page.locator('[data-key-hint]')).toContainText('choose');
+  await expect(page.locator(`[data-row="${firstId}"]`)).toHaveCount(1);
+  // The first j chooses the previewed ask; the next moves to the next one, k back.
+  await page.keyboard.press('j');
+  await expect(page.locator(`[data-row="${firstId}"][data-chosen]`)).toHaveCount(1);
   await page.keyboard.press('j');
   const secondId = await rows.nth(1).getAttribute('data-row');
   await expect(page.locator(`[data-now="${secondId}"]`)).toBeVisible();
@@ -51,4 +57,50 @@ test('ten open asks fit on one laptop screen and the keys answer them', async ({
   await expect(page.locator(`[data-row="${target}"]`)).toHaveCount(0);
   expect(loom<{ answer: string }>(['decide', 'show', target]).answer).toBe('No');
   await expect(page.locator('[data-now]')).toHaveCount(1);
+});
+
+// CER-574 review: a key meant for one ask never lands on another.
+test('keys answer only the chosen ask, never one that moved under the owner', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const q1 = ask('Rename the nightly report', ['Yes', 'No']);
+  const q2 = ask('Archive the old dashboards', ['Yes', 'No']);
+  await page.goto('/now');
+  await page.locator(`[data-row="${q1}"]`).click();
+  await expect(page.locator(`[data-row="${q1}"][data-chosen]`)).toHaveCount(1);
+  await page.waitForTimeout(800);
+
+  // A new ask arrives (it may sort first): the next key press waits, and the chosen ask stays chosen.
+  const q3 = ask('Rotate the deploy token', ['Yes', 'No']);
+  await expect(page.locator(`[data-row="${q3}"]`)).toHaveCount(1);
+  await page.keyboard.press('1');
+  await expect(page.locator('[data-key-hint]')).toContainText('changed');
+  expect(loom<{ state: string }>(['decide', 'show', q3]).state).toBe('open');
+  expect(loom<{ state: string }>(['decide', 'show', q1]).state).toBe('open');
+  await expect(page.locator(`[data-row="${q1}"][data-chosen]`)).toHaveCount(1);
+
+  // The help dialog is open: keys belong to it.
+  await page.waitForTimeout(2100);
+  await page.keyboard.press('?');
+  await page.keyboard.press('1');
+  expect(loom<{ state: string }>(['decide', 'show', q1]).state).toBe('open');
+  await page.keyboard.press('Escape');
+
+  // Holding a key answers one ask, not the next one too.
+  await page.locator(`[data-row="${q1}"]`).click();
+  await page.waitForTimeout(800);
+  await page.keyboard.down('1');
+  await page.waitForTimeout(1500);
+  await page.keyboard.up('1');
+  await expect(page.locator(`[data-row="${q1}"]`)).toHaveCount(0);
+  const open = [q2, q3].filter((id) => loom<{ state: string }>(['decide', 'show', id]).state === 'open');
+  expect(open).toHaveLength(2);
+});
+
+test('Enter on a focused answer chip sends that answer', async ({ page }) => {
+  const q = ask('Turn off the legacy webhook', ['Yes', 'No']);
+  await page.goto('/now');
+  await page.locator(`[data-row="${q}"] .chip`, { hasText: 'No' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator(`[data-row="${q}"]`)).toHaveCount(0);
+  expect(loom<{ answer: string }>(['decide', 'show', q]).answer).toBe('No');
 });

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { api } from '../../lib/api';
   import { live } from '../../lib/live.svelte';
   import { throttle } from '../../lib/throttle';
@@ -20,12 +21,20 @@
   let flow = $state<FlowView | null>(null);
   let failed = $state(false);
   let list = $state<{ title: string; rows: { id: string; title: string; meta?: string }[] } | null>(null);
+  // The newest read wins (a weeks change while an older read is out), and nothing lands after the page is left.
+  let req = 0;
+  let alive = true;
+  onDestroy(() => (alive = false));
   async function load() {
+    const mine = ++req;
     try {
-      flow = await api.flow(weeks);
-      failed = false;
+      const f = await api.flow(weeks);
+      if (alive && mine === req) {
+        flow = f;
+        failed = false;
+      }
     } catch {
-      failed = true;
+      if (alive && mine === req) failed = true;
     }
   }
   $effect(() => {

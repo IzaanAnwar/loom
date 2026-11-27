@@ -10,28 +10,35 @@
   import NowCard from './NowCard.svelte';
   import Reach from '../shared/Reach.svelte';
   import IdRef from '../../lib/IdRef.svelte';
+  import { ui } from '../../lib/ui.svelte';
 
   /** CER-579: what waits on the owner as a compact queue: one row per ask (its first line, who asks, what it blocks,
    *  how old), grouped into gates, questions and tasks, answered from the row in one pass; the selected ask in full
    *  on the right. Keys: j/k move, 1–9 answer with that option, Enter types an answer, o opens the item. */
   let now = $state<Now | null>(null);
   let failed = $state(false);
+  /** The ask the owner chose with j/k or a click. Number keys and Enter answer only this one, never an ask that
+   *  merely sits first in the list (a new gate sorts above what the owner is reading). */
   let selectedId = $state<string | null>(null);
   let busy = $state<string | null>(null);
-  /** When the selection last changed: a number key right after it would answer an ask the owner has not read. */
-  let selectedAt = 0;
+  let cardBusy = $state(false);
+  /** Keys wait this long after the owner moves the selection, and after any change to the queue the owner did not
+   *  make (an ask arriving, or one answered elsewhere), so a key meant for one ask never lands on another. */
+  let keysFrom = 0;
   const READ_FIRST_MS = 700;
-  $effect(() => {
-    void selected?.id;
-    selectedAt = Date.now();
-  });
+  const SETTLE_MS = 2000;
+  let ownChange = false;
+  let loadReq = 0;
 
   async function load() {
+    const req = ++loadReq;
     try {
-      now = await api.now();
+      const n = await api.now();
+      if (req !== loadReq) return;
+      now = n;
       failed = false;
     } catch {
-      failed = true;
+      if (req === loadReq) failed = true;
     }
   }
   async function away(on: boolean) {
@@ -54,7 +61,28 @@
     ].filter((g) => g.cards.length > 0);
   });
   const order = $derived(groups.flatMap((g) => g.cards));
-  const selected = $derived(order.find((c) => c.id === selectedId) ?? order[0] ?? null);
+  /** The chosen ask; with none chosen the panel previews the first one, but keys do nothing. */
+  const chosen = $derived(order.find((c) => c.id === selectedId) ?? null);
+  const selected = $derived(chosen ?? order[0] ?? null);
+  let lastIds: string[] = [];
+  let lastIndex = -1;
+  $effect(() => {
+    const ids = order.map((c) => c.id);
+    const changed = ids.join() !== lastIds.join();
+    if (changed && lastIds.length && !ownChange) keysFrom = Math.max(keysFrom, Date.now() + SETTLE_MS);
+    if (selectedId && !ids.includes(selectedId)) {
+      // The chosen ask went away (answered elsewhere): its old neighbour takes its place, after a pause.
+      selectedId = ids[Math.min(lastIndex, ids.length - 1)] ?? null;
+      keysFrom = Math.max(keysFrom, Date.now() + SETTLE_MS);
+    }
+    lastIndex = selectedId ? ids.indexOf(selectedId) : -1;
+    lastIds = ids;
+    ownChange = false;
+  });
+  function choose(id: string | null) {
+    if (id !== selectedId) keysFrom = Math.max(keysFrom, Date.now() + READ_FIRST_MS);
+    selectedId = id;
+  }
   const oldest = $derived(order.reduce<string | null>((o, c) => (!o || c.opened_at < o ? c.opened_at : o), null));
 
   /** The first line of prose in an ask, clipped (a table row or a heading says nothing on its own): the row shows
@@ -67,14 +95,15 @@
   }
 
   async function answer(c: Card, option: string) {
-    if (busy) return;
+    if (busy || cardBusy) return;
     busy = c.id;
     const i = order.findIndex((x) => x.id === c.id);
     const ok = await live.resolveDecision(c.id, () => api.answer(c.id, option), c.work_id);
     busy = null;
     if (ok) {
-      // The next ask takes the answered one's place, so a run of answers needs no pointer.
-      selectedId = order[i + 1]?.id ?? order[i - 1]?.id ?? null;
+      // The next ask takes the answered one's place, so a run of answers needs no pointer (after the read pause).
+      choose(order[i + 1]?.id ?? order[i - 1]?.id ?? null);
+      ownChange = true;
       await load();
     }
   }
@@ -86,34 +115,52 @@
 
   function move(by: number) {
     if (!order.length) return;
-    const i = Math.max(0, order.findIndex((c) => c.id === selected?.id));
-    const next = order[Math.min(order.length - 1, Math.max(0, i + by))];
-    selectedId = next.id;
+    // The first j/k chooses the ask already previewed; later ones move.
+    const at = order.findIndex((c) => c.id === chosen?.id);
+    const next = at < 0 ? order[0] : order[Math.min(order.length - 1, Math.max(0, at + by))];
+    choose(next.id);
     document.querySelector(`[data-row="${next.id}"]`)?.scrollIntoView({ block: 'nearest' });
   }
 
   function pick(id: string) {
-    selectedId = id;
+    choose(id);
     // Narrow screens show the ask in full under the queue: bring it into view.
     if (window.matchMedia('(max-width: 900px)').matches) {
       requestAnimationFrame(() => document.querySelector('.detail')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
     }
   }
 
+  /** Why a number key did nothing, shown in the strip. */
+  let hint = $state('');
   function keydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || ui.modal || ui.help || ui.peek) return;
     const t = e.target as HTMLElement | null;
-    if (t && (t.closest('input, textarea, select, [contenteditable="true"]') || e.metaKey || e.ctrlKey || e.altKey)) return;
+    // Typing, and Enter or Space on a focused control, belong to that control.
+    if (t?.closest('input, textarea, select, [contenteditable="true"], a, button, summary, [role="button"]')) return;
     if (e.key === 'j' || e.key === 'ArrowDown') move(1);
     else if (e.key === 'k' || e.key === 'ArrowUp') move(-1);
-    else if (/^[1-9]$/.test(e.key) && selected) {
-      if (Date.now() - selectedAt < READ_FIRST_MS) return;
-      const o = answers(selected)[Number(e.key) - 1];
-      if (!o) return;
-      void answer(selected, o);
-    } else if (e.key === 'Enter' && selected) {
-      document.querySelector<HTMLInputElement>(`[data-now="${selected.id}"] [data-other]`)?.focus();
-    } else if (e.key === 'o' && selected?.work_id) navigate(workPath(selected.work_id));
-    else return;
+    else if (/^[1-9]$/.test(e.key) || e.key === 'Enter' || e.key === 'o') {
+      if (e.repeat) return e.preventDefault();
+      if (!chosen) {
+        if (order.length) hint = 'Press j or click an ask to choose it before answering with a key.';
+        return;
+      }
+      if (e.key === 'o') {
+        if (!chosen.work_id) return;
+        navigate(workPath(chosen.work_id));
+      } else if (e.key === 'Enter') {
+        document.querySelector<HTMLInputElement>(`[data-now="${chosen.id}"] [data-other]`)?.focus();
+      } else {
+        if (Date.now() < keysFrom) {
+          hint = 'The queue just changed: check the ask on the right, then press the key again.';
+          return e.preventDefault();
+        }
+        const o = answers(chosen)[Number(e.key) - 1];
+        if (!o) return;
+        hint = '';
+        void answer(chosen, o);
+      }
+    } else return;
     e.preventDefault();
   }
 </script>
@@ -146,7 +193,8 @@
           {#each groups as g (g.key)}<span><b>{g.cards.length}</b> {g.cards.length === 1 ? g.one : g.label.toLowerCase()}</span>{/each}
           {#if now.needs.messages?.length}<span><b>{now.needs.messages.length}</b> messages</span>{/if}
           {#if now.needs.reviews.length}<span><b>{now.needs.reviews.length}</b> reviews</span>{/if}
-          <span class="keys" aria-hidden="true"><kbd>j</kbd> <kbd>k</kbd> move · <kbd>1</kbd>…<kbd>9</kbd> answer · <kbd>↵</kbd> own words · <kbd>o</kbd> item</span>
+          <span class="keys" aria-hidden="true"><kbd>j</kbd> <kbd>k</kbd> choose · <kbd>1</kbd>…<kbd>9</kbd> answer the chosen ask · <kbd>↵</kbd> own words · <kbd>o</kbd> item</span>
+          {#if hint}<span class="hint" role="status" data-key-hint>{hint}</span>{/if}
         {/if}
       </div>
       <Reach reach={now.reach} folded />
@@ -159,9 +207,10 @@
                 {#each g.cards as c (c.id)}
                   <li
                     class="row"
-                    class:sel={selected?.id === c.id}
-                    aria-current={selected?.id === c.id ? 'true' : undefined}
+                    class:sel={chosen?.id === c.id}
+                    class:preview={!chosen && selected?.id === c.id}
                     data-row={c.id}
+                    data-chosen={chosen?.id === c.id ? 'true' : undefined}
                     onclick={() => pick(c.id)}
                     onkeydown={() => {}}
                     role="presentation"
@@ -234,7 +283,7 @@
         </div>
         {#if selected}
           <aside class="detail" aria-label="{selected.id} in full">
-            {#key selected.id}<NowCard card={selected} keys title={first(selected.what || selected.ask)} onanswered={load} />{/key}
+            {#key selected.id}<NowCard card={selected} keys={!!chosen} title={first(selected.what || selected.ask)} bind:busy={cardBusy} onanswered={() => ((ownChange = true), load())} />{/key}
           </aside>
         {/if}
       </div>
@@ -335,6 +384,12 @@
     background: var(--accent-soft);
     box-shadow: inset 2px 0 0 var(--accent);
   }
+  .row.preview {
+    box-shadow: inset 2px 0 0 var(--text-3, var(--border));
+  }
+  .hint {
+    color: var(--warning-ink);
+  }
   .ask {
     grid-area: ask;
     font-size: var(--text-sm);
@@ -380,12 +435,13 @@
     display: inline-flex;
     gap: 8px;
     justify-content: flex-end;
-    visibility: hidden;
+    /* Hidden but still in the tab order, so keyboard focus reveals them. */
+    opacity: 0;
   }
   .row.sel .chips,
   .row:hover .chips,
   .row:focus-within .chips {
-    visibility: visible;
+    opacity: 1;
   }
   .chip {
     max-width: 150px;
@@ -466,7 +522,7 @@
     .chips {
       justify-content: flex-start;
       margin-top: 4px;
-      visibility: visible;
+      opacity: 1;
     }
     .keys {
       display: none;

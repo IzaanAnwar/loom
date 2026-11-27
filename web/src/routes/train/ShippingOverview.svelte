@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { api } from '../../lib/api';
   import Columns from '../../lib/charts/Columns.svelte';
   import { duration, shortDay } from '../../lib/charts/scale';
@@ -13,7 +12,11 @@
   let { train, filter = $bindable('all') }: { train: Train; filter?: 'all' | 'blocked' | 'ready' } = $props();
   let releases = $state<ReleaseRow[]>([]);
   let list = $state<{ title: string; rows: { id: string; title: string }[] } | null>(null);
-  onMount(() => void api.releases().then((r) => (releases = r.releases), () => {}));
+  // Read again whenever the train is (a release recorded changes both).
+  $effect(() => {
+    void train;
+    void api.releases().then((r) => (releases = r.releases), () => {});
+  });
 
   const WORD: Record<TrainState, string> = { ready: 'ready', ready_after: 'ready after', blocked: 'blocked', empty: 'nothing to ship' };
   const live = $derived(train.services.filter((s) => s.state !== 'empty'));
@@ -38,8 +41,11 @@
   // Release history: releases per week over twelve weeks, and the median merge-to-release time of their items.
   const WEEK = 7 * 86_400_000;
   const weeks = $derived.by(() => {
-    const now = Date.now();
-    const start = now - 12 * WEEK;
+    // Weeks start on Monday (local time), the current week last.
+    const t = Date.now();
+    const n = new Date(t);
+    const midnight = t - (((n.getHours() * 60 + n.getMinutes()) * 60 + n.getSeconds()) * 1000 + n.getMilliseconds());
+    const start = midnight - ((n.getDay() + 6) % 7) * 86_400_000 - 11 * WEEK;
     const out = Array.from({ length: 12 }, (_, i) => ({ start: start + i * WEEK, rels: [] as ReleaseRow[] }));
     for (const r of releases) {
       const t = Date.parse(r.recorded_at);
@@ -98,7 +104,11 @@
       series={[{ key: 'releases', label: 'Releases', values: weeks.map((w) => w.rels.length) }]}
       height={140}
       onpick={(i) => {
-        const rows = weeks[i].rels.flatMap((r) => r.work.map((w) => ({ id: w.id, title: `${w.title} · ${r.id}` })));
+        // One row per item, naming every release of the week that carried it (one per service tag line).
+        const byItem: Record<string, { id: string; title: string; rels: string[] }> = {};
+        for (const r of weeks[i].rels)
+          for (const w of r.work) (byItem[w.id] ??= { id: w.id, title: w.title, rels: [] }).rels.push(r.id);
+        const rows = Object.values(byItem).map((x) => ({ id: x.id, title: `${x.title} · ${x.rels.join(', ')}` }));
         list = { title: `Released in the week of ${shortDay(new Date(weeks[i].start).toISOString())}`, rows };
       }}
     />
