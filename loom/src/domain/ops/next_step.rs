@@ -85,11 +85,19 @@ pub fn derive(
     if work.stage == Stage::Cancelled {
         return Ok(NextStep::new("nothing: cancelled", Owes::Nobody));
     }
-    let open = r.decisions(&DecisionQuery {
+    let mut open = r.decisions(&DecisionQuery {
         work_id: Some(id.clone()),
         states: vec![DecisionState::Open],
         ..Default::default()
     })?;
+    // CER-583: a gate on a PR closed without merging is no next step (the "next" line pointed at one for two days).
+    let mut live = Vec::with_capacity(open.len());
+    for d in open {
+        if !super::gate::on_closed_pr(r, &d)? {
+            live.push(d);
+        }
+    }
+    open = live;
     if let Some(d) = open.iter().find(|d| !d.waits_on_review()) {
         let what = format!("waits on {}: {}", d.id, clip(&d.what, 80));
         return Ok(NextStep::new(what, Owes::Owner).run(format!("loom decide wait {}", d.id)));

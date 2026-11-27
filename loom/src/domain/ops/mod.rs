@@ -83,6 +83,7 @@ pub mod train;
 pub mod truth;
 pub mod usage;
 pub mod views;
+pub mod why;
 pub mod work;
 
 use std::collections::BTreeSet;
@@ -264,6 +265,9 @@ fn after_apply(tx: &mut dyn Tx, ctx: &Ctx, cause: &Event, applied: project::Appl
         claim::retire_pr(tx, ctx, url, cause.seq)?;
         hold::retire_pr(tx, ctx, url)?;
         overlap::retire_pr(tx, url)?;
+        if cause.kind == ty::PR_CLOSED {
+            gate::retire_closed_pr(tx, ctx, url)?;
+        }
     }
     for id in &refresh {
         project::refresh_work(tx, id)?;

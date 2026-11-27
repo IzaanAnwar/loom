@@ -15,6 +15,23 @@ pub fn pr_of(unblocks: &str) -> Option<&str> {
     url.starts_with("https://github.com/").then_some(url)
 }
 
+/// CER-583: a PR closed without merging leaves its gates moot: they are dropped, so no next step points at a
+/// review of a PR that is gone.
+pub fn retire_closed_pr(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
+    let q = DecisionQuery { states: vec![DecisionState::Open], gates_only: true, ..Default::default() };
+    for d in tx.decisions(&q)?.into_iter().filter(|d| pr_of(&d.unblocks) == Some(url)) {
+        let ev = ctx.event(crate::domain::event::ty::DECISION_DROPPED).decision(&d.id).work(d.work_id.as_deref());
+        super::emit(tx, ctx, ev.data(serde_json::json!({"reason": "its PR was closed without merging"})))?;
+    }
+    Ok(())
+}
+
+/// A gate whose PR is closed without merging: moot, whatever its state says (gates from before CER-583).
+pub fn on_closed_pr(r: &dyn Reader, d: &Decision) -> Result<bool> {
+    let Some(url) = pr_of(&d.unblocks) else { return Ok(false) };
+    Ok(r.pr(url)?.is_some_and(|p| p.state == PrState::Closed))
+}
+
 /// Open gate decisions for the transition; `ok` is false while any is open (the CLI exits 5).
 pub fn check(r: &dyn Reader, ctx: &Ctx, work_id: Option<&str>, pr: Option<&str>, before: GateFor) -> Result<GateCheck> {
     let work = match (work_id, pr) {
