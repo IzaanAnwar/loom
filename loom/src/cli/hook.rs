@@ -27,6 +27,7 @@ use crate::domain::input::RunStart;
 use crate::domain::mask::mask_command;
 use crate::domain::model::*;
 use crate::domain::ops::{self, Ctx};
+use crate::domain::runtime::{self, Runtime};
 use crate::error::Result;
 use crate::store::{DecisionQuery, EventQuery, Reader, RunQuery, Tx};
 
@@ -35,6 +36,15 @@ const RESUMABLE_WINDOW: Duration = Duration::from_secs(7 * 86_400);
 const RESUMABLE_SHOWN: usize = 10;
 const LAST_EVENTS: usize = 3;
 const MAX_SUMMARY: usize = 4096;
+
+#[derive(Debug, clap::Args)]
+pub struct HookArgs {
+    /// The agent runtime running the hook, by its process name (`claude`, `codex`); Claude Code when left out.
+    #[arg(long)]
+    pub runtime: Option<String>,
+    #[command(subcommand)]
+    pub cmd: HookCmd,
+}
 
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub enum HookCmd {
@@ -54,7 +64,7 @@ pub enum HookCmd {
     PermissionDenied,
 }
 
-/// The fields of Claude Code's hook input that loom reads; every event sends a subset.
+/// The fields of a runtime's hook input that loom reads; every event sends a subset.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Input {
@@ -81,13 +91,15 @@ struct Input {
     prompt: Option<String>,
 }
 
-pub fn run(app: &mut App, cmd: HookCmd) -> Result<Out> {
+pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
+    let cmd = args.cmd;
+    let runtime = args.runtime.as_deref().and_then(Runtime::by_process).unwrap_or(runtime::CLAUDE_CODE);
     let mut raw = String::new();
     let _ = std::io::stdin().read_to_string(&mut raw);
-    let input: Input = serde_json::from_str(&raw).unwrap_or_default();
+    let input = parse_input(&raw, runtime);
     app.caller = hook_caller(&input);
     app.read_as_caller();
-    note_ran(app, &cmd, &input);
+    note_ran(app, &cmd, &input, runtime);
     let done = match cmd {
         HookCmd::SessionStart => session_start(app, &input),
         HookCmd::Context => context(app, &input),
@@ -116,6 +128,20 @@ pub fn run(app: &mut App, cmd: HookCmd) -> Result<Out> {
     }))
 }
 
+/// The hook input as the shared hooks read it: a shell call's output given as plain text (Codex) reads as its
+/// stdout, and a transcript loom can't read is left out, so nothing parses it as Claude Code's.
+fn parse_input(raw: &str, runtime: Runtime) -> Input {
+    let mut input: Input = serde_json::from_str(raw).unwrap_or_default();
+    if let Value::String(out) = &input.tool_response {
+        input.tool_response = json!({ "stdout": out });
+    }
+    if !runtime.transcripts {
+        input.transcript_path = None;
+        input.agent_transcript_path = None;
+    }
+    input
+}
+
 /// The hook's name as hooks.json calls it.
 fn hook_name(cmd: &HookCmd) -> &'static str {
     match cmd {
@@ -136,10 +162,11 @@ fn hook_name(cmd: &HookCmd) -> &'static str {
     }
 }
 
-/// CER-561: the mark `loom doctor` reads: this hook ran under this settings folder, found the binary this way.
+/// CER-561: the mark `loom doctor` reads: this hook ran under this settings folder (the runtime's), found the binary
+/// this way.
 /// Never fails the hook.
-fn note_ran(app: &mut App, cmd: &HookCmd, input: &Input) {
-    let dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+fn note_ran(app: &mut App, cmd: &HookCmd, input: &Input, runtime: Runtime) {
+    let dir = std::env::var(runtime.config_dir_var).ok().or_else(|| runtime.config_dir.map(str::to_string));
     let folder = crate::cli::core::setup::folder_name(dir.as_deref(), input.transcript_path.as_deref());
     let via = std::env::var("LOOM_FOUND_VIA").ok();
     let name = hook_name(cmd);
@@ -154,7 +181,7 @@ fn note_ran(app: &mut App, cmd: &HookCmd, input: &Input) {
     }
 }
 
-/// Hooks always run under Claude Code, so a hook never acts as the owner, even with no session in its input; the
+/// Hooks always run under an agent runtime, so a hook never acts as the owner, even with no session in its input; the
 /// caller comes from the hook input, not the process tree.
 fn hook_caller(input: &Input) -> Caller {
     Caller {
@@ -162,8 +189,8 @@ fn hook_caller(input: &Input) -> Caller {
         agent_id: input.agent_id.clone(),
         run_id: None,
         actor_id: None,
-        claude_session: None,
-        in_claude: true,
+        agent_session: None,
+        in_agent: true,
         check_ancestors: false,
     }
 }
@@ -224,7 +251,7 @@ impl Shown {
 
 fn session_start(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
-    let me = system::claude_process();
+    let me = system::agent_process();
     let host = system::hostname();
     let gone = app.read(|r, _| gone_sessions(r, sid, &host))?;
     let how = input.source.as_deref().unwrap_or("startup");

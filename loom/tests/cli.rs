@@ -69,7 +69,8 @@ impl Cli {
             .env_remove("LOOM_RUN")
             .env_remove("LOOM_ACTOR")
             .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("CLAUDECODE");
+            .env_remove("CLAUDECODE")
+            .env_remove("CODEX_THREAD_ID");
         c
     }
 
@@ -1439,4 +1440,82 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
         assert_eq!(present(name), name.ends_with("-live"), "{name}: {err}");
     }
     assert!(present("a-live"), "the folder the run builds into");
+}
+
+/// CER-608: a Codex session goes through the same hooks and commands as a Claude Code one. Its hook payloads are
+/// Codex 0.172's as recorded live: a thread id for the session, a shell call's output as plain text, a transcript
+/// loom can't read. Its shell commands name the session by `CODEX_THREAD_ID`.
+#[test]
+fn a_codex_session_joins_the_room_gets_mail_mid_turn_and_acts_as_itself() {
+    let cli = Cli::new("cli-codex-member");
+    let thread = "01a21e44-2f2d-7e73-8ca4-35017505f6b5";
+    let hook = |runtime: Option<&str>, event: &str, input: Value| -> Value {
+        let mut args = vec!["hook"];
+        args.extend(runtime.map(|r| ["--runtime", r]).into_iter().flatten());
+        args.push(event);
+        let mut child = cli.cmd(T0, &args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+    };
+    let context = |v: &Value| v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("").to_string();
+    let as_codex = |args: &[&str]| {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let out = cli.cmd(T0, &all).env("CODEX_THREAD_ID", thread).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    drop(Db::open(&cli.db()).unwrap());
+
+    let started = hook(
+        Some("codex"),
+        "session-start",
+        json!({"session_id": thread, "transcript_path": "/h/.codex/sessions/2026/11/03/rollout-x.jsonl", "cwd": "/w",
+            "hook_event_name": "SessionStart", "model": "m", "permission_mode": "default", "source": "startup"}),
+    );
+    assert!(context(&started).contains("loom room: you are \""), "{started}");
+    let me = as_codex(&["room", "who"]);
+    let name = me["me"].as_str().unwrap().to_string();
+    let codex = me["members"].as_array().unwrap().iter().find(|m| m["session_id"] == thread).unwrap();
+    assert_eq!(codex["handle"], Value::from(name.clone()), "named and listed");
+    let runs = Db::open(&cli.db())
+        .unwrap()
+        .read(|r| r.runs(&loom::store::RunQuery { session_id: Some(thread.into()), ..Default::default() }))
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].transcript_path, None, "a Codex transcript isn't read as Claude Code's");
+
+    hook(None, "session-start", json!({"session_id": "s-peer", "cwd": "/w", "source": "startup"}));
+    let say = &["room", "say", "--to", name.as_str(), "use the acme-7 fixture"];
+    assert!(cli.cmd(T0, say).env("LOOM_SESSION", "s-peer").output().unwrap().status.success());
+    let after_tool = hook(
+        Some("codex"),
+        "post-tool",
+        json!({"session_id": thread, "turn_id": "t1", "cwd": "/w", "hook_event_name": "PostToolUse",
+            "tool_name": "Bash", "tool_input": {"command": "echo hello"}, "tool_response": "hello\n",
+            "tool_use_id": "exec-1"}),
+    );
+    assert!(context(&after_tool).contains("use the acme-7 fixture"), "delivered after a tool call: {after_tool}");
+    let who = as_codex(&["room", "who"]);
+    let codex = who["members"].as_array().unwrap().iter().find(|m| m["session_id"] == thread).unwrap().clone();
+    assert_eq!(codex["status"], "busy", "{codex}");
+
+    let said = as_codex(&["room", "say", "--to", "s-peer", "on it"]);
+    assert!(said.to_string().contains("s-peer"), "{said}");
+    as_codex(&["session", "claim", "branch", "acme-1-fixture"]);
+    let owner = cli.json(T0, &["session", "owner", "branch", "acme-1-fixture"]).1;
+    assert_eq!(owner["session_id"], thread, "{owner}");
+
+    let stopped = hook(
+        Some("codex"),
+        "stop",
+        json!({"session_id": thread, "turn_id": "t1", "hook_event_name": "Stop", "stop_hook_active": false,
+            "last_assistant_message": "done"}),
+    );
+    assert_eq!(stopped, Value::Null);
+    let who = as_codex(&["room", "who"]);
+    let codex = who["members"].as_array().unwrap().iter().find(|m| m["session_id"] == thread).unwrap().clone();
+    assert_eq!(codex["status"], "idle", "{codex}");
 }

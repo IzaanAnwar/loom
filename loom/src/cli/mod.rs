@@ -323,9 +323,8 @@ pub enum Command {
     /// Prod releases and the work they shipped.
     #[command(subcommand)]
     Release(release::ReleaseCmd),
-    /// Claude Code hook handlers (read the hook JSON on stdin).
-    #[command(subcommand)]
-    Hook(hook::HookCmd),
+    /// Agent runtime hook handlers (read the hook JSON on stdin).
+    Hook(hook::HookArgs),
     /// Pull PR state from GitHub.
     #[command(subcommand)]
     Sync(sync::SyncCmd),
