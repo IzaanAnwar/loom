@@ -147,3 +147,14 @@ fn opening_a_database_from_before_the_rollups_fills_them_from_its_log() {
     assert!(env.db.read(|r| r.work_touched()).unwrap().contains_key(&w));
     assert_eq!(check(&mut env), Vec::<String>::new());
 }
+
+#[test]
+fn an_older_binary_in_between_leaves_no_stale_rollups() {
+    let (mut env, _, _) = history("rollup-older-binary");
+    let path = env.dir.join("loom.db");
+    // An older loom writes without keeping the rollups, and sets its own schema version.
+    loom::store::fault::corrupt_rollup(&path).unwrap();
+    loom::store::fault::set_schema_version(&path, 21).unwrap();
+    env.db = loom::store::Db::open(&path).unwrap();
+    assert_eq!(check(&mut env), Vec::<String>::new(), "reopening rebuilt them from the log");
+}

@@ -234,12 +234,9 @@ impl SqliteStore {
                             table_as("decision", "decision_v17")
                         ))?;
                     }
-                    // v22: the rollups are new tables recomputed from the whole log, once, in this migration.
-                    let rollups_new = v >= 1 && !store.conn.query_row(
-                        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'stage_change'",
-                        [],
-                        |r| r.get::<_, i64>(0).map(|n| n > 0),
-                    )?;
+                    // v22: the rollups are recomputed from the whole log in this migration, also when an older binary
+                    // ran in between (it sets its own version and leaves the rollups behind the log).
+                    let rollups_new = v >= 1 && v < SCHEMA_VERSION;
                     store.conn.execute_batch(SCHEMA)?;
                     if rollups_new {
                         rebuild_rollups(&store.conn)?;
