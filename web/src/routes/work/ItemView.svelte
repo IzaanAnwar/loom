@@ -1,4 +1,5 @@
 <script lang="ts">
+  import WhyState from './WhyState.svelte';
   import { onMount, tick } from 'svelte';
   import { live } from '../../lib/live.svelte';
   import { link, workPath } from '../../lib/router.svelte';
@@ -216,6 +217,7 @@
       {/if}
 
       {#if view.progress}<PlanPanel {id} />{/if}
+      <WhyState id={view.work.id} />
       {#if view.facts}<ItemFacts facts={view.facts} waits={view.standing?.waits ?? []} />{/if}
 
       {#if view.proposed_prs?.length}<ProposedLinks {id} links={view.proposed_prs} />{/if}

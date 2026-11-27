@@ -2372,3 +2372,59 @@ export interface PerfSnapshot {
   routes: RouteTiming[];
   at?: string;
 }
+
+/** CER-589: flow from the stage facts (`GET /api/flow`). */
+export interface FlowWeek {
+  start: string;
+  merged: string[];
+  verified: string[];
+  prod: string[];
+}
+export interface CyclePoint {
+  id: string;
+  title: string;
+  at: string;
+  hours: number;
+}
+export interface AgingItem {
+  id: string;
+  title: string;
+  stage: Stage;
+  hours: number;
+  old: boolean;
+}
+export interface FlowView {
+  weeks: FlowWeek[];
+  cycle: CyclePoint[];
+  cycle_p50_hours: number | null;
+  cycle_p85_hours: number | null;
+  aging: AgingItem[];
+  forecast: {
+    remaining: number;
+    p50_days: number | null;
+    p85_days: number | null;
+    p50_date: string | null;
+    p85_date: string | null;
+    mix_shift: string | null;
+  };
+  dora: {
+    deploys_per_week: number;
+    lead_time_hours: number | null;
+    change_failure_rate: number | null;
+    recovery_hours: number | null;
+    rework_rate: number | null;
+  };
+  cost: { id: string; title: string; tokens: number; failed_tokens: number; runs: number; failed_runs: number }[];
+}
+
+/** CER-581/583: the facts behind an item's stage (`GET /api/work/{id}/why`, `loom work why`). */
+export interface WhyView {
+  id: string;
+  title: string;
+  stage: Stage;
+  stage_since: string | null;
+  cause: string | null;
+  cause_own: boolean;
+  facts: { kind: string; reference: string; what: string; at: string | null; own: boolean; note?: string }[];
+  warnings: string[];
+}

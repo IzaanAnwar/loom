@@ -1517,6 +1517,11 @@ pub(super) async fn shared_cards(s: &Shared) -> crate::error::Result<std::sync::
     s.cards.once(Duration::ZERO, || async move { db.read(ops::cards::cards).await }).await
 }
 
+/// CER-581: the facts behind an item's stage, for the item page's "Why this state" (`ops::why`).
+pub async fn why(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<ops::why::Why>> {
+    Ok(Json(s.db.read(move |r, ctx| ops::why::why(r, ctx, &id)).await?))
+}
+
 #[derive(Deserialize)]
 pub struct FlowQuery {
     weeks: Option<u32>,

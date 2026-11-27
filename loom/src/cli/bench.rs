@@ -271,6 +271,7 @@ fn pages(app: &mut App) -> Result<Vec<(String, Vec<String>)>> {
             vec![
                 format!("/api/work/{}", ids.work),
                 format!("/api/work/{}/handoff", ids.work),
+                format!("/api/work/{}/why", ids.work),
                 format!("/api/room/status/{}", ids.work),
             ],
         ),
@@ -497,7 +498,12 @@ fn routes(app: &mut App) -> Result<Vec<String>> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    out.extend([format!("/api/work/{work}"), format!("/api/work/{work}/handoff"), format!("/api/room/status/{work}")]);
+    out.extend([
+        format!("/api/work/{work}"),
+        format!("/api/work/{work}/handoff"),
+        format!("/api/work/{work}/why"),
+        format!("/api/room/status/{work}"),
+    ]);
     // The routes about one row, when the history has one.
     if !run.is_empty() {
         out.extend([format!("/api/sessions/{session}"), format!("/api/runs/{run}")]);
