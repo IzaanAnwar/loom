@@ -121,6 +121,10 @@ export interface WorkCard extends Work {
   acted_at?: string;
   /** Hours since its newest fact, when the truth check found it stale: the one staleness rule. */
   stale_hours?: number;
+  /** CER-585: a report said the tests pass with no passing test run recorded since: its words. */
+  claimed_unproven?: string;
+  /** CER-585: a commit deleted assertions or skipped tests in a test file: the first finding. */
+  tests_weakened?: string;
   /** CER-447: branches pushed for it that no PR carries yet. */
   pushed?: { branch: string; repo: string | null; at: string; commits: number }[];
   /** In PR: its review rounds. */

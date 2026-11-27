@@ -531,6 +531,8 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             touched_at: None,
             stale: false,
             stale_hours: None,
+            claimed_unproven: None,
+            tests_weakened: None,
             pushed: Vec::new(),
             blocked_why: None,
             work,
@@ -837,6 +839,7 @@ pub fn board_with(
     let mut cards = Vec::new();
     for mut c in list(r, &q)? {
         c.stale_hours = truth.stale.get(&c.work.id).copied();
+        (c.claimed_unproven, c.tests_weakened) = super::claim_check::flags(r, &c.work.id)?;
         c.pushed = pushed(r, &c)?;
         c.touched_at = touched.get(&c.work.id).copied();
         c.worked_by = working.remove(&c.work.id).unwrap_or_default();

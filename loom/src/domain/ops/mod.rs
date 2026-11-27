@@ -12,6 +12,7 @@ pub mod capacity;
 pub mod cards;
 pub mod channel;
 pub mod claim;
+pub mod claim_check;
 pub mod cockpit;
 pub mod comment;
 pub mod coord;

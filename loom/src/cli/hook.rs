@@ -811,6 +811,29 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         true => None,
         false => rules::on_commit(app, input, &commits).unwrap_or_else(log_rules),
     };
+    // CER-585: a commit that deletes assertions or skips tests in a test file is recorded on its item and said.
+    let mut warnings = warnings;
+    for dir in &commits {
+        let findings = system::staged_test_diff(dir).map(|d| ops::claim_check::weakened_tests(&d)).unwrap_or_default();
+        if findings.is_empty() {
+            continue;
+        }
+        let branch = system::current_branch(dir);
+        let recorded = app.write(Source::Hook, |tx, ctx| {
+            let work = match &branch {
+                Some(b) => ops::bind::branch_work(&*tx, ctx.cfg, b)?,
+                None => None,
+            };
+            ops::claim_check::record_weakened(tx, ctx, work.as_deref(), None, &findings)
+        });
+        if let Err(e) = recorded {
+            eprintln!("loom hook: test check: {}", e.message);
+        }
+        warnings.push(format!(
+            "loom: this commit weakens tests ({}); the item's card will show it until a review passes on a head without it",
+            findings.join("; ")
+        ));
+    }
     if warnings.is_empty() && advice.is_none() {
         return Ok(silent());
     }
@@ -1273,6 +1296,8 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
     };
     let done = app.write(Source::Hook, |tx, ctx| {
         let builder = tx.run(run)?.is_some_and(|r| r.kind == RunKind::Builder);
+        // CER-585: "tests pass" with no passing test run recorded after the run's last edit is claimed, not proven.
+        ops::claim_check::check_report(tx, ctx, run, &report)?;
         let gap = if builder { rules::report_gap(&*tx, sid, agent, &report, &scope)? } else { None };
         rules::forget(tx, sid, Some(agent))?;
         let Some(gap) = gap else { return Ok(()) };
