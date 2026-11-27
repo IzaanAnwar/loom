@@ -7,12 +7,13 @@
   import { link, route } from '../../lib/router.svelte';
   import EventIcon from './EventIcon.svelte';
 
-  let { events, label = 'History' }: { events: Event[]; label?: string } = $props();
+  /** `reveal`: a seq that must be shown even when it is a routine event (the run page's jump to its first failure). */
+  let { events, label = 'History', reveal = null }: { events: Event[]; label?: string; reveal?: number | null } = $props();
 
   let all = $state(false);
 
   const ordered = $derived(chronological(events).reverse());
-  const shown = $derived(all ? ordered : ordered.filter((e) => !NOISY.has(e.type)));
+  const shown = $derived(all ? ordered : ordered.filter((e) => !NOISY.has(e.type) || e.seq === reveal));
   const hidden = $derived(ordered.length - shown.length);
   const day = (ts: string) => new Date(ts).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
 </script>

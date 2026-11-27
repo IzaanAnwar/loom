@@ -176,6 +176,8 @@
 
   const latest = () => (posts.length ? seqOf(posts[posts.length - 1]) : 0);
   function markRead(all = false) {
+    // Scrolling to the bottom of a filtered stream has not shown the hidden posts: only an explicit mark reads them.
+    if (!all && filter !== 'all') return;
     const id = all ? 'all' : channel;
     if (!id) return;
     const upto = all ? undefined : latest();
@@ -358,10 +360,15 @@
   }
   /** CER-580: the stream narrowed to what is for the owner: requests and hand-overs, or messages that name them. */
   let filter = $state<'all' | 'requests' | 'me'>('all');
-  const forMe = (p: { to: string; text: string }) => p.to === 'owner' || /(^|\s)@(owner|me)\b/i.test(p.text);
+  /** The server says which posts name the owner (the same rule as the channel's mention count). */
+  const forMe = (p: { to: string; for_owner?: boolean }) => p.to === 'owner' || p.for_owner === true;
   const shownPosts = $derived(
     filter === 'all' ? posts : posts.filter((p) => (filter === 'requests' ? p.kind === 'request' || p.kind === 'handoff' : forMe(p))),
   );
+  // A filtered stream short enough not to scroll never reaches the top: load older pages until it fills or ends.
+  $effect(() => {
+    if (filter !== 'all' && shownPosts.length < 20 && older && !loadingOlder) void loadOlder();
+  });
 </script>
 
 {#snippet header()}

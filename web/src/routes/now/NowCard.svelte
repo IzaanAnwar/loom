@@ -14,11 +14,12 @@
     onanswered,
     keys = false,
     title,
-  }: { card: NowCard; onanswered?: () => void; keys?: boolean; title?: string } = $props();
+    busy = $bindable(false),
+  }: { card: NowCard; onanswered?: () => void; keys?: boolean; title?: string; busy?: boolean } = $props();
+  const isTask = $derived(card.kind === 'task' || card.kind === 'command');
   const whyShown = $derived(!!card.why && card.why.trim() !== (card.unblocks ?? '').trim());
 
   let other = $state('');
-  let busy = $state(false);
   let error = $state('');
 
   async function send(answer: string) {
@@ -41,9 +42,17 @@
   <div class="context"><Fold text={card.context} lines={2} label="the context" copy={false} /></div>
   {#if card.situation}<div class="part" data-part="situation"><span class="tag">Now</span><Fold text={card.situation} label="the situation" /></div>{/if}
   {#if whyShown || (card.why && !title)}<div class="part" data-part="why"><span class="tag">Why it matters</span><Fold text={card.why} lines={3} label="why it matters" /></div>{/if}
-  <h3 id="q-{card.id}"><Fold text={card.ask} lines={6} label="the question" /></h3>
+  <h3 id="q-{card.id}" class="sr">{title ?? card.id}</h3>
+  <div class="ask"><Fold text={card.ask} lines={6} label="the question" /></div>
   {#if card.also_waiting.length}
     <p class="waiting">Also waiting: {card.also_waiting.join(', ')}</p>
+  {/if}
+  {#if !card.options.length && isTask}
+    <div class="options" role="group" aria-label="Answers">
+      <button class="option first" disabled={busy} onclick={() => send('Done')} data-option="1">
+        <span class="label">{#if keys}<kbd aria-hidden="true">1</kbd>{/if}Done</span>
+      </button>
+    </div>
   {/if}
   {#if card.options.length}
     <div class="options" role="group" aria-label="Answers">
@@ -104,7 +113,7 @@
     font-weight: 600;
     color: var(--text-2);
   }
-  h3 {
+  .ask {
     margin: 0;
     font-size: var(--text-md);
     font-weight: 600;

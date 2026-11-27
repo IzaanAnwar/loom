@@ -58,7 +58,7 @@
         if (x == null && y == null) return 0;
         if (x == null) return 1;
         if (y == null) return -1;
-        const d = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y));
+        const d = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
         return desc ? -d : d;
       });
     }
