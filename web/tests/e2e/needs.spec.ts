@@ -113,8 +113,9 @@ test('Enter on a focused answer chip sends that answer', async ({ page }) => {
 
 // CER-574 review: two keyboard answers in a row keep the short read pause, not the "queue changed" one.
 test('answering with keys twice in a row needs only the read pause', async ({ page }) => {
-  const a = ask('Shrink the log retention', ['Shrink it', 'Keep thirty days']);
-  const b = ask('Enable the slow query log', ['Enable it', 'Leave it off']);
+  // Distinct words and options: the shared test database still holds earlier tests' answered asks.
+  const a = ask('Shrink log retention to a week', ['Seven days', 'Thirty days']);
+  const b = ask('Turn on slow query capture', ['Capture now', 'Skip capture']);
   await page.goto('/now');
   await page.locator(`[data-row="${a}"] .ask`).click();
   await page.waitForTimeout(800);
