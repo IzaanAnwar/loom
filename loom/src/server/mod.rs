@@ -11,7 +11,9 @@ mod login;
 pub mod machine;
 pub(crate) mod markdown;
 mod owner;
+pub mod perf;
 mod reader;
+mod recent;
 mod reexec;
 mod search;
 mod stream;
@@ -83,6 +85,12 @@ pub struct Shared {
     docs: Arc<crate::doc::Roots>,
     /// CER-477: the guest routes' rate limit.
     guests: Arc<guest::Limiter>,
+    /// CER-574: each route's recent times, measured by the server itself.
+    perf: Arc<perf::Perf>,
+    /// CER-574: the session cards, shared by the reads a page opens at once (`api::shared_cards`).
+    cards: Arc<recent::Every<(i64, Vec<ops::cards::Card>)>>,
+    /// CER-574: the machine's processes and ports, probed at most every few seconds.
+    host: Arc<recent::Every<api::HostProbe>>,
 }
 
 /// 127.0.0.1 unless `--bind` names another address.
@@ -151,8 +159,12 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
         facts: Arc::default(),
         docs: Arc::new(crate::doc::Roots::from_config(&app.cfg, app.db.path())),
         guests: Arc::default(),
+        perf: Arc::default(),
+        cards: Arc::default(),
+        host: Arc::default(),
     };
     let sweeper = state.db.clone();
+    let perf_writer = (state.db.clone(), state.perf.clone());
     if !args.no_sync {
         crate::link::spawn_background(app.db.path().to_path_buf(), app.cfg.clone());
     }
@@ -165,6 +177,7 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
         let result = rt.map_err(|e| e.to_string()).and_then(|rt| {
             rt.block_on(async move {
                 tokio::spawn(sweep_lost_runs(sweeper));
+                tokio::spawn(write_perf(perf_writer.0, perf_writer.1));
                 if let Some(db) = syncer.clone().filter(|_| !interval.is_zero()) {
                     tokio::spawn(background::sync_github(db, interval));
                 }
@@ -208,10 +221,55 @@ async fn sweep_lost_runs(db: worker::DbHandle) {
 }
 
 fn router(state: Shared) -> Router {
-    routes()
+    timed(routes(), state.clone())
         .layer(middleware::from_fn_with_state(state.clone(), auth::guard))
         .layer(middleware::map_response(security_headers))
         .with_state(state)
+}
+
+/// CER-574: every matched route timed by the server (`perf`), inside the sign-in guard.
+fn timed(r: Router<Shared>, state: Shared) -> Router<Shared> {
+    r.route_layer(middleware::from_fn_with_state(state, perf::time))
+}
+
+/// Writes the route timings to the database once a minute, for `loom perf` in another process, and runs the
+/// database's housekeeping once an hour.
+async fn write_perf(db: worker::DbHandle, perf: Arc<perf::Perf>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(60));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut minutes: u64 = 0;
+    loop {
+        tick.tick().await;
+        minutes += 1;
+        // CER-574: hourly housekeeping on the write connection (`SqliteStore::maintain`).
+        if minutes % 60 == 0
+            && let Err(e) = db.call(|app| app.db.maintain()).await
+        {
+            eprintln!("loom serve: housekeeping: {}", e.message);
+        }
+        // Review PR #106 r2 D-S3: rollups an older binary left behind without an event are rebuilt.
+        if minutes % 60 == 0 {
+            match db.call(|app| app.db.write(|tx| tx.reconcile_rollups())).await {
+                Ok(true) => eprintln!("loom serve: the rollups had drifted from the log; rebuilt them"),
+                Ok(false) => {}
+                Err(e) => eprintln!("loom serve: rollup check: {}", e.message),
+            }
+        }
+        let mut snap = perf.snapshot();
+        if snap.routes.is_empty() {
+            continue;
+        }
+        let r = db
+            .write(move |tx, ctx| {
+                snap.at = Some(ctx.now);
+                let text = serde_json::to_string(&snap).map_err(|e| Error::internal(e.to_string()))?;
+                tx.set_meta(perf::META_KEY, &text)
+            })
+            .await;
+        if let Err(e) = r {
+            eprintln!("loom serve: route timings: {}", e.message);
+        }
+    }
 }
 
 /// Every route, without the sign-in guard (`router` adds it; `bench` times the handlers on their own).
@@ -312,6 +370,11 @@ fn routes() -> Router<Shared> {
         .route("/api/capacity", get(api::capacity))
         .route("/api/kpi", get(api::kpi))
         .route("/api/status", get(api::status))
+        .route("/api/perf", get(api::perf))
+        .route("/api/flow", get(api::flow))
+        .route("/api/digest", get(api::digest))
+        .route("/api/plans/{id}/burnup", get(api::burn_up))
+        .route("/api/work/{id}/why", get(api::why))
         .route("/api/preview", post(api::preview))
         .route("/api/search", get(api::search))
         .route("/api/search/preview", get(api::search_preview))
@@ -360,11 +423,14 @@ pub fn bench<T: Send + 'static>(mut app: App, client: impl FnOnce(SocketAddr) ->
         facts: Arc::default(),
         docs: Arc::new(crate::doc::Roots::from_config(&app.cfg, app.db.path())),
         guests: Arc::default(),
+        perf: Arc::default(),
+        cards: Arc::default(),
+        host: Arc::default(),
     };
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
-    let app_router = routes().with_state(state);
+    let app_router = timed(routes(), state.clone()).with_state(state);
     std::thread::Builder::new().name("loom-bench-http".into()).spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
         if let Ok(rt) = rt {

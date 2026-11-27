@@ -751,6 +751,9 @@ fn topic_text(work: Option<&str>, headline: &str) -> String {
     }
 }
 
+/// The HEADs `pre_bash` saw for a call, by tool use id (`meta`), read and cleared by `post_tool`.
+const PRE_HEAD: &str = "hook.pre_head.";
+
 fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let Some(written) = input.tool_input.get("command").and_then(Value::as_str) else { return Ok(silent()) };
     let command = match input.session_id.as_deref() {
@@ -766,7 +769,9 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let prefix = cfg.work.prefix.clone();
-    for (branch, id) in policy::item_branches(command, &prefix) {
+    // CER-584, review PR #106 r1 A-S1/A-S2: the branches the line creates, read as the shell reads it; a claim run and
+    // succeeded first in an `&&` chain covers its branch, anything else is checked.
+    for (branch, id) in policy::branches_to_check(command, &prefix) {
         if let Some(reason) = app.read(|r, ctx| branch_refusal(r, ctx, &branch, &id))? {
             return Ok(guard_block(app, input, reason));
         }
@@ -797,6 +802,36 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         };
         if let Err(e) = app.write(Source::Hook, |tx, _| ops::call::start(tx, &call)) {
             eprintln!("loom hook: call record: {}", e.message);
+        }
+        // Review PR #106 r3 S1: the HEAD of each repo the command may add commits to, for the post-tool hook to
+        // compare: a commit is seen by HEAD moving, whatever git printed.
+        let heads: Vec<(String, Option<String>)> = coord::commit_dirs(command, &cwd)
+            .into_iter()
+            .map(|d| {
+                let h = system::head(&d);
+                (d, h)
+            })
+            .collect();
+        // Review PR #106 r5: when the command started, by the wall clock git stamps commits with (`SystemClock`, not
+        // the app's clock, which tests and LOOM_NOW fix).
+        let start = crate::clock::Clock::now(&crate::clock::SystemClock).unix_ms() / 1000;
+        let key = format!("{PRE_HEAD}{id}");
+        let watch = json!({"start": start, "heads": heads}).to_string();
+        // Final review F-N4: a watch whose call never reached the post-tool hook (killed, backgrounded) goes after an
+        // hour, with the next one written.
+        let keep = |tx: &mut dyn crate::store::Tx| -> Result<()> {
+            for (k, v) in tx.meta_prefix(PRE_HEAD)? {
+                let at = serde_json::from_str::<Value>(&v).ok().and_then(|w| w.get("start").and_then(Value::as_i64));
+                if at.is_none_or(|t| t < start - 3600) {
+                    tx.delete_meta(&k)?;
+                }
+            }
+            tx.set_meta(&key, &watch)
+        };
+        if !heads.is_empty()
+            && let Err(e) = app.write(Source::Hook, |tx, _| keep(tx))
+        {
+            eprintln!("loom hook: commit watch: {}", e.message);
         }
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
@@ -1082,6 +1117,49 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             eprintln!("loom hook: overlaps: {}", e.message);
         }
     }
+    // CER-585, review PR #106 r2/r3: the commits a call made are those HEAD gained since `pre_bash` looked (quiet
+    // commits too; a dry run or a failed commit moves nothing), each read from the commit and recorded with its SHA.
+    let mut commits_made: Vec<(String, String, Option<String>)> = Vec::new();
+    if let Some(id) = input.tool_use_id.as_deref() {
+        let key = format!("{PRE_HEAD}{id}");
+        let seen = app.read(|r, _| r.meta(&key)).ok().flatten();
+        if let Some(raw) = seen {
+            let _ = app.write(Source::Hook, |tx, _| tx.delete_meta(&key));
+            let watch: Value = serde_json::from_str(&raw).unwrap_or_default();
+            let start = watch.get("start").and_then(Value::as_i64).unwrap_or(i64::MAX);
+            let heads: Vec<(String, Option<String>)> =
+                watch.get("heads").cloned().and_then(|h| serde_json::from_value(h).ok()).unwrap_or_default();
+            for (dir, old) in heads {
+                let Some(new) = system::head(&dir).filter(|n| Some(n) != old.as_ref()) else { continue };
+                let branch = system::current_branch(&dir);
+                for sha in system::new_commits(&dir, old.as_deref(), &new, start) {
+                    commits_made.push((dir.clone(), sha, branch.clone()));
+                }
+            }
+        }
+    }
+    let mut weakened_notes = Vec::new();
+    for (dir, sha, branch) in &commits_made {
+        let diff = system::commit_test_diff(dir, sha).unwrap_or_default();
+        let findings = ops::claim_check::weakened_tests(&diff);
+        if findings.is_empty() {
+            continue;
+        }
+        let recorded = app.write(Source::Hook, |tx, ctx| {
+            let work = match branch {
+                Some(b) => ops::bind::branch_work(&*tx, ctx.cfg, b)?,
+                None => None,
+            };
+            ops::claim_check::record_weakened(tx, ctx, work.as_deref(), Some(sha), &findings)
+        });
+        if let Err(e) = recorded {
+            eprintln!("loom hook: test check: {}", e.message);
+        }
+        weakened_notes.push(format!(
+            "loom: commit {sha} weakens tests ({}); the item's card shows it until a review passes on a later commit",
+            findings.join("; ")
+        ));
+    }
     // Its own transaction: a failure here loses only this delivery (the next tool call or prompt retries), never
     // the facts above, and it never blocks the call.
     let delivered = app.write(Source::Hook, |tx, ctx| mid_turn(tx, ctx, input)).unwrap_or_else(|e| {
@@ -1089,7 +1167,8 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         String::new()
     });
     let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
-    let text: Vec<String> = [delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
+    let text: Vec<String> =
+        [weakened_notes.join("\n"), delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
     Ok(added_context(input, "PostToolUse", text.join("\n\n")))
 }
 
@@ -1267,6 +1346,8 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
     };
     let done = app.write(Source::Hook, |tx, ctx| {
         let builder = tx.run(run)?.is_some_and(|r| r.kind == RunKind::Builder);
+        // CER-585: "tests pass" with no passing test run recorded after the run's last edit is claimed, not proven.
+        ops::claim_check::check_report(tx, ctx, run, &report)?;
         let gap = if builder { rules::report_gap(&*tx, sid, agent, &report, &scope)? } else { None };
         rules::forget(tx, sid, Some(agent))?;
         let Some(gap) = gap else { return Ok(()) };

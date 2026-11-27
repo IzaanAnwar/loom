@@ -61,6 +61,12 @@
   --green-ink: #1b6e45;
   --yellow: #d8a11a;
   --violet: #8a5cd6;
+  /* CER-574: chart series in fixed order (blue, orange, aqua), validated for colour-blind separation on this surface;
+     a chart never cycles them. Marks only: chart text stays in the text tokens. */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --grid: var(--g3);
 
   --surface-app: var(--g1);
   --surface-side: var(--g2);
@@ -109,6 +115,10 @@
   --green-ink: #79d6a6;
   --yellow: #e9b741;
   --violet: #a988ea;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --grid: var(--g4);
 
   --surface-app: var(--g1);
   --surface-side: var(--g0);
@@ -158,6 +168,10 @@
     --green-ink: #79d6a6;
     --yellow: #e9b741;
     --violet: #a988ea;
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --grid: var(--g4);
 
     --surface-app: var(--g1);
     --surface-side: var(--g0);
@@ -204,4 +218,15 @@
   --success-soft: var(--green-soft);
   --success-ink: var(--green-ink);
   --overlay-shadow: var(--shadow-float);
+}
+
+/* CER-574: density. Comfortable is the default; compact tightens rows and table cells for long lists. */
+:root {
+  --cell-y: 6px;
+  --cell-x: 10px;
+}
+:root[data-density='compact'] {
+  --row: 30px;
+  --cell-y: 3px;
+  --cell-x: 8px;
 }

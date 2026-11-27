@@ -3,14 +3,14 @@
   import { sessionPath, link } from '../../lib/router.svelte';
 
   /** CER-311: sessions loom can't reach and sessions not answering, each with why and the fix. Renders nothing when all are reachable. */
-  let { reach }: { reach: Reach | undefined } = $props();
+  /** `folded` (CER-579): one line that opens to the list, for pages whose own work comes first. */
+  let { reach, folded = false }: { reach: Reach | undefined; folded?: boolean } = $props();
+  const count = $derived((reach?.unreachable.length ?? 0) + (reach?.not_answering.length ?? 0));
 
   const hhmm = (ts: string) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 </script>
 
-{#if reach && (reach.unreachable.length || reach.not_answering.length)}
-  <section class="block reach" aria-labelledby="reach-h" data-reach>
-    <header><h2 id="reach-h">Sessions loom can't reach</h2></header>
+{#snippet items(reach: Reach)}
     <ul>
       {#each reach.unreachable as u (u.session_id)}
         <li data-unreachable={u.cause}>
@@ -29,10 +29,34 @@
         </li>
       {/each}
     </ul>
-  </section>
+{/snippet}
+
+{#if reach && count > 0}
+  {#if folded}
+    <details class="folded" data-reach>
+      <summary>{count} session{count === 1 ? '' : 's'} loom can't reach or that aren't answering</summary>
+      {@render items(reach)}
+    </details>
+  {:else}
+    <section class="block reach" aria-labelledby="reach-h" data-reach>
+      <header><h2 id="reach-h">Sessions loom can't reach</h2></header>
+      {@render items(reach)}
+    </section>
+  {/if}
 {/if}
 
 <style>
+  .folded {
+    font-size: var(--text-sm);
+    color: var(--text-2);
+  }
+  .folded summary {
+    cursor: pointer;
+    color: var(--warning-ink);
+  }
+  .folded ul {
+    margin-top: var(--s2);
+  }
   ul {
     list-style: none;
     margin: 0;

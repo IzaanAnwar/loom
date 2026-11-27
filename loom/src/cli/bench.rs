@@ -62,7 +62,7 @@ pub enum BenchCmd {
         #[arg(long, default_value_t = 5)]
         writes_per_sec: u32,
         /// The p95 every page must stay under; a page over it fails the run (exit 3).
-        #[arg(long, default_value_t = 500)]
+        #[arg(long, default_value_t = 150)]
         budget_ms: u64,
     },
 }
@@ -78,6 +78,24 @@ fn refuse_real(cfg: &Config, db: &Path) -> Result<()> {
         return Err(Error::refused("loom bench never runs on the database your config names; give it a scratch file"));
     }
     Ok(())
+}
+
+/// The meta row `seed` leaves, which `board` and `pages` look for (CER-566 review).
+pub const SEEDED_KEY: &str = "bench.seeded";
+
+/// A database `loom bench seed` made, opened for timing. Any other database is refused, read before it is opened, so
+/// the bench never opens (and so never migrates or writes to) a copy of someone's real history.
+fn seeded_app(cfg: Config, db: &Path, json: bool) -> Result<App> {
+    if !db.is_file() {
+        return Err(Error::usage(format!("{} is no database: `loom bench seed --db {0}` first", db.display())));
+    }
+    if !crate::store::readonly::has_meta(db, SEEDED_KEY)? {
+        return Err(Error::refused(format!(
+            "{} was not made by `loom bench seed`: the bench times synthetic history only",
+            db.display()
+        )));
+    }
+    bench_app(cfg, db, json)
 }
 
 fn bench_app(cfg: Config, db: &Path, json: bool) -> Result<App> {
@@ -107,6 +125,8 @@ pub fn run(cmd: BenchCmd, json: bool) -> Result<Out> {
             let mut app = bench_app(cfg, &db, json)?;
             let started = Instant::now();
             let made = seed_history(&mut app, events, seed)?;
+            let mark = json!({ "events": made.events, "seed": seed }).to_string();
+            app.db.write(|tx| tx.set_meta(SEEDED_KEY, &mark))?;
             let secs = started.elapsed().as_secs_f64();
             let text = format!(
                 "Seeded {}: {} events, {} items, {} sessions, {} runs, {} PRs, {} decisions, {} messages in {secs:.0}s",
@@ -123,10 +143,7 @@ pub fn run(cmd: BenchCmd, json: bool) -> Result<Out> {
         }
         BenchCmd::Board { db, runs, budget_ms, only } => {
             refuse_real(&user, &db)?;
-            if !db.is_file() {
-                return Err(Error::usage(format!("{} is no database: `loom bench seed --db {0}` first", db.display())));
-            }
-            let mut app = bench_app(cfg, &db, json)?;
+            let mut app = seeded_app(cfg, &db, json)?;
             let paths = routes(&mut app)?;
             let paths: Vec<String> =
                 paths.into_iter().filter(|p| only.as_deref().is_none_or(|o| p.contains(o))).collect();
@@ -160,13 +177,11 @@ pub fn run(cmd: BenchCmd, json: bool) -> Result<Out> {
         }
         BenchCmd::Pages { db, runs, writes_per_sec, budget_ms } => {
             refuse_real(&user, &db)?;
-            if !db.is_file() {
-                return Err(Error::usage(format!("{} is no database: `loom bench seed --db {0}` first", db.display())));
-            }
-            let app = bench_app(cfg.clone(), &db, json)?;
+            let mut app = seeded_app(cfg.clone(), &db, json)?;
+            let pages = pages(&mut app)?;
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let writer = (writes_per_sec > 0).then(|| start_writer(cfg, db.clone(), writes_per_sec, stop.clone()));
-            let loads = crate::server::bench(app, move |addr| load_pages(addr, runs.max(1)));
+            let loads = crate::server::bench(app, move |addr| load_pages(addr, &pages, runs.max(1)));
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             let written = match writer {
                 Some(w) => w.join().map_err(|_| Error::internal("the bench writer panicked"))??,
@@ -234,21 +249,50 @@ fn time_routes(addr: std::net::SocketAddr, paths: &[String], runs: u32) -> Vec<(
 /// What a page asks for when it opens: `live.svelte.ts`'s board, agents, home and directory, the page view, and the
 /// page's own reads (`NowPage.svelte`, `RoomPage.svelte`).
 const LIVE: [&str; 4] = ["/api/board", "/api/agents", "/api/home", "/api/directory"];
-const PAGES: [(&str, &[&str]); 2] = [
-    ("/now", &["/api/now"]),
-    ("/room", &["/api/room/channels", "/api/cards", "/api/room/pins", "/api/room/owner", "/api/room/items"]),
-];
+/// CER-574: every page the board has a read of its own for, with an item, a run and a decision from the history.
+fn pages(app: &mut App) -> Result<Vec<(String, Vec<String>)>> {
+    let ids = ids(app)?;
+    let mut out: Vec<(String, Vec<String>)> = vec![
+        ("/now".into(), vec!["/api/now".into()]),
+        (
+            "/room".into(),
+            ["/api/room/channels", "/api/cards", "/api/room/pins", "/api/room/owner", "/api/room/items"]
+                .map(String::from)
+                .to_vec(),
+        ),
+        ("/".into(), vec!["/api/now".into()]),
+        ("/progress".into(), vec!["/api/progress".into()]),
+        ("/insights".into(), vec!["/api/insights".into()]),
+        ("/train".into(), vec!["/api/train".into(), "/api/releases".into()]),
+        ("/coord".into(), vec!["/api/coord".into(), "/api/capacity".into()]),
+        ("/roadmap".into(), vec!["/api/roadmap".into(), "/api/epics".into()]),
+        (
+            format!("/work/{}", ids.work),
+            vec![
+                format!("/api/work/{}", ids.work),
+                format!("/api/work/{}/handoff", ids.work),
+                format!("/api/work/{}/why", ids.work),
+                format!("/api/room/status/{}", ids.work),
+            ],
+        ),
+    ];
+    if !ids.run.is_empty() {
+        out.push((format!("/runs/{}", ids.run), vec![format!("/api/runs/{}", ids.run)]));
+    }
+    Ok(out)
+}
+
 /// A browser's connections to one host over HTTP/1.1.
 const BROWSER_CONNECTIONS: usize = 6;
 const BETWEEN_LOADS: Duration = Duration::from_millis(250);
 
-type PageLoads = Vec<(&'static str, Vec<Duration>, Vec<(String, u16, Vec<Duration>)>)>;
+type PageLoads = Vec<(String, Vec<Duration>, Vec<(String, u16, Vec<Duration>)>)>;
 
 /// Opens each page `runs` times, its requests six at a time, after one untimed load each (see `time_routes`): how
 /// long each load took until its last response, and each request's status and times.
-fn load_pages(addr: std::net::SocketAddr, runs: u32) -> PageLoads {
+fn load_pages(addr: std::net::SocketAddr, pages: &[(String, Vec<String>)], runs: u32) -> PageLoads {
     let mut out: PageLoads = Vec::new();
-    for (page, own) in PAGES {
+    for (page, own) in pages {
         let mut requests: Vec<(String, Option<String>)> = LIVE.iter().map(|p| (p.to_string(), None)).collect();
         requests.extend(own.iter().map(|p| (p.to_string(), None)));
         requests.push(("/api/views".into(), Some(json!({ "page": page }).to_string())));
@@ -284,7 +328,7 @@ fn load_pages(addr: std::net::SocketAddr, runs: u32) -> PageLoads {
         }
         let requests =
             requests.into_iter().zip(each).map(|((path, _), (status, times))| (path, status, times)).collect();
-        out.push((page, loads, requests));
+        out.push((page.clone(), loads, requests));
     }
     out
 }
@@ -357,10 +401,28 @@ impl Timing {
 
 /// Every board read (the router's GET routes, the search and doc reader aside: they read the search index and the
 /// file system, not the event history), with ids taken from the database for the routes that need one.
-fn routes(app: &mut App) -> Result<Vec<String>> {
-    let ids = app.read(|r, _| {
-        let work = r.works(&crate::store::WorkQuery { limit: Some(1), ..Default::default() })?;
-        let work = work.first().map(|w| w.id.clone()).unwrap_or_else(|| "ENG-1".into());
+/// The rows the routes about one thing are timed on.
+struct Ids {
+    work: String,
+    run: String,
+    session: String,
+    decision: String,
+    msg: Option<String>,
+}
+
+/// An item with a merged PR (the item page then reads PRs, checks and releases), a builder run, an open decision and
+/// the newest message.
+fn ids(app: &mut App) -> Result<Ids> {
+    app.read(|r, _| {
+        let merged = r.prs(&crate::store::PrQuery { states: vec![PrState::Merged], ..Default::default() })?;
+        let work = match merged.iter().find_map(|p| p.work_id.clone()) {
+            Some(w) => w,
+            None => r
+                .works(&crate::store::WorkQuery { limit: Some(1), ..Default::default() })?
+                .first()
+                .map(|w| w.id.clone())
+                .unwrap_or_else(|| "ENG-1".into()),
+        };
         let runs = r.runs(&crate::store::RunQuery {
             kind: Some(RunKind::Builder),
             states: ExecState::ALL.to_vec(),
@@ -381,9 +443,12 @@ fn routes(app: &mut App) -> Result<Vec<String>> {
             })?
             .first()
             .map(|e| format!("M-{}", e.seq));
-        Ok((work, run, session, decision, msg))
-    })?;
-    let (work, run, session, decision, msg) = ids;
+        Ok(Ids { work, run, session, decision, msg })
+    })
+}
+
+fn routes(app: &mut App) -> Result<Vec<String>> {
+    let Ids { work, run, session, decision, msg } = ids(app)?;
     let mut out: Vec<String> = [
         "/api/board",
         "/api/coord",
@@ -426,11 +491,20 @@ fn routes(app: &mut App) -> Result<Vec<String>> {
         "/api/capacity",
         "/api/kpi",
         "/api/status",
+        "/api/perf",
+        "/api/flow",
+        "/api/digest",
+        "/api/room/search?q=export",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
-    out.extend([format!("/api/work/{work}"), format!("/api/work/{work}/handoff"), format!("/api/room/status/{work}")]);
+    out.extend([
+        format!("/api/work/{work}"),
+        format!("/api/work/{work}/handoff"),
+        format!("/api/work/{work}/why"),
+        format!("/api/room/status/{work}"),
+    ]);
     // The routes about one row, when the history has one.
     if !run.is_empty() {
         out.extend([format!("/api/sessions/{session}"), format!("/api/runs/{run}")]);

@@ -8,6 +8,7 @@
   import { agoText, safeUrl } from '../../lib/format';
   import { link, workPath } from '../../lib/router.svelte';
   import { throttle } from '../../lib/throttle';
+  import ShippingOverview from './ShippingOverview.svelte';
   import type { ProofKey, ProofMark, ServiceTrain, Train, TrainState } from '../../lib/types';
 
   let train = $state<Train | null>(null);
@@ -59,14 +60,20 @@
   const cell = (s: ServiceTrain, id: string, key: ProofKey) => s.items.find((i) => i.id === id)?.matrix.cells.find((c) => c.key === key);
   let open = $state<Record<string, boolean>>({});
   const SHOWN = 4;
+  /** CER-582: the service blocks shown, by the overview's filter. */
+  let filter = $state<'all' | 'blocked' | 'ready'>('all');
+  const shown = $derived(
+    shipping.filter((s) => filter === 'all' || (filter === 'blocked' ? s.state === 'blocked' : s.state === 'ready' || s.state === 'ready_after')),
+  );
 </script>
 
 <main data-page="train">
-  <PageHeader title="Release train" icon="rocket" />
+  <PageHeader title="Shipping" icon="rocket" sub="what each service would ship if tagged now" />
   <div class="page">
-    <p class="muted lead">What each service would ship if tagged now: every item merged since its last prod tag, with its proof, and the order to tag services in. Read before saying "prod". Computed from loom's record; <code>loom train</code> prints the same.</p>
+    <p class="muted lead">Every item merged since each service's prod tag, with its proof, and the order to tag in; <code>loom train</code> prints the same.</p>
 
     {#if train}
+      <ShippingOverview {train} bind:filter />
       <section class="order" aria-label="Tag order" data-order={train.order.join(',')}>
         {#if train.order.length && ordered}
           <span class="muted">Tag in this order</span>
@@ -85,7 +92,7 @@
         {/if}
       </section>
 
-      {#each shipping as s (s.key)}
+      {#each shown as s (s.key)}
         <section class="svc" id="svc-{s.key}" data-service={s.key} data-state={s.state} aria-labelledby="h-{s.key}">
           <header>
             <h2 id="h-{s.key}">{s.key}</h2>

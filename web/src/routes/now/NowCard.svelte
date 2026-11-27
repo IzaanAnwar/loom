@@ -5,15 +5,38 @@
   import { clock } from '../../lib/clock.svelte';
   import { agoText } from '../../lib/format';
   import { decisionPath, link } from '../../lib/router.svelte';
+  import Fold from '../../lib/Fold.svelte';
 
-  let { card, onanswered }: { card: NowCard; onanswered?: () => void } = $props();
+  /** `keys`: the Needs you page answers with number keys, so each option shows its key. */
+  /** `title`: the ask's short name, shown first where the card stands alone (the Needs you panel). */
+  let {
+    card,
+    onanswered,
+    onsending,
+    keys = false,
+    title,
+    busy = $bindable(false),
+    locked = false,
+  }: {
+    card: NowCard;
+    onanswered?: () => void;
+    onsending?: (id: string) => void;
+    keys?: boolean;
+    title?: string;
+    busy?: boolean;
+    locked?: boolean;
+  } = $props();
+  /** The page is sending an answer to this ask from a key or chip: the panel waits too. */
+  const off = $derived(busy || locked);
+  const isTask = $derived(card.kind === 'task' || card.kind === 'command');
+  const whyShown = $derived(!!card.why && card.why.trim() !== (card.unblocks ?? '').trim());
 
   let other = $state('');
-  let busy = $state(false);
   let error = $state('');
 
   async function send(answer: string) {
-    if (!answer.trim() || busy) return;
+    if (!answer.trim() || off) return;
+    onsending?.(card.id);
     busy = true;
     error = '';
     const ok = await live.resolveDecision(card.id, () => api.answer(card.id, answer.trim()), card.work_id);
@@ -28,18 +51,27 @@
 </script>
 
 <article class="card" data-now={card.id} aria-labelledby="q-{card.id}">
-  <p class="context">{card.context}</p>
-  {#if card.situation}<p class="part" data-part="situation"><span class="tag">Now</span>{card.situation}</p>{/if}
-  {#if card.why}<p class="part" data-part="why"><span class="tag">Why it matters</span>{card.why}</p>{/if}
-  <h3 id="q-{card.id}">{card.ask}</h3>
+  {#if title}<p class="title">{title}</p>{/if}
+  <div class="context"><Fold text={card.context} lines={2} label="the context" copy={false} /></div>
+  {#if card.situation}<div class="part" data-part="situation"><span class="tag">Now</span><Fold text={card.situation} label="the situation" /></div>{/if}
+  {#if whyShown || (card.why && !title)}<div class="part" data-part="why"><span class="tag">Why it matters</span><Fold text={card.why} lines={3} label="why it matters" /></div>{/if}
+  <h3 id="q-{card.id}" class="sr">{title ?? card.id}</h3>
+  <div class="ask"><Fold text={card.ask} lines={6} label="the question" /></div>
   {#if card.also_waiting.length}
     <p class="waiting">Also waiting: {card.also_waiting.join(', ')}</p>
+  {/if}
+  {#if !card.options.length && isTask}
+    <div class="options" role="group" aria-label="Answers">
+      <button class="option first" disabled={off} onclick={() => send('Done')} data-option="1">
+        <span class="label">{#if keys}<kbd aria-hidden="true">1</kbd>{/if}Done</span>
+      </button>
+    </div>
   {/if}
   {#if card.options.length}
     <div class="options" role="group" aria-label="Answers">
       {#each card.options as o, i (o)}
-        <button class="option" class:first={i === 0} disabled={busy} onclick={() => send(o)}>
-          <span class="label">{o}</span>
+        <button class="option" class:first={i === 0} disabled={off} onclick={() => send(o)} data-option={i + 1}>
+          <span class="label">{#if keys && i < 9}<kbd aria-hidden="true">{i + 1}</kbd>{/if}{o}</span>
           {#if card.descriptions[i]}<span class="desc">{card.descriptions[i]}</span>{/if}
         </button>
       {/each}
@@ -47,8 +79,8 @@
   {/if}
   <form class="other" onsubmit={(e) => { e.preventDefault(); void send(other); }}>
     <label class="sr" for="other-{card.id}">Answer in your own words</label>
-    <input id="other-{card.id}" bind:value={other} placeholder={card.options.length ? 'Or say something else…' : 'Your answer…'} disabled={busy} />
-    <button class="btn small" type="submit" disabled={busy || !other.trim()}>Send</button>
+    <input id="other-{card.id}" data-other bind:value={other} placeholder={card.options.length ? 'Or say something else…' : 'Your answer…'} disabled={off} />
+    <button class="btn small" type="submit" disabled={off || !other.trim()}>Send</button>
   </form>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <footer>
@@ -70,10 +102,16 @@
     background: var(--surface);
     min-width: 0;
   }
+  .title {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+    color: var(--text);
+  }
   .context {
     margin: 0;
-    font-size: var(--text-sm);
-    color: var(--text-muted);
+    font-size: var(--text-xs);
+    color: var(--text-2);
     overflow-wrap: anywhere;
   }
   .part {
@@ -86,9 +124,9 @@
     display: block;
     font-size: var(--text-xs);
     font-weight: 600;
-    color: var(--text-muted);
+    color: var(--text-2);
   }
-  h3 {
+  .ask {
     margin: 0;
     font-size: var(--text-md);
     font-weight: 600;
@@ -98,7 +136,7 @@
   .waiting {
     margin: 0;
     font-size: var(--text-xs);
-    color: var(--text-muted);
+    color: var(--text-2);
   }
   .options {
     display: grid;
@@ -112,7 +150,7 @@
     min-height: 44px;
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    background: var(--control-bg);
+    background: var(--surface-raised);
     color: var(--text);
     font: inherit;
     cursor: pointer;
@@ -125,10 +163,20 @@
   }
   .option .label {
     font-weight: 600;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  kbd {
+    font: 500 var(--text-xs) var(--mono);
+    color: var(--text-2);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    padding: 0 4px;
   }
   .option .desc {
     font-size: var(--text-sm);
-    color: var(--text-muted);
+    color: var(--text-2);
     overflow-wrap: anywhere;
   }
   .other {
@@ -137,6 +185,9 @@
     min-width: 0;
   }
   .other input {
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-strong);
+    color: var(--text);
     flex: 1;
     min-width: 0;
     min-height: 36px;
@@ -146,7 +197,7 @@
     flex-wrap: wrap;
     gap: 6px;
     font-size: var(--text-xs);
-    color: var(--text-muted);
+    color: var(--text-2);
   }
   .error {
     margin: 0;

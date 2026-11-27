@@ -14,8 +14,9 @@ use crate::store::{Db, Reader, Store, Tx};
 pub type Job = Box<dyn FnOnce(&mut App) + Send>;
 type ReadJob = Box<dyn FnOnce(&mut Db, &Config, Ts) + Send>;
 
-/// CER-566: the read connections `loom serve` opens beside its write connection.
-pub const READERS: usize = 3;
+/// CER-566: the read connections `loom serve` opens beside its write connection. CER-574: one per connection a browser
+/// opens to the board (six over HTTP/1.1), so a page's first reads all run at once instead of three waiting.
+pub const READERS: usize = 6;
 
 /// The server's write connection stays on the thread that runs `loom serve`; handlers send it closures. Reads go to
 /// a few read-only connections of their own (CER-566): WAL lets them run beside the writer and each other, so a slow
@@ -31,7 +32,15 @@ pub struct DbHandle {
 pub fn channel(app: &App, readers: usize) -> Result<(DbHandle, mpsc::Receiver<Job>)> {
     let (tx, rx) = mpsc::channel();
     let reads = match app.clock.detached().filter(|_| readers > 0) {
-        Some(_) => Some(start_readers(app, readers)?),
+        // A read connection that can't open (another binary moved the schema on since the writer opened it) leaves
+        // every read on the write thread, as before CER-566, instead of stopping the server (CER-566 review).
+        Some(_) => match start_readers(app, readers) {
+            Ok(tx) => Some(tx),
+            Err(e) => {
+                eprintln!("loom serve: reads stay on the write connection: {}", e.message);
+                None
+            }
+        },
         None => None,
     };
     Ok((DbHandle { jobs: tx, reads }, rx))
@@ -40,8 +49,9 @@ pub fn channel(app: &App, readers: usize) -> Result<(DbHandle, mpsc::Receiver<Jo
 fn start_readers(app: &App, n: usize) -> Result<mpsc::Sender<ReadJob>> {
     let (tx, rx) = mpsc::channel::<ReadJob>();
     let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
-    for i in 0..n {
-        let mut db = Db::open_reader(app.db.path())?;
+    // Every connection opens before any thread starts: one that fails leaves no reader behind.
+    let dbs = (0..n).map(|_| Db::open_reader(app.db.path())).collect::<Result<Vec<_>>>()?;
+    for (i, mut db) in dbs.into_iter().enumerate() {
         let clock = app.clock.detached().ok_or_else(|| Error::internal("the clock can't be shared"))?;
         let cfg = app.cfg.clone();
         let rx = rx.clone();
@@ -192,5 +202,38 @@ pub fn run_jobs(app: &mut App, jobs: mpsc::Receiver<Job>) {
 pub fn run_one(app: &mut App, job: Job) {
     if std::panic::catch_unwind(AssertUnwindSafe(|| job(app))).is_err() {
         eprintln!("loom serve: a request panicked; its transaction was rolled back");
+    }
+}
+
+#[cfg(all(test, feature = "test-fault"))]
+mod tests {
+    use super::*;
+    use crate::cli::app::Caller;
+
+    // CER-566 review: a read connection that finds another schema version leaves the reads on the write thread; the
+    // server still answers instead of failing to start.
+    #[test]
+    fn reads_fall_back_to_the_write_thread_when_a_reader_cannot_open() {
+        let dir = std::env::temp_dir().join(format!("loom-worker-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        let cfg = Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
+        let mut app = App {
+            db: Db::open(&path).unwrap(),
+            cfg,
+            clock: Box::new(crate::clock::FixedClock::new("2026-11-03T12:00:00Z".parse().unwrap())),
+            caller: Caller::default(),
+            json: false,
+        };
+        crate::store::fault::set_schema_version(&path, 999).unwrap();
+        let (handle, jobs) = channel(&app, READERS).expect("the server starts without its readers");
+        assert!(handle.reads.is_none(), "no reader opened on a schema it does not know");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let read = std::thread::spawn(move || rt.block_on(handle.read(|r, _| r.last_seq())));
+        let job = jobs.recv_timeout(std::time::Duration::from_secs(5)).expect("the read went to the write thread");
+        run_one(&mut app, job);
+        assert_eq!(read.join().unwrap().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

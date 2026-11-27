@@ -3,8 +3,10 @@
   import { api } from '../../lib/api';
   import { live } from '../../lib/live.svelte';
   import { setTheme, theme, type ThemeMode } from '../../lib/theme.svelte';
+  import { density, setDensity } from '../../lib/density.svelte';
   import type { RuntimeSetting, Settings } from '../../lib/types';
   import PageHeader from '../../shell/PageHeader.svelte';
+  import PerfPanel from './PerfPanel.svelte';
 
   /** CER-202: the theme, and what loom runs with: its config file and the heavy-run limits, read-only (the owner
    *  changes them in the config). */
@@ -67,6 +69,19 @@
         {/each}
       </div>
       <p class="muted note">Kept in this browser. The sidebar's theme button and the command menu (<kbd>⌘K</kbd>) switch it too.</p>
+    </section>
+
+    <section aria-labelledby="density-h">
+      <h2 id="density-h">Density</h2>
+      <div class="choices" role="radiogroup" aria-labelledby="density-h">
+        {#each [{ mode: 'comfortable', label: 'Comfortable' }, { mode: 'compact', label: 'Compact' }] as const as d (d.mode)}
+          <label class="choice" class:on={density.mode === d.mode}>
+            <input type="radio" name="density" value={d.mode} checked={density.mode === d.mode} onchange={() => setDensity(d.mode)} />
+            {d.label}
+          </label>
+        {/each}
+      </div>
+      <p class="muted note">Compact fits more rows in tables and lists. Kept in this browser.</p>
     </section>
 
     {#if error}
@@ -150,6 +165,7 @@
         </dl>
       </section>
     {/if}
+    <PerfPanel />
   </div>
 </main>
 

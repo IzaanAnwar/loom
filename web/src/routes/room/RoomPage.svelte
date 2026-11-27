@@ -166,9 +166,13 @@
       if (want !== channel) return;
       posts = [...p.posts, ...posts];
       older = p.before;
+      olderFailed = false;
       if (page) page = { ...page, refs: { ...p.refs, ...page.refs } };
       await tick();
       if (scroller) scroller.scrollTop += scroller.scrollHeight - h;
+    } catch {
+      // A failed page stops the automatic paging until the owner asks again (no retry loop).
+      if (want === channel) olderFailed = true;
     } finally {
       loadingOlder = false;
     }
@@ -176,6 +180,8 @@
 
   const latest = () => (posts.length ? seqOf(posts[posts.length - 1]) : 0);
   function markRead(all = false) {
+    // Scrolling to the bottom of a filtered stream has not shown the hidden posts: only an explicit mark reads them.
+    if (!all && filter !== 'all') return;
     const id = all ? 'all' : channel;
     if (!id) return;
     const upto = all ? undefined : latest();
@@ -356,6 +362,31 @@
     e.stopPropagation();
     fn();
   }
+  /** CER-580: the stream narrowed to what is for the owner: requests and hand-overs, or messages that name them. */
+  let filter = $state<'all' | 'requests' | 'me'>('all');
+  /** The server says which posts name the owner (the same rule as the channel's mention count). */
+  const forMe = (p: { to: string; for_owner?: boolean }) => p.to === 'owner' || p.for_owner === true;
+  const shownPosts = $derived(
+    filter === 'all' ? posts : posts.filter((p) => (filter === 'requests' ? p.kind === 'request' || p.kind === 'handoff' : forMe(p))),
+  );
+  // A filtered stream short enough not to scroll never reaches the top: load older pages until it fills, ends,
+  // fails, or has read AUTO_PAGES pages for this filter (then "Older messages" goes on by hand).
+  const AUTO_PAGES = 10;
+  let olderFailed = $state(false);
+  let autoPages = 0;
+  $effect(() => {
+    void filter;
+    void channel;
+    void notices;
+    autoPages = 0;
+    olderFailed = false;
+  });
+  $effect(() => {
+    if (filter !== 'all' && shownPosts.length < 20 && older && !loadingOlder && !olderFailed && autoPages < AUTO_PAGES) {
+      autoPages += 1;
+      void loadOlder();
+    }
+  });
 </script>
 
 {#snippet header()}
@@ -415,6 +446,14 @@
           {/if}
         </ul>
       {/if}
+      {#if !found}
+        <div class="filters" role="radiogroup" aria-label="Show">
+          {#each [{ k: 'all', l: 'Everything' }, { k: 'requests', l: 'Requests' }, { k: 'me', l: 'For you' }] as const as f (f.k)}
+            <label class:on={filter === f.k}><input type="radio" name="room-filter" checked={filter === f.k} onchange={() => (filter = f.k)} />{f.l}</label>
+          {/each}
+          {#if filter !== 'all'}<span class="fcount">{shownPosts.length} of {posts.length}</span>{/if}
+        </div>
+      {/if}
       <div class="stream" bind:this={scroller} onscroll={() => {
         if (scroller && scroller.scrollTop < 60) void loadOlder();
         if (atBottom()) markRead();
@@ -433,17 +472,17 @@
         {:else}
           {#if streamError}<p class="err" role="alert">{streamError} <button class="btn ghost small" onclick={() => loadNewest(true)}>Try again</button></p>{/if}
           {#if older}<button class="btn ghost small older" onclick={loadOlder} disabled={loadingOlder}>{loadingOlder ? 'Loading…' : 'Older messages'}</button>{/if}
-          {#each posts as p, i (p.id)}
+          {#each shownPosts as p, i (p.id)}
             {#if p.id === firstNew && i > 0}<div class="new-line" role="separator" aria-label="New since you last read"><span>New</span></div>{/if}
             <Post
               m={p}
               refs={page?.refs ?? {}}
-              head={!continues(posts[i - 1], p) || p.id === firstNew}
+              head={!continues(shownPosts[i - 1], p) || p.id === firstNew}
               replies={p.replies}
               repliers={p.repliers}
               lastReplyAt={p.last_reply_at}
               open={p.open}
-              hide={hidden[i]}
+              hide={filter === 'all' ? hidden[i] : undefined}
               onthread={() => openThread(p.id)}
             />
           {:else}
@@ -492,6 +531,37 @@
 {#if switcher}<Switcher {places} onclose={() => (switcher = false)} />{/if}
 
 <style>
+  .filters {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px var(--s3) 6px calc(var(--s3) + 4px);
+    border-bottom: 1px solid var(--line);
+    font-size: var(--text-xs);
+  }
+  .filters label {
+    padding: 2px 10px;
+    border-radius: var(--radius-pill);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .filters label.on {
+    background: var(--accent-soft);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .filters label:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+  }
+  .filters input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .fcount {
+    margin-left: auto;
+    color: var(--text-2);
+  }
   .room {
     display: flex;
     flex-direction: column;

@@ -102,6 +102,9 @@ pub struct Overlap {
     /// The migration numbers both add under different names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub migrations: Vec<u64>,
+    /// CER-584: acknowledged (`loom coord ack`): shown as settled, never noticed again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub acked: bool,
 }
 
 /// The files `session`'s worktrees change in `repo`, as the hooks last read them; empty when none were read.
@@ -361,7 +364,10 @@ pub fn find(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Overlap>> {
                     (true, Some(true)) => Conflict::Clean,
                     (true, None) => Conflict::Unchecked,
                 };
-                out.push(Overlap { repo: repo.clone(), a: a.clone(), b: b.clone(), files, conflict, migrations });
+                let mut o =
+                    Overlap { repo: repo.clone(), a: a.clone(), b: b.clone(), files, conflict, migrations, acked: false };
+                o.acked = r.has_dedupe(&ack_key(&o.repo, &o.a.branch, &o.b.branch))?;
+                out.push(o);
             }
         }
     }
@@ -399,14 +405,54 @@ pub fn text(o: &Overlap, mine: &Side, other: &Side) -> String {
         _ => format!("conflict in {} (git can't merge them cleanly)", named(&o.files)),
     };
     format!(
-        "loom: overlap in {}: your branch {} and {who}{} {what}. Agree who lands first and rebase the other ({ask}).",
+        "loom: overlap in {}: your branch {} and {who}{} {what}. Agree who lands first and rebase the other ({ask}); \
+         then settle it: `loom coord ack {} {} {} --why \"...\"`.",
         o.repo,
         mine.label(),
         other.label(),
+        o.repo,
+        mine.branch,
+        other.branch,
     )
 }
 
 /// One notice per pair of branches: a file more in common later is on the board, not a new message (CER-308).
+/// The dedupe key of an acknowledgement of the overlap between two branches, in either order.
+fn ack_key(repo: &str, a: &str, b: &str) -> String {
+    let (x, y) = if a <= b { (a, b) } else { (b, a) };
+    format!("overlap-ack:{repo}:{x}|{y}")
+}
+
+/// CER-584: settles an overlap between two branches (who lands first is agreed, or it is no real clash): recorded with
+/// why, shown as acknowledged on the board, and never noticed again. Either session or the owner may say it.
+pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, a: &str, b: &str, why: &str) -> Result<bool> {
+    use crate::error::Error;
+    if why.trim().is_empty() {
+        return Err(Error::usage("say why it is settled: --why \"who lands first\""));
+    }
+    // Review PR #106 r1 A-S7: an overlap that exists now, settled by the owner or one of its two sessions.
+    let found = find(&*tx, ctx)?;
+    let Some(o) = found.iter().find(|o| {
+        short_repo(&o.repo) == short_repo(repo)
+            && ((o.a.branch == a && o.b.branch == b) || (o.a.branch == b && o.b.branch == a))
+    }) else {
+        return Err(Error::refused(format!("{a} and {b} in {repo} don't overlap now: nothing to settle")));
+    };
+    let party = |s: &Side| s.session_id.is_some() && s.session_id == ctx.session_id;
+    if !ctx.is_human() && !party(&o.a) && !party(&o.b) {
+        return Err(Error::refused(format!(
+            "only the owner or the sessions holding {a} and {b} settle their overlap; tell them in the room"
+        )));
+    }
+    // Final review F-N2: keyed by the overlap's own repo, as `find` reads it back, whatever spelling was typed.
+    let ev = ctx
+        .event(ty::OVERLAP_ACKED)
+        .subject(o.repo.clone())
+        .data(json!({"a": a, "b": b, "why": why.trim()}))
+        .dedupe(ack_key(&o.repo, a, b));
+    Ok(emit(tx, ctx, ev)?.is_some())
+}
+
 fn key(o: &Overlap) -> String {
     let (x, y) = if o.a.branch <= o.b.branch { (&o.a, &o.b) } else { (&o.b, &o.a) };
     format!("overlap:{}:{}|{}", o.repo, x.branch, y.branch)
@@ -429,7 +475,8 @@ fn service() -> Actor {
 pub fn warn(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Overlap>> {
     let found = find(&*tx, ctx)?;
     let mut fresh = Vec::new();
-    let worth = |o: &Overlap| o.conflict.real() && (o.a.session_id.is_some() || o.b.session_id.is_some());
+    let worth =
+        |o: &Overlap| o.conflict.real() && !o.acked && (o.a.session_id.is_some() || o.b.session_id.is_some());
     for o in found.into_iter().filter(worth) {
         let k = key(&o);
         if tx.has_dedupe(&k)? {
@@ -501,6 +548,7 @@ mod tests {
         let files: Vec<String> = ["a.tsx", "b.ts", "c.ts", "d.ts"].iter().map(|s| s.to_string()).collect();
         let (a, b) = (side("cer-168-tabs", "release", "Kaze"), side("cer-159-tabs", "release", "Hikari"));
         let o = Overlap {
+            acked: false,
             repo: "acme-app".into(),
             a: a.clone(),
             b: b.clone(),

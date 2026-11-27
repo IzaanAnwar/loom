@@ -21,6 +21,7 @@ pub mod planning;
 pub mod plugin;
 pub mod qa;
 pub mod review;
+pub mod rollup;
 pub mod room;
 pub mod rule;
 pub mod run;

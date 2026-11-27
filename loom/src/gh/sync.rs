@@ -737,7 +737,11 @@ fn dropped_as_moot(r: &dyn crate::store::Reader, id: &str) -> Result<bool> {
         limit: Some(1),
         ..Default::default()
     };
-    Ok(r.events(&q)?.first().is_some_and(|e| e.data.get("reason").and_then(|v| v.as_str()) == Some(MOOT_GATE)))
+    // Final review F-S2: a gate dropped because its PR closed is asked again once the PR is open and needs it.
+    Ok(r.events(&q)?.first().is_some_and(|e| {
+        let why = e.data.get("reason").and_then(|v| v.as_str());
+        why == Some(MOOT_GATE) || why == Some(ops::gate::CLOSED_PR_GATE)
+    }))
 }
 
 /// Gates apply to the self actor's open PRs on a work item; other authors' PRs are read-only here.

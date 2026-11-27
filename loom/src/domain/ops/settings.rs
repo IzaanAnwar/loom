@@ -132,6 +132,18 @@ pub const SPECS: &[Spec] = &[
         about: "A passing heavy run on the same tree and command is reused for this long",
     },
     Spec {
+        key: "capacity.laptop_builders",
+        kind: Kind::Count,
+        fallback: "0",
+        about: "Builders at once on this laptop, every pool and account together (0: no laptop-wide limit, only each pool's)",
+    },
+    Spec {
+        key: "rules.loom_repo",
+        kind: Kind::Text,
+        fallback: "",
+        about: "The repo key loom's own code lives in, for rules scoped to loom; empty: loom-scoped rules apply nowhere",
+    },
+    Spec {
         key: "scheduler.target_root",
         kind: Kind::Text,
         fallback: "",

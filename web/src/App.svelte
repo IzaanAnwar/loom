@@ -29,6 +29,8 @@
   import DocsPage from './routes/docs/DocsPage.svelte';
   import DocView from './routes/docs/DocView.svelte';
   import NotFound from './routes/notfound/NotFound.svelte';
+  import KitPage from './routes/kit/KitPage.svelte';
+  import DigestPage from './routes/digest/DigestPage.svelte';
   import Palette, { type Command } from './routes/board/Palette.svelte';
   import PreviewDrawer from './routes/search/PreviewDrawer.svelte';
   import SearchPage from './routes/search/SearchPage.svelte';
@@ -93,6 +95,8 @@
       ['/agents', 'agents'],
       ['/search', 'search'],
       ['/docs', 'docs'],
+      ['/kit', 'kit'],
+      ['/digest', 'digest'],
     ] as const) {
       if (p.startsWith(prefix)) return name;
     }
@@ -157,6 +161,8 @@
       if (e.key === 'Escape') el.blur();
       return;
     }
+    // Enter and Space activate the focused button or link; a shortcut never takes them away from it.
+    if ((e.key === 'Enter' || e.key === ' ') && el.closest('a, button, summary, [role="button"]')) return;
     if (Date.now() - leader < 900 && GO[e.key]) {
       e.preventDefault();
       leader = 0;
@@ -316,6 +322,10 @@
       <ReviewPage />
     {:else if page === 'settings'}
       <SettingsPage />
+    {:else if page === 'kit'}
+      <KitPage />
+    {:else if page === 'digest'}
+      <DigestPage />
     {:else if page === 'notfound'}
       <NotFound />
     {:else if page === 'insights'}

@@ -55,6 +55,8 @@
     {#if card.worked_by?.length}<span class="chip ok" title="Working on it now: {card.worked_by.join(', ')}">{card.worked_by[0]}{card.worked_by.length > 1 ? ` +${card.worked_by.length - 1}` : ''} on it</span>{/if}
     {#each newest as pr (pr.url)}<PrChip {...pr} compact />{/each}{#if card.prs.length > 1}<span class="more-prs" title="{card.prs.length} PRs">+{card.prs.length - 1}</span>{/if}
     {#if !card.prs.length && card.pushed?.length}<span class="chip" title="Pushed, no PR yet: {card.pushed.map((p) => p.branch).join(', ')}"><Icon name="branch" size={11} />pushed · {card.pushed[0].commits} commit{card.pushed[0].commits === 1 ? '' : 's'}</span>{/if}
+    {#if card.claimed_unproven}<span class="chip warning" data-unproven title="A report said “{card.claimed_unproven}”, but loom recorded no passing test run after the last edit">claimed, not proven</span>{/if}
+    {#if card.tests_weakened}<span class="chip warning" data-weakened title="{card.tests_weakened}">tests weakened</span>{/if}
     {#if card.stale_hours}<span class="chip warning" title="No news for {card.stale_hours} hours, past its stage's normal time">no news {Math.round(card.stale_hours / 24)}d</span>{/if}
     {#if card.decisions_open || card.gates_open}
       {@const n = card.decisions_open}

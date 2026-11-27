@@ -381,6 +381,94 @@ fn deny_simple(cfg: &Config, simple: &Simple) -> Option<String> {
     None
 }
 
+/// CER-584: the item a simple command makes the session's own. Review PR #106 r2 A-S2: only the exact shapes that
+/// claim when they run, `loom session claim work ID` and `loom run start --work ID [--kind K]` (flags in either
+/// order), with `loom` the first word: any other flag, `--help`, `--version`, `--dry-run`, a `help` word, an
+/// assignment or wrapper before it, or a path to loom is not counted, so the branch after it is checked.
+pub fn claims_item(words: &[String]) -> Option<String> {
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    let id = |s: &str| {
+        let (p, n) = s.split_once('-')?;
+        let prefix = !p.is_empty() && p.chars().all(|c| c.is_ascii_alphabetic());
+        (prefix && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| s.to_uppercase())
+    };
+    let kind = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    match w.as_slice() {
+        ["loom", "session", "claim", "work", x] => id(x),
+        ["loom", "run", "start", "--work", x] => id(x),
+        ["loom", "run", "start", "--work", x, "--kind", k] | ["loom", "run", "start", "--kind", k, "--work", x]
+            if kind(k) =>
+        {
+            id(x)
+        }
+        _ => None,
+    }
+}
+
+/// The links of `line` when it is nothing but simple commands joined by `&&`, each running only if the ones before
+/// it succeeded; None for anything else (`;`, `||`, a pipe, `&`, a newline, a subshell or group, `$(…)` or
+/// backticks, a redirection or heredoc, a backslash), where an earlier command may have failed or not run as
+/// written.
+fn and_chain(line: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = line.trim().chars().collect();
+    let mut links = Vec::new();
+    let mut cur = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\'' => {
+                let end = chars[i + 1..].iter().position(|x| *x == '\'')? + i + 1;
+                cur.extend(&chars[i..=end]);
+                i = end;
+            }
+            '"' => {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j] != '"' {
+                    if chars[j] == '\\' || chars[j] == '`' || (chars[j] == '$' && chars.get(j + 1) == Some(&'(')) {
+                        return None;
+                    }
+                    j += 1;
+                }
+                if j >= chars.len() {
+                    return None;
+                }
+                cur.extend(&chars[i..=j]);
+                i = j;
+            }
+            '&' if chars.get(i + 1) == Some(&'&') => {
+                links.push(std::mem::take(&mut cur));
+                i += 1;
+            }
+            ';' | '|' | '&' | '\n' | '(' | ')' | '{' | '}' | '`' | '<' | '>' | '\\' => return None,
+            '$' if chars.get(i + 1) == Some(&'(') => return None,
+            _ => cur.push(c),
+        }
+        i += 1;
+    }
+    links.push(cur);
+    links.iter().all(|l| shell::commands(l).len() == 1).then_some(links)
+}
+
+/// The branches named for an item that `command` creates (`item_branches`, read from the line as written, `bash -c`
+/// scripts included) and the guard must check. Review PR #106 r1 A-S1/A-S2: a claim covers a branch only when it
+/// really runs first and succeeds: the line is a plain `&&` chain and a link before the branch's runs loom itself to
+/// claim that item. Anything less is checked (fail closed).
+pub fn branches_to_check(command: &str, prefix: &str) -> Vec<(String, String)> {
+    let branches = item_branches(command, prefix);
+    let Some(links) = and_chain(command) else { return branches };
+    branches
+        .into_iter()
+        .filter(|(branch, id)| {
+            let made = links.iter().position(|l| item_branches(l, prefix).iter().any(|(b, _)| b == branch));
+            let claimed = links
+                .iter()
+                .position(|l| shell::commands(l).first().and_then(|w| claims_item(w)).as_deref() == Some(id.as_str()));
+            !matches!((claimed, made), (Some(c), Some(m)) if c < m)
+        })
+        .collect()
+}
+
 /// Branches a command creates whose name starts with an item id (`cer-12-…` for prefix CER): `git checkout -b`,
 /// `git switch -c`, `git branch <new>`, `git worktree add -b <new>`, and `git worktree add <path>` with no commit,
 /// which names the branch after the path. Returns (branch, item id).
@@ -762,6 +850,80 @@ mod tests {
             assert!(deny(&c, cmd, &Fixed(None)).unwrap().contains("LOOM_CONFIG here"), "{cmd}");
         }
         assert!(deny(&c, "cat $LOOM_CONFIG", &Fixed(None)).is_none());
+    }
+
+    // CER-584: a claim run first in an `&&` chain covers the branch after it; claims_item reads loom's own words.
+    #[test]
+    fn a_claim_earlier_in_the_line_counts_for_the_branch_after_it() {
+        let line = "loom session claim work CER-9 && git worktree add -b cer-9-fix ../w origin/main";
+        assert!(branches_to_check(line, "CER").is_empty());
+        let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(claims_item(&w("loom run start --kind builder --work cer-4")), Some("CER-4".into()));
+        assert_eq!(claims_item(&w("loom --json run start --kind builder --work cer-4")), None, "only the exact shape");
+        assert_eq!(claims_item(&w("loom work show CER-4")), None);
+        assert_eq!(claims_item(&w("echo loom session claim work CER-4")), None);
+    }
+
+    /// Review PR #106 r1 A-S1/A-S2: the guard keeps the shell's word boundaries (a `bash -c` script is read as the
+    /// shell reads it), and only a claim that really runs, and has succeeded before the branch is made (`&&`), covers
+    /// the branch. Anything else is checked.
+    #[test]
+    fn r1_a_s1_s2_only_an_executed_successful_claim_covers_a_branch() {
+        let checked = |c: &str| branches_to_check(c, "CER").into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        let must = |c: &str| assert_eq!(checked(c), vec!["CER-999"], "{c}");
+        must("bash -c 'git switch -c cer-999-x'");
+        must("sh -c \"git checkout -b cer-999-x origin/main\"");
+        must("echo loom session claim work CER-999; git switch -c cer-999-x");
+        must("echo 'loom session claim work CER-999' && git switch -c cer-999-x");
+        must("false; loom session claim work CER-999; git switch -c cer-999-x");
+        must("loom session claim work CER-999; git switch -c cer-999-x");
+        must("loom session claim work CER-999 || git switch -c cer-999-x");
+        must("(loom session claim work CER-999) && git switch -c cer-999-x");
+        must("loom session claim work CER-999\ngit switch -c cer-999-x");
+        must("loom session claim work CER-999 | git switch -c cer-999-x");
+        must("x=$(loom session claim work CER-999) && git switch -c cer-999-x");
+        must("bash -c 'loom session claim work CER-999' && git switch -c cer-999-x");
+        must("git switch -c cer-999-x && loom session claim work CER-999");
+        must("loom session claim work CER-998 && git switch -c cer-999-x");
+        // A claim that runs and succeeds first covers it.
+        assert!(checked("loom session claim work CER-999 && git switch -c cer-999-x").is_empty());
+        assert!(checked("loom session claim work cer-999 && cd r && git worktree add -b cer-999-x ../w origin/main").is_empty());
+        assert!(checked("loom run start --kind builder --work CER-999 && git switch -c cer-999-x").is_empty());
+    }
+
+    /// Review PR #106 r2 A-S2: only the exact claim shapes count, so help, version, dry runs and any other flag
+    /// (anything clap would answer without claiming) leave the branch checked.
+    #[test]
+    fn r2_a_s2_only_the_exact_claim_shapes_cover_a_branch() {
+        let checked = |c: &str| branches_to_check(c, "CER").into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        for claim in [
+            "loom run start --help --work CER-999",
+            "loom run start --work CER-999 --help",
+            "loom run start -h --work CER-999",
+            "loom run start --work CER-999 --dry-run",
+            "loom run start --work CER-999 --version",
+            "loom run start --work CER-999 --kind builder --label x",
+            "loom session claim work CER-999 --help",
+            "loom session claim work CER-999 --dry-run",
+            "loom --help session claim work CER-999",
+            "loom --json session claim work CER-999",
+            "loom help session claim work CER-999",
+            "FOO=1 loom session claim work CER-999",
+            "env loom session claim work CER-999",
+            "/usr/local/bin/loom session claim work CER-999",
+        ] {
+            let line = format!("{claim} && git switch -c cer-999-x");
+            assert_eq!(checked(&line), vec!["CER-999"], "{line}");
+        }
+        for claim in [
+            "loom session claim work CER-999",
+            "loom run start --work CER-999",
+            "loom run start --work CER-999 --kind builder",
+            "loom run start --kind builder --work CER-999",
+        ] {
+            let line = format!("{claim} && git switch -c cer-999-x");
+            assert!(checked(&line).is_empty(), "{line}");
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { tick, onMount, untrack } from 'svelte';
   import { api } from '../../lib/api';
   import { live } from '../../lib/live.svelte';
   import { clock } from '../../lib/clock.svelte';
@@ -46,6 +46,21 @@
   const kindName = (r: Run) => view?.names?.[r.id] ?? (r.kind === 'session' ? 'Session' : human(r.kind));
   const run = $derived(view?.run);
   const end = $derived(view ? ending(view.run, view.events) : null);
+  /** CER-581: the run's first failed command or test, oldest first, so "what went wrong" is one click. */
+  const firstFail = $derived(
+    view ? [...view.events].sort((a, b) => a.seq - b.seq).find((e) => e.outcome === 'fail' || e.outcome === 'failed') : undefined,
+  );
+  /** The failure is usually a routine event (a failed command or test) the timeline folds away: show it, then scroll. */
+  let reveal = $state<number | null>(null);
+  async function jumpToFailure() {
+    if (!firstFail) return;
+    reveal = firstFail.seq;
+    await tick();
+    const el = document.querySelector<HTMLElement>(`[data-seq="${firstFail.seq}"]`);
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el?.classList.add('flash');
+    setTimeout(() => el?.classList.remove('flash'), 1600);
+  }
   const resumable = $derived(!!run && ['lost', 'interrupted', 'stalled', 'failed'].includes(run.exec_state) && !run.resumed_by);
   const trail = $derived(
     view?.work
@@ -130,7 +145,10 @@
       </section>
     {/if}
 
-    <Timeline events={view.events} label="Timeline" />
+    {#if firstFail}
+      <button class="btn small jump" data-first-failure onclick={jumpToFailure}>Jump to the first failure ({firstFail.type}{firstFail.subject ? `: ${firstFail.subject.slice(0, 60)}` : ''})</button>
+    {/if}
+    <Timeline events={view.events} label="Timeline" {reveal} />
   {:else if error}
     <p class="missing" role="alert">Run {shortRun(id)}: {error}</p>
   {:else}
@@ -139,6 +157,14 @@
 </main>
 
 <style>
+  .jump {
+    margin: var(--s2) 0;
+  }
+  :global(li.flash) {
+    outline: 2px solid var(--warning-ink);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
   .page {
     max-width: 880px;
     padding: 16px 24px 48px;

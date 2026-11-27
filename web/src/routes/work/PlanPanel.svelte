@@ -1,12 +1,20 @@
 <script lang="ts">
   import { api, ApiError } from '../../lib/api';
   import { link, workPath } from '../../lib/router.svelte';
-  import type { LivePlan, PlanReport } from '../../lib/types';
+  import type { BurnUp, LivePlan, PlanReport } from '../../lib/types';
+  import Lines from '../../lib/charts/Lines.svelte';
+  import { shortDay } from '../../lib/charts/scale';
 
   /** CER-489/491: the item's approved plan, live, in one line a manager reads (status, likely and latest dates, how
    * much is done), the items with where each stands, the plan's open problems once, and the management report as a
    * document to copy, download or record as sent. */
   let { id }: { id: string } = $props();
+  /** CER-589: the plan's burn-up: its scope and what reached prod, day by day. */
+  let burn = $state<BurnUp | null>(null);
+  $effect(() => {
+    const want = id;
+    void api.burnUp(want).then((b) => want === id && (burn = b), () => (burn = null));
+  });
 
   let plan = $state<LivePlan | null>(null);
   let report = $state<PlanReport | null>(null);
@@ -40,6 +48,20 @@
 {#if plan}
   <section class="sec" aria-labelledby="plan-h">
     <h2 id="plan-h" class="section-title">Plan</h2>
+    {#if burn && burn.days.length > 1}
+      <div class="burn" data-burnup>
+        <Lines
+          title="Burn-up"
+          note="items in the plan and in prod"
+          labels={burn.days.map((d) => shortDay(d))}
+          series={[
+            { key: 'scope', label: 'Scope', values: burn.scope, dashed: true },
+            { key: 'done', label: 'In prod', values: burn.done },
+          ]}
+          height={140}
+        />
+      </div>
+    {/if}
     <p class="line" data-plan-line>
       {#if report}<span class="chip {tone(report.status)}">{word(report.status)}</span>{/if}
       {#if report?.likely}<span>likely done <strong>{report.likely}</strong>{report.latest && report.latest !== report.likely ? ` (at the latest ${report.latest})` : ''}</span>{:else}<span>done</span>{/if}
@@ -83,6 +105,9 @@
 {/if}
 
 <style>
+  .burn {
+    margin: var(--s2) 0 var(--s3);
+  }
   .plan-err {
     margin: var(--s2) 0;
     color: var(--text-2);

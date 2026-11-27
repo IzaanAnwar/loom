@@ -642,7 +642,7 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
         let verdict = env
             .try_as(&who, Source::Hook, |tx, ctx| {
                 Ok(match reask::find(&*tx, ctx, &new)? {
-                    Some(m) => match cockpit::verdict(&*tx, ctx, &m, r.pop_up)? {
+                    Some(m) => match cockpit::verdict(&*tx, ctx, &m, r.pop_up, (what.as_str(), text.as_str()))? {
                         cockpit::Verdict::Refuse(why) => Some((m.decision.id.clone(), why)),
                         _ => None,
                     },
@@ -1387,4 +1387,136 @@ fn review_r2_f50_the_same_option_with_other_numbers_is_another_answer() {
     assert!(!ops::decide::same_answer_to(&opts, "Deploy version v1.2.3", "Deploy version v1.2.4"));
     assert!(ops::decide::same_answer_to(&opts, "Deploy", "Deploy version v1.2.3"), "naming a version adds no clash");
     assert!(ops::decide::same_answer_to(&opts, "Deploy version v1.2.3", "deploy, version v1.2.3"));
+}
+
+/// CER-584: an agent recording the owner's answer in other words (more detail, the option's own words) adds a note to
+/// the decision instead of a conflict for the owner to settle; a different option is still a conflict.
+#[test]
+fn an_answer_in_other_words_is_a_note_not_a_conflict() {
+    let mut env = Env::new("cockpit-584-note");
+    env.start_session("s1");
+    let d = env.as_(&session("s1"), |tx, ctx| {
+        ops::decide::ask(
+            tx,
+            ctx,
+            &loom::domain::input::DecisionAsk {
+                kind: DecisionKind::Decision,
+                what: "Ship the reminder copy".into(),
+                ask: "Which copy ships?".into(),
+                unblocks: "the reminder email".into(),
+                options: vec!["Approve (Recommended)".into(), "Rewrite it".into()],
+                gate_for: None,
+                work_id: None,
+            },
+        )
+    })
+    .id;
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "Approve (Recommended)"));
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
+    for again in ["Approve, and ship it after the QA run", "yes, go ahead"] {
+        let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, again, &how));
+        assert!(r.is_ok(), "{again:?} agrees: {r:?}");
+    }
+    assert!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).is_empty(), "no conflict to settle");
+    let notes = env
+        .db
+        .read(|r| r.events(&loom::store::EventQuery { decision_id: Some(d.clone()), kinds: vec!["decision.noted".into()], ..Default::default() }))
+        .unwrap();
+    assert_eq!(notes.len(), 2, "each kept as a note on the decision");
+    let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, "Rewrite it", &how));
+    assert!(r.is_err(), "another option is still a conflict");
+}
+
+/// Review PR #106 r1 A-S8: "Follow-up to D-n" in front of the same question with the same options is the same
+/// question: it is not opened again for the owner.
+#[test]
+fn r1_a_s8_a_follow_up_with_the_same_question_and_options_is_still_a_re_ask() {
+    let mut env = Env::new("followup-same");
+    env.start_session("s1");
+    let opts = vec![("Monday".to_string(), "start of week".to_string()), ("Friday".to_string(), "end".to_string())];
+    let q = |header: Option<&str>| ops::cockpit::Question {
+        question: "Which day should the digest go out?".into(),
+        header: header.map(str::to_string),
+        options: opts.clone(),
+        multi: false,
+    };
+    let first = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[q(Some("Digest day"))], Some("toolu_1")));
+    let Some(ops::cockpit::Asked::Opened { decision }) = first.first().cloned() else { panic!("{first:?}") };
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Monday"));
+    let header = format!("Follow-up to {decision}");
+    let again =
+        env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[q(Some(header.as_str()))], Some("toolu_2")));
+    assert!(!matches!(again.first(), Some(ops::cockpit::Asked::Opened { .. })), "reopened: {again:?}");
+    // A follow-up that asks something new is opened.
+    let next = ops::cockpit::Question {
+        question: "Which hour on Monday should the digest go out?".into(),
+        header: Some(header.clone()),
+        options: vec![("9:00".into(), "".into()), ("17:00".into(), "".into())],
+        multi: false,
+    };
+    let new = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[next], Some("toolu_3")));
+    assert!(matches!(new.first(), Some(ops::cockpit::Asked::Opened { .. })), "{new:?}");
+}
+
+/// Final review F-S1: a second answer in free text that doesn't clearly agree with the standing one is a conflict
+/// for the owner, not a note filed quietly: "Scrap the email entirely" after "Rewrite it", or another palette.
+#[test]
+fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
+    let mut env = Env::new("cockpit-fs1");
+    env.start_session("s1");
+    let ask = |env: &mut Env, what: &str, q: &str, options: Vec<String>| {
+        let input = loom::domain::input::DecisionAsk {
+            kind: DecisionKind::Decision,
+            what: what.into(),
+            ask: q.into(),
+            unblocks: "the reminder email".into(),
+            options,
+            gate_for: None,
+            work_id: None,
+        };
+        env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id
+    };
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
+    let d = ask(&mut env, "Ship the reminder copy", "Which copy ships?", vec!["Approve (Recommended)".into(), "Rewrite it".into()]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "Rewrite it"));
+    let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, "Scrap the email entirely", &how));
+    assert!(r.is_err(), "{r:?}");
+    let p = ask(&mut env, "Pick the chart colours", "Which palette for the charts?", vec![]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &p, "Use the blue palette"));
+    let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &p, "Use the green palette", &how));
+    assert!(r.is_err(), "{r:?}");
+    let open = read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now));
+    assert_eq!(open.len(), 2, "both are conflicts to settle: {open:?}");
+    // The standing answer said again with more to it stays a note.
+    let more = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &p, "Use the blue palette, darker", &how));
+    assert!(more.is_ok(), "{more:?}");
+    // Re-review F-S1: every word of the standing answer, and a reversal.
+    let y = ask(&mut env, "Send the reminder", "Send it today?", vec![]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &y, "Yes"));
+    for (d, again) in [(&y, "No, my earlier yes was a mistake"), (&p, "Use the blue palette, not now")] {
+        let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, d, again, &how));
+        assert!(r.is_err(), "{again}: {r:?}");
+    }
+    assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 4);
+    // Re-review r7: a reversal behind the same yes is a conflict; a yes before the standing words or a separate
+    // remark is a note.
+    let z = ask(&mut env, "Send the digest", "Send it now?", vec![]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &z, "Yes"));
+    let r = env.as_(&session("s1"), |tx, ctx| {
+        ops::decide::answer_with(tx, ctx, &z, "Yes was a mistake. Hold the reminder.", &how)
+    });
+    assert!(r.is_err(), "{r:?}");
+    let r = env.as_(&session("s1"), |tx, ctx| {
+        ops::decide::answer_with(tx, ctx, &p, "Sure, use the blue palette, darker", &how)
+    });
+    assert!(r.is_ok(), "a yes before the standing words is a note: {r:?}");
+    // Re-review r8: a new negation anywhere goes to the owner, a reversal ("No, use the rewrite") and a side remark
+    // ("No rush") alike.
+    let k = ask(&mut env, "The reminder copy", "Which copy?", vec![]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &k, "Keep the current copy"));
+    for again in ["Keep the current copy. No, use the rewrite.", "Keep the current copy. No rush on the handoff."] {
+        let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &k, again, &how));
+        assert!(r.is_err(), "{again}: {r:?}");
+    }
+    assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 7);
 }

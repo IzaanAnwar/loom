@@ -93,6 +93,8 @@ pub mod ty {
     pub const DECISION_WAITING: &str = "decision.waiting";
     /// A new ask its asker says is another question than the decisions in `data.distinct_from` (the override).
     pub const DECISION_DISTINCT: &str = "decision.distinct";
+    /// CER-584: a later answer in other words that picks no other option: kept as a note on the decision.
+    pub const DECISION_NOTED: &str = "decision.noted";
     /// The asking agent checked a task the owner marked done (CER-316): passed or failed, and what it saw.
     pub const DECISION_CHECKED: &str = "decision.checked";
     /// The owner said they are away (questions wait for the Now page first) or back.
@@ -178,10 +180,14 @@ pub mod ty {
     pub const HOLD_SET: &str = "hold.set";
     pub const HOLD_RELEASED: &str = "hold.released";
     pub const OVERLAP_FOUND: &str = "overlap.found";
+    /// CER-584: a session or the owner settled an overlap notice (who lands first is agreed).
+    pub const OVERLAP_ACKED: &str = "overlap.acked";
 
     pub const RELEASE_RECORDED: &str = "release.recorded";
     pub const RELEASE_VERIFIED: &str = "release.verified";
     pub const RELEASE_AMENDED: &str = "release.amended";
+    /// CER-587: an item a release claimed but does not carry, taken off it (`loom release unlink`).
+    pub const RELEASE_UNLINKED: &str = "release.unlinked";
     pub const RELEASE_MERGED: &str = "release.merged";
     /// CER-506: a release 12h without prod checks, none covering it; the room was told once (data: hours, work_ids).
     pub const RELEASE_UNCHECKED: &str = "release.unchecked";

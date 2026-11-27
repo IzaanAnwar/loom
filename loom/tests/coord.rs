@@ -376,6 +376,7 @@ fn overlapping_branches_warn_both_sessions_once() {
         let msg = inbox.iter().find(|i| i.text.contains(other)).unwrap_or_else(|| panic!("{sid}: {inbox:?}"));
         assert!(msg.text.contains("overlap in acme-app") && msg.text.contains(tabs), "{}", msg.text);
         assert!(!inbox.iter().any(|i| i.text.contains("cer-171-tabs-end")), "a clean merge is no notice");
+        assert!(msg.text.contains("loom coord ack acme-app"), "the notice says how to settle it: {}", msg.text);
     }
     assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per pair");
     // CER-308 (Raijin 9): a file more in common is no second notice for the same pair.
@@ -415,9 +416,39 @@ fn overlapping_branches_warn_both_sessions_once() {
     env.as_(&session("s1"), |tx, ctx| {
         ops::claim::claim(tx, ctx, ClaimKind::Pr, &url_of(174), ClaimHow::Auto, None)
     });
+    // CER-584: a pair acknowledged before its notice is shown as settled and never told.
+    let exists = read(&mut env, ops::overlap::find).iter().any(|o| {
+        [o.a.branch.as_str(), o.b.branch.as_str()].contains(&"cer-174-mig")
+            && [o.a.branch.as_str(), o.b.branch.as_str()].contains(&"cer-168-tabs")
+    });
+    let acked = env.try_as(&human(), Source::Cli, |tx, ctx| {
+        ops::overlap::ack(tx, ctx, "acme-app", "cer-174-mig", "cer-168-tabs", "174 lands first")
+    });
+    assert_eq!(acked.is_ok(), exists, "only an overlap that exists is settled: {acked:?}");
+    let found = read(&mut env, ops::overlap::find);
+    let pair = |x: &str, y: &str| found.iter().find(|o| (o.a.branch == x && o.b.branch == y) || (o.a.branch == y && o.b.branch == x)).cloned();
+    if let Some(o) = pair("cer-174-mig", "cer-168-tabs") {
+        assert!(o.acked, "{o:?}");
+    }
+    assert!(env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", "a", "b", " ")).is_err(), "a reason is needed");
     let fresh = env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx));
     assert_eq!(fresh.len(), 1, "{fresh:?}");
     assert_eq!((fresh[0].conflict, fresh[0].migrations.clone()), (ops::overlap::Conflict::Migration, vec![42]));
+    // Acknowledging the migration clash settles it: shown as acknowledged, no notice again.
+    let (x, y) = (fresh[0].a.branch.clone(), fresh[0].b.branch.clone());
+    // Review PR #106 r1 A-S7: only the owner or one of the two sessions settles it, and only an overlap that exists.
+    env.start_session("s9");
+    let outsider =
+        env.try_as(&session("s9"), Source::Cli, |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", &x, &y, "not mine"));
+    assert_eq!(outsider.map_err(|e| e.exit), Err(3), "a session outside the pair can't settle it");
+    let none = env.try_as(&human(), Source::Cli, |tx, ctx| {
+        ops::overlap::ack(tx, ctx, "acme-app", "cer-1-none", "cer-2-none", "no such overlap")
+    });
+    assert!(none.is_err(), "no overlap between those branches");
+    let party = fresh[0].a.session_id.clone().expect("a session holds the branch");
+    env.as_(&session(&party), |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", &y, &x, "173 takes 43"));
+    let again = read(&mut env, ops::overlap::find);
+    assert!(again.iter().find(|o| o.a.branch == x && o.b.branch == y).is_some_and(|o| o.acked), "either order");
     let inbox = env.as_(&session("s1"), |tx, ctx| ops::inbox::list(tx, ctx, "s1"));
     assert!(inbox.iter().any(|i| i.text.contains("both add migration 42")), "{inbox:?}");
 }
@@ -1561,4 +1592,174 @@ fn one_accounts_usage_stops_only_its_own_builders() {
     );
     let st = env.as_(&session("s2"), |tx, ctx| ops::status::status(&*tx, ctx));
     assert_eq!(st.model_weekly_pct, Some(46.0), "the status line reads the session's account");
+}
+
+/// Review PR #106 r3 S1: a commit is seen by HEAD moving between the hooks, not by what git printed: quiet commits
+/// (`-q`, `--quiet`, output thrown away) that weaken tests are recorded with their SHAs; a dry run records nothing.
+#[test]
+fn r3_s1_quiet_commits_are_seen_by_head_moving() {
+    let b = Bin::new("weaken-quiet", 1);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let (_, w, _) =
+        b.json(&["work", "new", "Totals", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"], &[]);
+    let id = w["work"]["id"].as_str().unwrap().to_string();
+    let repo = b.dir.join("repo");
+    let git = |args: &[&str]| -> String {
+        let out = Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    git(&["checkout", "-q", "-b", &format!("{}-totals", id.to_lowercase())]);
+    for f in ["a", "b", "c"] {
+        std::fs::write(repo.join(format!("tests/{f}.rs")), "#[test]\nfn t() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "tests"]);
+    let cwd = repo.display().to_string();
+    let call = |n: usize, command: &str, run: &dyn Fn()| {
+        let input = |event: &str| {
+            json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
+                   "tool_use_id": format!("tq-{n}"), "tool_input": {"command": command},
+                   "tool_response": {"stdout": "", "stderr": ""}})
+        };
+        b.hook("pre-bash", input("PreToolUse"));
+        run();
+        b.hook("post-tool", input("PostToolUse"));
+    };
+    let weakened = || {
+        let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened' ORDER BY seq"], &[]);
+        v.as_array().cloned().unwrap_or_default().iter().map(|r| r["c"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>()
+    };
+    let drop_assert = |f: &str| {
+        std::fs::write(repo.join(format!("tests/{f}.rs")), "#[test]\nfn t() {\n}\n").unwrap();
+        git(&["add", "."]);
+    };
+    drop_assert("a");
+    call(0, "git commit --dry-run -m x", &|| {
+        git(&["commit", "--dry-run", "-m", "x"]);
+    });
+    assert!(weakened().is_empty(), "a dry run moves no HEAD");
+    let mut shas = Vec::new();
+    for (n, (f, command, flag)) in
+        [("a", "git commit -q -m drop", "-q"), ("b", "git commit --quiet -m drop", "--quiet"), ("c", "git commit -m drop > /dev/null", "-q")]
+            .into_iter()
+            .enumerate()
+    {
+        if f != "a" {
+            drop_assert(f);
+        }
+        call(n + 1, command, &|| {
+            git(&["commit", flag, "-m", "drop"]);
+        });
+        shas.push(git(&["rev-parse", "HEAD"]).trim().to_string());
+    }
+    let got = weakened();
+    assert_eq!(got.len(), 3, "{got:?}");
+    for (c, sha) in got.iter().zip(&shas) {
+        assert!(!c.is_empty() && sha.starts_with(c.as_str()), "{c} names {sha}");
+    }
+}
+
+/// Review PR #106 r4 S1: committing and pushing in one call still shows the weakening: commits already on a remote
+/// are left out as the remote stood before the command, not after its push.
+#[test]
+fn r4_s1_commit_and_push_in_one_call_is_still_scanned() {
+    let b = Bin::new("weaken-push", 1);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let (_, w, _) =
+        b.json(&["work", "new", "Totals", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"], &[]);
+    let id = w["work"]["id"].as_str().unwrap().to_string();
+    let (bare, repo) = (b.dir.join("remote.git"), b.dir.join("repo"));
+    let git = |dir: &PathBuf, args: &[&str]| -> String {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    git(&b.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    let branch = format!("{}-totals", id.to_lowercase());
+    git(&repo, &["checkout", "-q", "-b", &branch]);
+    std::fs::write(repo.join("tests/a.rs"), "#[test]\nfn t() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "tests"]);
+    git(&repo, &["push", "-q", "-u", "origin", &branch]);
+    std::fs::write(repo.join("tests/a.rs"), "#[test]\nfn t() {\n}\n").unwrap();
+    git(&repo, &["add", "."]);
+    let command = "git commit -q -m drop && git push -q origin HEAD";
+    let input = |event: &str| {
+        json!({"session_id": "s1", "cwd": repo.display().to_string(), "hook_event_name": event, "tool_name": "Bash",
+               "tool_use_id": "tp-1", "tool_input": {"command": command}, "tool_response": {"stdout": "", "stderr": ""}})
+    };
+    b.hook("pre-bash", input("PreToolUse"));
+    git(&repo, &["commit", "-q", "-m", "drop"]);
+    git(&repo, &["push", "-q", "origin", "HEAD"]);
+    b.hook("post-tool", input("PostToolUse"));
+    let sha = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened'"], &[]);
+    let rows = v.as_array().cloned().unwrap_or_default();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(sha.starts_with(rows[0]["c"].as_str().unwrap_or("-")), "{rows:?} names {sha}");
+}
+
+/// Review PR #106 r5 S1/S2: commits a command fetched are not its own. A fetch and merge of an upstream commit that
+/// weakens tests (committed before the command started) is not put on this item; the command's own commits are.
+#[test]
+fn r5_fetched_upstream_commits_are_not_attributed() {
+    let b = Bin::new("weaken-fetch", 1);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let (_, w, _) =
+        b.json(&["work", "new", "Totals", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"], &[]);
+    let id = w["work"]["id"].as_str().unwrap().to_string();
+    let (bare, repo, other) = (b.dir.join("remote.git"), b.dir.join("repo"), b.dir.join("other"));
+    let git = |dir: &PathBuf, args: &[&str], env: &[(&str, &str)]| -> String {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(dir).args(args);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        String::from_utf8_lossy(&c.output().unwrap().stdout).into_owned()
+    };
+    let ident = |dir: &PathBuf| {
+        git(dir, &["config", "user.email", "t@example.com"], &[]);
+        git(dir, &["config", "user.name", "t"], &[]);
+    };
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    git(&b.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()], &[]);
+    git(&repo, &["init", "-q", "-b", "main"], &[]);
+    ident(&repo);
+    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()], &[]);
+    std::fs::write(repo.join("tests/a.rs"), "#[test]\nfn t() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    git(&repo, &["add", "."], &[]);
+    git(&repo, &["commit", "-q", "-m", "tests"], &[]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"], &[]);
+    // A teammate removes the assertion upstream, before this session's command starts.
+    git(&b.dir, &["clone", "-q", bare.to_str().unwrap(), other.to_str().unwrap()], &[]);
+    ident(&other);
+    std::fs::write(other.join("tests/a.rs"), "#[test]\nfn t() {\n}\n").unwrap();
+    git(&other, &["add", "."], &[]);
+    let old = [("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z"), ("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")];
+    git(&other, &["commit", "-q", "-m", "upstream drop"], &old);
+    git(&other, &["push", "-q", "origin", "main"], &[]);
+    git(&repo, &["checkout", "-q", "-b", &format!("{}-totals", id.to_lowercase())], &[]);
+    std::fs::write(repo.join("notes.txt"), "mine").unwrap();
+    git(&repo, &["add", "."], &[]);
+    git(&repo, &["commit", "-q", "-m", "mine"], &[]);
+    let command = "git fetch -q origin && git merge -q --no-edit origin/main";
+    let input = |event: &str| {
+        json!({"session_id": "s1", "cwd": repo.display().to_string(), "hook_event_name": event, "tool_name": "Bash",
+               "tool_use_id": "tf-1", "tool_input": {"command": command}, "tool_response": {"stdout": "", "stderr": ""}})
+    };
+    b.hook("pre-bash", input("PreToolUse"));
+    git(&repo, &["fetch", "-q", "origin"], &[]);
+    git(&repo, &["merge", "-q", "--no-edit", "origin/main"], &[]);
+    b.hook("post-tool", input("PostToolUse"));
+    assert_ne!(git(&repo, &["rev-list", "--count", "HEAD"], &[]).trim(), "2", "the merge brought the upstream commit");
+    let (_, v, _) = b.json(&["db", "query", "SELECT count(*) AS n FROM event WHERE type = 'tests.weakened'"], &[]);
+    assert_eq!(v[0]["n"].as_i64(), Some(0), "the upstream weakening isn't this item's: {v}");
 }

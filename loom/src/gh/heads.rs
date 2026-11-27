@@ -31,6 +31,28 @@ fn ancestor(dir: &Path, a: &str, b: &str) -> bool {
     git(dir, &["merge-base", "--is-ancestor", a, b]).is_ok()
 }
 
+/// Review PR #106 r3 S2: whether `rev` has `weak` as a proper ancestor in `repo`'s clone (a later commit than it, on
+/// top of it). False whenever it can't be told: no clone, a commit the clone doesn't have, `rev` the same commit.
+/// Ancestry of two commits never changes, so a yes is remembered.
+pub fn follows(cfg: &GhConfig, repo: &str, weak: &str, rev: &str) -> bool {
+    static KNOWN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if weak.is_empty() || rev.is_empty() || weak.starts_with(rev) || rev.starts_with(weak) {
+        return false;
+    }
+    let name = cfg.resolve(repo).map(|(_, n)| n).unwrap_or_else(|| repo.to_string());
+    let name = name.rsplit('/').next().unwrap_or(&name).to_string();
+    let Some(dir) = cfg.clone_dir(&name).ok().filter(|d| d.join(".git").exists()) else { return false };
+    let key = format!("{}\0{weak}\0{rev}", dir.display());
+    if KNOWN.lock().is_ok_and(|k| k.contains(&key)) {
+        return true;
+    }
+    let yes = has(&dir, weak) && has(&dir, rev) && ancestor(&dir, weak, rev) && !ancestor(&dir, rev, weak);
+    if yes && let Ok(mut k) = KNOWN.lock() {
+        k.insert(key);
+    }
+    yes
+}
+
 impl PrClone {
     pub fn open(cfg: &GhConfig, pr: &Pr) -> Option<PrClone> {
         let name = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
@@ -55,7 +77,9 @@ impl PrClone {
         if has(&self.dir, &self.head) {
             return;
         }
-        let key = format!("{}\0{}", self.dir.display(), self.number);
+        // CER-584: once per head, not once per PR: in a long-lived `loom serve` the PR's next head (each "update
+        // branch" merge of the base) was never fetched, so the review and fails_without_fix evidence stopped carrying.
+        let key = format!("{}\0{}\0{}", self.dir.display(), self.number, self.head);
         if !FETCHED.lock().is_ok_and(|mut f| f.insert(key)) {
             return;
         }

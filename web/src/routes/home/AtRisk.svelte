@@ -19,6 +19,8 @@
     if (c.decisions_open > c.gates_waiting) out.push({ word: 'waiting on you', tone: 'warning' });
     if (c.prs.some((p) => p.review === 'changes_requested' && p.state === 'open')) out.push({ word: 'changes requested', tone: 'warning' });
     // The truth check's staleness, the same rule the card and the item page show.
+    if (c.claimed_unproven) out.push({ word: 'claimed, not proven', tone: 'warning' });
+    if (c.tests_weakened) out.push({ word: 'tests weakened', tone: 'warning' });
     if (c.stale_hours) out.push({ word: `no news for ${Math.round(c.stale_hours / 24)}d`, tone: 'warning' });
     if (c.frozen) out.push({ word: 'imported, nothing since', tone: 'warning' });
     void now;

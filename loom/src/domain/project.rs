@@ -133,6 +133,14 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
                 }
             }
         }
+        ty::RELEASE_UNLINKED => {
+            let mut w = work(tx, work_id(ev)?)?;
+            if w.released_in.is_some() && w.released_in == ev.subject {
+                w.released_in = None;
+                tx.update_work(&w)?;
+            }
+            restage(tx, cfg, &mut a, &w.id, ev, Step::Check, None)?;
+        }
         ty::WORK_CHECKED => restage(tx, cfg, &mut a, work_id(ev)?, ev, Step::Check, None)?,
         ty::RELEASE_VERIFIED => {
             // Every release this verification checks: itself, those merged into it, and earlier ones it covers.
@@ -682,9 +690,21 @@ fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Re
         before_seq: Some(upto + 1),
         ..Default::default()
     })?;
+    // CER-587: a release the item was unlinked from after it claimed it no longer counts for it.
+    let unlinked: Vec<(String, i64)> = tx
+        .events(&EventQuery {
+            kinds: vec![ty::RELEASE_UNLINKED.to_string()],
+            work_id: Some(id.to_string()),
+            before_seq: Some(upto + 1),
+            ..Default::default()
+        })?
+        .into_iter()
+        .filter_map(|e| e.subject.clone().map(|s| (s, e.seq)))
+        .collect();
     let releases = release_events
         .iter()
         .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
+        .filter(|e| !unlinked.iter().any(|(rel, seq)| Some(rel.as_str()) == e.subject.as_deref() && *seq > e.seq))
         .cloned()
         .collect();
     let verified = checked_releases(tx, upto)?;

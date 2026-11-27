@@ -66,6 +66,25 @@ pub fn commits(command: &str, cwd: &str) -> Vec<String> {
         .collect()
 }
 
+/// Review PR #106 r3 S1: the repos a command may add commits to (commit, merge, cherry-pick, revert, am, rebase,
+/// pull), each once, so their HEADs can be compared after it ran.
+pub fn commit_dirs(command: &str, cwd: &str) -> Vec<String> {
+    let simples = shell::expand(command);
+    let mut out: Vec<String> = Vec::new();
+    for (s, dir) in walk(&simples, cwd) {
+        if matches!(
+            shell::git_sub(&s.words),
+            Some(("commit" | "merge" | "cherry-pick" | "revert" | "am" | "rebase" | "pull", _))
+        ) {
+            let d = git_dir(&s.words, Some(&dir)).unwrap_or(dir);
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+    out
+}
+
 pub fn touches(command: &str, cwd: &str) -> Vec<Touch> {
     let simples = shell::expand(command);
     let mut out = Vec::new();

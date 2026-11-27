@@ -121,6 +121,10 @@ export interface WorkCard extends Work {
   acted_at?: string;
   /** Hours since its newest fact, when the truth check found it stale: the one staleness rule. */
   stale_hours?: number;
+  /** CER-585: a report said the tests pass with no passing test run recorded since: its words. */
+  claimed_unproven?: string;
+  /** CER-585: a commit deleted assertions or skipped tests in a test file: the first finding. */
+  tests_weakened?: string;
   /** CER-447: branches pushed for it that no PR carries yet. */
   pushed?: { branch: string; repo: string | null; at: string; commits: number }[];
   /** In PR: its review rounds. */
@@ -1505,6 +1509,8 @@ export interface Channel {
   stage?: Stage;
   messages: number;
   unread: number;
+  /** CER-580: unread messages that name the owner or are addressed to them. */
+  mentions: number;
   open: number;
   last_at?: string;
 }
@@ -1517,6 +1523,8 @@ export interface StreamPost extends Message {
   open: boolean;
   /** The sender in plain words ("Kaze builder"). */
   who: string;
+  /** The post names the owner, by the rule the channel's mention count uses (CER-580). */
+  for_owner?: boolean;
 }
 
 /** An item, decision, PR or file a message mentions, as one line. */
@@ -2352,3 +2360,94 @@ export interface ItemFacts {
   prereqs: { work: WorkRef; owner: string | null; stage: string }[];
 }
 
+
+/** CER-574: one route's timings as the server measured them (`GET /api/perf`). */
+export interface RouteTiming {
+  route: string;
+  count: number;
+  p50_ms: number;
+  p95_ms: number;
+  max_ms: number;
+}
+
+export interface PerfSnapshot {
+  routes: RouteTiming[];
+  at?: string;
+}
+
+/** CER-589: flow from the stage facts (`GET /api/flow`). */
+export interface FlowWeek {
+  start: string;
+  merged: string[];
+  verified: string[];
+  prod: string[];
+}
+export interface CyclePoint {
+  id: string;
+  title: string;
+  at: string;
+  hours: number;
+}
+export interface AgingItem {
+  id: string;
+  title: string;
+  stage: Stage;
+  hours: number;
+  old: boolean;
+}
+export interface FlowView {
+  weeks: FlowWeek[];
+  cycle: CyclePoint[];
+  cycle_p50_hours: number | null;
+  cycle_p85_hours: number | null;
+  aging: AgingItem[];
+  forecast: {
+    remaining: number;
+    p50_days: number | null;
+    p85_days: number | null;
+    p50_date: string | null;
+    p85_date: string | null;
+    mix_shift: string | null;
+  };
+  dora: {
+    deploys_per_week: number;
+    lead_time_hours: number | null;
+    change_failure_rate: number | null;
+    recovery_hours: number | null;
+    rework_rate: number | null;
+  };
+  cost: { id: string; title: string; tokens: number; failed_tokens: number; runs: number; failed_runs: number }[];
+}
+
+/** CER-581/583: the facts behind an item's stage (`GET /api/work/{id}/why`, `loom work why`). */
+export interface WhyView {
+  id: string;
+  title: string;
+  stage: Stage;
+  stage_since: string | null;
+  cause: string | null;
+  cause_own: boolean;
+  facts: { kind: string; reference: string; what: string; at: string | null; own: boolean; note?: string }[];
+  warnings: string[];
+}
+
+/** CER-589: the owner's daily digest from facts (`GET /api/digest`, `loom digest`). */
+export interface DigestLine {
+  id: string;
+  title: string;
+  at: string | null;
+  note: string;
+}
+export interface Digest {
+  at: string;
+  reached_prod: DigestLine[];
+  verified_waiting: DigestLine[];
+  blocked: DigestLine[];
+  aging_decisions: DigestLine[];
+  stale_owned: DigestLine[];
+}
+export interface BurnUp {
+  days: string[];
+  scope: number[];
+  done: number[];
+}

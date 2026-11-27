@@ -396,6 +396,13 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         if scopes_conflict(&sa, &sb) && !(named_plainly && !scopes_conflict(&beyond_items(&sa), &beyond_items(&sb))) {
             continue;
         }
+        // CER-584: naming an answered decision while asking something else (other options, or "follow-up to D-n")
+        // is the next question, not the same one: it was refused until the asker wrote "distinct from D-n".
+        // Review PR #106 r1 A-S8: the same question with the same options stays a re-ask, whatever its title says.
+        let unchanged = same_question(&ask.question, &ask.options, &d.ask, &d.options);
+        if follow_up(&ask.text, &d.id, d.state == DecisionState::Open, unchanged) {
+            continue;
+        }
         let found = if names_decision(&ask.text, &d.id) {
             Some((How::Named, 100))
         } else if same_question(&ask.question, &ask.options, &d.ask, &d.options) {
@@ -445,6 +452,23 @@ pub fn twins(r: &dyn Reader, ctx: &Ctx, a: &Decision, b: &Decision) -> Result<bo
     let y = Side { text: &tb, question: &b.ask, options: &b.options, work: b.work_id.as_deref(), handle: None };
     let (sx, sy) = (scope(prefix, &distinct, x), scope(prefix, &distinct, y));
     Ok(sx == sy && same_question(&a.ask, &a.options, &b.ask, &b.options))
+}
+
+/// CER-584: a question that names an answered decision as what came before it, in the words people use for that
+/// ("follow-up to D-n", "after D-n", "now that D-n", "since D-n", "D-n is answered"). Naming it any other way, or
+/// naming an open one, is still a re-ask, and so is one that asks `unchanged` the same question with the same
+/// options (review PR #106 r1 A-S8).
+pub fn follow_up(text: &str, id: &str, open: bool, unchanged: bool) -> bool {
+    if open || unchanged || !names_decision(text, id) {
+        return false;
+    }
+    let t = text.to_lowercase();
+    let i = id.to_lowercase();
+    ["follow-up to ", "follow up to ", "following ", "after ", "now that ", "since ", "building on "]
+        .iter()
+        .any(|w| t.contains(&format!("{w}{i}")))
+        || t.contains(&format!("{i} is answered"))
+        || t.contains(&format!("{i} was answered"))
 }
 
 /// "distinct from D-12" (or "distinct from D-12/D-13") in a pop-up's text: the asker's word that it is another
@@ -535,6 +559,12 @@ mod tests {
     #[test]
     fn distinct_from_names_the_decisions_a_pop_up_says_it_is_not() {
         assert_eq!(distinct_from_text("Ship it? (distinct from D-12/D-13)"), vec!["D-12", "D-13"]);
+        // CER-584: a natural follow-up to an answered decision is not refused as the same question.
+        assert!(follow_up("Follow-up to D-861: which day should the digest go out?", "D-861", false, false));
+        assert!(!follow_up("Follow-up to D-861: which day?", "D-861", false, true), "the same question, unchanged");
+        assert!(!follow_up("D-861 picked the digest; which day?", "D-861", false, false), "no follow-up words");
+        assert!(!follow_up("D-861 again: which digest?", "D-861", false, false), "no follow-up words");
+        assert!(!follow_up("Follow-up to D-861: which day?", "D-861", true, false), "an open one is still a re-ask");
         assert!(distinct_from_text("Ship it?").is_empty());
     }
 

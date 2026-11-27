@@ -239,6 +239,13 @@ pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Wo
         return Ok(w);
     }
     let mut data = json!({"fields": fields});
+    // Review PR #106 r1 D-S5: the new words, so an edited title or body is searchable history.
+    if fields.contains(&"title") {
+        data["title"] = w.title.clone().into();
+    }
+    if fields.contains(&"body_md") {
+        data["body_md"] = w.body_md.clone().into();
+    }
     if fields.contains(&"accountable_id") {
         data["accountable_id"] = w.accountable_id.clone().into();
     }
@@ -531,6 +538,8 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             touched_at: None,
             stale: false,
             stale_hours: None,
+            claimed_unproven: None,
+            tests_weakened: None,
             pushed: Vec::new(),
             blocked_why: None,
             work,
@@ -644,10 +653,11 @@ fn approving_rule(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) -> Res
         return Ok(None);
     }
     let text = format!("{} {} {}", d.what, d.ask, parent.id).to_lowercase();
+    let loom = super::rule::loom_repo(r, ctx.cfg)?;
     Ok(r.rules(false)?.into_iter().find(|x| {
         x.status == RuleStatus::Active
             && x.answer.as_deref().is_some_and(super::proposal::approves)
-            && super::rule::covers(ctx.cfg, x, parent.repo.as_deref())
+            && super::rule::covers_with(&loom, x, parent.repo.as_deref())
             && !x.when_words.is_empty()
             && x.when_words.iter().all(|w| text.contains(w.as_str()))
     }))
@@ -776,19 +786,20 @@ pub fn decompose(
 
 /// `/api/board`. The Done column holds items done since `done_since`, by default the last 3 days.
 pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board> {
-    let since = done_since.unwrap_or_else(|| ctx.now.minus(BOARD_DONE_FOR));
-    let shown = [WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview, WorkState::Done];
-    let q = WorkQuery {
-        states: shown.to_vec(),
-        horizons: vec![Horizon::Now],
-        done_since: Some(since),
-        ..Default::default()
-    };
-    let touched = r.work_touched()?;
-    let acted = r.work_acted()?;
-    // Who works on each item now, from the session cards' facts: an item in hand shows as active before any PR.
+    let working = working(r, ctx)?;
+    board_with(r, ctx, done_since, working)
+}
+
+/// Who works on each item now, from the session cards' facts: an item in hand shows as active before any PR. CER-574:
+/// `loom serve` reads it beside the rest of the board (`board_with`), on a read connection of its own.
+pub fn working(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<String>>> {
+    Ok(working_of(&super::cards::cards(r, ctx)?))
+}
+
+/// `working` from cards already read.
+pub fn working_of(cards: &[super::cards::Card]) -> BTreeMap<String, Vec<String>> {
     let mut working: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for s in super::cards::cards(r, ctx)?.into_iter().filter(|s| s.status == "working" || s.status == "waiting") {
+    for s in cards.iter().filter(|s| s.status == "working" || s.status == "waiting") {
         for (handle, item) in std::iter::once((s.handle.clone(), s.item.as_ref().map(|w| w.id.clone())))
             .chain(s.subs.iter().map(|x| (x.handle.clone(), x.item.as_ref().map(|w| w.id.clone()))))
         {
@@ -800,10 +811,46 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
             }
         }
     }
+    working
+}
+
+/// Puts `working` (from `working`) on a board read without it.
+pub fn set_working(board: &mut Board, mut working: BTreeMap<String, Vec<String>>) {
+    for col in &mut board.columns {
+        for c in &mut col.cards {
+            if let Some(w) = working.remove(&c.work.id) {
+                c.worked_by = w;
+            }
+        }
+    }
+}
+
+/// The board with `working` (from `working`) already read.
+pub fn board_with(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    done_since: Option<Ts>,
+    mut working: BTreeMap<String, Vec<String>>,
+) -> Result<Board> {
+    let since = done_since.unwrap_or_else(|| ctx.now.minus(BOARD_DONE_FOR));
+    let shown = [WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview, WorkState::Done];
+    let q = WorkQuery {
+        states: shown.to_vec(),
+        horizons: vec![Horizon::Now],
+        done_since: Some(since),
+        ..Default::default()
+    };
+    let touched = r.work_touched()?;
+    let acted = r.work_acted()?;
     let truth = super::truth::Truth::read(r)?;
+    // CER-585: only items with a claim or a test weakening on record are checked, read once by kind.
+    let flagged = super::claim_check::flagged_items(r)?;
     let mut cards = Vec::new();
     for mut c in list(r, &q)? {
         c.stale_hours = truth.stale.get(&c.work.id).copied();
+        if flagged.contains(&c.work.id) {
+            (c.claimed_unproven, c.tests_weakened) = super::claim_check::flags(r, ctx.cfg, &c.work.id)?;
+        }
         c.pushed = pushed(r, &c)?;
         c.touched_at = touched.get(&c.work.id).copied();
         c.worked_by = working.remove(&c.work.id).unwrap_or_default();

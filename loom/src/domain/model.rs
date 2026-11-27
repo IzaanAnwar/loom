@@ -578,6 +578,12 @@ pub struct WorkCard {
     /// staleness rule the card, Home and the item page share (board only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_hours: Option<u64>,
+    /// CER-585: a report said the tests pass with no passing test run recorded since (board only): its words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_unproven: Option<String>,
+    /// CER-585: a commit deleted assertions or skipped tests in a test file (board only): the first finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests_weakened: Option<String>,
     /// The newest act by an agent or a person on the item: sync, usage and derived events left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acted_at: Option<Ts>,

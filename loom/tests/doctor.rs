@@ -203,7 +203,8 @@ fn release_show_and_work_link_reason() {
     let missing = b.cmd(&["release", "show", "REL-9"]).output().unwrap();
     assert_eq!(missing.status.code(), Some(2));
 
-    let linked = ok(&["work", "link", &id, "https://github.com/acme/acme-app/pull/7", "--reason", "the export lands here"]);
+    let linked =
+        ok(&["work", "link", &id, "https://github.com/acme/acme-app/pull/7", "--reason", "the export lands here"]);
     assert_eq!(linked["work_id"], id.as_str());
     let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
     let q = loom::store::EventQuery { work_id: Some(id.clone()), ..Default::default() };
@@ -240,6 +241,18 @@ fn bench_seeds_a_synthetic_history_and_times_every_board_read() {
     let real = b.dir.join("data/loom.db");
     let refused = b.cmd(&["bench", "board", "--db", real.to_str().unwrap()]).output().unwrap();
     assert_eq!(refused.status.code(), Some(3), "never the configured database");
+
+    // CER-566 review: any database `bench seed` did not make is refused before it is opened, so a copy of a real
+    // history is never timed (or migrated by opening it).
+    let copy = b.dir.join("bench").join("copy.db");
+    std::fs::copy(&real, &copy).unwrap();
+    let before = std::fs::read(&copy).unwrap();
+    for cmd in ["board", "pages"] {
+        let refused = b.cmd(&["bench", cmd, "--db", copy.to_str().unwrap(), "--runs", "1"]).output().unwrap();
+        assert_eq!(refused.status.code(), Some(3), "{cmd}: {}", String::from_utf8_lossy(&refused.stderr));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("not made by `loom bench seed`"));
+    }
+    assert_eq!(std::fs::read(&copy).unwrap(), before, "the refused file is left as it was");
 }
 
 /// Not a check: measures what an agent's `loom db query` pays for its filtered temp copy of `event` on a database the

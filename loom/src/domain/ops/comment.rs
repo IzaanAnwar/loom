@@ -52,7 +52,8 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, body_md: &str, mirror: boo
     };
     tx.insert_comment(&c)?;
     let excerpt: String = body_md.trim().chars().take(200).collect();
-    let mut data = json!({"comment_id": c.id, "excerpt": excerpt});
+    // Review PR #106 r1 D-S5: the whole text, so item history is searchable from the log.
+    let mut data = json!({"comment_id": c.id, "excerpt": excerpt, "body": body_md});
     if let Some(m) = &c.mirror {
         data["mirror_to"] = json!(m.target);
     }
@@ -84,7 +85,8 @@ pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, body_md: &str) -> Result<Comme
     c.body_md = body_md.to_string();
     c.edited_at = Some(ctx.now);
     tx.update_comment(&c)?;
-    emit(tx, ctx, ctx.event(ty::COMMENT_EDITED).work(Some(&c.work_id)).subject(id).data(json!({"comment_id": id})))?;
+    let data = json!({"comment_id": id, "body": body_md});
+    emit(tx, ctx, ctx.event(ty::COMMENT_EDITED).work(Some(&c.work_id)).subject(id).data(data))?;
     Ok(c)
 }
 

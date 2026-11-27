@@ -234,6 +234,57 @@ pub fn shipped_work(r: &dyn Reader, prefix: &str, prs: &[String], range: &Range)
     Ok(out)
 }
 
+/// CER-587: takes an item off a release that claimed it but does not carry it (an observability tag that claimed an
+/// infra item because its merges sat in the range). The release keeps its tags; the item's stage is derived again
+/// without it, and the unlink stays in the history with its reason.
+pub fn unlink(tx: &mut dyn Tx, ctx: &Ctx, release: &str, work: &str, reason: &str) -> Result<Release> {
+    if reason.trim().is_empty() {
+        return Err(Error::usage("say why the release does not carry it: --reason \"...\""));
+    }
+    let mut rel = tx.release(release)?.ok_or_else(|| Error::not_found("release", release))?;
+    let w = ops::need_work(&*tx, work)?;
+    if !rel.work_ids.contains(&w.id) {
+        return Err(Error::refused(format!("{} does not claim {}: nothing to unlink", rel.id, w.id)));
+    }
+    rel.work_ids.retain(|x| x != &w.id);
+    tx.update_release(&rel)?;
+    let ev = ctx.event(ty::RELEASE_UNLINKED).subject(rel.id.clone()).work(Some(&w.id)).data(serde_json::json!({"reason": reason.trim()}));
+    ops::emit(tx, ctx, ev)?;
+    Ok(rel)
+}
+
+/// CER-587: the merged PRs of a range a tag line deploys: with `[deploy] tag_paths` naming path globs for the line
+/// (`"<repo key>:<tag glob>"`), a PR whose changed files are known and match none of them is not in this release.
+/// The paths a tag line deploys (`[deploy] tag_paths`); empty when no line names this tag.
+fn line_globs<'a>(cfg: &'a crate::config::Config, key: &str, tag: &str) -> Vec<&'a String> {
+    cfg.deploy
+        .tag_paths
+        .iter()
+        .filter(|(line, _)| line.split_once(':').is_some_and(|(k, t)| k == key && super::gate::glob_match(t, tag)))
+        .flat_map(|(_, g)| g)
+        .collect()
+}
+
+pub fn deployed_by_line(r: &dyn Reader, cfg: &crate::config::Config, key: &str, tag: &str, urls: Vec<String>) -> Result<Vec<String>> {
+    let globs = line_globs(cfg, key, tag);
+    if globs.is_empty() {
+        return Ok(urls);
+    }
+    let mut out = Vec::new();
+    for url in urls {
+        let keep = match r.pr(&url)? {
+            Some(p) if !p.detail.files.is_empty() => {
+                p.detail.files.iter().any(|f| globs.iter().any(|g| super::gate::glob_match(g, f)))
+            }
+            _ => true,
+        };
+        if keep {
+            out.push(url);
+        }
+    }
+    Ok(out)
+}
+
 /// A tag is recorded once. Tags that all sit in one release add the range's work that release missed (a re-record
 /// with a corrected `prev..tag`); a tag already in a release, beside new ones, is re-recorded into that release and
 /// the new tags make a release of their own (CER-308).
@@ -278,6 +329,11 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
     let mut prs: Vec<String> = Vec::new();
     for (s, range) in shipped.iter_mut().zip(ranges) {
         let urls = range_prs(tx, &ctx.cfg.gh.owner, &s.repo, range)?;
+        let urls = deployed_by_line(&*tx, ctx.cfg, &s.key, &s.tag, urls)?;
+        // Review PR #106 r1 A-S5: under a tag line's paths only its deployed PRs name items: a merge subject's
+        // branch or a "fixes" line can't be checked against the paths, so it would bring back what was left out.
+        let checked = Range::default();
+        let range = if line_globs(ctx.cfg, &s.key, &s.tag).is_empty() { range } else { &checked };
         s.work_ids = shipped_work(tx, &ctx.cfg.work.prefix, &urls, range)?;
         prs.extend(urls);
     }

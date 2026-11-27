@@ -1,0 +1,131 @@
+import { expect, test } from '@playwright/test';
+import { SESSION, loom, seeded, signIn } from './loom';
+
+test.beforeEach(async ({ page }) => {
+  await page.goto(signIn());
+});
+
+const ask = (what: string, options: string[]) =>
+  loom<{ id: string }>(
+    ['decide', 'ask', what, `${what}?`, `the ${what.toLowerCase()} waits`, '--work', seeded().retry,
+      '--situation', `Nobody has decided whether to ${what.toLowerCase()} yet`,
+      ...options.flatMap((o) => ['--option', o, '--does', `${o.toLowerCase()} happens`])],
+    { LOOM_SESSION: SESSION },
+  ).id;
+
+// CER-579: Needs you is a compact queue: ten asks fit on one laptop screen, j/k move, a number key answers.
+test('ten open asks fit on one laptop screen and the keys answer them', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const topics = [
+    'Rotate the staging signing keys', 'Archive invoices older than a year', 'Raise the webhook timeout',
+    'Drop the legacy export endpoint', 'Pin the base image digest', 'Turn on weekly digest emails',
+    'Move nightly backups to cold storage', 'Split the billing worker queue', 'Retire the beta onboarding banner',
+    'Shorten session cookie lifetime',
+  ];
+  const ids = topics.map((t) => ask(t, ['Yes', 'No', 'Later']));
+  await page.goto('/now');
+  const last = page.locator(`[data-row="${ids[9]}"]`);
+  await expect(last).toBeVisible();
+  const box = await last.boundingBox();
+  expect(box && box.y + box.height).toBeLessThanOrEqual(900);
+
+  // The first row is only previewed: a number key does nothing until the owner chooses an ask.
+  const rows = page.locator('[data-row]');
+  const firstId = await rows.first().getAttribute('data-row');
+  await expect(page.locator(`[data-now="${firstId}"]`)).toBeVisible();
+  await page.keyboard.press('1');
+  await expect(page.locator('[data-key-hint]')).toContainText('choose');
+  await expect(page.locator(`[data-row="${firstId}"]`)).toHaveCount(1);
+  // The first j chooses the previewed ask; the next moves to the next one, k back.
+  await page.keyboard.press('j');
+  await expect(page.locator(`[data-row="${firstId}"][data-chosen]`)).toHaveCount(1);
+  await page.keyboard.press('j');
+  const secondId = await rows.nth(1).getAttribute('data-row');
+  await expect(page.locator(`[data-now="${secondId}"]`)).toBeVisible();
+  await page.keyboard.press('k');
+  await expect(page.locator(`[data-now="${firstId}"]`)).toBeVisible();
+  await page.keyboard.press('j');
+
+  // 2 answers the selected ask with its second option, and the next ask takes its place.
+  const target = ids.includes(secondId!) ? secondId! : ids[1];
+  if (target !== secondId) await page.locator(`[data-row="${target}"] .ask`).click();
+  // A number key right after the selection moved is ignored, so a doubled press never answers an unread ask.
+  await page.keyboard.press('2');
+  await expect(page.locator(`[data-row="${target}"]`)).toHaveCount(1);
+  await page.waitForTimeout(800);
+  await page.keyboard.press('2');
+  await expect(page.locator(`[data-row="${target}"]`)).toHaveCount(0);
+  expect(loom<{ answer: string }>(['decide', 'show', target]).answer).toBe('No');
+  await expect(page.locator('[data-now]')).toHaveCount(1);
+});
+
+// CER-574 review: a key meant for one ask never lands on another.
+test('keys answer only the chosen ask, never one that moved under the owner', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const q1 = ask('Rename the nightly report', ['Rename it', 'Keep the name']);
+  const q2 = ask('Archive the old dashboards', ['Archive them', 'Leave them']);
+  await page.goto('/now');
+  // Each ask is its own decision (the queue may still hold earlier tests' asks).
+  expect(new Set([q1, q2]).size).toBe(2);
+  await page.locator(`[data-row="${q1}"] .ask`).click();
+  await expect(page.locator(`[data-row="${q1}"][data-chosen]`)).toHaveCount(1);
+  await page.waitForTimeout(800);
+
+  // A new ask arrives (it may sort first): the next key press waits, and the chosen ask stays chosen.
+  const q3 = ask('Rotate the deploy token', ['Rotate now', 'Rotate next week']);
+  await expect(page.locator(`[data-row="${q3}"]`)).toHaveCount(1);
+  await page.keyboard.press('1');
+  await expect(page.locator('[data-key-hint]')).toContainText('changed');
+  expect(loom<{ state: string }>(['decide', 'show', q3]).state).toBe('open');
+  expect(loom<{ state: string }>(['decide', 'show', q1]).state).toBe('open');
+  await expect(page.locator(`[data-row="${q1}"][data-chosen]`)).toHaveCount(1);
+
+  // The help dialog is open: keys belong to it.
+  await page.waitForTimeout(2100);
+  await page.keyboard.press('?');
+  await page.keyboard.press('1');
+  expect(loom<{ state: string }>(['decide', 'show', q1]).state).toBe('open');
+  await page.keyboard.press('Escape');
+
+  // Holding a key answers one ask, not the next one too.
+  await page.locator(`[data-row="${q1}"] .ask`).click();
+  await page.waitForTimeout(800);
+  await page.keyboard.down('1');
+  await page.waitForTimeout(1500);
+  await page.keyboard.up('1');
+  await expect(page.locator(`[data-row="${q1}"]`)).toHaveCount(0);
+  const open = [q2, q3].filter((id) => loom<{ state: string }>(['decide', 'show', id]).state === 'open');
+  expect(open).toHaveLength(2);
+});
+
+test('Enter on a focused answer chip sends that answer', async ({ page }) => {
+  const q = ask('Turn off the legacy webhook', ['Turn it off', 'Leave it on']);
+  await page.goto('/now');
+  const row = page.locator(`[data-row="${q}"]`);
+  await expect(row).toHaveCount(1);
+  const chip = row.locator('.chip').last();
+  const label = (await chip.textContent())?.trim();
+  await chip.focus();
+  await page.keyboard.press('Enter');
+  await expect(row).toHaveCount(0);
+  expect(loom<{ answer: string }>(['decide', 'show', q]).answer).toBe(label);
+});
+
+// CER-574 review: two keyboard answers in a row keep the short read pause, not the "queue changed" one.
+test('answering with keys twice in a row needs only the read pause', async ({ page }) => {
+  // Distinct words and options: the shared test database still holds earlier tests' answered asks.
+  const a = ask('Shrink log retention to a week', ['Seven days', 'Thirty days']);
+  const b = ask('Turn on slow query capture', ['Capture now', 'Skip capture']);
+  await page.goto('/now');
+  await page.locator(`[data-row="${a}"] .ask`).click();
+  await page.waitForTimeout(800);
+  await page.keyboard.press('1');
+  await expect(page.locator(`[data-row="${a}"]`)).toHaveCount(0);
+  const next = await page.locator('[data-row][data-chosen]').getAttribute('data-row');
+  expect(next).toBeTruthy();
+  await page.waitForTimeout(800);
+  await page.keyboard.press('1');
+  await expect(page.locator(`[data-row="${next}"]`)).toHaveCount(0);
+  await expect(page.locator('[data-key-hint]')).toHaveCount(0);
+  void b;
+});

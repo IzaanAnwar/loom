@@ -21,6 +21,9 @@ pub enum WorkCmd {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
+    /// CER-583: the facts behind an item's stage: the event that set it, its PRs, evidence and release, and which of
+    /// them are not its own (another item's PR, a deploy of none of its commits).
+    Why { id: String },
     Show {
         id: String,
         /// One compact context packet for an agent (`ops::brief`).
@@ -83,8 +86,8 @@ pub enum WorkCmd {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Remove a wrong PR link: the PR's facts leave the item's stage, and sync never links the pair again (only a
-    /// later `work link` does).
+    /// Remove a wrong PR link (`--reason` required): the PR's facts leave the item's stage, and sync never links the
+    /// pair again (only a later `work link` does).
     Unlink {
         id: String,
         /// The PR, as `work link` takes it.
@@ -277,9 +280,10 @@ pub struct CommentArgs {
     #[arg(required = true)]
     pub id: Option<String>,
     /// Markdown file ("-" reads stdin).
-    #[arg(short = 'f', long)]
+    #[arg(short = 'f', long, visible_alias = "body-file")]
     pub file: Option<PathBuf>,
-    #[arg(short = 'm', long)]
+    /// CER-584: `--body` too, as `gh` spells it.
+    #[arg(short = 'm', long, visible_alias = "body")]
     pub message: Option<String>,
     /// Also post it to the item's linked issue or PR; `loom serve` does that in the background.
     #[arg(long)]
@@ -290,9 +294,9 @@ pub struct CommentArgs {
 #[command(group(clap::ArgGroup::new("body").required(true).args(["file", "message"])))]
 pub struct CommentEditArgs {
     pub comment_id: String,
-    #[arg(short = 'f', long)]
+    #[arg(short = 'f', long, visible_alias = "body-file")]
     pub file: Option<PathBuf>,
-    #[arg(short = 'm', long)]
+    #[arg(short = 'm', long, visible_alias = "body")]
     pub message: Option<String>,
 }
 
@@ -390,6 +394,10 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             let text =
                 hits.iter().map(|h| format!("{:<8} {:<12} {}", h.id, h.state.as_str(), h.title)).collect::<Vec<_>>();
             Out::new(&hits, if text.is_empty() { "No matches.".to_string() } else { text.join("\n") })
+        }
+        WorkCmd::Why { id } => {
+            let w = app.read(|r, ctx| crate::domain::ops::why::why(r, ctx, &id))?;
+            Out::new(&w, why_text(&w))
         }
         WorkCmd::Show { id, brief: true, .. } => {
             let b = app.read(|r, ctx| crate::domain::ops::brief::packet(r, ctx.cfg, &id, ctx.now))?;
@@ -857,4 +865,72 @@ fn facts_text(f: &crate::domain::ops::item_facts::ItemFacts) -> String {
         out.push(format!("Jira: {} {}", j.key, j.url));
     }
     out.join("\n")
+}
+
+fn why_text(w: &crate::domain::ops::why::Why) -> String {
+    let mut lines = vec![format!(
+        "{} {}: {}{}",
+        w.id,
+        w.title,
+        w.stage.as_str(),
+        w.stage_since.map(|t| format!(" since {t}")).unwrap_or_default()
+    )];
+    match &w.cause {
+        Some(c) => lines.push(format!("set by: {c}{}", if w.cause_own { "" } else { " (not one of its own facts)" })),
+        None => lines.push("set by: no recorded fact".to_string()),
+    }
+    for f in &w.facts {
+        lines.push(format!(
+            "  {} {} {}{}",
+            if f.own { "own   " } else { "linked" },
+            f.kind,
+            f.what,
+            f.note.as_deref().map(|n| format!(" ({n})")).unwrap_or_default()
+        ));
+    }
+    for warn in &w.warnings {
+        lines.push(format!("warning: {warn}"));
+    }
+    lines.join("\n")
+}
+
+/// `loom where`: per own PR, merged / QA image / prod tag.
+pub fn where_cmd(app: &mut App, id: &str) -> Result<Out> {
+    let w = app.read(|r, ctx| crate::domain::ops::why::where_(r, ctx, id))?;
+    let mut lines = Vec::new();
+    for p in &w.places {
+        lines.push(format!(
+            "{}: merged {} · QA image {} · prod {}",
+            p.pr,
+            p.merged.as_deref().unwrap_or("no"),
+            p.qa.as_deref().unwrap_or("no"),
+            p.prod.as_deref().unwrap_or("no")
+        ));
+    }
+    if w.places.is_empty() {
+        lines.push(format!("{} has no PR of its own", w.id));
+    }
+    for l in &w.linked {
+        lines.push(format!("left out: {l} is another item's PR"));
+    }
+    Out::new(&w, lines.join("\n"))
+}
+
+/// `loom digest`: the owner's day in sections, each line an item or decision with what is true of it.
+pub fn digest_cmd(app: &mut App) -> Result<Out> {
+    let d = app.read(crate::domain::ops::digest::digest)?;
+    let mut lines = Vec::new();
+    for (title, rows) in [
+        ("Reached prod today", &d.reached_prod),
+        ("QA verified, waiting for a release", &d.verified_waiting),
+        ("Blocked", &d.blocked),
+        ("Decisions open a day or more", &d.aging_decisions),
+        ("Yours, untouched a week", &d.stale_owned),
+    ] {
+        lines.push(format!("{title}: {}", rows.len()));
+        for l in rows.iter() {
+            lines.push(format!("  {} {}: {}", l.id, l.title, l.note));
+        }
+    }
+    Out::new(&d, lines.join("\n"))
 }

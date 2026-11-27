@@ -1,0 +1,129 @@
+//! CER-587: a tag line claims only the items whose paths it deploys, and an item a release claimed but does not carry
+//! can be taken off it.
+
+mod common;
+
+use common::*;
+use loom::clock::Ts;
+use loom::domain::model::*;
+use loom::gh::release::{self, Range, Shipped};
+
+fn pr(work: &str, n: i64, sha: &str, files: &[&str], at: Ts) -> Pr {
+    let mut detail: loom::domain::model::PrDetail = Default::default();
+    detail.files = files.iter().map(|f| f.to_string()).collect();
+    detail.changed_files = Some(files.len() as u32);
+    Pr {
+        also_work: vec![],
+        url: format!("https://github.com/acme/acme-infra/pull/{n}"),
+        repo: "acme/acme-infra".into(),
+        number: n,
+        author_id: Some("owner".into()),
+        branch: Some(format!("{}-x", work.to_lowercase())),
+        base: Some("main".into()),
+        work_id: Some(work.into()),
+        title: Some(format!("Change {n}")),
+        state: PrState::Merged,
+        review: PrReview::Approved,
+        awaiting: PrAwaiting::None,
+        review_rounds: 1,
+        ci: CiState::Success,
+        checks: serde_json::json!([]),
+        head_sha: Some(format!("h{n}")),
+        merge_sha: Some(sha.into()),
+        opened_at: Some(at),
+        merged_at: Some(at),
+        synced_at: at,
+        detail,
+    }
+}
+
+#[test]
+fn an_observability_tag_line_does_not_claim_an_infra_item_and_unlink_takes_one_off() {
+    let mut env = Env::new("releases-lines");
+    env.cfg.gh.repos.insert("infra".into(), "acme-infra".into());
+    env.cfg.deploy.tag_paths.insert("infra:obs.*".into(), vec!["observability/**".into()]);
+    let dashboards = env.work("Renewal dashboards");
+    let front_door = env.work("Front door rules");
+    let now = env.now();
+    env.as_(&human(), |tx, _| {
+        tx.upsert_pr(&pr(&dashboards, 1, "aaaa1111", &["observability/grafana/renewals.json"], now))?;
+        tx.upsert_pr(&pr(&front_door, 2, "bbbb2222", &["frontdoor/rules.tf"], now))
+    });
+    let shipped = Shipped {
+        key: "infra".into(),
+        repo: "acme-infra".into(),
+        tag: "obs.v0.9.68".into(),
+        prev: "obs.v0.9.67".into(),
+        commits: 2,
+        prs: vec![1, 2],
+        work_ids: vec![],
+    };
+    let rec = env.as_(&human(), |tx, ctx| {
+        release::record(tx, ctx, vec![shipped], &[Range { commits: 2, prs: vec![1, 2], ..Default::default() }])
+    });
+    assert_eq!(rec.release.work_ids, vec![dashboards.clone()], "the obs line deploys observability/** only");
+
+    // Without a line for its tag, the range's PRs are claimed as before; a wrong claim is taken off with a reason.
+    let shipped = Shipped {
+        key: "infra".into(),
+        repo: "acme-infra".into(),
+        tag: "edge.v0.8.50".into(),
+        prev: "edge.v0.8.49".into(),
+        commits: 2,
+        prs: vec![1, 2],
+        work_ids: vec![],
+    };
+    let rec = env.as_(&human(), |tx, ctx| {
+        release::record(tx, ctx, vec![shipped], &[Range { commits: 2, prs: vec![1, 2], ..Default::default() }])
+    });
+    assert!(rec.release.work_ids.contains(&front_door));
+    assert_eq!(env.state(&front_door).released_in.as_deref(), Some(rec.release.id.as_str()));
+    assert_eq!(env.state(&front_door).stage, Stage::InProd, "the release put it in prod");
+    let rid = rec.release.id.clone();
+    let fd = front_door.clone();
+    let err = env.try_as(&human(), Source::Cli, |tx, ctx| release::unlink(tx, ctx, &rid, &fd, " ")).unwrap_err();
+    assert_eq!(err.exit, 2, "a reason is required");
+    let rel =
+        env.as_(&human(), |tx, ctx| release::unlink(tx, ctx, &rid, &fd, "this tag line deploys no Front Door rules"));
+    assert!(!rel.work_ids.contains(&front_door));
+    let w = env.state(&front_door);
+    assert_eq!(w.released_in, None, "the item is off the release");
+    assert_ne!(w.stage, Stage::InProd, "and its stage is derived without it: {:?}", w.stage);
+}
+
+/// Review PR #106 r1 A-S5: the tag line's paths decide every source of shipped ids: a PR it does not deploy can't
+/// come back through its merge subject's branch or a "fixes" line in the range.
+#[test]
+fn r1_a_s5_an_excluded_pr_does_not_return_through_its_branch_or_commit_text() {
+    let mut env = Env::new("releases-lines-branch");
+    env.cfg.gh.repos.insert("infra".into(), "acme-infra".into());
+    env.cfg.deploy.tag_paths.insert("infra:obs.*".into(), vec!["observability/**".into()]);
+    let dashboards = env.work("Renewal dashboards");
+    let front_door = env.work("Front door rules");
+    let other = env.work("Edge cache");
+    let now = env.now();
+    env.as_(&human(), |tx, _| {
+        tx.upsert_pr(&pr(&dashboards, 1, "aaaa1111", &["observability/grafana/renewals.json"], now))?;
+        tx.upsert_pr(&pr(&front_door, 2, "bbbb2222", &["frontdoor/rules.tf"], now))
+    });
+    let log = format!(
+        "aaaa1111\x1fMerge pull request #1 from acme/{}-x\x1f\x1ebbbb2222\x1fMerge pull request #2 from acme/{}-x\x1f\
+         \x1ecccc3333\x1fTune edge cache\x1fFixes {}\x1e",
+        dashboards.to_lowercase(),
+        front_door.to_lowercase(),
+        other
+    );
+    let range = release::parse_log(&log);
+    assert!(range.branches.iter().any(|b| b.starts_with(&front_door.to_lowercase())), "{range:?}");
+    let shipped = Shipped {
+        key: "infra".into(),
+        repo: "acme-infra".into(),
+        tag: "obs.v0.9.70".into(),
+        prev: "obs.v0.9.69".into(),
+        commits: 3,
+        prs: vec![1, 2],
+        work_ids: vec![],
+    };
+    let rec = env.as_(&human(), |tx, ctx| release::record(tx, ctx, vec![shipped], &[range.clone()]));
+    assert_eq!(rec.release.work_ids, vec![dashboards.clone()], "only what the obs line deploys");
+}

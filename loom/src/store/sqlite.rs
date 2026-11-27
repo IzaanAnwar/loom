@@ -234,7 +234,13 @@ impl SqliteStore {
                             table_as("decision", "decision_v17")
                         ))?;
                     }
+                    // v22: the rollups are recomputed from the whole log in this migration, also when an older binary
+                    // ran in between (it sets its own version and leaves the rollups behind the log).
+                    let rollups_new = v >= 1 && v < SCHEMA_VERSION;
                     store.conn.execute_batch(SCHEMA)?;
+                    if rollups_new {
+                        rebuild_rollups(&store.conn)?;
+                    }
                     if usage_old {
                         store.conn.execute_batch(
                             "INSERT OR IGNORE INTO usage_sample (ts, window, pct, resets_at, account) \
@@ -300,6 +306,20 @@ impl SqliteStore {
             }
             store.conn.pragma_update(None, "foreign_keys", "ON")?;
         }
+        // Review PR #106 r1 D-S3: the rollups are checked against the log at every writer's open, not by
+        // `user_version` alone: an older writer that ran across the migration left events they don't hold.
+        if super::rollup::behind(&store.conn)? {
+            store.conn.execute_batch("BEGIN IMMEDIATE")?;
+            let done = super::rollup::behind(&store.conn)
+                .and_then(|b| if b { rebuild_rollups(&store.conn) } else { Ok(0) });
+            match done {
+                Ok(_) => store.conn.execute_batch("COMMIT")?,
+                Err(e) => {
+                    let _ = store.conn.execute_batch("ROLLBACK");
+                    return Err(e);
+                }
+            }
+        }
         if born && std::env::var(crate::owner::BIRTH_VAR).is_ok_and(|v| v == "off") {
             store
                 .conn
@@ -329,6 +349,15 @@ impl SqliteStore {
     /// OS cache (SQLite's own page cache is 2 MB; the board's reads touch far more of an 870k-event log).
     pub fn map_for_reads(&self) -> Result<()> {
         self.conn.pragma_update(None, "mmap_size", MMAP_BYTES)?;
+        Ok(())
+    }
+
+    /// CER-574: housekeeping `loom serve` runs now and then on its write connection: the query planner's statistics
+    /// (`PRAGMA optimize`), a merge step of the words index, and a WAL checkpoint that waits for no reader.
+    pub fn maintain(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "PRAGMA optimize; INSERT INTO event_fts (event_fts, rank) VALUES ('merge', 200); PRAGMA wal_checkpoint(PASSIVE);",
+        )?;
         Ok(())
     }
 
@@ -495,16 +524,55 @@ impl SqliteStore {
 /// answered from the first read.
 type Memo = std::cell::RefCell<std::collections::HashMap<String, Box<dyn std::any::Any>>>;
 
+/// A query `memo` has seen once whose answer was long: it is kept from the second ask on.
+struct AskedOnce;
+
+/// Rows an answer may have to be kept the first time it is read: a week of messages or the open PRs are; an item's
+/// whole history or every tool call of a day wait for a second ask.
+const MEMO_SMALL: usize = 2000;
+
+/// How many rows an answer holds, for `memo`.
+trait Weight {
+    fn weight(&self) -> usize;
+}
+
+impl<T> Weight for Vec<T> {
+    fn weight(&self) -> usize {
+        self.len()
+    }
+}
+
+impl<T> Weight for Option<T> {
+    fn weight(&self) -> usize {
+        1
+    }
+}
+
 impl SqliteTx<'_> {
     /// `read`'s answer, or the one this read already got for the same `key`.
-    fn memo<T: Clone + 'static>(&self, key: impl FnOnce() -> String, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    /// CER-566 review: a small answer is kept at once; a long one (an item's whole history, a week of events) only
+    /// once its query comes a second time, so a read that asks for it once pays for no copy nobody reads back.
+    fn memo<T: Clone + Weight + 'static>(
+        &self,
+        key: impl FnOnce() -> String,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         let Some(seen) = self.seen else { return read() };
         let key = key();
-        if let Some(v) = seen.borrow().get(&key).and_then(|v| v.downcast_ref::<T>()) {
-            return Ok(v.clone());
-        }
+        let asked = {
+            let m = seen.borrow();
+            match m.get(&key) {
+                Some(v) => match v.downcast_ref::<T>() {
+                    Some(v) => return Ok(v.clone()),
+                    None => v.is::<AskedOnce>(),
+                },
+                None => false,
+            }
+        };
         let v = read()?;
-        seen.borrow_mut().insert(key, Box::new(v.clone()));
+        let keep: Box<dyn std::any::Any> =
+            if asked || v.weight() <= MEMO_SMALL { Box::new(v.clone()) } else { Box::new(AskedOnce) };
+        seen.borrow_mut().insert(key, keep);
         Ok(v)
     }
 
@@ -534,6 +602,9 @@ impl SqliteTx<'_> {
         f.eq("branch", q.branch.as_deref());
         f.eq("person", q.person.as_deref());
         f.eq("session_id", q.session_id.as_deref());
+        if q.sessioned {
+            f.raw("session_id IS NOT NULL", []);
+        }
         let sql = format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit));
         self.many(&sql, params_from_iter(f.args), feed_row)
     }
@@ -594,6 +665,12 @@ impl SqliteTx<'_> {
         }
         let replies: Vec<&str> = q.reply_to.iter().map(String::as_str).collect();
         f.any_of("json_extract(data, '$.reply_to')", &replies);
+        if q.threaded {
+            f.raw(
+                "(json_extract(data, '$.kind') IN ('request', 'handoff') OR json_extract(data, '$.reply_to') IS NOT NULL)",
+                [],
+            );
+        }
         let order = if q.newest_first { "DESC" } else { "ASC" };
         let sql = format!("SELECT {EVENT_COLS} FROM event{} ORDER BY seq {order}{}", f.sql(), limit(q.limit));
         self.many(&sql, params_from_iter(f.args), event_row)
@@ -1632,6 +1709,9 @@ impl Reader for SqliteTx<'_> {
                 }
                 let kinds: Vec<&str> = q.kinds.iter().map(|k| k.as_str()).collect();
                 f.any_of("kind", &kinds);
+                if let Some(t) = q.answered_since {
+                    f.raw("answered_at >= ?", [SqlValue::Text(t.to_string())]);
+                }
                 let sql = format!("SELECT {DECISION_COLS} FROM decision{} ORDER BY num", f.sql());
                 self.many(&sql, params_from_iter(f.args), decision_row)
             },
@@ -2062,9 +2142,9 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>> {
+        // CER-574: the `work_activity` rollup, one row per item, instead of a lookup in the log per item.
         let rows = self.many(
-            // CER-561: per item through event_work (work_id, seq), not a GROUP BY over the whole log.
-            "SELECT w.id, e.ts FROM work w JOIN event e ON e.seq = (SELECT max(x.seq) FROM event x WHERE x.work_id = w.id)",
+            "SELECT a.work_id, a.touched_at FROM work_activity a JOIN work w ON w.id = a.work_id",
             [],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Ts>(1)?)),
         )?;
@@ -2073,11 +2153,8 @@ impl Reader for SqliteTx<'_> {
 
     fn work_acted(&self) -> Result<std::collections::BTreeMap<String, (i64, Ts)>> {
         let rows = self.many(
-            // CER-561: each item's newest real act, read backwards through event_work (work_id, seq).
-            "SELECT w.id, e.seq, e.ts FROM work w JOIN event e ON e.seq = (SELECT x.seq FROM event x \
-             WHERE x.work_id = w.id AND x.source NOT IN ('sync', 'import') AND x.type NOT IN ('run.usage', \
-             'work.state_changed', 'work.stage_changed', 'claim.set', 'claim.released', 'hold.set', \
-             'hold.released') ORDER BY x.seq DESC LIMIT 1)",
+            "SELECT a.work_id, a.acted_seq, a.acted_at FROM work_activity a JOIN work w ON w.id = a.work_id \
+             WHERE a.acted_seq IS NOT NULL",
             [],
             |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, Ts>(2)?))),
         )?;
@@ -2124,6 +2201,120 @@ impl Reader for SqliteTx<'_> {
     fn last_seq(&self) -> Result<i64> {
         Ok(self.c.query_row("SELECT COALESCE(MAX(seq), 0) FROM event", [], |r| r.get(0))?)
     }
+
+    fn run_activity(&self, run_ids: &[String]) -> Result<Vec<RunActivity>> {
+        let mut out = Vec::new();
+        for id in run_ids {
+            out.extend(self.one(
+                "SELECT run_id, last_seq, last_at, action_at, doing_kind, doing_subject FROM run_activity \
+                 WHERE run_id = ?",
+                [id],
+                |r| {
+                    Ok(RunActivity {
+                        run_id: r.get(0)?,
+                        last_seq: r.get(1)?,
+                        last_at: r.get(2)?,
+                        action_at: r.get(3)?,
+                        doing_kind: r.get(4)?,
+                        doing_subject: r.get(5)?,
+                    })
+                },
+            )?);
+        }
+        Ok(out)
+    }
+
+    fn inbox_counts(&self, session_id: &str) -> Result<Vec<(String, bool, i64)>> {
+        self.many(
+            "SELECT to_agent, from_self, n FROM inbox_count WHERE session_id = ? ORDER BY to_agent, from_self",
+            [session_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+    }
+
+    fn activity_days(&self, scope: &str, key: Option<&str>, since: &str) -> Result<Vec<ActivityDay>> {
+        fn row(r: &Row) -> rusqlite::Result<ActivityDay> {
+            Ok(ActivityDay {
+                day: r.get(0)?,
+                key: r.get(1)?,
+                events: r.get(2)?,
+                tools: r.get(3)?,
+                tool_fails: r.get(4)?,
+                tests: r.get(5)?,
+                test_fails: r.get(6)?,
+                commits: r.get(7)?,
+                messages: r.get(8)?,
+            })
+        }
+        let cols = "day, key, events, tools, tool_fails, tests, test_fails, commits, messages";
+        match key {
+            Some(k) => self.many(
+                &format!("SELECT {cols} FROM activity_day WHERE scope = ? AND key = ? AND day >= ? ORDER BY day"),
+                params![scope, k, since],
+                row,
+            ),
+            None => self.many(
+                &format!("SELECT {cols} FROM activity_day WHERE scope = ? AND day >= ? ORDER BY day, key"),
+                params![scope, since],
+                row,
+            ),
+        }
+    }
+
+    fn stage_facts(&self, since: Option<Ts>) -> Result<Vec<StageFact>> {
+        fn row(r: &Row) -> rusqlite::Result<StageFact> {
+            Ok(StageFact {
+                work_id: r.get(0)?,
+                stage: r.get(1)?,
+                first_at: r.get(2)?,
+                last_at: r.get(3)?,
+                times: r.get(4)?,
+            })
+        }
+        let cols = "work_id, stage, first_at, last_at, times";
+        match since {
+            Some(t) => self.many(
+                &format!("SELECT {cols} FROM stage_fact WHERE first_at >= ?1 OR last_at >= ?1 ORDER BY first_at"),
+                [t],
+                row,
+            ),
+            None => self.many(&format!("SELECT {cols} FROM stage_fact ORDER BY first_at"), [], row),
+        }
+    }
+
+    fn search_events(&self, words: &str, kinds: &[String], work: Option<&str>, limit: usize) -> Result<Vec<i64>> {
+        let Some(q) = crate::domain::rollup::match_query(words) else { return Ok(Vec::new()) };
+        let kinds_json = serde_json::to_string(kinds).unwrap_or_else(|_| "[]".into());
+        self.many(
+            "SELECT f.rowid FROM event_fts f WHERE event_fts MATCH ?1 AND (?2 = '[]' OR EXISTS (SELECT 1 FROM event e \
+             WHERE e.seq = f.rowid AND e.type IN (SELECT value FROM json_each(?2)))) AND (?4 IS NULL OR EXISTS \
+             (SELECT 1 FROM event w WHERE w.seq = f.rowid AND w.work_id = ?4)) ORDER BY f.rowid DESC LIMIT ?3",
+            params![q, kinds_json, limit as i64, work],
+            |r| r.get(0),
+        )
+    }
+
+    fn run_durations(&self, kind: RunKind, state: ExecState, since: Ts) -> Result<Vec<u64>> {
+        self.many(
+            "SELECT started_at, ended_at FROM run WHERE exec_state = ? AND kind = ? AND started_at >= ? \
+             AND ended_at IS NOT NULL",
+            params![state, kind, since],
+            |r| Ok(r.get::<_, Ts>(1)?.secs_since(r.get::<_, Ts>(0)?).max(0) as u64),
+        )
+    }
+
+    fn stage_changes(&self, work_id: Option<&str>) -> Result<Vec<(String, Ts, String, String)>> {
+        let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+        match work_id {
+            Some(w) => self.many(
+                "SELECT work_id, at, from_stage, to_stage FROM stage_change WHERE work_id = ? ORDER BY seq",
+                [w],
+                row,
+            ),
+            None => self.many("SELECT work_id, at, from_stage, to_stage FROM stage_change ORDER BY seq", [], row),
+        }
+    }
+
 }
 
 /// A savepoint's name goes into SQL as is: letters, digits and `_` only.
@@ -2193,12 +2384,17 @@ impl Tx for SqliteTx<'_> {
         if n == 0 {
             return Ok(None);
         }
-        self.raw_event(self.c.last_insert_rowid())
+        let event = self.raw_event(self.c.last_insert_rowid())?;
+        if let Some(e) = &event {
+            super::rollup::apply(self.c, e)?;
+        }
+        Ok(event)
     }
 
     fn set_delivered(&mut self, seqs: &[i64], session_id: &str, at: Ts) -> Result<Vec<i64>> {
         let mut done = Vec::new();
         for &seq in seqs {
+            let waiting = self.raw_event(seq)?.as_ref().and_then(crate::domain::rollup::inbox_key);
             let n = self.c.execute(
                 "UPDATE event SET delivered_at = ? WHERE seq = ? AND notify = 1 AND to_session = ? \
                  AND delivered_at IS NULL",
@@ -2206,13 +2402,26 @@ impl Tx for SqliteTx<'_> {
             )?;
             if n > 0 {
                 done.push(seq);
+                if let Some(key) = waiting {
+                    super::rollup::inbox(self.c, &key, -1)?;
+                }
             }
         }
         Ok(done)
     }
 
     fn set_inbox_target(&mut self, seq: i64, session_id: &str) -> Result<()> {
+        let before = self.raw_event(seq)?.as_ref().and_then(crate::domain::rollup::inbox_key);
         self.c.execute("UPDATE event SET to_session = ? WHERE seq = ? AND notify = 1", params![session_id, seq])?;
+        let after = self.raw_event(seq)?.as_ref().and_then(crate::domain::rollup::inbox_key);
+        if before != after {
+            if let Some(k) = before {
+                super::rollup::inbox(self.c, &k, -1)?;
+            }
+            if let Some(k) = after {
+                super::rollup::inbox(self.c, &k, 1)?;
+            }
+        }
         Ok(())
     }
 
@@ -3090,6 +3299,43 @@ impl Tx for SqliteTx<'_> {
         }
         Ok(out)
     }
+
+    fn rebuild_rollups(&mut self) -> Result<u64> {
+        rebuild_rollups(self.c)
+    }
+
+    fn rollup_dump(&self) -> Result<Vec<String>> {
+        super::rollup::dump(self.c)
+    }
+
+    fn reconcile_rollups(&mut self) -> Result<bool> {
+        if !super::rollup::drifted(self.c)? {
+            return Ok(false);
+        }
+        rebuild_rollups(self.c)?;
+        Ok(true)
+    }
+}
+
+/// CER-574: every rollup recomputed from the log, archived commands put back, a page of events at a time.
+fn rebuild_rollups(c: &Connection) -> Result<u64> {
+    let cols = EVENT_COLS
+        .split(", ")
+        .map(|col| match col.trim() {
+            "subject" => "COALESCE(a.subject, e.subject)".to_string(),
+            "data" => "CASE WHEN a.seq IS NULL THEN e.data ELSE a.data END".to_string(),
+            other => format!("e.{other}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT {cols} FROM event e LEFT JOIN event_archive a ON a.seq = e.seq WHERE e.seq > ? ORDER BY e.seq LIMIT 5000"
+    );
+    super::rollup::rebuild(c, |after| {
+        let mut stmt = c.prepare_cached(&sql)?;
+        let rows = stmt.query_map([after], event_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })
 }
 
 #[cfg(test)]
@@ -3709,6 +3955,35 @@ mod tests {
             })
             .unwrap();
         assert_eq!(seen, (2, 3));
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+
+    // CER-566 review: a long answer is copied into the memo only when its query comes again; a small one at once.
+    #[test]
+    fn the_memo_keeps_a_long_answer_only_once_it_is_asked_again() {
+        let store = scratch("memo-repeat");
+        let seen = Memo::default();
+        let tx = SqliteTx { c: &store.conn, seen: Some(&seen), viewer: None, filtered: true };
+        let reads = std::cell::Cell::new(0);
+        let ask = |key: &str, rows: usize| {
+            tx.memo(
+                || key.to_string(),
+                || {
+                    reads.set(reads.get() + 1);
+                    Ok(vec![0u8; rows])
+                },
+            )
+            .unwrap()
+        };
+        let long = MEMO_SMALL + 1;
+        assert_eq!(ask("long", long).len(), long);
+        assert!(seen.borrow().get("long").is_some_and(|v| v.is::<AskedOnce>()), "the first long answer is not copied");
+        ask("long", long);
+        ask("long", long);
+        assert_eq!(reads.get(), 2, "read on the first and second ask, kept from then on");
+        ask("small", 3);
+        ask("small", 3);
+        assert_eq!(reads.get(), 3, "a small answer is kept at once");
         let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
     }
 

@@ -357,10 +357,13 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
     let lessons = super::learning::lessons(r, ctx.cfg, &my_repos.iter().cloned().collect::<Vec<_>>(), ctx.now)?;
     let mut rules: Vec<String> = Vec::new();
     let all = super::rule::list(r, false)?;
+    let loom = super::rule::loom_repo(r, ctx.cfg)?;
     let active: Vec<&Rule> = all
         .iter()
         .filter(|x| x.status == RuleStatus::Active)
-        .filter(|x| x.scope == "all" || my_repos.iter().any(|repo| super::rule::covers(ctx.cfg, x, Some(repo))))
+        .filter(|x| {
+            x.scope == "all" || my_repos.iter().any(|repo| super::rule::covers_with(&loom, x, Some(repo)))
+        })
         .collect();
     rules.extend(active.iter().rev().take(RULES_SHOWN).map(|x| super::rule::line(x)));
     if active.len() > RULES_SHOWN {

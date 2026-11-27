@@ -155,6 +155,79 @@ pub fn staged_files(dir: &str) -> Option<Vec<String>> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
 }
 
+/// CER-585, review PR #106 r2: what commit `sha` in `dir` changed, as a unified diff with no context lines (capped
+/// at 2 MB), read after the commit succeeded.
+pub fn commit_test_diff(dir: &str, sha: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["-C", dir, "show", "--unified=0", "--no-color", "--format=", sha])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    out.status.success().then(|| text.chars().take(2 << 20).collect())
+}
+
+/// The commit HEAD points at in `dir`; none outside a repo or before its first commit.
+pub fn head(dir: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["-C", dir, "rev-parse", "--verify", "--quiet", "HEAD"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let h = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !h.is_empty()).then_some(h)
+}
+
+/// Review PR #106 r5: the commits a command made: those HEAD gained from `old` to `new` (every commit from `new`
+/// back when there was no `old`), merges left out, whose committer time is at or after `since` (when the command
+/// started, in Unix seconds, less a little slack). Commits a fetch brought in were made before it and drop out; a
+/// commit, rebase or cherry-pick made by the command stays, even when the same command pushes it. Oldest first. When
+/// git fails nothing is returned, and the failure is said on stderr. A commit stamped earlier on purpose
+/// (`GIT_COMMITTER_DATE`) escapes it: the scan is a review hint, not a control.
+pub fn new_commits(dir: &str, old: Option<&str>, new: &str, since: i64) -> Vec<String> {
+    const SLACK: i64 = 5;
+    let range = match old {
+        Some(o) => format!("{o}..{new}"),
+        None => new.to_string(),
+    };
+    let out = Command::new("git")
+        .args(["-C", dir, "rev-list", "--no-merges", "--reverse", "--timestamp", &range])
+        .stdin(Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(|l| {
+                let (ts, sha) = l.split_once(' ')?;
+                (ts.parse::<i64>().ok()? >= since - SLACK).then(|| sha.to_string())
+            })
+            .take(200)
+            .collect(),
+        Ok(o) => {
+            eprintln!("loom hook: test check: git rev-list {range} in {dir}: {}", String::from_utf8_lossy(&o.stderr).trim());
+            Vec::new()
+        }
+        Err(e) => {
+            eprintln!("loom hook: test check: git rev-list in {dir}: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// The branch checked out in `dir`; none on a detached head.
+pub fn current_branch(dir: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !b.is_empty()).then_some(b)
+}
+
 /// Where Claude Code keeps a subagent's transcript, next to its session's: `<session>/subagents/agent-<id>.jsonl`.
 pub fn subagent_transcript(session_transcript: &str, agent_id: &str) -> String {
     let base = session_transcript.strip_suffix(".jsonl").unwrap_or(session_transcript);

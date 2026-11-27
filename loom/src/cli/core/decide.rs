@@ -130,6 +130,22 @@ pub enum DecideCmd {
         #[arg(long = "from")]
         twin: Option<String>,
     },
+    /// CER-588: who may act on an answer, and what it lets them do (the owner's). A relay citing it is checked
+    /// against this scope by `decide answer --relayed`; `decide scope D-n` alone shows it.
+    Scope {
+        id: String,
+        /// A session name or id (repeatable); `*` is anyone.
+        #[arg(long)]
+        who: Vec<String>,
+        /// The action, in the owner's words.
+        #[arg(long)]
+        may: Option<String>,
+    },
+    /// CER-588: kinds of approval the owner gave every time, at least --min times: candidates for a standing rule.
+    Suggest {
+        #[arg(long, default_value_t = 5)]
+        min: usize,
+    },
     /// Replace the standing answer (answered by mistake, or the owner changed their mind); the old one stays in the log.
     Supersede {
         id: String,
@@ -329,6 +345,36 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             }
             _ => Err(Error::usage("give the answer, or --from D-m to copy the owner's answer to the same question")),
         },
+        DecideCmd::Scope { id, who, may } => {
+            use crate::domain::ops::grant_scope;
+            let scope = match may {
+                Some(may) => Some(app.write(Source::Cli, |tx, ctx| grant_scope::set(tx, ctx, &id, &who, &may))?),
+                None => app.read(|r, _| grant_scope::of(r, &id))?,
+            };
+            let text = match &scope {
+                Some(s) => format!("{}: {} may {}", s.decision, s.who.join(", "), s.may),
+                None => format!("{id} has no scope: a relay citing it is trusted as before"),
+            };
+            Out::new(&scope, text)
+        }
+        DecideCmd::Suggest { min } => {
+            let found = app.read(|r, _| crate::domain::ops::grant_scope::proposals(r, min))?;
+            let lines: Vec<String> = found
+                .iter()
+                .map(|p| {
+                    format!(
+                        "\"{}\": approved {} of {} times ({}); a standing rule: `loom rule add \"...\" --source \"...\" --when \"{}\" --answer Approve`",
+                        p.pattern,
+                        p.times,
+                        p.times,
+                        p.decisions.join(", "),
+                        p.pattern
+                    )
+                })
+                .collect();
+            let text = if lines.is_empty() { format!("No approval given {min} times without a refusal.") } else { lines.join("\n") };
+            Out::new(&found, text)
+        }
         DecideCmd::Supersede { id, answer, reason, relayed, context } => {
             let how = decide::How { relayed, context };
             one(app.write(Source::Cli, |tx, ctx| decide::supersede(tx, ctx, &id, &answer, &reason, &how))?)

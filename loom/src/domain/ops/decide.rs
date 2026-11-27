@@ -215,7 +215,7 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             distinct_from: extra.distinct_from.clone(),
         };
         if let Some(m) = super::reask::find(&*tx, ctx, &new)? {
-            match super::cockpit::verdict(&*tx, ctx, &m, false)? {
+            match super::cockpit::verdict(&*tx, ctx, &m, false, (&input.what, &input.ask))? {
                 super::cockpit::Verdict::Reuse(answer) => {
                     let line = format!("{} already asks this and the owner answered \"{answer}\"", m.decision.id);
                     return Ok(Asked::Existing(m.decision, line));
@@ -231,6 +231,8 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
                     super::cockpit::wait_on(tx, ctx, &m.decision)?;
                     return Ok(Asked::Refused(m.decision, why));
                 }
+                // The earlier answer's scope doesn't cover this session: a question of its own for the owner.
+                super::cockpit::Verdict::Open => {}
             }
         }
     }
@@ -397,6 +399,28 @@ fn normalized(text: &str) -> String {
         .join(" ")
 }
 
+/// Re-review F-S1: whether a second answer that repeats the standing one may turn it around: an opposite yes or no
+/// ("No, my earlier yes was a mistake" after "Yes"), a no after a plain instruction, another option, other figures,
+/// or a negating word the standing answer didn't say ("Yes was a mistake", "No, use the rewrite"). Words can't tell a
+/// reversal from a side remark ("No rush", "not the green one"), so any new negation goes to the owner as a conflict:
+/// a false conflict costs one look, a false note hides a changed answer. A yes before the standing words ("Sure, use
+/// the blue palette") turns nothing around.
+fn reverses(options: &[String], standing: &str, answer: &str) -> bool {
+    const REVERSING: [&str; 11] =
+        ["no", "not", "don", "dont", "never", "mistake", "instead", "wrong", "cancel", "undo", "unless"];
+    let old = normalized(standing);
+    let said_before = |w: &str| old.split(' ').any(|o| o == w);
+    let words = normalized(answer).split(' ').any(|w| !said_before(w) && REVERSING.contains(&w));
+    let flips = match (polarity(standing), polarity(answer)) {
+        (Some(x), Some(y)) => x != y,
+        (_, Some(false)) => true,
+        _ => false,
+    };
+    let other_option = matches!((pick(options, standing), pick(options, answer)), (Some(x), Some(y)) if x != y);
+    let (fa, fb) = (figures(standing), figures(answer));
+    words || flips || other_option || (!fa.is_empty() && !fb.is_empty() && fa != fb)
+}
+
 /// Two answers that say the same thing: the same yes or no, else the same words.
 pub fn same_answer(a: &str, b: &str) -> bool {
     match (polarity(a), polarity(b)) {
@@ -408,6 +432,28 @@ pub fn same_answer(a: &str, b: &str) -> bool {
 /// `same_answer`, or both pick the same one of the decision's options ("Yes, update the wording (Recommended)"
 /// and "Update wording, owner via Hikari" say one thing), or the same words but for a typo (CER-561: "not sure
 /// scheck once" relayed as "not sure, check once" was recorded as a conflict).
+/// Two answers that say different things: they pick different options, say yes and no, or name different numbers,
+/// versions or ids. Other words with none of these are no contradiction (CER-584).
+pub fn contradicts(options: &[String], a: &str, b: &str) -> bool {
+    let (fa, fb) = (figures(a), figures(b));
+    if !fa.is_empty() && !fb.is_empty() && fa != fb {
+        return true;
+    }
+    if let (Some(x), Some(y)) = (pick(options, a), pick(options, b)) {
+        return x != y;
+    }
+    if let (Some(x), Some(y)) = (polarity(a), polarity(b)) {
+        return x != y;
+    }
+    // One says yes or no and the other doesn't: a "yes" to an answer that picks an option agrees with it; any other
+    // mix (yes after "not sure", no after an option) changes the answer.
+    match (polarity(a), polarity(b)) {
+        (Some(p), None) => !(p && pick(options, b).is_some()),
+        (None, Some(p)) => !(p && pick(options, a).is_some()),
+        _ => false,
+    }
+}
+
 pub fn same_answer_to(options: &[String], a: &str, b: &str) -> bool {
     // Review r1 (F-50): two answers naming different options, or different numbers or ids, are different answers,
     // however close their letters.
@@ -496,8 +542,9 @@ fn pick(options: &[String], answer: &str) -> Option<usize> {
     (hits.len() == 1).then(|| hits[0])
 }
 
-/// Answers an open decision. A second answer to one already answered is the same answer (nothing changes) or a
-/// conflict: recorded as a `decision.conflict` fact whoever gives it, and refused with the supersede command.
+/// Answers an open decision. A second answer to one already answered is the same answer (nothing changes), the same
+/// answer in other words or the standing answer and more (a `decision.noted` note, CER-584, F-S1), or a conflict:
+/// recorded as a `decision.conflict` fact whoever gives it, and refused with the supersede command.
 pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How) -> Result<Outcome<Decision>> {
     let d = need_decision(tx, id)?;
     if answer.trim().is_empty() {
@@ -514,11 +561,27 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     }
     if d.state != DecisionState::Open {
         let standing = d.answer.clone().unwrap_or_default();
-        if d.state != DecisionState::Dropped && d.answer.is_some() && same_answer_to(&d.options, &standing, answer) {
-            return Ok(Ok(d));
-        }
         if d.state == DecisionState::Dropped || d.answer.is_none() {
             return Ok(Err(Error::refused(format!("{id} is already {}", d.state))));
+        }
+        let worded_alike = normalized(&standing) == normalized(answer) || typo_apart(&standing, answer);
+        if same_answer_to(&d.options, &standing, answer) && worded_alike {
+            return Ok(Ok(d));
+        }
+        // CER-584, final review F-S1: a note only when the answers clearly agree: the same answer (or option) in other
+        // words, or the new one saying the standing answer and more. Free text that merely names no other option is
+        // a conflict for the owner to settle, not a note filed quietly.
+        let says_standing = {
+            let new: std::collections::BTreeSet<String> = normalized(answer).split(' ').map(str::to_string).collect();
+            let old = normalized(&standing);
+            !old.is_empty() && old.split(' ').all(|w| new.contains(w))
+        };
+        let agrees = same_answer_to(&d.options, &standing, answer) || says_standing;
+        if agrees && !reverses(&d.options, &standing, answer) {
+            let from = from_caller(&*tx, ctx, how)?;
+            let data = json!({"note": answer.trim(), "standing": standing, "from": from});
+            emit(tx, ctx, ctx.event(ty::DECISION_NOTED).decision(&d.id).work(d.work_id.as_deref()).data(data))?;
+            return Ok(Ok(d));
         }
         let from = from_caller(&*tx, ctx, how)?;
         let data = json!({"answer": answer.trim(), "standing": standing, "standing_from": d.answer_from, "from": from});
@@ -615,6 +678,13 @@ fn guard_relay(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()>
         return Ok(());
     }
     let said_where = how.context.as_deref().is_some_and(|c| !c.trim().is_empty());
+    // CER-588: a relay that cites a scoped owner answer is checked against its scope, not trusted.
+    if how.relayed
+        && let Some(c) = how.context.as_deref()
+        && let Some(refused) = super::grant_scope::relay_refusal(r, d, c)?
+    {
+        return Err(refused);
+    }
     if super::cockpit::asked_or_joined(r, d, ctx.session_id.as_deref())? || (how.relayed && said_where) {
         return Ok(());
     }
@@ -662,6 +732,12 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
             Some(a) => Err(Error::refused(format!("{id} already has its own answer \"{a}\"; nothing copied"))),
             None => Err(Error::refused(format!("{id} is already {}", d.state))),
         };
+    }
+    // Review PR #106 r1 A-S3: a scoped answer is copied only to a question its scope covers.
+    if let Some(refused) =
+        super::grant_scope::transfer_refusal(&*tx, &t.id, d.asked_by_session.as_deref(), &d.what, &d.ask)?
+    {
+        return Err(refused);
     }
     if !super::reask::twins(&*tx, ctx, &d, &t)? {
         return Err(Error::refused(format!(
@@ -785,7 +861,9 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
         // A closed decision was acted on: its old disagreement is history, not something for the owner (CER-306).
         let Some(d) = r.decision(id)?.filter(|d| !settled && d.state == DecisionState::Answered) else { continue };
         let later = ev.data["answer"].as_str().unwrap_or_default();
-        if d.answer.as_deref().is_some_and(|a| same_answer_to(&d.options, a, later)) {
+        // Re-review r7: a later answer that turns the standing one around stays listed, whatever words they share.
+        let agrees = |a: &str| same_answer_to(&d.options, a, later) && !reverses(&d.options, a, later);
+        if d.answer.as_deref().is_some_and(agrees) {
             continue;
         }
         out.push(Conflict {
@@ -803,6 +881,7 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
     }
     let answered = r.decisions(&DecisionQuery {
         states: vec![DecisionState::Answered, DecisionState::Done],
+        answered_since: Some(since),
         ..Default::default()
     })?;
     let recent: Vec<&Decision> = answered.iter().filter(|d| d.answered_at.is_some_and(|a| a >= since)).collect();

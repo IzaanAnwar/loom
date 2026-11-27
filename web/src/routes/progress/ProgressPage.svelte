@@ -8,6 +8,7 @@
   import type { FlowProgress, ProgressWeek } from '../../lib/types';
   import PageHeader from '../../shell/PageHeader.svelte';
   import StatusIcon from '../../lib/icons/StatusIcon.svelte';
+  import FlowCharts from './FlowCharts.svelte';
 
   /** The team's flow, week by week: what was merged, verified and shipped, how long work sits in each stage and
    *  where it waits now, each epic's throughput, and who and which sessions the flow came from. The system is
@@ -43,19 +44,10 @@
     { key: 'started', label: 'Started', sub: 'items that began building' },
     { key: 'commits', label: 'Commits', sub: 'pushed' },
   ];
-  const thisWeek = $derived(view?.weeks.at(-1));
-  const lastWeek = $derived(view && view.weeks.length > 1 ? view.weeks.at(-2) : undefined);
   const weekLabel = (ts: string) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short', timeZone: 'UTC' });
   const WEEK_MS = 7 * 86_400_000;
   /** A week that ended before loom's record began: its numbers hold only what GitHub recorded, shown faint. */
   const unknown = (start: string) => !!view?.record_from && Date.parse(start) + WEEK_MS <= Date.parse(view.record_from);
-  const delta = (m: Metric) => {
-    if (!thisWeek || !lastWeek) return '';
-    if (unknown(lastWeek.start)) return 'no record for last week';
-    const d = thisWeek[m.key] - lastWeek[m.key];
-    return d === 0 ? 'same as last week' : `${d > 0 ? '+' : '−'}${Math.abs(d)} vs last week`;
-  };
-  const max = (m: Metric) => Math.max(1, ...(view?.weeks ?? []).map((w) => w[m.key]));
   const hours = (h: number | null) => (h === null ? '–' : h < 1 ? `${Math.round(h * 60)}m` : h < 48 ? `${h.toFixed(1)}h` : `${(h / 24).toFixed(1)}d`);
   const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
   const rv = $derived(view?.review);
@@ -81,24 +73,7 @@
     <div class="body" aria-busy="true"><span class="skeleton"></span></div>
   {:else}
     <div class="body">
-      <section class="block" aria-labelledby="week-h">
-        <header><h2 id="week-h">This week</h2><span class="muted">week of {thisWeek ? weekLabel(thisWeek.start) : ''}, compared with the one before</span></header>
-        <ul class="tiles">
-          {#each METRICS as m (m.key)}
-            <li class="tile">
-              <span class="n">{thisWeek?.[m.key] ?? 0}</span>
-              <span class="tl">{m.label}</span>
-              <span class="ts">{delta(m) || m.sub}</span>
-              <svg class="spark" viewBox="0 0 {view.weeks.length * 10} 24" preserveAspectRatio="none" role="img" aria-label="{m.label} per week: {view.weeks.map((w) => w[m.key]).join(', ')}">
-                {#each view.weeks as w, i (w.start)}
-                  {@const h = Math.max(w[m.key] ? 2 : 0, (w[m.key] / max(m)) * 22)}
-                  <rect x={i * 10 + 1} y={24 - h} width="8" height={h} rx="1.5" class:now={i === view.weeks.length - 1}><title>{weekLabel(w.start)}: {w[m.key]}</title></rect>
-                {/each}
-              </svg>
-            </li>
-          {/each}
-        </ul>
-      </section>
+      <FlowCharts weeks={Math.max(weeks, 4)} />
 
       {#if rv}
         <section class="block" aria-labelledby="review-h" data-review-flow>
@@ -339,17 +314,6 @@
   .ts {
     color: var(--text-2);
     font-size: var(--text-xs);
-  }
-  .spark {
-    width: 100%;
-    height: 24px;
-    margin-top: var(--s1);
-  }
-  .spark rect {
-    fill: var(--g6);
-  }
-  .spark rect.now {
-    fill: var(--accent);
   }
   .scroll {
     overflow-x: auto;

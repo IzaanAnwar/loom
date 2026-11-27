@@ -130,18 +130,42 @@ pub fn list(r: &dyn Reader, retired: bool) -> Result<Vec<Rule>> {
     r.rules(retired)
 }
 
-/// Whether a rule's scope covers a repo key (None: no repo known, which only `all` covers).
-pub fn covers(cfg: &crate::config::Config, rule: &Rule, repo: Option<&str>) -> bool {
+/// Whether a rule's scope covers a repo key (None: no repo known, which only `all` covers). CER-584: a `loom` rule
+/// covers loom's own repo (`loom_repo`); it read an unregistered setting and so never matched anything.
+pub fn covers(r: &dyn Reader, cfg: &crate::config::Config, rule: &Rule, repo: Option<&str>) -> Result<bool> {
+    Ok(covers_with(&loom_repo(r, cfg)?, rule, repo))
+}
+
+/// `covers` with loom's repo already looked up (`loom_repo`), for a loop over rules.
+pub fn covers_with(loom: &[String], rule: &Rule, repo: Option<&str>) -> bool {
     match rule.scope.as_str() {
         "all" => true,
-        "loom" => repo.is_some_and(|r| cfg.settings.get("rules.loom_repo").is_some_and(|l| l == r)),
+        "loom" => repo.is_some_and(|want| loom.iter().any(|l| l.eq_ignore_ascii_case(want))),
         s => s.strip_prefix("repo:").zip(repo).is_some_and(|(want, r)| want.eq_ignore_ascii_case(r)),
     }
 }
 
+/// The names loom's own repo goes by: what the owner set, the `rules.loom_repo` setting (`loom setting set`, owner
+/// only) or `[settings]` in loom.toml, and its `[gh.repos]` key or name. Empty until the owner sets it, so rules
+/// scoped to loom apply nowhere. Review PR #106 r1 A-S6: never an install record, which an agent can write.
+pub fn loom_repo(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<String>> {
+    let set = super::settings::get(r, cfg, "rules.loom_repo")?;
+    let set = set.trim();
+    if set.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = vec![set.to_string()];
+    out.extend(cfg.gh.resolve(set).map(|(key, _)| key).filter(|k| k != set));
+    Ok(out)
+}
+
 /// The rules in force for a repo, for a brief.
 pub fn in_force(r: &dyn Reader, cfg: &crate::config::Config, repo: Option<&str>) -> Result<Vec<Rule>> {
-    Ok(r.rules(false)?.into_iter().filter(|x| x.status == RuleStatus::Active && covers(cfg, x, repo)).collect())
+    let loom = loom_repo(r, cfg)?;
+    Ok(r.rules(false)?
+        .into_iter()
+        .filter(|x| x.status == RuleStatus::Active && covers_with(&loom, x, repo))
+        .collect())
 }
 
 fn has_words(rule: &Rule, text: &str) -> bool {
@@ -159,7 +183,10 @@ pub fn answering(r: &dyn Reader, ctx: &Ctx, q: &Question, work: Option<&str>) ->
     let repo = work.map(|w| r.work(w)).transpose()?.flatten().and_then(|w| w.repo);
     let text = format!("{} {}", q.header.as_deref().unwrap_or(""), q.question);
     let options: Vec<String> = q.options.iter().map(|(l, _)| l.clone()).collect();
-    for rule in rules.into_iter().filter(|x| x.status == RuleStatus::Active && covers(ctx.cfg, x, repo.as_deref())) {
+    let loom = loom_repo(r, ctx.cfg)?;
+    for rule in
+        rules.into_iter().filter(|x| x.status == RuleStatus::Active && covers_with(&loom, x, repo.as_deref()))
+    {
         let Some(answer) = rule.answer.clone() else { continue };
         if !has_words(&rule, &text) {
             continue;
@@ -216,9 +243,10 @@ pub fn passing_gate(
     gate: GateFor,
     repo: Option<&str>,
 ) -> Result<Option<Rule>> {
+    let loom = loom_repo(r, cfg)?;
     Ok(r.rules(false)?
         .into_iter()
-        .find(|x| x.status == RuleStatus::Active && x.gate == Some(gate) && covers(cfg, x, repo)))
+        .find(|x| x.status == RuleStatus::Active && x.gate == Some(gate) && covers_with(&loom, x, repo)))
 }
 
 /// One line for a brief.

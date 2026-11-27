@@ -74,6 +74,14 @@ pub struct CoordArgs {
 pub enum CoordCmd {
     /// Withdraw a builder start this session queued (its run id, from `loom coord`).
     Drop { run: String },
+    /// CER-584: settle an overlap notice between two branches (who lands first is agreed); it is not noticed again.
+    Ack {
+        repo: String,
+        a: String,
+        b: String,
+        #[arg(long)]
+        why: String,
+    },
 }
 
 fn hold_line(v: &coord::HoldView) -> String {
@@ -335,6 +343,11 @@ pub fn health(app: &mut App, _: HealthArgs) -> Result<Out> {
 }
 
 pub fn coord(app: &mut App, a: CoordArgs) -> Result<Out> {
+    if let Some(CoordCmd::Ack { repo, a: x, b: y, why }) = &a.cmd {
+        let fresh = app.write(Source::Cli, |tx, ctx| crate::domain::ops::overlap::ack(tx, ctx, repo, x, y, why))?;
+        let text = if fresh { format!("Settled: {x} and {y} in {repo}") } else { format!("{x} and {y} in {repo} were already settled") };
+        return Out::new(&serde_json::json!({"acked": fresh}), text);
+    }
     if let Some(CoordCmd::Drop { run }) = a.cmd {
         let n = app.write(Source::Cli, |tx, ctx| crate::domain::ops::queue::drop_queued(tx, ctx, &run))?;
         return Out::new(&serde_json::json!({"dropped": n}), format!("{run} left the builder queue."));

@@ -1497,3 +1497,60 @@ fn an_owner_rule_approves_a_plan_in_its_scope_and_is_its_provenance() {
         .unwrap_err();
     assert_eq!(err.exit, 3);
 }
+
+/// CER-584: a rule scoped to "loom" covers loom's own repo, named by the owner (the `rules.loom_repo` setting or
+/// `[settings]`): it approves a plan there, and nowhere else. Review PR #106 r1 A-S6: an install record, which an
+/// agent can write, never names it.
+#[test]
+fn a_loom_scoped_rule_approves_a_plan_on_an_item_in_looms_repo() {
+    let mut env = Env::new("orch-loom-rule");
+    // As in a config that never set it: the setting is not registered in most configs, which is the bug.
+    env.cfg.settings.remove("rules.loom_repo");
+    env.start_session("s1");
+    let parent = env.work("Board speed");
+    let elsewhere = env.work_with(loom::domain::input::WorkCreate {
+        title: "Billing export".into(),
+        repo: Some("acme-billing".into()),
+        ..Default::default()
+    });
+    env.as_(&human(), |tx, ctx| {
+        ops::rule::add(
+            tx,
+            ctx,
+            &ops::rule::NewRule {
+                text: "Agents approve plans for loom's own work".into(),
+                source: "the owner: agents approve loom plans".into(),
+                scope: "loom".into(),
+                when_words: vec!["plan".into()],
+                answer: Some("Approve".into()),
+                ..Default::default()
+            },
+        )
+    });
+    let plan = plan_file();
+    let before = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
+    let err = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &parent, None, Some(&before.id)))
+        .unwrap_err();
+    assert_eq!(err.exit, 3, "no install recorded yet: loom's repo is unknown: {}", err.message);
+    // loom's install record names its repo (owner/name); acme-app is that repo's key.
+    let shipped = env.work("An earlier loom change");
+    env.emit(&human(), Source::Cli, move |ctx| {
+        loom::domain::event::NewEvent::new(ty::INSTALL_RECORDED, &ctx.actor.id, Source::Cli)
+            .work(Some(&shipped))
+            .subject("acme/acme-app@abc1234")
+            .data(json!({"repo": "acme/acme-app", "sha": "abc1234", "prs": []}))
+    });
+    let still = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &parent, None, Some(&before.id)))
+        .unwrap_err();
+    assert_eq!(still.exit, 3, "an install record names no repo loom's: {}", still.message);
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, "rules.loom_repo", Some("acme-app"), None));
+    let applied = env.as_(&session("s1"), |tx, ctx| ops::work::decompose(tx, ctx, &parent, None, Some(&before.id)));
+    assert!(applied.applied, "the loom rule approves a plan on loom's own repo");
+    let other = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &elsewhere, &plan));
+    let err = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &elsewhere, None, Some(&other.id)))
+        .unwrap_err();
+    assert_eq!(err.exit, 3, "another repo is not loom's");
+}

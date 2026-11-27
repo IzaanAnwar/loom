@@ -20,7 +20,7 @@ use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;
-use crate::store::{EventQuery, PrQuery, Reader};
+use crate::store::{PrQuery, Reader};
 
 /// Each item's stage changes, oldest first: (when, from, to).
 pub type Changes = BTreeMap<String, Vec<(Ts, Stage, Stage)>>;
@@ -89,8 +89,32 @@ pub struct Counts {
     pub released: u32,
 }
 
+/// Every item's stage changes, read as four columns (CER-574) instead of whole events: the same `Changes` as
+/// `stage_changes` over the events.
 pub fn read_changes(r: &dyn Reader) -> Result<Changes> {
-    Ok(stage_changes(&r.events(&EventQuery { kinds: vec![ty::WORK_STAGE_CHANGED.into()], ..Default::default() })?))
+    changes_of(r.stage_changes(None)?)
+}
+
+/// The given items' stage changes only: each item's own history through its index, not the whole log's.
+pub fn read_changes_for(r: &dyn Reader, ids: &[String]) -> Result<Changes> {
+    let mut rows = Vec::new();
+    for id in ids {
+        rows.extend(r.stage_changes(Some(id))?);
+    }
+    changes_of(rows)
+}
+
+fn changes_of(rows: Vec<(String, Ts, String, String)>) -> Result<Changes> {
+    let mut out: Changes = BTreeMap::new();
+    for (w, t, from, to) in rows {
+        if let (Ok(from), Ok(to)) = (from.parse::<Stage>(), to.parse::<Stage>()) {
+            out.entry(w).or_default().push((t, from, to));
+        }
+    }
+    for v in out.values_mut() {
+        v.sort_by_key(|(t, _, _)| *t);
+    }
+    Ok(out)
 }
 
 /// The counts in `[since, until)`, from every record (an item's first arrival may be long before the window).

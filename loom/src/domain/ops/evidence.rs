@@ -297,9 +297,8 @@ fn described(body_md: &str, names: &[&str]) -> Vec<String> {
 /// The value of the first line starting with `<name>:`, trimmed, and the lines under it up to a blank line or the
 /// next template field (CER-308: `Checks:` and `Result:` often hold a list).
 fn field(body: &str, name: &str) -> Option<String> {
-    let key = format!("{name}:");
     let mut lines = body.lines();
-    let first = lines.by_ref().find_map(|l| l.strip_prefix(key.as_str()))?.trim();
+    let first = lines.by_ref().find_map(|l| label_rest(l, name))?.trim();
     // A revision is one line: a "Revision note:" or any line under it is never a second commit (26 Nov).
     if name == "Revision" {
         return Some(first.to_string());
@@ -317,11 +316,46 @@ fn field(body: &str, name: &str) -> Option<String> {
 }
 
 fn is_label(line: &str) -> bool {
-    FIELDS
+    FIELDS.iter().chain(&AUDIT_FIELDS).chain(&E2E_FIELDS).any(|f| label_rest(line, f).is_some())
+}
+
+/// What follows `<name>:` on a line that starts with it; CER-584: also `<name> (a note):`, as in "Evidence (files
+/// and links):", which was refused as a missing Evidence line. "Revision note:" is no Revision line.
+fn label_rest<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix(name)?;
+    if let Some(r) = rest.strip_prefix(':') {
+        return Some(r);
+    }
+    let inner = rest.strip_prefix(" (")?;
+    let close = inner.find(')')?;
+    inner[close + 1..].strip_prefix(':')
+}
+
+/// CER-584: each template field of a body with the line it starts on (1-based), for `evidence add --dry-run`.
+pub fn field_lines(kind: EvidenceKind, body: &str) -> Vec<(&'static str, Option<usize>, Option<String>)> {
+    let names: &[&'static str] = match kind {
+        EvidenceKind::DeployAudit => &AUDIT_FIELDS,
+        EvidenceKind::PreMergeE2e => &E2E_FIELDS,
+        _ => &FIELDS,
+    };
+    names
         .iter()
-        .chain(&AUDIT_FIELDS)
-        .chain(&E2E_FIELDS)
-        .any(|f| line.strip_prefix(f).is_some_and(|r| r.starts_with(':')))
+        .map(|name| {
+            let line = body.lines().position(|l| label_rest(l, name).is_some()).map(|i| i + 1);
+            (*name, line, field(body, name))
+        })
+        .collect()
+}
+
+/// CER-584: the problems a templated evidence body would be refused for, without recording it (`--dry-run`); none
+/// for a kind that takes no template.
+pub fn template_problems(kind: EvidenceKind, body: &str) -> Vec<String> {
+    match kind {
+        EvidenceKind::QaVerified => verification_problems(body),
+        EvidenceKind::DeployAudit => audit_problems(body),
+        EvidenceKind::PreMergeE2e => e2e_problems(body),
+        _ => Vec::new(),
+    }
 }
 
 const VERIFICATION_TEMPLATE: &str = include_str!("../../../../templates/verification.md");
@@ -455,7 +489,8 @@ pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, old: &str, input: &EvidenceAdd) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{audit_problems, e2e_problems, verification_problems};
+    use super::{audit_problems, e2e_problems, field_lines, template_problems, verification_problems};
+    use crate::domain::model::EvidenceKind;
 
     #[test]
     fn pre_merge_e2e_template() {
@@ -509,6 +544,19 @@ mod tests {
         let two = GOOD.replace("Revision: 3f9a2c1", "Revision: cm=3f9a2c1, app=9e8d7c6");
         let p = verification_problems(&two);
         assert!(p.len() == 1 && p[0].contains("one evidence per repo"), "{p:?}");
+    }
+
+    // CER-584: "Evidence (files and links):" is the Evidence line; the dry run names each field's line.
+    #[test]
+    fn a_label_with_a_note_in_brackets_counts_and_the_dry_run_names_lines() {
+        let body = GOOD.replace("Evidence:", "Evidence (files and links):");
+        assert_eq!(verification_problems(&body), Vec::<String>::new());
+        let lines = field_lines(EvidenceKind::QaVerified, &body);
+        assert_eq!(lines[0], ("Revision", Some(1), Some("3f9a2c1".to_string())));
+        assert_eq!(lines.iter().find(|l| l.0 == "Evidence").unwrap().1, Some(5));
+        let missing = GOOD.replace("Accepted by: owner\n", "");
+        assert_eq!(field_lines(EvidenceKind::QaVerified, &missing).last().unwrap().1, None);
+        assert_eq!(template_problems(EvidenceKind::Review, "anything"), Vec::<String>::new());
     }
 
     #[test]

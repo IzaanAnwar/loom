@@ -52,7 +52,7 @@ pub struct Home {
     pub truth_at: Option<Ts>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NeedsMe {
     /// Open decisions and gates from every session, oldest first; gates still waiting on review are only counted.
     pub decisions: Vec<DecisionRow>,
@@ -82,7 +82,7 @@ pub struct DecisionRow {
     pub session_name: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Live {
     /// Lost, interrupted, killed or stalled runs nothing resumed: first, each with how to resume it.
     pub attention: Vec<Agent>,
@@ -237,7 +237,7 @@ fn shipped(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Shipped>> {
     Ok(out)
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UpNext {
     pub items: Vec<UpNextRow>,
     pub free_slots: u32,
@@ -256,22 +256,82 @@ pub struct UpNextRow {
 }
 
 pub fn home(r: &dyn Reader, ctx: &Ctx) -> Result<Home> {
-    let sync = SyncHealth::read(r)?;
-    Ok(Home {
+    Ok(assemble(
+        ctx,
+        home_part(r, ctx, HomePart::Head)?,
+        home_part(r, ctx, HomePart::Live)?,
+        home_part(r, ctx, HomePart::Rest)?,
+    ))
+}
+
+/// CER-574: Home's sections fall into three reads of about the same cost, which `loom serve` runs side by side on
+/// read connections of their own (`assemble` puts them together); the CLI reads them one after the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomePart {
+    /// What needs the owner, who carries what, sync health.
+    Head,
+    /// The live sessions.
+    Live,
+    /// Up next, reach, shipped and the epics on now.
+    Rest,
+}
+
+/// One of Home's three reads (`HomePart`); `assemble` takes one of each.
+#[derive(Clone, Debug, Default)]
+pub struct Section {
+    seq: i64,
+    needs_me: Option<NeedsMe>,
+    live: Option<Live>,
+    up_next: Option<UpNext>,
+    sync: Option<SyncHealth>,
+    sync_stalled: Option<String>,
+    reach: Option<super::reach::Reach>,
+    truth: Option<(Option<String>, Option<Ts>)>,
+    shipped: Vec<Shipped>,
+    epics: Vec<super::epic_rows::EpicRow>,
+    load: Option<super::load::Team>,
+}
+
+pub fn home_part(r: &dyn Reader, ctx: &Ctx, part: HomePart) -> Result<Section> {
+    let mut s = Section { seq: r.last_seq()?, ..Default::default() };
+    match part {
+        HomePart::Head => {
+            s.needs_me = Some(needs_me(r, ctx)?);
+            s.sync = Some(SyncHealth::read(r)?);
+            s.sync_stalled = crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?;
+            s.load = Some(super::load::team(r, ctx)?);
+            let truth = super::truth::Truth::read(r)?;
+            s.truth = Some((truth.line(), truth.at));
+        }
+        HomePart::Live => s.live = Some(live(r, ctx)?),
+        HomePart::Rest => {
+            s.up_next = Some(up_next(r, ctx)?);
+            s.reach = Some(super::reach::reach(r, ctx)?);
+            s.shipped = shipped(r, ctx)?;
+            s.epics = super::epic_rows::rows(r, ctx)?.into_iter().filter(|e| e.horizon == Horizon::Now).collect();
+        }
+    }
+    Ok(s)
+}
+
+/// Home from its three sections; its seq is the oldest of theirs, so a live client replays anything newer.
+pub fn assemble(ctx: &Ctx, head: Section, live: Section, rest: Section) -> Home {
+    let (truth, truth_at) = head.truth.unwrap_or_default();
+    Home {
         at: ctx.now,
-        seq: r.last_seq()?,
-        needs_me: needs_me(r, ctx)?,
-        live: live(r, ctx)?,
-        up_next: up_next(r, ctx)?,
-        sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
-        reach: super::reach::reach(r, ctx)?,
-        truth: super::truth::Truth::read(r)?.line(),
-        truth_at: super::truth::Truth::read(r)?.at,
-        shipped: shipped(r, ctx)?,
-        epics: super::epic_rows::rows(r, ctx)?.into_iter().filter(|e| e.horizon == Horizon::Now).collect(),
-        load: super::load::team(r, ctx)?,
-        sync,
-    })
+        seq: head.seq.min(live.seq).min(rest.seq),
+        needs_me: head.needs_me.unwrap_or_default(),
+        live: live.live.unwrap_or_default(),
+        up_next: rest.up_next.unwrap_or_default(),
+        sync_stalled: head.sync_stalled,
+        reach: rest.reach.unwrap_or_default(),
+        truth,
+        truth_at,
+        shipped: rest.shipped,
+        epics: rest.epics,
+        load: head.load.unwrap_or_default(),
+        sync: head.sync.unwrap_or_default(),
+    }
 }
 
 fn work_ref(r: &dyn Reader, id: Option<&str>) -> Result<Option<WorkRef>> {
@@ -528,7 +588,7 @@ fn lane_of(r: &dyn Reader, ctx: &Ctx, s: Session, facts: &RunFacts, lost_after: 
     let claims = r.claims(Some(&s.id))?;
     let repos = super::area::session_repos(r, ctx.cfg, &s)?;
     let areas = super::area::active(r, ctx.now, Some(&s.id))?;
-    let unread = super::msg::list(r, ctx.now, &s.id, false)?.len() as u32;
+    let unread = super::msg::unread_of(r, &super::msg::Member::main(&s.id), &r.inbox_counts(&s.id)?) as u32;
     let mut branches: Vec<String> =
         claims.iter().filter(|c| c.kind == ClaimKind::Branch).map(|c| c.target.clone()).collect();
     branches.extend(agents.iter().filter_map(|a| a.run.branch.clone()));
