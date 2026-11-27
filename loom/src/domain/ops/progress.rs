@@ -128,13 +128,13 @@ fn slot(starts: &[Ts], t: Ts) -> Option<usize> {
     (i < starts.len()).then_some(i)
 }
 
-/// Merged PRs, promotions left out, with who wrote each (`people::pr_author`), merged in `[since, until)`.
-pub fn merged_prs(r: &dyn Reader, ctx: &Ctx, since: Ts, until: Ts) -> Result<Vec<(Option<String>, Pr)>> {
-    let all = r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })?;
-    Ok(metrics::merged(&all)
+/// Of `all` PRs, the merged ones, promotions left out, with who wrote each (`people::pr_author`), merged in
+/// `[since, until)`. The caller reads every PR once: filtering by state in SQL was slower than reading them all.
+pub fn merged_prs(all: &[Pr], ctx: &Ctx, since: Ts, until: Ts) -> Vec<(Option<String>, Pr)> {
+    metrics::merged(all)
         .filter(|(_, m)| *m >= since && *m < until)
         .map(|(p, _)| (people::pr_author(ctx.cfg, p), p.clone()))
-        .collect())
+        .collect()
 }
 
 fn stage_changes(r: &dyn Reader) -> Result<Changes> {
@@ -154,7 +154,8 @@ pub fn progress(r: &dyn Reader, ctx: &Ctx, weeks: Option<u32>) -> Result<Progres
         .map(|s| Week { start: *s, merged: 0, verified: 0, shipped: 0, started: 0, releases: 0, commits: 0 })
         .collect();
 
-    let merged = merged_prs(r, ctx, since, ctx.now.plus(Duration::from_secs(1)))?;
+    let prs = r.prs(&PrQuery::default())?;
+    let merged = merged_prs(&prs, ctx, since, ctx.now.plus(Duration::from_secs(1)));
     for (_, p) in &merged {
         if let Some(i) = p.merged_at.and_then(|m| slot(&starts, m)) {
             out[i].merged += 1;
@@ -181,12 +182,15 @@ pub fn progress(r: &dyn Reader, ctx: &Ctx, weeks: Option<u32>) -> Result<Progres
             out[i].releases += 1;
         }
     }
-    // CER-574: one read of the four kinds the page counts, not one of pushes and another of every feed line.
-    let lines = r.feed(&FeedQuery {
-        kinds: ["push", "pr", "stage", "evidence"].map(String::from).to_vec(),
+    // CER-574: only the lines the page counts: every push (commits per week and person), and the pr, stage and evidence
+    // lines a session wrote (per session). Lines with no session were most of the window and counted nowhere.
+    let mut lines = r.feed(&FeedQuery { kinds: vec!["push".into()], since: Some(since), ..Default::default() })?;
+    lines.extend(r.feed(&FeedQuery {
+        kinds: ["pr", "stage", "evidence"].map(String::from).to_vec(),
         since: Some(since),
+        sessioned: true,
         ..Default::default()
-    })?;
+    })?);
     let count = |row: &FeedRow| row.data.get("count").and_then(Value::as_u64).unwrap_or(0) as u32;
     for row in lines.iter().filter(|l| l.kind == "push") {
         if let Some(i) = slot(&starts, row.at) {
@@ -222,11 +226,11 @@ pub fn progress(r: &dyn Reader, ctx: &Ctx, weeks: Option<u32>) -> Result<Progres
             people_out[at].merged[i] += 1;
         }
     }
-    for p in r.prs(&PrQuery::default())? {
-        let (Some(who), Some(i)) = (people::pr_author(ctx.cfg, &p), p.opened_at.and_then(|t| slot(&starts, t))) else {
+    for p in &prs {
+        let (Some(who), Some(i)) = (people::pr_author(ctx.cfg, p), p.opened_at.and_then(|t| slot(&starts, t))) else {
             continue;
         };
-        if !who.starts_with("service:") && !is_promotion(&p) {
+        if !who.starts_with("service:") && !is_promotion(p) {
             let at = person_at(&mut people_out, &who, starts.len());
             people_out[at].opened[i] += 1;
         }
@@ -485,9 +489,10 @@ pub const TEAM_DAYS: u32 = 14;
 
 pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
     let since = ctx.now.minus(Duration::from_secs(u64::from(TEAM_DAYS) * 86_400));
-    let mut merged = merged_prs(r, ctx, since, ctx.now.plus(Duration::from_secs(1)))?;
+    let prs = r.prs(&PrQuery::default())?;
+    let mut merged = merged_prs(&prs, ctx, since, ctx.now.plus(Duration::from_secs(1)));
     merged.sort_by_key(|(_, p)| std::cmp::Reverse(p.merged_at));
-    let open = r.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })?;
+    let open: Vec<Pr> = prs.iter().filter(|p| matches!(p.state, PrState::Open | PrState::Draft)).cloned().collect();
     let by_session = pr_sessions(r, since.minus(Duration::from_secs(u64::from(TEAM_DAYS) * 86_400)))?;
     let mut sessions: BTreeMap<String, Vec<&Pr>> = BTreeMap::new();
     for (_, p) in &merged {

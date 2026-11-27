@@ -588,6 +588,9 @@ impl SqliteTx<'_> {
         f.eq("branch", q.branch.as_deref());
         f.eq("person", q.person.as_deref());
         f.eq("session_id", q.session_id.as_deref());
+        if q.sessioned {
+            f.raw("session_id IS NOT NULL", []);
+        }
         let sql = format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit));
         self.many(&sql, params_from_iter(f.args), feed_row)
     }

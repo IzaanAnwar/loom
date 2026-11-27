@@ -156,6 +156,8 @@ pub struct FeedQuery {
     pub branch: Option<String>,
     pub person: Option<String>,
     pub session_id: Option<String>,
+    /// Only lines a session wrote (any session).
+    pub sessioned: bool,
     pub limit: Option<usize>,
 }
 
