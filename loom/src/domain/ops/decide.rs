@@ -399,13 +399,15 @@ fn normalized(text: &str) -> String {
         .join(" ")
 }
 
-/// Re-review F-S1: whether a second answer that repeats the standing one turns it around: an opposite yes or no
+/// Re-review F-S1: whether a second answer that repeats the standing one may turn it around: an opposite yes or no
 /// ("No, my earlier yes was a mistake" after "Yes"), a no after a plain instruction, another option, other figures,
-/// or a reversing word the standing answer didn't say ("Yes was a mistake"). A yes before the standing words ("Sure,
-/// use the blue palette") and a separate remark ("No rush") turn nothing around.
+/// or a negating word the standing answer didn't say ("Yes was a mistake", "No, use the rewrite"). Words can't tell a
+/// reversal from a side remark ("No rush", "not the green one"), so any new negation goes to the owner as a conflict:
+/// a false conflict costs one look, a false note hides a changed answer. A yes before the standing words ("Sure, use
+/// the blue palette") turns nothing around.
 fn reverses(options: &[String], standing: &str, answer: &str) -> bool {
-    const REVERSING: [&str; 10] =
-        ["not", "don", "dont", "never", "mistake", "instead", "wrong", "cancel", "undo", "unless"];
+    const REVERSING: [&str; 11] =
+        ["no", "not", "don", "dont", "never", "mistake", "instead", "wrong", "cancel", "undo", "unless"];
     let old = normalized(standing);
     let said_before = |w: &str| old.split(' ').any(|o| o == w);
     let words = normalized(answer).split(' ').any(|w| !said_before(w) && REVERSING.contains(&w));

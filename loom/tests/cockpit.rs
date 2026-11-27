@@ -1506,13 +1506,17 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
         ops::decide::answer_with(tx, ctx, &z, "Yes was a mistake. Hold the reminder.", &how)
     });
     assert!(r.is_err(), "{r:?}");
+    let r = env.as_(&session("s1"), |tx, ctx| {
+        ops::decide::answer_with(tx, ctx, &p, "Sure, use the blue palette, darker", &how)
+    });
+    assert!(r.is_ok(), "a yes before the standing words is a note: {r:?}");
+    // Re-review r8: a new negation anywhere goes to the owner, a reversal ("No, use the rewrite") and a side remark
+    // ("No rush") alike.
     let k = ask(&mut env, "The reminder copy", "Which copy?", vec![]);
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &k, "Keep the current copy"));
-    for (d, again) in
-        [(&k, "Keep the current copy. No rush on the handoff."), (&p, "Sure, use the blue palette, darker")]
-    {
-        let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, d, again, &how));
-        assert!(r.is_ok(), "{again}: {r:?}");
+    for again in ["Keep the current copy. No, use the rewrite.", "Keep the current copy. No rush on the handoff."] {
+        let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &k, again, &how));
+        assert!(r.is_err(), "{again}: {r:?}");
     }
-    assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 5);
+    assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 7);
 }

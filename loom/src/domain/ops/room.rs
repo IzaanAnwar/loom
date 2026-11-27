@@ -194,6 +194,10 @@ fn running(calls: &[call::Call], m: &Member, now: Ts, acted: Option<Ts>) -> Opti
 /// What a run is doing (CER-574: its `run_activity` row): its newest event that is about the work, clipped.
 fn doing(a: &RunActivity) -> Option<String> {
     let kind = a.doing_kind.as_deref()?;
+    // Re-review r8 F-S3: a row an older writer kept (a desk file's name) is still never shown.
+    if crate::domain::rollup::BOOKKEEPING.iter().any(|p| kind.starts_with(p)) {
+        return None;
+    }
     let what = match (kind, a.doing_subject.as_deref()) {
         (ty::TOOL_BASH, Some(s)) => unattributed(s).to_string(),
         (k, Some(s)) => format!("{k} {s}"),
@@ -739,6 +743,21 @@ mod tests {
         assert_eq!(super::unattributed("export LOOM_SESSION=***; loom room who"), "loom room who");
         assert_eq!(super::unattributed("export LOOM_SESSION=*** LOOM_AGENT=***; loom msg list"), "loom msg list");
         assert_eq!(super::unattributed("cargo test"), "cargo test");
+    }
+
+    /// Re-review r8 F-S3: a stored desk file's name from an older writer's row is never what a run is doing.
+    #[test]
+    fn a_bookkeeping_row_is_never_shown_as_doing() {
+        let row = |kind: &str| crate::store::RunActivity {
+            run_id: "r1".into(),
+            last_seq: 1,
+            last_at: None,
+            action_at: None,
+            doing_kind: Some(kind.into()),
+            doing_subject: Some("acme-plan.md".into()),
+        };
+        assert_eq!(super::doing(&row("artefact.added")), None);
+        assert_eq!(super::doing(&row("file.changed")).as_deref(), Some("file.changed acme-plan.md"));
     }
 }
 
