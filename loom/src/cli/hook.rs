@@ -985,6 +985,24 @@ fn coordination(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: &str, sid: &str) 
             ));
         }
     }
+    // CER-632: teammates' claims, as the last link pass brought them.
+    let team_claims = !ops::team_reach::known(r)?.claims.is_empty();
+    for t in coord::touches(command, cwd).into_iter().filter(|_| team_claims) {
+        let dir = t.dir.as_deref().unwrap_or(cwd);
+        let repo = repo_of(t.repo.as_deref(), t.dir.as_deref());
+        let branch = if t.what == "merge" { None } else { system::current_branch(dir) };
+        let files = match (t.what, t.pr.as_deref()) {
+            ("merge", Some(url)) => merged_files(r, url)?,
+            ("merge", None) => None,
+            _ => system::changed_files(dir),
+        };
+        let pr = t.pr.as_deref();
+        for w in ops::team_reach::conflicts(r, ctx, t.what, repo.as_deref(), branch.as_deref(), pr, files.as_deref())? {
+            if !out.contains(&w) {
+                out.push(w);
+            }
+        }
+    }
     let leases = ops::lock::release_leases(r, ctx.now)?;
     for cut in coord::release_tags(command, cwd, &ctx.cfg.coord.prod_tags) {
         let Some(repo) = repo_of(None, cut.dir.as_deref()) else { continue };

@@ -399,6 +399,9 @@ pub enum TeamCmd {
     Status { person: String },
     /// What waits to leave this laptop for the team hub.
     Outbox,
+    /// Teammates' sessions' claims (items, branches, PRs, repo areas) and who owns what on the team board, as of the
+    /// last link pass.
+    Claims,
 }
 
 fn team_cmd(app: &mut App, cmd: TeamCmd) -> Result<Out> {
@@ -445,6 +448,24 @@ fn team_cmd(app: &mut App, cmd: TeamCmd) -> Result<Out> {
                 queued.iter().map(env_line).collect::<Vec<_>>().join("\n")
             };
             Out::new(&queued, text)
+        }
+        TeamCmd::Claims => {
+            let k = app.read(|r, ctx| crate::domain::ops::team_reach::claims(r, ctx))?;
+            let mut lines: Vec<String> = k
+                .claims
+                .iter()
+                .map(|c| {
+                    let repo = c.repo.as_deref().map(|r| format!(" in {r}")).unwrap_or_default();
+                    format!("{} {}{repo}: {} (since {})", c.kind, c.key, c.holder(), c.at)
+                })
+                .collect();
+            if lines.is_empty() {
+                lines.push("No teammate's session claims anything (as of the last link pass).".into());
+            }
+            if let Some(at) = k.at {
+                lines.push(format!("as of the link pass at {at}"));
+            }
+            Out::new(&k, lines.join("\n"))
         }
     }
 }
@@ -932,6 +953,11 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             for rc in &v.receipts {
                 let seen = rc.seen_at.map(|s| format!("seen {s}")).unwrap_or_else(|| "not seen yet".into());
                 lines.push(format!("  {} delivered {} · {seen}", rc.to, rc.delivered_at));
+            }
+            for d in &v.team {
+                let at = d.at.map(|a| format!(" {a}")).unwrap_or_default();
+                let session = d.session.as_deref().map(|s| format!(" ({s})")).unwrap_or_default();
+                lines.push(format!("  {} on a teammate's laptop: {}{at}{session}", d.to, d.state));
             }
             lines.extend(v.replies.iter().map(|m| format!("  ↳ {}", message_line(m))));
             Out::new(&v, lines.join("\n"))
