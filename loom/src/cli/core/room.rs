@@ -201,6 +201,9 @@ pub enum RoomCmd {
     /// Ask the owner to paste a secret into a session (`--for`); loom never carries that secret itself. Between
     /// people: `send` one to a teammate end-to-end encrypted, `list` what teammates sent you, `show` one once.
     Secret(SecretArgs),
+    /// Files between people, end-to-end encrypted (up to 10 MB): `send` one to a teammate, `list`, `get` one.
+    #[command(subcommand)]
+    File(FileCmd),
 }
 
 #[derive(Debug, clap::Args)]
@@ -233,6 +236,28 @@ pub enum SecretCmd {
     List,
     /// Show a secret a teammate sent you, once: the hub deletes it as it hands it out.
     Show { id: String },
+}
+
+/// `loom room file` (CER-632).
+#[derive(Debug, Subcommand)]
+pub enum FileCmd {
+    /// Send a file (up to 10 MB) to a teammate, end-to-end encrypted to each of their linked laptops.
+    Send {
+        #[arg(long)]
+        to: String,
+        file: std::path::PathBuf,
+        /// What it is; the file's name when not given.
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// The files and secrets teammates sent you that wait to be opened.
+    List,
+    /// Save a file a teammate sent you into --out (the current directory when not given), once.
+    Get {
+        id: String,
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
 }
 
 fn waiting_text(app: &mut App) -> Result<Out> {
@@ -282,6 +307,52 @@ fn sealed_secret(app: &mut App, cmd: SecretCmd) -> Result<Out> {
                 o.waiting.label, o.waiting.from
             );
             Out::new(&json!({"id": o.waiting.id, "label": o.waiting.label, "from": o.waiting.from, "value": value}), text)
+        }
+    }
+}
+
+fn sealed_file(app: &mut App, cmd: FileCmd) -> Result<Out> {
+    use crate::domain::team::sealed::SealedKind;
+    match cmd {
+        FileCmd::Send { to, file, label } => {
+            let meta = std::fs::metadata(&file).map_err(|e| Error::usage(format!("cannot read {}: {e}", file.display())))?;
+            if meta.len() as usize > crate::domain::team::sealed::MAX_FILE {
+                return Err(Error::usage("a file is at most 10 MB"));
+            }
+            let bytes = std::fs::read(&file)?;
+            let name = file.file_name().map(|n| n.to_string_lossy().to_string());
+            let label = label.or_else(|| name.clone()).unwrap_or_else(|| "a file".into());
+            let s = crate::link::sealed::send(app, Source::Cli, SealedKind::File, &to, &label, name.as_deref(), bytes)?;
+            let line = format!(
+                "{}: \"{}\" ({} bytes) sent to {}, end-to-end encrypted to {} laptop(s); it waits 24h for them",
+                s.id, s.label, s.size, s.to, s.laptops
+            );
+            Out::new(&s, line)
+        }
+        FileCmd::List => waiting_text(app),
+        FileCmd::Get { id, out } => {
+            let dir = match out {
+                Some(d) => d,
+                None => std::env::current_dir()?,
+            };
+            let now = app.clock.now();
+            let w = app
+                .read(|r, _| crate::link::sealed::waiting(r, now))?
+                .into_iter()
+                .find(|w| w.id == id.trim())
+                .ok_or_else(|| Error::not_found("file waiting for you", &id))?;
+            if w.kind != SealedKind::File {
+                return Err(Error::usage(format!("{id} is a secret: `loom room secret show {id}`")));
+            }
+            // Checked before the hub hands it out: a file that can't be saved here would be lost.
+            let name = w.name.clone().unwrap_or_else(|| format!("{}.bin", w.id));
+            if dir.join(&name).exists() || !dir.is_dir() {
+                return Err(Error::usage(format!("{} exists or {} is no folder: pick another --out", name, dir.display())));
+            }
+            let o = crate::link::sealed::take(app, Source::Cli, &id)?;
+            let path = crate::link::sealed::save(&o, &dir)?;
+            let line = format!("\"{}\" from {} saved to {} (the hub no longer has it)", o.waiting.label, o.waiting.from, path.display());
+            Out::new(&json!({"id": o.waiting.id, "path": path, "from": o.waiting.from}), line)
         }
     }
 }
@@ -956,6 +1027,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
         }
         RoomCmd::Guest(cmd) => guest(app, cmd),
         RoomCmd::Team(cmd) => team_cmd(app, cmd),
+        RoomCmd::File(cmd) => sealed_file(app, cmd),
         RoomCmd::Secret(SecretArgs { cmd: Some(cmd), .. }) => sealed_secret(app, cmd),
         RoomCmd::Secret(SecretArgs { cmd: None, for_session, what, why, work }) => {
             let (Some(for_session), Some(what)) = (for_session, what) else {

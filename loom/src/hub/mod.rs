@@ -88,6 +88,7 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/v1/sealed/{id}/take", post(sealed::take))
         .route("/hub/api/me", get(api::me))
         .route("/hub/api/board", get(api::team_board))
+        .route("/hub/api/directory", get(api::directory))
         .route("/hub/api/sealed", get(sealed::audit))
         .route("/hub/api/outcomes", post(api::new_outcome))
         .route("/hub/api/outcomes/{id}/assign", post(api::assign))

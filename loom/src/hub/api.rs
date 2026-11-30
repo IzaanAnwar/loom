@@ -310,6 +310,26 @@ pub async fn me(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult
     Ok(Json(row).into_response())
 }
 
+/// CER-632: who and where an outcome can go: the people on the hub and the repos outcomes and facts name.
+pub async fn directory(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    let out = blocking(move || {
+        let people: Vec<Value> = db.people()?.into_iter().map(|p| json!({"id": p.id, "name": p.name})).collect();
+        let mut repos: Vec<String> = db
+            .outcomes(now.minus(std::time::Duration::from_secs(90 * 86_400)))?
+            .into_iter()
+            .filter_map(|o| o.repo)
+            .chain(db.reservations(None)?.into_iter().map(|r| r.repo))
+            .collect();
+        repos.sort();
+        repos.dedup();
+        Ok(json!({"people": people, "repos": repos}))
+    })
+    .await?;
+    Ok(Json(out).into_response())
+}
+
 pub async fn team_board(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
     need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
     let (db, now) = (s.db.clone(), s.now());
