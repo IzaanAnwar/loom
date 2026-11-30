@@ -123,6 +123,20 @@ pub enum WorkCmd {
         #[command(subcommand)]
         cmd: JiraCmd,
     },
+    /// CER-632: this item waits on a teammate's item (a team outcome TEAM-n, or person:ID for a teammate's item
+    /// under one); the session holding it is told when that merges (or, --until shipped, reaches prod). Lists the
+    /// item's waits without --on.
+    After {
+        id: String,
+        #[arg(long)]
+        on: Option<String>,
+        /// merged (default) or shipped.
+        #[arg(long, default_value = "merged")]
+        until: String,
+        /// Stop waiting.
+        #[arg(long, requires = "on")]
+        remove: bool,
+    },
     /// The item's handoff note: where it stands, the next step, gotchas, branch and worktree, how to resume.
     /// Prints it without --set or --append.
     Handoff {
@@ -484,6 +498,43 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             one(app, |tx, ctx| crate::domain::ops::plan::plan(tx, ctx, &id, horizon, rank))
         }
         WorkCmd::Jira { cmd } => jira(app, cmd),
+        WorkCmd::After { id, on, until, remove } => {
+            use crate::domain::ops::team_deps;
+            let Some(on) = on else {
+                let deps = app.read(|r, _| {
+                    let id = crate::domain::ops::need_work(r, &id)?.id;
+                    team_deps::of(r, &id)
+                })?;
+                let text = if deps.is_empty() {
+                    format!("{id} waits on no teammate's item.")
+                } else {
+                    deps.iter()
+                        .map(|d| match d.met_at {
+                            Some(t) => format!("{} on {}: met at {t}", d.work, d.on.label()),
+                            None => format!("{} on {}: waiting until it is {}", d.work, d.on.label(), d.until.as_str()),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                return Out::new(&deps, text);
+            };
+            if remove {
+                let d = app.write(Source::Cli, |tx, ctx| team_deps::remove(tx, ctx, &id, &on))?;
+                return Out::new(&d, format!("{} no longer waits on {}", d.work, d.on.label()));
+            }
+            let until = team_deps::Until::parse(&until)?;
+            let d = app.write(Source::Cli, |tx, ctx| team_deps::add(tx, ctx, &id, &on, until))?;
+            Out::new(
+                &d,
+                format!(
+                    "{} waits on {}; the session holding {} is told when it is {} (checked on each link pass)",
+                    d.work,
+                    d.on.label(),
+                    d.work,
+                    until.as_str()
+                ),
+            )
+        }
         WorkCmd::Handoff { id, set, append, message, history } => handoff(app, &id, set, append, message, history),
         WorkCmd::Link { id, pr, reason } => {
             let pr = app.cfg.gh.pr_url(&pr)?;
