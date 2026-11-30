@@ -1743,6 +1743,66 @@ fn r3_s1_quiet_commits_are_seen_by_head_moving() {
     }
 }
 
+#[test]
+fn a_background_commit_is_scanned_when_its_job_ends() {
+    let b = Bin::new("weaken-background", 1);
+    let repo = b.dir.join("repo");
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    let cwd = repo.to_str().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": cwd, "source": "startup", "hook_event_name": "SessionStart"}),
+    );
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    let test = repo.join("tests/check.rs");
+    std::fs::write(&test, "#[test]\nfn check() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "Add test"]);
+    std::fs::write(&test, "#[test]\nfn check() {\n}\n").unwrap();
+    git(&["add", "."]);
+
+    let launch = |event: &str| {
+        json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
+        "tool_use_id": "commit-tool", "tool_input": {"command": "git commit -q -m drop", "run_in_background": true},
+        "tool_response": {"backgroundTaskId": "commit-job"}})
+    };
+    let poll = |id: &str, status: &str| {
+        b.hook(
+            "post-tool",
+            json!({"session_id": "s1", "cwd": cwd,
+        "hook_event_name": "PostToolUse", "tool_name": "TaskOutput", "tool_use_id": format!("poll-{id}-{status}"),
+        "tool_input": {"task_id": id}, "tool_response": {"status": status}}),
+        )
+    };
+    let weakened = || {
+        b.json(
+            &["db", "query", "SELECT json_extract(data, '$.commit') AS sha FROM event WHERE type = 'tests.weakened'"],
+            &[],
+        )
+        .1
+    };
+
+    b.hook("pre-bash", launch("PreToolUse"));
+    b.hook("post-tool", launch("PostToolUse"));
+    git(&["commit", "-q", "-m", "drop"]);
+    poll("unrelated-job", "completed");
+    poll("commit-job", "running");
+    assert_eq!(weakened(), json!([]));
+
+    poll("commit-job", "completed");
+    poll("commit-job", "completed");
+    let rows = weakened();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    assert!(git(&["rev-parse", "HEAD"]).starts_with(rows[0]["sha"].as_str().unwrap()));
+}
+
 /// Review PR #106 r4 S1: committing and pushing in one call still shows the weakening: commits already on a remote
 /// are left out as the remote stood before the command, not after its push.
 #[test]

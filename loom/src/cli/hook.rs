@@ -1,6 +1,7 @@
 //! WI-2: Claude Code hooks. Each reads the hook's stdin JSON and fails open: any error lets the call through,
 //! and only PreToolUse's deny on a positive match stops anything.
 
+mod commit_watch;
 mod compact;
 mod coord;
 mod mistake;
@@ -789,9 +790,6 @@ fn topic_text(work: Option<&str>, headline: &str) -> String {
     }
 }
 
-/// The HEADs `pre_bash` saw for a call, by tool use id (`meta`), read and cleared by `post_tool`.
-const PRE_HEAD: &str = "hook.pre_head.";
-
 fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let Some(written) = input.tool_input.get("command").and_then(Value::as_str) else { return Ok(silent()) };
     let command = match input.session_id.as_deref() {
@@ -841,34 +839,7 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         if let Err(e) = app.write(Source::Hook, |tx, _| ops::call::start(tx, &call)) {
             eprintln!("loom hook: call record: {}", e.message);
         }
-        // Review PR #106 r3 S1: the HEAD of each repo the command may add commits to, for the post-tool hook to
-        // compare: a commit is seen by HEAD moving, whatever git printed.
-        let heads: Vec<(String, Option<String>)> = coord::commit_dirs(command, &cwd)
-            .into_iter()
-            .map(|d| {
-                let h = system::head(&d);
-                (d, h)
-            })
-            .collect();
-        // Review PR #106 r5: when the command started, by the wall clock git stamps commits with (`SystemClock`, not
-        // the app's clock, which tests and LOOM_NOW fix).
-        let start = crate::clock::Clock::now(&crate::clock::SystemClock).unix_ms() / 1000;
-        let key = format!("{PRE_HEAD}{id}");
-        let watch = json!({"start": start, "heads": heads}).to_string();
-        // Final review F-N4: a watch whose call never reached the post-tool hook (killed, backgrounded) goes after an
-        // hour, with the next one written.
-        let keep = |tx: &mut dyn crate::store::Tx| -> Result<()> {
-            for (k, v) in tx.meta_prefix(PRE_HEAD)? {
-                let at = serde_json::from_str::<Value>(&v).ok().and_then(|w| w.get("start").and_then(Value::as_i64));
-                if at.is_none_or(|t| t < start - 3600) {
-                    tx.delete_meta(&k)?;
-                }
-            }
-            tx.set_meta(&key, &watch)
-        };
-        if !heads.is_empty()
-            && let Err(e) = app.write(Source::Hook, |tx, _| keep(tx))
-        {
+        if let Err(e) = commit_watch::start(app, id, command, &cwd) {
             eprintln!("loom hook: commit watch: {}", e.message);
         }
     }
@@ -1081,14 +1052,17 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         })
         .collect();
     let denied = failure.and_then(mistake::denial);
-    let backgrounded = input.tool_response.get("backgroundTaskId").is_some_and(|v| !v.is_null());
+    let job = |kind| facts.iter().find(|f| f.kind == kind).map(|f| f.subject.clone());
+    let (started_job, ended_job) = (job(ty::JOB_STARTED), job(ty::JOB_ENDED));
+    let mut watch = None;
     let mut due = None;
     let mut sync_due = false;
     let repeated = app.write(Source::Hook, |tx, ctx| {
         due = rules::tick(tx, ctx.cfg, input)?;
-        if let Some(id) = input.tool_use_id.as_deref().filter(|_| !backgrounded) {
+        if let Some(id) = input.tool_use_id.as_deref().filter(|_| started_job.is_none()) {
             ops::call::finish(tx, id)?;
         }
+        watch = commit_watch::finish(tx, input, started_job.as_deref(), ended_job.as_deref())?;
         if let (None, Some(sid), Some(id)) =
             (&input.agent_id, input.session_id.as_deref(), input.tool_use_id.as_deref())
         {
@@ -1155,40 +1129,19 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             eprintln!("loom hook: overlaps: {}", e.message);
         }
     }
-    // CER-585, review PR #106 r2/r3: the commits a call made are those HEAD gained since `pre_bash` looked (quiet
-    // commits too; a dry run or a failed commit moves nothing), each read from the commit and recorded with its SHA.
-    let mut commits_made: Vec<(String, String, Option<String>)> = Vec::new();
-    if let Some(id) = input.tool_use_id.as_deref() {
-        let key = format!("{PRE_HEAD}{id}");
-        let seen = app.read(|r, _| r.meta(&key)).ok().flatten();
-        if let Some(raw) = seen {
-            let _ = app.write(Source::Hook, |tx, _| tx.delete_meta(&key));
-            let watch: Value = serde_json::from_str(&raw).unwrap_or_default();
-            let start = watch.get("start").and_then(Value::as_i64).unwrap_or(i64::MAX);
-            let heads: Vec<(String, Option<String>)> =
-                watch.get("heads").cloned().and_then(|h| serde_json::from_value(h).ok()).unwrap_or_default();
-            for (dir, old) in heads {
-                let Some(new) = system::head(&dir).filter(|n| Some(n) != old.as_ref()) else { continue };
-                let branch = system::current_branch(&dir);
-                for sha in system::new_commits(&dir, old.as_deref(), &new, start) {
-                    commits_made.push((dir.clone(), sha, branch.clone()));
-                }
-            }
-        }
-    }
     let mut weakened_notes = Vec::new();
-    for (dir, sha, branch) in &commits_made {
-        let diff = system::commit_test_diff(dir, sha).unwrap_or_default();
+    for (dir, sha, branch) in watch.into_iter().flat_map(commit_watch::Watch::commits) {
+        let diff = system::commit_test_diff(&dir, &sha).unwrap_or_default();
         let findings = ops::claim_check::weakened_tests(&diff);
         if findings.is_empty() {
             continue;
         }
         let recorded = app.write(Source::Hook, |tx, ctx| {
-            let work = match branch {
+            let work = match branch.as_deref() {
                 Some(b) => ops::bind::branch_work(&*tx, ctx.cfg, b)?,
                 None => None,
             };
-            ops::claim_check::record_weakened(tx, ctx, work.as_deref(), Some(sha), &findings)
+            ops::claim_check::record_weakened(tx, ctx, work.as_deref(), Some(&sha), &findings)
         });
         if let Err(e) = recorded {
             eprintln!("loom hook: test check: {}", e.message);
@@ -1492,6 +1445,7 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
         if tx.session(sid)?.is_some_and(|s| s.ended_at.is_none()) {
             ops::session::end(tx, ctx, sid, reason, None)?;
         }
+        commit_watch::forget(tx, sid)?;
         rules::forget(tx, sid, None)
     })?;
     count_usage(app, sid, None);
