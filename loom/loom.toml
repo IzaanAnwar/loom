@@ -45,10 +45,10 @@ hooks = true
 on_merge = []
 
 [deploy.no_qa]
-# Every repo ("*"): review guides, the PR template, agent instructions and tests are never deployed, so a merge of
-# only these needs no QA deploy and keeps an item's QA verification (CER-272).
+# Every repo ("*"): changes limited to workflows, review guides, agent instructions or tests need no QA deploy
+# and keep an item's QA verification.
 "*" = [
-  "REVIEW.md", "AGENTS.md", "CLAUDE.md", ".github/pull_request_template.md",
+  "REVIEW.md", "AGENTS.md", "CLAUDE.md", ".github/pull_request_template.md", ".github/workflows/**",
   "**/*_test.go", "**/testdata/**", "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx",
   "**/src/test/**", "e2e/**", "tests/e2e/**",
 ]

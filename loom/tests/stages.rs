@@ -150,6 +150,54 @@ fn an_item_walks_every_stage_from_its_facts() {
 }
 
 #[test]
+fn workflow_only_merges_can_be_verified_without_a_qa_deploy() {
+    use ops::proof::{CellKey, Mark};
+
+    let mut env = Env::new("workflow-only-qa");
+    let defaults = loom::config::Config::parse(loom::config::BUILT_IN, "test").unwrap();
+    env.cfg.deploy.no_qa = defaults.deploy.no_qa;
+    for (n, files, needs_qa) in
+        [(1, vec![".github/workflows/check.yml"], false), (2, vec![".github/workflows/check.yml", "src/x.rs"], true)]
+    {
+        let w = env.work(&format!("Change {n}"));
+        pr(&mut env, APP, n, &[&w], PrState::Merged, "Update checks");
+        let mut row = env.db.read(|r| r.pr(&url(APP, n))).unwrap().unwrap();
+        row.detail.changed_files = Some(files.len() as u32);
+        row.detail.files = files.into_iter().map(str::to_string).collect();
+        env.as_(&sync(), |tx, _| tx.upsert_pr(&row));
+
+        let (cfg, now) = (env.cfg.clone(), env.now());
+        let deploy = env
+            .db
+            .read(|r| {
+                let mut detail = ops::work::show(r, &w)?;
+                ops::proof::fill(r, &cfg, now, &mut detail)?;
+                Ok(detail.matrix.unwrap().cells.into_iter().find(|c| c.key == CellKey::QaDeploy).unwrap().mark)
+            })
+            .unwrap();
+        assert_eq!(deploy, if needs_qa { Mark::No } else { Mark::Na });
+
+        let input = EvidenceAdd {
+            work_id: w,
+            kind: EvidenceKind::QaVerified,
+            proof_n: None,
+            revision: Some(sha(n)),
+            reference: None,
+            body_md: qa_body(&sha(n)),
+            ok: true,
+            flags: vec![],
+        };
+        let result = env.try_as(&sync(), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &input));
+        if needs_qa {
+            assert!(result.unwrap_err().message.contains("no passing QA deploy"));
+        } else {
+            assert!(result.unwrap().ok);
+            assert_eq!(stage(&mut env, &input.work_id), (Stage::QaVerified, WorkState::Done));
+        }
+    }
+}
+
+#[test]
 fn stages_move_back_when_reality_does() {
     let mut env = Env::new("stages-back");
     let w = env.work("Alerts");
