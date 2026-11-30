@@ -366,10 +366,6 @@ pub fn is_question_back(options: &[String], answer: &str) -> bool {
 /// Tells the session that asked `d` that the owner asked back instead of answering, so it clarifies and asks again;
 /// the decision stays open.
 pub(super) fn tell_question_back(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, asked: &str) -> Result<()> {
-    let Some(to) = d.asked_by_session.clone().or_else(|| ctx.session_id.clone()) else { return Ok(()) };
-    if tx.session(&to)?.is_none() {
-        return Ok(());
-    }
     let text = format!(
         "The owner asked back on {} instead of answering: \"{}\". It stays open: answer that, then improve the \
          question (`loom decide reword {}`) or ask again.",
@@ -377,6 +373,50 @@ pub(super) fn tell_question_back(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, asked
         asked.trim(),
         d.id
     );
+    tell_asker(tx, ctx, d, text)
+}
+
+/// CER-626: the words that may stand beside a yes in an answer that passes a gate ("ok, go ahead").
+const GATE_FILLER: [&str; 7] = ["it", "ahead", "please", "now", "fine", "good", "this"];
+
+/// CER-626: an answer that turns a gate down: a no ("Hold", "wait") or "Not now".
+fn refuses(text: &str) -> bool {
+    polarity(text) == Some(false) || normalized(text).starts_with("not ")
+}
+
+/// CER-626: an answer that passes a gate: a plain yes ("Approve (Recommended)", "ok, go ahead"), one of the gate's
+/// options word for word that isn't a no ("Publish the fix"), or, for a task, any report that isn't a no ("Done").
+/// "Explain the changes and ask again" or "approve, but show me first" pass nothing: a merge waits on a yes.
+pub fn gate_approves(kind: DecisionKind, options: &[String], answer: &str) -> bool {
+    let plain = |t: &str| -> String {
+        normalized(t).split(' ').filter(|w| *w != "recommended").collect::<Vec<_>>().join(" ")
+    };
+    let said = plain(answer);
+    let yes = |w: &str| polarity(w) == Some(true) || GATE_FILLER.contains(&w);
+    let yes_only = said.split(' ').any(|w| polarity(w) == Some(true)) && said.split(' ').all(yes);
+    let an_option = options.iter().any(|o| !refuses(o) && plain(o) == said);
+    yes_only || an_option || (kind == DecisionKind::Task && !said.is_empty() && !refuses(answer))
+}
+
+/// CER-626: an answer to an open gate that neither passes it nor turns it down (a request for more) keeps it open.
+fn asks_more_on_gate(d: &Decision, answer: &str) -> bool {
+    let turned_down = refuses(answer) || pick(&d.options, answer).is_some_and(|i| refuses(&d.options[i]));
+    d.state == DecisionState::Open
+        && d.gate_for.is_some()
+        && !gate_approves(d.kind, &d.options, answer)
+        && !turned_down
+}
+
+/// Tells the session behind `d`: its asker, else the session holding the PR a merge gate is for, else the caller.
+fn tell_asker(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, text: String) -> Result<()> {
+    let holder = match super::gate::pr_of(&d.unblocks) {
+        Some(url) => super::claim::owner(&*tx, ctx.now, ClaimKind::Pr, url)?.map(|o| o.claim.session_id),
+        None => None,
+    };
+    let Some(to) = d.asked_by_session.clone().or(holder).or_else(|| ctx.session_id.clone()) else { return Ok(()) };
+    if tx.session(&to)?.is_none() {
+        return Ok(());
+    }
     let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
     let post = super::msg::Post {
         kind: super::msg::Kind::Fyi,
@@ -556,6 +596,22 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
         }
         return Ok(Err(Error::refused(format!(
             "\"{}\" is a question, not an answer: {id} stays open and its asker is told, so it can clarify",
+            answer.trim()
+        ))));
+    }
+    if asks_more_on_gate(&d, answer) {
+        let text = format!(
+            "The owner didn't approve {} (\"{}\"): {}. It stays open: do what was asked, then ask again \
+             (`loom decide reword {}`).",
+            d.id,
+            answer.trim(),
+            d.what,
+            d.id
+        );
+        tell_asker(tx, ctx, &d, text)?;
+        return Ok(Err(Error::refused(format!(
+            "\"{}\" doesn't approve {id}: the gate stays open and the session behind it is told, so it can do what \
+             you asked and ask again",
             answer.trim()
         ))));
     }
@@ -1098,6 +1154,23 @@ pub fn list(r: &dyn Reader, q: &DecisionQuery) -> Result<Vec<Decision>> {
 
 #[cfg(test)]
 mod tests {
+    /// CER-626: only a yes passes a gate.
+    #[test]
+    fn only_a_yes_passes_a_gate() {
+        let opts = vec!["Approve".to_string(), "Hold".to_string()];
+        for yes in ["Approve", "Approve (Recommended)", "ok, go ahead", "lgtm", "yes please"] {
+            assert!(super::gate_approves(DecisionKind::Approval, &opts, yes), "{yes}");
+        }
+        for no in ["explain the changes and ask again", "Hold", "approve, but show me first", "show me the diff"] {
+            assert!(!super::gate_approves(DecisionKind::Approval, &opts, no), "{no}");
+        }
+        let choices = ["Publish the fix".to_string(), "Not now".to_string()];
+        assert!(super::gate_approves(DecisionKind::Decision, &choices, "Publish the fix"));
+        assert!(!super::gate_approves(DecisionKind::Decision, &choices, "Not now"));
+        assert!(super::gate_approves(DecisionKind::Task, &[], "Done"));
+        assert!(!super::gate_approves(DecisionKind::Task, &[], "Not now"));
+    }
+
     use super::*;
 
     /// D-110, 2026-11-07: two sessions relayed the owner's one answer in their own words; the board showed a conflict.

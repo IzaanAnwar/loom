@@ -43,15 +43,20 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, work_id: Option<&str>, pr: Option<&str>,
         (None, Some(url)) => r.pr(url)?.ok_or_else(|| Error::not_found("PR", url))?.work_id,
         (None, None) => return Err(Error::usage("gate check needs --work or --pr")),
     };
+    // CER-626: a gate answered with anything but a yes ("Hold", "explain the changes and ask again") still holds.
     let mut open = match &work {
         Some(w) => r.decisions(&DecisionQuery {
             work_id: Some(w.clone()),
-            states: vec![DecisionState::Open],
+            states: vec![DecisionState::Open, DecisionState::Answered, DecisionState::Done],
             gate_for: Some(before),
             ..Default::default()
         })?,
         None => vec![],
     };
+    open.retain(|d| {
+        let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
+        d.state == DecisionState::Open || !approved
+    });
     // Sync opens a merge gate per PR (`unblocks` ends in "(<url>)"); another PR's gate on the same item is about
     // that PR's changes, not this one's.
     if let (GateFor::Merge, Some(url)) = (before, pr) {
