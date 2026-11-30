@@ -12,6 +12,7 @@
     label,
     placeholder,
     members,
+    teammates = [],
     items,
     commands = true,
     attach = true,
@@ -22,6 +23,8 @@
     label: string;
     placeholder: string;
     members: string[];
+    /** People from `[team] members`: `@id` reaches their laptop through the hub. */
+    teammates?: { id: string; name: string }[];
     items: { id: string; title: string }[];
     commands?: boolean;
     attach?: boolean;
@@ -106,10 +109,12 @@
     }
     if (!word) return [];
     if (word.sigil === '@') {
-      return ['all', ...members]
-        .filter((m) => m.toLowerCase().includes(word.query))
+      const people = teammates.map((t) => ({ handle: t.id, hint: `teammate · ${t.name}`, also: t.name }));
+      const local = ['all', ...members].map((m) => ({ handle: m, hint: m === 'all' ? 'everyone in the room' : '', also: '' }));
+      return [...local, ...people]
+        .filter((m) => m.handle.toLowerCase().includes(word.query) || m.also.toLowerCase().includes(word.query))
         .slice(0, 8)
-        .map((m) => ({ value: `@${m} `, label: `@${m}`, hint: m === 'all' ? 'everyone in the room' : '' }));
+        .map((m) => ({ value: `@${m.handle} `, label: `@${m.handle}`, hint: m.hint }));
     }
     return items
       .filter((i) => i.id.toLowerCase().includes(word.query) || i.title.toLowerCase().includes(word.query))
@@ -245,7 +250,7 @@
       <input bind:this={picker} class="sr" type="file" multiple accept={ACCEPT} onchange={(e) => { add((e.currentTarget as HTMLInputElement).files); (e.currentTarget as HTMLInputElement).value = ''; }} tabindex="-1" aria-hidden="true" data-attach-input />
       <button type="button" class="btn ghost icon small attach" onclick={() => picker?.click()} aria-label="Attach a file" title="Attach an image or a text file (or paste, or drop)"><Icon name="plus" size={13} /></button>
     {/if}
-    {#if note}<span class="note" role="status">{note}</span>{:else}<span class="keys">Enter sends · Shift+Enter new line · @ a session · # an item{commands ? ' · / commands' : ''}</span>{/if}
+    {#if note}<span class="note" role="status">{note}</span>{:else}<span class="keys">Enter sends · Shift+Enter new line · @ a session or teammate · # an item{commands ? ' · / commands' : ''}</span>{/if}
     <button class="btn primary small send" disabled={sending || uploading || (!text.trim() && !files.some((f) => f.up))}>Send</button>
   </div>
 </form>
