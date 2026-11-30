@@ -254,6 +254,8 @@ CREATE TABLE IF NOT EXISTS snapshot (
   data         TEXT NOT NULL,
   PRIMARY KEY (person_id, kind, key)
 );
+-- One kind's rows (every card snapshot, every usage day) without a scan of the others.
+CREATE INDEX IF NOT EXISTS snapshot_kind ON snapshot (kind, person_id, key);
 
 CREATE TABLE IF NOT EXISTS hub_meta (
   key   TEXT PRIMARY KEY,

@@ -16,7 +16,7 @@ use common::{T0, temp_dir};
 use loom::cli::app::{App, Caller};
 use loom::clock::{Clock, FixedClock, Ts};
 use loom::config::Config;
-use loom::domain::input::{DecisionAsk, WorkCreate};
+use loom::domain::input::{DecisionAsk, WorkCreate, WorkEdit};
 use loom::domain::model::*;
 use loom::domain::ops;
 use loom::hub::cards::{self, CardEdit, CardInput, Column, PauseInput};
@@ -571,6 +571,230 @@ fn other_work_usage_and_ci_reach_the_hub_and_private_work_never_leaves() {
     let n = all_facts(&h).len();
     sync(&mut a, &ana, &h);
     assert_eq!(all_facts(&h).len(), n);
+}
+
+/// Review B1: a question closed without an answer (dropped, done, superseded) closes on the hub too, and the card
+/// leaves Waiting.
+#[test]
+fn a_question_closed_without_an_answer_closes_on_the_hub() {
+    let h = start_hub("cmt-closed");
+    let ana = person(&h, "ana");
+    cards::create(&*h.db, "TEAM", "lead", CardInput { assignee: Some("ana".into()), ..input("Exports") }, now())
+        .unwrap();
+    let mut a = laptop(&h, "a", "ana", (&[], &[]));
+    sync(&mut a, &ana, &h);
+    let part = work(&mut a, "export part", Some("TEAM-1"), "acme-app", &[]);
+    let ask = |what: &str| DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: what.into(),
+        ask: "context".into(),
+        unblocks: "exports".into(),
+        options: vec!["Yes".into(), "No".into()],
+        gate_for: None,
+        work_id: Some(part.clone()),
+    };
+    let mut ids = Vec::new();
+    for what in ["Export as CSV?", "Keep the old export page?", "Zip large exports?"] {
+        ids.push(a.write(Source::Cli, |tx, ctx| ops::decide::ask(tx, ctx, &ask(what))).unwrap().id);
+    }
+    sync(&mut a, &ana, &h);
+    assert_eq!(card(&h, "TEAM-1").column, Column::Waiting);
+    assert_eq!(card(&h, "TEAM-1").waiting.len(), 3);
+
+    a.write(Source::Cli, |tx, ctx| ops::decide::drop(tx, ctx, &ids[0], Some("not needed"))).unwrap();
+    sync(&mut a, &ana, &h);
+    assert_eq!(card(&h, "TEAM-1").waiting.len(), 2, "a dropped question closes on the hub");
+    a.write(Source::Cli, |tx, ctx| ops::decide::done(tx, ctx, &ids[1])).unwrap();
+    sync(&mut a, &ana, &h);
+    assert_eq!(card(&h, "TEAM-1").waiting.len(), 1, "one marked done closes on the hub");
+    a.write(Source::Cli, |tx, ctx| ops::decide::answer(tx, ctx, &ids[2], "Yes")).unwrap();
+    let how = ops::decide::How::default();
+    a.write(Source::Cli, |tx, ctx| ops::decide::supersede(tx, ctx, &ids[2], "No", "too slow", &how)).unwrap();
+    sync(&mut a, &ana, &h);
+    let c = card(&h, "TEAM-1");
+    assert!(c.waiting.is_empty() && c.column == Column::Building, "{c:?}");
+    assert!(cards::overview(&*h.db, at(600)).unwrap().owner_decisions.is_empty());
+    let closed: Vec<String> = all_facts(&h)
+        .iter()
+        .filter_map(|f| f.data.get("closed").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    assert_eq!(closed, vec!["dropped", "done", "superseded"], "ids and how it closed only");
+    let text = serde_json::to_string(&all_facts(&h)).unwrap();
+    assert!(!text.contains("too slow") && !text.contains("not needed"), "no reason or answer leaves: {text}");
+
+    // A superseded close alone (its answer never heard) closes the question on the hub as well.
+    h.db.insert_facts(&[
+        fact("x1", "ana", "decision.asked", Some("TEAM-1"), None, at(1), json!({"decision": "D-90", "text": "Ship?"})),
+        fact("x2", "ana", "decision.answered", Some("TEAM-1"), None, at(2), json!({"decision": "D-90", "closed": "superseded"})),
+    ])
+    .unwrap();
+    assert!(card(&h, "TEAM-1").waiting.is_empty());
+    h.db.rebuild_projection().unwrap();
+    assert!(card(&h, "TEAM-1").waiting.is_empty(), "the same after a rebuild");
+}
+
+/// Review S3: an item moved under a private item, or into a repo made private, leaves its card on the hub.
+#[test]
+fn an_item_that_turns_private_leaves_its_card() {
+    let h = start_hub("cmt-turns-private");
+    let ana = person(&h, "ana");
+    cards::create(&*h.db, "TEAM", "lead", CardInput { assignee: Some("ana".into()), ..input("Exports") }, now())
+        .unwrap();
+    let mut a = laptop(&h, "a", "ana", (&[], &["internal"]));
+    sync(&mut a, &ana, &h);
+    let part = work(&mut a, "export part", Some("TEAM-1"), "acme-app", &[]);
+    let billing = work(&mut a, "billing part", Some("TEAM-1"), "acme-billing", &[]);
+    sync(&mut a, &ana, &h);
+    assert_eq!(card(&h, "TEAM-1").parts.len(), 2);
+
+    let hidden = work(&mut a, "secret plan", None, "acme-app", &["internal/plans"]);
+    let edit = WorkEdit { parent_id: Some(Some(hidden.clone())), ..Default::default() };
+    a.write(Source::Cli, |tx, ctx| ops::work::edit(tx, ctx, &part, &edit)).unwrap();
+    sync(&mut a, &ana, &h);
+    let parts: Vec<String> = card(&h, "TEAM-1").parts.iter().map(|p| p.work_id.clone()).collect();
+    assert_eq!(parts, vec![billing.clone()], "moved under private work, it left the card");
+
+    a.cfg.link.private.repos.push("acme-billing".into());
+    sync(&mut a, &ana, &h);
+    assert!(card(&h, "TEAM-1").parts.is_empty(), "its repo made private, it left the card");
+    let text = serde_json::to_string(&all_facts(&h)).unwrap();
+    assert!(!text.contains("secret plan"), "{text}");
+    let n = all_facts(&h).len();
+    sync(&mut a, &ana, &h);
+    assert_eq!(all_facts(&h).len(), n, "a leave goes once");
+}
+
+fn run_on(app: &mut App, session: &str, work: &str, model: &str) -> String {
+    let sess = app.write(Source::Cli, |tx, ctx| ops::session::start(tx, ctx, session, Some("/w/x"), "startup", None));
+    let who = Caller { session_id: Some(sess.unwrap().0.id), ..Default::default() };
+    let mut s = common::start(work);
+    s.enforce = false;
+    s.model = Some(model.into());
+    let (cfg, t) = (app.cfg.clone(), app.clock.now());
+    app.db
+        .write(|tx| {
+            let ctx = who.resolve(&*tx, &cfg, t, Source::Cli)?;
+            Ok(ops::run::start(tx, &ctx, &s)?)
+        })
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+fn tokens(app: &mut App, run: &str, n: i64, exact: bool) {
+    let u = TokenUsage { tokens_in: n, tokens_out: 0, cache_read: 0, cache_write: 0, model: Some("claude-sonnet-5".into()) };
+    app.write(Source::Hook, |tx, ctx| ops::run::add_tokens(tx, ctx, run, &u, exact)).unwrap();
+}
+
+/// Review S1, S2: a person's two laptops add up, and a run across midnight counts each day's own tokens once.
+#[test]
+fn usage_adds_up_across_laptops_and_midnight() {
+    let h = start_hub("cmt-usage");
+    let ana = person(&h, "ana");
+    let ana2 = hub::issue_token(&*h.db, "ana", "second laptop", now()).unwrap().1;
+    let mut a = laptop(&h, "a", "ana", (&[], &[]));
+    let mut b = laptop(&h, "b", "ana", (&[], &[]));
+    let t = |s: &str| -> Ts { s.parse().unwrap() };
+    a.clock = Box::new(FixedClock::new(t("2026-11-03T23:00:00Z")));
+    let w = work(&mut a, "long job", None, "acme-app", &[]);
+    let run = run_on(&mut a, "sess-a", &w, "claude-sonnet-5");
+    tokens(&mut a, &run, 1_000, false);
+    sync(&mut a, &ana, &h);
+    a.clock = Box::new(FixedClock::new(t("2026-11-04T00:30:00Z")));
+    tokens(&mut a, &run, 500, false);
+    sync(&mut a, &ana, &h);
+    a.clock = Box::new(FixedClock::new(t("2026-11-04T01:00:00Z")));
+    tokens(&mut a, &run, 1_600, true);
+    sync(&mut a, &ana, &h);
+
+    b.clock = Box::new(FixedClock::new(t("2026-11-04T02:00:00Z")));
+    let wb = work(&mut b, "other job", None, "acme-app", &[]);
+    let rb = run_on(&mut b, "sess-b", &wb, "claude-sonnet-5");
+    tokens(&mut b, &rb, 200, false);
+    sync(&mut b, &ana2, &h);
+
+    let usage = cards::usage_since(&*h.db, t("2026-11-01T00:00:00Z")).unwrap();
+    assert_eq!(usage["ana"].tokens, 1_800, "1,600 from the run across midnight and 200 from the second laptop");
+    let mut days: Vec<(String, i64)> = h
+        .db
+        .snapshots(cards::SNAP_USAGE)
+        .unwrap()
+        .iter()
+        .map(|s| (s.data["day"].as_str().unwrap().to_string(), s.data["tokens"].as_i64().unwrap()))
+        .collect();
+    days.sort();
+    assert_eq!(
+        days,
+        vec![("2026-11-03".into(), 1_000), ("2026-11-04".into(), 200), ("2026-11-04".into(), 600)],
+        "each day its own share, each laptop its own row"
+    );
+}
+
+/// Review S5: two laptops reporting different heads of one repo: the newest merge's CI shows, red or not.
+#[test]
+fn ci_shows_the_newest_head_whichever_laptop_reported_last() {
+    let h = start_hub("cmt-ci");
+    let ci = |head: &str, merged: Ts, red: bool| {
+        json!({"key": "acme-app", "branch": "main", "head_sha": head, "merged_at": merged, "red_on_head": red,
+            "failing": if red { json!(["Build"]) } else { json!([]) }, "oldest_running": null})
+    };
+    h.db.insert_facts(&[
+        fact("c1", "ana", cards::SNAP_CI, None, None, at(20), ci("new", at(10), true)),
+        fact("c2", "bo", cards::SNAP_CI, None, None, at(30), ci("old", at(5), false)),
+    ])
+    .unwrap();
+    let health = cards::ci(&*h.db, at(40)).unwrap();
+    assert_eq!((health[0].head_sha.as_deref(), health[0].red_on_head), (Some("new"), true), "{health:?}");
+}
+
+/// Review S4: a split with a bad module creates none of them.
+#[test]
+fn a_split_with_a_bad_module_creates_nothing() {
+    let h = start_hub("cmt-split");
+    cards::create(&*h.db, "TEAM", "lead", input("Renewals"), now()).unwrap();
+    let bad = CardInput { priority: Some("whenever".into()), ..input("Third") };
+    let e = cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("First"), input("Second"), bad], now());
+    assert!(e.unwrap_err().message.contains("module 3"), "the bad module is named");
+    let bad = CardInput { repo: Some("../etc".into()), ..input("Second") };
+    assert!(cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("First"), bad], now()).is_err());
+    assert_eq!(h.db.max_outcome_num().unwrap(), 1, "no module was made");
+    assert!(card(&h, "TEAM-1").modules.is_empty());
+    let made = cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("First"), input("Second")], now()).unwrap();
+    let ids: Vec<&str> = made.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, vec!["TEAM-2", "TEAM-3"]);
+}
+
+/// Review B2 and nits: the hub refuses a PR link that isn't https://; a card's edits check like its creation; a
+/// card snapshot older than two weeks no longer holds a card.
+#[test]
+fn the_hub_refuses_unsafe_links_and_checks_edits() {
+    let h = start_hub("cmt-checks");
+    let ana = person(&h, "ana");
+    cards::create(&*h.db, "TEAM", "lead", input("Exports"), now()).unwrap();
+    let t = HttpTransport::new(&h.url, &ana);
+    let pr = |url: &str| fact("p1", "", "pr.opened", Some("TEAM-1"), None, at(1), json!({"pr": url}));
+    let e = t.push_facts(&[pr("javascript:alert(1)")]).unwrap_err();
+    assert_eq!(e.code, loom::error::ErrorCode::Usage, "{e:?}");
+    let snap = json!({"key": "TEAM-1", "prs": [{"url": "javascript:alert(1)", "repo": "acme-app", "number": 1,
+        "state": "open", "ci": null}]});
+    assert!(t.push_facts(&[fact("p2", "", cards::SNAP_CARD, Some("TEAM-1"), None, at(1), snap)]).is_err());
+    t.push_facts(&[pr("https://github.com/acme/acme-app/pull/1")]).unwrap();
+    assert_eq!(card(&h, "TEAM-1").prs.len(), 1);
+
+    let edit = |e: CardEdit| cards::edit(&*h.db, "lead", "TEAM-1", e, at(2));
+    edit(CardEdit { jira_key: Some(None), ..Default::default() }).unwrap();
+    let e = edit(CardEdit { title: Some("key AKIAABCDEFGHIJKLMNOP".into()), ..Default::default() }).unwrap_err();
+    assert!(e.message.contains("credential"), "{e:?}");
+    assert!(edit(CardEdit { repo: Some(Some("acme/app/../x".into())), ..Default::default() }).is_err());
+    assert_eq!(edit(CardEdit { repo: Some(Some("acme/acme-app".into())), ..Default::default() }).unwrap().repo.as_deref(), Some("acme/acme-app"));
+    let e = cards::create(&*h.db, "TEAM", "lead", input("token AKIAABCDEFGHIJKLMNOP"), now()).unwrap_err();
+    assert!(e.message.contains("credential"), "{e:?}");
+
+    let waits = json!({"key": "TEAM-1", "waits": [{"kind": "external", "who": "outside", "what": "vendor", "since": at(1)}]});
+    h.db.insert_facts(&[fact("w1", "ana", cards::SNAP_CARD, Some("TEAM-1"), None, at(1), waits)]).unwrap();
+    assert_eq!(card(&h, "TEAM-1").column, Column::Waiting);
+    let later = at(1).plus(std::time::Duration::from_secs(15 * 86_400));
+    assert_eq!(cards::card(&*h.db, "TEAM-1", later).unwrap().column, Column::Shaping, "a stale snapshot holds nothing");
 }
 
 /// The same fields at every level as the fixture (a null in either is any value; lists compare their first rows).

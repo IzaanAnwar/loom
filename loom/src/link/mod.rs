@@ -478,7 +478,9 @@ fn facts_step(
                     let Some(end) = events.last().map(|e| e.seq) else { break };
                     for e in &events {
                         for f in rules.fact(r, link, e, &mut sent)? {
-                            if !private.hides(r, &f)? {
+                            // A leave always goes (ids only): an item moved under private work must not stay on
+                            // the card it left.
+                            if f.kind == crate::hub::board::ITEM_LEFT || !private.hides(r, &f)? {
                                 facts.push(f);
                             }
                         }
@@ -488,6 +490,7 @@ fn facts_step(
                         break;
                     }
                 }
+                facts.extend(rules::leave_private(r, &private, &mut sent, ctx.now)?);
                 let mut snaps = std::collections::BTreeMap::new();
                 for sn in snapshots::changed(r, ctx, link, &private, &laptop)? {
                     if !private.hides(r, &sn.fact)? {

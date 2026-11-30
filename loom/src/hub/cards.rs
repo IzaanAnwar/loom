@@ -25,7 +25,7 @@ pub const SNAP_CARD: &str = "snap.card";
 pub const SNAP_PERSON: &str = "snap.person";
 /// Per repo: the newest merge's CI on its target branch and the oldest run still waiting.
 pub const SNAP_CI: &str = "snap.ci";
-/// Per day and model: tokens and estimated cost (`data.key` = `<day>|<model>`).
+/// Per laptop, day and model: tokens and estimated cost (`data.key` = `<laptop>|<day>|<model>`).
 pub const SNAP_USAGE: &str = "snap.usage";
 /// A merged change whose CI went red on the target branch after the merge (once per PR).
 pub const RED_AFTER_MERGE: &str = "ci.red_after_merge";
@@ -33,6 +33,10 @@ pub const RED_AFTER_MERGE: &str = "ci.red_after_merge";
 pub const RELEASE_PROD: &str = "release.prod";
 pub const PR_OPENED: &str = "pr.opened";
 
+/// The fact kinds a card reads from under it: stages, PRs, answers (rejections), mistakes and red merges.
+const CARD_FACTS: [&str; 6] = [ITEM_STAGE, PR_OPENED, PR_MERGED, DECISION_ANSWERED, MISTAKE, RED_AFTER_MERGE];
+/// A card snapshot older than this many days no longer counts.
+const SNAP_FRESH_DAYS: u64 = 14;
 /// A forecast sampling fewer finished items than this is thin.
 pub const THIN_SAMPLE: u32 = 10;
 const HISTORY_MAX: usize = 50;
@@ -372,17 +376,25 @@ impl World {
         }
         let ids: Vec<String> = outcomes.iter().map(|o| o.id.clone()).collect();
         let mut facts: BTreeMap<String, Vec<Fact>> = BTreeMap::new();
-        for f in db.facts_of(&ids)? {
+        for f in db.facts_of(&ids, &CARD_FACTS)? {
             if let Some(o) = &f.outcome_id {
                 facts.entry(o.clone()).or_default().push(f);
             }
         }
         let since = now.minus(std::time::Duration::from_secs(90 * 86_400));
+        // A laptop's card snapshot older than two weeks is set aside: one unlinked since must not hold a card in
+        // Waiting (live laptops send theirs again weekly).
+        let fresh = now.minus(std::time::Duration::from_secs(SNAP_FRESH_DAYS * 86_400));
+        let snaps = db.snapshots(SNAP_CARD)?.into_iter().filter(|x| x.at >= fresh).collect();
+        // Prod releases matter only to a card paused for one.
+        let paused_for_release = rows.values().any(|r| r.pause.as_ref().is_some_and(|p| p["kind"] == "release"));
+        let releases =
+            if paused_for_release { db.facts_since(&[RELEASE_PROD, ITEM_STAGE], since)? } else { Vec::new() };
         Ok(World {
             now,
             decisions: db.person_decisions(since)?,
-            snaps: db.snapshots(SNAP_CARD)?,
-            releases: db.facts_since(&[RELEASE_PROD, ITEM_STAGE], since)?,
+            snaps,
+            releases,
             outcomes,
             rows,
             items,
@@ -791,11 +803,13 @@ pub fn usage_since(db: &dyn HubStore, since: Ts) -> Result<BTreeMap<String, Usag
     Ok(out)
 }
 
-/// The newest CI report per repo, from whichever laptop saw it last.
+/// Per repo, the CI of the newest head any laptop saw (the latest merge), the newest report of it on a tie: a
+/// laptop that hasn't seen the latest merge never hides a red head.
 pub fn ci(db: &dyn HubStore, now: Ts) -> Result<Vec<CiHealth>> {
+    let head = |sn: &Snapshot| (s(&sn.data, "merged_at").and_then(|t| t.parse::<Ts>().ok()), sn.at);
     let mut by: BTreeMap<String, Snapshot> = BTreeMap::new();
     for sn in db.snapshots(SNAP_CI)? {
-        if by.get(&sn.key).is_none_or(|b| sn.at > b.at) {
+        if by.get(&sn.key).is_none_or(|b| head(&sn) > head(b)) {
             by.insert(sn.key.clone(), sn);
         }
     }
@@ -1073,41 +1087,94 @@ fn event(db: &dyn HubStore, card: &str, at: Ts, by: &str, kind: &str, text: Stri
     db.add_card_event(&CardEvent { card_id: card.into(), at, by: Some(by.into()), kind: kind.into(), text })
 }
 
-/// A new card: an outcome (which lands on its assignee's laptop as an item) with the hub's fields.
-pub fn create(db: &dyn HubStore, prefix: &str, by: &str, input: CardInput, now: Ts) -> Result<Card> {
-    let row = CardRow {
-        id: String::new(),
-        parent_id: match input.parent.as_deref().filter(|p| !p.is_empty()) {
-            None => None,
-            Some(p) => {
-                let parent = db.card(p)?;
-                if db.outcome(p)?.is_none() {
-                    return Err(Error::usage(format!("no card {p}")));
-                }
-                if parent.is_some_and(|r| r.parent_id.is_some()) {
-                    return Err(Error::usage(format!("{p} is a module: a module has no modules of its own")));
-                }
-                Some(p.to_string())
-            }
-        },
-        description: check_text("the description", input.description.as_deref().unwrap_or(""))?,
-        priority: check_priority(input.priority.as_deref().unwrap_or("none"))?,
-        target_date: input.target_date.as_deref().filter(|d| !d.is_empty()).map(check_date).transpose()?,
-        release_notes: check_text("the release notes", input.release_notes.as_deref().unwrap_or(""))?,
-        pause: None,
-    };
-    let jira = input.jira_key.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()?;
-    let o = super::create_outcome(db, prefix, by, &input.title, input.repo, input.assignee, now)?;
-    if let Some(k) = &jira {
-        db.set_jira(&o.id, k, "")?;
+fn check_title(t: &str) -> Result<String> {
+    let t = t.trim();
+    if t.is_empty() || t.chars().count() > 300 {
+        return Err(Error::usage("a card needs a title of up to 300 characters"));
     }
-    db.put_card(&CardRow { id: o.id.clone(), ..row })?;
-    let to = o.assignee_id.as_deref().map(|a| format!(" and assigned to {a}")).unwrap_or_default();
-    event(db, &o.id, now, by, "created", format!("created{to}"))?;
-    card(db, &o.id, now)
+    check_text("the title", t)
 }
 
-/// Modules of a feature, each a card of its own under it (repo and priority from the feature unless given).
+/// A repo as `name` or `owner/name`: letters, digits, `-`, `_` and `.`, up to 100 characters; empty is none.
+fn check_repo(r: Option<&str>) -> Result<Option<String>> {
+    let Some(r) = r.map(str::trim).filter(|r| !r.is_empty()) else { return Ok(None) };
+    let part = |p: &str| {
+        !p.is_empty() && !p.starts_with('.') && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    let ok = r.len() <= 100 && r.split('/').count() <= 2 && r.split('/').all(part);
+    ok.then(|| Some(r.to_string())).ok_or_else(|| Error::usage(format!("{:?} is no repo such as app or acme/app", cut(r))))
+}
+
+fn cut(s: &str) -> String {
+    s.chars().take(100).collect()
+}
+
+/// A card's fields, every one checked before anything is written.
+struct NewCard {
+    title: String,
+    repo: Option<String>,
+    assignee: Option<String>,
+    jira: Option<String>,
+    row: CardRow,
+}
+
+fn check_card(db: &dyn HubStore, input: CardInput) -> Result<NewCard> {
+    let parent_id = match input.parent.as_deref().filter(|p| !p.is_empty()) {
+        None => None,
+        Some(p) => {
+            let parent = db.card(p)?;
+            if db.outcome(p)?.is_none() {
+                return Err(Error::usage(format!("no card {p}")));
+            }
+            if parent.is_some_and(|r| r.parent_id.is_some()) {
+                return Err(Error::usage(format!("{p} is a module: a module has no modules of its own")));
+            }
+            Some(p.to_string())
+        }
+    };
+    if let Some(a) = &input.assignee
+        && db.person(a)?.is_none()
+    {
+        return Err(Error::usage(format!("no person {a} on this hub")));
+    }
+    Ok(NewCard {
+        title: check_title(&input.title)?,
+        repo: check_repo(input.repo.as_deref())?,
+        jira: input.jira_key.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()?,
+        assignee: input.assignee,
+        row: CardRow {
+            id: String::new(),
+            parent_id,
+            description: check_text("the description", input.description.as_deref().unwrap_or(""))?,
+            priority: check_priority(input.priority.as_deref().unwrap_or("none"))?,
+            target_date: input.target_date.as_deref().filter(|d| !d.is_empty()).map(check_date).transpose()?,
+            release_notes: check_text("the release notes", input.release_notes.as_deref().unwrap_or(""))?,
+            pause: None,
+        },
+    })
+}
+
+/// Writes a checked card: its outcome (which lands on its assignee's laptop as an item), its fields, its history.
+fn insert_card(db: &dyn HubStore, prefix: &str, by: &str, c: NewCard, now: Ts) -> Result<String> {
+    let o = super::create_outcome(db, prefix, by, &c.title, c.repo, c.assignee, now)?;
+    if let Some(k) = &c.jira {
+        db.set_jira(&o.id, k, "")?;
+    }
+    db.put_card(&CardRow { id: o.id.clone(), ..c.row })?;
+    let to = o.assignee_id.as_deref().map(|a| format!(" and assigned to {a}")).unwrap_or_default();
+    event(db, &o.id, now, by, "created", format!("created{to}"))?;
+    Ok(o.id)
+}
+
+/// A new card: an outcome (which lands on its assignee's laptop as an item) with the hub's fields.
+pub fn create(db: &dyn HubStore, prefix: &str, by: &str, input: CardInput, now: Ts) -> Result<Card> {
+    let c = check_card(db, input)?;
+    let id = insert_card(db, prefix, by, c, now)?;
+    card(db, &id, now)
+}
+
+/// Modules of a feature, each a card of its own under it (repo and priority from the feature unless given). Every
+/// module is checked before any is written: one bad module makes none.
 pub fn split(
     db: &dyn HubStore,
     prefix: &str,
@@ -1124,18 +1191,25 @@ pub fn split(
     if modules.is_empty() || modules.len() > 50 {
         return Err(Error::usage("a split names 1 to 50 modules"));
     }
-    let mut out = Vec::new();
-    for mut m in modules {
+    let mut checked = Vec::new();
+    for (n, mut m) in modules.into_iter().enumerate() {
         m.parent = Some(id.to_string());
         m.repo = m.repo.or_else(|| parent.repo.clone());
         if m.priority.is_none() && !prow.priority.is_empty() {
             m.priority = Some(prow.priority.clone());
         }
-        out.push(create(db, prefix, by, m, now)?);
+        let c = check_card(db, m).map_err(|e| Error { message: format!("module {}: {}", n + 1, e.message), ..e })?;
+        checked.push(c);
     }
-    let ids: Vec<&str> = out.iter().map(|c| c.id.as_str()).collect();
+    let mut ids = Vec::new();
+    for c in checked {
+        ids.push(insert_card(db, prefix, by, c, now)?);
+    }
     event(db, id, now, by, "split", format!("split into {}", ids.join(", ")))?;
-    Ok(out)
+    let mut all: BTreeMap<String, Card> = cards(db, now)?.into_iter().map(|c| (c.id.clone(), c)).collect();
+    ids.iter()
+        .map(|i| all.remove(i).ok_or_else(|| Error::usage(format!("no card {i} on the board"))))
+        .collect()
 }
 
 pub fn assign(db: &dyn HubStore, by: &str, id: &str, assignee: Option<String>, now: Ts) -> Result<Card> {
@@ -1181,12 +1255,12 @@ pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Resu
         db.card(id)?.unwrap_or_else(|| CardRow { id: id.into(), priority: "none".into(), ..Default::default() });
     let mut changed = Vec::new();
     if e.title.is_some() || e.repo.is_some() {
-        let title = e.title.as_deref().map(str::trim).unwrap_or(&o.title).to_string();
-        if title.is_empty() || title.chars().count() > 300 {
-            return Err(Error::usage("a card needs a title of up to 300 characters"));
-        }
+        let title = match &e.title {
+            Some(t) => check_title(t)?,
+            None => o.title.clone(),
+        };
         let repo = match &e.repo {
-            Some(r) => r.clone().filter(|r| !r.trim().is_empty()),
+            Some(r) => check_repo(r.as_deref())?,
             None => o.repo.clone(),
         };
         db.edit_outcome(id, &title, repo.as_deref())?;
@@ -1212,7 +1286,9 @@ pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Resu
     if let Some(k) = &e.jira_key {
         let k = k.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()?;
         match (&o.jira_key, k) {
-            (_, None) => return Err(Error::usage("a card's Jira key stays once set")),
+            // Clearing a key the card never had changes nothing.
+            (None, None) => {}
+            (Some(_), None) => return Err(Error::usage("a card's Jira key stays once set")),
             (Some(old), Some(new)) if *old != new => {
                 return Err(Error::refused(format!("{id} already has its Jira card {old}")));
             }

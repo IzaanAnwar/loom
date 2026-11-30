@@ -137,8 +137,8 @@ pub trait HubStore: Send + Sync {
     fn person_decisions(&self, since: Ts) -> Result<Vec<PersonDecision>>;
     /// The newest snapshot of each thing of this kind, from every laptop.
     fn snapshots(&self, kind: &str) -> Result<Vec<Snapshot>>;
-    /// Every fact under these outcomes, oldest first.
-    fn facts_of(&self, outcomes: &[String]) -> Result<Vec<Fact>>;
+    /// Every fact of these kinds under these outcomes, oldest first.
+    fn facts_of(&self, outcomes: &[String], kinds: &[&str]) -> Result<Vec<Fact>>;
     /// Each person's newest fact time.
     fn last_seen(&self) -> Result<std::collections::BTreeMap<String, Ts>>;
 }
@@ -1175,7 +1175,7 @@ impl HubStore for SqliteHub {
 
     fn snapshots(&self, kind: &str) -> Result<Vec<Snapshot>> {
         let c = self.c.lock()?;
-        // The primary key (person_id, kind, key) leads with the person: a kind's rows are a scan of a small table.
+        // snapshot_kind (kind, person_id, key).
         let mut st = c.prepare(&format!(
             "SELECT person_id, kind, key, at, data FROM snapshot WHERE kind = ? ORDER BY person_id, key LIMIT {LIST_MAX}"
         ))?;
@@ -1192,18 +1192,26 @@ impl HubStore for SqliteHub {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    fn facts_of(&self, outcomes: &[String]) -> Result<Vec<Fact>> {
+    fn facts_of(&self, outcomes: &[String], kinds: &[&str]) -> Result<Vec<Fact>> {
+        if kinds.is_empty() {
+            return Ok(vec![]);
+        }
         let c = self.c.lock()?;
-        // fact_outcome (outcome_id, seq), a page at a time.
+        // fact_outcome (outcome_id, seq), a page at a time, only the kinds asked for (never a card's snapshots).
+        let marks = vec!["?"; kinds.len()].join(", ");
         let mut st = c.prepare(&format!(
-            "SELECT seq, {FACT} FROM fact WHERE outcome_id = ? AND seq > ? ORDER BY seq LIMIT {LIST_MAX}"
+            "SELECT seq, {FACT} FROM fact WHERE outcome_id = ? AND seq > ? AND kind IN ({marks}) ORDER BY seq \
+             LIMIT {LIST_MAX}"
         ))?;
         let mut out = Vec::new();
         for o in outcomes {
             let mut after: i64 = 0;
             loop {
+                let args = [rusqlite::types::Value::Text(o.clone()), rusqlite::types::Value::Integer(after)]
+                    .into_iter()
+                    .chain(kinds.iter().map(|k| rusqlite::types::Value::Text(k.to_string())));
                 let page: Vec<(i64, Fact)> =
-                    st.query_map(params![o, after], seq_fact_row)?.collect::<rusqlite::Result<_>>()?;
+                    st.query_map(rusqlite::params_from_iter(args), seq_fact_row)?.collect::<rusqlite::Result<_>>()?;
                 let full = page.len() == LIST_MAX;
                 after = page.last().map(|(s, _)| *s).unwrap_or(after);
                 out.extend(page.into_iter().map(|(_, f)| f));

@@ -25,15 +25,16 @@ Each link pass sends:
 | Items under a card | id, repo, stage and since when, PR links, whether prod checks pass; never the title |
 | Items under no card (other work) | a top item's title (credentials masked), repo and stage |
 | PRs, mistakes, flaky tests, prod releases | the PR link, review rounds, revert or not; escaped or caught; the repo; the tag |
-| Owner questions | the short question (masked, at most 300 characters), its repo, asked and answered times; for a no on a gate or approval, the reason; never an answer's value |
+| Owner questions | the short question (masked, at most 300 characters), its repo, asked and answered times, and when one closed without an answer (done, dropped or superseded); for a no on a gate or approval, the reason; never an answer's value |
 | Per card, as the laptop sees it now | the finish range (its approved plan, else measured throughput) with its sample size, waits on teammates and outside, its PRs and their CI while open |
 | Per laptop | live agent sessions, reviews owed |
-| Per repo | the newest merge's CI on its target branch, the oldest run still queued or running, a merge that went red after it |
-| Per day and model | tokens and an estimated cost (list prices); never a prompt, a transcript, a command or code |
+| Per repo | the newest merge (and when it merged) with its CI on its target branch, the oldest run still queued or running, a merge that went red after it |
+| Per laptop, day and model | tokens used that day and an estimated cost (list prices); never a prompt, a transcript, a command or code |
 
 Keep work off the hub entirely with `[link.private]` in `loom.toml`: anything in these repos (by name or
 owner/name) or areas (an area and everything under it), or under an item that is, never leaves the laptop, whatever
-kind of fact it is.
+kind of fact it is. An item that was on a card and turns private (moved under private work, or its repo or area made
+private) sends one last fact, its id and the card's, so it drops off that card.
 
 ```toml
 [link.private]

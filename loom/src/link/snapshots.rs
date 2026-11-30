@@ -17,7 +17,7 @@ use crate::domain::ops::{self, Ctx};
 use crate::error::Result;
 use crate::hub::cards::{RED_AFTER_MERGE, SNAP_CARD, SNAP_CI, SNAP_PERSON, SNAP_USAGE, THIN_SAMPLE};
 use crate::hub::model::Fact;
-use crate::store::{PrQuery, Reader, RunQuery, WorkQuery};
+use crate::store::{PrQuery, Reader, WorkQuery};
 
 /// Meta `link.snap.<kind>|<key>`: the hash of the snapshot the hub last took.
 pub const SNAP: &str = "link.snap.";
@@ -29,32 +29,35 @@ const MERGED_DAYS: u64 = 14;
 const HISTORY_WEEKS: u32 = 8;
 const LIST_MAX: usize = 10;
 
-/// Estimated US dollars for a model's tokens at list prices per million tokens (input, output); cache reads at a
-/// tenth of input and cache writes at 1.25 times. A model loom doesn't know is priced as a mid-tier one.
+/// Estimated US dollars for a model's tokens at list prices per million tokens (input, output, cache read); cache
+/// writes at 1.25 times input. A model loom doesn't know is priced as a mid-tier one. The first row whose name the
+/// model id contains wins, so a version comes before its family.
 pub fn estimate_usd(model: &str, tokens_in: i64, tokens_out: i64, cache_read: i64, cache_write: i64) -> f64 {
-    const PRICES: [(&str, f64, f64); 16] = [
-        ("opus-5-5", 4.0, 20.0),
-        ("opus-5", 5.0, 25.0),
-        ("opus-4-8", 5.0, 25.0),
-        ("opus-4-7", 5.0, 25.0),
-        ("opus-4-6", 5.0, 25.0),
-        ("opus-4-5", 5.0, 25.0),
-        ("opus-4", 15.0, 75.0),
-        ("opus", 5.0, 25.0),
-        ("sonnet-5", 2.0, 10.0),
-        ("sonnet", 3.0, 15.0),
-        ("haiku-5", 0.1, 0.5),
-        ("haiku-4", 1.0, 5.0),
-        ("haiku", 1.0, 5.0),
-        ("fable-5-2", 8.0, 40.0),
-        ("fable", 10.0, 50.0),
-        ("mythos", 10.0, 50.0),
+    const PRICES: [(&str, f64, f64, f64); 18] = [
+        ("opus-5-5", 4.0, 20.0, 0.2),
+        ("opus-5", 5.0, 25.0, 0.5),
+        ("opus-4-8", 5.0, 25.0, 0.5),
+        ("opus-4-7", 5.0, 25.0, 0.5),
+        ("opus-4-6", 5.0, 25.0, 0.5),
+        ("opus-4-5", 5.0, 25.0, 0.5),
+        ("opus-4", 15.0, 75.0, 1.5),
+        ("opus", 5.0, 25.0, 0.5),
+        ("sonnet-5-5", 2.0, 10.0, 0.1),
+        ("sonnet-5", 2.0, 10.0, 0.2),
+        ("sonnet", 3.0, 15.0, 0.3),
+        ("haiku-5", 0.1, 0.5, 0.01),
+        ("haiku-4", 1.0, 5.0, 0.1),
+        ("haiku", 1.0, 5.0, 0.1),
+        ("fable-5-2", 8.0, 40.0, 0.2),
+        ("fable", 10.0, 50.0, 1.0),
+        ("mythos-5-2", 8.0, 40.0, 0.2),
+        ("mythos", 10.0, 50.0, 1.0),
     ];
     let m = model.to_ascii_lowercase();
-    let (_, inp, out) = PRICES.iter().find(|(k, _, _)| m.contains(k)).copied().unwrap_or(("", 3.0, 15.0));
+    let (_, inp, out, read) = PRICES.iter().find(|(k, ..)| m.contains(k)).copied().unwrap_or(("", 3.0, 15.0, 0.3));
     let usd = (tokens_in as f64 * inp
         + tokens_out as f64 * out
-        + cache_read as f64 * inp * 0.1
+        + cache_read as f64 * read
         + cache_write as f64 * inp * 1.25)
         / 1_000_000.0;
     (usd * 10_000.0).round() / 10_000.0
@@ -106,7 +109,7 @@ pub fn changed(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private, lapt
     let mut all = cards(r, ctx, link, private)?;
     all.push(person(r, ctx, laptop)?);
     all.extend(ci(r, ctx, private)?);
-    all.extend(usage(r, ctx, private)?);
+    all.extend(usage(r, ctx, private, laptop)?);
     all.extend(red_after_merge(r, ctx, link, private)?);
     let mut out = Vec::new();
     for s in all {
@@ -163,7 +166,7 @@ fn cards(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private) -> Result<
         let mut prs = Vec::new();
         for w in &keep {
             for p in r.prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })? {
-                if private.repo(&p.repo) || prs.len() >= LIST_MAX {
+                if private.repo(&p.repo) || !p.url.starts_with("https://") || prs.len() >= LIST_MAX {
                     continue;
                 }
                 let state = p.state.as_str();
@@ -183,10 +186,26 @@ fn cards(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private) -> Result<
             .filter(|w| w.stage == Stage::InProd && unverified.contains(&w.id))
             .map(|w| w.id.as_str())
             .collect();
-        let data = json!({"forecast": forecast, "waits": waits, "prs": prs, "unchecked": unchecked});
-        out.push(snap(SNAP_CARD, &id, Some(id.clone()), None, data, ctx.now));
+        let data = fit(json!({"key": id, "forecast": forecast, "waits": waits, "prs": prs, "unchecked": unchecked}));
+        let mut s = snap(SNAP_CARD, &id, Some(id.clone()), None, data, ctx.now);
+        // Sent again once a week even unchanged: the hub sets aside a card's snapshot older than two weeks (a laptop
+        // unlinked since must not hold a card), so a live laptop's stays fresh.
+        s.hash = format!("{}.{}", s.hash, ctx.now.unix_ms() / (7 * 86_400_000));
+        out.push(s);
     }
     Ok(out)
+}
+
+/// A card snapshot cut to what the hub takes (`FACT_DATA_MAX`): its PRs go first, then its waits, then the parts not
+/// yet through their prod checks, from the end, so it is never set aside whole.
+fn fit(mut data: Value) -> Value {
+    for list in ["prs", "waits", "unchecked"] {
+        while data.to_string().len() > crate::hub::api::FACT_DATA_MAX {
+            let Some(items) = data.get_mut(list).and_then(Value::as_array_mut).filter(|a| !a.is_empty()) else { break };
+            items.pop();
+        }
+    }
+    data
 }
 
 /// The card's finish range: its approved plan's when it has one, else a Monte Carlo over this laptop's measured
@@ -277,44 +296,80 @@ fn ci(r: &dyn Reader, ctx: &Ctx, private: &Private) -> Result<Vec<Snap>> {
         }
         let running =
             oldest.map(|(since, workflow, status)| json!({"workflow": workflow, "status": status, "since": since}));
-        let data = json!({"branch": head.base, "head_sha": sha, "red_on_head": !fails.is_empty(), "failing": fails,
-            "oldest_running": running});
+        // When the head merged: the hub shows the newest head any laptop saw, not the newest report.
+        let data = json!({"branch": head.base, "head_sha": sha, "merged_at": head.merged_at,
+            "red_on_head": !fails.is_empty(), "failing": fails, "oldest_running": running});
         let short = short_repo(&repo);
         out.push(snap(SNAP_CI, &short, None, Some(short.clone()), data, ctx.now));
     }
     Ok(out)
 }
 
-/// Tokens and estimated cost per day and model over the last eight days, from the runs here (a run counts on the
-/// day it was last seen); runs on private work stay out.
-fn usage(r: &dyn Reader, ctx: &Ctx, private: &Private) -> Result<Vec<Snap>> {
-    let since = ctx.now.minus(DAY * USAGE_DAYS as u32);
-    let runs = r.runs(&RunQuery {
-        started_after: Some(since.minus(DAY * 2)),
-        states: ExecState::ALL.to_vec(),
-        ..Default::default()
-    })?;
-    let mut by: BTreeMap<(String, String), (i64, f64)> = BTreeMap::new();
-    for run in runs.iter().filter(|x| x.last_seen_at >= since && x.tokens_total() > 0) {
+/// Tokens and estimated cost per day and model over the last eight whole days, from the runs' usage events here:
+/// each event adds what it changed on the day it happened (an exact count replaces the run's total so far, so it adds
+/// the difference), so a run across midnight counts each day's own share once. Keyed by this laptop as well, so a
+/// person's two laptops add up; a day sent before and empty now is sent again as zero. Runs on private work stay out.
+fn usage(r: &dyn Reader, ctx: &Ctx, private: &Private, laptop: &str) -> Result<Vec<Snap>> {
+    let first = date(ctx.now.minus(DAY * USAGE_DAYS as u32));
+    let since: Ts = format!("{first}T00:00:00Z").parse().unwrap_or(ctx.now);
+    let kinds = vec![crate::domain::event::ty::RUN_USAGE.to_string()];
+    let recent = r.events(&crate::store::EventQuery { kinds: kinds.clone(), since: Some(since), ..Default::default() })?;
+    let runs: std::collections::BTreeSet<String> = recent.iter().filter_map(|e| e.run_id.clone()).collect();
+    // (day, model) -> tokens in, out, cache read, cache write.
+    let mut by: BTreeMap<(String, String), [i64; 4]> = BTreeMap::new();
+    for id in runs {
+        let Some(run) = r.run(&id)? else { continue };
         if let Some(w) = &run.work_id
             && private.work(r, w)?
         {
             continue;
         }
         let model = run.model.clone().unwrap_or_else(|| "unknown".into());
-        let cost = estimate_usd(&model, run.tokens_in, run.tokens_out, run.cache_read, run.cache_write);
-        let e = by.entry((date(run.last_seen_at), model)).or_default();
-        e.0 += run.tokens_total();
-        e.1 += cost;
+        let model: String = model.chars().take(100).collect();
+        let events = r.events(&crate::store::EventQuery { kinds: kinds.clone(), run_id: Some(id), ..Default::default() })?;
+        let (mut total, mut exact) = ([0i64; 4], false);
+        for e in events {
+            let n = |k: &str| e.data.get(k).and_then(Value::as_i64).unwrap_or(0);
+            let counts = [n("tokens_in"), n("tokens_out"), n("cache_read"), n("cache_write")];
+            let before = total;
+            // As the run's own totals are kept (`project`): exact replaces, a turn adds until an exact count came.
+            if e.data.get("exact").and_then(Value::as_bool) == Some(true) {
+                (total, exact) = (counts, true);
+            } else if !exact {
+                for (t, c) in total.iter_mut().zip(counts) {
+                    *t += c;
+                }
+            }
+            if e.ts < since {
+                continue;
+            }
+            let day = by.entry((date(e.ts), model.clone())).or_default();
+            for (i, d) in day.iter_mut().enumerate() {
+                *d += total[i] - before[i];
+            }
+        }
     }
-    Ok(by
-        .into_iter()
-        .map(|((day, model), (tokens, cost))| {
-            let data =
-                json!({"day": day, "model": model, "tokens": tokens, "cost_usd": (cost * 100.0).round() / 100.0});
-            snap(SNAP_USAGE, &format!("{day}|{model}"), None, None, data, ctx.now)
-        })
-        .collect())
+    let mut rows: BTreeMap<String, Value> = BTreeMap::new();
+    for ((day, model), [tin, tout, read, write]) in by {
+        if [tin, tout, read, write] == [0; 4] {
+            continue;
+        }
+        let cost = estimate_usd(&model, tin, tout, read, write);
+        let data = json!({"day": day, "model": model, "tokens": tin + tout + read + write,
+            "cost_usd": (cost * 100.0).round() / 100.0});
+        rows.insert(format!("{laptop}|{day}|{model}"), data);
+    }
+    // Keys sent before for a day still in the window and with nothing now: zero, so the hub never keeps an old count.
+    let sent = format!("{SNAP}{SNAP_USAGE}|");
+    for (k, _) in r.meta_prefix(&sent)? {
+        let key = &k[sent.len()..];
+        let mut parts = key.splitn(3, '|');
+        let (Some(l), Some(day), Some(model)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        if l == laptop && day >= first.as_str() && !rows.contains_key(key) {
+            rows.insert(key.to_string(), json!({"day": day, "model": model, "tokens": 0, "cost_usd": 0.0}));
+        }
+    }
+    Ok(rows.into_iter().map(|(key, data)| snap(SNAP_USAGE, &key, None, None, data, ctx.now)).collect())
 }
 
 /// A merge whose runs on the target branch failed after it, once per PR.
@@ -339,6 +394,9 @@ fn red_after_merge(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private) 
             Some(w) => outcome_of(r, link, w)?,
             None => None,
         };
+        if !p.url.starts_with("https://") {
+            continue;
+        }
         let id = format!("red:{}", &crate::hub::http::sha256_hex(&p.url)[..24]);
         out.push(Snap {
             meta: format!("{SNAP}red|{}", p.url),
@@ -360,7 +418,24 @@ fn red_after_merge(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private) 
 
 #[cfg(test)]
 mod tests {
-    use super::estimate_usd;
+    use super::{estimate_usd, fit};
+    use serde_json::json;
+
+    #[test]
+    fn a_card_snapshot_is_cut_to_what_the_hub_takes_keeping_its_unchecked_parts() {
+        let prs: Vec<_> = (0..60)
+            .map(|n| json!({"url": format!("https://github.com/acme/acme-app/pull/{n}{}", "9".repeat(40)),
+                "repo": "acme-app", "number": n, "state": "open", "ci": "passing"}))
+            .collect();
+        let waits: Vec<_> = (0..20)
+            .map(|n| json!({"kind": "external", "who": "outside", "what": "w".repeat(120), "since": format!("{n}")}))
+            .collect();
+        let data = fit(json!({"key": "TEAM-1", "forecast": null, "waits": waits, "prs": prs, "unchecked": ["ENG-1"]}));
+        assert!(data.to_string().len() <= crate::hub::api::FACT_DATA_MAX);
+        assert_eq!(data["unchecked"], json!(["ENG-1"]), "the prod-check list goes last");
+        assert!(data["prs"].as_array().unwrap().len() < 60, "PRs are cut first");
+        assert_eq!(data["waits"].as_array().unwrap().len(), 20, "waits stay while cutting PRs is enough");
+    }
 
     #[test]
     fn cost_is_estimated_from_list_prices() {
@@ -368,5 +443,9 @@ mod tests {
         assert_eq!(estimate_usd("claude-sonnet-4-6", 1_000_000, 0, 1_000_000, 0), 3.3);
         assert_eq!(estimate_usd("claude-opus-4-1", 1_000_000, 0, 0, 0), 15.0);
         assert_eq!(estimate_usd("something-new", 0, 1_000_000, 0, 0), 15.0);
+        assert_eq!(estimate_usd("claude-haiku-5-5", 1_000_000, 1_000_000, 0, 0), 0.6, "Haiku 5.5 lists at 0.10/0.50");
+        assert_eq!(estimate_usd("claude-mythos-5-2", 1_000_000, 0, 0, 0), 8.0);
+        assert_eq!(estimate_usd("claude-opus-5-5", 0, 0, 1_000_000, 0), 0.2, "cache reads at their own price");
+        assert_eq!(estimate_usd("claude-sonnet-5-5", 0, 0, 1_000_000, 0), 0.1);
     }
 }

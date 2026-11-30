@@ -19,7 +19,7 @@ use crate::error::{Error, ErrorCode, Result};
 /// The most envelopes or facts one call takes or returns.
 pub const BATCH_MAX: usize = 1_000;
 /// The biggest fact's data a laptop may send.
-const FACT_DATA_MAX: usize = 4_096;
+pub const FACT_DATA_MAX: usize = 4_096;
 const COOKIE: &str = "loom_hub";
 /// F-71: the sign-in in flight, bound to the browser that started it (its state, HttpOnly, ten minutes).
 const LOGIN_COOKIE: &str = "loom_hub_login";
@@ -214,6 +214,9 @@ pub async fn facts(
         if let Some(what) = crate::domain::mask::credential_in(&f.data.to_string()) {
             return Err(Error::refused(format!("a fact looks like it carries a credential ({what})")).into());
         }
+        if let Some(bad) = pr_links(&f.data).into_iter().find(|u| !safe_link(u)) {
+            return Err(Error::usage(format!("a PR link is an https:// URL, not {:?}", cut(bad, 80))).into());
+        }
         f.person_id = p.clone();
     }
     let (db, now) = (s.db.clone(), s.now());
@@ -227,6 +230,27 @@ pub async fn facts(
     })
     .await?;
     Ok(Json(json!({"new": added})).into_response())
+}
+
+/// Every PR link a fact carries: `data.pr`, and `data.prs` as URLs or as rows with a `url`. Anything else there is
+/// no link (a non-string comes back empty, so it is refused too).
+fn pr_links(data: &Value) -> Vec<&str> {
+    let mut out: Vec<&str> = data.get("pr").map(|v| v.as_str().unwrap_or("")).into_iter().collect();
+    for x in data.get("prs").and_then(Value::as_array).into_iter().flatten() {
+        out.push(if x.is_object() { x.get("url").and_then(Value::as_str).unwrap_or("") } else { x.as_str().unwrap_or("") });
+    }
+    out
+}
+
+/// A link the board may render: https:// with a host, and no whitespace or control characters.
+fn safe_link(u: &str) -> bool {
+    u.strip_prefix("https://").is_some_and(|rest| {
+        !rest.is_empty() && !rest.starts_with('/') && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+    })
+}
+
+fn cut(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
 }
 
 pub async fn my_outcomes(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {

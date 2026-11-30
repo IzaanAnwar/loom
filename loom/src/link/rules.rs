@@ -50,6 +50,40 @@ impl Sent {
     }
 }
 
+/// CER-638: items the hub last heard are under a card and that are private now (moved under a private item, into a
+/// private repo or area, or the config changed): each leaves that card, ids only, so none stays there for good. An
+/// outcome only this pass's own hidden facts named is forgotten without a fact: the hub never heard it.
+pub fn leave_private(r: &dyn Reader, private: &Private, sent: &mut Sent, now: crate::clock::Ts) -> Result<Vec<Fact>> {
+    if private.0.repos.is_empty() && private.0.areas.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut works: std::collections::BTreeSet<String> =
+        r.meta_prefix(SENT)?.into_iter().filter_map(|(k, _)| k.strip_prefix(SENT).map(str::to_string)).collect();
+    works.extend(sent.changed.keys().cloned());
+    let mut out = Vec::new();
+    for w in works {
+        let Some(outcome) = sent.get(r, &w)? else { continue };
+        if !private.work(r, &w)? {
+            continue;
+        }
+        if r.meta(&format!("{SENT}{w}"))?.as_deref() == Some(outcome.as_str()) {
+            let tag = &crate::hub::http::sha256_hex(&format!("{w}|{outcome}"))[..16];
+            out.push(Fact {
+                id: format!("left:{}:{tag}", now.unix_ms()),
+                person_id: String::new(),
+                kind: ITEM_LEFT.into(),
+                outcome_id: Some(outcome),
+                work_id: Some(w.clone()),
+                repo: None,
+                at: now,
+                data: json!({}),
+            });
+        }
+        sent.set(&w, None);
+    }
+    Ok(out)
+}
+
 /// The built-in allow-list.
 pub struct AllowList;
 
@@ -167,10 +201,19 @@ fn subtree(r: &dyn Reader, link: &Linked, root: &str) -> Result<Vec<Work>> {
     Ok(out)
 }
 
+/// An item's PR links the hub takes: https:// only (the hub refuses a fact carrying any other), at most 20.
+fn pr_urls(r: &dyn Reader, work: &str) -> Result<Vec<String>> {
+    Ok(r.prs(&PrQuery { work_id: Some(work.to_string()), ..Default::default() })?
+        .into_iter()
+        .map(|p| p.url)
+        .filter(|u| u.starts_with("https://"))
+        .take(20)
+        .collect())
+}
+
 /// A child item's stage as the hub keeps it: its stage, since when, and its PRs.
 fn stage_fact(r: &dyn Reader, e: &Event, id: String, outcome: String, w: &Work, stage: String) -> Result<Fact> {
-    let prs: Vec<String> =
-        r.prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?.into_iter().take(20).map(|p| p.url).collect();
+    let prs = pr_urls(r, &w.id)?;
     let mut f = fact(e, ITEM_STAGE, outcome, Some(w.id.clone()), w.repo.clone(), json!({"stage": stage, "since": e.ts, "prs": prs}));
     f.id = id;
     Ok(f)
@@ -251,17 +294,12 @@ impl AllowList {
             }
             ty::WORK_STAGE_CHANGED => {
                 let (Some(child), Some(w)) = (child, work) else { return Ok(vec![]) };
-                let prs: Vec<String> = r
-                    .prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?
-                    .into_iter()
-                    .take(20)
-                    .map(|p| p.url)
-                    .collect();
+                let prs = pr_urls(r, &w.id)?;
                 let stage = e.data.get("to").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| w.stage.to_string());
                 Some(fact(e, ITEM_STAGE, outcome, Some(child), repo, json!({"stage": stage, "since": e.ts, "prs": prs})))
             }
             ty::PR_OPENED | ty::PR_MERGED => {
-                let Some(url) = e.subject.clone() else { return Ok(vec![]) };
+                let Some(url) = e.subject.clone().filter(|u| u.starts_with("https://")) else { return Ok(vec![]) };
                 let pr = r.pr(&url)?;
                 let pr_repo = pr.as_ref().map(|p| short_repo(&p.repo)).or(repo);
                 let mut data = json!({"pr": url});
@@ -273,7 +311,7 @@ impl AllowList {
                 let kind = if e.kind == ty::PR_MERGED { PR_MERGED } else { PR_OPENED };
                 Some(fact(e, kind, outcome, child, pr_repo, data))
             }
-            ty::DECISION_ASKED | ty::DECISION_ANSWERED => decision_fact(r, e, Some(outcome), child, repo)?,
+            k if DECISION_KINDS.contains(&k) => decision_fact(r, e, Some(outcome), child, repo)?,
             ty::FLAKE_SEEN => Some(fact(e, FLAKE, outcome, child, flake_repo(e).or(repo), json!({}))),
             ty::MISTAKE_RECORDED => {
                 let escaped = e.data.get("outcome").and_then(Value::as_str) == Some("escaped");
@@ -309,10 +347,24 @@ fn flake_repo(e: &Event) -> Option<String> {
     e.data.get("repo").and_then(Value::as_str).map(short_repo)
 }
 
+/// The local decision events the hub hears of: asked, answered, and the ways a question closes without an answer.
+const DECISION_KINDS: [&str; 5] =
+    [ty::DECISION_ASKED, ty::DECISION_ANSWERED, ty::DECISION_DONE, ty::DECISION_DROPPED, ty::DECISION_SUPERSEDED];
+
 /// CER-638: an owner question with its words (masked, cut short) and the repo it is about; an answer says only
-/// whether it was a no on a gate or approval, with the owner's reason, never the answer's value.
+/// whether it was a no on a gate or approval, with the owner's reason, never the answer's value. A question closed
+/// without an answer (done, dropped, superseded) closes on the hub too: an answer fact with only how it closed.
 fn decision_fact(r: &dyn Reader, e: &Event, outcome: Option<String>, child: Option<String>, repo: Option<String>) -> Result<Option<Fact>> {
     let Some(id) = e.decision_id.clone() else { return Ok(None) };
+    let closed = match e.kind.as_str() {
+        ty::DECISION_DONE => Some("done"),
+        ty::DECISION_DROPPED => Some("dropped"),
+        ty::DECISION_SUPERSEDED => Some("superseded"),
+        _ => None,
+    };
+    if let Some(how) = closed {
+        return Ok(Some(loose(e, DECISION_ANSWERED, outcome, child, repo, json!({"decision": id, "closed": how}))));
+    }
     let d = r.decision(&id)?;
     if e.kind == ty::DECISION_ASKED {
         let text = d.as_ref().map(|d| export(&d.what, 300)).unwrap_or_default();
@@ -345,7 +397,7 @@ impl AllowList {
             }
             _ if titled && w.parent_id.is_none() => Some(other_fact(e, e.id.clone(), &w, w.stage.to_string())),
             ty::PR_OPENED | ty::PR_MERGED => {
-                let Some(url) = e.subject.clone() else { return Ok(vec![]) };
+                let Some(url) = e.subject.clone().filter(|u| u.starts_with("https://")) else { return Ok(vec![]) };
                 let pr = r.pr(&url)?;
                 let pr_repo = pr.as_ref().map(|p| short_repo(&p.repo)).or(repo);
                 let data = match (&pr, e.kind == ty::PR_MERGED) {
@@ -356,7 +408,7 @@ impl AllowList {
                 let kind = if e.kind == ty::PR_MERGED { PR_MERGED } else { PR_OPENED };
                 Some(loose(e, kind, None, Some(w.id.clone()), pr_repo, data))
             }
-            ty::DECISION_ASKED | ty::DECISION_ANSWERED => decision_fact(r, e, None, Some(w.id.clone()), repo)?,
+            k if DECISION_KINDS.contains(&k) => decision_fact(r, e, None, Some(w.id.clone()), repo)?,
             ty::MISTAKE_RECORDED => {
                 let escaped = e.data.get("outcome").and_then(Value::as_str) == Some("escaped");
                 Some(loose(e, MISTAKE, None, Some(w.id.clone()), repo, json!({"outcome": if escaped { "escaped" } else { "caught" }})))
@@ -371,7 +423,7 @@ impl AllowList {
     /// CER-638: facts of events about no item: owner questions asked of the person, flaky tests, prod releases.
     pub fn unattached(&self, r: &dyn Reader, e: &Event) -> Result<Vec<Fact>> {
         Ok(match e.kind.as_str() {
-            ty::DECISION_ASKED | ty::DECISION_ANSWERED => decision_fact(r, e, None, None, None)?.into_iter().collect(),
+            k if DECISION_KINDS.contains(&k) => decision_fact(r, e, None, None, None)?.into_iter().collect(),
             ty::FLAKE_SEEN => vec![loose(e, FLAKE, None, None, flake_repo(e), json!({}))],
             ty::RELEASE_RECORDED => e
                 .data
@@ -380,12 +432,29 @@ impl AllowList {
                 .into_iter()
                 .flatten()
                 .map(|(repo, tag)| {
-                    let mut f = loose(e, RELEASE_PROD, None, None, Some(short_repo(repo)), json!({"tag": tag}));
-                    f.id = format!("{}:{}", e.id, short_repo(repo));
+                    let short = short_repo(repo);
+                    let mut f = loose(e, RELEASE_PROD, None, None, Some(short.clone()), json!({"tag": tag}));
+                    f.id = release_id(&e.id, &short);
                     f
                 })
                 .collect(),
             _ => vec![],
         })
+    }
+}
+
+/// A release fact's id: the event's and a hash of the repo, within the hub's 64 characters whatever the repo's name.
+fn release_id(event: &str, repo: &str) -> String {
+    format!("{event}:{}", &crate::hub::http::sha256_hex(repo)[..12])
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_release_fact_id_fits_the_hub_whatever_the_repo() {
+        let long = "a-repository-with-a-very-long-name-that-goes-on-and-on-and-on-for-a-while";
+        let id = super::release_id("01JD8Z4Q6V3N2M1K0P9R8S7T6W", long);
+        assert!(id.len() <= 64, "{id}");
+        assert_ne!(id, super::release_id("01JD8Z4Q6V3N2M1K0P9R8S7T6W", "acme-app"), "one id per repo");
     }
 }
