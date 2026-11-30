@@ -839,8 +839,11 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         if let Err(e) = app.write(Source::Hook, |tx, _| ops::call::start(tx, &call)) {
             eprintln!("loom hook: call record: {}", e.message);
         }
-        if let Err(e) = commit_watch::start(app, id, command, &cwd) {
-            eprintln!("loom hook: commit watch: {}", e.message);
+        match commit_watch::start(app, id, command, &cwd) {
+            Ok(stale) => {
+                commit_watch::scan(app, stale);
+            }
+            Err(e) => eprintln!("loom hook: commit watch: {}", e.message),
         }
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
@@ -1129,28 +1132,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             eprintln!("loom hook: overlaps: {}", e.message);
         }
     }
-    let mut weakened_notes = Vec::new();
-    for (dir, sha, branch) in watch.into_iter().flat_map(commit_watch::Watch::commits) {
-        let diff = system::commit_test_diff(&dir, &sha).unwrap_or_default();
-        let findings = ops::claim_check::weakened_tests(&diff);
-        if findings.is_empty() {
-            continue;
-        }
-        let recorded = app.write(Source::Hook, |tx, ctx| {
-            let work = match branch.as_deref() {
-                Some(b) => ops::bind::branch_work(&*tx, ctx.cfg, b)?,
-                None => None,
-            };
-            ops::claim_check::record_weakened(tx, ctx, work.as_deref(), Some(&sha), &findings)
-        });
-        if let Err(e) = recorded {
-            eprintln!("loom hook: test check: {}", e.message);
-        }
-        weakened_notes.push(format!(
-            "loom: commit {sha} weakens tests ({}); the item's card shows it until a review passes on a later commit",
-            findings.join("; ")
-        ));
-    }
+    let weakened_notes = commit_watch::scan(app, watch);
     // Its own transaction: a failure here loses only this delivery (the next tool call or prompt retries), never
     // the facts above, and it never blocks the call.
     let delivered = app.write(Source::Hook, |tx, ctx| mid_turn(tx, ctx, input)).unwrap_or_else(|e| {
@@ -1441,13 +1423,15 @@ fn stop_failure(app: &mut App, input: &Input) -> Result<Out> {
 fn session_end(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let reason = input.reason.as_deref().unwrap_or("other");
+    let mut unpolled = Vec::new();
     app.write(Source::Hook, |tx, ctx| {
         if tx.session(sid)?.is_some_and(|s| s.ended_at.is_none()) {
             ops::session::end(tx, ctx, sid, reason, None)?;
         }
-        commit_watch::forget(tx, sid)?;
+        unpolled = commit_watch::forget(tx, sid)?;
         rules::forget(tx, sid, None)
     })?;
+    commit_watch::scan(app, unpolled);
     count_usage(app, sid, None);
     Ok(silent())
 }

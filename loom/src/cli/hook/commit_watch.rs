@@ -3,27 +3,43 @@ use serde::{Deserialize, Serialize};
 use super::{Input, coord, system};
 use crate::cli::app::App;
 use crate::clock::{Clock, SystemClock};
-use crate::domain::{model::Source, ops::call};
+use crate::domain::model::Source;
+use crate::domain::ops::{self, call};
 use crate::error::Result;
 use crate::store::Tx;
 
 const PRE_HEAD: &str = "hook.pre_head.";
 const BACKGROUND_HEAD: &str = "hook.background_head.";
+const BACKGROUND_TTL_SECS: i64 = 24 * 3600;
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Watch {
     start: i64,
     heads: Vec<(String, Option<String>)>,
+    /// The branch each of `heads` had at launch, by index.
+    #[serde(default)]
+    branches: Vec<Option<String>>,
 }
 
 impl Watch {
-    pub(super) fn commits(self) -> Vec<(String, String, Option<String>)> {
-        let mut commits = Vec::new();
-        for (dir, old) in self.heads {
-            let Some(new) = system::head(&dir).filter(|n| Some(n) != old.as_ref()) else { continue };
-            let branch = system::current_branch(&dir);
-            for sha in system::new_commits(&dir, old.as_deref(), &new, self.start) {
-                commits.push((dir.clone(), sha, branch.clone()));
+    /// The commits made since the watch started: on HEAD, and on the launch branch's tip when the checkout moved
+    /// to another branch before the scan (a background job's commits stay on the branch it ran on).
+    fn commits(self) -> Vec<(String, String, Option<String>)> {
+        let mut commits: Vec<(String, String, Option<String>)> = Vec::new();
+        for (i, (dir, old)) in self.heads.into_iter().enumerate() {
+            let current = system::current_branch(&dir);
+            let mut tips = Vec::new();
+            if let Some(launched) = self.branches.get(i).cloned().flatten().filter(|b| Some(b) != current.as_ref()) {
+                tips.push((system::branch_head(&dir, &launched), Some(launched)));
+            }
+            tips.push((system::head(&dir), current));
+            for (tip, branch) in tips {
+                let Some(new) = tip.filter(|n| Some(n) != old.as_ref()) else { continue };
+                for sha in system::new_commits(&dir, old.as_deref(), &new, self.start) {
+                    if !commits.iter().any(|(_, s, _)| *s == sha) {
+                        commits.push((dir.clone(), sha, branch.clone()));
+                    }
+                }
             }
         }
         commits
@@ -36,7 +52,8 @@ struct BackgroundWatch {
     watch: Watch,
 }
 
-pub(super) fn start(app: &mut App, tool: &str, command: &str, cwd: &str) -> Result<()> {
+/// Watches the repos `command` commits in. Returns the background watches that aged out, for the caller to scan.
+pub(super) fn start(app: &mut App, tool: &str, command: &str, cwd: &str) -> Result<Vec<Watch>> {
     let heads: Vec<_> = coord::commit_dirs(command, cwd)
         .into_iter()
         .map(|dir| {
@@ -45,10 +62,11 @@ pub(super) fn start(app: &mut App, tool: &str, command: &str, cwd: &str) -> Resu
         })
         .collect();
     if heads.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let branches = heads.iter().map(|(dir, _)| system::current_branch(dir)).collect();
     // Git stamps commits with the wall clock, even when loom's clock is fixed.
-    let watch = Watch { start: SystemClock.now().unix_ms() / 1000, heads };
+    let watch = Watch { start: SystemClock.now().unix_ms() / 1000, heads, branches };
     app.write(Source::Hook, |tx, _| {
         for (key, value) in tx.meta_prefix(PRE_HEAD)? {
             if serde_json::from_str::<Watch>(&value).is_ok_and(|w| w.start >= watch.start - 3600) {
@@ -56,7 +74,20 @@ pub(super) fn start(app: &mut App, tool: &str, command: &str, cwd: &str) -> Resu
             }
             tx.delete_meta(&key)?;
         }
-        tx.set_meta(&format!("{PRE_HEAD}{tool}"), &serde_json::to_string(&watch)?)
+        let mut stale = Vec::new();
+        for (key, value) in tx.meta_prefix(BACKGROUND_HEAD)? {
+            let saved = serde_json::from_str::<BackgroundWatch>(&value).ok();
+            if saved.as_ref().is_some_and(|s| s.watch.start >= watch.start - BACKGROUND_TTL_SECS) {
+                continue;
+            }
+            tx.delete_meta(&key)?;
+            if let Some(saved) = saved {
+                call::finish(tx, &saved.tool_use_id)?;
+                stale.push(saved.watch);
+            }
+        }
+        tx.set_meta(&format!("{PRE_HEAD}{tool}"), &serde_json::to_string(&watch)?)?;
+        Ok(stale)
     })
 }
 
@@ -99,9 +130,45 @@ pub(super) fn finish(
     Ok(Some(watch))
 }
 
-pub(super) fn forget(tx: &mut dyn Tx, session: &str) -> Result<()> {
-    for (key, _) in tx.meta_prefix(&session_prefix(session))? {
+/// At session end: the session's background watches whose job end was never polled, removed, for the caller to
+/// scan. Every commit their jobs made exists by now.
+pub(super) fn forget(tx: &mut dyn Tx, session: &str) -> Result<Vec<Watch>> {
+    let mut left = Vec::new();
+    for (key, value) in tx.meta_prefix(&session_prefix(session))? {
         tx.delete_meta(&key)?;
+        if let Ok(saved) = serde_json::from_str::<BackgroundWatch>(&value) {
+            call::finish(tx, &saved.tool_use_id)?;
+            left.push(saved.watch);
+        }
     }
-    Ok(())
+    Ok(left)
+}
+
+/// Flags each commit the watches saw that weakens tests (once per commit) and returns a note for each new flag.
+pub(super) fn scan(app: &mut App, watches: impl IntoIterator<Item = Watch>) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (dir, sha, branch) in watches.into_iter().flat_map(Watch::commits) {
+        let diff = system::commit_test_diff(&dir, &sha).unwrap_or_default();
+        let findings = ops::claim_check::weakened_tests(&diff);
+        if findings.is_empty() {
+            continue;
+        }
+        let recorded = app.write(Source::Hook, |tx, ctx| {
+            let work = match branch.as_deref() {
+                Some(b) => ops::bind::branch_work(&*tx, ctx.cfg, b)?,
+                None => None,
+            };
+            ops::claim_check::record_weakened(tx, ctx, work.as_deref(), Some(&sha), &findings)
+        });
+        match recorded {
+            Ok(false) => continue,
+            Ok(true) => {}
+            Err(e) => eprintln!("loom hook: test check: {}", e.message),
+        }
+        notes.push(format!(
+            "loom: commit {sha} weakens tests ({}); the item's card shows it until a review passes on a later commit",
+            findings.join("; ")
+        ));
+    }
+    notes
 }

@@ -1762,7 +1762,9 @@ fn a_background_commit_is_scanned_when_its_job_ends() {
     git(&["config", "user.email", "t@example.com"]);
     git(&["config", "user.name", "t"]);
     let test = repo.join("tests/check.rs");
+    let other = repo.join("tests/other.rs");
     std::fs::write(&test, "#[test]\nfn check() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    std::fs::write(&other, "#[test]\nfn other() {\n    assert_eq!(1, 1);\n}\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "Add test"]);
     std::fs::write(&test, "#[test]\nfn check() {\n}\n").unwrap();
@@ -1792,15 +1794,72 @@ fn a_background_commit_is_scanned_when_its_job_ends() {
     b.hook("pre-bash", launch("PreToolUse"));
     b.hook("post-tool", launch("PostToolUse"));
     git(&["commit", "-q", "-m", "drop"]);
+    let background = git(&["rev-parse", "HEAD"]);
     poll("unrelated-job", "completed");
     poll("commit-job", "running");
     assert_eq!(weakened(), json!([]));
 
+    std::fs::write(&other, "#[test]\nfn other() {\n}\n").unwrap();
+    git(&["add", "."]);
+    let foreground = |event: &str| {
+        json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
+        "tool_use_id": "foreground-tool", "tool_input": {"command": "git commit -q -m drop-other"},
+        "tool_response": {"stdout": "", "stderr": ""}})
+    };
+    b.hook("pre-bash", foreground("PreToolUse"));
+    git(&["commit", "-q", "-m", "drop-other"]);
+    b.hook("post-tool", foreground("PostToolUse"));
+
     poll("commit-job", "completed");
     poll("commit-job", "completed");
     let rows = weakened();
-    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
-    assert!(git(&["rev-parse", "HEAD"]).starts_with(rows[0]["sha"].as_str().unwrap()));
+    let shas: Vec<&str> = rows.as_array().unwrap().iter().map(|r| r["sha"].as_str().unwrap()).collect();
+    assert_eq!(shas, vec![git(&["rev-parse", "HEAD"]), background], "one flag per commit, not one per scan");
+}
+
+#[test]
+fn an_unpolled_background_commit_is_scanned_at_session_end_on_its_own_branch() {
+    let b = Bin::new("weaken-background-unpolled", 1);
+    let repo = b.dir.join("repo");
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    let cwd = repo.to_str().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": cwd, "source": "startup", "hook_event_name": "SessionStart"}),
+    );
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    let test = repo.join("tests/check.rs");
+    std::fs::write(&test, "#[test]\nfn check() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "Add test"]);
+    std::fs::write(&test, "#[test]\nfn check() {\n}\n").unwrap();
+    git(&["add", "."]);
+    let launch = |event: &str| {
+        json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
+        "tool_use_id": "commit-tool", "tool_input": {"command": "git commit -q -m drop", "run_in_background": true},
+        "tool_response": {"backgroundTaskId": "commit-job"}})
+    };
+    b.hook("pre-bash", launch("PreToolUse"));
+    b.hook("post-tool", launch("PostToolUse"));
+    git(&["commit", "-q", "-m", "drop"]);
+    let background = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "-b", "side", "HEAD~1"]);
+
+    b.hook("session-end", json!({"session_id": "s1", "reason": "other", "hook_event_name": "SessionEnd"}));
+    let (_, rows, _) = b.json(
+        &["db", "query", "SELECT json_extract(data, '$.commit') AS sha FROM event WHERE type = 'tests.weakened'"],
+        &[],
+    );
+    assert_eq!(rows, json!([{"sha": background}]), "the job's commit is flagged though its end was never polled");
+    let (_, left, _) = b.json(&["db", "query", "SELECT key FROM meta WHERE key LIKE 'hook.background_head.%'"], &[]);
+    assert_eq!(left, json!([]));
 }
 
 /// Review PR #106 r4 S1: committing and pushing in one call still shows the weakening: commits already on a remote
