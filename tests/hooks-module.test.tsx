@@ -96,7 +96,7 @@ test('helpers: inbox parsing and prompt, run lookup, the Work line', () => {
   expect(inboxPrompt(items)).toMatch(/^The owner acted in loom:\n- D-7 is answered: `loom decide show D-7`\n- CER-131 has a new comment: `loom work show CER-131`/)
   expect(inboxPrompt(items)).toMatch(/loom decide done <id>/)
   const message = { seq: 520, type: 'msg.received', text: 'M-519 from session "landing": rebasing', decisionId: null, forSubagent: false }
-  expect(inboxPrompt([message])).toBe("1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again).")
+  expect(inboxPrompt([message])).toBe("1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again). Answer each request with `loom room reply --to M-n "..."`, or say there why you can't.")
   expect(inboxPrompt([...items, message])).not.toContain('rebasing')
   const board = parseInbox(JSON.stringify([
     { seq: 521, type: 'msg.received', actor_id: 'owner', text: 'M-520 from the owner, via the board (owner): use the new key', data: { msg: 'M-520', via: 'board', from_actor: 'owner' } },
@@ -206,7 +206,7 @@ const MAIL = [
   { seq: 601, ts: '2026-11-03T11:30:00.000Z', type: 'msg.received', actor_id: 'agent:main', work_id: null, decision_id: null, text: 'M-600 request from "acme-a0": final heads?', data: { kind: 'request' } },
   { seq: 603, ts: '2026-11-03T11:31:00.000Z', type: 'msg.received', actor_id: 'agent:main', work_id: null, decision_id: null, text: 'M-602 from "acme-a0": for the builder', data: { to_agent: 'ag-9' } },
 ]
-const ARRIVED = "1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again)."
+const ARRIVED = "1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again). Answer each request with `loom room reply --to M-n "..."`, or say there why you can't."
 
 test('room mail wakes an idle session, waits for a busy one\'s tool call, and never wakes it for a subagent', async ($, on) => {
   const w = world(on)
@@ -268,7 +268,7 @@ test('subagent requests wake at most once per gap; a burst is one wake', async (
   w.state.inbox = [fromSub(721, 'request'), fromSub(723, 'request')]
   await start($)
   await w.clock.advance(1_500)
-  expect(w.submitted).toEqual(["2 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again)."])
+  expect(w.submitted).toEqual(["2 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again). Answer each request with `loom room reply --to M-n "..."`, or say there why you can't."])
   w.state.inbox = [fromSub(725, 'request')]
   await w.clock.advance(3_000)
   expect(w.submitted.length).toBe(1)

@@ -81,7 +81,8 @@ impl Jira {
             .env_remove("LOOM_RUN")
             .env_remove("LOOM_ACTOR")
             .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("CLAUDECODE");
+            .env_remove("CLAUDECODE")
+            .env_remove("CODEX_THREAD_ID");
         c
     }
 

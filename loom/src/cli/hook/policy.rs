@@ -15,7 +15,6 @@ const SERVE_PORT: &str = "7878";
 const LOOPBACK: &[&str] = &["localhost", "::1", "0.0.0.0"];
 const NET_TOOLS: &[&str] =
     &["curl", "wget", "nc", "ncat", "netcat", "telnet", "socat", "websocat", "http", "https", "xh", "httpie"];
-const CLAUDE_VARS: &[&str] = &["CLAUDE_CODE_SESSION_ID", "CLAUDECODE"];
 
 /// Who wrote a PR, when it can be told: whether it is the self actor's, and the author; `None` when unknown.
 pub trait Authors {
@@ -27,8 +26,8 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
     let simples = shell::expand(command);
     if let Some(var) = loom_env_write(&simples) {
         return Some(format!(
-            "Commands may not set, unset or export loom's variables or Claude Code's session markers ({var} here): \
-             loom works out who runs each call itself. Run `loom` without it; tests set them inside a test script. \
+            "Commands may not set, unset or export loom's variables or an agent runtime's session markers ({var} \
+             here): loom works out who runs each call itself. Run `loom` without it; tests set them inside a test script. \
              `loom doctor` shows which binary, settings folder and database a session uses; `loom bench seed|board \
              --db <file>` works on a scratch database."
         ));
@@ -145,12 +144,14 @@ fn acli_creates_in(cfg: &Config, cmd: &[String], cwd: &str) -> Option<String> {
 
 /// A name loom reads to attribute a call, or one whose target is computed (`$v`, `$(…)`) and so can't be known.
 fn is_protected(name: &str) -> bool {
-    name.starts_with(LOOM_VAR) || CLAUDE_VARS.contains(&name) || name.contains(['$', '`'])
+    name.starts_with(LOOM_VAR)
+        || crate::domain::runtime::session_markers().any(|m| m == name)
+        || name.contains(['$', '`'])
 }
 
-/// A `LOOM_*` variable, `CLAUDE_CODE_SESSION_ID` or `CLAUDECODE` that a command sets, unsets, exports or declares where the shell
-/// does so (a leading `NAME=` word, `env NAME=`, `env -u`, `env -i`, export, unset, declare, …), in any command it
-/// runs, `bash -c` scripts included; text inside other words (a commit message, a grep pattern) is not one.
+/// A `LOOM_*` variable or a runtime's session marker (`runtime::session_markers`) that a command sets, unsets,
+/// exports or declares where the shell does so (a leading `NAME=` word, `env NAME=`, `env -u`, `env -i`, export,
+/// unset, declare, …), in any command it runs, `bash -c` scripts included; text inside other words (a commit message, a grep pattern) is not one.
 fn loom_env_write(simples: &[Simple]) -> Option<String> {
     // HOME and XDG_CONFIG_HOME pick loom's config and database: a line that runs loom or merge-when-green may not
     // change them.
@@ -815,9 +816,11 @@ mod tests {
             "unset $(echo CLAUDE_CODE_SESSION_ID); loom decide answer D-1 yes",
             "v=CLAUDE_CODE; unset ${v}_SESSION_ID; loom decide answer D-1 yes",
             "env -u $X loom decide answer D-1 yes",
+            "CODEX_THREAD_ID=other loom room say hi",
+            "unset CODEX_THREAD_ID; loom decide answer D-1 yes",
         ] {
             let d = deny(&c, cmd, &Fixed(None)).unwrap_or_else(|| panic!("{cmd} not denied"));
-            assert!(d.contains("loom's variables or Claude Code's session markers"), "{cmd}: {d}");
+            assert!(d.contains("loom's variables or an agent runtime's session markers"), "{cmd}: {d}");
         }
         for cmd in [
             "loom decide list",

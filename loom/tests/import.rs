@@ -42,7 +42,15 @@ impl Db {
             .env("LOOM_DB", self.dir.join("loom.db"))
             .env("LOOM_NOW", NOW)
             .env("LOOM_CONFIG", self.dir.join("loom.toml"));
-        for k in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE"] {
+        for k in [
+            "LOOM_SESSION",
+            "LOOM_AGENT",
+            "LOOM_RUN",
+            "LOOM_ACTOR",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDECODE",
+            "CODEX_THREAD_ID",
+        ] {
             cmd.env_remove(k);
         }
         for (k, v) in env {

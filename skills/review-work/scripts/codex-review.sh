@@ -31,7 +31,8 @@ model_args=()
 
 effort=${REVIEW_EFFORT:-high}
 err="${out}.log"
-codex exec --ephemeral --skip-git-repo-check -s read-only -C "$repo" \
+# Codex is its own session: the caller's Claude Code markers stay out of its shells.
+env -u CLAUDE_CODE_SESSION_ID -u CLAUDECODE codex exec --ephemeral --skip-git-repo-check -s read-only -C "$repo" \
   ${model_args[@]+"${model_args[@]}"} -c "model_reasoning_effort=\"$effort\"" -o "$out" - <"$brief" >/dev/null 2>"$err"
 rc=$?
 

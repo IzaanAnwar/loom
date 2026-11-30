@@ -56,7 +56,15 @@ fn loom_at(bin: &Path, dir: &Path, now: &str) -> Command {
         .env("LOOM_NOW", now)
         .env("LOOM_CONFIG", &config)
         .env("LOOM_TOKEN_STORE", "file");
-    for k in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE"] {
+    for k in [
+        "LOOM_SESSION",
+        "LOOM_AGENT",
+        "LOOM_RUN",
+        "LOOM_ACTOR",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDECODE",
+        "CODEX_THREAD_ID",
+    ] {
         c.env_remove(k);
     }
     c

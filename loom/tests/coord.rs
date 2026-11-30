@@ -602,7 +602,8 @@ impl Bin {
             .env_remove("LOOM_ACTOR")
             .env_remove("LOOM_HOST_FACTS")
             .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("CLAUDECODE");
+            .env_remove("CLAUDECODE")
+            .env_remove("CODEX_THREAD_ID");
         for (k, v) in env {
             c.env(k, v);
         }
@@ -1397,6 +1398,7 @@ fn resume_all_brings_back_clean_worktrees_and_says_why_not_for_the_rest() {
             .env_remove("LOOM_ACTOR")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
+            .env_remove("CODEX_THREAD_ID")
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -1461,6 +1463,7 @@ fn resume_all_uses_the_runs_worktree_and_one_run_per_item() {
         .env_remove("LOOM_ACTOR")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDECODE")
+        .env_remove("CODEX_THREAD_ID")
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();

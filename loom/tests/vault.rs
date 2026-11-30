@@ -46,7 +46,8 @@ impl Vault {
             .env_remove("LOOM_RUN")
             .env_remove("LOOM_ACTOR")
             .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("CLAUDECODE");
+            .env_remove("CLAUDECODE")
+            .env_remove("CODEX_THREAD_ID");
         if let Some(s) = agent {
             c.env("LOOM_SESSION", s).env("LOOM_ACTOR", "agent:main");
         }

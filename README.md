@@ -26,7 +26,7 @@ A lightweight, shared execution system for Claude Code, Codex, and human product
 - `AGENTS.md`: the full organization contract (for Codex, and to reference from working repos).
 - `loom/`: the `loom` work and run tracker (Rust, SQLite, a local web board). `loom/CONTRACT.md` is its CLI, API and event contract.
 - `docs/`: `engineering-lessons.md` (working rules from real builds).
-- `hooks/`: the hooks (`hooks.json`, calling `loom hook ...`), `core-policy.md` (the always-on digest of `AGENTS.md` for Claude Code) and `loom-session.ts`, the hooks module that wakes idle sessions with the owner's loom actions.
+- `hooks/`: the hooks (`hooks.json`, calling `loom hook ...`; `codex-hooks.json` and `codex-wake.ts` for Codex), `core-policy.md` (the always-on digest of `AGENTS.md` for Claude Code) and `loom-session.ts`, the hooks module that wakes idle sessions with the owner's loom actions.
 - `skills/plan-work`: adaptive questions and multi-developer work decomposition.
 - `skills/review-work`: the review loop (an optional second-model reviewer from `[review.external]`, a fresh Claude reviewer by default); `skills/code-quality-guardian` and `skills/secure-code-guardian`: the quality and security lenses every change is held to.
 - `scripts/check-neutral.sh`: fails when one company's org, product or owner name comes back into loom (CI and `make -C loom test`).
@@ -104,6 +104,8 @@ Every session and subagent is in one room: `loom room who` (and the board's Room
 - **Enable:** install or update the plugin (`claude plugin marketplace update loom`, then `claude plugin update loom@loom`, or `loom plugin update` for every config dir) and restart. Hooks modules are early access in Claude Code: a session that does not load them still runs the shell hooks, and Home and Now show it as unreachable ("no wake module") with the fix.
 
 ## Codex distribution
+**Codex sessions are room members like Claude Code ones** (Codex CLI 0.172+ with `hooks` on, its default). `loom plugin update` installs the plugin into the Codex home too (`.codex-plugin/plugin.json`, from the marketplace in `.agents/plugins/marketplace.json`). Codex runs a plugin's hooks only once you trust them: `/hooks` in the CLI, or Settings > Hooks in the app, once per plugin version. Then each Codex session runs the same `loom hook` entry points (`hooks/codex-hooks.json`): it joins the room with a name, shows what it is doing in `loom room who`, reads room messages and owner actions after its tool calls and with each prompt, and its shell commands act as that session (Codex sets `CODEX_THREAD_ID` in them). Its writes need loom's data directory writable from Codex's sandbox (`writable_roots`). Waking an idle session: `hooks/codex-wake.ts` (Node 24.2+ on PATH) runs beside each session with the hooks module's own wake rule and prompt, and submits through `codex queue`, which runs the prompt as the session's next turn; it ends with the session's Codex process.
+
 In each working repository, include a short root `AGENTS.md` referencing the organization policy and relevant repo rules. Codex discovers repo skills under `.agents/skills/`; for a local pilot, install or symlink these skill directories there, or into `~/.agents/skills/`. Do not assume the central repo's root `AGENTS.md` is automatically loaded when working elsewhere. Codex can use the same `SKILL.md` content.
 
 ## Pilot

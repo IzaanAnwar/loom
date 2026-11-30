@@ -1,6 +1,6 @@
-//! CER-246: every Claude config dir runs the plugin this binary was built with. `loom plugin status` lists each
-//! dir's installed version, `loom plugin update` updates the stale ones (the install runs it), and SessionStart
-//! tells a session whose plugin is older than the binary how to fix it.
+//! CER-246: every Claude config dir, and the Codex home, runs the plugin this binary was built with. `loom plugin
+//! status` lists each dir's installed version, `loom plugin update` updates the stale ones (the install runs it), and
+//! SessionStart tells a session whose plugin is older than the binary how to fix it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,10 +9,15 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cli::app::{App, Out};
+use crate::domain::runtime;
 use crate::error::Result;
 
 const PLUGIN_JSON: &str = include_str!("../../../../.claude-plugin/plugin.json");
 const MARKETPLACE_JSON: &str = include_str!("../../../../.claude-plugin/marketplace.json");
+#[cfg(test)]
+const CODEX_PLUGIN_JSON: &str = include_str!("../../../../.codex-plugin/plugin.json");
+#[cfg(test)]
+const CODEX_MARKETPLACE_JSON: &str = include_str!("../../../../.agents/plugins/marketplace.json");
 
 fn field(json: &str, key: &str) -> Option<String> {
     serde_json::from_str::<Value>(json).ok()?.get(key)?.as_str().map(str::to_string)
@@ -53,6 +58,8 @@ pub struct ConfigDir {
     pub legacy: Option<String>,
     /// Older than this binary's plugin, or only under an older name.
     pub stale: bool,
+    /// The runtime the dir belongs to, by its process name (`claude`, `codex`).
+    pub runtime: &'static str,
 }
 
 /// `~/.claude` and every `~/.claude-*` that has an installed-plugins list.
@@ -91,18 +98,44 @@ pub fn version_in(dir: &Path) -> Option<String> {
     installed(dir, &format!("{}@{}", name(), marketplace()))
 }
 
+/// The Codex home (`CODEX_HOME`, else `~/.codex`) when Codex keeps one here.
+fn codex_home() -> Option<PathBuf> {
+    let home = std::env::var_os(runtime::CODEX.config_dir_var)
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(runtime::CODEX.config_dir?)))?;
+    home.is_dir().then_some(home)
+}
+
+/// The newest plugin version Codex installed: its plugin cache keeps a folder per version.
+fn codex_installed(home: &Path) -> Option<String> {
+    std::fs::read_dir(home.join("plugins/cache").join(marketplace()).join(name()))
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().join(".codex-plugin/plugin.json").is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .max_by(|a, b| parts(a).cmp(&parts(b)))
+}
+
 pub fn status(legacy: &[String]) -> Vec<ConfigDir> {
     let want = built();
     let key = format!("{}@{}", name(), marketplace());
-    config_dirs()
+    let mut dirs: Vec<ConfigDir> = config_dirs()
         .into_iter()
         .map(|d| {
             let version = installed(&d, &key);
             let legacy = legacy.iter().find(|l| installed(&d, l).is_some()).cloned();
             let stale = version.as_deref().map_or(legacy.is_some(), |v| older(v, &want));
-            ConfigDir { dir: d.display().to_string(), version, legacy, stale }
+            let runtime = runtime::CLAUDE_CODE.process;
+            ConfigDir { dir: d.display().to_string(), version, legacy, stale, runtime }
         })
-        .collect()
+        .collect();
+    dirs.extend(codex_home().map(|h| {
+        let version = codex_installed(&h);
+        let stale = version.as_deref().is_some_and(|v| older(v, &want));
+        ConfigDir { dir: h.display().to_string(), version, legacy: None, stale, runtime: runtime::CODEX.process }
+    }));
+    dirs
 }
 
 /// What `claude plugin marketplace add` takes for a marketplace this config dir knows: a GitHub repo, a path or a URL.
@@ -123,10 +156,12 @@ fn remove_legacy_hint(key: &str) -> String {
     )
 }
 
-fn claude(dir: &Path, args: &[&str]) -> bool {
-    Command::new("claude")
+/// Runs a runtime's own CLI (`claude`, `codex`) on one of its config dirs.
+fn cli(runtime: &str, dir: &Path, args: &[&str]) -> bool {
+    let var = runtime::ALL.iter().find(|r| r.process == runtime).map_or("CLAUDE_CONFIG_DIR", |r| r.config_dir_var);
+    Command::new(runtime)
         .args(args)
-        .env("CLAUDE_CONFIG_DIR", dir)
+        .env(var, dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -136,9 +171,10 @@ fn claude(dir: &Path, args: &[&str]) -> bool {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum PluginCmd {
-    /// The plugin version in each Claude config dir against this binary's.
+    /// The plugin version in each Claude config dir and the Codex home against this binary's.
     Status,
-    /// Update the plugin in every config dir where it is older (`--all`: also where it is missing).
+    /// Update the plugin in every config dir where it is older, and install it in the Codex home (`--all`: in every
+    /// Claude config dir too).
     Update {
         #[arg(long)]
         all: bool,
@@ -173,8 +209,16 @@ pub fn run(app: &mut App, cmd: PluginCmd) -> Result<Out> {
         PluginCmd::Update { all } => {
             let mut done = Vec::new();
             let plugin = format!("{}@{}", name(), marketplace());
-            for d in status(&legacy).into_iter().filter(|d| d.stale || (all && d.version.is_none())) {
+            let codex = runtime::CODEX.process;
+            let due = |d: &ConfigDir| d.stale || (d.version.is_none() && (all || d.runtime == codex));
+            for d in status(&legacy).into_iter().filter(due) {
                 let dir = PathBuf::from(&d.dir);
+                if d.runtime == codex {
+                    let ok = update_codex(&dir, &plugin);
+                    done.push(serde_json::json!({"dir": d.dir, "from": d.version, "ok": ok, "runtime": codex}));
+                    continue;
+                }
+                let claude = |args: &[&str]| cli(runtime::CLAUDE_CODE.process, &dir, args);
                 let verb = if d.version.is_some() { "update" } else { "install" };
                 // A dir with only the old name has no marketplace for the new one yet: add it from the old one's
                 // source. The old plugin stays installed, so its running sessions keep their hooks, and is disabled
@@ -184,12 +228,12 @@ pub fn run(app: &mut App, cmd: PluginCmd) -> Result<Out> {
                     (None, Some(old)) => old
                         .split_once('@')
                         .and_then(|(_, m)| marketplace_source(&dir, m))
-                        .is_some_and(|src| claude(&dir, &["plugin", "marketplace", "add", &src])),
-                    _ => claude(&dir, &["plugin", "marketplace", "update", &marketplace()]),
+                        .is_some_and(|src| claude(&["plugin", "marketplace", "add", &src])),
+                    _ => claude(&["plugin", "marketplace", "update", &marketplace()]),
                 };
-                let mut ok = added && claude(&dir, &["plugin", verb, &plugin]);
+                let mut ok = added && claude(&["plugin", verb, &plugin]);
                 if ok && let Some(old) = &d.legacy {
-                    ok = claude(&dir, &["plugin", "disable", old]);
+                    ok = claude(&["plugin", "disable", old]);
                 }
                 done.push(serde_json::json!({"dir": d.dir, "from": d.version, "legacy": d.legacy, "ok": ok}));
             }
@@ -202,6 +246,10 @@ pub fn run(app: &mut App, cmd: PluginCmd) -> Result<Out> {
                         let dir = d["dir"].as_str().unwrap_or("");
                         match (d["ok"] == true, d["legacy"].as_str()) {
                             (false, _) => format!("{dir}: update failed"),
+                            (true, _) if d["runtime"] == codex => format!(
+                                "{dir}: updated; in Codex, trust loom's hooks once (`/hooks`, or Settings > Hooks in \
+                                 the app), then restart its sessions"
+                            ),
                             (true, Some(old)) => {
                                 format!("{dir}: {plugin} installed (restart its sessions); {}", remove_legacy_hint(old))
                             }
@@ -214,6 +262,19 @@ pub fn run(app: &mut App, cmd: PluginCmd) -> Result<Out> {
             Out::new(&done, text)
         }
     }
+}
+
+/// Codex installs the plugin from the same marketplace the Claude config dirs know (a GitHub repo or a path): the
+/// marketplace is added (a no-op when it is there), refreshed when it is a Git one, and the plugin installed anew.
+/// Codex runs a new or changed plugin's hooks only once they are trusted in it (`/hooks`).
+fn update_codex(home: &Path, plugin: &str) -> bool {
+    let Some(src) = config_dirs().iter().find_map(|d| marketplace_source(d, &marketplace())) else { return false };
+    let codex = |args: &[&str]| cli(runtime::CODEX.process, home, args);
+    if !codex(&["plugin", "marketplace", "add", &src]) {
+        return false;
+    }
+    codex(&["plugin", "marketplace", "upgrade", &marketplace()]);
+    codex(&["plugin", "add", plugin])
 }
 
 /// A hook run from the plugin under an older name (`[plugin] legacy`) while the current plugin is installed in the
@@ -264,5 +325,13 @@ mod tests {
         assert!(!super::older("0.14.24", "0.14.24"));
         assert!(!super::older("1.0.0", "0.14.24"));
         assert!(!super::built().is_empty());
+    }
+
+    #[test]
+    fn codex_installs_the_same_plugin_from_the_same_marketplace() {
+        use super::{CODEX_MARKETPLACE_JSON, CODEX_PLUGIN_JSON, field};
+        assert_eq!(field(CODEX_PLUGIN_JSON, "version"), Some(super::built()));
+        assert_eq!(field(CODEX_PLUGIN_JSON, "name"), Some(super::name()));
+        assert_eq!(field(CODEX_MARKETPLACE_JSON, "name"), Some(super::marketplace()));
     }
 }

@@ -114,7 +114,7 @@ fn search(app: &mut App, a: SearchArgs) -> Result<Out> {
         limit: a.limit.clamp(1, engine::MAX_ROWS),
         explain: a.explain,
         agent,
-        session: app.caller.session_id.clone().or_else(|| app.caller.claude_session.clone()),
+        session: app.caller.session_id.clone().or_else(|| app.caller.agent_session.clone()),
         now: Some(now),
         embed: Some(crate::search::sock::embed_for(app.db.path())),
         ..Default::default()
@@ -200,7 +200,7 @@ fn related(app: &mut App, id: &str, limit: usize, floor: Option<f32>) -> Result<
     let key = related::row_of(id, &app.cfg);
     let agent = app.caller.has_env_signal()
         || (app.caller.check_ancestors && crate::cli::ancestry::agent_ancestor(&app.cfg.agent.ancestors));
-    let session = app.caller.session_id.clone().or_else(|| app.caller.claude_session.clone());
+    let session = app.caller.session_id.clone().or_else(|| app.caller.agent_session.clone());
     let scope = engine::reader_scope(agent, session);
     let rows = related::related(&db, &app.cfg, &key, limit.clamp(1, engine::MAX_ROWS), floor, &scope)?;
     let text = related::render(&rows);
