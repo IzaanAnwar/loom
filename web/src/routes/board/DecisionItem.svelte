@@ -5,9 +5,11 @@
   import { clock } from '../../lib/clock.svelte';
   import { ago, human } from '../../lib/format';
   import { decisionPath, link, route, workPath } from '../../lib/router.svelte';
+  import Markdown from '../../lib/Markdown.svelte';
   import TaskBody from './TaskBody.svelte';
 
-  let { d, showWork = true }: { d: Decision; showWork?: boolean } = $props();
+  /** `confirms`: an agent's relayed answer stands in for the owner's own act, which is still owed (CER-611). */
+  let { d, showWork = true, confirms = false }: { d: Decision; showWork?: boolean; confirms?: boolean } = $props();
 
   let answer = $state('');
   let note = $state('');
@@ -54,13 +56,14 @@
     {#if open}
       <span class="muted" title={d.opened_at}>{ago(d.opened_at, clock.now)}</span>
     {:else}
-      <span class="chip {d.state === 'answered' ? 'ok' : ''}">{human(d.state)}</span>
+      {#if confirms}<span class="chip warning" data-confirms>Waits for your approval</span>
+      {:else}<span class="chip {d.state === 'answered' ? 'ok' : ''}">{human(d.state)}</span>{/if}
     {/if}
   </header>
   <p class="what">{d.what}</p>
   {#if task}
     <TaskBody id={d.id} ask={d.ask} />
-  {:else if d.ask && d.ask !== d.what}<p class="ask muted">{d.ask}</p>{/if}
+  {:else if d.ask && d.ask !== d.what}<div class="ask muted"><Markdown text={d.ask} cut={here ? 900 : 300} copy="the question" /></div>{/if}
   {#if waiting}<p class="muted waiting">Agents are still reviewing this PR. You can answer now, or wait until it shows in Needs me.</p>{/if}
 
   {#if open}
@@ -145,11 +148,8 @@
     line-height: 1.35;
   }
   .ask {
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    min-width: 0;
+    font-size: var(--text-sm);
   }
   .reply {
     display: flex;

@@ -163,6 +163,28 @@ pub struct Preview {
     pub html: String,
 }
 
+/// `POST /api/render`: the board's asks and messages as HTML, many at once, each with an optional short preview.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RenderRequest {
+    pub items: Vec<RenderItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RenderItem {
+    pub text: String,
+    /// The preview's length in characters of Markdown; it ends at a block, a table row or a list item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RenderedText {
+    pub html: String,
+    /// Present only when the text is longer than its cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
 /// `decide ask`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DecisionAsk {

@@ -150,6 +150,11 @@ fn auth_checks() {
     assert_eq!(ok.status, 200, "{}", ok.body);
     assert_eq!(ok.body, r#"{"html":"<p><strong>bold</strong> </p>"}"#);
     assert!(ok.head.contains("content-security-policy: default-src 'self'"), "{}", ok.head);
+    let render = std::fs::read_to_string("fixtures/api/render-request.json").unwrap();
+    let rendered = request(&s, "POST", "/api/render", &[("Cookie", &cookie), ("Origin", &origin), json], &render);
+    assert_eq!(rendered.status, 200, "{}", rendered.body);
+    let want: serde_json::Value = serde_json::from_str(include_str!("../fixtures/api/render.json")).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&rendered.body).unwrap(), want);
     assert!(rebound.head.contains("x-loom: 1") && ok.head.contains("x-loom: 1"), "marker on every reply");
 
     assert_eq!(request(&s, "GET", "/login?c=nope", &[], "").status, 401, "a wrong code");

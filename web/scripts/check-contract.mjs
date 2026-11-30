@@ -18,6 +18,7 @@ const checks = {
   'api/comment-request.json': '{ body_md: string }',
   'api/answer-request.json': '{ answer: string }',
   'api/preview.json': '{ html: string }',
+  'api/render.json': 'RenderedText[]',
   'api/error.json': 'ApiErrorBody',
   'cli/work-show.json': "Omit<WorkView, 'html'>",
   'cli/work-list.json': 'WorkCard[]',
@@ -61,7 +62,7 @@ const checks = {
 };
 
 const lines = [
-  "import type { Train, CouncilVerdict, Conflict, Evidence, ApiErrorBody, AreaOwner, Board, Brief, Feed, FlowProgress, Team, Handoff, Message, Mistake, MistakeStats, Overview, Planned, Roadmap, Room, RoomDigest, RoomFound, Capacity, Comment, CommentPost, Decision, Directory, Event, Grant, Insights, LoomComment, Run, SavedView, TaskView, ThreadEntry, Work, WorkCard, WorkCreate, WorkCreated, WorkEdit, WorkState, WorkView } from '../src/lib/types';",
+  "import type { Train, CouncilVerdict, Conflict, Evidence, ApiErrorBody, AreaOwner, Board, Brief, Feed, FlowProgress, Team, Handoff, Message, Mistake, MistakeStats, Overview, Planned, RenderedText, Roadmap, Room, RoomDigest, RoomFound, Capacity, Comment, CommentPost, Decision, Directory, Event, Grant, Insights, LoomComment, Run, SavedView, TaskView, ThreadEntry, Work, WorkCard, WorkCreate, WorkCreated, WorkEdit, WorkState, WorkView } from '../src/lib/types';",
   "import type { KpiReport } from '../src/routes/kpi/types';",
 ];
 let i = 0;

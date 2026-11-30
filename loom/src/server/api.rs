@@ -997,6 +997,24 @@ pub async fn preview(Body(req): Body<PreviewRequest>) -> Json<Preview> {
     Json(Preview { html: markdown::render(&req.body_md) })
 }
 
+/// The most texts one render call takes: a room page's messages and the asks beside them.
+const RENDER_MAX: usize = 600;
+
+pub async fn render(Body(req): Body<RenderRequest>) -> ApiResult<Json<Vec<RenderedText>>> {
+    if req.items.len() > RENDER_MAX {
+        return Err(Error::usage(format!("render takes at most {RENDER_MAX} texts at once")).into());
+    }
+    Ok(Json(
+        req.items
+            .iter()
+            .map(|i| RenderedText {
+                html: markdown::render(&i.text),
+                preview: i.cut.and_then(|n| markdown::cut(&i.text, n)).map(markdown::render),
+            })
+            .collect(),
+    ))
+}
+
 #[derive(Deserialize)]
 pub struct SearchQuery {
     #[serde(default)]

@@ -37,6 +37,63 @@ pub fn render(md: &str) -> String {
     clean.trim_end().to_string()
 }
 
+/// The start of `md` that fits in `budget` bytes, cut only where Markdown allows: after a whole block, or, when the
+/// first block alone is too long, after a table row or a list item of it (at least one). None when all of it fits.
+pub fn cut(md: &str, budget: usize) -> Option<&str> {
+    let md = md.trim_end();
+    if md.len() <= budget {
+        return None;
+    }
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut depth = 0usize;
+    let mut end = 0usize;
+    let mut first: Option<(Tag, std::ops::Range<usize>)> = None;
+    let mut parts: Vec<usize> = Vec::new();
+    for (e, range) in Parser::new_ext(md, opts).into_offset_iter() {
+        match e {
+            Event::Start(tag) => {
+                if depth == 0 && first.is_none() {
+                    first = Some((tag, range.clone()));
+                } else if depth == 1 && end == 0 {
+                    parts.push(range.end);
+                }
+                depth += 1;
+            }
+            Event::End(_) => {
+                depth -= 1;
+                if depth == 0 {
+                    if range.end > budget {
+                        break;
+                    }
+                    end = range.end;
+                }
+            }
+            Event::Rule if depth == 0 => {
+                if range.end > budget {
+                    break;
+                }
+                end = range.end;
+            }
+            _ => {}
+        }
+    }
+    if end > 0 {
+        return Some(md[..end].trim_end());
+    }
+    let (tag, range) = first?;
+    let split = matches!(tag, Tag::Table(_) | Tag::List(_));
+    let keep = match tag {
+        Tag::Table(_) => 2,
+        _ => 1,
+    };
+    let fits = parts.iter().take_while(|&&p| p <= budget).count().max(keep);
+    let at = match parts.get(fits - 1) {
+        Some(&p) if split && fits < parts.len() => p,
+        _ => return (range.end < md.len()).then(|| md[..range.end].trim_end()),
+    };
+    Some(md[..at].trim_end())
+}
+
 /// Markdown as the plain text it reads as, for pasting into a form or an email: the author's line breaks, list
 /// numbers and bullets, code as it is, a link's address after its words; no emphasis or heading marks.
 pub fn plain(md: &str) -> String {
@@ -475,6 +532,32 @@ mod tests {
         assert!(html.contains(r#"<a href="/docs?path=/w/briefs/plan.md" target="_blank" rel="noopener noreferrer nofollow"><code>/w/briefs/plan.md</code></a>"#), "{html}");
         assert!(html.contains("<code>not/abs.md</code>") && html.contains("<code>/w/tool.exe</code>"), "{html}");
         assert!(html.contains(r#"href="/docs?path=/w/x.md""#) && !html.contains("href=\"/w/"), "{html}");
+    }
+
+    const PLAN: &str = "| Key | Title |\n|---|---|\n| scope | The scope and coverage map |\n\
+        | pilot | One flow proves the boundary |\n| access | Access controls have evidence |\n\n\
+        Forecast: likely 10 working days.\n";
+
+    #[test]
+    fn a_plan_table_renders_as_a_table() {
+        let h = render(PLAN);
+        assert!(h.contains("<table>") && h.contains("<th>Key</th>") && h.contains("<td>pilot</td>"), "{h}");
+        assert!(!h.contains("|---|"), "{h}");
+    }
+
+    #[test]
+    fn a_preview_ends_at_a_block_or_a_table_row_never_inside_one() {
+        assert_eq!(cut(PLAN, 1000), None);
+        assert_eq!(cut("one\n\ntwo\n\nthree", 12), Some("one\n\ntwo"));
+        let rows = cut(PLAN, 70).unwrap();
+        assert_eq!(rows, "| Key | Title |\n|---|---|\n| scope | The scope and coverage map |");
+        let h = render(rows);
+        assert!(h.contains("<td>scope</td>") && h.ends_with("</table>"), "{h}");
+        assert_eq!(cut(PLAN, 5).unwrap().lines().count(), 3, "the head and one row at least");
+        assert_eq!(cut(PLAN, 150).unwrap(), PLAN.split("\n\n").next().unwrap(), "the whole table, not the forecast");
+        assert_eq!(cut("- a\n- b\n- c\n", 4), Some("- a"));
+        let long = "word ".repeat(50);
+        assert_eq!(cut(&format!("{long}\n\nnext"), 20), Some(long.trim_end()), "a long first paragraph stays whole");
     }
 
     #[test]

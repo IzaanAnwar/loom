@@ -341,13 +341,28 @@ select:not([multiple]):not([size]) {
   border: 0;
   padding: 0;
 }
+/* A wide table scrolls inside its column instead of pushing the page sideways. */
 .md table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
+  font-size: 0.92em;
+  line-height: 1.4;
 }
 .md th,
 .md td {
   border: 1px solid var(--line);
   padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+  min-width: 6ch;
+}
+.md th {
+  background: var(--surface-sunken);
+  font-weight: 600;
+  white-space: nowrap;
 }
 .md blockquote {
   margin: 8px 0;

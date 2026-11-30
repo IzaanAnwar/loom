@@ -105,6 +105,8 @@ fixtures! {
     "api/answer-request.json" => AnswerRequest,
     "api/preview-request.json" => PreviewRequest,
     "api/preview.json" => Preview,
+    "api/render-request.json" => RenderRequest,
+    "api/render.json" => Vec<RenderedText>,
     "api/error.json" => ErrorBody,
     "cli/brief.json" => loom::domain::ops::briefing::Briefing,
     "cli/msg-list.json" => Vec<loom::domain::ops::msg::Message>,

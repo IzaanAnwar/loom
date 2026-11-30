@@ -1635,6 +1635,12 @@ export interface TaskFile extends Artefact {
   text?: string;
 }
 
+/** `POST /api/render`: one text as sanitised HTML, and its preview when it is longer than the cut asked for. */
+export interface RenderedText {
+  html: string;
+  preview?: string;
+}
+
 /** `GET /api/decisions/:id/task`: the body rendered and as the plain text Copy puts on the clipboard. */
 export interface TaskView {
   id: string;
