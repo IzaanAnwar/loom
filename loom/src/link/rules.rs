@@ -12,7 +12,7 @@ use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_LEFT, ITEM_STAGE};
-use crate::hub::cards::{PR_OPENED, RELEASE_PROD};
+use crate::hub::cards::{PR_CI, PR_CLOSED, PR_OPENED, PR_REVIEWED, RELEASE_PROD};
 use crate::hub::insights::{FLAKE, MISTAKE, PR_MERGED, USAGE};
 use crate::hub::model::Fact;
 use crate::store::{PrQuery, Reader};
@@ -311,6 +311,13 @@ impl AllowList {
                 let kind = if e.kind == ty::PR_MERGED { PR_MERGED } else { PR_OPENED };
                 Some(fact(e, kind, outcome, child, pr_repo, data))
             }
+            // CER-646: for the card's history, a PR closed unmerged, a review's state and CI on a PR head (its sha and
+            // whether it passed), never a review's words or a check's output.
+            ty::PR_CLOSED | crate::gh::sync::PR_REVIEWED | ty::PR_CI => {
+                let Some(url) = e.subject.clone().filter(|u| u.starts_with("https://")) else { return Ok(vec![]) };
+                let pr_repo = r.pr(&url)?.map(|p| short_repo(&p.repo)).or(repo);
+                pr_activity(e, &url).map(|(kind, data)| fact(e, kind, outcome, child, pr_repo, data))
+            }
             k if DECISION_KINDS.contains(&k) => decision_fact(r, e, Some(outcome), child, repo)?,
             ty::FLAKE_SEEN => Some(fact(e, FLAKE, outcome, child, flake_repo(e).or(repo), json!({}))),
             ty::MISTAKE_RECORDED => {
@@ -339,6 +346,35 @@ impl AllowList {
         }
         .into_iter()
         .collect())
+    }
+}
+
+/// CER-646: a PR's close, review or CI result as the hub keeps it: the PR link and a state from a fixed set.
+fn pr_activity(e: &Event, url: &str) -> Option<(&'static str, Value)> {
+    match e.kind.as_str() {
+        ty::PR_CLOSED => Some((PR_CLOSED, json!({"pr": url}))),
+        crate::gh::sync::PR_REVIEWED => {
+            let state = match e.data.get("state").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+                Some("approved") => "approved",
+                Some("changes_requested") => "changes_requested",
+                _ => "commented",
+            };
+            Some((PR_REVIEWED, json!({"pr": url, "state": state})))
+        }
+        ty::PR_CI => {
+            let state = if e.outcome.as_deref() == Some("ok") { "passing" } else { "failing" };
+            let head: String = e
+                .data
+                .get("head_sha")
+                .and_then(Value::as_str)
+                .filter(|h| h.chars().all(|c| c.is_ascii_hexdigit()))
+                .unwrap_or("")
+                .chars()
+                .take(40)
+                .collect();
+            Some((PR_CI, json!({"pr": url, "state": state, "head_sha": head})))
+        }
+        _ => None,
     }
 }
 

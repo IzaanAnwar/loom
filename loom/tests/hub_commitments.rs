@@ -180,12 +180,13 @@ fn a_card_is_split_and_assigned_on_the_hub_lands_on_the_laptop_and_moves_only_by
         "lead",
         "TEAM-1",
         vec![CardInput { assignee: Some("ana".into()), ..input("Reminder emails") }],
+        false,
         now(),
     )
     .unwrap();
     assert_eq!(mods[0].parent.as_deref(), Some("TEAM-1"));
     assert_eq!(mods[0].repo.as_deref(), Some("acme-app"), "a module takes its feature's repo");
-    assert!(cards::split(&*h.db, "TEAM", "lead", "TEAM-2", vec![input("deeper")], now()).is_err(), "two levels only");
+    assert!(cards::split(&*h.db, "TEAM", "lead", "TEAM-2", vec![input("deeper")], false, now()).is_err(), "two levels only");
     assert_eq!(card(&h, "TEAM-1").modules, vec!["TEAM-2".to_string()]);
     assert_eq!(card(&h, "TEAM-2").column, Column::Shaping, "no local breakdown yet");
 
@@ -265,7 +266,7 @@ fn a_card_is_split_and_assigned_on_the_hub_lands_on_the_laptop_and_moves_only_by
     assert_eq!(card(&h, "TEAM-2").column, Column::Shipped);
     assert_eq!(card(&h, "TEAM-2").column_since, at(60), "when its last part reached prod");
 
-    // Edits keep their history; the Jira key stays once set.
+    // Edits keep their history, each saying what changed.
     let e = CardEdit { release_notes: Some("api, then app".into()), ..Default::default() };
     let c = cards::edit(&*h.db, "lead", "TEAM-1", e, at(80)).unwrap();
     assert_eq!(c.release_notes, "api, then app");
@@ -274,8 +275,7 @@ fn a_card_is_split_and_assigned_on_the_hub_lands_on_the_laptop_and_moves_only_by
         "{:?}",
         c.history
     );
-    let e = CardEdit { jira_key: Some(Some("ACME-99".into())), ..Default::default() };
-    assert!(cards::edit(&*h.db, "lead", "TEAM-1", e, at(80)).is_err());
+    assert!(c.history.iter().any(|x| x.text == "edited the release notes"), "{:?}", c.history);
 
     // The board read from the stored facts again is the same board.
     let before = serde_json::to_value(cards::board(&*h.db, at(600)).unwrap()).unwrap();
@@ -753,13 +753,13 @@ fn a_split_with_a_bad_module_creates_nothing() {
     let h = start_hub("cmt-split");
     cards::create(&*h.db, "TEAM", "lead", input("Renewals"), now()).unwrap();
     let bad = CardInput { priority: Some("whenever".into()), ..input("Third") };
-    let e = cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("First"), input("Second"), bad], now());
+    let e = cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("First"), input("Second"), bad], false, now());
     assert!(e.unwrap_err().message.contains("module 3"), "the bad module is named");
     let bad = CardInput { repo: Some("../etc".into()), ..input("Second") };
-    assert!(cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("First"), bad], now()).is_err());
+    assert!(cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("First"), bad], false, now()).is_err());
     assert_eq!(h.db.max_outcome_num().unwrap(), 1, "no module was made");
     assert!(card(&h, "TEAM-1").modules.is_empty());
-    let made = cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("First"), input("Second")], now()).unwrap();
+    let made = cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("First"), input("Second")], false, now()).unwrap();
     let ids: Vec<&str> = made.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, vec!["TEAM-2", "TEAM-3"]);
 }
@@ -837,11 +837,17 @@ fn rich_hub(name: &str) -> Hub {
         "lead",
         "TEAM-1",
         vec![CardInput { assignee: Some("bo".into()), ..input("Emails") }],
+        false,
         now(),
     )
     .unwrap();
     let p = PauseInput { kind: "card".into(), reference: "TEAM-1".into(), until: "merged".into() };
     cards::edit(&*h.db, "lead", "TEAM-2", CardEdit { pause: Some(Some(p)), ..Default::default() }, now()).unwrap();
+    // CER-646: labels, a size, a comment and a link, so the story's lists compare too.
+    let e = CardEdit { labels: Some(vec!["email".into()]), estimate: Some(Some("s".into())), ..Default::default() };
+    cards::edit(&*h.db, "lead", "TEAM-2", e, now()).unwrap();
+    loom::hub::story::comment(&*h.db, "lead", "TEAM-2", "Waiting on the vendor.", now()).unwrap();
+    loom::hub::story::link(&*h.db, "lead", "TEAM-2", loom::hub::story::LinkKind::BlockedBy, "TEAM-1", now()).unwrap();
     let snap_card = json!({"key": "TEAM-2", "forecast": {"p50": "2026-11-05", "p85": "2026-11-09", "sample_size": 4, "thin": true,
         "basis": "b", "at": at(1)}, "waits": [{"kind": "external", "who": "vendor", "what": "limit", "since": at(1)},
         {"kind": "person", "who": "ana", "what": "ENG-1 merged", "since": at(1)}],
@@ -1003,6 +1009,11 @@ fn the_api_answers_the_contract_field_for_field() {
         ("/cards/1/waiting", &board),
         ("/cards/1/prs", &board),
         ("/cards/1/history", &board),
+        ("/cards/1/labels", &board),
+        ("/cards/1/comments", &board),
+        ("/cards/1/links", &board),
+        ("/cards/1/blocked_by", &board),
+        ("/labels", &board),
         ("/owner_decisions/0/also", &overview),
         ("/ci/0/failing", &overview),
         ("/external_waits", &overview),
@@ -1059,4 +1070,286 @@ fn insights_chart_progress_waits_stability_rework_and_cost_by_week() {
 
 fn round_h(secs: i64) -> f64 {
     (secs as f64 / 3600.0 * 10.0).round() / 10.0
+}
+
+// ---- CER-646: a card's full story
+
+fn texts(c: &cards::Card) -> Vec<String> {
+    c.history.iter().map(|h| format!("{}: {}", h.kind, h.text)).collect()
+}
+
+/// Proof 1: description, labels, size and the Jira key are edited from the card; Jira is optional (a story is made
+/// only when asked, and only on a hub with a Jira project); each edit is one history line saying what changed.
+#[test]
+fn a_cards_words_labels_size_and_jira_key_are_edited_and_each_edit_says_what_changed() {
+    let h = start_hub("story-fields");
+    person(&h, "lead");
+    let c = CardInput {
+        labels: Some(vec!["Billing".into(), " billing ".into()]),
+        estimate: Some("M".into()),
+        ..input("Renewal reminders")
+    };
+    let c = cards::create(&*h.db, "TEAM", "lead", c, now()).unwrap();
+    assert_eq!((c.labels.clone(), c.estimate.as_deref(), c.jira_key.clone()), (vec!["billing".to_string()], Some("m"), None));
+    assert!(!c.jira_wanted, "a card has no Jira story unless one is asked for");
+
+    let edit = |e: CardEdit, t: u64| cards::edit(&*h.db, "lead", "TEAM-1", e, at(t));
+    edit(CardEdit { description: Some("Remind **before** a renewal.".into()), ..Default::default() }, 1).unwrap();
+    edit(CardEdit { description: Some("Remind **before** a renewal.".into()), ..Default::default() }, 2).unwrap();
+    edit(CardEdit { labels: Some(vec!["email".into(), "billing".into()]), estimate: Some(Some("l".into())), ..Default::default() }, 3).unwrap();
+    edit(CardEdit { priority: Some("urgent".into()), labels: Some(vec!["email".into()]), ..Default::default() }, 4).unwrap();
+    assert!(edit(CardEdit { estimate: Some(Some("huge".into())), ..Default::default() }, 5).is_err());
+    assert!(edit(CardEdit { labels: Some(vec!["<b>".into()]), ..Default::default() }, 5).is_err());
+
+    // Jira: asking needs a project; a key linked by hand replaces the ask; it can change and go.
+    let e = edit(CardEdit { jira_story: Some(true), ..Default::default() }, 6).unwrap_err();
+    assert!(e.message.contains("--jira-project"), "{e:?}");
+    h.db.set_meta(cards::META_JIRA_PROJECT, "ACME").unwrap();
+    assert!(edit(CardEdit { jira_story: Some(true), ..Default::default() }, 7).unwrap().jira_wanted);
+    let c = edit(CardEdit { jira_key: Some(Some("ACME-41".into())), ..Default::default() }, 8).unwrap();
+    assert_eq!((c.jira_key.as_deref(), c.jira_wanted), (Some("ACME-41"), false));
+    assert!(!h.db.card("TEAM-1").unwrap().unwrap().jira_want, "the ask is gone once a key is linked");
+    edit(CardEdit { jira_key: Some(Some("ACME-42".into())), ..Default::default() }, 9).unwrap();
+    let c = edit(CardEdit { jira_key: Some(None), ..Default::default() }, 10).unwrap();
+    assert_eq!(c.jira_key, None, "a card may have no Jira story");
+    assert!(edit(CardEdit { jira_key: Some(Some("not a key".into())), ..Default::default() }, 11).is_err());
+
+    let c = card(&h, "TEAM-1");
+    assert_eq!((c.description.as_str(), c.labels.clone(), c.estimate.as_deref()), ("Remind **before** a renewal.", vec!["email".to_string()], Some("l")));
+    let lines = texts(&c);
+    for want in [
+        "edited: edited the description",
+        "labels: added the label email",
+        "estimate: set the size to L",
+        "edited: changed the priority from none to urgent",
+        "labels: removed the label billing",
+        "jira: asked for a Jira story",
+        "jira: linked Jira ACME-41",
+        "jira: changed Jira from ACME-41 to ACME-42",
+        "jira: unlinked Jira ACME-42",
+    ] {
+        assert!(lines.iter().any(|l| l == want), "{want:?} not in {lines:#?}");
+    }
+    assert_eq!(lines.iter().filter(|l| l.contains("description")).count(), 1, "saving the same words again adds nothing");
+    assert!(c.history.windows(2).all(|w| w[0].at >= w[1].at), "newest first");
+}
+
+/// Proof 3: comments (who, when; only their author edits or deletes one) and links between cards shown on both;
+/// a card blocked by one not yet shipped says so, and stops once the blocker ships.
+#[test]
+fn comments_thread_on_a_card_and_links_show_on_both_cards() {
+    let h = start_hub("story-talk");
+    for p in ["ana", "bo", "lead"] {
+        person(&h, p);
+    }
+    cards::create(&*h.db, "TEAM", "lead", input("Send job"), now()).unwrap();
+    cards::create(&*h.db, "TEAM", "lead", input("Email templates"), now()).unwrap();
+    cards::create(&*h.db, "TEAM", "lead", input("Two-factor"), now()).unwrap();
+
+    let c = loom::hub::story::comment(&*h.db, "ana", "TEAM-1", "Needs the **new** template.", at(1)).unwrap();
+    let cid = c.comments[0].id.clone();
+    assert_eq!((c.comments[0].by.as_str(), c.comments[0].at), ("ana", at(1)));
+    assert!(loom::hub::story::comment(&*h.db, "ana", "TEAM-1", "   ", at(1)).is_err(), "no empty comment");
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    assert!(loom::hub::story::comment(&*h.db, "ana", "TEAM-1", &key, at(1)).is_err(), "no credential");
+    let e = loom::hub::story::edit_comment(&*h.db, "bo", "TEAM-1", &cid, "mine now", at(2)).unwrap_err();
+    assert_eq!(e.code, loom::error::ErrorCode::Refused, "only its author edits a comment");
+    assert!(loom::hub::story::delete_comment(&*h.db, "bo", "TEAM-1", &cid, at(2)).is_err());
+    let c = loom::hub::story::edit_comment(&*h.db, "ana", "TEAM-1", &cid, "Needs the new template.", at(3)).unwrap();
+    assert_eq!((c.comments[0].body.as_str(), c.comments[0].edited_at), ("Needs the new template.", Some(at(3))));
+    loom::hub::story::comment(&*h.db, "bo", "TEAM-1", "Template is in review.", at(4)).unwrap();
+    let c = loom::hub::story::delete_comment(&*h.db, "ana", "TEAM-1", &cid, at(5)).unwrap();
+    assert_eq!(c.comments.iter().map(|x| x.by.as_str()).collect::<Vec<_>>(), vec!["bo"], "a deleted comment is gone");
+    assert!(texts(&c).contains(&"comment: deleted a comment".to_string()));
+
+    use loom::hub::story::LinkKind;
+    let c = loom::hub::story::link(&*h.db, "lead", "TEAM-2", LinkKind::BlockedBy, "TEAM-1", at(6)).unwrap();
+    assert_eq!(c.blocked_by, vec!["TEAM-1".to_string()]);
+    assert_eq!((c.links[0].kind, c.links[0].title.as_str()), (LinkKind::BlockedBy, "Send job"));
+    let other = card(&h, "TEAM-1");
+    assert_eq!((other.links[0].kind, other.links[0].card.as_str()), (LinkKind::Blocks, "TEAM-2"), "shown on both cards");
+    assert!(texts(&other).contains(&"link: linked: blocks TEAM-2".to_string()));
+    assert!(loom::hub::story::link(&*h.db, "lead", "TEAM-1", LinkKind::Relates, "TEAM-2", at(7)).is_err(), "one link a pair");
+    assert!(loom::hub::story::link(&*h.db, "lead", "TEAM-1", LinkKind::Relates, "TEAM-1", at(7)).is_err());
+    assert!(loom::hub::story::link(&*h.db, "lead", "TEAM-1", LinkKind::Relates, "TEAM-99", at(7)).is_err());
+    loom::hub::story::link(&*h.db, "lead", "TEAM-3", LinkKind::Relates, "TEAM-1", at(7)).unwrap();
+    assert_eq!(card(&h, "TEAM-1").links.len(), 2);
+
+    // The blocker ships: the block no longer holds.
+    h.db.insert_facts(&[stage("s1", "TEAM-1", "ENG-1", "in_prod", at(8))]).unwrap();
+    let c = card(&h, "TEAM-2");
+    assert!(c.blocked_by.is_empty() && c.links[0].done, "{:?}", c.links);
+    let c = loom::hub::story::unlink(&*h.db, "lead", "TEAM-2", "TEAM-1", at(9)).unwrap();
+    assert!(c.links.is_empty() && card(&h, "TEAM-1").links.len() == 1);
+    assert!(loom::hub::story::unlink(&*h.db, "lead", "TEAM-2", "TEAM-1", at(9)).is_err());
+
+    // Through the API: a write needs the hub's signed-in session.
+    let r = loom::hub::http::call("POST", &format!("{}/hub/api/outcomes/TEAM-1/comments", h.url), None, Some(&json!({"body": "hi"})), &[]).unwrap();
+    assert_eq!(r.status, 403, "a write from no origin is refused");
+}
+
+/// Proof 4 (with the laptop's outbound rules): a card's history holds what people did on the hub and what the
+/// laptops' facts say: stage moves (whose laptop), PRs opened, reviewed, merged and closed, CI on a PR head, prod
+/// releases of its repos, newest first; a review's words never leave the laptop. A rebuild gives the same board.
+#[test]
+fn a_card_has_its_full_history_from_the_hub_and_the_laptops() {
+    let h = start_hub("story-history");
+    let ana = person(&h, "ana");
+    cards::create(&*h.db, "TEAM", "lead", CardInput { assignee: Some("ana".into()), ..input("Exports") }, now()).unwrap();
+    let mut a = laptop(&h, "a", "ana", (&[], &[]));
+    sync(&mut a, &ana, &h);
+    let task = work(&mut a, "export button", Some("TEAM-1"), "acme-app", &[]);
+    let url = "https://github.com/acme/acme-app/pull/7";
+    let emit = |a: &mut App, kind: &str, outcome: Option<&str>, data: Value| {
+        a.write(Source::Sync, |tx, ctx| {
+            let mut ev = ctx.event(kind).work(Some(task.as_str())).subject(url).data(data.clone());
+            if let Some(o) = outcome {
+                ev = ev.outcome(o);
+            }
+            ops::emit(tx, ctx, ev).map(|_| ())
+        })
+        .unwrap();
+    };
+    emit(&mut a, "pr.opened", None, json!({}));
+    emit(&mut a, "pr.reviewed", None, json!({"via": "github", "state": "CHANGES_REQUESTED", "body": "rename the private helper"}));
+    emit(&mut a, "pr.ci", Some("fail"), json!({"head_sha": "4f2a9c1d0e", "state": "failure", "failed": ["unit"]}));
+    emit(&mut a, "pr.closed", None, json!({}));
+    sync(&mut a, &ana, &h);
+    let facts = all_facts(&h);
+    let text = serde_json::to_string(&facts).unwrap();
+    assert!(!text.contains("rename the private helper") && !text.contains("\"unit\""), "words never leave: {text}");
+    let review = facts.iter().find(|f| f.kind == "pr.reviewed").expect("the review reached the hub");
+    assert_eq!(review.data, json!({"pr": url, "state": "changes_requested"}));
+
+    // Merged elsewhere, then released.
+    h.db.insert_facts(&[
+        fact("m1", "ana", "pr.merged", Some("TEAM-1"), Some(&task), at(30), json!({"pr": "https://github.com/acme/acme-app/pull/8", "review_rounds": 2})),
+        fact("r1", "ana", "release.prod", None, None, at(40), json!({"tag": "v1.4.0"})),
+        fact("r0", "ana", "release.prod", None, None, at(20), json!({"tag": "v1.3.9"})),
+    ])
+    .unwrap();
+    let c = card(&h, "TEAM-1");
+    let lines = texts(&c);
+    for want in [
+        "created: created and assigned to ana".to_string(),
+        format!("stage: {task} building"),
+        "pr: opened acme-app#7".to_string(),
+        "review: review on acme-app#7: changes requested".to_string(),
+        "ci: CI failed on acme-app#7 at 4f2a9c1".to_string(),
+        "pr: closed acme-app#7 without merging".to_string(),
+        "pr: merged acme-app#8 after 2 review rounds".to_string(),
+        "release: released acme-app v1.4.0 to prod".to_string(),
+    ] {
+        assert!(lines.contains(&want), "{want:?} not in {lines:#?}");
+    }
+    assert!(!lines.iter().any(|l| l.contains("v1.3.9")), "a release before any part merged isn't this card's");
+    assert_eq!(c.history[0].text, "released acme-app v1.4.0 to prod", "newest first");
+    assert!(c.history.iter().find(|x| x.kind == "pr").and_then(|x| x.link.as_deref()).is_some_and(|l| l.starts_with("https://")));
+    assert_eq!(c.history.iter().find(|x| x.kind == "stage").and_then(|x| x.by.as_deref()), Some("ana"), "whose laptop said so");
+
+    loom::hub::story::comment(&*h.db, "lead", "TEAM-1", "Ship it Friday.", at(50)).unwrap();
+    cards::edit(&*h.db, "lead", "TEAM-1", CardEdit { labels: Some(vec!["export".into()]), ..Default::default() }, at(51)).unwrap();
+    let before = serde_json::to_value(cards::board(&*h.db, at(600)).unwrap()).unwrap();
+    h.db.rebuild_projection().unwrap();
+    let after = serde_json::to_value(cards::board(&*h.db, at(600)).unwrap()).unwrap();
+    assert_eq!(before, after, "hub rebuild from facts gives the same board, story included");
+}
+
+/// Proof 2: planning splits a feature into hub modules (on the board or by an agent's `loom link split`) and, when
+/// asked, the hub's Jira sync makes one story per module. The card shows its key, the story's description names the
+/// card, its link, its feature and the laptop items under it, a story linked by hand gets that as a comment, and
+/// the laptop item carries the card's link and its Jira key.
+#[test]
+fn planning_splits_into_modules_with_a_jira_story_each_and_all_reference_each_other() {
+    #[derive(Default)]
+    struct Jira {
+        made: Vec<(String, String)>,
+        described: Vec<(String, String)>,
+        commented: Vec<(String, String)>,
+    }
+    impl loom::hub::jira::Cards for Jira {
+        fn create(&mut self, c: &loom::jira::acli::Create) -> Result<String, String> {
+            let key = format!("ACME-{}", 50 + self.made.len());
+            self.made.push((key.clone(), c.description.to_string()));
+            Ok(key)
+        }
+        fn transition(&mut self, _key: &str, _status: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn describe(&mut self, key: &str, d: &Value) -> Result<(), String> {
+            self.described.push((key.into(), d.to_string()));
+            Ok(())
+        }
+        fn comment(&mut self, key: &str, text: &str) -> Result<(), String> {
+            self.commented.push((key.into(), text.into()));
+            Ok(())
+        }
+        fn site(&mut self) -> Option<String> {
+            Some("acme.atlassian.net".into())
+        }
+    }
+    let h = start_hub("story-jira");
+    let ana = person(&h, "ana");
+    person(&h, "bo");
+    h.db.set_meta(cards::META_JIRA_PROJECT, "ACME").unwrap();
+    h.db.set_meta(loom::hub::jira::META_HUB_URL, "https://hub.acme.example").unwrap();
+    let f = CardInput { jira_key: Some("ACME-41".into()), repo: Some("acme-app".into()), ..input("Renewal reminders") };
+    cards::create(&*h.db, "TEAM", "lead", f, now()).unwrap();
+    let plain = cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("No story")], false, now()).unwrap();
+    assert!(!plain[0].jira_wanted, "a module without the option has no story");
+
+    // An agent on ana's laptop splits the feature it planned, asking for stories.
+    let mut a = laptop(&h, "a", "ana", (&[], &[]));
+    let mods = [json!({"title": "Send job", "assignee": "ana"}), json!({"title": "Templates", "assignee": "bo"})];
+    HttpTransport::new(&h.url, &ana).split("TEAM-1", &mods, true).unwrap();
+    assert!(HttpTransport::new(&h.url, "lhub_nope").split("TEAM-1", &mods, true).is_err(), "a laptop token is needed");
+    let board = cards::board(&*h.db, now()).unwrap();
+    let mods: Vec<&cards::Card> = board.cards.iter().filter(|c| ["TEAM-3", "TEAM-4"].contains(&c.id.as_str())).collect();
+    assert_eq!(mods.len(), 2);
+    assert!(mods.iter().all(|m| m.jira_wanted && m.parent.as_deref() == Some("TEAM-1")), "{mods:?}");
+    assert_eq!(mods[0].assignee.as_deref(), Some("ana"));
+    assert!(texts(&card(&h, "TEAM-1")).contains(&"split: split into TEAM-3, TEAM-4, a Jira story for each".to_string()));
+
+    // ana's laptop picks up her module; an agent item goes under it.
+    sync(&mut a, &ana, &h);
+    let task = work(&mut a, "send job worker", Some("TEAM-3"), "acme-app", &[]);
+    sync(&mut a, &ana, &h);
+
+    let mut jira = Jira::default();
+    let s = loom::hub::jira::sync_with(&*h.db, "ACME", "Story", at(5), &mut jira).unwrap();
+    let mut made = s.created.clone();
+    made.sort();
+    assert_eq!(made, vec!["TEAM-3".to_string(), "TEAM-4".to_string()], "one story per module asked for, none for TEAM-2");
+    let k3 = card(&h, "TEAM-3").jira_key.expect("TEAM-3 has its story");
+    let k4 = card(&h, "TEAM-4").jira_key.expect("TEAM-4 has its story");
+    let d3 = jira.made.iter().find(|(k, _)| *k == k3).map(|(_, d)| d.clone()).unwrap();
+    for want in ["TEAM-3 on the team board: https://hub.acme.example/hub/#board/TEAM-3", "Module of TEAM-1 (ACME-41)", &format!("{task} (ana)")] {
+        assert!(d3.contains(want), "{want:?} not in {d3}");
+    }
+    let c3 = card(&h, "TEAM-3");
+    assert_eq!((c3.jira_key.as_deref(), c3.jira_wanted), (Some(k3.as_str()), false), "the card shows its key");
+    assert!(texts(&c3).contains(&format!("jira: made the Jira story {k3}")));
+    assert_eq!(cards::board(&*h.db, at(5)).unwrap().jira_site.as_deref(), Some("acme.atlassian.net"));
+
+    // The next pass names the modules' new keys; after that a settled card writes nothing to Jira.
+    loom::hub::jira::sync_with(&*h.db, "ACME", "Story", at(6), &mut jira).unwrap();
+    let settled = (jira.described.len(), jira.commented.len());
+    loom::hub::jira::sync_with(&*h.db, "ACME", "Story", at(7), &mut jira).unwrap();
+    assert_eq!((jira.described.len(), jira.commented.len()), settled, "a settled card writes nothing to Jira");
+    // The feature's story was linked by hand: the hub comments on it, never rewrites its description.
+    let feature_note = jira.commented.iter().rev().find(|(k, _)| k == "ACME-41").map(|(_, t)| t.clone()).expect("a comment on ACME-41");
+    assert!(feature_note.contains(&format!("Modules: TEAM-2, TEAM-3 ({k3}), TEAM-4 ({k4}).")), "{feature_note}");
+    assert!(jira.described.iter().all(|(k, _)| k != "ACME-41"));
+    work(&mut a, "send job retries", Some("TEAM-3"), "acme-app", &[]);
+    sync(&mut a, &ana, &h);
+    loom::hub::jira::sync_with(&*h.db, "ACME", "Story", at(8), &mut jira).unwrap();
+    let last = jira.described.iter().rev().find(|(k, _)| *k == k3).expect("TEAM-3's description kept current");
+    assert!(last.1.contains(&task), "{}", last.1);
+
+    // The laptop item carries the card's link and its Jira key.
+    sync(&mut a, &ana, &h);
+    let item = a.read(|r, _| ops::need_work(r, "TEAM-3")).unwrap();
+    assert!(item.body_md.contains("/hub/#board/TEAM-3"), "{}", item.body_md);
+    let notes = a.read(|r, _| r.comments("TEAM-3")).unwrap();
+    assert!(notes.iter().any(|n| n.body_md.contains(&format!("Jira story {k3} linked to TEAM-3"))), "{notes:?}");
 }

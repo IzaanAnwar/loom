@@ -412,7 +412,9 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
     let now: Ts = T0.parse().unwrap();
     {
         let db = SqliteHub::open(&db_path).unwrap();
-        hub::create_outcome(&db, "TEAM", "acme-lead", "Invoices export", None, None, now).unwrap();
+        let o = hub::create_outcome(&db, "TEAM", "acme-lead", "Invoices export", None, None, now).unwrap();
+        // CER-646: the sync makes a story only for a card that asked for one.
+        db.set_card_jira(&o.id, true, false, None).unwrap();
     }
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -456,6 +458,10 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
     let moved = run();
     assert_eq!(moved["moved"], json!(["TEAM-1 Done"]), "{moved}");
     assert_eq!(state()["issues"]["ENG-1"]["status"], "Done");
+    // CER-646: the story the hub made names its card, and the laptop item once one is under it.
+    let desc = state()["issues"]["ENG-1"]["description"].to_string();
+    assert!(desc.contains("TEAM-1 on the team board") && desc.contains("ENG-3 (acme-ana)"), "{desc}");
+    assert_eq!(moved["linked"], json!(["TEAM-1"]), "{moved}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -795,7 +801,9 @@ fn the_jira_sync_never_undoes_a_reassignment_or_a_close_made_while_it_waited() {
         })
         .unwrap();
     }
-    hub::create_outcome(&db, "TEAM", "acme-lead", "Alerts", None, Some("acme-ana".into()), now).unwrap();
+    let o = hub::create_outcome(&db, "TEAM", "acme-lead", "Alerts", None, Some("acme-ana".into()), now).unwrap();
+    // CER-646: the sync makes a story only for a card that asked for one.
+    db.set_card_jira(&o.id, true, false, None).unwrap();
     let mut cards = Racing { db: &db, now, created: 0 };
     loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut cards).unwrap();
     let o = db.outcome("TEAM-1").unwrap().unwrap();
@@ -995,7 +1003,9 @@ fn jira_syncs_take_turns_and_a_status_belongs_to_its_card() {
     let dir = temp_dir("hub-jira-lease");
     let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
     let now: Ts = T0.parse().unwrap();
-    hub::create_outcome(&db, "TEAM", "acme-lead", "Alerts", None, None, now).unwrap();
+    let o = hub::create_outcome(&db, "TEAM", "acme-lead", "Alerts", None, None, now).unwrap();
+    // CER-646: the sync makes a story only for a card that asked for one.
+    db.set_card_jira(&o.id, true, false, None).unwrap();
     let mut first = Nested { db: &db, now, created: 0, nested: None };
     loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut first).unwrap();
     assert_eq!(first.nested, Some(false), "the second sync waits its turn");
@@ -1157,7 +1167,8 @@ fn a_long_jira_sync_keeps_its_lease_and_stops_when_it_loses_it() {
     let start: Ts = T0.parse().unwrap();
     let outcomes = |db: &SqliteHub| {
         for n in 0..40 {
-            hub::create_outcome(db, "TEAM", "acme-lead", &format!("outcome {n}"), None, None, start).unwrap();
+            let o = hub::create_outcome(db, "TEAM", "acme-lead", &format!("outcome {n}"), None, None, start).unwrap();
+            db.set_card_jira(&o.id, true, false, None).unwrap();
         }
     };
     let dir = temp_dir("hub-jira-renew");
@@ -1422,7 +1433,8 @@ fn the_production_jira_sync_renews_with_live_time() {
     let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
     let start: Ts = T0.parse().unwrap();
     for n in 0..5 {
-        hub::create_outcome(&db, "TEAM", "acme-lead", &format!("outcome {n}"), None, None, start).unwrap();
+        let o = hub::create_outcome(&db, "TEAM", "acme-lead", &format!("outcome {n}"), None, None, start).unwrap();
+        db.set_card_jira(&o.id, true, false, None).unwrap();
     }
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();

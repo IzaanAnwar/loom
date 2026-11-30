@@ -32,14 +32,19 @@ pub const RED_AFTER_MERGE: &str = "ci.red_after_merge";
 /// A prod release of a repo (a paused card waiting for one moves on).
 pub const RELEASE_PROD: &str = "release.prod";
 pub const PR_OPENED: &str = "pr.opened";
+/// CER-646: a PR closed without a merge, a review of one (its state only), and CI finished on a PR head.
+pub const PR_CLOSED: &str = "pr.closed";
+pub const PR_REVIEWED: &str = "pr.reviewed";
+pub const PR_CI: &str = "pr.ci";
 
 /// The fact kinds a card reads from under it: stages, PRs, answers (rejections), mistakes and red merges.
-const CARD_FACTS: [&str; 6] = [ITEM_STAGE, PR_OPENED, PR_MERGED, DECISION_ANSWERED, MISTAKE, RED_AFTER_MERGE];
+const CARD_FACTS: [&str; 9] =
+    [ITEM_STAGE, PR_OPENED, PR_MERGED, PR_CLOSED, PR_REVIEWED, PR_CI, DECISION_ANSWERED, MISTAKE, RED_AFTER_MERGE];
 /// A card snapshot older than this many days no longer counts.
 const SNAP_FRESH_DAYS: u64 = 14;
 /// A forecast sampling fewer finished items than this is thin.
 pub const THIN_SAMPLE: u32 = 10;
-const HISTORY_MAX: usize = 50;
+const HISTORY_MAX: usize = 200;
 const SHIPPED_DAYS: u64 = 14;
 const OTHER_MAX: usize = 30;
 /// A laptop's sessions count as live this long after its last snapshot.
@@ -132,6 +137,8 @@ pub struct HistoryEntry {
     pub kind: String,
     pub by: Option<String>,
     pub text: String,
+    /// CER-646: the PR it is about (https only, as the hub takes them).
+    pub link: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -163,6 +170,14 @@ pub struct Card {
     pub created_by: String,
     pub created_at: Ts,
     pub closed_at: Option<Ts>,
+    /// CER-646: its labels, its size, whether a Jira story was asked for and isn't made yet, its comments, its
+    /// links to other cards, and the cards not yet shipped that block it.
+    pub labels: Vec<String>,
+    pub estimate: Option<String>,
+    pub jira_wanted: bool,
+    pub comments: Vec<super::story::CommentView>,
+    pub links: Vec<super::story::LinkView>,
+    pub blocked_by: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -177,7 +192,17 @@ pub struct HubBoard {
     pub cards: Vec<Card>,
     pub people: Vec<PersonRef>,
     pub repos: Vec<String>,
+    /// CER-646: every label on the board's cards, for its filter.
+    pub labels: Vec<String>,
+    /// CER-646: the Jira project the hub keeps stories in (none: no Jira), and the Jira site its keys open on.
+    pub jira_project: Option<String>,
+    pub jira_site: Option<String>,
 }
+
+/// CER-646: `hub_meta` keys: the Jira project the server syncs (set when it starts) and the site `acli` is signed
+/// in to (set by the sync).
+pub const META_JIRA_PROJECT: &str = "jira.project";
+pub const META_JIRA_SITE: &str = "jira.site";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct OtherWork {
@@ -364,6 +389,7 @@ struct World {
     snaps: Vec<Snapshot>,
     facts: BTreeMap<String, Vec<Fact>>,
     releases: Vec<Fact>,
+    story: super::story::Story,
 }
 
 impl World {
@@ -386,11 +412,11 @@ impl World {
         // Waiting (live laptops send theirs again weekly).
         let fresh = now.minus(std::time::Duration::from_secs(SNAP_FRESH_DAYS * 86_400));
         let snaps = db.snapshots(SNAP_CARD)?.into_iter().filter(|x| x.at >= fresh).collect();
-        // Prod releases matter only to a card paused for one.
-        let paused_for_release = rows.values().any(|r| r.pause.as_ref().is_some_and(|p| p["kind"] == "release"));
-        let releases =
-            if paused_for_release { db.facts_since(&[RELEASE_PROD, ITEM_STAGE], since)? } else { Vec::new() };
+        // Prod releases: a card paused for one moves on, and each card's history names those of its repos.
+        let releases = db.facts_since(&[RELEASE_PROD, ITEM_STAGE], since)?;
+        let story = super::story::Story::read(db, &outcomes)?;
         Ok(World {
+            story,
             now,
             decisions: db.person_decisions(since)?,
             snaps,
@@ -582,24 +608,16 @@ fn pr_number(url: &str) -> Option<i64> {
     url.rsplit('/').next().and_then(|n| n.parse().ok())
 }
 
-fn history(db: &dyn HubStore, id: &str, facts: &[&Fact]) -> Result<Vec<HistoryEntry>> {
+/// Everything that happened to a card, newest first: what people did on the hub (its own record) and what the
+/// laptops' facts say (`story::fact_history`).
+fn history(db: &dyn HubStore, w: &World, id: &str, facts: &[&Fact], closed: Option<Ts>) -> Result<Vec<HistoryEntry>> {
     let mut out: Vec<HistoryEntry> = db
         .card_events(id, HISTORY_MAX)?
         .into_iter()
-        .map(|e| HistoryEntry { at: e.at, kind: e.kind, by: e.by, text: e.text })
+        .map(|e| HistoryEntry { at: e.at, kind: e.kind, by: e.by, text: e.text, link: None })
         .collect();
-    for f in facts.iter().filter(|f| f.kind == ITEM_STAGE) {
-        let (Some(work), Some(stage)) = (&f.work_id, s(&f.data, "stage").and_then(|x| x.parse::<Stage>().ok())) else {
-            continue;
-        };
-        let card = f.outcome_id.as_deref().filter(|o| *o != id).map(|o| format!("{o}: ")).unwrap_or_default();
-        out.push(HistoryEntry {
-            at: f.at,
-            kind: "stage".into(),
-            by: Some(f.person_id.clone()),
-            text: format!("{card}{work} {}", stage.words()),
-        });
-    }
+    out.extend(super::story::fact_history(id, facts, &w.releases, closed));
+    // Stable: entries at one time keep the order they were made in.
     out.sort_by(|a, b| b.at.cmp(&a.at));
     out.truncate(HISTORY_MAX);
     Ok(out)
@@ -724,16 +742,33 @@ pub fn cards(db: &dyn HubStore, now: Ts) -> Result<Vec<Card>> {
             risk_reasons: vec![],
             prs: prs(&w, &fam, &facts),
             parts,
-            history: history(db, &o.id, &facts)?,
+            history: history(db, &w, &o.id, &facts, o.closed_at)?,
             created_by: o.created_by.clone(),
             created_at: o.created_at,
             closed_at: o.closed_at,
+            labels: w.story.labels(&o.id),
+            estimate: row.estimate.clone(),
+            jira_wanted: row.jira_want && o.jira_key.is_none(),
+            comments: super::story::comments(db, &o.id)?,
+            links: vec![],
+            blocked_by: vec![],
             modules,
             id: o.id.clone(),
         };
         card.risk_reasons = risk(&card, &day(now));
         card.at_risk = !card.risk_reasons.is_empty();
         out.push(card);
+    }
+    // Links read every card's settled column: a block holds until the blocking card ships.
+    let columns: BTreeMap<String, Column> = out.iter().map(|c| (c.id.clone(), c.column)).collect();
+    for c in &mut out {
+        c.links = w.story.links(&c.id, &columns);
+        c.blocked_by = c
+            .links
+            .iter()
+            .filter(|l| l.kind == super::story::LinkKind::BlockedBy && !l.done)
+            .map(|l| l.card.clone())
+            .collect();
     }
     out.sort_by_key(|c| (c.parent.clone().unwrap_or_else(|| c.id.clone()), c.parent.is_some(), c.id.clone()));
     Ok(out)
@@ -750,7 +785,19 @@ pub fn board(db: &dyn HubStore, now: Ts) -> Result<HubBoard> {
         .collect();
     repos.sort();
     repos.dedup();
-    Ok(HubBoard { at: now, cards, people, repos })
+    let mut labels: Vec<String> = cards.iter().flat_map(|c| c.labels.clone()).collect();
+    labels.sort();
+    labels.dedup();
+    let meta = |k: &str| -> Result<Option<String>> { Ok(db.meta(k)?.filter(|v| !v.is_empty())) };
+    Ok(HubBoard {
+        at: now,
+        cards,
+        people,
+        repos,
+        labels,
+        jira_project: meta(META_JIRA_PROJECT)?,
+        jira_site: meta(META_JIRA_SITE)?,
+    })
 }
 
 /// Open owner questions, the same question from one person once (its other ids in `also`), oldest first.
@@ -1009,6 +1056,13 @@ pub struct CardInput {
     pub jira_key: Option<String>,
     #[serde(default)]
     pub release_notes: Option<String>,
+    /// CER-646: labels, a size, and whether the hub's Jira sync makes a story for it (a card may have none).
+    #[serde(default)]
+    pub labels: Option<Vec<String>>,
+    #[serde(default)]
+    pub estimate: Option<String>,
+    #[serde(default)]
+    pub jira_story: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1046,6 +1100,14 @@ pub struct CardEdit {
     pub release_notes: Option<String>,
     #[serde(default, deserialize_with = "some_or_null")]
     pub pause: Option<Option<PauseInput>>,
+    /// CER-646: the whole new set of labels.
+    #[serde(default)]
+    pub labels: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub estimate: Option<Option<String>>,
+    /// CER-646: ask the hub's Jira sync for a story (true), or take the ask back (false).
+    #[serde(default)]
+    pub jira_story: Option<bool>,
 }
 
 const TEXT_MAX: usize = 4_000;
@@ -1115,7 +1177,15 @@ struct NewCard {
     repo: Option<String>,
     assignee: Option<String>,
     jira: Option<String>,
+    labels: Vec<String>,
     row: CardRow,
+}
+
+/// CER-646: the Jira project the hub's sync keeps stories in; asking for a story needs one.
+fn jira_project(db: &dyn HubStore) -> Result<String> {
+    db.meta(META_JIRA_PROJECT)?.filter(|p| !p.is_empty()).ok_or_else(|| {
+        Error::usage("this hub keeps no Jira project: start it with --jira-project to make Jira stories")
+    })
 }
 
 fn check_card(db: &dyn HubStore, input: CardInput) -> Result<NewCard> {
@@ -1137,12 +1207,23 @@ fn check_card(db: &dyn HubStore, input: CardInput) -> Result<NewCard> {
     {
         return Err(Error::usage(format!("no person {a} on this hub")));
     }
+    let jira = input.jira_key.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()?;
+    // A card with its key given has its story already.
+    let jira_want = input.jira_story == Some(true) && jira.is_none();
+    if jira_want {
+        jira_project(db)?;
+    }
     Ok(NewCard {
         title: check_title(&input.title)?,
         repo: check_repo(input.repo.as_deref())?,
-        jira: input.jira_key.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()?,
+        jira,
+        labels: super::story::check_labels(input.labels.as_deref().unwrap_or_default())?,
         assignee: input.assignee,
         row: CardRow {
+            estimate: input.estimate.as_deref().filter(|e| !e.trim().is_empty()).map(super::story::check_estimate).transpose()?,
+            jira_want,
+            jira_made: false,
+            jira_note: None,
             id: String::new(),
             parent_id,
             description: check_text("the description", input.description.as_deref().unwrap_or(""))?,
@@ -1160,9 +1241,19 @@ fn insert_card(db: &dyn HubStore, prefix: &str, by: &str, c: NewCard, now: Ts) -
     if let Some(k) = &c.jira {
         db.set_jira(&o.id, k, "")?;
     }
+    let want = c.row.jira_want;
     db.put_card(&CardRow { id: o.id.clone(), ..c.row })?;
+    if !c.labels.is_empty() {
+        db.set_card_labels(&o.id, &c.labels)?;
+    }
     let to = o.assignee_id.as_deref().map(|a| format!(" and assigned to {a}")).unwrap_or_default();
     event(db, &o.id, now, by, "created", format!("created{to}"))?;
+    if let Some(k) = &c.jira {
+        event(db, &o.id, now, by, "jira", format!("linked Jira {k}"))?;
+    }
+    if want {
+        event(db, &o.id, now, by, "jira", "asked for a Jira story".into())?;
+    }
     Ok(o.id)
 }
 
@@ -1175,12 +1266,14 @@ pub fn create(db: &dyn HubStore, prefix: &str, by: &str, input: CardInput, now: 
 
 /// Modules of a feature, each a card of its own under it (repo and priority from the feature unless given). Every
 /// module is checked before any is written: one bad module makes none.
+/// With `jira_stories`, the hub's Jira sync makes one story per module (each names its feature and its own card).
 pub fn split(
     db: &dyn HubStore,
     prefix: &str,
     by: &str,
     id: &str,
     modules: Vec<CardInput>,
+    jira_stories: bool,
     now: Ts,
 ) -> Result<Vec<Card>> {
     let parent = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no card {id}")))?;
@@ -1198,6 +1291,9 @@ pub fn split(
         if m.priority.is_none() && !prow.priority.is_empty() {
             m.priority = Some(prow.priority.clone());
         }
+        if jira_stories {
+            m.jira_story = Some(true);
+        }
         let c = check_card(db, m).map_err(|e| Error { message: format!("module {}: {}", n + 1, e.message), ..e })?;
         checked.push(c);
     }
@@ -1205,7 +1301,8 @@ pub fn split(
     for c in checked {
         ids.push(insert_card(db, prefix, by, c, now)?);
     }
-    event(db, id, now, by, "split", format!("split into {}", ids.join(", ")))?;
+    let jira = if jira_stories { ", a Jira story for each" } else { "" };
+    event(db, id, now, by, "split", format!("split into {}{jira}", ids.join(", ")))?;
     let mut all: BTreeMap<String, Card> = cards(db, now)?.into_iter().map(|c| (c.id.clone(), c)).collect();
     ids.iter()
         .map(|i| all.remove(i).ok_or_else(|| Error::usage(format!("no card {i} on the board"))))
@@ -1249,75 +1346,134 @@ fn pause_of(db: &dyn HubStore, id: &str, by: &str, p: PauseInput, now: Ts) -> Re
     Ok(Pause { kind: p.kind, reference: r, until: p.until, text, since: now, by: by.into(), met_at: None })
 }
 
+/// Changes a card's fields. Each change that changes something is one line of its history, saying what changed.
+/// A Jira key is linked, changed or cleared by hand here (the sync then moves its status); asking for a story
+/// leaves the making to the sync.
 pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Result<Card> {
     let o = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no card {id}")))?;
     let mut row =
         db.card(id)?.unwrap_or_else(|| CardRow { id: id.into(), priority: "none".into(), ..Default::default() });
-    let mut changed = Vec::new();
-    if e.title.is_some() || e.repo.is_some() {
-        let title = match &e.title {
-            Some(t) => check_title(t)?,
-            None => o.title.clone(),
-        };
-        let repo = match &e.repo {
-            Some(r) => check_repo(r.as_deref())?,
-            None => o.repo.clone(),
-        };
-        db.edit_outcome(id, &title, repo.as_deref())?;
-        changed.extend(e.title.as_ref().map(|_| "title"));
-        changed.extend(e.repo.as_ref().map(|_| "repo"));
-    }
+    let before = row.clone();
+    // Every field is checked before anything is written.
+    let title = e.title.as_deref().map(check_title).transpose()?;
+    let repo = e.repo.as_ref().map(|r| check_repo(r.as_deref())).transpose()?;
     if let Some(d) = &e.description {
         row.description = check_text("the description", d)?;
-        changed.push("description");
     }
     if let Some(p) = &e.priority {
         row.priority = check_priority(p)?;
-        changed.push("priority");
     }
     if let Some(t) = &e.target_date {
         row.target_date = t.as_deref().filter(|d| !d.is_empty()).map(check_date).transpose()?;
-        changed.push("target date");
     }
     if let Some(n) = &e.release_notes {
         row.release_notes = check_text("the release notes", n)?;
-        changed.push("release notes");
     }
-    if let Some(k) = &e.jira_key {
-        let k = k.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()?;
-        match (&o.jira_key, k) {
-            // Clearing a key the card never had changes nothing.
-            (None, None) => {}
-            (Some(_), None) => return Err(Error::usage("a card's Jira key stays once set")),
-            (Some(old), Some(new)) if *old != new => {
-                return Err(Error::refused(format!("{id} already has its Jira card {old}")));
+    if let Some(x) = &e.estimate {
+        row.estimate = x.as_deref().filter(|x| !x.trim().is_empty()).map(super::story::check_estimate).transpose()?;
+    }
+    let labels = e.labels.as_deref().map(super::story::check_labels).transpose()?;
+    let key = e.jira_key.as_ref().map(|k| k.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()).transpose()?;
+    if e.jira_story == Some(true) && o.jira_key.is_none() && key.as_ref().is_none_or(Option::is_none) {
+        jira_project(db)?;
+    }
+    let pause = match e.pause {
+        Some(Some(p)) => Some(Some(pause_of(db, id, by, p, now)?)),
+        Some(None) => Some(None),
+        None => None,
+    };
+
+    let mut lines: Vec<(&str, String)> = Vec::new();
+    let new_title = title.filter(|t| *t != o.title);
+    let new_repo = repo.filter(|r| *r != o.repo);
+    if new_title.is_some() || new_repo.is_some() {
+        db.edit_outcome(id, new_title.as_deref().unwrap_or(&o.title), new_repo.clone().unwrap_or(o.repo.clone()).as_deref())?;
+    }
+    if let Some(t) = &new_title {
+        lines.push(("edited", format!("renamed it from \u{201c}{}\u{201d} to \u{201c}{t}\u{201d}", o.title)));
+    }
+    if let Some(r) = &new_repo {
+        lines.push(("edited", r.as_deref().map(|r| format!("set the repo to {r}")).unwrap_or_else(|| "cleared the repo".into())));
+    }
+    if row.description != before.description {
+        lines.push(("edited", if row.description.is_empty() { "cleared the description".into() } else { "edited the description".into() }));
+    }
+    if row.priority != before.priority {
+        lines.push(("edited", format!("changed the priority from {} to {}", before.priority, row.priority)));
+    }
+    if row.target_date != before.target_date {
+        let t = row.target_date.as_deref().map(|d| format!("set the target date to {d}"));
+        lines.push(("edited", t.unwrap_or_else(|| "cleared the target date".into())));
+    }
+    if row.release_notes != before.release_notes {
+        lines.push(("edited", "edited the release notes".into()));
+    }
+    if row.estimate != before.estimate {
+        let t = row.estimate.as_deref().map(|x| format!("set the size to {}", x.to_uppercase()));
+        lines.push(("estimate", t.unwrap_or_else(|| "cleared the size".into())));
+    }
+    if let Some(new) = &labels {
+        let old: Vec<String> = db.card_labels()?.into_iter().filter(|(c, _)| c == id).map(|(_, l)| l).collect();
+        let added: Vec<&String> = new.iter().filter(|l| !old.contains(l)).collect();
+        let removed: Vec<&String> = old.iter().filter(|l| !new.contains(l)).collect();
+        if !added.is_empty() || !removed.is_empty() {
+            db.set_card_labels(id, new)?;
+            let list = |v: &[&String]| v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+            let mut parts = Vec::new();
+            if !added.is_empty() {
+                parts.push(format!("added the label{} {}", if added.len() == 1 { "" } else { "s" }, list(&added)));
             }
-            (_, Some(new)) => {
-                db.set_jira(id, &new, o.jira_status.as_deref().unwrap_or(""))?;
-                changed.push("Jira key");
+            if !removed.is_empty() {
+                parts.push(format!("removed the label{} {}", if removed.len() == 1 { "" } else { "s" }, list(&removed)));
             }
+            lines.push(("labels", parts.join("; ")));
         }
     }
-    let mut pause_event = None;
-    if let Some(p) = e.pause {
-        match p {
-            Some(p) => {
-                let p = pause_of(db, id, by, p, now)?;
-                pause_event = Some(("paused", format!("paused until {}", p.text)));
-                row.pause = Some(serde_json::to_value(&p)?);
-            }
-            None if row.pause.is_some() => {
-                pause_event = Some(("resumed", "resumed".to_string()));
-                row.pause = None;
-            }
-            None => {}
+    // Jira: a key by hand replaces any ask; a changed or cleared key forgets what the hub wrote to the old story.
+    let (mut want, mut made, mut note) = (before.jira_want, before.jira_made, before.jira_note.clone());
+    if let Some(k) = key
+        && k != o.jira_key
+    {
+        db.set_jira_key(id, k.as_deref())?;
+        (want, made, note) = (false, false, None);
+        lines.push((
+            "jira",
+            match (&o.jira_key, &k) {
+                (None, Some(n)) => format!("linked Jira {n}"),
+                (Some(old), Some(n)) => format!("changed Jira from {old} to {n}"),
+                (Some(old), None) => format!("unlinked Jira {old}"),
+                (None, None) => unreachable!("k differs from the old key"),
+            },
+        ));
+    }
+    let has_key = db.outcome(id)?.and_then(|x| x.jira_key).is_some();
+    match e.jira_story {
+        Some(true) if !has_key && !want => {
+            want = true;
+            lines.push(("jira", "asked for a Jira story".into()));
         }
+        Some(false) if want => {
+            want = false;
+            lines.push(("jira", "took back the ask for a Jira story".into()));
+        }
+        _ => {}
+    }
+    if (want, made, &note) != (before.jira_want, before.jira_made, &before.jira_note) {
+        db.set_card_jira(id, want, made, note.as_deref())?;
+    }
+    match pause {
+        Some(Some(p)) => {
+            lines.push(("paused", format!("paused until {}", p.text)));
+            row.pause = Some(serde_json::to_value(&p)?);
+        }
+        Some(None) if row.pause.is_some() => {
+            lines.push(("resumed", "resumed".to_string()));
+            row.pause = None;
+        }
+        _ => {}
     }
     db.put_card(&row)?;
-    if !changed.is_empty() {
-        event(db, id, now, by, "edited", format!("changed {}", changed.join(", ")))?;
-    }
-    if let Some((k, t)) = pause_event {
+    for (k, t) in lines {
         event(db, id, now, by, k, t)?;
     }
     card(db, id, now)

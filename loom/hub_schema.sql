@@ -205,9 +205,46 @@ CREATE TABLE IF NOT EXISTS card (
   priority      TEXT NOT NULL DEFAULT 'none',
   target_date   TEXT,
   release_notes TEXT NOT NULL DEFAULT '',
-  pause         TEXT                      -- JSON: kind, ref, until, text, since, by
+  pause         TEXT,                     -- JSON: kind, ref, until, text, since, by
+  -- CER-646 (added by `SqliteHub::open` on older hubs): a size, and the card's Jira story as the hub keeps it:
+  -- asked for (the sync makes it), made by the hub (its description is the hub's to keep current), and the
+  -- cross-link text last written to Jira (its description, or a comment on a story linked by hand).
+  estimate      TEXT,
+  jira_want     INTEGER NOT NULL DEFAULT 0,
+  jira_made     INTEGER NOT NULL DEFAULT 0,
+  jira_note     TEXT
 );
 CREATE INDEX IF NOT EXISTS card_parent ON card (parent_id);
+
+-- CER-646: a card's labels (lowercase), filtered on the board.
+CREATE TABLE IF NOT EXISTS card_label (
+  card_id      TEXT NOT NULL,
+  label        TEXT NOT NULL,
+  PRIMARY KEY (card_id, label)
+);
+
+-- CER-646: comments on a card. Only their author edits or deletes one; a deleted one keeps its row, without words.
+CREATE TABLE IF NOT EXISTS card_comment (
+  id           TEXT PRIMARY KEY,          -- CC-<ulid>
+  card_id      TEXT NOT NULL,
+  by_person    TEXT NOT NULL,
+  at           TEXT NOT NULL,
+  body         TEXT NOT NULL,
+  edited_at    TEXT,
+  deleted_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS card_comment_card ON card_comment (card_id, at);
+
+-- CER-646: links between cards, shown on both: `from_id` blocks `to_id`, or the two relate (stored once per pair).
+CREATE TABLE IF NOT EXISTS card_link (
+  from_id      TEXT NOT NULL,
+  to_id        TEXT NOT NULL,
+  kind         TEXT NOT NULL CHECK (kind IN ('blocks', 'relates')),
+  by_person    TEXT NOT NULL,
+  at           TEXT NOT NULL,
+  PRIMARY KEY (from_id, to_id)
+);
+CREATE INDEX IF NOT EXISTS card_link_to ON card_link (to_id);
 
 -- CER-638: what people did to a card on the hub (created, assigned, edited, split, paused, resumed), for its history.
 CREATE TABLE IF NOT EXISTS card_event (

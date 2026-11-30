@@ -1,11 +1,14 @@
-//! The hub keeps Jira in sync once for the whole team (CER-561), instead of every laptop: one card per team
-//! outcome, its status moved from the rolled-up stage. It goes through the Atlassian CLI (`acli`) as the laptop's
-//! sync does; the hub's host signs it in once.
+//! The hub keeps Jira in sync once for the whole team (CER-561), instead of every laptop: a story for each card
+//! that asked for one (CER-646: Jira is optional, a card may have none), its status moved from the rolled-up stage.
+//! The hub card and its story name each other: a story the hub made carries the card's id and link, its feature or
+//! modules and the laptop items under it in its description, kept current; a story linked by hand gets the same as a
+//! comment whenever that text changes (the hub never rewrites a description it didn't write). It goes through the
+//! Atlassian CLI (`acli`) as the laptop's sync does; the hub's host signs it in once.
 
 use std::time::Duration;
 
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::board;
 use crate::domain::model::Stage;
@@ -19,6 +22,9 @@ pub const LABEL: &str = "loom-team";
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Synced {
     pub created: Vec<String>,
+    /// CER-646: cards whose cross-link text was written to their story (its description or a comment).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<String>,
     pub moved: Vec<String>,
     pub failed: Vec<String>,
     /// When the sync's lease last ran to, after its latest renewal.
@@ -40,6 +46,18 @@ pub fn status_for(stage: Stage) -> &'static str {
 pub trait Cards {
     fn create(&mut self, c: &acli::Create) -> std::result::Result<String, String>;
     fn transition(&mut self, key: &str, status: &str) -> std::result::Result<(), String>;
+    /// CER-646: replaces the description of a story the hub made.
+    fn describe(&mut self, _key: &str, _description: &Value) -> std::result::Result<(), String> {
+        Ok(())
+    }
+    /// CER-646: a comment on a story linked by hand.
+    fn comment(&mut self, _key: &str, _text: &str) -> std::result::Result<(), String> {
+        Ok(())
+    }
+    /// The Jira site keys open on (`acme.atlassian.net`), when known.
+    fn site(&mut self) -> Option<String> {
+        None
+    }
 }
 
 pub struct Acli;
@@ -51,6 +69,79 @@ impl Cards for Acli {
     fn transition(&mut self, key: &str, status: &str) -> std::result::Result<(), String> {
         acli::transition(key, status, DEADLINE)
     }
+    fn describe(&mut self, key: &str, description: &Value) -> std::result::Result<(), String> {
+        acli::edit(&acli::Edit { key: key.into(), description: Some(description.clone()), ..Default::default() }, DEADLINE)
+    }
+    fn comment(&mut self, key: &str, text: &str) -> std::result::Result<(), String> {
+        acli::add_comment(key, text, DEADLINE)
+    }
+    fn site(&mut self) -> Option<String> {
+        acli::signed_in_site(DEADLINE).ok()
+    }
+}
+
+/// CER-646: wakes the server's Jira loop now (a card asked for a story) instead of at its next 15-minute turn.
+static WAKE: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+pub fn wake() {
+    if let Ok(mut w) = WAKE.0.lock() {
+        *w = true;
+        WAKE.1.notify_all();
+    }
+}
+
+/// Waits until `wake` or `max` passes.
+pub fn sleep(max: Duration) {
+    let Ok(w) = WAKE.0.lock() else { return std::thread::sleep(max) };
+    if let Ok((mut w, _)) = WAKE.1.wait_timeout_while(w, max, |woken| !*woken) {
+        *w = false;
+    }
+}
+
+/// `hub_meta` key: where people reach the hub (`--public-url`), for the card link in a story.
+pub const META_HUB_URL: &str = "hub.url";
+
+/// The card's cross-link: its id and link, its feature or modules with their keys, and the laptop items under it.
+pub fn note(db: &dyn HubStore, o: &crate::hub::model::Outcome, children: &[board::Child]) -> Result<String> {
+    let url = db.meta(META_HUB_URL)?.filter(|u| !u.is_empty());
+    let mut lines = vec![match url {
+        Some(u) => format!("{} on the team board: {}/hub/#board/{}", o.id, u.trim_end_matches('/'), o.id),
+        None => format!("{} on the team board.", o.id),
+    }];
+    let named = |id: &str| -> Result<String> {
+        Ok(match db.outcome(id)?.and_then(|x| x.jira_key) {
+            Some(k) => format!("{id} ({k})"),
+            None => id.to_string(),
+        })
+    };
+    let row = db.card(&o.id)?.unwrap_or_default();
+    if let Some(p) = &row.parent_id {
+        lines.push(format!("Module of {}.", named(p)?));
+    }
+    let modules: Vec<String> =
+        db.cards()?.into_iter().filter(|c| c.parent_id.as_deref() == Some(o.id.as_str())).map(|c| c.id).collect();
+    if !modules.is_empty() {
+        lines.push(format!("Modules: {}.", modules.iter().map(|m| named(m)).collect::<Result<Vec<_>>>()?.join(", ")));
+    }
+    let mut items: Vec<String> = children.iter().map(|c| format!("{} ({})", c.work_id, c.person_id)).collect();
+    items.sort();
+    if !items.is_empty() {
+        lines.push(format!("Laptop items: {}.", items.join(", ")));
+    }
+    lines.push("Written by loom: the status follows the card's facts.".into());
+    Ok(lines.join("\n"))
+}
+
+fn adf(text: &str) -> Value {
+    let paras: Vec<Value> = text
+        .lines()
+        .map(|l| json!({"type": "paragraph", "content": [{"type": "text", "text": l}]}))
+        .collect();
+    json!({"type": "doc", "version": 1, "content": paras})
+}
+
+fn hub_event(db: &dyn HubStore, id: &str, at: crate::clock::Ts, text: String) -> Result<()> {
+    db.add_card_event(&crate::hub::model::CardEvent { card_id: id.into(), at, by: None, kind: "jira".into(), text })
 }
 
 /// One pass through `acli`.
@@ -125,18 +216,28 @@ fn sync_held(
 ) -> Result<Synced> {
     let now = clock.now();
     let mut out = Synced::default();
+    if db.meta(crate::hub::cards::META_JIRA_SITE)?.is_none() {
+        renew(db, clock, holder, &mut out)?;
+        if let Some(site) = cards.site() {
+            db.set_meta(crate::hub::cards::META_JIRA_SITE, &site)?;
+        }
+    }
     let b = board::board(db, now)?;
     for v in b.outcomes {
         // Read again right before acting: the board read may be minutes old by now (each Jira call can wait).
         let Some(mut o) = db.outcome(&v.outcome.id)? else { continue };
+        let row = db.card(&o.id)?.unwrap_or_default();
+        let text = note(db, &o, &v.children)?;
         if o.jira_key.is_none() {
-            let text = format!("{} on the team board (written by loom). Status follows its items' facts.", o.id);
+            // CER-646: only a card that asked for a story gets one.
+            if !row.jira_want {
+                continue;
+            }
             let c = acli::Create {
                 project: project.to_string(),
                 issue_type: issue_type.to_string(),
                 summary: format!("{} {}", o.id, o.title),
-                description: json!({"type": "doc", "version": 1, "content": [
-                    {"type": "paragraph", "content": [{"type": "text", "text": text}]}]}),
+                description: adf(&text),
                 labels: vec![LABEL.to_string()],
                 assignee: None,
                 parent: None,
@@ -147,6 +248,8 @@ fn sync_held(
                 Ok(key) => {
                     let status = status_for(Stage::Planned);
                     if db.set_jira(&o.id, &key, status)? {
+                        db.set_card_jira(&o.id, false, true, Some(&text))?;
+                        hub_event(db, &o.id, clock.now(), format!("made the Jira story {key}"))?;
                         o.jira_key = Some(key);
                         o.jira_status = Some(status.to_string());
                         out.created.push(o.id.clone());
@@ -164,14 +267,29 @@ fn sync_held(
                 }
             }
         }
+        let Some(key) = o.jira_key.clone() else { continue };
+        // The cross-link, when its text changed: the description of a story the hub made, else a comment.
+        let row = db.card(&o.id)?.unwrap_or_default();
+        if row.jira_note.as_deref() != Some(text.as_str()) {
+            renew(db, clock, holder, &mut out)?;
+            let done = if row.jira_made { cards.describe(&key, &adf(&text)) } else { cards.comment(&key, &text) };
+            match done {
+                // Only while the key is still the one written to.
+                Ok(()) if db.outcome(&o.id)?.and_then(|x| x.jira_key).as_deref() == Some(key.as_str()) => {
+                    db.set_card_jira(&o.id, false, row.jira_made, Some(&text))?;
+                    out.linked.push(o.id.clone());
+                }
+                Ok(()) => {}
+                Err(e) => out.failed.push(format!("{}: {e}", o.id)),
+            }
+        }
         let want = status_for(v.stage);
-        if let Some(key) = o.jira_key.clone()
-            && o.jira_status.as_deref() != Some(want)
-        {
+        if o.jira_status.as_deref() != Some(want) {
             renew(db, clock, holder, &mut out)?;
             match cards.transition(&key, want) {
                 Ok(()) => {
                     if db.set_jira(&o.id, &key, want)? {
+                        hub_event(db, &o.id, clock.now(), format!("moved the Jira story {key} to {want}"))?;
                         out.moved.push(format!("{} {want}", o.id));
                     }
                 }

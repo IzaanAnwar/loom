@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::model::*;
-use super::{HubState, board, cards, charts, insights, oidc};
+use super::{HubState, board, cards, charts, insights, oidc, story};
 use crate::clock::Ts;
 use crate::domain::team::{Envelope, Pulled};
 use crate::error::{Error, ErrorCode, Result};
@@ -388,6 +388,9 @@ pub async fn new_outcome(
     let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
     let (db, now, prefix) = (s.db.clone(), s.now(), s.cfg.prefix.clone());
     let c = blocking(move || cards::create(&*db, &prefix, &p, n, now)).await?;
+    if c.jira_wanted {
+        s.wake_jira();
+    }
     Ok((StatusCode::CREATED, Json(c)).into_response())
 }
 
@@ -412,6 +415,9 @@ pub async fn assign(
 #[serde(deny_unknown_fields)]
 pub struct Split {
     modules: Vec<cards::CardInput>,
+    /// CER-646: one Jira story per module, made by the hub's Jira sync.
+    #[serde(default)]
+    jira_stories: bool,
 }
 
 /// CER-638: a feature's modules, each a card of its own.
@@ -423,8 +429,134 @@ pub async fn split(
 ) -> ApiResult<Response> {
     let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
     let (db, now, prefix) = (s.db.clone(), s.now(), s.cfg.prefix.clone());
-    let made = blocking(move || cards::split(&*db, &prefix, &p, &id, b.modules, now)).await?;
+    let made = blocking(move || cards::split(&*db, &prefix, &p, &id, b.modules, b.jira_stories, now)).await?;
+    s.wake_jira();
     Ok((StatusCode::CREATED, Json(made)).into_response())
+}
+
+/// CER-646: a laptop's agent splits a card it planned (`loom link split`), as the laptop's person.
+pub async fn laptop_split(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<Split>,
+) -> ApiResult<Response> {
+    let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
+    let (db, now, prefix) = (s.db.clone(), s.now(), s.cfg.prefix.clone());
+    let made = blocking(move || cards::split(&*db, &prefix, &p, &id, b.modules, b.jira_stories, now)).await?;
+    s.wake_jira();
+    Ok((StatusCode::CREATED, Json(made)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommentBody {
+    body: String,
+}
+
+/// CER-646: a comment on a card, as the signed-in person.
+pub async fn comment(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<CommentBody>,
+) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    let c = blocking(move || story::comment(&*db, &p, &id, &b.body, now)).await?;
+    Ok((StatusCode::CREATED, Json(c)).into_response())
+}
+
+/// CER-646: its author edits a comment.
+pub async fn edit_comment(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path((id, cid)): Path<(String, String)>,
+    Json(b): Json<CommentBody>,
+) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || story::edit_comment(&*db, &p, &id, &cid, &b.body, now)).await?).into_response())
+}
+
+/// CER-646: its author deletes a comment.
+pub async fn delete_comment(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path((id, cid)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || story::delete_comment(&*db, &p, &id, &cid, now)).await?).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkBody {
+    kind: story::LinkKind,
+    card: String,
+}
+
+/// CER-646: links a card to another (blocks, blocked by, relates to); both show it.
+pub async fn link(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<LinkBody>,
+) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    if b.card.is_empty() || b.card.len() > 64 {
+        return Err(Error::usage("a link names the other card, such as TEAM-12").into());
+    }
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || story::link(&*db, &p, &id, b.kind, &b.card, now)).await?).into_response())
+}
+
+pub async fn unlink(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path((id, other)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || story::unlink(&*db, &p, &id, &other, now)).await?).into_response())
+}
+
+/// The most texts one render call takes, and the longest text.
+const RENDER_MAX: usize = 600;
+const RENDER_TEXT_MAX: usize = 64 * 1024;
+
+/// CER-646: card words and comments as sanitised HTML (the laptop board's renderer), for signed-in people.
+pub async fn render(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Json(req): Json<crate::domain::input::RenderRequest>,
+) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    if req.items.len() > RENDER_MAX || req.items.iter().any(|i| i.text.len() > RENDER_TEXT_MAX) {
+        return Err(Error::usage(format!("render takes at most {RENDER_MAX} texts of up to 64 KB")).into());
+    }
+    let out: Vec<crate::domain::input::RenderedText> = req
+        .items
+        .iter()
+        .map(|i| crate::domain::input::RenderedText {
+            html: crate::server::markdown::render(&i.text),
+            preview: i.cut.and_then(|n| crate::server::markdown::cut(&i.text, n)).map(crate::server::markdown::render),
+        })
+        .collect();
+    Ok(Json(out).into_response())
+}
+
+pub async fn preview(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Json(req): Json<crate::domain::input::PreviewRequest>,
+) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    if req.body_md.len() > RENDER_TEXT_MAX {
+        return Err(Error::usage("a preview is at most 64 KB").into());
+    }
+    Ok(Json(crate::domain::input::Preview { html: crate::server::markdown::render(&req.body_md) }).into_response())
 }
 
 /// CER-638: changes a card's fields; `pause: null` resumes it.
@@ -436,7 +568,12 @@ pub async fn edit(
 ) -> ApiResult<Response> {
     let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
     let (db, now) = (s.db.clone(), s.now());
-    Ok(Json(blocking(move || cards::edit(&*db, &p, &id, e, now)).await?).into_response())
+    let asks = e.jira_story == Some(true);
+    let c = blocking(move || cards::edit(&*db, &p, &id, e, now)).await?;
+    if asks {
+        s.wake_jira();
+    }
+    Ok(Json(c).into_response())
 }
 
 /// CER-638: the commitment board.
