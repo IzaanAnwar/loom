@@ -79,6 +79,7 @@
   const active = $derived(new Map((cards ?? []).map((c) => [c.session_id, c.status])));
   const items = $derived((channels ?? []).filter((c) => c.kind === 'item').map((c) => ({ id: c.id, title: c.label })));
   const needsCount = $derived(owner ? owner.now.needs.count : null);
+  const goneDesks = $derived(new Set((owner?.desk ?? []).filter((t) => t.gone).map((t) => t.desk)));
   const unreadTotal = $derived(
     (channels ?? []).filter((c) => c.kind === 'item').reduce((n, c) => n + c.unread, 0) + (owner?.desk ?? []).reduce((n, t) => n + t.unread, 0),
   );
@@ -526,7 +527,7 @@
     {:else}
       <aside class="right" class:sheet-on={sheet === 'people'} aria-label="People pane">
         <div class="sheet-head"><strong>Who is here</strong><button class="btn ghost icon small" onclick={() => (sheet = null)} aria-label="Close"><Icon name="close" size={13} /></button></div>
-        <Presence {cards} />
+        <Presence {cards} gone={goneDesks} />
       </aside>
     {/if}
     {#if sheet}<button class="scrim" aria-label="Close" onclick={() => (sheet = null)}></button>{/if}

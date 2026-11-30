@@ -214,15 +214,17 @@ fn doing(a: &RunActivity) -> Option<String> {
 /// `room who`): counted, not listed, unless asked for.
 pub const GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
-/// A session last seen `GONE_AFTER` ago or longer: `room who` counts it, the owner's desk folds it away.
-pub fn gone_since(last_seen_at: Ts, now: Ts) -> bool {
-    now.secs_since(last_seen_at) >= GONE_AFTER.as_secs() as i64
+/// A session last seen `GONE_AFTER` ago or longer, with nothing of it waiting on the owner (an open question, or
+/// words the owner hasn't read): `room who` counts it, the owner's desk folds it away.
+pub fn gone(last_seen_at: Ts, now: Ts, waits_on_owner: bool) -> bool {
+    !waits_on_owner && now.secs_since(last_seen_at) >= GONE_AFTER.as_secs() as i64
 }
 
 impl RoomMember {
-    /// A session (never a subagent) quiet for longer than `GONE_AFTER`.
+    /// A session (never a subagent) quiet for longer than `GONE_AFTER` that asks the owner nothing.
     pub fn gone(&self, now: Ts) -> bool {
-        self.parent.is_none() && self.status == "quiet" && gone_since(self.last_seen_at, now)
+        let asks = self.waiting_on.iter().any(|w| w.contains("(owner)"));
+        self.parent.is_none() && self.status == "quiet" && gone(self.last_seen_at, now, asks)
     }
 }
 

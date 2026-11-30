@@ -15,7 +15,7 @@ use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
-use crate::store::{EventQuery, Reader, Tx};
+use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
 
 /// The thread of the owner's words to every session.
 pub const EVERYONE: &str = "all";
@@ -98,7 +98,7 @@ pub struct Thread {
     pub label: String,
     /// The session is live (always true for everyone).
     pub live: bool,
-    /// Ended, or quiet as long as `room who` calls a session gone (`room::gone_since`): the desk folds it away.
+    /// Ended, or gone by `room who`'s rule (`room::gone`): the desk and the people pane fold it away.
     pub gone: bool,
     pub messages: usize,
     /// Messages to the owner after the owner's read cursor.
@@ -175,8 +175,17 @@ pub fn threads(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Thread>> {
     let mut everyone = by.remove(EVERYONE).map_or_else(|| empty(r, EVERYONE, true), Ok)?;
     everyone.live = true;
     let mut rest: Vec<Thread> = by.into_values().collect();
+    let asking: BTreeSet<String> = r
+        .decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?
+        .into_iter()
+        .filter_map(|d| d.asked_by_session)
+        .collect();
     for t in &mut rest {
-        t.gone = seen.get(&t.desk).is_none_or(|at| room::gone_since(*at, ctx.now));
+        let waits = t.unread > 0 || t.open > 0 || asking.contains(&t.desk);
+        t.gone = match seen.get(&t.desk) {
+            Some(at) => room::gone(*at, ctx.now, waits),
+            None => !waits,
+        };
     }
     rest.sort_by(|a, b| {
         let busy = |t: &Thread| t.unread > 0 || t.open > 0;

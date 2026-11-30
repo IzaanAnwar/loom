@@ -227,8 +227,14 @@ test('a plan table renders everywhere, Needs you counts one set, and a gone sess
   if (await all.count()) await expect(all).toHaveText(`All ${badge}`);
   await expect(page.locator('.channels [data-channel="owner"] .mention')).toHaveText(badge);
 
+  // Its words wait unread, so it is not gone yet; once read it folds away, in the rail and among the people.
+  await expect(page.locator('.channels [data-channel="desk:e2e-gone-0006"]')).toBeVisible();
+  const origin = new URL(page.url()).origin;
+  const read = await page.request.post('/api/room/read', { data: { channel: 'desk:e2e-gone-0006' }, headers: { Origin: origin } });
+  expect(read.ok()).toBe(true);
+  await page.reload();
   const fold = page.locator('.channels [data-desk-gone]');
-  await expect(fold).toContainText('Gone');
+  await expect(fold).toHaveText(/Gone \(\d+\)/);
   await expect(page.locator('.channels [data-channel="desk:e2e-gone-0006"]')).toHaveCount(0);
   await fold.click();
   await expect(page.locator('.channels [data-channel="desk:e2e-gone-0006"]')).toBeVisible();

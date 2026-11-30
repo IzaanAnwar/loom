@@ -973,15 +973,18 @@ fn the_desk_round_trip_is_the_owners_from_the_board_with_files_as_paths() {
     let t = threads.as_array().unwrap().iter().find(|t| t["desk"] == "desk-session-1").unwrap();
     assert_eq!((t["unread"].as_u64(), t["work"].as_str()), (Some(1), Some(id.as_str())), "{t}");
     assert_eq!(threads[0]["desk"], "all", "everyone comes first");
+    let old = |threads: &serde_json::Value| {
+        threads.as_array().unwrap().iter().find(|t| t["desk"] == "desk-session-old").unwrap()["gone"].as_bool()
+    };
+    assert_eq!(old(&threads), Some(false), "quiet for days, but its words wait unread: never gone");
+    let read = request(&s, "POST", "/api/room/read", &h, r#"{"channel": "desk:desk-session-old"}"#);
+    assert_eq!(read.status, 200, "{}", read.body);
+    let threads = get("/api/room/desk");
     let order: Vec<(&str, bool)> = threads.as_array().unwrap()[1..]
         .iter()
         .map(|t| (t["desk"].as_str().unwrap(), t["gone"].as_bool().unwrap()))
         .collect();
-    assert_eq!(
-        order.last(),
-        Some(&("desk-session-old", true)),
-        "a session quiet as long as `room who` calls gone sits last, folded, unread or not: {order:?}"
-    );
+    assert_eq!(order.last(), Some(&("desk-session-old", true)), "read, it is gone by `room who`'s rule: {order:?}");
     assert!(order[..order.len() - 1].iter().all(|(_, gone)| !gone), "{order:?}");
     let all = get("/api/room/stream?channel=all");
     assert!(all["posts"].as_array().unwrap().is_empty(), "the desk is private: not in the agents' All: {all}");

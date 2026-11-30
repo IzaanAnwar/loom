@@ -52,10 +52,9 @@
     remember(GONE, goneOpen);
   }
 
-  /** Sessions gone by `room who`'s rule (ended, or quiet a day) fold under Gone, as `room who` counts them. */
+  /** Sessions gone by `room who`'s rule (ended, or quiet a day with nothing for the owner) fold under Gone. */
   const here = $derived((desk ?? []).filter((t) => !t.gone));
   const gone = $derived((desk ?? []).filter((t) => t.gone));
-  const goneUnread = $derived(gone.reduce((n, t) => n + t.unread, 0));
 
   const items = $derived((channels ?? []).filter((c) => c.kind === 'item'));
   const agents = $derived((channels ?? []).filter((c) => c.kind === 'all' || c.kind === 'repo'));
@@ -123,8 +122,7 @@
     {#if gone.length}
       <button class="fold gone-fold" onclick={toggleGone} aria-expanded={goneOpen} aria-controls="rail-gone" data-desk-gone={gone.length}>
         <span class="caret" class:open={goneOpen} aria-hidden="true"><Icon name="right" size={11} /></span>
-        Gone {gone.length}
-        {#if !goneOpen && goneUnread}<span class="count" aria-label="{goneUnread} unread">{goneUnread}</span>{/if}
+        Gone ({gone.length})
       </button>
       {#if goneOpen}<ul class="list" id="rail-gone" aria-label="Gone sessions">{#each gone as t (t.id)}{@render deskRow(t)}{/each}</ul>{/if}
     {/if}
@@ -249,9 +247,12 @@
     color: var(--text-3);
   }
   .gone-fold {
-    margin: 2px var(--s2) 0;
+    min-height: 30px;
+    margin: 0;
+    padding: 0 var(--s2);
     color: var(--text-3);
     font-size: var(--text-xs);
+    font-weight: 600;
   }
   .glyph {
     flex: none;
