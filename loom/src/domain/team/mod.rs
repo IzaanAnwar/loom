@@ -10,6 +10,7 @@
 pub mod envelope;
 pub mod rules;
 pub mod sealed;
+pub mod shared;
 pub mod transport;
 
 pub use envelope::{Address, Envelope, TeamKind};

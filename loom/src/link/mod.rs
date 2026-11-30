@@ -10,6 +10,7 @@
 pub mod pins;
 pub mod rules;
 pub mod sealed;
+pub mod team;
 
 use std::path::PathBuf;
 
@@ -182,6 +183,10 @@ pub trait HubLink {
     fn sealed(&self) -> Option<&HttpTransport> {
         None
     }
+    /// The team exchange (CER-632), when the hub has one.
+    fn team(&self, _req: &crate::domain::team::shared::TeamSync) -> Option<Result<crate::domain::team::shared::TeamState>> {
+        None
+    }
 }
 
 impl HubLink for HttpTransport {
@@ -196,6 +201,9 @@ impl HubLink for HttpTransport {
     }
     fn sealed(&self) -> Option<&HttpTransport> {
         Some(self)
+    }
+    fn team(&self, req: &crate::domain::team::shared::TeamSync) -> Option<Result<crate::domain::team::shared::TeamState>> {
+        Some(HttpTransport::team(self, req))
     }
 }
 
@@ -238,6 +246,9 @@ pub struct Pass {
     /// CER-632: secrets and files from teammates that arrived for the person in this pass.
     #[serde(default)]
     pub sealed: usize,
+    /// CER-632: the team exchange: teammates' claims, receipts, waits on teammates' items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<team::TeamStep>,
 }
 
 /// Meta `link.quarantine.<fact id>`: a fact the hub refused, with its reason, kept on this laptop only.
@@ -380,6 +391,15 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
             Err(e) => {
                 out.offline.get_or_insert(e.message);
             }
+        }
+    }
+    match team::step(app, hub, holder) {
+        Ok(t) => out.team = t,
+        Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
+        // A hub without the exchange (older than this laptop) answers 404: the rest of the pass stands.
+        Err(e) if e.details.get("status").and_then(Value::as_u64) == Some(404) => {}
+        Err(e) => {
+            out.offline.get_or_insert(e.message);
         }
     }
     Ok(out)
