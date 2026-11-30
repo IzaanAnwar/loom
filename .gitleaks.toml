@@ -1,0 +1,7 @@
+# Crate checksums in Cargo.lock look like API keys to the generic rule; lock files hold no secrets.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Cargo.lock crate checksums"
+paths = ['''(^|/)Cargo\.lock$''']
