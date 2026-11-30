@@ -183,7 +183,7 @@ test('a UI merge gate shows its PR, its screenshots and what each answer does', 
   await page.goto('/now');
   await page.locator(`[data-row="${g}"]`).click();
   const card = page.locator(`[data-now="${g}"]`);
-  await expect(card.locator('.headline')).toHaveText('Approve merging acme-app#9401?');
+  await expect(card.locator('.headline')).toHaveText('Approve the screenshots of acme-app#9401?');
   await expect(card.locator('[data-gate] .pr a')).toHaveAttribute('href', pr);
   await expect(card.locator('[data-gate] .reason')).toContainText('what people see');
   const img = card.locator('[data-gate] .shots img');

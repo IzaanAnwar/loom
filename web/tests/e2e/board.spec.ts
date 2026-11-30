@@ -450,7 +450,7 @@ test('a finished card says how it ended and each card its newest fact', async ({
   await expect(c.locator('[data-finish]')).toContainText('the page moved to the wiki');
   await expect(c).not.toContainText('QA verified');
   await expect(c.locator('[data-carried]')).toHaveText('no PR and no evidence');
-  await expect(c.locator('[data-fresh]')).toContainText('Last fact: moved by hand');
+  await expect(c.locator('[data-fresh]')).toContainText('moved by hand');
   await page.goto('/board?quick=quiet');
   await expect(page.getByRole('button', { name: 'Quiet 3+ days' })).toHaveAttribute('aria-pressed', 'true');
   await expect(card(page, w)).toHaveCount(0);

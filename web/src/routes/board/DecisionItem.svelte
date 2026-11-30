@@ -62,20 +62,20 @@
 </script>
 
 <article class="decision" class:gate={!!d.gate_for} data-decision={d.id} aria-label="{d.id} {d.what}">
-  <header>
+  {#if !(asCard && card) || waiting}<header>
     {#if here}<span class="mono">{d.id}</span>{:else}<a class="mono" href={decisionPath(d.id)} onclick={link}>{d.id}</a>{/if}
     {#if d.gate_for}<span class="chip warning">gate: {d.gate_for}</span>{/if}
     {#if waiting}<span class="chip" title="The PR needs a passing review on its head and green checks before this reaches Needs me">Waiting on review</span>{/if}
     {#if d.gate_for}{:else if d.kind !== 'decision'}<span class="tag">{human(d.kind)}</span>{/if}
     {#if showWork && d.work_id}<a class="mono work" href={workPath(d.work_id)} onclick={link}>{d.work_id}</a>{/if}
     <span class="spacer"></span>
-    {#if open}
+    {#if open && asCard && card}{:else if open}
       <span class="muted" title={d.opened_at}>{ago(d.opened_at, clock.now)}</span>
     {:else}
       {#if confirms}<span class="chip warning" data-confirms>Waits for your approval</span>
       {:else}<span class="chip {d.state === 'answered' ? 'ok' : ''}">{human(d.state)}</span>{/if}
     {/if}
-  </header>
+  </header>{/if}
   {#if asCard && card}
     <NowCard {card} />
   {:else}<p class="what">{d.what}</p>{/if}

@@ -65,7 +65,10 @@ fn split_distinct(text: &str) -> (String, Option<String>) {
     let Some(at) = lower.find("distinct from d-") else { return (text.to_string(), None) };
     let start = text[..at].rfind(['(', ',', ';', '.']).unwrap_or(at);
     let topic = text[..start].trim().trim_end_matches([',', ';', '(', ' ']).to_string();
-    let clause = text[start..].trim_start_matches(['(', ',', ';', '.', ' ']).trim_end_matches(')').trim().to_string();
+    let mut clause = text[start..].trim_start_matches(['(', ',', ';', '.', ' ']).trim().to_string();
+    if clause.ends_with(')') && clause.matches(')').count() > clause.matches('(').count() {
+        clause.pop();
+    }
     (topic, Some(clause))
 }
 
@@ -107,19 +110,18 @@ pub fn headline(what: &str, ask: &str) -> (String, Option<String>) {
                 }
                 None => context.push(s.trim_end_matches('.').to_string()),
             }
-        } else {
+        } else if !s.starts_with(['|', '`']) {
             asking.push(s);
         }
     }
     context.extend(distinct);
-    let question = asking
-        .iter()
-        .rev()
-        .find(|s| s.ends_with('?'))
-        .or_else(|| asking.first())
-        .cloned()
-        .unwrap_or_else(|| ask.trim().to_string());
     let topic = topic.trim().trim_end_matches(':').to_string();
+    // The sentence that asks; with none, the topic alone names it ("Plan for CER-28: 3 items"), else the first line.
+    let question = match asking.iter().rev().find(|s| s.ends_with('?')) {
+        Some(q) => q.clone(),
+        None if !topic.is_empty() => String::new(),
+        None => asking.first().cloned().unwrap_or_else(|| ask.trim().to_string()),
+    };
     let head = if topic.is_empty() || question.to_lowercase().starts_with(&topic.to_lowercase()) {
         question
     } else if topic.ends_with('?') || question.is_empty() {
@@ -191,9 +193,35 @@ pub fn agent_commands(text: &str) -> Vec<String> {
 pub fn without_commands(text: &str) -> String {
     let mut out = text.to_string();
     for c in agent_commands(text) {
+        // "(`loom …`)" goes away whole; a command inside a sentence leaves a pointer to the fold.
+        out = out.replace(&format!(" (`{c}`)"), "").replace(&format!("(`{c}`)"), "");
         out = out.replace(&format!("`{c}`"), "(a step for agents, below)");
     }
     out
+}
+
+/// An ask's body without the "From X, CER-n …." sentence it opens with: the card shows that once, as its origin.
+pub fn without_origin(ask: &str) -> String {
+    let t = ask.trim_start();
+    if t.to_lowercase().starts_with("from ")
+        && let Some(i) = t.find(". ")
+        && !t[..i].contains('?')
+        && !t[i + 2..].trim().is_empty()
+    {
+        return t[i + 2..].trim_start().to_string();
+    }
+    ask.to_string()
+}
+
+/// What each of a task's stock answers does, when its asker gave no words for them.
+pub fn task_does(option: &str, verify: Option<&str>) -> String {
+    let check = verify.map(|v| format!("; the agent checks it (`{v}`)")).unwrap_or_else(|| "; the agent checks it".into());
+    match option.to_lowercase().as_str() {
+        "sent" => format!("You sent it{check}"),
+        "done" => format!("You did it{check}"),
+        "not now" => "It waits; the asker is told you will do it later".to_string(),
+        _ => String::new(),
+    }
 }
 
 /// What an owner-facing text should not carry: loom commands and loom's own words. One line per finding; empty
@@ -311,9 +339,25 @@ pub struct GateFacts {
     pub screenshots: Vec<String>,
     /// A UI gate: the screenshots are what to judge.
     pub ui: bool,
+    /// A domain gate's domain ("schema", "billing").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// Who passed it before merge gates were the owner's alone; the owner's own answer is still needed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passed_by: Option<String>,
+}
+
+/// A gate's headline: what the owner approves, on which PR.
+pub fn gate_headline(g: &GateFacts) -> String {
+    let pr = match &g.pr_title {
+        Some(t) => format!("{}: {t}", g.pr_label),
+        None => g.pr_label.clone(),
+    };
+    match (&g.domain, g.ui) {
+        (Some(d), _) => format!("Approve the {d} change in {pr}?"),
+        (None, true) => format!("Approve the screenshots of {pr}?"),
+        (None, false) => format!("Approve merging {pr}?"),
+    }
 }
 
 /// What each answer to a gate does, in plain words (D-1023).
@@ -401,7 +445,7 @@ pub fn gate_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<G
         (None, false) if d.what.ends_with(" risk") => format!("It is {}, so you approve it before it merges", tail),
         _ => d.what.clone(),
     };
-    let mut f = GateFacts { pr_url: url.clone(), pr_label: label, reason, ui, ..Default::default() };
+    let mut f = GateFacts { pr_url: url.clone(), pr_label: label, reason, ui, domain: domain.clone(), ..Default::default() };
     if let Some(p) = &pr {
         f.pr_title = p.title.clone();
         f.files_changed = p.detail.changed_files.or((!p.detail.files.is_empty()).then_some(p.detail.files.len() as u32));
@@ -492,8 +536,12 @@ mod tests {
         assert!(c.starts_with("From Mori, CER-645 (board trust audit)"), "{c}");
         assert!(c.contains("distinct from D-999"), "{c}");
         let (head, context) = headline("Approve the reminder email copy", "Approve it, or say what to change");
-        assert_eq!(head, "Approve the reminder email copy: Approve it, or say what to change");
+        assert_eq!(head, "Approve the reminder email copy");
         assert!(context.is_none());
+        let (head, _) = headline("Plan for CER-28: 3 items", "| Key | Title |\n|---|---|\n| a | b |");
+        assert_eq!(head, "Plan for CER-28: 3 items");
+        let (_, context) = headline("From Sora, CER-6 navbar, distinct from D-2 (which layout ships first)", "Which one?");
+        assert!(context.unwrap().ends_with("distinct from D-2 (which layout ships first)"));
     }
 
     #[test]
@@ -506,10 +554,18 @@ mod tests {
     }
 
     #[test]
+    fn the_origin_sentence_is_shown_once() {
+        assert_eq!(without_origin("From Nami, CER-1 plan, round 1. All back. Which?"), "All back. Which?");
+        assert_eq!(without_origin("Which one?"), "Which one?");
+        assert_eq!(without_origin("From Nami: is it ok? Yes."), "From Nami: is it ok? Yes.");
+    }
+
+    #[test]
     fn commands_for_agents_are_found_and_taken_out_of_owner_text() {
         let t = "Approve it; agents then run `loom decide wait D-882` and `ls -la`.";
         assert_eq!(agent_commands(t), vec!["loom decide wait D-882"]);
         assert_eq!(without_commands(t), "Approve it; agents then run (a step for agents, below) and `ls -la`.");
+        assert_eq!(without_commands("creating the 3 children (`loom work decompose CER-1`)"), "creating the 3 children");
         assert!(lint("CER-507 is waiting for you to promote it")[0].contains("promote it"));
         assert!(lint("The landing page ships tomorrow").is_empty());
     }

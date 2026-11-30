@@ -812,13 +812,7 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         (ac::without_commands(&given), true)
     };
     let (headline, origin) = match &gate {
-        Some(g) => {
-            let head = match &g.pr_title {
-                Some(t) => format!("Merge {}: {t}?", g.pr_label),
-                None => format!("Approve merging {}?", g.pr_label),
-            };
-            (head, Some(d.what.clone()))
-        }
+        Some(g) => (super::ask_card::gate_headline(g), Some(d.what.clone())),
         None => ac::headline(&d.what, &d.ask),
     };
     let command = matches!(d.kind, DecisionKind::Command | DecisionKind::Task);
@@ -846,6 +840,9 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
             })
             .collect();
     }
+    if d.kind == DecisionKind::Task && descriptions.iter().all(|x| x.trim().is_empty()) {
+        descriptions = d.options.iter().map(|o| super::ask_card::task_does(o, brief.verify.as_deref())).collect();
+    }
     // A gate's explanation comes in its PR body: a body edited after the ask clears the mark.
     let mut explain_asked = brief.explain_asked;
     if let (Some(at), Some(g), Some(w)) = (explain_asked, &gate, d.work_id.as_deref()) {
@@ -861,7 +858,7 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         why_given,
         headline,
         origin,
-        ask_plain: plain(&d.ask),
+        ask_plain: super::ask_card::without_origin(&plain(&d.ask)),
         for_agents,
         reworded: brief.rewordings.len(),
         from_pop_up: brief.from_pop_up,

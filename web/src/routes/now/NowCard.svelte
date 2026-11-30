@@ -129,14 +129,15 @@
     <ul class="flags">
       {#if card.gate?.passed_by}<li class="warn" data-passed-by>Passed earlier by {card.gate.passed_by}; merge gates are yours now, so it waits for your answer</li>{/if}
       {#if card.explain_asked || explained}<li data-explain-asked>You asked for a plainer explanation{card.explain_asked ? ` ${agoText(card.explain_asked, clock.now)}` : ''}; the asker rewords it here</li>{/if}
-      {#if card.liveness}<li class="warn" data-liveness>{card.liveness}</li>{/if}
-      {#if card.still_needed}
-        <li class="warn" data-still-needed>
-          Open {agoText(card.opened_at, clock.now).replace(' ago', '')}: still needed?
-          {#if dropping}
-            <button class="link" disabled={off} onclick={drop}>Drop it</button> <button class="link" onclick={() => (dropping = false)}>Keep it</button>
-          {:else}
-            <button class="link" disabled={off} onclick={() => (dropping = true)}>No longer needed</button>
+      {#if card.liveness || card.still_needed}
+        <li class="warn" data-liveness={card.liveness ? '' : undefined} data-still-needed={card.still_needed ? '' : undefined}>
+          <span>{[card.liveness ? `${card.liveness}.` : '', card.still_needed ? `Open ${agoText(card.opened_at, clock.now).replace(' ago', '')}: is it still needed?` : ''].filter(Boolean).join(' ')}</span>
+          {#if card.still_needed}
+            {#if dropping}
+              <span class="acts"><button class="btn small" disabled={off} onclick={drop}>Drop it</button><button class="btn small" onclick={() => (dropping = false)}>Keep it</button></span>
+            {:else}
+              <button class="btn small" disabled={off} onclick={() => (dropping = true)}>No longer needed</button>
+            {/if}
           {/if}
         </li>
       {/if}
@@ -144,7 +145,7 @@
   {/if}
 
   <div class="part why" data-part="why">
-    <span class="tag">Why it matters{card.why_given ? '' : ' (from its item)'}</span>
+    <span class="tag">Why it matters{#if !card.why_given}<span class="hint">&nbsp;· loom filled this in from the item</span>{/if}</span>
     <Markdown text={card.why} cut={CUT} />
   </div>
 
@@ -154,7 +155,7 @@
     {#if card.gate}
       {@const g = card.gate}
       <section class="gate" data-gate aria-label="What the PR holds">
-        <p class="pr"><a href={g.pr_url} target="_blank" rel="noopener noreferrer">{g.pr_label}</a>{#if g.pr_title}<span> {g.pr_title}</span>{/if}</p>
+        <p class="pr"><a href={g.pr_url} target="_blank" rel="noopener noreferrer">{g.pr_label}</a>{#if g.pr_title}<span>{g.pr_title}</span>{/if}</p>
         <p class="reason">{g.reason}</p>
         {#if g.summary?.length}
           <ul class="summary" aria-label="What it does">{#each g.summary as l, i (i)}<li>{l}</li>{/each}</ul>
@@ -334,8 +335,20 @@
     color: var(--text);
   }
   .flags li.warn {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px var(--s2);
     background: var(--amber-soft);
-    color: var(--amber-ink);
+    color: var(--text);
+  }
+  .flags .acts {
+    display: inline-flex;
+    gap: 6px;
+  }
+  .hint {
+    font-weight: 400;
   }
   .part {
     margin: 0;
@@ -362,6 +375,11 @@
   .gate p {
     margin: 0;
     overflow-wrap: anywhere;
+  }
+  .pr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 6px;
   }
   .pr a {
     font-family: var(--mono);
@@ -415,14 +433,14 @@
   }
   .shots {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(140px, 200px));
     gap: var(--s2);
   }
   .shot img {
     display: block;
     width: 100%;
-    height: auto;
-    max-height: 220px;
+    aspect-ratio: 16 / 10;
+    max-height: 160px;
     object-fit: cover;
     object-position: top;
     border: 1px solid var(--line);

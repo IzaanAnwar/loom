@@ -444,7 +444,7 @@ fn merge_gates_are_the_owners_alone_and_show_what_their_pr_holds() {
     assert_eq!(g.matched, vec!["src/lib/payments/invoice.ts"]);
     assert!(g.passed_by.is_some(), "it says who passed it before");
     assert_eq!(card.descriptions, vec![ops::ask_card::GATE_APPROVE, ops::ask_card::GATE_HOLD]);
-    assert!(card.headline.starts_with("Merge ") && card.headline.ends_with("#560: feat: invoices?"), "{}", card.headline);
+    assert!(card.headline.starts_with("Approve the billing change in ") && card.headline.ends_with("#560: feat: invoices?"), "{}", card.headline);
     // The owner's own Approve passes it.
     env.as_(&human(), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &Default::default())).unwrap();
     assert!(check(&mut env), "the owner's yes passes it");

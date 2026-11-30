@@ -328,7 +328,7 @@ const threads = {
         commit('acme-app', hex('c1a2'), 3 * 1440, `feat(alerts): reminder job (${ids.alerts})`),
         commit('acme-app', hex('c1a3'), 210, `fix(alerts): include midnight in the window (${ids.alerts})`),
       ] }),
-    p570: threadItem({ kind: 'PR', url: prUrl('acme-app', 9009), by: login.me, m: 1440, body: open[2].body,
+    p9009: threadItem({ kind: 'PR', url: prUrl('acme-app', 9009), by: login.me, m: 1440, body: open[3].body,
       commits: [commit('acme-app', hex('c1e1'), 1440, `feat(settings): schedule picker (${ids.schedule})`)] }),
     p561: threadItem({ kind: 'PR', url: prUrl('acme-app', 9004), by: login.me, m: 2 * 1440, body: open[1].body,
       commits: [commit('acme-app', hex('c1b1'), 2 * 1440, `feat(digest): layout (${ids.digest})`)] }),
@@ -343,7 +343,7 @@ const threads = {
       commits: [commit('acme-app', hex('c1d1'), 10 * 1440, `feat(alerts): email template (${ids.template})`)] }),
   },
   'acme-domains': {
-    p120: threadItem({ kind: 'PR', url: prUrl('acme-domains', 9007), by: login.cy, m: 4 * 1440, body: open[3].body,
+    p120: threadItem({ kind: 'PR', url: prUrl('acme-domains', 9007), by: login.cy, m: 4 * 1440, body: open[2].body,
       comments: [comment(login.cy, 125, 'Integration fails on the rollback path; looking.', `${prUrl('acme-domains', 9007)}#issuecomment-5`)],
       reviews: [review(login.me, 135, 'COMMENTED', 'What happens if the parent zone rejects the new DS?', prUrl('acme-domains', 9007), [
         ['internal/dnssec/rollover.go', 88, 'Retry here, or roll back to the old key?'],
@@ -420,9 +420,11 @@ const screen = (accent) => (x, y) => {
 mkdirSync(`${root}clones/shots`, { recursive: true });
 writeFileSync(`${root}clones/shots/schedule-desktop.png`, png(720, 450, screen([70, 84, 214])));
 writeFileSync(`${root}clones/shots/schedule-phone.png`, png(360, 450, screen([70, 84, 214])));
-loom(['evidence', 'add', '--work', ids.schedule, '--kind', 'screenshot',
+loom(['evidence', 'add', '--work', ids.schedule, '--kind', 'screenshot', '--flag', 'ui_rubric', '--revision', hex('5a70'),
   '--note', `Desktop and phone at 1440 and 390 wide: ${root}clones/shots/schedule-desktop.png ${root}clones/shots/schedule-phone.png`],
 { LOOM_SESSION: S.landing, ...at(minsAgo(50)) });
+loom(['evidence', 'add', '--work', ids.schedule, '--kind', 'manual', '--flag', 'rollback_note', '--revision', hex('5a70'),
+  '--note', 'Rollback: revert the PR; V142 only adds a table, so the old code ignores it.'], { LOOM_SESSION: S.landing, ...at(minsAgo(45)) });
 loom(['evidence', 'add', '--work', ids.schedule, '--kind', 'review', '--pass', '--ref', prUrl('acme-app', 9009), '--revision', hex('5a70'),
   '--note', 'Independent review, round 2 of 2: no blockers left on the head.'], { LOOM_SESSION: S.loom, ...at(minsAgo(40)) });
 
@@ -436,7 +438,7 @@ loom(['decide', 'ask',
   '--situation', 'The two-row layout is built; at half width the CTA wraps under the logo and the menu sheet covers the page.',
   '--option', 'CTA placement', '--does', 'The CTA moves into the first row and stays visible at every width',
   '--option', 'Menu sheet', '--does', 'The phone menu becomes a half-height sheet that leaves the page visible',
-  '--work', ids.navbar], { LOOM_SESSION: S.landing, LOOM_AGENT: 'agent-builder-3', ...at(minsAgo(20)) });
+  '--work', ids.navbar, '--distinct-from', 'D-2'], { LOOM_SESSION: S.landing, LOOM_AGENT: 'agent-builder-3', ...at(minsAgo(20)) });
 // An ask from a session that has since ended, open four days: the card says where the answer goes and asks
 // whether it is still needed.
 const gone = 'demo-0005-dns-night';

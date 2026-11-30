@@ -99,7 +99,8 @@ pub fn derive(
     }
     open = live;
     if let Some(d) = open.iter().find(|d| !d.waits_on_review()) {
-        let what = format!("waits on {}: {}", d.id, clip(&d.what, 80));
+        // CER-645: the question as the owner sees it, not its "From X, CER-n" lead.
+        let what = format!("waits on {}: {}", d.id, clip(&super::ask_card::headline(&d.what, &d.ask).0, 80));
         return Ok(NextStep::new(what, Owes::Owner).run(format!("loom decide wait {}", d.id)));
     }
     let claimer = super::claim::owner(r, now, ClaimKind::Work, id)?.and_then(|o| o.session_name);

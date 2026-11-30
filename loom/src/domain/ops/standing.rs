@@ -216,9 +216,9 @@ pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Op
     if !w.blocked || w.stage.is_shipped() || w.stage == Stage::Cancelled {
         return Ok(None);
     }
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     for b in &w.blocked_reasons {
-        out.push(match b {
+        let line = match b {
             BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } => {
                 let title = r.work(work_id)?.map_or_else(|| work_id.clone(), |o| for_export(&o.title));
                 let who =
@@ -227,7 +227,11 @@ pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Op
             }
             BlockReason::Gate { gate_for, .. } => format!("waits on the owner's {} sign-off", gate_for.as_str()),
             BlockReason::Note { text } => format!("blocked: {}", for_export(text)),
-        });
+        };
+        // CER-645: two gates of one PR are one wait, said once.
+        if !out.contains(&line) {
+            out.push(line);
+        }
     }
     Ok(Some(if out.is_empty() { "blocked by something not recorded".into() } else { out.join("; ") }))
 }

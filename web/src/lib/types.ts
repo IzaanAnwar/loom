@@ -2278,6 +2278,7 @@ export interface GateFacts {
   summary?: string[];
   screenshots?: string[];
   ui: boolean;
+  domain?: string;
   passed_by?: string;
 }
 export interface Now {
