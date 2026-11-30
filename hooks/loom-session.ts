@@ -173,7 +173,7 @@ export function inboxPrompt(items: InboxItem[]): string {
     lines.push(`loom: the owner wrote to you on the board: ${fromOwner.join(', ')}. Their words are in this turn's context; answer on their desk with \`loom desk say "..."\`.`)
   }
   if (messages > 0) {
-    lines.push(`${messages} loom message(s) arrived for this session; the prompt hook put them in this turn's context (\`loom room read\` shows them again).`)
+    lines.push(`${messages} loom message(s) arrived for this session; the prompt hook put them in this turn's context (\`loom room read\` shows them again). Answer each request with \`loom room reply --to M-n "..."\`, or say there why you can't.`)
   }
   if (forStopped.length > 0) {
     const byAgent = new Map<string, string[]>()
