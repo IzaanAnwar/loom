@@ -83,6 +83,29 @@ pub trait HubStore: Send + Sync {
 
     fn meta(&self, key: &str) -> Result<Option<String>>;
     fn set_meta(&self, key: &str, value: &str) -> Result<()>;
+
+    /// One stored envelope's JSON, by id.
+    fn envelope(&self, id: &str) -> Result<Option<Value>>;
+    /// CER-632: registers (or replaces) a laptop's public key and what it takes.
+    fn put_key(&self, k: &LaptopKey) -> Result<()>;
+    /// The keys of `person`'s live (not revoked) laptops.
+    fn keys_of(&self, person: &str) -> Result<Vec<LaptopKey>>;
+    /// The key of one live laptop token.
+    fn key_of_token(&self, token: &str) -> Result<Option<LaptopKey>>;
+    /// Stores one copy, and the send's audit row once. False when this copy was stored already.
+    fn insert_sealed(&self, c: &SealedCopy) -> Result<bool>;
+    /// The sends waiting for laptop `token`, oldest first.
+    fn sealed_for(&self, token: &str) -> Result<Vec<SealedWaiting>>;
+    /// Takes `token`'s copy of a send: returns it and deletes every copy of the send, recording when.
+    fn take_sealed(&self, send_id: &str, token: &str, now: Ts) -> Result<Option<SealedCopy>>;
+    /// Deletes every copy past its expiry and records it in the audit; how many sends expired.
+    fn purge_sealed(&self, now: Ts) -> Result<usize>;
+    /// The audit rows a person sent or received, newest first.
+    fn sealed_audit(&self, person: Option<&str>) -> Result<Vec<SealedAudit>>;
+    /// What waits for laptop `token`: how many sends from `from_person`, and the ciphertext bytes from everyone.
+    fn sealed_load(&self, token: &str, from_person: &str) -> Result<(i64, i64)>;
+    /// The sender takes a send back: every copy goes, and the audit says so. How many copies went.
+    fn withdraw_sealed(&self, send_id: &str, from_person: &str, now: Ts) -> Result<usize>;
 }
 
 pub struct SqliteHub {
@@ -107,6 +130,8 @@ impl SqliteHub {
         c.pragma_update(None, "journal_mode", "WAL")?;
         c.pragma_update(None, "synchronous", "NORMAL")?;
         c.pragma_update(None, "foreign_keys", "ON")?;
+        // CER-632: deleted ciphertext is overwritten, not left in free pages.
+        c.pragma_update(None, "secure_delete", "ON")?;
         c.execute_batch(HUB_SCHEMA)?;
         let hub = SqliteHub { c: Mutex::new(c) };
         // F-74: a hub whose projection is older than this binary's (or missing) rebuilds it from its facts.
@@ -650,6 +675,207 @@ impl HubStore for SqliteHub {
         self.c.lock()?.execute("INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, ?)", [key, value])?;
         Ok(())
     }
+
+    fn envelope(&self, id: &str) -> Result<Option<Value>> {
+        let body: Option<String> =
+            self.c.lock()?.query_row("SELECT body FROM envelope WHERE id = ?", [id], |r| r.get(0)).optional()?;
+        Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
+    }
+
+    fn put_key(&self, k: &LaptopKey) -> Result<()> {
+        self.c.lock()?.execute(
+            &format!(
+                "INSERT INTO laptop_key ({KEY}) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (token_id) DO UPDATE SET \
+                 public_key = excluded.public_key, secrets = excluded.secrets, files = excluded.files, \
+                 updated_at = excluded.updated_at, attachments = excluded.attachments"
+            ),
+            params![k.token_id, k.person_id, k.public_key, k.secrets, k.files, k.updated_at, k.attachments],
+        )?;
+        Ok(())
+    }
+
+    fn keys_of(&self, person: &str) -> Result<Vec<LaptopKey>> {
+        let c = self.c.lock()?;
+        // laptop_key_person (person_id).
+        let mut st = c.prepare(&format!(
+            "SELECT {KEY_K} FROM laptop_key k JOIN laptop_token t ON t.id = k.token_id \
+             WHERE k.person_id = ? AND t.revoked_at IS NULL ORDER BY k.updated_at DESC LIMIT {LIST_MAX}"
+        ))?;
+        Ok(st.query_map([person], key_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn key_of_token(&self, token: &str) -> Result<Option<LaptopKey>> {
+        Ok(self
+            .c
+            .lock()?
+            .query_row(
+                &format!(
+                    "SELECT {KEY_K} FROM laptop_key k JOIN laptop_token t ON t.id = k.token_id \
+                     WHERE k.token_id = ? AND t.revoked_at IS NULL"
+                ),
+                [token],
+                key_row,
+            )
+            .optional()?)
+    }
+
+    fn insert_sealed(&self, s: &SealedCopy) -> Result<bool> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        let n = tx.execute(
+            &format!("INSERT OR IGNORE INTO sealed ({SEALED}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![
+                s.send_id, s.to_token, s.to_person, s.from_person, s.from_key, s.kind, s.label, s.name, s.size,
+                s.nonce, s.ciphertext, s.created_at, s.expires_at
+            ],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO sealed_audit (send_id, kind, label, from_person, to_person, size, sent_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![s.send_id, s.kind, s.label, s.from_person, s.to_person, s.size, s.created_at],
+        )?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    fn sealed_for(&self, token: &str) -> Result<Vec<SealedWaiting>> {
+        let c = self.c.lock()?;
+        // sealed_to (to_token, created_at).
+        let mut st = c.prepare(&format!(
+            "SELECT send_id, from_person, kind, label, name, size, created_at, expires_at FROM sealed \
+             WHERE to_token = ? ORDER BY created_at LIMIT {LIST_MAX}"
+        ))?;
+        Ok(st
+            .query_map([token], |r| {
+                Ok(SealedWaiting {
+                    send_id: r.get(0)?,
+                    from_person: r.get(1)?,
+                    kind: r.get(2)?,
+                    label: r.get(3)?,
+                    name: r.get(4)?,
+                    size: r.get(5)?,
+                    created_at: r.get(6)?,
+                    expires_at: r.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn take_sealed(&self, send_id: &str, token: &str, now: Ts) -> Result<Option<SealedCopy>> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        let got = tx
+            .query_row(
+                &format!("SELECT {SEALED} FROM sealed WHERE send_id = ? AND to_token = ? AND expires_at > ?"),
+                params![send_id, token, now],
+                sealed_row,
+            )
+            .optional()?;
+        if got.is_some() {
+            tx.execute("DELETE FROM sealed WHERE send_id = ?", [send_id])?;
+            tx.execute("UPDATE sealed_audit SET taken_at = ? WHERE send_id = ?", params![now, send_id])?;
+        }
+        tx.commit()?;
+        Ok(got)
+    }
+
+    fn purge_sealed(&self, now: Ts) -> Result<usize> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        // sealed_expiry (expires_at).
+        let n = tx.execute(
+            "UPDATE sealed_audit SET expired_at = ? WHERE taken_at IS NULL AND expired_at IS NULL AND send_id IN \
+             (SELECT send_id FROM sealed WHERE expires_at <= ?)",
+            params![now, now],
+        )?;
+        tx.execute("DELETE FROM sealed WHERE expires_at <= ?", [now])?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    fn sealed_audit(&self, person: Option<&str>) -> Result<Vec<SealedAudit>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare(&format!(
+            "SELECT send_id, kind, label, from_person, to_person, size, sent_at, taken_at, expired_at, withdrawn_at \
+             FROM sealed_audit \
+             WHERE ?1 IS NULL OR from_person = ?1 OR to_person = ?1 ORDER BY sent_at DESC LIMIT {LIST_MAX}"
+        ))?;
+        Ok(st
+            .query_map([person], |r| {
+                Ok(SealedAudit {
+                    send_id: r.get(0)?,
+                    kind: r.get(1)?,
+                    label: r.get(2)?,
+                    from_person: r.get(3)?,
+                    to_person: r.get(4)?,
+                    size: r.get(5)?,
+                    sent_at: r.get(6)?,
+                    taken_at: r.get(7)?,
+                    expired_at: r.get(8)?,
+                    withdrawn_at: r.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn sealed_load(&self, token: &str, from_person: &str) -> Result<(i64, i64)> {
+        // sealed_to (to_token, created_at).
+        Ok(self.c.lock()?.query_row(
+            "SELECT coalesce(sum(from_person = ?2), 0), coalesce(sum(length(ciphertext)), 0) FROM sealed \
+             WHERE to_token = ?1",
+            params![token, from_person],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    fn withdraw_sealed(&self, send_id: &str, from_person: &str, now: Ts) -> Result<usize> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        let n = tx.execute("DELETE FROM sealed WHERE send_id = ? AND from_person = ?", params![send_id, from_person])?;
+        if n > 0 {
+            tx.execute(
+                "UPDATE sealed_audit SET withdrawn_at = ? WHERE send_id = ? AND from_person = ? AND taken_at IS NULL",
+                params![now, send_id, from_person],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+}
+
+const KEY: &str = "token_id, person_id, public_key, secrets, files, updated_at, attachments";
+const KEY_K: &str = "k.token_id, k.person_id, k.public_key, k.secrets, k.files, k.updated_at, k.attachments";
+const SEALED: &str = "send_id, to_token, to_person, from_person, from_key, kind, label, name, size, nonce, ciphertext, \
+                      created_at, expires_at";
+
+fn key_row(r: &Row) -> rusqlite::Result<LaptopKey> {
+    Ok(LaptopKey {
+        token_id: r.get(0)?,
+        person_id: r.get(1)?,
+        public_key: r.get(2)?,
+        secrets: r.get(3)?,
+        files: r.get(4)?,
+        updated_at: r.get(5)?,
+        attachments: r.get(6)?,
+    })
+}
+
+fn sealed_row(r: &Row) -> rusqlite::Result<SealedCopy> {
+    Ok(SealedCopy {
+        send_id: r.get(0)?,
+        to_token: r.get(1)?,
+        to_person: r.get(2)?,
+        from_person: r.get(3)?,
+        from_key: r.get(4)?,
+        kind: r.get(5)?,
+        label: r.get(6)?,
+        name: r.get(7)?,
+        size: r.get(8)?,
+        nonce: r.get(9)?,
+        ciphertext: r.get(10)?,
+        created_at: r.get(11)?,
+        expires_at: r.get(12)?,
+    })
 }
 
 #[cfg(test)]

@@ -48,19 +48,24 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult<T> = std::result::Result<T, ApiError>;
+pub(super) type ApiResult<T> = std::result::Result<T, ApiError>;
 
-fn unauthorized(why: &str) -> Response {
+pub(super) fn unauthorized(why: &str) -> Response {
     (StatusCode::UNAUTHORIZED, Json(json!({"error": {"message": why}}))).into_response()
 }
 
 /// Runs a store call off the async workers.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| Error::internal(e.to_string()))?
 }
 
 /// The person a laptop's bearer token belongs to; None for no, a revoked or an unknown token.
 async fn laptop(s: &HubState, headers: &HeaderMap) -> Result<Option<String>> {
+    Ok(laptop_token(s, headers).await?.map(|t| t.person_id))
+}
+
+/// The live laptop token a request carries.
+pub(super) async fn laptop_token(s: &HubState, headers: &HeaderMap) -> Result<Option<LaptopToken>> {
     let Some(raw) = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -72,7 +77,7 @@ async fn laptop(s: &HubState, headers: &HeaderMap) -> Result<Option<String>> {
         return Ok(None);
     };
     let (db, now) = (s.db.clone(), s.now());
-    blocking(move || Ok(db.use_token(&super::http::sha256_hex(&raw), now)?.map(|t| t.person_id))).await
+    blocking(move || db.use_token(&super::http::sha256_hex(&raw), now)).await
 }
 
 fn cookie_value(headers: &HeaderMap) -> Option<String> {
@@ -87,7 +92,7 @@ fn cookie_named(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// The signed-in person of a board request; a write must also come from the hub's own origin.
-async fn person(s: &HubState, headers: &HeaderMap, write: bool) -> Result<Option<String>> {
+pub(super) async fn person(s: &HubState, headers: &HeaderMap, write: bool) -> Result<Option<String>> {
     if write {
         let origin = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
         if origin != Some(s.origin().as_str()) {
@@ -148,8 +153,23 @@ pub async fn send(
         }
         rows.push((e.id.clone(), e.from.person.clone(), e.to.person.clone(), serde_json::to_string(e).map_err(Error::from)?));
     }
+    let acks: Vec<Envelope> = envelopes.iter().filter(|e| super::accepts_handoff(e)).cloned().collect();
     let (db, now) = (s.db.clone(), s.now());
-    let added = blocking(move || db.insert_envelopes(&rows, now)).await?;
+    let added = blocking(move || {
+        // Only an accept stored now moves an outcome: a resent batch never moves it again.
+        let mut fresh = Vec::new();
+        for ack in acks {
+            if db.envelope(&ack.id)?.is_none() {
+                fresh.push(ack);
+            }
+        }
+        let n = db.insert_envelopes(&rows, now)?;
+        for ack in &fresh {
+            super::reassign_on_accept(&*db, ack, now)?;
+        }
+        Ok(n)
+    })
+    .await?;
     Ok(Json(json!({"accepted": envelopes.len(), "new": added})).into_response())
 }
 
@@ -295,6 +315,26 @@ pub async fn me(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult
     let db = s.db.clone();
     let row = blocking(move || db.person(&p)).await?;
     Ok(Json(row).into_response())
+}
+
+/// CER-632: who and where an outcome can go: the people on the hub and the repos outcomes and facts name.
+pub async fn directory(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    let out = blocking(move || {
+        let people: Vec<Value> = db.people()?.into_iter().map(|p| json!({"id": p.id, "name": p.name})).collect();
+        let mut repos: Vec<String> = db
+            .outcomes(now.minus(std::time::Duration::from_secs(90 * 86_400)))?
+            .into_iter()
+            .filter_map(|o| o.repo)
+            .chain(db.reservations(None)?.into_iter().map(|r| r.repo))
+            .collect();
+        repos.sort();
+        repos.dedup();
+        Ok(json!({"people": people, "repos": repos}))
+    })
+    .await?;
+    Ok(Json(out).into_response())
 }
 
 pub async fn team_board(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {

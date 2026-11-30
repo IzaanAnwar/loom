@@ -333,6 +333,7 @@ fn an_accepted_handoff_moves_every_claim_once() {
         branches: vec!["cer-1-room".into(), "cer-1-other".into(), "main".into()],
         prs: vec!["https://github.com/a/b/pull/9".into()],
         ledger: Some("/tmp/ledger.md".into()),
+        ..Default::default()
     };
     let p = Post {
         kind: Kind::Handoff,

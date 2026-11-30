@@ -10,6 +10,7 @@ pub mod insights;
 pub mod jira;
 pub mod model;
 pub mod oidc;
+pub mod sealed;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -78,8 +79,18 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/v1/facts", post(api::facts))
         .route("/hub/v1/outcomes", get(api::my_outcomes))
         .route("/hub/v1/reservations", post(api::reserve).delete(api::release))
+        .route("/hub/v1/key", axum::routing::put(sealed::put_key))
+        .route("/hub/v1/keys/{person}", get(sealed::keys))
+        .route(
+            "/hub/v1/sealed",
+            post(sealed::send).get(sealed::waiting).layer(axum::extract::DefaultBodyLimit::max(sealed::BODY_MAX)),
+        )
+        .route("/hub/v1/sealed/{id}/take", post(sealed::take))
+        .route("/hub/v1/sealed/{id}", axum::routing::delete(sealed::withdraw))
         .route("/hub/api/me", get(api::me))
         .route("/hub/api/board", get(api::team_board))
+        .route("/hub/api/directory", get(api::directory))
+        .route("/hub/api/sealed", get(sealed::audit))
         .route("/hub/api/outcomes", post(api::new_outcome))
         .route("/hub/api/outcomes/{id}/assign", post(api::assign))
         .route("/hub/api/insights", get(api::team_insights))
@@ -188,6 +199,31 @@ pub fn assign_outcome(db: &dyn HubStore, id: &str, assignee: Option<String>, now
     Ok(o)
 }
 
+/// CER-632: an ack that accepts a hand-over.
+pub fn accepts_handoff(e: &crate::domain::team::Envelope) -> bool {
+    e.kind == crate::domain::team::TeamKind::Ack
+        && e.reply_to.is_some()
+        && e.detail.as_ref().and_then(|d| d.get("accepted")).and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// CER-632: a teammate accepted a hand-over of a team outcome: the outcome moves to them, when the hand-over came
+/// from the person it was assigned to and went to the person who accepts it. Anything else changes nothing.
+pub fn reassign_on_accept(db: &dyn HubStore, ack: &crate::domain::team::Envelope, now: Ts) -> Result<()> {
+    let Some(orig) = ack.reply_to.as_deref().map(|id| db.envelope(id)).transpose()?.flatten() else { return Ok(()) };
+    let Ok(h) = serde_json::from_value::<crate::domain::team::Envelope>(orig) else { return Ok(()) };
+    if h.kind != crate::domain::team::TeamKind::Handoff
+        || h.from.person != ack.to.person
+        || h.to.person != ack.from.person
+    {
+        return Ok(());
+    }
+    let Some(o) = h.work.as_deref().map(|w| db.outcome(w)).transpose()?.flatten() else { return Ok(()) };
+    if o.assignee_id.as_deref() == Some(h.from.person.as_str()) {
+        db.set_assignee(&o.id, Some(&ack.from.person), Some(now))?;
+    }
+    Ok(())
+}
+
 /// Who may sign in: the person already known by this provider subject; else a person the admin added with this
 /// verified email; else, with a verified email in an allowed domain, a new person. Nobody else.
 pub fn admit(db: &dyn HubStore, cfg: &oidc::OidcConfig, who: &oidc::Identity, now: Ts) -> Result<Person> {
@@ -272,6 +308,15 @@ pub enum HubCmd {
         project: String,
         #[arg(long = "type", default_value = "Story")]
         issue_type: String,
+    },
+    /// CER-632: who sent which secret or file label to whom and when, and when it was opened or expired; never a
+    /// value (run on the hub's host).
+    Audit {
+        #[arg(long)]
+        db: PathBuf,
+        /// Only what this person sent or got.
+        #[arg(long)]
+        person: Option<String>,
     },
     /// Rebuild the outcome projection from the stored facts (open does it by itself when the projection is older).
     Rebuild {
@@ -449,6 +494,23 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             let s = jira::sync(&h, &project, &issue_type, &*clock)?;
             let text = format!("{} created, {} moved, {} failed", s.created.len(), s.moved.len(), s.failed.len());
             Out::new(&s, text)
+        }
+        HubCmd::Audit { db, person } => {
+            let rows = SqliteHub::open(&db)?.sealed_audit(person.as_deref())?;
+            let text = rows
+                .iter()
+                .map(|r| {
+                    let state = match (r.taken_at, r.expired_at, r.withdrawn_at) {
+                        (Some(t), _, _) => format!("opened {t}"),
+                        (None, _, Some(t)) => format!("withdrawn {t}"),
+                        (None, Some(t), None) => format!("expired {t}"),
+                        _ => "waiting".into(),
+                    };
+                    format!("{} {} {:?} {} -> {} ({} bytes) sent {} · {state}", r.send_id, r.kind, r.label, r.from_person, r.to_person, r.size, r.sent_at)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Out::new(&rows, if text.is_empty() { "No secrets or files sent yet.".to_string() } else { text })
         }
         HubCmd::Rebuild { db } => {
             let n = SqliteHub::open(&db)?.rebuild_projection()?;

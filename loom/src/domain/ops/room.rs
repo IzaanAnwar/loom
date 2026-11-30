@@ -504,6 +504,7 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, id: &str, text: Option<&str>) -> Result<A
         )));
     }
     let mut transfer = None;
+    let mut transfer_work: Option<String> = None;
     let mut detail = None;
     let mut default_text = "ack".to_string();
     if kind == Kind::Handoff {
@@ -515,14 +516,18 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, id: &str, text: Option<&str>) -> Result<A
                 a.id
             )));
         }
-        let work =
-            orig.data.get("work").and_then(Value::as_str).ok_or_else(|| Error::internal("handoff without work"))?;
+        let work = match orig.data.get("work").and_then(Value::as_str) {
+            Some(w) => w.to_string(),
+            None => took_over(tx, ctx, &orig)?,
+        };
+        let work = work.as_str();
         let targets = handoff_targets(&*tx, &orig, work)?;
         let t = claim::transfer(tx, ctx, orig.session_id.as_deref(), &me.session, &targets, &id)?;
         if let Some(sender) = orig.session_id.as_deref() {
             super::queue::drop_for_handoff(tx, ctx, sender, work)?;
         }
         default_text = format!("accepted {work}: {} claim(s) moved to me", t.moved.len());
+        transfer_work = Some(work.to_string());
         if !t.kept.is_empty() {
             default_text.push_str(&format!("; {} held by another live session", t.kept.len()));
         }
@@ -534,7 +539,7 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, id: &str, text: Option<&str>) -> Result<A
         transfer = Some(t);
     }
     let text = text.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or(default_text);
-    let work = orig.data.get("work").and_then(Value::as_str).map(str::to_string);
+    let work = transfer_work.or_else(|| orig.data.get("work").and_then(Value::as_str).map(str::to_string));
     let sent = msg::post(
         tx,
         ctx,
@@ -542,6 +547,18 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, id: &str, text: Option<&str>) -> Result<A
     )?;
     msg::mark_seen(tx, ctx, &me, &[id])?;
     Ok(Acked { sent, transfer })
+}
+
+/// CER-632: a teammate's hand-over of an item this board doesn't have: accepting it makes the item here.
+fn took_over(tx: &mut dyn Tx, ctx: &Ctx, orig: &Event) -> Result<String> {
+    let Some((_, from, _)) = super::team::origin(orig) else {
+        return Err(Error::internal("handoff without work"));
+    };
+    let detail: msg::HandoffDetail =
+        orig.data.get("detail").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let theirs = detail.team_work.ok_or_else(|| Error::internal("a teammate's handoff without their item"))?;
+    let note = orig.data.get("text").and_then(Value::as_str).unwrap_or_default();
+    super::team::take_over(tx, ctx, &theirs, &from.person, detail.title.as_deref(), note)
 }
 
 fn accepted(m: &Message) -> bool {

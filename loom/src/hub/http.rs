@@ -50,21 +50,25 @@ fn quoted(v: &str) -> String {
 /// pairs, else `json` a JSON body. A transport failure (no route, TLS) is an error; any HTTP status is a reply.
 pub fn call(method: &str, url: &str, bearer: Option<&str>, json: Option<&Value>, form: &[(&str, &str)]) -> Result<Reply> {
     check_url(url)?;
+    // CER-632: a body goes through a private file, never a config line: curl refuses config lines of a few MB, and
+    // a sealed file is up to ~14 MB. A big body gets time to cross a slow link.
+    let body_file = json.map(|b| BodyFile::write(&b.to_string())).transpose()?;
+    let max_time = 30 + body_file.as_ref().map_or(0, |f| f.len / (64 * 1024)).min(570);
     let mut cfg = vec![
         format!("url = {}", quoted(url)),
         format!("request = {}", quoted(method)),
         "silent".to_string(),
         "show-error".to_string(),
-        "max-time = 30".to_string(),
+        format!("max-time = {max_time}"),
         "proto = \"=https,http\"".to_string(),
         format!("write-out = {}", quoted("\n%{http_code} %header{retry-after}")),
     ];
     if let Some(t) = bearer {
         cfg.push(format!("header = {}", quoted(&format!("Authorization: Bearer {t}"))));
     }
-    if let Some(body) = json {
+    if let Some(f) = &body_file {
         cfg.push(format!("header = {}", quoted("Content-Type: application/json")));
-        cfg.push(format!("data-binary = {}", quoted(&body.to_string())));
+        cfg.push(format!("data-binary = {}", quoted(&format!("@{}", f.path.display()))));
     }
     for (k, v) in form {
         cfg.push(format!("data-urlencode = {}", quoted(&format!("{k}={v}"))));
@@ -83,6 +87,7 @@ pub fn call(method: &str, url: &str, bearer: Option<&str>, json: Option<&Value>,
         .ok_or_else(|| Error::internal("curl has no stdin"))?
         .write_all(cfg.join("\n").as_bytes())?;
     let out = child.wait_with_output()?;
+    drop(body_file);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let (body, tail) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
     let mut tail = tail.split_whitespace();
@@ -93,6 +98,31 @@ pub fn call(method: &str, url: &str, bearer: Option<&str>, json: Option<&Value>,
         return Err(Error::internal(format!("{url} is out of reach: {why}")));
     }
     Ok(Reply { status, body: body.to_string(), retry_after })
+}
+
+/// A request body in a file only this user reads (0600, in a 0700 folder of its own), removed when dropped.
+struct BodyFile {
+    dir: std::path::PathBuf,
+    path: std::path::PathBuf,
+    len: usize,
+}
+
+impl BodyFile {
+    fn write(body: &str) -> Result<BodyFile> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let dir = std::env::temp_dir().join(format!("loom-body-{}-{}", std::process::id(), crate::server::random_hex(8)?));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let path = dir.join("body.json");
+        let f = BodyFile { dir, path, len: body.len() };
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&f.path)?.write_all(body.as_bytes())?;
+        Ok(f)
+    }
+}
+
+impl Drop for BodyFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// F-72: https anywhere; plain http only when the URL's real host is a loopback address. The authority is parsed,

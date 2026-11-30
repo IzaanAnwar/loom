@@ -1,9 +1,9 @@
 //! Each laptop's team-room rules (CER-561), refusing by default.
 //!
 //! Inbound, per sender and kind: `deliver` as data to the session it names, `hold` for the owner (no agent sees it
-//! until the owner releases it), or `drop` with a notice. Defaults: FYIs, status questions and answers to this
-//! laptop's own messages are delivered; requests and hand-overs are held; anyone who is not a `[team]` member is
-//! dropped, whatever the rules say.
+//! until the owner releases it), or `drop` with a notice. Defaults (CER-632): a teammate's messages of every kind
+//! are delivered as data; the owner's `team.asks` and `team.handoffs` switches hold requests and hand-overs instead;
+//! anyone who is not a `[team]` member is dropped, whatever the rules say.
 //!
 //! Outbound: what may leave the laptop. Shared team items, presence, usage and team messages, each on by default
 //! and each the owner's to turn off. Decisions, approvals, desk chats, commands, file contents, transcripts and
@@ -43,12 +43,10 @@ impl Action {
     }
 }
 
-/// What a known teammate's message of `kind` does when no rule names it.
-pub fn default_action(kind: TeamKind) -> Action {
-    match kind {
-        TeamKind::Fyi | TeamKind::Status | TeamKind::Reply | TeamKind::Ack => Action::Deliver,
-        TeamKind::Request | TeamKind::Handoff => Action::Hold,
-    }
+/// What a known teammate's message of `kind` does when no rule names it: delivered as data (CER-632). Requests and
+/// hand-overs are held instead while the owner's switch for them is off (`ops::team::receive`).
+pub fn default_action(_kind: TeamKind) -> Action {
+    Action::Deliver
 }
 
 /// The inbound rules in force: who counts as a teammate, and the owner's overrides.
@@ -234,15 +232,14 @@ mod tests {
     }
 
     #[test]
-    fn defaults_deliver_fyis_and_status_hold_requests_and_handoffs_and_drop_strangers() {
+    fn defaults_deliver_every_kind_from_a_teammate_and_drop_strangers() {
         let rules = Inbound::from_config(&team(&[])).unwrap();
         let act = |from: &str, k| rules.decide(&env(from, k), false).action;
-        assert_eq!(act("acme-bob", TeamKind::Fyi), Action::Deliver);
-        assert_eq!(act("acme-bob", TeamKind::Status), Action::Deliver);
-        assert_eq!(act("acme-bob", TeamKind::Request), Action::Hold);
-        assert_eq!(act("acme-bob", TeamKind::Handoff), Action::Hold);
-        assert_eq!(act("acme-bob", TeamKind::Reply), Action::Hold, "a reply to nothing of ours is a request");
-        assert_eq!(rules.decide(&env("acme-bob", TeamKind::Reply), true).action, Action::Deliver);
+        for k in TeamKind::ALL {
+            assert_eq!(act("acme-bob", k), Action::Deliver, "{}", k.as_str());
+        }
+        let v = rules.decide(&env("acme-bob", TeamKind::Reply), false);
+        assert!(v.why.contains("request"), "a reply to nothing of ours is judged as a request: {}", v.why);
         assert_eq!(act("acme-eve", TeamKind::Fyi), Action::Drop, "unknown senders are dropped");
     }
 
@@ -252,6 +249,8 @@ mod tests {
             Inbound::from_config(&team(&[("acme-bob", &[("request", "deliver")]), ("*", &[("fyi", "hold")])])).unwrap();
         assert_eq!(rules.decide(&env("acme-bob", TeamKind::Request), false).action, Action::Deliver);
         assert_eq!(rules.decide(&env("acme-bob", TeamKind::Fyi), false).action, Action::Hold);
+        let rules = Inbound::from_config(&team(&[("*", &[("request", "hold")])])).unwrap();
+        assert_eq!(rules.decide(&env("acme-bob", TeamKind::Request), false).action, Action::Hold, "hold per kind");
         assert!(Inbound::from_config(&team(&[("acme-eve", &[("fyi", "deliver")])])).is_err(), "no rule for a stranger");
         assert!(Inbound::from_config(&team(&[("*", &[("fyi", "welcome")])])).is_err());
     }

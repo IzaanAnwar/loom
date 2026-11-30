@@ -198,18 +198,188 @@ pub enum RoomCmd {
     /// what waits to leave.
     #[command(subcommand)]
     Team(TeamCmd),
-    /// Ask the owner to paste a secret into a session; loom never carries the secret itself.
-    Secret {
-        /// The session that needs it.
-        #[arg(long = "for")]
-        for_session: String,
-        /// What it is ("the QA DB password"), never its value.
-        what: String,
+    /// Ask the owner to paste a secret into a session (`--for`); loom never carries that secret itself. Between
+    /// people: `send` one to a teammate end-to-end encrypted, `list` what teammates sent you, `show` one once.
+    Secret(SecretArgs),
+    /// Files between people, end-to-end encrypted (up to 10 MB): `send` one to a teammate, `list`, `get` one.
+    #[command(subcommand)]
+    File(FileCmd),
+}
+
+#[derive(Debug, clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct SecretArgs {
+    #[command(subcommand)]
+    cmd: Option<SecretCmd>,
+    /// The session that needs it.
+    #[arg(long = "for")]
+    for_session: Option<String>,
+    /// What it is ("the QA DB password"), never its value.
+    what: Option<String>,
+    #[arg(long)]
+    why: Option<String>,
+    #[arg(long)]
+    work: Option<String>,
+}
+
+/// `loom room secret` between people (CER-632): the person's, never an agent's.
+#[derive(Debug, Subcommand)]
+pub enum SecretCmd {
+    /// Send a secret to a teammate, end-to-end encrypted to each of their linked laptops; the value comes on stdin.
+    Send {
         #[arg(long)]
-        why: Option<String>,
-        #[arg(long)]
-        work: Option<String>,
+        to: String,
+        /// What it is ("the staging DB password"), never its value.
+        label: String,
     },
+    /// The secrets and files teammates sent you that wait to be opened.
+    List,
+    /// Show a secret a teammate sent you, once: the hub deletes it as it hands it out.
+    Show { id: String },
+}
+
+/// `loom room file` (CER-632).
+#[derive(Debug, Subcommand)]
+pub enum FileCmd {
+    /// Send a file (up to 10 MB) to a teammate, end-to-end encrypted to each of their linked laptops.
+    Send {
+        #[arg(long)]
+        to: String,
+        file: std::path::PathBuf,
+        /// What it is; the file's name when not given.
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// The files and secrets teammates sent you that wait to be opened.
+    List,
+    /// Save a file a teammate sent you into --out (the current directory when not given), once.
+    Get {
+        id: String,
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+}
+
+fn waiting_text(app: &mut App) -> Result<Out> {
+    let now = app.clock.now();
+    let list = app.read(|r, ctx| {
+        if !ctx.is_human() {
+            return Err(Error::refused("what teammates sent you is for you, never an agent"));
+        }
+        crate::link::sealed::waiting(r, now)
+    })?;
+    let text = if list.is_empty() {
+        "Nothing waits for you.".to_string()
+    } else {
+        list.iter()
+            .map(|w| {
+                format!("{} {} \"{}\" from {} ({} bytes, expires {})", w.id, w.kind.as_str(), w.label, w.from, w.size, w.expires_at)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Out::new(&list, text)
+}
+
+/// The value on stdin; typed at a terminal, one line with echo off so it stays out of the scrollback.
+fn read_secret() -> Result<String> {
+    use std::io::{BufRead, IsTerminal, Read};
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        let mut value = String::new();
+        stdin.lock().read_to_string(&mut value)?;
+        return Ok(value.trim_end_matches(['\n', '\r']).to_string());
+    }
+    eprint!("The value (not shown, Enter ends it): ");
+    // SAFETY: termios is plain data; tcgetattr fills it and tcsetattr restores the same settings below.
+    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+    let echo_off = unsafe { libc::tcgetattr(0, &mut saved) } == 0 && {
+        let mut quiet = saved;
+        quiet.c_lflag &= !libc::ECHO;
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) == 0 }
+    };
+    let mut line = String::new();
+    let read = stdin.lock().read_line(&mut line);
+    if echo_off {
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
+    }
+    eprintln!();
+    read?;
+    Ok(line.trim_end_matches(['\n', '\r']).to_string())
+}
+
+fn sealed_secret(app: &mut App, cmd: SecretCmd) -> Result<Out> {
+    use crate::domain::team::sealed::SealedKind;
+    match cmd {
+        SecretCmd::Send { to, label } => {
+            let value = read_secret()?;
+            let s = crate::link::sealed::send(app, Source::Cli, SealedKind::Secret, &to, &label, None, value.into_bytes())?;
+            let line = format!(
+                "{}: \"{}\" sent to {}, end-to-end encrypted to {} laptop(s); it waits 24h for them",
+                s.id, s.label, s.to, s.laptops
+            );
+            Out::new(&s, line)
+        }
+        SecretCmd::List => waiting_text(app),
+        SecretCmd::Show { id } => {
+            let o = crate::link::sealed::take(app, Source::Cli, &id)?;
+            if o.waiting.kind != SealedKind::Secret {
+                return Err(Error::usage(format!("{id} is a file: `loom room file get {id}`")));
+            }
+            let value = String::from_utf8_lossy(&o.bytes).to_string();
+            let text = format!(
+                "\"{}\" from {} (shown once; the hub no longer has it):\n{value}",
+                o.waiting.label, o.waiting.from
+            );
+            Out::new(&json!({"id": o.waiting.id, "label": o.waiting.label, "from": o.waiting.from, "value": value}), text)
+        }
+    }
+}
+
+fn sealed_file(app: &mut App, cmd: FileCmd) -> Result<Out> {
+    use crate::domain::team::sealed::SealedKind;
+    match cmd {
+        FileCmd::Send { to, file, label } => {
+            let meta = std::fs::metadata(&file).map_err(|e| Error::usage(format!("cannot read {}: {e}", file.display())))?;
+            if meta.len() as usize > crate::domain::team::sealed::MAX_FILE {
+                return Err(Error::usage("a file is at most 10 MB"));
+            }
+            let bytes = std::fs::read(&file)?;
+            let name = file.file_name().map(|n| n.to_string_lossy().to_string());
+            let label = label.or_else(|| name.clone()).unwrap_or_else(|| "a file".into());
+            let s = crate::link::sealed::send(app, Source::Cli, SealedKind::File, &to, &label, name.as_deref(), bytes)?;
+            let line = format!(
+                "{}: \"{}\" ({} bytes) sent to {}, end-to-end encrypted to {} laptop(s); it waits 24h for them",
+                s.id, s.label, s.size, s.to, s.laptops
+            );
+            Out::new(&s, line)
+        }
+        FileCmd::List => waiting_text(app),
+        FileCmd::Get { id, out } => {
+            let dir = match out {
+                Some(d) => d,
+                None => std::env::current_dir()?,
+            };
+            let now = app.clock.now();
+            let w = app
+                .read(|r, _| crate::link::sealed::waiting(r, now))?
+                .into_iter()
+                .find(|w| w.id == id.trim())
+                .ok_or_else(|| Error::not_found("file waiting for you", &id))?;
+            if w.kind != SealedKind::File {
+                return Err(Error::usage(format!("{id} is a secret: `loom room secret show {id}`")));
+            }
+            // Checked before the hub hands it out: a file that can't be saved here would be lost.
+            let name = w.name.clone().unwrap_or_else(|| format!("{}.bin", w.id));
+            if dir.join(&name).exists() || !dir.is_dir() {
+                return Err(Error::usage(format!("{} exists or {} is no folder: pick another --out", name, dir.display())));
+            }
+            let o = crate::link::sealed::take(app, Source::Cli, &id)?;
+            let path = crate::link::sealed::save(&o, &dir)?;
+            let line = format!("\"{}\" from {} saved to {} (the hub no longer has it)", o.waiting.label, o.waiting.from, path.display());
+            Out::new(&json!({"id": o.waiting.id, "path": path, "from": o.waiting.from}), line)
+        }
+    }
 }
 
 /// `loom room team`.
@@ -679,7 +849,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&s, line)
         }
         RoomCmd::Handoff { to, work, branches, prs, ledger, text } => {
-            let detail = serde_json::to_value(HandoffDetail { branches, prs, ledger })?;
+            let detail = serde_json::to_value(HandoffDetail { branches, prs, ledger, ..Default::default() })?;
             let s = post(
                 app,
                 Post {
@@ -882,7 +1052,15 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
         }
         RoomCmd::Guest(cmd) => guest(app, cmd),
         RoomCmd::Team(cmd) => team_cmd(app, cmd),
-        RoomCmd::Secret { for_session, what, why, work } => {
+        RoomCmd::File(cmd) => sealed_file(app, cmd),
+        RoomCmd::Secret(SecretArgs { cmd: Some(cmd), .. }) => sealed_secret(app, cmd),
+        RoomCmd::Secret(SecretArgs { cmd: None, for_session, what, why, work }) => {
+            let (Some(for_session), Some(what)) = (for_session, what) else {
+                return Err(Error::usage(
+                    "`loom room secret --for <session> \"<what it is>\"` asks you to paste one into a session; \
+                     `loom room secret send --to <teammate> \"<label>\"` sends one to a teammate",
+                ));
+            };
             let (d, s) = app.write(Source::Cli, |tx, ctx| {
                 room::secret(tx, ctx, &for_session, &what, why.as_deref(), work.as_deref())
             })?;

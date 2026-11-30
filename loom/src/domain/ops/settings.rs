@@ -185,6 +185,30 @@ pub const SPECS: &[Spec] = &[
         fallback: "2h",
         about: "A build folder untouched this long whose worktree is gone is removed by `loom clean` and before heavy runs",
     },
+    Spec {
+        key: "team.asks",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Teammates' asks and requests reach the session they name as data, and your sessions may ask teammates; off: theirs are held for you and yours are refused",
+    },
+    Spec {
+        key: "team.handoffs",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Teammates may hand you work and the team board's assignments land on your board; off: hand-overs and assignments are held for you and you hand none over",
+    },
+    Spec {
+        key: "team.secrets",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Teammates may send you secrets, end-to-end encrypted, shown to you once; off: the hub refuses theirs and you send none",
+    },
+    Spec {
+        key: "team.files",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Teammates may send you files up to 10 MB, end-to-end encrypted; off: the hub refuses theirs and you send none",
+    },
 ];
 
 pub fn spec(key: &str) -> Result<&'static Spec> {
@@ -229,6 +253,22 @@ pub fn get(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<Str
 pub fn duration(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<Duration> {
     let v = get(r, cfg, key)?;
     parse_duration(&v).or_else(|_| parse_duration(spec(key)?.fallback))
+}
+
+/// A flag setting: on unless it is set (or defaults) to `off`.
+pub fn flag(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<bool> {
+    Ok(get(r, cfg, key)?.trim() != "off")
+}
+
+/// Refuses with the way back on when the flag `key` is off; `what` names what it stops.
+pub fn need_flag(r: &dyn Reader, cfg: &crate::config::Config, key: &str, what: &str) -> Result<()> {
+    if flag(r, cfg, key)? {
+        return Ok(());
+    }
+    Err(Error::refused(format!(
+        "{what}: switched off on this laptop ({key} = off); the owner turns it on with `loom setting set {key} on` or \
+         on the board's Settings page"
+    )))
 }
 
 pub fn count(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<u64> {

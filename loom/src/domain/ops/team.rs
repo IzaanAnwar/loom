@@ -81,6 +81,11 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
     if out.kind != TeamKind::Status && !share.messages {
         return Err(Error::refused("this laptop shares no team messages ([team.share] messages = false)"));
     }
+    match out.kind {
+        TeamKind::Request => super::settings::need_flag(&*tx, ctx.cfg, "team.asks", "asking a teammate")?,
+        TeamKind::Handoff => super::settings::need_flag(&*tx, ctx.cfg, "team.handoffs", "handing work to a teammate")?,
+        _ => {}
+    }
     let from_session = match msg::me(&*tx, ctx)? {
         Some(m) => Some(msg::handle(&*tx, &Member::main(&m.session))?),
         None => None,
@@ -312,7 +317,7 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
             Some(_) => Verdict { action: Action::Hold, why: "a follow-up to a message held here waits with it".into() },
             None => Verdict { action: Action::Drop, why: "a follow-up to a message that was not let in here".into() },
         },
-        (Ok(()), None) => Inbound::from_config(&ctx.cfg.team)?.decide(env, answers),
+        (Ok(()), None) => switched(&*tx, ctx, env, answers, Inbound::from_config(&ctx.cfg.team)?.decide(env, answers))?,
     };
     let id = safe_id(&env.id);
     let ev = loom.event(RECEIVED).subject(id.clone()).data(json!({
@@ -367,6 +372,24 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
 }
 
 const ADMIT: &str = "team_admit";
+
+/// CER-632: the owner's switches hold what the rules would deliver: a request (or a reply that answers nothing of
+/// ours) while `team.asks` is off, a hand-over while `team.handoffs` is off.
+fn switched(r: &dyn Reader, ctx: &Ctx, env: &Envelope, answers: bool, v: Verdict) -> Result<Verdict> {
+    if v.action != Action::Deliver {
+        return Ok(v);
+    }
+    let key = match env.kind {
+        TeamKind::Request => "team.asks",
+        TeamKind::Reply | TeamKind::Ack if !answers => "team.asks",
+        TeamKind::Handoff => "team.handoffs",
+        _ => return Ok(v),
+    };
+    if super::settings::flag(r, ctx.cfg, key)? {
+        return Ok(v);
+    }
+    Ok(Verdict { action: Action::Hold, why: format!("{key} is off on this laptop") })
+}
 
 /// The held follow-ups of `orig` from its sender, then theirs, in arrival order: what waits on it.
 fn held_follow_ups(r: &dyn Reader, orig: &Envelope) -> Result<Vec<Envelope>> {
@@ -508,8 +531,25 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         TeamKind::Reply | TeamKind::Ack => Kind::Reply,
         TeamKind::Handoff => Kind::Handoff,
     };
-    let work = env.work.clone().filter(|w| tx.work(w).ok().flatten().is_some());
-    let kind = if kind == Kind::Handoff && work.is_none() { Kind::Request } else { kind };
+    // Review of #113 (M2): each laptop numbers its own items, so a teammate's id names an item here only when it is a
+    // team outcome (one id on every board), or when the envelope answers this laptop's own message about its item.
+    let answers_ours = local.is_some() && !follow_up;
+    let mut work = None;
+    if let Some(w) = &env.work
+        && tx.work(w)?.is_some()
+        && (answers_ours || is_team_outcome(&*tx, w)?)
+    {
+        work = Some(w.clone());
+    }
+    // CER-632: a hand-over of an item this board doesn't have stays a hand-over; accepting it makes the item here.
+    let detail = match (&kind, &work, &env.detail) {
+        (Kind::Handoff, None, d) => {
+            let mut d = d.clone().unwrap_or_else(|| json!({}));
+            d["team_work"] = json!(env.work);
+            Some(d)
+        }
+        (_, _, d) => d.clone(),
+    };
     let text = match &env.covered_by {
         Some(d) => format!("{} (covered by {d} on {}'s board)", env.text, env.from.person),
         None => env.text.clone(),
@@ -523,8 +563,8 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         work,
         follow_up: follow_up && reply_to.is_some(),
         reply_to,
-        detail: env.detail.clone(),
-        team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind})),
+        detail,
+        team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind, "work": env.work})),
         ..Default::default()
     };
     msg::post(tx, loom, &p)
@@ -550,7 +590,61 @@ fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Ours, ack: &Envelope) -> Resu
     targets.extend(list("prs").iter().filter_map(Value::as_str).map(|p| (ClaimKind::Pr, p.to_string())));
     let why = format!("{} accepted {}", ack.from.label(), sent.env.id);
     super::claim::hand_away(tx, loom, sent.session.as_deref(), &targets, &why)?;
+    // CER-632: a team outcome moves on the hub (it reassigns it to the teammate who accepted); a local item leaves
+    // this board and carries on on theirs.
+    if !is_team_outcome(&*tx, work)?
+        && let Some(w) = tx.work(work)?
+        && !matches!(w.state, WorkState::Done | WorkState::Cancelled)
+    {
+        super::work::cancel(tx, loom, work, &format!("handed over to {}, who accepted it", ack.from.person))?;
+    }
     Ok(())
+}
+
+/// A team board outcome's id (`TEAM-12`): its prefix is the linked hub's.
+pub fn is_team_outcome(r: &dyn Reader, id: &str) -> Result<bool> {
+    let prefix = r.meta("link.prefix")?;
+    Ok(prefix.is_some_and(|p| id.split_once('-').is_some_and(|(x, n)| x == p && n.parse::<i64>().is_ok_and(|n| n > 0))))
+}
+
+/// CER-632: accepting a teammate's hand-over of an item this board doesn't have makes it here: a team outcome under
+/// its team id, any other item as a new local item that says where it came from. Returns its id here.
+pub fn take_over(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    theirs: &str,
+    from: &str,
+    title: Option<&str>,
+    note: &str,
+) -> Result<String> {
+    if let Some(w) = tx.work(theirs)?
+        && is_team_outcome(&*tx, theirs)?
+    {
+        return Ok(w.id);
+    }
+    let title = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{from}'s {theirs}"));
+    let input = crate::domain::input::WorkCreate {
+        title,
+        body_md: format!("Handed over by {from} (their {theirs}).\n\n{note}"),
+        kind: Some(WorkType::Feature),
+        horizon: Some(Horizon::Now),
+        ..Default::default()
+    };
+    if is_team_outcome(&*tx, theirs)? {
+        let num: i64 = theirs.rsplit_once('-').and_then(|(_, n)| n.parse().ok()).unwrap_or(0);
+        return Ok(super::work::create_team(tx, ctx, &input, theirs, num)?.work.id);
+    }
+    Ok(super::work::create(tx, ctx, &input)?.work.id)
+}
+
+/// A line to the owner from the team room, as loom's team service (CER-632: a held team board assignment).
+pub fn tell_owner(tx: &mut dyn Tx, ctx: &Ctx, text: &str) -> Result<()> {
+    let loom = service(tx, ctx)?;
+    notice(tx, &loom, text)
 }
 
 /// What this laptop can say about itself, before the outbound rules cut it.

@@ -392,6 +392,12 @@ pub struct HandoffDetail {
     pub prs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<String>,
+    /// CER-632: the item's title, so a teammate's board can make the item when it accepts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// CER-632: on a teammate's hand-over of an item this board doesn't have, their id for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_work: Option<String>,
 }
 
 /// One message to post.
@@ -495,11 +501,12 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         Some(d) => Some(super::need_decision(&*tx, d.trim())?.id),
         None => None,
     };
-    if p.kind == Kind::Handoff && work.is_none() {
+    if p.kind == Kind::Handoff && work.is_none() && p.team.is_none() {
         return Err(Error::usage("a handoff names its work item (--work CER-n)"));
     }
     let from = me(&*tx, ctx)?;
     let mut team_reply: Option<String> = None;
+    let mut team_work: Option<String> = None;
     let mut follow_team: Option<(crate::domain::team::Address, String)> = None;
     let (to, to_label, reply_to) = match &p.reply_to {
         Some(id) => {
@@ -544,6 +551,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 None if super::team::origin(&orig).is_some() => {
                     let (id, from, _) = super::team::origin(&orig).expect("checked");
                     team_reply = Some(id);
+                    // CER-632: an answer names the teammate's item by their id, not this board's.
+                    team_work =
+                        orig.data.get("team").and_then(|t| t.get("work")).and_then(Value::as_str).map(str::to_string);
                     Some(To::Team(from))
                 }
                 None if names_owner(ctx.cfg, &orig.actor_id) => Some(To::Owner(ctx.cfg.me.id.clone())),
@@ -752,11 +762,16 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             Kind::Ack => crate::domain::team::TeamKind::Ack,
             Kind::Handoff => crate::domain::team::TeamKind::Handoff,
         };
-        let detail = team_detail(p);
+        let mut detail = team_detail(p);
+        if kind == crate::domain::team::TeamKind::Handoff
+            && let (Some(d), Some(w)) = (detail.as_mut(), work.as_deref())
+        {
+            d["title"] = json!(tx.work(w)?.map(|w| w.title));
+        }
         let out = super::team::Outgoing {
             kind,
             text: text.to_string(),
-            work: work.clone(),
+            work: if team_reply.is_some() { team_work.clone() } else { work.clone() },
             covered_by: sent.data.get("covered_by").and_then(Value::as_str).map(str::to_string),
             reply_to: team_reply.clone(),
             detail,
@@ -838,12 +853,13 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
 /// branches and PRs (never its local ledger path), an ack's acceptance (never which local sessions kept what), a
 /// reply's request status; nothing for anything else.
 fn team_detail(p: &Post) -> Option<Value> {
+    if p.kind == Kind::Handoff {
+        let h: HandoffDetail = serde_json::from_value(p.detail.clone().unwrap_or_else(|| json!({}))).ok()?;
+        return Some(json!({"branches": h.branches, "prs": h.prs}));
+    }
     let d = p.detail.as_ref()?;
     match p.kind {
-        Kind::Handoff => {
-            let h: HandoffDetail = serde_json::from_value(d.clone()).ok()?;
-            Some(json!({"branches": h.branches, "prs": h.prs}))
-        }
+        Kind::Handoff => None,
         Kind::Ack => d.get("accepted").and_then(Value::as_bool).map(|a| json!({"accepted": a})),
         Kind::Reply => super::request::named(Some(d)).map(|s| json!({"status": s})),
         Kind::Fyi | Kind::Request => None,

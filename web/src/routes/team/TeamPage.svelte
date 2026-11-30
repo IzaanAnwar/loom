@@ -16,6 +16,7 @@
   import Icon from '../../lib/icons/Icon.svelte';
   import { repoName } from '../home/words';
   import TeamPrs from '../board/TeamPrs.svelte';
+  import FromTeammates from './FromTeammates.svelte';
 
   /** Sessions first, then people: what each is on now, what they merged lately, and their PRs awaiting review. A
    *  merge a session claimed is that session's, not the person its agents write as. A status view, not a score. */
@@ -74,6 +75,7 @@
   </PageHeader>
 
   <div class="body">
+    <FromTeammates />
     <h2 class="section-title">Sessions</h2>
     <div class="lanes">
       {#each sessions as s (s.session.id)}
