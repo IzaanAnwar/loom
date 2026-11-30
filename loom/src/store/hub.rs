@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 
 use crate::clock::Ts;
+use crate::domain::team::shared::{DepRef, DepState, MAX_CLAIMS, MAX_DEPS, MAX_LIST, Receipt, ReceiptState, TeamClaim, WorkOwner};
 use crate::error::{Error, Result};
 use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_LEFT, ITEM_STAGE};
 use crate::hub::model::*;
@@ -106,6 +107,20 @@ pub trait HubStore: Send + Sync {
     fn sealed_load(&self, token: &str, from_person: &str) -> Result<(i64, i64)>;
     /// The sender takes a send back: every copy goes, and the audit says so. How many copies went.
     fn withdraw_sealed(&self, send_id: &str, from_person: &str, now: Ts) -> Result<usize>;
+
+    /// CER-632: replaces the claims one laptop (its token) shares.
+    fn put_team_claims(&self, token: &str, person: &str, claims: &[TeamClaim], now: Ts) -> Result<()>;
+    /// The claims laptops other than `person`'s put since `since`, newest first.
+    fn team_claims(&self, except: &str, since: Ts) -> Result<Vec<TeamClaim>>;
+    /// Who owns what on the team board: open outcomes' assignees, their items with PRs, area reservations.
+    fn team_owners(&self) -> Result<Vec<WorkOwner>>;
+    /// Records receipts `person`'s laptop reports for envelopes sent to them; a state never moves back. How many
+    /// changed.
+    fn put_receipts(&self, person: &str, receipts: &[Receipt]) -> Result<usize>;
+    /// The receipts of `ids` that `from` sent.
+    fn receipts_for(&self, from: &str, ids: &[String]) -> Result<Vec<Receipt>>;
+    /// When each watched item first merged and reached prod, as its facts say.
+    fn dep_states(&self, deps: &[DepRef]) -> Result<Vec<DepState>>;
 }
 
 pub struct SqliteHub {
@@ -840,6 +855,147 @@ impl HubStore for SqliteHub {
         }
         tx.commit()?;
         Ok(n)
+    }
+
+    fn put_team_claims(&self, token: &str, person: &str, claims: &[TeamClaim], now: Ts) -> Result<()> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        // team_claim_token.
+        tx.execute("DELETE FROM team_claim WHERE token_id = ?", [token])?;
+        for t in claims.iter().take(MAX_CLAIMS) {
+            tx.execute(
+                "INSERT INTO team_claim (token_id, person_id, session, kind, key, repo, at, put_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                params![token, person, t.session, t.kind, t.key, t.repo, t.at, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn team_claims(&self, except: &str, since: Ts) -> Result<Vec<TeamClaim>> {
+        let c = self.c.lock()?;
+        // team_claim_put; a revoked laptop's claims go with it.
+        let mut st = c.prepare(&format!(
+            "SELECT c.person_id, c.session, c.kind, c.key, c.repo, c.at FROM team_claim c \
+             JOIN laptop_token t ON t.id = c.token_id AND t.revoked_at IS NULL \
+             WHERE c.put_at >= ? AND c.person_id != ? ORDER BY c.at DESC LIMIT {LIST_MAX}"
+        ))?;
+        let rows = st.query_map(params![since, except], |r| {
+            Ok(TeamClaim {
+                person: r.get(0)?,
+                session: r.get(1)?,
+                kind: r.get(2)?,
+                key: r.get(3)?,
+                repo: r.get(4)?,
+                at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn team_owners(&self) -> Result<Vec<WorkOwner>> {
+        let c = self.c.lock()?;
+        let mut out = Vec::new();
+        // outcome_assignee.
+        let mut st = c.prepare(&format!(
+            "SELECT id, assignee_id, repo FROM outcome WHERE closed_at IS NULL AND assignee_id IS NOT NULL \
+             ORDER BY num DESC LIMIT {LIST_MAX}"
+        ))?;
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?)))? {
+            let (work, person, repo) = row?;
+            out.push(WorkOwner { person, work: Some(work), repo, prs: vec![] });
+        }
+        // The items under open outcomes, each as its newest stage fact left it.
+        let mut st = c.prepare(&format!(
+            "SELECT i.person_id, i.work_id, i.repo, i.prs FROM outcome_item i JOIN outcome o ON o.id = i.outcome_id \
+             WHERE o.closed_at IS NULL AND i.stage IS NOT NULL AND (i.left_at IS NULL OR i.since > i.left_at) \
+             ORDER BY i.since DESC LIMIT {LIST_MAX}"
+        ))?;
+        for row in st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?)))? {
+            let (person, work, repo, prs) = row?;
+            out.push(WorkOwner { person, work: Some(work), repo, prs: serde_json::from_str(&prs).unwrap_or_default() });
+        }
+        let mut st = c.prepare(&format!(
+            "SELECT person_id, repo FROM reservation WHERE kind = 'area' ORDER BY at DESC LIMIT {LIST_MAX}"
+        ))?;
+        for row in st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (person, repo) = row?;
+            out.push(WorkOwner { person, work: None, repo: Some(repo), prs: vec![] });
+        }
+        Ok(out)
+    }
+
+    fn put_receipts(&self, person: &str, receipts: &[Receipt]) -> Result<usize> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        let mut n = 0;
+        for r in receipts.iter().take(MAX_LIST) {
+            // Only the recipient's laptop reports on an envelope.
+            let from: Option<String> = tx
+                .query_row("SELECT from_person FROM envelope WHERE id = ? AND to_person = ?", [&r.id, person], |x| {
+                    x.get(0)
+                })
+                .optional()?;
+            let Some(from) = from else { continue };
+            let old: Option<String> =
+                tx.query_row("SELECT state FROM envelope_receipt WHERE id = ?", [&r.id], |x| x.get(0)).optional()?;
+            let old: Option<ReceiptState> = old.and_then(|o| serde_json::from_value(Value::String(o)).ok());
+            if old.is_some_and(|o| o.is_final() || o >= r.state) {
+                continue;
+            }
+            n += tx.execute(
+                "INSERT OR REPLACE INTO envelope_receipt (id, from_person, state, session, at) VALUES (?, ?, ?, ?, ?)",
+                params![r.id, from, r.state.as_str(), r.session, r.at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    fn receipts_for(&self, from: &str, ids: &[String]) -> Result<Vec<Receipt>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare("SELECT state, session, at FROM envelope_receipt WHERE id = ? AND from_person = ?")?;
+        let mut out = Vec::new();
+        for id in ids.iter().take(MAX_LIST) {
+            let row: Option<(String, Option<String>, Ts)> =
+                st.query_row([id, &from.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            if let Some((state, session, at)) = row
+                && let Ok(state) = serde_json::from_value(Value::String(state))
+            {
+                out.push(Receipt { id: id.clone(), state, at, session });
+            }
+        }
+        Ok(out)
+    }
+
+    fn dep_states(&self, deps: &[DepRef]) -> Result<Vec<DepState>> {
+        let c = self.c.lock()?;
+        let merged = "(kind = 'pr.merged' OR (kind = 'item.stage' AND json_extract(data, '$.stage') IN \
+                      ('merged', 'on_qa', 'qa_verified', 'in_prod')))";
+        let shipped = "(kind = 'item.stage' AND json_extract(data, '$.stage') = 'in_prod')";
+        let mut out = Vec::new();
+        for d in deps.iter().take(MAX_DEPS) {
+            let first = |cond: &str| -> Result<Option<Ts>> {
+                let (scope, args): (&str, Vec<&str>) = match &d.person {
+                    Some(p) => ("person_id = ? AND work_id = ?", vec![p.as_str(), d.work.as_str()]),
+                    None => ("outcome_id = ?", vec![d.work.as_str()]),
+                };
+                // fact_outcome / fact_person_work.
+                let sql = format!("SELECT MIN(at) FROM fact WHERE {scope} AND {cond}");
+                Ok(c.query_row(&sql, rusqlite::params_from_iter(args), |r| r.get::<_, Option<Ts>>(0))?)
+            };
+            let merged_at = first(merged)?;
+            let shipped_at = match &d.person {
+                Some(_) => first(shipped)?,
+                None => c
+                    .query_row("SELECT closed_at FROM outcome WHERE id = ?", [&d.work], |r| r.get::<_, Option<Ts>>(0))
+                    .optional()?
+                    .flatten(),
+            };
+            out.push(DepState { dep: d.clone(), merged_at, shipped_at });
+        }
+        Ok(out)
     }
 }
 

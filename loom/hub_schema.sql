@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS fact (
 CREATE INDEX IF NOT EXISTS fact_outcome ON fact (outcome_id, seq);
 CREATE INDEX IF NOT EXISTS fact_kind_at ON fact (kind, at);
 CREATE INDEX IF NOT EXISTS fact_person_at ON fact (person_id, at);
+-- CER-632: a teammate's waits on an item look up its facts by person and item.
+CREATE INDEX IF NOT EXISTS fact_person_work ON fact (person_id, work_id);
 
 -- F-69, F-74, F-75: the current state each outcome rolls up from, kept as facts arrive and rebuilt from `fact` on
 -- open when it is older than `projection.version` (or by `loom hub rebuild`). Each laptop item's newest stage and
@@ -169,6 +171,30 @@ CREATE TABLE IF NOT EXISTS sealed_audit (
   withdrawn_at TEXT                       -- its sender took it back (a send that failed part way)
 );
 CREATE INDEX IF NOT EXISTS sealed_audit_sent ON sealed_audit (sent_at);
+
+-- CER-632: each laptop's live claims (a session's item, branch, PR or repo area), replaced whole on every link pass,
+-- so teammates' agents see them; a laptop that stops passing drops out after the claim TTL.
+CREATE TABLE IF NOT EXISTS team_claim (
+  token_id     TEXT NOT NULL,
+  person_id    TEXT NOT NULL,
+  session      TEXT,
+  kind         TEXT NOT NULL,
+  key          TEXT NOT NULL,
+  repo         TEXT,
+  at           TEXT NOT NULL,
+  put_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS team_claim_token ON team_claim (token_id);
+CREATE INDEX IF NOT EXISTS team_claim_put ON team_claim (put_at);
+
+-- CER-632: how far each envelope got on its recipient's laptop, as that laptop reports it; read by its sender.
+CREATE TABLE IF NOT EXISTS envelope_receipt (
+  id           TEXT PRIMARY KEY REFERENCES envelope (id),
+  from_person  TEXT NOT NULL,
+  state        TEXT NOT NULL,
+  session      TEXT,
+  at           TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS hub_meta (
   key   TEXT PRIMARY KEY,

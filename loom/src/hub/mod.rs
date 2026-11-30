@@ -11,6 +11,7 @@ pub mod jira;
 pub mod model;
 pub mod oidc;
 pub mod sealed;
+pub mod team;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -87,6 +88,7 @@ pub fn router(state: Arc<HubState>) -> Router {
         )
         .route("/hub/v1/sealed/{id}/take", post(sealed::take))
         .route("/hub/v1/sealed/{id}", axum::routing::delete(sealed::withdraw))
+        .route("/hub/v1/team", post(team::exchange))
         .route("/hub/api/me", get(api::me))
         .route("/hub/api/board", get(api::team_board))
         .route("/hub/api/directory", get(api::directory))

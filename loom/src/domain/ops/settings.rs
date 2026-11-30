@@ -209,6 +209,42 @@ pub const SPECS: &[Spec] = &[
         fallback: "on",
         about: "Teammates may send you files up to 10 MB, end-to-end encrypted; off: the hub refuses theirs and you send none",
     },
+    Spec {
+        key: "team.by_work",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Your sessions may address teammates by work (`--to CER-n`, a PR URL, `repo:NAME`): it reaches the teammate session that holds it; off: such a send to a teammate is refused",
+    },
+    Spec {
+        key: "team.claims",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Your sessions' claims (items, branches, PRs, areas) are shared with teammates, and a push, PR or merge into a teammate's claim warns; off: none are shared or checked",
+    },
+    Spec {
+        key: "team.handoff_context",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "A hand-over to or from a teammate carries its context (handoff note, branch, PRs, worktree, open asks) into the receiver's brief; off: only the item and its claims move",
+    },
+    Spec {
+        key: "team.deps",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Your items may wait on a teammate's item (`loom work after`), and the session holding yours is told when theirs merges or ships; off: refused and not watched",
+    },
+    Spec {
+        key: "team.attachments",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Your sessions may send teammates' sessions files as data (logs, screenshots, diffs; text or images up to 10 MB, end-to-end encrypted) and theirs reach yours; off: refused both ways",
+    },
+    Spec {
+        key: "team.receipts",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Teammates see when their messages to you were delivered and read, and you see the same for yours; off: your laptop reports none and shows none",
+    },
 ];
 
 pub fn spec(key: &str) -> Result<&'static Spec> {

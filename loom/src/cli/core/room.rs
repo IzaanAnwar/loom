@@ -160,6 +160,10 @@ pub enum RoomCmd {
     /// of text withheld.
     Attach {
         file: std::path::PathBuf,
+        /// CER-632: a teammate (`person` or `person/session`): the file goes to their session as data, end-to-end
+        /// encrypted, on the next link pass of both laptops.
+        #[arg(long, conflicts_with_all = ["work", "msg"])]
+        to: Option<String>,
         #[arg(long)]
         work: Option<String>,
         /// The message it belongs to (M-n).
@@ -399,6 +403,9 @@ pub enum TeamCmd {
     Status { person: String },
     /// What waits to leave this laptop for the team hub.
     Outbox,
+    /// Teammates' sessions' claims (items, branches, PRs, repo areas) and who owns what on the team board, as of the
+    /// last link pass.
+    Claims,
 }
 
 fn team_cmd(app: &mut App, cmd: TeamCmd) -> Result<Out> {
@@ -445,6 +452,24 @@ fn team_cmd(app: &mut App, cmd: TeamCmd) -> Result<Out> {
                 queued.iter().map(env_line).collect::<Vec<_>>().join("\n")
             };
             Out::new(&queued, text)
+        }
+        TeamCmd::Claims => {
+            let k = app.read(|r, ctx| crate::domain::ops::team_reach::claims(r, ctx))?;
+            let mut lines: Vec<String> = k
+                .claims
+                .iter()
+                .map(|c| {
+                    let repo = c.repo.as_deref().map(|r| format!(" in {r}")).unwrap_or_default();
+                    format!("{} {}{repo}: {} (since {})", c.kind, c.key, c.holder(), c.at)
+                })
+                .collect();
+            if lines.is_empty() {
+                lines.push("No teammate's session claims anything (as of the last link pass).".into());
+            }
+            if let Some(at) = k.at {
+                lines.push(format!("as of the link pass at {at}"));
+            }
+            Out::new(&k, lines.join("\n"))
         }
     }
 }
@@ -933,6 +958,11 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 let seen = rc.seen_at.map(|s| format!("seen {s}")).unwrap_or_else(|| "not seen yet".into());
                 lines.push(format!("  {} delivered {} · {seen}", rc.to, rc.delivered_at));
             }
+            for d in &v.team {
+                let at = d.at.map(|a| format!(" {a}")).unwrap_or_default();
+                let session = d.session.as_deref().map(|s| format!(" ({s})")).unwrap_or_default();
+                lines.push(format!("  {} on a teammate's laptop: {}{at}{session}", d.to, d.state));
+            }
             lines.extend(v.replies.iter().map(|m| format!("  ↳ {}", message_line(m))));
             Out::new(&v, lines.join("\n"))
         }
@@ -995,7 +1025,24 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             };
             Out::new(&pins, text)
         }
-        RoomCmd::Attach { file, work, msg: message, note } => {
+        RoomCmd::Attach { file, to: Some(to), note, .. } => {
+            let addr = crate::domain::ops::team::teammate(&app.cfg, &to)
+                .ok_or_else(|| Error::usage(format!("{to:?} is not a [team] member (person or person/session)")))?;
+            let content =
+                std::fs::read(&file).map_err(|e| Error::usage(format!("cannot read {}: {e}", file.display())))?;
+            let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+            let a = crate::link::attach::send(app, Source::Cli, &addr, &name, &content, note.as_deref())?;
+            let withheld = match a.withheld {
+                0 => String::new(),
+                n => format!("; {n} line(s) that looked like a credential were withheld"),
+            };
+            let line = format!(
+                "{} ({} bytes) sealed for {} on {} laptop(s); it reaches them on their next link pass{withheld}",
+                a.name, a.bytes, a.to, a.laptops
+            );
+            Out::new(&a, line)
+        }
+        RoomCmd::Attach { file, work, msg: message, note, to: None } => {
             let stored = store_file(app, &file)?;
             let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
             let a = app.write(Source::Cli, |tx, ctx| {
@@ -1008,8 +1055,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
         RoomCmd::Artefact { id, out } => {
             let a = app.read(|r, _| artefact::get(r, &id))?;
             let from = artefact::file(&artefact::dir(app.db.path()), &a.stored);
-            let to = out.unwrap_or_else(|| std::path::PathBuf::from(&a.name));
-            std::fs::copy(&from, &to).map_err(|e| Error::usage(format!("cannot write {}: {e}", to.display())))?;
+            let to = crate::link::attach::copy_out(&a, &from, out)?;
             let line = format!("{} copied to {}", a.id, to.display());
             Out::new(&json!({"artefact": a, "path": to.display().to_string()}), line)
         }

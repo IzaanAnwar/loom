@@ -183,6 +183,11 @@ impl To {
         if let Some(a) = super::team::teammate(ctx.cfg, spec) {
             return Ok(To::Team(a));
         }
+        if crate::gh::parse_pr_url(spec).is_ok()
+            && let Some(to) = super::team_reach::to_work(r, ctx, spec)?
+        {
+            return Ok(to);
+        }
         if let Some((s, a)) = spec.split_once('/') {
             let session = resolve_session(r, ctx, s)?;
             return Ok(To::Agent(resolve_agent(r, &session, a)?));
@@ -192,6 +197,9 @@ impl To {
         }
         if let Some(id) = by_prefix(r, ctx.now, spec)? {
             return Ok(To::Session(id));
+        }
+        if let Some(to) = super::team_reach::to_work(r, ctx, spec)? {
+            return Ok(to);
         }
         if let Some(role) = ROLES.iter().find(|x| x.eq_ignore_ascii_case(spec)) {
             let holder = match *role {
@@ -779,6 +787,35 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         };
         super::team::queue(tx, ctx, addr, &out)?;
     }
+    let mut repo_mates = Vec::new();
+    let mut repo_skipped: Option<String> = None;
+    if let Some(To::Repo(repo)) = &to
+        && p.reply_to.is_none()
+        && matches!(p.kind, Kind::Fyi | Kind::Request)
+    {
+        let kind = if p.kind == Kind::Request {
+            crate::domain::team::TeamKind::Request
+        } else {
+            crate::domain::team::TeamKind::Fyi
+        };
+        for addr in super::team_reach::repo_holders(&*tx, ctx, repo)? {
+            let out = super::team::Outgoing {
+                kind,
+                text: text.to_string(),
+                work: work.clone(),
+                msg: Some(format!("M-{}", sent.seq)),
+                ..Default::default()
+            };
+            // Best effort: a team switch that is off keeps teammates out, never the local sessions in the repo.
+            match super::team::queue(tx, ctx, &addr, &out) {
+                Ok(_) => repo_mates.push(addr.label()),
+                Err(e) if e.code == crate::error::ErrorCode::Internal => return Err(e),
+                Err(e) => {
+                    repo_skipped.get_or_insert(e.message);
+                }
+            }
+        }
+    }
     if let Some((addr, original)) = &follow_team {
         let out = super::team::Outgoing {
             kind: crate::domain::team::TeamKind::Reply,
@@ -839,6 +876,20 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         )),
         None if for_owner && p.kind == Kind::Request => Some(OWNER_REQUEST.to_string()),
         note => note,
+    };
+    let mut extra = Vec::new();
+    if !repo_mates.is_empty() {
+        extra.push(format!(
+            "queued too for teammates working in {label}: {}; it leaves when this laptop syncs with the team hub",
+            repo_mates.join(", ")
+        ));
+    }
+    if let Some(why) = repo_skipped {
+        extra.push(format!("not sent to teammates working in {label}: {why}"));
+    }
+    let note = match (note, extra.is_empty()) {
+        (n, true) => n,
+        (n, false) => Some(n.into_iter().chain(extra).collect::<Vec<_>>().join("; ")),
     };
     Ok(Sent {
         id: format!("M-{}", sent.seq),

@@ -526,6 +526,7 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, id: &str, text: Option<&str>) -> Result<A
         if let Some(sender) = orig.session_id.as_deref() {
             super::queue::drop_for_handoff(tx, ctx, sender, work)?;
         }
+        super::team_handoff::on_accept(tx, ctx, &orig, work)?;
         default_text = format!("accepted {work}: {} claim(s) moved to me", t.moved.len());
         transfer_work = Some(work.to_string());
         if !t.kept.is_empty() {
@@ -622,6 +623,9 @@ pub struct MessageView {
     /// A request's status (CER-561): open, accepted, running, done or cancelled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<super::request::Status>,
+    /// CER-632: how far it got on teammates' laptops, when it went to any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team: Vec<super::team_receipts::Delivery>,
 }
 
 /// One message, its receipts and the replies the caller may read; a message the caller may not read is not found
@@ -646,7 +650,8 @@ pub fn show(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<MessageView> {
         Kind::Request | Kind::Handoff => Some(super::request::status(r, &orig)?),
         _ => None,
     };
-    Ok(MessageView { message, receipts, replies, status })
+    let team = super::team_receipts::deliveries(r, &format!("M-{}", orig.seq), orig.ts)?;
+    Ok(MessageView { message, receipts, replies, status, team })
 }
 
 /// `M-n`'s `msg.sent`, when the caller may read it (`desk::visible`); otherwise not found, as if it weren't there.
