@@ -204,7 +204,12 @@ pub fn wait_on(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
 /// the owner answered takes that answer; this session's own open question is shown again; an owner rule answers what
 /// it covers; anything else is a new decision.
 pub fn ask(tx: &mut dyn Tx, ctx: &Ctx, questions: &[Question], tool_use_id: Option<&str>) -> Result<Vec<Asked>> {
-    let work = session_work(&*tx, ctx)?;
+    let mut work = session_work(&*tx, ctx)?;
+    // CER-645: a question from a session on no item is about the item its words name.
+    if work.is_none() {
+        let text: Vec<String> = questions.iter().map(|q| format!("{} {}", q.header.as_deref().unwrap_or(""), q.question)).collect();
+        work = super::ask_card::linked_item(&*tx, &ctx.cfg.work.prefix, &text.join(" "))?;
+    }
     let handle = match super::msg::me(&*tx, ctx)? {
         Some(m) => super::msg::handle(&*tx, &m)?,
         None => "a session".into(),
@@ -350,9 +355,10 @@ fn open(
         kind: DecisionKind::Decision,
         what,
         ask: q.question.clone(),
-        unblocks: match work {
-            Some(w) => format!("{handle}'s next step on {w}"),
-            None => format!("{handle}'s next step"),
+        // CER-645: a real why, not "X's next step": the item and what waits on it.
+        unblocks: match work.map(|w| tx.work(w)).transpose()?.flatten() {
+            Some(w) => format!("{} \u{201c}{}\u{201d} waits on this answer ({})", w.id, w.title, w.stage.words()),
+            None => format!("{handle}'s turn waits on this answer"),
         },
         options: q.labels(),
         gate_for: None,
@@ -679,18 +685,33 @@ mod tests {
     }
 }
 
-/// One card on the Now page: the decision, what each option means, who waits, and the plain-words context.
+/// One card on the Now page: the decision, what each option means, who waits, and the plain-words context. The same
+/// card shows the ask everywhere (CER-645): Now, the room, the decision and item pages, Home.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Card {
     #[serde(flatten)]
     pub row: super::home::DecisionRow,
-    /// Each option's description, as the asking agent wrote it (empty when it wrote none).
+    /// Each option's description, as the asking agent wrote it (empty when it wrote none); a merge gate's say what
+    /// Approve and Hold do.
     pub descriptions: Vec<String>,
     /// The situation now, in the asker's words (`decide ask --situation`); a pop-up's question carries its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub situation: Option<String>,
-    /// Why it matters: what breaks or waits.
+    /// Why it matters: what breaks or waits. When the asker gave only a placeholder ("Nami's next step"), what waits
+    /// on it from its item.
     pub why: String,
+    /// The asker gave a real why (not a placeholder loom filled in).
+    pub why_given: bool,
+    /// The question as a headline: its topic and the sentence that asks (CER-645).
+    pub headline: String,
+    /// Where it comes from, out of the headline: "From Nami, CER-607 landing planning · distinct from D-999".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// The ask's words with loom commands taken out (they are in `for_agents`).
+    pub ask_plain: String,
+    /// Loom commands in the ask, its situation or its why: for agents, shown folded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub for_agents: Vec<String>,
     /// How many times another session improved the question's words in place (`decide reword`).
     pub reworded: usize,
     /// Asked through AskUserQuestion (the session's turn waits on it) rather than `loom decide ask`.
@@ -699,6 +720,8 @@ pub struct Card {
     pub also_waiting: Vec<String>,
     /// One paragraph: who asks, on what, where that item stands.
     pub context: String,
+    /// Who asks, by name.
+    pub asker: String,
     /// A task's values, each copied on its own (CER-316).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<super::question::Field>,
@@ -708,6 +731,20 @@ pub struct Card {
     /// How the asker checks a task once the owner says Done.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verify: Option<String>,
+    /// A merge gate: what its PR gives you to judge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate: Option<super::ask_card::GateFacts>,
+    /// When you asked for a plainer explanation ("Explain more"), until the asker reworded it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explain_asked: Option<Ts>,
+    /// Your earlier answers on the same item, or to a decision it names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<super::ask_card::Earlier>,
+    /// Whether its asker is still there: "Its asker ended 30 Nov; the answer still reaches CER-525".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liveness: Option<String>,
+    /// Open past `ask_card::STILL_NEEDED_AFTER_SECS`: the card asks whether it is still needed.
+    pub still_needed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -724,54 +761,142 @@ pub struct Now {
     pub reach: super::reach::Reach,
 }
 
+/// The card for one ask (CER-645): the one shape every page shows.
+pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result<Card> {
+    use super::ask_card as ac;
+    let mut row = row.clone();
+    let d = row.decision.clone();
+    // An ask with no item names one in its words: it is about that item.
+    if row.work.is_none()
+        && let Some(id) = ac::linked_item(r, &ctx.cfg.work.prefix, &format!("{} {}", d.what, d.ask))?
+    {
+        row.work = r.work(&id)?.map(|w| WorkRef::from(&w));
+    }
+    let brief = super::question::brief(r, &d.id)?;
+    let joined = r.events(&EventQuery {
+        decision_id: Some(d.id.clone()),
+        kinds: vec![ty::DECISION_JOINED.into(), ty::DECISION_WAITING.into()],
+        limit: Some(50),
+        ..Default::default()
+    })?;
+    let mut also_waiting = Vec::new();
+    for e in &joined {
+        let Some(s) = e.session_id.as_deref().filter(|s| Some(*s) != d.asked_by_session.as_deref()) else {
+            continue;
+        };
+        let name = r.session(s)?.map(|x| super::msg::session_label(&x)).unwrap_or_else(|| s.chars().take(8).collect());
+        if !also_waiting.contains(&name) {
+            also_waiting.push(name);
+        }
+    }
+    let who = brief
+        .handle
+        .clone()
+        .or_else(|| row.session_name.clone())
+        .unwrap_or_else(|| if d.asked_by.starts_with("service:") { "loom".into() } else { "An agent".into() });
+    let on = match &row.work {
+        Some(w) => format!(" on {} \u{201c}{}\u{201d} ({})", w.id, w.title, w.stage.words()),
+        None => String::new(),
+    };
+    let waits = if brief.from_pop_up { " and its turn waits on your answer" } else { "" };
+    let context = format!("{who} asks{on}{waits}.");
+    let gate = ac::gate_facts(r, ctx.cfg, &d)?;
+    let given = d.unblocks.trim_end_matches('.').to_string();
+    let (why, why_given) = if gate.is_some() {
+        let pr = gate.as_ref().map(|g| g.pr_label.clone()).unwrap_or_default();
+        let item = row.work.as_ref().map(|w| format!("{} \u{201c}{}\u{201d}", w.id, w.title)).unwrap_or_default();
+        (format!("{item} can't merge {pr} until you pass this gate").trim().to_string(), true)
+    } else if ac::placeholder_why(&given) {
+        (ac::why_from_item(row.work.as_ref(), brief.from_pop_up), false)
+    } else {
+        (ac::without_commands(&given), true)
+    };
+    let (headline, origin) = match &gate {
+        Some(g) => {
+            let head = match &g.pr_title {
+                Some(t) => format!("Merge {}: {t}?", g.pr_label),
+                None => format!("Approve merging {}?", g.pr_label),
+            };
+            (head, Some(d.what.clone()))
+        }
+        None => ac::headline(&d.what, &d.ask),
+    };
+    let command = matches!(d.kind, DecisionKind::Command | DecisionKind::Task);
+    let mut for_agents = Vec::new();
+    for t in [Some(d.ask.as_str()), brief.situation.as_deref(), Some(d.unblocks.as_str())].into_iter().flatten() {
+        for c in ac::agent_commands(t) {
+            if !for_agents.contains(&c) {
+                for_agents.push(c);
+            }
+        }
+    }
+    if command {
+        for_agents.clear();
+    }
+    let plain = |t: &str| if command { t.to_string() } else { ac::without_commands(t) };
+    let mut descriptions = brief.descriptions.clone();
+    if gate.is_some() && descriptions.iter().all(|x| x.trim().is_empty()) {
+        descriptions = d
+            .options
+            .iter()
+            .map(|o| match o.to_lowercase().as_str() {
+                "approve" => ac::GATE_APPROVE.to_string(),
+                "hold" => ac::GATE_HOLD.to_string(),
+                _ => String::new(),
+            })
+            .collect();
+    }
+    // A gate's explanation comes in its PR body: a body edited after the ask clears the mark.
+    let mut explain_asked = brief.explain_asked;
+    if let (Some(at), Some(g), Some(w)) = (explain_asked, &gate, d.work_id.as_deref()) {
+        let edited = r.thread(w)?.into_iter().any(|t| t.kind == ThreadKind::PrBody && t.parent == g.pr_url && t.updated_at > at);
+        if edited {
+            explain_asked = None;
+        }
+    }
+    Ok(Card {
+        descriptions,
+        situation: brief.situation.as_deref().map(plain),
+        why,
+        why_given,
+        headline,
+        origin,
+        ask_plain: plain(&d.ask),
+        for_agents,
+        reworded: brief.rewordings.len(),
+        from_pop_up: brief.from_pop_up,
+        also_waiting,
+        context,
+        asker: who,
+        fields: brief.fields.clone(),
+        diff: brief.diff.clone(),
+        verify: brief.verify.clone(),
+        gate,
+        explain_asked,
+        earlier: ac::earlier(r, &d)?,
+        liveness: ac::liveness(r, ctx.now, &d)?,
+        still_needed: d.state == DecisionState::Open && ctx.now.secs_since(d.opened_at) >= ac::STILL_NEEDED_AFTER_SECS,
+        row,
+    })
+}
+
+/// The card for one decision by id, wherever the board shows it.
+pub fn card_for(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Card> {
+    let d = need_decision(r, id)?;
+    let work = match d.work_id.as_deref() {
+        Some(w) => r.work(w)?.map(|w| WorkRef::from(&w)),
+        None => None,
+    };
+    let session_name = d.asked_by_session.as_deref().map(|s| r.session(s)).transpose()?.flatten().and_then(|s| s.name);
+    card(r, ctx, &super::home::DecisionRow { decision: d, work, session_name })
+}
+
 /// The owner's queue: every open ask, oldest first, each answerable where it is shown.
 pub fn now(r: &dyn Reader, ctx: &Ctx) -> Result<Now> {
     let needs = super::home::needs_me(r, ctx)?;
     let mut cards = Vec::new();
     for row in &needs.decisions {
-        let d = &row.decision;
-        let brief = super::question::brief(r, &d.id)?;
-        let joined = r.events(&EventQuery {
-            decision_id: Some(d.id.clone()),
-            kinds: vec![ty::DECISION_JOINED.into(), ty::DECISION_WAITING.into()],
-            limit: Some(50),
-            ..Default::default()
-        })?;
-        let mut also_waiting = Vec::new();
-        for e in &joined {
-            let Some(s) = e.session_id.as_deref().filter(|s| Some(*s) != d.asked_by_session.as_deref()) else {
-                continue;
-            };
-            let name =
-                r.session(s)?.map(|x| super::msg::session_label(&x)).unwrap_or_else(|| s.chars().take(8).collect());
-            if !also_waiting.contains(&name) {
-                also_waiting.push(name);
-            }
-        }
-        let who = brief
-            .handle
-            .clone()
-            .or_else(|| row.session_name.clone())
-            .unwrap_or_else(|| if d.asked_by.starts_with("service:") { "loom".into() } else { "An agent".into() });
-        let on = match &row.work {
-            Some(w) => format!(" on {} \u{201c}{}\u{201d} ({})", w.id, w.title, w.stage.words()),
-            None => String::new(),
-        };
-        let waits = if brief.from_pop_up { " and its turn waits on your answer" } else { "" };
-        let context = format!("{who} asks{on}{waits}.");
-        cards.push(Card {
-            row: row.clone(),
-            descriptions: brief.descriptions.clone(),
-            situation: brief.situation.clone(),
-            why: d.unblocks.trim_end_matches('.').to_string(),
-            reworded: brief.rewordings.len(),
-            from_pop_up: brief.from_pop_up,
-            also_waiting,
-            context,
-            fields: brief.fields.clone(),
-            diff: brief.diff.clone(),
-            verify: brief.verify.clone(),
-        });
+        cards.push(card(r, ctx, row)?);
     }
     let sync_stalled = crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?;
     let reach = super::reach::reach(r, ctx)?;

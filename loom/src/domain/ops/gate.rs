@@ -53,9 +53,13 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, work_id: Option<&str>, pr: Option<&str>,
         })?,
         None => vec![],
     };
+    // D-1023: with merge gates the owner's alone, only the owner's own yes (the board, a terminal) passes one; an
+    // agent's, the council's or a rule's answer recorded before (or with the setting off) still holds the merge.
+    let owner_only = before == GateFor::Merge && super::settings::gates_owner_only(r, ctx.cfg)?;
     open.retain(|d| {
         let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
-        d.state == DecisionState::Open || !approved
+        let by_owner = !owner_only || answered_by_owner(d);
+        d.state == DecisionState::Open || !approved || !by_owner
     });
     // Sync opens a merge gate per PR (`unblocks` ends in "(<url>)"); another PR's gate on the same item is about
     // that PR's changes, not this one's.
@@ -80,6 +84,15 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, work_id: Option<&str>, pr: Option<&str>,
         _ => Vec::new(),
     };
     Ok(GateCheck { work_id: work, pr: pr.map(str::to_string), before, ok, open, claimed_by, council, waiting })
+}
+
+/// The gate's answer is the owner's own: given on the board or in a terminal (or imported), never an agent's, the
+/// council's or a rule's, and not an agent acting on the owner's behalf.
+pub fn answered_by_owner(d: &Decision) -> bool {
+    match &d.answer_from {
+        Some(f) => matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Import) && d.answered_grant.is_none(),
+        None => d.answered_grant.is_none() && d.answered_by.as_deref().is_some_and(|b| !b.starts_with("service:") && !b.starts_with("agent:")),
+    }
 }
 
 /// Two spellings of one commit: equal, or one a prefix (7 or more characters) of the other.

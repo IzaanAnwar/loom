@@ -1,7 +1,10 @@
 import type { Priority, Stage, WorkCard, WorkState } from '../../lib/types';
 import type { Grouping } from '../../lib/views.svelte';
+import { clock } from '../../lib/clock.svelte';
 
-export type Quick = 'needs' | 'running' | 'lost' | 'blocked' | 'risk' | 'look';
+export type Quick = 'needs' | 'running' | 'lost' | 'blocked' | 'risk' | 'look' | 'quiet';
+/** Home's "N items quiet 3+ days" opens the board on these (CER-645): unfinished, no fact for three days. */
+const QUIET_MS = 3 * 86_400_000;
 const LIVE = ['running', 'validating', 'awaiting_owner', 'stalled'] as const;
 
 export const QUICK: Record<Quick, { label: string; test: (c: WorkCard) => boolean }> = {
@@ -11,6 +14,10 @@ export const QUICK: Record<Quick, { label: string; test: (c: WorkCard) => boolea
   blocked: { label: 'Blocked', test: (c) => c.blocked },
   risk: { label: 'High risk', test: (c) => c.risk === 'high' || c.risk === 'critical' },
   look: { label: 'Needs a look', test: (c) => !!c.frozen || !!c.unverified },
+  quiet: {
+    label: 'Quiet 3+ days',
+    test: (c) => c.state !== 'done' && c.state !== 'cancelled' && (!c.last_fact || clock.now - Date.parse(c.last_fact.at) >= QUIET_MS),
+  },
 };
 
 export interface Filters {

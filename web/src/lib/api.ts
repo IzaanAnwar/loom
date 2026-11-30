@@ -20,7 +20,7 @@ import type {
   Session,
 } from './types';
 import type { Coord, SearchLogStats, SearchPreview, SearchResults, SearchRow, ReviewProfile, Settings, CapacityView, CapacityPool, Today } from './types';
-import type { Now, SessionCard, Rule, RuntimeSetting, Channel, StreamPage, MessageView, Pr, LivePlan, EpicRow, PlanReport } from './types';
+import type { Now, NowCard, SessionCard, Rule, RuntimeSetting, Channel, StreamPage, MessageView, Pr, LivePlan, EpicRow, PlanReport } from './types';
 import type { BurnUp, Digest, DocView, DocsRecent, FlowView, PerfSnapshot, WhyView } from './types';
 import type { DeskPage, DeskThread, ItemStatus, OwnerRoom, RenderedText, Uploaded, TeammateSend, OpenedSecret } from './types';
 import type { Train, Conflict, Decomposition, Directory, Feed, Handoff, Horizon, Insights, FlowProgress, Team, Learning, Mistake, Mistakes, Overview, Planned, Roadmap, Room, SavedView, SessionView, Sent, RoomFound, ThreadSummary, RoomThread, RoomDigest, Pin, PinKind, Artefact, TaskView } from './types';
@@ -201,6 +201,10 @@ export const api = {
   overview: () => call<Overview>('GET', '/api/overview'),
   today: () => call<Today>('GET', '/api/today'),
   now: () => call<Now>('GET', '/api/now'),
+  /** CER-645: one ask as every page shows it. */
+  card: (id: string) => call<NowCard>('GET', `/api/decisions/${enc(id)}/card`),
+  /** CER-645: "Explain more": the asker is asked to reword it plainly; it stays open. */
+  explain: (id: string, note?: string) => call<Decision>('POST', `/api/decisions/${enc(id)}/explain`, note ? { note } : {}),
   presence: (awayFor: string | null) => call<Now>('POST', '/api/now/presence', awayFor ? { away_for: awayFor } : {}),
   cards: () => call<SessionCard[]>('GET', '/api/cards'),
   rules: () => call<Rule[]>('GET', '/api/rules'),

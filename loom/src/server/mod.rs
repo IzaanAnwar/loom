@@ -336,6 +336,8 @@ fn routes() -> Router<Shared> {
         .route("/api/decisions/conflicts", get(api::conflicts))
         .route("/api/decisions/{id}/answer", post(api::answer))
         .route("/api/decisions/{id}/supersede", post(api::supersede))
+        .route("/api/decisions/{id}/card", get(owner::decision_card))
+        .route("/api/decisions/{id}/explain", post(owner::explain))
         .route("/api/train", get(api::train))
         .route("/api/review", get(api::review))
         .route("/api/settings", get(api::settings))

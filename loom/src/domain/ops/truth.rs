@@ -64,11 +64,16 @@ impl Truth {
         Ok(r.meta(KEY)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
     }
 
-    /// "8 of 9 active items have news in the last 3 days · 2 corrected today", or None before the first check. When
-    /// it was checked is said apart (`at`), so an old check never reads as current.
+    /// "33 items quiet 3+ days · 2 corrected today" (CER-645: what needs a look, not what is fine), or None before
+    /// the first check. When it was checked is said apart (`at`), so an old check never reads as current.
     pub fn line(&self) -> Option<String> {
         self.at?;
-        let mut s = format!("{} of {} active items have news in the last 3 days", self.confirmed, self.open);
+        let quiet = self.open.saturating_sub(self.confirmed);
+        let mut s = match quiet {
+            0 => format!("all {} active items have news in the last 3 days", self.open),
+            1 => "1 item quiet 3+ days".to_string(),
+            n => format!("{n} items quiet 3+ days"),
+        };
         if self.corrected_24h > 0 {
             s.push_str(&format!(" · {} corrected today", self.corrected_24h));
         }
@@ -92,15 +97,17 @@ pub fn last_fact(r: &dyn Reader, id: &str) -> Result<Option<Ts>> {
     Ok(r.events(&q)?.into_iter().find(|e| is_fact(&e.kind)).map(|e| e.ts))
 }
 
-/// Claims stay with a silent or paused session (a usage limit can last days); they go when it truly ended, or after
-/// a week without a sign of it.
+/// Claims stay with a session paused by a usage limit (it can last days) for a week; they go when a session truly
+/// ended, or (CER-645) after two quiet days of any other session, so a card never names an owner long gone.
 const CLAIMS_KEPT_FOR: u64 = 7 * 24 * HOUR;
+const QUIET_CLAIMS_KEPT_FOR: u64 = 48 * HOUR;
 
 fn claims_released(r: &dyn Reader, session: &str, now: Ts) -> Result<bool> {
     let Some(s) = r.session(session)? else { return Ok(true) };
     let quiet = now.secs_since(s.last_seen_at).max(0) as u64;
     let paused = s.end_reason.as_deref().is_some_and(|r| r.contains("usage") || r.contains("limit"));
-    Ok((s.ended_at.is_some() && !paused) || quiet > CLAIMS_KEPT_FOR)
+    let kept = if paused { CLAIMS_KEPT_FOR } else { QUIET_CLAIMS_KEPT_FOR };
+    Ok((s.ended_at.is_some() && !paused) || quiet > kept)
 }
 
 /// One pass. `fix` false is the debug audit (`loom audit board`): it measures and changes nothing.

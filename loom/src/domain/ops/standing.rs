@@ -359,7 +359,20 @@ pub fn unverified(r: &dyn Reader, w: &Work) -> Result<bool> {
 }
 
 pub fn of(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Standing> {
-    Ok(Standing { parts: parts(r, cfg, now, w)?, waits: waits(r, cfg, now, w)?, ..plain(r, w)? })
+    let mut s = Standing { parts: parts(r, cfg, now, w)?, waits: waits(r, cfg, now, w)?, ..plain(r, w)? };
+    s.paused = s.paused || quiet_building(r, now, w)?;
+    Ok(s)
+}
+
+/// CER-645: no fake "Building". An item building with no live run and no fact for this long reads as paused.
+pub const QUIET_BUILDING_SECS: i64 = 48 * 3600;
+
+/// Building, nothing running on it, and no fact on it for `QUIET_BUILDING_SECS` (CER-361 read "building" for 246h).
+pub fn quiet_building(r: &dyn Reader, now: Ts, w: &Work) -> Result<bool> {
+    if w.stage != Stage::Building || w.exec_summary.counts.keys().any(|s| s.is_live() || *s == ExecState::Queued) {
+        return Ok(false);
+    }
+    Ok(super::truth::last_fact(r, &w.id)?.is_some_and(|t| now.secs_since(t) >= QUIET_BUILDING_SECS))
 }
 
 /// The standing without its parts and waits, for a reader without the config; `of` is the whole of it.

@@ -10,32 +10,68 @@ use crate::doc::{self, Kind};
 
 /// Markdown agents and the owner write, as HTML that is safe to insert: one renderer for the whole board.
 pub fn render(md: &str) -> String {
+    // CER-645: a local image an ask names shows inline. The sanitiser removes every image an author wrote; loom's own
+    // (a raw-file image of a path, built here) go in after it, at markers no author text can carry.
+    let md = md.replace([SHOT_OPEN, SHOT_CLOSE], "");
+    let md = md.as_str();
+    let shots = std::cell::RefCell::new(Vec::<String>::new());
     // The CSP blocks remote images, so an image renders as a link to it. A task list item's box is a glyph, so no
     // form input ever reaches the page.
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    // Text inside a link or a code block stays as written; elsewhere a bare local path becomes a link (CER-645).
+    let mut in_link = 0usize;
+    let mut in_code = false;
     let parser = Parser::new_ext(md, opts).map(|e| match e {
+        Event::Start(Tag::CodeBlock(k)) => {
+            in_code = true;
+            Event::Start(Tag::CodeBlock(k))
+        }
+        Event::End(TagEnd::CodeBlock) => {
+            in_code = false;
+            Event::End(TagEnd::CodeBlock)
+        }
+        Event::Text(t) if in_link == 0 && !in_code && (t.contains("/Users/") || t.contains("~/") || t.contains(" /")) => {
+            match linked_paths(&t, &shots) {
+                Some(html) => Event::InlineHtml(html.into()),
+                None => Event::Text(t),
+            }
+        }
         Event::TaskListMarker(done) => Event::Text(if done { "☑ " } else { "☐ " }.into()),
         // Agents write line by line (a forecast, then each phase): a single line break is kept, as on GitHub.
         Event::SoftBreak => Event::HardBreak,
         Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+            in_link += 1;
+            let dest_url = reader_path(&dest_url).map(Into::into).unwrap_or(dest_url);
             Event::Start(Tag::Link { link_type, dest_url, title, id })
         }
-        Event::End(TagEnd::Image) => Event::End(TagEnd::Link),
-        Event::Start(Tag::Link { link_type, dest_url, title, id }) if reader_path(&dest_url).is_some() => {
-            let dest_url = reader_path(&dest_url).unwrap_or_default().into();
+        Event::End(TagEnd::Image) => {
+            in_link = in_link.saturating_sub(1);
+            Event::End(TagEnd::Link)
+        }
+        Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
+            in_link += 1;
+            let dest_url = reader_path(&dest_url).map(Into::into).unwrap_or(dest_url);
             Event::Start(Tag::Link { link_type, dest_url, title, id })
         }
-        Event::Code(code) => match reader_path(&code) {
-            Some(href) => {
+        Event::End(TagEnd::Link) => {
+            in_link = in_link.saturating_sub(1);
+            Event::End(TagEnd::Link)
+        }
+        Event::Code(code) => match (image_html(&code, &shots), reader_path(&code)) {
+            (Some(img), _) => Event::InlineHtml(img.into()),
+            (None, Some(href)) => {
                 Event::InlineHtml(format!("<a href=\"{}\"><code>{}</code></a>", escape(&href), escape(&code)).into())
             }
-            None => Event::Code(code),
+            (None, None) => Event::Code(code),
         },
         e => e,
     });
     let mut raw = String::with_capacity(md.len() * 3 / 2);
     html::push_html(&mut raw, parser);
-    let clean = sanitizer().clean(&raw).to_string();
+    let mut clean = sanitizer().clean(&raw).to_string();
+    for (i, html) in shots.into_inner().into_iter().enumerate() {
+        clean = clean.replace(&format!("{SHOT_OPEN}{i}{SHOT_CLOSE}"), &html);
+    }
     // A table scrolls sideways in its own box on a narrow screen. Sanitised HTML holds `<table>` only as a real
     // table (text is escaped), so the wrapper can't be smuggled in or around.
     clean.trim_end().replace("<table>", r#"<div class="md-table"><table>"#).replace("</table>", "</table></div>")
@@ -254,6 +290,70 @@ fn reader_path(s: &str) -> Option<String> {
     let abs = doc::join(Path::new("/"), s);
     Kind::of(&abs)?;
     Some(format!("{READER}{}", encode_path(&abs.to_string_lossy())))
+}
+
+/// A local image path (a screenshot an agent names) as the image itself, linked to the reader: the owner sees it
+/// where the ask names it (CER-645). Only files the reader serves load; the rest show a broken-image outline.
+const SHOT_OPEN: char = '\u{E000}';
+const SHOT_CLOSE: char = '\u{E001}';
+
+fn image_html(s: &str, shots: &std::cell::RefCell<Vec<String>>) -> Option<String> {
+    let href = reader_path(s)?;
+    let abs = doc::join(Path::new("/"), s.trim());
+    if Kind::of(&abs)? != Kind::Image {
+        return None;
+    }
+    let src = format!("{RAW}{}", encode_path(&abs.to_string_lossy()));
+    let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let html = format!(
+        "<a class=\"shot\" href=\"{}\"><img src=\"{}\" alt=\"{}\" loading=\"lazy\"></a>",
+        escape(&href),
+        escape(&src),
+        escape(&name)
+    );
+    let mut all = shots.borrow_mut();
+    all.push(html);
+    Some(format!("{SHOT_OPEN}{}{SHOT_CLOSE}", all.len() - 1))
+}
+
+/// A text with bare local paths (`/Users/me/report.md`, `~/shots/a.png`) as reader links or images; None when it
+/// names none the reader shows.
+fn linked_paths(text: &str, shots: &std::cell::RefCell<Vec<String>>) -> Option<String> {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut any = false;
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String, any: &mut bool| {
+        if word.is_empty() {
+            return;
+        }
+        let trail = word.len() - word.trim_end_matches(['.', ',', ';', ':', ')', '?', '!']).len();
+        let (core, tail) = word.split_at(word.len() - trail);
+        let lead = core.len() - core.trim_start_matches('(').len();
+        let (open, path) = core.split_at(lead);
+        let html = image_html(path, shots).or_else(|| {
+            reader_path(path).map(|href| format!("<a href=\"{}\">{}</a>", escape(&href), escape(path)))
+        });
+        match html {
+            Some(h) => {
+                *any = true;
+                out.push_str(&escape(open));
+                out.push_str(&h);
+                out.push_str(&escape(tail));
+            }
+            None => out.push_str(&escape(word)),
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        if c.is_whitespace() {
+            flush(&mut word, &mut out, &mut any);
+            out.push(c);
+        } else {
+            word.push(c);
+        }
+    }
+    flush(&mut word, &mut out, &mut any);
+    any.then_some(out)
 }
 
 /// A rendered document: sanitised HTML, its headings for a table of contents, and its front matter.
@@ -623,6 +723,18 @@ mod tests {
         let html = render("- [x] window\n- [ ] copy");
         assert!(html.contains("<li>☑ window</li>") && html.contains("<li>☐ copy</li>"), "{html}");
         assert!(!html.contains("<input"), "{html}");
+    }
+
+    #[test]
+    fn a_local_screenshot_shows_inline_and_a_bare_report_path_opens_in_the_reader() {
+        let html = render("See `/Users/me/shots/now.png` and the report /Users/me/reports/audit.md.");
+        assert!(html.contains(r#"<img src="/api/docs/file/Users/me/shots/now.png" alt="now.png""#), "{html}");
+        assert!(html.contains(r#"<a href="/docs?path=/Users/me/reports/audit.md""#), "{html}");
+        assert!(html.contains(">/Users/me/reports/audit.md</a>."), "{html}");
+        // An author's own image never renders, nor can text forge loom's marker.
+        let forged = render("\u{E000}0\u{E001} <img src=\"/api/docs/file/x.png\">");
+        assert!(!forged.contains("<img"), "{forged}");
+        assert!(render("a [link /Users/me/a.md](https://x.io) stays").contains("link /Users/me/a.md</a>"));
     }
 
     #[test]

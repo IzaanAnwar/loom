@@ -59,8 +59,15 @@ pub fn settle(f: &Facts) -> Settled {
     if f.children.is_empty() {
         return own;
     }
+    // CER-645: a parent's own "building" from a run or a push, with no PR of its own, is its children being built:
+    // it never holds the parent below them (CER-636 read Building while all its children were in PR).
+    let own_part = if own.stage == Stage::Building && f.prs.is_empty() { Stage::Planned } else { own.stage };
+    let stage = match rollup(own_part, &f.children) {
+        Stage::Planned if own.stage == Stage::Building => Stage::Building,
+        s => s,
+    };
     Settled {
-        stage: rollup(own.stage, &f.children),
+        stage,
         unverified: own.unverified || f.child_unverified,
         // A parent's own checked release says nothing about a child still short of Done.
         checked: own.checked && !f.child_unverified,
@@ -212,6 +219,19 @@ pub fn state_of(stage: Stage, unverified: bool, cur: WorkState) -> WorkState {
 mod tests {
     use super::*;
     use Stage::*;
+
+    /// CER-645 (CER-636): a parent built only through its children reads as far as they are, not "Building".
+    #[test]
+    fn a_parents_own_run_never_holds_it_below_its_children() {
+        let f = Facts { activity: true, children: vec![InPr, InPr, InPr], ..Default::default() };
+        assert_eq!(settle(&f).stage, InPr);
+        let f = Facts { activity: true, children: vec![InPr, Planned], ..Default::default() };
+        assert_eq!(settle(&f).stage, Building, "a child nobody started still reads as building");
+        let f = Facts { activity: true, children: vec![Planned], ..Default::default() };
+        assert_eq!(settle(&f).stage, Building, "its own run is still activity");
+        let own_pr = Facts { prs: vec![pr(PrState::Open, None)], children: vec![OnQa], ..Default::default() };
+        assert_eq!(settle(&own_pr).stage, InPr, "a PR of its own still counts");
+    }
 
     fn pr(state: PrState, merged_seq: Option<i64>) -> PrFact {
         PrFact {

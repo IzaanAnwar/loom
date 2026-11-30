@@ -490,7 +490,7 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             true => prs_by.remove(&work.id).unwrap_or_default(),
             false => r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })?,
         };
-        let prs = full_prs
+        let prs: Vec<PrChip> = full_prs
             .iter()
             .cloned()
             .map(|p| PrChip {
@@ -520,6 +520,7 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
         } else {
             0
         };
+        let carried_by = super::card_truth::carried_by(r, &work, &prs)?;
         out.push(WorkCard {
             round,
             unverified: super::standing::unverified(r, &work)?,
@@ -542,6 +543,9 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             tests_weakened: None,
             pushed: Vec::new(),
             blocked_why: None,
+            finish: super::card_truth::finish(r, &work)?,
+            carried_by,
+            last_fact: None,
             work,
         });
     }
@@ -887,7 +891,24 @@ pub fn board_with(
         }
         c.owner = super::claim::owner(r, ctx.now, ClaimKind::Work, &c.work.id)?;
         c.blocked_why = super::standing::blocked_why(r, ctx.cfg, ctx.now, &c.work)?;
+        c.last_fact = super::card_truth::last_fact(r, &c.work.id)?;
+        // CER-645: building with nothing running and no fact for two days reads as paused, not "Building".
+        if !c.paused && c.last_fact.as_ref().is_some_and(|f| ctx.now.secs_since(f.at) >= super::standing::QUIET_BUILDING_SECS) {
+            c.paused = super::standing::quiet_building(r, ctx.now, &c.work)?;
+        }
         cards.push(c);
+    }
+    // CER-645: a child's PR shows on its parent too, so a grouped PR links every item it carries.
+    let children_prs: Vec<(String, Vec<PrChip>)> =
+        cards.iter().filter_map(|c| c.work.parent_id.clone().map(|p| (p, c.prs.clone()))).collect();
+    for (parent, prs) in children_prs {
+        if let Some(p) = cards.iter_mut().find(|c| c.work.id == parent) {
+            for pr in prs {
+                if !p.prs.iter().any(|x| x.url == pr.url) {
+                    p.prs.push(pr);
+                }
+            }
+        }
     }
     let columns = shown
         .iter()

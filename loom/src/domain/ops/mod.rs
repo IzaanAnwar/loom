@@ -13,6 +13,8 @@ pub mod cards;
 pub mod channel;
 pub mod claim;
 pub mod claim_check;
+pub mod ask_card;
+pub mod card_truth;
 pub mod cockpit;
 pub mod comment;
 pub mod coord;

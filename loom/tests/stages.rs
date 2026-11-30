@@ -959,7 +959,7 @@ fn the_truth_check_keeps_the_board_true_by_itself() {
     env.advance(5 * 24 * 60);
     let later = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
     assert!(later.stale.contains_key(&w), "merged with no fact for 5 days: {:?}", later.stale);
-    assert!(later.line().unwrap().contains("active items have news in the last 3 days"), "{:?}", later.line());
+    assert!(later.line().unwrap().contains("quiet 3+ days"), "{:?}", later.line());
 }
 
 /// A release row and its record, as `release record` (a session) or the sync's tag detection writes them.

@@ -86,7 +86,7 @@ A finding that came from an agent's wrong assumption, a claim it retracted, a re
 ## 6. Merge and evidence
 
 - Merge only when CI is green on the current base, and with the repo's merge tool if it has one. Merge, never rebase or force-push.
-- Record the review in loom: `loom evidence add --work CER-n --kind review --pass --ref <repo>#<pr> --revision <sha> --file <ledger>`, for the head that was reviewed. Recorded by the builder's own run it doesn't count as independent. The council passes the merge gate once its checks pass on that head (`loom council --pr <PR>`); otherwise close it the way the user's rules say.
+- Record the review in loom: `loom evidence add --work CER-n --kind review --pass --ref <repo>#<pr> --revision <sha> --file <ledger>`, for the head that was reviewed. Recorded by the builder's own run it doesn't count as independent. Once its checks pass on that head the merge gate reaches the owner, who passes it (`gates.owner_only`, on by default: every merge gate is the owner's); with it off the council passes it itself (`loom council --pr <PR>`).
 - PR bodies say "Review round N", with no tool or model names. Models and usage belong in the ledger.
 - A grouped PR carries its layered review as recorded evidence (the template's "Review layers": independent review, security or money lens, fix plan, fresh final review, CI on head, QA per item); "review rounds: N" alone is not enough.
 - A reviewed PR isn't done. QA evidence on the deployed build comes next (see `execute-work`).

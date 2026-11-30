@@ -602,6 +602,15 @@ pub struct WorkCard {
     /// What blocks it, in the words every surface prints (`ops::standing::blocked_why`; board only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_why: Option<String>,
+    /// CER-645: how a finished item ended ("Done · in prod (REL-3)", "In prod · awaiting verification").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<String>,
+    /// CER-645: what carried a finished item ("by app#12", "no PR of its own: done under CER-9").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_by: Option<String>,
+    /// CER-645: its newest fact in words, and when (board only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_fact: Option<crate::domain::ops::card_truth::LastFact>,
 }
 
 fn is_zero(n: &u32) -> bool {

@@ -7,6 +7,8 @@
   import { decisionPath, link, route, workPath } from '../../lib/router.svelte';
   import Markdown from '../../lib/Markdown.svelte';
   import TaskBody from './TaskBody.svelte';
+  import NowCard from '../now/NowCard.svelte';
+  import type { NowCard as Card } from '../../lib/types';
 
   /** `confirms`: an agent's relayed answer stands in for the owner's own act, which is still owed (CER-611). */
   let { d, showWork = true, confirms = false }: { d: Decision; showWork?: boolean; confirms?: boolean } = $props();
@@ -20,6 +22,20 @@
   const waiting = $derived(open && d.stage === 'awaiting_review');
   const here = $derived(route.path === decisionPath(d.id));
   const task = $derived(d.kind === 'task');
+  /** CER-645: an open question or approval shows as the one ask card Needs you shows; a task keeps its body view. */
+  const asCard = $derived(open && !task && d.kind !== 'note');
+  let card = $state<Card | null>(null);
+  $effect(() => {
+    if (!asCard) return;
+    const id = d.id;
+    void d.state;
+    api.card(id).then(
+      (c) => {
+        if (id === d.id) card = c;
+      },
+      () => (card = null),
+    );
+  });
   /** CER-507: an agent passing a gate says why; the board shows it, or that none was recorded. */
   const agentGate = $derived(!!d.gate_for && d.answer_from?.via === 'session');
 
@@ -60,14 +76,16 @@
       {:else}<span class="chip {d.state === 'answered' ? 'ok' : ''}">{human(d.state)}</span>{/if}
     {/if}
   </header>
-  <p class="what">{d.what}</p>
-  {#if task}
+  {#if asCard && card}
+    <NowCard {card} />
+  {:else}<p class="what">{d.what}</p>{/if}
+  {#if asCard}{:else if task}
     <TaskBody id={d.id} ask={d.ask} />
   {:else if d.ask && d.ask !== d.what}<div class="ask muted"><Markdown text={d.ask} cut={here ? 900 : 300} copy="the question" /></div>{/if}
   {#if waiting}<p class="muted waiting">Agents are still reviewing this PR. You can answer now, or wait until it shows in Needs me.</p>{/if}
 
   {#if open}
-    {#if task}
+    {#if asCard}{:else if task}
       <div class="reply" role="group" aria-label="Answer {d.id}">
         {#each d.options as o (o)}
           <button type="button" class="opt" disabled={busy} onclick={() => reply(o)}>{o}</button>
@@ -106,6 +124,12 @@
 </article>
 
 <style>
+  /* The ask card sits inside the decision's own frame: one border, not two. */
+  .decision > :global(.card) {
+    padding: 4px 0 2px;
+    border: 0;
+    background: transparent;
+  }
   .decision {
     display: grid;
     gap: 4px;

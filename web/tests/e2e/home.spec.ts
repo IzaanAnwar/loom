@@ -111,8 +111,7 @@ test('a gate waiting on review is a quiet count on Needs you, and the owner can 
   await page.goto(`/decisions/${gate.id}`);
   const item = page.locator(`[data-decision="${gate.id}"]`);
   await expect(item).toContainText('Waiting on review');
-  await item.getByRole('button', { name: 'Approve' }).click();
-  await item.getByRole('button', { name: 'Send answer' }).click();
+  await item.getByRole('button', { name: /^Approve/ }).click();
   await expect(item.locator('.answer')).toContainText('Approve');
   await page.goto('/');
   await expect(page.locator('.needs [data-waiting-review]')).toHaveCount(0);

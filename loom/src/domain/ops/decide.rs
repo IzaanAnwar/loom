@@ -48,6 +48,14 @@ pub fn ask_with(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: serde_js
     if let Some(w) = &input.work_id {
         need_work(tx, w)?;
     }
+    // CER-645: an ask with no item is about the item its words name, so every card heads "About: CER-n".
+    let work_id = match &input.work_id {
+        Some(w) => Some(w.clone()),
+        None if input.gate_for.is_none() => {
+            super::ask_card::linked_item(&*tx, &ctx.cfg.work.prefix, &format!("{} {}", input.what, input.ask))?
+        }
+        None => None,
+    };
     let mut options = input.options.clone();
     if input.kind == DecisionKind::Task {
         // The body is copied out of the board and pasted elsewhere, so it is held to what a message may carry.
@@ -69,7 +77,7 @@ pub fn ask_with(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: serde_js
         unblocks: input.unblocks.trim().to_string(),
         options,
         gate_for: input.gate_for,
-        work_id: input.work_id.clone(),
+        work_id,
         run_id: ctx.run_id.clone(),
         asked_by_session: ctx.session_id.clone(),
         asked_by: ctx.actor.id.clone(),
@@ -376,6 +384,44 @@ pub(super) fn tell_question_back(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, asked
     tell_asker(tx, ctx, d, text, false).map(|_| ())
 }
 
+/// CER-645: the owner asks for a plainer explanation instead of answering ("Explain more"). The ask stays open,
+/// marked "explanation asked", and its asker (for a merge gate, the session holding its PR) is told to reword it in
+/// place; the rewording clears the mark. Only the owner asks it.
+pub fn explain(tx: &mut dyn Tx, ctx: &Ctx, id: &str, note: Option<&str>) -> Result<Decision> {
+    if !ctx.is_human() {
+        return Err(Error::refused("only the owner asks for a plainer explanation (the board's Explain more)"));
+    }
+    let d = need_decision(&*tx, id)?;
+    let gate_waiting = d.gate_for == Some(GateFor::Merge) && owner_must_pass(&*tx, ctx, &d)?;
+    if d.state != DecisionState::Open && !gate_waiting {
+        return Err(Error::refused(format!("{id} is {}: nothing to explain", d.state)));
+    }
+    let note = note.map(str::trim).filter(|n| !n.is_empty());
+    let mut data = json!({});
+    if let Some(n) = note {
+        data["note"] = json!(n);
+    }
+    emit(tx, ctx, ctx.event(ty::DECISION_EXPLAIN).decision(&d.id).work(d.work_id.as_deref()).data(data))?;
+    let said = note.map(|n| format!(" They wrote: \"{n}\".")).unwrap_or_default();
+    let text = if d.gate_for.is_some() {
+        format!(
+            "The owner asked for a plainer explanation of {} before passing it.{said} Put a short plain summary of what \
+             the PR changes and why at the top of its body (the gate card shows its first lines), and screenshots for a \
+             UI change in the item's evidence; the gate stays open.",
+            d.id
+        )
+    } else {
+        format!(
+            "The owner asked for a plainer explanation of {} before answering.{said} It stays open: reword it in place, \
+             in plain words (what it is, why it matters, what each option does): `loom decide reword {} --what \
+             \"...\" --why \"...\" --situation \"...\"`.",
+            d.id, d.id
+        )
+    };
+    tell_asker(tx, ctx, &d, text, true)?;
+    need_decision(&*tx, id)
+}
+
 /// CER-626: the words that may stand beside a yes in an answer that passes a gate ("ok, go ahead").
 const GATE_FILLER: [&str; 7] = ["it", "ahead", "please", "now", "fine", "good", "this"];
 
@@ -603,6 +649,11 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
             answer.trim()
         ))));
     }
+    // D-1023: a merge gate an agent, the council or a rule passed before gates became the owner's alone still holds
+    // the merge (`gate::check`) and shows on Needs you; the owner's own answer there takes its place.
+    if owner_must_pass(&*tx, ctx, &d)? {
+        return Ok(Ok(supersede(tx, ctx, id, answer, "the owner's own answer: merge gates are the owner's alone", how)?));
+    }
     if d.state != DecisionState::Open {
         let standing = d.answer.clone().unwrap_or_default();
         if d.state == DecisionState::Dropped || d.answer.is_none() {
@@ -665,6 +716,16 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     Ok(Ok(need_decision(tx, id)?))
 }
 
+/// A merge gate answered, but not by the owner, while merge gates are the owner's alone: the owner's answer replaces
+/// it. Only for the owner themselves (a human caller).
+fn owner_must_pass(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
+    Ok(ctx.is_human()
+        && d.gate_for == Some(GateFor::Merge)
+        && matches!(d.state, DecisionState::Answered | DecisionState::Done)
+        && !super::gate::answered_by_owner(d)
+        && super::settings::gates_owner_only(r, ctx.cfg)?)
+}
+
 /// CER-561: one approval, one decision. A relayed answer whose context names another decision this session asked
 /// (a pop-up the owner answered) with the same answer closes that one as carried over: the session doesn't close
 /// both by hand, and nobody is pinged about the copy.
@@ -702,6 +763,16 @@ fn fold_twin(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, answer: &str, how: &How) 
 fn guard_agent_gate(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()> {
     if d.gate_for.is_none() || ctx.actor.kind != ActorKind::Agent {
         return Ok(());
+    }
+    // D-1023: every merge gate comes to the owner. With `gates.owner_only` on (the default) no agent passes one,
+    // under full access or relaying: the owner approves it on the board's Needs you page or in a terminal.
+    if d.gate_for == Some(GateFor::Merge) && super::settings::gates_owner_only(r, ctx.cfg)? {
+        return Err(Error::refused(format!(
+            "{id} is a merge gate, and merge gates are the owner's alone ({key} = on): the owner approves it on the \
+             board's Needs you page or in a terminal. Wait for it: `loom decide wait {id}`",
+            id = d.id,
+            key = super::settings::GATES_OWNER_ONLY
+        )));
     }
     let said = how.context.as_deref().is_some_and(|c| !c.trim().is_empty());
     if gate_needs_owner(r, ctx.cfg, d)? && !(how.relayed && said) {

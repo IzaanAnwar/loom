@@ -238,12 +238,14 @@
                     onkeydown={() => {}}
                     role="presentation"
                   >
-                    <span class="ask" title={c.ask}>{first(c.what || c.ask)}</span>
+                    <span class="ask" title={c.headline}>{first(c.headline || c.what || c.ask)}</span>
                     <span class="meta">
                       <span>{c.session_name ?? c.asked_by}</span>
                       {#if c.gate_for}<span class="gate">{c.gate_for} gate</span>{/if}
                       {#if c.work}<span class="on-item">on <IdRef id={c.work.id} /></span>{/if}
-                      {#if c.unblocks}<span class="blocks" title={c.unblocks}>blocks {first(c.unblocks)}</span>{/if}
+                      {#if c.unblocks && c.why_given && !c.gate}<span class="blocks" title={c.unblocks}>blocks {first(c.unblocks)}</span>{/if}
+                      {#if c.liveness}<span class="gone" title={c.liveness}>asker gone</span>{/if}
+                      {#if c.explain_asked}<span class="gone">explanation asked</span>{/if}
                     </span>
                     <span class="age" title={c.opened_at}>{agoText(c.opened_at, clock.now)}</span>
                     {#if answers(c).length}
@@ -306,7 +308,7 @@
         </div>
         {#if selected}
           <aside class="detail" aria-label="{selected.id} in full">
-            {#key selected.id}<NowCard card={selected} keys={!!chosen} title={first(selected.what || selected.ask)} bind:busy={cardBusy} locked={busy !== null} onsending={(id) => (mine[id] = true)} onanswered={() => load()} />{/key}
+            {#key selected.id}<NowCard card={selected} keys={!!chosen} bind:busy={cardBusy} locked={busy !== null} onsending={(id) => (mine[id] = true)} onanswered={() => load()} />{/key}
           </aside>
         {/if}
       </div>
@@ -444,6 +446,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
+  }
+  .gone {
+    color: var(--amber-ink);
   }
   .gate {
     color: var(--warning-ink);

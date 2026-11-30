@@ -356,9 +356,34 @@ fn the_train_tags_services_in_the_order_their_items_need() {
     assert_eq!(app.untracked[0].acked.as_deref(), Some("docs only"));
 }
 
+/// D-1023 off: the council passes merge gates itself, the flow before every gate came to the owner.
+fn council_passes_gates(env: &mut Env) {
+    env.as_(&human(), |tx, ctx| {
+        ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), Some("the council's own flow"))
+    });
+}
+
+/// D-1023: with merge gates the owner's alone (the default), the council records its checks but never answers a gate:
+/// a ready gate whose council passed waits on the owner, and the merge waits on the owner's own yes.
+#[test]
+fn the_council_never_passes_a_merge_gate_the_owner_owns() {
+    let mut env = Env::new("train-council-owner-only");
+    let w = env.work("Invoices");
+    let pr = url(APP, 560);
+    open_pr(&mut env, APP, 560, &w, "aaaaaaa1111", "SUCCESS", &["src/lib/payments/invoice.ts"]);
+    review(&mut env, &w, "aaaaaaa1111");
+    let g = gates(&mut env, &w).remove(0);
+    assert_eq!((g.state, g.stage), (DecisionState::Open, Some(GateStage::Ready)), "{g:?}");
+    assert!(needs_me(&mut env).decisions.iter().any(|r| r.decision.id == g.id), "it reaches the owner");
+    assert!(!gate_check(&mut env, &pr).ok);
+    env.as_(&human(), |tx, ctx| decide::answer(tx, ctx, &g.id, "Approve"));
+    assert!(gate_check(&mut env, &pr).ok, "the owner's yes passes it");
+}
+
 #[test]
 fn a_merge_gate_passes_itself_once_the_council_passes_on_the_head() {
     let mut env = Env::new("train-council");
+    council_passes_gates(&mut env);
     let w = env.work("Invoices");
     let pr = url(APP, 560);
     open_pr(&mut env, APP, 560, &w, "aaaaaaa1111", "SUCCESS", &["src/lib/payments/invoice.ts"]);
@@ -394,6 +419,7 @@ fn a_merge_gate_passes_itself_once_the_council_passes_on_the_head() {
 #[test]
 fn a_failing_check_keeps_the_gate_off_the_owner_and_money_ui_reaches_the_owner() {
     let mut env = Env::new("train-council-owner");
+    council_passes_gates(&mut env);
     let bug = env.work_with(WorkCreate { title: "Refund bug".into(), kind: Some(WorkType::Bug), ..Default::default() });
     open_pr(&mut env, APP, 570, &bug, "aaaaaaa1111", "SUCCESS", &["src/lib/payments/refund.ts"]);
     review(&mut env, &bug, "aaaaaaa1111");
@@ -1022,6 +1048,7 @@ fn a_gate_stays_ready_over_an_update_branch_merge() {
 #[test]
 fn review_on_a_grouped_prs_other_item_counts_for_its_gate() {
     let mut env = Env::new("train-gate-grouped");
+    council_passes_gates(&mut env);
     council_only(&mut env, &["review", "ci", "rollback-note"]);
     let (first, second) = (env.work("Primary"), env.work("Secondary"));
     let pr = url(APP, 530);

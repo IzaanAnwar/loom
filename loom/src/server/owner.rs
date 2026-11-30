@@ -16,6 +16,26 @@ pub async fn now(State(s): State<Shared>) -> ApiResult<Json<ops::cockpit::Now>> 
     Ok(Json(s.db.read(ops::cockpit::now).await?))
 }
 
+/// `GET /api/decisions/:id/card`: one ask as every page shows it (CER-645).
+pub async fn decision_card(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<ops::cockpit::Card>> {
+    Ok(Json(s.db.read(move |r, ctx| ops::cockpit::card_for(r, ctx, &id)).await?))
+}
+
+#[derive(Deserialize, Default)]
+pub struct ExplainRequest {
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// `POST /api/decisions/:id/explain`: "Explain more": the asker is asked to reword it plainly; it stays open.
+pub async fn explain(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+    Body(req): Body<ExplainRequest>,
+) -> ApiResult<Json<Decision>> {
+    Ok(Json(s.db.write(move |tx, ctx| ops::decide::explain(tx, ctx, &id, req.note.as_deref())).await?))
+}
+
 #[derive(Deserialize)]
 pub struct PresenceEdit {
     /// `12h`; absent: back at the desk.

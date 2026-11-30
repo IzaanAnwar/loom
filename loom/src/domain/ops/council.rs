@@ -563,7 +563,8 @@ fn council_actor() -> Actor {
 }
 
 /// Records the merge council of each open PR on the item (only `pr` when given) as a `council.checked` fact when its
-/// result at the head changed, and passes the item's ready gates on a PR whose council passed with no owner check.
+/// result at the head changed, and passes the item's ready gates on a PR whose council passed with no owner check,
+/// unless merge gates are the owner's alone (`gates.owner_only`, the default).
 pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, pr: Option<&str>) -> Result<()> {
     if ctx.cfg.council.check.is_empty() {
         return Ok(());
@@ -593,6 +594,11 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, pr: Option<&str>) -> Re
         let ev = ev.outcome(if v.passed { "ok" } else { "fail" }).data(serde_json::to_value(&v)?);
         let recorded = if v.checks.is_empty() { None } else { emit(tx, &council, ev)? };
         if !v.passed && by_rule.is_none() {
+            continue;
+        }
+        // D-1023: with merge gates the owner's alone, the council records its checks (the gate card shows them) but
+        // never answers a gate, and no gate rule stands in for the owner.
+        if super::settings::gates_owner_only(&*tx, ctx.cfg)? {
             continue;
         }
         let gates = tx.decisions(&DecisionQuery {

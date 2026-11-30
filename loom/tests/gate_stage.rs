@@ -306,6 +306,16 @@ fn an_agent_under_full_access_says_why_and_never_passes_an_owner_only_gate_alone
             ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how).map(|o| o.map(|_| ()))
         })
     };
+    // D-1023: merge gates are the owner's alone by default: not even the owner's words relayed pass one, and an
+    // agent can't switch that off under the grant.
+    let relayed = ops::decide::How { relayed: true, context: Some("owner in chat: 'approve 610'".into()) };
+    let refused = answer(&mut env, relayed).unwrap_err();
+    assert!(refused.message.contains("owner's alone"), "{}", refused.message);
+    let off = |tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx| {
+        ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), Some("the flow before D-1023"))
+    };
+    assert!(env.try_as(&session("s1"), Source::Cli, off).is_err(), "only the owner changes who passes gates");
+    env.as_(&human(), off);
     let bare = answer(&mut env, ops::decide::How::default()).unwrap_err();
     assert_eq!(bare.code, ErrorCode::Refused, "the grant alone passes no gate");
     let rule = ops::decide::How { relayed: false, context: Some("owner rule: merges are the orchestrator's".into()) };
@@ -385,4 +395,58 @@ fn a_gate_passes_only_on_a_yes() {
         .unwrap()
         .ok;
     assert!(ok, "Approve passes the gate");
+}
+
+/// D-1023: every merge gate comes to the owner. A gate an agent passed under the old flow still holds the merge once
+/// gates are the owner's alone, waits on Needs you with what its PR holds, and the owner's own Approve lets it through.
+#[test]
+fn merge_gates_are_the_owners_alone_and_show_what_their_pr_holds() {
+    let mut env = quiet_council("gate-owner-only");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    let set = |env: &mut Env, v: &str| {
+        let v = v.to_string();
+        env.as_(&human(), move |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some(&v), None));
+    };
+    let check = |env: &mut Env| {
+        let (cfg, now, w) = (env.cfg.clone(), env.now(), w.clone());
+        env.db
+            .read(|r| {
+                let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+                ops::gate::check(r, &ctx, Some(&w), Some(PR), GateFor::Merge)
+            })
+            .unwrap()
+            .ok
+    };
+    // The flow before D-1023: an agent passes it under the grant, saying why.
+    set(&mut env, "off");
+    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()) };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how)).unwrap();
+    assert!(check(&mut env), "passed by an agent while the setting is off");
+    // Owner-only: that answer no longer lets the merge through, and the gate waits on the owner with its PR's facts.
+    set(&mut env, "on");
+    assert!(!check(&mut env), "an agent's yes holds the merge");
+    let needs = home(&mut env).needs_me.decisions;
+    assert!(needs.iter().any(|r| r.decision.id == d.id), "it waits on Needs you");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let card = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::cockpit::card_for(r, &ctx, &d.id)
+        })
+        .unwrap();
+    let g = card.gate.expect("a gate card");
+    assert_eq!((g.pr_title.as_deref(), g.ci.as_str()), (Some("feat: invoices"), "green"));
+    assert_eq!(g.matched, vec!["src/lib/payments/invoice.ts"]);
+    assert!(g.passed_by.is_some(), "it says who passed it before");
+    assert_eq!(card.descriptions, vec![ops::ask_card::GATE_APPROVE, ops::ask_card::GATE_HOLD]);
+    assert!(card.headline.starts_with("Merge ") && card.headline.ends_with("#560: feat: invoices?"), "{}", card.headline);
+    // The owner's own Approve passes it.
+    env.as_(&human(), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &Default::default())).unwrap();
+    assert!(check(&mut env), "the owner's yes passes it");
+    assert!(!home(&mut env).needs_me.decisions.iter().any(|r| r.decision.id == d.id));
 }

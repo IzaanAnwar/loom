@@ -345,7 +345,9 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     let mut names = BTreeMap::new();
     let mut decisions = Vec::new();
     let mut waiting_on_review = 0;
-    for d in r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })? {
+    let mut asks = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
+    asks.extend(passed_without_owner(r, ctx)?);
+    for d in asks {
         if d.waits_on_review() {
             waiting_on_review += 1;
             continue;
@@ -374,6 +376,31 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     let count = (decisions.len() + reviews.len() + conflicts.len() + messages.len()) as u32;
     let system = super::msg::system_for_owner(r, ctx.now)?;
     Ok(NeedsMe { decisions, waiting_on_review, reviews, conflicts, messages, system, count })
+}
+
+/// D-1023: merge gates an agent, the council or a rule approved on a PR still open, while merge gates are the
+/// owner's alone: they hold the merge until the owner's own answer, so they wait on Needs you with the open ones.
+pub fn passed_without_owner(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
+    if !super::settings::gates_owner_only(r, ctx.cfg)? {
+        return Ok(Vec::new());
+    }
+    let q = DecisionQuery {
+        states: vec![DecisionState::Answered, DecisionState::Done],
+        gate_for: Some(GateFor::Merge),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    for d in r.decisions(&q)? {
+        let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
+        if !approved || super::gate::answered_by_owner(&d) {
+            continue;
+        }
+        let Some(url) = super::gate::pr_of(&d.unblocks) else { continue };
+        if r.pr(url)?.is_some_and(|p| matches!(p.state, PrState::Open | PrState::Draft)) {
+            out.push(d);
+        }
+    }
+    Ok(out)
 }
 
 /// What `agent` reads about many runs at once (CER-566): their background jobs of the last `CLAIM_TTL`, their newest

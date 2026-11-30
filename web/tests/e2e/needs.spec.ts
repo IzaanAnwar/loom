@@ -1,5 +1,6 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { SESSION, loom, seeded, signIn } from './loom';
+import { SESSION, loom, root, seeded, signIn } from './loom';
 
 test.beforeEach(async ({ page }) => {
   await page.goto(signIn());
@@ -128,4 +129,66 @@ test('answering with keys twice in a row needs only the read pause', async ({ pa
   await expect(page.locator(`[data-row="${next}"]`)).toHaveCount(0);
   await expect(page.locator('[data-key-hint]')).toHaveCount(0);
   void b;
+});
+
+// CER-645: an ask stands alone: the question as its headline, what it is about, why it matters (always), the owner's
+// earlier answer on the item, commands kept for agents, and Explain more instead of asking in chat.
+test('an ask stands alone, and Explain more keeps it open until the asker rewords it', async ({ page }) => {
+  const s = seeded();
+  const first = loom<{ id: string }>(['decide', 'ask', 'Pick the export format', 'CSV or JSON?', 'the export waits',
+    '--option', 'CSV', '--option', 'JSON', '--work', s.docs]).id;
+  loom(['decide', 'answer', first, 'CSV']);
+  const d = loom<{ id: string }>(
+    ['decide', 'ask', `From Sora, ${s.docs} runbook export, round 1 of 2`,
+      `From Sora, ${s.docs} runbook export, round 1 of 2. The CSV export is built. Which columns should it carry first? Agents then run \`loom decide wait ${first}\`.`,
+      "Sora's next step", '--situation', 'The export is built and nobody picked its columns',
+      '--option', 'All', '--does', 'every column goes out', '--option', 'Core', '--does', 'five columns go out',
+      '--distinct-from', first],
+    { LOOM_SESSION: SESSION },
+  ).id;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/now');
+  await page.locator(`[data-row="${d}"]`).click();
+  const card = page.locator(`[data-now="${d}"]`);
+  await expect(card.locator('.headline')).toHaveText('Which columns should it carry first?');
+  await expect(card.locator('[data-origin]')).toContainText(`From Sora, ${s.docs} runbook export`);
+  await expect(card.locator('[data-about]')).toContainText(`About ${s.docs}`);
+  await expect(card.locator('[data-part="why"]')).toContainText('waits on your answer');
+  await expect(card.locator('[data-earlier]')).toContainText(first);
+  await expect(card.locator('[data-earlier]')).toContainText('“CSV”');
+  await expect(card.locator('.ask')).not.toContainText('loom decide wait');
+  await expect(card.locator('.for-agents')).toContainText(`loom decide wait ${first}`);
+
+  await card.locator('[data-explain]').click();
+  await expect(card.locator('[data-explain-asked]')).toBeVisible();
+  expect(loom<{ state: string }>(['decide', 'show', d]).state).toBe('open');
+  loom(['decide', 'reword', d, '--why', 'The runbook export ships with the next release and waits on the columns'], { LOOM_SESSION: SESSION });
+  await page.reload();
+  await page.locator(`[data-row="${d}"]`).click();
+  await expect(card.locator('[data-explain-asked]')).toHaveCount(0);
+  await expect(card.locator('[data-part="why"]')).toContainText('ships with the next release');
+});
+
+// D-1023: a merge gate gives the owner something to judge: the PR, why it is gated, the screenshots for a UI gate,
+// and what Approve and Hold do.
+test('a UI merge gate shows its PR, its screenshots and what each answer does', async ({ page }) => {
+  const s = seeded();
+  mkdirSync(`${root}clones/shots`, { recursive: true });
+  // A 1×1 PNG: enough for the reader to serve it as an image.
+  writeFileSync(`${root}clones/shots/gate.png`, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64'));
+  loom(['evidence', 'add', '--work', s.planned, '--kind', 'screenshot', '--note', `Desktop: ${root}clones/shots/gate.png`]);
+  const pr = 'https://github.com/acme/acme-app/pull/9401';
+  const g = loom<{ id: string }>(['decide', 'ask', 'Merge gate: acme-app#9401 needs screenshot approval (ui)', 'Approve the screenshots before merge',
+    `${s.planned} merge (${pr})`, '--kind', 'approval', '--gate', 'merge', '--option', 'Approve', '--option', 'Hold', '--work', s.planned]).id;
+  await page.goto('/now');
+  await page.locator(`[data-row="${g}"]`).click();
+  const card = page.locator(`[data-now="${g}"]`);
+  await expect(card.locator('.headline')).toHaveText('Approve merging acme-app#9401?');
+  await expect(card.locator('[data-gate] .pr a')).toHaveAttribute('href', pr);
+  await expect(card.locator('[data-gate] .reason')).toContainText('what people see');
+  const img = card.locator('[data-gate] .shots img');
+  await expect(img).toHaveAttribute('src', `/api/docs/file${root}clones/shots/gate.png`);
+  await expect.poll(() => img.evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBe(1);
+  await expect(card.getByRole('button', { name: /^Approve/ })).toContainText('Merges the PR once its checks pass');
+  await expect(card.getByRole('button', { name: /^Hold/ })).toContainText('the builder is told');
 });

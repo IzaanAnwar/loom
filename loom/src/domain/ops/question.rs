@@ -74,6 +74,14 @@ pub fn gaps(prefix: &str, p: &Parts) -> Vec<String> {
             "why it matters: what breaks or waits (<UNBLOCKS>, --why, or a `Why it matters:` section)".to_string(),
         );
     }
+    // CER-645: the owner reads the what and the why; commands and loom's words go elsewhere (the situation or a
+    // message to agents).
+    for (part, text) in [("what", &p.what), ("why it matters", &p.why)] {
+        let found = super::ask_card::lint(text);
+        if !found.is_empty() {
+            out.push(format!("plain words in {part}: it carries {}", found.join(", ")));
+        }
+    }
     if !p.options.is_empty() && (p.does.len() != p.options.len() || p.does.iter().any(|d| d.trim().is_empty())) {
         out.push(format!(
             "what each option does in practice: one --does after each --option ({} options, {} descriptions), or \
@@ -136,7 +144,9 @@ pub fn parse_sections(body: &str, p: &mut Parts) {
 }
 
 /// What a pop-up question lacks: enough words to carry its context, a description per option, where it comes from.
-pub fn pop_up_gaps(prefix: &str, min_words: u64, q: &super::cockpit::Question) -> Vec<String> {
+/// `on_item`: the asking session's run is on an item, so loom knows where it comes from (CER-645: the guard checks
+/// that context exists, not that the text opens "From X").
+pub fn pop_up_gaps(prefix: &str, min_words: u64, q: &super::cockpit::Question, on_item: bool) -> Vec<String> {
     let text = format!("{} {}", q.header.as_deref().unwrap_or(""), q.question);
     let n = text.split_whitespace().count() as u64;
     let mut out = Vec::new();
@@ -150,7 +160,7 @@ pub fn pop_up_gaps(prefix: &str, min_words: u64, q: &super::cockpit::Question) -
     if !bare.is_empty() {
         out.push(format!("what each option does in practice (no description: \"{}\")", bare.join("\", \"")));
     }
-    if !names_origin(prefix, &text) {
+    if !on_item && !names_origin(prefix, &text) {
         out.push(format!("where it comes from: its item ({prefix}-n), its PR (repo#n) or \"from <your session>\""));
     }
     out
@@ -193,6 +203,9 @@ pub struct Brief {
     /// The asking agent's check of a done task (`decide check`), the latest one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<Check>,
+    /// CER-645: when the owner asked for a plainer explanation, until a rewording answers it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explain_asked: Option<Ts>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
@@ -235,11 +248,23 @@ fn descriptions_of(v: &Value) -> Option<Vec<String>> {
 pub fn brief(r: &dyn Reader, id: &str) -> Result<Brief> {
     let events = r.events(&EventQuery {
         decision_id: Some(id.to_string()),
-        kinds: vec![ty::DECISION_ASKED.into(), ty::DECISION_REWORDED.into(), ty::DECISION_CHECKED.into()],
+        kinds: vec![
+            ty::DECISION_ASKED.into(),
+            ty::DECISION_REWORDED.into(),
+            ty::DECISION_CHECKED.into(),
+            ty::DECISION_EXPLAIN.into(),
+        ],
         ..Default::default()
     })?;
     let mut b = Brief::default();
     for e in events {
+        if e.kind == ty::DECISION_EXPLAIN {
+            b.explain_asked = Some(e.ts);
+            continue;
+        }
+        if e.kind == ty::DECISION_REWORDED {
+            b.explain_asked = None;
+        }
         if e.kind == ty::DECISION_CHECKED {
             b.check = Some(Check {
                 passed: e.data.get("passed").and_then(Value::as_bool).unwrap_or(false),
@@ -394,7 +419,7 @@ struct Shape {
 
 /// A pop-up decision's header, from its `what` ("<header>: <the question, clipped>"); none when `what` is only the
 /// clipped question. A `what` that is neither (a rewording's) counts as the header.
-fn pop_up_header(what: &str, ask: &str) -> Option<String> {
+pub(crate) fn pop_up_header(what: &str, ask: &str) -> Option<String> {
     let clipped = |t: &str| t.trim_end_matches('…').trim_end().to_string();
     if let Some((h, rest)) = what.split_once(": ")
         && ask.starts_with(&clipped(rest))
@@ -414,7 +439,7 @@ fn shape_gaps(prefix: &str, min: u64, s: &Shape) -> Vec<String> {
             options: options.collect(),
             multi: false,
         };
-        return pop_up_gaps(prefix, min, &q);
+        return pop_up_gaps(prefix, min, &q, s.work.is_some());
     }
     let p = Parts {
         what: s.what.clone(),

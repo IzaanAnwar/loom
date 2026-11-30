@@ -10,6 +10,8 @@
   import Icon from '../../lib/icons/Icon.svelte';
   import { STAGE_LABEL, provenance } from '../../lib/stages';
   import CardFrame from './CardFrame.svelte';
+  import { clock } from '../../lib/clock.svelte';
+  import { agoText } from '../../lib/format';
 
   let { card }: { card: WorkCard } = $props();
 
@@ -65,10 +67,12 @@
       </span>
     {/if}
     {#if card.blocked}<span class="chip critical"><Icon name="block" size={11} />blocked</span>{/if}
-    {#if ['merged', 'on_qa', 'qa_verified', 'in_prod'].includes(card.stage)}<span class="chip stage" title="Its stage">{STAGE_LABEL[card.stage]}</span>{/if}
+    {#if card.finish}<span class="chip stage" class:ok={card.finish.startsWith('Done · in prod')} data-finish title={card.carried_by ? `How it ended: ${card.carried_by}` : 'How it ended'}>{card.finish}</span
+      >{:else if ['merged', 'on_qa', 'qa_verified', 'in_prod'].includes(card.stage)}<span class="chip stage" title="Its stage">{STAGE_LABEL[card.stage]}</span>{/if}
+    {#if card.finish && card.carried_by}<span class="chip" data-carried title="What carried it">{card.carried_by}</span>{/if}
     {#if card.stage === 'in_pr' && card.round}<span class="chip" title="Review rounds on its open PRs">round {card.round}</span>{/if}
     {#if card.paused}<span class="chip warning" title="Nothing runs on it and its newest handoff or run says paused">paused</span>{/if}
-    {#if card.unverified}<span class="chip warning" title="In prod, but no passing QA verification after its last merge">not QA verified</span>{/if}
+    {#if card.unverified && !card.finish}<span class="chip warning" title="In prod, but no passing QA verification after its last merge">not QA verified</span>{/if}
     {#if card.frozen}<span class="chip warning" title="Imported as {card.frozen.replace('_', ' ')}; nothing has happened on it in loom since">needs a look</span>{/if}
     {#if card.overridden || card.stage_cause?.accepted}<span class="chip warning" title={moved ?? 'Moved by hand'}
         >{card.stage_cause?.accepted ? 'accepted' : `moved to ${STAGE_LABEL[card.stage]}`}</span
@@ -77,6 +81,10 @@
     {#each card.areas as a (a)}<span class="chip label"><span class="dot"></span>{a}</span>{/each}
     {#if card.released_in}<span class="chip ok"><Icon name="rocket" size={11} />{card.released_in}</span>{/if}
   </div>
+
+  {#if card.last_fact}
+    <p class="fresh" data-fresh title={card.last_fact.at}>Last fact: {card.last_fact.text}, {agoText(card.last_fact.at, clock.now)}</p>
+  {/if}
 
   {#if card.proofs_total}
     {@const pct = (100 * card.proofs_done) / card.proofs_total}
@@ -165,6 +173,16 @@
   }
   .n {
     font-variant-numeric: tabular-nums;
+  }
+  .fresh {
+    position: relative;
+    z-index: 1;
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .more-prs {
     font-size: var(--text-xs);
