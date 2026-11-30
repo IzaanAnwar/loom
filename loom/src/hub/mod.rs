@@ -10,6 +10,7 @@ pub mod insights;
 pub mod jira;
 pub mod model;
 pub mod oidc;
+pub mod sealed;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -78,8 +79,16 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/v1/facts", post(api::facts))
         .route("/hub/v1/outcomes", get(api::my_outcomes))
         .route("/hub/v1/reservations", post(api::reserve).delete(api::release))
+        .route("/hub/v1/key", axum::routing::put(sealed::put_key))
+        .route("/hub/v1/keys/{person}", get(sealed::keys))
+        .route(
+            "/hub/v1/sealed",
+            post(sealed::send).get(sealed::waiting).layer(axum::extract::DefaultBodyLimit::max(sealed::BODY_MAX)),
+        )
+        .route("/hub/v1/sealed/{id}/take", post(sealed::take))
         .route("/hub/api/me", get(api::me))
         .route("/hub/api/board", get(api::team_board))
+        .route("/hub/api/sealed", get(sealed::audit))
         .route("/hub/api/outcomes", post(api::new_outcome))
         .route("/hub/api/outcomes/{id}/assign", post(api::assign))
         .route("/hub/api/insights", get(api::team_insights))
@@ -298,6 +307,15 @@ pub enum HubCmd {
         #[arg(long = "type", default_value = "Story")]
         issue_type: String,
     },
+    /// CER-632: who sent which secret or file label to whom and when, and when it was opened or expired; never a
+    /// value (run on the hub's host).
+    Audit {
+        #[arg(long)]
+        db: PathBuf,
+        /// Only what this person sent or got.
+        #[arg(long)]
+        person: Option<String>,
+    },
     /// Rebuild the outcome projection from the stored facts (open does it by itself when the projection is older).
     Rebuild {
         #[arg(long)]
@@ -474,6 +492,22 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             let s = jira::sync(&h, &project, &issue_type, &*clock)?;
             let text = format!("{} created, {} moved, {} failed", s.created.len(), s.moved.len(), s.failed.len());
             Out::new(&s, text)
+        }
+        HubCmd::Audit { db, person } => {
+            let rows = SqliteHub::open(&db)?.sealed_audit(person.as_deref())?;
+            let text = rows
+                .iter()
+                .map(|r| {
+                    let state = match (r.taken_at, r.expired_at) {
+                        (Some(t), _) => format!("opened {t}"),
+                        (None, Some(t)) => format!("expired {t}"),
+                        _ => "waiting".into(),
+                    };
+                    format!("{} {} {:?} {} -> {} ({} bytes) sent {} · {state}", r.send_id, r.kind, r.label, r.from_person, r.to_person, r.size, r.sent_at)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Out::new(&rows, if text.is_empty() { "No secrets or files sent yet.".to_string() } else { text })
         }
         HubCmd::Rebuild { db } => {
             let n = SqliteHub::open(&db)?.rebuild_projection()?;

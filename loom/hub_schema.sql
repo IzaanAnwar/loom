@@ -121,6 +121,54 @@ CREATE TABLE IF NOT EXISTS reservation (
 );
 CREATE INDEX IF NOT EXISTS reservation_person ON reservation (person_id);
 
+-- CER-632: each laptop's X25519 public key, beside its token, and whether that laptop takes secrets and files now
+-- (its owner's switches). A revoked token's key is never handed out.
+CREATE TABLE IF NOT EXISTS laptop_key (
+  token_id     TEXT PRIMARY KEY REFERENCES laptop_token (id),
+  person_id    TEXT NOT NULL,
+  public_key   TEXT NOT NULL,
+  secrets      INTEGER NOT NULL,
+  files        INTEGER NOT NULL,
+  updated_at   TEXT NOT NULL,
+  attachments  INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS laptop_key_person ON laptop_key (person_id);
+
+-- CER-632: secrets and files sent end to end: one row per recipient laptop, ciphertext only (sealed on the sender's
+-- laptop for that laptop's key). Taking one copy deletes every copy of the send; anything untaken goes after 24h.
+CREATE TABLE IF NOT EXISTS sealed (
+  send_id      TEXT NOT NULL,
+  to_token     TEXT NOT NULL,
+  to_person    TEXT NOT NULL,
+  from_person  TEXT NOT NULL,
+  from_key     TEXT NOT NULL,
+  kind         TEXT NOT NULL CHECK (kind IN ('secret', 'file', 'attachment')),
+  label        TEXT NOT NULL,
+  name         TEXT,
+  size         INTEGER NOT NULL,
+  nonce        TEXT NOT NULL,
+  ciphertext   TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  PRIMARY KEY (send_id, to_token)
+);
+CREATE INDEX IF NOT EXISTS sealed_to ON sealed (to_token, created_at);
+CREATE INDEX IF NOT EXISTS sealed_expiry ON sealed (expires_at);
+
+-- CER-632: who sent what label to whom and when, and when it was taken or expired; never a value or a file.
+CREATE TABLE IF NOT EXISTS sealed_audit (
+  send_id      TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL,
+  label        TEXT NOT NULL,
+  from_person  TEXT NOT NULL,
+  to_person    TEXT NOT NULL,
+  size         INTEGER NOT NULL,
+  sent_at      TEXT NOT NULL,
+  taken_at     TEXT,
+  expired_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS sealed_audit_sent ON sealed_audit (sent_at);
+
 CREATE TABLE IF NOT EXISTS hub_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

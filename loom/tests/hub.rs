@@ -1620,6 +1620,104 @@ fn set_flag(app: &mut App, key: &str, value: &str) {
     app.write(Source::Ui, |tx, ctx| ops::settings::set(tx, ctx, key, Some(value), None)).unwrap();
 }
 
+fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// CER-632 use cases 3 and 4: a secret and a file go end to end to every linked laptop of the person; the hub, its
+/// files and its backup never hold the value; only the person opens it, once; another laptop or person can't take
+/// it; a switch turned off refuses with the way back; an untaken send expires after 24 hours.
+#[test]
+fn cer632_secrets_and_files_go_end_to_end_to_the_person() {
+    use loom::domain::team::sealed::SealedKind;
+    use loom::link::sealed;
+    let h = start_hub("hub-sealed");
+    let now: Ts = T0.parse().unwrap();
+    let ana_token = person(&h, "acme-ana");
+    let bo_token = person(&h, "acme-bo");
+    let bo2_token = hub::issue_token(&*h.db, "acme-bo", "second", now).unwrap().1;
+    let (mut a, to_a) = team_laptop(&h, "ana", "acme-ana", "acme-bo", &ana_token);
+    let (mut b, to_b) = team_laptop(&h, "bo", "acme-bo", "acme-ana", &bo_token);
+    let (mut b2, to_b2) = team_laptop(&h, "bo2", "acme-bo", "acme-ana", &bo2_token);
+    for (app, t) in [(&mut a, &to_a), (&mut b, &to_b), (&mut b2, &to_b2)] {
+        link::pass(app, t, &link::rules::AllowList).unwrap();
+    }
+    assert_eq!(h.db.keys_of("acme-bo").unwrap().len(), 2, "each laptop registered its key");
+    let mode = std::fs::metadata(h.dir.join("bo").join("team.key")).unwrap().permissions();
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777, 0o600);
+
+    const VALUE: &str = "s3cr3t-staging-db-pass-7781";
+    let marker = b"FILE-MARKER-4417-plaintext".to_vec();
+    let file: Vec<u8> = marker.iter().copied().chain((0..250_000u32).flat_map(|i| i.to_le_bytes())).collect();
+    let s = sealed::send(&mut a, Source::Ui, SealedKind::Secret, "acme-bo", "the staging DB password", None, VALUE.into()).unwrap();
+    assert_eq!(s.laptops, 2, "sealed for each of bo's laptops");
+    let f = sealed::send(&mut a, Source::Ui, SealedKind::File, "acme-bo", "run logs", Some("run.log"), file.clone()).unwrap();
+
+    // The hub holds ciphertext only: its database, its WAL and a backup.
+    let backup = h.dir.join("backup.db");
+    loom::store::readonly::backup(&h.dir.join("hub.db"), &backup).unwrap();
+    for p in [h.dir.join("hub.db"), h.dir.join("hub.db-wal"), backup] {
+        let raw = std::fs::read(&p).unwrap_or_default();
+        assert!(!holds(&raw, VALUE.as_bytes()) && !holds(&raw, &marker), "plaintext in {}", p.display());
+    }
+    let audit = h.db.sealed_audit(Some("acme-bo")).unwrap();
+    assert_eq!(audit.len(), 2);
+    assert!(audit.iter().any(|r| r.label == "the staging DB password" && r.from_person == "acme-ana" && r.taken_at.is_none()));
+
+    // It reaches the person: listed with its label, the owner told, no value anywhere on the laptop's record.
+    assert_eq!(link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap().sealed, 2);
+    let waiting = b.read(|r, _| sealed::waiting(r, now)).unwrap();
+    assert_eq!(waiting.len(), 2);
+    let told = b.db.read(|r| ops::msg::system_for_owner(r, now)).unwrap();
+    assert!(told.iter().any(|m| m.text.contains("the staging DB password") && m.text.contains("only you open it")));
+    assert!(!told.iter().any(|m| m.text.contains(VALUE)));
+
+    // Never an agent, whatever it asks for; another person's laptop can't take bo's copy.
+    b.caller = Caller { session_id: Some("b1".into()), ..Default::default() };
+    b.write(Source::Cli, |tx, ctx| ops::session::start(tx, ctx, "b1", Some("/w"), "startup", None).map(|_| ())).unwrap();
+    let err = sealed::take(&mut b, Source::Cli, &s.id).unwrap_err();
+    assert!(err.message.contains("never an agent"), "{}", err.message);
+    b.caller = Caller::default();
+    let theirs = loom::hub::http::call("POST", &format!("{}/hub/v1/sealed/{}/take", h.url, s.id), Some(&ana_token), Some(&json!({})), &[])
+        .unwrap();
+    assert_eq!(theirs.status, 400, "ana's laptop has no copy of bo's secret");
+
+    // Opened once, on one laptop: every copy goes.
+    let o = sealed::take(&mut b, Source::Ui, &s.id).unwrap();
+    assert_eq!(o.bytes, VALUE.as_bytes());
+    assert!(sealed::take(&mut b, Source::Ui, &s.id).is_err(), "shown once");
+    link::pass(&mut b2, &to_b2, &link::rules::AllowList).unwrap();
+    let on_b2 = b2.read(|r, _| sealed::waiting(r, now)).unwrap();
+    assert_eq!(on_b2.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), vec![f.id.as_str()], "the secret left bo's other laptop");
+    let got = sealed::take(&mut b2, Source::Ui, &f.id).unwrap();
+    assert_eq!((got.bytes, got.name.as_deref()), (file, Some("run.log")));
+    assert!(h.db.sealed_audit(Some("acme-bo")).unwrap().iter().all(|r| r.taken_at.is_some()));
+    let events = b.db.read(|r| r.events(&Default::default())).unwrap();
+    assert!(!serde_json::to_string(&events).unwrap().contains(VALUE), "the laptop's record keeps no value");
+
+    // Switches: off on one laptop seals to the other only; off on both refuses; off at the sender refuses.
+    set_flag(&mut b2, "team.secrets", "off");
+    link::pass(&mut b2, &to_b2, &link::rules::AllowList).unwrap();
+    let one = sealed::send(&mut a, Source::Ui, SealedKind::Secret, "acme-bo", "the QA token", None, b"x1".to_vec()).unwrap();
+    assert_eq!(one.laptops, 1);
+    set_flag(&mut b, "team.secrets", "off");
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let err = sealed::send(&mut a, Source::Ui, SealedKind::Secret, "acme-bo", "the QA token", None, b"x2".to_vec()).unwrap_err();
+    assert!(err.message.contains("switched secrets off") && err.message.contains("team.secrets"), "{}", err.message);
+    set_flag(&mut a, "team.files", "off");
+    let err = sealed::send(&mut a, Source::Ui, SealedKind::File, "acme-bo", "logs", None, b"x".to_vec()).unwrap_err();
+    assert!(err.message.contains("team.files = off") && err.message.contains("setting set team.files on"), "{}", err.message);
+    let big = sealed::send(&mut a, Source::Ui, SealedKind::Secret, "acme-bo", "too big", None, vec![1; 70 * 1024]);
+    assert!(big.is_err());
+
+    // Untaken, it expires after 24 hours and the audit says so.
+    assert_eq!(h.db.purge_sealed(now.plus(std::time::Duration::from_secs(25 * 3600))).unwrap(), 1);
+    let gone = h.db.sealed_audit(Some("acme-bo")).unwrap();
+    assert!(gone.iter().any(|r| r.label == "the QA token" && r.expired_at.is_some()));
+    let tok = &h.db.tokens_of("acme-bo").unwrap();
+    assert!(tok.iter().all(|t| h.db.sealed_for(&t.id).unwrap().is_empty()), "no copy is left");
+}
+
 /// CER-632 use case 2 on the hub: accepting a hand-over of a team outcome reassigns it to the teammate, whose board
 /// gets it; with `team.handoffs` off a new assignment waits for the owner and lands once it is on again.
 #[test]

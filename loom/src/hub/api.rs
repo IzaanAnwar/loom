@@ -48,19 +48,24 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult<T> = std::result::Result<T, ApiError>;
+pub(super) type ApiResult<T> = std::result::Result<T, ApiError>;
 
-fn unauthorized(why: &str) -> Response {
+pub(super) fn unauthorized(why: &str) -> Response {
     (StatusCode::UNAUTHORIZED, Json(json!({"error": {"message": why}}))).into_response()
 }
 
 /// Runs a store call off the async workers.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| Error::internal(e.to_string()))?
 }
 
 /// The person a laptop's bearer token belongs to; None for no, a revoked or an unknown token.
 async fn laptop(s: &HubState, headers: &HeaderMap) -> Result<Option<String>> {
+    Ok(laptop_token(s, headers).await?.map(|t| t.person_id))
+}
+
+/// The live laptop token a request carries.
+pub(super) async fn laptop_token(s: &HubState, headers: &HeaderMap) -> Result<Option<LaptopToken>> {
     let Some(raw) = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -72,7 +77,7 @@ async fn laptop(s: &HubState, headers: &HeaderMap) -> Result<Option<String>> {
         return Ok(None);
     };
     let (db, now) = (s.db.clone(), s.now());
-    blocking(move || Ok(db.use_token(&super::http::sha256_hex(&raw), now)?.map(|t| t.person_id))).await
+    blocking(move || db.use_token(&super::http::sha256_hex(&raw), now)).await
 }
 
 fn cookie_value(headers: &HeaderMap) -> Option<String> {
@@ -87,7 +92,7 @@ fn cookie_named(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// The signed-in person of a board request; a write must also come from the hub's own origin.
-async fn person(s: &HubState, headers: &HeaderMap, write: bool) -> Result<Option<String>> {
+pub(super) async fn person(s: &HubState, headers: &HeaderMap, write: bool) -> Result<Option<String>> {
     if write {
         let origin = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
         if origin != Some(s.origin().as_str()) {

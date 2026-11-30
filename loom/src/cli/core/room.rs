@@ -198,18 +198,92 @@ pub enum RoomCmd {
     /// what waits to leave.
     #[command(subcommand)]
     Team(TeamCmd),
-    /// Ask the owner to paste a secret into a session; loom never carries the secret itself.
-    Secret {
-        /// The session that needs it.
-        #[arg(long = "for")]
-        for_session: String,
-        /// What it is ("the QA DB password"), never its value.
-        what: String,
+    /// Ask the owner to paste a secret into a session (`--for`); loom never carries that secret itself. Between
+    /// people: `send` one to a teammate end-to-end encrypted, `list` what teammates sent you, `show` one once.
+    Secret(SecretArgs),
+}
+
+#[derive(Debug, clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct SecretArgs {
+    #[command(subcommand)]
+    cmd: Option<SecretCmd>,
+    /// The session that needs it.
+    #[arg(long = "for")]
+    for_session: Option<String>,
+    /// What it is ("the QA DB password"), never its value.
+    what: Option<String>,
+    #[arg(long)]
+    why: Option<String>,
+    #[arg(long)]
+    work: Option<String>,
+}
+
+/// `loom room secret` between people (CER-632): the person's, never an agent's.
+#[derive(Debug, Subcommand)]
+pub enum SecretCmd {
+    /// Send a secret to a teammate, end-to-end encrypted to each of their linked laptops; the value comes on stdin.
+    Send {
         #[arg(long)]
-        why: Option<String>,
-        #[arg(long)]
-        work: Option<String>,
+        to: String,
+        /// What it is ("the staging DB password"), never its value.
+        label: String,
     },
+    /// The secrets and files teammates sent you that wait to be opened.
+    List,
+    /// Show a secret a teammate sent you, once: the hub deletes it as it hands it out.
+    Show { id: String },
+}
+
+fn waiting_text(app: &mut App) -> Result<Out> {
+    let now = app.clock.now();
+    let list = app.read(|r, ctx| {
+        if !ctx.is_human() {
+            return Err(Error::refused("what teammates sent you is for you, never an agent"));
+        }
+        crate::link::sealed::waiting(r, now)
+    })?;
+    let text = if list.is_empty() {
+        "Nothing waits for you.".to_string()
+    } else {
+        list.iter()
+            .map(|w| {
+                format!("{} {} \"{}\" from {} ({} bytes, expires {})", w.id, w.kind.as_str(), w.label, w.from, w.size, w.expires_at)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Out::new(&list, text)
+}
+
+fn sealed_secret(app: &mut App, cmd: SecretCmd) -> Result<Out> {
+    use crate::domain::team::sealed::SealedKind;
+    match cmd {
+        SecretCmd::Send { to, label } => {
+            let mut value = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut value)?;
+            let value = value.trim_end_matches(['\n', '\r']).to_string();
+            let s = crate::link::sealed::send(app, Source::Cli, SealedKind::Secret, &to, &label, None, value.into_bytes())?;
+            let line = format!(
+                "{}: \"{}\" sent to {}, end-to-end encrypted to {} laptop(s); it waits 24h for them",
+                s.id, s.label, s.to, s.laptops
+            );
+            Out::new(&s, line)
+        }
+        SecretCmd::List => waiting_text(app),
+        SecretCmd::Show { id } => {
+            let o = crate::link::sealed::take(app, Source::Cli, &id)?;
+            if o.waiting.kind != SealedKind::Secret {
+                return Err(Error::usage(format!("{id} is a file: `loom room file get {id}`")));
+            }
+            let value = String::from_utf8_lossy(&o.bytes).to_string();
+            let text = format!(
+                "\"{}\" from {} (shown once; the hub no longer has it):\n{value}",
+                o.waiting.label, o.waiting.from
+            );
+            Out::new(&json!({"id": o.waiting.id, "label": o.waiting.label, "from": o.waiting.from, "value": value}), text)
+        }
+    }
 }
 
 /// `loom room team`.
@@ -882,7 +956,14 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
         }
         RoomCmd::Guest(cmd) => guest(app, cmd),
         RoomCmd::Team(cmd) => team_cmd(app, cmd),
-        RoomCmd::Secret { for_session, what, why, work } => {
+        RoomCmd::Secret(SecretArgs { cmd: Some(cmd), .. }) => sealed_secret(app, cmd),
+        RoomCmd::Secret(SecretArgs { cmd: None, for_session, what, why, work }) => {
+            let (Some(for_session), Some(what)) = (for_session, what) else {
+                return Err(Error::usage(
+                    "`loom room secret --for <session> \"<what it is>\"` asks you to paste one into a session; \
+                     `loom room secret send --to <teammate> \"<label>\"` sends one to a teammate",
+                ));
+            };
             let (d, s) = app.write(Source::Cli, |tx, ctx| {
                 room::secret(tx, ctx, &for_session, &what, why.as_deref(), work.as_deref())
             })?;

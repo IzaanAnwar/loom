@@ -329,6 +329,8 @@ fn routes() -> Router<Shared> {
         .route("/api/feed", get(api::feed))
         .route("/api/progress", get(api::progress))
         .route("/api/team", get(api::team))
+        .route("/api/team/sealed", get(owner::team_sealed))
+        .route("/api/team/sealed/{id}/open", post(owner::open_sealed))
         .route("/api/stream", get(stream::sse))
         .route("/api/decisions", get(api::decisions))
         .route("/api/decisions/conflicts", get(api::conflicts))

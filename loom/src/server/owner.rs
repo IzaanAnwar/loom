@@ -128,3 +128,54 @@ pub async fn page_view(State(s): State<Shared>, Body(req): Body<PageView>) -> Ap
         .await?;
     Ok(Json(serde_json::json!({"counted": counted})))
 }
+
+/// CER-632: what teammates sent the person, waiting to be opened (label, sender, size; never a value).
+pub async fn team_sealed(State(s): State<Shared>) -> ApiResult<Json<Vec<crate::link::sealed::Waiting>>> {
+    Ok(Json(s.db.read(|r, ctx| crate::link::sealed::waiting(r, ctx.now)).await?))
+}
+
+/// CER-632: the person opens one, once: a secret's value as JSON, a file as a download. The hub is called off the
+/// database thread, on a connection of its own.
+pub async fn open_sealed(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<axum::response::Response> {
+    use crate::domain::team::sealed::SealedKind;
+    use axum::http::header;
+    use axum::response::IntoResponse;
+    if id.len() > 64 {
+        return Err(Error::usage("no such send").into());
+    }
+    let (path, cfg) = s.db.call(|app| Ok((app.db.path().to_path_buf(), app.cfg.clone()))).await?;
+    let o = tokio::task::spawn_blocking(move || {
+        let mut app = crate::cli::app::App {
+            db: crate::store::Db::open(&path)?,
+            cfg,
+            clock: crate::clock::from_env()?,
+            caller: crate::cli::app::Caller::default(),
+            json: false,
+        };
+        crate::link::sealed::take(&mut app, Source::Ui, &id)
+    })
+    .await
+    .map_err(|e| Error::internal(e.to_string()))??;
+    let w = &o.waiting;
+    Ok(match w.kind {
+        SealedKind::Secret => {
+            let body = serde_json::json!({
+                "id": w.id, "label": w.label, "from": w.from, "value": String::from_utf8_lossy(&o.bytes),
+            });
+            ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+        }
+        SealedKind::File | SealedKind::Attachment => {
+            let name = o.name.clone().unwrap_or_else(|| format!("{}.bin", w.id));
+            let disposition = format!("attachment; filename=\"{}\"", name.replace('"', ""));
+            (
+                [
+                    (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+                    (header::CONTENT_DISPOSITION, disposition),
+                    (header::CACHE_CONTROL, "no-store".to_string()),
+                ],
+                o.bytes,
+            )
+                .into_response()
+        }
+    })
+}

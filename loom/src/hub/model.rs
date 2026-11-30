@@ -102,3 +102,65 @@ pub struct Reservation {
     pub branch: Option<String>,
     pub at: Ts,
 }
+
+/// CER-632: a laptop's public key as the hub hands it out, and what that laptop takes now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LaptopKey {
+    pub token_id: String,
+    pub person_id: String,
+    pub public_key: String,
+    pub secrets: bool,
+    pub files: bool,
+    pub updated_at: Ts,
+    #[serde(default = "yes")]
+    pub attachments: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// CER-632: one sealed copy for one recipient laptop: ciphertext and who and what it is, never the value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SealedCopy {
+    pub send_id: String,
+    pub to_token: String,
+    pub to_person: String,
+    pub from_person: String,
+    pub from_key: String,
+    pub kind: String,
+    pub label: String,
+    pub name: Option<String>,
+    pub size: i64,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub created_at: Ts,
+    pub expires_at: Ts,
+}
+
+/// CER-632: a send waiting for a laptop, without its ciphertext.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SealedWaiting {
+    pub send_id: String,
+    pub from_person: String,
+    pub kind: String,
+    pub label: String,
+    pub name: Option<String>,
+    pub size: i64,
+    pub created_at: Ts,
+    pub expires_at: Ts,
+}
+
+/// CER-632: the audit of one send: label, sender, recipient and times; never the value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SealedAudit {
+    pub send_id: String,
+    pub kind: String,
+    pub label: String,
+    pub from_person: String,
+    pub to_person: String,
+    pub size: i64,
+    pub sent_at: Ts,
+    pub taken_at: Option<Ts>,
+    pub expired_at: Option<Ts>,
+}

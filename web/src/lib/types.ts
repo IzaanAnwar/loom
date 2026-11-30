@@ -2461,3 +2461,23 @@ export interface BurnUp {
   scope: number[];
   done: number[];
 }
+
+/** CER-632: a secret or file a teammate sent the person, waiting to be opened once; never its value. */
+export interface TeammateSend {
+  id: string;
+  kind: 'secret' | 'file' | 'attachment';
+  label: string;
+  from: string;
+  name?: string;
+  size: number;
+  at: string;
+  expires_at: string;
+}
+
+/** CER-632: a teammate's secret, opened once. */
+export interface OpenedSecret {
+  id: string;
+  label: string;
+  from: string;
+  value: string;
+}

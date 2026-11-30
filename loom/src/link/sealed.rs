@@ -1,0 +1,307 @@
+//! CER-632: secrets and files between people, end to end (`domain::team::sealed`). A send is the owner's, from a
+//! terminal or the board: it seals one copy for each of the recipient's linked laptops that takes the kind and hands
+//! them to the hub. What arrives reaches the PERSON: the link pass lists it (label, sender, size; never a value) and
+//! tells the owner; only the owner opens it, once, and the hub deletes every copy as it hands one out. No agent is
+//! ever given one; the owner passes a secret to a session the usual way (`loom room secret --for`). This laptop's
+//! record keeps who sent what label to whom and when, never the value.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{HttpTransport, read_token};
+use crate::cli::app::App;
+use crate::clock::Ts;
+use crate::domain::model::Source;
+use crate::domain::ops::{self, Ctx, emit};
+use crate::domain::team::sealed::{self as e2e, Boxed, LaptopKey, Payload, SealedKind};
+use crate::error::{Error, Result};
+use crate::hub::model::{LaptopKey as HubKey, SealedCopy, SealedWaiting};
+use crate::store::{EventQuery, Reader, Tx};
+
+pub const SENT: &str = "team.sealed.sent";
+pub const ARRIVED: &str = "team.sealed.arrived";
+pub const OPENED: &str = "team.sealed.opened";
+/// Gone without being opened here: taken on another of the person's laptops, or expired.
+pub const GONE: &str = "team.sealed.gone";
+
+impl HttpTransport {
+    pub fn put_key(&self, public_key: &str, secrets: bool, files: bool) -> Result<()> {
+        let body = json!({"public_key": public_key, "secrets": secrets, "files": files});
+        self.call("PUT", "/hub/v1/key", Some(&body))?;
+        Ok(())
+    }
+
+    pub fn keys(&self, person: &str) -> Result<Vec<HubKey>> {
+        Ok(serde_json::from_value(self.call("GET", &format!("/hub/v1/keys/{person}"), None)?)?)
+    }
+
+    pub(crate) fn send_copy(&self, body: &Value) -> Result<()> {
+        self.call("POST", "/hub/v1/sealed", Some(body))?;
+        Ok(())
+    }
+
+    pub fn waiting(&self) -> Result<Vec<SealedWaiting>> {
+        Ok(serde_json::from_value(self.call("GET", "/hub/v1/sealed", None)?)?)
+    }
+
+    pub(crate) fn take(&self, id: &str) -> Result<SealedCopy> {
+        Ok(serde_json::from_value(self.call("POST", &format!("/hub/v1/sealed/{id}/take"), Some(&json!({})))?)?)
+    }
+}
+
+pub(crate) fn key(app: &App) -> Result<LaptopKey> {
+    let dir = app.db.path().parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    LaptopKey::load_or_create(&dir)
+}
+
+pub(crate) fn hub(app: &mut App) -> Result<HttpTransport> {
+    let link =
+        app.read(|r, _| super::linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
+    Ok(HttpTransport::new(&link.url, &read_token(app)?))
+}
+
+/// What this laptop takes now, by its owner's switches.
+fn takes(r: &dyn Reader, cfg: &crate::config::Config) -> Result<(bool, bool)> {
+    Ok((ops::settings::flag(r, cfg, "team.secrets")?, ops::settings::flag(r, cfg, "team.files")?))
+}
+
+/// Registers this laptop's public key and switches with the hub (every link pass, and before a send).
+pub fn register(app: &mut App, hub: &HttpTransport) -> Result<()> {
+    let k = key(app)?;
+    let cfg = app.cfg.clone();
+    let (secrets, files) = app.read(|r, _| takes(r, &cfg))?;
+    hub.put_key(&k.public_hex(), secrets, files)
+}
+
+/// Only the person at this laptop: a human at the terminal (proven) or on the board, never an agent, whatever
+/// access it has.
+fn person_only(ctx: &Ctx, what: &str) -> Result<()> {
+    if !ctx.is_human() {
+        return Err(Error::refused(format!(
+            "{what} is for the person, never an agent: the owner runs it in a terminal or on the board"
+        )));
+    }
+    ctx.prove_owner()
+}
+
+/// One send as this laptop's record keeps it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sent {
+    pub id: String,
+    pub kind: SealedKind,
+    pub label: String,
+    pub to: String,
+    /// How many of their laptops got a copy.
+    pub laptops: usize,
+    pub size: usize,
+}
+
+/// Seals `bytes` for every linked laptop of teammate `to` that takes `kind`, and hands the copies to the hub.
+pub fn send(
+    app: &mut App,
+    source: Source,
+    kind: SealedKind,
+    to: &str,
+    label: &str,
+    name: Option<&str>,
+    bytes: Vec<u8>,
+) -> Result<Sent> {
+    let label = e2e::check_label(label)?;
+    let to = app.write(source, |tx, ctx| {
+        person_only(ctx, &format!("sending a {}", kind.as_str()))?;
+        ops::settings::need_flag(&*tx, ctx.cfg, kind.setting(), &format!("sending a {}", kind.as_str()))?;
+        ops::team::teammate(ctx.cfg, to)
+            .filter(|a| a.session.is_none())
+            .map(|a| a.person)
+            .ok_or_else(|| Error::usage(format!("{to:?} is not a [team] member: a {} goes to a person", kind.as_str())))
+    })?;
+    if bytes.is_empty() {
+        return Err(Error::usage(format!("an empty {} sends nothing", kind.as_str())));
+    }
+    if bytes.len() > kind.max_bytes() {
+        return Err(Error::usage(format!("a {} is at most {} bytes", kind.as_str(), kind.max_bytes())));
+    }
+    let hub = hub(app)?;
+    register(app, &hub)?;
+    let all = hub.keys(&to)?;
+    let open: Vec<&HubKey> = all
+        .iter()
+        .filter(|k| match kind {
+            SealedKind::Secret => k.secrets,
+            SealedKind::File => k.files,
+            SealedKind::Attachment => k.attachments,
+        })
+        .take(e2e::MAX_LAPTOPS)
+        .collect();
+    if open.is_empty() {
+        return Err(Error::refused(if all.is_empty() {
+            format!("{to} has no linked laptop with a key yet: nothing was sent")
+        } else {
+            format!("{to} has switched {}s off ({} = off): nothing was sent", kind.as_str(), kind.setting())
+        }));
+    }
+    let k = key(app)?;
+    let name = name.and_then(e2e::clean_name);
+    let payload = Payload { kind, label: label.clone(), name: name.clone(), session: None, bytes };
+    let now = app.clock.now();
+    let id = ops::new_id(now);
+    for dest in &open {
+        let Boxed { nonce, ciphertext } = k.seal(&dest.public_key, &payload)?;
+        hub.send_copy(&json!({
+            "send_id": id, "kind": kind, "to_person": to, "to_token": dest.token_id, "label": label, "name": name,
+            "size": payload.bytes.len(), "nonce": nonce, "ciphertext": ciphertext,
+        }))?;
+    }
+    let sent = Sent { id: id.clone(), kind, label, to, laptops: open.len(), size: payload.bytes.len() };
+    app.write(source, |tx, ctx| {
+        emit(tx, ctx, ctx.event(SENT).subject(id.clone()).data(serde_json::to_value(&sent)?))?;
+        Ok(())
+    })?;
+    Ok(sent)
+}
+
+/// One send waiting for the person here, as the board and `loom room secret list` show it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub id: String,
+    pub kind: SealedKind,
+    pub label: String,
+    pub from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub size: i64,
+    pub at: Ts,
+    pub expires_at: Ts,
+}
+
+/// The link pass: register the key, then record what waits on the hub for this laptop and tell the owner once.
+pub fn step(app: &mut App, hub: &HttpTransport) -> Result<usize> {
+    register(app, hub)?;
+    let rows = hub.waiting()?;
+    app.write(Source::Sync, |tx, ctx| arrived(tx, ctx, &rows))
+}
+
+/// Records the sends from `[team]` members that this laptop takes now; returns how many were new.
+pub fn arrived(tx: &mut dyn Tx, ctx: &Ctx, rows: &[SealedWaiting]) -> Result<usize> {
+    let (secrets, files) = takes(&*tx, ctx.cfg)?;
+    let mut new = 0;
+    for r in rows {
+        let kind = match r.kind.as_str() {
+            "secret" if secrets => SealedKind::Secret,
+            "file" if files => SealedKind::File,
+            _ => continue,
+        };
+        if ops::team::teammate(ctx.cfg, &r.from_person).is_none() || e2e::check_label(&r.label).is_err() {
+            continue;
+        }
+        let w = Waiting {
+            id: r.send_id.clone(),
+            kind,
+            label: r.label.clone(),
+            from: r.from_person.clone(),
+            name: r.name.clone(),
+            size: r.size,
+            at: r.created_at,
+            expires_at: r.expires_at,
+        };
+        let ev = ctx.event(ARRIVED).subject(w.id.clone()).data(serde_json::to_value(&w)?);
+        if emit(tx, ctx, ev.dedupe(format!("team.sealed:{}", w.id)))?.is_none() {
+            continue;
+        }
+        new += 1;
+        let how = match kind {
+            SealedKind::Secret => format!("`loom room secret show {}`", w.id),
+            SealedKind::File | SealedKind::Attachment => format!("`loom room file get {}`", w.id),
+        };
+        ops::team::tell_owner(
+            tx,
+            ctx,
+            &format!(
+                "{} sent you a {} \"{}\", end-to-end encrypted; only you open it, once: {how} or the board's Team \
+                 page (it expires at {})",
+                w.from,
+                kind.as_str(),
+                w.label,
+                w.expires_at
+            ),
+        )?;
+    }
+    Ok(new)
+}
+
+/// What waits for the person here: arrived, not opened or gone, not expired.
+pub fn waiting(r: &dyn Reader, now: Ts) -> Result<Vec<Waiting>> {
+    let done: std::collections::BTreeSet<String> = r
+        .events(&EventQuery { kinds: vec![OPENED.into(), GONE.into()], ..Default::default() })?
+        .into_iter()
+        .filter_map(|e| e.subject)
+        .collect();
+    Ok(r.events(&EventQuery { kinds: vec![ARRIVED.into()], ..Default::default() })?
+        .into_iter()
+        .filter(|e| e.subject.as_ref().is_none_or(|s| !done.contains(s)))
+        .filter_map(|e| serde_json::from_value::<Waiting>(e.data).ok())
+        .filter(|w| w.expires_at > now)
+        .collect())
+}
+
+/// A send opened here: its value or file is the caller's to show once and never keep.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opened {
+    pub waiting: Waiting,
+    pub name: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// The person opens one send: the hub hands out this laptop's copy and deletes every copy; it is opened with this
+/// laptop's key and checked against what the hub said it was.
+pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
+    let now = app.clock.now();
+    let w = app.write(source, |tx, ctx| {
+        person_only(ctx, "opening a teammate's secret or file")?;
+        let w = waiting(&*tx, now)?
+            .into_iter()
+            .find(|w| w.id == id.trim())
+            .ok_or_else(|| Error::not_found("secret or file waiting for you", id))?;
+        ops::settings::need_flag(&*tx, ctx.cfg, w.kind.setting(), &format!("receiving a {}", w.kind.as_str()))?;
+        Ok(w)
+    })?;
+    let hub = hub(app)?;
+    let copy = match hub.take(&w.id) {
+        Ok(c) => c,
+        Err(e) if e.code == crate::error::ErrorCode::Usage => {
+            app.write(source, |tx, ctx| {
+                emit(tx, ctx, ctx.event(GONE).subject(w.id.clone()).data(json!({"why": e.message})))?;
+                Ok(())
+            })?;
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
+    let p =
+        key(app)?.open(&copy.from_key, &Boxed { nonce: copy.nonce.clone(), ciphertext: copy.ciphertext.clone() })?;
+    if p.kind.as_str() != copy.kind || p.label != copy.label || copy.from_person != w.from || p.kind != w.kind {
+        return Err(Error::refused("the copy doesn't match what the hub said was sent; it was not shown"));
+    }
+    app.write(source, |tx, ctx| {
+        let data = json!({"id": w.id, "kind": w.kind, "label": w.label, "from": w.from});
+        emit(tx, ctx, ctx.event(OPENED).subject(w.id.clone()).data(data))?;
+        Ok(())
+    })?;
+    Ok(Opened { waiting: w, name: p.name, bytes: p.bytes })
+}
+
+/// Writes an opened file into `dir` under its name (never over an existing file), 0600; the path.
+pub fn save(o: &Opened, dir: &std::path::Path) -> Result<std::path::PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let name = o.name.clone().unwrap_or_else(|| format!("{}.bin", o.waiting.id));
+    let path = dir.join(&name);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| Error::usage(format!("cannot write {}: {e}", path.display())))?;
+    f.write_all(&o.bytes)?;
+    Ok(path)
+}

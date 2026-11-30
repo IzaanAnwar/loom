@@ -8,6 +8,7 @@
 //! answer is deduped by the hub (a fact's id is its event's id).
 
 pub mod rules;
+pub mod sealed;
 
 use std::path::PathBuf;
 
@@ -176,6 +177,10 @@ pub trait HubLink {
     fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
         None
     }
+    /// The hub's end-to-end sends (CER-632), when there is one.
+    fn sealed(&self) -> Option<&HttpTransport> {
+        None
+    }
 }
 
 impl HubLink for HttpTransport {
@@ -187,6 +192,9 @@ impl HubLink for HttpTransport {
     }
     fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
         Some(Box::new(self.clone()))
+    }
+    fn sealed(&self) -> Option<&HttpTransport> {
+        Some(self)
     }
 }
 
@@ -226,6 +234,9 @@ pub struct Pass {
     /// inbound rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<ops::team::Synced>,
+    /// CER-632: secrets and files from teammates that arrived for the person in this pass.
+    #[serde(default)]
+    pub sealed: usize,
 }
 
 /// Meta `link.quarantine.<fact id>`: a fact the hub refused, with its reason, kept on this laptop only.
@@ -360,6 +371,15 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
             out.offline = room.offline.clone();
         }
         out.room = Some(room);
+    }
+    if let Some(h) = hub.sealed() {
+        match sealed::step(app, h) {
+            Ok(n) => out.sealed = n,
+            Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
+            Err(e) => {
+                out.offline.get_or_insert(e.message);
+            }
+        }
     }
     Ok(out)
 }
@@ -688,6 +708,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             write_token(&token_path(app), &token)?;
             let l = Linked { url: hub.url.clone(), person: person.clone(), prefix: prefix.clone() };
             app.write(Source::Cli, |tx, _| set_linked(tx, &l))?;
+            sealed::register(app, &hub)?;
             Out::new(&json!({"hub": hub.url, "person": person, "prefix": prefix}), format!("linked to {} as {person}", hub.url))
         }
         LinkCmd::Sync => {
@@ -703,6 +724,9 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
                     "; team room: {} sent, {} arrived ({} delivered, {} held for you, {} dropped)",
                     r.pushed, r.pulled, r.delivered, r.held, r.dropped
                 ));
+            }
+            if p.sealed > 0 {
+                text.push_str(&format!("; {} secret(s) or file(s) arrived for you (`loom room secret list`)", p.sealed));
             }
             if !p.set_aside.is_empty() {
                 text.push_str(&format!("; the hub refused {} (set aside: `loom link status`)", p.set_aside.len()));

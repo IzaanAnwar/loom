@@ -10,7 +10,9 @@ test-fault = []
 [dependencies]
 ammonia = "4.2.4"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "json", "matched-path"] }
+base64 = "0.22.1"
 clap = { version = "4.6.7", features = ["derive"] }
+crypto_box = "0.9.1"
 csv = "1.4.0"
 futures-util = { version = "0.3.34", default-features = false }
 libc = "0.2.177"
