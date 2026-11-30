@@ -317,3 +317,72 @@ fn an_agent_under_full_access_says_why_and_never_passes_an_owner_only_gate_alone
     let from = passed.answer_from.unwrap();
     assert!(from.relayed && from.context.unwrap().contains("approve 610"), "the gate shows the owner's words");
 }
+
+/// CER-626: a merge gate passes only on the owner's yes. "Explain the changes and ask again" keeps it open and tells
+/// the asker; "Hold" closes it but it still blocks; "Approve (Recommended)" passes.
+#[test]
+fn a_gate_passes_only_on_a_yes() {
+    let mut env = quiet_council("gate-needs-yes");
+    let w = env.work("pricing table");
+    let ask = |env: &mut Env, what: &str| {
+        let input = DecisionAsk {
+            kind: DecisionKind::Approval,
+            what: what.into(),
+            ask: "Merge it?".into(),
+            unblocks: "the merge".into(),
+            options: vec!["Approve".into(), "Hold".into()],
+            gate_for: Some(GateFor::Merge),
+            work_id: Some(w.clone()),
+        };
+        env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id
+    };
+    let passes = |env: &mut Env| {
+        let (cfg, now, w) = (env.cfg.clone(), env.now(), w.clone());
+        env.db
+            .read(|r| {
+                let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+                ops::gate::check(r, &ctx, Some(&w), None, GateFor::Merge)
+            })
+            .unwrap()
+            .ok
+    };
+    let g = ask(&mut env, "Approve the pricing table");
+    let more = env.as_(&human(), |tx, ctx| {
+        ops::decide::answer_with(tx, ctx, &g, "explain the changes and ask again", &Default::default())
+    });
+    assert!(more.is_err(), "{more:?}");
+    let d = env.db.read(|r| r.decision(&g)).unwrap().unwrap();
+    assert_eq!(d.state, DecisionState::Open, "asking for more keeps the gate open");
+    assert!(!passes(&mut env), "an open gate blocks");
+    let done = env.try_as(&human(), Source::Cli, |tx, ctx| ops::decide::done(tx, ctx, &g));
+    assert!(done.is_err(), "an open gate is answered, not marked done: {done:?}");
+    let quiet = ops::decide::How::default();
+    let dropped = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::drop_with(tx, ctx, &g, None, &quiet));
+    assert!(dropped.is_err(), "an agent drops a gate only saying why: {dropped:?}");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &g, "Hold"));
+    assert!(!passes(&mut env), "a gate answered Hold still blocks");
+
+    let mut env = quiet_council("gate-yes");
+    let w2 = env.work("pricing table");
+    let input = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Approve the pricing table".into(),
+        ask: "Merge it?".into(),
+        unblocks: "the merge".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w2.clone()),
+    };
+    let g2 = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id;
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &g2, "Approve (Recommended)"));
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let ok = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::gate::check(r, &ctx, Some(&w2), None, GateFor::Merge)
+        })
+        .unwrap()
+        .ok;
+    assert!(ok, "Approve passes the gate");
+}
