@@ -492,7 +492,8 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     assert_eq!((d["answered_by"].as_str(), d["answered_grant"].as_str()), (Some("agent:main"), Some(id.as_str())));
     let (code, _) = as_agent(&cli, T0, &["decide", "done", &d1]);
     assert_eq!(code, 0, "a gate closes under the grant");
-    assert_eq!(as_agent(&cli, T0, &["decide", "drop", &d2]).0, 0);
+    assert_eq!(as_agent(&cli, T0, &["decide", "drop", &d2]).0, 3, "CER-626: a gate is dropped only saying why");
+    assert_eq!(as_agent(&cli, T0, &["decide", "drop", &d2, "--context", why]).0, 0);
     assert_eq!(
         as_agent(&cli, T0, &["work", "move", &w, "done", "--accept", "--reason", "checked by hand"]).0,
         0,

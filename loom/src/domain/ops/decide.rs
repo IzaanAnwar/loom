@@ -373,7 +373,7 @@ pub(super) fn tell_question_back(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, asked
         asked.trim(),
         d.id
     );
-    tell_asker(tx, ctx, d, text)
+    tell_asker(tx, ctx, d, text, false).map(|_| ())
 }
 
 /// CER-626: the words that may stand beside a yes in an answer that passes a gate ("ok, go ahead").
@@ -388,13 +388,17 @@ fn refuses(text: &str) -> bool {
 /// options word for word that isn't a no ("Publish the fix"), or, for a task, any report that isn't a no ("Done").
 /// "Explain the changes and ask again" or "approve, but show me first" pass nothing: a merge waits on a yes.
 pub fn gate_approves(kind: DecisionKind, options: &[String], answer: &str) -> bool {
+    // A note in brackets ("Approve (owner via M-12)") is no part of the answer.
     let plain = |t: &str| -> String {
-        normalized(t).split(' ').filter(|w| *w != "recommended").collect::<Vec<_>>().join(" ")
+        let bare = t.split('(').next().unwrap_or_default();
+        normalized(bare).split(' ').filter(|w| *w != "recommended").collect::<Vec<_>>().join(" ")
     };
     let said = plain(answer);
     let yes = |w: &str| polarity(w) == Some(true) || GATE_FILLER.contains(&w);
     let yes_only = said.split(' ').any(|w| polarity(w) == Some(true)) && said.split(' ').all(yes);
-    let an_option = options.iter().any(|o| !refuses(o) && plain(o) == said);
+    // An approval's options pass only when they say yes; a decision's choices ("Publish the fix") pass unless a no.
+    let passing = |o: &String| !refuses(o) && (kind != DecisionKind::Approval || polarity(o) == Some(true));
+    let an_option = options.iter().any(|o| passing(o) && plain(o) == said);
     yes_only || an_option || (kind == DecisionKind::Task && !said.is_empty() && !refuses(answer))
 }
 
@@ -408,14 +412,14 @@ fn asks_more_on_gate(d: &Decision, answer: &str) -> bool {
 }
 
 /// Tells the session behind `d`: its asker, else the session holding the PR a merge gate is for, else the caller.
-fn tell_asker(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, text: String) -> Result<()> {
+fn tell_asker(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, text: String, not_self: bool) -> Result<bool> {
     let holder = match super::gate::pr_of(&d.unblocks) {
         Some(url) => super::claim::owner(&*tx, ctx.now, ClaimKind::Pr, url)?.map(|o| o.claim.session_id),
         None => None,
     };
-    let Some(to) = d.asked_by_session.clone().or(holder).or_else(|| ctx.session_id.clone()) else { return Ok(()) };
-    if tx.session(&to)?.is_none() {
-        return Ok(());
+    let Some(to) = d.asked_by_session.clone().or(holder).or_else(|| ctx.session_id.clone()) else { return Ok(false) };
+    if (not_self && ctx.session_id.as_deref() == Some(to.as_str())) || tx.session(&to)?.is_none() {
+        return Ok(false);
     }
     let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
     let post = super::msg::Post {
@@ -426,7 +430,7 @@ fn tell_asker(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, text: String) -> Result<
         ..Default::default()
     };
     super::msg::post(tx, &loom, &post)?;
-    Ok(())
+    Ok(true)
 }
 
 fn normalized(text: &str) -> String {
@@ -599,22 +603,6 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
             answer.trim()
         ))));
     }
-    if asks_more_on_gate(&d, answer) {
-        let text = format!(
-            "The owner didn't approve {} (\"{}\"): {}. It stays open: do what was asked, then ask again \
-             (`loom decide reword {}`).",
-            d.id,
-            answer.trim(),
-            d.what,
-            d.id
-        );
-        tell_asker(tx, ctx, &d, text)?;
-        return Ok(Err(Error::refused(format!(
-            "\"{}\" doesn't approve {id}: the gate stays open and the session behind it is told, so it can do what \
-             you asked and ask again",
-            answer.trim()
-        ))));
-    }
     if d.state != DecisionState::Open {
         let standing = d.answer.clone().unwrap_or_default();
         if d.state == DecisionState::Dropped || d.answer.is_none() {
@@ -653,6 +641,23 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     let ctx = &guard_gate(ctx, &d, "answer")?;
     guard_relay(&*tx, ctx, &d, how)?;
     guard_agent_gate(&*tx, ctx, &d, how)?;
+    if asks_more_on_gate(&d, answer) {
+        let text = format!(
+            "The owner didn't approve {} (\"{}\"): {}. It stays open: do what was asked, then ask again \
+             (`loom decide reword {}`).",
+            d.id,
+            answer.trim(),
+            d.what,
+            d.id
+        );
+        let told =
+            if tell_asker(tx, ctx, &d, text, true)? { "the session behind it is told" } else { "no session holds it" };
+        return Ok(Err(Error::refused(format!(
+            "\"{}\" doesn't approve {id}: the gate stays open and {told}. A yes passes it: answer \"Approve\" and put \
+             anything else in --context",
+            answer.trim()
+        ))));
+    }
     let from = from_caller(&*tx, ctx, how)?;
     let data = json!({"answer": answer.trim(), "from": from});
     emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_ANSWERED).outcome("ok").data(data))?;
@@ -1043,6 +1048,10 @@ pub fn done(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
     if !matches!(d.state, DecisionState::Open | DecisionState::Answered) {
         return Ok(d);
     }
+    // CER-626: an open gate passes or holds by its answer; done would block or pass it without one.
+    if d.state == DecisionState::Open && d.gate_for.is_some() {
+        return Err(Error::refused(format!("{id} is a gate: answer it (Approve or Hold) instead of marking it done")));
+    }
     // CER-306: closing a question nobody answered loses it (D-246/247/248 were closed so).
     if d.state == DecisionState::Open && d.kind != DecisionKind::Note && ctx.actor.kind == ActorKind::Agent {
         return Err(Error::refused(format!(
@@ -1140,6 +1149,8 @@ pub fn drop_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>, how
              decide drop {id} --reason \"...\" --relayed --context \"<where they said it>\"`"
         )));
     }
+    // CER-626: dropping a gate lets its merge through, so an agent clears the same bar as answering it.
+    guard_agent_gate(&*tx, ctx, &d, how)?;
     emit(tx, ctx, owner_event(ctx, &d, ty::DECISION_DROPPED).data(json!({"reason": reason})))?;
     need_decision(tx, id)
 }
@@ -1169,6 +1180,9 @@ mod tests {
         assert!(!super::gate_approves(DecisionKind::Decision, &choices, "Not now"));
         assert!(super::gate_approves(DecisionKind::Task, &[], "Done"));
         assert!(!super::gate_approves(DecisionKind::Task, &[], "Not now"));
+        let more = ["Approve".to_string(), "Explain the changes and ask again".to_string()];
+        assert!(!super::gate_approves(DecisionKind::Approval, &more, "Explain the changes and ask again"));
+        assert!(super::gate_approves(DecisionKind::Approval, &opts, "Approve (owner via M-12)"));
     }
 
     use super::*;

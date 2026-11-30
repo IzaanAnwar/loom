@@ -36,6 +36,13 @@ pub fn closed_by(g: &GateCheck) -> String {
     }
     for d in &g.open {
         t.push(text::decision_line(d));
+        if let Some(a) = d.answer.as_deref().filter(|_| d.state != DecisionState::Open) {
+            t.push(format!(
+                "  answered \"{a}\", not a yes; if the owner approves: `loom decide supersede {} --answer Approve \
+                 --reason \"...\"`",
+                d.id
+            ));
+        }
         for w in g.waiting.iter().filter(|w| w.decision == d.id) {
             t.extend(w.why.iter().map(|y| format!("  {y}")));
             t.extend(w.failing.iter().filter_map(|c| c.fix.as_ref().map(|f| format!("  to clear {}: {f}", c.name))));

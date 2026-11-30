@@ -354,6 +354,11 @@ fn a_gate_passes_only_on_a_yes() {
     let d = env.db.read(|r| r.decision(&g)).unwrap().unwrap();
     assert_eq!(d.state, DecisionState::Open, "asking for more keeps the gate open");
     assert!(!passes(&mut env), "an open gate blocks");
+    let done = env.try_as(&human(), Source::Cli, |tx, ctx| ops::decide::done(tx, ctx, &g));
+    assert!(done.is_err(), "an open gate is answered, not marked done: {done:?}");
+    let quiet = ops::decide::How::default();
+    let dropped = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::drop_with(tx, ctx, &g, None, &quiet));
+    assert!(dropped.is_err(), "an agent drops a gate only saying why: {dropped:?}");
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &g, "Hold"));
     assert!(!passes(&mut env), "a gate answered Hold still blocks");
 
