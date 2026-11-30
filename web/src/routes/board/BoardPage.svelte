@@ -11,6 +11,7 @@
   import Icon from '../../lib/icons/Icon.svelte';
   import StatusIcon from '../../lib/icons/StatusIcon.svelte';
   import Zone from './Zone.svelte';
+  import LaneGrid from './LaneGrid.svelte';
   import ListView from './ListView.svelte';
   import { COLUMNS, GROUP_WORD, QUICK, columnOf, laneOf, matcher, type ColumnKey, type Filters, type Quick } from './filters';
   import { STAGE_LABEL, STAGE_STATE } from '../../lib/stages';
@@ -83,7 +84,6 @@
     });
   });
   const total = (key: ColumnKey) => cards.filter((c) => columnOf(c) === key).length;
-  let shutLanes = $state<Record<string, boolean>>({});
 
   const listGroups = $derived.by(() => {
     if (group === 'none') {
@@ -98,7 +98,6 @@
       .map((l) => ({ key: l.key, label: l.label, cards: COLUMNS.flatMap((col) => l.cells[col.key]) }))
       .filter((g) => g.cards.length);
   });
-
 
   let naming = $state<string | null>(null);
   async function saveView() {
@@ -229,48 +228,31 @@
   {:else if layout === 'list'}
     <ListView groups={listGroups} />
   {:else}
-    <div class="board" style:--cols={columns.length}>
-      <div class="heads">
-        {#each columns as col (col.key)}
-          <div class="colhead">
-            <StatusIcon state={STAGE_STATE[col.stages[col.stages.length - 1]]} label={col.label} />
-            <span class="cl">{col.label}</span>
-            <span class="count" title={col.stages.map((st) => `${STAGE_LABEL[st]} ${cards.filter((c) => c.stage === st).length}`).join(' · ')}
-              >{total(col.key)}</span
-            >
-            <span class="grow"></span>
-            {#if col.key === 'shipped'}
-              <button class="btn ghost small" onclick={() => live.showAllDone(!live.doneSince)} title="Shipped work shows for 3 days unless you ask for older"
-                >{live.doneSince ? '3 days' : 'Older'}</button
-              >
-            {/if}
-            {#if col.key === 'planned'}
-              <button class="btn ghost small icon" onclick={() => (ui.create = { state: 'todo' })} aria-label="New item in Planned" title="New item in Planned"
-                ><Icon name="plus" size={14} /></button
-              >
-            {/if}
-          </div>
-        {/each}
-      </div>
-      {#each lanes as lane (lane.key)}
-        {#if group !== 'none'}
-          {@const n = Object.values(lane.cells).reduce((s, l) => s + l.length, 0)}
-          <button class="lane" onclick={() => (shutLanes[lane.key] = !shutLanes[lane.key])} aria-expanded={!shutLanes[lane.key]}>
-            <span class="chev" class:shut={shutLanes[lane.key]}><Icon name="down" size={12} /></span>
-            <span>{lane.label}</span><span class="count">{n}</span>
-          </button>
+    <LaneGrid {columns} {lanes} grouped={group !== 'none'}>
+      {#snippet head(key: string)}
+        {@const col = columns.find((c) => c.key === key)!}
+        <StatusIcon state={STAGE_STATE[col.stages[col.stages.length - 1]]} label={col.label} />
+        <span class="cl">{col.label}</span>
+        <span class="count" title={col.stages.map((st) => `${STAGE_LABEL[st]} ${cards.filter((c) => c.stage === st).length}`).join(' · ')}
+          >{total(col.key)}</span
+        >
+        <span class="grow"></span>
+        {#if col.key === 'shipped'}
+          <button class="btn ghost small" onclick={() => live.showAllDone(!live.doneSince)} title="Shipped work shows for 3 days unless you ask for older"
+            >{live.doneSince ? '3 days' : 'Older'}</button
+          >
         {/if}
-        {#if !shutLanes[lane.key]}
-          <div class="cells">
-            {#each columns as col (col.key)}
-              <div class="cell" data-column={col.key}>
-                <Zone column={col.key} stages={col.stages} into={col.state} cards={lane.cells[col.key]} empty={group === 'none' ? col.empty : undefined} />
-              </div>
-            {/each}
-          </div>
+        {#if col.key === 'planned'}
+          <button class="btn ghost small icon" onclick={() => (ui.create = { state: 'todo' })} aria-label="New item in Planned" title="New item in Planned"
+            ><Icon name="plus" size={14} /></button
+          >
         {/if}
-      {/each}
-    </div>
+      {/snippet}
+      {#snippet cell(key: string, items: WorkCard[])}
+        {@const col = columns.find((c) => c.key === key)!}
+        <Zone column={col.key} stages={col.stages} into={col.state} cards={items} empty={group === 'none' ? col.empty : undefined} />
+      {/snippet}
+    </LaneGrid>
   {/if}
 </main>
 
@@ -430,70 +412,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .board {
-    --colw: clamp(220px, calc((100cqw - 24px - 4 * 12px) / 5), 340px);
-    flex: 1;
-    overflow: auto;
-    padding: 0 var(--s3) var(--s6);
-  }
-  .heads,
-  .cells {
-    display: grid;
-    grid-template-columns: repeat(var(--cols), var(--colw));
-    gap: var(--s3);
-    width: max-content;
-  }
-  .heads {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    padding-top: var(--s3);
-    background: var(--surface-app);
-  }
-  .colhead {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
-    height: 32px;
-    padding: 0 4px 0 6px;
-    font-weight: 500;
-  }
-  .cl {
-    white-space: nowrap;
-  }
-  .lane {
-    all: unset;
-    position: sticky;
-    left: 0;
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
-    height: 32px;
-    margin-top: var(--s3);
-    padding: 0 6px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-  .lane:focus-visible {
-    outline: 2px solid var(--accent);
-  }
-  .chev {
-    display: inline-flex;
-    color: var(--text-3);
-    transition: transform var(--fast) var(--ease);
-  }
-  .chev.shut {
-    transform: rotate(-90deg);
-  }
-  .cell {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    min-height: 48px;
-    padding: 4px;
-    border-radius: var(--radius);
-    background: var(--surface-sunken);
-  }
   .skeleton-board {
     display: flex;
     gap: var(--s3);
@@ -516,13 +434,5 @@
       width: 100px;
     }
   }
-  @media (max-width: 640px) {
-    .board {
-      --colw: 84vw;
-      scroll-snap-type: x mandatory;
-    }
-    .cell {
-      scroll-snap-align: start;
-    }
-  }
+
 </style>
