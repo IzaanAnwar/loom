@@ -209,6 +209,12 @@
     border-radius: var(--radius);
     background: var(--warning-soft);
   }
+  @media (pointer: coarse) {
+    .confirm :global(.btn) {
+      height: 44px;
+      padding: 0 12px;
+    }
+  }
   .confirm p {
     flex: 1 1 280px;
     margin: 0;

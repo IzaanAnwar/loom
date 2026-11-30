@@ -471,11 +471,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    min-height: 24px;
-    padding: 2px 10px;
+    min-height: 26px;
+    padding: 2px 12px;
     border: 1px solid var(--line-strong);
-    border-radius: var(--radius-pill);
-    background: var(--surface);
+    border-radius: var(--radius);
+    background: transparent;
     color: var(--text);
     font: inherit;
     font-size: var(--text-xs);
@@ -530,6 +530,11 @@
     height: 140px;
     border-radius: var(--radius);
     background: var(--control-bg);
+  }
+  @media (pointer: coarse) {
+    .chip {
+      min-height: 44px;
+    }
   }
   @media (max-width: 900px) {
     .split {

@@ -197,10 +197,21 @@
   .other input {
     background: var(--surface-sunken);
     border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
     color: var(--text);
     flex: 1;
     min-width: 0;
-    min-height: 36px;
+    height: 32px;
+    padding: 0 12px;
+  }
+  .other :global(.btn) {
+    height: 32px;
+  }
+  @media (pointer: coarse) {
+    .other input,
+    .other :global(.btn) {
+      height: 44px;
+    }
   }
   footer {
     display: flex;

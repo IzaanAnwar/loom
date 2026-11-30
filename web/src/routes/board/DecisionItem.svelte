@@ -179,6 +179,12 @@
   .opt:hover {
     background: var(--hover);
   }
+  @media (pointer: coarse) {
+    .opt {
+      min-height: 44px;
+      padding: 0 12px;
+    }
+  }
   .opt:disabled {
     opacity: 0.45;
     cursor: default;

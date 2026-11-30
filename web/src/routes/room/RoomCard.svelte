@@ -10,7 +10,7 @@
   import { diffLines } from './diff';
 
   /** A decision or a task as the owner acts on it in the room (CER-316, CER-611): compact first, as a chat app's
-   *  card is: what it is, who asks, why it matters and the answers; Details opens the context, the body (rendered
+   *  card is: what it is, who asks, why it matters and the answers; Details opens the situation, the body (rendered
    *  Markdown), a task's values to copy and a wording change side by side, with an answer in the owner's words. */
   let { card, onanswered }: { card: NowCard; onanswered?: () => void } = $props();
 
@@ -87,14 +87,16 @@
     <p class="done" role="status">You answered “{sent}”. {task ? 'The agent checks it and closes the task.' : 'The asking session hears it now.'}</p>
   {:else}
     {#if options.length}
-      <div class="options" class:chips={!open} role="group" aria-label="Answers">
+      <div class="options" role="group" aria-label="Answers">
         {#each options as o, i (o)}
-          <button class="option" class:first={i === 0} disabled={busy} onclick={() => send(o)} title={open ? undefined : card.descriptions[i] || undefined}>
-            <span class="label">{o}</span>
-            {#if open && card.descriptions[i]}<span class="desc">{card.descriptions[i]}</span>{/if}
-          </button>
+          <button class="option" class:first={i === 0} disabled={busy} onclick={() => send(o)} title={card.descriptions[i] || undefined}>{o}</button>
         {/each}
       </div>
+      {#if open && card.descriptions.some(Boolean)}
+        <dl class="descs">
+          {#each options as o, i (o)}{#if card.descriptions[i]}<dt>{o}</dt><dd>{card.descriptions[i]}</dd>{/if}{/each}
+        </dl>
+      {/if}
     {/if}
     {#if open || !options.length}
       <form class="other" onsubmit={(e) => { e.preventDefault(); void send(other); }}>
@@ -197,6 +199,7 @@
   }
   .why .tag {
     display: inline;
+    color: var(--text-2);
   }
   .why.clamp {
     display: -webkit-box;
@@ -296,27 +299,21 @@
     color: var(--green-ink);
   }
   .options {
-    display: grid;
-    gap: 6px;
-  }
-  .options.chips {
     display: flex;
     flex-wrap: wrap;
+    gap: 6px;
   }
-  .options.chips .option {
-    padding: 3px 12px;
-    border-radius: var(--radius-pill);
-  }
+  /* One answer control everywhere: a 6px-radius button, the first one marked. */
   .option {
-    display: grid;
-    gap: 2px;
-    padding: 8px 10px;
-    border: 1px solid var(--control-border);
-    border-radius: var(--radius-sm);
-    background: var(--control-bg);
+    min-height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: transparent;
     color: var(--text);
     font: inherit;
-    text-align: left;
+    font-size: var(--text-sm);
+    font-weight: 600;
     cursor: pointer;
   }
   .option:hover:not(:disabled) {
@@ -326,13 +323,18 @@
   .option.first {
     border-color: var(--accent);
   }
-  .option .label {
-    font-size: var(--text-sm);
+  .descs {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 2px var(--s2);
+    margin: 0;
+    font-size: var(--text-xs);
+  }
+  .descs dt {
     font-weight: 600;
   }
-  .option .desc {
+  .descs dd {
     color: var(--text-2);
-    font-size: var(--text-xs);
   }
   .other {
     display: flex;
@@ -341,10 +343,10 @@
   .other input {
     flex: 1;
     min-width: 0;
-    min-height: 30px;
-    padding: 0 var(--s2);
+    height: 32px;
+    padding: 0 12px;
     border: 1px solid var(--control-border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius);
     background: var(--control-bg);
     color: var(--text);
     font: inherit;
@@ -372,6 +374,19 @@
     height: 1px;
     overflow: hidden;
     clip: rect(0 0 0 0);
+  }
+  .other :global(.btn) {
+    height: 32px;
+  }
+  @media (pointer: coarse) {
+    .option,
+    .other input,
+    .other :global(.btn) {
+      min-height: 44px;
+    }
+    .more {
+      min-height: 44px;
+    }
   }
   @media (max-width: 640px) {
     .diff {
