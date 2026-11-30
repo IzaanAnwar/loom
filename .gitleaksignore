@@ -1,0 +1,3 @@
+# Fake AWS-shaped keys in a test that checks card titles refuse credentials (not secrets).
+e308368b229e493f7507ff825edd9429d769e5b2:loom/tests/hub_commitments.rs:aws-access-token:786
+e308368b229e493f7507ff825edd9429d769e5b2:loom/tests/hub_commitments.rs:aws-access-token:790

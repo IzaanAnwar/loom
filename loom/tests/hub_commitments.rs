@@ -783,11 +783,11 @@ fn the_hub_refuses_unsafe_links_and_checks_edits() {
 
     let edit = |e: CardEdit| cards::edit(&*h.db, "lead", "TEAM-1", e, at(2));
     edit(CardEdit { jira_key: Some(None), ..Default::default() }).unwrap();
-    let e = edit(CardEdit { title: Some("key AKIAABCDEFGHIJKLMNOP".into()), ..Default::default() }).unwrap_err();
+    let e = edit(CardEdit { title: Some(format!("key {}{}", "AKIA", "ABCDEFGHIJKLMNOP")), ..Default::default() }).unwrap_err();
     assert!(e.message.contains("credential"), "{e:?}");
     assert!(edit(CardEdit { repo: Some(Some("acme/app/../x".into())), ..Default::default() }).is_err());
     assert_eq!(edit(CardEdit { repo: Some(Some("acme/acme-app".into())), ..Default::default() }).unwrap().repo.as_deref(), Some("acme/acme-app"));
-    let e = cards::create(&*h.db, "TEAM", "lead", input("token AKIAABCDEFGHIJKLMNOP"), now()).unwrap_err();
+    let e = cards::create(&*h.db, "TEAM", "lead", input(&format!("token {}{}", "AKIA", "ABCDEFGHIJKLMNOP")), now()).unwrap_err();
     assert!(e.message.contains("credential"), "{e:?}");
 
     let waits = json!({"key": "TEAM-1", "waits": [{"kind": "external", "who": "outside", "what": "vendor", "since": at(1)}]});
