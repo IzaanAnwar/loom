@@ -161,12 +161,12 @@ test('at 390 the room has no horizontal scroll, the nav is a menu, and each repo
   await page.goto('/room/repo:engineering');
   await expect(page.locator('.stream')).toContainText('full name');
   await expect(page.locator('.stream')).toContainText('short name');
-  // A long message shows three lines and "Show more".
+  // A long message shows its first lines and "Show all".
   await page.goto('/room/all');
   const post = page.locator('.stream [data-post]').filter({ hasText: 'A long agent update' }).last();
-  await expect(post.getByRole('button', { name: 'Show more' })).toBeVisible();
-  const lines = await post.locator('.text').evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
-  expect(lines).toBe(3);
+  await expect(post.getByRole('button', { name: 'Show all' })).toBeVisible();
+  const lines = await post.locator('.text .md').evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
+  expect(lines).toBe(6);
 });
 
 // CER-311 review: an asker that ends drops off the waiting strip live; on a phone Esc closes the menu first (not

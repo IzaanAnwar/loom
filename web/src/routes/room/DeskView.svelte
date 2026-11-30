@@ -5,8 +5,9 @@
   import { throttle } from '../../lib/throttle';
   import type { DeskPage, StreamPost, Uploaded } from '../../lib/types';
   import Composer from './Composer.svelte';
+  import Divider from './Divider.svelte';
   import Post from './Post.svelte';
-  import { continues, isOwner, seqOf, type Draft } from './room';
+  import { continues, isOwner, sameDay, seqOf, type Draft } from './room';
 
   /** A desk thread (CER-316): the owner and one session in private, or the owner's words to everyone. It reads as
    *  one conversation, replies inline. What the owner sends here reaches the session as the owner's, through the
@@ -28,7 +29,11 @@
   let shown = $state<StreamPost[]>([]);
   let older = $state<number | undefined>(undefined);
   let loadingOlder = $state(false);
+  /** Where the owner had read to when the thread opened: the New line sits after it. */
+  let readMark = $state(0);
   const posts = $derived(shown);
+  const firstNew = $derived(posts.find((p) => seqOf(p) > readMark && !isOwner(p))?.id);
+  const byId = $derived(new Map(posts.map((p) => [p.id, p])));
   const everyone = $derived(id === 'all');
   const target = $derived(page ? (everyone ? 'every session' : `${page.label}, privately`) : undefined);
 
@@ -44,6 +49,7 @@
       if (fresh) {
         shown = newest;
         older = p.before;
+        readMark = p.read_upto;
       } else {
         const from = newest.length ? seqOf(newest[0]) : Infinity;
         shown = [...shown.filter((m) => seqOf(m) < from), ...newest];
@@ -126,7 +132,16 @@
       {#if older}<button class="btn ghost small older" onclick={loadOlder} disabled={loadingOlder} data-older>{loadingOlder ? 'Loading…' : 'Older messages'}</button>{/if}
       {#if !page.live && !everyone}<p class="gone" role="note">{page.label} isn't running now. What you write waits for it and reaches it when it starts again.</p>{/if}
       {#each posts as p, i (p.id)}
-        <Post m={p} refs={page.refs} head={!continues(posts[i - 1], p)} showTo={false} onreply={isOwner(p) ? undefined : () => ((replyTo = p.id), composer?.focus())} />
+        {#if !sameDay(posts[i - 1], p)}<Divider at={p.at} />{/if}
+        {#if p.id === firstNew && i > 0}<Divider unread />{/if}
+        <Post
+          m={p}
+          refs={page.refs}
+          head={!continues(posts[i - 1], p) || p.id === firstNew || !!p.reply_to}
+          showTo={false}
+          replyOf={p.reply_to ? byId.get(p.reply_to) : undefined}
+          onreply={isOwner(p) ? undefined : () => ((replyTo = p.id), composer?.focus())}
+        />
       {:else}
         <div class="empty">
           <strong>{everyone ? 'Talk to every session at once' : `A private line to ${page.label}`}</strong>
