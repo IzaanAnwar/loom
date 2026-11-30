@@ -532,7 +532,15 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         TeamKind::Handoff => Kind::Handoff,
     };
     let work = env.work.clone().filter(|w| tx.work(w).ok().flatten().is_some());
-    let kind = if kind == Kind::Handoff && work.is_none() { Kind::Request } else { kind };
+    // CER-632: a hand-over of an item this board doesn't have stays a hand-over; accepting it makes the item here.
+    let detail = match (&kind, &work, &env.detail) {
+        (Kind::Handoff, None, d) => {
+            let mut d = d.clone().unwrap_or_else(|| json!({}));
+            d["team_work"] = json!(env.work);
+            Some(d)
+        }
+        (_, _, d) => d.clone(),
+    };
     let text = match &env.covered_by {
         Some(d) => format!("{} (covered by {d} on {}'s board)", env.text, env.from.person),
         None => env.text.clone(),
@@ -546,8 +554,8 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         work,
         follow_up: follow_up && reply_to.is_some(),
         reply_to,
-        detail: env.detail.clone(),
-        team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind})),
+        detail,
+        team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind, "work": env.work})),
         ..Default::default()
     };
     msg::post(tx, loom, &p)
@@ -573,7 +581,61 @@ fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Ours, ack: &Envelope) -> Resu
     targets.extend(list("prs").iter().filter_map(Value::as_str).map(|p| (ClaimKind::Pr, p.to_string())));
     let why = format!("{} accepted {}", ack.from.label(), sent.env.id);
     super::claim::hand_away(tx, loom, sent.session.as_deref(), &targets, &why)?;
+    // CER-632: a team outcome moves on the hub (it reassigns it to the teammate who accepted); a local item leaves
+    // this board and carries on on theirs.
+    if !is_team_outcome(&*tx, work)?
+        && let Some(w) = tx.work(work)?
+        && !matches!(w.state, WorkState::Done | WorkState::Cancelled)
+    {
+        super::work::cancel(tx, loom, work, &format!("handed over to {}, who accepted it", ack.from.person))?;
+    }
     Ok(())
+}
+
+/// A team board outcome's id (`TEAM-12`): its prefix is the linked hub's.
+pub fn is_team_outcome(r: &dyn Reader, id: &str) -> Result<bool> {
+    let prefix = r.meta("link.prefix")?;
+    Ok(prefix.is_some_and(|p| id.split_once('-').is_some_and(|(x, n)| x == p && n.parse::<i64>().is_ok_and(|n| n > 0))))
+}
+
+/// CER-632: accepting a teammate's hand-over of an item this board doesn't have makes it here: a team outcome under
+/// its team id, any other item as a new local item that says where it came from. Returns its id here.
+pub fn take_over(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    theirs: &str,
+    from: &str,
+    title: Option<&str>,
+    note: &str,
+) -> Result<String> {
+    if let Some(w) = tx.work(theirs)?
+        && is_team_outcome(&*tx, theirs)?
+    {
+        return Ok(w.id);
+    }
+    let title = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{from}'s {theirs}"));
+    let input = crate::domain::input::WorkCreate {
+        title,
+        body_md: format!("Handed over by {from} (their {theirs}).\n\n{note}"),
+        kind: Some(WorkType::Feature),
+        horizon: Some(Horizon::Now),
+        ..Default::default()
+    };
+    if is_team_outcome(&*tx, theirs)? {
+        let num: i64 = theirs.rsplit_once('-').and_then(|(_, n)| n.parse().ok()).unwrap_or(0);
+        return Ok(super::work::create_team(tx, ctx, &input, theirs, num)?.work.id);
+    }
+    Ok(super::work::create(tx, ctx, &input)?.work.id)
+}
+
+/// A line to the owner from the team room, as loom's team service (CER-632: a held team board assignment).
+pub fn tell_owner(tx: &mut dyn Tx, ctx: &Ctx, text: &str) -> Result<()> {
+    let loom = service(tx, ctx)?;
+    notice(tx, &loom, text)
 }
 
 /// What this laptop can say about itself, before the outbound rules cut it.

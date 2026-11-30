@@ -243,9 +243,27 @@ pub fn set_aside(r: &dyn Reader) -> Result<Vec<(String, Value)>> {
 /// one already here keeps its local facts and gets the team board's title.
 pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<String>> {
     let mut made = Vec::new();
+    let take = ops::settings::flag(&*tx, ctx.cfg, "team.handoffs")?;
     for o in outcomes {
         match tx.work(&o.id)? {
             Some(_) => {}
+            // CER-632: with hand-overs switched off, an assignment waits for the owner: told once, made later.
+            None if !take => {
+                if tx.has_dedupe(&format!("team.assign.held:{}", o.id))? {
+                    continue;
+                }
+                let ev = ctx.event("team.assignment.held").subject(o.id.clone()).data(json!({"title": o.title}));
+                ops::emit(tx, ctx, ev.dedupe(format!("team.assign.held:{}", o.id)))?;
+                ops::team::tell_owner(
+                    tx,
+                    ctx,
+                    &format!(
+                        "{} was assigned to you on the team board; it waits for you (team.handoffs = off): `loom \
+                         setting set team.handoffs on` brings it onto this board",
+                        o.id
+                    ),
+                )?;
+            }
             None => {
                 let input = crate::domain::input::WorkCreate {
                     title: o.title.clone(),

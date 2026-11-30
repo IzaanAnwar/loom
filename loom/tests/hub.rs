@@ -1602,3 +1602,68 @@ fn a_long_history_that_shares_nothing_takes_one_pass() {
     assert!(p.facts > 0, "{p:?}");
     assert!(hub_facts(&h).iter().any(|f| f.work_id.as_deref() == Some(shared.as_str())));
 }
+
+/// CER-632: a laptop on the hub for `me`, with `mate` its one teammate, its token where `loom link join` keeps it.
+fn team_laptop(h: &Hub, name: &str, me: &str, mate: &str, token: &str) -> (App, HttpTransport) {
+    let mut app = laptop(&h.dir, name);
+    app.cfg.me.id = me.into();
+    app.cfg.me.name = None;
+    app.cfg.me.gh_login = None;
+    app.cfg.me.aliases = vec![];
+    app.cfg.team.members = vec![loom::config::SelfConfig { id: mate.into(), name: None, gh_login: None, aliases: vec![] }];
+    link_to(&mut app, h, me);
+    std::fs::write(h.dir.join(name).join(link::TOKEN_FILE), token).unwrap();
+    (app, HttpTransport::new(&h.url, token))
+}
+
+fn set_flag(app: &mut App, key: &str, value: &str) {
+    app.write(Source::Ui, |tx, ctx| ops::settings::set(tx, ctx, key, Some(value), None)).unwrap();
+}
+
+/// CER-632 use case 2 on the hub: accepting a hand-over of a team outcome reassigns it to the teammate, whose board
+/// gets it; with `team.handoffs` off a new assignment waits for the owner and lands once it is on again.
+#[test]
+fn cer632_a_handed_over_outcome_moves_on_the_hub_and_assignments_follow_the_switch() {
+    use loom::domain::ops::msg::{self, Kind, Post};
+    let h = start_hub("hub-handoff");
+    let now: Ts = T0.parse().unwrap();
+    let ana_token = person(&h, "acme-ana");
+    let bo_token = person(&h, "acme-bo");
+    let (mut a, to_a) = team_laptop(&h, "ana", "acme-ana", "acme-bo", &ana_token);
+    let (mut b, to_b) = team_laptop(&h, "bo", "acme-bo", "acme-ana", &bo_token);
+    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Invoices export", None, Some("acme-ana".into()), now).unwrap();
+    assert_eq!(link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().adopted, vec!["TEAM-1".to_string()]);
+    let as_session = |app: &mut App, sid: &str, f: &dyn Fn(&mut dyn loom::store::Tx, &ops::Ctx) -> loom::error::Result<()>| {
+        let who = Caller { session_id: Some(sid.into()), ..Default::default() };
+        let cfg = app.cfg.clone();
+        app.db
+            .write(|tx| {
+                let ctx = who.resolve(&*tx, &cfg, now, Source::Cli)?;
+                f(tx, &ctx)
+            })
+            .unwrap();
+    };
+    for (app, sid) in [(&mut a, "a1"), (&mut b, "b1")] {
+        app.write(Source::Cli, |tx, ctx| ops::session::start(tx, ctx, sid, Some("/w"), "startup", None).map(|_| ())).unwrap();
+    }
+    as_session(&mut b, "b1", &|tx, ctx| ops::session::claim_orchestrator(tx, ctx, "b1").map(|_| ()));
+    as_session(&mut a, "a1", &|tx, ctx| {
+        let p = Post { kind: Kind::Handoff, to: Some("acme-bo".into()), text: "yours".into(), work: Some("TEAM-1".into()), ..Default::default() };
+        msg::post(tx, ctx, &p).map(|_| ())
+    });
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let h_msg = b.db.read(|r| msg::list(r, now, "b1", false)).unwrap().into_iter().find(|m| m.kind == Kind::Handoff).unwrap();
+    as_session(&mut b, "b1", &|tx, ctx| ops::room::ack(tx, ctx, &h_msg.id, None).map(|_| ()));
+    assert!(b.read(|r, _| r.work("TEAM-1")).unwrap().is_some(), "the outcome is on bo's board under its team id");
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    assert_eq!(h.db.outcome("TEAM-1").unwrap().unwrap().assignee_id.as_deref(), Some("acme-bo"), "reassigned on accept");
+
+    set_flag(&mut b, "team.handoffs", "off");
+    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Audit log", None, Some("acme-bo".into()), now).unwrap();
+    assert!(link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap().adopted.is_empty(), "waits while off");
+    let told = b.db.read(|r| msg::system_for_owner(r, now)).unwrap();
+    assert!(told.iter().any(|m| m.text.contains("TEAM-2") && m.text.contains("team.handoffs = off")));
+    set_flag(&mut b, "team.handoffs", "on");
+    assert_eq!(link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap().adopted, vec!["TEAM-2".to_string()]);
+}

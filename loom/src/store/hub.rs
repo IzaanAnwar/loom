@@ -83,6 +83,9 @@ pub trait HubStore: Send + Sync {
 
     fn meta(&self, key: &str) -> Result<Option<String>>;
     fn set_meta(&self, key: &str, value: &str) -> Result<()>;
+
+    /// One stored envelope's JSON, by id.
+    fn envelope(&self, id: &str) -> Result<Option<Value>>;
 }
 
 pub struct SqliteHub {
@@ -649,6 +652,12 @@ impl HubStore for SqliteHub {
     fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.c.lock()?.execute("INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, ?)", [key, value])?;
         Ok(())
+    }
+
+    fn envelope(&self, id: &str) -> Result<Option<Value>> {
+        let body: Option<String> =
+            self.c.lock()?.query_row("SELECT body FROM envelope WHERE id = ?", [id], |r| r.get(0)).optional()?;
+        Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
     }
 }
 

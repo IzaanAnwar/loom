@@ -211,6 +211,9 @@ pub struct HandoffShape {
     pub branches: Vec<String>,
     #[serde(default)]
     pub prs: Vec<String>,
+    /// CER-632: the item's title, so the receiver's board can make it on accept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// An ack's detail: whether it accepts the hand-over it answers.

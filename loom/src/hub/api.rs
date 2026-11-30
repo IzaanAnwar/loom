@@ -148,8 +148,16 @@ pub async fn send(
         }
         rows.push((e.id.clone(), e.from.person.clone(), e.to.person.clone(), serde_json::to_string(e).map_err(Error::from)?));
     }
+    let acks: Vec<Envelope> = envelopes.iter().filter(|e| super::accepts_handoff(e)).cloned().collect();
     let (db, now) = (s.db.clone(), s.now());
-    let added = blocking(move || db.insert_envelopes(&rows, now)).await?;
+    let added = blocking(move || {
+        let n = db.insert_envelopes(&rows, now)?;
+        for ack in &acks {
+            super::reassign_on_accept(&*db, ack, now)?;
+        }
+        Ok(n)
+    })
+    .await?;
     Ok(Json(json!({"accepted": envelopes.len(), "new": added})).into_response())
 }
 

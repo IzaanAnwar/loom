@@ -188,6 +188,31 @@ pub fn assign_outcome(db: &dyn HubStore, id: &str, assignee: Option<String>, now
     Ok(o)
 }
 
+/// CER-632: an ack that accepts a hand-over.
+pub fn accepts_handoff(e: &crate::domain::team::Envelope) -> bool {
+    e.kind == crate::domain::team::TeamKind::Ack
+        && e.reply_to.is_some()
+        && e.detail.as_ref().and_then(|d| d.get("accepted")).and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// CER-632: a teammate accepted a hand-over of a team outcome: the outcome moves to them, when the hand-over came
+/// from the person it was assigned to and went to the person who accepts it. Anything else changes nothing.
+pub fn reassign_on_accept(db: &dyn HubStore, ack: &crate::domain::team::Envelope, now: Ts) -> Result<()> {
+    let Some(orig) = ack.reply_to.as_deref().map(|id| db.envelope(id)).transpose()?.flatten() else { return Ok(()) };
+    let Ok(h) = serde_json::from_value::<crate::domain::team::Envelope>(orig) else { return Ok(()) };
+    if h.kind != crate::domain::team::TeamKind::Handoff
+        || h.from.person != ack.to.person
+        || h.to.person != ack.from.person
+    {
+        return Ok(());
+    }
+    let Some(o) = h.work.as_deref().map(|w| db.outcome(w)).transpose()?.flatten() else { return Ok(()) };
+    if o.assignee_id.as_deref() == Some(h.from.person.as_str()) {
+        db.set_assignee(&o.id, Some(&ack.from.person), Some(now))?;
+    }
+    Ok(())
+}
+
 /// Who may sign in: the person already known by this provider subject; else a person the admin added with this
 /// verified email; else, with a verified email in an allowed domain, a new person. Nobody else.
 pub fn admit(db: &dyn HubStore, cfg: &oidc::OidcConfig, who: &oidc::Identity, now: Ts) -> Result<Person> {

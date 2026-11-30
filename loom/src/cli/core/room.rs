@@ -679,7 +679,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&s, line)
         }
         RoomCmd::Handoff { to, work, branches, prs, ledger, text } => {
-            let detail = serde_json::to_value(HandoffDetail { branches, prs, ledger })?;
+            let detail = serde_json::to_value(HandoffDetail { branches, prs, ledger, ..Default::default() })?;
             let s = post(
                 app,
                 Post {
