@@ -3,7 +3,7 @@
 // SessionStart hook starts one per session (`node codex-wake.ts`, the hook's JSON on stdin); it submits through
 // `codex queue`, which runs the prompt as the session's next turn, and ends with the session's Codex process.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +11,13 @@ import { fileURLToPath } from 'node:url'
 import { inboxPrompt, isMessage, isOwnSubagentAsk, parseInbox, safeId, wakeFor } from './loom-session.ts'
 
 const POLL_MS = 1_500
+// How often it checks that loom still has the session live: a thread Codex left (/clear, /new, another thread in
+// the app) ends in loom while the Codex process runs on.
+const LIVE_CHECK_MS = 30_000
+// A `codex queue` that failed is tried again after this, doubling per failure up to the cap; after MAX_QUEUE_FAILURES
+// in a row the waker gives up.
+const RETRY_MAX_MS = 5 * 60_000
+const MAX_QUEUE_FAILURES = 8
 const LOOM_TIMEOUT_MS = 10_000
 const QUEUE_TIMEOUT_MS = 30_000
 const MAX_HOPS = 8
@@ -44,6 +51,20 @@ const isAlive = (pid: number): boolean => {
   }
 }
 
+export const retryDelay = (failures: number): number => Math.min(POLL_MS * 2 ** failures, RETRY_MAX_MS)
+
+// `loom session list --json`: whether the session is still live.
+export function isLive(json: string, sessionId: string): boolean {
+  const rows: unknown = JSON.parse(json)
+  return Array.isArray(rows) && rows.some(row => (row as Record<string, unknown>).id === sessionId)
+}
+
+const pidFileFor = (sessionId: string): string => {
+  const dir = process.env.PLUGIN_DATA || join(tmpdir(), 'loom-codex-wake')
+  mkdirSync(dir, { recursive: true })
+  return join(dir, `wake-${sessionId}.pid`)
+}
+
 // One waker per session: its pid is kept in the plugin's data folder.
 function start(): void {
   let input: Record<string, unknown> = {}
@@ -55,9 +76,7 @@ function start(): void {
   const sessionId = safeId(typeof input.session_id === 'string' ? input.session_id : '')
   const codex = codexProcess()
   if (sessionId === null || codex === undefined) return
-  const dir = process.env.PLUGIN_DATA || join(tmpdir(), 'loom-codex-wake')
-  mkdirSync(dir, { recursive: true })
-  const pidFile = join(dir, `wake-${sessionId}.pid`)
+  const pidFile = pidFileFor(sessionId)
   if (existsSync(pidFile) && isAlive(Number(readFileSync(pidFile, 'utf8')))) return
   const args = [fileURLToPath(import.meta.url), 'watch', sessionId, String(codex.pid), codex.bin]
   const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore' })
@@ -69,16 +88,32 @@ function watch(sessionId: string, codexPid: number, codexBin: string): void {
   const env = { ...process.env, LOOM_AGENT: '', LOOM_RUN: '', LOOM_ACTOR: '', LOOM_SESSION: sessionId }
   const loom = (args: string[]) =>
     spawnSync(join(here, 'loom.sh'), args, { env, encoding: 'utf8', timeout: LOOM_TIMEOUT_MS })
+  const pidFile = pidFileFor(sessionId)
+  const exit = (): never => {
+    try {
+      if (readFileSync(pidFile, 'utf8') === String(process.pid)) rmSync(pidFile)
+    } catch {}
+    process.exit(0)
+  }
   const sent = new Set<number>()
   let askWokeAt: number | undefined
+  let checkedAt = Date.now()
+  let failures = 0
+  let retryAt = 0
   const tick = () => {
-    if (!isAlive(codexPid)) process.exit(0)
+    const now = Date.now()
+    if (!isAlive(codexPid)) exit()
+    if (now - checkedAt >= LIVE_CHECK_MS) {
+      checkedAt = now
+      const live = loom(['--json', 'session', 'list'])
+      if (live.status === 0 && !isLive(live.stdout, sessionId)) exit()
+    }
+    if (now < retryAt) return
     const listed = loom(['--json', 'inbox', '--session', sessionId])
-    if (listed.status === NO_LOOM) process.exit(0)
+    if (listed.status === NO_LOOM) exit()
     if (listed.status !== 0) return
     const items = parseInbox(listed.stdout)
     for (const seq of sent) if (!items.some(item => item.seq === seq)) sent.delete(seq)
-    const now = Date.now()
     // Idle as far as the rule goes: Codex holds a queued prompt until the running turn ends, and loom's prompt hook
     // drops one whose mail a tool call already showed.
     const waiting = wakeFor(items, { sessionId, isBusy: false, firstSeen: new Map(), now, askWokeAt })
@@ -88,7 +123,13 @@ function watch(sessionId: string, codexPid: number, codexBin: string): void {
         stdio: 'ignore',
         timeout: QUEUE_TIMEOUT_MS,
       })
-      if (queued.status !== 0) return
+      if (queued.status !== 0) {
+        failures += 1
+        if (failures >= MAX_QUEUE_FAILURES) exit()
+        retryAt = now + retryDelay(failures)
+        return
+      }
+      failures = 0
       for (const item of fresh) sent.add(item.seq)
       if (fresh.some(item => isOwnSubagentAsk(item, sessionId))) askWokeAt = now
     }
@@ -98,6 +139,8 @@ function watch(sessionId: string, codexPid: number, codexBin: string): void {
   setInterval(tick, POLL_MS)
 }
 
-const [mode, sessionId, codexPid, codexBin] = process.argv.slice(2)
-if (mode === 'watch' && sessionId && codexPid && codexBin) watch(sessionId, Number(codexPid), codexBin)
-else start()
+if (import.meta.main) {
+  const [mode, sessionId, codexPid, codexBin] = process.argv.slice(2)
+  if (mode === 'watch' && sessionId && codexPid && codexBin) watch(sessionId, Number(codexPid), codexBin)
+  else start()
+}
