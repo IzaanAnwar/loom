@@ -216,7 +216,16 @@ fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in
     // Two agent tasks under it, and a private item of ana's own that never leaves the laptop.
     let c1 = work(&mut a, "private wording of the first task", Some("TEAM-1"));
     let c2 = work(&mut a, "private wording of the second task", Some("TEAM-1"));
-    let mine = work(&mut a, "ana's side project", None);
+    // CER-638: ana keeps one repo private.
+    a.cfg.link.private.repos = vec!["acme-side".into()];
+    let side = WorkCreate {
+        title: "ana's side project".into(),
+        kind: Some(WorkType::Feature),
+        repo: Some("acme-side".into()),
+        horizon: Some(Horizon::Now),
+        ..Default::default()
+    };
+    let mine = a.write(Source::Cli, |tx, ctx| ops::work::create(tx, ctx, &side)).unwrap().work.id;
     ship(&mut a, &mine, 90);
     let ask = DecisionAsk {
         kind: DecisionKind::Decision,
@@ -234,9 +243,10 @@ fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
     };
+    let before = hub_facts(&h).len();
     let off = link::pass(&mut a, &HttpTransport::new(&dead, &ana), &link::rules::AllowList).unwrap();
     assert!(off.offline.is_some(), "{off:?}");
-    assert!(hub_facts(&h).is_empty(), "nothing sent while offline");
+    assert_eq!(hub_facts(&h).len(), before, "nothing sent while offline");
 
     ship(&mut a, &c1, 11);
     assert_eq!(stage(&mut a, &c1), Stage::InProd, "the child's own facts put it in prod on the laptop");
@@ -253,9 +263,10 @@ fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in
     // Nothing outside the outbound rules is in the hub's tables.
     let facts = hub_facts(&h);
     let all = serde_json::to_string(&facts).unwrap();
-    assert!(facts.iter().all(|f| f.outcome_id.as_deref() == Some("TEAM-1") && f.person_id == "acme-ana"), "{all}");
+    assert!(facts.iter().all(|f| f.outcome_id.as_deref().is_none_or(|o| o == "TEAM-1") && f.person_id == "acme-ana"), "{all}");
     assert!(!facts.iter().any(|f| f.work_id.as_deref() == Some(mine.as_str())), "a private item stays home: {all}");
-    for private in ["private wording", "side project", "secret wording", "Ship the export", "old format"] {
+    // A part's title and the question's long form stay home; the short question goes (CER-638).
+    for private in ["private wording", "side project", "Ship the export", "old format"] {
         assert!(!all.contains(private), "{private} reached the hub: {all}");
     }
     assert!(facts.iter().any(|f| f.kind == "decision.asked" && f.data["decision"] == json!(d.id)), "{all}");
@@ -1591,8 +1602,10 @@ fn a_long_history_that_shares_nothing_takes_one_pass() {
     let now: Ts = T0.parse().unwrap();
     hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Export", None, Some("acme-ana".into()), now).unwrap();
     let mut a = laptop(&h.dir, "a");
+    // CER-638: a top item is the person's other work; the tasks under it share nothing.
+    let local = work(&mut a, "local work", None);
     for n in 0..2_200 {
-        work(&mut a, &format!("local task {n}"), None);
+        work(&mut a, &format!("local task {n}"), Some(&local));
     }
     link_to(&mut a, &h, "acme-ana");
     let to_a = HttpTransport::new(&h.url, &ana);

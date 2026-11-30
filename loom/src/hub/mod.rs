@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod board;
+pub mod cards;
 pub mod http;
 pub mod insights;
 pub mod jira;
@@ -31,17 +32,23 @@ use model::*;
 /// Every laptop token starts with this, so a leaked one is easy to spot and a scanner can match it.
 pub const TOKEN_PREFIX: &str = "lhub_";
 /// The fact kinds the hub keeps; anything else is refused whatever a laptop sends.
-pub const FACT_KINDS: [&str; 10] = [
+pub const FACT_KINDS: [&str; 16] = [
     board::ITEM_STAGE,
     board::ITEM_LEFT,
-    "pr.opened",
+    cards::PR_OPENED,
     insights::PR_MERGED,
     "deploy.qa",
-    "release.prod",
+    cards::RELEASE_PROD,
     board::DECISION_ASKED,
     board::DECISION_ANSWERED,
     insights::MISTAKE,
     insights::USAGE,
+    insights::FLAKE,
+    cards::SNAP_CARD,
+    cards::SNAP_PERSON,
+    cards::SNAP_CI,
+    cards::SNAP_USAGE,
+    cards::RED_AFTER_MERGE,
 ];
 
 #[derive(Clone, Debug)]
@@ -94,7 +101,12 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/api/directory", get(api::directory))
         .route("/hub/api/sealed", get(sealed::audit))
         .route("/hub/api/outcomes", post(api::new_outcome))
+        .route("/hub/api/outcomes/{id}", axum::routing::patch(api::edit))
         .route("/hub/api/outcomes/{id}/assign", post(api::assign))
+        .route("/hub/api/outcomes/{id}/split", post(api::split))
+        .route("/hub/api/cards", get(api::hub_cards))
+        .route("/hub/api/overview", get(api::overview))
+        .route("/hub/api/people", get(api::people))
         .route("/hub/api/insights", get(api::team_insights))
         .route("/hub/api/report", get(api::daily))
         .route("/hub/api/tokens", get(api::tokens).post(api::new_token))
@@ -181,6 +193,7 @@ pub fn create_outcome(
         jira_key: None,
         jira_status: None,
         closed_at: None,
+        card: None,
     };
     db.insert_outcome(&o)?;
     Ok(o)

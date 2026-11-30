@@ -1,0 +1,1278 @@
+//! CER-638: the commitment board. A card is a team outcome (TEAM-n) with the hub's own fields (its feature, words,
+//! priority, target date, release notes, what it is paused for); everything that moves it comes from the facts
+//! laptops send: its parts' stages, owner questions, the assignee's snapshot of its forecast and waits, PRs, CI and
+//! usage. The shapes match `web/src/lib/hub-types.ts` field for field (`hub-fixture.json`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::board::{DECISION_ANSWERED, ITEM_STAGE};
+use super::insights::{MISTAKE, PR_MERGED};
+use super::model::*;
+use crate::clock::Ts;
+use crate::domain::model::Stage;
+use crate::error::{Error, Result};
+use crate::kpi::insights::week_of;
+use crate::store::hub::HubStore;
+
+/// Snapshot facts: a laptop's current view of one thing (`data.key`), the newest per person replacing the last.
+pub const SNAP_PREFIX: &str = "snap.";
+/// Per card: its forecast, its waits on people and outside, its PRs (`data.key` the card id).
+pub const SNAP_CARD: &str = "snap.card";
+/// Per laptop: live agent sessions and reviews owed (`data.key` the laptop's own id).
+pub const SNAP_PERSON: &str = "snap.person";
+/// Per repo: the newest merge's CI on its target branch and the oldest run still waiting.
+pub const SNAP_CI: &str = "snap.ci";
+/// Per day and model: tokens and estimated cost (`data.key` = `<day>|<model>`).
+pub const SNAP_USAGE: &str = "snap.usage";
+/// A merged change whose CI went red on the target branch after the merge (once per PR).
+pub const RED_AFTER_MERGE: &str = "ci.red_after_merge";
+/// A prod release of a repo (a paused card waiting for one moves on).
+pub const RELEASE_PROD: &str = "release.prod";
+pub const PR_OPENED: &str = "pr.opened";
+
+/// A forecast sampling fewer finished items than this is thin.
+pub const THIN_SAMPLE: u32 = 10;
+const HISTORY_MAX: usize = 50;
+const SHIPPED_DAYS: u64 = 14;
+const OTHER_MAX: usize = 30;
+/// A laptop's sessions count as live this long after its last snapshot.
+const SESSIONS_FRESH: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Column {
+    Shaping,
+    Building,
+    Waiting,
+    OnQa,
+    Verified,
+    Shipped,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wait {
+    pub kind: String,
+    pub who: String,
+    pub what: String,
+    pub since: Ts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pause {
+    pub kind: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub until: String,
+    pub text: String,
+    pub since: Ts,
+    pub by: String,
+    #[serde(default)]
+    pub met_at: Option<Ts>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Rollup {
+    pub planned: u32,
+    pub building: u32,
+    pub in_pr: u32,
+    pub merged: u32,
+    pub on_qa: u32,
+    pub qa_verified: u32,
+    pub in_prod: u32,
+    pub total: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Rework {
+    pub reopened: u32,
+    pub review_rounds: u32,
+    pub rejected_rounds: u32,
+    pub mistakes_escaped: u32,
+    pub red_after_merge: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Forecast {
+    pub p50: String,
+    pub p85: String,
+    pub sample_size: u32,
+    pub thin: bool,
+    pub basis: String,
+    pub at: Ts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardPr {
+    pub url: String,
+    pub repo: Option<String>,
+    pub number: Option<i64>,
+    pub state: String,
+    pub ci: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Part {
+    pub person: String,
+    pub work_id: String,
+    pub repo: Option<String>,
+    pub stage: Stage,
+    pub since: Ts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HistoryEntry {
+    pub at: Ts,
+    pub kind: String,
+    pub by: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Card {
+    pub id: String,
+    pub parent: Option<String>,
+    pub modules: Vec<String>,
+    pub title: String,
+    pub description: String,
+    pub priority: String,
+    pub target_date: Option<String>,
+    pub assignee: Option<String>,
+    pub repo: Option<String>,
+    pub jira_key: Option<String>,
+    pub jira_status: Option<String>,
+    pub release_notes: String,
+    pub column: Column,
+    pub column_since: Ts,
+    pub waiting: Vec<Wait>,
+    pub paused: Option<Pause>,
+    pub rollup: Rollup,
+    pub rework: Rework,
+    pub forecast: Option<Forecast>,
+    pub at_risk: bool,
+    pub risk_reasons: Vec<String>,
+    pub prs: Vec<CardPr>,
+    pub parts: Vec<Part>,
+    pub history: Vec<HistoryEntry>,
+    pub created_by: String,
+    pub created_at: Ts,
+    pub closed_at: Option<Ts>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PersonRef {
+    pub id: String,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HubBoard {
+    pub at: Ts,
+    pub cards: Vec<Card>,
+    pub people: Vec<PersonRef>,
+    pub repos: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OtherWork {
+    pub work_id: String,
+    pub title: String,
+    pub stage: Stage,
+    pub since: Ts,
+    pub repo: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OwnerDecision {
+    pub id: String,
+    pub person: String,
+    pub text: String,
+    pub product: Option<String>,
+    pub card: Option<String>,
+    pub asked_at: Ts,
+    pub answered_at: Option<Ts>,
+    pub age_secs: i64,
+    pub also: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Usage {
+    pub tokens: i64,
+    pub cost_usd: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CardWait {
+    #[serde(flatten)]
+    pub wait: Wait,
+    pub card: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PersonView {
+    pub id: String,
+    pub name: Option<String>,
+    pub commitments: Vec<String>,
+    pub waits_on_them: Vec<CardWait>,
+    pub live_sessions: u32,
+    pub sessions_at: Option<Ts>,
+    pub other_work: Vec<OtherWork>,
+    pub usage_week: Usage,
+    pub last_seen: Option<Ts>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CardRef {
+    pub id: String,
+    pub title: String,
+    pub assignee: Option<String>,
+    pub column: Column,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AtRisk {
+    #[serde(flatten)]
+    pub card: CardRef,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VerifiedPart {
+    pub card: String,
+    pub person: String,
+    pub work_id: String,
+    pub since: Ts,
+    pub age_secs: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RepoRelease {
+    pub repo: String,
+    pub waiting: Vec<VerifiedPart>,
+    pub oldest_secs: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Running {
+    pub workflow: String,
+    pub status: String,
+    pub since: Ts,
+    pub age_secs: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CiHealth {
+    pub repo: String,
+    pub branch: Option<String>,
+    pub head_sha: Option<String>,
+    pub red_on_head: bool,
+    pub failing: Vec<String>,
+    pub oldest_running: Option<Running>,
+    pub reported_by: String,
+    pub at: Ts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PersonUsage {
+    pub person: String,
+    #[serde(flatten)]
+    pub usage: Usage,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CostWeek {
+    #[serde(flatten)]
+    pub total: Usage,
+    pub by_person: Vec<PersonUsage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CardWaitOn {
+    #[serde(flatten)]
+    pub wait: Wait,
+    pub card: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Overview {
+    pub at: Ts,
+    pub shipped_this_week: Vec<CardRef>,
+    pub at_risk: Vec<AtRisk>,
+    pub owner_decisions: Vec<OwnerDecision>,
+    pub external_waits: Vec<CardWaitOn>,
+    pub person_waits: Vec<CardWaitOn>,
+    pub verified_not_released: Vec<RepoRelease>,
+    pub ci: Vec<CiHealth>,
+    pub cost_week: CostWeek,
+}
+
+/// A card's column, in this precedence: every live part in prod with its prod checks passing is Shipped; every one
+/// QA verified or further is Verified; every one merged or further is On QA; else an open wait (or an active pause)
+/// is Waiting; else any part is Building; no part yet (no local breakdown) is Shaping. Only parts' stages count,
+/// which laptops derive from PRs, merges, deploys and releases: an agent marking its item done moves nothing.
+pub fn column(live: &[(Stage, bool)], waiting: bool) -> Column {
+    if !live.is_empty() {
+        if live.iter().all(|(s, checked)| *s == Stage::InProd && *checked) {
+            return Column::Shipped;
+        }
+        if live.iter().all(|(s, _)| *s >= Stage::QaVerified) {
+            return Column::Verified;
+        }
+        if live.iter().all(|(s, _)| *s >= Stage::Merged) {
+            return Column::OnQa;
+        }
+    }
+    match (waiting, live.is_empty()) {
+        (true, _) => Column::Waiting,
+        (false, true) => Column::Shaping,
+        (false, false) => Column::Building,
+    }
+}
+
+/// One question's words reduced to a key: the same question asked twice is one row.
+pub fn twin_key(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn day(t: Ts) -> String {
+    t.to_string().chars().take(10).collect()
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+/// Everything the board reads, once per request.
+struct World {
+    now: Ts,
+    outcomes: Vec<Outcome>,
+    rows: BTreeMap<String, CardRow>,
+    items: BTreeMap<String, Vec<ItemState>>,
+    decisions: Vec<PersonDecision>,
+    snaps: Vec<Snapshot>,
+    facts: BTreeMap<String, Vec<Fact>>,
+    releases: Vec<Fact>,
+}
+
+impl World {
+    fn read(db: &dyn HubStore, now: Ts) -> Result<World> {
+        let outcomes = db.outcomes(now.minus(std::time::Duration::from_secs(SHIPPED_DAYS * 86_400)))?;
+        let rows: BTreeMap<String, CardRow> = db.cards()?.into_iter().map(|c| (c.id.clone(), c)).collect();
+        let mut items = BTreeMap::new();
+        for o in &outcomes {
+            items.insert(o.id.clone(), db.outcome_items(&o.id)?);
+        }
+        let ids: Vec<String> = outcomes.iter().map(|o| o.id.clone()).collect();
+        let mut facts: BTreeMap<String, Vec<Fact>> = BTreeMap::new();
+        for f in db.facts_of(&ids)? {
+            if let Some(o) = &f.outcome_id {
+                facts.entry(o.clone()).or_default().push(f);
+            }
+        }
+        let since = now.minus(std::time::Duration::from_secs(90 * 86_400));
+        Ok(World {
+            now,
+            decisions: db.person_decisions(since)?,
+            snaps: db.snapshots(SNAP_CARD)?,
+            releases: db.facts_since(&[RELEASE_PROD, ITEM_STAGE], since)?,
+            outcomes,
+            rows,
+            items,
+            facts,
+        })
+    }
+
+    fn modules(&self, id: &str) -> Vec<String> {
+        self.rows.values().filter(|r| r.parent_id.as_deref() == Some(id)).map(|r| r.id.clone()).collect()
+    }
+
+    /// The card and its modules (two levels: a module has none of its own).
+    fn family(&self, id: &str) -> Vec<String> {
+        std::iter::once(id.to_string()).chain(self.modules(id)).collect()
+    }
+}
+
+/// When a pause's condition became true, if it has.
+fn met(w: &World, cards: &BTreeMap<String, (Column, Ts)>, p: &Pause) -> Option<Ts> {
+    match p.kind.as_str() {
+        "decision" => {
+            let (person, d) = p.reference.split_once(':')?;
+            let row = w.decisions.iter().find(|x| x.person_id == person && x.decision == d)?;
+            row.answered_at.filter(|_| !row.open())
+        }
+        "release" => w
+            .releases
+            .iter()
+            .filter(|f| f.at >= p.since && f.repo.as_deref() == Some(p.reference.as_str()))
+            .filter(|f| f.kind == RELEASE_PROD || s(&f.data, "stage") == Some(Stage::InProd.as_str()))
+            .map(|f| f.at)
+            .min(),
+        "card" => {
+            let (col, since) = cards.get(&p.reference)?;
+            let need = match p.until.as_str() {
+                "merged" => Column::OnQa,
+                "verified" => Column::Verified,
+                _ => Column::Shipped,
+            };
+            (*col >= need).then_some((*since).max(p.since))
+        }
+        _ => None,
+    }
+}
+
+fn owner_waits(w: &World, family: &[String]) -> Vec<Wait> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut open: Vec<&PersonDecision> =
+        w.decisions.iter().filter(|d| d.open() && d.outcome_id.as_ref().is_some_and(|o| family.contains(o))).collect();
+    open.sort_by_key(|d| d.asked_at);
+    for d in open {
+        let text = d.text.clone().unwrap_or_else(|| d.decision.clone());
+        if !seen.insert((d.person_id.clone(), twin_key(&text))) {
+            continue;
+        }
+        out.push(Wait {
+            kind: "owner".into(),
+            who: d.person_id.clone(),
+            what: text,
+            since: d.asked_at.unwrap_or(w.now),
+        });
+    }
+    out
+}
+
+fn snap_waits(w: &World, family: &[String]) -> Vec<Wait> {
+    let mut out = Vec::new();
+    for sn in w.snaps.iter().filter(|x| family.contains(&x.key)) {
+        for x in sn.data.get("waits").and_then(Value::as_array).into_iter().flatten() {
+            let Ok(wait) = serde_json::from_value::<Wait>(x.clone()) else { continue };
+            if matches!(wait.kind.as_str(), "person" | "external") && !out.contains(&wait) {
+                out.push(wait);
+            }
+        }
+    }
+    out
+}
+
+/// The card's forecast: the assignee's snapshot of it, else the newest; a feature without one takes its modules'
+/// latest range.
+fn forecast(w: &World, id: &str, assignee: Option<&str>, modules: &[String]) -> Option<Forecast> {
+    let of = |key: &str| -> Option<Forecast> {
+        let mut snaps: Vec<&Snapshot> =
+            w.snaps.iter().filter(|x| x.key == key && x.data.get("forecast").is_some()).collect();
+        snaps.sort_by_key(|x| (Some(x.person_id.as_str()) == assignee, x.at));
+        snaps.last().and_then(|x| serde_json::from_value(x.data["forecast"].clone()).ok())
+    };
+    if let Some(f) = of(id) {
+        return Some(f);
+    }
+    let parts: Vec<Forecast> = modules.iter().filter_map(|m| of(m)).collect();
+    let last = parts.iter().max_by(|a, b| a.p85.cmp(&b.p85))?.clone();
+    Some(Forecast {
+        p50: parts.iter().map(|f| f.p50.clone()).max().unwrap_or_default(),
+        sample_size: parts.iter().map(|f| f.sample_size).min().unwrap_or(0),
+        thin: parts.iter().any(|f| f.thin),
+        basis: "its modules' latest finish".into(),
+        ..last
+    })
+}
+
+fn rework(facts: &[&Fact]) -> Rework {
+    let mut r = Rework::default();
+    let mut best: BTreeMap<(String, String), Stage> = BTreeMap::new();
+    let mut reopened = BTreeSet::new();
+    for f in facts {
+        match f.kind.as_str() {
+            ITEM_STAGE => {
+                let (Some(work), Some(stage)) = (&f.work_id, s(&f.data, "stage").and_then(|x| x.parse::<Stage>().ok()))
+                else {
+                    continue;
+                };
+                if stage == Stage::Cancelled {
+                    continue;
+                }
+                let key = (f.person_id.clone(), work.clone());
+                match best.get(&key) {
+                    Some(b) if stage < *b => {
+                        reopened.insert(key);
+                    }
+                    Some(b) if *b >= stage => {}
+                    _ => {
+                        best.insert(key, stage);
+                    }
+                }
+            }
+            PR_MERGED => r.review_rounds += f.data.get("review_rounds").and_then(Value::as_u64).unwrap_or(0) as u32,
+            DECISION_ANSWERED if f.data.get("rejected").and_then(Value::as_bool) == Some(true) => {
+                r.rejected_rounds += 1
+            }
+            MISTAKE if s(&f.data, "outcome") == Some("escaped") => r.mistakes_escaped += 1,
+            RED_AFTER_MERGE => r.red_after_merge += 1,
+            _ => {}
+        }
+    }
+    r.reopened = reopened.len() as u32;
+    r
+}
+
+/// The parts in prod whose prod checks have not passed, as their laptops' card snapshots list them.
+fn unchecked(w: &World, family: &[String]) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    for sn in w.snaps.iter().filter(|x| family.contains(&x.key)) {
+        for id in sn.data.get("unchecked").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            out.insert((sn.person_id.clone(), id.to_string()));
+        }
+    }
+    out
+}
+
+fn prs(w: &World, family: &[String], facts: &[&Fact]) -> Vec<CardPr> {
+    let mut by: BTreeMap<String, (Ts, CardPr)> = BTreeMap::new();
+    for f in facts.iter().filter(|f| f.kind == PR_OPENED || f.kind == PR_MERGED) {
+        let Some(url) = s(&f.data, "pr") else { continue };
+        let state = if f.kind == PR_MERGED { "merged" } else { "open" };
+        let pr =
+            CardPr { url: url.into(), repo: f.repo.clone(), number: pr_number(url), state: state.into(), ci: None };
+        if by.get(url).is_none_or(|(at, p)| f.at >= *at && p.state != "merged") {
+            by.insert(url.into(), (f.at, pr));
+        }
+    }
+    for sn in w.snaps.iter().filter(|x| family.contains(&x.key)) {
+        for x in sn.data.get("prs").and_then(Value::as_array).into_iter().flatten() {
+            let Ok(pr) = serde_json::from_value::<CardPr>(x.clone()) else { continue };
+            if by.get(&pr.url).is_none_or(|(at, p)| sn.at >= *at && p.state != "merged") {
+                by.insert(pr.url.clone(), (sn.at, pr));
+            }
+        }
+    }
+    let mut out: Vec<CardPr> = by
+        .into_values()
+        .map(|(_, mut p)| {
+            if p.state != "open" {
+                p.ci = None;
+            }
+            p
+        })
+        .collect();
+    out.sort_by(|a, b| a.url.cmp(&b.url));
+    out
+}
+
+fn pr_number(url: &str) -> Option<i64> {
+    url.rsplit('/').next().and_then(|n| n.parse().ok())
+}
+
+fn history(db: &dyn HubStore, id: &str, facts: &[&Fact]) -> Result<Vec<HistoryEntry>> {
+    let mut out: Vec<HistoryEntry> = db
+        .card_events(id, HISTORY_MAX)?
+        .into_iter()
+        .map(|e| HistoryEntry { at: e.at, kind: e.kind, by: e.by, text: e.text })
+        .collect();
+    for f in facts.iter().filter(|f| f.kind == ITEM_STAGE) {
+        let (Some(work), Some(stage)) = (&f.work_id, s(&f.data, "stage").and_then(|x| x.parse::<Stage>().ok())) else {
+            continue;
+        };
+        let card = f.outcome_id.as_deref().filter(|o| *o != id).map(|o| format!("{o}: ")).unwrap_or_default();
+        out.push(HistoryEntry {
+            at: f.at,
+            kind: "stage".into(),
+            by: Some(f.person_id.clone()),
+            text: format!("{card}{work} {}", stage.words()),
+        });
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out.truncate(HISTORY_MAX);
+    Ok(out)
+}
+
+fn risk(card: &Card, today: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if card.column == Column::Shipped {
+        return out;
+    }
+    if let Some(t) = &card.target_date {
+        if today > t.as_str() {
+            out.push(format!("past its target date {t}"));
+        } else if let Some(f) = card.forecast.as_ref().filter(|f| f.p85.as_str() > t.as_str()) {
+            out.push(format!("likely done {} (P85), after the target {t}", f.p85));
+        }
+    }
+    out
+}
+
+/// Every card on the board: open ones and those shipped in the last 14 days, features before their modules.
+pub fn cards(db: &dyn HubStore, now: Ts) -> Result<Vec<Card>> {
+    let w = World::read(db, now)?;
+    let parts_of = |id: &str| -> Vec<(String, ItemState)> {
+        w.family(id)
+            .iter()
+            .flat_map(|o| w.items.get(o).cloned().unwrap_or_default().into_iter().map(move |i| (o.clone(), i)))
+            .collect()
+    };
+    // Columns before pauses, modules first, so a feature and a pause on another card read settled columns.
+    let mut settled: BTreeMap<String, (Column, Ts)> = BTreeMap::new();
+    let mut order: Vec<&Outcome> = w.outcomes.iter().collect();
+    order.sort_by_key(|o| (w.rows.get(&o.id).is_none_or(|r| r.parent_id.is_none()), o.num));
+    let mut base = BTreeMap::new();
+    for o in &order {
+        let fam = w.family(&o.id);
+        let not_yet = unchecked(&w, &fam);
+        let parts = parts_of(&o.id);
+        let live: Vec<(Stage, bool)> = parts
+            .iter()
+            .filter_map(|(_, i)| i.stage.parse::<Stage>().ok().map(|st| (st, i)))
+            .filter(|(st, _)| *st != Stage::Cancelled)
+            .map(|(st, i)| (st, !not_yet.contains(&(i.person_id.clone(), i.work_id.clone()))))
+            .collect();
+        let mut waits = owner_waits(&w, &fam);
+        waits.extend(snap_waits(&w, &fam));
+        waits.sort_by_key(|x| x.since);
+        let since =
+            parts.iter().map(|(_, i)| i.since).chain(waits.iter().map(|x| x.since)).max().unwrap_or(o.created_at);
+        settled.insert(o.id.clone(), (column(&live, !waits.is_empty()), since));
+        base.insert(o.id.clone(), (live, waits, since));
+    }
+    let mut out = Vec::new();
+    for o in order {
+        let row = w.rows.get(&o.id).cloned().unwrap_or_else(|| CardRow {
+            id: o.id.clone(),
+            priority: "none".into(),
+            ..Default::default()
+        });
+        let Some((live, waits, mut since)) = base.remove(&o.id) else { continue };
+        let paused = row.pause.as_ref().and_then(|p| serde_json::from_value::<Pause>(p.clone()).ok()).map(|mut p| {
+            p.met_at = met(&w, &settled, &p);
+            p
+        });
+        let pause_open = paused.as_ref().is_some_and(|p| p.met_at.is_none());
+        if let Some(p) = &paused {
+            since = since.max(p.met_at.unwrap_or(p.since));
+        }
+        let col = column(&live, !waits.is_empty() || pause_open);
+        let since = match (col, o.closed_at) {
+            (Column::Shipped, Some(c)) => c,
+            _ => since,
+        };
+        let fam = w.family(&o.id);
+        let facts: Vec<&Fact> = fam.iter().flat_map(|f| w.facts.get(f).into_iter().flatten()).collect();
+        let parts: Vec<Part> = parts_of(&o.id)
+            .into_iter()
+            .filter_map(|(_, i)| {
+                Some(Part {
+                    stage: i.stage.parse().ok()?,
+                    person: i.person_id,
+                    work_id: i.work_id,
+                    repo: i.repo,
+                    since: i.since,
+                })
+            })
+            .collect();
+        let mut rollup = Rollup::default();
+        for p in parts.iter().filter(|p| p.stage != Stage::Cancelled) {
+            rollup.total += 1;
+            match p.stage {
+                Stage::Planned => rollup.planned += 1,
+                Stage::Building => rollup.building += 1,
+                Stage::InPr => rollup.in_pr += 1,
+                Stage::Merged => rollup.merged += 1,
+                Stage::OnQa => rollup.on_qa += 1,
+                Stage::QaVerified => rollup.qa_verified += 1,
+                Stage::InProd => rollup.in_prod += 1,
+                Stage::Cancelled => {}
+            }
+        }
+        let modules = w.modules(&o.id);
+        let mut card = Card {
+            parent: row.parent_id.clone(),
+            title: o.title.clone(),
+            description: row.description.clone(),
+            priority: row.priority.clone(),
+            target_date: row.target_date.clone(),
+            assignee: o.assignee_id.clone(),
+            repo: o.repo.clone(),
+            jira_key: o.jira_key.clone(),
+            jira_status: o.jira_status.clone(),
+            release_notes: row.release_notes.clone(),
+            column: col,
+            column_since: since,
+            waiting: waits,
+            paused,
+            rollup,
+            rework: rework(&facts),
+            forecast: forecast(&w, &o.id, o.assignee_id.as_deref(), &modules),
+            at_risk: false,
+            risk_reasons: vec![],
+            prs: prs(&w, &fam, &facts),
+            parts,
+            history: history(db, &o.id, &facts)?,
+            created_by: o.created_by.clone(),
+            created_at: o.created_at,
+            closed_at: o.closed_at,
+            modules,
+            id: o.id.clone(),
+        };
+        card.risk_reasons = risk(&card, &day(now));
+        card.at_risk = !card.risk_reasons.is_empty();
+        out.push(card);
+    }
+    out.sort_by_key(|c| (c.parent.clone().unwrap_or_else(|| c.id.clone()), c.parent.is_some(), c.id.clone()));
+    Ok(out)
+}
+
+pub fn board(db: &dyn HubStore, now: Ts) -> Result<HubBoard> {
+    let cards = cards(db, now)?;
+    let people = db.people()?.into_iter().map(|p| PersonRef { id: p.id, name: p.name }).collect();
+    let mut repos: Vec<String> = cards
+        .iter()
+        .filter_map(|c| c.repo.clone())
+        .chain(cards.iter().flat_map(|c| c.parts.iter().filter_map(|p| p.repo.clone())))
+        .chain(db.reservations(None)?.into_iter().map(|r| r.repo))
+        .collect();
+    repos.sort();
+    repos.dedup();
+    Ok(HubBoard { at: now, cards, people, repos })
+}
+
+/// Open owner questions, the same question from one person once (its other ids in `also`), oldest first.
+pub fn owner_decisions(db: &dyn HubStore, now: Ts) -> Result<Vec<OwnerDecision>> {
+    let since = now.minus(std::time::Duration::from_secs(90 * 86_400));
+    let mut open: Vec<PersonDecision> = db.person_decisions(since)?.into_iter().filter(PersonDecision::open).collect();
+    open.sort_by_key(|d| d.asked_at);
+    let mut out: Vec<OwnerDecision> = Vec::new();
+    let mut at: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for d in open {
+        let text = d.text.clone().unwrap_or_else(|| d.decision.clone());
+        let id = format!("{}:{}", d.person_id, d.decision);
+        let key = (d.person_id.clone(), twin_key(&text));
+        if let Some(i) = at.get(&key) {
+            out[*i].also.push(id);
+            continue;
+        }
+        let asked = d.asked_at.unwrap_or(now);
+        at.insert(key, out.len());
+        out.push(OwnerDecision {
+            id,
+            person: d.person_id,
+            text,
+            product: d.product,
+            card: d.outcome_id,
+            asked_at: asked,
+            answered_at: d.answered_at,
+            age_secs: now.secs_since(asked).max(0),
+            also: vec![],
+        });
+    }
+    Ok(out)
+}
+
+/// Usage per person from `since` on, from each laptop's daily snapshots.
+pub fn usage_since(db: &dyn HubStore, since: Ts) -> Result<BTreeMap<String, Usage>> {
+    let from = day(since);
+    let mut out: BTreeMap<String, Usage> = BTreeMap::new();
+    for sn in db.snapshots(SNAP_USAGE)? {
+        if s(&sn.data, "day").is_none_or(|d| d < from.as_str()) {
+            continue;
+        }
+        let u = out.entry(sn.person_id.clone()).or_default();
+        u.tokens += sn.data.get("tokens").and_then(Value::as_i64).unwrap_or(0);
+        u.cost_usd += sn.data.get("cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
+    }
+    for u in out.values_mut() {
+        u.cost_usd = (u.cost_usd * 100.0).round() / 100.0;
+    }
+    Ok(out)
+}
+
+/// The newest CI report per repo, from whichever laptop saw it last.
+pub fn ci(db: &dyn HubStore, now: Ts) -> Result<Vec<CiHealth>> {
+    let mut by: BTreeMap<String, Snapshot> = BTreeMap::new();
+    for sn in db.snapshots(SNAP_CI)? {
+        if by.get(&sn.key).is_none_or(|b| sn.at > b.at) {
+            by.insert(sn.key.clone(), sn);
+        }
+    }
+    Ok(by
+        .into_values()
+        .map(|sn| {
+            let d = &sn.data;
+            let running = d.get("oldest_running").filter(|v| v.is_object()).and_then(|r| {
+                let since: Ts = s(r, "since")?.parse().ok()?;
+                Some(Running {
+                    workflow: s(r, "workflow").unwrap_or_default().into(),
+                    status: s(r, "status").unwrap_or("queued").into(),
+                    age_secs: now.secs_since(since).max(0),
+                    since,
+                })
+            });
+            CiHealth {
+                repo: sn.key.clone(),
+                branch: s(d, "branch").map(str::to_string),
+                head_sha: s(d, "head_sha").map(str::to_string),
+                red_on_head: d.get("red_on_head").and_then(Value::as_bool).unwrap_or(false),
+                failing: serde_json::from_value(d.get("failing").cloned().unwrap_or(json!([]))).unwrap_or_default(),
+                oldest_running: running,
+                reported_by: sn.person_id.clone(),
+                at: sn.at,
+            }
+        })
+        .collect())
+}
+
+fn card_ref(c: &Card) -> CardRef {
+    CardRef { id: c.id.clone(), title: c.title.clone(), assignee: c.assignee.clone(), column: c.column }
+}
+
+pub fn overview(db: &dyn HubStore, now: Ts) -> Result<Overview> {
+    let cards = cards(db, now)?;
+    let week = week_of(now);
+    let mut releases: BTreeMap<String, Vec<VerifiedPart>> = BTreeMap::new();
+    let mut external = Vec::new();
+    let mut person = Vec::new();
+    // Leaf cards first: a feature's parts and waits are its modules' too, each counted once, under its module.
+    let mut leaves_first: Vec<&Card> = cards.iter().collect();
+    leaves_first.sort_by_key(|c| !c.modules.is_empty());
+    let mut seen_parts = BTreeSet::new();
+    let mut seen_waits = Vec::new();
+    for c in leaves_first {
+        for p in c.parts.iter().filter(|p| p.stage == Stage::QaVerified) {
+            if !seen_parts.insert((p.person.clone(), p.work_id.clone())) {
+                continue;
+            }
+            releases.entry(p.repo.clone().unwrap_or_else(|| "(no repo)".into())).or_default().push(VerifiedPart {
+                card: c.id.clone(),
+                person: p.person.clone(),
+                work_id: p.work_id.clone(),
+                since: p.since,
+                age_secs: now.secs_since(p.since).max(0),
+            });
+        }
+        for x in &c.waiting {
+            if seen_waits.contains(x) {
+                continue;
+            }
+            seen_waits.push(x.clone());
+            let row = CardWaitOn { wait: x.clone(), card: c.id.clone() };
+            match x.kind.as_str() {
+                "external" => external.push(row),
+                "person" => person.push(row),
+                _ => {}
+            }
+        }
+    }
+    let verified_not_released = releases
+        .into_iter()
+        .map(|(repo, mut waiting)| {
+            waiting.sort_by(|a, b| b.age_secs.cmp(&a.age_secs));
+            let oldest_secs = waiting.first().map(|w| w.age_secs).unwrap_or(0);
+            RepoRelease { repo, waiting, oldest_secs }
+        })
+        .collect();
+    let usage = usage_since(db, week)?;
+    let total = Usage {
+        tokens: usage.values().map(|u| u.tokens).sum(),
+        cost_usd: (usage.values().map(|u| u.cost_usd).sum::<f64>() * 100.0).round() / 100.0,
+    };
+    Ok(Overview {
+        at: now,
+        shipped_this_week: cards
+            .iter()
+            .filter(|c| c.column == Column::Shipped && c.closed_at.is_some_and(|t| t >= week))
+            .map(card_ref)
+            .collect(),
+        at_risk: cards
+            .iter()
+            .filter(|c| c.at_risk)
+            .map(|c| AtRisk { card: card_ref(c), reasons: c.risk_reasons.clone() })
+            .collect(),
+        owner_decisions: owner_decisions(db, now)?,
+        external_waits: external,
+        person_waits: person,
+        verified_not_released,
+        ci: ci(db, now)?,
+        cost_week: CostWeek {
+            total,
+            by_person: usage.into_iter().map(|(person, usage)| PersonUsage { person, usage }).collect(),
+        },
+    })
+}
+
+pub fn people(db: &dyn HubStore, now: Ts) -> Result<Vec<PersonView>> {
+    let cards = cards(db, now)?;
+    let decisions = owner_decisions(db, now)?;
+    let usage = usage_since(db, week_of(now))?;
+    let seen = db.last_seen()?;
+    let sessions = db.snapshots(SNAP_PERSON)?;
+    let items = db.person_items()?;
+    let fresh = now.minus(SESSIONS_FRESH);
+    let shipped_since = now.minus(std::time::Duration::from_secs(SHIPPED_DAYS * 86_400));
+    let mut out = Vec::new();
+    for p in db.people()? {
+        let mut waits: Vec<CardWait> = decisions
+            .iter()
+            .filter(|d| d.person == p.id)
+            .map(|d| CardWait {
+                wait: Wait { kind: "owner".into(), who: p.id.clone(), what: d.text.clone(), since: d.asked_at },
+                card: d.card.clone(),
+            })
+            .collect();
+        let mut leaves_first: Vec<&Card> = cards.iter().collect();
+        leaves_first.sort_by_key(|c| !c.modules.is_empty());
+        for c in leaves_first {
+            for x in c.waiting.iter().filter(|x| x.kind == "person" && x.who == p.id) {
+                if !waits.iter().any(|w| w.wait == *x) {
+                    waits.push(CardWait { wait: x.clone(), card: Some(c.id.clone()) });
+                }
+            }
+        }
+        waits.sort_by_key(|w| w.wait.since);
+        let mine: Vec<&Snapshot> = sessions.iter().filter(|x| x.person_id == p.id && x.at >= fresh).collect();
+        let mut other: Vec<OtherWork> = items
+            .iter()
+            .filter(|i| i.person_id == p.id && i.outcome_id.is_none() && i.root)
+            .filter_map(|i| {
+                let stage: Stage = i.stage.parse().ok()?;
+                let gone = stage == Stage::Cancelled || (stage == Stage::InProd && i.since < shipped_since);
+                (!gone).then(|| OtherWork {
+                    work_id: i.work_id.clone(),
+                    title: i.title.clone().unwrap_or_default(),
+                    stage,
+                    since: i.since,
+                    repo: i.repo.clone(),
+                })
+            })
+            .collect();
+        other.sort_by(|a, b| b.since.cmp(&a.since));
+        other.truncate(OTHER_MAX);
+        out.push(PersonView {
+            commitments: cards
+                .iter()
+                .filter(|c| c.assignee.as_deref() == Some(p.id.as_str()) && c.closed_at.is_none())
+                .map(|c| c.id.clone())
+                .collect(),
+            waits_on_them: waits,
+            live_sessions: mine
+                .iter()
+                .map(|x| x.data.get("live_sessions").and_then(Value::as_u64).unwrap_or(0) as u32)
+                .sum(),
+            sessions_at: mine.iter().map(|x| x.at).max(),
+            other_work: other,
+            usage_week: usage.get(&p.id).cloned().unwrap_or_default(),
+            last_seen: seen.get(&p.id).copied(),
+            name: p.name,
+            id: p.id,
+        });
+    }
+    Ok(out)
+}
+
+// ---- writes
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardInput {
+    pub title: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub target_date: Option<String>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub jira_key: Option<String>,
+    #[serde(default)]
+    pub release_notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PauseInput {
+    pub kind: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub until: String,
+}
+
+/// A field that may be absent (unchanged), null (cleared) or set.
+fn some_or_null<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardEdit {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub target_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub repo: Option<Option<String>>,
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub jira_key: Option<Option<String>>,
+    #[serde(default)]
+    pub release_notes: Option<String>,
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub pause: Option<Option<PauseInput>>,
+}
+
+const TEXT_MAX: usize = 4_000;
+const PRIORITIES: [&str; 5] = ["urgent", "high", "medium", "low", "none"];
+
+fn check_priority(p: &str) -> Result<String> {
+    PRIORITIES
+        .contains(&p)
+        .then(|| p.to_string())
+        .ok_or_else(|| Error::usage(format!("priority is one of {}", PRIORITIES.join(", "))))
+}
+
+fn check_date(d: &str) -> Result<String> {
+    let ok = d.len() == 10 && format!("{d}T00:00:00Z").parse::<Ts>().is_ok();
+    ok.then(|| d.to_string()).ok_or_else(|| Error::usage(format!("{d:?} is no YYYY-MM-DD date")))
+}
+
+fn check_text(what: &str, t: &str) -> Result<String> {
+    if t.chars().count() > TEXT_MAX {
+        return Err(Error::usage(format!("{what} is at most {TEXT_MAX} characters")));
+    }
+    if let Some(c) = crate::domain::mask::credential_in(t) {
+        return Err(Error::refused(format!("{what} looks like it carries a credential ({c})")));
+    }
+    Ok(t.trim().to_string())
+}
+
+fn check_jira(k: &str) -> Result<String> {
+    let ok = k.split_once('-').is_some_and(|(p, n)| {
+        !p.is_empty()
+            && p.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && !n.is_empty()
+            && n.chars().all(|c| c.is_ascii_digit())
+    });
+    ok.then(|| k.to_string()).ok_or_else(|| Error::usage(format!("{k:?} is no Jira key such as ABC-12")))
+}
+
+fn event(db: &dyn HubStore, card: &str, at: Ts, by: &str, kind: &str, text: String) -> Result<()> {
+    db.add_card_event(&CardEvent { card_id: card.into(), at, by: Some(by.into()), kind: kind.into(), text })
+}
+
+/// A new card: an outcome (which lands on its assignee's laptop as an item) with the hub's fields.
+pub fn create(db: &dyn HubStore, prefix: &str, by: &str, input: CardInput, now: Ts) -> Result<Card> {
+    let row = CardRow {
+        id: String::new(),
+        parent_id: match input.parent.as_deref().filter(|p| !p.is_empty()) {
+            None => None,
+            Some(p) => {
+                let parent = db.card(p)?;
+                if db.outcome(p)?.is_none() {
+                    return Err(Error::usage(format!("no card {p}")));
+                }
+                if parent.is_some_and(|r| r.parent_id.is_some()) {
+                    return Err(Error::usage(format!("{p} is a module: a module has no modules of its own")));
+                }
+                Some(p.to_string())
+            }
+        },
+        description: check_text("the description", input.description.as_deref().unwrap_or(""))?,
+        priority: check_priority(input.priority.as_deref().unwrap_or("none"))?,
+        target_date: input.target_date.as_deref().filter(|d| !d.is_empty()).map(check_date).transpose()?,
+        release_notes: check_text("the release notes", input.release_notes.as_deref().unwrap_or(""))?,
+        pause: None,
+    };
+    let jira = input.jira_key.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()?;
+    let o = super::create_outcome(db, prefix, by, &input.title, input.repo, input.assignee, now)?;
+    if let Some(k) = &jira {
+        db.set_jira(&o.id, k, "")?;
+    }
+    db.put_card(&CardRow { id: o.id.clone(), ..row })?;
+    let to = o.assignee_id.as_deref().map(|a| format!(" and assigned to {a}")).unwrap_or_default();
+    event(db, &o.id, now, by, "created", format!("created{to}"))?;
+    card(db, &o.id, now)
+}
+
+/// Modules of a feature, each a card of its own under it (repo and priority from the feature unless given).
+pub fn split(
+    db: &dyn HubStore,
+    prefix: &str,
+    by: &str,
+    id: &str,
+    modules: Vec<CardInput>,
+    now: Ts,
+) -> Result<Vec<Card>> {
+    let parent = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no card {id}")))?;
+    let prow = db.card(id)?.unwrap_or_default();
+    if prow.parent_id.is_some() {
+        return Err(Error::usage(format!("{id} is a module: split its feature instead")));
+    }
+    if modules.is_empty() || modules.len() > 50 {
+        return Err(Error::usage("a split names 1 to 50 modules"));
+    }
+    let mut out = Vec::new();
+    for mut m in modules {
+        m.parent = Some(id.to_string());
+        m.repo = m.repo.or_else(|| parent.repo.clone());
+        if m.priority.is_none() && !prow.priority.is_empty() {
+            m.priority = Some(prow.priority.clone());
+        }
+        out.push(create(db, prefix, by, m, now)?);
+    }
+    let ids: Vec<&str> = out.iter().map(|c| c.id.as_str()).collect();
+    event(db, id, now, by, "split", format!("split into {}", ids.join(", ")))?;
+    Ok(out)
+}
+
+pub fn assign(db: &dyn HubStore, by: &str, id: &str, assignee: Option<String>, now: Ts) -> Result<Card> {
+    let before = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no card {id}")))?.assignee_id;
+    let o = super::assign_outcome(db, id, assignee, now)?;
+    if o.assignee_id != before {
+        let text = o.assignee_id.as_deref().map(|a| format!("assigned to {a}")).unwrap_or_else(|| "unassigned".into());
+        event(db, id, now, by, "assigned", text)?;
+    }
+    card(db, id, now)
+}
+
+fn pause_of(db: &dyn HubStore, id: &str, by: &str, p: PauseInput, now: Ts) -> Result<Pause> {
+    let r = p.reference.trim().to_string();
+    let text = match (p.kind.as_str(), p.until.as_str()) {
+        ("release", "released") if !r.is_empty() && r.len() <= 100 => format!("the next prod release of {r}"),
+        ("decision", "answered") => {
+            let ok = r.split_once(':').is_some_and(|(who, d)| !who.is_empty() && d.starts_with("D-"));
+            if !ok {
+                return Err(Error::usage("a decision pause names <person>:<D-n>"));
+            }
+            format!("{r} answered")
+        }
+        ("card", "merged" | "verified" | "shipped") => {
+            if r == id || db.outcome(&r)?.is_none() {
+                return Err(Error::usage(format!("{r} is not another card")));
+            }
+            format!("{r} {}", p.until)
+        }
+        _ => {
+            return Err(Error::usage(
+                "a pause waits for a release (until released), a decision (until answered) or a card (until merged, \
+                 verified or shipped)",
+            ));
+        }
+    };
+    Ok(Pause { kind: p.kind, reference: r, until: p.until, text, since: now, by: by.into(), met_at: None })
+}
+
+pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Result<Card> {
+    let o = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no card {id}")))?;
+    let mut row =
+        db.card(id)?.unwrap_or_else(|| CardRow { id: id.into(), priority: "none".into(), ..Default::default() });
+    let mut changed = Vec::new();
+    if e.title.is_some() || e.repo.is_some() {
+        let title = e.title.as_deref().map(str::trim).unwrap_or(&o.title).to_string();
+        if title.is_empty() || title.chars().count() > 300 {
+            return Err(Error::usage("a card needs a title of up to 300 characters"));
+        }
+        let repo = match &e.repo {
+            Some(r) => r.clone().filter(|r| !r.trim().is_empty()),
+            None => o.repo.clone(),
+        };
+        db.edit_outcome(id, &title, repo.as_deref())?;
+        changed.extend(e.title.as_ref().map(|_| "title"));
+        changed.extend(e.repo.as_ref().map(|_| "repo"));
+    }
+    if let Some(d) = &e.description {
+        row.description = check_text("the description", d)?;
+        changed.push("description");
+    }
+    if let Some(p) = &e.priority {
+        row.priority = check_priority(p)?;
+        changed.push("priority");
+    }
+    if let Some(t) = &e.target_date {
+        row.target_date = t.as_deref().filter(|d| !d.is_empty()).map(check_date).transpose()?;
+        changed.push("target date");
+    }
+    if let Some(n) = &e.release_notes {
+        row.release_notes = check_text("the release notes", n)?;
+        changed.push("release notes");
+    }
+    if let Some(k) = &e.jira_key {
+        let k = k.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()?;
+        match (&o.jira_key, k) {
+            (_, None) => return Err(Error::usage("a card's Jira key stays once set")),
+            (Some(old), Some(new)) if *old != new => {
+                return Err(Error::refused(format!("{id} already has its Jira card {old}")));
+            }
+            (_, Some(new)) => {
+                db.set_jira(id, &new, o.jira_status.as_deref().unwrap_or(""))?;
+                changed.push("Jira key");
+            }
+        }
+    }
+    let mut pause_event = None;
+    if let Some(p) = e.pause {
+        match p {
+            Some(p) => {
+                let p = pause_of(db, id, by, p, now)?;
+                pause_event = Some(("paused", format!("paused until {}", p.text)));
+                row.pause = Some(serde_json::to_value(&p)?);
+            }
+            None if row.pause.is_some() => {
+                pause_event = Some(("resumed", "resumed".to_string()));
+                row.pause = None;
+            }
+            None => {}
+        }
+    }
+    db.put_card(&row)?;
+    if !changed.is_empty() {
+        event(db, id, now, by, "edited", format!("changed {}", changed.join(", ")))?;
+    }
+    if let Some((k, t)) = pause_event {
+        event(db, id, now, by, k, t)?;
+    }
+    card(db, id, now)
+}
+
+/// One card as the board shows it.
+pub fn card(db: &dyn HubStore, id: &str, now: Ts) -> Result<Card> {
+    cards(db, now)?.into_iter().find(|c| c.id == id).ok_or_else(|| Error::usage(format!("no card {id} on the board")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_column_follows_a_fixed_precedence() {
+        use Stage::*;
+        assert_eq!(column(&[], false), Column::Shaping);
+        assert_eq!(column(&[], true), Column::Waiting);
+        assert_eq!(column(&[(Planned, true)], false), Column::Building);
+        assert_eq!(column(&[(Building, true), (InPr, true)], true), Column::Waiting);
+        assert_eq!(column(&[(Merged, true), (OnQa, true)], true), Column::OnQa, "merged work is on QA whatever waits");
+        assert_eq!(column(&[(QaVerified, true), (InProd, true)], false), Column::Verified);
+        assert_eq!(column(&[(InProd, false), (InProd, true)], false), Column::Verified, "prod checks not passing");
+        assert_eq!(column(&[(InProd, true), (InProd, true)], true), Column::Shipped);
+        assert_eq!(column(&[(InProd, true), (Building, true)], false), Column::Building);
+    }
+
+    #[test]
+    fn the_same_question_twice_has_one_key() {
+        assert_eq!(twin_key("Send the reminder by SMS too?"), twin_key("send the  reminder by sms too"));
+        assert_ne!(twin_key("Ship it?"), twin_key("Hold it?"));
+    }
+}

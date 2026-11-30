@@ -69,6 +69,8 @@ pub trait HubStore: Send + Sync {
     fn renew_lease(&self, name: &str, holder: &str, until: Ts) -> Result<bool>;
     fn set_closed(&self, id: &str, at: Option<Ts>) -> Result<()>;
     fn set_assignee(&self, id: &str, who: Option<&str>, at: Option<Ts>) -> Result<()>;
+    /// CER-638: a card's title and repo as people edit them on the board.
+    fn edit_outcome(&self, id: &str, title: &str, repo: Option<&str>) -> Result<()>;
     fn outcome(&self, id: &str) -> Result<Option<Outcome>>;
     /// Open outcomes and those closed since `closed_since`, newest first.
     fn outcomes(&self, closed_since: Ts) -> Result<Vec<Outcome>>;
@@ -121,6 +123,24 @@ pub trait HubStore: Send + Sync {
     fn receipts_for(&self, from: &str, ids: &[String]) -> Result<Vec<Receipt>>;
     /// When each watched item first merged and reached prod, as its facts say.
     fn dep_states(&self, deps: &[DepRef]) -> Result<Vec<DepState>>;
+
+    /// CER-638: a card's hub fields; every card that has them.
+    fn card(&self, id: &str) -> Result<Option<CardRow>>;
+    fn cards(&self) -> Result<Vec<CardRow>>;
+    fn put_card(&self, c: &CardRow) -> Result<()>;
+    fn add_card_event(&self, e: &CardEvent) -> Result<()>;
+    /// A card's events, newest first, at most `limit`.
+    fn card_events(&self, card: &str, limit: usize) -> Result<Vec<CardEvent>>;
+    /// Every laptop item's newest stage, under a card or not.
+    fn person_items(&self) -> Result<Vec<PersonItem>>;
+    /// Owner questions open now or asked since `since`.
+    fn person_decisions(&self, since: Ts) -> Result<Vec<PersonDecision>>;
+    /// The newest snapshot of each thing of this kind, from every laptop.
+    fn snapshots(&self, kind: &str) -> Result<Vec<Snapshot>>;
+    /// Every fact under these outcomes, oldest first.
+    fn facts_of(&self, outcomes: &[String]) -> Result<Vec<Fact>>;
+    /// Each person's newest fact time.
+    fn last_seen(&self) -> Result<std::collections::BTreeMap<String, Ts>>;
 }
 
 pub struct SqliteHub {
@@ -158,12 +178,13 @@ impl SqliteHub {
 }
 
 const PROJECTION_KEY: &str = "projection.version";
-const PROJECTION_VERSION: &str = "3";
+const PROJECTION_VERSION: &str = "4";
 
 /// Applies one stored fact (`seq` is its arrival) to the outcome projection. Every write keeps the newest time per
 /// key, ties broken by arrival, so a fact applies the same whatever order it arrives in and however often, at
 /// ingestion, on a resend and at rebuild (F-74, F-75, round 3).
 fn apply(tx: &rusqlite::Transaction, seq: i64, f: &Fact) -> Result<()> {
+    apply_person(tx, seq, f)?;
     let Some(outcome) = f.outcome_id.as_deref() else { return Ok(()) };
     let s = |k: &str| f.data.get(k).and_then(Value::as_str).map(str::to_string);
     let at = f.at.to_string();
@@ -201,6 +222,62 @@ fn apply(tx: &rusqlite::Transaction, seq: i64, f: &Fact) -> Result<()> {
                      WHERE outcome_decision.{col} IS NULL OR excluded.{col} > outcome_decision.{col}"
                 ),
                 params![outcome, f.person_id, d, at],
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// CER-638: the per-person projections, whatever card a fact is under: each item's newest stage (other work keeps
+/// its title), each owner question's words and times, each snapshot's newest copy. Newest time wins, ties by
+/// arrival, as in `apply`.
+fn apply_person(tx: &rusqlite::Transaction, seq: i64, f: &Fact) -> Result<()> {
+    let s = |k: &str| f.data.get(k).and_then(Value::as_str).map(str::to_string);
+    let at = f.at.to_string();
+    match (f.kind.as_str(), f.work_id.as_deref()) {
+        (ITEM_STAGE, Some(work)) => {
+            let Some(stage) = s("stage") else { return Ok(()) };
+            let since = s("since").unwrap_or(at);
+            let root = f.data.get("root").and_then(Value::as_bool).unwrap_or(false);
+            tx.execute(
+                "INSERT INTO person_item (person_id, work_id, outcome_id, repo, stage, since, stage_seq, title, root) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (person_id, work_id) DO UPDATE SET \
+                 outcome_id = excluded.outcome_id, repo = excluded.repo, stage = excluded.stage, \
+                 since = excluded.since, stage_seq = excluded.stage_seq, title = excluded.title, root = excluded.root \
+                 WHERE excluded.since > person_item.since \
+                 OR (excluded.since = person_item.since AND excluded.stage_seq > person_item.stage_seq)",
+                params![f.person_id, work, f.outcome_id, f.repo, stage, since, seq, s("title"), root],
+            )?;
+        }
+        (DECISION_ASKED, _) => {
+            let Some(d) = s("decision") else { return Ok(()) };
+            tx.execute(
+                "INSERT INTO person_decision (person_id, decision, outcome_id, text, product, asked_at) \
+                 VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (person_id, decision) DO UPDATE SET \
+                 outcome_id = excluded.outcome_id, text = excluded.text, product = excluded.product, \
+                 asked_at = excluded.asked_at \
+                 WHERE person_decision.asked_at IS NULL OR excluded.asked_at > person_decision.asked_at",
+                params![f.person_id, d, f.outcome_id, s("text"), s("product").or_else(|| f.repo.clone()), at],
+            )?;
+        }
+        (DECISION_ANSWERED, _) => {
+            let Some(d) = s("decision") else { return Ok(()) };
+            tx.execute(
+                "INSERT INTO person_decision (person_id, decision, answered_at) VALUES (?, ?, ?) \
+                 ON CONFLICT (person_id, decision) DO UPDATE SET answered_at = excluded.answered_at \
+                 WHERE person_decision.answered_at IS NULL OR excluded.answered_at > person_decision.answered_at",
+                params![f.person_id, d, at],
+            )?;
+        }
+        (kind, _) if kind.starts_with(crate::hub::cards::SNAP_PREFIX) => {
+            let Some(key) = s("key") else { return Ok(()) };
+            tx.execute(
+                "INSERT INTO snapshot (person_id, kind, key, at, seq, data) VALUES (?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (person_id, kind, key) DO UPDATE SET at = excluded.at, seq = excluded.seq, \
+                 data = excluded.data \
+                 WHERE excluded.at > snapshot.at OR (excluded.at = snapshot.at AND excluded.seq > snapshot.seq)",
+                params![f.person_id, kind, key, at, seq, f.data.to_string()],
             )?;
         }
         _ => {}
@@ -268,6 +345,7 @@ fn outcome_row(r: &Row) -> rusqlite::Result<Outcome> {
         jira_key: r.get(8)?,
         jira_status: r.get(9)?,
         closed_at: r.get(10)?,
+        card: None,
     })
 }
 
@@ -451,7 +529,10 @@ impl HubStore for SqliteHub {
         let tx = c.transaction()?;
         // Older projections lack the tombstone columns: the tables come back from the schema, then every fact
         // replays by seq (a page at a time), independent of the ingestion's dedupe.
-        tx.execute_batch("DROP TABLE IF EXISTS outcome_item; DROP TABLE IF EXISTS outcome_decision;")?;
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS outcome_item; DROP TABLE IF EXISTS outcome_decision; DROP TABLE IF EXISTS person_item; \
+             DROP TABLE IF EXISTS person_decision; DROP TABLE IF EXISTS snapshot;",
+        )?;
         tx.execute_batch(HUB_SCHEMA)?;
         let mut after: i64 = 0;
         let mut n = 0;
@@ -611,6 +692,11 @@ impl HubStore for SqliteHub {
             "UPDATE outcome SET assignee_id = ?, assigned_at = ? WHERE id = ?",
             params![who, at, id],
         )?;
+        Ok(())
+    }
+
+    fn edit_outcome(&self, id: &str, title: &str, repo: Option<&str>) -> Result<()> {
+        self.c.lock()?.execute("UPDATE outcome SET title = ?, repo = ? WHERE id = ?", params![title, repo, id])?;
         Ok(())
     }
 
@@ -996,6 +1082,175 @@ impl HubStore for SqliteHub {
             out.push(DepState { dep: d.clone(), merged_at, shipped_at });
         }
         Ok(out)
+    }
+
+    fn card(&self, id: &str) -> Result<Option<CardRow>> {
+        Ok(self.card_list("WHERE id = ?", Some(id))?.into_iter().next())
+    }
+
+    fn cards(&self) -> Result<Vec<CardRow>> {
+        self.card_list("", None)
+    }
+
+    fn put_card(&self, c: &CardRow) -> Result<()> {
+        self.c.lock()?.execute(
+            "INSERT INTO card (id, parent_id, description, priority, target_date, release_notes, pause) \
+             VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET parent_id = excluded.parent_id, \
+             description = excluded.description, priority = excluded.priority, target_date = excluded.target_date, \
+             release_notes = excluded.release_notes, pause = excluded.pause",
+            params![
+                c.id,
+                c.parent_id,
+                c.description,
+                c.priority,
+                c.target_date,
+                c.release_notes,
+                c.pause.as_ref().map(Value::to_string)
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn add_card_event(&self, e: &CardEvent) -> Result<()> {
+        self.c.lock()?.execute(
+            "INSERT INTO card_event (card_id, at, by_person, kind, text) VALUES (?, ?, ?, ?, ?)",
+            params![e.card_id, e.at, e.by, e.kind, e.text],
+        )?;
+        Ok(())
+    }
+
+    fn card_events(&self, card: &str, limit: usize) -> Result<Vec<CardEvent>> {
+        let c = self.c.lock()?;
+        // card_event_card (card_id, seq).
+        let mut st = c.prepare(
+            "SELECT card_id, at, by_person, kind, text FROM card_event WHERE card_id = ? ORDER BY seq DESC LIMIT ?",
+        )?;
+        let rows = st.query_map(params![card, limit.min(LIST_MAX) as i64], |r| {
+            Ok(CardEvent { card_id: r.get(0)?, at: r.get(1)?, by: r.get(2)?, kind: r.get(3)?, text: r.get(4)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn person_items(&self) -> Result<Vec<PersonItem>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare(&format!(
+            "SELECT person_id, work_id, outcome_id, repo, stage, since, title, root FROM person_item \
+             ORDER BY since DESC LIMIT {LIST_MAX}"
+        ))?;
+        let rows = st.query_map([], |r| {
+            Ok(PersonItem {
+                person_id: r.get(0)?,
+                work_id: r.get(1)?,
+                outcome_id: r.get(2)?,
+                repo: r.get(3)?,
+                stage: r.get(4)?,
+                since: r.get(5)?,
+                title: r.get(6)?,
+                root: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn person_decisions(&self, since: Ts) -> Result<Vec<PersonDecision>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare(&format!(
+            "SELECT person_id, decision, outcome_id, text, product, asked_at, answered_at FROM person_decision \
+             WHERE asked_at IS NOT NULL AND (asked_at >= ?1 OR answered_at IS NULL OR asked_at > answered_at) \
+             ORDER BY asked_at DESC LIMIT {LIST_MAX}"
+        ))?;
+        let rows = st.query_map([since], |r| {
+            Ok(PersonDecision {
+                person_id: r.get(0)?,
+                decision: r.get(1)?,
+                outcome_id: r.get(2)?,
+                text: r.get(3)?,
+                product: r.get(4)?,
+                asked_at: r.get(5)?,
+                answered_at: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn snapshots(&self, kind: &str) -> Result<Vec<Snapshot>> {
+        let c = self.c.lock()?;
+        // The primary key (person_id, kind, key) leads with the person: a kind's rows are a scan of a small table.
+        let mut st = c.prepare(&format!(
+            "SELECT person_id, kind, key, at, data FROM snapshot WHERE kind = ? ORDER BY person_id, key LIMIT {LIST_MAX}"
+        ))?;
+        let rows = st.query_map([kind], |r| {
+            let data: String = r.get(4)?;
+            Ok(Snapshot {
+                person_id: r.get(0)?,
+                kind: r.get(1)?,
+                key: r.get(2)?,
+                at: r.get(3)?,
+                data: serde_json::from_str(&data).unwrap_or(Value::Null),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn facts_of(&self, outcomes: &[String]) -> Result<Vec<Fact>> {
+        let c = self.c.lock()?;
+        // fact_outcome (outcome_id, seq), a page at a time.
+        let mut st = c.prepare(&format!(
+            "SELECT seq, {FACT} FROM fact WHERE outcome_id = ? AND seq > ? ORDER BY seq LIMIT {LIST_MAX}"
+        ))?;
+        let mut out = Vec::new();
+        for o in outcomes {
+            let mut after: i64 = 0;
+            loop {
+                let page: Vec<(i64, Fact)> =
+                    st.query_map(params![o, after], seq_fact_row)?.collect::<rusqlite::Result<_>>()?;
+                let full = page.len() == LIST_MAX;
+                after = page.last().map(|(s, _)| *s).unwrap_or(after);
+                out.extend(page.into_iter().map(|(_, f)| f));
+                if !full {
+                    break;
+                }
+            }
+        }
+        out.sort_by_key(|f| f.at);
+        Ok(out)
+    }
+
+    fn last_seen(&self) -> Result<std::collections::BTreeMap<String, Ts>> {
+        let c = self.c.lock()?;
+        // fact_person_at (person_id, at): one max per person.
+        let mut st = c.prepare("SELECT p.id, (SELECT max(at) FROM fact f WHERE f.person_id = p.id) FROM person p")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<Ts>>(1)?)))?;
+        let mut out = std::collections::BTreeMap::new();
+        for row in rows {
+            if let (p, Some(at)) = row? {
+                out.insert(p, at);
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl SqliteHub {
+    fn card_list(&self, cond: &str, arg: Option<&str>) -> Result<Vec<CardRow>> {
+        let c = self.c.lock()?;
+        let mut st = c.prepare(&format!(
+            "SELECT id, parent_id, description, priority, target_date, release_notes, pause FROM card {cond} \
+             ORDER BY id LIMIT {LIST_MAX}"
+        ))?;
+        let rows = st.query_map(rusqlite::params_from_iter(arg), |r| {
+            let pause: Option<String> = r.get(6)?;
+            Ok(CardRow {
+                id: r.get(0)?,
+                parent_id: r.get(1)?,
+                description: r.get(2)?,
+                priority: r.get(3)?,
+                target_date: r.get(4)?,
+                release_notes: r.get(5)?,
+                pause: pause.and_then(|p| serde_json::from_str(&p).ok()),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
 

@@ -196,6 +196,65 @@ CREATE TABLE IF NOT EXISTS envelope_receipt (
   at           TEXT NOT NULL
 );
 
+-- CER-638: the hub's own fields of a card (an outcome): its feature, words, priority, date, release notes and what
+-- it is paused for. The outcome row keeps id, title, repo, assignee and Jira; this row only adds to it.
+CREATE TABLE IF NOT EXISTS card (
+  id            TEXT PRIMARY KEY REFERENCES outcome (id),
+  parent_id     TEXT,
+  description   TEXT NOT NULL DEFAULT '',
+  priority      TEXT NOT NULL DEFAULT 'none',
+  target_date   TEXT,
+  release_notes TEXT NOT NULL DEFAULT '',
+  pause         TEXT                      -- JSON: kind, ref, until, text, since, by
+);
+CREATE INDEX IF NOT EXISTS card_parent ON card (parent_id);
+
+-- CER-638: what people did to a card on the hub (created, assigned, edited, split, paused, resumed), for its history.
+CREATE TABLE IF NOT EXISTS card_event (
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id      TEXT NOT NULL,
+  at           TEXT NOT NULL,
+  by_person    TEXT,
+  kind         TEXT NOT NULL,
+  text         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS card_event_card ON card_event (card_id, seq);
+
+-- CER-638: projections rebuilt from `fact` like `outcome_item`. Each laptop item's newest stage under a card or
+-- under none (other work keeps its title), each owner question's text and times, and each laptop's newest
+-- snapshot of one thing (a card's forecast and waits, its sessions, a repo's CI, a day's usage per model).
+CREATE TABLE IF NOT EXISTS person_item (
+  person_id    TEXT NOT NULL,
+  work_id      TEXT NOT NULL,
+  outcome_id   TEXT,
+  repo         TEXT,
+  stage        TEXT NOT NULL,
+  since        TEXT NOT NULL,
+  stage_seq    INTEGER NOT NULL,
+  title        TEXT,
+  root         INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (person_id, work_id)
+);
+CREATE TABLE IF NOT EXISTS person_decision (
+  person_id    TEXT NOT NULL,
+  decision     TEXT NOT NULL,
+  outcome_id   TEXT,
+  text         TEXT,
+  product      TEXT,
+  asked_at     TEXT,
+  answered_at  TEXT,
+  PRIMARY KEY (person_id, decision)
+);
+CREATE TABLE IF NOT EXISTS snapshot (
+  person_id    TEXT NOT NULL,
+  kind         TEXT NOT NULL,
+  key          TEXT NOT NULL,
+  at           TEXT NOT NULL,
+  seq          INTEGER NOT NULL,
+  data         TEXT NOT NULL,
+  PRIMARY KEY (person_id, kind, key)
+);
+
 CREATE TABLE IF NOT EXISTS hub_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

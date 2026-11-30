@@ -75,6 +75,9 @@ pub struct Outcome {
     pub jira_key: Option<String>,
     pub jira_status: Option<String>,
     pub closed_at: Option<Ts>,
+    /// CER-638: the card's hub fields, sent to its assignee's laptop with it (the board reads them on its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardRow>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,4 +168,71 @@ pub struct SealedAudit {
     pub expired_at: Option<Ts>,
     #[serde(default)]
     pub withdrawn_at: Option<Ts>,
+}
+
+/// CER-638: the hub's own fields of a card, beside its outcome row.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CardRow {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub description: String,
+    pub priority: String,
+    pub target_date: Option<String>,
+    pub release_notes: String,
+    pub pause: Option<Value>,
+}
+
+/// CER-638: what a person did to a card on the hub.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardEvent {
+    pub card_id: String,
+    pub at: Ts,
+    pub by: Option<String>,
+    pub kind: String,
+    pub text: String,
+}
+
+/// CER-638: a laptop item's newest stage, under a card or under none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PersonItem {
+    pub person_id: String,
+    pub work_id: String,
+    pub outcome_id: Option<String>,
+    pub repo: Option<String>,
+    pub stage: String,
+    pub since: Ts,
+    pub title: Option<String>,
+    pub root: bool,
+}
+
+/// CER-638: an owner question as its laptop shared it: its words, never its answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PersonDecision {
+    pub person_id: String,
+    pub decision: String,
+    pub outcome_id: Option<String>,
+    pub text: Option<String>,
+    pub product: Option<String>,
+    pub asked_at: Option<Ts>,
+    pub answered_at: Option<Ts>,
+}
+
+impl PersonDecision {
+    pub fn open(&self) -> bool {
+        match (self.asked_at, self.answered_at) {
+            (Some(a), Some(n)) => a > n,
+            (Some(_), None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// CER-638: a laptop's newest snapshot of one thing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub person_id: String,
+    pub kind: String,
+    pub key: String,
+    pub at: Ts,
+    pub data: Value,
 }

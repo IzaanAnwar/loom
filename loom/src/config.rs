@@ -80,6 +80,8 @@ pub struct Config {
     #[serde(default)]
     pub team: TeamConfig,
     #[serde(default)]
+    pub link: LinkConfig,
+    #[serde(default)]
     pub sync: SyncConfig,
     #[serde(default)]
     pub deploy: DeployConfig,
@@ -393,6 +395,22 @@ pub struct E2eWorkflow {
     /// Its `workflow_dispatch` inputs (`-f key=value`).
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,
+}
+
+/// `[link]` (CER-638): what this laptop's link to the team hub keeps back.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LinkConfig {
+    #[serde(default)]
+    pub private: LinkPrivate,
+}
+
+/// `[link.private]`: repos (by name or owner/name) and areas whose work never leaves this laptop.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LinkPrivate {
+    #[serde(default)]
+    pub repos: Vec<String>,
+    #[serde(default)]
+    pub areas: Vec<String>,
 }
 
 /// `[coord]` (CER-200): what sessions share besides items and PRs.

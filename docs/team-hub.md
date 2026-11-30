@@ -2,9 +2,44 @@
 
 The hub is one small server (`loom hub serve`) that holds the team board, the team room and team insights. Each
 laptop keeps its own loom and stays the source of truth; it links to the hub and sends only shared facts (item
-stages, PRs, deploys, releases, decisions, usage totals), never code, chats or transcripts. Secrets and files
+stages, PRs, deploys, releases, owner questions, usage totals: see "What leaves a laptop"), never code, chats or
+transcripts. Secrets and files
 between people go end-to-end encrypted: the hub holds only ciphertext it can't open. If the hub is
 down, laptops keep working and catch up later.
+
+## What leaves a laptop
+
+The hub is where people are given features and modules and where the team sees progress. A card (TEAM-n) is a
+feature or one of its modules: its title, description, priority, target date, assignee, repo, Jira key and release
+notes (deploy order across repos, say) are set on the hub. Assigning a card puts it on the assignee's laptop as an
+item; the agents' items under it stay on that laptop and roll up. A card moves only by the facts below, never by
+hand: Shaping (no item under it yet), Building, Waiting (on a person, an owner decision or something outside),
+On QA (merged), Verified (QA verified, not released), Shipped (in prod and its prod checks pass). An agent saying its
+item is done moves nothing. A card paused until a release, a decision or another card moves on by itself once that
+happens.
+
+Each link pass sends:
+
+| What | Fields |
+| --- | --- |
+| Items under a card | id, repo, stage and since when, PR links, whether prod checks pass; never the title |
+| Items under no card (other work) | a top item's title (credentials masked), repo and stage |
+| PRs, mistakes, flaky tests, prod releases | the PR link, review rounds, revert or not; escaped or caught; the repo; the tag |
+| Owner questions | the short question (masked, at most 300 characters), its repo, asked and answered times; for a no on a gate or approval, the reason; never an answer's value |
+| Per card, as the laptop sees it now | the finish range (its approved plan, else measured throughput) with its sample size, waits on teammates and outside, its PRs and their CI while open |
+| Per laptop | live agent sessions, reviews owed |
+| Per repo | the newest merge's CI on its target branch, the oldest run still queued or running, a merge that went red after it |
+| Per day and model | tokens and an estimated cost (list prices); never a prompt, a transcript, a command or code |
+
+Keep work off the hub entirely with `[link.private]` in `loom.toml`: anything in these repos (by name or
+owner/name) or areas (an area and everything under it), or under an item that is, never leaves the laptop, whatever
+kind of fact it is.
+
+```toml
+[link.private]
+repos = ["tools"]
+areas = ["internal"]
+```
 
 ## Join the hub (each person, about 5 minutes)
 
