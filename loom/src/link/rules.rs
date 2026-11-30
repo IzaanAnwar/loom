@@ -1,7 +1,9 @@
 //! What may leave this laptop for the hub (CER-561): a small allow-list until the team room's outbound rules land
-//! (`team::rules`), behind a trait so they swap in. Refuse by default: only facts about work under a team outcome,
-//! of the kinds below, with the fields named here, ever leave. Never a title of a local task, a decision's words, a
-//! message, a command, a file, a transcript or a secret.
+//! (`team::rules`), behind a trait so they swap in. Refuse by default: only the kinds below with the fields named
+//! here ever leave. Items under a team card send their stage (never their title); items under no card send their
+//! title and stage as the person's other work; owner questions send their words (masked), never an answer's value;
+//! never a message, a command, a file, a transcript or a secret. Anything in a repo or area under `[link] private`
+//! never leaves (`Private`), whatever kind it is.
 
 use serde_json::{Value, json};
 
@@ -10,7 +12,8 @@ use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_LEFT, ITEM_STAGE};
-use crate::hub::insights::{MISTAKE, PR_MERGED, USAGE};
+use crate::hub::cards::{PR_OPENED, RELEASE_PROD};
+use crate::hub::insights::{FLAKE, MISTAKE, PR_MERGED, USAGE};
 use crate::hub::model::Fact;
 use crate::store::{PrQuery, Reader};
 
@@ -47,6 +50,40 @@ impl Sent {
     }
 }
 
+/// CER-638: items the hub last heard are under a card and that are private now (moved under a private item, into a
+/// private repo or area, or the config changed): each leaves that card, ids only, so none stays there for good. An
+/// outcome only this pass's own hidden facts named is forgotten without a fact: the hub never heard it.
+pub fn leave_private(r: &dyn Reader, private: &Private, sent: &mut Sent, now: crate::clock::Ts) -> Result<Vec<Fact>> {
+    if private.0.repos.is_empty() && private.0.areas.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut works: std::collections::BTreeSet<String> =
+        r.meta_prefix(SENT)?.into_iter().filter_map(|(k, _)| k.strip_prefix(SENT).map(str::to_string)).collect();
+    works.extend(sent.changed.keys().cloned());
+    let mut out = Vec::new();
+    for w in works {
+        let Some(outcome) = sent.get(r, &w)? else { continue };
+        if !private.work(r, &w)? {
+            continue;
+        }
+        if r.meta(&format!("{SENT}{w}"))?.as_deref() == Some(outcome.as_str()) {
+            let tag = &crate::hub::http::sha256_hex(&format!("{w}|{outcome}"))[..16];
+            out.push(Fact {
+                id: format!("left:{}:{tag}", now.unix_ms()),
+                person_id: String::new(),
+                kind: ITEM_LEFT.into(),
+                outcome_id: Some(outcome),
+                work_id: Some(w.clone()),
+                repo: None,
+                at: now,
+                data: json!({}),
+            });
+        }
+        sent.set(&w, None);
+    }
+    Ok(out)
+}
+
 /// The built-in allow-list.
 pub struct AllowList;
 
@@ -72,11 +109,71 @@ pub fn outcome_of(r: &dyn Reader, link: &Linked, work: &str) -> Result<Option<St
 }
 
 fn fact(e: &Event, kind: &str, outcome: String, work: Option<String>, repo: Option<String>, data: Value) -> Fact {
-    Fact { id: e.id.clone(), person_id: String::new(), kind: kind.to_string(), outcome_id: Some(outcome), work_id: work, repo, at: e.ts, data }
+    loose(e, kind, Some(outcome), work, repo, data)
 }
 
-fn short_repo(repo: &str) -> String {
+/// A fact that may be under no card.
+fn loose(e: &Event, kind: &str, outcome: Option<String>, work: Option<String>, repo: Option<String>, data: Value) -> Fact {
+    Fact { id: e.id.clone(), person_id: String::new(), kind: kind.to_string(), outcome_id: outcome, work_id: work, repo, at: e.ts, data }
+}
+
+pub fn short_repo(repo: &str) -> String {
     repo.rsplit('/').next().unwrap_or(repo).to_string()
+}
+
+/// Text that leaves for the hub: credentials masked, cut to `max` characters.
+pub fn export(text: &str, max: usize) -> String {
+    let flat = crate::domain::mask::for_export(text).split_whitespace().collect::<Vec<_>>().join(" ");
+    match flat.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &flat[..i]),
+        None => flat,
+    }
+}
+
+/// CER-638: `[link] private`: repos and areas whose work never leaves this laptop. An item is private when it or any
+/// item above it is in a private repo or area (an area matches itself and everything under it).
+pub struct Private<'a>(pub &'a crate::config::LinkPrivate);
+
+impl Private<'_> {
+    pub fn repo(&self, repo: &str) -> bool {
+        let short = short_repo(repo);
+        self.0.repos.iter().any(|p| p.eq_ignore_ascii_case(repo) || short_repo(p).eq_ignore_ascii_case(&short))
+    }
+
+    fn area(&self, area: &str) -> bool {
+        let area = area.trim_matches('/');
+        self.0.areas.iter().map(|a| a.trim_matches('/')).any(|a| area == a || area.starts_with(&format!("{a}/")))
+    }
+
+    pub fn work(&self, r: &dyn Reader, id: &str) -> Result<bool> {
+        if self.0.repos.is_empty() && self.0.areas.is_empty() {
+            return Ok(false);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut at = Some(id.to_string());
+        while let Some(id) = at {
+            if !seen.insert(id.clone()) {
+                break;
+            }
+            let Some(w) = r.work(&id)? else { break };
+            if w.repo.as_deref().is_some_and(|x| self.repo(x)) || w.areas.iter().any(|a| self.area(a)) {
+                return Ok(true);
+            }
+            at = w.parent_id;
+        }
+        Ok(false)
+    }
+
+    /// Whether a fact touches private work: its repo, or its item (a card itself is the team's, never private).
+    pub fn hides(&self, r: &dyn Reader, f: &Fact) -> Result<bool> {
+        if f.repo.as_deref().is_some_and(|x| self.repo(x)) {
+            return Ok(true);
+        }
+        match f.work_id.as_deref() {
+            Some(w) if f.outcome_id.as_deref() != Some(w) => self.work(r, w),
+            _ => Ok(false),
+        }
+    }
 }
 
 /// An item and every item under it, the item first, by level: the whole subtree (round 3: no cut at a page size,
@@ -104,13 +201,31 @@ fn subtree(r: &dyn Reader, link: &Linked, root: &str) -> Result<Vec<Work>> {
     Ok(out)
 }
 
+/// An item's PR links the hub takes: https:// only (the hub refuses a fact carrying any other), at most 20.
+fn pr_urls(r: &dyn Reader, work: &str) -> Result<Vec<String>> {
+    Ok(r.prs(&PrQuery { work_id: Some(work.to_string()), ..Default::default() })?
+        .into_iter()
+        .map(|p| p.url)
+        .filter(|u| u.starts_with("https://"))
+        .take(20)
+        .collect())
+}
+
 /// A child item's stage as the hub keeps it: its stage, since when, and its PRs.
 fn stage_fact(r: &dyn Reader, e: &Event, id: String, outcome: String, w: &Work, stage: String) -> Result<Fact> {
-    let prs: Vec<String> =
-        r.prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?.into_iter().take(20).map(|p| p.url).collect();
+    let prs = pr_urls(r, &w.id)?;
     let mut f = fact(e, ITEM_STAGE, outcome, Some(w.id.clone()), w.repo.clone(), json!({"stage": stage, "since": e.ts, "prs": prs}));
     f.id = id;
     Ok(f)
+}
+
+/// CER-638: an item under no card, as its person's other work: its title and stage. Only a top item (no parent) is
+/// other work; a moved one says it no longer is (`root` false).
+fn other_fact(e: &Event, id: String, w: &Work, stage: String) -> Fact {
+    let data = json!({"stage": stage, "since": e.ts, "title": export(&w.title, 200), "root": w.parent_id.is_none()});
+    let mut f = loose(e, ITEM_STAGE, None, Some(w.id.clone()), w.repo.clone(), data);
+    f.id = id;
+    f
 }
 
 impl Outbound for AllowList {
@@ -129,14 +244,23 @@ impl Outbound for AllowList {
 
 impl AllowList {
     fn facts(&self, r: &dyn Reader, link: &Linked, e: &Event, sent: &Sent) -> Result<Vec<Fact>> {
-        let Some(work_id) = e.work_id.clone() else { return Ok(vec![]) };
+        let Some(work_id) = e.work_id.clone() else { return self.unattached(r, e) };
         // F-73: an item joins its outcome when it is created under it or moved under it, planned or not, and
         // leaves the one it moved away from: a parent closes only when every child it has is in prod.
-        if e.kind == ty::WORK_EDITED
-            && e.data.get("fields").and_then(Value::as_array).is_some_and(|f| f.iter().any(|x| x.as_str() == Some("parent_id")))
-        {
+        let edited = |field: &str| {
+            e.kind == ty::WORK_EDITED
+                && e.data.get("fields").and_then(Value::as_array).is_some_and(|f| f.iter().any(|x| x.as_str() == Some(field)))
+        };
+        if edited("parent_id") {
             let mut out = Vec::new();
             let now = outcome_of(r, link, &work_id)?.filter(|o| *o != work_id);
+            // Under no card now: the person's other work if it is a top item, else no longer.
+            if now.is_none()
+                && !is_team(link, &work_id)
+                && let Some(w) = r.work(&work_id)?
+            {
+                out.push(other_fact(e, format!("{}:other", e.id), &w, w.stage.to_string()));
+            }
             // F-78: the item and every item under it move together. Each leaves the outcome the hub last heard it
             // is under (final review: two moves offline must not send the leave to the wrong outcome).
             for (n, w) in subtree(r, link, &work_id)?.iter().enumerate() {
@@ -157,7 +281,7 @@ impl AllowList {
             }
             return Ok(out);
         }
-        let Some(outcome) = outcome_of(r, link, &work_id)? else { return Ok(vec![]) };
+        let Some(outcome) = outcome_of(r, link, &work_id)? else { return self.loose_facts(r, e, &work_id) };
         // The outcome's own mirror item is the team board's; only its children's facts roll it up.
         let child = (work_id != outcome).then(|| work_id.clone());
         let work = r.work(&work_id)?;
@@ -170,17 +294,12 @@ impl AllowList {
             }
             ty::WORK_STAGE_CHANGED => {
                 let (Some(child), Some(w)) = (child, work) else { return Ok(vec![]) };
-                let prs: Vec<String> = r
-                    .prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?
-                    .into_iter()
-                    .take(20)
-                    .map(|p| p.url)
-                    .collect();
+                let prs = pr_urls(r, &w.id)?;
                 let stage = e.data.get("to").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| w.stage.to_string());
                 Some(fact(e, ITEM_STAGE, outcome, Some(child), repo, json!({"stage": stage, "since": e.ts, "prs": prs})))
             }
             ty::PR_OPENED | ty::PR_MERGED => {
-                let Some(url) = e.subject.clone() else { return Ok(vec![]) };
+                let Some(url) = e.subject.clone().filter(|u| u.starts_with("https://")) else { return Ok(vec![]) };
                 let pr = r.pr(&url)?;
                 let pr_repo = pr.as_ref().map(|p| short_repo(&p.repo)).or(repo);
                 let mut data = json!({"pr": url});
@@ -189,14 +308,11 @@ impl AllowList {
                     let revert = pr.as_ref().and_then(|p| p.title.as_deref()).is_some_and(|t| t.starts_with("Revert"));
                     data = json!({"pr": url, "review_rounds": rounds, "revert": revert});
                 }
-                let kind = if e.kind == ty::PR_MERGED { PR_MERGED } else { "pr.opened" };
+                let kind = if e.kind == ty::PR_MERGED { PR_MERGED } else { PR_OPENED };
                 Some(fact(e, kind, outcome, child, pr_repo, data))
             }
-            ty::DECISION_ASKED | ty::DECISION_ANSWERED => {
-                let Some(d) = e.decision_id.clone() else { return Ok(vec![]) };
-                let kind = if e.kind == ty::DECISION_ASKED { DECISION_ASKED } else { DECISION_ANSWERED };
-                Some(fact(e, kind, outcome, child, repo, json!({"decision": d})))
-            }
+            k if DECISION_KINDS.contains(&k) => decision_fact(r, e, Some(outcome), child, repo)?,
+            ty::FLAKE_SEEN => Some(fact(e, FLAKE, outcome, child, flake_repo(e).or(repo), json!({}))),
             ty::MISTAKE_RECORDED => {
                 let escaped = e.data.get("outcome").and_then(Value::as_str) == Some("escaped");
                 Some(fact(e, MISTAKE, outcome, child, repo, json!({"outcome": if escaped { "escaped" } else { "caught" }})))
@@ -204,11 +320,141 @@ impl AllowList {
             ty::RUN_USAGE => {
                 let n = |k: &str| e.data.get(k).and_then(Value::as_i64).unwrap_or(0);
                 let tokens = n("tokens_in") + n("tokens_out") + n("cache_write");
-                Some(fact(e, USAGE, outcome, child, repo, json!({"tokens": tokens})))
+                let model = match e.data.get("model").and_then(Value::as_str) {
+                    Some(m) => Some(m.to_string()),
+                    None => e.run_id.as_deref().map(|id| r.run(id)).transpose()?.flatten().and_then(|run| run.model),
+                };
+                let cost = super::snapshots::estimate_usd(
+                    model.as_deref().unwrap_or(""),
+                    n("tokens_in"),
+                    n("tokens_out"),
+                    n("cache_read"),
+                    n("cache_write"),
+                );
+                let exact = e.data.get("exact").and_then(Value::as_bool).unwrap_or(false);
+                // An exact count replaces the run's running total: only the turns' own counts add up per card.
+                (!exact).then(|| fact(e, USAGE, outcome, child, repo, json!({"tokens": tokens, "cost_usd": cost, "model": model})))
             }
             _ => None,
         }
         .into_iter()
         .collect())
+    }
+}
+
+/// The repo a flaky test was seen in.
+fn flake_repo(e: &Event) -> Option<String> {
+    e.data.get("repo").and_then(Value::as_str).map(short_repo)
+}
+
+/// The local decision events the hub hears of: asked, answered, and the ways a question closes without an answer.
+const DECISION_KINDS: [&str; 5] =
+    [ty::DECISION_ASKED, ty::DECISION_ANSWERED, ty::DECISION_DONE, ty::DECISION_DROPPED, ty::DECISION_SUPERSEDED];
+
+/// CER-638: an owner question with its words (masked, cut short) and the repo it is about; an answer says only
+/// whether it was a no on a gate or approval, with the owner's reason, never the answer's value. A question closed
+/// without an answer (done, dropped, superseded) closes on the hub too: an answer fact with only how it closed.
+fn decision_fact(r: &dyn Reader, e: &Event, outcome: Option<String>, child: Option<String>, repo: Option<String>) -> Result<Option<Fact>> {
+    let Some(id) = e.decision_id.clone() else { return Ok(None) };
+    let closed = match e.kind.as_str() {
+        ty::DECISION_DONE => Some("done"),
+        ty::DECISION_DROPPED => Some("dropped"),
+        ty::DECISION_SUPERSEDED => Some("superseded"),
+        _ => None,
+    };
+    if let Some(how) = closed {
+        return Ok(Some(loose(e, DECISION_ANSWERED, outcome, child, repo, json!({"decision": id, "closed": how}))));
+    }
+    let d = r.decision(&id)?;
+    if e.kind == ty::DECISION_ASKED {
+        let text = d.as_ref().map(|d| export(&d.what, 300)).unwrap_or_default();
+        return Ok(Some(loose(e, DECISION_ASKED, outcome, child, repo.clone(), json!({"decision": id, "text": text, "product": repo}))));
+    }
+    let mut data = json!({"decision": id});
+    if let Some(d) = &d
+        && let Some(a) = &d.answer
+        && (d.gate_for.is_some() || matches!(d.kind, DecisionKind::Approval | DecisionKind::Review))
+        && crate::domain::ops::decide::polarity(a) == Some(false)
+    {
+        data["rejected"] = json!(true);
+        data["reason"] = json!(export(a, 200));
+    }
+    Ok(Some(loose(e, DECISION_ANSWERED, outcome, child, repo, data)))
+}
+
+impl AllowList {
+    /// CER-638: what an item under no card shares: a top item's title and stage as other work, its PRs, owner
+    /// questions, mistakes and flaky tests (insights count them for the team), never its usage turn by turn.
+    fn loose_facts(&self, r: &dyn Reader, e: &Event, work_id: &str) -> Result<Vec<Fact>> {
+        let Some(w) = r.work(work_id)? else { return Ok(vec![]) };
+        let repo = w.repo.clone();
+        let titled = e.kind == ty::WORK_EDITED
+            && e.data.get("fields").and_then(Value::as_array).is_some_and(|f| f.iter().any(|x| x.as_str() == Some("title")));
+        Ok(match e.kind.as_str() {
+            ty::WORK_CREATED | ty::WORK_STAGE_CHANGED if w.parent_id.is_none() => {
+                let stage = e.data.get("to").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| w.stage.to_string());
+                Some(other_fact(e, e.id.clone(), &w, stage))
+            }
+            _ if titled && w.parent_id.is_none() => Some(other_fact(e, e.id.clone(), &w, w.stage.to_string())),
+            ty::PR_OPENED | ty::PR_MERGED => {
+                let Some(url) = e.subject.clone().filter(|u| u.starts_with("https://")) else { return Ok(vec![]) };
+                let pr = r.pr(&url)?;
+                let pr_repo = pr.as_ref().map(|p| short_repo(&p.repo)).or(repo);
+                let data = match (&pr, e.kind == ty::PR_MERGED) {
+                    (Some(p), true) => json!({"pr": url, "review_rounds": p.review_rounds,
+                        "revert": p.title.as_deref().is_some_and(|t| t.starts_with("Revert"))}),
+                    _ => json!({"pr": url}),
+                };
+                let kind = if e.kind == ty::PR_MERGED { PR_MERGED } else { PR_OPENED };
+                Some(loose(e, kind, None, Some(w.id.clone()), pr_repo, data))
+            }
+            k if DECISION_KINDS.contains(&k) => decision_fact(r, e, None, Some(w.id.clone()), repo)?,
+            ty::MISTAKE_RECORDED => {
+                let escaped = e.data.get("outcome").and_then(Value::as_str) == Some("escaped");
+                Some(loose(e, MISTAKE, None, Some(w.id.clone()), repo, json!({"outcome": if escaped { "escaped" } else { "caught" }})))
+            }
+            ty::FLAKE_SEEN => Some(loose(e, FLAKE, None, Some(w.id.clone()), flake_repo(e).or(repo), json!({}))),
+            _ => None,
+        }
+        .into_iter()
+        .collect())
+    }
+
+    /// CER-638: facts of events about no item: owner questions asked of the person, flaky tests, prod releases.
+    pub fn unattached(&self, r: &dyn Reader, e: &Event) -> Result<Vec<Fact>> {
+        Ok(match e.kind.as_str() {
+            k if DECISION_KINDS.contains(&k) => decision_fact(r, e, None, None, None)?.into_iter().collect(),
+            ty::FLAKE_SEEN => vec![loose(e, FLAKE, None, None, flake_repo(e), json!({}))],
+            ty::RELEASE_RECORDED => e
+                .data
+                .get("tags")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .map(|(repo, tag)| {
+                    let short = short_repo(repo);
+                    let mut f = loose(e, RELEASE_PROD, None, None, Some(short.clone()), json!({"tag": tag}));
+                    f.id = release_id(&e.id, &short);
+                    f
+                })
+                .collect(),
+            _ => vec![],
+        })
+    }
+}
+
+/// A release fact's id: the event's and a hash of the repo, within the hub's 64 characters whatever the repo's name.
+fn release_id(event: &str, repo: &str) -> String {
+    format!("{event}:{}", &crate::hub::http::sha256_hex(repo)[..12])
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_release_fact_id_fits_the_hub_whatever_the_repo() {
+        let long = "a-repository-with-a-very-long-name-that-goes-on-and-on-and-on-for-a-while";
+        let id = super::release_id("01JD8Z4Q6V3N2M1K0P9R8S7T6W", long);
+        assert!(id.len() <= 64, "{id}");
+        assert_ne!(id, super::release_id("01JD8Z4Q6V3N2M1K0P9R8S7T6W", "acme-app"), "one id per repo");
     }
 }

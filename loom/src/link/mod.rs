@@ -11,6 +11,7 @@ pub mod attach;
 pub mod pins;
 pub mod rules;
 pub mod sealed;
+pub mod snapshots;
 pub mod team;
 
 use std::path::PathBuf;
@@ -53,6 +54,9 @@ struct Batch {
     facts: Vec<Fact>,
     cursor: i64,
     sent: std::collections::BTreeMap<String, Option<String>>,
+    /// CER-638: the snapshots in this batch, recorded sent (meta key, hash) once the hub took it.
+    #[serde(default)]
+    snaps: std::collections::BTreeMap<String, String>,
 }
 /// The token file next to loom.db (0600): the hooks keep agents out of that directory.
 pub const TOKEN_FILE: &str = "hub.token";
@@ -296,9 +300,21 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
                 )?;
             }
             None => {
+                let card = o.card.clone().unwrap_or_default();
+                let mut body = format!("Assigned on the team board ({}). Its stage rolls up from the items under it.", o.id);
+                if let Some(p) = &card.parent_id {
+                    body.push_str(&format!(" A module of {p}."));
+                }
+                if let Some(d) = &card.target_date {
+                    body.push_str(&format!(" Target date {d}."));
+                }
+                if !card.description.is_empty() {
+                    body.push_str(&format!("\n\n{}", card.description));
+                }
                 let input = crate::domain::input::WorkCreate {
                     title: o.title.clone(),
-                    body_md: format!("Assigned on the team board ({}). Its stage rolls up from the items under it.", o.id),
+                    body_md: body,
+                    priority: card.priority.parse().ok(),
                     kind: Some(WorkType::Feature),
                     repo: o.repo.clone(),
                     horizon: Some(Horizon::Now),
@@ -440,7 +456,16 @@ fn facts_step(
     let batch = match app.read(|r, _| r.meta(OUTBOX))?.and_then(|b| serde_json::from_str::<Batch>(&b).ok()) {
         Some(b) => b,
         None => {
-            let b = app.read(|r, _| {
+            let laptop = match app.read(|r, _| r.meta(snapshots::LAPTOP))? {
+                Some(id) => id,
+                None => {
+                    let id = crate::server::random_hex(8)?;
+                    app.write(Source::Sync, |tx, _| tx.set_meta(snapshots::LAPTOP, &id))?;
+                    id
+                }
+            };
+            let b = app.read(|r, ctx| {
+                let private = rules::Private(&ctx.cfg.link.private);
                 let mut last: i64 = r.meta(CURSOR)?.and_then(|c| c.parse().ok()).unwrap_or(0);
                 let mut sent = rules::Sent::default();
                 let mut facts = Vec::new();
@@ -452,14 +477,28 @@ fn facts_step(
                     let events = r.events(&q)?;
                     let Some(end) = events.last().map(|e| e.seq) else { break };
                     for e in &events {
-                        facts.extend(rules.fact(r, link, e, &mut sent)?);
+                        for f in rules.fact(r, link, e, &mut sent)? {
+                            // A leave always goes (ids only): an item moved under private work must not stay on
+                            // the card it left.
+                            if f.kind == crate::hub::board::ITEM_LEFT || !private.hides(r, &f)? {
+                                facts.push(f);
+                            }
+                        }
                     }
                     last = end;
                     if !facts.is_empty() || events.len() < BATCH || started.elapsed() >= SCAN_FOR {
                         break;
                     }
                 }
-                Ok(Batch { id: holder.to_string(), facts, cursor: last, sent: sent.changes() })
+                facts.extend(rules::leave_private(r, &private, &mut sent, ctx.now)?);
+                let mut snaps = std::collections::BTreeMap::new();
+                for sn in snapshots::changed(r, ctx, link, &private, &laptop)? {
+                    if !private.hides(r, &sn.fact)? {
+                        snaps.insert(sn.meta, sn.hash);
+                        facts.push(sn.fact);
+                    }
+                }
+                Ok(Batch { id: holder.to_string(), facts, cursor: last, sent: sent.changes(), snaps })
             })?;
             let saved = serde_json::to_string(&b)?;
             app.write(Source::Sync, |tx, _| tx.set_meta(OUTBOX, &saved))?;
@@ -514,6 +553,9 @@ fn facts_step(
                 Some(o) => tx.set_meta(&format!("{}{work}", rules::SENT), o)?,
                 None => tx.delete_meta(&format!("{}{work}", rules::SENT))?,
             }
+        }
+        for (key, hash) in &batch.snaps {
+            tx.set_meta(key, hash)?;
         }
         tx.set_meta(CURSOR, &batch.cursor.to_string())?;
         tx.set_meta(LAST, &now.to_string())?;

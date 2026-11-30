@@ -9,6 +9,7 @@
   import AgentState from '../../lib/icons/AgentState.svelte';
   import Icon from '../../lib/icons/Icon.svelte';
   import { STAGE_LABEL, provenance } from '../../lib/stages';
+  import CardFrame from './CardFrame.svelte';
 
   let { card }: { card: WorkCard } = $props();
 
@@ -19,18 +20,17 @@
   const newest = $derived(card.prs.length ? [card.prs.reduce((a, b) => (b.number > a.number ? b : a))] : []);
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-<article
-  class="card"
-  class:peeked={ui.peek === card.id}
+<CardFrame
+  id={card.id}
+  title={card.title}
+  peeked={ui.peek === card.id}
+  onopen={open}
+  onfocus={() => (ui.focused = card.id)}
   data-card={card.id}
   data-state={card.state}
   data-stage={card.stage}
-  tabindex="0"
-  aria-label="{card.id} {card.title}"
-  onfocus={() => (ui.focused = card.id)}
 >
-  <div class="top">
+  {#snippet lead()}
     <span class="handle" use:dragHandle aria-label="Drag {card.id} to another state" title="Drag to move"
       ><svg viewBox="0 0 8 14" width="6" height="12" aria-hidden="true"
         ><circle cx="2" cy="2" r="1" /><circle cx="6" cy="2" r="1" /><circle cx="2" cy="7" r="1" /><circle cx="6" cy="7" r="1" /><circle
@@ -41,13 +41,11 @@
       ></span
     >
     {#if card.repo}<RepoIcon repo={card.repo} size={14} />{/if}
-    <span class="id">{card.id}</span>
-    <span class="grow"></span>
+  {/snippet}
+  {#snippet trail()}
     {#if session}<Avatar who={session} kind="session" label="Owned by {session}" size={16} />{/if}
     {#if card.accountable_id}<Avatar who={card.accountable_id} label="Assignee: {card.accountable_id}" size={16} />{:else}<span class="id">unassigned</span>{/if}
-  </div>
-
-  <button class="title" onclick={open} tabindex="-1">{card.title}</button>
+  {/snippet}
 
   <div class="facts">
     {#if card.priority !== 'none'}<span class="pri"><PriorityIcon priority={card.priority} /></span>{/if}
@@ -89,40 +87,9 @@
       <span class="n">{card.proofs_done}/{card.proofs_total} proofs</span>
     </div>
   {/if}
-</article>
+</CardFrame>
 
 <style>
-  .card {
-    position: relative;
-    display: grid;
-    gap: 6px;
-    padding: 8px 10px 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--surface);
-    cursor: default;
-    transition:
-      border-color var(--fast) var(--ease),
-      background var(--fast) var(--ease),
-      box-shadow var(--medium) var(--ease);
-  }
-  .card:hover {
-    border-color: var(--line-strong);
-  }
-  .card:focus-visible {
-    outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-  .card.peeked {
-    border-color: var(--accent);
-  }
-  .top {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
   .handle {
     position: absolute;
     z-index: 2;
@@ -138,8 +105,8 @@
     cursor: grab;
     transition: opacity var(--fast) var(--ease);
   }
-  .card:hover .handle,
-  .card:focus-within .handle {
+  :global(.card:hover) .handle,
+  :global(.card:focus-within) .handle {
     opacity: 1;
   }
   .id {
@@ -147,27 +114,6 @@
     font-size: var(--text-xs);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
-  }
-  .grow {
-    flex: 1;
-  }
-  .title {
-    all: unset;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    color: var(--text);
-    font-weight: 500;
-    line-height: 1.35;
-    cursor: pointer;
-    overflow-wrap: anywhere;
-  }
-  .title::after {
-    content: '';
-    position: absolute;
-    inset: 0;
   }
   .facts {
     position: relative;

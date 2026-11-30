@@ -1,0 +1,166 @@
+import type { Card, CardAssign, CardCreate, CardEdit, CardSplit, Column, HubBoard, Overview, PersonView } from '../../lib/hub-types';
+
+/** The team hub's client: its API under /hub/api (same origin, signed-in cookie) and the data the pages share. */
+
+export interface Me {
+  id: string;
+  name: string | null;
+}
+export interface Token {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+/** A secret or file sent between laptops: labels only, never a value. */
+export interface AuditRow {
+  send_id: string;
+  kind: string;
+  label: string;
+  from_person: string;
+  to_person: string;
+  size: number;
+  sent_at: string;
+  taken_at: string | null;
+  expired_at: string | null;
+  withdrawn_at?: string | null;
+}
+
+export class HubError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const r = await fetch(path, {
+    method,
+    credentials: 'same-origin',
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!r.ok) {
+    const msg = ((await r.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message;
+    throw new HubError(msg ?? r.statusText, r.status);
+  }
+  return (await r.json()) as T;
+}
+
+export const hubApi = {
+  me: () => call<Me>('GET', '/hub/api/me'),
+  cards: () => call<HubBoard>('GET', '/hub/api/cards'),
+  overview: () => call<Overview>('GET', '/hub/api/overview'),
+  people: () => call<PersonView[]>('GET', '/hub/api/people'),
+  tokens: () => call<Token[]>('GET', '/hub/api/tokens'),
+  sealed: () => call<AuditRow[]>('GET', '/hub/api/sealed'),
+  report: () => call<{ day: string; text: string }>('GET', '/hub/api/report'),
+  create: (c: CardCreate) => call<Card>('POST', '/hub/api/outcomes', c),
+  split: (id: string, s: CardSplit) => call<Card[]>('POST', `/hub/api/outcomes/${encodeURIComponent(id)}/split`, s),
+  assign: (id: string, a: CardAssign) => call<Card>('POST', `/hub/api/outcomes/${encodeURIComponent(id)}/assign`, a),
+  edit: (id: string, e: CardEdit) => call<Card>('PATCH', `/hub/api/outcomes/${encodeURIComponent(id)}`, e),
+  newToken: (name: string) => call<{ token: string }>('POST', '/hub/api/tokens', { name }),
+  revokeToken: (id: string) => call<unknown>('POST', `/hub/api/tokens/${encodeURIComponent(id)}/revoke`, {}),
+};
+
+export const COLUMN_LABEL: Record<Column, string> = {
+  shaping: 'Shaping',
+  building: 'Building',
+  waiting: 'Waiting',
+  on_qa: 'On QA',
+  verified: 'Verified',
+  shipped: 'Shipped',
+};
+
+/** Everything the pages read, refreshed every 30 seconds and after each write. */
+class Hub {
+  me = $state<Me | null>(null);
+  signedOut = $state(false);
+  error = $state<string | null>(null);
+  board = $state<HubBoard | null>(null);
+  overview = $state<Overview | null>(null);
+  people = $state<PersonView[] | null>(null);
+  tokens = $state<Token[]>([]);
+  audit = $state<AuditRow[]>([]);
+  /** The inbox has been read once, so an empty `audit` means nothing was sent. */
+  auditLoaded = $state(false);
+  daily = $state<string | null>(null);
+  /** The card open in the side panel, from any page. */
+  peek = $state<string | null>(null);
+  open = (id: string): void => {
+    this.peek = id;
+  };
+
+  /** A person's display name from the board's people, else their id. */
+  name = (id: string | null | undefined): string => {
+    if (!id) return 'Unassigned';
+    return this.board?.people.find((p) => p.id === id)?.name ?? this.people?.find((p) => p.id === id)?.name ?? id;
+  };
+  card = (id: string | null | undefined): Card | undefined => (id ? this.board?.cards.find((c) => c.id === id) : undefined);
+
+  async load(): Promise<void> {
+    try {
+      this.me = await hubApi.me();
+      this.signedOut = false;
+    } catch (e) {
+      if (e instanceof HubError && e.status === 401) this.signedOut = true;
+      else this.error = (e as Error).message;
+      return;
+    }
+    const settle = <T>(p: Promise<T>, set: (v: T) => void) =>
+      p.then(set, (e: Error) => {
+        this.error = e.message;
+      });
+    this.error = null;
+    await Promise.all([
+      settle(hubApi.cards(), (v) => (this.board = v)),
+      settle(hubApi.overview(), (v) => (this.overview = v)),
+      settle(hubApi.people(), (v) => (this.people = v)),
+      settle(hubApi.tokens(), (v) => (this.tokens = v)),
+      settle(hubApi.sealed(), (v) => {
+        this.audit = v;
+        this.auditLoaded = true;
+      }),
+      hubApi.report().then(
+        (v) => (this.daily = v.text),
+        () => (this.daily = null),
+      ),
+    ]);
+  }
+}
+
+export const hub = new Hub();
+
+/** "4m", "5h", "3d": a compact age from seconds. */
+export function age(secs: number): string {
+  if (secs < 3600) return `${Math.max(1, Math.round(secs / 60))}m`;
+  if (secs < 172800) return `${Math.round(secs / 3600)}h`;
+  return `${Math.round(secs / 86400)}d`;
+}
+
+/** Seconds from an ISO time to now. */
+export const secsSince = (ts: string, now = Date.now()): number => Math.max(0, (now - Date.parse(ts)) / 1000);
+
+/** "Dec 8" from YYYY-MM-DD or an ISO time; the year only when it isn't this year. One date format on every page. */
+export function day(d: string, now = Date.now()): string {
+  const t = new Date(d.length === 10 ? `${d}T00:00:00Z` : d);
+  const year = t.getUTCFullYear() !== new Date(now).getUTCFullYear();
+  return t.toLocaleDateString('en', { month: 'short', day: 'numeric', year: year ? 'numeric' : undefined, timeZone: d.length === 10 ? 'UTC' : undefined });
+}
+
+/** "Dec 1, 14:00": a day plus the time, for moments within a few days. */
+export const dayTime = (ts: string): string => `${day(ts)}, ${new Date(ts).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+
+/** The first letter up: server-written reasons and outside names read as sentences. */
+export const cap = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) : s);
+
+/** Server-written text for people: a capital first letter and YYYY-MM-DD dates as "Dec 9". */
+export const prose = (s: string): string => cap(s.replace(/\b\d{4}-\d{2}-\d{2}\b/g, (d) => day(d)));
+
+/** "1 part", "2 parts". */
+export const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+export const usd = (n: number): string => (n >= 100 ? `$${Math.round(n).toLocaleString('en')}` : `$${n.toFixed(2)}`);

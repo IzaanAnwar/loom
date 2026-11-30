@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::model::*;
-use super::{HubState, board, insights, oidc};
+use super::{HubState, board, cards, charts, insights, oidc};
 use crate::clock::Ts;
 use crate::domain::team::{Envelope, Pulled};
 use crate::error::{Error, ErrorCode, Result};
@@ -19,7 +19,7 @@ use crate::error::{Error, ErrorCode, Result};
 /// The most envelopes or facts one call takes or returns.
 pub const BATCH_MAX: usize = 1_000;
 /// The biggest fact's data a laptop may send.
-const FACT_DATA_MAX: usize = 4_096;
+pub const FACT_DATA_MAX: usize = 4_096;
 const COOKIE: &str = "loom_hub";
 /// F-71: the sign-in in flight, bound to the browser that started it (its state, HttpOnly, ten minutes).
 const LOGIN_COOKIE: &str = "loom_hub_login";
@@ -207,8 +207,15 @@ pub async fn facts(
         if f.id.is_empty() || f.id.len() > 64 || f.data.to_string().len() > FACT_DATA_MAX {
             return Err(Error::usage("a fact has an id of up to 64 characters and at most 4 KB of data").into());
         }
+        let key = f.data.get("key").and_then(Value::as_str);
+        if f.kind.starts_with(cards::SNAP_PREFIX) && key.is_none_or(|k| k.is_empty() || k.len() > 200) {
+            return Err(Error::usage("a snapshot fact names what it is of (data.key, up to 200 characters)").into());
+        }
         if let Some(what) = crate::domain::mask::credential_in(&f.data.to_string()) {
             return Err(Error::refused(format!("a fact looks like it carries a credential ({what})")).into());
+        }
+        if let Some(bad) = pr_links(&f.data).into_iter().find(|u| !safe_link(u)) {
+            return Err(Error::usage(format!("a PR link is an https:// URL, not {:?}", cut(bad, 80))).into());
         }
         f.person_id = p.clone();
     }
@@ -225,10 +232,39 @@ pub async fn facts(
     Ok(Json(json!({"new": added})).into_response())
 }
 
+/// Every PR link a fact carries: `data.pr`, and `data.prs` as URLs or as rows with a `url`. Anything else there is
+/// no link (a non-string comes back empty, so it is refused too).
+fn pr_links(data: &Value) -> Vec<&str> {
+    let mut out: Vec<&str> = data.get("pr").map(|v| v.as_str().unwrap_or("")).into_iter().collect();
+    for x in data.get("prs").and_then(Value::as_array).into_iter().flatten() {
+        out.push(if x.is_object() { x.get("url").and_then(Value::as_str).unwrap_or("") } else { x.as_str().unwrap_or("") });
+    }
+    out
+}
+
+/// A link the board may render: https:// with a host, and no whitespace or control characters.
+fn safe_link(u: &str) -> bool {
+    u.strip_prefix("https://").is_some_and(|rest| {
+        !rest.is_empty() && !rest.starts_with('/') && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+    })
+}
+
+fn cut(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
 pub async fn my_outcomes(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
     let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
     let db = s.db.clone();
-    Ok(Json(blocking(move || db.outcomes_of(&p)).await?).into_response())
+    let rows = blocking(move || {
+        let mut os = db.outcomes_of(&p)?;
+        for o in &mut os {
+            o.card = db.card(&o.id)?;
+        }
+        Ok(os)
+    })
+    .await?;
+    Ok(Json(rows).into_response())
 }
 
 #[derive(Deserialize)]
@@ -343,22 +379,16 @@ pub async fn team_board(State(s): State<Arc<HubState>>, headers: HeaderMap) -> A
     Ok(Json(blocking(move || board::board(&*db, now)).await?).into_response())
 }
 
-#[derive(Deserialize)]
-pub struct NewOutcome {
-    title: String,
-    repo: Option<String>,
-    assignee: Option<String>,
-}
-
+/// CER-638: a new card (`CardCreate`), landing on its assignee's laptop as an item.
 pub async fn new_outcome(
     State(s): State<Arc<HubState>>,
     headers: HeaderMap,
-    Json(n): Json<NewOutcome>,
+    Json(n): Json<cards::CardInput>,
 ) -> ApiResult<Response> {
     let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
     let (db, now, prefix) = (s.db.clone(), s.now(), s.cfg.prefix.clone());
-    let o = blocking(move || super::create_outcome(&*db, &prefix, &p, &n.title, n.repo, n.assignee, now)).await?;
-    Ok((StatusCode::CREATED, Json(o)).into_response())
+    let c = blocking(move || cards::create(&*db, &prefix, &p, n, now)).await?;
+    Ok((StatusCode::CREATED, Json(c)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -372,10 +402,60 @@ pub async fn assign(
     Path(id): Path<String>,
     Json(a): Json<Assign>,
 ) -> ApiResult<Response> {
-    need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
     let (db, now) = (s.db.clone(), s.now());
-    let o = blocking(move || super::assign_outcome(&*db, &id, a.assignee, now)).await?;
-    Ok(Json(o).into_response())
+    let c = blocking(move || cards::assign(&*db, &p, &id, a.assignee, now)).await?;
+    Ok(Json(c).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Split {
+    modules: Vec<cards::CardInput>,
+}
+
+/// CER-638: a feature's modules, each a card of its own.
+pub async fn split(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<Split>,
+) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let (db, now, prefix) = (s.db.clone(), s.now(), s.cfg.prefix.clone());
+    let made = blocking(move || cards::split(&*db, &prefix, &p, &id, b.modules, now)).await?;
+    Ok((StatusCode::CREATED, Json(made)).into_response())
+}
+
+/// CER-638: changes a card's fields; `pause: null` resumes it.
+pub async fn edit(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(e): Json<cards::CardEdit>,
+) -> ApiResult<Response> {
+    let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || cards::edit(&*db, &p, &id, e, now)).await?).into_response())
+}
+
+/// CER-638: the commitment board.
+pub async fn hub_cards(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || cards::board(&*db, now)).await?).into_response())
+}
+
+pub async fn overview(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || cards::overview(&*db, now)).await?).into_response())
+}
+
+pub async fn people(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || cards::people(&*db, now)).await?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -394,6 +474,18 @@ pub async fn team_insights(
     let days = w.days.unwrap_or(30).clamp(1, 365);
     let since = now.minus(std::time::Duration::from_secs(days * 86_400));
     Ok(Json(blocking(move || insights::insights(&*db, since, now)).await?).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct Weeks {
+    weeks: Option<u32>,
+}
+
+/// CER-640: the team's Insights by week (`HubInsights`).
+pub async fn charts(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(w): Query<Weeks>) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || charts::charts(&*db, now, w.weeks.unwrap_or(12))).await?).into_response())
 }
 
 pub async fn daily(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(w): Query<Window>) -> ApiResult<Response> {

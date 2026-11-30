@@ -13,8 +13,20 @@ function read(): ThemeMode {
 
 export const theme = $state({ mode: read() });
 
+/** A theme switch repaints at once: transitions are off for two frames, so nothing fades half way (rule 13). */
+function still(root: HTMLElement) {
+  root.classList.add('theme-switching');
+  requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')));
+}
+let watching = false;
+
 export function apply() {
   const root = document.documentElement;
+  still(root);
+  if (!watching && typeof matchMedia === 'function') {
+    watching = true;
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => still(root));
+  }
   if (theme.mode === 'system') delete root.dataset.theme;
   else root.dataset.theme = theme.mode;
 }
