@@ -1420,6 +1420,8 @@ export interface DeskThread {
   desk: string;
   label: string;
   live: boolean;
+  /** Ended, or quiet as long as `room who` calls a session gone: folded away on the desk. */
+  gone: boolean;
   messages: number;
   unread: number;
   open: number;

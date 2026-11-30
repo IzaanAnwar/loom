@@ -910,6 +910,12 @@ fn the_desk_round_trip_is_the_owners_from_the_board_with_files_as_paths() {
     assert_eq!(said["for_owner"], true);
     let (ok, _, text) = agent(&dir, "desk-session-2", &["desk", "say", "Another session"]);
     assert!(ok, "{text}");
+    let old = loom(&dir, "2026-11-01T09:00:00Z")
+        .env("LOOM_SESSION", "desk-session-old")
+        .args(["--json", "desk", "say", "Parked; signing off"])
+        .output()
+        .unwrap();
+    assert!(old.status.success(), "{}", String::from_utf8_lossy(&old.stderr));
     let human_desk = loom(&dir, T0).args(["--json", "desk", "say", "me"]).output().unwrap();
     assert!(!human_desk.status.success(), "the owner writes from the board, not `desk say`");
 
@@ -927,6 +933,16 @@ fn the_desk_round_trip_is_the_owners_from_the_board_with_files_as_paths() {
     let t = threads.as_array().unwrap().iter().find(|t| t["desk"] == "desk-session-1").unwrap();
     assert_eq!((t["unread"].as_u64(), t["work"].as_str()), (Some(1), Some(id.as_str())), "{t}");
     assert_eq!(threads[0]["desk"], "all", "everyone comes first");
+    let order: Vec<(&str, bool)> = threads.as_array().unwrap()[1..]
+        .iter()
+        .map(|t| (t["desk"].as_str().unwrap(), t["gone"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(
+        order.last(),
+        Some(&("desk-session-old", true)),
+        "a session quiet as long as `room who` calls gone sits last, folded, unread or not: {order:?}"
+    );
+    assert!(order[..order.len() - 1].iter().all(|(_, gone)| !gone), "{order:?}");
     let all = get("/api/room/stream?channel=all");
     assert!(all["posts"].as_array().unwrap().is_empty(), "the desk is private: not in the agents' All: {all}");
 
