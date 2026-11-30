@@ -504,6 +504,8 @@
   </div>
 {/snippet}
 
+<svelte:document onvisibilitychange={() => document.visibilityState === 'visible' && ownerLater()} />
+
 <main class="page room" data-page="room">
   <PageHeader title="Room" icon="comment">
     <label class="search">

@@ -10,6 +10,7 @@
   import NowCard from './NowCard.svelte';
   import Reach from '../shared/Reach.svelte';
   import IdRef from '../../lib/IdRef.svelte';
+  import { throttle } from '../../lib/throttle';
   import { ui } from '../../lib/ui.svelte';
 
   /** CER-579: what waits on the owner as a compact queue: one row per ask (its first line, who asks, what it blocks,
@@ -51,6 +52,15 @@
     void live.home?.seq;
     void load();
   });
+  /** An ask answered, closed or dropped anywhere (a terminal, another tab) leaves the queue at once, without
+   *  waiting on the home read (CER-611). */
+  const soon = throttle(() => void load(), 500);
+  $effect(() => {
+    if (live.lastEvent?.type.startsWith('decision.')) soon();
+  });
+  function back() {
+    if (document.visibilityState === 'visible') soon();
+  }
 
   type Group = { key: 'gates' | 'questions' | 'tasks'; label: string; one: string; cards: Card[] };
   const groups = $derived.by<Group[]>(() => {
@@ -186,7 +196,8 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={keydown} />
+<svelte:window onkeydowncapture={keydown} onfocus={back} />
+<svelte:document onvisibilitychange={back} />
 
 <main data-page="now">
   <PageHeader title="Needs you" icon="inbox">
