@@ -7,6 +7,7 @@
 //! the cursor only when the hub took them, so an offline laptop queues by doing nothing and a retry after a lost
 //! answer is deduped by the hub (a fact's id is its event's id).
 
+pub mod pins;
 pub mod rules;
 pub mod sealed;
 

@@ -78,7 +78,7 @@ Switch: `team.handoffs` off holds teammates' hand-overs for you, keeps new team 
 ### Send a secret
 
 ```sh
-loom room secret send --to ana "the staging DB password"   # the value on stdin, never on the command line
+loom room secret send --to ana "the staging DB password"   # the value on stdin (typed: not shown), never in argv
 loom room secret list                                       # what teammates sent you (labels only)
 loom room secret show <id>                                  # once; the hub deletes it as it hands it out
 ```
@@ -112,8 +112,22 @@ Download once). Switch: `team.files`.
 - The hub's audit (`sealed_audit`) and each laptop's record keep who sent which label to whom and when, and when it
   was opened or expired, never a value. People see theirs on the hub's Inbox page; the hub's admin runs
   `loom hub audit --db <hub db>`.
-- The hub hands out the public keys, so a hub operator who swapped one could read later sends: run the hub where
-  you trust its operator, as with the team board itself.
+- Keys are pinned on first use. The first time this laptop deals with a teammate it pins every laptop key the hub
+  shows for them. A pinned laptop whose key changes is refused, both for sending to it and for opening what it
+  sent. A laptop that appears later is used only after you compare its fingerprint with its owner and trust it:
+
+  ```sh
+  loom team keys                    # this laptop's fingerprint and every pinned teammate laptop
+  loom team trust ana               # trust ana's laptops the hub shows now (a new laptop of ana's)
+  loom team trust ana --reset       # ana reinstalled a laptop: forget her pins and pin what the hub shows now
+  ```
+
+  The first contact still trusts the hub; compare fingerprints once (`loom team keys` on both laptops) to close
+  that too.
+- A file's name is cleaned to a plain name and has to match the one the hub listed, so it is saved only inside the
+  folder you give `--out`.
+- The hub keeps at most 20 sends from one person waiting for one laptop (and 200 MB for a laptop in all). A send
+  reaches every laptop of the person or none: if one copy fails, the copies already stored are withdrawn.
 
 ## Run the hub
 

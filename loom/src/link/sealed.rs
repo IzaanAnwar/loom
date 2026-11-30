@@ -23,6 +23,8 @@ pub const ARRIVED: &str = "team.sealed.arrived";
 pub const OPENED: &str = "team.sealed.opened";
 /// Gone without being opened here: taken on another of the person's laptops, or expired.
 pub const GONE: &str = "team.sealed.gone";
+/// A send that failed part way; its stored copies were withdrawn (or say why not).
+pub const FAILED: &str = "team.sealed.failed";
 
 impl HttpTransport {
     pub fn put_key(&self, public_key: &str, secrets: bool, files: bool) -> Result<()> {
@@ -37,6 +39,12 @@ impl HttpTransport {
 
     pub(crate) fn send_copy(&self, body: &Value) -> Result<()> {
         self.call("POST", "/hub/v1/sealed", Some(body))?;
+        Ok(())
+    }
+
+    /// Withdraws a send this laptop's person made: every copy still on the hub goes.
+    fn withdraw(&self, id: &str) -> Result<()> {
+        self.call("DELETE", &format!("/hub/v1/sealed/{id}"), None)?;
         Ok(())
     }
 
@@ -75,7 +83,7 @@ pub fn register(app: &mut App, hub: &HttpTransport) -> Result<()> {
 
 /// Only the person at this laptop: a human at the terminal (proven) or on the board, never an agent, whatever
 /// access it has.
-fn person_only(ctx: &Ctx, what: &str) -> Result<()> {
+pub(crate) fn person_only(ctx: &Ctx, what: &str) -> Result<()> {
     if !ctx.is_human() {
         return Err(Error::refused(format!(
             "{what} is for the person, never an agent: the owner runs it in a terminal or on the board"
@@ -124,20 +132,23 @@ pub fn send(
     let hub = hub(app)?;
     register(app, &hub)?;
     let all = hub.keys(&to)?;
-    let open: Vec<&HubKey> = all
-        .iter()
-        .filter(|k| match kind {
-            SealedKind::Secret => k.secrets,
-            SealedKind::File => k.files,
-            SealedKind::Attachment => k.attachments,
-        })
-        .take(e2e::MAX_LAPTOPS)
-        .collect();
+    let takes = |k: &HubKey| match kind {
+        SealedKind::Secret => k.secrets,
+        SealedKind::File => k.files,
+        SealedKind::Attachment => k.attachments,
+    };
+    let pinned = app.write(source, |tx, ctx| super::pins::trusted(tx, ctx, &to, &all))?;
+    let open: Vec<&HubKey> = pinned.iter().filter(|k| takes(k)).take(e2e::MAX_LAPTOPS).collect();
     if open.is_empty() {
         return Err(Error::refused(if all.is_empty() {
             format!("{to} has no linked laptop with a key yet: nothing was sent")
-        } else {
+        } else if !all.iter().any(|k| takes(k)) {
             format!("{to} has switched {}s off ({} = off): nothing was sent", kind.as_str(), kind.setting())
+        } else {
+            format!(
+                "{to}'s laptops that take it are new and not trusted yet: compare their fingerprints with {to} \
+                 (`loom team keys`), then `loom team trust {to}`; nothing was sent"
+            )
         }));
     }
     let k = key(app)?;
@@ -145,12 +156,28 @@ pub fn send(
     let payload = Payload { kind, label: label.clone(), name: name.clone(), session: None, bytes };
     let now = app.clock.now();
     let id = ops::new_id(now);
-    for dest in &open {
-        let Boxed { nonce, ciphertext } = k.seal(&dest.public_key, &payload)?;
-        hub.send_copy(&json!({
-            "send_id": id, "kind": kind, "to_person": to, "to_token": dest.token_id, "label": label, "name": name,
-            "size": payload.bytes.len(), "nonce": nonce, "ciphertext": ciphertext,
-        }))?;
+    for (n, dest) in open.iter().enumerate() {
+        let stored = k.seal(&dest.public_key, &payload).and_then(|Boxed { nonce, ciphertext }| {
+            hub.send_copy(&json!({
+                "send_id": id, "kind": kind, "to_person": to, "to_token": dest.token_id, "label": label,
+                "name": name, "size": payload.bytes.len(), "nonce": nonce, "ciphertext": ciphertext,
+            }))
+        });
+        if let Err(e) = stored {
+            // A send reaches all of the person's laptops or none: copies already stored are withdrawn.
+            let withdrawn = n == 0 || hub.withdraw(&id).is_ok();
+            let data = json!({"id": id, "kind": kind, "label": label, "to": to, "stored": n, "withdrawn": withdrawn});
+            app.write(source, |tx, ctx| {
+                emit(tx, ctx, ctx.event(FAILED).subject(id.clone()).data(data))?;
+                Ok(())
+            })?;
+            let left = if withdrawn {
+                String::new()
+            } else {
+                format!("; {n} copy(ies) stay on the hub until they expire in 24h")
+            };
+            return Err(Error::new(e.code, format!("{}: nothing was sent{left}", e.message)));
+        }
     }
     let sent = Sent { id: id.clone(), kind, label, to, laptops: open.len(), size: payload.bytes.len() };
     app.write(source, |tx, ctx| {
@@ -199,7 +226,7 @@ pub fn arrived(tx: &mut dyn Tx, ctx: &Ctx, rows: &[SealedWaiting]) -> Result<usi
             kind,
             label: r.label.clone(),
             from: r.from_person.clone(),
-            name: r.name.clone(),
+            name: r.name.as_deref().and_then(e2e::clean_name),
             size: r.size,
             at: r.created_at,
             expires_at: r.expires_at,
@@ -266,6 +293,10 @@ pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
         Ok(w)
     })?;
     let hub = hub(app)?;
+    if app.read(|r, _| super::pins::pins(r, Some(&w.from)))?.is_empty() {
+        let keys = hub.keys(&w.from)?;
+        app.write(source, |tx, ctx| super::pins::trusted(tx, ctx, &w.from, &keys).map(|_| ()))?;
+    }
     let copy = match hub.take(&w.id) {
         Ok(c) => c,
         Err(e) if e.code == crate::error::ErrorCode::Usage => {
@@ -277,9 +308,24 @@ pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
         }
         Err(e) => return Err(e),
     };
+    if !app.read(|r, _| super::pins::is_trusted(r, &w.from, &copy.from_key))? {
+        return Err(Error::refused(format!(
+            "it was sealed by a key that is not one of {}'s trusted laptops ({}); it was not shown. Compare with {} \
+             (`loom team keys`) before trusting anything",
+            w.from,
+            super::pins::fingerprint(&copy.from_key),
+            w.from
+        )));
+    }
     let p =
         key(app)?.open(&copy.from_key, &Boxed { nonce: copy.nonce.clone(), ciphertext: copy.ciphertext.clone() })?;
-    if p.kind.as_str() != copy.kind || p.label != copy.label || copy.from_person != w.from || p.kind != w.kind {
+    let name = p.name.as_deref().and_then(e2e::clean_name);
+    if p.kind.as_str() != copy.kind
+        || p.label != copy.label
+        || copy.from_person != w.from
+        || p.kind != w.kind
+        || name != copy.name.as_deref().and_then(e2e::clean_name)
+    {
         return Err(Error::refused("the copy doesn't match what the hub said was sent; it was not shown"));
     }
     app.write(source, |tx, ctx| {
@@ -287,14 +333,14 @@ pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
         emit(tx, ctx, ctx.event(OPENED).subject(w.id.clone()).data(data))?;
         Ok(())
     })?;
-    Ok(Opened { waiting: w, name: p.name, bytes: p.bytes })
+    Ok(Opened { waiting: w, name, bytes: p.bytes })
 }
 
 /// Writes an opened file into `dir` under its name (never over an existing file), 0600; the path.
 pub fn save(o: &Opened, dir: &std::path::Path) -> Result<std::path::PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let name = o.name.clone().unwrap_or_else(|| format!("{}.bin", o.waiting.id));
+    let name = o.name.as_deref().and_then(e2e::clean_name).unwrap_or_else(|| format!("{}.bin", o.waiting.id));
     let path = dir.join(&name);
     let mut f = std::fs::OpenOptions::new()
         .write(true)

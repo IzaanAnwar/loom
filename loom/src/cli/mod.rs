@@ -314,6 +314,9 @@ pub enum Command {
     /// This laptop's link to the team hub: join, sync (push shared facts, pull assigned outcomes), status.
     #[command(subcommand)]
     Link(crate::link::LinkCmd),
+    /// Teammates' laptop keys for secrets and files: their fingerprints, and trusting a new laptop.
+    #[command(subcommand)]
+    Team(crate::link::pins::TeamCmd),
     /// Board speed: seed a synthetic database, time every board read on one.
     #[command(subcommand)]
     Bench(bench::BenchCmd),
@@ -447,6 +450,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Doctor => core::status::doctor(app),
         C::Bench(_) | C::Hub(_) => Err(crate::error::Error::internal("this command runs before the database opens")),
         C::Link(c) => crate::link::run(app, c),
+        C::Team(c) => crate::link::pins::run(app, c),
         C::Config(c) => core::config::run(c),
         C::Plugin(c) => core::plugin::run(app, c),
         C::Release(c) => release::run(app, c),

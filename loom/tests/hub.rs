@@ -1756,6 +1756,12 @@ fn cer632_a_handed_over_outcome_moves_on_the_hub_and_assignments_follow_the_swit
     assert!(b.read(|r, _| r.work("TEAM-1")).unwrap().is_some(), "the outcome is on bo's board under its team id");
     link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
     assert_eq!(h.db.outcome("TEAM-1").unwrap().unwrap().assignee_id.as_deref(), Some("acme-bo"), "reassigned on accept");
+    // An accept sent again (a retried batch) never moves the outcome again.
+    hub::assign_outcome(&*h.db, "TEAM-1", Some("acme-ana".into()), now).unwrap();
+    let (rows, _) = h.db.envelopes_for("acme-ana", 0, 100).unwrap();
+    let ack: Envelope = rows.into_iter().filter_map(|v| serde_json::from_value(v).ok()).find(|e: &Envelope| e.kind == TeamKind::Ack).unwrap();
+    to_b.clone().send(&[ack]).unwrap();
+    assert_eq!(h.db.outcome("TEAM-1").unwrap().unwrap().assignee_id.as_deref(), Some("acme-ana"), "a replay changes nothing");
 
     set_flag(&mut b, "team.handoffs", "off");
     hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Audit log", None, Some("acme-bo".into()), now).unwrap();
@@ -1764,4 +1770,178 @@ fn cer632_a_handed_over_outcome_moves_on_the_hub_and_assignments_follow_the_swit
     assert!(told.iter().any(|m| m.text.contains("TEAM-2") && m.text.contains("team.handoffs = off")));
     set_flag(&mut b, "team.handoffs", "on");
     assert_eq!(link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap().adopted, vec!["TEAM-2".to_string()]);
+}
+
+/// A sealed copy made by hand, as a teammate's modified client could: `box_name` inside, `hub_name` on the hub.
+fn hand_sealed(h: &Hub, from: &str, token: &str, to: &str, box_name: &str, hub_name: &str) -> String {
+    use loom::domain::team::sealed::{LaptopKey, Payload, SealedKind};
+    let k = LaptopKey::load_or_create(&h.dir.join(from)).unwrap();
+    let dest = h.db.keys_of(to).unwrap().remove(0);
+    let p = Payload { kind: SealedKind::File, label: "logs".into(), name: Some(box_name.into()), session: None, bytes: b"x".to_vec() };
+    let b = k.seal(&dest.public_key, &p).unwrap();
+    let id = ops::new_id(T0.parse().unwrap());
+    let body = json!({"send_id": id, "kind": "file", "to_person": to, "to_token": dest.token_id, "label": "logs",
+        "name": hub_name, "size": 1, "nonce": b.nonce, "ciphertext": b.ciphertext});
+    let r = loom::hub::http::call("POST", &format!("{}/hub/v1/sealed", h.url), Some(token), Some(&body), &[]).unwrap();
+    assert!(r.ok(), "{}", r.body);
+    id
+}
+
+/// Review of #113, M1: a file's name inside the box never writes outside the folder; a name that differs from the
+/// one the hub listed is refused.
+#[test]
+fn cer632_a_received_file_never_lands_outside_its_folder() {
+    use loom::link::sealed;
+    let h = start_hub("hub-names");
+    let now: Ts = T0.parse().unwrap();
+    let ana_token = person(&h, "acme-ana");
+    let bo_token = person(&h, "acme-bo");
+    let (mut a, to_a) = team_laptop(&h, "ana", "acme-ana", "acme-bo", &ana_token);
+    let (mut b, to_b) = team_laptop(&h, "bo", "acme-bo", "acme-ana", &bo_token);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let up = hand_sealed(&h, "ana", &ana_token, "acme-bo", "../escaped.txt", "escaped.txt");
+    let abs = hand_sealed(&h, "ana", &ana_token, "acme-bo", "/tmp/evil.plist", "/tmp/evil.plist");
+    let swapped = hand_sealed(&h, "ana", &ana_token, "acme-bo", "a.txt", "b.txt");
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let names: Vec<Option<String>> = b.read(|r, _| sealed::waiting(r, now)).unwrap().into_iter().map(|w| w.name).collect();
+    assert!(names.iter().flatten().all(|n| !n.contains('/')), "{names:?}");
+    let dir = h.dir.join("downloads");
+    std::fs::create_dir_all(&dir).unwrap();
+    for id in [&up, &abs] {
+        let o = sealed::take(&mut b, Source::Ui, id).unwrap();
+        let path = sealed::save(&o, &dir).unwrap();
+        assert_eq!(path.parent(), Some(dir.as_path()), "{}", path.display());
+    }
+    assert!(!h.dir.join("escaped.txt").exists());
+    let err = sealed::take(&mut b, Source::Ui, &swapped).unwrap_err();
+    assert!(err.message.contains("doesn't match"), "{}", err.message);
+}
+
+/// Review of #113, M3: a file at the full 10 MB cap crosses the hub.
+#[test]
+fn cer632_a_full_size_file_crosses_the_hub() {
+    use loom::domain::team::sealed::{MAX_FILE, SealedKind};
+    use loom::link::sealed;
+    let h = start_hub("hub-big");
+    let ana_token = person(&h, "acme-ana");
+    let bo_token = person(&h, "acme-bo");
+    let (mut a, to_a) = team_laptop(&h, "ana", "acme-ana", "acme-bo", &ana_token);
+    let (mut b, to_b) = team_laptop(&h, "bo", "acme-bo", "acme-ana", &bo_token);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let big: Vec<u8> = (0..MAX_FILE).map(|i| (i % 251) as u8).collect();
+    let s = sealed::send(&mut a, Source::Ui, SealedKind::File, "acme-bo", "a big dump", Some("dump.bin"), big.clone()).unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let o = sealed::take(&mut b, Source::Ui, &s.id).unwrap();
+    assert!(o.bytes == big, "the full file arrived intact");
+}
+
+/// Trust on first use: the first contact pins a teammate's laptop keys; a key the hub swaps later is refused on
+/// send and on open; a new laptop is sealed to only once the owner trusts it; `--reset` takes a reinstalled laptop.
+#[test]
+fn cer632_teammates_laptop_keys_are_pinned_on_first_use() {
+    use loom::domain::team::sealed::{LaptopKey, SealedKind};
+    use loom::link::{pins, sealed};
+    let h = start_hub("hub-pins");
+    let now: Ts = T0.parse().unwrap();
+    let ana_token = person(&h, "acme-ana");
+    let bo_token = person(&h, "acme-bo");
+    let (mut a, to_a) = team_laptop(&h, "ana", "acme-ana", "acme-bo", &ana_token);
+    let (mut b, to_b) = team_laptop(&h, "bo", "acme-bo", "acme-ana", &bo_token);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let secret = |a: &mut App, label: &str| sealed::send(a, Source::Ui, SealedKind::Secret, "acme-bo", label, None, b"v".to_vec());
+    assert_eq!(secret(&mut a, "first").unwrap().laptops, 1, "first contact pins bo's laptop");
+    assert_eq!(a.read(|r, _| pins::pins(r, Some("acme-bo"))).unwrap().len(), 1);
+
+    // The hub swaps bo's key: ana refuses to seal to it.
+    let mut real = h.db.keys_of("acme-bo").unwrap().remove(0);
+    let mut forged = real.clone();
+    forged.public_key = LaptopKey::generate().public_hex();
+    h.db.put_key(&forged).unwrap();
+    let err = secret(&mut a, "second").unwrap_err();
+    assert!(err.message.contains("different key") && err.message.contains("--reset"), "{}", err.message);
+    real.updated_at = now;
+    h.db.put_key(&real).unwrap();
+
+    // A new laptop of bo's appears: not sealed to until ana trusts it.
+    let bo2_token = hub::issue_token(&*h.db, "acme-bo", "second", now).unwrap().1;
+    let (mut b2, to_b2) = team_laptop(&h, "bo2", "acme-bo", "acme-ana", &bo2_token);
+    link::pass(&mut b2, &to_b2, &link::rules::AllowList).unwrap();
+    assert_eq!(secret(&mut a, "third").unwrap().laptops, 1, "the new laptop waits for trust");
+    let told = a.db.read(|r| ops::msg::system_for_owner(r, now)).unwrap();
+    assert!(told.iter().any(|m| m.text.contains("new laptop") && m.text.contains("loom team trust acme-bo")));
+    pins::run(&mut a, pins::TeamCmd::Trust { person: "acme-bo".into(), reset: false }).unwrap();
+    assert_eq!(secret(&mut a, "fourth").unwrap().laptops, 2);
+    let keys = pins::run(&mut a, pins::TeamCmd::Keys).unwrap();
+    assert!(keys.text.contains("trusted") && keys.text.contains("this laptop:"), "{}", keys.text);
+
+    // bo opens only what a pinned laptop of ana's sealed: a copy the hub forged under ana's name is refused.
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let first = b.read(|r, _| sealed::waiting(r, now)).unwrap().into_iter().find(|w| w.label == "first").unwrap();
+    sealed::take(&mut b, Source::Ui, &first.id).unwrap();
+    let mallory = LaptopKey::generate();
+    let dest = h.db.keys_of("acme-bo").unwrap().into_iter().find(|k| k.token_id == real.token_id).unwrap();
+    let p = loom::domain::team::sealed::Payload { kind: SealedKind::Secret, label: "forged".into(), name: None, session: None, bytes: b"gotcha".to_vec() };
+    let boxed = mallory.seal(&dest.public_key, &p).unwrap();
+    h.db.insert_sealed(&loom::hub::model::SealedCopy {
+        send_id: "01FORGEDSEND000000000000001".into(),
+        to_token: dest.token_id.clone(),
+        to_person: "acme-bo".into(),
+        from_person: "acme-ana".into(),
+        from_key: mallory.public_hex(),
+        kind: "secret".into(),
+        label: "forged".into(),
+        name: None,
+        size: 6,
+        nonce: boxed.nonce,
+        ciphertext: boxed.ciphertext,
+        created_at: now,
+        expires_at: now.plus(std::time::Duration::from_secs(3600)),
+    })
+    .unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let err = sealed::take(&mut b, Source::Ui, "01FORGEDSEND000000000000001").unwrap_err();
+    assert!(err.message.contains("not one of acme-ana's trusted laptops"), "{}", err.message);
+
+    // bo reinstalls: a new key on the same laptop token. Refused until ana resets her pins for bo.
+    let mut again = real.clone();
+    again.public_key = LaptopKey::generate().public_hex();
+    h.db.put_key(&again).unwrap();
+    assert!(secret(&mut a, "fifth").is_err());
+    let Err(err) = pins::run(&mut a, pins::TeamCmd::Trust { person: "acme-bo".into(), reset: false }) else {
+        panic!("a changed key needs --reset")
+    };
+    assert!(err.message.contains("--reset"), "{}", err.message);
+    pins::run(&mut a, pins::TeamCmd::Trust { person: "acme-bo".into(), reset: true }).unwrap();
+    assert_eq!(secret(&mut a, "sixth").unwrap().laptops, 2);
+}
+
+/// The hub caps what waits for one laptop from one sender, and a sender can take a send back.
+#[test]
+fn cer632_the_hub_caps_waiting_sends_and_a_sender_withdraws_one() {
+    use loom::domain::team::sealed::SealedKind;
+    use loom::link::sealed;
+    let h = start_hub("hub-quota");
+    let ana_token = person(&h, "acme-ana");
+    let bo_token = person(&h, "acme-bo");
+    let (mut a, to_a) = team_laptop(&h, "ana", "acme-ana", "acme-bo", &ana_token);
+    let (mut b, to_b) = team_laptop(&h, "bo", "acme-bo", "acme-ana", &bo_token);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    for i in 0..loom::hub::sealed::WAITING_PER_SENDER {
+        sealed::send(&mut a, Source::Ui, SealedKind::Secret, "acme-bo", &format!("token {i}"), None, b"v".to_vec()).unwrap();
+    }
+    let err = sealed::send(&mut a, Source::Ui, SealedKind::Secret, "acme-bo", "one more", None, b"v".to_vec()).unwrap_err();
+    assert!(err.message.contains("waiting") && err.message.contains("nothing was sent"), "{}", err.message);
+    let tok = h.db.tokens_of("acme-bo").unwrap().remove(0).id;
+    let first = h.db.sealed_for(&tok).unwrap().remove(0).send_id;
+    let r = loom::hub::http::call("DELETE", &format!("{}/hub/v1/sealed/{first}", h.url), Some(&bo_token), None, &[]).unwrap();
+    assert_eq!(r.json().unwrap()["withdrawn"], 0, "only its sender takes a send back");
+    let r = loom::hub::http::call("DELETE", &format!("{}/hub/v1/sealed/{first}", h.url), Some(&ana_token), None, &[]).unwrap();
+    assert_eq!(r.json().unwrap()["withdrawn"], 1);
+    let audit = h.db.sealed_audit(Some("acme-bo")).unwrap();
+    assert!(audit.iter().any(|x| x.send_id == first && x.withdrawn_at.is_some()));
+    assert_eq!(h.db.sealed_for(&tok).unwrap().len() as i64, loom::hub::sealed::WAITING_PER_SENDER - 1);
 }
