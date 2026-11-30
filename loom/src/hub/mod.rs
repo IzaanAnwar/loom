@@ -232,9 +232,19 @@ pub enum HubCmd {
         /// An email domain whose verified addresses may sign in without being added (repeatable).
         #[arg(long = "allow-domain")]
         allow_domains: Vec<String>,
+        /// The provider sends no `email_verified` claim (Microsoft Entra ID does not): count its emails as verified.
+        /// Only for a single-tenant issuer, whose emails the directory's admins set.
+        #[arg(long)]
+        oidc_trust_email: bool,
         /// Keep this Jira project in sync for the team (every 15 minutes, through `acli` on the hub's host).
         #[arg(long)]
         jira_project: Option<String>,
+    },
+    /// Copy the hub's database, consistent while the hub runs, to a new file (`VACUUM INTO`).
+    Backup {
+        #[arg(long)]
+        db: PathBuf,
+        file: PathBuf,
     },
     /// People on the hub (run on the hub's host).
     #[command(subcommand)]
@@ -317,7 +327,17 @@ pub enum TokenCmd {
 pub fn run(cmd: HubCmd) -> Result<Out> {
     let clock = crate::clock::from_env()?;
     match cmd {
-        HubCmd::Serve { db, bind, prefix, oidc_issuer, oidc_client_id, public_url, allow_domains, jira_project } => {
+        HubCmd::Serve {
+            db,
+            bind,
+            prefix,
+            oidc_issuer,
+            oidc_client_id,
+            public_url,
+            allow_domains,
+            oidc_trust_email,
+            jira_project,
+        } => {
             if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) || prefix.is_empty() {
                 return Err(Error::usage("--prefix is letters and digits, such as TEAM"));
             }
@@ -328,10 +348,23 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
                     client_secret: std::env::var("LOOM_HUB_OIDC_SECRET").ok().filter(|s| !s.is_empty()),
                     public_url,
                     allow_domains,
+                    trust_email: oidc_trust_email,
                 }),
                 (None, None, _) => None,
                 _ => return Err(Error::usage("sign-in needs --oidc-issuer, --oidc-client-id and --public-url together")),
             };
+            if oidc_trust_email {
+                match &oidc {
+                    None => return Err(Error::usage("--oidc-trust-email needs sign-in (--oidc-issuer)")),
+                    Some(o) if oidc::multi_tenant(&o.issuer) => {
+                        return Err(Error::usage(
+                            "--oidc-trust-email needs a single-tenant issuer: a multi-tenant one lets any directory \
+                             claim any email",
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
             let store: Arc<dyn HubStore> = Arc::new(SqliteHub::open(&db)?);
             if let Some(project) = jira_project {
                 let jira_db = store.clone();
@@ -353,6 +386,12 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             eprintln!("loom hub: http://{}", listener.local_addr()?);
             serve_on(listener, state)?;
             Out::new(&json!({"stopped": true}), "loom hub: stopped")
+        }
+        HubCmd::Backup { db, file } => {
+            crate::store::readonly::backup(&db, &file)?;
+            let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+            let text = format!("backed up the hub's database to {} ({bytes} bytes)", file.display());
+            Out::new(&json!({"file": file, "bytes": bytes}), text)
         }
         HubCmd::Person(PersonCmd::Add { db, id, email, name }) => {
             if !person_id_ok(&id) {

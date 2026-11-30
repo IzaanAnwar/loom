@@ -17,6 +17,9 @@ hub:
     publicUrl: ""
     # Email domains whose verified addresses may sign in without being added first.
     allowDomains: []
+    # The provider sends no email_verified claim (Microsoft Entra ID): count its emails as verified.
+    # Single-tenant issuers only; the hub refuses to start with a multi-tenant one.
+    trustEmail: false
     # An existing Secret holding the client secret under `key`; never put the secret in values.
     clientSecret:
       existingSecret: ""
@@ -26,6 +29,24 @@ persistence:
   size: 1Gi
   storageClass: ""
   accessModes: [ReadWriteOnce]
+  annotations: {}
+
+# A sidecar copies the database (`loom hub backup`) to its own volume every intervalSeconds and keeps the newest
+# `keep` copies. Restore: docs/team-hub.md.
+backup:
+  enabled: false
+  intervalSeconds: 86400
+  keep: 14
+  persistence:
+    size: 2Gi
+    storageClass: ""
+    annotations: {}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      memory: 128Mi
 
 service:
   type: ClusterIP
