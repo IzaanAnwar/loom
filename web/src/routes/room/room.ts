@@ -73,7 +73,7 @@ export function shownBefore(posts: Message[], refs: Record<string, RoomRef>, own
 /** Whether `p` continues the block `prev` started: same sender, same day, close in time, and neither is a request. */
 export function continues(prev: StreamPost | undefined, p: StreamPost): boolean {
   if (!prev || sender(prev) !== sender(p) || p.kind !== 'fyi' || prev.kind !== 'fyi' || !sameDay(prev, p)) return false;
-  return Date.parse(p.at) - Date.parse(prev.at) < GROUP_MS;
+  return Date.parse(p.at) - Date.parse(prev.at) <= GROUP_MS;
 }
 
 const dayKey = (at: string) => new Date(at).toDateString();
@@ -91,8 +91,8 @@ export function dayLabel(at: string, now: number): string {
   return day.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year });
 }
 
-/** The clock time a message header shows ("14:05"); its full date is the tooltip. */
-export const clockTime = (at: string) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+/** The clock time a message header shows ("1:49 PM"); its full date is the tooltip. */
+export const clockTime = (at: string) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 export type Piece = { text: string } | { ref: string };
 

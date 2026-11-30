@@ -243,14 +243,35 @@
   <div class="row">
     {#if attach}
       <input bind:this={picker} class="sr" type="file" multiple accept={ACCEPT} onchange={(e) => { add((e.currentTarget as HTMLInputElement).files); (e.currentTarget as HTMLInputElement).value = ''; }} tabindex="-1" aria-hidden="true" data-attach-input />
-      <button type="button" class="btn ghost icon small" onclick={() => picker?.click()} aria-label="Attach a file" title="Attach an image or a text file (or paste, or drop)"><Icon name="plus" size={13} /></button>
+      <button type="button" class="btn ghost icon small attach" onclick={() => picker?.click()} aria-label="Attach a file" title="Attach an image or a text file (or paste, or drop)"><Icon name="plus" size={13} /></button>
     {/if}
     {#if note}<span class="note" role="status">{note}</span>{:else}<span class="keys">Enter sends · Shift+Enter new line · @ a session · # an item{commands ? ' · / commands' : ''}</span>{/if}
-    <button class="btn primary small" disabled={sending || uploading || (!text.trim() && !files.some((f) => f.up))}>Send</button>
+    <button class="btn primary small send" disabled={sending || uploading || (!text.trim() && !files.some((f) => f.up))}>Send</button>
   </div>
 </form>
 
 <style>
+  /* The key hint is for a keyboard: shown while typing on a desktop, never on touch. */
+  .keys {
+    visibility: hidden;
+  }
+  .composer:focus-within .keys {
+    visibility: visible;
+  }
+  @media (pointer: coarse) {
+    .keys {
+      display: none;
+    }
+    .row {
+      justify-content: space-between;
+    }
+    .attach,
+    .send {
+      height: 36px;
+      min-width: 44px;
+      margin: 4px 0;
+    }
+  }
   .composer {
     position: relative;
     display: grid;

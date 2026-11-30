@@ -124,6 +124,7 @@
 
 <div class="desk-view" data-desk={id}>
   <div class="stream desk-stream" bind:this={scroller} onscroll={() => scroller && scroller.scrollTop < 60 && void loadOlder()}>
+    <div class="fill" aria-hidden="true"></div>
     {#if error}
       <p class="err" role="alert">{error} <button class="btn ghost small" onclick={() => load(true)}>Try again</button></p>
     {:else if !page}
@@ -164,14 +165,21 @@
     min-height: 0;
     min-width: 0;
   }
+  /* Like any chat, a short thread sits on the composer, not at the top of the pane. */
   .stream {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
     overflow: auto;
     padding: var(--s2) 0 var(--s3);
   }
+  .fill {
+    flex: 1 0 0;
+  }
   .older {
     display: block;
+    align-self: center;
     margin: var(--s1) auto var(--s2);
   }
   .gone {

@@ -456,10 +456,11 @@
           {#if filter !== 'all'}<span class="fcount">{shownPosts.length} of {posts.length}</span>{/if}
         </div>
       {/if}
-      <div class="stream" bind:this={scroller} onscroll={() => {
+      <div class="stream chat" bind:this={scroller} onscroll={() => {
         if (scroller && scroller.scrollTop < 60) void loadOlder();
         if (atBottom()) markRead();
       }}>
+        <div class="fill" aria-hidden="true"></div>
         {#if found}
           <div class="found-h">
             <strong>Search “{found.query}”</strong>
@@ -760,8 +761,17 @@
     overflow: auto;
     padding: var(--s2) 0 var(--s3);
   }
+  /* Like any chat, a short thread sits on the composer, not at the top of the pane. */
+  .chat {
+    display: flex;
+    flex-direction: column;
+  }
+  .fill {
+    flex: 1 0 0;
+  }
   .older {
     display: block;
+    align-self: center;
     margin: var(--s1) auto var(--s2);
   }
   .dock {

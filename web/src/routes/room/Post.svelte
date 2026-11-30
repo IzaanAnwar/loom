@@ -2,7 +2,7 @@
   import { clock } from '../../lib/clock.svelte';
   import { ago } from '../../lib/format';
   import Markdown from '../../lib/Markdown.svelte';
-  import { decisionPath, link, navigate, workPath } from '../../lib/router.svelte';
+  import { decisionPath, link, workPath } from '../../lib/router.svelte';
   import { STAGE_LABEL } from '../../lib/stages';
   import type { Message, RoomRef, Stage } from '../../lib/types';
   import { KIND_WORD, clockTime, hue, initials, isOwner, linkRefs, refsIn, sender } from './room';
@@ -60,13 +60,6 @@
   const stateLabel = (r: RoomRef) => (r.kind === 'work' && r.state ? (STAGE_LABEL[r.state as Stage] ?? r.state) : (r.state ?? ''));
   const short = (r: RoomRef) => (r.kind === 'pr' ? (r.title.split(' ')[0].split('/').pop() ?? r.id) : r.id);
   const linked = (el: HTMLElement) => linkRefs(el, refs, (r) => ({ href: href(r), label: short(r), external: external(r) }));
-  /** An id linked inside the text opens in the board, as the chips below it do. */
-  function inApp(e: MouseEvent) {
-    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[data-internal]');
-    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    e.preventDefault();
-    navigate(a.getAttribute('href') ?? '/');
-  }
   const quote = (t: string) => {
     const line = t.split('\n').find((l) => l.trim()) ?? '';
     return line.length > 90 ? `${line.slice(0, 89)}…` : line;
@@ -85,8 +78,7 @@
   {#if head}
     <header>
       <strong class="from" title={sender(m)}>{name}</strong>
-      {#if owner && m.via === 'board'}<span class="via" title="Written on the board: the session reads it as the owner's">owner</span>{/if}
-      {#if word}<span class="kind {m.kind}">{word}</span>{/if}
+      {#if word && !replyOf}<span class="kind {m.kind}">{word}</span>{/if}
       {#if showTo && m.to !== 'all'}<span class="to">to {m.to === 'owner' ? 'you' : m.to}</span>{/if}
       <time datetime={m.at} title="{new Date(m.at).toLocaleString()} · {ago(m.at, clock.now)}">{clockTime(m.at)}</time>
     </header>
@@ -94,8 +86,7 @@
   {#if replyOf}
     <p class="quote" data-reply-of={replyOf.id}><span class="qn">{sender(replyOf)}</span> {quote(replyOf.text)}</p>
   {/if}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="text" onclick={inApp}><Markdown text={m.text} cut={CUT} onrender={linked} /></div>
+  <div class="text"><Markdown text={m.text} cut={CUT} onrender={linked} /></div>
   {#if images.length}
     <p class="shots" aria-label="Images">
       {#each images as f (f.id)}
@@ -198,14 +189,6 @@
   }
   .post:hover .hover-time {
     visibility: visible;
-  }
-  .via {
-    padding: 0 5px;
-    border-radius: var(--radius-pill);
-    background: var(--accent-soft);
-    color: var(--accent-ink);
-    font-size: var(--text-xs);
-    line-height: 17px;
   }
   .act {
     position: absolute;
