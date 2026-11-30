@@ -601,6 +601,7 @@ fn a_sign_in_callback_needs_the_browser_that_started_it() {
                 client_secret: None,
                 public_url: url.clone(),
                 allow_domains: vec![],
+                trust_email: false,
             }),
         },
         clock: Box::new(At(T0.parse().unwrap())),

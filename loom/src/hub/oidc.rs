@@ -20,6 +20,18 @@ pub struct OidcConfig {
     pub public_url: String,
     /// Email domains whose verified addresses may sign in without being added first.
     pub allow_domains: Vec<String>,
+    /// The provider sends no `email_verified` claim: its emails count as verified. Single-tenant issuers only.
+    pub trust_email: bool,
+}
+
+/// An issuer that signs in any organisation's directory, so its emails are whatever that directory says.
+pub fn multi_tenant(issuer: &str) -> bool {
+    issuer.split('/').any(|seg| matches!(seg.to_ascii_lowercase().as_str(), "common" | "organizations" | "consumers"))
+}
+
+/// The provider's `email_verified`; where it sends none, whether the hub was told to trust its emails.
+fn email_verified(userinfo: &Value, trust_email: bool) -> bool {
+    userinfo.get("email_verified").and_then(Value::as_bool).unwrap_or(trust_email)
 }
 
 #[derive(Clone, Debug)]
@@ -114,7 +126,7 @@ pub fn finish(cfg: &OidcConfig, ep: &Endpoints, code: &str, verifier: &str) -> R
     Ok(Identity {
         subject: s("sub").ok_or_else(|| Error::refused("the provider's userinfo has no subject"))?,
         email: s("email").map(|e| e.to_ascii_lowercase()),
-        email_verified: v.get("email_verified").and_then(Value::as_bool).unwrap_or(false),
+        email_verified: email_verified(&v, cfg.trust_email),
         name: s("name"),
     })
 }
@@ -150,5 +162,17 @@ mod tests {
         // RFC 7636 appendix B.
         assert!(u.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256"), "{u}");
         assert_eq!(id_from_email("Ana.Lee+x@acme.example").as_deref(), Some("ana.lee-x"));
+    }
+
+    #[test]
+    fn trusting_emails_fills_only_a_missing_claim_and_never_for_a_multi_tenant_issuer() {
+        let none = serde_json::json!({"sub": "s", "email": "a@acme.example"});
+        let no = serde_json::json!({"sub": "s", "email": "a@acme.example", "email_verified": false});
+        assert!(!email_verified(&none, false));
+        assert!(email_verified(&none, true));
+        assert!(!email_verified(&no, true), "a provider's explicit false stands");
+        assert!(multi_tenant("https://login.example/common/v2.0"));
+        assert!(multi_tenant("https://login.example/organizations/v2.0"));
+        assert!(!multi_tenant("https://login.example/0b9a2c1e-5f6d-4c3b-9a8e-7d6c5b4a3f21/v2.0"));
     }
 }

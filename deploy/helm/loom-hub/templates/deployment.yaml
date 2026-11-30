@@ -16,6 +16,7 @@ spec:
       labels:
         {{- include "loom-hub.selector" . | nindent 8 }}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
@@ -42,6 +43,9 @@ spec:
             {{- range .allowDomains }}
             - --allow-domain
             - {{ . | quote }}
+            {{- end }}
+            {{- if .trustEmail }}
+            - --oidc-trust-email
             {{- end }}
             {{- end }}
             {{- end }}
@@ -75,12 +79,45 @@ spec:
               mountPath: /data
             - name: tmp
               mountPath: /tmp
+        {{- if .Values.backup.enabled }}
+        - name: backup
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              sleep 60
+              while true; do
+                f="/backups/hub-$(date -u +%Y%m%dT%H%M%SZ).db"
+                if loom hub backup --db /data/hub.db "$f"; then
+                  ls -1t /backups/hub-*.db | tail -n +{{ add (int .Values.backup.keep) 1 }} | xargs -r rm -f
+                fi
+                sleep {{ int .Values.backup.intervalSeconds }}
+              done
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.backup.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: backups
+              mountPath: /backups
+            - name: tmp
+              mountPath: /tmp
+        {{- end }}
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "loom-hub.fullname" . }}
         - name: tmp
           emptyDir: {}
+        {{- if .Values.backup.enabled }}
+        - name: backups
+          persistentVolumeClaim:
+            claimName: {{ include "loom-hub.fullname" . }}-backups
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
