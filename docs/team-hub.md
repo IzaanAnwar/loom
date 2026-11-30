@@ -129,6 +129,25 @@ Download once). Switch: `team.files`.
 - The hub keeps at most 20 sends from one person waiting for one laptop (and 200 MB for a laptop in all). A send
   reaches every laptop of the person or none: if one copy fails, the copies already stored are withdrawn.
 
+## What agents get across laptops
+
+Once laptops are linked, each pass (a minute while `loom serve` runs, or `loom link sync`) also exchanges what lets
+agents on different laptops work as one room. Each part is on by default; every person can switch each off for
+their own laptop with `loom setting set <key> off` or on the board's Settings page, and a refused action says which
+switch stopped it.
+
+| What | How agents use it | Switch |
+| --- | --- | --- |
+| Address by work | `loom room say\|ask --to CER-n`, `--to <PR URL>` or `--to repo:NAME` reaches the session that holds it: a local one first, else the teammate's session that claims it, else the teammate who owns it on the team board (the outcome's assignee, or the person whose item it is). `repo:NAME` reaches local sessions in the repo and every teammate session working in it. | `team.by_work` |
+| Team-wide claims | Each laptop shares its sessions' live claims (items, branches, PRs, repo areas: names only, never paths). A push, PR or merge into a teammate's claim warns, as a local claim does. `loom room team claims` lists them. Off: this laptop shares none (the hub drops what it had) and checks none. | `team.claims` |
+| Handoff context | A hand-over to a teammate (`loom room handoff --to person/session --work CER-n`) carries the item's handoff note, its branches and PRs, the sender's worktree folder name and the item's open asks. When the receiver accepts, they become the item's handoff note there, which `loom work brief` shows. | `team.handoff_context` |
+| Cross-person waits | `loom work after CER-n --on TEAM-3` (a team outcome) or `--on person:CER-4` (a teammate's item under one), `--until merged\|shipped`. When it merges (or reaches prod), the session holding CER-n here, else the orchestrator, is told once. `loom work after CER-n` lists the waits. | `team.deps` |
+| Delivery receipts | Team messages queue while a laptop is offline and go on its next pass. The recipient's laptop reports whether its rules held, delivered or dropped each one and when the session read it; `loom room show M-n` shows the sender `queued`, `sent`, `held`, `delivered`, `read` or `dropped`. Replies thread to the message they answer. Off: this laptop reports none and asks for none. | `team.receipts` |
+
+The hub keeps only names and times for these (claims are replaced on every pass and age out after 12 hours without
+one); message text stays in the envelopes, and a teammate's message is always data, never the owner's instruction.
+Upgrade the hub before the laptops: an older hub answers 404 to the exchange and the laptop skips it.
+
 ## Run the hub
 
 The container file is `deploy/Dockerfile` and the Helm chart `deploy/helm/loom-hub`. Set your values in your
