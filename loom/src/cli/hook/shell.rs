@@ -511,10 +511,17 @@ pub fn pr_ref(args: &[String]) -> Option<PrRef> {
         i += 1;
     }
     let number = number?;
+    let repo = repo.map(|r| github_repo(&r));
     if url.is_none() {
         url = repo.as_ref().map(|r| format!("https://github.com/{r}/pull/{number}"));
     }
     Some(PrRef { url, number: Some(number), repo })
+}
+
+/// `owner/repo` for a `-R` value that names github.com itself (`github.com/owner/repo`, its URL); others as given.
+fn github_repo(repo: &str) -> String {
+    let bare = repo.strip_prefix("https://").unwrap_or(repo);
+    bare.strip_prefix("github.com/").unwrap_or(repo).trim_end_matches('/').to_string()
 }
 
 fn is_value_flag(word: &str) -> bool {
@@ -654,6 +661,46 @@ mod tests {
         assert_eq!(git_sub(c).unwrap().0, "commit");
         let c = &words("gh pr merge 3 --squash")[0];
         assert_eq!(gh_pr_sub(c).unwrap().0, "merge");
+    }
+
+    #[test]
+    fn a_review_target_must_be_literal_and_unambiguous() {
+        let review = |line: &str| {
+            let w = &words(line)[0];
+            let (sub, args) = gh_pr_sub(w).unwrap();
+            pr_review_ref(sub, args).and_then(|p| p.url)
+        };
+        let url = Some("https://github.com/acme/acme-app/pull/7".to_string());
+        assert_eq!(review("gh pr review 7 -R github.com/acme/acme-app --approve -b ok"), url);
+        assert_eq!(review("gh pr comment https://github.com/acme/acme-app/pull/7 --body=ok"), url);
+        assert_eq!(review("gh pr comment 7 --repo=github.com/acme/acme-app -b -"), url);
+        for line in [
+            "gh pr review 7 -R acme/acme-app --approve",
+            "gh pr review 7 -R github.com/acme/acme-app -R github.com/acme/acme-web --approve",
+            "gh pr review 7 8 -R github.com/acme/acme-app --approve",
+            "gh pr comment 7 -R github.com/acme/acme-app -b --delete-last",
+            "gh pr review 7 -Rgithub.com/acme/acme-app --approve",
+            "gh pr comment 7 -R github.com/acme/acme-app --web",
+            "gh pr comment 7 -R github.com/acme/acme-app --editor",
+            "gh pr comment 7 -R github.com/acme/acme-app --edit-last -b x",
+            "gh pr comment 7 -R github.com/acme/acme-app --delete-last --yes",
+            "gh pr review https://github.com/acme/acme-app/pull/7/files --approve",
+            "gh pr review 0 -R github.com/acme/acme-app --approve",
+            "gh pr comment 7 -R github.com/acme/acme-app --approve",
+        ] {
+            assert_eq!(review(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_repo_that_names_github_com_is_the_same_pr() {
+        let pr = |line: &str| pr_ref(gh_pr_sub(&words(line)[0]).unwrap().1).unwrap();
+        for line in ["gh pr edit 7 -R github.com/acme/acme-app", "gh pr edit 7 --repo=https://github.com/acme/acme-app"]
+        {
+            let p = pr(line);
+            assert_eq!(p.repo.as_deref(), Some("acme/acme-app"), "{line}");
+            assert_eq!(p.url.as_deref(), Some("https://github.com/acme/acme-app/pull/7"), "{line}");
+        }
     }
 
     #[test]

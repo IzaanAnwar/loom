@@ -141,7 +141,8 @@ pub enum DecideCmd {
         #[arg(long)]
         may: Option<String>,
         /// Allow reviews and new comments on owner/repo or owner/repo#123 for the named session(s).
-        /// Name the target in `gh` by GitHub PR URL, or by number with `-R github.com/owner/repo`.
+        /// Name the target in `gh` by GitHub PR URL, or by number with `-R github.com/owner/repo`. The grant
+        /// covers the named session's subagents too: they run under its session id.
         #[arg(long, conflicts_with = "may")]
         pr_review: Option<String>,
     },

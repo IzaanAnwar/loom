@@ -82,6 +82,9 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
             continue;
         }
         if let Some((false, who)) = authors.is_mine(&pr) {
+            if matches!(what.as_str(), "gh pr review" | "gh pr comment") && authors.has_review_grant(&pr) {
+                return Some(granted_review_form(&what, &pr));
+            }
             return Some(format!(
                 "That PR is {who}'s, not yours: loom refuses `{what}` on other authors' PRs. Ask the owner with \
                  `loom decide ask`; only the owner can set this session to work as {who}."
@@ -89,6 +92,19 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
         }
     }
     None
+}
+
+/// CER-599 review N4: the session may review this PR, but the command's form is not one loom can trust.
+fn granted_review_form(what: &str, pr: &PrRef) -> String {
+    let repo = pr.repo.as_deref().unwrap_or("owner/repo");
+    let n = pr.number.map_or_else(|| "N".to_string(), |n| n.to_string());
+    format!(
+        "This session may review that PR, but loom takes `{what}` under the grant only when the command names \
+         github.com itself and adds just a body or a verdict: `{what} https://github.com/{repo}/pull/{n} ...` or \
+         `{what} {n} -R github.com/{repo} ...`, with -b/--body, -F/--body-file or (for review) \
+         --approve/--comment/--request-changes. A bare `-R {repo}` can be sent to another host by GH_HOST, and \
+         --edit-last, --delete-last, --web and --editor are not covered. No need to ask the owner again."
+    )
 }
 
 /// CER-511: why a hand-made card in loom's Jira project is refused, and the loom way to make one.
@@ -701,6 +717,34 @@ mod tests {
             assert!(deny(&c, cmd, &Fixed(None)).is_none(), "{cmd} denied");
         }
         assert!(deny(&c, "loom lock run qa -- cargo test", &Fixed(None)).is_some());
+    }
+
+    struct Granted;
+
+    impl Authors for Granted {
+        fn is_mine(&self, _: &PrRef) -> Option<(bool, String)> {
+            Some((false, "teammate".to_string()))
+        }
+
+        fn has_review_grant(&self, pr: &PrRef) -> bool {
+            pr.repo.as_deref() == Some("acme/acme-app")
+        }
+    }
+
+    #[test]
+    fn a_granted_review_in_another_form_is_told_the_form_that_works() {
+        let c = cfg();
+        assert!(deny(&c, "gh pr review https://github.com/acme/acme-app/pull/7 --approve", &Granted).is_none());
+        for cmd in
+            ["gh pr review 7 -R acme/acme-app --approve", "gh pr comment 7 -R github.com/acme/acme-app --edit-last"]
+        {
+            let why = deny(&c, cmd, &Granted).unwrap();
+            assert!(why.contains("-R github.com/acme/acme-app") && !why.contains("loom decide ask"), "{cmd}: {why}");
+        }
+        let edit = deny(&c, "gh pr edit 7 -R acme/acme-app --title x", &Granted).unwrap();
+        assert!(edit.contains("loom decide ask"), "{edit}");
+        let web = deny(&c, "gh pr review 7 -R acme/acme-web --approve", &Granted).unwrap();
+        assert!(web.contains("loom decide ask"), "no grant for that repo: {web}");
     }
 
     #[test]

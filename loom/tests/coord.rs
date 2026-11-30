@@ -720,7 +720,8 @@ fn review_scope_allows_only_review_writes_on_the_named_target_and_session() {
         ("merge", "gh pr merge 7 --squash -R acme/acme-app"),
         ("update-branch", "gh pr update-branch 7 -R acme/acme-app"),
         ("edit", "gh pr edit 7 -R acme/acme-app --title changed"),
-        ("delete-comment", "gh pr comment 7 -R acme/acme-app --delete-last --yes"),
+        ("delete-comment", "gh pr comment 7 -R github.com/acme/acme-app --delete-last --yes"),
+        ("edit-comment", "gh pr comment 7 -R github.com/acme/acme-app --edit-last -b changed"),
     ] {
         assert!(denied(id, "s1", command), "{command}");
     }
