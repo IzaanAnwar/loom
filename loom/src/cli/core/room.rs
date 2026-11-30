@@ -160,6 +160,10 @@ pub enum RoomCmd {
     /// of text withheld.
     Attach {
         file: std::path::PathBuf,
+        /// CER-632: a teammate (`person` or `person/session`): the file goes to their session as data, end-to-end
+        /// encrypted, on the next link pass of both laptops.
+        #[arg(long, conflicts_with_all = ["work", "msg"])]
+        to: Option<String>,
         #[arg(long)]
         work: Option<String>,
         /// The message it belongs to (M-n).
@@ -1021,7 +1025,24 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             };
             Out::new(&pins, text)
         }
-        RoomCmd::Attach { file, work, msg: message, note } => {
+        RoomCmd::Attach { file, to: Some(to), note, .. } => {
+            let addr = crate::domain::ops::team::teammate(&app.cfg, &to)
+                .ok_or_else(|| Error::usage(format!("{to:?} is not a [team] member (person or person/session)")))?;
+            let content =
+                std::fs::read(&file).map_err(|e| Error::usage(format!("cannot read {}: {e}", file.display())))?;
+            let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+            let a = crate::link::attach::send(app, Source::Cli, &addr, &name, &content, note.as_deref())?;
+            let withheld = match a.withheld {
+                0 => String::new(),
+                n => format!("; {n} line(s) that looked like a credential were withheld"),
+            };
+            let line = format!(
+                "{} ({} bytes) sealed for {} on {} laptop(s); it reaches them on their next link pass{withheld}",
+                a.name, a.bytes, a.to, a.laptops
+            );
+            Out::new(&a, line)
+        }
+        RoomCmd::Attach { file, work, msg: message, note, to: None } => {
             let stored = store_file(app, &file)?;
             let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
             let a = app.write(Source::Cli, |tx, ctx| {
@@ -1034,8 +1055,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
         RoomCmd::Artefact { id, out } => {
             let a = app.read(|r, _| artefact::get(r, &id))?;
             let from = artefact::file(&artefact::dir(app.db.path()), &a.stored);
-            let to = out.unwrap_or_else(|| std::path::PathBuf::from(&a.name));
-            std::fs::copy(&from, &to).map_err(|e| Error::usage(format!("cannot write {}: {e}", to.display())))?;
+            let to = crate::link::attach::copy_out(&a, &from, out)?;
             let line = format!("{} copied to {}", a.id, to.display());
             Out::new(&json!({"artefact": a, "path": to.display().to_string()}), line)
         }

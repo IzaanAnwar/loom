@@ -27,8 +27,8 @@ pub const GONE: &str = "team.sealed.gone";
 pub const FAILED: &str = "team.sealed.failed";
 
 impl HttpTransport {
-    pub fn put_key(&self, public_key: &str, secrets: bool, files: bool) -> Result<()> {
-        let body = json!({"public_key": public_key, "secrets": secrets, "files": files});
+    pub fn put_key(&self, public_key: &str, secrets: bool, files: bool, attachments: bool) -> Result<()> {
+        let body = json!({"public_key": public_key, "secrets": secrets, "files": files, "attachments": attachments});
         self.call("PUT", "/hub/v1/key", Some(&body))?;
         Ok(())
     }
@@ -43,7 +43,7 @@ impl HttpTransport {
     }
 
     /// Withdraws a send this laptop's person made: every copy still on the hub goes.
-    fn withdraw(&self, id: &str) -> Result<()> {
+    pub(crate) fn withdraw(&self, id: &str) -> Result<()> {
         self.call("DELETE", &format!("/hub/v1/sealed/{id}"), None)?;
         Ok(())
     }
@@ -78,7 +78,8 @@ pub fn register(app: &mut App, hub: &HttpTransport) -> Result<()> {
     let k = key(app)?;
     let cfg = app.cfg.clone();
     let (secrets, files) = app.read(|r, _| takes(r, &cfg))?;
-    hub.put_key(&k.public_hex(), secrets, files)
+    let attachments = app.read(|r, _| ops::settings::flag(r, &cfg, super::attach::ATTACHMENTS))?;
+    hub.put_key(&k.public_hex(), secrets, files, attachments)
 }
 
 /// Only the person at this laptop: a human at the terminal (proven) or on the board, never an agent, whatever

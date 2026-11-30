@@ -234,6 +234,12 @@ pub const SPECS: &[Spec] = &[
         about: "Your items may wait on a teammate's item (`loom work after`), and the session holding yours is told when theirs merges or ships; off: refused and not watched",
     },
     Spec {
+        key: "team.attachments",
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Your sessions may send teammates' sessions files as data (logs, screenshots, diffs; text or images up to 10 MB, end-to-end encrypted) and theirs reach yours; off: refused both ways",
+    },
+    Spec {
         key: "team.receipts",
         kind: Kind::Flag,
         fallback: "on",

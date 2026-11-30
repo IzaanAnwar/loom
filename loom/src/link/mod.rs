@@ -7,6 +7,7 @@
 //! the cursor only when the hub took them, so an offline laptop queues by doing nothing and a retry after a lost
 //! answer is deduped by the hub (a fact's id is its event's id).
 
+pub mod attach;
 pub mod pins;
 pub mod rules;
 pub mod sealed;
@@ -249,6 +250,13 @@ pub struct Pass {
     /// CER-632: the team exchange: teammates' claims, receipts, waits on teammates' items.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<team::TeamStep>,
+    /// CER-632: teammates' attachments handed to sessions here in this pass.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub attachments: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Meta `link.quarantine.<fact id>`: a fact the hub refused, with its reason, kept on this laptop only.
@@ -387,6 +395,15 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
     if let Some(h) = hub.sealed() {
         match sealed::step(app, h) {
             Ok(n) => out.sealed = n,
+            Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
+            Err(e) => {
+                out.offline.get_or_insert(e.message);
+            }
+        }
+    }
+    if let Some(h) = hub.sealed() {
+        match attach::step(app, h) {
+            Ok(n) => out.attachments = n,
             Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
             Err(e) => {
                 out.offline.get_or_insert(e.message);

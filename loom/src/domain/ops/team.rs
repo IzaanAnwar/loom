@@ -40,7 +40,7 @@ fn actor() -> Actor {
 }
 
 /// loom's team-room context: no session, the team service as its actor.
-pub(super) fn service<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>) -> Result<Ctx<'a>> {
+pub fn service<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>) -> Result<Ctx<'a>> {
     if tx.actor(ACTOR)?.is_none() {
         tx.upsert_actor(&actor())?;
     }
