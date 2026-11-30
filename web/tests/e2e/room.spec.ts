@@ -190,6 +190,10 @@ test('the strip drops an ended asker live, Esc closes the phone menu first, and 
   await page.waitForTimeout(500);
   expect(reads).toEqual([]);
 
+  // CER-611: on a phone the search row opens from the channel bar's search, one bar fewer until then.
+  await expect(page.getByLabel('Search the room')).toBeHidden();
+  await page.getByRole('button', { name: 'Jump to (⌘K)' }).click();
+  await expect(page.getByLabel('Search the room')).toBeFocused();
   const search = await page.getByLabel('Search the room').boundingBox();
   expect(search!.width).toBeGreaterThanOrEqual(120);
   await page.getByRole('button', { name: 'Who is here' }).click();

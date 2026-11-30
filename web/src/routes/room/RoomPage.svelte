@@ -282,6 +282,18 @@
     return sent.note ?? (sent.recipients.length ? null : `${sent.id} waits: nobody matching ${sent.to} is here yet.`);
   }
 
+  /** On a phone the room's search row is hidden until the channel bar's search opens it (one bar fewer). */
+  let searching = $state(false);
+  async function jump() {
+    if (!window.matchMedia('(max-width: 760px)').matches) {
+      switcher = true;
+      return;
+    }
+    searching = !searching;
+    await tick();
+    if (searching) searchEl?.focus();
+  }
+
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   function onSearch() {
     clearTimeout(searchTimer);
@@ -408,7 +420,7 @@
     {#if channel && shownPins.length}
       <button class="btn ghost small" onclick={() => (pinsOpen = !pinsOpen)} aria-expanded={pinsOpen}>Pinned {shownPins.length}</button>
     {/if}
-    <button class="btn ghost small jump" onclick={() => (switcher = true)} aria-label="Jump to (⌘K)" title="Jump to (⌘K)"><Icon name="search" size={13} /><span class="kbd">⌘K</span></button>
+    <button class="btn ghost small jump" onclick={jump} aria-label="Jump to (⌘K)" title="Jump to (⌘K)"><Icon name="search" size={13} /><span class="kbd">⌘K</span></button>
     <button class="btn ghost small people-btn" onclick={() => (sheet = 'people')} aria-label="Who is here"><Icon name="team" size={13} /><span>People</span></button>
   </header>
 {/snippet}
@@ -508,7 +520,7 @@
 
 <svelte:document onvisibilitychange={() => document.visibilityState === 'visible' && ownerLater()} />
 
-<main class="page room" data-page="room">
+<main class="page room" class:searching data-page="room">
   <PageHeader title="Room" icon="comment">
     <label class="search">
       <Icon name="search" size={13} />
@@ -865,6 +877,10 @@
     }
   }
   @media (max-width: 760px) {
+    /* On a phone the channel bar has search and the app bar names the page: no third bar. */
+    .room:not(.searching) > :global(header.bar) {
+      display: none;
+    }
     .panes,
     .panes.threaded {
       grid-template-columns: minmax(0, 1fr);
