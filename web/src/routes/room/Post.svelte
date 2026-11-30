@@ -182,6 +182,7 @@
   }
   .hover-time {
     visibility: hidden;
+    white-space: nowrap;
     color: var(--text-3);
     font-size: 10px;
     line-height: 22px;
