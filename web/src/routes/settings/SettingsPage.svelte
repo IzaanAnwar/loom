@@ -29,6 +29,15 @@
       delete edits[key];
     });
   }
+  /** CER-632: the team room's switches, each on unless the owner turns it off. */
+  const teamFlags = $derived((runtime ?? []).filter((r) => r.kind === 'flag' && r.key.startsWith('team.')));
+  const policies = $derived((runtime ?? []).filter((r) => !(r.kind === 'flag' && r.key.startsWith('team.'))));
+  const TEAM_NAMES: Record<string, string> = {
+    'team.asks': 'Asks from teammates',
+    'team.handoffs': 'Hand-overs and assignments',
+    'team.secrets': 'Secrets from teammates',
+    'team.files': 'Files from teammates',
+  };
   let builders = $state(0);
   let heavy = $state(0);
   let poolName = $state('');
@@ -131,11 +140,39 @@
         </form>
       </section>
 
+      {#if teamFlags.length}
+        <section aria-labelledby="team-h" data-team-switches>
+          <h2 id="team-h">Team room <span class="muted sub">each on by default · off refuses with a clear message · every change is recorded</span></h2>
+          <ul class="switches">
+            {#each teamFlags as r (r.key)}
+              <li>
+                <label class="switch" for="sw-{r.key}">
+                  <input
+                    id="sw-{r.key}"
+                    type="checkbox"
+                    role="switch"
+                    checked={r.value !== 'off'}
+                    aria-checked={r.value !== 'off'}
+                    onchange={(e) => saveSetting(r.key, e.currentTarget.checked ? 'on' : 'off')}
+                  />
+                  <span class="track" aria-hidden="true"></span>
+                  <span class="text">
+                    <span class="name">{TEAM_NAMES[r.key] ?? r.key}</span>
+                    <span class="muted about">{r.about}</span>
+                    <code>{r.key}</code>{#if r.from === 'set'}<span class="muted prov"> · set by {r.set_by}</span>{/if}
+                  </span>
+                </label>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+
       <section aria-labelledby="rt-h" data-runtime>
         <h2 id="rt-h">Policies <span class="muted sub">in force at once · each change says who and why</span></h2>
         {#if runtime}
           <ul class="rt">
-            {#each runtime as r (r.key)}
+            {#each policies as r (r.key)}
               <li>
                 <label for="rt-{r.key}"><span class="key">{r.about}</span> <code>{r.key}</code></label>
                 <span class="val">
@@ -301,6 +338,77 @@
     }
     dd {
       margin-bottom: var(--s2);
+    }
+  }
+  .switches {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid var(--line);
+  }
+  .switches li {
+    border-bottom: 1px solid var(--line);
+  }
+  .switch {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--s3);
+    align-items: start;
+    padding: var(--s3) 0;
+    cursor: pointer;
+    font-size: var(--text-sm);
+  }
+  .switch input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+  }
+  .track {
+    position: relative;
+    width: 32px;
+    height: 18px;
+    margin-top: 2px;
+    border-radius: 9px;
+    background: var(--line);
+    transition: background 120ms ease;
+  }
+  .track::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--surface);
+    transition: transform 120ms ease;
+  }
+  .switch input:checked + .track {
+    background: var(--text-2);
+  }
+  .switch input:checked + .track::after {
+    transform: translateX(14px);
+  }
+  .switch input:focus-visible + .track {
+    outline: 2px solid var(--text-2);
+    outline-offset: 2px;
+  }
+  .switch .text {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .switch .name {
+    font-weight: 600;
+  }
+  .switch .about {
+    overflow-wrap: anywhere;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .track,
+    .track::after {
+      transition: none;
     }
   }
   .rt {

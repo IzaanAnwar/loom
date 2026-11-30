@@ -71,3 +71,17 @@ test('no page scrolls sideways on a 390px phone', async ({ page }) => {
   }
   expect(wide).toEqual([]);
 });
+
+test('Settings has the team room switches, each on by default, and turning one off is recorded', async ({ page }) => {
+  await page.goto('/settings');
+  const team = page.locator('[data-team-switches]');
+  for (const name of ['Asks from teammates', 'Hand-overs and assignments', 'Secrets from teammates', 'Files from teammates']) {
+    await expect(team.getByRole('switch', { name: new RegExp(name) })).toBeChecked();
+  }
+  const secrets = team.getByRole('switch', { name: /Secrets from teammates/ });
+  await secrets.uncheck({ force: true });
+  await expect(secrets).not.toBeChecked();
+  await expect(team).toContainText('set by');
+  await secrets.check({ force: true });
+  await expect(secrets).toBeChecked();
+});

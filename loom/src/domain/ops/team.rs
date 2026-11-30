@@ -81,6 +81,11 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
     if out.kind != TeamKind::Status && !share.messages {
         return Err(Error::refused("this laptop shares no team messages ([team.share] messages = false)"));
     }
+    match out.kind {
+        TeamKind::Request => super::settings::need_flag(&*tx, ctx.cfg, "team.asks", "asking a teammate")?,
+        TeamKind::Handoff => super::settings::need_flag(&*tx, ctx.cfg, "team.handoffs", "handing work to a teammate")?,
+        _ => {}
+    }
     let from_session = match msg::me(&*tx, ctx)? {
         Some(m) => Some(msg::handle(&*tx, &Member::main(&m.session))?),
         None => None,
@@ -312,7 +317,7 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
             Some(_) => Verdict { action: Action::Hold, why: "a follow-up to a message held here waits with it".into() },
             None => Verdict { action: Action::Drop, why: "a follow-up to a message that was not let in here".into() },
         },
-        (Ok(()), None) => Inbound::from_config(&ctx.cfg.team)?.decide(env, answers),
+        (Ok(()), None) => switched(&*tx, ctx, env, answers, Inbound::from_config(&ctx.cfg.team)?.decide(env, answers))?,
     };
     let id = safe_id(&env.id);
     let ev = loom.event(RECEIVED).subject(id.clone()).data(json!({
@@ -367,6 +372,24 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
 }
 
 const ADMIT: &str = "team_admit";
+
+/// CER-632: the owner's switches hold what the rules would deliver: a request (or a reply that answers nothing of
+/// ours) while `team.asks` is off, a hand-over while `team.handoffs` is off.
+fn switched(r: &dyn Reader, ctx: &Ctx, env: &Envelope, answers: bool, v: Verdict) -> Result<Verdict> {
+    if v.action != Action::Deliver {
+        return Ok(v);
+    }
+    let key = match env.kind {
+        TeamKind::Request => "team.asks",
+        TeamKind::Reply | TeamKind::Ack if !answers => "team.asks",
+        TeamKind::Handoff => "team.handoffs",
+        _ => return Ok(v),
+    };
+    if super::settings::flag(r, ctx.cfg, key)? {
+        return Ok(v);
+    }
+    Ok(Verdict { action: Action::Hold, why: format!("{key} is off on this laptop") })
+}
 
 /// The held follow-ups of `orig` from its sender, then theirs, in arrival order: what waits on it.
 fn held_follow_ups(r: &dyn Reader, orig: &Envelope) -> Result<Vec<Envelope>> {

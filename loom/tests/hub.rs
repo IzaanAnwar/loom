@@ -1169,7 +1169,7 @@ fn a_long_jira_sync_keeps_its_lease_and_stops_when_it_loses_it() {
 }
 
 /// Two laptops, a hub, real loopback HTTP: the team room rides the link pass. A message from ana's session to bo/Umi
-/// crosses the hub; an fyi arrives as data; a request waits for bo's owner by default; a laptop offline for a while
+/// crosses the hub; an fyi and a request arrive as data (CER-632's default); a laptop offline for a while
 /// catches up with no duplicates; and the hub refuses an envelope sent as someone else.
 #[test]
 fn the_team_room_crosses_the_hub_with_the_link() {
@@ -1229,11 +1229,11 @@ fn the_team_room_crosses_the_hub_with_the_link() {
     assert!(off.offline.is_some(), "{off:?}");
     let got = link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
     let room = got.room.expect("the room synced");
-    assert_eq!((room.pulled, room.delivered, room.held), (2, 1, 1), "{room:?}");
+    assert_eq!((room.pulled, room.delivered, room.held), (2, 2, 0), "CER-632: asks are delivered by default: {room:?}");
     let now: Ts = T0.parse().unwrap();
     let umi = b.db.read(|r| msg::list(r, now, "b2", false)).unwrap();
     assert!(umi.iter().any(|m| m.text.contains("qa lock")), "the fyi reached Umi: {umi:?}");
-    assert!(!umi.iter().any(|m| m.text.contains("e2e suite")), "the request waits for bo's owner");
+    assert!(umi.iter().any(|m| m.text.contains("e2e suite")), "the request reached Umi as data");
     let again = link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
     assert_eq!(again.room.map(|r| (r.pulled, r.delivered)), Some((0, 0)), "no duplicates on catch-up");
     let umi = b.db.read(|r| msg::list(r, now, "b2", false)).unwrap();
