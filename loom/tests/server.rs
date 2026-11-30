@@ -779,6 +779,46 @@ fn the_roadmap_shows_an_agents_proposal_and_the_board_approves_and_creates_it() 
     );
 }
 
+// CER-611: an agent relaying the owner's "approved" answers a plan approval; the CLI won't create the plan on it,
+// so the decision page says it waits on the owner and offers Approve and create, which records the owner's answer.
+#[test]
+fn a_relayed_plan_approval_waits_for_the_owners_approve_and_create() {
+    let dir = temp_dir("relayed-plan");
+    let work = cli(&dir, T0, &["work", "new", "Expiry alerts", "--repo", "acme-app", "--type", "feature"]);
+    let id = work["work"]["id"].as_str().unwrap().to_string();
+    let plan = dir.join("plan.toml");
+    std::fs::write(&plan, include_str!("../fixtures/cli/plan.toml")).unwrap();
+    let (ok, decision, text) =
+        agent(&dir, "agent-session-1", &["work", "decompose", &id, "--propose", "--plan", plan.to_str().unwrap()]);
+    assert!(ok, "{text}");
+    let d = decision["id"].as_str().unwrap().to_string();
+    let relay = ["decide", "answer", &d, "Approve", "--relayed", "--context", "the owner said approved in chat"];
+    let (ok, _, text) = agent(&dir, "agent-session-1", &relay);
+    assert!(ok, "{text}");
+    let (ok, _, text) = agent(&dir, "agent-session-1", &["work", "decompose", &id, "--apply", "--approved-by", &d]);
+    assert!(!ok && text.contains("not answered by the owner yet"), "the CLI refuses a relayed approval: {text}");
+
+    let s = serve(dir.clone(), T0, &[]);
+    let cookie = format!("loom_token={}", s.token);
+    let origin = format!("http://127.0.0.1:{}", s.port);
+    let h = [("Cookie", cookie.as_str()), ("Origin", origin.as_str()), ("Content-Type", "application/json")];
+    let get = |path: &str| -> serde_json::Value {
+        let r = request(&s, "GET", path, &h, "");
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        serde_json::from_str(&r.body).unwrap()
+    };
+    let page = get(&format!("/api/decisions/{d}"));
+    assert_eq!((page["decision"]["state"].as_str(), page["owner_confirms"].as_bool()), (Some("answered"), Some(true)));
+    assert_eq!(get("/api/roadmap")["epics"][0]["proposal"]["decision_id"], d.as_str(), "the roadmap offers it too");
+
+    let made = request(&s, "POST", &format!("/api/work/{id}/decompose"), &h, &format!(r#"{{"decision": "{d}"}}"#));
+    assert_eq!(made.status, 200, "{}", made.body);
+    assert_eq!(get(&format!("/api/work/{id}"))["progress"]["children"], 3);
+    let page = get(&format!("/api/decisions/{d}"));
+    assert_eq!(page["owner_confirms"], false, "{page}");
+    assert_eq!(page["decision"]["answered_by"], "owner", "{page}");
+}
+
 /// The chunk-1 bug: after `make install` serve re-execs and reads the token from the Keychain, which can wait on an
 /// access prompt; the search index must be built anyway. A FIFO as the token file blocks the read the same way.
 #[test]

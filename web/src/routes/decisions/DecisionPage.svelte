@@ -56,6 +56,17 @@
   }
   const steps = $derived(view?.answers ?? []);
 
+  async function approve() {
+    const work = view?.decision.work_id;
+    if (!work) return;
+    busy = true;
+    failure = null;
+    const ok = await live.resolveDecision(id, () => api.approvePlan(work, id), work);
+    busy = false;
+    if (ok) live.toast(`The plan's items are created under ${work}`, 'info');
+    await load();
+  }
+
   $effect(() => {
     if (live.lastEvent?.decision_id === id) later();
   });
@@ -65,7 +76,13 @@
   <Crumbs trail={[{ label: 'Needs you', href: '/needs' }, { label: id }]} />
   {#if view}
     {@const d = view.decision}
-    <DecisionItem {d} showWork={false} />
+    <DecisionItem {d} showWork={false} confirms={view.owner_confirms} />
+    {#if view.owner_confirms && d.work_id}
+      <section class="confirm" aria-label="Your approval" data-owner-confirms>
+        <p>An agent answered “{d.answer}” relaying you. A plan's items are created only on your own approval.</p>
+        <button class="btn primary small" disabled={busy} onclick={approve}>Approve and create</button>
+      </section>
+    {/if}
     <dl class="facts">
       {#if view.work}
         <dt>Item</dt>
@@ -181,6 +198,21 @@
     margin: 0 0 6px;
     font-size: var(--text-sm);
     font-weight: 600;
+  }
+  .confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--warning);
+    border-radius: var(--radius);
+    background: var(--warning-soft);
+  }
+  .confirm p {
+    flex: 1 1 280px;
+    margin: 0;
+    font-size: var(--text-sm);
   }
   .conflicts {
     padding: 10px 12px;

@@ -158,14 +158,20 @@ fn open_on(r: &dyn Reader, work_id: &str) -> Result<Vec<Decision>> {
     Ok(out)
 }
 
-/// Every open proposal by the item it plans, the newest when there are several.
+/// Every proposal still waiting on the owner (`waits_on_owner`) by the item it plans, the newest of several.
 pub fn open(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Proposal>> {
-    let q =
-        DecisionQuery { states: vec![DecisionState::Open], kinds: vec![DecisionKind::Approval], ..Default::default() };
+    let q = DecisionQuery {
+        states: vec![DecisionState::Open, DecisionState::Answered, DecisionState::Done],
+        kinds: vec![DecisionKind::Approval],
+        ..Default::default()
+    };
     let mut out = BTreeMap::new();
     for d in r.decisions(&q)? {
         let (Some(work_id), Some((plan, _))) = (d.work_id.clone(), stored(r, &d.id)?) else { continue };
         let parent = need_work(r, &work_id)?;
+        if !waits_on_owner(r, ctx, &d, &parent)? {
+            continue;
+        }
         let items = work::plan_items(r, ctx, &parent, &plan)?;
         let p = Proposal { decision_id: d.id, asked_by: d.asked_by, opened_at: d.opened_at, items };
         if out.get(&work_id).is_none_or(|q: &Proposal| q.opened_at <= p.opened_at) {
@@ -175,14 +181,41 @@ pub fn open(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Proposal>> {
     Ok(out)
 }
 
-/// The board's "Approve and create": answers the proposal Approve and creates its children, in one transaction.
+/// A plan proposal the owner still has to act on: open, or answered Approve by no act of the owner's (an agent
+/// relaying their words) and not applied yet. Its board page offers Approve and create, as `decompose` would refuse.
+pub fn waits_on_owner(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) -> Result<bool> {
+    if d.kind != DecisionKind::Approval
+        || d.work_id.as_deref() != Some(parent.id.as_str())
+        || stored(r, &d.id)?.is_none()
+    {
+        return Ok(false);
+    }
+    Ok(match d.state {
+        DecisionState::Open => true,
+        DecisionState::Answered | DecisionState::Done => {
+            d.answer.as_deref().is_some_and(approves)
+                && matches!(work::plan_approval(r, ctx, d, parent)?, work::PlanApproval::Missing)
+                && !work::plan_applied(r, &parent.id, &d.id)?
+        }
+        DecisionState::Dropped => false,
+    })
+}
+
+/// The board's "Approve and create": answers the proposal Approve and creates its children, in one transaction. A
+/// proposal an agent answered relaying the owner gets the owner's own answer in its place (CER-611).
 pub fn approve(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, decision_id: &str) -> Result<Decomposition> {
     let ctx = &ctx.as_owner("only the owner approves a plan; agents propose it with `work decompose --propose`")?;
     let d = super::need_decision(tx, decision_id)?;
     if d.work_id.as_deref() != Some(parent_id) || stored(tx, decision_id)?.is_none() {
         return Err(Error::refused(format!("{decision_id} is not a plan proposal on {parent_id}")));
     }
-    decide::answer(tx, ctx, decision_id, APPROVE)?;
+    let parent = need_work(tx, parent_id)?;
+    if d.state != DecisionState::Open && waits_on_owner(tx, ctx, &d, &parent)? {
+        let why = "the owner confirmed the relayed approval with Approve and create";
+        decide::supersede(tx, ctx, decision_id, APPROVE, why, &decide::How::default())?;
+    } else {
+        decide::answer(tx, ctx, decision_id, APPROVE)?;
+    }
     work::decompose(tx, ctx, parent_id, None, Some(decision_id))
 }
 

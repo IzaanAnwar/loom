@@ -1036,6 +1036,8 @@ export interface DecisionView {
   events: Event[];
   answers?: AnswerStep[];
   conflicts?: Conflict[];
+  /** A plan approval an agent answered relaying the owner: it waits for the owner's own Approve and create. */
+  owner_confirms?: boolean;
 }
 
 export interface ReleaseRow {

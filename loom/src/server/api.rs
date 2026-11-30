@@ -867,6 +867,9 @@ pub struct DecisionView {
     pub answers: Vec<ops::decide::AnswerStep>,
     /// Open conflicts naming this decision.
     pub conflicts: Vec<ops::decide::Conflict>,
+    /// A plan approval answered by an agent relaying the owner: it waits for the owner's own Approve and create, as
+    /// `work decompose --approved-by` refuses it until then (CER-611).
+    pub owner_confirms: bool,
 }
 
 pub async fn decision(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<DecisionView>> {
@@ -879,7 +882,20 @@ pub async fn decision(State(s): State<Shared>, Path(id): Path<String>) -> ApiRes
                 .into_iter()
                 .filter(|c| c.decision == id || c.other.as_deref() == Some(id.as_str()))
                 .collect();
-            Ok(DecisionView { work: work_ref(r, decision.work_id.as_deref())?, decision, events, answers, conflicts })
+            let owner_confirms = match decision.work_id.as_deref().map(|w| r.work(w)).transpose()?.flatten() {
+                Some(parent) if decision.state != DecisionState::Open => {
+                    ops::proposal::waits_on_owner(r, ctx, &decision, &parent)?
+                }
+                _ => false,
+            };
+            Ok(DecisionView {
+                work: work_ref(r, decision.work_id.as_deref())?,
+                decision,
+                events,
+                answers,
+                conflicts,
+                owner_confirms,
+            })
         })
         .await?;
     Ok(Json(view))
