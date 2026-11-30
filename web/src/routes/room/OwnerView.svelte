@@ -30,6 +30,10 @@
   const cards = $derived(data?.now.cards ?? []);
   const shown = $derived(mode === 'needs' ? cards : cards.slice(0, 3));
   const messages = $derived(data?.now.needs.messages ?? []);
+  const conflicts = $derived(data?.now.needs.conflicts ?? []);
+  const reviews = $derived(data?.now.needs.reviews ?? []);
+  /** The one count every surface shows: asks, messages, answers that disagree and reviews (`needs_me`). */
+  const count = $derived(data?.now.needs.count ?? 0);
   const deskNew = $derived((data?.desk ?? []).filter((t) => t.unread > 0 || t.open > 0));
   const changed = $derived((items ?? []).filter((s) => s.changed > 0).length);
   const STATE: Record<Settled['state'], string> = { open: 'Open', answered: 'Answered · the session acts on it', done: 'Done', dropped: 'Dropped' };
@@ -44,7 +48,7 @@
   {:else}
     {#if mode === 'overview'}
       <p class="lede" data-lede>
-        {#if data.now.needs.count}<strong>{data.now.needs.count} {data.now.needs.count === 1 ? 'thing needs' : 'things need'} you.</strong>{:else}<strong>Nothing needs you.</strong>{/if}
+        {#if count}<strong>{count} {count === 1 ? 'thing needs' : 'things need'} you.</strong>{:else}<strong>Nothing needs you.</strong>{/if}
         {#if deskNew.length} {deskNew.length} {deskNew.length === 1 ? 'session wrote' : 'sessions wrote'} to you.{/if}
         {#if changed} {changed} {changed === 1 ? 'item moved' : 'items moved'} since you looked.{/if}
       </p>
@@ -52,10 +56,10 @@
 
     <section aria-labelledby="needs-h">
       <div class="sh">
-        <h2 id="needs-h">Needs you{#if data.now.needs.count}<span class="n">{data.now.needs.count}</span>{/if}</h2>
-        {#if mode === 'overview' && cards.length > shown.length}<a href="/room/owner" onclick={link} class="more">All {cards.length}</a>{/if}
+        <h2 id="needs-h">Needs you{#if count}<span class="n">{count}</span>{/if}</h2>
+        {#if mode === 'overview' && count > shown.length}<a href="/room/owner" onclick={link} class="more" data-needs-all>All {count}</a>{/if}
       </div>
-      {#if !cards.length && !messages.length}
+      {#if !count}
         <p class="empty">You're clear. New questions, approvals and tasks from sessions land here first.</p>
       {/if}
       <div class="cards">
@@ -73,6 +77,22 @@
                 <time datetime={m.at}>{ago(m.at, clock.now)}</time>
               </a>
             </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if mode === 'needs' && conflicts.length}
+        <h3 class="sub">Answers that disagree</h3>
+        <ul class="msgs" data-conflicts>
+          {#each conflicts as c (`${c.decision}-${c.at}`)}
+            <li><a href={decisionPath(c.decision)} onclick={link}><strong>{c.decision}</strong><span class="t">{c.what}: “{c.standing}” or “{c.other_answer}”</span><time datetime={c.at}>{ago(c.at, clock.now)}</time></a></li>
+          {/each}
+        </ul>
+      {/if}
+      {#if mode === 'needs' && reviews.length}
+        <h3 class="sub">Reviews asked of you</h3>
+        <ul class="msgs" data-reviews>
+          {#each reviews as pr (pr.url)}
+            <li><a href={pr.url} target="_blank" rel="noopener"><strong>#{pr.number}</strong><span class="t">{pr.title}</span></a></li>
           {/each}
         </ul>
       {/if}

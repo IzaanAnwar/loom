@@ -140,13 +140,17 @@ test('decision and task cards: the before and after side by side, a value copied
 
   await page.goto('/room/owner');
   const card = page.locator(`[data-card-decision="${approval}"]`);
-  await expect(card.locator('[data-state]')).toHaveText('Open');
+  // CER-611: compact first (what, who asks, why, the answers); Details opens the rest.
+  await expect(card.getByRole('button', { name: 'Ship 30 days' })).toBeVisible();
+  await expect(card.getByRole('group', { name: 'Before and after' })).toHaveCount(0);
+  await card.locator('[data-details]').click();
   await expect(card.getByRole('group', { name: 'Before and after' })).toBeVisible();
   await expect(card.locator('.ln.del')).toHaveText('Refunds within 14 days.');
   await expect(card.locator('.ln.add')).toHaveText('Refunds within 30 days.');
   await expect(card).toContainText('the new wording ships');
 
   const t = page.locator(`[data-card-decision="${task}"]`);
+  await t.locator('[data-details]').click();
   await expect(t.locator('[data-field="type"]')).toContainText('TXT');
   await expect(t).toContainText('dig +short TXT');
   await t.getByRole('button', { name: 'Copy value' }).click();

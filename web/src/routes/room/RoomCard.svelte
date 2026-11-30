@@ -5,25 +5,30 @@
   import { clock } from '../../lib/clock.svelte';
   import { copyText } from '../../lib/copy';
   import { ago } from '../../lib/format';
+  import Markdown from '../../lib/Markdown.svelte';
   import { decisionPath, link, workPath } from '../../lib/router.svelte';
   import { diffLines } from './diff';
 
-  /** A decision or a task as the owner acts on it in the room (CER-316): the context first, its live state, what
-   *  each answer does, then the buttons. A task's values each have their own Copy; Done tells the asking agent,
-   *  which checks and closes it. An approval about wording shows the before and after side by side. */
+  /** A decision or a task as the owner acts on it in the room (CER-316, CER-611): compact first, as a chat app's
+   *  card is: what it is, who asks, why it matters and the answers; Details opens the context, the body (rendered
+   *  Markdown), a task's values to copy and a wording change side by side, with an answer in the owner's words. */
   let { card, onanswered }: { card: NowCard; onanswered?: () => void } = $props();
 
   let other = $state('');
   let busy = $state(false);
   let error = $state('');
   let sent = $state<string | null>(null);
-  let full = $state(false);
-  const long = $derived(card.ask.length > 360 || card.ask.split('\n').length > 6);
+  let open = $state(false);
 
   const task = $derived(card.kind === 'task' || card.kind === 'command');
   const options = $derived(card.options.length ? card.options : task ? ['Done', 'Not now'] : []);
   const KIND: Record<string, string> = { decision: 'Decision', approval: 'Approval', review: 'Review', command: 'Run this', note: 'Note', task: 'Task' };
   const kindWord = $derived(card.gate_for ? `${card.gate_for} gate` : (KIND[card.kind] ?? card.kind));
+  const asker = $derived(card.session_name ?? (card.asked_by.startsWith('service:') ? 'loom' : 'An agent'));
+  /** A one-line question shows in the compact card; a body (a plan, a runbook) waits behind Details. */
+  const question = $derived(card.ask && card.ask !== card.what && card.ask.length <= 200 && !card.ask.includes('\n') ? card.ask : '');
+  const body = $derived(card.ask && card.ask !== card.what && !question ? card.ask : '');
+  const extra = $derived(!!(body || card.situation || card.fields?.length || card.diff || card.verify || card.descriptions.some(Boolean)));
   const rows = $derived(card.diff ? diffLines(card.diff.before, card.diff.after) : []);
 
   async function send(answer: string) {
@@ -42,69 +47,74 @@
   }
 </script>
 
-<article class="rcard" class:task data-card-decision={card.id} aria-labelledby="rq-{card.id}">
+<article class="rcard" class:task class:open data-card-decision={card.id} aria-labelledby="rq-{card.id}">
   <header class="top">
     <span class="kind">{kindWord}</span>
-    <span class="state" class:answered={!!sent} data-state={sent ? 'answered' : 'open'}>{sent ? 'Answered' : 'Open'}</span>
+    <span class="who">{asker}</span>
     {#if card.work_id}<a class="item" href={workPath(card.work_id)} onclick={link}>{card.work_id}</a>{/if}
     <span class="grow"></span>
+    {#if sent}<span class="state answered" data-state="answered">Answered</span>{/if}
     <time datetime={card.opened_at} title={new Date(card.opened_at).toLocaleString()}>{ago(card.opened_at, clock.now)}</time>
   </header>
-  <p class="context">{card.context}</p>
-  {#if card.situation}<p class="part"><span class="tag">Now</span>{card.situation}</p>{/if}
-  {#if card.why && !task}<p class="part"><span class="tag">Why it matters</span>{card.why}</p>{/if}
-  <h3 id="rq-{card.id}">{task ? card.what : card.ask}</h3>
-  {#if task && card.ask && card.ask !== card.what}
-    <p class="ask" class:clamp={long && !full}>{card.ask}</p>
-    {#if long}<button class="more" onclick={() => (full = !full)} aria-expanded={full}>{full ? 'Show less' : 'Show all of it'}</button>{/if}
-  {/if}
+  <h3 id="rq-{card.id}">{card.what}</h3>
+  {#if question}<p class="question">{question}</p>{/if}
+  {#if card.why && !task}<p class="why" class:clamp={!open}><span class="tag">Why it matters</span> {card.why}</p>{/if}
 
-  {#if card.fields?.length}
-    <dl class="fields" aria-label="Values to copy">
-      {#each card.fields as f (f.name)}
-        <div class="field" data-field={f.name}>
-          <dt>{f.name}</dt>
-          <dd><code>{f.value}</code></dd>
-          <button class="btn small" onclick={() => copyText(f.value, f.name)} aria-label="Copy {f.name}">Copy</button>
-        </div>
-      {/each}
-    </dl>
+  {#if open}
+    <p class="context">{card.context}</p>
+    {#if card.situation}<div class="part"><span class="tag">Now</span><Markdown text={card.situation} /></div>{/if}
+    {#if body}<div class="body"><Markdown text={body} cut={900} copy="the text" /></div>{/if}
+    {#if card.fields?.length}
+      <dl class="fields" aria-label="Values to copy">
+        {#each card.fields as f (f.name)}
+          <div class="field" data-field={f.name}>
+            <dt>{f.name}</dt>
+            <dd><code>{f.value}</code></dd>
+            <button class="btn small" onclick={() => copyText(f.value, f.name)} aria-label="Copy {f.name}">Copy</button>
+          </div>
+        {/each}
+      </dl>
+    {/if}
+    {#if card.verify}<p class="verify"><span class="tag">After Done, the agent checks</span><code>{card.verify}</code></p>{/if}
+    {#if card.diff}
+      <div class="diff" role="group" aria-label="Before and after">
+        <div class="col"><h4>Before</h4><pre>{#each rows as r, i (i)}{#if r.side !== 'after'}<span class="ln {r.side === 'before' ? 'del' : ''}">{r.text}</span>{/if}{/each}</pre></div>
+        <div class="col"><h4>After</h4><pre>{#each rows as r, i (i)}{#if r.side !== 'before'}<span class="ln {r.side === 'after' ? 'add' : ''}">{r.text}</span>{/if}{/each}</pre></div>
+      </div>
+    {/if}
+    {#if card.also_waiting.length}<p class="waiting">Also waiting: {card.also_waiting.join(', ')}</p>{/if}
   {/if}
-  {#if card.verify}<p class="verify"><span class="tag">After Done, the agent checks</span><code>{card.verify}</code></p>{/if}
-
-  {#if card.diff}
-    <div class="diff" role="group" aria-label="Before and after">
-      <div class="col"><h4>Before</h4><pre>{#each rows as r, i (i)}{#if r.side !== 'after'}<span class="ln {r.side === 'before' ? 'del' : ''}">{r.text}</span>{/if}{/each}</pre></div>
-      <div class="col"><h4>After</h4><pre>{#each rows as r, i (i)}{#if r.side !== 'before'}<span class="ln {r.side === 'after' ? 'add' : ''}">{r.text}</span>{/if}{/each}</pre></div>
-    </div>
-  {/if}
-
-  {#if card.also_waiting.length}<p class="waiting">Also waiting: {card.also_waiting.join(', ')}</p>{/if}
 
   {#if sent}
     <p class="done" role="status">You answered “{sent}”. {task ? 'The agent checks it and closes the task.' : 'The asking session hears it now.'}</p>
   {:else}
     {#if options.length}
-      <div class="options" role="group" aria-label="Answers">
+      <div class="options" class:chips={!open} role="group" aria-label="Answers">
         {#each options as o, i (o)}
-          <button class="option" class:first={i === 0} disabled={busy} onclick={() => send(o)}>
+          <button class="option" class:first={i === 0} disabled={busy} onclick={() => send(o)} title={open ? undefined : card.descriptions[i] || undefined}>
             <span class="label">{o}</span>
-            {#if card.descriptions[i]}<span class="desc">{card.descriptions[i]}</span>{/if}
+            {#if open && card.descriptions[i]}<span class="desc">{card.descriptions[i]}</span>{/if}
           </button>
         {/each}
       </div>
     {/if}
-    <form class="other" onsubmit={(e) => { e.preventDefault(); void send(other); }}>
-      <label class="sr" for="ro-{card.id}">Answer in your own words</label>
-      <input id="ro-{card.id}" bind:value={other} placeholder={options.length ? 'Or say something else…' : 'Your answer…'} disabled={busy} />
-      <button class="btn small" type="submit" disabled={busy || !other.trim()}>Send</button>
-    </form>
+    {#if open || !options.length}
+      <form class="other" onsubmit={(e) => { e.preventDefault(); void send(other); }}>
+        <label class="sr" for="ro-{card.id}">Answer in your own words</label>
+        <input id="ro-{card.id}" bind:value={other} placeholder={options.length ? 'Or say something else…' : 'Your answer…'} disabled={busy} />
+        <button class="btn small" type="submit" disabled={busy || !other.trim()}>Send</button>
+      </form>
+    {/if}
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <footer>
     <a href={decisionPath(card.id)} onclick={link}>{card.id}</a>
     {#if card.from_pop_up}<span>· its turn waits on you</span>{/if}
     {#if card.reworded}<span>· reworded {card.reworded === 1 ? 'once' : `${card.reworded} times`}</span>{/if}
+    <span class="grow"></span>
+    <button class="more" onclick={() => (open = !open)} aria-expanded={open} data-details={card.id}>
+      {open ? 'Less' : extra ? 'Details and other answer' : 'Other answer'}
+    </button>
   </footer>
 </article>
 
@@ -156,7 +166,6 @@
   }
   .context,
   .part,
-  .ask,
   .waiting {
     margin: 0;
     font-size: var(--text-sm);
@@ -180,13 +189,36 @@
     line-height: 1.35;
     overflow-wrap: anywhere;
   }
-  .ask {
-    white-space: pre-wrap;
+  .who {
+    color: var(--text-2);
   }
-  /* A long runbook shows its first lines; the owner opens the rest. */
-  .ask.clamp {
-    max-height: calc(6 * 1.45em);
+  .question {
+    margin: 0;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .why {
+    margin: 0;
+    color: var(--text-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .why .tag {
+    display: inline;
+  }
+  .why.clamp {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
+  }
+  .body {
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    min-width: 0;
   }
   .more {
     justify-self: start;
@@ -277,6 +309,14 @@
     display: grid;
     gap: 6px;
   }
+  .options.chips {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .options.chips .option {
+    padding: 3px 12px;
+    border-radius: var(--radius-pill);
+  }
   .option {
     display: grid;
     gap: 2px;
@@ -332,6 +372,7 @@
   }
   footer {
     display: flex;
+    align-items: center;
     gap: 4px;
     flex-wrap: wrap;
   }
