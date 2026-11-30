@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { hub, age, secsSince, usd, COLUMN_LABEL } from '../hub.svelte';
+  import { hub, age, secsSince, usd, COLUMN_LABEL, cap, prose } from '../hub.svelte';
   import { clock } from '../../../lib/clock.svelte';
   import { tokens } from '../../../lib/format';
   import PageHeader from '../../../shell/PageHeader.svelte';
@@ -58,7 +58,7 @@
 {/snippet}
 
 <div class="page" data-page="hub-overview">
-  <PageHeader title="Overview" icon="home" sub={o ? `as of ${since(o.at)} ago` : undefined}>
+  <PageHeader title="Overview" icon="home" sub={o ? `Updated ${since(o.at)} ago` : undefined}>
     <button class="btn small ghost" onclick={() => void hub.load()}>Refresh</button>
   </PageHeader>
 
@@ -151,7 +151,7 @@
                   {#snippet body()}
                     <span class="main">
                       <span class="text">{w.what}</span>
-                      <span class="meta"><span>{w.who}</span></span>
+                      <span class="meta"><span>{cap(w.who)}</span></span>
                     </span>
                     <span class="id">{w.card}</span>
                     <span class="age" title="Since {w.since}">{since(w.since)}</span>
@@ -193,7 +193,7 @@
                     <span class="id lead">{c.id}</span>
                     <span class="main">
                       <span class="text one">{c.title}</span>
-                      {#each c.reasons as r (r)}<span class="reason">{r}</span>{/each}
+                      {#each c.reasons as r (r)}<span class="reason">{prose(r)}</span>{/each}
                     </span>
                     <span class="side">
                       <span class="chip">{COLUMN_LABEL[c.column]}</span>

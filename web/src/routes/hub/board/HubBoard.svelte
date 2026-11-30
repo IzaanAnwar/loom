@@ -7,7 +7,7 @@
   import RepoIcon from '../../../lib/icons/RepoIcon.svelte';
   import LaneGrid from '../../board/LaneGrid.svelte';
   import ListGroups from '../../board/ListGroups.svelte';
-  import { COLUMN_LABEL, day, hub } from '../hub.svelte';
+  import { COLUMN_LABEL, age, day, hub, secsSince } from '../hub.svelte';
   import ColumnIcon from './ColumnIcon.svelte';
   import HubCard from './HubCard.svelte';
   import NewFeature from './NewFeature.svelte';
@@ -102,7 +102,7 @@
 </script>
 
 <main class="page" data-hub-board>
-  <PageHeader title="Board" icon="board">
+  <PageHeader title="Board" icon="board" sub={hub.board ? `Updated ${age(secsSince(hub.board.at))} ago` : undefined}>
     <label class="search">
       <Icon name="search" size={14} />
       <input type="search" placeholder="Filter" aria-label="Filter cards" bind:value={view.q} />
@@ -118,9 +118,9 @@
     <label class="select" title="Group into swimlanes">
       <Icon name="group" size={14} />
       <select bind:value={view.group} aria-label="Swimlanes">
-        <option value="none">No swimlanes</option>
-        <option value="person">By person</option>
-        <option value="feature">By feature</option>
+        <option value="none">Group: none</option>
+        <option value="person">Group: person</option>
+        <option value="feature">Group: feature</option>
       </select>
     </label>
     <button class="btn primary small" onclick={() => (creating = true)}><Icon name="plus" size={13} />New feature</button>
@@ -146,7 +146,7 @@
     </select>
     {#if filtering}<button class="btn ghost small" onclick={clear}>Clear</button>{/if}
     <span class="grow"></span>
-    <span class="shown">Cards move by facts from each laptop · {filtered.length} of {all.length}</span>
+    <span class="shown" title="Cards move on their own as each person's laptop reports progress">{filtered.length} of {all.length} cards</span>
   </div>
 
   {#if !hub.board}
@@ -203,6 +203,7 @@
 
 <style>
   .page {
+    --colmin: 176px;
     container-type: inline-size;
     display: flex;
     flex-direction: column;

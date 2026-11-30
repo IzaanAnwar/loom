@@ -54,6 +54,7 @@ test('board: six fact columns, modules on feature cards, swimlanes, list, filter
   await expect(page.locator('.colhead', { hasText: 'Shipped' })).toBeInViewport();
   await shot(page, 'board-kanban');
   await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForTimeout(300);
   await shot(page, 'board-kanban-dark');
   await page.emulateMedia({ colorScheme: 'light' });
 
@@ -87,7 +88,7 @@ test('create a feature, split it into modules and assign each', async ({ page })
   await page.goto('/hub/#board');
   await page.getByRole('button', { name: 'New feature' }).click();
   const dialog = page.getByRole('dialog', { name: 'New feature' });
-  await dialog.getByRole('textbox', { name: 'Feature' }).fill('Saved searches');
+  await dialog.getByRole('textbox', { name: 'Feature name' }).fill('Saved searches');
   await dialog.getByLabel('Owner').selectOption('ana');
   await page.getByRole('button', { name: 'Add a module' }).click();
   await page.getByLabel('Module 1', { exact: true }).fill('Search API');
@@ -120,6 +121,8 @@ test('inbox and settings', async ({ page }) => {
   await shot(page, 'inbox');
   await page.goto('/hub/#settings');
   await expect(page.getByText('Work laptop')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('link', { name: 'Inbox' })).not.toHaveAttribute('aria-current', 'page');
   await expect(page.getByText('[link.private]')).toBeVisible();
   await shot(page, 'settings');
 });

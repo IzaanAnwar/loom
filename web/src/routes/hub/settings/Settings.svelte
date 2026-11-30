@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { hub, hubApi, type Token } from '../hub.svelte';
+  import { hub, hubApi, type Token, day } from '../hub.svelte';
   import PageHeader from '../../../shell/PageHeader.svelte';
   import Icon from '../../../lib/icons/Icon.svelte';
 
@@ -12,7 +12,7 @@ repos = ["tools"]    # repo name or owner/name
 areas = ["internal"] # an area and everything under it`;
 
   const SENT: { what: string; fields: string }[] = [
-    { what: 'Items under a card', fields: 'Id, repo, stage and since when, PR links, whether prod checks pass. Never the title.' },
+    { what: 'Items under a card', fields: 'ID, repo, stage and since when, PR links, whether prod checks pass. Never the title.' },
     { what: 'Items under no card (other work)', fields: "The top item's title (credentials masked), repo and stage." },
     { what: 'PRs, mistakes, flaky tests, prod releases', fields: 'The PR link, review rounds, revert or not; escaped or caught; the repo; the tag.' },
     {
@@ -47,7 +47,7 @@ areas = ["internal"] # an area and everything under it`;
   const tokens = $derived(
     [...hub.tokens].sort((a, b) => Number(!!a.revoked_at) - Number(!!b.revoked_at) || Date.parse(b.created_at) - Date.parse(a.created_at)),
   );
-  const date = (ts: string): string => new Date(ts).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' });
+  const date = (ts: string): string => day(ts);
   const used = (t: Token): string => (t.revoked_at ? `Revoked ${date(t.revoked_at)}` : t.last_used_at ? `Used ${date(t.last_used_at)}` : 'Not used yet');
 
   async function copy(key: string, text: string): Promise<void> {
@@ -108,7 +108,7 @@ areas = ["internal"] # an area and everything under it`;
 {/snippet}
 
 <div class="page" data-page="hub-settings">
-  <PageHeader title="Settings" icon="view" />
+  <PageHeader title="Settings" icon="link" />
 
   <div class="body">
     <section aria-labelledby="tokens-h" data-tokens>

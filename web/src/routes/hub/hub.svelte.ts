@@ -144,10 +144,23 @@ export function age(secs: number): string {
 /** Seconds from an ISO time to now. */
 export const secsSince = (ts: string, now = Date.now()): number => Math.max(0, (now - Date.parse(ts)) / 1000);
 
-/** "Dec 8" from YYYY-MM-DD. */
-export function day(d: string): string {
-  const t = new Date(`${d}T00:00:00Z`);
-  return t.toLocaleDateString('en', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+/** "Dec 8" from YYYY-MM-DD or an ISO time; the year only when it isn't this year. One date format on every page. */
+export function day(d: string, now = Date.now()): string {
+  const t = new Date(d.length === 10 ? `${d}T00:00:00Z` : d);
+  const year = t.getUTCFullYear() !== new Date(now).getUTCFullYear();
+  return t.toLocaleDateString('en', { month: 'short', day: 'numeric', year: year ? 'numeric' : undefined, timeZone: d.length === 10 ? 'UTC' : undefined });
 }
+
+/** "Dec 1, 14:00": a day plus the time, for moments within a few days. */
+export const dayTime = (ts: string): string => `${day(ts)}, ${new Date(ts).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+
+/** The first letter up: server-written reasons and outside names read as sentences. */
+export const cap = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) : s);
+
+/** Server-written text for people: a capital first letter and YYYY-MM-DD dates as "Dec 9". */
+export const prose = (s: string): string => cap(s.replace(/\b\d{4}-\d{2}-\d{2}\b/g, (d) => day(d)));
+
+/** "1 part", "2 parts". */
+export const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 export const usd = (n: number): string => (n >= 100 ? `$${Math.round(n).toLocaleString('en')}` : `$${n.toFixed(2)}`);

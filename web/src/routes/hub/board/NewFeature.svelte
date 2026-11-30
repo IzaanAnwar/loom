@@ -79,8 +79,8 @@
     {#if parent}
       <p class="lead">{parent.title}</p>
     {:else}
-      <label class="field">Feature<input name="title" bind:value={form.title} maxlength="300" placeholder="What the customer gets" required /></label>
-      <label class="field">Description<textarea rows="3" bind:value={form.description} placeholder="Why it matters, what done looks like"></textarea></label>
+      <label class="field">Feature name<input name="title" bind:value={form.title} maxlength="300" placeholder="What the customer gets" required /></label>
+      <label class="field">Description (optional)<textarea rows="3" bind:value={form.description} placeholder="Why it matters, what done looks like"></textarea></label>
       <div class="row">
         <label class="field">Owner
           <select bind:value={form.assignee}>
@@ -93,7 +93,7 @@
             <option value="urgent">Urgent</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="none">No priority</option>
           </select>
         </label>
-        <label class="field">Target date<input type="date" bind:value={form.target_date} /></label>
+        <label class="field">Target date (optional)<input type="date" bind:value={form.target_date} /></label>
       </div>
       <div class="row">
         <label class="field">Repo
@@ -102,13 +102,14 @@
             {#each hub.board?.repos ?? [] as r (r)}<option value={r}>{r}</option>{/each}
           </select>
         </label>
-        <label class="field">Jira key<input bind:value={form.jira_key} placeholder="Optional" maxlength="40" /></label>
+        <label class="field">Jira key (optional)<input bind:value={form.jira_key} maxlength="40" /></label>
       </div>
-      <label class="field">Release notes<textarea rows="2" bind:value={form.release_notes} placeholder="Deploy order across repos, flags to turn on"></textarea></label>
+      <label class="field">Release notes (optional)<textarea rows="2" bind:value={form.release_notes} placeholder="Deploy order across repos, flags to turn on"></textarea></label>
     {/if}
 
     <fieldset class="mods">
       <legend>Modules <span class="faint">each lands on its person's laptop</span></legend>
+      {#if modules.length}<div class="mod head" aria-hidden="true"><span>Module</span><span>Person</span><span>Repo</span><span></span></div>{/if}
       {#each modules as m, i (m.key)}
         <div class="mod">
           <input class="input" data-module={m.key} bind:value={m.title} placeholder="Module {i + 1}" aria-label="Module {i + 1}" maxlength="300" />
@@ -209,6 +210,11 @@
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto;
     gap: var(--s2);
     align-items: center;
+  }
+  .head {
+    color: var(--text-3);
+    font-size: var(--text-xs);
+    font-weight: 500;
   }
   .add {
     justify-self: start;

@@ -420,3 +420,10 @@ select:not([multiple]):not([size]) {
     align-items: center;
   }
 }
+
+/* Theme switches repaint at once (see theme.svelte.ts). */
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}

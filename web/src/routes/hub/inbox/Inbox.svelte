@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { hub, type AuditRow } from '../hub.svelte';
+  import { hub, type AuditRow, dayTime } from '../hub.svelte';
   import PageHeader from '../../../shell/PageHeader.svelte';
   import Icon from '../../../lib/icons/Icon.svelte';
 
@@ -13,10 +13,10 @@
         ? { word: 'Withdrawn by its sender', tone: '' }
         : r.expired_at
           ? { word: 'Expired unopened', tone: 'warning' }
-          : { word: 'Waiting', tone: 'active' };
+          : { word: 'Waiting', tone: 'warning' };
 
   const when = (ts: string): string =>
-    new Date(ts).toLocaleString('en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+    dayTime(ts);
   const size = (n: number): string => (n >= 1_048_576 ? `${(n / 1_048_576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
   const isWaiting = (r: AuditRow): boolean => !r.taken_at && !r.withdrawn_at && !r.expired_at;
 
@@ -25,7 +25,7 @@
 </script>
 
 <div class="page" data-page="hub-inbox" data-hub-inbox>
-  <PageHeader title="Inbox" icon="inbox" sub="secrets and files, labels only" />
+  <PageHeader title="Inbox" icon="inbox" sub="Secrets and files sent to or by you" />
 
   <div class="body">
     <p class="note">
@@ -50,7 +50,7 @@
       <section aria-labelledby="sent-h">
         <header>
           <h2 id="sent-h" class="section-title">Sent to you or by you <span class="count">{rows.length}</span></h2>
-          {#if forMe}<span class="chip active">{forMe} waiting for you to open</span>{/if}
+          {#if forMe}<span class="faint">{forMe} for you to open</span>{/if}
         </header>
         <ul class="rows">
           {#each rows as r (r.send_id)}
@@ -113,7 +113,7 @@ loom room file send --to &lt;person&gt; ./file --label "what it is"</code></pre>
     padding-bottom: var(--s1);
     border-bottom: 1px solid var(--line);
   }
-  header .chip {
+  header .faint {
     margin-left: auto;
   }
   .rows {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { HubInsights, PersonSeries } from '../../../lib/hub-types';
   import PageHeader from '../../../shell/PageHeader.svelte';
+  import { hub } from '../hub.svelte';
   import Columns from '../../../lib/charts/Columns.svelte';
   import Lines from '../../../lib/charts/Lines.svelte';
   import { SERIES, compact, shortDay } from '../../../lib/charts/scale';
@@ -36,7 +37,7 @@
    *  the charts has every person). */
   const byPerson = (rows: PersonSeries[], team: string) =>
     rows.length > 0 && rows.length <= SERIES.length
-      ? rows.map((r) => ({ key: r.person, label: r.person, values: r.values }))
+      ? rows.map((r) => ({ key: r.person, label: hub.name(r.person), values: r.values }))
       : [{ key: 'team', label: team, values: sum(rows) }];
   const usd = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const total = (v: number[]) => v.reduce((n, x) => n + x, 0);
@@ -88,7 +89,7 @@
             <tbody>
               {#each data.waits.queue as q (q.person)}
                 <tr>
-                  <th scope="row">{q.person}</th>
+                  <th scope="row">{hub.name(q.person)}</th>
                   <td class="num">{q.decisions}</td>
                   <td class="num">{q.reviews}</td>
                   <td class="num">{q.oldest_secs === null ? '–' : duration(q.oldest_secs)}</td>
@@ -144,7 +145,7 @@
         {#if data.rework.reasons.length}
           <ul class="reasons" aria-label="The owner's reasons">
             {#each data.rework.reasons as r (r.at + r.person + r.text)}
-              <li><span class="when">{shortDay(r.at)}</span><span class="who">{r.person}{r.card ? ` · ${r.card}` : ''}</span><span>{r.text}</span></li>
+              <li><span class="when">{shortDay(r.at)}</span><span class="who">{hub.name(r.person)}{r.card ? ` · ${r.card}` : ''}</span><span>{r.text}</span></li>
             {/each}
           </ul>
         {:else}
@@ -184,7 +185,7 @@
               <thead><tr><th scope="col">Person</th><th scope="col" class="num">This week</th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Cost</th></tr></thead>
               <tbody>
                 {#each people as p (p.person)}
-                  <tr><th scope="row">{p.person}</th><td class="num">{compact(p.week)}</td><td class="num">{compact(p.tokens)}</td><td class="num">{usd(p.cost)}</td></tr>
+                  <tr><th scope="row">{hub.name(p.person)}</th><td class="num">{compact(p.week)}</td><td class="num">{compact(p.tokens)}</td><td class="num">{usd(p.cost)}</td></tr>
                 {/each}
               </tbody>
             </table>

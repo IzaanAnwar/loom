@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { hub, age, secsSince, usd, COLUMN_LABEL } from '../hub.svelte';
+  import { hub, age, secsSince, usd, COLUMN_LABEL, count } from '../hub.svelte';
   import { clock } from '../../../lib/clock.svelte';
   import { tokens } from '../../../lib/format';
   import { STAGE_LABEL } from '../../../lib/stages';
@@ -16,7 +16,7 @@
 </script>
 
 <div class="page" data-page="hub-people">
-  <PageHeader title="People" icon="team" sub={people?.length ? `${people.length} linked` : undefined}>
+  <PageHeader title="People" icon="team" sub={people?.length ? count(people.length, 'person', 'people') : undefined}>
     <button class="btn small ghost" onclick={() => void hub.load()}>Refresh</button>
   </PageHeader>
 
@@ -57,8 +57,8 @@
               <div>
                 <dt>Agent sessions</dt>
                 <dd>
-                  <span class="num">{p.live_sessions}</span> live
-                  {#if p.sessions_at}<span class="faint">as of {since(p.sessions_at)} ago</span>{/if}
+                  {#if p.live_sessions}<span class="num">{p.live_sessions}</span> live{:else}No live sessions{/if}
+                  {#if p.sessions_at}<span class="faint">· seen {since(p.sessions_at)} ago</span>{/if}
                 </dd>
               </div>
               <div>
@@ -98,13 +98,13 @@
                     <li>
                       {#if card}
                         <button class="row" onclick={() => hub.open(card)} data-card={card}>
-                          <span class="text">{w.what}{#if w.kind === 'owner'}<span class="faint"> · decision</span>{/if}</span>
+                          <span class="text">{w.what}{#if w.kind === 'owner'}<span class="faint">&nbsp;· decision</span>{/if}</span>
                           <span class="id">{card}</span>
                           <span class="age">{since(w.since)}</span>
                         </button>
                       {:else}
                         <div class="row">
-                          <span class="text">{w.what}{#if w.kind === 'owner'}<span class="faint"> · decision</span>{/if}</span>
+                          <span class="text">{w.what}{#if w.kind === 'owner'}<span class="faint">&nbsp;· decision</span>{/if}</span>
                           <span class="age">{since(w.since)}</span>
                         </div>
                       {/if}
@@ -123,7 +123,7 @@
                   {#each p.other_work as w (w.work_id)}
                     <li>
                       <div class="row">
-                        <span class="text">{w.title}<span class="faint"> · {w.repo ?? 'no repo'}</span></span>
+                        <span class="text">{w.title}<span class="faint">&nbsp;· {w.repo ?? 'no repo'}</span></span>
                         <span class="chip">{STAGE_LABEL[w.stage]}</span>
                         <span class="age" title="In this stage since {w.since}">{since(w.since)}</span>
                       </div>

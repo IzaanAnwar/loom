@@ -47,7 +47,7 @@
 
 <style>
   .board {
-    --colw: clamp(220px, calc((100cqw - 24px - (var(--cols) - 1) * 12px) / var(--cols)), 340px);
+    --colw: clamp(var(--colmin, 220px), calc((100cqw - 24px - (var(--cols) - 1) * 12px) / var(--cols)), 340px);
     flex: 1;
     overflow: auto;
     padding: 0 var(--s3) var(--s6);

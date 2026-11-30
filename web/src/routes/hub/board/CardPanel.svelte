@@ -8,7 +8,7 @@
   import PriorityIcon from '../../../lib/icons/PriorityIcon.svelte';
   import PrChip from '../../../lib/icons/PrChip.svelte';
   import SidePanel from '../../../shell/SidePanel.svelte';
-  import { COLUMN_LABEL, day, hub, hubApi } from '../hub.svelte';
+  import { COLUMN_LABEL, cap, count, day, hub, hubApi, prose } from '../hub.svelte';
   import ColumnIcon from './ColumnIcon.svelte';
   import NewFeature from './NewFeature.svelte';
 
@@ -21,13 +21,13 @@
   const now = Date.now();
 
   const STAGES: { key: keyof Omit<Rollup, 'total'>; label: string; tone: string }[] = [
-    { key: 'planned', label: 'Planned', tone: 'quiet' },
-    { key: 'building', label: 'Building', tone: 'progress' },
-    { key: 'in_pr', label: 'In PR', tone: 'progress' },
-    { key: 'merged', label: 'Merged', tone: 'review' },
-    { key: 'on_qa', label: 'On QA', tone: 'review' },
-    { key: 'qa_verified', label: 'QA verified', tone: 'done' },
-    { key: 'in_prod', label: 'In prod', tone: 'done' },
+    { key: 'planned', label: 'Planned', tone: 's1' },
+    { key: 'building', label: 'Building', tone: 's2' },
+    { key: 'in_pr', label: 'In PR', tone: 's3' },
+    { key: 'merged', label: 'Merged', tone: 's4' },
+    { key: 'on_qa', label: 'On QA', tone: 's5' },
+    { key: 'qa_verified', label: 'QA verified', tone: 's6' },
+    { key: 'in_prod', label: 'In prod', tone: 's7' },
   ];
   const CI: Record<string, CiState> = { passing: 'success', failing: 'failure', pending: 'pending' };
   const prCi = (pr: CardPr): CiState => (pr.ci ? CI[pr.ci] : 'none');
@@ -69,7 +69,7 @@
     {#if card.description}<p class="desc">{card.description}</p>{/if}
 
     <dl class="props">
-      <dt>Column</dt>
+      <dt>Stage</dt>
       <dd><ColumnIcon column={card.column} />{COLUMN_LABEL[card.column]} <span class="faint">since {ago(card.column_since, now)}</span></dd>
       <dt>Owner</dt>
       <dd>
@@ -91,7 +91,7 @@
     {#if card.at_risk}
       <section class="risk" aria-label="At risk">
         <Icon name="flag" size={14} />
-        <div>{#each card.risk_reasons as r (r)}<p>{r}</p>{/each}</div>
+        <div>{#each card.risk_reasons as r (r)}<p>{prose(r)}</p>{/each}</div>
       </section>
     {/if}
 
@@ -99,7 +99,7 @@
       <h3 class="section-title">Parts by stage <span class="count">{card.rollup.total}</span></h3>
       {#if card.rollup.total}
         <div class="bar" role="img" aria-label={STAGES.map((s) => `${s.label} ${card.rollup[s.key]}`).join(', ')}>
-          {#each STAGES as s (s.key)}{#if card.rollup[s.key]}<span class="seg {s.tone}" style:flex={card.rollup[s.key]}></span>{/if}{/each}
+          {#each STAGES as s (s.key)}{#if card.rollup[s.key]}<span class="seg {s.tone}" style:flex={card.rollup[s.key]} title="{s.label} {card.rollup[s.key]}"></span>{/if}{/each}
         </div>
         <ul class="legend">
           {#each STAGES as s (s.key)}<li class:zero={!card.rollup[s.key]}><span class="sw {s.tone}"></span>{s.label}<b>{card.rollup[s.key]}</b></li>{/each}
@@ -114,7 +114,9 @@
       {#if card.forecast}
         <p class="forecast" class:thin={card.forecast.thin}>
           <b>{day(card.forecast.p50)} – {day(card.forecast.p85)}</b>
-          <span class="faint">P50–P85 · {card.forecast.sample_size} finished items · {card.forecast.basis}</span>
+          <span class="faint" title="Half the time by the first date, 85% of the time by the second (P50–P85); {card.forecast.basis}"
+            >Based on {count(card.forecast.sample_size, 'finished item')}</span
+          >
         </p>
         {#if card.forecast.thin}<p class="faint small">Few finished items to go on, so treat this range as rough.</p>{/if}
       {:else}
@@ -131,7 +133,7 @@
           {/if}
           {#each card.waiting as w (w.since + w.what)}
             <li>
-              <span class="chip {w.kind === 'owner' ? 'warning' : ''}">{w.kind === 'external' ? w.who : w.kind === 'owner' ? `${hub.name(w.who)}'s decision` : hub.name(w.who)}</span>
+              <span class="chip {w.kind === 'owner' ? 'warning' : ''}">{w.kind === 'external' ? cap(w.who) : w.kind === 'owner' ? `${hub.name(w.who)}'s decision` : hub.name(w.who)}</span>
               <span>{w.what}</span>
               <span class="faint">{ago(w.since, now)}</span>
             </li>
@@ -184,11 +186,11 @@
       <section>
         <h3 class="section-title">Rework</h3>
         <ul class="nums">
-          <li><b>{card.rework.review_rounds}</b> review rounds</li>
-          <li><b>{card.rework.reopened}</b> parts reopened</li>
-          <li><b>{card.rework.rejected_rounds}</b> answered no</li>
-          <li><b>{card.rework.red_after_merge}</b> red after merge</li>
-          <li><b>{card.rework.mistakes_escaped}</b> mistakes escaped</li>
+          <li>{count(card.rework.review_rounds, 'review round')}</li>
+          <li>{count(card.rework.reopened, 'part')} reopened</li>
+          <li>{count(card.rework.rejected_rounds, 'rejected answer')}</li>
+          <li>{card.rework.red_after_merge} red after merge</li>
+          <li>{count(card.rework.mistakes_escaped, 'mistake')} escaped</li>
         </ul>
       </section>
     {/if}
@@ -295,25 +297,38 @@
   .bar {
     display: flex;
     gap: 2px;
-    height: 8px;
-    border-radius: 4px;
+    height: 10px;
+    border-radius: var(--radius-sm);
     overflow: hidden;
+  }
+  .bar .seg {
+    min-width: 6px;
   }
   .seg,
   .sw {
     background: var(--surface-active);
   }
-  .progress {
-    background: var(--amber);
+  /* One step per stage, light to dark: planned is pale, in prod is the darkest. */
+  .s1 {
+    background: color-mix(in oklab, var(--green) 14%, var(--surface));
   }
-  .review {
-    background: var(--accent);
+  .s2 {
+    background: color-mix(in oklab, var(--green) 28%, var(--surface));
   }
-  .done {
+  .s3 {
+    background: color-mix(in oklab, var(--green) 42%, var(--surface));
+  }
+  .s4 {
+    background: color-mix(in oklab, var(--green) 56%, var(--surface));
+  }
+  .s5 {
+    background: color-mix(in oklab, var(--green) 70%, var(--surface));
+  }
+  .s6 {
+    background: color-mix(in oklab, var(--green) 85%, var(--surface));
+  }
+  .s7 {
     background: var(--green);
-  }
-  .quiet {
-    background: var(--line-strong);
   }
   .legend {
     display: flex;
@@ -394,8 +409,7 @@
     font-size: var(--text-sm);
     color: var(--text-2);
   }
-  .nums b {
-    color: var(--text);
+  .nums li {
     font-variant-numeric: tabular-nums;
   }
   .notes {
