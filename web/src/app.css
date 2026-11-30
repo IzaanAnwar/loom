@@ -341,13 +341,44 @@ select:not([multiple]):not([size]) {
   border: 0;
   padding: 0;
 }
+/* A wide table scrolls inside its column instead of pushing the page sideways. */
+.md .md-table {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 6px 0;
+}
+/* Flat, as a list reads: a header rule and a line between rows, no column borders. */
 .md table {
+  width: 100%;
   border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.4;
 }
 .md th,
 .md td {
-  border: 1px solid var(--line);
-  padding: 4px 8px;
+  padding: 5px 10px 5px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.md th {
+  border-bottom-color: var(--line-strong);
+  color: var(--text-2);
+  font-weight: 600;
+}
+/* The column with the most words wraps; ids and short values stay on one line and the table scrolls instead. */
+.md td.prose,
+.md th.prose {
+  white-space: normal;
+  min-width: 16ch;
+}
+.md td.key {
+  font-family: var(--mono);
+}
+.md td.none {
+  color: var(--text-3);
 }
 .md blockquote {
   margin: 8px 0;

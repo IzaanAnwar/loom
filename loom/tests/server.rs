@@ -150,6 +150,11 @@ fn auth_checks() {
     assert_eq!(ok.status, 200, "{}", ok.body);
     assert_eq!(ok.body, r#"{"html":"<p><strong>bold</strong> </p>"}"#);
     assert!(ok.head.contains("content-security-policy: default-src 'self'"), "{}", ok.head);
+    let render = std::fs::read_to_string("fixtures/api/render-request.json").unwrap();
+    let rendered = request(&s, "POST", "/api/render", &[("Cookie", &cookie), ("Origin", &origin), json], &render);
+    assert_eq!(rendered.status, 200, "{}", rendered.body);
+    let want: serde_json::Value = serde_json::from_str(include_str!("../fixtures/api/render.json")).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&rendered.body).unwrap(), want);
     assert!(rebound.head.contains("x-loom: 1") && ok.head.contains("x-loom: 1"), "marker on every reply");
 
     assert_eq!(request(&s, "GET", "/login?c=nope", &[], "").status, 401, "a wrong code");
@@ -774,6 +779,46 @@ fn the_roadmap_shows_an_agents_proposal_and_the_board_approves_and_creates_it() 
     );
 }
 
+// CER-611: an agent relaying the owner's "approved" answers a plan approval; the CLI won't create the plan on it,
+// so the decision page says it waits on the owner and offers Approve and create, which records the owner's answer.
+#[test]
+fn a_relayed_plan_approval_waits_for_the_owners_approve_and_create() {
+    let dir = temp_dir("relayed-plan");
+    let work = cli(&dir, T0, &["work", "new", "Expiry alerts", "--repo", "acme-app", "--type", "feature"]);
+    let id = work["work"]["id"].as_str().unwrap().to_string();
+    let plan = dir.join("plan.toml");
+    std::fs::write(&plan, include_str!("../fixtures/cli/plan.toml")).unwrap();
+    let (ok, decision, text) =
+        agent(&dir, "agent-session-1", &["work", "decompose", &id, "--propose", "--plan", plan.to_str().unwrap()]);
+    assert!(ok, "{text}");
+    let d = decision["id"].as_str().unwrap().to_string();
+    let relay = ["decide", "answer", &d, "Approve", "--relayed", "--context", "the owner said approved in chat"];
+    let (ok, _, text) = agent(&dir, "agent-session-1", &relay);
+    assert!(ok, "{text}");
+    let (ok, _, text) = agent(&dir, "agent-session-1", &["work", "decompose", &id, "--apply", "--approved-by", &d]);
+    assert!(!ok && text.contains("not answered by the owner yet"), "the CLI refuses a relayed approval: {text}");
+
+    let s = serve(dir.clone(), T0, &[]);
+    let cookie = format!("loom_token={}", s.token);
+    let origin = format!("http://127.0.0.1:{}", s.port);
+    let h = [("Cookie", cookie.as_str()), ("Origin", origin.as_str()), ("Content-Type", "application/json")];
+    let get = |path: &str| -> serde_json::Value {
+        let r = request(&s, "GET", path, &h, "");
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        serde_json::from_str(&r.body).unwrap()
+    };
+    let page = get(&format!("/api/decisions/{d}"));
+    assert_eq!((page["decision"]["state"].as_str(), page["owner_confirms"].as_bool()), (Some("answered"), Some(true)));
+    assert_eq!(get("/api/roadmap")["epics"][0]["proposal"]["decision_id"], d.as_str(), "the roadmap offers it too");
+
+    let made = request(&s, "POST", &format!("/api/work/{id}/decompose"), &h, &format!(r#"{{"decision": "{d}"}}"#));
+    assert_eq!(made.status, 200, "{}", made.body);
+    assert_eq!(get(&format!("/api/work/{id}"))["progress"]["children"], 3);
+    let page = get(&format!("/api/decisions/{d}"));
+    assert_eq!(page["owner_confirms"], false, "{page}");
+    assert_eq!(page["decision"]["answered_by"], "owner", "{page}");
+}
+
 /// The chunk-1 bug: after `make install` serve re-execs and reads the token from the Keychain, which can wait on an
 /// access prompt; the search index must be built anyway. A FIFO as the token file blocks the read the same way.
 #[test]
@@ -905,6 +950,12 @@ fn the_desk_round_trip_is_the_owners_from_the_board_with_files_as_paths() {
     assert_eq!(said["for_owner"], true);
     let (ok, _, text) = agent(&dir, "desk-session-2", &["desk", "say", "Another session"]);
     assert!(ok, "{text}");
+    let old = loom(&dir, "2026-11-01T09:00:00Z")
+        .env("LOOM_SESSION", "desk-session-old")
+        .args(["--json", "desk", "say", "Parked; signing off"])
+        .output()
+        .unwrap();
+    assert!(old.status.success(), "{}", String::from_utf8_lossy(&old.stderr));
     let human_desk = loom(&dir, T0).args(["--json", "desk", "say", "me"]).output().unwrap();
     assert!(!human_desk.status.success(), "the owner writes from the board, not `desk say`");
 
@@ -922,6 +973,19 @@ fn the_desk_round_trip_is_the_owners_from_the_board_with_files_as_paths() {
     let t = threads.as_array().unwrap().iter().find(|t| t["desk"] == "desk-session-1").unwrap();
     assert_eq!((t["unread"].as_u64(), t["work"].as_str()), (Some(1), Some(id.as_str())), "{t}");
     assert_eq!(threads[0]["desk"], "all", "everyone comes first");
+    let old = |threads: &serde_json::Value| {
+        threads.as_array().unwrap().iter().find(|t| t["desk"] == "desk-session-old").unwrap()["gone"].as_bool()
+    };
+    assert_eq!(old(&threads), Some(false), "quiet for days, but its words wait unread: never gone");
+    let read = request(&s, "POST", "/api/room/read", &h, r#"{"channel": "desk:desk-session-old"}"#);
+    assert_eq!(read.status, 200, "{}", read.body);
+    let threads = get("/api/room/desk");
+    let order: Vec<(&str, bool)> = threads.as_array().unwrap()[1..]
+        .iter()
+        .map(|t| (t["desk"].as_str().unwrap(), t["gone"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(order.last(), Some(&("desk-session-old", true)), "read, it is gone by `room who`'s rule: {order:?}");
+    assert!(order[..order.len() - 1].iter().all(|(_, gone)| !gone), "{order:?}");
     let all = get("/api/room/stream?channel=all");
     assert!(all["posts"].as_array().unwrap().is_empty(), "the desk is private: not in the agents' All: {all}");
 

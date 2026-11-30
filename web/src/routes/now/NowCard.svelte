@@ -5,7 +5,7 @@
   import { clock } from '../../lib/clock.svelte';
   import { agoText } from '../../lib/format';
   import { decisionPath, link } from '../../lib/router.svelte';
-  import Fold from '../../lib/Fold.svelte';
+  import Markdown from '../../lib/Markdown.svelte';
 
   /** `keys`: the Needs you page answers with number keys, so each option shows its key. */
   /** `title`: the ask's short name, shown first where the card stands alone (the Needs you panel). */
@@ -30,6 +30,11 @@
   const off = $derived(busy || locked);
   const isTask = $derived(card.kind === 'task' || card.kind === 'command');
   const whyShown = $derived(!!card.why && card.why.trim() !== (card.unblocks ?? '').trim());
+  /** Markdown characters shown before Show all: a plan's table head and first rows, a question in full. */
+  const ASK_CUT = 900;
+  const CUT = 400;
+  /** A one-line question reads as a heading; a longer body as text. */
+  const SHORT = 160;
 
   let other = $state('');
   let error = $state('');
@@ -52,11 +57,11 @@
 
 <article class="card" data-now={card.id} aria-labelledby="q-{card.id}">
   {#if title}<p class="title">{title}</p>{/if}
-  <div class="context"><Fold text={card.context} lines={2} label="the context" copy={false} /></div>
-  {#if card.situation}<div class="part" data-part="situation"><span class="tag">Now</span><Fold text={card.situation} label="the situation" /></div>{/if}
-  {#if whyShown || (card.why && !title)}<div class="part" data-part="why"><span class="tag">Why it matters</span><Fold text={card.why} lines={3} label="why it matters" /></div>{/if}
+  <p class="context">{card.context}</p>
+  {#if card.situation}<div class="part" data-part="situation"><span class="tag">Now</span><Markdown text={card.situation} cut={CUT} /></div>{/if}
+  {#if whyShown || (card.why && !title)}<div class="part" data-part="why"><span class="tag">Why it matters</span><Markdown text={card.why} cut={CUT} /></div>{/if}
   <h3 id="q-{card.id}" class="sr">{title ?? card.id}</h3>
-  <div class="ask"><Fold text={card.ask} lines={6} label="the question" /></div>
+  <div class="ask" class:prose={card.ask.length > SHORT}><Markdown text={card.ask} cut={ASK_CUT} copy="the question" /></div>
   {#if card.also_waiting.length}
     <p class="waiting">Also waiting: {card.also_waiting.join(', ')}</p>
   {/if}
@@ -133,6 +138,11 @@
     line-height: 1.4;
     overflow-wrap: anywhere;
   }
+  .ask.prose {
+    font-weight: 400;
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
   .waiting {
     margin: 0;
     font-size: var(--text-xs);
@@ -187,10 +197,21 @@
   .other input {
     background: var(--surface-sunken);
     border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
     color: var(--text);
     flex: 1;
     min-width: 0;
-    min-height: 36px;
+    height: 32px;
+    padding: 0 12px;
+  }
+  .other :global(.btn) {
+    height: 32px;
+  }
+  @media (pointer: coarse) {
+    .other input,
+    .other :global(.btn) {
+      height: 44px;
+    }
   }
   footer {
     display: flex;

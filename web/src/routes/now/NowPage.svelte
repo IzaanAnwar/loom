@@ -10,6 +10,8 @@
   import NowCard from './NowCard.svelte';
   import Reach from '../shared/Reach.svelte';
   import IdRef from '../../lib/IdRef.svelte';
+  import { askGroups } from '../../lib/needs';
+  import { throttle } from '../../lib/throttle';
   import { ui } from '../../lib/ui.svelte';
 
   /** CER-579: what waits on the owner as a compact queue: one row per ask (its first line, who asks, what it blocks,
@@ -51,18 +53,17 @@
     void live.home?.seq;
     void load();
   });
-
-  type Group = { key: 'gates' | 'questions' | 'tasks'; label: string; one: string; cards: Card[] };
-  const groups = $derived.by<Group[]>(() => {
-    const cards = now?.cards ?? [];
-    const gate = (c: Card) => c.gate_for != null || c.kind === 'approval' || c.kind === 'review';
-    const task = (c: Card) => c.kind === 'task' || c.kind === 'command';
-    return [
-      { key: 'gates' as const, label: 'Gates and approvals', one: 'gate or approval', cards: cards.filter(gate) },
-      { key: 'questions' as const, label: 'Questions', one: 'question', cards: cards.filter((c) => !gate(c) && !task(c)) },
-      { key: 'tasks' as const, label: 'Tasks for you', one: 'task', cards: cards.filter((c) => !gate(c) && task(c)) },
-    ].filter((g) => g.cards.length > 0);
+  /** An ask answered, closed or dropped anywhere (a terminal, another tab) leaves the queue at once, without
+   *  waiting on the home read (CER-611). */
+  const soon = throttle(() => void load(), 500);
+  $effect(() => {
+    if (live.lastEvent?.type.startsWith('decision.')) soon();
   });
+  function back() {
+    if (document.visibilityState === 'visible') soon();
+  }
+
+  const groups = $derived(askGroups(now?.cards ?? []));
   const order = $derived(groups.flatMap((g) => g.cards));
   /** The chosen ask; with none chosen the panel previews the first one, but keys do nothing. */
   const chosen = $derived(order.find((c) => c.id === selectedId) ?? null);
@@ -186,7 +187,8 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={keydown} />
+<svelte:window onkeydowncapture={keydown} onfocus={back} />
+<svelte:document onvisibilitychange={back} />
 
 <main data-page="now">
   <PageHeader title="Needs you" icon="inbox">
@@ -469,11 +471,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    min-height: 24px;
-    padding: 2px 10px;
+    min-height: 26px;
+    padding: 2px 12px;
     border: 1px solid var(--line-strong);
-    border-radius: var(--radius-pill);
-    background: var(--surface);
+    border-radius: var(--radius);
+    background: transparent;
     color: var(--text);
     font: inherit;
     font-size: var(--text-xs);
@@ -528,6 +530,11 @@
     height: 140px;
     border-radius: var(--radius);
     background: var(--control-bg);
+  }
+  @media (pointer: coarse) {
+    .chip {
+      min-height: 44px;
+    }
   }
   @media (max-width: 900px) {
     .split {

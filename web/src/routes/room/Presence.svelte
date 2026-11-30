@@ -7,12 +7,17 @@
 
   /** Who is here, from the session cards: a dot, the name, "CER-254 building · 3m"; subagents fold under their
    *  session with their own item, and a quiet session reads grey in the past tense. */
-  let { cards }: { cards: SessionCard[] | null } = $props();
+  /** `gone`: sessions the desk folds away by `room who`'s rule; they fold here too, so the two columns agree. */
+  let { cards, gone = new Set() }: { cards: SessionCard[] | null; gone?: Set<string> } = $props();
+  let goneOpen = $state(false);
 
   const ORDER: Record<SessionCard['status'], number> = { working: 0, waiting: 1, idle: 2, resting: 3, quiet: 4 };
-  const sorted = $derived([...(cards ?? [])].sort((a, b) => ORDER[a.status] - ORDER[b.status] || a.handle.localeCompare(b.handle)));
+  const sorted = $derived(
+    [...(cards ?? [])].filter((c) => !gone.has(c.session_id)).sort((a, b) => ORDER[a.status] - ORDER[b.status] || a.handle.localeCompare(b.handle)),
+  );
+  const folded = $derived((cards ?? []).filter((c) => gone.has(c.session_id)));
   const here = $derived((cards ?? []).filter((c) => c.status !== 'quiet').length);
-  const quiet = $derived((cards?.length ?? 0) - here);
+  const quiet = $derived((cards?.length ?? 0) - here - folded.length);
   const word: Record<SessionCard['status'], string> = { working: 'working', waiting: 'waiting on you', idle: 'idle', resting: 'resting', quiet: 'quiet' };
 </script>
 
@@ -22,7 +27,7 @@
     <ul aria-hidden="true">{#each [0, 1, 2] as i (i)}<li class="skel"></li>{/each}</ul>
   {:else}
     <ul>
-      {#each sorted as c (c.session_id)}
+      {#each goneOpen ? [...sorted, ...folded] : sorted as c (c.session_id)}
         <li class="who {c.status}" data-member={c.handle}>
           <div class="line1">
             <span class="dot" title={word[c.status]}></span>
@@ -48,6 +53,11 @@
         <li class="none">Nobody is here. Sessions join when they start.</li>
       {/each}
     </ul>
+    {#if folded.length}
+      <button class="gone" onclick={() => (goneOpen = !goneOpen)} aria-expanded={goneOpen} data-people-gone={folded.length}>
+        {goneOpen ? 'Hide gone sessions' : `Gone (${folded.length})`}
+      </button>
+    {/if}
   {/if}
 </section>
 
@@ -161,6 +171,24 @@
   .resting .name,
   .resting p {
     color: var(--text-3);
+  }
+  .who .wait {
+    color: var(--amber-ink);
+  }
+  .gone {
+    justify-self: start;
+    min-height: 30px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-3);
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .gone:hover {
+    color: var(--text-2);
   }
   .none {
     color: var(--text-3);

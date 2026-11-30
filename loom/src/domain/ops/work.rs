@@ -663,6 +663,41 @@ fn approving_rule(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) -> Res
     }))
 }
 
+/// Whose act stands behind an answer to plan decision `d` on `parent`: the owner's (a person answered, or an agent
+/// under the owner's grant), an owner rule that covers the plan, or nobody's. An agent relaying the owner's words is
+/// nobody's: the owner confirms it with the board's Approve and create (CER-611). `decompose` and the decision page
+/// both ask this.
+pub enum PlanApproval {
+    Owner,
+    Rule(Rule),
+    Missing,
+}
+
+pub fn plan_approval(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) -> Result<PlanApproval> {
+    let human = d
+        .answered_by
+        .as_deref()
+        .map(|a| super::actor_for(r, a))
+        .transpose()?
+        .is_some_and(|a| a.kind == ActorKind::Human);
+    if human || d.answered_grant.is_some() {
+        return Ok(PlanApproval::Owner);
+    }
+    // CER-561: an active owner rule whose answer is Approve and whose scope and words cover the plan stands for the
+    // owner (R-n "plan approvals for this repo are the agents' call"); it is recorded as the approval's provenance.
+    Ok(approving_rule(r, ctx, d, parent)?.map_or(PlanApproval::Missing, PlanApproval::Rule))
+}
+
+/// Whether plan decision `approval` already created its children under `parent_id`.
+pub fn plan_applied(r: &dyn Reader, parent_id: &str, approval: &str) -> Result<bool> {
+    let applied = r.events(&EventQuery {
+        kinds: vec![ty::WORK_DECOMPOSED.to_string()],
+        work_id: Some(parent_id.to_string()),
+        ..Default::default()
+    })?;
+    Ok(applied.iter().any(|e| e.data.get("approved_by").and_then(|a| a.as_str()) == Some(approval)))
+}
+
 /// Dry run unless `approved_by` names an answered decision; then creates every child in this transaction. A
 /// proposal decision carries its plan: `plan` may be left out, and one that differs from it is refused.
 pub fn decompose(
@@ -697,25 +732,22 @@ pub fn decompose(
         return Ok(Decomposition { parent_id: parent_id.to_string(), applied: false, approved_by: None, items });
     };
     let d = super::need_decision(tx, approval)?;
-    let human = d
-        .answered_by
-        .as_deref()
-        .map(|a| super::actor_for(tx, a))
-        .transpose()?
-        .is_some_and(|a| a.kind == ActorKind::Human);
-    // CER-561: an active owner rule whose answer is Approve and whose scope and words cover the plan stands for the
-    // owner (R-n "plan approvals for this repo are the agents' call"); it is recorded as the approval's provenance.
-    let rule = if human || d.answered_grant.is_some() { None } else { approving_rule(tx, ctx, &d, &parent)? };
-    if let Some(r) = &rule
+    let by = plan_approval(tx, ctx, &d, &parent)?;
+    if let PlanApproval::Rule(r) = &by
         && d.state == DecisionState::Open
     {
         super::rule::answer_by(tx, ctx, &d, r, super::proposal::APPROVE)?;
     }
+    let rule = match &by {
+        PlanApproval::Rule(r) => Some(r.id.clone()),
+        _ => None,
+    };
     let d = super::need_decision(tx, approval)?;
-    if !matches!(d.state, DecisionState::Answered | DecisionState::Done)
-        || !(human || d.answered_grant.is_some() || rule.is_some())
-    {
-        return Err(Error::refused(format!("{approval} is not answered by the owner yet")));
+    if !matches!(d.state, DecisionState::Answered | DecisionState::Done) || matches!(by, PlanApproval::Missing) {
+        return Err(Error::refused(format!(
+            "{approval} is not answered by the owner yet: a relayed answer waits for the owner's own Approve and \
+             create on its board page"
+        )));
     }
     if d.work_id.as_deref() != Some(parent_id) {
         return Err(Error::refused(format!("{approval} is not a decision on {parent_id}")));
@@ -727,12 +759,7 @@ pub fn decompose(
             d.answer.as_deref().unwrap_or_default()
         )));
     }
-    let applied = tx.events(&EventQuery {
-        kinds: vec![ty::WORK_DECOMPOSED.to_string()],
-        work_id: Some(parent_id.to_string()),
-        ..Default::default()
-    })?;
-    if applied.iter().any(|e| e.data.get("approved_by").and_then(|a| a.as_str()) == Some(approval)) {
+    if plan_applied(tx, parent_id, approval)? {
         return Err(Error::refused(format!("{approval} is already applied: its children exist under {parent_id}")));
     }
     for (item, plan_item) in items.iter().zip(&plan.items).filter(|(i, _)| !i.existing) {
@@ -774,7 +801,7 @@ pub fn decompose(
         ctx,
         ctx.event(ty::WORK_DECOMPOSED)
             .work(Some(parent_id))
-            .data(json!({"children": children, "approved_by": approval, "rule": rule.as_ref().map(|r| r.id.clone())})),
+            .data(json!({"children": children, "approved_by": approval, "rule": rule})),
     )?;
     Ok(Decomposition {
         parent_id: parent_id.to_string(),

@@ -56,6 +56,17 @@
   }
   const steps = $derived(view?.answers ?? []);
 
+  async function approve() {
+    const work = view?.decision.work_id;
+    if (!work) return;
+    busy = true;
+    failure = null;
+    const ok = await live.resolveDecision(id, () => api.approvePlan(work, id), work);
+    busy = false;
+    if (ok) live.toast(`The plan's items are created under ${work}`, 'info');
+    await load();
+  }
+
   $effect(() => {
     if (live.lastEvent?.decision_id === id) later();
   });
@@ -65,7 +76,13 @@
   <Crumbs trail={[{ label: 'Needs you', href: '/needs' }, { label: id }]} />
   {#if view}
     {@const d = view.decision}
-    <DecisionItem {d} showWork={false} />
+    <DecisionItem {d} showWork={false} confirms={view.owner_confirms} />
+    {#if view.owner_confirms && d.work_id}
+      <section class="confirm" aria-label="Your approval" data-owner-confirms>
+        <p>{d.answer_from?.handle ?? 'An agent'} approved for you. Items are only created when you approve.</p>
+        <button class="btn primary small" disabled={busy} onclick={approve}>Approve and create</button>
+      </section>
+    {/if}
     <dl class="facts">
       {#if view.work}
         <dt>Item</dt>
@@ -81,10 +98,10 @@
       {#if d.answer && d.answer_from}
         {@const f = d.answer_from}
         {@const href = contextHref(f.context)}
-        <dt>Answered</dt>
+        <dt>{view.owner_confirms ? 'Relayed answer' : 'Answered'}</dt>
         <dd data-answer-from={f.via}>
-          “{d.answer}” by {answerSource(f)}{#if d.answered_at} · <span title={d.answered_at}>{agoText(d.answered_at, clock.now)}</span>{/if}
-          {#if f.context}· context {#if href}<a href={safeUrl(href)}>{f.context}</a>{:else}{f.context}{/if}{/if}
+          “{d.answer}” by {answerSource(f)}{#if d.answered_at}&nbsp;· <span title={d.answered_at}>{agoText(d.answered_at, clock.now)}</span>{/if}
+          {#if f.context}&nbsp;· context {#if href}<a href={safeUrl(href)}>{f.context}</a>{:else}{f.context}{/if}{/if}
           {#if f.replaced}<div class="muted">replaced “{f.replaced}”: {f.reason}</div>{/if}
         </dd>
       {/if}
@@ -181,6 +198,28 @@
     margin: 0 0 6px;
     font-size: var(--text-sm);
     font-weight: 600;
+  }
+  .confirm {
+    margin-top: -4px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--warning);
+    border-radius: var(--radius);
+    background: var(--warning-soft);
+  }
+  @media (pointer: coarse) {
+    .confirm :global(.btn) {
+      height: 44px;
+      padding: 0 12px;
+    }
+  }
+  .confirm p {
+    flex: 1 1 280px;
+    margin: 0;
+    font-size: var(--text-sm);
   }
   .conflicts {
     padding: 10px 12px;

@@ -41,23 +41,6 @@ export function hue(name: string): number {
   return h;
 }
 
-/** A message's text as blocks: fenced code (```), and paragraphs with `inline code` split out. */
-export type Block = { code: string } | { para: string };
-export function blocks(text: string): Block[] {
-  const out: Block[] = [];
-  const parts = text.split(/```[a-z0-9_-]*\n?/i);
-  parts.forEach((p, i) => {
-    if (i % 2 === 1) out.push({ code: p.replace(/\n$/, '') });
-    else if (p.trim()) out.push({ para: p.replace(/^\n+|\n+$/g, '') });
-  });
-  return out;
-}
-
-export type Inline = { text: string } | { code: string };
-export function inline(text: string): Inline[] {
-  return text.split(/(`[^`\n]+`)/).filter(Boolean).map((t) => (t.startsWith('`') && t.endsWith('`') && t.length > 2 ? { code: t.slice(1, -1) } : { text: t }));
-}
-
 export const seqOf = (m: Pick<Message, 'id'>) => Number(m.id.slice(2)) || 0;
 
 export const isOwner = (m: Message) => !m.from_session && !m.from_actor.includes(':');
@@ -87,11 +70,29 @@ export function shownBefore(posts: Message[], refs: Record<string, RoomRef>, own
   });
 }
 
-/** Whether `p` continues the block `prev` started: same sender, close in time, and neither is a request. */
+/** Whether `p` continues the block `prev` started: same sender, same day, close in time, and neither is a request. */
 export function continues(prev: StreamPost | undefined, p: StreamPost): boolean {
-  if (!prev || sender(prev) !== sender(p) || p.kind !== 'fyi' || prev.kind !== 'fyi') return false;
-  return Date.parse(p.at) - Date.parse(prev.at) < GROUP_MS;
+  if (!prev || sender(prev) !== sender(p) || p.kind !== 'fyi' || prev.kind !== 'fyi' || !sameDay(prev, p)) return false;
+  return Date.parse(p.at) - Date.parse(prev.at) <= GROUP_MS;
 }
+
+const dayKey = (at: string) => new Date(at).toDateString();
+
+/** Whether two messages were sent on the same local day; a stream draws a day line between two that weren't. */
+export const sameDay = (a: Pick<Message, 'at'> | undefined, b: Pick<Message, 'at'>) => !!a && dayKey(a.at) === dayKey(b.at);
+
+/** "Today", "Yesterday", else the weekday and date, as a chat's day line reads. */
+export function dayLabel(at: string, now: number): string {
+  const day = new Date(at);
+  const today = new Date(now);
+  if (day.toDateString() === today.toDateString()) return 'Today';
+  if (day.toDateString() === new Date(now - 86_400_000).toDateString()) return 'Yesterday';
+  const year = day.getFullYear() === today.getFullYear() ? undefined : 'numeric';
+  return day.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year });
+}
+
+/** The clock time a message header shows ("1:49 PM"); its full date is the tooltip. */
+export const clockTime = (at: string) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 export type Piece = { text: string } | { ref: string };
 
@@ -109,6 +110,38 @@ export function pieces(text: string, refs: Record<string, RoomRef>): Piece[] {
   }
   if (at < text.length) out.push({ text: text.slice(at) });
   return out;
+}
+
+/** Turns the ids a rendered message mentions into links in place: text outside links and code only. A link inside
+ *  the board carries `data-internal`, for the caller's in-app navigation. */
+export function linkRefs(root: HTMLElement, refs: Record<string, RoomRef>, to: (r: RoomRef) => { href: string; label: string; external: boolean }) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement?.closest('a, code, pre') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  const nodes: Text[] = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+  for (const node of nodes) {
+    const parts = pieces(node.data, refs);
+    if (!parts.some((p) => 'ref' in p)) continue;
+    const frag = document.createDocumentFragment();
+    for (const p of parts) {
+      if ('text' in p) {
+        frag.append(p.text);
+        continue;
+      }
+      const r = to(refs[p.ref]);
+      const a = document.createElement('a');
+      a.className = 'ref';
+      a.href = r.href;
+      a.textContent = r.label;
+      if (r.external) {
+        a.target = '_blank';
+        a.rel = 'noopener';
+      } else a.dataset.internal = '';
+      frag.append(a);
+    }
+    node.replaceWith(frag);
+  }
 }
 
 export function refsIn(text: string, refs: Record<string, RoomRef>): RoomRef[] {

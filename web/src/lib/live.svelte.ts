@@ -14,6 +14,8 @@ const AGENTS_EVERY_MS = 2000;
 const HOME_EVERY_MS = 2000;
 /** Data ages, the machine strip and sync health change without events; the home re-reads on this beat. */
 const HOME_POLL_MS = 30_000;
+/** A first load that failed is tried again this often. */
+const START_RETRY_MS = 5_000;
 
 function kinds(nodes: RunNode[], into: Map<string, string>) {
   for (const n of nodes) {
@@ -114,6 +116,12 @@ class Live {
       void this.loadHome();
     } catch (e) {
       this.#failed(e);
+      // CER-611: a first load that failed (the server restarting after an install) left the tab with no stream and
+      // no poll, so nothing it showed ever changed again; it tries again until it is in.
+      if (!this.signedOut) {
+        this.#started = undefined;
+        setTimeout(() => void this.start(), START_RETRY_MS);
+      }
     }
   }
 

@@ -22,7 +22,7 @@ import type {
 import type { Coord, SearchLogStats, SearchPreview, SearchResults, SearchRow, ReviewProfile, Settings, CapacityView, CapacityPool, Today } from './types';
 import type { Now, SessionCard, Rule, RuntimeSetting, Channel, StreamPage, MessageView, Pr, LivePlan, EpicRow, PlanReport } from './types';
 import type { BurnUp, Digest, DocView, DocsRecent, FlowView, PerfSnapshot, WhyView } from './types';
-import type { DeskPage, DeskThread, ItemStatus, OwnerRoom, Uploaded } from './types';
+import type { DeskPage, DeskThread, ItemStatus, OwnerRoom, RenderedText, Uploaded } from './types';
 import type { Train, Conflict, Decomposition, Directory, Feed, Handoff, Horizon, Insights, FlowProgress, Team, Learning, Mistake, Mistakes, Overview, Planned, Roadmap, Room, SavedView, SessionView, Sent, RoomFound, ThreadSummary, RoomThread, RoomDigest, Pin, PinKind, Artefact, TaskView } from './types';
 
 export class ApiError extends Error {
@@ -207,4 +207,5 @@ export const api = {
   message: (id: string, text: string) => call<{ id: string; to: string; recipients: string[] }>('POST', `/api/sessions/${enc(id)}/messages`, { text }),
   releaseArea: (repo: string, glob?: string) => call<{ released: boolean }>('POST', '/api/areas/release', glob ? { repo, glob } : { repo }),
   preview: (body_md: string) => call<{ html: string }>('POST', '/api/preview', { body_md }),
+  render: (items: { text: string; cut?: number }[]) => call<RenderedText[]>('POST', '/api/render', { items }),
 };

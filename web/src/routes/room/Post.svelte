@@ -1,10 +1,11 @@
 <script lang="ts">
   import { clock } from '../../lib/clock.svelte';
   import { ago } from '../../lib/format';
+  import Markdown from '../../lib/Markdown.svelte';
   import { decisionPath, link, workPath } from '../../lib/router.svelte';
   import { STAGE_LABEL } from '../../lib/stages';
   import type { Message, RoomRef, Stage } from '../../lib/types';
-  import { KIND_WORD, blocks, hue, initials, inline, isOwner, pieces, refsIn, sender } from './room';
+  import { KIND_WORD, clockTime, hue, initials, isOwner, linkRefs, refsIn, sender } from './room';
 
   let {
     m,
@@ -18,6 +19,7 @@
     onthread,
     onreply,
     showTo = true,
+    replyOf,
   }: {
     m: Message;
     refs: Record<string, RoomRef>;
@@ -33,12 +35,12 @@
     onreply?: () => void;
     /** Off in a desk thread, where who it is to goes without saying. */
     showTo?: boolean;
+    /** The message this one answers, quoted above it where replies read inline (a desk thread). */
+    replyOf?: Message;
   } = $props();
 
-  // Past about three lines a message shows its first three with "Show more" (CER-309: walls of agent text).
-  const LONG = 280;
-  let expanded = $state(false);
-  const long = $derived(m.text.length > LONG || m.text.split('\n').length > 3);
+  /** A wall of agent text (CER-309) shows its first blocks with Show all. */
+  const CUT = 480;
   const name = $derived('who' in m && m.who ? (m.who as string) : sender(m));
   const owner = $derived(isOwner(m));
   const images = $derived((m.files ?? []).filter((f) => f.mime.startsWith('image/')));
@@ -57,46 +59,34 @@
   const external = (r: RoomRef) => r.kind === 'pr' || r.kind === 'artefact';
   const stateLabel = (r: RoomRef) => (r.kind === 'work' && r.state ? (STAGE_LABEL[r.state as Stage] ?? r.state) : (r.state ?? ''));
   const short = (r: RoomRef) => (r.kind === 'pr' ? (r.title.split(' ')[0].split('/').pop() ?? r.id) : r.id);
+  const linked = (el: HTMLElement) => linkRefs(el, refs, (r) => ({ href: href(r), label: short(r), external: external(r) }));
+  const quote = (t: string) => {
+    const line = t.split('\n').find((l) => l.trim()) ?? '';
+    return line.length > 90 ? `${line.slice(0, 89)}…` : line;
+  };
 </script>
-
-{#snippet textline(t: string)}
-  {#each inline(t) as bit, j (j)}{#if 'code' in bit}<code class="ic">{bit.code}</code>{:else}{bit.text}{/if}{/each}
-{/snippet}
 
 <article class="post" class:cont={!head} class:mine={owner} class:open data-post={m.id} data-msg={m.id} tabindex="-1">
   <div class="gutter" aria-hidden="true">
     {#if head}
       <span class="av" class:you={owner} class:sub={!owner && name.includes('/')} style:--h={hue(name)}>{owner ? 'You' : initials(name)}</span>
     {:else}
-      <time class="hover-time" datetime={m.at}>{new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+      <time class="hover-time" datetime={m.at}>{clockTime(m.at)}</time>
     {/if}
   </div>
   <div class="body">
   {#if head}
     <header>
       <strong class="from" title={sender(m)}>{name}</strong>
-      {#if owner && m.via === 'board'}<span class="via" title="Written on the board: the session reads it as the owner's">owner</span>{/if}
-      {#if word}<span class="kind {m.kind}">{word}</span>{/if}
+      {#if word && !replyOf}<span class="kind {m.kind}">{word}</span>{/if}
       {#if showTo && m.to !== 'all'}<span class="to">to {m.to === 'owner' ? 'you' : m.to}</span>{/if}
-      <time datetime={m.at} title={new Date(m.at).toLocaleString()}>{ago(m.at, clock.now)}</time>
+      <time datetime={m.at} title="{new Date(m.at).toLocaleString()} · {ago(m.at, clock.now)}">{clockTime(m.at)}</time>
     </header>
   {/if}
-  <div class="text" class:clamp={long && !expanded}>
-    {#each blocks(m.text) as b, k (k)}
-      {#if 'code' in b}
-        <pre class="code"><code>{b.code}</code></pre>
-      {:else}
-        <p>
-          {#each pieces(b.para, refs) as p, i (i)}
-            {#if 'ref' in p}
-              <a class="ref" href={href(refs[p.ref])} onclick={external(refs[p.ref]) ? undefined : link} target={external(refs[p.ref]) ? '_blank' : undefined} rel={external(refs[p.ref]) ? 'noopener' : undefined}>{short(refs[p.ref])}</a>
-            {:else}{@render textline(p.text)}{/if}
-          {/each}
-        </p>
-      {/if}
-    {/each}
-  </div>
-  {#if long}<button class="more" onclick={() => (expanded = !expanded)} aria-expanded={expanded}>{expanded ? 'Show less' : 'Show more'}</button>{/if}
+  {#if replyOf}
+    <p class="quote" data-reply-of={replyOf.id}><span class="qn">{sender(replyOf)}</span> {quote(replyOf.text)}</p>
+  {/if}
+  <div class="text"><Markdown text={m.text} cut={CUT} onrender={linked} /></div>
   {#if images.length}
     <p class="shots" aria-label="Images">
       {#each images as f (f.id)}
@@ -147,6 +137,7 @@
   }
   .body {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
     min-width: 0;
   }
@@ -191,6 +182,7 @@
   }
   .hover-time {
     visibility: hidden;
+    white-space: nowrap;
     color: var(--text-3);
     font-size: 10px;
     line-height: 22px;
@@ -198,14 +190,6 @@
   }
   .post:hover .hover-time {
     visibility: visible;
-  }
-  .via {
-    padding: 0 5px;
-    border-radius: var(--radius-pill);
-    background: var(--accent-soft);
-    color: var(--accent-ink);
-    font-size: var(--text-xs);
-    line-height: 17px;
   }
   .act {
     position: absolute;
@@ -231,33 +215,6 @@
       justify-self: start;
       opacity: 1;
     }
-  }
-  .text p {
-    margin: 0;
-  }
-  .text p + p,
-  .text p + .code,
-  .text .code + p {
-    margin-top: 4px;
-  }
-  .code {
-    margin: 2px 0;
-    padding: var(--s2) var(--s3);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-    background: var(--surface-sunken);
-    font-family: var(--mono);
-    font-size: var(--text-xs);
-    line-height: 1.5;
-    white-space: pre;
-    overflow-x: auto;
-  }
-  .ic {
-    padding: 0 4px;
-    border-radius: 4px;
-    background: var(--surface-sunken);
-    font-family: var(--mono);
-    font-size: 0.88em;
   }
   .shots {
     display: flex;
@@ -325,19 +282,33 @@
     margin: 0;
     font-size: var(--text-sm);
     line-height: 1.5;
-    white-space: pre-wrap;
     overflow-wrap: anywhere;
+    min-width: 0;
   }
-  /* Three lines of text, whatever blocks it holds (code folds with it). */
-  .clamp {
-    max-height: 4.5em;
-    overflow: hidden;
+  .text :global(p) {
+    margin: 0;
   }
-  .ref {
+  .text :global(p + *),
+  .text :global(* + p) {
+    margin-top: 4px;
+  }
+  .text :global(.ref) {
     font-family: var(--mono);
     font-size: 0.95em;
   }
-  .more,
+  .quote {
+    margin: 0 0 2px;
+    padding-left: var(--s2);
+    border-left: 2px solid var(--line-strong);
+    color: var(--text-2);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .qn {
+    font-weight: 600;
+  }
   .thread {
     justify-self: start;
     border: 0;

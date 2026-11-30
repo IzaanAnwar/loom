@@ -25,23 +25,36 @@
     onpick?: () => void;
   } = $props();
 
-  const KEY = 'loom.room.agents';
-  let agentsOpen = $state(read());
-  function read(): boolean {
+  const AGENTS = 'loom.room.agents';
+  const GONE = 'loom.room.gone';
+  let agentsOpen = $state(read(AGENTS));
+  let goneOpen = $state(read(GONE));
+  function read(key: string): boolean {
     try {
-      return localStorage.getItem(KEY) === 'open';
+      return localStorage.getItem(key) === 'open';
     } catch {
       return false;
     }
   }
-  function toggle() {
-    agentsOpen = !agentsOpen;
+  function remember(key: string, open: boolean) {
     try {
-      localStorage.setItem(KEY, agentsOpen ? 'open' : 'closed');
+      localStorage.setItem(key, open ? 'open' : 'closed');
     } catch {
       // private window: the rail still works, it just forgets
     }
   }
+  function toggle() {
+    agentsOpen = !agentsOpen;
+    remember(AGENTS, agentsOpen);
+  }
+  function toggleGone() {
+    goneOpen = !goneOpen;
+    remember(GONE, goneOpen);
+  }
+
+  /** Sessions gone by `room who`'s rule (ended, or quiet a day with nothing for the owner) fold under Gone. */
+  const here = $derived((desk ?? []).filter((t) => !t.gone));
+  const gone = $derived((desk ?? []).filter((t) => t.gone));
 
   const items = $derived((channels ?? []).filter((c) => c.kind === 'item'));
   const agents = $derived((channels ?? []).filter((c) => c.kind === 'all' || c.kind === 'repo'));
@@ -58,6 +71,30 @@
   {#if open}<span class="mention" aria-label="{open} {open === 1 ? 'question' : 'questions'} for you">{open}</span>{/if}
   {#if mentions}<span class="at" aria-label="{mentions} unread {mentions === 1 ? 'message names' : 'messages name'} you">@{mentions}</span>{/if}
   {#if unread}<span class="count" aria-label="{unread} unread">{unread}</span>{/if}
+{/snippet}
+
+{#snippet deskRow(t: DeskThread)}
+  <li>
+    <a
+      class="ch desk"
+      class:on={on(t.id)}
+      class:unread={t.unread > 0}
+      class:gone={t.gone}
+      href={deskPath(t.desk)}
+      onclick={pick}
+      data-channel={t.id}
+      aria-current={on(t.id) ? 'page' : undefined}
+      title="{t.label} · {t.live ? (active.get(t.desk) ?? 'quiet') : 'not running'}{t.last ? `: ${t.last}` : ''}"
+    >
+      {#if t.desk === 'all'}
+        <span class="glyph" aria-hidden="true"><Icon name="team" size={14} /></span>
+      {:else}
+        <span class="chip" style:--h={hue(t.label)} aria-hidden="true">{initials(t.label)}<span class="dot {active.get(t.desk) ?? 'quiet'}"></span></span>
+      {/if}
+      <span class="label">{t.label}</span>
+      {@render badge(t.unread, t.open)}
+    </a>
+  </li>
 {/snippet}
 
 <nav class="channels" aria-label="Channels">
@@ -80,30 +117,15 @@
     <ul class="list" aria-hidden="true">{#each [0, 1, 2] as i (i)}<li><span class="skel"></span></li>{/each}</ul>
   {:else}
     <ul class="list" aria-label="Desk">
-      {#each desk as t (t.id)}
-        <li>
-          <a
-            class="ch desk"
-            class:on={on(t.id)}
-            class:unread={t.unread > 0}
-            class:gone={!t.live}
-            href={deskPath(t.desk)}
-            onclick={pick}
-            data-channel={t.id}
-            aria-current={on(t.id) ? 'page' : undefined}
-            title="{t.label} · {t.live ? (active.get(t.desk) ?? 'quiet') : 'not running'}{t.last ? `: ${t.last}` : ''}"
-          >
-            {#if t.desk === 'all'}
-              <span class="glyph" aria-hidden="true"><Icon name="team" size={14} /></span>
-            {:else}
-              <span class="chip" style:--h={hue(t.label)} aria-hidden="true">{initials(t.label)}<span class="dot {active.get(t.desk) ?? 'quiet'}"></span></span>
-            {/if}
-            <span class="label">{t.label}</span>
-            {@render badge(t.unread, t.open)}
-          </a>
-        </li>
-      {/each}
+      {#each here as t (t.id)}{@render deskRow(t)}{/each}
     </ul>
+    {#if gone.length}
+      <button class="fold gone-fold" onclick={toggleGone} aria-expanded={goneOpen} aria-controls="rail-gone" data-desk-gone={gone.length}>
+        <span class="caret" class:open={goneOpen} aria-hidden="true"><Icon name="right" size={11} /></span>
+        Gone ({gone.length})
+      </button>
+      {#if goneOpen}<ul class="list" id="rail-gone" aria-label="Gone sessions">{#each gone as t (t.id)}{@render deskRow(t)}{/each}</ul>{/if}
+    {/if}
   {/if}
 
   <h3>Items</h3>
@@ -218,8 +240,19 @@
     color: var(--text);
     font-weight: 600;
   }
+  .ch.gone {
+    opacity: 0.65;
+  }
   .ch.gone .label {
     color: var(--text-3);
+  }
+  .gone-fold {
+    min-height: 30px;
+    margin: 0;
+    padding: 0 var(--s2);
+    color: var(--text-3);
+    font-size: var(--text-xs);
+    font-weight: 600;
   }
   .glyph {
     flex: none;

@@ -14,13 +14,14 @@
   import Channels from './Channels.svelte';
   import Composer from './Composer.svelte';
   import DeskView from './DeskView.svelte';
+  import Divider from './Divider.svelte';
   import OwnerView from './OwnerView.svelte';
   import Post from './Post.svelte';
   import Presence from './Presence.svelte';
   import StatusCard from './StatusCard.svelte';
   import Switcher from './Switcher.svelte';
   import ThreadPane from './ThreadPane.svelte';
-  import { channelPath, continues, deskPath, isOwner, seqOf, sender, shownBefore, viewOf, waited, type Draft, type Place } from './room';
+  import { channelPath, continues, deskPath, isOwner, sameDay, seqOf, sender, shownBefore, viewOf, waited, type Draft, type Place } from './room';
 
   /** The room opens on the owner's view (CER-316): Overview (what needs you, your desk, items in play and what
    *  changed since you looked), Needs you, a private desk thread per session, item channels with a status card,
@@ -78,6 +79,7 @@
   const active = $derived(new Map((cards ?? []).map((c) => [c.session_id, c.status])));
   const items = $derived((channels ?? []).filter((c) => c.kind === 'item').map((c) => ({ id: c.id, title: c.label })));
   const needsCount = $derived(owner ? owner.now.needs.count : null);
+  const goneDesks = $derived(new Set((owner?.desk ?? []).filter((t) => t.gone).map((t) => t.desk)));
   const unreadTotal = $derived(
     (channels ?? []).filter((c) => c.kind === 'item').reduce((n, c) => n + c.unread, 0) + (owner?.desk ?? []).reduce((n, t) => n + t.unread, 0),
   );
@@ -280,6 +282,18 @@
     return sent.note ?? (sent.recipients.length ? null : `${sent.id} waits: nobody matching ${sent.to} is here yet.`);
   }
 
+  /** On a phone the room's search row is hidden until the channel bar's search opens it (one bar fewer). */
+  let searching = $state(false);
+  async function jump() {
+    if (!window.matchMedia('(max-width: 760px)').matches) {
+      switcher = true;
+      return;
+    }
+    searching = !searching;
+    await tick();
+    if (searching) searchEl?.focus();
+  }
+
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   function onSearch() {
     clearTimeout(searchTimer);
@@ -406,7 +420,7 @@
     {#if channel && shownPins.length}
       <button class="btn ghost small" onclick={() => (pinsOpen = !pinsOpen)} aria-expanded={pinsOpen}>Pinned {shownPins.length}</button>
     {/if}
-    <button class="btn ghost small jump" onclick={() => (switcher = true)} aria-label="Jump to (⌘K)" title="Jump to (⌘K)"><Icon name="search" size={13} /><span class="kbd">⌘K</span></button>
+    <button class="btn ghost small jump" onclick={jump} aria-label="Jump to (⌘K)" title="Jump to (⌘K)"><Icon name="search" size={13} /><span class="kbd">⌘K</span></button>
     <button class="btn ghost small people-btn" onclick={() => (sheet = 'people')} aria-label="Who is here"><Icon name="team" size={13} /><span>People</span></button>
   </header>
 {/snippet}
@@ -454,10 +468,11 @@
           {#if filter !== 'all'}<span class="fcount">{shownPosts.length} of {posts.length}</span>{/if}
         </div>
       {/if}
-      <div class="stream" bind:this={scroller} onscroll={() => {
+      <div class="stream chat" bind:this={scroller} onscroll={() => {
         if (scroller && scroller.scrollTop < 60) void loadOlder();
         if (atBottom()) markRead();
       }}>
+        <div class="fill" aria-hidden="true"></div>
         {#if found}
           <div class="found-h">
             <strong>Search “{found.query}”</strong>
@@ -473,7 +488,8 @@
           {#if streamError}<p class="err" role="alert">{streamError} <button class="btn ghost small" onclick={() => loadNewest(true)}>Try again</button></p>{/if}
           {#if older}<button class="btn ghost small older" onclick={loadOlder} disabled={loadingOlder}>{loadingOlder ? 'Loading…' : 'Older messages'}</button>{/if}
           {#each shownPosts as p, i (p.id)}
-            {#if p.id === firstNew && i > 0}<div class="new-line" role="separator" aria-label="New since you last read"><span>New</span></div>{/if}
+            {#if !sameDay(shownPosts[i - 1], p)}<Divider at={p.at} />{/if}
+            {#if p.id === firstNew && i > 0}<Divider unread />{/if}
             <Post
               m={p}
               refs={page?.refs ?? {}}
@@ -502,7 +518,9 @@
   </div>
 {/snippet}
 
-<main class="page room" data-page="room">
+<svelte:document onvisibilitychange={() => document.visibilityState === 'visible' && ownerLater()} />
+
+<main class="page room" class:searching data-page="room">
   <PageHeader title="Room" icon="comment">
     <label class="search">
       <Icon name="search" size={13} />
@@ -522,7 +540,7 @@
     {:else}
       <aside class="right" class:sheet-on={sheet === 'people'} aria-label="People pane">
         <div class="sheet-head"><strong>Who is here</strong><button class="btn ghost icon small" onclick={() => (sheet = null)} aria-label="Close"><Icon name="close" size={13} /></button></div>
-        <Presence {cards} />
+        <Presence {cards} gone={goneDesks} />
       </aside>
     {/if}
     {#if sheet}<button class="scrim" aria-label="Close" onclick={() => (sheet = null)}></button>{/if}
@@ -755,23 +773,18 @@
     overflow: auto;
     padding: var(--s2) 0 var(--s3);
   }
+  /* Like any chat, a short thread sits on the composer, not at the top of the pane. */
+  .chat {
+    display: flex;
+    flex-direction: column;
+  }
+  .fill {
+    flex: 1 0 0;
+  }
   .older {
     display: block;
+    align-self: center;
     margin: var(--s1) auto var(--s2);
-  }
-  .new-line {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
-    margin: var(--s2) var(--s4);
-    color: var(--accent-ink);
-    font-size: var(--text-xs);
-    font-weight: 600;
-  }
-  .new-line::after {
-    content: '';
-    flex: 1;
-    border-top: 1px solid var(--accent);
   }
   .dock {
     padding: var(--s2) var(--s4) var(--s3);
@@ -864,6 +877,10 @@
     }
   }
   @media (max-width: 760px) {
+    /* On a phone the channel bar has search and the app bar names the page: no third bar. */
+    .room:not(.searching) > :global(header.bar) {
+      display: none;
+    }
     .panes,
     .panes.threaded {
       grid-template-columns: minmax(0, 1fr);

@@ -1036,6 +1036,8 @@ export interface DecisionView {
   events: Event[];
   answers?: AnswerStep[];
   conflicts?: Conflict[];
+  /** A plan approval an agent answered relaying the owner: it waits for the owner's own Approve and create. */
+  owner_confirms?: boolean;
 }
 
 export interface ReleaseRow {
@@ -1420,6 +1422,8 @@ export interface DeskThread {
   desk: string;
   label: string;
   live: boolean;
+  /** Ended, or quiet as long as `room who` calls a session gone: folded away on the desk. */
+  gone: boolean;
   messages: number;
   unread: number;
   open: number;
@@ -1633,6 +1637,12 @@ export interface Artefact {
 export interface TaskFile extends Artefact {
   html?: string;
   text?: string;
+}
+
+/** `POST /api/render`: one text as sanitised HTML, and its preview when it is longer than the cut asked for. */
+export interface RenderedText {
+  html: string;
+  preview?: string;
 }
 
 /** `GET /api/decisions/:id/task`: the body rendered and as the plain text Copy puts on the clipboard. */

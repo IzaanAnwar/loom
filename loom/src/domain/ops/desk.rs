@@ -9,13 +9,13 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::msg::{self, Kind, Message, Post, Sent};
-use super::{Ctx, channel, settings};
+use super::{Ctx, channel, room, settings};
 use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
-use crate::store::{EventQuery, Reader, Tx};
+use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
 
 /// The thread of the owner's words to every session.
 pub const EVERYONE: &str = "all";
@@ -98,6 +98,8 @@ pub struct Thread {
     pub label: String,
     /// The session is live (always true for everyone).
     pub live: bool,
+    /// Ended, or gone by `room who`'s rule (`room::gone`): the desk and the people pane fold it away.
+    pub gone: bool,
     pub messages: usize,
     /// Messages to the owner after the owner's read cursor.
     pub unread: usize,
@@ -139,7 +141,8 @@ pub fn threads(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Thread>> {
     let sent = channel::window(r, ctx)?;
     let by_msg = threads_by_msg(ctx.cfg, &sent);
     let answered: BTreeSet<&str> = sent.iter().filter_map(|e| str_of(e, "reply_to")).collect();
-    let live: BTreeSet<String> = r.live_sessions()?.into_iter().map(|s| s.id).collect();
+    let seen: BTreeMap<String, Ts> = r.live_sessions()?.into_iter().map(|s| (s.id, s.last_seen_at)).collect();
+    let live: BTreeSet<String> = seen.keys().cloned().collect();
     let mut by: BTreeMap<String, Thread> = BTreeMap::new();
     let mut cursors: BTreeMap<String, i64> = BTreeMap::new();
     for e in &sent {
@@ -172,9 +175,26 @@ pub fn threads(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Thread>> {
     let mut everyone = by.remove(EVERYONE).map_or_else(|| empty(r, EVERYONE, true), Ok)?;
     everyone.live = true;
     let mut rest: Vec<Thread> = by.into_values().collect();
+    let asking: BTreeSet<String> = r
+        .decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?
+        .into_iter()
+        .filter_map(|d| d.asked_by_session)
+        .collect();
+    for t in &mut rest {
+        let waits = t.unread > 0 || t.open > 0 || asking.contains(&t.desk);
+        t.gone = match seen.get(&t.desk) {
+            Some(at) => room::gone(*at, ctx.now, waits),
+            None => !waits,
+        };
+    }
     rest.sort_by(|a, b| {
         let busy = |t: &Thread| t.unread > 0 || t.open > 0;
-        busy(b).cmp(&busy(a)).then(b.last_at.cmp(&a.last_at)).then(b.live.cmp(&a.live)).then(a.label.cmp(&b.label))
+        a.gone
+            .cmp(&b.gone)
+            .then(busy(b).cmp(&busy(a)))
+            .then(b.last_at.cmp(&a.last_at))
+            .then(b.live.cmp(&a.live))
+            .then(a.label.cmp(&b.label))
     });
     let mut out = vec![everyone];
     out.extend(rest);
@@ -187,6 +207,7 @@ fn empty(r: &dyn Reader, desk: &str, live: bool) -> Result<Thread> {
         desk: desk.to_string(),
         label: label_of(r, desk)?,
         live,
+        gone: false,
         messages: 0,
         unread: 0,
         open: 0,

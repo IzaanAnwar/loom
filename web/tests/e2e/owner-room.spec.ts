@@ -140,13 +140,17 @@ test('decision and task cards: the before and after side by side, a value copied
 
   await page.goto('/room/owner');
   const card = page.locator(`[data-card-decision="${approval}"]`);
-  await expect(card.locator('[data-state]')).toHaveText('Open');
+  // CER-611: compact first (what, who asks, why, the answers); Details opens the rest.
+  await expect(card.getByRole('button', { name: 'Ship 30 days' })).toBeVisible();
+  await expect(card.getByRole('group', { name: 'Before and after' })).toHaveCount(0);
+  await card.locator('[data-details]').click();
   await expect(card.getByRole('group', { name: 'Before and after' })).toBeVisible();
   await expect(card.locator('.ln.del')).toHaveText('Refunds within 14 days.');
   await expect(card.locator('.ln.add')).toHaveText('Refunds within 30 days.');
   await expect(card).toContainText('the new wording ships');
 
   const t = page.locator(`[data-card-decision="${task}"]`);
+  await t.locator('[data-details]').click();
   await expect(t.locator('[data-field="type"]')).toContainText('TXT');
   await expect(t).toContainText('dig +short TXT');
   await t.getByRole('button', { name: 'Copy value' }).click();
@@ -190,4 +194,48 @@ test('⌘K jumps to an item with its status card, and at 390 the owner’s pages
   await page.locator('.channels [data-channel="overview"]').click();
   await expect(page).toHaveURL('/room');
   await expect(page.locator('.channels')).toBeHidden();
+});
+
+// CER-611: an ask's Markdown renders (a plan's table is a table, not pipes) on Needs you, in the room and on its
+// page; the room counts Needs you once; a session gone a day folds away on the desk as `room who` counts it.
+test('a plan table renders everywhere, Needs you counts one set, and a gone session folds away', async ({ page }) => {
+  const plan = '| Key | Title |\n|---|---|\n| scope | The scope map |\n| pilot | One flow end to end |\n\nForecast: likely 4 days. <script>window.hit = 1</script>';
+  writeFileSync(`${root}plan.md`, plan);
+  const d = loom<{ id: string }>(
+    ['decide', 'ask', `Plan for ${s.retry}: 2 items`, 'creating the 2 children', '--kind', 'approval', '--work', s.retry,
+      '--body-file', `${root}plan.md`, '--situation', 'The plan is drafted', '--option', 'Approve', '--does', 'the items are created',
+      '--option', 'Change it', '--does', 'the plan is redrafted'],
+    { LOOM_SESSION: 'e2e-plan-0005' },
+  ).id;
+  loom(['desk', 'say', 'Parked for the night'], { LOOM_SESSION: 'e2e-gone-0006', LOOM_NOW: '2026-10-30T09:00:00Z' });
+
+  await page.goto('/now');
+  await page.locator(`[data-row="${d}"]`).click();
+  const detail = page.locator(`[data-now="${d}"]`);
+  await expect(detail.locator('table th').first()).toHaveText('Key');
+  await expect(detail.locator('td', { hasText: 'pilot' })).toBeVisible();
+  await expect(detail).not.toContainText('|---|');
+  expect(await page.evaluate(() => (window as unknown as { hit?: number }).hit)).toBeUndefined();
+
+  await page.goto(`/decisions/${d}`);
+  await expect(page.locator(`[data-decision="${d}"] table`).getByRole('cell', { name: 'scope', exact: true })).toBeVisible();
+
+  await page.goto('/room');
+  const badge = await page.locator('#needs-h .n').innerText();
+  await expect(page.locator('[data-lede]')).toContainText(`${badge} things need you`);
+  const all = page.locator('[data-needs-all]');
+  if (await all.count()) await expect(all).toHaveText(`All ${badge}`);
+  await expect(page.locator('.channels [data-channel="owner"] .mention')).toHaveText(badge);
+
+  // Its words wait unread, so it is not gone yet; once read it folds away, in the rail and among the people.
+  await expect(page.locator('.channels [data-channel="desk:e2e-gone-0006"]')).toBeVisible();
+  const origin = new URL(page.url()).origin;
+  const read = await page.request.post('/api/room/read', { data: { channel: 'desk:e2e-gone-0006' }, headers: { Origin: origin } });
+  expect(read.ok()).toBe(true);
+  await page.reload();
+  const fold = page.locator('.channels [data-desk-gone]');
+  await expect(fold).toHaveText(/Gone \(\d+\)/);
+  await expect(page.locator('.channels [data-channel="desk:e2e-gone-0006"]')).toHaveCount(0);
+  await fold.click();
+  await expect(page.locator('.channels [data-channel="desk:e2e-gone-0006"]')).toBeVisible();
 });
