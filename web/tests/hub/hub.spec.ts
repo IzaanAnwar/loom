@@ -155,7 +155,8 @@ test('card panel: description, labels, size, Jira, links, comments and a history
   await panel.getByLabel('New label').fill('Urgent fix');
   await panel.getByLabel('New label').press('Enter');
   await panel.getByLabel('Size').selectOption('xl');
-  await panel.getByRole('button', { name: 'Unlink' }).click();
+  page.once('dialog', (d) => void d.accept());
+  await panel.getByRole('button', { name: 'Unlink the Jira story' }).click();
   await panel.getByRole('textbox', { name: 'New comment' }).fill('Looks good');
   await panel.getByRole('button', { name: 'Comment', exact: true }).click();
   await panel.getByRole('button', { name: 'Link a card' }).click();

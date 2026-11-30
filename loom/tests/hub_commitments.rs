@@ -1308,7 +1308,7 @@ fn planning_splits_into_modules_with_a_jira_story_each_and_all_reference_each_ot
     assert_eq!(mods.len(), 2);
     assert!(mods.iter().all(|m| m.jira_wanted && m.parent.as_deref() == Some("TEAM-1")), "{mods:?}");
     assert_eq!(mods[0].assignee.as_deref(), Some("ana"));
-    assert!(texts(&card(&h, "TEAM-1")).contains(&"split: split into TEAM-3, TEAM-4, a Jira story for each".to_string()));
+    assert!(texts(&card(&h, "TEAM-1")).contains(&"split: split into TEAM-3 and TEAM-4, each with a Jira story".to_string()));
 
     // ana's laptop picks up her module; an agent item goes under it.
     sync(&mut a, &ana, &h);
@@ -1328,7 +1328,7 @@ fn planning_splits_into_modules_with_a_jira_story_each_and_all_reference_each_ot
     }
     let c3 = card(&h, "TEAM-3");
     assert_eq!((c3.jira_key.as_deref(), c3.jira_wanted), (Some(k3.as_str()), false), "the card shows its key");
-    assert!(texts(&c3).contains(&format!("jira: made the Jira story {k3}")));
+    assert!(texts(&c3).contains(&format!("jira: created the Jira story {k3}")));
     assert_eq!(cards::board(&*h.db, at(5)).unwrap().jira_site.as_deref(), Some("acme.atlassian.net"));
 
     // The next pass names the modules' new keys; after that a settled card writes nothing to Jira.

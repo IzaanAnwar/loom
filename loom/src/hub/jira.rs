@@ -249,7 +249,7 @@ fn sync_held(
                     let status = status_for(Stage::Planned);
                     if db.set_jira(&o.id, &key, status)? {
                         db.set_card_jira(&o.id, false, true, Some(&text))?;
-                        hub_event(db, &o.id, clock.now(), format!("made the Jira story {key}"))?;
+                        hub_event(db, &o.id, clock.now(), format!("created the Jira story {key}"))?;
                         o.jira_key = Some(key);
                         o.jira_status = Some(status.to_string());
                         out.created.push(o.id.clone());

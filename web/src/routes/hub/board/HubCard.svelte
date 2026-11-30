@@ -40,7 +40,7 @@
     {#if card.at_risk}<span class="chip critical" title={card.risk_reasons.join('; ')}><Icon name="flag" size={11} />At risk</span>{/if}
     {#if card.target_date}<span class="chip" title="Target date"><Icon name="clock" size={11} />{day(card.target_date)}</span>{/if}
     {#if card.jira_key}<span class="chip mono" title="Jira {card.jira_status ?? ''}">{card.jira_key}</span>{/if}
-    {#if card.estimate}<span class="chip size" title="Size">{card.estimate.toUpperCase()}</span>{/if}
+    {#if card.estimate}<span class="chip size">Size {card.estimate.toUpperCase()}</span>{/if}
     {#each card.labels.slice(0, 2) as l (l)}<span class="chip label">{l}</span>{/each}
     {#if card.labels.length > 2}<span class="chip label" title={card.labels.slice(2).join(', ')}>+{card.labels.length - 2}</span>{/if}
   </div>
@@ -117,7 +117,7 @@
     align-items: center;
     gap: 5px;
     margin: 0;
-    color: var(--red-ink);
+    color: var(--amber-ink);
     font-size: var(--text-xs);
     font-weight: 600;
   }

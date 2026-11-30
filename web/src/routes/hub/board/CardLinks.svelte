@@ -45,7 +45,7 @@
           {#if c}<ColumnIcon column={c.column} />{/if}
           <button class="open" onclick={() => hub.open(l.card)} disabled={!c}><span class="mono">{l.card}</span> {l.title}</button>
           {#if l.done}<span class="faint small">Shipped</span>{/if}
-          <button class="btn ghost small icon" onclick={() => run(() => hubApi.unlink(card.id, l.card))} disabled={busy} aria-label="Remove the link to {l.card}" title="Remove link"><Icon name="close" size={12} /></button>
+          <button class="btn ghost small icon" onclick={() => confirm(`Remove the link between ${card.id} and ${l.card}?`) && run(() => hubApi.unlink(card.id, l.card))} disabled={busy} aria-label="Remove the link to {l.card}" title="Remove link"><Icon name="close" size={12} /></button>
         </li>
       {/each}
     </ul>
@@ -96,7 +96,7 @@
     font-size: var(--text-xs);
   }
   .kind.blocked {
-    color: var(--red-ink);
+    color: var(--amber-ink);
     font-weight: 600;
   }
   .open {

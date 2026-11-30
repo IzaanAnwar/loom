@@ -67,8 +67,8 @@
             <span class="ic {tone(h)}"><Icon name={ICON[h.kind] ?? 'more'} size={12} /></span>
             <span class="what">
               {#if h.by && !FACT.has(h.kind)}<b>{hub.name(h.by)}</b> {keepCase(h.text)}{:else}{prose(h.text)}{/if}
+              {#if h.link && safeUrl(h.link)}<a href={safeUrl(h.link)} target="_blank" rel="noreferrer" aria-label="Open the pull request on GitHub"><Icon name="external" size={11} /></a>{/if}
               {#if h.by && FACT.has(h.kind)}<span class="via">· {hub.name(h.by)}'s laptop</span>{/if}
-              {#if h.link && safeUrl(h.link)}<a href={safeUrl(h.link)} target="_blank" rel="noreferrer" aria-label="Open the PR"><Icon name="external" size={11} /></a>{/if}
             </span>
             <time datetime={h.at}>{time(h.at)}</time>
           </li>

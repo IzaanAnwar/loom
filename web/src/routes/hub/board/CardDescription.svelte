@@ -79,6 +79,7 @@
   }
   .edit-btn {
     justify-self: start;
+    margin-left: calc(-1 * var(--s2));
     color: var(--text-3);
   }
   .add {

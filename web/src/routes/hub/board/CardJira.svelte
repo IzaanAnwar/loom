@@ -27,6 +27,11 @@
     editing = true;
   }
 
+  async function unlink() {
+    if (!confirm(`Unlink ${card.jira_key} from ${card.id}? The Jira story stays in Jira; you can link it again.`)) return;
+    await run(() => hubApi.edit(card.id, { jira_key: null }));
+  }
+
   async function save(e: SubmitEvent) {
     e.preventDefault();
     const k = key.trim().toUpperCase();
@@ -47,8 +52,8 @@
     {#if url}<a class="mono keylink" href={url} target="_blank" rel="noreferrer">{card.jira_key}<Icon name="external" size={11} /></a>{:else}<span class="mono">{card.jira_key}</span>{/if}
     {#if card.jira_status}<span class="chip">{card.jira_status}</span>{/if}
     <span class="acts">
-      <button class="btn ghost small" onclick={start} disabled={busy}>Change</button>
-      <button class="btn ghost small" onclick={() => run(() => hubApi.edit(card.id, { jira_key: null }))} disabled={busy}>Unlink</button>
+      <button class="btn ghost small" onclick={start} disabled={busy} aria-label="Change the Jira key">Change</button>
+      <button class="btn ghost small" onclick={unlink} disabled={busy} aria-label="Unlink the Jira story">Unlink</button>
     </span>
   {:else if card.jira_wanted}
     <span class="chip active" title="The hub's Jira sync makes it on its next turn">Story requested</span>
@@ -83,7 +88,7 @@
   }
   .acts {
     display: inline-flex;
-    gap: 2px;
+    gap: var(--s3);
     margin-left: auto;
   }
   .acts .btn {

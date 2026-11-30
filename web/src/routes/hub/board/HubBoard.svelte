@@ -179,7 +179,7 @@
           {#if c.parent}<span class="chip">Module of {c.parent}</span>{/if}
           {#if c.modules.length}<span class="chip">{c.modules.length} modules</span>{/if}
           {#if c.at_risk}<span class="chip critical"><Icon name="flag" size={11} />At risk</span>{/if}
-          {#if c.blocked_by.length}<span class="chip critical" title="Waits until {c.blocked_by.join(', ')} ships"><Icon name="block" size={11} />Blocked</span>{/if}
+          {#if c.blocked_by.length}<span class="chip warning" title="Waits until {c.blocked_by.join(', ')} ships"><Icon name="block" size={11} />Blocked</span>{/if}
           {#each c.labels.slice(0, 2) as l (l)}<span class="chip wide">{l}</span>{/each}
           {#if c.waiting.length}<span class="chip warning" title={c.waiting.map((w) => w.what).join('\n')}><Icon name="clock" size={11} />{c.waiting.length} waiting</span>{/if}
           {#if c.rollup.total}<span class="parts wide">{c.rollup.qa_verified + c.rollup.in_prod}/{c.rollup.total} parts</span>{/if}

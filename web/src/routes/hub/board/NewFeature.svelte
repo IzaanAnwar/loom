@@ -243,10 +243,10 @@
     justify-self: start;
   }
   .check {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: auto 1fr;
     align-items: center;
-    gap: 6px var(--s2);
+    gap: 2px 6px;
     font-size: var(--text-sm);
     cursor: pointer;
   }
@@ -255,6 +255,7 @@
     accent-color: var(--accent);
   }
   .check .faint {
+    grid-column: 2;
     font-size: var(--text-xs);
   }
   .small {

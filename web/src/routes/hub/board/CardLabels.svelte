@@ -60,6 +60,7 @@
   }
   .x {
     all: unset;
+    position: relative;
     display: inline-grid;
     place-items: center;
     width: 16px;
@@ -67,6 +68,12 @@
     border-radius: 3px;
     color: var(--text-3);
     cursor: pointer;
+  }
+  /* A 24px target around the small mark. */
+  .x::before {
+    content: '';
+    position: absolute;
+    inset: -4px;
   }
   .x:hover {
     background: var(--surface-active);

@@ -1304,8 +1304,16 @@ pub fn split(
     for c in checked {
         ids.push(insert_card(db, prefix, by, c, now)?);
     }
-    let jira = if jira_stories { ", a Jira story for each" } else { "" };
-    event(db, id, now, by, "split", format!("split into {}{jira}", ids.join(", ")))?;
+    let jira = match (jira_stories, ids.len()) {
+        (false, _) => "",
+        (true, 1) => ", with a Jira story",
+        (true, _) => ", each with a Jira story",
+    };
+    let list = match ids.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => ids.join(""),
+    };
+    event(db, id, now, by, "split", format!("split into {list}{jira}"))?;
     let mut all: BTreeMap<String, Card> = cards(db, now)?.into_iter().map(|c| (c.id.clone(), c)).collect();
     ids.iter()
         .map(|i| all.remove(i).ok_or_else(|| Error::usage(format!("no card {i} on the board"))))
