@@ -214,6 +214,15 @@ pub struct HandoffShape {
     /// CER-632: the item's title, so the receiver's board can make it on accept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// CER-632: the item's handoff note on the sender's board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// CER-632: the sender's worktree folder name (a hint, never a path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// CER-632: the item's open asks on the sender's side (`M-n: text`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<String>,
 }
 
 /// An ack's detail: whether it accepts the hand-over it answers.

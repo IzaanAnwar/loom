@@ -40,7 +40,7 @@ fn actor() -> Actor {
 }
 
 /// loom's team-room context: no session, the team service as its actor.
-fn service<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>) -> Result<Ctx<'a>> {
+pub(super) fn service<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>) -> Result<Ctx<'a>> {
     if tx.actor(ACTOR)?.is_none() {
         tx.upsert_actor(&actor())?;
     }
@@ -90,6 +90,10 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
         Some(m) => Some(msg::handle(&*tx, &Member::main(&m.session))?),
         None => None,
     };
+    let detail = match out.kind {
+        TeamKind::Handoff => super::team_handoff::context(&*tx, ctx, out.work.as_deref(), out.detail.clone())?,
+        _ => out.detail.clone(),
+    };
     let env = Envelope {
         id: super::new_id(ctx.now),
         from: Address { person: me(ctx), session: from_session },
@@ -99,7 +103,7 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
         work: out.work.clone(),
         covered_by: out.covered_by.clone(),
         reply_to: out.reply_to.clone(),
-        detail: out.detail.clone(),
+        detail,
         sent_at: ctx.now,
     };
     env.check()?;
