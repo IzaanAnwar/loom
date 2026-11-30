@@ -15,6 +15,8 @@ pub fn render(md: &str) -> String {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let parser = Parser::new_ext(md, opts).map(|e| match e {
         Event::TaskListMarker(done) => Event::Text(if done { "☑ " } else { "☐ " }.into()),
+        // Agents write line by line (a forecast, then each phase): a single line break is kept, as on GitHub.
+        Event::SoftBreak => Event::HardBreak,
         Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
             Event::Start(Tag::Link { link_type, dest_url, title, id })
         }
@@ -539,10 +541,19 @@ mod tests {
         Forecast: likely 10 working days.\n";
 
     #[test]
-    fn a_plan_table_renders_as_a_table() {
+    fn a_plan_table_renders_as_a_table_in_its_own_scroll_box() {
         let h = render(PLAN);
-        assert!(h.contains("<table>") && h.contains("<th>Key</th>") && h.contains("<td>pilot</td>"), "{h}");
+        assert!(h.contains(r#"<div class="md-table"><table>"#) && h.contains("</table></div>"), "{h}");
+        assert!(h.contains("<th>Key</th>") && h.contains("<td>pilot</td>"), "{h}");
         assert!(!h.contains("|---|"), "{h}");
+        let text = render("a `<table>` and <div class=\"md-table\">x</div>");
+        assert!(!text.contains(r#"<div class="md-table">"#) && text.contains("&lt;table&gt;"), "{text}");
+    }
+
+    #[test]
+    fn a_single_line_break_is_kept() {
+        let h = render("Forecast: likely 6 days\n  phase p1: likely 3\nwarn overload");
+        assert_eq!(h.matches("<br").count(), 2, "{h}");
     }
 
     #[test]
