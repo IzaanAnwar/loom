@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import fixture from '../../src/lib/hub-fixture.json' with { type: 'json' };
 import * as demo from './demo';
 
 /** The hub pages on the demo team. SCREENS=<dir> also saves a screenshot of each page for design review. */
@@ -9,6 +10,7 @@ async function mock(page: Page, writes: { method: string; path: string; body: un
   await page.route('**/hub/api/**', async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname.replace('/hub/api/', '');
+    if (path === 'charts') return route.fulfill({ json: fixture.charts });
     if (req.method() !== 'GET') {
       writes.push({ method: req.method(), path, body: req.postDataJSON() });
       const id = path.startsWith('outcomes/') ? path.split('/')[1] : 'TEAM-12';
@@ -36,7 +38,7 @@ test('overview answers on one screen', async ({ page }) => {
   await mock(page);
   await page.goto('/hub/#overview');
   const main = page.locator('.main-pane');
-  for (const text of ['Invoice PDF footer', 'Reminder email templates', 'Send the 1-day reminder by SMS too?', 'mail provider raising the send limit', 'acme-app', '$104.90']) {
+  for (const text of ['Invoice PDF footer', 'Reminder email templates', 'Send the 1-day reminder by SMS too?', 'mail provider raising the send limit', 'acme-app', '$39.20']) {
     await expect(main.getByText(text).first()).toBeVisible();
   }
   await shot(page, 'overview');
@@ -49,7 +51,11 @@ test('board: six fact columns, modules on feature cards, swimlanes, list, filter
   const feature = page.locator('[data-card="TEAM-4"]');
   await expect(feature.getByRole('list', { name: 'Modules' }).getByRole('listitem')).toHaveCount(2);
   await expect(page.locator('[data-column="waiting"] [data-card="TEAM-6"]')).toBeVisible();
+  await expect(page.locator('.colhead', { hasText: 'Shipped' })).toBeInViewport();
   await shot(page, 'board-kanban');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await shot(page, 'board-kanban-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
 
   await page.getByLabel('Swimlanes').selectOption('person');
   await expect(page.locator('.lane', { hasText: 'Ana' })).toBeVisible();
@@ -69,6 +75,7 @@ test('board: six fact columns, modules on feature cards, swimlanes, list, filter
   const panel = page.locator('[data-hub-panel="TEAM-6"]');
   for (const text of ['Parts by stage', 'Likely done', 'Waiting on', 'Pull requests', 'History', 'Few finished items']) await expect(panel.getByText(text).first()).toBeVisible();
   await expect(panel.getByText('#12')).toBeVisible();
+  await page.waitForTimeout(400);
   await shot(page, 'card-panel');
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
@@ -79,8 +86,9 @@ test('create a feature, split it into modules and assign each', async ({ page })
   await mock(page, writes);
   await page.goto('/hub/#board');
   await page.getByRole('button', { name: 'New feature' }).click();
-  await page.getByLabel('Feature').fill('Saved searches');
-  await page.getByLabel('Owner').selectOption('ana');
+  const dialog = page.getByRole('dialog', { name: 'New feature' });
+  await dialog.getByRole('textbox', { name: 'Feature' }).fill('Saved searches');
+  await dialog.getByLabel('Owner').selectOption('ana');
   await page.getByRole('button', { name: 'Add a module' }).click();
   await page.getByLabel('Module 1', { exact: true }).fill('Search API');
   await page.getByLabel('Module 1 person').selectOption('bo');
@@ -114,4 +122,11 @@ test('inbox and settings', async ({ page }) => {
   await expect(page.getByText('Work laptop')).toBeVisible();
   await expect(page.getByText('[link.private]')).toBeVisible();
   await shot(page, 'settings');
+});
+
+test('insights mounts the team charts', async ({ page }) => {
+  await mock(page);
+  await page.goto('/hub/#insights');
+  await expect(page.locator('.main-pane h1')).toBeVisible();
+  await shot(page, 'insights');
 });
