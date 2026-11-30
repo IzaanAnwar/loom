@@ -29,6 +29,7 @@
    *  on its own; new messages and facts arrive from the event stream. */
   let channels = $state<Channel[] | null>(null);
   let cards = $state<SessionCard[] | null>(null);
+  let teammates = $state<{ id: string; name: string }[]>([]);
   let pins = $state<Pin[]>([]);
   let owner = $state<OwnerRoom | null>(null);
   let inPlay = $state<ItemStatus[] | null>(null);
@@ -202,6 +203,10 @@
     void loadCards();
     void loadPins();
     void loadOwner();
+    void api
+      .team()
+      .then((t) => (teammates = t.people.filter((p) => !p.self).map((p) => ({ id: p.id, name: p.name }))))
+      .catch(() => {});
     window.addEventListener('keydown', keys, true);
     return () => window.removeEventListener('keydown', keys, true);
   });
@@ -512,7 +517,7 @@
         {/if}
       </div>
       <div class="dock">
-        <Composer bind:this={composer} id="room-text" label="Message the room as the owner" placeholder={isItem ? `Write on ${channel} as the owner` : `Message ${title}`} {members} {items} target={isItem ? `every session on ${channel}` : undefined} onsend={send} />
+        <Composer bind:this={composer} id="room-text" label="Message the room as the owner" placeholder={isItem ? `Write on ${channel} as the owner` : `Message ${title}`} {members} {teammates} {items} target={isItem ? `every session on ${channel}` : undefined} onsend={send} />
       </div>
     {/if}
   </div>
