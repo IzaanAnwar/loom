@@ -13,31 +13,32 @@ static AGENT_ANCESTOR: OnceLock<bool> = OnceLock::new();
 /// Reads the process tree once per process; the ancestry can't change while it lives. `App::open` calls
 /// it before any transaction, so later calls (inside transactions and polling loops) only read the cell.
 pub fn agent_ancestor(names: &[String]) -> bool {
-    *AGENT_ANCESTOR.get_or_init(|| has_ancestor(names))
+    *AGENT_ANCESTOR.get_or_init(|| nearest(&names.iter().map(String::as_str).collect::<Vec<_>>()).is_some())
 }
 
-fn has_ancestor(names: &[String]) -> bool {
+/// The name of the nearest ancestor named in `names`; None when there is none or `ps` can't run (a sandbox).
+pub fn nearest(names: &[&str]) -> Option<String> {
     if names.is_empty() {
-        return false;
+        return None;
     }
-    let Ok(out) = Command::new("ps").args(["-A", "-o", "pid=,ppid=,comm="]).output() else { return false };
+    let out = Command::new("ps").args(["-A", "-o", "pid=,ppid=,comm="]).output().ok()?;
     if !out.status.success() {
-        return false;
+        return None;
     }
     let table = parse(&String::from_utf8_lossy(&out.stdout));
     let mut pid = std::os::unix::process::parent_id();
     for _ in 0..MAX_HOPS {
-        let Some((ppid, comm)) = table.get(&pid) else { return false };
+        let (ppid, comm) = table.get(&pid)?;
         let base = comm.rsplit('/').next().unwrap_or(comm).trim_start_matches('-');
-        if names.iter().any(|n| n == base) {
-            return true;
+        if names.contains(&base) {
+            return Some(base.to_string());
         }
         if *ppid <= 1 || *ppid == pid {
-            return false;
+            return None;
         }
         pid = *ppid;
     }
-    false
+    None
 }
 
 /// The command lines of this process's ancestors, nearest first, up to (not including) `stop` (Claude Code's own

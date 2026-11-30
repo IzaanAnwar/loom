@@ -58,9 +58,16 @@ pub fn session_markers() -> impl Iterator<Item = &'static str> {
     ALL.into_iter().flat_map(|r| std::iter::once(r.session_var).chain(r.marker))
 }
 
-/// The session id a runtime set for the calling shell, read through `var`.
-pub fn env_session(var: impl Fn(&str) -> Option<String>) -> Option<String> {
-    ALL.iter().find_map(|r| var(r.session_var))
+/// The session id a runtime set for the calling shell, read through `var`. A runtime started from another's shell
+/// inherits the outer one's id too; then the nearest runtime process above the caller (`nearest`) decides, and Codex
+/// when it can't be told: Codex's sandbox hides the process table from its shells.
+pub fn env_session(var: impl Fn(&str) -> Option<String>, nearest: impl FnOnce() -> Option<Runtime>) -> Option<String> {
+    let set: Vec<(Runtime, String)> = ALL.into_iter().filter_map(|r| var(r.session_var).map(|id| (r, id))).collect();
+    if set.len() < 2 {
+        return set.into_iter().next().map(|(_, id)| id);
+    }
+    let pick = nearest().unwrap_or(CODEX);
+    set.iter().find(|(r, _)| *r == pick).or(set.first()).map(|(_, id)| id.clone())
 }
 
 #[cfg(test)]
@@ -78,9 +85,21 @@ mod tests {
     #[test]
     fn either_runtime_names_the_calling_session() {
         let codex = |k: &str| (k == "CODEX_THREAD_ID").then(|| "t-1".to_string());
-        assert_eq!(env_session(codex).as_deref(), Some("t-1"));
-        assert_eq!(env_session(|_| None), None);
+        assert_eq!(env_session(codex, || None).as_deref(), Some("t-1"));
+        assert_eq!(env_session(|_| None, || None), None);
         assert!(session_markers().any(|m| m == "CODEX_THREAD_ID"));
         assert!(session_markers().any(|m| m == "CLAUDECODE"));
+    }
+
+    #[test]
+    fn a_runtime_started_from_anothers_shell_is_its_own_session() {
+        let both = |k: &str| match k {
+            "CLAUDE_CODE_SESSION_ID" => Some("claude-outer".to_string()),
+            "CODEX_THREAD_ID" => Some("codex-inner".to_string()),
+            _ => None,
+        };
+        assert_eq!(env_session(both, || Some(CODEX)).as_deref(), Some("codex-inner"));
+        assert_eq!(env_session(both, || None).as_deref(), Some("codex-inner"), "a sandbox hides the process table");
+        assert_eq!(env_session(both, || Some(CLAUDE_CODE)).as_deref(), Some("claude-outer"));
     }
 }

@@ -8,6 +8,7 @@ use crate::cli::ancestry;
 use crate::clock::{self, Clock, Ts};
 use crate::config::Config;
 use crate::domain::model::{ActorKind, ExecState, RunKind, Source};
+use crate::domain::runtime;
 use crate::domain::ops::{self, Ctx};
 use crate::error::{Error, Result};
 use crate::store::{Db, Reader, RunQuery, Store, Tx};
@@ -41,8 +42,11 @@ impl Caller {
             agent_id: var("LOOM_AGENT"),
             run_id: var("LOOM_RUN"),
             actor_id: var("LOOM_ACTOR"),
-            agent_session: crate::domain::runtime::env_session(var),
-            in_agent: crate::domain::runtime::session_markers().any(|m| var(m).is_some()),
+            agent_session: runtime::env_session(var, || {
+                let names: Vec<&str> = runtime::ALL.iter().map(|r| r.process).collect();
+                ancestry::nearest(&names).and_then(|n| runtime::Runtime::by_process(&n))
+            }),
+            in_agent: runtime::session_markers().any(|m| var(m).is_some()),
             check_ancestors: true,
         }
     }
