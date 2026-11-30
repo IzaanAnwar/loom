@@ -791,3 +791,48 @@ fn the_api_answers_the_contract_field_for_field() {
         assert!(v.pointer(path).and_then(Value::as_array).is_some_and(|a| !a.is_empty()), "{path} is empty: {v}");
     }
 }
+
+/// CER-640: the Insights by week from the same facts: progress per person, time to verified and prod, waits,
+/// stability, rework with reasons, and cost per card before tokens per person (alphabetical, never ranked).
+#[test]
+fn insights_chart_progress_waits_stability_rework_and_cost_by_week() {
+    let h = rich_hub("cmt-charts");
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    let t = at(60);
+    let c = loom::hub::charts::charts(&*h.db, t, 3).unwrap();
+    let v = serde_json::to_value(&c).unwrap();
+    let mut diffs = Vec::new();
+    same_shape("charts", &v, &fixture["charts"], &mut diffs);
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert_eq!(c.weeks.len(), 3);
+    let last = 2;
+    let people: Vec<&str> = c.flow.verified.iter().map(|p| p.person.as_str()).collect();
+    assert_eq!(people, vec!["ana", "bo"], "alphabetical, everyone on the hub");
+    assert_eq!(c.flow.verified[0].values[last], 1.0, "ENG-1 reached prod, so it passed QA");
+    assert_eq!(c.flow.verified[1].values[last], 1.0, "bo's ENG-8 verified");
+    assert_eq!(c.flow.shipped[0].values[last], 1.0);
+    assert_eq!(c.flow.start_to_verified_h[last], Some(0.0), "first seen at qa_verified, no build fact before");
+    assert_eq!(c.stability.merged[last], 1.0);
+    assert_eq!(c.stability.flaky_tests[last], 1.0);
+    assert_eq!(c.rework.review_rounds[last], Some(2.0));
+    assert_eq!(c.rework.reopened[last], 1.0, "ENG-3 went from building back to planned");
+    assert_eq!(c.rework.rejected_rounds[last], 1.0);
+    assert_eq!(c.rework.reasons[0].text, "copy is wrong");
+    assert_eq!(c.waits.agent_wait_h[last], round_h(4 * 60), "D-1 asked at +1m, answered at +5m");
+    let bo = c.waits.queue.iter().find(|q| q.person == "bo").unwrap();
+    assert_eq!(bo.decisions, 1, "D-14 and D-15 are one question");
+    let ana = c.waits.queue.iter().find(|q| q.person == "ana").unwrap();
+    assert_eq!(ana.reviews, 1);
+    assert_eq!(c.cost.per_card[0].card, "TEAM-1");
+    assert_eq!((c.cost.per_card[0].cost_usd, c.cost.per_card[0].merged), (0.5, 1));
+    assert_eq!(c.cost.cost_usd_by_person[0].values[last], 1.5);
+    assert_eq!(c.cost.per_merged_change_usd[last], Some(1.5));
+    let text = v.to_string();
+    for banned in ["story_point", "velocity", "lines_of_code", "loc"] {
+        assert!(!text.contains(&format!("\"{banned}")), "{banned} in the insights");
+    }
+}
+
+fn round_h(secs: i64) -> f64 {
+    (secs as f64 / 3600.0 * 10.0).round() / 10.0
+}

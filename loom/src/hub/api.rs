@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::model::*;
-use super::{HubState, board, cards, insights, oidc};
+use super::{HubState, board, cards, charts, insights, oidc};
 use crate::clock::Ts;
 use crate::domain::team::{Envelope, Pulled};
 use crate::error::{Error, ErrorCode, Result};
@@ -450,6 +450,18 @@ pub async fn team_insights(
     let days = w.days.unwrap_or(30).clamp(1, 365);
     let since = now.minus(std::time::Duration::from_secs(days * 86_400));
     Ok(Json(blocking(move || insights::insights(&*db, since, now)).await?).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct Weeks {
+    weeks: Option<u32>,
+}
+
+/// CER-640: the team's Insights by week (`HubInsights`).
+pub async fn charts(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(w): Query<Weeks>) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || charts::charts(&*db, now, w.weeks.unwrap_or(12))).await?).into_response())
 }
 
 pub async fn daily(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(w): Query<Window>) -> ApiResult<Response> {

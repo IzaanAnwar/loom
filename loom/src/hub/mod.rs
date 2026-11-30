@@ -6,6 +6,7 @@
 pub mod api;
 pub mod board;
 pub mod cards;
+pub mod charts;
 pub mod http;
 pub mod insights;
 pub mod jira;
@@ -107,6 +108,7 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/api/cards", get(api::hub_cards))
         .route("/hub/api/overview", get(api::overview))
         .route("/hub/api/people", get(api::people))
+        .route("/hub/api/charts", get(api::charts))
         .route("/hub/api/insights", get(api::team_insights))
         .route("/hub/api/report", get(api::daily))
         .route("/hub/api/tokens", get(api::tokens).post(api::new_token))
