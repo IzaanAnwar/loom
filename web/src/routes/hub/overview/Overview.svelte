@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { hub, age, secsSince, usd, COLUMN_LABEL, cap, prose } from '../hub.svelte';
+  import { hub, age, secsSince, usd, COLUMN_LABEL, cap, day, prose } from '../hub.svelte';
   import { clock } from '../../../lib/clock.svelte';
   import { tokens } from '../../../lib/format';
   import PageHeader from '../../../shell/PageHeader.svelte';
@@ -33,6 +33,14 @@
   /** Scrolls to a section; the hub's routes live in the hash, so no anchor links. */
   const jump = (id: string): void => document.getElementById(id)?.scrollIntoView({ block: 'start' });
   const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+  /** Open features, at risk first, then by target date: who has each, how far its parts got, target vs likely. */
+  const features = $derived(
+    (hub.board?.cards ?? [])
+      .filter((c) => !c.parent && c.column !== 'shipped')
+      .sort((a, b) => Number(b.at_risk) - Number(a.at_risk) || (a.target_date ?? '9999').localeCompare(b.target_date ?? '9999')),
+  );
+  const done = (c: { rollup: { qa_verified: number; in_prod: number } }): number => c.rollup.qa_verified + c.rollup.in_prod;
 </script>
 
 {#snippet row(card: string | null, body: Snippet)}
@@ -94,6 +102,36 @@
         <li><button class="jump" onclick={() => jump('shipped-h')}>{o.shipped_this_week.length} shipped this week</button></li>
         <li><button class="jump" onclick={() => jump('cost-h')}>{usd(o.cost_week.cost_usd)} this week</button></li>
       </ul>
+
+      <section class="block" aria-labelledby="features-h" data-features>
+        {@render head('features-h', 'Features in progress', features.length)}
+        {#if features.length}
+          <ul class="rows features">
+            {#each features as c (c.id)}
+              {#snippet body()}
+                <span class="id lead">{c.id}</span>
+                <span class="main">
+                  <span class="text one">{c.title}</span>
+                  <span class="faint small">{c.modules.length ? plural(c.modules.length, 'module', 'modules') : 'No modules yet'}</span>
+                </span>
+                <span class="fcol owner">{#if c.assignee}{@render person(c.assignee)}{:else}<span class="faint">Unassigned</span>{/if}</span>
+                <span class="fcol parts" title="{done(c)} of {c.rollup.total} parts QA verified or in prod">
+                  <span class="track"><span style:width="{c.rollup.total ? (100 * done(c)) / c.rollup.total : 0}%"></span></span>
+                  <span class="num">{done(c)}/{c.rollup.total}</span>
+                </span>
+                <span class="fcol dates">
+                  {#if c.target_date}<span>Target {day(c.target_date)}</span>{:else}<span class="faint">No target</span>{/if}
+                  {#if c.forecast}<span class:late={c.at_risk} class:faint={!c.at_risk}>likely {day(c.forecast.p50)}–{day(c.forecast.p85)}</span>{/if}
+                </span>
+                <span class="fcol stage"><span class="chip" class:critical={c.at_risk}>{c.at_risk ? 'At risk' : COLUMN_LABEL[c.column]}</span></span>
+              {/snippet}
+              {@render row(c.id, body)}
+            {/each}
+          </ul>
+        {:else}
+          <p class="quiet">No features in progress. Assign one from the Board.</p>
+        {/if}
+      </section>
 
       <div class="grid">
         <div class="col">
@@ -303,6 +341,53 @@
     max-width: 1320px;
     padding: var(--s4) var(--s6) var(--s6);
     min-width: 0;
+  }
+  .features .fcol {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s2);
+    font-size: var(--text-sm);
+  }
+  .features .owner {
+    width: 120px;
+  }
+  .features .parts {
+    width: 120px;
+    color: var(--text-2);
+  }
+  .features .dates {
+    width: 200px;
+    justify-content: flex-end;
+    font-variant-numeric: tabular-nums;
+  }
+  .features .stage {
+    width: 84px;
+    justify-content: flex-end;
+  }
+  .features .late {
+    color: var(--red-ink);
+  }
+  .features .small {
+    font-size: var(--text-xs);
+  }
+  .track {
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--surface-active);
+    overflow: hidden;
+  }
+  .track span {
+    display: block;
+    height: 100%;
+    background: var(--green);
+  }
+  @media (max-width: 900px) {
+    .features .parts,
+    .features .dates {
+      display: none;
+    }
   }
   .grid {
     display: grid;

@@ -18,7 +18,14 @@
   const wait = $derived(waitLine(card, hub.name));
 </script>
 
-<CardFrame id={card.id} title={card.title} peeked={hub.peek === card.id} onopen={() => hub.open(card.id)} data-card={card.id} data-column={card.column}>
+<CardFrame id={card.id} title={card.title} peeked={hub.peek === card.id} onopen={() => hub.open(card.id)}
+  onkeydown={(e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+      e.preventDefault();
+      hub.open(card.id);
+    }
+  }}
+  data-card={card.id} data-column={card.column}>
   {#snippet lead()}
     {#if card.repo}<RepoIcon repo={card.repo} size={14} />{/if}
   {/snippet}

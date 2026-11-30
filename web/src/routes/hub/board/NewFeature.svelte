@@ -21,6 +21,8 @@
   const form = $state({ title: '', description: '', priority: 'medium' as Priority, target_date: '', assignee: '', repo: '', jira_key: '', release_notes: '' });
   const blankMod = (): Mod => ({ key: next++, title: '', assignee: '', repo: parent?.repo ?? form.repo });
   let modules = $state<Mod[]>([]);
+  /** The feature once created, so a retry after a failed split only splits. */
+  let made = $state<Card | null>(null);
 
   onMount(() => {
     dialog.showModal();
@@ -43,6 +45,7 @@
     try {
       const target =
         parent ??
+        made ??
         (await hubApi.create({
           title: form.title.trim(),
           description: form.description,
@@ -53,6 +56,7 @@
           jira_key: form.jira_key.trim() || null,
           release_notes: form.release_notes,
         }));
+      if (!parent) made = target;
       if (mods.length) {
         await hubApi.split(target.id, {
           modules: mods.map((m) => ({ title: m.title.trim(), assignee: m.assignee || null, repo: m.repo || null, priority: parent?.priority ?? form.priority })),

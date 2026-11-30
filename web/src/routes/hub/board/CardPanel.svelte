@@ -2,7 +2,7 @@
   import type { Card, CardPr, Rollup } from '../../../lib/hub-types';
   import type { CiState } from '../../../lib/types';
   import { STAGE_LABEL } from '../../../lib/stages';
-  import { ago } from '../../../lib/format';
+  import { ago, safeUrl } from '../../../lib/format';
   import Icon from '../../../lib/icons/Icon.svelte';
   import Avatar from '../../../lib/icons/Avatar.svelte';
   import PriorityIcon from '../../../lib/icons/PriorityIcon.svelte';
@@ -163,7 +163,7 @@
         <ul class="rows">
           {#each card.prs as pr (pr.url)}
             <li>
-              {#if pr.number !== null}<PrChip url={pr.url} number={pr.number} state={pr.state} ci={prCi(pr)} review="none" />{:else}<a href={pr.url} target="_blank" rel="noreferrer">{pr.url}</a>{/if}
+              {#if pr.number !== null}<PrChip url={pr.url} number={pr.number} state={pr.state} ci={prCi(pr)} review="none" />{:else}<a href={safeUrl(pr.url)} target="_blank" rel="noreferrer">{pr.url}</a>{/if}
               {#if pr.repo}<span class="faint mono">{pr.repo}</span>{/if}
             </li>
           {/each}
@@ -205,7 +205,7 @@
     <section>
       <h3 class="section-title">History</h3>
       <ol class="history">
-        {#each card.history as h (h.at + h.kind + h.text)}
+        {#each card.history as h, i (i)}
           <li><span class="when" title={h.at}>{ago(h.at, now)}</span><span>{h.by ? `${hub.name(h.by)}: ` : ''}{h.text}</span></li>
         {/each}
       </ol>

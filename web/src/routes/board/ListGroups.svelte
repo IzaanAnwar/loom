@@ -10,6 +10,7 @@
     title,
     active,
     onfocus,
+    onopen,
     rowAttrs,
     icon,
     row,
@@ -20,6 +21,7 @@
     title: (item: T) => string;
     active: (item: T) => boolean;
     onfocus?: (item: T) => void;
+    onopen?: (item: T) => void;
     rowAttrs?: (item: T) => Record<string, string>;
     icon?: Snippet<[string]>;
     row: Snippet<[T]>;
@@ -41,7 +43,14 @@
       {#if !closed[g.key]}
         {#each g.items as item (id(item))}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <div class="row" class:peeked={active(item)} role="listitem" data-card={id(item)} {...rowAttrs?.(item)} tabindex="0" aria-label="{id(item)} {title(item)}" onfocus={() => onfocus?.(item)}>
+          <div class="row" class:peeked={active(item)} role="listitem" data-card={id(item)} {...rowAttrs?.(item)} tabindex="0" aria-label="{id(item)} {title(item)}" onfocus={() => onfocus?.(item)}
+            onkeydown={(e) => {
+              if (onopen && (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+                e.preventDefault();
+                onopen(item);
+              }
+            }}
+          >
             {@render row(item)}
           </div>
         {/each}

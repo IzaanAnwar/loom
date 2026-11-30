@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import Icon from '../lib/icons/Icon.svelte';
 
   /** The left sidebar's frame, shared by the laptop board and the team hub: brand, the caller's tools, its navs,
@@ -39,7 +39,7 @@
   });
   async function toggle() {
     menu = !menu;
-    await Promise.resolve();
+    await tick();
     if (menu) document.querySelector<HTMLElement>('.side .navs a')?.focus();
   }
 </script>
@@ -53,12 +53,12 @@
     </a>
     <span class="grow"></span>
     {@render tools?.()}
-    <button bind:this={menuBtn} class="btn ghost small menu-btn" onclick={toggle} aria-expanded={menu} aria-label="Menu{menuBadge ? `, ${menuBadge} waiting on you` : ''}">
+    <button bind:this={menuBtn} class="btn ghost small menu-btn" onclick={toggle} aria-expanded={menu} aria-controls="side-navs" aria-label="Menu{menuBadge ? `, ${menuBadge} waiting on you` : ''}">
       <Icon name={menu ? 'close' : 'list'} size={15} /><span>Menu</span>{#if menuBadge}<span class="badge hot" aria-hidden="true">{menuBadge}</span>{/if}
     </button>
   </div>
 
-  <div class="navs">{@render children()}</div>
+  <div class="navs" id="side-navs">{@render children()}</div>
 
   {#if foot}<div class="foot">{@render foot()}</div>{/if}
 </aside>

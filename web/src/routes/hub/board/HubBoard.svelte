@@ -160,7 +160,7 @@
       <button class="btn primary" onclick={() => (creating = true)}><Icon name="plus" size={14} />Assign a feature</button>
     </div>
   {:else if view.layout === 'list'}
-    <ListGroups {groups} id={(c) => c.id} title={(c) => c.title} active={(c) => hub.peek === c.id} rowAttrs={(c) => ({ 'data-column': c.column })}>
+    <ListGroups {groups} id={(c) => c.id} title={(c) => c.title} active={(c) => hub.peek === c.id} onopen={(c) => hub.open(c.id)} rowAttrs={(c) => ({ 'data-column': c.column })}>
       {#snippet icon(key: string)}
         {#if view.group === 'none'}<ColumnIcon column={key as Column} />{/if}
       {/snippet}

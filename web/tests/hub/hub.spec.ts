@@ -41,6 +41,7 @@ test('overview answers on one screen', async ({ page }) => {
   for (const text of ['Invoice PDF footer', 'Reminder email templates', 'Send the 1-day reminder by SMS too?', 'mail provider raising the send limit', 'acme-app', '$39.20']) {
     await expect(main.getByText(text).first()).toBeVisible();
   }
+  await expect(main.locator('[data-features]').getByText('Renewals reminders')).toBeVisible();
   await shot(page, 'overview');
 });
 
@@ -80,6 +81,10 @@ test('board: six fact columns, modules on feature cards, swimlanes, list, filter
   await shot(page, 'card-panel');
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
+
+  await page.locator('[data-card="TEAM-10"]').first().focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-hub-panel="TEAM-10"]')).toBeVisible();
 });
 
 test('create a feature, split it into modules and assign each', async ({ page }) => {
