@@ -10,6 +10,7 @@
   import NowCard from './NowCard.svelte';
   import Reach from '../shared/Reach.svelte';
   import IdRef from '../../lib/IdRef.svelte';
+  import { askGroups } from '../../lib/needs';
   import { throttle } from '../../lib/throttle';
   import { ui } from '../../lib/ui.svelte';
 
@@ -62,17 +63,7 @@
     if (document.visibilityState === 'visible') soon();
   }
 
-  type Group = { key: 'gates' | 'questions' | 'tasks'; label: string; one: string; cards: Card[] };
-  const groups = $derived.by<Group[]>(() => {
-    const cards = now?.cards ?? [];
-    const gate = (c: Card) => c.gate_for != null || c.kind === 'approval' || c.kind === 'review';
-    const task = (c: Card) => c.kind === 'task' || c.kind === 'command';
-    return [
-      { key: 'gates' as const, label: 'Gates and approvals', one: 'gate or approval', cards: cards.filter(gate) },
-      { key: 'questions' as const, label: 'Questions', one: 'question', cards: cards.filter((c) => !gate(c) && !task(c)) },
-      { key: 'tasks' as const, label: 'Tasks for you', one: 'task', cards: cards.filter((c) => !gate(c) && task(c)) },
-    ].filter((g) => g.cards.length > 0);
-  });
+  const groups = $derived(askGroups(now?.cards ?? []));
   const order = $derived(groups.flatMap((g) => g.cards));
   /** The chosen ask; with none chosen the panel previews the first one, but keys do nothing. */
   const chosen = $derived(order.find((c) => c.id === selectedId) ?? null);

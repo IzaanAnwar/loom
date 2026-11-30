@@ -3,6 +3,7 @@
   import { clock } from '../../lib/clock.svelte';
   import { ago } from '../../lib/format';
   import { decisionPath, link } from '../../lib/router.svelte';
+  import { askGroups } from '../../lib/needs';
   import RoomCard from './RoomCard.svelte';
   import StatusCard from './StatusCard.svelte';
   import { deskPath, hue, initials, sender } from './room';
@@ -28,7 +29,9 @@
   } = $props();
 
   const cards = $derived(data?.now.cards ?? []);
-  const shown = $derived(mode === 'needs' ? cards : cards.slice(0, 3));
+  /** Gates first, then questions, then tasks: the order the Needs you page shows (`askGroups`). */
+  const groups = $derived(askGroups(cards));
+  const shown = $derived(groups.flatMap((g) => g.cards).slice(0, mode === 'needs' ? undefined : 3));
   const messages = $derived(data?.now.needs.messages ?? []);
   const conflicts = $derived(data?.now.needs.conflicts ?? []);
   const reviews = $derived(data?.now.needs.reviews ?? []);
@@ -56,14 +59,21 @@
 
     <section aria-labelledby="needs-h">
       <div class="sh">
-        <h2 id="needs-h">Needs you{#if count}<span class="n">{count}</span>{/if}</h2>
+        <h2 id="needs-h" class:sr={mode === 'needs'}>Needs you{#if count}<span class="n">{count}</span>{/if}</h2>
         {#if mode === 'overview' && count > shown.length}<a href="/room/owner" onclick={link} class="more" data-needs-all>All {count}</a>{/if}
       </div>
       {#if !count}
         <p class="empty">You're clear. New questions, approvals and tasks from sessions land here first.</p>
       {/if}
       <div class="cards">
-        {#each shown as c (c.id)}<RoomCard card={c} onanswered={onchange} />{/each}
+        {#if mode === 'needs'}
+          {#each groups as g (g.key)}
+            <h3 class="sub">{g.label} <span class="gn">{g.cards.length}</span></h3>
+            {#each g.cards as c (c.id)}<RoomCard card={c} onanswered={onchange} />{/each}
+          {/each}
+        {:else}
+          {#each shown as c (c.id)}<RoomCard card={c} onanswered={onchange} />{/each}
+        {/if}
       </div>
       {#if messages.length && (mode === 'needs' || !cards.length)}
         <h3 class="sub">Messages waiting on you</h3>
@@ -199,6 +209,16 @@
     font-size: var(--text-xs);
     line-height: 18px;
     text-align: center;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .gn {
+    font-weight: 400;
   }
   .sub {
     margin: var(--s2) 0 0;

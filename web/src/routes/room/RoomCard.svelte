@@ -56,12 +56,10 @@
     {#if sent}<span class="state answered" data-state="answered">Answered</span>{/if}
     <time datetime={card.opened_at} title={new Date(card.opened_at).toLocaleString()}>{ago(card.opened_at, clock.now)}</time>
   </header>
-  <h3 id="rq-{card.id}">{card.what}</h3>
-  {#if question}<p class="question">{question}</p>{/if}
+  <h3 id="rq-{card.id}">{question || card.what}</h3>
   {#if card.why && !task}<p class="why" class:clamp={!open}><span class="tag">Why it matters</span> {card.why}</p>{/if}
 
   {#if open}
-    <p class="context">{card.context}</p>
     {#if card.situation}<div class="part"><span class="tag">Now</span><Markdown text={card.situation} /></div>{/if}
     {#if body}<div class="body"><Markdown text={body} cut={900} copy="the text" /></div>{/if}
     {#if card.fields?.length}
@@ -164,7 +162,6 @@
     color: var(--text-3);
     font-size: var(--text-xs);
   }
-  .context,
   .part,
   .waiting {
     margin: 0;
@@ -172,7 +169,6 @@
     line-height: 1.45;
     overflow-wrap: anywhere;
   }
-  .context,
   .waiting {
     color: var(--text-2);
   }
@@ -191,12 +187,6 @@
   }
   .who {
     color: var(--text-2);
-  }
-  .question {
-    margin: 0;
-    font-size: var(--text-sm);
-    font-weight: 500;
-    overflow-wrap: anywhere;
   }
   .why {
     margin: 0;
