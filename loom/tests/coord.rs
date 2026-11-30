@@ -655,6 +655,83 @@ impl Bin {
 }
 
 #[test]
+fn review_scope_allows_only_review_writes_on_the_named_target_and_session() {
+    let b = Bin::new("review-scope", 2);
+    for sid in ["s1", "s2"] {
+        b.hook(
+            "session-start",
+            json!({"session_id": sid, "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+        );
+    }
+    assert_eq!(b.json(&["session", "name", "Reviewer"], &[("LOOM_SESSION", "s1")]).0, 0);
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    db.write(|tx| {
+        for (repo, n) in [("acme/acme-app", 7), ("acme/acme-app", 8), ("acme/acme-web", 7)] {
+            let mut row = pr(n, "checks", "main", &[]);
+            row.repo = repo.into();
+            row.url = format!("https://github.com/{repo}/pull/{n}");
+            row.author_id = Some("teammate".into());
+            tx.upsert_pr(&row)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let denied = |id: &str, sid: &str, command: &str| {
+        let out = b.hook(
+            "pre-bash",
+            json!({"session_id": sid, "cwd": "/w", "hook_event_name": "PreToolUse",
+            "tool_name": "Bash", "tool_use_id": id, "tool_input": {"command": command}}),
+        );
+        out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    };
+    let approve = "gh pr review --approve https://github.com/acme/acme-app/pull/7";
+    assert!(denied("unscoped", "s1", approve));
+
+    let (code, decision, err) = b.json(
+        &[
+            "decide",
+            "ask",
+            "PR review",
+            "Allow a review?",
+            "Unblocks review",
+            "--kind",
+            "approval",
+            "--situation",
+            "A teammate opened a pull request and needs a reviewer",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "{err} {decision}");
+    let id = decision["id"].as_str().unwrap();
+    let (code, _, err) = b.json(&["decide", "answer", id, "Approve"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let grant = |target: &str| {
+        let (code, _, err) = b.json(&["decide", "scope", id, "--who", "Reviewer", "--pr-review", target], &[]);
+        assert_eq!(code, 0, "{err}");
+    };
+    grant("acme/acme-app#7");
+    assert!(!denied("approved", "s1", approve));
+    assert!(!denied("comment", "s1", "gh pr comment 7 -R github.com/acme/acme-app -b 'Looks good'"));
+    assert_eq!(b.json(&["session", "name", "Reviewer"], &[("LOOM_SESSION", "s2")]).0, 0);
+    assert!(denied("other-session", "s2", approve));
+    for (id, command) in [
+        ("other-pr", "gh pr review 8 --approve -R github.com/acme/acme-app"),
+        ("other-repo", "gh pr review https://github.com/acme/acme-web/pull/7 --approve"),
+        ("merge", "gh pr merge 7 --squash -R acme/acme-app"),
+        ("update-branch", "gh pr update-branch 7 -R acme/acme-app"),
+        ("edit", "gh pr edit 7 -R acme/acme-app --title changed"),
+        ("delete-comment", "gh pr comment 7 -R acme/acme-app --delete-last --yes"),
+    ] {
+        assert!(denied(id, "s1", command), "{command}");
+    }
+    assert_eq!(b.json(&["session", "name", "Other"], &[("LOOM_SESSION", "s2")]).0, 0);
+    grant("acme/acme-app");
+    assert!(!denied("repo-wide", "s1", "gh pr review 8 --approve -R github.com/acme/acme-app"));
+    grant("acme/acme-app#8");
+    assert!(denied("superseded-scope", "s1", approve));
+}
+
+#[test]
 fn hooks_enforce_the_builder_limit_where_agents_start_and_record_kinds() {
     let b = Bin::new("coord-hooks", 1);
     b.hook(

@@ -19,6 +19,10 @@ const NET_TOOLS: &[&str] =
 /// Who wrote a PR, when it can be told: whether it is the self actor's, and the author; `None` when unknown.
 pub trait Authors {
     fn is_mine(&self, pr: &PrRef) -> Option<(bool, String)>;
+
+    fn has_review_grant(&self, _pr: &PrRef) -> bool {
+        false
+    }
 }
 
 /// The reason to deny `command`, or `None`. Only a positive match denies.
@@ -73,7 +77,10 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
         }
     }
     for simple in &simples {
-        let Some((what, pr)) = pr_write(&simple.words) else { continue };
+        let Some((what, pr, review)) = pr_write(&simple.words) else { continue };
+        if review && authors.has_review_grant(&pr) {
+            continue;
+        }
         if let Some((false, who)) = authors.is_mine(&pr) {
             return Some(format!(
                 "That PR is {who}'s, not yours: loom refuses `{what}` on other authors' PRs. Ask the owner with \
@@ -330,19 +337,25 @@ fn writes_loom_db(cmd: &[String], db_file: &str) -> bool {
 
 /// A write to a PR: `gh pr <write>`, `gh issue <write>` (a PR number is an issue too), or a `gh api` write to
 /// its `pulls/<n>` or `issues/<n>` path.
-fn pr_write(cmd: &[String]) -> Option<(String, PrRef)> {
+fn pr_write(cmd: &[String]) -> Option<(String, PrRef, bool)> {
     if let Some((sub, args)) = shell::gh_pr_sub(cmd)
         && PR_WRITES.contains(&sub)
     {
-        return shell::pr_ref(args).map(|pr| (format!("gh pr {sub}"), pr));
+        let what = format!("gh pr {sub}");
+        if matches!(sub, "review" | "comment")
+            && let Some(pr) = shell::pr_review_ref(sub, args)
+        {
+            return Some((what, pr, true));
+        }
+        return shell::pr_ref(args).map(|pr| (what, pr, false));
     }
     if let Some((sub, args)) = shell::gh_sub(cmd, "issue")
         && ISSUE_WRITES.contains(&sub)
     {
-        return shell::pr_ref(args).map(|pr| (format!("gh issue {sub}"), pr));
+        return shell::pr_ref(args).map(|pr| (format!("gh issue {sub}"), pr, false));
     }
     let api = shell::gh_api(cmd).filter(|a| a.writes)?;
-    shell::api_pr(&api.path).map(|pr| ("gh api".to_string(), pr))
+    shell::api_pr(&api.path).map(|pr| ("gh api".to_string(), pr, false))
 }
 
 fn deny_simple(cfg: &Config, simple: &Simple) -> Option<String> {

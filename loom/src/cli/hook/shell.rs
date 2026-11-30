@@ -447,6 +447,45 @@ pub struct PrRef {
     pub repo: Option<String>,
 }
 
+/// A literal, unambiguous target of a review or a new PR comment.
+pub fn pr_review_ref(sub: &str, args: &[String]) -> Option<PrRef> {
+    let mut args = args.iter().map(String::as_str);
+    let mut repo = None;
+    let mut target = None;
+    while let Some(arg) = args.next() {
+        let flag = arg.split_once('=').map_or(arg, |(flag, _)| flag);
+        match flag {
+            "-R" | "--repo" if repo.is_none() => {
+                repo = Some(arg.split_once('=').map(|(_, value)| value).or_else(|| args.next())?);
+            }
+            "-b" | "--body" | "-F" | "--body-file" => {
+                if arg == flag {
+                    args.next().filter(|value| *value == "-" || !value.starts_with('-'))?;
+                }
+            }
+            "-a" | "--approve" | "-c" | "--comment" | "-r" | "--request-changes" if sub == "review" => (),
+            _ if !arg.starts_with('-') && target.is_none() => target = Some(arg),
+            _ => return None,
+        }
+    }
+    let target = target?;
+    let (repo, number) = if let Some(repo) = repo {
+        let number: u64 = target.parse().ok()?;
+        (repo.strip_prefix("github.com/")?.to_string(), number)
+    } else {
+        let (repo, number) = parse_pr_url(target)?;
+        if target != format!("https://github.com/{repo}/pull/{number}") {
+            return None;
+        }
+        (repo, number)
+    };
+    (number > 0).then(|| PrRef {
+        url: Some(format!("https://github.com/{repo}/pull/{number}")),
+        number: Some(number),
+        repo: Some(repo),
+    })
+}
+
 pub fn pr_ref(args: &[String]) -> Option<PrRef> {
     let mut repo = None;
     let mut number = None;

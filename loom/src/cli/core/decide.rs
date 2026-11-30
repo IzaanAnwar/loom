@@ -140,6 +140,10 @@ pub enum DecideCmd {
         /// The action, in the owner's words.
         #[arg(long)]
         may: Option<String>,
+        /// Allow reviews and new comments on owner/repo or owner/repo#123 for the named session(s).
+        /// Name the target in `gh` by GitHub PR URL, or by number with `-R github.com/owner/repo`.
+        #[arg(long, conflicts_with = "may")]
+        pr_review: Option<String>,
     },
     /// CER-588: kinds of approval the owner gave every time, at least --min times: candidates for a standing rule.
     Suggest {
@@ -345,11 +349,14 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             }
             _ => Err(Error::usage("give the answer, or --from D-m to copy the owner's answer to the same question")),
         },
-        DecideCmd::Scope { id, who, may } => {
+        DecideCmd::Scope { id, who, may, pr_review } => {
             use crate::domain::ops::grant_scope;
-            let scope = match may {
-                Some(may) => Some(app.write(Source::Cli, |tx, ctx| grant_scope::set(tx, ctx, &id, &who, &may))?),
-                None => app.read(|r, _| grant_scope::of(r, &id))?,
+            let scope = match (may, pr_review) {
+                (Some(may), _) => Some(app.write(Source::Cli, |tx, ctx| grant_scope::set(tx, ctx, &id, &who, &may))?),
+                (_, Some(target)) => {
+                    Some(app.write(Source::Cli, |tx, ctx| grant_scope::set_pr_review(tx, ctx, &id, &who, &target))?)
+                }
+                (None, None) => app.read(|r, _| grant_scope::of(r, &id))?,
             };
             let text = match &scope {
                 Some(s) => format!("{}: {} may {}", s.decision, s.who.join(", "), s.may),

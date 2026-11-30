@@ -560,6 +560,17 @@ struct PrAuthors<'a> {
 }
 
 impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
+    fn has_review_grant(&self, pr: &shell::PrRef) -> bool {
+        let (Some(repo), Some(number)) = (pr.repo.as_deref(), pr.number) else { return false };
+        self.borrow_mut()
+            .app
+            .read(|r, ctx| {
+                let Some(session) = ctx.session_id.as_deref() else { return Ok(false) };
+                ops::grant_scope::permits_pr_review(r, session, repo, number)
+            })
+            .unwrap_or(false)
+    }
+
     fn is_mine(&self, pr: &shell::PrRef) -> Option<(bool, String)> {
         let mut this = self.borrow_mut();
         let cfg = this.app.cfg.clone();
