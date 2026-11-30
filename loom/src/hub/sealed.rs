@@ -20,6 +20,10 @@ use crate::error::Error;
 
 /// The biggest request body a send may be: one file's sealed copy in base64, and its fields.
 pub const BODY_MAX: usize = 15 * 1024 * 1024;
+/// The most sends from one person that may wait for one laptop.
+pub const WAITING_PER_SENDER: i64 = 20;
+/// The most ciphertext that may wait for one laptop, from everyone.
+pub const WAITING_BYTES: i64 = 200 * 1024 * 1024;
 
 macro_rules! laptop {
     ($s:expr, $h:expr) => {
@@ -123,6 +127,13 @@ pub async fn send(State(s): State<Arc<HubState>>, headers: HeaderMap, Json(r): J
                 r.kind.setting()
             )));
         }
+        let (from_sender, bytes) = db.sealed_load(&to.token_id, &t.person_id)?;
+        if from_sender >= WAITING_PER_SENDER || bytes + r.ciphertext.len() as i64 > WAITING_BYTES {
+            return Err(Error::refused(format!(
+                "{} already has {} of yours waiting (or too much waiting from everyone): wait until they open them",
+                r.to_person, from_sender
+            )));
+        }
         let copy = SealedCopy {
             send_id: r.send_id,
             to_token: to.token_id,
@@ -186,4 +197,16 @@ pub async fn audit(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiRes
     })
     .await?;
     Ok(Json(rows).into_response())
+}
+
+/// The sender takes a send back (a send that failed part way): every copy of it still on the hub goes.
+pub async fn withdraw(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let t = laptop!(s, headers);
+    let (db, now) = (s.db.clone(), s.now());
+    let n = blocking(move || db.withdraw_sealed(&id, &t.person_id, now)).await?;
+    Ok(Json(json!({"withdrawn": n})).into_response())
 }

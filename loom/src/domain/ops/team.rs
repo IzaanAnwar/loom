@@ -531,7 +531,16 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         TeamKind::Reply | TeamKind::Ack => Kind::Reply,
         TeamKind::Handoff => Kind::Handoff,
     };
-    let work = env.work.clone().filter(|w| tx.work(w).ok().flatten().is_some());
+    // Review of #113 (M2): each laptop numbers its own items, so a teammate's id names an item here only when it is a
+    // team outcome (one id on every board), or when the envelope answers this laptop's own message about its item.
+    let answers_ours = local.is_some() && !follow_up;
+    let mut work = None;
+    if let Some(w) = &env.work
+        && tx.work(w)?.is_some()
+        && (answers_ours || is_team_outcome(&*tx, w)?)
+    {
+        work = Some(w.clone());
+    }
     // CER-632: a hand-over of an item this board doesn't have stays a hand-over; accepting it makes the item here.
     let detail = match (&kind, &work, &env.detail) {
         (Kind::Handoff, None, d) => {

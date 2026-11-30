@@ -165,7 +165,8 @@ CREATE TABLE IF NOT EXISTS sealed_audit (
   size         INTEGER NOT NULL,
   sent_at      TEXT NOT NULL,
   taken_at     TEXT,
-  expired_at   TEXT
+  expired_at   TEXT,
+  withdrawn_at TEXT                       -- its sender took it back (a send that failed part way)
 );
 CREATE INDEX IF NOT EXISTS sealed_audit_sent ON sealed_audit (sent_at);
 

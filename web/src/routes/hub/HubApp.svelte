@@ -32,7 +32,7 @@
 
   interface AuditRow {
     send_id: string; kind: string; label: string; from_person: string; to_person: string; size: number;
-    sent_at: string; taken_at: string | null; expired_at: string | null;
+    sent_at: string; taken_at: string | null; expired_at: string | null; withdrawn_at?: string | null;
   }
   interface Directory { people: { id: string; name: string | null }[]; repos: string[] }
   type Page = 'board' | 'inbox' | 'insights' | 'tokens';
@@ -133,7 +133,8 @@
   const num = (n: number | null, d = 1) => (n === null ? '–' : n.toFixed(d));
 
   const personName = (id: string | null) => (id ? (directory.people.find((p) => p.id === id)?.name ?? id) : 'unassigned');
-  const auditState = (r: AuditRow) => (r.taken_at ? `opened ${r.taken_at.slice(0, 16).replace('T', ' ')}` : r.expired_at ? 'expired unopened' : 'waiting');
+  const auditState = (r: AuditRow) =>
+    r.taken_at ? `opened ${r.taken_at.slice(0, 16).replace('T', ' ')}` : r.withdrawn_at ? 'withdrawn by its sender' : r.expired_at ? 'expired unopened' : 'waiting';
   function go(p: Page) {
     page = p;
     history.replaceState(null, '', `#${p}`);
@@ -176,7 +177,7 @@
       {#each PAGES as p (p.id)}
         <a href="#{p.id}" class:on={page === p.id} aria-current={page === p.id ? 'page' : undefined} onclick={(e) => (e.preventDefault(), go(p.id))}>
           <Icon name={p.icon} size={15} /><span class="label">{p.label}</span>
-          {#if p.id === 'inbox' && audit.some((r) => !r.taken_at && !r.expired_at && r.to_person === me?.id)}<span class="badge">{audit.filter((r) => !r.taken_at && !r.expired_at && r.to_person === me?.id).length}</span>{/if}
+          {#if p.id === 'inbox' && audit.some((r) => !r.taken_at && !r.expired_at && !r.withdrawn_at && r.to_person === me?.id)}<span class="badge">{audit.filter((r) => !r.taken_at && !r.expired_at && !r.withdrawn_at && r.to_person === me?.id).length}</span>{/if}
         </a>
       {/each}
     </nav>

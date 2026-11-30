@@ -163,4 +163,6 @@ pub struct SealedAudit {
     pub sent_at: Ts,
     pub taken_at: Option<Ts>,
     pub expired_at: Option<Ts>,
+    #[serde(default)]
+    pub withdrawn_at: Option<Ts>,
 }

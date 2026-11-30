@@ -202,8 +202,8 @@ fn a_hand_over_moves_claims_only_when_accepted() {
     let (mut a, mut b, hub) = two_laptops("t6");
     hold_asks(&mut b);
     let wa = a.work("Shared item");
-    let wb = b.work("Shared item");
-    assert_eq!(wa, wb, "one id on both boards (the team board shares it)");
+    let wb = b.work("Bo's own unrelated item");
+    assert_eq!(wa, wb, "each laptop numbers its own items: one id, two different items");
     a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
     let detail =
         serde_json::to_value(HandoffDetail { branches: vec!["cer-1-shared".into()], ..Default::default() }).unwrap();
@@ -227,11 +227,18 @@ fn a_hand_over_moves_claims_only_when_accepted() {
     sync(&mut a, &hub);
     assert_eq!(claims(&mut a).len(), 1, "still ana's until Umi accepts");
     let handoff = inbox(&mut b, "b2").into_iter().find(|m| m.kind == Kind::Handoff).expect("Umi has it");
+    assert!(handoff.work.is_none(), "a teammate's id never binds to bo's own item of the same id");
     let acked = b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &handoff.id, None));
-    assert!(acked.transfer.is_some_and(|t| t.moved.iter().any(|c| c.target == wb)));
+    let made = b.db.read(|r| r.works(&Default::default())).unwrap().into_iter().find(|w| w.title == "Shared item");
+    let made = made.expect("accepting made ana's item here").id;
+    assert_ne!(made, wb);
+    let moved = acked.transfer.expect("claims moved").moved;
+    assert!(moved.iter().any(|c| c.target == made) && !moved.iter().any(|c| c.target == wb), "{moved:?}");
     sync(&mut b, &hub);
     sync(&mut a, &hub);
     assert!(claims(&mut a).is_empty(), "accepted: ana's laptop let go");
+    assert_eq!(b.state(&wb).state, WorkState::Todo, "bo's own item is untouched");
+    assert_eq!(a.state(&wa).state, WorkState::Cancelled, "ana's item moved to bo's board");
     let ack = hub.all().into_iter().find(|e| e.kind == TeamKind::Ack).unwrap();
     assert_eq!(ack.detail, Some(serde_json::json!({"accepted": true})), "nothing about Bo's other sessions leaves");
 }

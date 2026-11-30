@@ -68,8 +68,10 @@ impl SealedKind {
 /// A label says what is sent ("the staging DB password"), never the value: one line, short, nothing credential-like.
 pub fn check_label(label: &str) -> Result<String> {
     let l = label.trim();
-    if l.is_empty() || l.chars().count() > MAX_LABEL || l.contains('\n') {
-        return Err(Error::usage(format!("a label is one line of 1 to {MAX_LABEL} characters saying what it is")));
+    if l.is_empty() || l.chars().count() > MAX_LABEL || l.chars().any(char::is_control) {
+        return Err(Error::usage(format!(
+            "a label is one line of 1 to {MAX_LABEL} plain characters (no control characters) saying what it is"
+        )));
     }
     if let Some(what) = crate::domain::mask::credential_in(l) {
         return Err(Error::refused(format!(
@@ -155,24 +157,53 @@ impl LaptopKey {
     }
 
     /// The key in `dir/team.key`, made (0600) the first time.
+    /// The key in `dir/team.key`, made (0600) the first time: written to a private temp file and linked into
+    /// place, so two first callers never see a half-written key. A key file others can read is refused.
     pub fn load_or_create(dir: &Path) -> Result<LaptopKey> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let path = dir.join(KEY_FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(hex) => {
-                let bytes = from_hex32(hex.trim())
-                    .ok_or_else(|| Error::internal(format!("{} is not a loom laptop key", path.display())))?;
-                Ok(LaptopKey { secret: SecretKey::from(bytes) })
+        for _ in 0..3 {
+            match std::fs::metadata(&path) {
+                Ok(m) => {
+                    if m.permissions().mode() & 0o077 != 0 {
+                        return Err(Error::refused(format!(
+                            "{} can be read by others (mode {:o}): `chmod 600 {}`",
+                            path.display(),
+                            m.permissions().mode() & 0o777,
+                            path.display()
+                        )));
+                    }
+                    let hex = std::fs::read_to_string(&path)?;
+                    let bytes = from_hex32(hex.trim())
+                        .ok_or_else(|| Error::internal(format!("{} is not a loom laptop key", path.display())))?;
+                    return Ok(LaptopKey { secret: SecretKey::from(bytes) });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let k = LaptopKey::generate();
+                    let nanos =
+                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+                    let tmp = dir.join(format!(".{KEY_FILE}.{}.{nanos}", std::process::id()));
+                    let written = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&tmp)
+                        .and_then(|mut f| {
+                            f.write_all(to_hex(&k.secret.to_bytes()).as_bytes()).and_then(|_| f.sync_all())
+                        })
+                        .and_then(|_| std::fs::hard_link(&tmp, &path));
+                    let _ = std::fs::remove_file(&tmp);
+                    match written {
+                        Ok(()) => return Ok(k),
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                Err(e) => return Err(e.into()),
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let k = LaptopKey::generate();
-                let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
-                f.write_all(to_hex(&k.secret.to_bytes()).as_bytes())?;
-                Ok(k)
-            }
-            Err(e) => Err(e.into()),
         }
+        Err(Error::internal(format!("{} could not be read or made", path.display())))
     }
 
     pub fn public_hex(&self) -> String {
@@ -282,6 +313,11 @@ mod tests {
         assert_eq!(a.public_hex(), b.public_hex());
         let mode = std::fs::metadata(dir.join(KEY_FILE)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+        std::fs::set_permissions(dir.join(KEY_FILE), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            LaptopKey::load_or_create(&dir).err().is_some_and(|e| e.message.contains("chmod 600")),
+            "a readable key is refused"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -289,6 +325,7 @@ mod tests {
     fn labels_and_names_are_checked() {
         assert!(check_label("the staging DB password").is_ok());
         assert!(check_label("").is_err());
+        assert!(check_label("evil \u{1b}]52;c;aGk=\u{7}").is_err(), "no terminal escapes");
         assert!(check_label("token ghp_abcdefghijklmnopqrstuvwxyz012345").is_err());
         assert_eq!(clean_name("../../etc/passwd").as_deref(), Some("passwd"));
         assert_eq!(clean_name("..").as_deref(), None);

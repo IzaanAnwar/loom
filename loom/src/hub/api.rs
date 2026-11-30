@@ -156,8 +156,15 @@ pub async fn send(
     let acks: Vec<Envelope> = envelopes.iter().filter(|e| super::accepts_handoff(e)).cloned().collect();
     let (db, now) = (s.db.clone(), s.now());
     let added = blocking(move || {
+        // Only an accept stored now moves an outcome: a resent batch never moves it again.
+        let mut fresh = Vec::new();
+        for ack in acks {
+            if db.envelope(&ack.id)?.is_none() {
+                fresh.push(ack);
+            }
+        }
         let n = db.insert_envelopes(&rows, now)?;
-        for ack in &acks {
+        for ack in &fresh {
             super::reassign_on_accept(&*db, ack, now)?;
         }
         Ok(n)

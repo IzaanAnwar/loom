@@ -86,6 +86,7 @@ pub fn router(state: Arc<HubState>) -> Router {
             post(sealed::send).get(sealed::waiting).layer(axum::extract::DefaultBodyLimit::max(sealed::BODY_MAX)),
         )
         .route("/hub/v1/sealed/{id}/take", post(sealed::take))
+        .route("/hub/v1/sealed/{id}", axum::routing::delete(sealed::withdraw))
         .route("/hub/api/me", get(api::me))
         .route("/hub/api/board", get(api::team_board))
         .route("/hub/api/directory", get(api::directory))
@@ -499,9 +500,10 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             let text = rows
                 .iter()
                 .map(|r| {
-                    let state = match (r.taken_at, r.expired_at) {
-                        (Some(t), _) => format!("opened {t}"),
-                        (None, Some(t)) => format!("expired {t}"),
+                    let state = match (r.taken_at, r.expired_at, r.withdrawn_at) {
+                        (Some(t), _, _) => format!("opened {t}"),
+                        (None, _, Some(t)) => format!("withdrawn {t}"),
+                        (None, Some(t), None) => format!("expired {t}"),
                         _ => "waiting".into(),
                     };
                     format!("{} {} {:?} {} -> {} ({} bytes) sent {} · {state}", r.send_id, r.kind, r.label, r.from_person, r.to_person, r.size, r.sent_at)

@@ -281,13 +281,38 @@ fn waiting_text(app: &mut App) -> Result<Out> {
     Out::new(&list, text)
 }
 
+/// The value on stdin; typed at a terminal, one line with echo off so it stays out of the scrollback.
+fn read_secret() -> Result<String> {
+    use std::io::{BufRead, IsTerminal, Read};
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        let mut value = String::new();
+        stdin.lock().read_to_string(&mut value)?;
+        return Ok(value.trim_end_matches(['\n', '\r']).to_string());
+    }
+    eprint!("The value (not shown, Enter ends it): ");
+    // SAFETY: termios is plain data; tcgetattr fills it and tcsetattr restores the same settings below.
+    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+    let echo_off = unsafe { libc::tcgetattr(0, &mut saved) } == 0 && {
+        let mut quiet = saved;
+        quiet.c_lflag &= !libc::ECHO;
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) == 0 }
+    };
+    let mut line = String::new();
+    let read = stdin.lock().read_line(&mut line);
+    if echo_off {
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
+    }
+    eprintln!();
+    read?;
+    Ok(line.trim_end_matches(['\n', '\r']).to_string())
+}
+
 fn sealed_secret(app: &mut App, cmd: SecretCmd) -> Result<Out> {
     use crate::domain::team::sealed::SealedKind;
     match cmd {
         SecretCmd::Send { to, label } => {
-            let mut value = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut value)?;
-            let value = value.trim_end_matches(['\n', '\r']).to_string();
+            let value = read_secret()?;
             let s = crate::link::sealed::send(app, Source::Cli, SealedKind::Secret, &to, &label, None, value.into_bytes())?;
             let line = format!(
                 "{}: \"{}\" sent to {}, end-to-end encrypted to {} laptop(s); it waits 24h for them",

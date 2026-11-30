@@ -102,6 +102,10 @@ pub trait HubStore: Send + Sync {
     fn purge_sealed(&self, now: Ts) -> Result<usize>;
     /// The audit rows a person sent or received, newest first.
     fn sealed_audit(&self, person: Option<&str>) -> Result<Vec<SealedAudit>>;
+    /// What waits for laptop `token`: how many sends from `from_person`, and the ciphertext bytes from everyone.
+    fn sealed_load(&self, token: &str, from_person: &str) -> Result<(i64, i64)>;
+    /// The sender takes a send back: every copy goes, and the audit says so. How many copies went.
+    fn withdraw_sealed(&self, send_id: &str, from_person: &str, now: Ts) -> Result<usize>;
 }
 
 pub struct SqliteHub {
@@ -792,7 +796,8 @@ impl HubStore for SqliteHub {
     fn sealed_audit(&self, person: Option<&str>) -> Result<Vec<SealedAudit>> {
         let c = self.c.lock()?;
         let mut st = c.prepare(&format!(
-            "SELECT send_id, kind, label, from_person, to_person, size, sent_at, taken_at, expired_at FROM sealed_audit \
+            "SELECT send_id, kind, label, from_person, to_person, size, sent_at, taken_at, expired_at, withdrawn_at \
+             FROM sealed_audit \
              WHERE ?1 IS NULL OR from_person = ?1 OR to_person = ?1 ORDER BY sent_at DESC LIMIT {LIST_MAX}"
         ))?;
         Ok(st
@@ -807,9 +812,34 @@ impl HubStore for SqliteHub {
                     sent_at: r.get(6)?,
                     taken_at: r.get(7)?,
                     expired_at: r.get(8)?,
+                    withdrawn_at: r.get(9)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn sealed_load(&self, token: &str, from_person: &str) -> Result<(i64, i64)> {
+        // sealed_to (to_token, created_at).
+        Ok(self.c.lock()?.query_row(
+            "SELECT coalesce(sum(from_person = ?2), 0), coalesce(sum(length(ciphertext)), 0) FROM sealed \
+             WHERE to_token = ?1",
+            params![token, from_person],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    fn withdraw_sealed(&self, send_id: &str, from_person: &str, now: Ts) -> Result<usize> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        let n = tx.execute("DELETE FROM sealed WHERE send_id = ? AND from_person = ?", params![send_id, from_person])?;
+        if n > 0 {
+            tx.execute(
+                "UPDATE sealed_audit SET withdrawn_at = ? WHERE send_id = ? AND from_person = ? AND taken_at IS NULL",
+                params![now, send_id, from_person],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
     }
 }
 
