@@ -1565,3 +1565,40 @@ fn a_busy_hub_on_a_status_answer_keeps_the_rooms_deadline() {
     assert_eq!(posts.load(Ordering::SeqCst), 1, "the next pass waits for the deadline");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// CER-596: the hub has only the team pages. A laptop board page sends the browser to `/hub`; the team board and
+/// an unknown API path answer as they are.
+#[test]
+fn the_hub_sends_laptop_pages_to_the_team_board() {
+    let h = start_hub("hub-pages");
+    for path in ["/", "/board", "/room/M-1"] {
+        let (status, headers, _) = raw(&h.url, "GET", path, None);
+        assert!((300..400).contains(&status), "{path}: {status}");
+        let to = headers.iter().find(|(k, _)| k == "location").map(|(_, v)| v.as_str());
+        assert_eq!(to, Some("/hub"), "{path}");
+    }
+    let (status, _, _) = raw(&h.url, "GET", "/api/home", None);
+    assert_eq!(status, 404);
+    let (status, _, _) = raw(&h.url, "GET", "/hub", None);
+    assert!(!(300..400).contains(&status), "/hub is the team board: {status}");
+}
+
+/// CER-596: a first link over a long history that shares nothing reaches the shared facts after it in one pass.
+#[test]
+fn a_long_history_that_shares_nothing_takes_one_pass() {
+    let h = start_hub("hub-long-history");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Export", None, Some("acme-ana".into()), now).unwrap();
+    let mut a = laptop(&h.dir, "a");
+    for n in 0..2_200 {
+        work(&mut a, &format!("local task {n}"), None);
+    }
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let shared = work(&mut a, "a shared task", Some("TEAM-1"));
+    let p = link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    assert!(p.facts > 0, "{p:?}");
+    assert!(hub_facts(&h).iter().any(|f| f.work_id.as_deref() == Some(shared.as_str())));
+}

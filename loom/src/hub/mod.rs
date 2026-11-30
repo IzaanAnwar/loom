@@ -89,8 +89,20 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/login", get(api::login))
         .route("/hub/callback", get(api::callback))
         .route("/hub/logout", post(api::logout))
-        .fallback(crate::server::assets_fallback)
+        .fallback(pages)
         .with_state(state)
+}
+
+/// The hub serves only the team pages: the bundle's files as they are and `/hub/...` as the app. Any other page is
+/// the laptop board's, which has no API here, so the browser goes to `/hub`; an unknown API path stays a 404.
+async fn pages(uri: axum::http::Uri) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let path = uri.path();
+    let file = path.rsplit('/').next().is_some_and(|last| last.contains('.'));
+    if path == "/hub" || path.starts_with("/hub/") || path == "/api" || path.starts_with("/api/") || file {
+        return crate::server::assets_fallback(uri).await;
+    }
+    axum::response::Redirect::to("/hub").into_response()
 }
 
 /// Random hex from the system's generator.

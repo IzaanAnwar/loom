@@ -54,6 +54,8 @@ struct Batch {
 pub const TOKEN_FILE: &str = "hub.token";
 /// Events read per pass; a long offline spell catches up over several passes.
 const BATCH: usize = 1_000;
+/// How long one pass may read past events that share nothing before it sends what it has.
+const SCAN_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Where this laptop's link points, from the meta `link join` wrote.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -363,14 +365,23 @@ fn facts_step(
         Some(b) => b,
         None => {
             let b = app.read(|r, _| {
-                let cursor: i64 = r.meta(CURSOR)?.and_then(|c| c.parse().ok()).unwrap_or(0);
-                let q = EventQuery { after_seq: Some(cursor), limit: Some(BATCH), ..Default::default() };
-                let events = r.events(&q)?;
-                let last = events.last().map(|e| e.seq).unwrap_or(cursor);
+                let mut last: i64 = r.meta(CURSOR)?.and_then(|c| c.parse().ok()).unwrap_or(0);
                 let mut sent = rules::Sent::default();
                 let mut facts = Vec::new();
-                for e in &events {
-                    facts.extend(rules.fact(r, link, e, &mut sent)?);
+                // A first link reads a long history in which most events share nothing: runs of them are passed over
+                // here, locally, instead of costing a pass each.
+                let started = std::time::Instant::now();
+                loop {
+                    let q = EventQuery { after_seq: Some(last), limit: Some(BATCH), ..Default::default() };
+                    let events = r.events(&q)?;
+                    let Some(end) = events.last().map(|e| e.seq) else { break };
+                    for e in &events {
+                        facts.extend(rules.fact(r, link, e, &mut sent)?);
+                    }
+                    last = end;
+                    if !facts.is_empty() || events.len() < BATCH || started.elapsed() >= SCAN_FOR {
+                        break;
+                    }
                 }
                 Ok(Batch { id: holder.to_string(), facts, cursor: last, sent: sent.changes() })
             })?;
