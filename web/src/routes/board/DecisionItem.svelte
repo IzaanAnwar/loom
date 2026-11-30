@@ -96,7 +96,7 @@
         <button class="text" disabled={busy} onclick={() => (confirmDrop = true)}>Drop</button>
       {/if}
     </footer>
-  {:else if d.answer}
+  {:else if d.answer && !confirms}
     <p class="answer">
       <span class="muted">{d.answered_by ?? 'Answered'}{d.answered_grant ? ' (full access)' : ''}:</span>
       {d.answer}

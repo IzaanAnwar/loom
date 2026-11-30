@@ -79,7 +79,7 @@
     <DecisionItem {d} showWork={false} confirms={view.owner_confirms} />
     {#if view.owner_confirms && d.work_id}
       <section class="confirm" aria-label="Your approval" data-owner-confirms>
-        <p>An agent answered “{d.answer}” relaying you. A plan's items are created only on your own approval.</p>
+        <p>{d.answer_from?.handle ?? 'An agent'} approved for you. Items are only created when you approve.</p>
         <button class="btn primary small" disabled={busy} onclick={approve}>Approve and create</button>
       </section>
     {/if}
@@ -98,10 +98,10 @@
       {#if d.answer && d.answer_from}
         {@const f = d.answer_from}
         {@const href = contextHref(f.context)}
-        <dt>Answered</dt>
+        <dt>{view.owner_confirms ? 'Relayed answer' : 'Answered'}</dt>
         <dd data-answer-from={f.via}>
-          “{d.answer}” by {answerSource(f)}{#if d.answered_at} · <span title={d.answered_at}>{agoText(d.answered_at, clock.now)}</span>{/if}
-          {#if f.context}· context {#if href}<a href={safeUrl(href)}>{f.context}</a>{:else}{f.context}{/if}{/if}
+          “{d.answer}” by {answerSource(f)}{#if d.answered_at}&nbsp;· <span title={d.answered_at}>{agoText(d.answered_at, clock.now)}</span>{/if}
+          {#if f.context}&nbsp;· context {#if href}<a href={safeUrl(href)}>{f.context}</a>{:else}{f.context}{/if}{/if}
           {#if f.replaced}<div class="muted">replaced “{f.replaced}”: {f.reason}</div>{/if}
         </dd>
       {/if}
@@ -200,6 +200,7 @@
     font-weight: 600;
   }
   .confirm {
+    margin-top: -4px;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
