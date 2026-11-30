@@ -1,0 +1,158 @@
+<script lang="ts">
+  import type { Card } from '../../../lib/hub-types';
+  import Avatar from '../../../lib/icons/Avatar.svelte';
+  import PriorityIcon from '../../../lib/icons/PriorityIcon.svelte';
+  import RepoIcon from '../../../lib/icons/RepoIcon.svelte';
+  import Icon from '../../../lib/icons/Icon.svelte';
+  import CardFrame from '../../board/CardFrame.svelte';
+  import { COLUMN_LABEL, day, hub } from '../hub.svelte';
+  import ColumnIcon from './ColumnIcon.svelte';
+
+  /** A commitment on the hub board: who has it, how far its parts got, what holds it, and its modules. */
+  let { card }: { card: Card } = $props();
+
+  const done = $derived(card.rollup.qa_verified + card.rollup.in_prod);
+  const modules = $derived(card.modules.map((id) => hub.card(id)).filter((c) => !!c));
+  const parent = $derived(hub.card(card.parent));
+</script>
+
+<CardFrame id={card.id} title={card.title} peeked={hub.peek === card.id} onopen={() => hub.open(card.id)} data-card={card.id} data-column={card.column}>
+  {#snippet lead()}
+    {#if card.repo}<RepoIcon repo={card.repo} size={14} />{/if}
+  {/snippet}
+  {#snippet trail()}
+    {#if card.assignee}<Avatar who={card.assignee} label="Assignee: {hub.name(card.assignee)}" size={16} />{:else}<span class="nobody">Unassigned</span>{/if}
+  {/snippet}
+
+  {#if parent}<p class="parent">Module of <span class="mono">{parent.id}</span> {parent.title}</p>{/if}
+
+  <div class="facts">
+    {#if card.priority !== 'none'}<span class="pri"><PriorityIcon priority={card.priority} /></span>{/if}
+    {#if card.at_risk}<span class="chip critical" title={card.risk_reasons.join('; ')}><Icon name="flag" size={11} />At risk</span>{/if}
+    {#if card.paused && !card.paused.met_at}<span class="chip warning" title="Paused by {card.paused.by}">Until {card.paused.text}</span>{/if}
+    {#each card.waiting.slice(0, 1) as w (w.since + w.what)}
+      <span class="chip warning" title={w.what}><Icon name={w.kind === 'external' ? 'clock' : 'me'} size={11} />{w.kind === 'external' ? w.who : hub.name(w.who)}</span>
+    {/each}
+    {#if card.waiting.length > 1}<span class="more" title={card.waiting.map((w) => w.what).join('\n')}>+{card.waiting.length - 1}</span>{/if}
+    {#if card.target_date}<span class="chip" title="Target date"><Icon name="clock" size={11} />{day(card.target_date)}</span>{/if}
+    {#if card.jira_key}<span class="chip mono" title="Jira {card.jira_status ?? ''}">{card.jira_key}</span>{/if}
+  </div>
+
+  {#if modules.length}
+    <ul class="modules" aria-label="Modules">
+      {#each modules as m (m.id)}
+        <li>
+          <ColumnIcon column={m.column} />
+          <button class="mod" onclick={() => hub.open(m.id)} title="{m.id} · {COLUMN_LABEL[m.column]}">{m.title}</button>
+          {#if m.assignee}<Avatar who={m.assignee} label={hub.name(m.assignee)} size={14} />{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  {#if card.rollup.total}
+    <div class="parts" title="{done} of {card.rollup.total} parts QA verified or in prod">
+      <span class="track" role="progressbar" aria-label="Parts finished" aria-valuemin="0" aria-valuemax={card.rollup.total} aria-valuenow={done}
+        ><span style:width="{(100 * done) / card.rollup.total}%"></span></span
+      >
+      <span class="n">{done}/{card.rollup.total} parts</span>
+    </div>
+  {/if}
+</CardFrame>
+
+<style>
+  .nobody {
+    color: var(--text-3);
+    font-size: var(--text-xs);
+  }
+  .parent {
+    margin: -2px 0 0;
+    color: var(--text-3);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .facts {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .facts:empty {
+    display: none;
+  }
+  .pri {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+  }
+  .more {
+    color: var(--text-2);
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+  .modules {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 4px 0 0;
+    border-top: 1px solid var(--line);
+    list-style: none;
+  }
+  .modules li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 22px;
+  }
+  .mod {
+    all: unset;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-2);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+  .mod:hover {
+    color: var(--text);
+    text-decoration: underline;
+  }
+  .mod:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .parts {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-3);
+    font-size: var(--text-xs);
+  }
+  .track {
+    flex: 1;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--surface-active);
+    overflow: hidden;
+  }
+  .track span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+  .n {
+    font-variant-numeric: tabular-nums;
+  }
+</style>
