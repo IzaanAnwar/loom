@@ -115,10 +115,10 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
             }
         }
     }
-    if ok && call.input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
+    if ok {
         let id = ["backgroundTaskId", "shellId", "bash_id", "task_id"]
             .iter()
-            .find_map(|k| call.response.get(*k).and_then(Value::as_str));
+            .find_map(|k| call.response.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()));
         if let Some(id) = id {
             out.push(Fact::new(ty::JOB_STARTED, id, json!({"command": clip(masked)})).outcome(true));
         }
@@ -146,6 +146,9 @@ fn loaded_fact(call: &Call) -> Option<Fact> {
 
 /// A background job ending: stopped by its run, or read back finished.
 fn job_fact(call: &Call) -> Option<Fact> {
+    if call.failure.is_some() {
+        return None;
+    }
     fn id_in(v: &Value) -> Option<&str> {
         ["task_id", "shell_id", "bash_id", "taskId", "shellId", "id"]
             .iter()
@@ -156,8 +159,9 @@ fn job_fact(call: &Call) -> Option<Fact> {
             id_in(call.input).map(|id| Fact::new(ty::JOB_ENDED, id, json!({"how": "stopped"})).outcome(true))
         }
         "TaskOutput" | "BashOutput" => {
-            let status = call.response.get("status").and_then(Value::as_str).unwrap_or_default();
-            ["completed", "failed", "killed", "exited"]
+            let task = call.response.get("task").unwrap_or(call.response);
+            let status = task.get("status").and_then(Value::as_str).unwrap_or_default();
+            ["completed", "failed", "killed", "exited", "stopped"]
                 .contains(&status)
                 .then(|| id_in(call.input))
                 .flatten()

@@ -19,6 +19,10 @@ const NET_TOOLS: &[&str] =
 /// Who wrote a PR, when it can be told: whether it is the self actor's, and the author; `None` when unknown.
 pub trait Authors {
     fn is_mine(&self, pr: &PrRef) -> Option<(bool, String)>;
+
+    fn has_review_grant(&self, _pr: &PrRef) -> bool {
+        false
+    }
 }
 
 /// The reason to deny `command`, or `None`. Only a positive match denies.
@@ -73,8 +77,14 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
         }
     }
     for simple in &simples {
-        let Some((what, pr)) = pr_write(&simple.words) else { continue };
+        let Some((what, pr, review)) = pr_write(&simple.words) else { continue };
+        if review && authors.has_review_grant(&pr) {
+            continue;
+        }
         if let Some((false, who)) = authors.is_mine(&pr) {
+            if matches!(what.as_str(), "gh pr review" | "gh pr comment") && authors.has_review_grant(&pr) {
+                return Some(granted_review_form(&what, &pr));
+            }
             return Some(format!(
                 "That PR is {who}'s, not yours: loom refuses `{what}` on other authors' PRs. Ask the owner with \
                  `loom decide ask`; only the owner can set this session to work as {who}."
@@ -82,6 +92,19 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
         }
     }
     None
+}
+
+/// CER-599 review N4: the session may review this PR, but the command's form is not one loom can trust.
+fn granted_review_form(what: &str, pr: &PrRef) -> String {
+    let repo = pr.repo.as_deref().unwrap_or("owner/repo");
+    let n = pr.number.map_or_else(|| "N".to_string(), |n| n.to_string());
+    format!(
+        "This session may review that PR, but loom takes `{what}` under the grant only when the command names \
+         github.com itself and adds just a body or a verdict: `{what} https://github.com/{repo}/pull/{n} ...` or \
+         `{what} {n} -R github.com/{repo} ...`, with -b/--body, -F/--body-file or (for review) \
+         --approve/--comment/--request-changes. A bare `-R {repo}` can be sent to another host by GH_HOST, and \
+         --edit-last, --delete-last, --web and --editor are not covered. No need to ask the owner again."
+    )
 }
 
 /// CER-511: why a hand-made card in loom's Jira project is refused, and the loom way to make one.
@@ -330,19 +353,25 @@ fn writes_loom_db(cmd: &[String], db_file: &str) -> bool {
 
 /// A write to a PR: `gh pr <write>`, `gh issue <write>` (a PR number is an issue too), or a `gh api` write to
 /// its `pulls/<n>` or `issues/<n>` path.
-fn pr_write(cmd: &[String]) -> Option<(String, PrRef)> {
+fn pr_write(cmd: &[String]) -> Option<(String, PrRef, bool)> {
     if let Some((sub, args)) = shell::gh_pr_sub(cmd)
         && PR_WRITES.contains(&sub)
     {
-        return shell::pr_ref(args).map(|pr| (format!("gh pr {sub}"), pr));
+        let what = format!("gh pr {sub}");
+        if matches!(sub, "review" | "comment")
+            && let Some(pr) = shell::pr_review_ref(sub, &args)
+        {
+            return Some((what, pr, true));
+        }
+        return shell::pr_ref(&args).map(|pr| (what, pr, false));
     }
     if let Some((sub, args)) = shell::gh_sub(cmd, "issue")
         && ISSUE_WRITES.contains(&sub)
     {
-        return shell::pr_ref(args).map(|pr| (format!("gh issue {sub}"), pr));
+        return shell::pr_ref(&args).map(|pr| (format!("gh issue {sub}"), pr, false));
     }
     let api = shell::gh_api(cmd).filter(|a| a.writes)?;
-    shell::api_pr(&api.path).map(|pr| ("gh api".to_string(), pr))
+    shell::api_pr(&api.path).map(|pr| ("gh api".to_string(), pr, false))
 }
 
 fn deny_simple(cfg: &Config, simple: &Simple) -> Option<String> {
@@ -688,6 +717,57 @@ mod tests {
             assert!(deny(&c, cmd, &Fixed(None)).is_none(), "{cmd} denied");
         }
         assert!(deny(&c, "loom lock run qa -- cargo test", &Fixed(None)).is_some());
+    }
+
+    struct Granted;
+
+    impl Authors for Granted {
+        fn is_mine(&self, _: &PrRef) -> Option<(bool, String)> {
+            Some((false, "teammate".to_string()))
+        }
+
+        fn has_review_grant(&self, pr: &PrRef) -> bool {
+            pr.repo.as_deref() == Some("acme/acme-app")
+        }
+    }
+
+    #[test]
+    fn a_granted_review_in_another_form_is_told_the_form_that_works() {
+        let c = cfg();
+        assert!(deny(&c, "gh pr review https://github.com/acme/acme-app/pull/7 --approve", &Granted).is_none());
+        for cmd in
+            ["gh pr review 7 -R acme/acme-app --approve", "gh pr comment 7 -R github.com/acme/acme-app --edit-last"]
+        {
+            let why = deny(&c, cmd, &Granted).unwrap();
+            assert!(why.contains("-R github.com/acme/acme-app") && !why.contains("loom decide ask"), "{cmd}: {why}");
+        }
+        let edit = deny(&c, "gh pr edit 7 -R acme/acme-app --title x", &Granted).unwrap();
+        assert!(edit.contains("loom decide ask"), "{edit}");
+        let web = deny(&c, "gh pr review 7 -R acme/acme-web --approve", &Granted).unwrap();
+        assert!(web.contains("loom decide ask"), "no grant for that repo: {web}");
+    }
+
+    /// CER-629: `-R/--repo` before the subcommand (or the group) is still a write to that PR.
+    #[test]
+    fn a_repo_flag_before_the_subcommand_gets_the_same_checks() {
+        let c = cfg();
+        for (normal, early) in [
+            ("gh pr comment 7 -R acme/w -b nit", "gh pr -R acme/w comment 7 -b nit"),
+            ("gh pr review 7 --repo acme/w --approve", "gh pr --repo acme/w review 7 --approve"),
+            ("gh pr comment 7 -R acme/w -b nit", "gh -R acme/w pr comment 7 -b nit"),
+            ("gh pr edit 7 --repo=acme/w --title x", "gh pr --repo=acme/w edit 7 --title x"),
+            ("gh issue comment 7 -R acme/w -b nit", "gh issue -R acme/w comment 7 -b nit"),
+        ] {
+            for cmd in [normal, early] {
+                assert!(deny(&c, cmd, &Fixed(Some(false))).unwrap().contains("CyOtherLogin"), "{cmd}");
+                assert!(deny(&c, cmd, &Fixed(Some(true))).is_none(), "{cmd} denied on my own PR");
+            }
+        }
+        for cmd in
+            ["gh pr merge 7 --squash -R acme/w", "gh pr -R acme/w merge 7 --squash", "gh pr --repo acme/w merge 7"]
+        {
+            assert!(deny(&c, cmd, &Fixed(Some(true))).unwrap().contains("merge-when-green.sh"), "{cmd}");
+        }
     }
 
     #[test]

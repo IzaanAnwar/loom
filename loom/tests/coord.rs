@@ -655,6 +655,84 @@ impl Bin {
 }
 
 #[test]
+fn review_scope_allows_only_review_writes_on_the_named_target_and_session() {
+    let b = Bin::new("review-scope", 2);
+    for sid in ["s1", "s2"] {
+        b.hook(
+            "session-start",
+            json!({"session_id": sid, "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+        );
+    }
+    assert_eq!(b.json(&["session", "name", "Reviewer"], &[("LOOM_SESSION", "s1")]).0, 0);
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    db.write(|tx| {
+        for (repo, n) in [("acme/acme-app", 7), ("acme/acme-app", 8), ("acme/acme-web", 7)] {
+            let mut row = pr(n, "checks", "main", &[]);
+            row.repo = repo.into();
+            row.url = format!("https://github.com/{repo}/pull/{n}");
+            row.author_id = Some("teammate".into());
+            tx.upsert_pr(&row)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let denied = |id: &str, sid: &str, command: &str| {
+        let out = b.hook(
+            "pre-bash",
+            json!({"session_id": sid, "cwd": "/w", "hook_event_name": "PreToolUse",
+            "tool_name": "Bash", "tool_use_id": id, "tool_input": {"command": command}}),
+        );
+        out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    };
+    let approve = "gh pr review --approve https://github.com/acme/acme-app/pull/7";
+    assert!(denied("unscoped", "s1", approve));
+
+    let (code, decision, err) = b.json(
+        &[
+            "decide",
+            "ask",
+            "PR review",
+            "Allow a review?",
+            "Unblocks review",
+            "--kind",
+            "approval",
+            "--situation",
+            "A teammate opened a pull request and needs a reviewer",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "{err} {decision}");
+    let id = decision["id"].as_str().unwrap();
+    let (code, _, err) = b.json(&["decide", "answer", id, "Approve"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let grant = |target: &str| {
+        let (code, _, err) = b.json(&["decide", "scope", id, "--who", "Reviewer", "--pr-review", target], &[]);
+        assert_eq!(code, 0, "{err}");
+    };
+    grant("acme/acme-app#7");
+    assert!(!denied("approved", "s1", approve));
+    assert!(!denied("comment", "s1", "gh pr comment 7 -R github.com/acme/acme-app -b 'Looks good'"));
+    assert_eq!(b.json(&["session", "name", "Reviewer"], &[("LOOM_SESSION", "s2")]).0, 0);
+    assert!(denied("other-session", "s2", approve));
+    for (id, command) in [
+        ("other-pr", "gh pr review 8 --approve -R github.com/acme/acme-app"),
+        ("other-repo", "gh pr review https://github.com/acme/acme-web/pull/7 --approve"),
+        ("merge", "gh pr merge 7 --squash -R acme/acme-app"),
+        ("update-branch", "gh pr update-branch 7 -R acme/acme-app"),
+        ("edit", "gh pr edit 7 -R acme/acme-app --title changed"),
+        ("delete-comment", "gh pr comment 7 -R github.com/acme/acme-app --delete-last --yes"),
+        ("edit-comment", "gh pr comment 7 -R github.com/acme/acme-app --edit-last -b changed"),
+    ] {
+        assert!(denied(id, "s1", command), "{command}");
+    }
+    assert_eq!(b.json(&["session", "name", "Other"], &[("LOOM_SESSION", "s2")]).0, 0);
+    grant("acme/acme-app");
+    assert!(!denied("repo-wide", "s1", "gh pr review 8 --approve -R github.com/acme/acme-app"));
+    grant("acme/acme-app#8");
+    assert!(denied("superseded-scope", "s1", approve));
+}
+
+#[test]
 fn hooks_enforce_the_builder_limit_where_agents_start_and_record_kinds() {
     let b = Bin::new("coord-hooks", 1);
     b.hook(
@@ -1664,6 +1742,125 @@ fn r3_s1_quiet_commits_are_seen_by_head_moving() {
     for (c, sha) in got.iter().zip(&shas) {
         assert!(!c.is_empty() && sha.starts_with(c.as_str()), "{c} names {sha}");
     }
+}
+
+#[test]
+fn a_background_commit_is_scanned_when_its_job_ends() {
+    let b = Bin::new("weaken-background", 1);
+    let repo = b.dir.join("repo");
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    let cwd = repo.to_str().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": cwd, "source": "startup", "hook_event_name": "SessionStart"}),
+    );
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    let test = repo.join("tests/check.rs");
+    let other = repo.join("tests/other.rs");
+    std::fs::write(&test, "#[test]\nfn check() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    std::fs::write(&other, "#[test]\nfn other() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "Add test"]);
+    std::fs::write(&test, "#[test]\nfn check() {\n}\n").unwrap();
+    git(&["add", "."]);
+
+    let launch = |event: &str| {
+        json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
+        "tool_use_id": "commit-tool", "tool_input": {"command": "git commit -q -m drop", "run_in_background": true},
+        "tool_response": {"backgroundTaskId": "commit-job"}})
+    };
+    let poll = |id: &str, status: &str| {
+        b.hook(
+            "post-tool",
+            json!({"session_id": "s1", "cwd": cwd,
+        "hook_event_name": "PostToolUse", "tool_name": "TaskOutput", "tool_use_id": format!("poll-{id}-{status}"),
+        "tool_input": {"task_id": id}, "tool_response": {"status": status}}),
+        )
+    };
+    let weakened = || {
+        b.json(
+            &["db", "query", "SELECT json_extract(data, '$.commit') AS sha FROM event WHERE type = 'tests.weakened'"],
+            &[],
+        )
+        .1
+    };
+
+    b.hook("pre-bash", launch("PreToolUse"));
+    b.hook("post-tool", launch("PostToolUse"));
+    git(&["commit", "-q", "-m", "drop"]);
+    let background = git(&["rev-parse", "HEAD"]);
+    poll("unrelated-job", "completed");
+    poll("commit-job", "running");
+    assert_eq!(weakened(), json!([]));
+
+    std::fs::write(&other, "#[test]\nfn other() {\n}\n").unwrap();
+    git(&["add", "."]);
+    let foreground = |event: &str| {
+        json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
+        "tool_use_id": "foreground-tool", "tool_input": {"command": "git commit -q -m drop-other"},
+        "tool_response": {"stdout": "", "stderr": ""}})
+    };
+    b.hook("pre-bash", foreground("PreToolUse"));
+    git(&["commit", "-q", "-m", "drop-other"]);
+    b.hook("post-tool", foreground("PostToolUse"));
+
+    poll("commit-job", "completed");
+    poll("commit-job", "completed");
+    let rows = weakened();
+    let shas: Vec<&str> = rows.as_array().unwrap().iter().map(|r| r["sha"].as_str().unwrap()).collect();
+    assert_eq!(shas, vec![git(&["rev-parse", "HEAD"]), background], "one flag per commit, not one per scan");
+}
+
+#[test]
+fn an_unpolled_background_commit_is_scanned_at_session_end_on_its_own_branch() {
+    let b = Bin::new("weaken-background-unpolled", 1);
+    let repo = b.dir.join("repo");
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    let cwd = repo.to_str().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": cwd, "source": "startup", "hook_event_name": "SessionStart"}),
+    );
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    let test = repo.join("tests/check.rs");
+    std::fs::write(&test, "#[test]\nfn check() {\n    assert_eq!(1, 1);\n}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "Add test"]);
+    std::fs::write(&test, "#[test]\nfn check() {\n}\n").unwrap();
+    git(&["add", "."]);
+    let launch = |event: &str| {
+        json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
+        "tool_use_id": "commit-tool", "tool_input": {"command": "git commit -q -m drop", "run_in_background": true},
+        "tool_response": {"backgroundTaskId": "commit-job"}})
+    };
+    b.hook("pre-bash", launch("PreToolUse"));
+    b.hook("post-tool", launch("PostToolUse"));
+    git(&["commit", "-q", "-m", "drop"]);
+    let background = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "-b", "side", "HEAD~1"]);
+
+    b.hook("session-end", json!({"session_id": "s1", "reason": "other", "hook_event_name": "SessionEnd"}));
+    let (_, rows, _) = b.json(
+        &["db", "query", "SELECT json_extract(data, '$.commit') AS sha FROM event WHERE type = 'tests.weakened'"],
+        &[],
+    );
+    assert_eq!(rows, json!([{"sha": background}]), "the job's commit is flagged though its end was never polled");
+    let (_, left, _) = b.json(&["db", "query", "SELECT key FROM meta WHERE key LIKE 'hook.background_head.%'"], &[]);
+    assert_eq!(left, json!([]));
 }
 
 /// Review PR #106 r4 S1: committing and pushing in one call still shows the weakening: commits already on a remote

@@ -183,19 +183,26 @@ fn is_test_file(path: &str) -> bool {
 }
 
 /// Records what a commit does to its item's tests, when it weakens them. Review PR #106 r2: `sha` is the commit's,
-/// taken after it succeeded (the post-tool hook); a review must come after it to clear the flag.
+/// taken after it succeeded (the post-tool hook); a review must come after it to clear the flag. A commit already
+/// flagged is not recorded again (false).
 pub fn record_weakened(
     tx: &mut dyn Tx,
     ctx: &Ctx,
     work: Option<&str>,
     sha: Option<&str>,
     findings: &[String],
-) -> Result<()> {
+) -> Result<bool> {
     if findings.is_empty() {
-        return Ok(());
+        return Ok(false);
+    }
+    if let Some(sha) = sha {
+        let q = EventQuery { kinds: vec![TESTS_WEAKENED.into()], ..Default::default() };
+        if tx.events(&q)?.iter().any(|e| e.data.get("commit").and_then(|c| c.as_str()) == Some(sha)) {
+            return Ok(false);
+        }
     }
     let ev = ctx.event(TESTS_WEAKENED).work(work).data(json!({"findings": findings, "commit": sha}));
-    emit(tx, ctx, ev).map(|_| ())
+    emit(tx, ctx, ev).map(|_| true)
 }
 
 /// The items with a test claim or a test weakening on record, read once through the kind index.

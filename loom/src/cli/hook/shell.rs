@@ -354,16 +354,43 @@ pub fn git_sub(cmd: &[String]) -> Option<(&str, &[String])> {
     None
 }
 
-/// A `gh <group> <sub>` invocation's subcommand and its arguments.
-pub fn gh_sub<'a>(cmd: &'a [String], group: &str) -> Option<(&'a str, &'a [String])> {
+/// gh's flags that take no value; before a subcommand any other flag takes the next word, unless it is
+/// `--flag=value` or a short flag with its value attached, as gh's command finder reads them.
+const GH_BOOL_FLAGS: &[&str] = &["-h", "--help", "--version"];
+
+/// A `gh <group> <sub>` invocation's subcommand and its arguments. CER-629: flags such as `-R/--repo` may stand
+/// before the group or the subcommand (`gh pr -R owner/repo comment 7`); those lead the returned arguments.
+pub fn gh_sub<'a>(cmd: &'a [String], group: &str) -> Option<(&'a str, Vec<String>)> {
     let (prog, args) = split_program(cmd)?;
-    if prog != "gh" || args.first().map(String::as_str) != Some(group) {
+    if prog != "gh" {
         return None;
     }
-    args.get(1).map(|sub| (sub.as_str(), &args[2..]))
+    let mut leading = Vec::new();
+    let mut words = Vec::new();
+    let mut i = 0;
+    while words.len() < 2 {
+        let a = args.get(i)?.as_str();
+        if a.starts_with('-') && a != "-" {
+            leading.push(a.to_string());
+            let takes_value =
+                !a.contains('=') && !GH_BOOL_FLAGS.contains(&a) && (a.starts_with("--") || a.chars().count() == 2);
+            if takes_value && let Some(value) = args.get(i + 1) {
+                leading.push(value.clone());
+                i += 1;
+            }
+        } else {
+            words.push(i);
+        }
+        i += 1;
+    }
+    if args[words[0]] != group {
+        return None;
+    }
+    leading.extend_from_slice(&args[words[1] + 1..]);
+    Some((args[words[1]].as_str(), leading))
 }
 
-pub fn gh_pr_sub(cmd: &[String]) -> Option<(&str, &[String])> {
+pub fn gh_pr_sub(cmd: &[String]) -> Option<(&str, Vec<String>)> {
     gh_sub(cmd, "pr")
 }
 
@@ -447,6 +474,45 @@ pub struct PrRef {
     pub repo: Option<String>,
 }
 
+/// A literal, unambiguous target of a review or a new PR comment.
+pub fn pr_review_ref(sub: &str, args: &[String]) -> Option<PrRef> {
+    let mut args = args.iter().map(String::as_str);
+    let mut repo = None;
+    let mut target = None;
+    while let Some(arg) = args.next() {
+        let flag = arg.split_once('=').map_or(arg, |(flag, _)| flag);
+        match flag {
+            "-R" | "--repo" if repo.is_none() => {
+                repo = Some(arg.split_once('=').map(|(_, value)| value).or_else(|| args.next())?);
+            }
+            "-b" | "--body" | "-F" | "--body-file" => {
+                if arg == flag {
+                    args.next().filter(|value| *value == "-" || !value.starts_with('-'))?;
+                }
+            }
+            "-a" | "--approve" | "-c" | "--comment" | "-r" | "--request-changes" if sub == "review" => (),
+            _ if !arg.starts_with('-') && target.is_none() => target = Some(arg),
+            _ => return None,
+        }
+    }
+    let target = target?;
+    let (repo, number) = if let Some(repo) = repo {
+        let number: u64 = target.parse().ok()?;
+        (repo.strip_prefix("github.com/")?.to_string(), number)
+    } else {
+        let (repo, number) = parse_pr_url(target)?;
+        if target != format!("https://github.com/{repo}/pull/{number}") {
+            return None;
+        }
+        (repo, number)
+    };
+    (number > 0).then(|| PrRef {
+        url: Some(format!("https://github.com/{repo}/pull/{number}")),
+        number: Some(number),
+        repo: Some(repo),
+    })
+}
+
 pub fn pr_ref(args: &[String]) -> Option<PrRef> {
     let mut repo = None;
     let mut number = None;
@@ -472,10 +538,17 @@ pub fn pr_ref(args: &[String]) -> Option<PrRef> {
         i += 1;
     }
     let number = number?;
+    let repo = repo.map(|r| github_repo(&r));
     if url.is_none() {
         url = repo.as_ref().map(|r| format!("https://github.com/{r}/pull/{number}"));
     }
     Some(PrRef { url, number: Some(number), repo })
+}
+
+/// `owner/repo` for a `-R` value that names github.com itself (`github.com/owner/repo`, its URL); others as given.
+fn github_repo(repo: &str) -> String {
+    let bare = repo.strip_prefix("https://").unwrap_or(repo);
+    bare.strip_prefix("github.com/").unwrap_or(repo).trim_end_matches('/').to_string()
 }
 
 fn is_value_flag(word: &str) -> bool {
@@ -615,6 +688,62 @@ mod tests {
         assert_eq!(git_sub(c).unwrap().0, "commit");
         let c = &words("gh pr merge 3 --squash")[0];
         assert_eq!(gh_pr_sub(c).unwrap().0, "merge");
+        let sub = |line: &str| gh_pr_sub(&words(line)[0]).map(|(s, a)| (s.to_string(), a.join(" ")));
+        let comment = Some(("comment".to_string(), "-R acme/w 7 -b x".to_string()));
+        for line in [
+            "gh pr -R acme/w comment 7 -b x",
+            "gh -R acme/w pr comment 7 -b x",
+            "gh pr --repo acme/w comment 7 -b x",
+            "gh pr comment -R acme/w 7 -b x",
+        ] {
+            let got = sub(line).map(|(s, a)| (s, a.replace("--repo", "-R")));
+            assert_eq!(got, comment, "{line}");
+        }
+        assert_eq!(sub("gh pr --repo=acme/w review 7").unwrap(), ("review".into(), "--repo=acme/w 7".into()));
+        assert_eq!(sub("gh pr -Racme/w merge 7").unwrap().0, "merge");
+        assert_eq!(sub("gh pr --help comment").unwrap().0, "comment");
+        assert_eq!(sub("gh pr -R acme/w"), None);
+        assert_eq!(sub("gh issue -R acme/w comment 7"), None);
+    }
+
+    #[test]
+    fn a_review_target_must_be_literal_and_unambiguous() {
+        let review = |line: &str| {
+            let w = &words(line)[0];
+            let (sub, args) = gh_pr_sub(w).unwrap();
+            pr_review_ref(sub, &args).and_then(|p| p.url)
+        };
+        let url = Some("https://github.com/acme/acme-app/pull/7".to_string());
+        assert_eq!(review("gh pr review 7 -R github.com/acme/acme-app --approve -b ok"), url);
+        assert_eq!(review("gh pr comment https://github.com/acme/acme-app/pull/7 --body=ok"), url);
+        assert_eq!(review("gh pr comment 7 --repo=github.com/acme/acme-app -b -"), url);
+        for line in [
+            "gh pr review 7 -R acme/acme-app --approve",
+            "gh pr review 7 -R github.com/acme/acme-app -R github.com/acme/acme-web --approve",
+            "gh pr review 7 8 -R github.com/acme/acme-app --approve",
+            "gh pr comment 7 -R github.com/acme/acme-app -b --delete-last",
+            "gh pr review 7 -Rgithub.com/acme/acme-app --approve",
+            "gh pr comment 7 -R github.com/acme/acme-app --web",
+            "gh pr comment 7 -R github.com/acme/acme-app --editor",
+            "gh pr comment 7 -R github.com/acme/acme-app --edit-last -b x",
+            "gh pr comment 7 -R github.com/acme/acme-app --delete-last --yes",
+            "gh pr review https://github.com/acme/acme-app/pull/7/files --approve",
+            "gh pr review 0 -R github.com/acme/acme-app --approve",
+            "gh pr comment 7 -R github.com/acme/acme-app --approve",
+        ] {
+            assert_eq!(review(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_repo_that_names_github_com_is_the_same_pr() {
+        let pr = |line: &str| pr_ref(&gh_pr_sub(&words(line)[0]).unwrap().1).unwrap();
+        for line in ["gh pr edit 7 -R github.com/acme/acme-app", "gh pr edit 7 --repo=https://github.com/acme/acme-app"]
+        {
+            let p = pr(line);
+            assert_eq!(p.repo.as_deref(), Some("acme/acme-app"), "{line}");
+            assert_eq!(p.url.as_deref(), Some("https://github.com/acme/acme-app/pull/7"), "{line}");
+        }
     }
 
     #[test]

@@ -93,8 +93,8 @@ pub fn touches(command: &str, cwd: &str) -> Vec<Touch> {
         if let Some(("push", _)) = shell::git_sub(&s.words) {
             out.push(Touch { what: "push", repo: None, dir: here(git_dir(&s.words, Some(&dir))), pr: None });
         } else if let Some((sub @ ("create" | "merge"), args)) = shell::gh_pr_sub(&s.words) {
-            let pr_ref = shell::pr_ref(args);
-            let repo = pr_ref.as_ref().and_then(|p| p.repo.clone()).or_else(|| flag_repo(args));
+            let pr_ref = shell::pr_ref(&args);
+            let repo = pr_ref.as_ref().and_then(|p| p.repo.clone()).or_else(|| flag_repo(&args));
             let what = if sub == "create" { "open a PR" } else { "merge" };
             let pr = pr_ref.and_then(|p| p.url).filter(|_| sub == "merge");
             out.push(Touch { what, repo, dir: here(None), pr });

@@ -177,8 +177,16 @@ pub fn commit_test_diff(dir: &str, sha: &str) -> Option<String> {
 
 /// The commit HEAD points at in `dir`; none outside a repo or before its first commit.
 pub fn head(dir: &str) -> Option<String> {
+    commit_of(dir, "HEAD")
+}
+
+pub fn branch_head(dir: &str, branch: &str) -> Option<String> {
+    commit_of(dir, &format!("refs/heads/{branch}"))
+}
+
+fn commit_of(dir: &str, rev: &str) -> Option<String> {
     let out = Command::new("git")
-        .args(["-C", dir, "rev-parse", "--verify", "--quiet", "HEAD"])
+        .args(["-C", dir, "rev-parse", "--verify", "--quiet", rev])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

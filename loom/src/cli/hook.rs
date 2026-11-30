@@ -1,6 +1,7 @@
 //! WI-2: Claude Code hooks. Each reads the hook's stdin JSON and fails open: any error lets the call through,
 //! and only PreToolUse's deny on a positive match stops anything.
 
+mod commit_watch;
 mod compact;
 mod coord;
 mod mistake;
@@ -560,6 +561,17 @@ struct PrAuthors<'a> {
 }
 
 impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
+    fn has_review_grant(&self, pr: &shell::PrRef) -> bool {
+        let (Some(repo), Some(number)) = (pr.repo.as_deref(), pr.number) else { return false };
+        self.borrow_mut()
+            .app
+            .read(|r, ctx| {
+                let Some(session) = ctx.session_id.as_deref() else { return Ok(false) };
+                ops::grant_scope::permits_pr_review(r, session, repo, number)
+            })
+            .unwrap_or(false)
+    }
+
     fn is_mine(&self, pr: &shell::PrRef) -> Option<(bool, String)> {
         let mut this = self.borrow_mut();
         let cfg = this.app.cfg.clone();
@@ -778,9 +790,6 @@ fn topic_text(work: Option<&str>, headline: &str) -> String {
     }
 }
 
-/// The HEADs `pre_bash` saw for a call, by tool use id (`meta`), read and cleared by `post_tool`.
-const PRE_HEAD: &str = "hook.pre_head.";
-
 fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let Some(written) = input.tool_input.get("command").and_then(Value::as_str) else { return Ok(silent()) };
     let command = match input.session_id.as_deref() {
@@ -830,35 +839,11 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         if let Err(e) = app.write(Source::Hook, |tx, _| ops::call::start(tx, &call)) {
             eprintln!("loom hook: call record: {}", e.message);
         }
-        // Review PR #106 r3 S1: the HEAD of each repo the command may add commits to, for the post-tool hook to
-        // compare: a commit is seen by HEAD moving, whatever git printed.
-        let heads: Vec<(String, Option<String>)> = coord::commit_dirs(command, &cwd)
-            .into_iter()
-            .map(|d| {
-                let h = system::head(&d);
-                (d, h)
-            })
-            .collect();
-        // Review PR #106 r5: when the command started, by the wall clock git stamps commits with (`SystemClock`, not
-        // the app's clock, which tests and LOOM_NOW fix).
-        let start = crate::clock::Clock::now(&crate::clock::SystemClock).unix_ms() / 1000;
-        let key = format!("{PRE_HEAD}{id}");
-        let watch = json!({"start": start, "heads": heads}).to_string();
-        // Final review F-N4: a watch whose call never reached the post-tool hook (killed, backgrounded) goes after an
-        // hour, with the next one written.
-        let keep = |tx: &mut dyn crate::store::Tx| -> Result<()> {
-            for (k, v) in tx.meta_prefix(PRE_HEAD)? {
-                let at = serde_json::from_str::<Value>(&v).ok().and_then(|w| w.get("start").and_then(Value::as_i64));
-                if at.is_none_or(|t| t < start - 3600) {
-                    tx.delete_meta(&k)?;
-                }
+        match commit_watch::start(app, id, command, &cwd) {
+            Ok(stale) => {
+                commit_watch::scan(app, stale);
             }
-            tx.set_meta(&key, &watch)
-        };
-        if !heads.is_empty()
-            && let Err(e) = app.write(Source::Hook, |tx, _| keep(tx))
-        {
-            eprintln!("loom hook: commit watch: {}", e.message);
+            Err(e) => eprintln!("loom hook: commit watch: {}", e.message),
         }
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
@@ -1070,14 +1055,17 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         })
         .collect();
     let denied = failure.and_then(mistake::denial);
-    let backgrounded = input.tool_response.get("backgroundTaskId").is_some_and(|v| !v.is_null());
+    let job = |kind| facts.iter().find(|f| f.kind == kind).map(|f| f.subject.clone());
+    let (started_job, ended_job) = (job(ty::JOB_STARTED), job(ty::JOB_ENDED));
+    let mut watch = None;
     let mut due = None;
     let mut sync_due = false;
     let repeated = app.write(Source::Hook, |tx, ctx| {
         due = rules::tick(tx, ctx.cfg, input)?;
-        if let Some(id) = input.tool_use_id.as_deref().filter(|_| !backgrounded) {
+        if let Some(id) = input.tool_use_id.as_deref().filter(|_| started_job.is_none()) {
             ops::call::finish(tx, id)?;
         }
+        watch = commit_watch::finish(tx, input, started_job.as_deref(), ended_job.as_deref())?;
         if let (None, Some(sid), Some(id)) =
             (&input.agent_id, input.session_id.as_deref(), input.tool_use_id.as_deref())
         {
@@ -1144,49 +1132,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             eprintln!("loom hook: overlaps: {}", e.message);
         }
     }
-    // CER-585, review PR #106 r2/r3: the commits a call made are those HEAD gained since `pre_bash` looked (quiet
-    // commits too; a dry run or a failed commit moves nothing), each read from the commit and recorded with its SHA.
-    let mut commits_made: Vec<(String, String, Option<String>)> = Vec::new();
-    if let Some(id) = input.tool_use_id.as_deref() {
-        let key = format!("{PRE_HEAD}{id}");
-        let seen = app.read(|r, _| r.meta(&key)).ok().flatten();
-        if let Some(raw) = seen {
-            let _ = app.write(Source::Hook, |tx, _| tx.delete_meta(&key));
-            let watch: Value = serde_json::from_str(&raw).unwrap_or_default();
-            let start = watch.get("start").and_then(Value::as_i64).unwrap_or(i64::MAX);
-            let heads: Vec<(String, Option<String>)> =
-                watch.get("heads").cloned().and_then(|h| serde_json::from_value(h).ok()).unwrap_or_default();
-            for (dir, old) in heads {
-                let Some(new) = system::head(&dir).filter(|n| Some(n) != old.as_ref()) else { continue };
-                let branch = system::current_branch(&dir);
-                for sha in system::new_commits(&dir, old.as_deref(), &new, start) {
-                    commits_made.push((dir.clone(), sha, branch.clone()));
-                }
-            }
-        }
-    }
-    let mut weakened_notes = Vec::new();
-    for (dir, sha, branch) in &commits_made {
-        let diff = system::commit_test_diff(dir, sha).unwrap_or_default();
-        let findings = ops::claim_check::weakened_tests(&diff);
-        if findings.is_empty() {
-            continue;
-        }
-        let recorded = app.write(Source::Hook, |tx, ctx| {
-            let work = match branch {
-                Some(b) => ops::bind::branch_work(&*tx, ctx.cfg, b)?,
-                None => None,
-            };
-            ops::claim_check::record_weakened(tx, ctx, work.as_deref(), Some(sha), &findings)
-        });
-        if let Err(e) = recorded {
-            eprintln!("loom hook: test check: {}", e.message);
-        }
-        weakened_notes.push(format!(
-            "loom: commit {sha} weakens tests ({}); the item's card shows it until a review passes on a later commit",
-            findings.join("; ")
-        ));
-    }
+    let weakened_notes = commit_watch::scan(app, watch);
     // Its own transaction: a failure here loses only this delivery (the next tool call or prompt retries), never
     // the facts above, and it never blocks the call.
     let delivered = app.write(Source::Hook, |tx, ctx| mid_turn(tx, ctx, input)).unwrap_or_else(|e| {
@@ -1477,12 +1423,15 @@ fn stop_failure(app: &mut App, input: &Input) -> Result<Out> {
 fn session_end(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let reason = input.reason.as_deref().unwrap_or("other");
+    let mut unpolled = Vec::new();
     app.write(Source::Hook, |tx, ctx| {
         if tx.session(sid)?.is_some_and(|s| s.ended_at.is_none()) {
             ops::session::end(tx, ctx, sid, reason, None)?;
         }
+        unpolled = commit_watch::forget(tx, sid)?;
         rules::forget(tx, sid, None)
     })?;
+    commit_watch::scan(app, unpolled);
     count_usage(app, sid, None);
     Ok(silent())
 }

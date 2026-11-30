@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Ctx, emit, need_decision};
@@ -16,6 +16,16 @@ use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
 
 pub const DECISION_SCOPED: &str = "decision.scoped";
+
+mod pr_review;
+use pr_review::ReviewTarget;
+pub use pr_review::{permits_pr_review, set_pr_review};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReviewGrant {
+    target: ReviewTarget,
+    sessions: Vec<String>,
+}
 
 /// Who may act on an answer, and what it lets them do.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -27,6 +37,8 @@ pub struct Scope {
     pub may: String,
     /// The request the owner answered, normalised (`request_key` of its what and question): the only one it covers.
     pub request: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_review: Option<ReviewGrant>,
 }
 
 /// Review PR #106 r5, re-review A-S4: a request as compared: only its ends trimmed. Case, punctuation and inner
@@ -43,16 +55,30 @@ pub fn request_key(what: &str, ask: &str) -> String {
 
 /// The owner scopes an answered decision (the owner's own act; an agent only under full access).
 pub fn set(tx: &mut dyn Tx, ctx: &Ctx, id: &str, who: &[String], may: &str) -> Result<Scope> {
+    save(tx, ctx, id, who, may, None)
+}
+
+fn save(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    id: &str,
+    who: &[String],
+    may: &str,
+    pr_review: Option<ReviewGrant>,
+) -> Result<Scope> {
     let ctx =
         ctx.as_owner("who may act on an answer is the owner's to say: `loom decide scope` in your own terminal")?;
     let d = need_decision(&*tx, id)?;
     if who.is_empty() || may.trim().is_empty() {
         return Err(Error::usage("say who may act (--who NAME, or * for anyone) and what they may do (--may \"...\")"));
     }
-    let data = json!({"who": who, "may": may.trim()});
+    let mut data = json!({"who": who, "may": may.trim()});
+    if let Some(grant) = &pr_review {
+        data["pr_review"] = json!(grant);
+    }
     emit(tx, &ctx, ctx.event(DECISION_SCOPED).decision(&d.id).work(d.work_id.as_deref()).data(data))?;
     let request = request_key(&d.what, &d.ask);
-    Ok(Scope { decision: d.id, who: who.to_vec(), may: may.trim().to_string(), request })
+    Ok(Scope { decision: d.id, who: who.to_vec(), may: may.trim().to_string(), request, pr_review })
 }
 
 /// The newest scope the owner put on a decision.
@@ -79,6 +105,7 @@ pub fn of(r: &dyn Reader, id: &str) -> Result<Option<Scope>> {
             .map(str::to_string)
             .collect(),
         may: e.data.get("may").and_then(Value::as_str).unwrap_or_default().to_string(),
+        pr_review: e.data.get("pr_review").and_then(|grant| serde_json::from_value(grant.clone()).ok()),
     }))
 }
 
@@ -185,7 +212,13 @@ mod tests {
     #[test]
     fn a_scope_covers_the_named_session_and_its_own_request_only() {
         let request = request_key("Read-only kubectl on QA", "May I?");
-        let s = Scope { decision: "D-798".into(), who: vec!["Nami".into()], may: "read-only kubectl".into(), request };
+        let s = Scope {
+            decision: "D-798".into(),
+            who: vec!["Nami".into()],
+            may: "read-only kubectl".into(),
+            request,
+            pr_review: None,
+        };
         let nami = vec!["Nami".to_string()];
         assert!(covers(&s, &nami, &request_key("  Read-only kubectl on QA ", "May I? ")));
         assert!(!covers(&s, &nami, &request_key("read-only KUBECTL on QA", "May I?")), "case");
