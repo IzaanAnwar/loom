@@ -354,16 +354,43 @@ pub fn git_sub(cmd: &[String]) -> Option<(&str, &[String])> {
     None
 }
 
-/// A `gh <group> <sub>` invocation's subcommand and its arguments.
-pub fn gh_sub<'a>(cmd: &'a [String], group: &str) -> Option<(&'a str, &'a [String])> {
+/// gh's flags that take no value; before a subcommand any other flag takes the next word, unless it is
+/// `--flag=value` or a short flag with its value attached, as gh's command finder reads them.
+const GH_BOOL_FLAGS: &[&str] = &["-h", "--help", "--version"];
+
+/// A `gh <group> <sub>` invocation's subcommand and its arguments. CER-629: flags such as `-R/--repo` may stand
+/// before the group or the subcommand (`gh pr -R owner/repo comment 7`); those lead the returned arguments.
+pub fn gh_sub<'a>(cmd: &'a [String], group: &str) -> Option<(&'a str, Vec<String>)> {
     let (prog, args) = split_program(cmd)?;
-    if prog != "gh" || args.first().map(String::as_str) != Some(group) {
+    if prog != "gh" {
         return None;
     }
-    args.get(1).map(|sub| (sub.as_str(), &args[2..]))
+    let mut leading = Vec::new();
+    let mut words = Vec::new();
+    let mut i = 0;
+    while words.len() < 2 {
+        let a = args.get(i)?.as_str();
+        if a.starts_with('-') && a != "-" {
+            leading.push(a.to_string());
+            let takes_value =
+                !a.contains('=') && !GH_BOOL_FLAGS.contains(&a) && (a.starts_with("--") || a.chars().count() == 2);
+            if takes_value && let Some(value) = args.get(i + 1) {
+                leading.push(value.clone());
+                i += 1;
+            }
+        } else {
+            words.push(i);
+        }
+        i += 1;
+    }
+    if args[words[0]] != group {
+        return None;
+    }
+    leading.extend_from_slice(&args[words[1] + 1..]);
+    Some((args[words[1]].as_str(), leading))
 }
 
-pub fn gh_pr_sub(cmd: &[String]) -> Option<(&str, &[String])> {
+pub fn gh_pr_sub(cmd: &[String]) -> Option<(&str, Vec<String>)> {
     gh_sub(cmd, "pr")
 }
 
@@ -661,6 +688,22 @@ mod tests {
         assert_eq!(git_sub(c).unwrap().0, "commit");
         let c = &words("gh pr merge 3 --squash")[0];
         assert_eq!(gh_pr_sub(c).unwrap().0, "merge");
+        let sub = |line: &str| gh_pr_sub(&words(line)[0]).map(|(s, a)| (s.to_string(), a.join(" ")));
+        let comment = Some(("comment".to_string(), "-R acme/w 7 -b x".to_string()));
+        for line in [
+            "gh pr -R acme/w comment 7 -b x",
+            "gh -R acme/w pr comment 7 -b x",
+            "gh pr --repo acme/w comment 7 -b x",
+            "gh pr comment -R acme/w 7 -b x",
+        ] {
+            let got = sub(line).map(|(s, a)| (s, a.replace("--repo", "-R")));
+            assert_eq!(got, comment, "{line}");
+        }
+        assert_eq!(sub("gh pr --repo=acme/w review 7").unwrap(), ("review".into(), "--repo=acme/w 7".into()));
+        assert_eq!(sub("gh pr -Racme/w merge 7").unwrap().0, "merge");
+        assert_eq!(sub("gh pr --help comment").unwrap().0, "comment");
+        assert_eq!(sub("gh pr -R acme/w"), None);
+        assert_eq!(sub("gh issue -R acme/w comment 7"), None);
     }
 
     #[test]
@@ -668,7 +711,7 @@ mod tests {
         let review = |line: &str| {
             let w = &words(line)[0];
             let (sub, args) = gh_pr_sub(w).unwrap();
-            pr_review_ref(sub, args).and_then(|p| p.url)
+            pr_review_ref(sub, &args).and_then(|p| p.url)
         };
         let url = Some("https://github.com/acme/acme-app/pull/7".to_string());
         assert_eq!(review("gh pr review 7 -R github.com/acme/acme-app --approve -b ok"), url);
@@ -694,7 +737,7 @@ mod tests {
 
     #[test]
     fn a_repo_that_names_github_com_is_the_same_pr() {
-        let pr = |line: &str| pr_ref(gh_pr_sub(&words(line)[0]).unwrap().1).unwrap();
+        let pr = |line: &str| pr_ref(&gh_pr_sub(&words(line)[0]).unwrap().1).unwrap();
         for line in ["gh pr edit 7 -R github.com/acme/acme-app", "gh pr edit 7 --repo=https://github.com/acme/acme-app"]
         {
             let p = pr(line);

@@ -359,16 +359,16 @@ fn pr_write(cmd: &[String]) -> Option<(String, PrRef, bool)> {
     {
         let what = format!("gh pr {sub}");
         if matches!(sub, "review" | "comment")
-            && let Some(pr) = shell::pr_review_ref(sub, args)
+            && let Some(pr) = shell::pr_review_ref(sub, &args)
         {
             return Some((what, pr, true));
         }
-        return shell::pr_ref(args).map(|pr| (what, pr, false));
+        return shell::pr_ref(&args).map(|pr| (what, pr, false));
     }
     if let Some((sub, args)) = shell::gh_sub(cmd, "issue")
         && ISSUE_WRITES.contains(&sub)
     {
-        return shell::pr_ref(args).map(|pr| (format!("gh issue {sub}"), pr, false));
+        return shell::pr_ref(&args).map(|pr| (format!("gh issue {sub}"), pr, false));
     }
     let api = shell::gh_api(cmd).filter(|a| a.writes)?;
     shell::api_pr(&api.path).map(|pr| ("gh api".to_string(), pr, false))
@@ -745,6 +745,29 @@ mod tests {
         assert!(edit.contains("loom decide ask"), "{edit}");
         let web = deny(&c, "gh pr review 7 -R acme/acme-web --approve", &Granted).unwrap();
         assert!(web.contains("loom decide ask"), "no grant for that repo: {web}");
+    }
+
+    /// CER-629: `-R/--repo` before the subcommand (or the group) is still a write to that PR.
+    #[test]
+    fn a_repo_flag_before_the_subcommand_gets_the_same_checks() {
+        let c = cfg();
+        for (normal, early) in [
+            ("gh pr comment 7 -R acme/w -b nit", "gh pr -R acme/w comment 7 -b nit"),
+            ("gh pr review 7 --repo acme/w --approve", "gh pr --repo acme/w review 7 --approve"),
+            ("gh pr comment 7 -R acme/w -b nit", "gh -R acme/w pr comment 7 -b nit"),
+            ("gh pr edit 7 --repo=acme/w --title x", "gh pr --repo=acme/w edit 7 --title x"),
+            ("gh issue comment 7 -R acme/w -b nit", "gh issue -R acme/w comment 7 -b nit"),
+        ] {
+            for cmd in [normal, early] {
+                assert!(deny(&c, cmd, &Fixed(Some(false))).unwrap().contains("CyOtherLogin"), "{cmd}");
+                assert!(deny(&c, cmd, &Fixed(Some(true))).is_none(), "{cmd} denied on my own PR");
+            }
+        }
+        for cmd in
+            ["gh pr merge 7 --squash -R acme/w", "gh pr -R acme/w merge 7 --squash", "gh pr --repo acme/w merge 7"]
+        {
+            assert!(deny(&c, cmd, &Fixed(Some(true))).unwrap().contains("merge-when-green.sh"), "{cmd}");
+        }
     }
 
     #[test]
