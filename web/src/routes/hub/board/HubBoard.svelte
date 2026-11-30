@@ -22,10 +22,11 @@
     repo: string;
     feature: string;
     priority: string;
+    label: string;
     q: string;
   }
   const KEY = 'loom.hub.board';
-  const BLANK: View = { layout: 'board', group: 'none', person: '', repo: '', feature: '', priority: '', q: '' };
+  const BLANK: View = { layout: 'board', group: 'none', person: '', repo: '', feature: '', priority: '', label: '', q: '' };
   function saved(): View {
     try {
       return { ...BLANK, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<View>) };
@@ -67,7 +68,8 @@
         (!view.repo || c.repo === view.repo) &&
         (!view.feature || featureOf(c) === view.feature) &&
         (!view.priority || c.priority === view.priority) &&
-        (!q || [c.id, c.title, c.jira_key ?? '', c.repo ?? '', hub.name(c.assignee)].some((s) => s.toLowerCase().includes(q))),
+        (!view.label || c.labels.includes(view.label)) &&
+        (!q || [c.id, c.title, c.jira_key ?? '', c.repo ?? '', hub.name(c.assignee), ...c.labels].some((s) => s.toLowerCase().includes(q))),
     );
   });
   const rank = (c: Card) => (c.at_risk ? 0 : 1) * 10 + PRIORITIES.indexOf(c.priority);
@@ -97,8 +99,8 @@
   );
   const columns = COLUMNS.map((key) => ({ key }));
   const total = (col: Column) => filtered.filter((c) => c.column === col).length;
-  const filtering = $derived(!!(view.person || view.repo || view.feature || view.priority || view.q));
-  const clear = () => Object.assign(view, { person: '', repo: '', feature: '', priority: '', q: '' });
+  const filtering = $derived(!!(view.person || view.repo || view.feature || view.priority || view.label || view.q));
+  const clear = () => Object.assign(view, { person: '', repo: '', feature: '', priority: '', label: '', q: '' });
 </script>
 
 <main class="page" data-hub-board>
@@ -144,6 +146,10 @@
       <option value="">Priority</option>
       {#each PRIORITIES as p (p)}<option value={p}>{PRIORITY_WORD[p]}</option>{/each}
     </select>
+    <select class="facet" class:set={view.label} bind:value={view.label} aria-label="Filter by label">
+      <option value="">Label</option>
+      {#each hub.board?.labels ?? [] as l (l)}<option value={l}>{l}</option>{/each}
+    </select>
     {#if filtering}<button class="btn ghost small" onclick={clear}>Clear</button>{/if}
     <span class="grow"></span>
     <span class="shown" title="Cards move on their own as each person's laptop reports progress">{filtered.length} of {all.length} cards</span>
@@ -173,6 +179,8 @@
           {#if c.parent}<span class="chip">Module of {c.parent}</span>{/if}
           {#if c.modules.length}<span class="chip">{c.modules.length} modules</span>{/if}
           {#if c.at_risk}<span class="chip critical"><Icon name="flag" size={11} />At risk</span>{/if}
+          {#if c.blocked_by.length}<span class="chip critical" title="Waits until {c.blocked_by.join(', ')} ships"><Icon name="block" size={11} />Blocked</span>{/if}
+          {#each c.labels.slice(0, 2) as l (l)}<span class="chip wide">{l}</span>{/each}
           {#if c.waiting.length}<span class="chip warning" title={c.waiting.map((w) => w.what).join('\n')}><Icon name="clock" size={11} />{c.waiting.length} waiting</span>{/if}
           {#if c.rollup.total}<span class="parts wide">{c.rollup.qa_verified + c.rollup.in_prod}/{c.rollup.total} parts</span>{/if}
         </span>

@@ -21,6 +21,12 @@
   const form = $state({ title: '', description: '', priority: 'medium' as Priority, target_date: '', assignee: '', repo: '', jira_key: '', release_notes: '' });
   const blankMod = (): Mod => ({ key: next++, title: '', assignee: '', repo: parent?.repo ?? form.repo });
   let modules = $state<Mod[]>([]);
+  /** CER-646: Jira is optional: a story for the feature, and one per module, only when asked. */
+  const jiraProject = $derived(hub.board?.jira_project ?? null);
+  let featureStory = $state(false);
+  const named = $derived(modules.filter((m) => m.title.trim()).length);
+  const addLabel = $derived(named === 1 ? 'Add 1 module' : named ? `Add ${named} modules` : 'Add modules');
+  let moduleStories = $state(false);
   /** The feature once created, so a retry after a failed split only splits. */
   let made = $state<Card | null>(null);
 
@@ -55,11 +61,13 @@
           repo: form.repo || null,
           jira_key: form.jira_key.trim() || null,
           release_notes: form.release_notes,
+          jira_story: !!jiraProject && featureStory && !form.jira_key.trim(),
         }));
       if (!parent) made = target;
       if (mods.length) {
         await hubApi.split(target.id, {
           modules: mods.map((m) => ({ title: m.title.trim(), assignee: m.assignee || null, repo: m.repo || null, priority: parent?.priority ?? form.priority })),
+          jira_stories: !!jiraProject && moduleStories,
         });
       }
       await hub.load();
@@ -106,8 +114,11 @@
             {#each hub.board?.repos ?? [] as r (r)}<option value={r}>{r}</option>{/each}
           </select>
         </label>
-        <label class="field">Jira key (optional)<input bind:value={form.jira_key} maxlength="40" /></label>
+        <label class="field">Jira key (optional)<input bind:value={form.jira_key} maxlength="40" placeholder={jiraProject ? `${jiraProject}-12` : 'ABC-12'} /></label>
       </div>
+      {#if jiraProject && !form.jira_key.trim()}
+        <label class="check"><input type="checkbox" bind:checked={featureStory} />Create a Jira story for the feature<span class="faint">in {jiraProject}</span></label>
+      {/if}
       <label class="field">Release notes (optional)<textarea rows="2" bind:value={form.release_notes} placeholder="Deploy order across repos, flags to turn on"></textarea></label>
     {/if}
 
@@ -129,6 +140,14 @@
         </div>
       {/each}
       <button type="button" class="btn ghost small add" onclick={addModule}><Icon name="plus" size={13} />Add a module</button>
+      {#if jiraProject}
+        <label class="check">
+          <input type="checkbox" bind:checked={moduleStories} />Create a Jira story for each module
+          <span class="faint">in {jiraProject}; each story links back to its card, and the card shows its key</span>
+        </label>
+      {:else}
+        <p class="faint small">This hub keeps no Jira project, so modules get no Jira stories. You can link a Jira key on a card later.</p>
+      {/if}
     </fieldset>
 
     {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -136,7 +155,7 @@
     <footer>
       <button type="button" class="btn" onclick={() => dialog.close()}>Cancel</button>
       <button class="btn primary" type="submit" disabled={busy}>
-        {busy ? 'Saving…' : parent ? `Add ${modules.filter((m) => m.title.trim()).length || ''} modules` : 'Create feature'}
+        {busy ? 'Saving…' : parent ? addLabel : 'Create feature'}
       </button>
     </footer>
   </form>
@@ -222,6 +241,25 @@
   }
   .add {
     justify-self: start;
+  }
+  .check {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px var(--s2);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+  .check input {
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  .check .faint {
+    font-size: var(--text-xs);
+  }
+  .small {
+    margin: 0;
+    font-size: var(--text-xs);
   }
   .error {
     margin: 0;

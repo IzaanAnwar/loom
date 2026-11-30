@@ -22,8 +22,11 @@
     { id: 'inbox', label: 'Inbox', icon: 'inbox' },
     { id: 'settings', label: 'Settings', icon: 'link' },
   ];
-  const pageOf = (h: string): Page => PAGES.find((p) => `#${p.id}` === h)?.id ?? 'overview';
+  /** `#board/TEAM-12` is the board with that card open: the link a Jira story and a laptop item carry. */
+  const pageOf = (h: string): Page => PAGES.find((p) => `#${p.id}` === h.split('/')[0])?.id ?? 'overview';
+  const cardOf = (h: string): string | null => (/^#board\/[A-Za-z0-9]+-\d+$/.test(h) ? h.split('/')[1] : null);
   let page = $state<Page>(pageOf(location.hash));
+  if (cardOf(location.hash)) hub.peek = cardOf(location.hash);
   let menu = $state(false);
 
   // Insights is its own module (CER-638); the hub runs without it until it lands.
@@ -49,7 +52,11 @@
   }
 
   onMount(() => {
-    const onHash = () => (page = pageOf(location.hash));
+    const onHash = () => {
+      page = pageOf(location.hash);
+      const c = cardOf(location.hash);
+      if (c) hub.peek = c;
+    };
     window.addEventListener('hashchange', onHash);
     window.addEventListener('popstate', onHash);
     void hub.load();

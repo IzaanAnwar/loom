@@ -18,6 +18,24 @@ On QA (merged), Verified (QA verified, not released), Shipped (in prod and its p
 item is done moves nothing. A card paused until a release, a decision or another card moves on by itself once that
 happens.
 
+A card also carries its own story, all of it kept on the hub (none of it leaves a laptop): a description in
+Markdown, labels (the board filters by them), a size (XS to XL, shown next to the finish range), a comment thread
+(only a comment's author edits or deletes it), links to other cards (blocks, blocked by, relates to, shown on both
+cards; a card blocked by one not yet shipped says so on the board), and a history, newest first and by day: who
+created, assigned, edited (and what), split, labelled, sized, commented, linked or paused it, and what the laptops'
+facts say: stage moves (whose laptop said so), PRs opened, reviewed, merged and closed, CI on a PR head, prod
+releases of its repos, and its Jira story made, linked or moved.
+
+Jira is optional: a card may have none. On a hub started with `--jira-project`, a card gets a Jira story only when
+someone asks: "Create a Jira story" on the card, the new-feature and split forms' checkboxes (one story per module),
+or `loom link split TEAM-4 --module "Send job@ana" --module "Templates@bo" --jira` from an agent planning on a laptop.
+A Jira key can also be linked, changed or unlinked by hand on the card. The card and its story name each other: the
+card shows its key (opening on the Jira site), a story the hub made carries the card's id and link, its feature or
+modules and the laptop items under it in its description (kept current), and a story linked by hand gets the same
+as a comment whenever it changes (the hub never rewrites a description it didn't write). The laptop item a card
+lands as carries the card's link and its Jira key, and a key linked or unlinked later reaches the item as a
+comment. Beyond that the hub moves the story's status from the card's stage; nothing else syncs.
+
 Each link pass sends:
 
 | What | Fields |
@@ -25,6 +43,7 @@ Each link pass sends:
 | Items under a card | id, repo, stage and since when, PR links, whether prod checks pass; never the title |
 | Items under no card (other work) | a top item's title (credentials masked), repo and stage |
 | PRs, mistakes, flaky tests, prod releases | the PR link, review rounds, revert or not; escaped or caught; the repo; the tag |
+| PR activity under a card | a PR closed without a merge; a review's state (approved, changes requested, comments), never its words; CI finished on a PR head: its sha and passing or failing, never a check's name or output |
 | Owner questions | the short question (masked, at most 300 characters), its repo, asked and answered times, and when one closed without an answer (done, dropped or superseded); for a no on a gate or approval, the reason; never an answer's value |
 | Per card, as the laptop sees it now | the finish range (its approved plan, else measured throughput) with its sample size, waits on teammates and outside, its PRs and their CI while open |
 | Per laptop | live agent sessions, reviews owed |

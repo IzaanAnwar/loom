@@ -23,8 +23,14 @@ function card(id: string, over: Partial<Card>): Card {
     risk_reasons: [],
     prs: [],
     parts: [],
-    history: [{ at: T('11-27T16:00'), kind: 'created', by: 'lead', text: `created and assigned to ${over.assignee ?? 'nobody'}` }],
+    history: [{ at: T('11-27T16:00'), kind: 'created', by: 'lead', text: `created and assigned to ${over.assignee ?? 'nobody'}`, link: null }],
     closed_at: null,
+    labels: [],
+    estimate: null,
+    jira_wanted: false,
+    comments: [],
+    links: [],
+    blocked_by: [],
     ...over,
   } as Card;
 }
@@ -46,6 +52,11 @@ const extra: Card[] = [
     column_since: T('11-30T15:00'),
     rollup: roll({ building: 1, in_pr: 1 }),
     prs: [{ url: 'https://github.com/acme/acme-api/pull/14', repo: 'acme-api', number: 14, state: 'open', ci: 'pending' }],
+    labels: ['email'],
+    estimate: 'm',
+    jira_key: 'ACME-50',
+    jira_status: 'In Progress',
+    links: [{ kind: 'blocks', card: 'TEAM-6', title: 'Reminder email templates', done: false }],
   }),
   card('TEAM-7', {
     title: 'Team invites by link',
@@ -60,6 +71,7 @@ const extra: Card[] = [
     modules: ['TEAM-8', 'TEAM-9'],
     jira_key: 'ACME-52',
     jira_status: 'To Do',
+    labels: ['onboarding'],
   }),
   card('TEAM-8', { parent: 'TEAM-7', title: 'Invite link API', assignee: 'cy', repo: 'acme-api', column: 'shaping', column_since: T('11-30T09:00'), rollup: roll({ planned: 1 }) }),
   card('TEAM-9', { parent: 'TEAM-7', title: 'Join page', assignee: 'dee', repo: 'acme-app', column: 'shaping', column_since: T('11-30T09:00'), rollup: roll({ planned: 1 }) }),
@@ -85,6 +97,8 @@ const extra: Card[] = [
     column_since: T('11-29T10:00'),
     rollup: roll({ qa_verified: 3 }),
     release_notes: 'Turn on the TOTP flag after acme-app deploys.',
+    labels: ['security'],
+    estimate: 'l',
   }),
   card('TEAM-2', {
     title: 'Invoice PDF footer',
@@ -122,7 +136,40 @@ export const board: HubBoard = {
     { id: 'dee', name: 'Dee' },
   ],
   repos: ['acme-api', 'acme-app'],
+  labels: ['billing', 'email', 'onboarding', 'security'],
+  jira_project: 'ACME',
+  jira_site: 'acme.atlassian.net',
 };
+
+/** The feature's full story for the panel screenshot: a thread, links and a history across several days. */
+const feature = cards.find((c) => c.id === 'TEAM-4')!;
+feature.description =
+  'Customers get a reminder **30, 7 and 1 day** before a renewal, by email.\n\n- The 1-day reminder names the amount\n- Nobody gets one for a cancelled plan';
+feature.comments = [
+  { id: 'CC-1', by: 'bo', at: T('11-29T11:00'), edited_at: null, body: 'The 1-day reminder needs the **new template**; see TEAM-6.' },
+  { id: 'CC-2', by: 'lead', at: T('11-30T09:12'), edited_at: T('11-30T09:20'), body: 'Agreed. Ship the 30 and 7 day ones first if the vendor is slow.' },
+];
+feature.links = [
+  { kind: 'relates', card: 'TEAM-3', title: 'Two-factor sign-in', done: false },
+  { kind: 'blocks', card: 'TEAM-10', title: 'Usage export as CSV', done: false },
+];
+feature.history = [
+  { at: T('12-01T09:40'), kind: 'ci', by: 'ana', text: 'TEAM-5: CI passed on acme-api#14 at 9a1b2c3', link: 'https://github.com/acme/acme-api/pull/14' },
+  { at: T('12-01T09:05'), kind: 'review', by: 'ana', text: 'TEAM-5: review on acme-api#14: changes requested', link: 'https://github.com/acme/acme-api/pull/14' },
+  { at: T('12-01T08:30'), kind: 'ci', by: 'ana', text: 'TEAM-5: CI failed on acme-api#14 at 77e0f1d', link: 'https://github.com/acme/acme-api/pull/14' },
+  { at: T('11-30T16:10'), kind: 'ci', by: 'ana', text: 'CI passed on acme-app#88 at 4f2a9c1', link: 'https://github.com/acme/acme-app/pull/88' },
+  { at: T('11-30T15:00'), kind: 'pr', by: 'ana', text: 'opened acme-app#88', link: 'https://github.com/acme/acme-app/pull/88' },
+  { at: T('11-30T15:00'), kind: 'stage', by: 'ana', text: 'ENG-31 in PR', link: null },
+  { at: T('11-30T09:12'), kind: 'comment', by: 'lead', text: 'commented', link: null },
+  { at: T('11-29T11:00'), kind: 'comment', by: 'bo', text: 'commented', link: null },
+  { at: T('11-29T10:00'), kind: 'labels', by: 'lead', text: 'added the labels billing, email', link: null },
+  { at: T('11-29T10:00'), kind: 'estimate', by: 'lead', text: 'set the size to L', link: null },
+  { at: T('11-28T09:05'), kind: 'jira', by: null, text: 'made the Jira story ACME-50', link: null },
+  { at: T('11-28T09:00'), kind: 'split', by: 'lead', text: 'split into TEAM-5, TEAM-6, a Jira story for each', link: null },
+  { at: T('11-27T16:20'), kind: 'edited', by: 'lead', text: 'set the target date to 2026-12-12', link: null },
+  { at: T('11-27T16:00'), kind: 'jira', by: 'lead', text: 'linked Jira ACME-41', link: null },
+  { at: T('11-27T16:00'), kind: 'created', by: 'lead', text: 'created and assigned to ana', link: null },
+];
 
 export const overview: Overview = {
   ...(fixture.overview as Overview),

@@ -32,13 +32,26 @@
           { "person": "ana", "work_id": "ENG-32", "repo": "acme-app", "stage": "planned", "since": "2026-11-28T09:00:00.000Z" }
         ],
         "history": [
-          { "at": "2026-11-30T15:00:00.000Z", "kind": "stage", "by": "ana", "text": "ENG-31 in PR" },
-          { "at": "2026-11-28T09:00:00.000Z", "kind": "split", "by": "lead", "text": "split into TEAM-5, TEAM-6" },
-          { "at": "2026-11-27T16:00:00.000Z", "kind": "created", "by": "lead", "text": "created and assigned to ana" }
+          { "at": "2026-11-30T16:10:00.000Z", "kind": "ci", "by": "ana", "text": "CI passed on acme-app#88 at 4f2a9c1", "link": "https://github.com/acme/acme-app/pull/88" },
+          { "at": "2026-11-30T15:00:00.000Z", "kind": "pr", "by": "ana", "text": "opened acme-app#88", "link": "https://github.com/acme/acme-app/pull/88" },
+          { "at": "2026-11-30T15:00:00.000Z", "kind": "stage", "by": "ana", "text": "ENG-31 in PR", "link": null },
+          { "at": "2026-11-29T11:00:00.000Z", "kind": "comment", "by": "bo", "text": "commented", "link": null },
+          { "at": "2026-11-28T09:00:00.000Z", "kind": "split", "by": "lead", "text": "split into TEAM-5, TEAM-6, a Jira story for each", "link": null },
+          { "at": "2026-11-27T16:00:00.000Z", "kind": "created", "by": "lead", "text": "created and assigned to ana", "link": null }
         ],
         "created_by": "lead",
         "created_at": "2026-11-27T16:00:00.000Z",
-        "closed_at": null
+        "closed_at": null,
+        "labels": ["billing", "email"],
+        "estimate": "l",
+        "jira_wanted": false,
+        "comments": [
+          { "id": "CC-01JDXH8V3K2N4M6P8R0T2V4X6Z", "by": "bo", "at": "2026-11-29T11:00:00.000Z", "edited_at": null, "body": "The 1-day reminder needs the **new template**; see TEAM-6." }
+        ],
+        "links": [
+          { "kind": "relates", "card": "TEAM-3", "title": "Two-factor sign-in", "done": false }
+        ],
+        "blocked_by": []
       },
       {
         "id": "TEAM-6",
@@ -80,18 +93,32 @@
           { "person": "bo", "work_id": "ENG-7", "repo": "acme-api", "stage": "building", "since": "2026-11-30T10:00:00.000Z" }
         ],
         "history": [
-          { "at": "2026-11-29T08:00:00.000Z", "kind": "paused", "by": "lead", "text": "paused until TEAM-5 merged" }
+          { "at": "2026-11-29T09:00:00.000Z", "kind": "link", "by": "lead", "text": "linked: blocked by TEAM-5", "link": null },
+          { "at": "2026-11-29T08:00:00.000Z", "kind": "paused", "by": "lead", "text": "paused until TEAM-5 merged", "link": null }
         ],
         "created_by": "lead",
         "created_at": "2026-11-28T09:00:00.000Z",
-        "closed_at": null
+        "closed_at": null,
+        "labels": ["email"],
+        "estimate": "s",
+        "jira_wanted": true,
+        "comments": [
+          { "id": "CC-01JDXJ2A9B8C7D6E5F4G3H2J1K", "by": "lead", "at": "2026-11-30T12:00:00.000Z", "edited_at": "2026-11-30T12:05:00.000Z", "body": "Waiting on the vendor's limit before the send job ships." }
+        ],
+        "links": [
+          { "kind": "blocked_by", "card": "TEAM-5", "title": "Reminder schedule and send job", "done": false }
+        ],
+        "blocked_by": ["TEAM-5"]
       }
     ],
     "people": [
       { "id": "ana", "name": "Ana" },
       { "id": "bo", "name": "Bo" }
     ],
-    "repos": ["acme-api", "acme-app"]
+    "repos": ["acme-api", "acme-app"],
+    "labels": ["billing", "email"],
+    "jira_project": "ACME",
+    "jira_site": "acme.atlassian.net"
   },
   "overview": {
     "at": "2026-12-01T10:00:00.000Z",

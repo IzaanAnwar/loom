@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Card, CardPr, Rollup } from '../../../lib/hub-types';
+  import { SIZES, type Card, type CardPr, type Rollup, type Size } from '../../../lib/hub-types';
   import type { CiState } from '../../../lib/types';
   import { STAGE_LABEL } from '../../../lib/stages';
   import { ago, safeUrl } from '../../../lib/format';
@@ -11,6 +11,12 @@
   import { COLUMN_LABEL, cap, count, day, hub, hubApi, prose } from '../hub.svelte';
   import ColumnIcon from './ColumnIcon.svelte';
   import NewFeature from './NewFeature.svelte';
+  import CardDescription from './CardDescription.svelte';
+  import CardLabels from './CardLabels.svelte';
+  import CardJira from './CardJira.svelte';
+  import CardLinks from './CardLinks.svelte';
+  import CardComments from './CardComments.svelte';
+  import CardHistory from './CardHistory.svelte';
 
   /** One commitment in full: its parts by stage, the finish range, what holds it, its PRs and what happened. */
   let { card }: { card: Card } = $props();
@@ -34,6 +40,11 @@
   const modules = $derived(card.modules.map((id) => hub.card(id)).filter((c) => !!c));
   const parent = $derived(hub.card(card.parent));
   const reworked = $derived(Object.values(card.rework).some((n) => n > 0));
+
+  async function size(e: Event) {
+    const v = (e.currentTarget as HTMLSelectElement).value as Size | '';
+    error = await hub.write(() => hubApi.edit(card.id, { estimate: v || null }));
+  }
 
   async function assign(e: Event) {
     const v = (e.currentTarget as HTMLSelectElement).value;
@@ -66,7 +77,7 @@
   <article class="detail">
     {#if parent}<button class="up" onclick={() => hub.open(parent.id)}>Module of {parent.id} {parent.title}</button>{/if}
     <h2>{card.title}</h2>
-    {#if card.description}<p class="desc">{card.description}</p>{/if}
+    <CardDescription {card} />
 
     <dl class="props">
       <dt>Stage</dt>
@@ -82,11 +93,27 @@
       <dd><PriorityIcon priority={card.priority} />{card.priority === 'none' ? 'No priority' : card.priority[0].toUpperCase() + card.priority.slice(1)}</dd>
       <dt>Target</dt>
       <dd>{card.target_date ? day(card.target_date) : '–'}</dd>
+      <dt>Size</dt>
+      <dd>
+        <select class="input slim" value={card.estimate ?? ''} onchange={size} aria-label="Size">
+          <option value="">No size</option>
+          {#each SIZES as z (z)}<option value={z}>{z.toUpperCase()}</option>{/each}
+        </select>
+      </dd>
+      <dt>Labels</dt>
+      <dd><CardLabels {card} /></dd>
       {#if card.repo}<dt>Repo</dt><dd class="mono">{card.repo}</dd>{/if}
       <dt>Jira</dt>
-      <dd>{#if card.jira_key}<span class="mono">{card.jira_key}</span>{#if card.jira_status}<span class="chip">{card.jira_status}</span>{/if}{:else}<span class="faint">Not linked</span>{/if}</dd>
+      <dd class="wrap"><CardJira {card} /></dd>
     </dl>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
+
+    {#if card.blocked_by.length}
+      <section class="blocked" aria-label="Blocked">
+        <Icon name="block" size={14} />
+        <p>Blocked by {#each card.blocked_by as b, i (b)}{i ? ', ' : ''}<button class="inline" onclick={() => hub.open(b)}>{b}</button>{/each}: it waits until {card.blocked_by.length === 1 ? 'that card ships' : 'those cards ship'}.</p>
+      </section>
+    {/if}
 
     {#if card.at_risk}
       <section class="risk" aria-label="At risk">
@@ -114,13 +141,14 @@
       {#if card.forecast}
         <p class="forecast" class:thin={card.forecast.thin}>
           <b>{day(card.forecast.p50)} – {day(card.forecast.p85)}</b>
+          {#if card.estimate}<span class="chip" title="The size people gave it">Size {card.estimate.toUpperCase()}</span>{/if}
           <span class="faint" title="Half the time by the first date, 85% of the time by the second (P50–P85); {card.forecast.basis}"
             >Based on {count(card.forecast.sample_size, 'finished item')}</span
           >
         </p>
         {#if card.forecast.thin}<p class="faint small">Few finished items to go on, so treat this range as rough.</p>{/if}
       {:else}
-        <p class="faint">No forecast yet: its owner's laptop has not planned it.</p>
+        <p class="faint">No forecast yet: its owner's laptop has not planned it.{#if card.estimate} Size {card.estimate.toUpperCase()}.{/if}</p>
       {/if}
     </section>
 
@@ -156,6 +184,8 @@
         </ul>
       </section>
     {/if}
+
+    <CardLinks {card} />
 
     {#if card.prs.length}
       <section>
@@ -202,14 +232,9 @@
       </section>
     {/if}
 
-    <section>
-      <h3 class="section-title">History</h3>
-      <ol class="history">
-        {#each card.history as h, i (i)}
-          <li><span class="when" title={h.at}>{ago(h.at, now)}</span><span>{h.by ? `${hub.name(h.by)}: ` : ''}{h.text}</span></li>
-        {/each}
-      </ol>
-    </section>
+    <CardComments {card} />
+
+    <CardHistory {card} />
   </article>
 </SidePanel>
 
@@ -249,10 +274,30 @@
     line-height: 1.3;
     letter-spacing: -0.01em;
   }
-  .desc {
-    margin: calc(-1 * var(--s3)) 0 0;
-    color: var(--text-2);
-    max-width: 65ch;
+  .blocked {
+    display: flex;
+    gap: var(--s2);
+    padding: var(--s2) var(--s3);
+    border-radius: var(--radius);
+    background: var(--amber-soft);
+    color: var(--amber-ink);
+    font-size: var(--text-sm);
+  }
+  .blocked p {
+    margin: 0;
+  }
+  .inline {
+    all: unset;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .inline:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  dd.wrap {
+    flex-wrap: wrap;
   }
   .props {
     display: grid;
@@ -416,23 +461,6 @@
     margin: 0;
     white-space: pre-wrap;
     font-size: var(--text-sm);
-  }
-  .history {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    font-size: var(--text-sm);
-  }
-  .history li {
-    display: flex;
-    gap: var(--s3);
-    padding: 4px 0;
-  }
-  .when {
-    flex: none;
-    width: 40px;
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
   }
   .error {
     margin: 0;

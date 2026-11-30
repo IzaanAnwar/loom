@@ -412,8 +412,11 @@ impl World {
         // Waiting (live laptops send theirs again weekly).
         let fresh = now.minus(std::time::Duration::from_secs(SNAP_FRESH_DAYS * 86_400));
         let snaps = db.snapshots(SNAP_CARD)?.into_iter().filter(|x| x.at >= fresh).collect();
-        // Prod releases: a card paused for one moves on, and each card's history names those of its repos.
-        let releases = db.facts_since(&[RELEASE_PROD, ITEM_STAGE], since)?;
+        // Prod releases: each card's history names those of its repos, and a card paused for one moves on (which
+        // also reads the stages that reached prod).
+        let paused_for_release = rows.values().any(|r| r.pause.as_ref().is_some_and(|p| p["kind"] == "release"));
+        let kinds: &[&str] = if paused_for_release { &[RELEASE_PROD, ITEM_STAGE] } else { &[RELEASE_PROD] };
+        let releases = db.facts_since(kinds, since)?;
         let story = super::story::Story::read(db, &outcomes)?;
         Ok(World {
             story,

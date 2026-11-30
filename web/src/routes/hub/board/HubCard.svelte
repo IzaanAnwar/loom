@@ -40,7 +40,12 @@
     {#if card.at_risk}<span class="chip critical" title={card.risk_reasons.join('; ')}><Icon name="flag" size={11} />At risk</span>{/if}
     {#if card.target_date}<span class="chip" title="Target date"><Icon name="clock" size={11} />{day(card.target_date)}</span>{/if}
     {#if card.jira_key}<span class="chip mono" title="Jira {card.jira_status ?? ''}">{card.jira_key}</span>{/if}
+    {#if card.estimate}<span class="chip size" title="Size">{card.estimate.toUpperCase()}</span>{/if}
+    {#each card.labels.slice(0, 2) as l (l)}<span class="chip label">{l}</span>{/each}
+    {#if card.labels.length > 2}<span class="chip label" title={card.labels.slice(2).join(', ')}>+{card.labels.length - 2}</span>{/if}
   </div>
+
+  {#if card.blocked_by.length}<p class="blocked" title="Waits until {card.blocked_by.join(', ')} ships"><Icon name="block" size={12} /><span>Blocked by {card.blocked_by.join(', ')}</span></p>{/if}
 
   {#if wait}<p class="wait" title={wait.all}><Icon name="clock" size={12} /><span>{wait.text}</span>{#if wait.more}<b>+{wait.more}</b>{/if}</p>{/if}
 
@@ -97,6 +102,29 @@
     height: 20px;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
+  }
+  .size {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .label {
+    color: var(--text-2);
+  }
+  .blocked {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    color: var(--red-ink);
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+  .blocked span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .wait {
     position: relative;
