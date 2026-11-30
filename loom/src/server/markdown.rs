@@ -36,7 +36,9 @@ pub fn render(md: &str) -> String {
     let mut raw = String::with_capacity(md.len() * 3 / 2);
     html::push_html(&mut raw, parser);
     let clean = sanitizer().clean(&raw).to_string();
-    clean.trim_end().to_string()
+    // A table scrolls sideways in its own box on a narrow screen. Sanitised HTML holds `<table>` only as a real
+    // table (text is escaped), so the wrapper can't be smuggled in or around.
+    clean.trim_end().replace("<table>", r#"<div class="md-table"><table>"#).replace("</table>", "</table></div>")
 }
 
 /// The start of `md` that fits in `budget` bytes, cut only where Markdown allows: after a whole block, or, when the
@@ -563,7 +565,7 @@ mod tests {
         let rows = cut(PLAN, 70).unwrap();
         assert_eq!(rows, "| Key | Title |\n|---|---|\n| scope | The scope and coverage map |");
         let h = render(rows);
-        assert!(h.contains("<td>scope</td>") && h.ends_with("</table>"), "{h}");
+        assert!(h.contains("<td>scope</td>") && h.ends_with("</table></div>"), "{h}");
         assert_eq!(cut(PLAN, 5).unwrap().lines().count(), 3, "the head and one row at least");
         assert_eq!(cut(PLAN, 150).unwrap(), PLAN.split("\n\n").next().unwrap(), "the whole table, not the forecast");
         assert_eq!(cut("- a\n- b\n- c\n", 4), Some("- a"));
