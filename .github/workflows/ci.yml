@@ -17,3 +17,38 @@ jobs:
       - uses: actions/checkout@v4
       - run: tests/check-neutral.test.sh
       - run: scripts/check-neutral.sh
+
+  # CER-651: the owner proof is built and tested on a real Windows and a real Linux. loom itself builds on Linux (its
+  # owner unit tests run there); on Windows only the owner-proof crate builds today. The ignored tests call the real
+  # system check (WinRT availability, polkit with loom's policy installed) without a terminal, so no prompt can wait.
+  owner-proof:
+    name: Owner proof (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: loom
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: owner-proof tests
+        run: cargo test --locked -p owner-proof
+      - name: Install loom's polkit action
+        if: runner.os == 'Linux'
+        run: |
+          command -v pkcheck || (sudo apt-get update && sudo apt-get install -y polkitd)
+          sudo install -m 0644 owner-proof/org.loom.owner-proof.policy /usr/share/polkit-1/actions/
+      - name: The real system check refuses without a terminal
+        env:
+          OWNER_PROOF_POLICY: ${{ runner.os == 'Linux' && 'installed' || '' }}
+        run: cargo test --locked -p owner-proof -- --ignored --nocapture
+      - name: loom builds and its owner tests pass (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo check --locked --bins
+          cargo test --locked --features test-fault --lib owner

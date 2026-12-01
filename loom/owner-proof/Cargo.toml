@@ -1,0 +1,24 @@
+[package]
+name = "owner-proof"
+version = "0.1.0"
+edition = "2024"
+description = "Owner proof on Windows (Windows Hello) and Linux (polkit, or Windows Hello under WSL) for loom."
+
+# Dependency-light on purpose: it is the one part of loom built and tested on Windows today (CI), so it must not pull
+# in the Unix-only rest of loom.
+[dependencies]
+base64 = "0.22.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.177"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = [
+  "Foundation",
+  "Security_Credentials_UI",
+  "Win32_Foundation",
+  "Win32_System_Console",
+  "Win32_System_WinRT",
+] }
+# The async operation type the WinRT calls return (already a dependency of `windows`, named here to use it).
+windows-future = "=0.3.2"

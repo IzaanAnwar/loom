@@ -48,6 +48,18 @@ A lightweight, shared execution system for Claude Code, Codex, and human product
 5. **GitHub:** install `gh` and authenticate it (`gh auth status`). The server's gh sync reads every open PR of the configured repos once a minute; others' PRs show read-only. Repos whose engineers keep GitHub issues are synced read-only with `loom import gh-issues --repo <owner>/<repo>`.
 6. **Branches and PRs:** `<prefix>-123-short-outcome` (lowercase, the id first) and `Work: <PREFIX>-123` in the PR body. A partial PR uses a branch without the id and `Part of <PREFIX>-123`.
 
+### Owner proof
+Owner acts typed in a terminal (full access, the vault, `session work-as`, Jira writes) ask the system to confirm it is you, once per command. A process without a terminal, such as an agent's shell, is refused before any prompt; the board always works instead, proven by its sign-in.
+
+| System | What loom asks | Setup |
+|---|---|---|
+| macOS | Touch ID or the Mac password | none |
+| Windows | Windows Hello: fingerprint, face or PIN | Windows Hello set up in Settings, Accounts, Sign-in options |
+| Linux under WSL | Windows Hello, through Windows PowerShell at `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe` | Windows Hello set up on the Windows side; the C drive at the default `/mnt/c` |
+| Linux | your system password prompt (polkit asks for your own password; in a terminal without a desktop prompt, it asks in the terminal) | polkit installed, then once: `sudo install -m 0644 loom/owner-proof/org.loom.owner-proof.policy /usr/share/polkit-1/actions/` |
+
+Without the check (not set up, cancelled, timed out, or another system) the act is refused, nothing is done, and the message points to the board. loom itself builds on macOS and Linux; native Windows support for the rest of loom is separate work, so on Windows run it under WSL today.
+
 ## Claude Code distribution
 
 Install from Claude Code:

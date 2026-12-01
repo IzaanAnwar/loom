@@ -3,6 +3,10 @@ name = "loom"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+# CER-651: the owner proof for Windows and Linux is its own small crate, so CI can build and test it on Windows.
+members = ["owner-proof"]
+
 [features]
 # Store fault injection for the test suites only (`make -C loom test` turns it on); never in a built loom.
 test-fault = []
@@ -17,6 +21,7 @@ csv = "1.4.0"
 futures-util = { version = "0.3.34", default-features = false }
 libc = "0.2.177"
 mime_guess = "2.0.5"
+owner-proof = { path = "owner-proof" }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 rusqlite = { version = "0.41.1", features = ["bundled", "hooks"] }
