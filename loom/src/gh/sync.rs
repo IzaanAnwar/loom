@@ -832,7 +832,7 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
     // into a trunk the clone, read at GitHub's base, names the old paths too: the gates are GitHub's list's plus
     // those of the old paths (extra gates only, never fewer), and no domain is gated just for not being visible.
     let whole_list = s.changed_files.is_none_or(|n| n as usize <= s.files.len());
-    let renamed_paths = match (own.is_none() && base_is_trunk && whole_list && !s.renamed.is_empty(), s.base_oid.as_deref()) {
+    let renamed_paths = match (own.is_none() && base_is_trunk && whole_list && s.renamed, s.base_oid.as_deref()) {
         (true, Some(base)) => crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &[])),
         _ => None,
     };

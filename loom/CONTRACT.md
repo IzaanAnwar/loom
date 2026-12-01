@@ -29,7 +29,7 @@ Each owner's module already exists with its clap subcommand enum and a `run` stu
 | `LOOM_AGENT` | Claude Code agent id of a subagent caller; its run is the caller's run |
 | `LOOM_RUN` | Explicit run id, ahead of `LOOM_AGENT` |
 | `LOOM_ACTOR` | Explicit actor id, ahead of everything |
-| `LOOM_TOKEN_STORE` | `file` keeps the board token in `serve.token` instead of the macOS Keychain (tests, or a Mac without a usable Keychain) |
+| `LOOM_TOKEN_STORE` | `file` keeps the board token in `serve.token`, allowed only for a test database (born with `LOOM_OWNER_PROOF=off`); on any other the board refuses to start (exit 3). Otherwise the token lives only in the system's store: the macOS Keychain, the Windows Credential Manager (`loom:<db path>`) or the Linux Secret Service (`secret-tool`, service `loom`); an old `serve.token` is moved in and deleted, and without a usable store the board refuses to start and says why (CER-647) |
 | `CLAUDE_CODE_SESSION_ID` | Set by Claude Code for Bash tool processes: the caller is an agent, and it is the session when `LOOM_SESSION` is unset |
 | `CLAUDECODE` | Also set inside Claude Code: the caller is an agent |
 
