@@ -192,5 +192,6 @@ fn schema_applies_twice() {
     loom::store::SqliteStore::open(&path).unwrap();
     let db = loom::store::SqliteStore::open(&path).unwrap();
     assert_eq!(db.journal_mode().unwrap(), "wal");
-    std::fs::remove_dir_all(dir).unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
 }

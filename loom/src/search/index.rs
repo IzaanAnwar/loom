@@ -54,9 +54,17 @@ impl std::ops::AddAssign for Pass {
 
 pub fn expand_home(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(rest),
+        // CER-652: Windows names the home folder USERPROFILE.
+        Some(rest) => PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default())
+            .join(rest),
         None => PathBuf::from(p),
     }
+}
+
+/// A path with `/` between its parts, as the globs here are written (CER-652: Windows writes `\`).
+fn slashed(p: &Path) -> String {
+    let s = p.display().to_string();
+    if cfg!(windows) { s.replace('\\', "/") } else { s }
 }
 
 /// CER-655: the account folders `pattern` names (`~/.claude*`): folders in its parent (dot folders included, which
@@ -94,7 +102,7 @@ fn sources_of(cfg: &crate::config::SearchConfig) -> (Vec<String>, Vec<String>) {
 
 /// The paths a glob (`*` within a segment, `**` across) names, walking from its literal prefix.
 pub fn expand_glob(pattern: &str) -> Vec<PathBuf> {
-    let full = expand_home(pattern).display().to_string();
+    let full = slashed(&expand_home(pattern));
     let segs: Vec<&str> = full.split('/').collect();
     let lit = segs.iter().take_while(|s| !s.contains('*')).count();
     let base = segs[..lit].join("/");
@@ -114,7 +122,7 @@ pub fn expand_glob(pattern: &str) -> Vec<PathBuf> {
             if name.to_string_lossy().starts_with('.') {
                 continue;
             }
-            let s = path.display().to_string();
+            let s = slashed(&path);
             if glob_match(&full, &s) {
                 out.push(path.clone());
                 if out.len() >= MAX_FILES {
@@ -160,7 +168,8 @@ impl<'a> Indexer<'a> {
         if crate::config::Config::user_dir().is_some_and(|d| real(p).starts_with(real(&d))) {
             return true;
         }
-        self.ctx.cfg.search.exclude.iter().any(|g| glob_match(&expand_home(g).display().to_string(), path))
+        let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() };
+        self.ctx.cfg.search.exclude.iter().any(|g| glob_match(&slashed(&expand_home(g)), &path))
     }
 
     /// Writes docs in transactions of at most `BATCH_CHUNKS` chunks; denied keys and targets are left out.

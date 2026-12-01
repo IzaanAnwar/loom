@@ -290,6 +290,7 @@ fn heavy_held(cli: &Cli) -> Option<i64> {
     v.as_array().unwrap().iter().find(|l| l["domain"] == "heavy").map(|l| l["pid"].as_i64().unwrap())
 }
 
+#[cfg(unix)] // Unix signals and kill -9
 #[test]
 fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     let cli = Cli::new("cli-lock");
@@ -532,6 +533,7 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     assert_eq!(as_agent(&cli, later, &["decide", "answer", &d4, "Approve"]).0, 3, "revoked");
 }
 
+#[cfg(unix)] // Unix signals and kill -9
 #[test]
 fn a_signal_to_loom_stops_the_command_and_releases_the_lock() {
     for (name, number) in [("TERM", 15), ("HUP", 1), ("INT", 2)] {

@@ -814,6 +814,7 @@ fn a_heavy_run_waits_for_the_machine_and_health_says_why() {
 }
 
 /// The heavy lock admits `holders = 2` runs; each one still starts only while the machine has room.
+#[cfg(unix)] // Unix commands and process signals in the fixture
 #[test]
 fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
     let b = Bin::new("coord-holders", 3);
@@ -1245,6 +1246,7 @@ fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_r
 
 /// CER-484 and CER-323: low disk cleans what is safe first (an orphaned build folder here) and blocks only if that
 /// isn't enough.
+#[cfg(unix)] // Unix commands and process signals in the fixture
 #[test]
 fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     let b = Bin::new("coord-disk", 3);
@@ -1299,6 +1301,7 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
 }
 
 /// CER-484: dev servers are a lock domain with its own limit (M-540523).
+#[cfg(unix)] // Unix commands and process signals in the fixture
 #[test]
 fn dev_servers_take_a_devserver_slot() {
     let b = Bin::new("coord-devserver", 3);
@@ -1604,6 +1607,7 @@ fn a_run_waiting_on_the_machine_holds_no_heavy_slot() {
 
 /// The machine can fill up while a run waits in the queue: on getting its slot it checks again, gives the slot back
 /// and starts only once there is room.
+#[cfg(unix)] // Unix commands and process signals in the fixture
 #[test]
 fn a_run_rechecks_the_machine_when_its_slot_comes_up() {
     let b = Bin::new("coord-recheck", 3);
