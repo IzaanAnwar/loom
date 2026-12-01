@@ -510,6 +510,7 @@ fn reservations_hold_team_wide_and_insights_and_the_daily_report_read_the_facts(
 
 /// The hub keeps Jira in sync once for the team (the laptop's sync is per laptop): one story per card that asks,
 /// created once, its status moved from the rolled-up stage. Through the binary and the Jira fake (`fixtures/jira`).
+#[cfg(unix)] // a fake acli symlinked onto PATH
 #[test]
 fn the_hub_runs_the_jira_sync_once_for_the_team() {
     let dir = temp_dir("hub-jira");
@@ -1530,6 +1531,7 @@ fn an_envelope_for_an_unknown_person_is_refused_and_set_aside() {
 }
 
 /// Round 7: the production Jira sync renews its lease with live time (not the time it started).
+#[cfg(unix)] // a fake acli symlinked onto PATH
 #[test]
 fn the_production_jira_sync_renews_with_live_time() {
     struct Ticking(std::cell::Cell<Ts>);
@@ -1840,8 +1842,8 @@ fn cer632_secrets_and_files_go_end_to_end_to_the_person() {
         link::pass(app, t, &link::rules::AllowList).unwrap();
     }
     assert_eq!(h.db.keys_of("acme-bo").unwrap().len(), 2, "each laptop registered its key");
-    let mode = std::fs::metadata(h.dir.join("bo").join("team.key")).unwrap().permissions();
-    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777, 0o600);
+    let mode = std::fs::metadata(h.dir.join("bo").join("team.key")).unwrap();
+    assert_eq!(loom::sys::mode(&mode), if cfg!(unix) { Some(0o600) } else { None });
 
     const VALUE: &str = "s3cr3t-staging-db-pass-7781";
     let marker = b"FILE-MARKER-4417-plaintext".to_vec();

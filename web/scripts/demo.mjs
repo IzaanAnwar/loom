@@ -207,7 +207,11 @@ writeFileSync(`${root}transfer-plan.toml`, [
   '[[item]]\nkey = "ui"\ntitle = "Lock toggle on the domain page"\nrepo = "acme-app"\ntype = "feature"\naccountable = "ana"\nsecond = "bo"\nblocked_by = ["lock"]\nproofs = ["A customer turns the lock on in QA and a transfer is refused"]\nestimate = { low = 1, likely = 1, high = 2 }',
   '[[item]]\nkey = "mail"\ntitle = "Email the owner when a transfer is refused"\nrepo = "acme-notifier"\ntype = "feature"\naccountable = "cy"\nsecond = "ana"\nblocked_by = ["lock"]\nproofs = ["The refusal email reaches the QA inbox"]\nestimate = { low = 0.5, likely = 1, high = 2 }',
 ].join('\n\n') + '\n');
-loom(['work', 'decompose', ids.transfer, '--plan', `${root}transfer-plan.toml`, '--propose'], { LOOM_SESSION: S.dns, ...at(minsAgo(25)) });
+const transferPlan = loom(['work', 'decompose', ids.transfer, '--plan', `${root}transfer-plan.toml`, '--propose'], { LOOM_SESSION: S.dns, ...at(minsAgo(25)) });
+// CER-637: the agent relays the owner's "go ahead" from its chat; it never counts, so Needs you keeps the plan with
+// the owner's own Approve and create.
+loom(['decide', 'answer', transferPlan.id, 'Approve', '--relayed', '--context', 'the owner said go ahead in chat'],
+  { LOOM_SESSION: S.dns, ...at(minsAgo(20)) });
 
 // What the fake gh answers: PRs, issues, deploys on merge commits, and each item's conversation.
 const login = { me: 'owner-login', cy: 'CyOtherLogin', ana: 'ana-gh' };

@@ -1,5 +1,6 @@
 //! CER-480: the Jira sync through the real binary and a fake `acli` on PATH (`fixtures/jira/fake-acli.py`, one
 //! project in a JSON file). Nothing here reaches a real Jira. Time comes from LOOM_NOW.
+#![cfg(unix)] // a fake `acli` symlinked onto PATH
 
 mod common;
 

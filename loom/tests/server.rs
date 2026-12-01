@@ -2,7 +2,6 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -129,8 +128,8 @@ fn auth_checks() {
     let json = ("Content-Type", "application/json");
     let preview = r#"{"body_md": "**bold** <script>alert(1)</script>"}"#;
 
-    let mode = std::fs::metadata(s.dir.join("serve.token")).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600, "token file mode");
+    let mode = loom::sys::mode(&std::fs::metadata(s.dir.join("serve.token")).unwrap());
+    assert_eq!(mode, if cfg!(unix) { Some(0o600) } else { None }, "token file mode");
 
     assert_eq!(request(&s, "GET", "/api/board", &[], "").status, 401, "no cookie");
     assert_eq!(request(&s, "GET", "/", &[("Cookie", "loom_token=wrong")], "").status, 401, "wrong cookie");
@@ -843,6 +842,7 @@ fn a_relayed_plan_approval_waits_for_the_owners_approve_and_create() {
 
 /// The chunk-1 bug: after `make install` serve re-execs and reads the token from the Keychain, which can wait on an
 /// access prompt; the search index must be built anyway. A FIFO as the token file blocks the read the same way.
+#[cfg(unix)] // a FIFO
 #[test]
 fn the_search_index_builds_while_the_token_read_waits() {
     let dir = temp_dir("serve-token-wait");
@@ -904,6 +904,7 @@ fn work_new_and_find_need_no_serve_or_index() {
 
 /// After `make install` replaces the binary, serve re-execs: the new image gets the token from the old one (it never
 /// reads the token store, which here blocks like a Keychain prompt) and its indexer runs.
+#[cfg(unix)] // exec and a FIFO
 #[test]
 fn a_reexec_after_install_hands_the_token_over_and_keeps_indexing() {
     let dir = temp_dir("serve-reexec");
@@ -1220,6 +1221,7 @@ fn no_command_shows_another_sessions_desk_words() {
 }
 
 // CER-351: the doc reader serves documents under its roots only, renders them sanitised, and runs nothing they hold.
+#[cfg(unix)] // symlinks
 fn reader_tree(dir: &Path) -> (PathBuf, PathBuf) {
     let docs = dir.join("clones/acme-docs/design");
     let outside = dir.join("outside");
@@ -1241,6 +1243,7 @@ fn q(p: &Path) -> String {
     p.display().to_string().replace(' ', "%20")
 }
 
+#[cfg(unix)] // symlinks (reader_tree)
 #[test]
 fn the_doc_reader_serves_files_under_its_roots_only() {
     let dir = temp_dir("reader");
@@ -1285,6 +1288,7 @@ fn the_doc_reader_serves_files_under_its_roots_only() {
     );
 }
 
+#[cfg(unix)] // symlinks (reader_tree)
 #[test]
 fn doc_open_records_the_doc_and_an_agent_opens_a_running_board_but_never_starts_one() {
     let dir = temp_dir("doc-open");

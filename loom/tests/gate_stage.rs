@@ -1384,7 +1384,7 @@ fn the_merge_gate_scan_reads_only_the_prs_gates() {
         unblocks_pr: Some(url.to_string()),
         ..Default::default()
     };
-    let named = |url: &str| env.db.read(|r| r.decisions(&q(url))).unwrap();
+    let mut named = |url: &str| env.db.read(|r| r.decisions(&q(url))).unwrap();
     assert_eq!(named(one).len(), 1, "PR 1 only, not PR 12 whose url starts the same");
     assert!(named(one)[0].unblocks.ends_with(&format!("({one})")));
     assert_eq!(named(two).len(), 1);
