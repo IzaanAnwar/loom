@@ -47,8 +47,26 @@ jobs:
         env:
           OWNER_PROOF_POLICY: ${{ runner.os == 'Linux' && 'installed' || '' }}
         run: cargo test --locked -p owner-proof -- --ignored --nocapture
-      - name: loom builds and its owner tests pass (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          cargo check --locked --bins
-          cargo test --locked --features test-fault --lib owner
+
+  # CER-652: loom on native Windows and on Linux: it builds (every target), and its suites pass.
+  loom:
+    name: loom (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: loom
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build every target
+        run: cargo check --locked --features test-fault --all-targets
+      - name: Unit tests
+        run: cargo test --locked --features test-fault --lib
+      - name: Integration suites
+        run: cargo test --locked --features test-fault --tests --no-fail-fast

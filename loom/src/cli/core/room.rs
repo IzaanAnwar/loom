@@ -287,7 +287,7 @@ fn waiting_text(app: &mut App) -> Result<Out> {
 
 /// The value on stdin; typed at a terminal, one line with echo off so it stays out of the scrollback.
 fn read_secret() -> Result<String> {
-    use std::io::{BufRead, IsTerminal, Read};
+    use std::io::{IsTerminal, Read};
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
         let mut value = String::new();
@@ -295,21 +295,9 @@ fn read_secret() -> Result<String> {
         return Ok(value.trim_end_matches(['\n', '\r']).to_string());
     }
     eprint!("The value (not shown, Enter ends it): ");
-    // SAFETY: termios is plain data; tcgetattr fills it and tcsetattr restores the same settings below.
-    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-    let echo_off = unsafe { libc::tcgetattr(0, &mut saved) } == 0 && {
-        let mut quiet = saved;
-        quiet.c_lflag &= !libc::ECHO;
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) == 0 }
-    };
-    let mut line = String::new();
-    let read = stdin.lock().read_line(&mut line);
-    if echo_off {
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
-    }
+    let read = crate::sys::read_hidden_line();
     eprintln!();
-    read?;
-    Ok(line.trim_end_matches(['\n', '\r']).to_string())
+    Ok(read?.trim_end_matches(['\n', '\r']).to_string())
 }
 
 fn sealed_secret(app: &mut App, cmd: SecretCmd) -> Result<Out> {

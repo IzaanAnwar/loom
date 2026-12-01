@@ -220,6 +220,15 @@ pub fn relayed(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
     Ok(out)
 }
 
+/// Whether `d` is one of `relayed`: answered for the owner and still waiting on the owner's Approve and create.
+pub fn is_relayed(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
+    if d.state == DecisionState::Open || d.kind != DecisionKind::Approval {
+        return Ok(false);
+    }
+    let Some(parent) = d.work_id.as_deref().map(|w| r.work(w)).transpose()?.flatten() else { return Ok(false) };
+    waits_on_owner(r, ctx, d, &parent)
+}
+
 /// The board's "Approve and create": answers the proposal Approve and creates its children, in one transaction. A
 /// proposal an agent answered relaying the owner gets the owner's own answer in its place (CER-611).
 pub fn approve(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, decision_id: &str) -> Result<Decomposition> {

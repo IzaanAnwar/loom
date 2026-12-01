@@ -880,6 +880,7 @@ dependencies = [
  "crypto_box",
  "csv",
  "futures-util",
+ "getrandom 0.4.3",
  "libc",
  "mime_guess",
  "ort",
@@ -896,6 +897,7 @@ dependencies = [
  "toml",
  "ulid",
  "unicode-normalization",
+ "windows",
 ]
 
 [[package]]

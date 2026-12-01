@@ -91,7 +91,7 @@ impl Roots {
         if let Some(c) = &cfg.gh.clones {
             allowed.push(home(c));
         }
-        allowed.push(PathBuf::from(format!("/tmp/claude-{}", unsafe { libc::getuid() })));
+        allowed.extend(crate::sys::agent_scratch());
         let beside = db.parent().map(Path::to_path_buf).into_iter().collect();
         Roots::new(allowed, beside, Config::user_dir().into_iter().collect())
     }
@@ -193,7 +193,8 @@ pub fn table(text: &str, tab: bool, max: usize) -> Result<(Vec<Vec<String>>, boo
     Ok((rows, false))
 }
 
-#[cfg(test)]
+// The roots are tested with symlinks, which Windows only lets an administrator make.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

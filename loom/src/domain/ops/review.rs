@@ -677,6 +677,7 @@ pub fn set(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, body: &str, why: Option<&str>
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_working_tree_reads_only_regular_files_inside_it_and_at_most_the_limit() {
         let base = std::env::temp_dir().join(format!("loom-tree-read-{}", std::process::id()));

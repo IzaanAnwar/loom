@@ -534,7 +534,7 @@ fn ensure_serving(app: &App, port: u16) -> Result<(SocketAddr, bool)> {
         let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.args(["serve", "--port", &port.to_string()]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        crate::sys::own_group(&mut cmd);
         cmd.spawn()?;
         if !(0..50).any(|_| {
             std::thread::sleep(Duration::from_millis(100));

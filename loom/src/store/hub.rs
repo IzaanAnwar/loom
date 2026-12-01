@@ -181,11 +181,10 @@ impl From<std::sync::PoisonError<std::sync::MutexGuard<'_, Connection>>> for Err
 
 impl SqliteHub {
     pub fn open(path: &Path) -> Result<SqliteHub> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            crate::sys::private_dir(std::fs::DirBuilder::new().recursive(true)).create(dir)?;
         }
-        let _ = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+        let _ = crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true)).open(path);
         let c = Connection::open(path)?;
         c.busy_timeout(Duration::from_secs(5))?;
         c.pragma_update(None, "journal_mode", "WAL")?;

@@ -161,16 +161,14 @@ impl LaptopKey {
     /// place, so two first callers never see a half-written key. A key file others can read is refused.
     pub fn load_or_create(dir: &Path) -> Result<LaptopKey> {
         use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let path = dir.join(KEY_FILE);
         for _ in 0..3 {
             match std::fs::metadata(&path) {
                 Ok(m) => {
-                    if m.permissions().mode() & 0o077 != 0 {
+                    if let Some(mode) = crate::sys::mode(&m).filter(|mode| mode & 0o077 != 0) {
                         return Err(Error::refused(format!(
-                            "{} can be read by others (mode {:o}): `chmod 600 {}`",
+                            "{} can be read by others (mode {mode:o}): `chmod 600 {}`",
                             path.display(),
-                            m.permissions().mode() & 0o777,
                             path.display()
                         )));
                     }
@@ -184,10 +182,7 @@ impl LaptopKey {
                     let nanos =
                         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
                     let tmp = dir.join(format!(".{KEY_FILE}.{}.{nanos}", std::process::id()));
-                    let written = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .mode(0o600)
+                    let written = crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true))
                         .open(&tmp)
                         .and_then(|mut f| {
                             f.write_all(to_hex(&k.secret.to_bytes()).as_bytes()).and_then(|_| f.sync_all())
@@ -302,6 +297,7 @@ mod tests {
         assert_eq!(bo.open(&ana.public_hex(), &ana.seal(&bo.public_hex(), &p).unwrap()).unwrap(), p);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_key_file_is_private_and_stable() {
         use std::os::unix::fs::PermissionsExt;

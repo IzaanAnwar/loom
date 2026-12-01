@@ -17,15 +17,7 @@ pub(crate) const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 
 /// The account's home directory from the password database, not `$HOME`.
 pub fn real_home() -> Option<PathBuf> {
-    // SAFETY: getpwuid returns a pointer into static storage or null; it is read once, right away.
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() || (*pw).pw_dir.is_null() {
-            return None;
-        }
-        let dir = std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned();
-        (!dir.is_empty()).then(|| PathBuf::from(dir))
-    }
+    crate::sys::account_home()
 }
 
 /// `HOME` and `XDG_CONFIG_HOME` as loom trusts them: inside an agent runtime (its markers, which pre-bash keeps agents

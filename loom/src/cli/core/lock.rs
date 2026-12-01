@@ -1,4 +1,3 @@
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -237,7 +236,7 @@ fn hold(
     }
     forward_signals();
     let mut cmd = Command::new(&command[0]);
-    cmd.args(&command[1..]).process_group(0);
+    crate::sys::own_group(cmd.args(&command[1..]));
     if domain == HEAVY
         && std::env::var_os("CARGO_TARGET_DIR").is_none()
         && let Some((dir, top)) = app.read(|r, ctx| build_dir(r, ctx))?
@@ -376,8 +375,8 @@ const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
 unsafe extern "C" {
+    /// The C library's `signal` (on Windows the C runtime's, which knows SIGINT and SIGTERM).
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-    fn kill(pid: i32, sig: i32) -> i32;
 }
 
 /// Only records the signal: anything more is not async-signal-safe.
@@ -409,8 +408,7 @@ fn wait_forwarding(child: &mut std::process::Child) -> std::io::Result<std::proc
         }
         let sig = PENDING_SIGNAL.swap(0, Ordering::SeqCst);
         if sig != 0 {
-            // SAFETY: plain kill(2) on the child's process group.
-            unsafe { kill(-(child.id() as i32), sig) };
+            crate::sys::stop_group(child.id(), sig);
         }
         std::thread::sleep(Duration::from_millis(50));
     }

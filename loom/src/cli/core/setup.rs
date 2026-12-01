@@ -102,10 +102,7 @@ pub struct Setup {
 
 /// The first executable `loom` along `path` (a PATH value).
 pub fn on_path(path: &str) -> Option<PathBuf> {
-    std::env::split_paths(path).map(|d| d.join("loom")).find(|p| {
-        use std::os::unix::fs::PermissionsExt;
-        p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    std::env::split_paths(path).map(|d| d.join(crate::sys::exe_name("loom"))).find(|p| crate::sys::executable(p))
 }
 
 /// The doctor's setup check for a caller whose settings folder is `folder` (found `from`), with `home` and `path`

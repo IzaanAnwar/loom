@@ -2,7 +2,6 @@
 //! lexical and says so).
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
@@ -45,9 +44,42 @@ pub fn decode(line: &str) -> Result<Vec<f32>, Semantic> {
     Err(state.unwrap_or(Semantic::Failed))
 }
 
+/// The serve's end: the Unix socket itself, or on Windows (CER-652) the loopback port and secret its file names.
+#[cfg(unix)]
+pub fn connect(sock: &Path) -> std::io::Result<std::os::unix::net::UnixStream> {
+    std::os::unix::net::UnixStream::connect(sock)
+}
+
+/// Windows has no Unix sockets in Rust's standard library: `search.sock` is a private file naming a loopback port
+/// and a secret the serve wrote, and the secret is the first line on the connection.
+#[cfg(not(unix))]
+pub fn connect(sock: &Path) -> std::io::Result<std::net::TcpStream> {
+    let text = std::fs::read_to_string(sock)?;
+    let (port, secret) = parse_endpoint(&text).ok_or_else(|| std::io::Error::other("not a loom search endpoint"))?;
+    let mut s = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        std::time::Duration::from_secs(1),
+    )?;
+    s.write_all(format!("{secret}\n").as_bytes())?;
+    Ok(s)
+}
+
+/// `tcp <port> <secret>`: what the serve writes into `search.sock` on Windows.
+pub fn endpoint(port: u16, secret: &str) -> String {
+    format!("tcp {port} {secret}\n")
+}
+
+pub fn parse_endpoint(text: &str) -> Option<(u16, String)> {
+    let mut w = text.split_whitespace();
+    (w.next()? == "tcp").then_some(())?;
+    let port = w.next()?.parse().ok()?;
+    let secret = w.next()?.to_string();
+    (secret.len() >= 32).then_some((port, secret))
+}
+
 /// The query's vector from the serve listening on `sock`.
 pub fn query_vector(sock: &Path, q: &str) -> Result<Vec<f32>, Semantic> {
-    let mut s = UnixStream::connect(sock).map_err(|_| Semantic::NoServe)?;
+    let mut s = connect(sock).map_err(|_| Semantic::NoServe)?;
     let _ = s.set_read_timeout(Some(READ_TIMEOUT));
     let _ = s.set_write_timeout(Some(READ_TIMEOUT));
     let text: String = q.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).take(MAX_LINE / 4).collect();
@@ -60,6 +92,14 @@ pub fn query_vector(sock: &Path, q: &str) -> Result<Vec<f32>, Semantic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_windows_endpoint_round_trips_and_needs_a_real_secret() {
+        let secret = "ab".repeat(16);
+        assert_eq!(parse_endpoint(&endpoint(51234, &secret)), Some((51234, secret)));
+        assert_eq!(parse_endpoint("tcp 1 short"), None);
+        assert_eq!(parse_endpoint("unix /x"), None);
+    }
     use crate::search::embed::to_blob;
 
     #[test]

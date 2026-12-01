@@ -10,8 +10,9 @@
 //! it in a 0600 file next to the database, with the store unavailable or `LOOM_TOKEN_STORE=file`.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io::Write;
+#[cfg(unix)]
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
@@ -19,9 +20,11 @@ use crate::error::{Error, Result};
 pub const FILE_NAME: &str = "serve.token";
 /// A re-exec hands the token to the new binary on this inherited pipe, so it never asks the Keychain again (a new
 /// binary has a new code signature, and macOS would prompt before the board and search could start).
+#[cfg_attr(not(unix), allow(dead_code))]
 pub const HANDOFF_FD: &str = "LOOM_SERVE_TOKEN_FD";
 
 /// A pipe's read end holding `token`, left open across exec; the caller closes it if the exec fails.
+#[cfg(unix)]
 pub fn handoff(token: &str) -> std::io::Result<i32> {
     let mut fds = [0i32; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -39,7 +42,14 @@ pub fn handoff(token: &str) -> std::io::Result<i32> {
     Ok(read)
 }
 
+/// Windows never re-execs (`reexec::watch`), so nothing is handed over.
+#[cfg(not(unix))]
+pub fn inherited() -> Option<String> {
+    None
+}
+
 /// The token an old serve handed over before exec'ing this one; the fd is closed and the variable cleared.
+#[cfg(unix)]
 pub fn inherited() -> Option<String> {
     let fd: i32 = std::env::var(HANDOFF_FD).ok()?.parse().ok()?;
     unsafe { std::env::remove_var(HANDOFF_FD) };
@@ -107,7 +117,7 @@ fn read_file(path: &Path) -> Result<Option<String>> {
 /// `n` random bytes as hex.
 pub(crate) fn random_hex(n: usize) -> Result<String> {
     let mut bytes = vec![0u8; n];
-    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    crate::sys::random(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -117,15 +127,15 @@ fn new_token() -> Result<String> {
 
 fn file_store(path: &Path) -> Result<String> {
     if let Some(token) = read_file(path)? {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        crate::sys::make_private(path)?;
         return Ok(token);
     }
     let token = new_token()?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    let mut f = crate::sys::private_file(OpenOptions::new().write(true).create(true).truncate(true)).open(path)?;
+    crate::sys::make_private(path)?;
     f.write_all(token.as_bytes())?;
     Ok(token)
 }
@@ -382,7 +392,7 @@ mod credentials {
     }
 
     fn write(account: &str, token: &str) -> std::result::Result<(), Option<Error>> {
-        let mut name: Vec<u16> = target(account).as_wide().iter().copied().chain([0]).collect();
+        let mut name: Vec<u16> = format!("{}:{account}", super::keychain_service()).encode_utf16().chain([0]).collect();
         let mut user: Vec<u16> = "loom".encode_utf16().chain([0]).collect();
         let mut blob = token.as_bytes().to_vec();
         let cred = CREDENTIALW {
@@ -432,6 +442,7 @@ fn keychain_service() -> &'static str {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_handed_over_token_is_read_once_from_its_pipe() {
         let token = "cd".repeat(32);
@@ -498,7 +509,9 @@ mod tests {
         let path = dir.join(FILE_NAME);
         let token = file_store(&path).unwrap();
         assert!(valid(&token));
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        if cfg!(unix) {
+            assert_eq!(crate::sys::mode(&fs::metadata(&path).unwrap()), Some(0o600));
+        }
         assert_eq!(file_store(&path).unwrap(), token);
         let _ = fs::remove_dir_all(&dir);
     }

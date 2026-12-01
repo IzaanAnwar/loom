@@ -1188,6 +1188,7 @@ mod tests {
         std::fs::remove_dir_all(&data).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlink_named_like_a_kept_file_never_reads_the_data_dir() {
         let (data, hash) = kept_dir("link");

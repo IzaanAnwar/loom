@@ -182,9 +182,7 @@ pub fn named(name: &str) -> Vec<u32> {
 }
 
 pub fn alive(pid: u32) -> bool {
-    // SAFETY: kill(2) with signal 0 only checks that the process exists.
-    let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    crate::sys::alive(pid)
 }
 
 /// Nothing listens on the loopback port.
