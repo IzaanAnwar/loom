@@ -62,7 +62,7 @@
     {#if card.stale_hours}<span class="chip warning" title="No news for {card.stale_hours} hours, past its stage's normal time">no news {Math.round(card.stale_hours / 24)}d</span>{/if}
     {#if card.decisions_open || card.gates_open}
       {@const n = card.decisions_open}
-      <span class="chip warning" title="Waiting on your answer">
+      <span class="chip waiting" title="Waiting on your answer">
         <Icon name="flag" size={11} />{n ? `${n} ${n === 1 ? 'decision' : 'decisions'}` : ''}{n && card.gates_open ? ' · ' : ''}{card.gates_open
           ? `${card.gates_open} ${card.gates_open === 1 ? 'gate' : 'gates'}`
           : ''}
@@ -161,14 +161,12 @@
     background: var(--surface-active);
     overflow: hidden;
   }
+  /* Proofs fill green, like ProgressRow and EpicProgress: the accent is for the primary action and selection. */
   .track span {
     display: block;
     height: 100%;
-    background: var(--accent);
-    transition: width var(--slow) var(--ease);
-  }
-  .complete .track span {
     background: var(--green);
+    transition: width var(--slow) var(--ease);
   }
   .complete .n {
     color: var(--green-ink);
