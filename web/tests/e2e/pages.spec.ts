@@ -75,9 +75,9 @@ test('a decision deep link opens its page, where it is answered inline', async (
   await page.goto(`/?item=${d.id}`);
   await expect(page).toHaveURL(`/decisions/${d.id}`);
   const item = page.locator(`[data-page="decision"] [data-decision="${d.id}"]`);
+  // CER-645: the decision page shows the one ask card: an answer is one click.
+  await expect(item.locator(`[data-now="${d.id}"] .headline`)).toBeVisible();
   await item.getByRole('button', { name: 'B', exact: true }).click();
-  await expect(item.getByLabel(`Answer ${d.id}`)).toHaveValue('B');
-  await item.getByRole('button', { name: 'Send answer' }).click();
   await expect(item).toContainText('owner:');
   await expect(page.locator('[data-page="decision"]').getByRole('region', { name: 'History' })).toContainText(`answered ${d.id}: B`);
   expect(loom<{ answer: string }>(['decide', 'show', d.id]).answer).toBe('B');

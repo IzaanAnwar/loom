@@ -438,3 +438,20 @@ test('an id copies to the clipboard', async ({ page, context }) => {
   await expect(page.getByText(`Copied ${s.docs}`)).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(s.docs);
 });
+
+// CER-645: a finished card says how it ended, never a bare "QA verified"; every card says its newest fact; Home's
+// quiet count opens the board on the quiet items.
+test('a finished card says how it ended and each card its newest fact', async ({ page }) => {
+  const w = loom<{ work: { id: string } }>(['work', 'new', 'Retire the old status page', '--repo', 'acme-app', '--type', 'docs', '--horizon', 'now']).work.id;
+  loom(['work', 'move', w, 'done', '--accept', '--reason', 'the page moved to the wiki']);
+  await page.goto('/board');
+  const c = card(page, w);
+  await expect(c.locator('[data-finish]')).toContainText('Done · accepted by hand by');
+  await expect(c.locator('[data-finish]')).toContainText('the page moved to the wiki');
+  await expect(c).not.toContainText('QA verified');
+  await expect(c.locator('[data-carried]')).toHaveText('no PR and no evidence');
+  await expect(c.locator('[data-fresh]')).toContainText('moved by hand');
+  await page.goto('/board?quick=quiet');
+  await expect(page.getByRole('button', { name: 'Quiet 3+ days' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card(page, w)).toHaveCount(0);
+});

@@ -14,6 +14,8 @@
 
   /** The same cards as the board, one dense row each, in groups with a heading and a count. */
   let { groups }: { groups: { key: string; label: string; state?: WorkCard['state']; stage?: WorkCard['stage']; cards: WorkCard[] }[] } = $props();
+  /** A parent with no PR of its own shows its children's (kept apart, so none counts twice). */
+  const prsOf = (c: WorkCard) => (c.prs.length ? c.prs : (c.child_prs ?? []));
 </script>
 
 <ListGroups
@@ -37,7 +39,7 @@
         <AgentState summary={c.exec_summary} />
         {#if c.blocked}<span class="chip critical"><Icon name="block" size={11} />blocked</span>{/if}
         {#if c.decisions_open || c.gates_open}<span class="chip waiting" title="Waiting on your answer"><Icon name="flag" size={11} />{c.decisions_open + c.gates_open}</span>{/if}
-        {#each c.prs as pr (pr.url)}<PrChip {...pr} compact />{/each}
+        {#each prsOf(c) as pr (pr.url)}<PrChip {...pr} compact />{/each}
         {#each c.areas as a (a)}<span class="chip label wide"><span class="dot"></span>{a}</span>{/each}
         {#if c.proofs_total}<span class="proofs wide" title="Proofs met">{c.proofs_done}/{c.proofs_total}</span>{/if}
       </span>

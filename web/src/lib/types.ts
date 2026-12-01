@@ -137,6 +137,16 @@ export interface WorkCard extends Work {
   frozen?: WorkState;
   /** What blocks it, in the words every surface prints (board only). */
   blocked_why?: string;
+  /** CER-645: how a finished item ended: "Done · in prod (REL-3)", "In prod · awaiting verification". */
+  finish?: string;
+  /** CER-645: what carried a finished item: "by app#12", "no PR of its own: done under CER-9". */
+  carried_by?: string;
+  /** CER-645: its newest fact in words and when (board only). */
+  last_fact?: { text: string; at: string };
+  /** CER-645: quiet as Home counts it (Now horizon, unfinished, nothing running, no fact for 3 days): board only. */
+  quiet?: boolean;
+  /** CER-645: a parent's children's PRs, apart from its own `prs` so none counts twice (board only). */
+  child_prs?: PrChip[];
 }
 
 export interface Event {
@@ -575,7 +585,7 @@ export interface Home {
   demo?: boolean;
   /** The board build the server serves (its entry script); another one than this tab's means loom was updated. */
   build?: string;
-  /** CER-493: "8 of 9 active items have news in the last 3 days · 2 corrected today", from the last truth check. */
+  /** CER-645: "33 items quiet 3+ days · 2 corrected today", from the last truth check. */
   truth?: string;
   /** When the truth check last ran. */
   truth_at?: string;
@@ -2235,6 +2245,50 @@ export interface NowCard extends DecisionRow {
   diff?: { before: string; after: string };
   /** How the asker checks the task once the owner says Done. */
   verify?: string;
+  /** CER-645: the asker gave a real why; false when loom filled it in from the item. */
+  why_given: boolean;
+  /** CER-645: the question as a headline: its topic and the sentence that asks. */
+  headline: string;
+  /** CER-645: where it comes from, out of the headline ("From Nami, CER-607 landing planning"). */
+  origin?: string;
+  /** The ask without loom commands (those are in `for_agents`). */
+  ask_plain: string;
+  /** Loom commands the ask carried: for agents, shown folded. */
+  for_agents?: string[];
+  /** Who asks, by name. */
+  asker: string;
+  /** A merge gate: what its PR gives the owner to judge. */
+  gate?: GateFacts;
+  /** When the owner asked for a plainer explanation, until the asker reworded it. */
+  explain_asked?: string;
+  /** The owner's earlier answers on the same item, or to a decision it names. */
+  earlier?: { id: string; what: string; answer: string; at?: string | null }[];
+  /** "Its asker ended 30 Nov; the answer still reaches CER-525". */
+  liveness?: string;
+  /** Open three days or more: still needed? Never a merge gate. */
+  still_needed: boolean;
+  /** D-1023: a merge gate someone else passed or dropped ("passed by agent:main in s1"): it waits on the owner. */
+  passed_by?: string;
+  /** The owner's Hold (or other words) on such a gate, or on any merge gate whose PR is open, and whether a live session behind its PR was told. */
+  held?: { said: string; at: string; told: boolean };
+}
+
+/** CER-645: what a merge gate's PR gives the owner to judge. */
+export interface GateFacts {
+  pr_url: string;
+  pr_label: string;
+  pr_title?: string;
+  reason: string;
+  files_changed?: number;
+  matched?: string[];
+  review: string;
+  review_ok: boolean;
+  rounds: number;
+  ci: 'green' | 'red' | 'running' | 'none';
+  summary?: string[];
+  screenshots?: string[];
+  ui: boolean;
+  domain?: string;
 }
 export interface Now {
   away: boolean;

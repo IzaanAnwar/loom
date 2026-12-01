@@ -1,7 +1,7 @@
 //! The home screen's three answers, in order: what needs the owner, who is working right now (sessions, their
 //! subagents, teammates), and what starts next and why. Read-only; every row says how old its data is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -349,12 +349,19 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     let mut names = BTreeMap::new();
     let mut decisions = Vec::new();
     let mut waiting_on_review = 0;
-    for d in r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })? {
+    let mut asks = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
+    asks.extend(passed_without_owner(r, ctx)?);
+    for d in asks {
         if d.waits_on_review() {
             waiting_on_review += 1;
             continue;
         }
-        if d.gate_for.is_some() && super::gate::item_shipped(r, d.work_id.as_deref())? {
+        // A shipped or cancelled item's gates are moot, but a merge gate whose PR is open still holds that merge
+        // (re-review NEW-B1): it stays here for the owner.
+        if d.gate_for.is_some()
+            && super::gate::item_shipped(r, d.work_id.as_deref())?
+            && !(d.gate_for == Some(GateFor::Merge) && super::gate::pr_open_for(r, &d)?)
+        {
             continue;
         }
         let session_name = match &d.asked_by_session {
@@ -393,6 +400,47 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     let count = (decisions.len() + reviews.len() + conflicts.len() + messages.len()) as u32;
     let system = super::msg::system_for_owner(r, ctx.now)?;
     Ok(NeedsMe { decisions, waiting_on_review, reviews, conflicts, messages, system, count })
+}
+
+/// D-1023: merge gates an agent, the council or a rule approved, or anyone dropped, while their PR is still open (an
+/// agent-asked gate naming no PR: while its item has an open PR), with merge gates the owner's alone: they hold the
+/// merge until the owner's own answer, so they wait on Needs you with the open ones. So does a gate answered with
+/// anything but a yes (the owner's own Hold too) while its PR is open: its Approve is on the card, no terminal needed.
+pub fn passed_without_owner(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
+    let owner_only = super::settings::gates_owner_only(r, ctx.cfg)?;
+    let q = DecisionQuery {
+        states: vec![DecisionState::Answered, DecisionState::Done, DecisionState::Dropped],
+        gate_for: Some(GateFor::Merge),
+        ..Default::default()
+    };
+    // Final review N4: one read of the open PRs narrows the gates to those whose PR (or, naming none, whose item's
+    // PR) is open; each left is then judged in full.
+    let open = r.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })?;
+    let urls: BTreeSet<&str> = open.iter().map(|p| p.url.as_str()).collect();
+    let items: BTreeSet<&str> =
+        open.iter().flat_map(|p| p.work_id.iter().chain(&p.also_work)).map(String::as_str).collect();
+    let mut out = Vec::new();
+    for d in r.decisions(&q)? {
+        let maybe_open = match super::gate::pr_of(&d.unblocks) {
+            Some(url) => urls.contains(url),
+            None => d.work_id.as_deref().is_some_and(|w| items.contains(w)),
+        };
+        if !maybe_open {
+            continue;
+        }
+        let holds = match d.state {
+            DecisionState::Dropped => super::gate::dropped_but_holding(r, ctx, &d)?,
+            _ => {
+                let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
+                let owed = !approved || (owner_only && !super::gate::answered_by_owner(&d));
+                owed && super::gate::pr_open_for(r, &d)?
+            }
+        };
+        if holds {
+            out.push(d);
+        }
+    }
+    Ok(out)
 }
 
 /// What `agent` reads about many runs at once (CER-566): their background jobs of the last `CLAIM_TTL`, their newest

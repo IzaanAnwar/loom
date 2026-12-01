@@ -20,6 +20,9 @@ export function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     LOOM_NOW: '2026-11-03T12:00:00Z',
     LOOM_TOKEN_STORE: 'file',
     LOOM_CONFIG: `${root}loom.toml`,
+    // The scratch database is born without the owner proof (D-648), so a run from an agent's shell (no terminal) is
+    // still the owner here, as the cargo suites' databases are.
+    LOOM_OWNER_PROOF: 'off',
     ...extra,
   };
   for (const k of ['LOOM_SESSION', 'LOOM_AGENT', 'LOOM_RUN', 'LOOM_ACTOR', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID']) {

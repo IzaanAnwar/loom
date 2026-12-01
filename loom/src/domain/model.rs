@@ -602,6 +602,21 @@ pub struct WorkCard {
     /// What blocks it, in the words every surface prints (`ops::standing::blocked_why`; board only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_why: Option<String>,
+    /// CER-645: how a finished item ended ("Done · in prod (REL-3)", "In prod · awaiting verification").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<String>,
+    /// CER-645: what carried a finished item ("by app#12", "no PR of its own: done under CER-9").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_by: Option<String>,
+    /// CER-645: its newest fact in words, and when (board only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_fact: Option<crate::domain::ops::card_truth::LastFact>,
+    /// CER-645: quiet as Home counts it (`truth::is_quiet`): the board's Quiet filter (board only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+    /// CER-645: its children's PRs a parent shows, apart from its own `prs` so no PR counts twice (board only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub child_prs: Vec<PrChip>,
 }
 
 fn is_zero(n: &u32) -> bool {

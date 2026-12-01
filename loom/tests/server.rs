@@ -1376,6 +1376,8 @@ fn a_guest_token_opens_only_the_guest_routes_and_speaks_as_the_guest() {
         ("GET", "/api/decisions"),
         ("POST", "/api/room/messages"),
         ("POST", "/api/decisions/D-1/answer"),
+        ("POST", "/api/decisions/D-1/explain"),
+        ("GET", "/api/decisions/D-1/card"),
         ("POST", "/api/work/CER-1/move"),
         ("GET", "/api/room/desk"),
     ] {

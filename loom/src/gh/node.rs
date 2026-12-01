@@ -39,6 +39,60 @@ impl Data {
         }
         out
     }
+
+    /// Final review S1: what GitHub reported about `repo`'s trunks (its default branch and each `[gate.merge]
+    /// trunks` branch that exists); the first time the repo appears says it.
+    pub fn trunks(&self, repo: &str) -> Option<&Trunks> {
+        self.open
+            .iter()
+            .chain(self.done.iter())
+            .flat_map(|n| n.iter())
+            .map(|s| (&s.repository.name_with_owner, &s.repository.trunks))
+            .chain(self.r0.iter().map(|r| (&r.name_with_owner, &r.trunks)))
+            .find(|(name, _)| name.as_str() == repo)
+            .map(|(_, t)| t)
+    }
+}
+
+/// A repository's `...trunks` fields: its default branch and the trunk refs, each aliased `t<n>`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trunks {
+    pub default_branch_ref: Option<RefNode>,
+    #[serde(flatten)]
+    pub refs: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl Trunks {
+    /// Default branch first, then each trunk ref GitHub found, as (branch, commit id); none twice.
+    pub fn tips(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let more = self.refs.values().filter_map(|v| serde_json::from_value::<RefNode>(v.clone()).ok());
+        for r in self.default_branch_ref.iter().cloned().chain(more) {
+            if let Some(oid) = r.target.and_then(|t| t.oid)
+                && !out.iter().any(|(n, _)| *n == r.name)
+            {
+                out.push((r.name, oid));
+            }
+        }
+        out
+    }
+
+    /// The default branch's name, when GitHub said it.
+    pub fn default_branch(&self) -> Option<&str> {
+        self.default_branch_ref.as_ref().map(|r| r.name.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RefNode {
+    pub name: String,
+    pub target: Option<RefTarget>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RefTarget {
+    pub oid: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +107,8 @@ pub struct SearchPr {
 pub struct RepoNode {
     pub name_with_owner: String,
     pub pull_request: Option<PrNode>,
+    #[serde(flatten)]
+    pub trunks: Trunks,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,6 +147,9 @@ pub struct PrNode {
     pub head_ref_name: String,
     pub head_ref_oid: Option<String>,
     pub base_ref_name: Option<String>,
+    /// The base branch's tip as GitHub has it.
+    #[serde(default)]
+    pub base_ref_oid: Option<String>,
     pub author: Option<Login>,
     pub merge_commit: Option<Oid>,
     pub review_decision: Option<String>,
@@ -193,11 +252,17 @@ pub struct IssueNode {
 #[serde(rename_all = "camelCase")]
 pub struct RepoName {
     pub name_with_owner: String,
+    #[serde(flatten)]
+    pub trunks: Trunks,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileNode {
     pub path: String,
+    /// ADDED, MODIFIED, DELETED, RENAMED, COPIED or CHANGED; a RENAMED or COPIED path's source isn't listed.
+    #[serde(default)]
+    pub change_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

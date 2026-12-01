@@ -39,6 +39,12 @@ pub fn mode() -> Mode {
     MODE.get().copied().unwrap_or(Mode::Off)
 }
 
+/// This process takes itself as having no terminal, whatever it has: an owner act from it is refused, never
+/// asked. Only ever stricter (tests of the refusal; a daemon that must never show a dialog).
+pub fn without_terminal() {
+    let _ = TERMINAL.set(false);
+}
+
 /// The process has a controlling terminal: someone at a keyboard could have typed this.
 pub fn at_terminal() -> bool {
     *TERMINAL.get_or_init(owner_proof::at_terminal)

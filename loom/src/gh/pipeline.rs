@@ -261,7 +261,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
     let full_every = cfg.sync_full_every()?;
     let full = health.full_at.is_none_or(|t| now.secs_since(t) >= full_every.as_secs() as i64);
     let since = sync::last_synced(r)?.map(|t| t.minus(OVERLAP)).unwrap_or_else(|| now.minus(FIRST_LOOKBACK));
-    let prs_query = client::repos_query(&cfg.gh, since)?;
+    let prs_query = client::repos_query(&cfg.gh, &cfg.gate.merge.trunks, since)?;
 
     let people = cfg.people().iter().filter_map(|p| p.gh_login.clone()).collect();
     let mut linked: Vec<String> = r.issue_links(None)?.into_iter().map(|l| l.reference).collect();

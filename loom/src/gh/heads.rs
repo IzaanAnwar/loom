@@ -120,23 +120,30 @@ impl PrClone {
         }
     }
 
-    /// The files the PR's own change touches: its diff against where it forked from the base, less the files it
-    /// doesn't change against where it forked from each of `trunks` (CER-308: a PR into a stale branch carries
-    /// commits already on a trunk, whose files aren't this PR's change). None when git can't tell.
-    pub fn own_files(&self, trunks: &[String]) -> Option<Vec<String>> {
+    /// The files the PR's own change touches: its diff against where it forked from its base, less the files it
+    /// doesn't change against where it forked from each trunk (CER-308: a PR into a stale branch carries commits
+    /// already on a trunk, whose files aren't this PR's change). Final review S1: the base and the trunks are read
+    /// at the commits GitHub says they are at (`base_oid`, `trunk_tips` as (branch, commit id)), never at the
+    /// clone's own refs, which anyone on the laptop can move; a trunk tip the clone lacks narrows nothing, and a
+    /// base tip it lacks answers None. Renames are listed as a delete and an add (`--no-renames`), so the old path
+    /// counts too (final review S2).
+    pub fn own_files(&self, base_oid: &str, trunk_tips: &[(String, String)]) -> Option<Vec<String>> {
         let d = &self.dir;
+        if base_oid.is_empty() || !has(d, base_oid) {
+            return None;
+        }
         let changed = |against: &str| -> Option<BTreeSet<String>> {
             let fork = git(d, &["merge-base", against, &self.head]).ok()?;
-            let list = git(d, &["diff", "--no-ext-diff", "--name-only", fork.trim(), &self.head]).ok()?;
+            let list =
+                git(d, &["diff", "--no-ext-diff", "--no-renames", "--name-only", fork.trim(), &self.head]).ok()?;
             Some(list.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
         };
-        let mut files = changed(&self.base)?;
-        for t in trunks.iter().filter(|t| **t != self.base_branch) {
-            let r = format!("refs/remotes/origin/{t}");
-            if git(d, &["rev-parse", "--verify", "--quiet", &r]).is_err() {
+        let mut files = changed(base_oid)?;
+        for (_, tip) in trunk_tips.iter().filter(|(t, _)| *t != self.base_branch) {
+            if tip.is_empty() || !has(d, tip) {
                 continue;
             }
-            if let Some(other) = changed(&r) {
+            if let Some(other) = changed(tip) {
                 files.retain(|f| other.contains(f));
             }
         }

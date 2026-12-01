@@ -99,7 +99,8 @@ pub fn derive(
     }
     open = live;
     if let Some(d) = open.iter().find(|d| !d.waits_on_review()) {
-        let what = format!("waits on {}: {}", d.id, clip(&d.what, 80));
+        // CER-645: the question as the owner sees it, not its "From X, CER-n" lead.
+        let what = format!("waits on {}: {}", d.id, clip(&super::ask_card::headline(&d.what, &d.ask).0, 80));
         return Ok(NextStep::new(what, Owes::Owner).run(format!("loom decide wait {}", d.id)));
     }
     let claimer = super::claim::owner(r, now, ClaimKind::Work, id)?.and_then(|o| o.session_name);
@@ -175,10 +176,17 @@ pub fn derive(
         if work.stage == Stage::Planned {
             return Ok(agent(NextStep::new("start it", Owes::Agent).run(format!("loom run start --work {id}"))));
         }
+        // CER-645: the step fits the kind of item: a docs item is written up, an ops item is done and recorded.
         let step = if standing.paused {
             NextStep::new("resume it from its handoff", Owes::Agent).run(format!("loom work handoff {id}"))
         } else {
-            NextStep::new(format!("build it and open a PR whose body says Work: {id}"), Owes::Agent)
+            match work.kind {
+                WorkType::Docs => NextStep::new("write it up and attach the document as its evidence", Owes::Agent)
+                    .run(format!("loom evidence add --work {id} --kind manual -f <the document>")),
+                WorkType::Ops => NextStep::new("do it and record what was done as its evidence", Owes::Agent)
+                    .run(format!("loom evidence add --work {id} --kind manual -f <what was done>")),
+                _ => NextStep::new(format!("build it and open a PR whose body says Work: {id}"), Owes::Agent),
+            }
         };
         return Ok(agent(step));
     }

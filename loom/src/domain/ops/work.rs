@@ -364,6 +364,18 @@ pub fn unblock(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>) -> Re
 
 pub fn cancel(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: &str) -> Result<Work> {
     need_work(tx, id)?;
+    // Re-review NEW-B1: an item whose open PR a merge gate holds is the owner's to cancel; a cancel never releases
+    // the gate, so anyone else's (an agent's, a service's) would only hide the PR behind a cancelled card.
+    if !ctx.is_human() {
+        let held = super::gate::held_prs(&*tx, ctx, id)?;
+        if let Some((url, gates)) = held.first() {
+            return Err(Error::refused(format!(
+                "{id} has an open PR ({url}) waiting on the owner's merge gate ({}). Only the owner cancels it: close \
+                 the PR first, or ask the owner",
+                gates.join(", ")
+            )));
+        }
+    }
     let mut ev = ctx.event(ty::WORK_CANCELLED).work(Some(id)).data(json!({"reason": reason}));
     if ctx.notifies() {
         ev = ev.notify(None);
@@ -490,7 +502,7 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             true => prs_by.remove(&work.id).unwrap_or_default(),
             false => r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })?,
         };
-        let prs = full_prs
+        let prs: Vec<PrChip> = full_prs
             .iter()
             .cloned()
             .map(|p| PrChip {
@@ -520,6 +532,7 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
         } else {
             0
         };
+        let carried_by = super::card_truth::carried_by(r, &work, &full_prs)?;
         out.push(WorkCard {
             round,
             unverified: super::standing::unverified(r, &work)?,
@@ -542,6 +555,11 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             tests_weakened: None,
             pushed: Vec::new(),
             blocked_why: None,
+            finish: super::card_truth::finish(r, &work)?,
+            carried_by,
+            last_fact: None,
+            quiet: false,
+            child_prs: Vec::new(),
             work,
         });
     }
@@ -887,7 +905,27 @@ pub fn board_with(
         }
         c.owner = super::claim::owner(r, ctx.now, ClaimKind::Work, &c.work.id)?;
         c.blocked_why = super::standing::blocked_why(r, ctx.cfg, ctx.now, &c.work)?;
+        // Final review N4: the item's last fact is read once per card, for its words and the pause alike.
+        let last = super::truth::last_fact_event(r, &c.work.id, super::truth::ECHOES)?;
+        c.last_fact = last.as_ref().and_then(super::card_truth::fact_of);
+        let running = c.work.exec_summary.counts.keys().any(|s| s.is_live());
+        c.quiet = super::truth::is_quiet(&c.work, c.last_fact.as_ref().map(|f| f.at), running, ctx.now);
+        // CER-645: building with nothing running and no fact for two days reads as paused, not "Building".
+        c.paused = c.paused || super::standing::quiet_since(ctx.now, &c.work, last.as_ref().map(|e| e.ts));
         cards.push(c);
+    }
+    // CER-645: a child's PR shows on its parent too, so a grouped PR links every item it carries. Review N8: apart
+    // from the parent's own PRs, so nothing counts one PR twice (once on the child, once on its parent).
+    let children_prs: Vec<(String, Vec<PrChip>)> =
+        cards.iter().filter_map(|c| c.work.parent_id.clone().map(|p| (p, c.prs.clone()))).collect();
+    for (parent, prs) in children_prs {
+        if let Some(p) = cards.iter_mut().find(|c| c.work.id == parent) {
+            for pr in prs {
+                if !p.prs.iter().chain(&p.child_prs).any(|x| x.url == pr.url) {
+                    p.child_prs.push(pr);
+                }
+            }
+        }
     }
     let columns = shown
         .iter()

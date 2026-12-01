@@ -470,6 +470,22 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
 mod tests {
     use super::*;
 
+    /// The loom commands an owner text is checked for (`ask_card::lint`) are the real ones.
+    #[test]
+    fn the_owner_text_lint_knows_the_real_subcommands() {
+        use clap::CommandFactory;
+        let cmd = Cli::command();
+        for (name, subs) in crate::domain::ops::ask_card::LOOM_SUBCOMMANDS {
+            let c = cmd.find_subcommand(name).unwrap_or_else(|| panic!("loom {name}"));
+            let real: Vec<&str> = c.get_subcommands().map(|s| s.get_name()).filter(|n| *n != "help").collect();
+            let mut want: Vec<&str> = subs.to_vec();
+            let mut have = real.clone();
+            want.sort_unstable();
+            have.sort_unstable();
+            assert_eq!(want, have, "loom {name}");
+        }
+    }
+
     // CER-584: a wrong or missing flag says which flags the command takes, and the one it most likely meant.
     #[test]
     fn a_wrong_flag_names_the_ones_the_command_takes() {

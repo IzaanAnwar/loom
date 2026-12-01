@@ -56,7 +56,8 @@
     {#if home}
       {#if home.truth && checkedAt !== null}
         <p class="truth" class:old={checkOld} data-truth>
-          Board checked {agoText(home.truth_at ?? '', clock.now)} · {home.truth}{#if checkOld} · the check is late{/if}
+          Board checked {agoText(home.truth_at ?? '', clock.now)} ·
+          {#if /quiet 3\+ days/.test(home.truth)}<a href="/board?quick=quiet" onclick={link} data-quiet-link>{home.truth}</a>{:else}{home.truth}{/if}{#if checkOld} · the check is late{/if}
         </p>
       {/if}
       <Strips home={home} alertsOnly />
@@ -75,9 +76,10 @@
             {#each cards.slice(0, NEEDS_SHOWN) as c (c.id)}
               <li>
                 <a class="row" href="/now" onclick={link} data-need={c.id}>
-                  <span class="title">{c.what}</span>
-                  {#if c.work}<span class="meta">{c.work.title}</span>{/if}
-                  {#if c.session_name}<span class="meta">from {c.session_name}</span>{/if}
+                  <span class="title">{c.headline || c.what}</span>
+                  {#if c.work}<span class="meta">about {c.work.id} {c.work.title}</span>{/if}
+                  <span class="meta">from {c.asker}</span>
+                  {#if c.liveness}<span class="meta warn">asker gone</span>{/if}
                 </a>
               </li>
             {/each}
@@ -225,6 +227,9 @@
   .meta {
     font-size: var(--text-sm);
     color: var(--text-2);
+  }
+  .meta.warn {
+    color: var(--amber-ink);
   }
   .chip {
     font-size: var(--text-xs);

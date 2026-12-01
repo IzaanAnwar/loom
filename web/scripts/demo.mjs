@@ -8,6 +8,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import { createServer } from 'vite';
 
 const web = fileURLToPath(new URL('..', import.meta.url));
@@ -83,6 +84,8 @@ w('navbar', 'Landing navbar rework', ['--repo', 'acme-landing', '--priority', 'h
   '--proof', 'Half-width layout holds', ...body('navbar', 'The navbar collapses badly at half width. Rework it to two clear rows on tablets and a sheet on phones.\n')], 4);
 w('faq', 'Pricing FAQ copy', ['--repo', 'acme-landing', '--priority', 'medium', '--area', 'docs',
   '--proof', 'FAQ live on QA'], 7);
+w('schedule', 'Alert schedule picker', ['--repo', 'acme-app', '--priority', 'high', '--area', 'ui',
+  '--proof', 'Schedule saved on QA'], 2);
 w('dnssec', 'DNSSEC DS rollover', ['--repo', 'acme-domains', '--priority', 'urgent', '--area', 'dns'], 6);
 w('runbook', 'Tidy the PowerDNS runbook', ['--repo', 'acme-dns-infra', '--state', 'backlog', '--priority', 'low', '--area', 'docs'], 10);
 w('billing', 'Usage invoice line for managed certificates', ['--repo', 'acme-cert-manager', '--priority', 'high',
@@ -251,6 +254,11 @@ const open = [
   pr({ repo: 'acme-domains', n: 9007, title: 'feat(dnssec): DS rollover', created: 4 * 1440, updated: 130, author: login.cy,
     body: `Rolls DS records with a double-signature window.\n\nWork: ${ids.dnssec}`, branch: `${lower('dnssec')}-ds-rollover`, head: hex('d120'),
     requested: [login.me], ci: 'FAILURE', checks: [['build', 'SUCCESS'], ['integration', 'FAILURE']], reviews: [{ id: 'PRR_120a', state: 'COMMENTED', at: 135, by: login.me }] }),
+  pr({ repo: 'acme-app', n: 9009, title: 'feat(settings): alert schedule picker', created: 1440, updated: 30,
+    body: `Work: ${ids.schedule}\n\n## Summary\n- Adds a weekday and hour picker to the alert settings page.\n- Stores the schedule in a new alert_schedules table (migration V142).\n- Existing alerts keep sending at 09:00 until someone picks a time.\n\n🤖 Generated with tools`,
+    branch: `${lower('schedule')}-schedule-picker`, head: hex('5a70'), ci: 'SUCCESS', checks: [['build', 'SUCCESS'], ['unit', 'SUCCESS'], ['e2e', 'SUCCESS']],
+    reviews: [{ id: 'PRR_570a', state: 'APPROVED', at: 60, by: login.ana }], decision: 'APPROVED',
+    files: ['db/migration/V142__alert_schedules.sql', 'src/settings/SchedulePicker.svelte', 'src/settings/schedule.ts', 'src/settings/schedule_test.ts'] }),
   pr({ repo: 'acme-cert-manager', n: 9008, title: 'feat(metrics): renewal counter', created: 1440, updated: 90, author: login.ana,
     body: `Work: ${ids.counter}\n\nExposes certmanager_renewals_total by outcome.`, branch: `${lower('counter')}-renewal-counter`, head: hex('c301'),
     requested: [login.me] }),
@@ -320,6 +328,8 @@ const threads = {
         commit('acme-app', hex('c1a2'), 3 * 1440, `feat(alerts): reminder job (${ids.alerts})`),
         commit('acme-app', hex('c1a3'), 210, `fix(alerts): include midnight in the window (${ids.alerts})`),
       ] }),
+    p9009: threadItem({ kind: 'PR', url: prUrl('acme-app', 9009), by: login.me, m: 1440, body: open[3].body,
+      commits: [commit('acme-app', hex('c1e1'), 1440, `feat(settings): schedule picker (${ids.schedule})`)] }),
     p561: threadItem({ kind: 'PR', url: prUrl('acme-app', 9004), by: login.me, m: 2 * 1440, body: open[1].body,
       commits: [commit('acme-app', hex('c1b1'), 2 * 1440, `feat(digest): layout (${ids.digest})`)] }),
     p555: threadItem({ kind: 'PR', url: prUrl('acme-app', 9002), by: login.me, m: 6 * 1440, body: done[1].body,
@@ -345,7 +355,7 @@ const threads = {
       commits: [commit('acme-landing', hex('e1a1'), 5 * 1440, `docs(pricing): FAQ copy (${ids.faq})`)] }),
   },
   'acme-cert-manager': {
-    p301: threadItem({ kind: 'PR', url: prUrl('acme-cert-manager', 9008), by: login.ana, m: 1440, body: open[3].body,
+    p301: threadItem({ kind: 'PR', url: prUrl('acme-cert-manager', 9008), by: login.ana, m: 1440, body: open[4].body,
       commits: [commit('acme-cert-manager', hex('f1a1'), 1440, 'feat(metrics): renewal counter', login.ana)] }),
   },
   'acme-notifier': {
@@ -366,6 +376,88 @@ loom(['sync', 'gh']);
 loom(['work', 'edit', ids.dnssec, '--accountable', 'cy']);
 loom(['work', 'edit', ids.counter, '--accountable', 'ana']);
 
+// CER-645: what the owner judges on Needs you. A UI item's PR changes the schema too: two merge gates, ready once the
+// independent review passed on its head; the item carries its screenshots (a PNG in the clones folder the reader serves).
+const png = (w, h, paint) => {
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0;
+    for (let x = 0; x < w; x++) raw.set(paint(x, y), y * (w * 3 + 1) + 1 + x * 3);
+  }
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc(body));
+    return Buffer.concat([len, body, sum]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+};
+const inBox = (x, y, [x0, y0, x1, y1]) => x >= x0 && x < x1 && y >= y0 && y < y1;
+const screen = (accent) => (x, y) => {
+  if (y < 48) return [30, 34, 48];
+  if (inBox(x, y, [32, 80, 688, 150])) return [244, 246, 250];
+  for (let i = 0; i < 7; i++) if (inBox(x, y, [48 + i * 88, 180, 120 + i * 88, 230])) return i === 2 || i === 4 ? accent : [232, 236, 244];
+  if (inBox(x, y, [48, 260, 400, 300])) return [232, 236, 244];
+  if (inBox(x, y, [520, 360, 672, 404])) return accent;
+  return [252, 252, 253];
+};
+mkdirSync(`${root}clones/shots`, { recursive: true });
+writeFileSync(`${root}clones/shots/schedule-desktop.png`, png(720, 450, screen([70, 84, 214])));
+writeFileSync(`${root}clones/shots/schedule-phone.png`, png(360, 450, screen([70, 84, 214])));
+loom(['evidence', 'add', '--work', ids.schedule, '--kind', 'screenshot', '--flag', 'ui_rubric', '--revision', hex('5a70'),
+  '--note', `Desktop and phone at 1440 and 390 wide: ${root}clones/shots/schedule-desktop.png ${root}clones/shots/schedule-phone.png`],
+{ LOOM_SESSION: S.landing, ...at(minsAgo(50)) });
+loom(['evidence', 'add', '--work', ids.schedule, '--kind', 'manual', '--flag', 'rollback_note', '--revision', hex('5a70'),
+  '--note', 'Rollback: revert the PR; V142 only adds a table, so the old code ignores it.'], { LOOM_SESSION: S.landing, ...at(minsAgo(45)) });
+loom(['evidence', 'add', '--work', ids.schedule, '--kind', 'review', '--pass', '--ref', prUrl('acme-app', 9009), '--revision', hex('5a70'),
+  '--note', 'Independent review, round 2 of 2: no blockers left on the head.'], { LOOM_SESSION: S.loom, ...at(minsAgo(40)) });
+
+// A question in the pop-up's old shape: the origin leads, and its why is only "X's next step". The card heads it
+// with the question and fills the why from its item. The owner answered an earlier question on the same item.
+loom(['decide', 'answer', 'D-2', 'Two rows'], at(minsAgo(25)));
+loom(['decide', 'ask',
+  `From landing navbar, ${ids.navbar} navbar rework, round 1 of 2, distinct from D-2 (which layout ships first)`,
+  `From landing navbar, ${ids.navbar} navbar rework, round 1 of 2. Both layouts are on the demo board. Before the rework goes on, I need to know what feels off to you at half width. Which of these should change first?`,
+  'landing navbar\'s next step',
+  '--situation', 'The two-row layout is built; at half width the CTA wraps under the logo and the menu sheet covers the page.',
+  '--option', 'CTA placement', '--does', 'The CTA moves into the first row and stays visible at every width',
+  '--option', 'Menu sheet', '--does', 'The phone menu becomes a half-height sheet that leaves the page visible',
+  '--work', ids.navbar, '--distinct-from', 'D-2'], { LOOM_SESSION: S.landing, LOOM_AGENT: 'agent-builder-3', ...at(minsAgo(20)) });
+// An ask from a session that has since ended, open four days: the card says where the answer goes and asks
+// whether it is still needed.
+const gone = 'demo-0005-dns-night';
+startSession(gone, '/Users/owner/Work/acme/.worktrees/dns-night', daysAgo(4.2));
+loom(['session', 'name', 'dns night', '--session', gone]);
+loom(['decide', 'ask', `Raise the DNSSEC signature validity for ${ids.dnssec}?`, 'Raise the signature validity from 7 to 14 days?',
+  'The DS rollover test fails when signatures expire mid-rollover',
+  '--situation', 'Signatures last 7 days; a rollover that stalls over a weekend lets them lapse.',
+  '--option', 'Raise to 14 days', '--does', 'Signatures outlive a stalled rollover; the zone is re-signed half as often',
+  '--option', 'Keep 7 days', '--does', 'Nothing changes; a stalled rollover still needs someone within the week',
+  '--work', ids.dnssec], { LOOM_SESSION: gone, ...at(daysAgo(4)) });
+hook('session-end', { session_id: gone, reason: 'exit', hook_event_name: 'SessionEnd' }, at(daysAgo(3.9)));
+// A task with values to copy and the check that follows Done.
+loom(['decide', 'ask', 'Add the DNS record for the alert sender', 'Add this TXT record in the DNS provider for the alerts domain, then press Done.',
+  'Alert emails from the new sender bounce until the record exists',
+  '--kind', 'task', '--situation', 'The alerts domain has no SPF record yet, so the first test emails were rejected.',
+  '--field', 'name=alerts.example.test', '--field', 'type=TXT', '--field', 'value=v=spf1 include:mail.example.test -all',
+  '--verify', 'dig +short TXT alerts.example.test', '--work', ids.alerts], { LOOM_SESSION: S.loom, ...at(minsAgo(10)) });
+
 const verify = (key, sha, when) => {
   writeFileSync(`${root}verify-${key}.md`, `Revision: ${sha}\nEnvironment: QA\nChecks: walked every proof on QA\nResult: each proof passed\nEvidence: https://qa.example.test/runs/${key}\nAccepted by: owner\n`);
   loom(['evidence', 'add', '--work', ids[key], '--kind', 'qa_verified', '--file', `${root}verify-${key}.md`, '--revision', sha], at(when));
@@ -375,6 +467,8 @@ verify('settings', sha555, daysAgo(1.5));
 verify('faq', sha87, daysAgo(2.5));
 loom(['release', 'record', '--tag', 'app=rel-v0.3.21'], at(daysAgo(6)));
 loom(['release', 'record', '--tag', 'app=rel-v0.3.22'], at(daysAgo(1)));
+// CER-645: a docs item the owner accepted as done by hand: its card says so, with the reason.
+loom(['work', 'move', ids.runbook, 'done', '--accept', '--reason', 'the runbook moved to the ops wiki'], at(daysAgo(0.5)));
 
 loom(['evidence', 'add', '--work', ids.alerts, '--kind', 'test', '--proof', '1', '--ref', `${u560}/checks`],
   { LOOM_SESSION: S.loom, LOOM_AGENT: 'agent-builder-1', ...at(minsAgo(15)) });

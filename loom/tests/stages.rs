@@ -959,7 +959,75 @@ fn the_truth_check_keeps_the_board_true_by_itself() {
     env.advance(5 * 24 * 60);
     let later = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
     assert!(later.stale.contains_key(&w), "merged with no fact for 5 days: {:?}", later.stale);
-    assert!(later.line().unwrap().contains("active items have news in the last 3 days"), "{:?}", later.line());
+    assert!(later.line().unwrap().contains("quiet 3+ days"), "{:?}", later.line());
+}
+
+/// CER-645, review S5: a quiet session's claims go after two days, said as quiet, not ended, unless it still waits
+/// on something (an open question it asked); after a week they go whatever it waits on.
+#[test]
+fn a_quiet_sessions_claims_go_after_two_days_unless_it_waits_on_the_owner() {
+    let mut env = Env::new("stages-truth-quiet-claims");
+    let (a, b) = (env.work("Asked something"), env.work("Asked nothing"));
+    env.start_session("s1");
+    env.start_session("s2");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &a, ClaimHow::Auto, None));
+    env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &b, ClaimHow::Auto, None));
+    let ask = loom::domain::input::DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "Which export format".into(),
+        ask: "CSV or JSON?".into(),
+        unblocks: "the export".into(),
+        options: vec!["CSV".into(), "JSON".into()],
+        gate_for: None,
+        work_id: Some(a.clone()),
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    let claimed = |env: &mut Env, w: &str| {
+        let w = w.to_string();
+        env.db.read(|r| r.claims(None)).unwrap().iter().any(|c| c.target == w)
+    };
+    env.advance(47 * 60);
+    assert_eq!(env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true)).claims_released, 0, "under two days");
+    env.advance(2 * 60);
+    let t = env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert_eq!(t.claims_released, 1);
+    assert!(claimed(&mut env, &a), "s1 waits on the owner's answer: its claim stays");
+    assert!(!claimed(&mut env, &b), "s2 is quiet with nothing waiting: its claim goes");
+    let q = loom::store::EventQuery { kinds: vec![ty::CLAIM_RELEASED.into()], ..Default::default() };
+    let why: Vec<String> = env
+        .db
+        .read(|r| r.events(&q))
+        .unwrap()
+        .iter()
+        .filter_map(|e| e.data.get("reason").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
+    assert_eq!(why, vec![ops::truth::QUIET_RELEASE.to_string()], "quiet, not ended");
+    env.advance(6 * 24 * 60);
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    assert!(!claimed(&mut env, &a), "a week quiet: it goes whatever it waits on");
+}
+
+/// CER-645: no fake "Building": an item building with nothing running and no fact for two days reads as paused.
+#[test]
+fn a_building_item_quiet_for_two_days_reads_paused() {
+    let mut env = Env::new("stages-quiet-building");
+    let w = env.work("Pushed then left");
+    let id = w.clone();
+    env.emit(&human(), Source::Cli, move |ctx| ctx.event(ty::GIT_PUSH).work(Some(&id)).data(json!({"branch": "x"})));
+    assert_eq!(env.state(&w).stage, Stage::Building);
+    let quiet = |env: &mut Env| {
+        let (now, work) = (env.now(), env.state(&w));
+        env.db.read(|r| ops::standing::quiet_building(r, now, &work)).unwrap()
+    };
+    env.advance(47 * 60);
+    assert!(!quiet(&mut env), "under two days it is building");
+    env.advance(2 * 60);
+    assert!(quiet(&mut env), "two days with no fact and nothing running: paused");
+    let (cfg, now, work) = (env.cfg.clone(), env.now(), env.state(&w));
+    assert!(env.db.read(|r| ops::standing::of(r, &cfg, now, &work)).unwrap().paused);
+    env.start_session("s1");
+    env.builder("s1", &w).unwrap();
+    assert!(!quiet(&mut env), "a live run is building");
 }
 
 /// A release row and its record, as `release record` (a session) or the sync's tag detection writes them.

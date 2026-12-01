@@ -34,6 +34,16 @@ pub struct Spec {
     pub about: &'static str,
 }
 
+/// Owner decision: every merge gate comes to the owner. Off goes back to agents, the council and gate rules passing
+/// gates after review.
+pub const GATES_OWNER_ONLY: &str = "gates.owner_only";
+
+/// Whether merge gates are the owner's alone (`gates.owner_only`, on by default). Only the owner's own stored
+/// setting turns it off: a config file (loom.toml, `LOOM_CONFIG`) never does, since an agent can write one.
+pub fn gates_owner_only(r: &dyn Reader, _cfg: &crate::config::Config) -> Result<bool> {
+    Ok(stored(r)?.get(GATES_OWNER_ONLY).is_none_or(|v| v.trim() != "off"))
+}
+
 pub const SPECS: &[Spec] = &[
     Spec {
         key: "cards.fresh_for",
@@ -94,6 +104,12 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Duration,
         fallback: "30m",
         about: "While you are away, a session's question waits this long for your answer on the Now page",
+    },
+    Spec {
+        key: GATES_OWNER_ONLY,
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Merge gates are yours alone: no agent, council check or rule passes one, and a PR merges only on your own Approve (on the board or in a terminal), once an independent review passed on its head",
     },
     Spec {
         key: "cockpit.away_after",
@@ -277,6 +293,10 @@ fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
 }
 
 fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
+    // D-1023: who passes merge gates has no config default; the built-in "on" stands until the owner sets it.
+    if s.key == GATES_OWNER_ONLY {
+        return s.fallback.to_string();
+    }
     cfg.settings.get(s.key).cloned().unwrap_or_else(|| s.fallback.to_string())
 }
 
@@ -338,6 +358,12 @@ fn check(s: &Spec, value: &str) -> Result<String> {
 /// The owner changes a setting (`None` goes back to the default); in force at the next read.
 pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
     let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
+    // Who passes merge gates is the owner's own call: an agent under full access never changes it.
+    if key == GATES_OWNER_ONLY && !ctx.is_human() {
+        return Err(Error::refused(format!(
+            "{GATES_OWNER_ONLY} is the owner's own: only they change it, in a terminal or on the board's Settings"
+        )));
+    }
     let s = spec(key)?;
     let mut all = stored(&*tx)?;
     let value = value.map(|v| check(s, v)).transpose()?;

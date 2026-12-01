@@ -45,30 +45,46 @@ pub struct Need {
     pub ask: String,
     /// The domain whose paths it is for; none for an area or risk gate.
     pub domain: Option<String>,
+    /// That domain's path patterns when the gate opened: kept with the gate, so it is judged moot by the PR's files
+    /// against these, never because loom.toml changed later (re-review NEW-S2).
+    pub paths: Vec<String>,
 }
 
 /// `changed` is the PR's file count; when `files` is shorter (GitHub lists 100), every domain is gated,
-/// because the unseen files could be in any of them.
-pub fn merge_needs(cfg: &Config, work: &Work, pr_label: &str, files: &[String], changed: Option<u32>) -> Vec<Need> {
+/// because the unseen files could be in any of them. So is every domain when `renamed` (final review S2): the list
+/// has a renamed or copied file whose source path it doesn't give.
+pub fn merge_needs(
+    cfg: &Config,
+    work: &Work,
+    pr_label: &str,
+    files: &[String],
+    changed: Option<u32>,
+    renamed: bool,
+) -> Vec<Need> {
     let g = &cfg.gate.merge;
     let cut_short = changed.is_some_and(|n| n as usize > files.len());
     let mut needs = Vec::new();
     for domain in &g.domains {
         let patterns = cfg.domain.get(domain).map(|d| d.paths.as_slice()).unwrap_or_default();
         let found = files.iter().find(|f| patterns.iter().any(|p| glob_match(p, f)));
-        let ask = match (found, cut_short) {
-            (Some(path), _) => format!("Approve the {domain} change before merge (first match: {path})"),
-            (None, true) => format!(
+        let ask = match (found, cut_short, renamed) {
+            (Some(path), _, _) => format!("Approve the {domain} change before merge (first match: {path})"),
+            (None, true, _) => format!(
                 "Approve before merge: the PR changes {} files and only the first {} were read, so it may touch {domain}",
                 changed.unwrap_or_default(),
                 files.len()
             ),
-            (None, false) => continue,
+            (None, false, true) => format!(
+                "Approve before merge: the PR renames or copies files and GitHub doesn't say where from, so it may \
+                 touch {domain}"
+            ),
+            (None, false, false) => continue,
         };
         needs.push(Need {
             what: format!("Merge gate: {pr_label} changes {domain} paths"),
             ask,
             domain: Some(domain.clone()),
+            paths: patterns.to_vec(),
         });
     }
     if let Some(area) = g.areas.iter().find(|a| work.areas.contains(a)) {
@@ -76,6 +92,7 @@ pub fn merge_needs(cfg: &Config, work: &Work, pr_label: &str, files: &[String], 
             what: format!("Merge gate: {pr_label} needs screenshot approval ({area})"),
             ask: "Approve the screenshots before merge".to_string(),
             domain: None,
+            paths: Vec::new(),
         });
     }
     if g.risk.is_some_and(|min| work.risk >= min) {
@@ -83,9 +100,19 @@ pub fn merge_needs(cfg: &Config, work: &Work, pr_label: &str, files: &[String], 
             what: format!("Merge gate: {pr_label} is {} risk", work.risk),
             ask: format!("Approve merging {} risk work", work.risk),
             domain: None,
+            paths: Vec::new(),
         });
     }
     needs
+}
+
+/// A path gate opened with `paths` still holds for this list of the PR's files: one of them matches, or the list
+/// is cut short (`changed` is more than it holds) or has a renamed or copied file (`renamed`, final review S2), so
+/// an unseen path could.
+pub fn still_touches(paths: &[String], files: &[String], changed: Option<u32>, renamed: bool) -> bool {
+    renamed
+        || changed.is_some_and(|n| n as usize > files.len())
+        || files.iter().any(|f| paths.iter().any(|p| glob_match(p, f)))
 }
 
 /// `*` matches within one path segment, `**` any number of segments; everything else is literal.
@@ -138,22 +165,22 @@ mod tests {
         let files = vec!["src/lib/payments/price.ts".to_string(), "README.md".to_string()];
         let whats = |n: Vec<Need>| n.into_iter().map(|n| n.what).collect::<Vec<_>>();
         assert_eq!(
-            whats(merge_needs(&cfg, &work(&[], Risk::Medium), "app#1", &files, Some(2))),
+            whats(merge_needs(&cfg, &work(&[], Risk::Medium), "app#1", &files, Some(2), false)),
             vec!["Merge gate: app#1 changes billing paths"]
         );
-        let ui_high = merge_needs(&cfg, &work(&["ui"], Risk::High), "app#1", &["a.md".into()], Some(1));
+        let ui_high = merge_needs(&cfg, &work(&["ui"], Risk::High), "app#1", &["a.md".into()], Some(1), false);
         assert_eq!(
             whats(ui_high),
             vec!["Merge gate: app#1 needs screenshot approval (ui)", "Merge gate: app#1 is high risk"]
         );
-        assert!(merge_needs(&cfg, &work(&[], Risk::Medium), "app#1", &["a.md".into()], Some(1)).is_empty());
+        assert!(merge_needs(&cfg, &work(&[], Risk::Medium), "app#1", &["a.md".into()], Some(1), false).is_empty());
     }
 
     #[test]
     fn a_file_list_cut_short_gates_every_domain() {
         let cfg = Config::parse(TEST_CONFIG, "test").unwrap();
         let files: Vec<String> = (0..100).map(|i| format!("docs/{i}.md")).collect();
-        let needs = merge_needs(&cfg, &work(&[], Risk::Low), "app#9", &files, Some(140));
+        let needs = merge_needs(&cfg, &work(&[], Risk::Low), "app#9", &files, Some(140), false);
         let whats: Vec<_> = needs.iter().map(|n| n.what.as_str()).collect();
         assert_eq!(
             whats,
@@ -164,7 +191,7 @@ mod tests {
             ]
         );
         assert!(needs[0].ask.contains("140 files and only the first 100"));
-        assert!(merge_needs(&cfg, &work(&[], Risk::Low), "app#9", &files, Some(100)).is_empty());
+        assert!(merge_needs(&cfg, &work(&[], Risk::Low), "app#9", &files, Some(100), false).is_empty());
     }
 
     #[test]
