@@ -251,32 +251,16 @@ fn the_hub_shows_a_held_merge_gate_as_waiting_on_the_owner() {
     };
     assert_eq!(waiting(&mut a), 1, "asked");
 
-    // The council passed it before gates became the owner's alone; with D-1023 on it still holds.
-    let set = |a: &mut App, v: &str| {
-        a.write(Source::Cli, |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some(v), None).map(|_| ()))
-            .unwrap()
-    };
-    set(&mut a, "off");
-    let council = Caller { actor_id: Some("service:council".into()), ..Default::default() };
-    a.db.write(|tx| {
-        let ctx = council.resolve(&*tx, &a.cfg, now, Source::Cli)?;
-        ops::decide::answer(tx, &ctx, &d.id, "Approve").map(|_| ())
-    })
-    .unwrap();
-    set(&mut a, "on");
+    // (A non-owner's yes holds the same way: gate_stage's owner-only test checks `merge_gate_holds` on it.)
     let holds = |a: &mut App, id: &str| a.read(|r, _| ops::gate::merge_gate_holds(r, &ops::need_decision(r, id)?)).unwrap();
-    assert!(holds(&mut a, &d.id), "still holds");
-    assert_eq!(waiting(&mut a), 1, "a non-owner answer is not the owner's: still waiting");
-
     // The owner holds it: still waiting on the owner. The owner's own yes clears it.
-    let owner = |a: &mut App, answer: &str| {
-        a.write(Source::Cli, |tx, ctx| ops::decide::supersede(tx, ctx, &d.id, answer, "the owner's call", &Default::default()).map(|_| ()))
-            .unwrap()
-    };
-    owner(&mut a, "Hold");
+    a.write(Source::Cli, |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Hold").map(|_| ())).unwrap();
     assert!(holds(&mut a, &d.id));
     assert_eq!(waiting(&mut a), 1, "Hold keeps it waiting");
-    owner(&mut a, "Approve");
+    a.write(Source::Cli, |tx, ctx| {
+        ops::decide::supersede(tx, ctx, &d.id, "Approve", "the owner approves", &Default::default()).map(|_| ())
+    })
+    .unwrap();
     assert!(!holds(&mut a, &d.id));
     assert_eq!(waiting(&mut a), 0, "the owner approved");
 

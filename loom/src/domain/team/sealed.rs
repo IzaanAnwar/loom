@@ -179,9 +179,9 @@ impl LaptopKey {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     let k = LaptopKey::generate();
-                    let nanos =
-                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-                    let tmp = dir.join(format!(".{KEY_FILE}.{}.{nanos}", std::process::id()));
+                    // A random suffix, not the wall clock (hygiene: only clock.rs reads it).
+                    let tag = crate::server::random_hex(8)?;
+                    let tmp = dir.join(format!(".{KEY_FILE}.{}.{tag}", std::process::id()));
                     let written = crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true))
                         .open(&tmp)
                         .and_then(|mut f| {

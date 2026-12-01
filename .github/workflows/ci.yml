@@ -74,3 +74,26 @@ jobs:
         run: cargo test --locked --features test-fault --lib
       - name: Integration suites
         run: cargo test --locked --features test-fault --tests --no-fail-fast
+
+  # CER-590: the board's checks on the PR head.
+  web:
+    name: web (check, lint, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm lint
+      - run: pnpm build

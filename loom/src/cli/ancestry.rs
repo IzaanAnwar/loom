@@ -24,7 +24,7 @@ pub fn nearest(names: &[&str]) -> Option<String> {
     for _ in 0..MAX_HOPS {
         let (ppid, comm) = table.get(&pid)?;
         let base = comm.rsplit('/').next().unwrap_or(comm).trim_start_matches('-');
-        if names.contains(&base) {
+        if names.iter().any(|n| same_program(n, base)) {
             return Some(base.to_string());
         }
         if *ppid <= 1 || *ppid == pid {
@@ -53,4 +53,10 @@ pub fn ancestor_commands(stop: Option<u32>) -> Vec<String> {
         pid = *ppid;
     }
     lines
+}
+
+/// A configured name matches a process's: Linux keeps only the first 15 bytes of a program's name (`comm`), so a
+/// longer name matches its cut (CER-652: the suites ran on Linux for the first time).
+fn same_program(name: &str, comm: &str) -> bool {
+    name == comm || (cfg!(target_os = "linux") && comm.len() == 15 && name.starts_with(comm))
 }

@@ -258,7 +258,9 @@ fn remove(path: &Path) -> Result<()> {
 }
 
 /// The token the store holds, or the old file's moved into it, or a new one; `None` when the store can't be used.
-/// `read` is `Ok(None)` when the store has no token and `Err(None)` when it can't be used.
+/// `read` is `Ok(None)` when the store has no token and `Err(None)` when it can't be used. (macOS keeps its own
+/// Keychain flow; tests use this one everywhere.)
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn migrate(
     read: impl Fn() -> std::result::Result<Option<String>, Option<Error>>,
     write: impl Fn(&str) -> std::result::Result<(), Option<Error>>,

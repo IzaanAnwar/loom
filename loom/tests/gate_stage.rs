@@ -490,6 +490,9 @@ fn merge_gates_are_the_owners_alone_and_show_what_their_pr_holds() {
     // Owner-only: that answer no longer lets the merge through, and the gate waits on the owner with its PR's facts.
     set(&mut env, "on");
     assert!(!check(&mut env), "an agent's yes holds the merge");
+    // CER-654: the same judgement the team hub hears (the link sends it as asked again, waiting on the owner).
+    let gate = env.db_decision(&d.id);
+    assert!(env.db.read(|r| ops::gate::merge_gate_holds(r, &gate)).unwrap(), "held for the hub too");
     let needs = home(&mut env).needs_me.decisions;
     assert!(needs.iter().any(|r| r.decision.id == d.id), "it waits on Needs you");
     let (cfg, now) = (env.cfg.clone(), env.now());
@@ -1343,6 +1346,7 @@ fn a_trunk_prs_rename_is_resolved_by_the_clone_at_githubs_base() {
         let base = commit_files(&clone, &[(from, Some("same\n"))], "base");
         git(&clone, &["update-ref", "refs/remotes/origin/main", &base]);
         git(&clone, &["checkout", "-q", "-b", "feature"]);
+        std::fs::create_dir_all(clone.join(to).parent().unwrap()).unwrap();
         git(&clone, &["mv", from, to]);
         let head = commit_files(&clone, &[], "move it");
         let w = env.work("Move");
