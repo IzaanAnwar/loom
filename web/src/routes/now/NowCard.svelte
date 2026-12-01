@@ -39,6 +39,23 @@
   let other = $state('');
   let error = $state('');
 
+  /** CER-637: the owner's own Approve and create on a plan an agent approved for them; their answer is the one that counts. */
+  async function approve() {
+    if (off || !card.work_id) return;
+    onsending?.(card.id);
+    busy = true;
+    error = '';
+    const work = card.work_id;
+    const ok = await live.resolveDecision(card.id, () => api.approvePlan(work, card.id), work);
+    busy = false;
+    if (ok) {
+      live.toast(`The plan's items are created under ${work}`, 'info');
+      onanswered?.();
+    } else {
+      error = 'Not created. Try again.';
+    }
+  }
+
   async function send(answer: string) {
     if (!answer.trim() || off) return;
     onsending?.(card.id);
@@ -65,6 +82,14 @@
   {#if card.also_waiting.length}
     <p class="waiting">Also waiting: {card.also_waiting.join(', ')}</p>
   {/if}
+  {#if card.owner_confirms}
+    <div class="confirm" role="group" aria-label="Your approval" data-owner-confirms>
+      <p>{card.answer_from?.handle ?? 'An agent'} approved for you. Items are only created when you approve.</p>
+      <button class="option first" disabled={off} onclick={approve} data-option="1">
+        <span class="label">{#if keys}<kbd aria-hidden="true">1</kbd>{/if}Approve and create</span>
+      </button>
+    </div>
+  {:else}
   {#if !card.options.length && isTask}
     <div class="options" role="group" aria-label="Answers">
       <button class="option first" disabled={off} onclick={() => send('Done')} data-option="1">
@@ -87,6 +112,7 @@
     <input id="other-{card.id}" data-other bind:value={other} placeholder={card.options.length ? 'Or say something else…' : 'Your answer…'} disabled={off} />
     <button class="btn small" type="submit" disabled={off || !other.trim()}>Send</button>
   </form>
+  {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <footer>
     <a href={decisionPath(card.id)} onclick={link}>{card.id}</a>

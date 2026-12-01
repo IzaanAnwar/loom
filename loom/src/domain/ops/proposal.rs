@@ -201,6 +201,25 @@ pub fn waits_on_owner(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) ->
     })
 }
 
+/// CER-637: plan approvals an agent answered relaying the owner that still wait on the owner's own Approve and
+/// create (`waits_on_owner`, not open): Needs you keeps them, so the relayed answer never hides the owner's button.
+pub fn relayed(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
+    let q = DecisionQuery {
+        states: vec![DecisionState::Answered, DecisionState::Done],
+        kinds: vec![DecisionKind::Approval],
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    for d in r.decisions(&q)? {
+        let Some(work_id) = d.work_id.clone() else { continue };
+        let Some(parent) = r.work(&work_id)? else { continue };
+        if waits_on_owner(r, ctx, &d, &parent)? {
+            out.push(d);
+        }
+    }
+    Ok(out)
+}
+
 /// The board's "Approve and create": answers the proposal Approve and creates its children, in one transaction. A
 /// proposal an agent answered relaying the owner gets the owner's own answer in its place (CER-611).
 pub fn approve(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, decision_id: &str) -> Result<Decomposition> {

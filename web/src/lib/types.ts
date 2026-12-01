@@ -346,6 +346,8 @@ export interface Lineage {
 export interface DecisionRow extends Decision {
   work: WorkRef | null;
   session_name: string | null;
+  /** A plan approval an agent answered relaying the owner: it never counts, so it waits for the owner's own Approve and create (CER-637). */
+  owner_confirms?: boolean;
 }
 
 export interface SessionLane {

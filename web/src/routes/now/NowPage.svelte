@@ -106,7 +106,12 @@
     if (busy || cardBusy) return;
     busy = c.id;
     mine[c.id] = true;
-    const ok = await live.resolveDecision(c.id, () => api.answer(c.id, option), c.work_id);
+    // CER-637: a plan an agent approved for the owner is approved by the owner's own Approve and create.
+    const work = c.work_id;
+    const ok =
+      c.owner_confirms && work
+        ? await live.resolveDecision(c.id, () => api.approvePlan(work, c.id), work)
+        : await live.resolveDecision(c.id, () => api.answer(c.id, option), c.work_id);
     busy = null;
     if (!ok) delete mine[c.id];
     // When the chosen ask was answered, the next one takes its place (after the read pause); answering another
@@ -114,8 +119,10 @@
     if (ok) await load();
   }
 
-  /** A task with no options is cleared with Done. */
+  const APPROVE_AND_CREATE = 'Approve and create';
+  /** A task with no options is cleared with Done; a plan an agent approved for the owner, with Approve and create. */
   function answers(c: Card): string[] {
+    if (c.owner_confirms) return c.work_id ? [APPROVE_AND_CREATE] : [];
     return c.options.length ? c.options : c.kind === 'task' || c.kind === 'command' ? ['Done'] : [];
   }
 
@@ -257,7 +264,7 @@
                             aria-label="{o}: answer {c.id}">{o}</button
                           >
                         {/each}
-                        {#if c.options.length > 3}<span class="more">+{c.options.length - 3}</span>{/if}
+                        {#if !c.owner_confirms && c.options.length > 3}<span class="more">+{c.options.length - 3}</span>{/if}
                       </span>
                     {/if}
                   </li>

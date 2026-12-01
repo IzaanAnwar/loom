@@ -810,6 +810,11 @@ fn a_relayed_plan_approval_waits_for_the_owners_approve_and_create() {
     let page = get(&format!("/api/decisions/{d}"));
     assert_eq!((page["decision"]["state"].as_str(), page["owner_confirms"].as_bool()), (Some("answered"), Some(true)));
     assert_eq!(get("/api/roadmap")["epics"][0]["proposal"]["decision_id"], d.as_str(), "the roadmap offers it too");
+    // CER-637: the relayed answer never takes it out of Needs you, where the owner's Approve and create stays.
+    let now = get("/api/now");
+    let card = now["cards"].as_array().unwrap().iter().find(|c| c["id"] == d.as_str()).expect("Needs you keeps it");
+    assert_eq!(card["owner_confirms"], true, "{card}");
+    assert!(now["needs"]["count"].as_u64().unwrap() >= 1, "{now}");
 
     let made = request(&s, "POST", &format!("/api/work/{id}/decompose"), &h, &format!(r#"{{"decision": "{d}"}}"#));
     assert_eq!(made.status, 200, "{}", made.body);
@@ -817,6 +822,8 @@ fn a_relayed_plan_approval_waits_for_the_owners_approve_and_create() {
     let page = get(&format!("/api/decisions/{d}"));
     assert_eq!(page["owner_confirms"], false, "{page}");
     assert_eq!(page["decision"]["answered_by"], "owner", "{page}");
+    let now = get("/api/now");
+    assert!(now["cards"].as_array().unwrap().iter().all(|c| c["id"] != d.as_str()), "approved, it leaves Needs you: {now}");
 }
 
 /// The chunk-1 bug: after `make install` serve re-execs and reads the token from the Keychain, which can wait on an
