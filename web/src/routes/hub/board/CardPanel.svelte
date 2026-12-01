@@ -18,6 +18,7 @@
   import CardLinks from './CardLinks.svelte';
   import CardComments from './CardComments.svelte';
   import CardHistory from './CardHistory.svelte';
+  import CardTarget from './CardTarget.svelte';
 
   /** One commitment in full: its parts by stage, the finish range, what holds it, its PRs and what happened. */
   let { card }: { card: Card } = $props();
@@ -71,11 +72,6 @@
     error = await hub.write(() => hubApi.edit(card.id, { priority: v }));
   }
 
-  async function target(e: Event) {
-    const v = (e.currentTarget as HTMLInputElement).value;
-    error = await hub.write(() => hubApi.edit(card.id, { target_date: v || null }));
-  }
-
   /** An owner shows on the overview, the people page and a module's feature: the board is read again. */
   async function assign(e: Event) {
     const v = (e.currentTarget as HTMLSelectElement).value;
@@ -126,12 +122,12 @@
       <dt>Priority</dt>
       <dd>
         <PriorityIcon priority={card.priority} />
-        <select class="input slim" value={card.priority} onchange={priority} aria-label="Priority">
+        <select class="input slim short" value={card.priority} onchange={priority} aria-label="Priority">
           {#each Object.entries(PRIORITY_WORD) as [k, w] (k)}<option value={k}>{w}</option>{/each}
         </select>
       </dd>
       <dt>Target</dt>
-      <dd><input class="input slim date" type="date" value={card.target_date ?? ''} onchange={target} aria-label="Target date" /></dd>
+      <dd><CardTarget {card} onerror={(e) => (error = e)} /></dd>
       <dt>Size</dt>
       <dd>
         <select class="input slim" value={card.estimate ?? ''} onchange={size} aria-label="Size">
@@ -198,7 +194,7 @@
           {/if}
           {#each card.waiting as w (w.since + w.what)}
             <li>
-              <span class="chip {w.kind === 'owner' ? 'warning' : ''}">{w.kind === 'external' ? cap(w.who) : w.kind === 'owner' ? `${hub.name(w.who)}'s decision` : hub.name(w.who)}</span>
+              <span class="chip {w.kind === 'owner' ? 'waiting' : ''}">{w.kind === 'external' ? cap(w.who) : w.kind === 'owner' ? `${hub.name(w.who)}'s decision` : hub.name(w.who)}</span>
               <span>{w.what}</span>
               <span class="faint">{ago(w.since, now)}</span>
             </li>
@@ -318,8 +314,8 @@
     gap: var(--s2);
     padding: var(--s2) var(--s3);
     border-radius: var(--radius);
-    background: var(--amber-soft);
-    color: var(--amber-ink);
+    background: var(--red-soft);
+    color: var(--red-ink);
     font-size: var(--text-sm);
   }
   .blocked p {
@@ -358,21 +354,25 @@
     min-height: 28px;
   }
   /* One inline-edit look for every field: a quiet control that shows its border on hover and focus. */
-  .slim {
-    width: auto;
+  /* One width for every field, so their chevrons line up in one column; Priority's icon comes out of its width. */
+  .slim,
+  dd :global(.trigger) {
+    width: 168px;
     min-height: 26px;
     padding: 0 22px 0 6px;
     border-color: transparent;
     background-color: transparent;
     font-size: var(--text-sm);
   }
+  .slim.short {
+    width: calc(168px - 20px);
+  }
   .slim:hover,
-  .slim:focus-visible {
+  .slim:focus-visible,
+  dd :global(.trigger:hover),
+  dd :global(.trigger:focus-visible) {
     border-color: var(--line-strong);
     background-color: var(--surface);
-  }
-  .slim.date {
-    padding-right: 6px;
   }
   .mod .link {
     flex: 1 1 200px;
@@ -422,11 +422,12 @@
   .building {
     background: var(--status-building);
   }
+  /* The same colours as the status icons: On QA green, Verified (done) teal. */
   .qa {
-    background: var(--teal);
+    background: var(--green);
   }
   .done {
-    background: var(--green);
+    background: var(--teal);
   }
   .legend {
     display: flex;
@@ -486,12 +487,15 @@
     border-top: 1px solid var(--line);
     font-size: var(--text-sm);
   }
+  /* One row height for module, PR, item and linked-card rows: 40px. */
   .rows li {
+    box-sizing: border-box;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px var(--s2);
-    padding: 6px 0;
+    min-height: 40px;
+    padding: 4px 0;
     border-bottom: 1px solid var(--line);
   }
   .link {

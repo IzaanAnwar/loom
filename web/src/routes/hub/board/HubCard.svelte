@@ -116,7 +116,7 @@
     align-items: center;
     gap: 5px;
     margin: 0;
-    color: var(--amber-ink);
+    color: var(--red-ink);
     font-size: var(--text-xs);
     font-weight: 600;
   }
@@ -133,7 +133,7 @@
     gap: 5px;
     margin: 0;
     min-width: 0;
-    color: var(--amber-ink);
+    color: var(--waiting-ink);
     font-size: var(--text-xs);
     font-weight: 500;
   }

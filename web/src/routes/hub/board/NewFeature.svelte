@@ -2,7 +2,9 @@
   import { onMount, tick } from 'svelte';
   import type { Card, Priority } from '../../../lib/hub-types';
   import Icon from '../../../lib/icons/Icon.svelte';
+  import Avatar from '../../../lib/icons/Avatar.svelte';
   import { hub, hubApi } from '../hub.svelte';
+  import ColumnIcon from './ColumnIcon.svelte';
 
   /** Create a feature and split it into modules, each assigned to a person; with `parent`, add modules to it. Each
    *  card lands on its assignee's laptop as an item. */
@@ -34,6 +36,8 @@
     if (!jiraProject || !moduleStories) return what;
     return `${what} and ${named === 1 ? 'Jira story' : 'Jira stories'}`;
   });
+  /** The modules the feature has already, listed above the new ones. */
+  const existing = $derived((parent?.modules ?? []).map((id) => hub.card(id)).filter((c) => !!c));
   /** The feature once created, so a retry after a failed split only splits. */
   let made = $state<Card | null>(null);
 
@@ -96,7 +100,9 @@
         <button type="button" class="btn ghost small icon" onclick={() => dialog.close()} aria-label="Back to {parent.id}" title="Back to {parent.id}"><Icon name="back" size={14} /></button>
       {/if}
       <h2 id="nf-h">{parent ? `Split ${parent.id} into modules` : 'New feature'}</h2>
-      {#if !parent}<button type="button" class="btn ghost small icon" onclick={() => dialog.close()} aria-label="Close"><Icon name="close" size={14} /></button>{/if}
+      <span class="grow"></span>
+      <span class="hint"><kbd>Esc</kbd> close</span>
+      <button type="button" class="btn ghost small icon" onclick={() => dialog.close()} aria-label="Close" title="Close"><Icon name="close" size={14} /></button>
     </header>
 
     {#if parent}
@@ -134,7 +140,18 @@
     {/if}
 
     <fieldset class="mods">
-      <legend>Modules <span class="faint">Each module goes to the person you pick.</span></legend>
+      <legend>Modules</legend>
+      <p class="faint small hint-line">Each module goes to the person you pick.</p>
+      {#if existing.length}
+        <ul class="existing" aria-label="Modules it has">
+          {#each existing as c (c.id)}
+            <li>
+              <ColumnIcon column={c.column} /><span class="key">{c.id}</span><span class="ell">{c.title}</span>
+              {#if c.assignee}<Avatar who={c.assignee} label={hub.name(c.assignee)} size={16} /><span class="who">{hub.name(c.assignee)}</span>{:else}<span class="faint">Unassigned</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
       {#if modules.length}<div class="mod head" aria-hidden="true"><span>Module</span><span>Person</span><span>Repo</span><span></span></div>{/if}
       {#each modules as m, i (m.key)}
         <div class="mod">
@@ -207,8 +224,15 @@
     justify-content: space-between;
     gap: var(--s2);
   }
-  .over header {
-    justify-content: flex-start;
+  .grow {
+    flex: 1;
+  }
+  .hint {
+    color: var(--text-3);
+    font-size: var(--text-xs);
+  }
+  .hint kbd {
+    margin-right: 2px;
   }
   /* Over the card panel: the panel's own place and shape (SidePanel), so no sliver of it shows. */
   .drawer.over {
@@ -269,9 +293,37 @@
     font-weight: 600;
     color: var(--text-2);
   }
-  legend .faint {
-    margin-left: var(--s2);
-    font-weight: 400;
+  .hint-line {
+    margin: calc(-1 * var(--s2)) 0 var(--s2);
+  }
+  .existing {
+    display: grid;
+    margin: 0 0 var(--s2);
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--line);
+    font-size: var(--text-sm);
+  }
+  .existing li {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    min-height: 36px;
+    border-bottom: 1px solid var(--line);
+  }
+  .key {
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .ell {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .who {
+    color: var(--text-2);
   }
   .mod {
     display: grid;

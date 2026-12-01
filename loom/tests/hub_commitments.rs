@@ -1135,9 +1135,24 @@ fn a_cards_words_labels_size_and_jira_key_are_edited_and_each_edit_says_what_cha
     assert!(!h.db.card("TEAM-1").unwrap().unwrap().jira_want, "the ask is gone once a key is linked");
     h.db.set_meta(cards::META_JIRA_PROJECTS, "OPS,SEC").unwrap();
     edit(CardEdit { jira_key: Some(Some("OPS-3".into())), ..Default::default() }, 9).unwrap();
-    let c = edit(CardEdit { jira_key: Some(None), ..Default::default() }, 10).unwrap();
+    // An unlink names the key it saw; an undo of it goes through only while the card still has no story or ask.
+    let e = edit(CardEdit { jira_key: Some(None), expect_jira_key: Some(Some("ACME-41".into())), ..Default::default() }, 10).unwrap_err();
+    assert_eq!((e.code, e.message.as_str()), (loom::error::ErrorCode::Refused, "the card changed meanwhile: its Jira story is not what you saw"));
+    let c = edit(CardEdit { jira_key: Some(None), expect_jira_key: Some(Some("OPS-3".into())), ..Default::default() }, 10).unwrap();
     assert_eq!(c.jira_key, None, "a card may have no Jira story");
+    edit(CardEdit { jira_story: Some(true), ..Default::default() }, 10).unwrap();
+    let undo = CardEdit { jira_key: Some(Some("OPS-3".into())), expect_jira_key: Some(None), ..Default::default() };
+    assert!(edit(undo.clone(), 10).unwrap_err().message.contains("changed meanwhile"), "a story was asked for since");
+    edit(CardEdit { jira_story: Some(false), ..Default::default() }, 10).unwrap();
+    assert_eq!(edit(undo, 10).unwrap().jira_key.as_deref(), Some("OPS-3"), "undo while nothing changed");
+    edit(CardEdit { jira_key: Some(None), ..Default::default() }, 10).unwrap();
     assert!(edit(CardEdit { jira_key: Some(Some("not a key".into())), ..Default::default() }, 11).is_err());
+    // A target date is a real date from the year 2000 on (a picker's half-typed "0002" is refused).
+    for bad in ["0002-12-12", "1999-12-31", "2026-13-01", "26-12-12"] {
+        assert!(edit(CardEdit { target_date: Some(Some(bad.into())), ..Default::default() }, 11).is_err(), "{bad}");
+    }
+    assert_eq!(edit(CardEdit { target_date: Some(Some("2000-01-01".into())), ..Default::default() }, 11).unwrap().target_date.as_deref(), Some("2000-01-01"));
+    edit(CardEdit { target_date: Some(None), ..Default::default() }, 11).unwrap();
 
     let c = card(&h, "TEAM-1");
     assert_eq!((c.description.as_str(), c.labels.clone(), c.estimate.as_deref()), ("Remind **before** a renewal.", vec!["email".to_string()], Some("l")));
@@ -1149,9 +1164,9 @@ fn a_cards_words_labels_size_and_jira_key_are_edited_and_each_edit_says_what_cha
         "edited: changed the priority from none to urgent",
         "labels: removed the label billing",
         "jira: asked for a Jira story",
-        "jira: linked Jira ACME-41",
-        "jira: changed Jira from ACME-41 to OPS-3",
-        "jira: unlinked Jira OPS-3",
+        "jira: linked Jira story ACME-41",
+        "jira: changed Jira story ACME-41 to OPS-3",
+        "jira: unlinked Jira story OPS-3",
     ] {
         assert!(lines.iter().any(|l| l == want), "{want:?} not in {lines:#?}");
     }
@@ -1391,7 +1406,7 @@ fn a_card_has_its_full_history_from_the_hub_and_the_laptops() {
     .unwrap();
     let lines = full(&h, "TEAM-1");
     for want in [
-        "created: created and assigned to ana".to_string(),
+        "created: created this card and assigned it to ana".to_string(),
         format!("stage: moved {task} to Building"),
         "pr: opened PR acme-app#7".to_string(),
         "review: reported changes requested on acme-app#7".to_string(),
@@ -1421,7 +1436,7 @@ fn a_card_has_its_full_history_from_the_hub_and_the_laptops() {
     story::comment(&*h.db, "lead", "TEAM-1", "Ship it Friday.", at(400)).unwrap();
     cards::edit(&*h.db, "lead", "TEAM-1", CardEdit { labels: Some(vec!["export".into()]), ..Default::default() }, at(401)).unwrap();
     let lines = full(&h, "TEAM-1");
-    assert!(lines.contains(&"created: created and assigned to ana".to_string()), "the hub's own lines stay");
+    assert!(lines.contains(&"created: created this card and assigned it to ana".to_string()), "the hub's own lines stay");
     assert!(lines.contains(&"comment: commented".to_string()));
     assert_eq!(card(&h, "TEAM-1").history.len(), cards::HISTORY_SHORT, "the board carries the newest only");
 
@@ -1565,7 +1580,7 @@ fn planning_splits_into_modules_with_a_jira_story_each_and_all_reference_each_ot
     assert!(!d3.contains("send job"), "laptop items stay on the card: {d3}");
     let c3 = card(&h, "TEAM-3");
     assert_eq!((c3.jira_key.as_deref(), c3.jira_wanted), (Some(k3.as_str()), false), "the card shows its key");
-    assert!(full(&h, "TEAM-3").contains(&format!("jira: created the Jira story {k3}")));
+    assert!(full(&h, "TEAM-3").contains(&format!("jira: created Jira story {k3}")));
     assert_eq!(cards::board(&*h.db, at(5)).unwrap().jira_site.as_deref(), Some("acme.atlassian.net"));
 
     // The same pass made the stories before writing the feature's, so the feature names their keys in one write;
@@ -1724,7 +1739,7 @@ fn a_sync_honours_an_ask_taken_back_while_it_waits() {
     assert_eq!((back.created.clone(), j.inner.creates), (vec!["TEAM-2".to_string()], 2), "{back:?}");
     let made = j.inner.summaries.iter().find(|(_, s)| s.starts_with("TEAM-2 ")).map(|(k, _)| k.clone()).unwrap();
     assert_eq!(card(&h, "TEAM-2").jira_key.as_deref(), Some(made.as_str()));
-    assert!(full(&h, "TEAM-2").contains(&format!("jira: found the Jira story {made}")));
+    assert!(full(&h, "TEAM-2").contains(&format!("jira: found Jira story {made}")));
 }
 
 /// A create that saved in Jira while the hub stopped before keeping its key (a crash, no failure recorded) is
@@ -1738,9 +1753,13 @@ fn a_story_made_before_a_crash_is_found_not_made_twice() {
     jira_pass(&h, &mut jira, at(0));
     // What a crash between Jira's answer and the hub's write leaves: the story in Jira, no key, no failure.
     h.db.set_jira_retry("TEAM-1", 0, None).unwrap();
+    // Meanwhile someone moved the story in Jira: once found, it is read and moved back to the card's stage.
+    jira.statuses.insert("ACME-50".into(), "In Progress".into());
     let s = jira_pass(&h, &mut jira, at(1));
     assert_eq!((s.created.clone(), jira.creates), (vec!["TEAM-1".to_string()], 1), "{s:?}");
     assert_eq!(card(&h, "TEAM-1").jira_key.as_deref(), Some("ACME-50"));
+    assert_eq!((s.moved.clone(), jira.transitions, jira.statuses["ACME-50"].as_str()), (vec!["TEAM-1 To Do".to_string()], 1, "To Do"));
+    assert_eq!(card(&h, "TEAM-1").jira_status.as_deref(), Some("To Do"));
 }
 
 /// A story moved to another project or deleted in Jira answers its old key with another story or none: the hub
@@ -1774,8 +1793,9 @@ fn a_move_that_saved_before_a_timeout_settles_without_moving_again() {
     assert!(s.failed.iter().any(|f| f.contains("timed out")), "{s:?}");
     assert_eq!((jira.transitions, jira.statuses["ACME-50"].as_str()), (1, "To Do"), "the move saved in Jira");
     let s = jira_pass(&h, &mut jira, at(20));
-    assert_eq!((s.moved.clone(), jira.transitions), (vec!["TEAM-1 To Do".to_string()], 1), "{s:?}");
+    assert_eq!((s.moved.clone(), jira.transitions), (Vec::<String>::new(), 1), "no second move: {s:?}");
     assert_eq!(card(&h, "TEAM-1").jira_status.as_deref(), Some("To Do"));
+    assert!(full(&h, "TEAM-1").contains(&"jira: noted Jira story ACME-50 was already To Do".to_string()), "{:?}", full(&h, "TEAM-1"));
 }
 
 /// A hub that ran the unfenced note (it has the note column but not the tries) upgrades with no Jira write or

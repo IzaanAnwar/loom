@@ -148,7 +148,7 @@ test('card panel: description, labels, size, Jira, links, comments and a history
   // The board's card carries its newest 10 lines and a comment count; the panel reads the whole story.
   expect(demo.board.cards.find((c) => c.id === 'TEAM-4')!.history.length).toBe(10);
   // Every line reads who (bold) and what they did, people by name.
-  await expect(panel.locator('li[data-kind="created"]')).toContainText('Lead created and assigned to Ana');
+  await expect(panel.locator('li[data-kind="created"]')).toContainText('Lead created this card and assigned it to Ana');
   // A PR line names whose laptop saw it as the one who reported it (not as the one who did it).
   const pr = panel.locator('li[data-kind="pr"]').first();
   await expect(pr).toContainText('opened PR acme-app#88');
@@ -202,12 +202,48 @@ test('card panel: description, labels, size, Jira, links, comments and a history
     { method: 'PATCH', path: 'outcomes/TEAM-4', body: { description: 'New **words**' } },
     { method: 'PATCH', path: 'outcomes/TEAM-4', body: { labels: ['billing', 'email', 'Urgent fix'] } },
     { method: 'PATCH', path: 'outcomes/TEAM-4', body: { estimate: 'xl' } },
-    { method: 'PATCH', path: 'outcomes/TEAM-4', body: { jira_key: null } },
-    { method: 'PATCH', path: 'outcomes/TEAM-4', body: { jira_key: 'ACME-41' } },
+    { method: 'PATCH', path: 'outcomes/TEAM-4', body: { jira_key: null, expect_jira_key: 'ACME-41' } },
+    { method: 'PATCH', path: 'outcomes/TEAM-4', body: { jira_key: 'ACME-41', expect_jira_key: null } },
     { method: 'POST', path: 'outcomes/TEAM-4/comments', body: { body: 'Looks good' } },
     { method: 'POST', path: 'outcomes/TEAM-4/links', body: { kind: 'blocked_by', card: 'TEAM-11' } },
     { method: 'POST', path: 'outcomes/TEAM-4/assign', body: { assignee: 'bo' } },
   ]);
+});
+
+test('the target date opens a popover and saves once, a whole date from 2000 on', async ({ page }) => {
+  const writes: { method: string; path: string; body: unknown }[] = [];
+  await mock(page, writes);
+  await page.goto('/hub/#board/TEAM-4');
+  const panel = page.locator('[data-hub-panel="TEAM-4"]');
+  const trigger = panel.getByRole('button', { name: 'Target date' });
+  await expect(trigger).toHaveText('Dec 12');
+  // No native date field until the popover opens; Esc closes it without saving, and the panel stays.
+  await expect(panel.locator('input[type="date"]')).toHaveCount(0);
+  await trigger.click();
+  const pop = panel.getByRole('dialog', { name: 'Target date' });
+  await pop.getByLabel('Target date').fill('0002-12-12');
+  await pop.getByRole('button', { name: 'Done' }).click();
+  await expect(pop.getByRole('alert')).toHaveText('Pick a whole date from the year 2000 on');
+  await page.keyboard.press('Escape');
+  await expect(pop).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  // Done on the same date writes nothing; a new date writes once.
+  await trigger.click();
+  await pop.getByRole('button', { name: 'Done' }).click();
+  await trigger.click();
+  await pop.getByLabel('Target date').fill('2026-12-19');
+  await pop.getByRole('button', { name: 'Done' }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  await page.waitForTimeout(200);
+  expect(writes).toEqual([{ method: 'PATCH', path: 'outcomes/TEAM-4', body: { target_date: '2026-12-19' } }]);
+  // Every field's chevron sits in one column.
+  const right = async (name: string) => {
+    const b = (await panel.getByLabel(name, { exact: true }).first().boundingBox())!;
+    return Math.round(b.x + b.width);
+  };
+  const edges = await Promise.all(['Owner', 'Priority', 'Size'].map(right));
+  const t = (await trigger.boundingBox())!;
+  expect(new Set([...edges, Math.round(t.x + t.width)]).size).toBe(1);
 });
 
 test('a removed label or card link comes back with Undo', async ({ page }) => {
@@ -274,9 +310,11 @@ test('split with one Jira story per module', async ({ page }) => {
   const stories = dialog.getByRole('checkbox', { name: /Create a Jira story for each module/ });
   await expect(stories).not.toBeChecked();
   await expect(dialog.getByRole('button', { name: 'Add 1 module', exact: true })).toBeVisible();
-  await stories.check();
+  // The modules it has already are listed above the new ones.
+  await expect(dialog.getByRole('list', { name: 'Modules it has' }).getByRole('listitem')).toHaveCount(2);
   await page.waitForTimeout(300);
   await shot(page, 'split-jira-stories');
+  await stories.check();
   // The form sits exactly over the card's panel.
   const [form, panel] = await Promise.all([dialog.boundingBox(), page.locator('[data-hub-panel="TEAM-7"]').boundingBox()]);
   expect(form).toEqual(panel);

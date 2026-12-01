@@ -37,7 +37,7 @@
           { "at": "2026-11-30T15:00:00.000Z", "kind": "stage", "by": "ana", "text": "moved ENG-31 to In PR", "link": null },
           { "at": "2026-11-29T11:00:00.000Z", "kind": "comment", "by": "bo", "text": "commented", "link": null },
           { "at": "2026-11-28T09:00:00.000Z", "kind": "split", "by": "lead", "text": "split into TEAM-5 and TEAM-6, each with a Jira story", "link": null },
-          { "at": "2026-11-27T16:00:00.000Z", "kind": "created", "by": "lead", "text": "created and assigned to ana", "link": null }
+          { "at": "2026-11-27T16:00:00.000Z", "kind": "created", "by": "lead", "text": "created this card and assigned it to ana", "link": null }
         ],
         "created_by": "lead",
         "created_at": "2026-11-27T16:00:00.000Z",
@@ -376,7 +376,7 @@
           "at": "2026-11-27T16:00:00.000Z",
           "kind": "created",
           "by": "lead",
-          "text": "created and assigned to ana",
+          "text": "created this card and assigned it to ana",
           "link": null
         }
       ],
@@ -461,7 +461,7 @@
         "at": "2026-11-28T09:05:00.000Z",
         "kind": "jira",
         "by": null,
-        "text": "moved the Jira story ACME-41 to In Progress",
+        "text": "moved Jira story ACME-41 to In Progress",
         "link": null
       },
       {
@@ -482,7 +482,7 @@
         "at": "2026-11-27T16:00:00.000Z",
         "kind": "created",
         "by": "lead",
-        "text": "created and assigned to ana",
+        "text": "created this card and assigned it to ana",
         "link": null
       }
     ],

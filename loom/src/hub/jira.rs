@@ -418,12 +418,14 @@ impl Pass<'_> {
             self.out.failed.push(format!("{id}: {key} was made after the ask was taken back; close {key} in Jira or ask again"));
             return Ok(());
         }
-        let status = status_for(Stage::Planned);
+        // A found story may have moved in Jira since it was made: no status is kept for it, so the write step reads
+        // Jira's and moves it to the card's.
+        let status = if found.is_none() { status_for(Stage::Planned) } else { "" };
         if db.set_jira(id, &key, status)? {
             // A found story's section is checked by the write step, as Jira holds it.
             db.jira_written(id, if found.is_none() { text } else { "" }, true)?;
             let verb = if found.is_none() { "created" } else { "found" };
-            hub_event(db, id, self.clock.now(), format!("{verb} the Jira story {key}"))?;
+            hub_event(db, id, self.clock.now(), format!("{verb} Jira story {key}"))?;
             notes.keys.insert(id.to_string(), Some(key));
             self.out.created.push(id.to_string());
         } else {
@@ -468,13 +470,21 @@ impl Pass<'_> {
             // A move whose answer never came may have saved: Jira's own status first.
             self.renew()?;
             let now = self.cards.status(&key).map_err(Stop::Jira)?;
-            if now.as_deref() != Some(want) {
+            let moving = now.as_deref() != Some(want);
+            if moving {
                 self.renew()?;
                 self.cards.transition(&key, want).map_err(Stop::Jira)?;
             }
             if db.set_jira(&o.id, &key, want)? {
-                hub_event(db, &o.id, self.clock.now(), format!("moved the Jira story {key} to {want}"))?;
-                self.out.moved.push(format!("{} {want}", o.id));
+                let text = if moving {
+                    format!("moved Jira story {key} to {want}")
+                } else {
+                    format!("noted Jira story {key} was already {want}")
+                };
+                hub_event(db, &o.id, self.clock.now(), text)?;
+                if moving {
+                    self.out.moved.push(format!("{} {want}", o.id));
+                }
             }
         }
         Ok(())

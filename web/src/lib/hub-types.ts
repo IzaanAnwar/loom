@@ -405,6 +405,8 @@ export interface CardEdit {
   repo?: string | null;
   /** A key of the hub's Jira project or one it allows (`--jira-projects`); any other is refused. */
   jira_key?: string | null;
+  /** The key the editor saw (null: none and no story asked for); a card changed since is refused. */
+  expect_jira_key?: string | null;
   release_notes?: string;
   pause?: { kind: Pause['kind']; ref: string; until: Pause['until'] } | null;
   /** The whole new set. */

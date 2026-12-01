@@ -1124,6 +1124,10 @@ pub struct CardEdit {
     pub repo: Option<Option<String>>,
     #[serde(default, deserialize_with = "some_or_null")]
     pub jira_key: Option<Option<String>>,
+    /// CER-646: the Jira key the editor saw (null: none, and no story asked for). A card whose key or ask changed
+    /// since is refused, so an undo never undoes someone else's change.
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub expect_jira_key: Option<Option<String>>,
     #[serde(default)]
     pub release_notes: Option<String>,
     #[serde(default, deserialize_with = "some_or_null")]
@@ -1148,9 +1152,16 @@ fn check_priority(p: &str) -> Result<String> {
         .ok_or_else(|| Error::usage(format!("priority is one of {}", PRIORITIES.join(", "))))
 }
 
+/// A YYYY-MM-DD date from the year 2000 on: a date picker's half-typed year ("0002") is no target.
 fn check_date(d: &str) -> Result<String> {
     let ok = d.len() == 10 && format!("{d}T00:00:00Z").parse::<Ts>().is_ok();
-    ok.then(|| d.to_string()).ok_or_else(|| Error::usage(format!("{d:?} is no YYYY-MM-DD date")))
+    if !ok {
+        return Err(Error::usage(format!("{d:?} is no YYYY-MM-DD date")));
+    }
+    if d[..4].parse::<u32>().is_ok_and(|y| y < 2000) {
+        return Err(Error::usage(format!("{d:?} is before the year 2000")));
+    }
+    Ok(d.to_string())
 }
 
 fn check_text(what: &str, t: &str) -> Result<String> {
@@ -1306,10 +1317,10 @@ fn insert_card(db: &dyn HubStore, prefix: &str, by: &str, c: NewCard, now: Ts) -
     if !c.labels.is_empty() {
         db.set_card_labels(&o.id, &c.labels)?;
     }
-    let to = o.assignee_id.as_deref().map(|a| format!(" and assigned to {a}")).unwrap_or_default();
-    event(db, &o.id, now, by, "created", format!("created{to}"))?;
+    let to = o.assignee_id.as_deref().map(|a| format!(" and assigned it to {a}")).unwrap_or_default();
+    event(db, &o.id, now, by, "created", format!("created this card{to}"))?;
     if let Some(k) = &c.jira {
-        event(db, &o.id, now, by, "jira", format!("linked Jira {k}"))?;
+        event(db, &o.id, now, by, "jira", format!("linked Jira story {k}"))?;
     }
     if want {
         event(db, &o.id, now, by, "jira", "asked for a Jira story".into())?;
@@ -1422,6 +1433,11 @@ pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Resu
     let mut row =
         db.card(id)?.unwrap_or_else(|| CardRow { id: id.into(), priority: "none".into(), ..Default::default() });
     let before = row.clone();
+    if let Some(seen) = &e.expect_jira_key
+        && (o.jira_key != *seen || (seen.is_none() && row.jira_want))
+    {
+        return Err(Error::refused("the card changed meanwhile: its Jira story is not what you saw"));
+    }
     // Every field is checked before anything is written.
     let title = e.title.as_deref().map(check_title).transpose()?;
     let repo = e.repo.as_ref().map(|r| check_repo(r.as_deref())).transpose()?;
@@ -1512,9 +1528,9 @@ pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Resu
         lines.push((
             "jira",
             match (&o.jira_key, &k) {
-                (None, Some(n)) => format!("linked Jira {n}"),
-                (Some(old), Some(n)) => format!("changed Jira from {old} to {n}"),
-                (Some(old), None) => format!("unlinked Jira {old}"),
+                (None, Some(n)) => format!("linked Jira story {n}"),
+                (Some(old), Some(n)) => format!("changed Jira story {old} to {n}"),
+                (Some(old), None) => format!("unlinked Jira story {old}"),
                 (None, None) => unreachable!("k differs from the old key"),
             },
         ));

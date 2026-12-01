@@ -483,10 +483,24 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             if let Some(project) = jira_project {
                 let jira_db = store.clone();
                 std::thread::Builder::new().name("loom-hub-jira".into()).spawn(move || {
+                    // Cards left alone are said once each time the set changes, not every pass.
+                    let mut skipped: Vec<String> = Vec::new();
                     loop {
                         match jira::sync(&*jira_db, &project, "Story", &crate::clock::SystemClock) {
-                            Ok(s) if !s.failed.is_empty() => eprintln!("loom hub: jira: {}", s.failed.join("; ")),
-                            Ok(_) => {}
+                            Ok(s) => {
+                                if !s.failed.is_empty() {
+                                    eprintln!("loom hub: jira: {}", s.failed.join("; "));
+                                }
+                                if s.skipped != skipped {
+                                    if !s.skipped.is_empty() {
+                                        eprintln!(
+                                            "loom hub: jira: left alone (a project this hub doesn't write to): {}",
+                                            s.skipped.join("; ")
+                                        );
+                                    }
+                                    skipped = s.skipped;
+                                }
+                            }
                             Err(e) => eprintln!("loom hub: jira: {}", e.message),
                         }
                         jira::sleep(std::time::Duration::from_secs(900));

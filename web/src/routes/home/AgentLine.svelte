@@ -39,7 +39,7 @@
       <a class="item" href={workPath(r.work.id)} onclick={link} title={r.work.title}><span class="mono">{r.work.id}</span> {r.work.title}</a>
     {/if}
     {#if r.waiting_on_background}
-      <span class="chip warning" title="Quiet while its own background work runs">waiting on {r.jobs_open ? `${r.jobs_open} job${r.jobs_open === 1 ? '' : 's'}` : ''}{r.jobs_open && r.children_live ? ' and ' : ''}{r.children_live ? `${r.children_live} subagent${r.children_live === 1 ? '' : 's'}` : ''}</span>
+      <span class="chip waiting" title="Quiet while its own background work runs">waiting on {r.jobs_open ? `${r.jobs_open} job${r.jobs_open === 1 ? '' : 's'}` : ''}{r.jobs_open && r.children_live ? ' and ' : ''}{r.children_live ? `${r.children_live} subagent${r.children_live === 1 ? '' : 's'}` : ''}</span>
     {:else if r.jobs_open}
       <span class="chip" title="Background shells it started">{r.jobs_open} background job{r.jobs_open === 1 ? '' : 's'}</span>
     {/if}

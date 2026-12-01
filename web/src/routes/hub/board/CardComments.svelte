@@ -71,7 +71,8 @@
               {#if c.by === hub.me?.id && editing !== c.id}
                 <span class="own">
                   <button class="link" onclick={() => startEdit(c)}>Edit</button>
-                  <button class="link" onclick={() => remove(c)}>Delete</button>
+                  <span class="sep" aria-hidden="true"></span>
+                  <button class="link danger" onclick={() => remove(c)}>Delete</button>
                 </span>
               {/if}
             </div>
@@ -133,10 +134,20 @@
   .meta b {
     font-weight: 600;
   }
+  /* Edit and Delete kept apart by a hairline and space, so a slip never deletes. */
   .own {
     display: inline-flex;
-    gap: var(--s2);
+    align-items: center;
+    gap: var(--s3);
     margin-left: auto;
+  }
+  .sep {
+    width: 1px;
+    height: 12px;
+    background: var(--line-strong);
+  }
+  .link.danger:hover {
+    color: var(--red-ink);
   }
   .link {
     all: unset;

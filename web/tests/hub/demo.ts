@@ -23,7 +23,7 @@ function card(id: string, over: Partial<Card>): Card {
     risk_reasons: [],
     prs: [],
     parts: [],
-    history: [{ at: T('11-27T16:00'), kind: 'created', by: 'lead', text: `created and assigned to ${over.assignee ?? 'nobody'}`, link: null }],
+    history: [{ at: T('11-27T16:00'), kind: 'created', by: 'lead', text: over.assignee ? `created this card and assigned it to ${over.assignee}` : 'created this card', link: null }],
     closed_at: null,
     labels: [],
     estimate: null,
@@ -165,11 +165,11 @@ const featureHistory: HistoryEntry[] = [
   { at: T('11-29T11:00'), kind: 'comment', by: 'bo', text: 'commented', link: null },
   { at: T('11-29T10:00'), kind: 'labels', by: 'lead', text: 'added the labels billing, email', link: null },
   { at: T('11-29T10:00'), kind: 'estimate', by: 'lead', text: 'set the size to L', link: null },
-  { at: T('11-28T09:05'), kind: 'jira', by: null, text: 'created the Jira story ACME-50', link: null },
+  { at: T('11-28T09:05'), kind: 'jira', by: null, text: 'created Jira story ACME-50', link: null },
   { at: T('11-28T09:00'), kind: 'split', by: 'lead', text: 'split into TEAM-5 and TEAM-6, each with a Jira story', link: null },
   { at: T('11-27T16:20'), kind: 'edited', by: 'lead', text: 'set the target date to 2026-12-12', link: null },
-  { at: T('11-27T16:00'), kind: 'jira', by: 'lead', text: 'linked Jira ACME-41', link: null },
-  { at: T('11-27T16:00'), kind: 'created', by: 'lead', text: 'created and assigned to ana', link: null },
+  { at: T('11-27T16:00'), kind: 'jira', by: 'lead', text: 'linked Jira story ACME-41', link: null },
+  { at: T('11-27T16:00'), kind: 'created', by: 'lead', text: 'created this card and assigned it to ana', link: null },
 ];
 // The board carries the newest lines and a count; the panel reads the rest (`story`).
 feature.history = featureHistory.slice(0, 10);

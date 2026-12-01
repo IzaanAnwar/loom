@@ -1,9 +1,11 @@
 <script lang="ts">
-  import type { ExecState, WorkState } from '../types';
+  import type { ExecState, Stage, WorkState } from '../types';
   import { execTone, human } from '../format';
 
   /** A state as a shape plus a label for assistive tech; the shape, not only the colour, tells them apart. */
-  let { state, label }: { state: ExecState | WorkState; label?: string } = $props();
+  let { state, label, stage }: { state: ExecState | WorkState; label?: string; stage?: Stage } = $props();
+  /** In PR shares In review's work state but reads apart from On QA: its own hue (the PR chips' purple) and shape. */
+  const pr = $derived(stage === 'in_pr');
 
   const WORK_TONE: Record<WorkState, string> = {
     backlog: 'quiet',
@@ -15,14 +17,17 @@
   };
   /** Waiting on the owner has its own hue, apart from building's amber. */
   const tone = $derived(
-    state === 'awaiting_owner' ? 'waiting' : state in WORK_TONE ? WORK_TONE[state as WorkState] : execTone(state as ExecState),
+    pr ? 'pr' : state === 'awaiting_owner' ? 'waiting' : state in WORK_TONE ? WORK_TONE[state as WorkState] : execTone(state as ExecState),
   );
   const name = $derived(label ?? human(state));
 </script>
 
 <svg class="si {tone}" viewBox="0 0 16 16" width="14" height="14" role="img" aria-label={name}>
   <title>{name}</title>
-  {#if state === 'backlog' || state === 'queued'}
+  {#if pr}
+    <circle cx="8" cy="8" r="6" class="ring" />
+    <circle cx="8" cy="8" r="2.6" class="fill" />
+  {:else if state === 'backlog' || state === 'queued'}
     <circle cx="8" cy="8" r="6" class="ring" stroke-dasharray="2.4 2.2" />
   {:else if state === 'todo'}
     <circle cx="8" cy="8" r="6" class="ring" />
@@ -70,6 +75,9 @@
   }
   .waiting {
     color: var(--status-waiting);
+  }
+  .pr {
+    color: var(--status-pr);
   }
   .review {
     color: var(--green);

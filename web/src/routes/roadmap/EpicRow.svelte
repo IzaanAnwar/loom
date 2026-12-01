@@ -92,7 +92,7 @@
     <StatusIcon state={c.state} />
     <button class="title" onclick={() => ui.openPeek(c.id)} tabindex="-1">{c.title}</button>
     <span class="prog"><EpicProgress progress={epic.progress} chips /></span>
-    {#if epic.proposal}<span class="chip warning">plan waits on you</span>{/if}
+    {#if epic.proposal}<span class="chip waiting">plan waits on you</span>{/if}
     <span class="acts">
       {#if promotable}
         <button class="btn small" disabled={busy} onclick={promote} title="Put it on the board with its children not yet on now"

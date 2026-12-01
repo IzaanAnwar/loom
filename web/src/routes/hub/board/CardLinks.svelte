@@ -90,10 +90,13 @@
     border-top: 1px solid var(--line);
     font-size: var(--text-sm);
   }
+  /* One row height with the panel's module rows: 40px. */
   .rows li {
+    box-sizing: border-box;
     display: flex;
     align-items: center;
     gap: 6px var(--s2);
+    min-height: 40px;
     padding: 4px 0;
     border-bottom: 1px solid var(--line);
   }
@@ -115,7 +118,7 @@
     font-size: var(--text-xs);
   }
   .kind.blocked {
-    color: var(--amber-ink);
+    color: var(--red-ink);
     font-weight: 600;
   }
   .open {

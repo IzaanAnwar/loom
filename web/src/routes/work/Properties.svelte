@@ -30,7 +30,7 @@
   <dt>Stage</dt>
   <dd>
     <button class="val" onclick={() => menu('status')} title="Derived from runs, PRs, deploys, evidence and releases. Set the status by hand  S"
-      ><StatusIcon state={STAGE_STATE[w.stage]} label={STAGE_LABEL[w.stage]} /><span>{STAGE_LABEL[w.stage]}</span></button
+      ><StatusIcon state={STAGE_STATE[w.stage]} stage={w.stage} label={STAGE_LABEL[w.stage]} /><span>{STAGE_LABEL[w.stage]}</span></button
     >
     {#if w.stage === 'in_prod' && w.state !== 'done'}<span class="chip warning" title="No passing QA verification after its last merge">not QA verified</span>{/if}
     {#each view.standing?.failing ?? [] as f (f)}<span class="chip warning" title="The proof matrix has a ✗ here">✗ {f}</span>{/each}
@@ -241,7 +241,7 @@
   .track span {
     display: block;
     height: 100%;
-    background: var(--accent);
+    background: var(--green);
   }
   .horizon select {
     border: 0;

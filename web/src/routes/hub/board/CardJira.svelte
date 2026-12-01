@@ -35,8 +35,11 @@
     menu = false;
     const id = card.id;
     const was = card.jira_key;
-    if (!was || !(await run(() => hubApi.edit(id, { jira_key: null })))) return;
-    hub.notify(`Unlinked ${was} from ${id}. The story stays in Jira.`, () => hub.write(() => hubApi.edit(id, { jira_key: was })));
+    if (!was || !(await run(() => hubApi.edit(id, { jira_key: null, expect_jira_key: was })))) return;
+    // Undo only while the card still has no story and no ask: the server refuses it if either changed meanwhile.
+    hub.notify(`Unlinked ${was} from ${id}. The story stays in Jira.`, () =>
+      hub.write(() => hubApi.edit(id, { jira_key: was, expect_jira_key: null })),
+    );
   }
 
   function closeMenu(e: FocusEvent) {
@@ -66,7 +69,9 @@
     {#if card.jira_status}<span class="chip">{card.jira_status}</span>{/if}
     <span class="menu" onfocusout={closeMenu}>
       <button class="btn ghost small icon dots" onclick={() => (menu = !menu)} disabled={busy} aria-haspopup="menu" aria-expanded={menu}
-        aria-label="Jira story actions" title="Change or unlink"><Icon name="more" size={14} /></button>
+        aria-label="Jira story actions" title="Change or unlink"
+        ><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="12.5" cy="8" r="1.4" /></svg></button
+      >
       {#if menu}
         <span class="pop" role="menu" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), e.preventDefault(), (menu = false))}>
           <button role="menuitem" onclick={start}><Icon name="edit" size={13} />Change key</button>
@@ -114,10 +119,24 @@
     position: relative;
     margin-left: auto;
   }
-  .dots {
+  /* A visible 28px ghost button (dots in the secondary text colour, a hairline at rest) in a 40px hit area. */
+  .menu .dots {
+    position: relative;
     width: 28px;
     height: 28px;
+    border-color: var(--line-strong);
     color: var(--text-2);
+  }
+  .menu .dots:hover {
+    color: var(--text);
+  }
+  .menu .dots::before {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+  .dots svg {
+    fill: currentColor;
   }
   .pop {
     position: absolute;

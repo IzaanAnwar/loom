@@ -39,7 +39,7 @@
   /** The words after the name: people by their names, a module by its title, dates as "Dec 9". */
   const words = (h: HistoryEntry): string => {
     const t = prose(h.text)
-      .replace(/\b(assigned to) ([^\s,;]+)/i, (_, v: string, id: string) => `${v} ${hub.name(id.replace(/\.$/, ''))}`)
+      .replace(/\b(assigned (?:it )?to) ([^\s,;]+)/i, (_, v: string, id: string) => `${v} ${hub.name(id.replace(/\.$/, ''))}`)
       .replace(/ \(module ([A-Za-z0-9]+-\d+)\)/g, (_, id: string) => ` in ${hub.card(id)?.title ?? id}`);
     // "Set the size" follows a name in lower case; "CI", "PR" and keys keep theirs.
     return /^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t;

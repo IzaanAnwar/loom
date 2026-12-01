@@ -189,7 +189,7 @@
         {#each hub.board?.labels ?? [] as l (l)}<option value={l}>{l}</option>{/each}
       </select>
     {/if}
-    {#if filtering}<button class="btn ghost small" onclick={clear}>Clear filters</button>{/if}
+    {#if filtering}<button class="btn ghost small clear" onclick={clear}><Icon name="close" size={12} />Clear filters</button>{/if}
     <span class="grow"></span>
     <span class="shown" title="Cards move on their own as each person's laptop reports progress">{filtered.length} of {all.length} cards</span>
   </div>
@@ -218,16 +218,16 @@
           {#if c.parent}<span class="chip">Module of {c.parent}</span>{/if}
           {#if c.modules.length}<span class="chip">{c.modules.length} modules</span>{/if}
           {#if c.at_risk}<span class="chip critical"><Icon name="flag" size={11} />At risk</span>{/if}
-          {#if c.blocked_by.length}<span class="chip warning" title="Waits until {c.blocked_by.join(', ')} ships"><Icon name="block" size={11} />Blocked</span>{/if}
+          {#if c.blocked_by.length}<span class="chip critical" title="Waits until {c.blocked_by.join(', ')} ships"><Icon name="block" size={11} />Blocked</span>{/if}
           {#each c.labels.slice(0, 2) as l (l)}<span class="chip wide">{l}</span>{/each}
-          {#if c.waiting.length}<span class="chip warning" title={c.waiting.map((w) => w.what).join('\n')}><Icon name="clock" size={11} />{c.waiting.length} waiting</span>{/if}
+          {#if c.waiting.length}<span class="chip waiting" title={c.waiting.map((w) => w.what).join('\n')}><Icon name="clock" size={11} />{c.waiting.length} waiting</span>{/if}
           {#if c.rollup.total}<span class="parts wide">{c.rollup.qa_verified + c.rollup.in_prod}/{c.rollup.total} parts</span>{/if}
         </span>
         {#if c.target_date}<span class="date wide">{day(c.target_date)}</span>{/if}
         {#if c.repo}<span class="wide"><RepoIcon repo={c.repo} size={16} /></span>{/if}
         {#if c.assignee}<Avatar who={c.assignee} label="Assignee: {hub.name(c.assignee)}" size={18} />{:else}<span class="nobody">Unassigned</span>{/if}
       {/snippet}
-      {#snippet empty()}No cards match. <button class="btn ghost small" onclick={clear}>Clear filters</button>{/snippet}
+      {#snippet empty()}No cards match. <button class="btn ghost small clear" onclick={clear}><Icon name="close" size={12} />Clear filters</button>{/snippet}
     </ListGroups>
   {:else}
     <LaneGrid {columns} {lanes} grouped={view.group !== 'none'}>
@@ -242,7 +242,7 @@
         </div>
         {#if !cards.length && view.group === 'none'}
           {#if filtering}
-            <p class="empty">{noneIn(key as Column)}<br /><button class="btn ghost small" onclick={clear}>Clear filters</button></p>
+            <p class="empty">{noneIn(key as Column)}<br /><button class="btn ghost small clear" onclick={clear}><Icon name="close" size={12} />Clear filters</button></p>
           {:else}
             <p class="empty">{EMPTY[key as Column]}</p>
           {/if}
@@ -401,6 +401,16 @@
     color: var(--text-3);
     font-size: var(--text-sm);
     text-align: center;
+  }
+  /* A ghost button that still reads as one: its icon, its own line, a hairline on hover. */
+  .clear {
+    color: var(--text-2);
+  }
+  .clear:hover {
+    border-color: var(--line-strong);
+  }
+  .empty .clear {
+    margin-top: var(--s2);
   }
   .first {
     max-width: 440px;
