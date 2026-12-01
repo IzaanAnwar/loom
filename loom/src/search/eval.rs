@@ -142,7 +142,9 @@ fn matches(row: &Row, key: &str) -> bool {
         return matches!(kind, Some("prompt") | Some("answer")) && s.starts_with(sid) && l == line;
     }
     if let Some(suffix) = key.strip_prefix("doc:") {
-        return row.kind == Kind::Doc && row.target.split('#').next().is_some_and(|p| p.ends_with(suffix));
+        // A Windows path ends `memory\x.md`; the eval names it `memory/x.md` (CER-652).
+        return row.kind == Kind::Doc
+            && row.target.split('#').next().is_some_and(|p| p.replace('\\', "/").ends_with(suffix));
     }
     let id = row.id.split_once(':').map(|(_, r)| r).unwrap_or(&row.id);
     if id == key || row.id == key {
