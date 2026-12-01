@@ -300,10 +300,12 @@ pub fn home_part(r: &dyn Reader, ctx: &Ctx, part: HomePart) -> Result<Section> {
     let mut s = Section { seq: r.last_seq()?, ..Default::default() };
     match part {
         HomePart::Head => {
-            s.needs_me = Some(needs_me(r, ctx)?);
+            let needs = needs_me(r, ctx)?;
             s.sync = Some(SyncHealth::read(r)?);
             s.sync_stalled = crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?;
-            s.load = Some(super::load::team(r, ctx)?);
+            // CER-572: the load line reuses Needs you instead of reading it again.
+            s.load = Some(super::load::team_with(r, ctx, Some(&needs))?);
+            s.needs_me = Some(needs);
             let truth = super::truth::Truth::read(r)?;
             s.truth = Some((truth.line(), truth.at));
         }

@@ -1090,10 +1090,16 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
         ..Default::default()
     })?;
     let mut out = Vec::new();
+    // CER-572: where each decision was last superseded or dropped, read once instead of per conflict.
+    let mut closed_at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (i, e) in events.iter().enumerate().filter(|(_, e)| e.kind != ty::DECISION_CONFLICT) {
+        if let Some(id) = e.decision_id.as_deref() {
+            closed_at.insert(id, i);
+        }
+    }
     for (i, ev) in events.iter().enumerate().filter(|(_, e)| e.kind == ty::DECISION_CONFLICT) {
         let Some(id) = ev.decision_id.as_deref() else { continue };
-        let settled =
-            events[i + 1..].iter().any(|e| e.kind != ty::DECISION_CONFLICT && e.decision_id.as_deref() == Some(id));
+        let settled = closed_at.get(id).is_some_and(|&j| j > i);
         // A closed decision was acted on: its old disagreement is history, not something for the owner (CER-306).
         let Some(d) = r.decision(id)?.filter(|d| !settled && d.state == DecisionState::Answered) else { continue };
         let later = ev.data["answer"].as_str().unwrap_or_default();
@@ -1121,8 +1127,24 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
         ..Default::default()
     })?;
     let recent: Vec<&Decision> = answered.iter().filter(|d| d.answered_at.is_some_and(|a| a >= since)).collect();
-    for (i, a) in recent.iter().enumerate() {
-        for b in &recent[i + 1..] {
+    // CER-572: only the same question on the same item can conflict; compare within those groups, in the order
+    // the pairs came before.
+    let mut groups: std::collections::HashMap<(Option<&str>, String), Vec<usize>> = std::collections::HashMap::new();
+    for (i, d) in recent.iter().enumerate() {
+        groups.entry((d.work_id.as_deref(), normalized(&d.what))).or_default().push(i);
+    }
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for idx in groups.values().filter(|v| v.len() > 1) {
+        for (k, &i) in idx.iter().enumerate() {
+            for &j in &idx[k + 1..] {
+                pairs.push((i, j));
+            }
+        }
+    }
+    pairs.sort();
+    for (i, j) in pairs {
+        let (a, b) = (&recent[i], &recent[j]);
+        {
             if a.state == DecisionState::Done && b.state == DecisionState::Done {
                 continue;
             }

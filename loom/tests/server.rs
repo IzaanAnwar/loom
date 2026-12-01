@@ -1507,3 +1507,26 @@ fn the_board_counts_page_views_and_kpi_v3_reads_them() {
             .all(|t| !t["query"].as_str().unwrap().is_empty() || !t["note"].is_null())
     );
 }
+
+/// CER-572: Today and the KPIs are kept until a fact they count changes: a new ask shows on the next read.
+#[test]
+fn cached_today_and_kpis_follow_new_facts() {
+    let dir = temp_dir("today-cache");
+    let w = cli(&dir, T0, &["work", "new", "Alerts", "--repo", "acme-app", "--type", "feature"]);
+    let id = w["work"]["id"].as_str().unwrap().to_string();
+    let s = serve(dir.clone(), T0, &[]);
+    let cookie = format!("loom_token={}", s.token);
+    let h = [("Cookie", cookie.as_str())];
+    let needs = |s: &Server| -> String {
+        let r = request(s, "GET", "/api/today", &h, "");
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        v["answers"][0]["text"].as_str().unwrap().to_string()
+    };
+    let before = needs(&s);
+    assert_eq!(needs(&s), before, "the same read twice");
+    assert_eq!(request(&s, "GET", "/api/kpi", &h, "").status, 200);
+    cli(&dir, T0, &["decide", "ask", "Ship it?", "Ship or hold?", "the release", "--work", &id]);
+    let after = needs(&s);
+    assert_ne!(after, before, "the new ask is counted: {after}");
+}
