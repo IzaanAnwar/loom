@@ -10,6 +10,8 @@
   import Icon from '../../lib/icons/Icon.svelte';
   import { STAGE_LABEL, provenance } from '../../lib/stages';
   import CardFrame from './CardFrame.svelte';
+  import { clock } from '../../lib/clock.svelte';
+  import { agoText } from '../../lib/format';
 
   let { card }: { card: WorkCard } = $props();
 
@@ -17,7 +19,9 @@
   const open = () => ui.openPeek(card.id);
   const moved = $derived(provenance(card.stage_cause));
   // The newest PR by number, whatever order the server sent them in.
-  const newest = $derived(card.prs.length ? [card.prs.reduce((a, b) => (b.number > a.number ? b : a))] : []);
+  // CER-645: a parent with no PR of its own shows its children's (kept apart, so no PR counts twice).
+  const shownPrs = $derived(card.prs.length ? card.prs : (card.child_prs ?? []));
+  const newest = $derived(shownPrs.length ? [shownPrs.reduce((a, b) => (b.number > a.number ? b : a))] : []);
 </script>
 
 <CardFrame
@@ -51,32 +55,38 @@
     {#if card.priority !== 'none'}<span class="pri"><PriorityIcon priority={card.priority} /></span>{/if}
     <AgentState summary={card.exec_summary} />
     {#if card.worked_by?.length}<span class="chip ok" title="Working on it now: {card.worked_by.join(', ')}">{card.worked_by[0]}{card.worked_by.length > 1 ? ` +${card.worked_by.length - 1}` : ''} on it</span>{/if}
-    {#each newest as pr (pr.url)}<PrChip {...pr} compact />{/each}{#if card.prs.length > 1}<span class="more-prs" title="{card.prs.length} PRs">+{card.prs.length - 1}</span>{/if}
-    {#if !card.prs.length && card.pushed?.length}<span class="chip" title="Pushed, no PR yet: {card.pushed.map((p) => p.branch).join(', ')}"><Icon name="branch" size={11} />pushed · {card.pushed[0].commits} commit{card.pushed[0].commits === 1 ? '' : 's'}</span>{/if}
+    {#each newest as pr (pr.url)}<PrChip {...pr} compact />{/each}{#if shownPrs.length > 1}<span class="more-prs" title="{shownPrs.length} PRs{card.prs.length ? '' : ' of its children'}">+{shownPrs.length - 1}</span>{/if}
+    {#if !shownPrs.length && card.pushed?.length}<span class="chip" title="Pushed, no PR yet: {card.pushed.map((p) => p.branch).join(', ')}"><Icon name="branch" size={11} />pushed · {card.pushed[0].commits} commit{card.pushed[0].commits === 1 ? '' : 's'}</span>{/if}
     {#if card.claimed_unproven}<span class="chip warning" data-unproven title="A report said “{card.claimed_unproven}”, but loom recorded no passing test run after the last edit">claimed, not proven</span>{/if}
     {#if card.tests_weakened}<span class="chip warning" data-weakened title="{card.tests_weakened}">tests weakened</span>{/if}
     {#if card.stale_hours}<span class="chip warning" title="No news for {card.stale_hours} hours, past its stage's normal time">no news {Math.round(card.stale_hours / 24)}d</span>{/if}
     {#if card.decisions_open || card.gates_open}
       {@const n = card.decisions_open}
-      <span class="chip warning" title="Waiting on your answer">
+      <span class="chip waiting" title="Waiting on your answer">
         <Icon name="flag" size={11} />{n ? `${n} ${n === 1 ? 'decision' : 'decisions'}` : ''}{n && card.gates_open ? ' · ' : ''}{card.gates_open
           ? `${card.gates_open} ${card.gates_open === 1 ? 'gate' : 'gates'}`
           : ''}
       </span>
     {/if}
     {#if card.blocked}<span class="chip critical"><Icon name="block" size={11} />blocked</span>{/if}
-    {#if ['merged', 'on_qa', 'qa_verified', 'in_prod'].includes(card.stage)}<span class="chip stage" title="Its stage">{STAGE_LABEL[card.stage]}</span>{/if}
+    {#if card.finish}<span class="chip stage finish" class:ok={card.finish.startsWith('Done · in prod')} data-finish title={card.carried_by ? `How it ended: ${card.carried_by}` : 'How it ended'}>{card.finish}</span
+      >{:else if ['merged', 'on_qa', 'qa_verified', 'in_prod'].includes(card.stage)}<span class="chip stage" title="Its stage">{STAGE_LABEL[card.stage]}</span>{/if}
+    {#if card.finish && card.carried_by}<span class="chip" data-carried title="What carried it">{card.carried_by}</span>{/if}
     {#if card.stage === 'in_pr' && card.round}<span class="chip" title="Review rounds on its open PRs">round {card.round}</span>{/if}
     {#if card.paused}<span class="chip warning" title="Nothing runs on it and its newest handoff or run says paused">paused</span>{/if}
-    {#if card.unverified}<span class="chip warning" title="In prod, but no passing QA verification after its last merge">not QA verified</span>{/if}
+    {#if card.unverified && !card.finish}<span class="chip warning" title="In prod, but no passing QA verification after its last merge">not QA verified</span>{/if}
     {#if card.frozen}<span class="chip warning" title="Imported as {card.frozen.replace('_', ' ')}; nothing has happened on it in loom since">needs a look</span>{/if}
-    {#if card.overridden || card.stage_cause?.accepted}<span class="chip warning" title={moved ?? 'Moved by hand'}
+    {#if (card.overridden || card.stage_cause?.accepted) && !card.finish}<span class="chip warning" title={moved ?? 'Moved by hand'}
         >{card.stage_cause?.accepted ? 'accepted' : `moved to ${STAGE_LABEL[card.stage]}`}</span
       >{/if}
     {#each card.conflicts as c (c)}<span class="chip warning" title="Another live run also claims {c}">conflict: {c}</span>{/each}
     {#each card.areas as a (a)}<span class="chip label"><span class="dot"></span>{a}</span>{/each}
-    {#if card.released_in}<span class="chip ok"><Icon name="rocket" size={11} />{card.released_in}</span>{/if}
+    {#if card.released_in && !card.finish}<span class="chip ok"><Icon name="rocket" size={11} />{card.released_in}</span>{/if}
   </div>
+
+  {#if card.last_fact}
+    <p class="fresh" data-fresh title="{card.last_fact.text} ({card.last_fact.at})">Last fact {agoText(card.last_fact.at, clock.now)}: {card.last_fact.text}</p>
+  {/if}
 
   {#if card.proofs_total}
     {@const pct = (100 * card.proofs_done) / card.proofs_total}
@@ -151,20 +161,39 @@
     background: var(--surface-active);
     overflow: hidden;
   }
+  /* Proofs fill green, like ProgressRow and EpicProgress: the accent is for the primary action and selection. */
   .track span {
     display: block;
     height: 100%;
-    background: var(--accent);
-    transition: width var(--slow) var(--ease);
-  }
-  .complete .track span {
     background: var(--green);
+    transition: width var(--slow) var(--ease);
   }
   .complete .n {
     color: var(--green-ink);
   }
   .n {
     font-variant-numeric: tabular-nums;
+  }
+  .finish {
+    white-space: normal;
+    height: auto;
+    min-height: 20px;
+    text-align: left;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  .fresh {
+    position: relative;
+    z-index: 1;
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .more-prs {
     font-size: var(--text-xs);

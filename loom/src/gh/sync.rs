@@ -14,6 +14,7 @@ use crate::clock::Ts;
 use crate::domain::event::{NewEvent, ty};
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
+use crate::domain::ops::gate::MOOT_GATE;
 use crate::domain::ops::{self, Ctx};
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, Tx};
@@ -66,7 +67,13 @@ pub fn apply(
         errors: resp.errors.iter().map(|e| e.message.clone()).collect(),
     };
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
-    let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)? };
+    let mut trunks = BTreeMap::new();
+    for (repo, _) in data.prs() {
+        if let Some(t) = data.trunks(repo) {
+            trunks.entry(repo.to_string()).or_insert_with(|| (t.tips(), t.default_branch().map(str::to_string)));
+        }
+    }
+    let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)?, trunks };
     for (repo, node) in data.prs() {
         if !report.repos.iter().any(|r| r == repo) {
             report.repos.push(repo.to_string());
@@ -162,6 +169,9 @@ fn sync_one(
     let stale_days = Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400);
     let who = Who { self_login, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
     let mut snap = snapshot(repo, node, who, fetched_at);
+    if let Some((tips, default)) = known.trunks.get(repo) {
+        (snap.trunk_tips, snap.default_branch) = (tips.clone(), default.clone());
+    }
     snap.pr.also_work = works.iter().skip(1).cloned().collect();
     snap.pr.detail.named = body_named;
     tx.upsert_pr(&snap.pr)?;
@@ -316,7 +326,12 @@ pub type Manual = BTreeSet<(String, String)>;
 pub struct Known {
     pub blocked: Unlinked,
     pub manual: Manual,
+    /// Per repo: its trunk tips and default branch as GitHub reported them this sync (`Data::trunks`).
+    pub trunks: BTreeMap<String, RepoTrunks>,
 }
+
+/// A repo's trunk tips as (branch, commit id) and its default branch.
+pub type RepoTrunks = (Vec<(String, String)>, Option<String>);
 
 pub fn manual_links(r: &dyn Reader) -> Result<Manual> {
     let mut last: BTreeMap<(String, String), (i64, bool)> = BTreeMap::new();
@@ -623,6 +638,20 @@ pub fn unlink_pr(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason: &
         }
         return Err(Error::usage(format!("{url} doesn't link {work_id}")));
     }
+    // Re-review NEW-B2: only the owner moves an open PR off the item whose merge gate holds it (a gate naming no PR
+    // follows its item's PRs); the gates that name the PR hold its merge on any item anyway.
+    if !ctx.is_human() && matches!(p.state, PrState::Open | PrState::Draft) {
+        let gates: Vec<String> = ops::gate::holding(&*tx, ctx, Some(work_id), Some(url), GateFor::Merge)?
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        if !gates.is_empty() {
+            return Err(Error::refused(format!(
+                "{url} waits on the owner's merge gate on {work_id} ({}). Only the owner moves it off {work_id}",
+                gates.join(", ")
+            )));
+        }
+    }
     if primary {
         p.work_id = (!p.also_work.is_empty()).then(|| p.also_work.remove(0));
     } else {
@@ -725,10 +754,9 @@ fn changed_fields(o: &Pr, n: &Pr) -> Vec<&'static str> {
     c
 }
 
-/// Why sync drops a domain gate the PR's own change no longer needs.
-const MOOT_GATE: &str = "the PR's own change no longer touches these paths (judged against its fork point)";
-
-/// The gate's latest drop was sync's, as moot.
+/// The gate's latest drop was loom's, as moot: a need for it again asks it again (review S1). A gate dropped for a
+/// closed PR is not: once the PR reopens that same gate holds again (`ops::gate::dropped_but_holding`), so no second
+/// one is asked (third review B2).
 fn dropped_as_moot(r: &dyn crate::store::Reader, id: &str) -> Result<bool> {
     let q = crate::store::EventQuery {
         decision_id: Some(id.to_string()),
@@ -737,11 +765,7 @@ fn dropped_as_moot(r: &dyn crate::store::Reader, id: &str) -> Result<bool> {
         limit: Some(1),
         ..Default::default()
     };
-    // Final review F-S2: a gate dropped because its PR closed is asked again once the PR is open and needs it.
-    Ok(r.events(&q)?.first().is_some_and(|e| {
-        let why = e.data.get("reason").and_then(|v| v.as_str());
-        why == Some(MOOT_GATE) || why == Some(ops::gate::CLOSED_PR_GATE)
-    }))
+    Ok(r.events(&q)?.first().is_some_and(|e| e.data.get("reason").and_then(|v| v.as_str()) == Some(MOOT_GATE)))
 }
 
 /// Gates apply to the self actor's open PRs on a work item; other authors' PRs are read-only here.
@@ -751,44 +775,102 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
     };
     let Some(work) = tx.work(work_id)? else { return Ok(()) };
     let label = format!("{}#{}", s.pr.repo.rsplit('/').next().unwrap_or(&s.pr.repo), s.pr.number);
-    let gh_needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files);
-    let needs = match gh_needs.iter().any(|n| n.domain.is_some()) {
-        true => match crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr)
-            .and_then(|c| c.own_files(&ctx.cfg.gate.merge.trunks))
-        {
-            Some(own) => gate::merge_needs(ctx.cfg, &work, &label, &own, Some(own.len() as u32)),
-            None => gh_needs,
-        },
-        false => gh_needs,
-    };
-    let gates = tx.decisions(&DecisionQuery {
+    // The item's merge gates, and (final review N3) every merge gate naming this PR on whichever item: after a
+    // retitle put another item first, the old item's gate for the same change still counts as asked.
+    let mut gates = tx.decisions(&DecisionQuery {
         work_id: Some(work_id.to_string()),
         gate_for: Some(GateFor::Merge),
         ..Default::default()
     })?;
-    for d in gates.iter().filter(|d| {
-        d.state == DecisionState::Open
-            && d.answer.is_none()
-            && ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str())
-            && d.what.starts_with(&format!("Merge gate: {label} changes "))
-            && !needs.iter().any(|n| n.what == d.what)
-    }) {
-        let ev = ctx.event(ty::DECISION_DROPPED).decision(&d.id).work(Some(work_id));
-        ops::emit(tx, ctx, ev.data(json!({"reason": MOOT_GATE})))?;
+    for d in tx.decisions(&DecisionQuery { gate_for: Some(GateFor::Merge), ..Default::default() })? {
+        if ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str()) && !gates.iter().any(|g| g.id == d.id) {
+            gates.push(d);
+        }
+    }
+    let path_gate = format!("Merge gate: {label} changes ");
+    // An open path gate, one dropped when its PR closed that holds again now it reopened (third review B2), or
+    // (final review N2) one passed by anyone but the owner's own yes: each is judged moot by GitHub's list below.
+    let mut path_gates: Vec<&Decision> = Vec::new();
+    for d in gates
+        .iter()
+        .filter(|d| ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str()) && d.what.starts_with(&path_gate))
+    {
+        let live = match d.state {
+            DecisionState::Open => true,
+            DecisionState::Dropped => ops::gate::dropped_for_closed_pr(&*tx, &d.id)?,
+            DecisionState::Answered | DecisionState::Done => {
+                let yes = d.answer.as_deref().is_some_and(|a| ops::decide::gate_approves(d.kind, &d.options, a));
+                yes && !ops::gate::answered_by_owner(d)
+            }
+        };
+        if live {
+            path_gates.push(d);
+        }
+    }
+    let gh_needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files, s.renamed);
+    // Final review S1, S3: a trunk is a `[gate.merge] trunks` branch or the repo's default branch per GitHub.
+    let base_is_trunk =
+        s.pr.base.as_deref().is_some_and(|b| {
+            ctx.cfg.gate.merge.trunks.iter().any(|t| t == b) || s.default_branch.as_deref() == Some(b)
+        });
+    // CER-308: the clone's own-change files decide which gates open, never which drop, and only for a PR into a
+    // branch that isn't a trunk, read at the commits GitHub says its base and the trunks are at (final review S1); a
+    // PR into a trunk opens by GitHub's own list.
+    let own = match (gh_needs.iter().any(|n| n.domain.is_some()), base_is_trunk, s.base_oid.as_deref()) {
+        (true, false, Some(base)) => {
+            crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &s.trunk_tips))
+        }
+        _ => None,
+    };
+    let needs = match &own {
+        Some(o) => gate::merge_needs(ctx.cfg, &work, &label, o, Some(o.len() as u32), false),
+        None => gh_needs.clone(),
+    };
+    // Re-review NEW-S2, third review B1 (D-1023): a path gate is moot only when GitHub's own file list for the PR no
+    // longer touches the paths it was opened with (a cut-short list or one with a rename touches them all), and
+    // today's rules on that list don't need it either; loom.toml's domains or paths changing since release nothing.
+    // Final review S3: only for a PR into a trunk; the list of a PR into another branch says nothing about what
+    // lands once its base is changed. Final review S4: a gate from before its paths were kept never drops as moot:
+    // the owner or the PR closing releases it.
+    let mut moot = Vec::new();
+    if base_is_trunk {
+        for d in path_gates {
+            let still = gh_needs.iter().any(|n| n.what == d.what)
+                || match ops::gate::opened_paths(&*tx, &d.id)? {
+                    Some(paths) => gate::still_touches(&paths, &s.files, s.changed_files, s.renamed),
+                    None => true,
+                };
+            if !still {
+                moot.push((d.id.clone(), d.work_id.clone()));
+            }
+        }
+    }
+    if !moot.is_empty() {
+        let loom = ops::gate::loom_ctx(tx, ctx)?;
+        for (id, work) in moot {
+            let ev = loom.event(ty::DECISION_DROPPED).decision(&id).work(work.as_deref().or(Some(work_id)));
+            ops::emit(tx, &loom, ev.data(json!({"reason": MOOT_GATE})))?;
+        }
     }
     if needs.is_empty() {
         return Ok(());
     }
-    // A gate dropped as moot opens again once the PR's change needs it again (review S1).
+    // A gate dropped as moot opens again once the PR's change needs it again (review S1); one dropped for a closed
+    // PR counts as asked: it holds again itself (third review B2). Re-read: the drops above changed some.
     let mut asked: Vec<String> = Vec::new();
-    for d in gates {
+    for g in &gates {
+        let d = tx.decision(&g.id)?.unwrap_or_else(|| g.clone());
         let moot = d.state == DecisionState::Dropped && dropped_as_moot(&*tx, &d.id)?;
         if !moot {
             asked.push(d.what);
         }
     }
     for need in needs.into_iter().filter(|n| !asked.contains(&n.what)) {
-        let d = ops::decide::ask(
+        let extra = match need.domain.is_some() {
+            true => json!({"paths": need.paths}),
+            false => json!({}),
+        };
+        let d = ops::decide::ask_with(
             tx,
             ctx,
             &DecisionAsk {
@@ -800,6 +882,7 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
                 gate_for: Some(GateFor::Merge),
                 work_id: Some(work_id.to_string()),
             },
+            extra,
         )?;
         report.gates_opened.push(d.id);
     }

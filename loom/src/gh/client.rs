@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 const OPEN_LIMIT: u32 = 100;
 const DONE_LIMIT: u32 = 30;
 const PR_FIELDS: &str =
-    "number title url state isDraft createdAt updatedAt mergedAt closedAt body headRefName headRefOid baseRefName
+    "number title url state isDraft createdAt updatedAt mergedAt closedAt body headRefName headRefOid baseRefName baseRefOid
     author { login __typename } mergeCommit { oid } reviewDecision mergeable mergeStateStatus
     closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
     reviews(first: 50) { nodes { id state submittedAt author { login } } }
@@ -17,13 +17,33 @@ const PR_FIELDS: &str =
       ... on StatusContext { context state createdAt targetUrl } } } } } } }
     recent: commits(last: 10) { totalCount nodes { commit { oid messageHeadline committedDate
       author { name user { login } } } } }
-    changedFiles files(first: 100) { nodes { path } }";
+    changedFiles files(first: 100) { nodes { path changeType } }";
 
 const OPEN_FIELDS: &str = "reviewRequests(first: 20) { nodes { requestedReviewer {
       ... on User { login } ... on Team { slug } ... on Bot { login } } } }";
 
-fn fragments() -> String {
-    format!("fragment pr on PullRequest {{ {PR_FIELDS} }}\nfragment openPr on PullRequest {{ ...pr {OPEN_FIELDS} }}")
+fn fragments(trunks: &[String]) -> String {
+    format!(
+        "fragment pr on PullRequest {{ {PR_FIELDS} }}\nfragment openPr on PullRequest {{ ...pr {OPEN_FIELDS} }}\n{}",
+        trunk_fragment(trunks)
+    )
+}
+
+/// Final review S1: the repo's default branch and each trunk's tip as GitHub has them, so the local clone's refs
+/// are never taken on trust. A trunk name that isn't a plain branch name is left out of the query text.
+fn trunk_fragment(trunks: &[String]) -> String {
+    let refs: Vec<String> = trunks
+        .iter()
+        .filter(|t| is_branch(t))
+        .enumerate()
+        .map(|(i, t)| format!("t{i}: ref(qualifiedName: \"refs/heads/{t}\") {{ name target {{ oid }} }}"))
+        .collect();
+    format!("fragment trunks on Repository {{ defaultBranchRef {{ name target {{ oid }} }} {} }}", refs.join(" "))
+}
+
+/// A branch name safe in the query text: slug characters and `/`, no `..`, no leading or trailing `/`.
+fn is_branch(s: &str) -> bool {
+    s.split('/').all(is_slug) && !s.contains("..")
 }
 
 /// Two searches over every configured repo in one call: the open PRs with their review requests,
@@ -32,7 +52,7 @@ fn fragments() -> String {
 /// What a sync says before the user's config names a GitHub owner and repos.
 pub const NOT_SET_UP: &str = "no GitHub repos to sync yet: run `loom config init` in a clone (or `loom config set gh.owner <org>` and `loom config set gh.repos.<key> <repo>`)";
 
-pub fn repos_query(cfg: &GhConfig, done_since: Ts) -> Result<String> {
+pub fn repos_query(cfg: &GhConfig, trunks: &[String], done_since: Ts) -> Result<String> {
     if cfg.owner.is_empty() || cfg.repos.is_empty() {
         return Err(Error::usage(NOT_SET_UP));
     }
@@ -48,16 +68,16 @@ pub fn repos_query(cfg: &GhConfig, done_since: Ts) -> Result<String> {
     let since = done_since.to_string();
     let since = since.split('.').next().unwrap_or(&since);
     Ok(format!(
-        "query {{\n  open: search(query: \"is:pr is:open sort:updated-desc {repos}\", type: ISSUE, first: {OPEN_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner }} ...openPr }} }} }}\n  \
-         done: search(query: \"is:pr is:closed sort:updated-desc updated:>={since}Z {repos}\", type: ISSUE, first: {DONE_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner }} ...pr }} }} }}\n}}\n{}",
-        fragments()
+        "query {{\n  open: search(query: \"is:pr is:open sort:updated-desc {repos}\", type: ISSUE, first: {OPEN_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner ...trunks }} ...openPr }} }} }}\n  \
+         done: search(query: \"is:pr is:closed sort:updated-desc updated:>={since}Z {repos}\", type: ISSUE, first: {DONE_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner ...trunks }} ...pr }} }} }}\n}}\n{}",
+        fragments(trunks)
     ))
 }
 
-pub fn pr_query(owner: &str, name: &str, number: i64) -> String {
+pub fn pr_query(owner: &str, name: &str, number: i64, trunks: &[String]) -> String {
     format!(
-        "query {{ r0: repository(owner: \"{owner}\", name: \"{name}\") {{ nameWithOwner pullRequest(number: {number}) {{ ...openPr }} }} }}\n{}",
-        fragments()
+        "query {{ r0: repository(owner: \"{owner}\", name: \"{name}\") {{ nameWithOwner ...trunks pullRequest(number: {number}) {{ ...openPr }} }} }}\n{}",
+        fragments(trunks)
     )
 }
 
@@ -86,10 +106,15 @@ mod tests {
         c.repos.insert("app".into(), "acme-app".into());
         c.repos.insert("cm".into(), "acme-cert-manager".into());
         let since: Ts = "2026-11-03T10:00:00.250Z".parse().unwrap();
-        let q = repos_query(&c, since).unwrap();
+        let trunks = vec!["main".to_string(), "release/v2".to_string(), "x\") { evil }".to_string()];
+        let q = repos_query(&c, &trunks, since).unwrap();
+        assert!(q.contains("t1: ref(qualifiedName: \"refs/heads/release/v2\")"), "{q}");
+        assert!(!q.contains("evil"), "an unsafe trunk name stays out of the query");
+        assert!(q.contains("repository { nameWithOwner ...trunks }") && q.contains("baseRefOid"));
+        assert!(q.contains("files(first: 100) { nodes { path changeType } }"));
         assert!(q.contains("\"is:pr is:open sort:updated-desc repo:acme/acme-app repo:acme/acme-cert-manager\""));
         assert!(q.contains("is:pr is:closed sort:updated-desc updated:>=2026-11-03T10:00:00Z repo:"));
         c.repos.insert("x".into(), "a\") { evil }".into());
-        assert!(repos_query(&c, since).is_err());
+        assert!(repos_query(&c, &trunks, since).is_err());
     }
 }

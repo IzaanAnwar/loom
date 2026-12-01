@@ -7,6 +7,8 @@
   import { decisionPath, link, route, workPath } from '../../lib/router.svelte';
   import Markdown from '../../lib/Markdown.svelte';
   import TaskBody from './TaskBody.svelte';
+  import NowCard from '../now/NowCard.svelte';
+  import type { NowCard as Card } from '../../lib/types';
 
   /** `confirms`: an agent's relayed answer stands in for the owner's own act, which is still owed (CER-611). */
   let { d, showWork = true, confirms = false }: { d: Decision; showWork?: boolean; confirms?: boolean } = $props();
@@ -20,6 +22,25 @@
   const waiting = $derived(open && d.stage === 'awaiting_review');
   const here = $derived(route.path === decisionPath(d.id));
   const task = $derived(d.kind === 'task');
+  /** CER-645: an open question or approval shows as the one ask card Needs you shows; a task keeps its body view. */
+  const asCard = $derived(open && !task && d.kind !== 'note');
+  /** D-1023: a merge gate someone else passed or dropped, or the owner held, may still wait on the owner's own
+   *  Approve (`passed_by`, `held`). */
+  const maybeOwed = $derived(!open && d.gate_for === 'merge');
+  let card = $state<Card | null>(null);
+  const owed = $derived(maybeOwed && (!!card?.passed_by || !!card?.held));
+  const shown = $derived((asCard && !!card) || owed);
+  $effect(() => {
+    if (!asCard && !maybeOwed) return;
+    const id = d.id;
+    void d.state;
+    api.card(id).then(
+      (c) => {
+        if (id === d.id) card = c;
+      },
+      () => (card = null),
+    );
+  });
   /** CER-507: an agent passing a gate says why; the board shows it, or that none was recorded. */
   const agentGate = $derived(!!d.gate_for && d.answer_from?.via === 'session');
 
@@ -46,28 +67,30 @@
 </script>
 
 <article class="decision" class:gate={!!d.gate_for} data-decision={d.id} aria-label="{d.id} {d.what}">
-  <header>
+  {#if !shown || waiting}<header>
     {#if here}<span class="mono">{d.id}</span>{:else}<a class="mono" href={decisionPath(d.id)} onclick={link}>{d.id}</a>{/if}
     {#if d.gate_for}<span class="chip warning">gate: {d.gate_for}</span>{/if}
     {#if waiting}<span class="chip" title="The PR needs a passing review on its head and green checks before this reaches Needs me">Waiting on review</span>{/if}
     {#if d.gate_for}{:else if d.kind !== 'decision'}<span class="tag">{human(d.kind)}</span>{/if}
     {#if showWork && d.work_id}<a class="mono work" href={workPath(d.work_id)} onclick={link}>{d.work_id}</a>{/if}
     <span class="spacer"></span>
-    {#if open}
+    {#if open && asCard && card}{:else if open}
       <span class="muted" title={d.opened_at}>{ago(d.opened_at, clock.now)}</span>
     {:else}
       {#if confirms}<span class="chip warning" data-confirms>Waits for your approval</span>
       {:else}<span class="chip {d.state === 'answered' ? 'ok' : ''}">{human(d.state)}</span>{/if}
     {/if}
-  </header>
-  <p class="what">{d.what}</p>
-  {#if task}
+  </header>{/if}
+  {#if shown && card}
+    <NowCard {card} />
+  {:else}<p class="what">{d.what}</p>{/if}
+  {#if asCard || owed}{:else if task}
     <TaskBody id={d.id} ask={d.ask} />
   {:else if d.ask && d.ask !== d.what}<div class="ask muted"><Markdown text={d.ask} cut={here ? 900 : 300} copy="the question" /></div>{/if}
   {#if waiting}<p class="muted waiting">Agents are still reviewing this PR. You can answer now, or wait until it shows in Needs me.</p>{/if}
 
   {#if open}
-    {#if task}
+    {#if asCard}{:else if task}
       <div class="reply" role="group" aria-label="Answer {d.id}">
         {#each d.options as o (o)}
           <button type="button" class="opt" disabled={busy} onclick={() => reply(o)}>{o}</button>
@@ -88,15 +111,15 @@
     <footer class="muted">
       {#if d.unblocks}<span class="unblocks" title="Unblocks: {d.unblocks}">Unblocks {d.unblocks}</span>{/if}
       <span class="spacer"></span>
-      <button class="text" disabled={busy} onclick={() => run(() => api.done(d.id))}>Mark done</button>
-      {#if confirmDrop}
+      {#if d.gate_for !== 'merge'}<button class="text" disabled={busy} onclick={() => run(() => api.done(d.id))}>Mark done</button>{/if}
+      {#if d.gate_for === 'merge'}{:else if confirmDrop}
         <button class="text danger" disabled={busy} onclick={() => run(() => api.drop(d.id))}>Confirm drop</button>
         <button class="text" onclick={() => (confirmDrop = false)}>Keep</button>
       {:else}
         <button class="text" disabled={busy} onclick={() => (confirmDrop = true)}>Drop</button>
       {/if}
     </footer>
-  {:else if d.answer && !confirms}
+  {:else if d.answer && !confirms && !owed}
     <p class="answer">
       <span class="muted">{d.answered_by ?? 'Answered'}{d.answered_grant ? ' (full access)' : ''}:</span>
       {d.answer}
@@ -106,6 +129,12 @@
 </article>
 
 <style>
+  /* The ask card sits inside the decision's own frame: one border, not two. */
+  .decision > :global(.card) {
+    padding: 4px 0 2px;
+    border: 0;
+    background: transparent;
+  }
   .decision {
     display: grid;
     gap: 4px;

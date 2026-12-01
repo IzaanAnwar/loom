@@ -216,9 +216,9 @@ pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Op
     if !w.blocked || w.stage.is_shipped() || w.stage == Stage::Cancelled {
         return Ok(None);
     }
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     for b in &w.blocked_reasons {
-        out.push(match b {
+        let line = match b {
             BlockReason::Dep { work_id, .. } | BlockReason::After { work_id, .. } => {
                 let title = r.work(work_id)?.map_or_else(|| work_id.clone(), |o| for_export(&o.title));
                 let who =
@@ -227,7 +227,11 @@ pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Op
             }
             BlockReason::Gate { gate_for, .. } => format!("waits on the owner's {} sign-off", gate_for.as_str()),
             BlockReason::Note { text } => format!("blocked: {}", for_export(text)),
-        });
+        };
+        // CER-645: two gates of one PR are one wait, said once.
+        if !out.contains(&line) {
+            out.push(line);
+        }
     }
     Ok(Some(if out.is_empty() { "blocked by something not recorded".into() } else { out.join("; ") }))
 }
@@ -359,7 +363,30 @@ pub fn unverified(r: &dyn Reader, w: &Work) -> Result<bool> {
 }
 
 pub fn of(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Standing> {
-    Ok(Standing { parts: parts(r, cfg, now, w)?, waits: waits(r, cfg, now, w)?, ..plain(r, w)? })
+    let mut s = Standing { parts: parts(r, cfg, now, w)?, waits: waits(r, cfg, now, w)?, ..plain(r, w)? };
+    s.paused = s.paused || quiet_building(r, now, w)?;
+    Ok(s)
+}
+
+/// CER-645: no fake "Building". An item building with no live run and no fact for this long reads as paused.
+pub const QUIET_BUILDING_SECS: i64 = 48 * 3600;
+
+/// Building, nothing running on it, and no fact on it for `QUIET_BUILDING_SECS` (CER-361 read "building" for 246h).
+pub fn quiet_building(r: &dyn Reader, now: Ts, w: &Work) -> Result<bool> {
+    if !building_idle(w) {
+        return Ok(false);
+    }
+    Ok(quiet_since(now, w, super::truth::last_fact(r, &w.id)?))
+}
+
+/// `quiet_building` with the item's last fact already read (`truth::last_fact`): the board reads it once per card.
+pub fn quiet_since(now: Ts, w: &Work, last_fact: Option<Ts>) -> bool {
+    building_idle(w) && last_fact.is_some_and(|t| now.secs_since(t) >= QUIET_BUILDING_SECS)
+}
+
+/// Building with nothing running or queued on it.
+fn building_idle(w: &Work) -> bool {
+    w.stage == Stage::Building && !w.exec_summary.counts.keys().any(|s| s.is_live() || *s == ExecState::Queued)
 }
 
 /// The standing without its parts and waits, for a reader without the config; `of` is the whole of it.

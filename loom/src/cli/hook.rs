@@ -725,11 +725,12 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
     }
     // CER-306: a question without its context is sent back before anything is recorded.
     let min = app.read(|r, ctx| ops::question::min_words(r, ctx.cfg))?;
+    let on_item = app.read(|r, ctx| ops::cockpit::session_work(r, ctx))?.is_some();
     let prefix = app.cfg.work.prefix.clone();
     let gaps: Vec<String> = questions
         .iter()
         .flat_map(|q| {
-            ops::question::pop_up_gaps(&prefix, min, q)
+            ops::question::pop_up_gaps(&prefix, min, q, on_item)
                 .into_iter()
                 .map(|g| format!("\"{}\": {g}", clip(&q.question, 60)))
         })

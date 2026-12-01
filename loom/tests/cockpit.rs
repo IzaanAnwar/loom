@@ -850,7 +850,7 @@ fn a_reworded_pop_up_meets_the_context_rules_on_its_own() {
         multi: false,
     };
     let min = env.db.read(|r| ops::question::min_words(r, &env.cfg)).unwrap();
-    assert!(ops::question::pop_up_gaps(&env.cfg.work.prefix, min, &q).is_empty(), "it passes the pre-ask check");
+    assert!(ops::question::pop_up_gaps(&env.cfg.work.prefix, min, &q, false).is_empty(), "it passes the pre-ask check");
     let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
     let w = ops::question::Reword { what: Some("Ship".into()), ask: Some("Ship?".into()), ..Default::default() };
     let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::question::reword(tx, ctx, &decision, &w));
@@ -1519,4 +1519,125 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
         assert!(r.is_err(), "{again}: {r:?}");
     }
     assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 7);
+}
+
+/// CER-645: an ask stands alone. Its headline is the question (the "From X, CER-n" lead goes to a context line), it
+/// is about the item its words name, a placeholder why is replaced by what waits on it, a loom command is kept for
+/// agents, the owner's earlier answer on the item shows, and "Explain more" keeps it open, tells the asker and is
+/// cleared by the rewording.
+#[test]
+fn an_ask_stands_alone_and_explain_more_waits_for_a_rewording() {
+    use loom::domain::ops::decide::{AskContext, Asked as New};
+    let mut env = Env::new("cockpit-stands-alone");
+    env.start_session("s1");
+    let w = env.work("Landing planning");
+    let earlier = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: format!("From Nami, {w}: hero copy"),
+        ask: "Which hero line?".into(),
+        unblocks: "the hero ships".into(),
+        options: vec!["Short".into(), "Long".into()],
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let first = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &earlier));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &first.id, "Short"));
+    env.advance(5);
+    let input = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: format!("From Nami, {w} landing planning, round 1 of 2, distinct from {} (hero copy)", first.id),
+        ask: format!(
+            "From Nami, {w} landing planning, round 1 of 2. All sections are back. Which of these bother you? Then \
+             `loom decide wait D-1`."
+        ),
+        unblocks: "Nami's next step".into(),
+        options: vec!["Demos".into(), "Colour".into()],
+        gate_for: None,
+        work_id: None,
+    };
+    let extra = AskContext {
+        situation: Some("The sections below the hero read alike".into()),
+        does: vec!["the demos are redrawn".into(), "colour comes in".into()],
+        distinct_from: vec![first.id.clone()],
+        ..Default::default()
+    };
+    let New::New(d) = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra)) else {
+        panic!("a new ask")
+    };
+    assert_eq!(d.work_id.as_deref(), Some(w.as_str()), "linked to the item its words name");
+    let card = read(&mut env, |r, ctx| cockpit::card_for(r, ctx, &d.id));
+    assert_eq!(card.headline, "Which of these bother you?");
+    let origin = card.origin.clone().unwrap();
+    assert!(origin.starts_with(&format!("From Nami, {w} landing planning, round 1 of 2")), "{origin}");
+    assert!(origin.contains(&format!("distinct from {}", first.id)), "{origin}");
+    assert!(!card.why_given && card.why.contains("waits on your answer") && card.why.contains(&w), "{}", card.why);
+    assert_eq!(card.for_agents, vec!["loom decide wait D-1"]);
+    assert!(!card.ask_plain.contains("loom decide"), "{}", card.ask_plain);
+    assert_eq!(card.earlier.iter().map(|e| (e.id.as_str(), e.answer.as_str())).collect::<Vec<_>>(), [(first.id.as_str(), "Short")]);
+
+    // Explain more: open, marked, the asker told; only the owner asks it; a rewording clears it.
+    assert!(env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::explain(tx, ctx, &d.id, None)).is_err());
+    env.as_(&human(), |tx, ctx| ops::decide::explain(tx, ctx, &d.id, Some("what do the demos look like?")));
+    let card = read(&mut env, |r, ctx| cockpit::card_for(r, ctx, &d.id));
+    assert!(card.explain_asked.is_some() && card.row.decision.state == DecisionState::Open);
+    let inbox = env.db.read(|r| r.events(&loom::store::EventQuery {
+        decision_id: Some(d.id.clone()), kinds: vec!["decision.explain_asked".into()], ..Default::default()
+    })).unwrap();
+    assert_eq!(inbox.len(), 1);
+    let now = env.now();
+    let mail = env.db.read(|r| ops::msg::list(r, now, "s1", false)).unwrap();
+    assert!(mail.iter().any(|m| m.text.contains("plainer explanation") && m.text.contains("what do the demos look like")), "{mail:?}");
+    let reword = ops::question::Reword { why: Some("The redesign of the lower sections waits on it".into()), ..Default::default() };
+    env.as_(&session("s1"), |tx, ctx| ops::question::reword(tx, ctx, &d.id, &reword));
+    let card = read(&mut env, |r, ctx| cockpit::card_for(r, ctx, &d.id));
+    assert!(card.explain_asked.is_none() && card.why_given, "the rewording answers it");
+}
+
+/// CER-645: owner text carries no loom commands; `decide ask` names what to move out.
+#[test]
+fn an_agents_what_or_why_with_a_command_is_refused() {
+    use loom::domain::ops::decide::AskContext;
+    let mut env = Env::new("cockpit-lint");
+    env.start_session("s1");
+    let w = env.work("Docs");
+    let input = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: format!("From Kaze, {w}: run `loom decide wait D-882` first"),
+        ask: "Ship it?".into(),
+        unblocks: "the release".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: Some(w),
+    };
+    let extra = AskContext { situation: Some("ready".into()), ..Default::default() };
+    let Err(err) = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra)) else {
+        panic!("refused")
+    };
+    assert!(err.message.contains("a command for agents"), "{}", err.message);
+}
+
+/// Review S6: an ask bound to no item is recorded on the item its words name only when they name exactly one; the
+/// card still links the first one it names, for display.
+#[test]
+fn an_ask_is_recorded_on_an_item_only_when_its_words_name_just_one() {
+    let mut env = Env::new("cockpit-sole-item");
+    let (a, b) = (env.work("Export"), env.work("Import"));
+    let asked = |env: &mut Env, what: String| {
+        let ask = DecisionAsk {
+            kind: DecisionKind::Decision,
+            what,
+            ask: "Which first?".into(),
+            unblocks: "the release".into(),
+            options: vec!["Yes".into(), "No".into()],
+            gate_for: None,
+            work_id: None,
+        };
+        env.as_(&human(), |tx, ctx| ops::decide::ask(tx, ctx, &ask))
+    };
+    let one = asked(&mut env, format!("The {a} export columns"));
+    assert_eq!(one.work_id.as_deref(), Some(a.as_str()));
+    let two = asked(&mut env, format!("Unlike {b}, {a} needs columns"));
+    assert_eq!(two.work_id, None, "two items named: not guessed");
+    let card = read(&mut env, |r, ctx| cockpit::card_for(r, ctx, &two.id));
+    assert_eq!(card.row.work.map(|w| w.id), Some(b), "the card links the first it names");
 }

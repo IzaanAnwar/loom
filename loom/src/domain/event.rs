@@ -97,6 +97,9 @@ pub mod ty {
     pub const DECISION_NOTED: &str = "decision.noted";
     /// The asking agent checked a task the owner marked done (CER-316): passed or failed, and what it saw.
     pub const DECISION_CHECKED: &str = "decision.checked";
+    /// CER-645: the owner asked for a plainer explanation instead of answering (`{note?}`); the ask stays open and is
+    /// marked "explanation asked" until its asker rewords it in place.
+    pub const DECISION_EXPLAIN: &str = "decision.explain_asked";
     /// The owner said they are away (questions wait for the Now page first) or back.
     pub const OWNER_PRESENCE: &str = "owner.presence";
     pub const RULE_ADDED: &str = "rule.added";

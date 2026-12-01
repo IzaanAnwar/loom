@@ -52,11 +52,19 @@ pub fn run(app: &mut App, cmd: RuleCmd) -> Result<Out> {
         RuleCmd::Add { text, source, scope, when_words, answer, gate } => {
             let n = rule::NewRule { text, source, scope, when_words, answer, gate, proposed: false };
             let r = app.write(Source::Cli, |tx, ctx| rule::add(tx, ctx, &n))?;
-            let next = if r.status == RuleStatus::Proposed {
+            let mut next = if r.status == RuleStatus::Proposed {
                 format!("\nnext: the owner confirms it on the board's Rules page or with `loom rule confirm {}`", r.id)
             } else {
                 String::new()
             };
+            // Review N7: while merge gates are the owner's alone, a merge-gate rule passes nothing.
+            let key = settings::GATES_OWNER_ONLY;
+            if gate == Some(GateFor::Merge) && app.read(|r, ctx| settings::gates_owner_only(r, ctx.cfg))? {
+                next.push_str(&format!(
+                    "\nnote: merge gates are the owner's alone ({key} = on): this rule passes no merge gate until the \
+                     owner turns that off (`loom setting set {key} off`)"
+                ));
+            }
             Out::new(&r, format!("{}{next}", rule::line(&r)))
         }
         RuleCmd::List { all } => {

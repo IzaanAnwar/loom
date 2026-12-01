@@ -5,7 +5,7 @@
 //! release 12h without prod checks, which no later checked release covers, is told to the room once (CER-506). What
 //! it measured is kept in meta `truth`, which the board shows as a quiet freshness mark.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;
-use crate::store::{EventQuery, Reader, RunQuery, Tx, WorkQuery};
+use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx, WorkQuery};
 
 pub const KEY: &str = "truth";
 const HOUR: u64 = 3600;
@@ -64,11 +64,16 @@ impl Truth {
         Ok(r.meta(KEY)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
     }
 
-    /// "8 of 9 active items have news in the last 3 days · 2 corrected today", or None before the first check. When
-    /// it was checked is said apart (`at`), so an old check never reads as current.
+    /// "33 items quiet 3+ days · 2 corrected today" (CER-645: what needs a look, not what is fine), or None before
+    /// the first check. When it was checked is said apart (`at`), so an old check never reads as current.
     pub fn line(&self) -> Option<String> {
         self.at?;
-        let mut s = format!("{} of {} active items have news in the last 3 days", self.confirmed, self.open);
+        let quiet = self.open.saturating_sub(self.confirmed);
+        let mut s = match quiet {
+            0 => format!("all {} active items have news in the last 3 days", self.open),
+            1 => "1 item quiet 3+ days".to_string(),
+            n => format!("{n} items quiet 3+ days"),
+        };
         if self.corrected_24h > 0 {
             s.push_str(&format!(" · {} corrected today", self.corrected_24h));
         }
@@ -86,21 +91,95 @@ pub fn is_fact(kind: &str) -> bool {
         && !matches!(kind, ty::RUN_USAGE | ty::WORK_CHECKED | ty::WORK_STALE | ty::RELEASE_UNCHECKED)
 }
 
-/// The newest fact or act on an item.
-pub fn last_fact(r: &dyn Reader, id: &str) -> Result<Option<Ts>> {
-    let q = EventQuery { work_id: Some(id.to_string()), newest_first: true, limit: Some(400), ..Default::default() };
-    Ok(r.events(&q)?.into_iter().find(|e| is_fact(&e.kind)).map(|e| e.ts))
+/// Every event kind `is_fact` counts, so a read asks the store for facts alone (review S8: not the newest few
+/// hundred events, filtered after, which a busy item's sync bookkeeping pushed its last fact out of).
+pub const FACT_KINDS: &[&str] = &[
+    ty::RUN_STARTED, ty::RUN_QUEUED, ty::RUN_REFUSED, ty::RUN_BOUND, ty::RUN_CHECK_STARTED, ty::RUN_CHECK_FINISHED,
+    ty::RUN_ERROR, ty::RUN_ENDED, ty::RUN_LOST, ty::RUN_REVIVED, ty::RUN_REOPENED, ty::RUN_RESUMED, ty::WORK_CREATED,
+    ty::WORK_EDITED, ty::WORK_MOVED, ty::WORK_STATE_CHANGED, ty::WORK_STAGE_CHANGED, ty::WORK_BLOCKED,
+    ty::WORK_UNBLOCKED, ty::WORK_CANCELLED, ty::WORK_COMMENTED, ty::WORK_DECOMPOSED, ty::WORK_PLANNED,
+    ty::WORK_HANDOFF, ty::WORK_ORDERED, ty::EVIDENCE_ADDED, ty::EVIDENCE_SUPERSEDED, ty::DECISION_ASKED,
+    ty::DECISION_ANSWERED, ty::DECISION_DONE, ty::DECISION_DROPPED, ty::DECISION_REVIEWED, ty::DECISION_STAGED,
+    ty::DECISION_SUPERSEDED, ty::DECISION_CONFLICT, ty::DECISION_JOINED, ty::DECISION_SHARED, ty::DECISION_REWORDED,
+    ty::DECISION_WAITING, ty::DECISION_DISTINCT, ty::DECISION_NOTED, ty::DECISION_CHECKED, ty::DECISION_EXPLAIN,
+    ty::PR_LINKED, ty::PR_OPENED, ty::PR_UPDATED, ty::PR_MERGED, ty::PR_CLOSED, ty::PR_UNLINKED, ty::PR_LINK_PROPOSED,
+    ty::PR_LINK_DISMISSED, ty::PR_CI, ty::PR_JIRA_NOTED, ty::PR_JIRA_NOTE_FAILED, ty::DEPLOY_FINISHED,
+    ty::RELEASE_RECORDED, ty::RELEASE_VERIFIED, ty::RELEASE_AMENDED, ty::RELEASE_UNLINKED, ty::RELEASE_MERGED,
+    ty::INSTALL_RECORDED, ty::GIT_COMMIT, ty::GIT_PUSH, ty::WORKTREE_ADDED,
+];
+
+/// The newest fact or act on an item, leaving out the kinds in `skip`.
+pub fn last_fact_event(r: &dyn Reader, id: &str, skip: &[&str]) -> Result<Option<Event>> {
+    let kinds = FACT_KINDS.iter().filter(|k| !skip.contains(k)).map(|k| k.to_string()).collect();
+    let q = EventQuery { work_id: Some(id.to_string()), kinds, newest_first: true, limit: Some(1), ..Default::default() };
+    Ok(r.events(&q)?.into_iter().next())
 }
 
-/// Claims stay with a silent or paused session (a usage limit can last days); they go when it truly ended, or after
-/// a week without a sign of it.
-const CLAIMS_KEPT_FOR: u64 = 7 * 24 * HOUR;
+/// Facts that only echo another fact (a stage or state the projection moved): never news of their own, so an item's
+/// last fact is the act behind them, on Home, the board and its stale check alike.
+pub const ECHOES: &[&str] = &[ty::WORK_STATE_CHANGED, ty::WORK_STAGE_CHANGED];
 
-fn claims_released(r: &dyn Reader, session: &str, now: Ts) -> Result<bool> {
-    let Some(s) = r.session(session)? else { return Ok(true) };
+/// The newest fact or act on an item.
+pub fn last_fact(r: &dyn Reader, id: &str) -> Result<Option<Ts>> {
+    Ok(last_fact_event(r, id, ECHOES)?.map(|e| e.ts))
+}
+
+/// CER-645: an item that reads as quiet, the one definition Home's "N items quiet 3+ days" and the board's Quiet
+/// filter share: on the Now horizon and not finished (todo, in progress, in review), nothing running on it, and no
+/// fact for `CONFIRMED_FOR` (or none at all).
+pub fn is_quiet(w: &Work, last: Option<Ts>, running: bool, now: Ts) -> bool {
+    let watched = matches!(w.state, WorkState::Todo | WorkState::InProgress | WorkState::InReview) && w.horizon == Horizon::Now;
+    watched && !running && last.is_none_or(|l| now.secs_since(l).max(0) as u64 >= CONFIRMED_FOR.as_secs())
+}
+
+/// Claims stay with a session paused by a usage limit (it can last days) for a week; they go when a session truly
+/// ended, or (CER-645) after two quiet days of any other session, so a card never names an owner long gone, unless
+/// that session still waits on something (review S5): a question it asked that is open, or a PR it holds with an open
+/// gate. Why they went, in words; None: they stay.
+const CLAIMS_KEPT_FOR: u64 = 7 * 24 * HOUR;
+pub const QUIET_CLAIMS_KEPT_FOR: u64 = 48 * HOUR;
+pub const QUIET_RELEASE: &str = "its session was quiet for two days with nothing waiting on it";
+
+fn claims_released(r: &dyn Reader, session: &str, now: Ts, waiting: &BTreeSet<String>) -> Result<Option<&'static str>> {
+    let Some(s) = r.session(session)? else { return Ok(Some("its session is gone")) };
     let quiet = now.secs_since(s.last_seen_at).max(0) as u64;
     let paused = s.end_reason.as_deref().is_some_and(|r| r.contains("usage") || r.contains("limit"));
-    Ok((s.ended_at.is_some() && !paused) || quiet > CLAIMS_KEPT_FOR)
+    if s.ended_at.is_some() && !paused {
+        return Ok(Some("its session ended"));
+    }
+    if quiet > CLAIMS_KEPT_FOR {
+        return Ok(Some("its session was quiet for a week"));
+    }
+    if !paused && quiet > QUIET_CLAIMS_KEPT_FOR && !waiting.contains(session) {
+        return Ok(Some(QUIET_RELEASE));
+    }
+    Ok(None)
+}
+
+/// The sessions still waiting on something: an open question they asked, or a PR they hold with an open gate, or a
+/// merge gate someone else passed, dropped or held that still waits on the owner (re-review nit).
+fn sessions_waiting(r: &dyn Reader, ctx: &Ctx, claims: &[Claim]) -> Result<BTreeSet<String>> {
+    let mut open = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
+    open.extend(super::home::passed_without_owner(r, ctx)?);
+    let mut out: BTreeSet<String> = open.iter().filter_map(|d| d.asked_by_session.clone()).collect();
+    let mut gated: BTreeSet<String> = BTreeSet::new();
+    for d in open.iter().filter(|d| d.gate_for.is_some()) {
+        match (super::gate::pr_of(&d.unblocks), d.state, d.work_id.as_deref()) {
+            (Some(url), _, _) => {
+                gated.insert(url.to_string());
+            }
+            // An agent-asked gate naming no PR holds its item's open PRs.
+            (None, s, Some(w)) if s != DecisionState::Open => {
+                let q = PrQuery { work_id: Some(w.to_string()), states: vec![PrState::Open, PrState::Draft], ..Default::default() };
+                gated.extend(r.prs(&q)?.into_iter().map(|p| p.url));
+            }
+            _ => {}
+        }
+    }
+    for c in claims.iter().filter(|c| c.kind == ClaimKind::Pr && gated.contains(&c.target)) {
+        out.insert(c.session_id.clone());
+    }
+    Ok(out)
 }
 
 /// One pass. `fix` false is the debug audit (`loom audit board`): it measures and changes nothing.
@@ -132,7 +211,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
         t.open += 1;
         let last = last_fact(&*tx, &w.id)?;
         let age = last.map(|l| ctx.now.secs_since(l).max(0) as u64);
-        if age.is_some_and(|a| a < CONFIRMED_FOR.as_secs()) || live_runs.contains(&w.id) {
+        if !is_quiet(w, last, live_runs.contains(&w.id), ctx.now) {
             t.confirmed += 1;
         }
         if let (Some(limit), Some(a)) = (normal(w.stage), age)
@@ -145,8 +224,10 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
             }
         }
     }
-    for c in tx.claims(None)? {
-        if claims_released(&*tx, &c.session_id, ctx.now)? {
+    let claims = tx.claims(None)?;
+    let waiting = sessions_waiting(&*tx, ctx, &claims)?;
+    for c in claims {
+        if let Some(reason) = claims_released(&*tx, &c.session_id, ctx.now, &waiting)? {
             t.claims_released += 1;
             if fix {
                 tx.delete_claim(c.kind, &c.target)?;
@@ -154,7 +235,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
                     .event(ty::CLAIM_RELEASED)
                     .session(Some(&c.session_id))
                     .subject(c.target.clone())
-                    .data(json!({"kind": c.kind, "reason": "its session ended"}));
+                    .data(json!({"kind": c.kind, "reason": reason}));
                 emit(tx, ctx, ev)?;
             }
         }
@@ -278,4 +359,29 @@ pub fn checks_missing(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Vec<Strin
         }
     }
     Ok(missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every fact kind loom emits is in `FACT_KINDS`, and nothing else is.
+    #[test]
+    fn the_fact_kinds_are_every_fact_and_only_facts() {
+        let src = include_str!("../event.rs");
+        let ty = &src[src.find("pub mod ty").unwrap()..];
+        let ty = &ty[..ty.find("\n}\n").unwrap()];
+        let mut kinds = Vec::new();
+        for line in ty.lines().map(str::trim).filter(|l| l.starts_with("pub const ") && l.contains(": &str = \"")) {
+            let v = line.split('"').nth(1).unwrap();
+            kinds.push(v.to_string());
+        }
+        assert!(kinds.len() > 100, "{}", kinds.len());
+        for k in &kinds {
+            assert_eq!(is_fact(k), FACT_KINDS.contains(&k.as_str()), "{k}");
+        }
+        for k in FACT_KINDS {
+            assert!(kinds.iter().any(|x| x == k), "{k}");
+        }
+    }
 }

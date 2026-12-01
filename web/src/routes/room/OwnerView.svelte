@@ -4,7 +4,7 @@
   import { ago } from '../../lib/format';
   import { decisionPath, link } from '../../lib/router.svelte';
   import { askGroups } from '../../lib/needs';
-  import RoomCard from './RoomCard.svelte';
+  import NowCard from '../now/NowCard.svelte';
   import StatusCard from './StatusCard.svelte';
   import { deskPath, hue, initials, sender } from './room';
 
@@ -69,10 +69,10 @@
         {#if mode === 'needs'}
           {#each groups as g (g.key)}
             <h3 class="sub">{g.label} <span class="gn">{g.cards.length}</span></h3>
-            {#each g.cards as c (c.id)}<RoomCard card={c} onanswered={onchange} />{/each}
+            {#each g.cards as c (c.id)}<NowCard card={c} compact onanswered={onchange} />{/each}
           {/each}
         {:else}
-          {#each shown as c (c.id)}<RoomCard card={c} onanswered={onchange} />{/each}
+          {#each shown as c (c.id)}<NowCard card={c} compact onanswered={onchange} />{/each}
         {/if}
       </div>
       {#if messages.length && (mode === 'needs' || !cards.length)}

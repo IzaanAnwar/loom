@@ -486,6 +486,10 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
 
     assert_eq!(as_agent(&cli, T0, &["decide", "answer", &d1, "Approve"]).0, 3, "a gate under the grant says why");
     let why = "owner rule: merge gates on green reviewed PRs are the orchestrator's";
+    // D-1023: merge gates are the owner's alone by default, whatever the agent says; the owner turns that off.
+    assert_eq!(as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]).0, 3, "the owner's alone");
+    assert_eq!(as_agent(&cli, T0, &["setting", "set", "gates.owner_only", "off"]).0, 3, "not the agent's to change");
+    cli.ok(T0, &["setting", "set", "gates.owner_only", "off", "--why", "the flow before D-1023"]);
     let (code, d) = as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]);
     assert_eq!(code, 0, "{d}");
     assert_eq!(d["answer_from"]["context"].as_str(), Some(why), "the gate shows why it passed");

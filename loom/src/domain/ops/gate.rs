@@ -15,25 +15,114 @@ pub fn pr_of(unblocks: &str) -> Option<&str> {
     url.starts_with("https://github.com/").then_some(url)
 }
 
-/// Why a gate was dropped when its PR closed without merging. Final review F-S2: a reopened PR asks such a gate
-/// again (`gh::sync`), as it does a gate dropped as moot.
+/// Why a gate was dropped when its PR closed without merging. It releases the merge only while the PR stays closed:
+/// reopened, the same gate holds again and is not asked twice (third review B2, `dropped_but_holding`).
 pub const CLOSED_PR_GATE: &str = "its PR was closed without merging";
 
 /// CER-583: a PR closed without merging leaves its gates moot: they are dropped, so no next step points at a
 /// review of a PR that is gone.
 pub fn retire_closed_pr(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
     let q = DecisionQuery { states: vec![DecisionState::Open], gates_only: true, ..Default::default() };
-    for d in tx.decisions(&q)?.into_iter().filter(|d| pr_of(&d.unblocks) == Some(url)) {
-        let ev = ctx.event(crate::domain::event::ty::DECISION_DROPPED).decision(&d.id).work(d.work_id.as_deref());
-        super::emit(tx, ctx, ev.data(serde_json::json!({"reason": CLOSED_PR_GATE})))?;
+    let gates: Vec<Decision> = tx.decisions(&q)?.into_iter().filter(|d| pr_of(&d.unblocks) == Some(url)).collect();
+    if gates.is_empty() {
+        return Ok(());
+    }
+    let loom = loom_ctx(tx, ctx)?;
+    for d in gates {
+        let ev = loom.event(crate::domain::event::ty::DECISION_DROPPED).decision(&d.id).work(d.work_id.as_deref());
+        super::emit(tx, &loom, ev.data(serde_json::json!({"reason": CLOSED_PR_GATE})))?;
     }
     Ok(())
+}
+
+/// Re-review NEW-B1: loom's own gate drops (moot, PR closed) are recorded as `service:loom`'s, whoever's command led to
+/// them, so a drop's reason releases a merge gate only when loom itself gave it, never on its words alone.
+pub fn loom_ctx<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>) -> Result<Ctx<'a>> {
+    let actor = super::overlap::service();
+    if tx.actor(&actor.id)?.is_none() {
+        tx.upsert_actor(&actor)?;
+    }
+    Ok(Ctx { actor, session_id: None, run_id: None, grant: None, on_behalf_of: None, ..ctx.clone() })
 }
 
 /// A gate whose PR is closed without merging: moot, whatever its state says (gates from before CER-583).
 pub fn on_closed_pr(r: &dyn Reader, d: &Decision) -> Result<bool> {
     let Some(url) = pr_of(&d.unblocks) else { return Ok(false) };
     Ok(r.pr(url)?.is_some_and(|p| p.state == PrState::Closed))
+}
+
+/// The gates that hold the transition: on the item (for a merge, only those for `pr` or naming no PR), and for a
+/// merge of `pr` those of every item the PR delivers and every merge gate that names it on any item (re-review
+/// NEW-B2: moving the PR to another item with `work link`/`unlink` or a retitle leaves its gates holding).
+pub fn holding(r: &dyn Reader, ctx: &Ctx, work: Option<&str>, pr: Option<&str>, before: GateFor) -> Result<Vec<Decision>> {
+    // D-1023: with merge gates the owner's alone, only the owner's own yes (the board, a terminal) passes one; an
+    // agent's, the council's or a rule's answer recorded before (or with the setting off) still holds the merge, and
+    // so does a drop while the PR is open: only loom's own drop as moot lets it go (one for a closed PR, while it stays closed).
+    let owner_only = before == GateFor::Merge && super::settings::gates_owner_only(r, ctx.cfg)?;
+    let mut states = vec![DecisionState::Open, DecisionState::Answered, DecisionState::Done];
+    // A dropped merge gate may hold still (`dropped_but_holding`: the owner's alone, or its closed PR reopened).
+    if before == GateFor::Merge {
+        states.push(DecisionState::Dropped);
+    }
+    // Third review S2: for a merge of `pr`, the gates of every item the PR delivers (its first and each further one),
+    // so a retitle that puts another item first leaves the old item's gates holding.
+    let mut items: Vec<String> = work.map(str::to_string).into_iter().collect();
+    if let (GateFor::Merge, Some(url)) = (before, pr)
+        && let Some(p) = r.pr(url)?
+    {
+        for w in p.work_id.iter().chain(&p.also_work) {
+            if !items.contains(w) {
+                items.push(w.clone());
+            }
+        }
+    }
+    // CER-626: a gate answered with anything but a yes ("Hold", "explain the changes and ask again") still holds.
+    let mut found: Vec<Decision> = Vec::new();
+    let add = |found: &mut Vec<Decision>, d: Decision| {
+        if !found.iter().any(|f| f.id == d.id) {
+            found.push(d);
+        }
+    };
+    for w in &items {
+        let q = DecisionQuery {
+            work_id: Some(w.clone()),
+            states: states.clone(),
+            gate_for: Some(before),
+            ..Default::default()
+        };
+        for d in r.decisions(&q)? {
+            add(&mut found, d);
+        }
+    }
+    if let (GateFor::Merge, Some(url)) = (before, pr) {
+        let q = DecisionQuery { states, gate_for: Some(GateFor::Merge), ..Default::default() };
+        for d in r.decisions(&q)?.into_iter().filter(|d| pr_of(&d.unblocks) == Some(url)) {
+            add(&mut found, d);
+        }
+    }
+    let mut open = Vec::new();
+    for d in found {
+        let holds = match d.state {
+            DecisionState::Open => true,
+            DecisionState::Dropped => dropped_but_holding(r, ctx, &d)?,
+            _ => {
+                let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
+                !approved || (owner_only && !answered_by_owner(&d))
+            }
+        };
+        if holds {
+            open.push(d);
+        }
+    }
+    // Sync opens a merge gate per PR (`unblocks` ends in "(<url>)"); another PR's gate on the same item is about
+    // that PR's changes, not this one's.
+    if let (GateFor::Merge, Some(url)) = (before, pr) {
+        open.retain(|d| match pr_of(&d.unblocks) {
+            Some(other) => other == url,
+            None => true,
+        });
+    }
+    Ok(open)
 }
 
 /// Open gate decisions for the transition; `ok` is false while any is open (the CLI exits 5).
@@ -43,28 +132,7 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, work_id: Option<&str>, pr: Option<&str>,
         (None, Some(url)) => r.pr(url)?.ok_or_else(|| Error::not_found("PR", url))?.work_id,
         (None, None) => return Err(Error::usage("gate check needs --work or --pr")),
     };
-    // CER-626: a gate answered with anything but a yes ("Hold", "explain the changes and ask again") still holds.
-    let mut open = match &work {
-        Some(w) => r.decisions(&DecisionQuery {
-            work_id: Some(w.clone()),
-            states: vec![DecisionState::Open, DecisionState::Answered, DecisionState::Done],
-            gate_for: Some(before),
-            ..Default::default()
-        })?,
-        None => vec![],
-    };
-    open.retain(|d| {
-        let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
-        d.state == DecisionState::Open || !approved
-    });
-    // Sync opens a merge gate per PR (`unblocks` ends in "(<url>)"); another PR's gate on the same item is about
-    // that PR's changes, not this one's.
-    if let (GateFor::Merge, Some(url)) = (before, pr) {
-        open.retain(|d| match pr_of(&d.unblocks) {
-            Some(other) => other == url,
-            None => true,
-        });
-    }
+    let open = holding(r, ctx, work.as_deref(), pr, before)?;
     let claimed_by = match (before, pr) {
         (GateFor::Merge, Some(url)) => super::claim::owner(r, ctx.now, ClaimKind::Pr, url)?
             .filter(|o| !ctx.is_human() && ctx.session_id.as_deref() != Some(o.claim.session_id.as_str())),
@@ -80,6 +148,97 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, work_id: Option<&str>, pr: Option<&str>,
         _ => Vec::new(),
     };
     Ok(GateCheck { work_id: work, pr: pr.map(str::to_string), before, ok, open, claimed_by, council, waiting })
+}
+
+/// Why sync drops a domain gate the PR's own change no longer needs.
+pub const MOOT_GATE: &str = "the PR's own change no longer touches these paths (judged against its fork point)";
+/// Why an item's open gates are dropped once it shipped or was cancelled (never a merge gate whose PR is open).
+pub const SHIPPED_GATE: &str = "the item shipped; its gate is moot";
+
+/// D-1023: a merge gate dropped (by the owner, an agent, a rule) while its PR is still open, with merge gates the
+/// owner's alone: it still holds the merge until the owner's own Approve. Only loom's own drops release one: moot
+/// (GitHub's file list for the PR no longer touches its paths) recorded by a `service:*` actor; the reason's words
+/// alone release nothing. Its item shipping or being cancelled never does (re-review NEW-B1, Mori). A gate loom
+/// dropped because its PR closed holds again once the PR is reopened, whatever the setting: the drop only stood for
+/// the PR being closed (third review B2).
+pub fn dropped_but_holding(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
+    if d.state != DecisionState::Dropped || d.gate_for != Some(GateFor::Merge) || !pr_open_for(r, d)? {
+        return Ok(false);
+    }
+    if dropped_for_closed_pr(r, &d.id)? {
+        return Ok(true);
+    }
+    if !super::settings::gates_owner_only(r, ctx.cfg)? {
+        return Ok(false);
+    }
+    Ok(!dropped_by_loom(r, d)?)
+}
+
+/// The gate's latest drop, if any.
+fn latest_drop(r: &dyn Reader, id: &str) -> Result<Option<Event>> {
+    let q = crate::store::EventQuery {
+        decision_id: Some(id.to_string()),
+        kinds: vec![ty::DECISION_DROPPED.into()],
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.into_iter().next())
+}
+
+fn loom_dropped(e: &Event, reason: &str) -> bool {
+    e.actor_id.starts_with("service:") && e.data.get("reason").and_then(|v| v.as_str()) == Some(reason)
+}
+
+/// The gate's latest drop was loom's own because its PR closed without merging.
+pub fn dropped_for_closed_pr(r: &dyn Reader, id: &str) -> Result<bool> {
+    Ok(latest_drop(r, id)?.is_some_and(|e| loom_dropped(&e, CLOSED_PR_GATE)))
+}
+
+/// The gate's latest drop was loom's own and still releases it: as moot, or for a closed PR only while that PR is
+/// not open (a reopened PR's gate holds again, third review B2).
+pub fn dropped_by_loom(r: &dyn Reader, d: &Decision) -> Result<bool> {
+    let Some(e) = latest_drop(r, &d.id)? else { return Ok(false) };
+    Ok(loom_dropped(&e, MOOT_GATE) || (loom_dropped(&e, CLOSED_PR_GATE) && !pr_open_for(r, d)?))
+}
+
+/// The path patterns a sync-opened path gate was opened with (`decision.asked` `data.paths`); None for a gate from
+/// before they were kept.
+pub fn opened_paths(r: &dyn Reader, id: &str) -> Result<Option<Vec<String>>> {
+    let q = crate::store::EventQuery {
+        decision_id: Some(id.to_string()),
+        kinds: vec![ty::DECISION_ASKED.into()],
+        limit: Some(1),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.first().and_then(|e| {
+        e.data.get("paths")?.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+    }))
+}
+
+/// The PR a merge gate is for is still open: the one its `unblocks` names, else (an agent-asked gate) any open PR on
+/// its item.
+pub fn pr_open_for(r: &dyn Reader, d: &Decision) -> Result<bool> {
+    let open = |p: &Pr| matches!(p.state, PrState::Open | PrState::Draft);
+    match pr_of(&d.unblocks) {
+        Some(url) => Ok(r.pr(url)?.is_some_and(|p| open(&p))),
+        None => match d.work_id.as_deref() {
+            Some(w) => Ok(r
+                .prs(&crate::store::PrQuery { work_id: Some(w.to_string()), ..Default::default() })?
+                .iter()
+                .any(open)),
+            None => Ok(false),
+        },
+    }
+}
+
+/// The gate's answer is the owner's own: given on the board or in a terminal (or imported), never an agent's, the
+/// council's or a rule's, and not an agent acting on the owner's behalf.
+pub fn answered_by_owner(d: &Decision) -> bool {
+    match &d.answer_from {
+        Some(f) => matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Import) && d.answered_grant.is_none(),
+        None => d.answered_grant.is_none() && d.answered_by.as_deref().is_some_and(|b| !b.starts_with("service:") && !b.starts_with("agent:")),
+    }
 }
 
 /// Two spellings of one commit: equal, or one a prefix (7 or more characters) of the other.
@@ -292,7 +451,8 @@ pub fn item_shipped(r: &dyn Reader, work: Option<&str>) -> Result<bool> {
     Ok(matches!(w.stage, Stage::InProd | Stage::Cancelled))
 }
 
-/// Drops the open gates of an item that shipped or was cancelled, with why; the next fact can open new ones.
+/// Drops the open gates of an item that shipped or was cancelled, with why; the next fact can open new ones. A merge
+/// gate whose PR is still open stays: only its PR closing or the owner's own answer clears it (re-review NEW-B1).
 pub fn close_shipped(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str) -> Result<()> {
     if !item_shipped(&*tx, Some(work_id))? {
         return Ok(());
@@ -303,9 +463,48 @@ pub fn close_shipped(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str) -> Result<()> {
         gates_only: true,
         ..Default::default()
     };
+    let mut moot = Vec::new();
     for d in tx.decisions(&q)? {
-        let ev = ctx.event(crate::domain::event::ty::DECISION_DROPPED).decision(&d.id).work(Some(work_id));
-        super::emit(tx, ctx, ev.data(serde_json::json!({"reason": "the item shipped; its gate is moot"})))?;
+        if d.gate_for == Some(GateFor::Merge) && pr_open_for(&*tx, &d)? {
+            continue;
+        }
+        moot.push(d);
+    }
+    if moot.is_empty() {
+        return Ok(());
+    }
+    let loom = loom_ctx(tx, ctx)?;
+    for d in moot {
+        let ev = loom.event(crate::domain::event::ty::DECISION_DROPPED).decision(&d.id).work(Some(work_id));
+        super::emit(tx, &loom, ev.data(serde_json::json!({"reason": SHIPPED_GATE})))?;
     }
     Ok(())
+}
+
+/// `work` and every item with an open gate naming the PR at `url` (a PR moved to another item keeps its gates).
+pub fn items_gating(r: &dyn Reader, work: Option<&str>, url: &str) -> Result<Vec<String>> {
+    let mut out: Vec<String> = work.map(str::to_string).into_iter().collect();
+    let q = DecisionQuery { states: vec![DecisionState::Open], gates_only: true, ..Default::default() };
+    for d in r.decisions(&q)?.into_iter().filter(|d| pr_of(&d.unblocks) == Some(url)) {
+        if let Some(w) = d.work_id
+            && !out.contains(&w)
+        {
+            out.push(w);
+        }
+    }
+    Ok(out)
+}
+
+/// Re-review NEW-B1: the item's open PRs that a merge gate still holds (the gates, per PR). An agent cancelling or
+/// unlinking such an item would leave the gate behind its PR; the owner decides that.
+pub fn held_prs(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<(String, Vec<String>)>> {
+    let q = crate::store::PrQuery { work_id: Some(work_id.to_string()), states: vec![PrState::Open, PrState::Draft], ..Default::default() };
+    let mut out = Vec::new();
+    for p in r.prs(&q)? {
+        let gates: Vec<String> = holding(r, ctx, Some(work_id), Some(&p.url), GateFor::Merge)?.into_iter().map(|d| d.id).collect();
+        if !gates.is_empty() {
+            out.push((p.url, gates));
+        }
+    }
+    Ok(out)
 }
