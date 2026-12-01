@@ -779,6 +779,21 @@ fn the_roadmap_shows_an_agents_proposal_and_the_board_approves_and_creates_it() 
     );
 }
 
+/// CER-647: on a real database (one that asks for owner proof) the board never keeps its token in a readable file:
+/// `LOOM_TOKEN_STORE=file` refuses to start the board and writes nothing, so no other program of the user's can read
+/// the token and answer on the board as the owner.
+#[test]
+fn a_real_database_never_writes_the_boards_token_to_a_file() {
+    let dir = temp_dir("token-real-db");
+    let born = loom(&dir, T0).env_remove("LOOM_OWNER_PROOF").args(["work", "list"]).output().unwrap();
+    assert!(born.status.success(), "{}", String::from_utf8_lossy(&born.stderr));
+    let out = loom(&dir, T0).args(["serve", "--port", "0", "--no-sync"]).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "refused: {said}");
+    assert!(said.contains("only for test databases"), "{said}");
+    assert!(!dir.join("serve.token").exists(), "no token file");
+}
+
 // CER-611: an agent relaying the owner's "approved" answers a plan approval; the CLI won't create the plan on it,
 // so the decision page says it waits on the owner and offers Approve and create, which records the owner's answer.
 #[test]

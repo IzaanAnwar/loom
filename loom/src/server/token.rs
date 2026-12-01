@@ -1,7 +1,13 @@
-//! The board token. On macOS it lives in the Keychain (generic password, service "loom", account = the
-//! database path); macOS asks before any other program reads it, so an agent can't just `cat` it.
-//! Elsewhere, or where this Mac has no usable Keychain, it is a 0600 file next to the database.
-//! `LOOM_TOKEN_STORE=file` forces the file.
+//! The board token: the board acts as the owner, so it lives only where the system guards it (CER-647).
+//! - macOS: the Keychain (generic password, service "loom", account = the database path); macOS asks before any
+//!   other program reads it, so an agent can't just `cat` it.
+//! - Windows: the Credential Manager (generic credential `loom:<database path>`).
+//! - Linux: the Secret Service (GNOME Keyring, KWallet) through `/usr/bin/secret-tool`, attributes service=loom and
+//!   account=<database path>.
+//!
+//! Never a readable file: without a usable store the board refuses to start and says how to fix it. An old token
+//! file is moved into the store and deleted. Only a test database (born with `LOOM_OWNER_PROOF=off`, D-648) may keep
+//! it in a 0600 file next to the database, with the store unavailable or `LOOM_TOKEN_STORE=file`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -48,27 +54,35 @@ pub fn inherited() -> Option<String> {
 }
 
 pub fn load_or_create(db: &Path) -> Result<String> {
-    let file = db.parent().map(|d| d.join(FILE_NAME)).unwrap_or_else(|| PathBuf::from(FILE_NAME));
-    match std::env::var("LOOM_TOKEN_STORE").unwrap_or_default().as_str() {
-        "file" => return file_store(&file),
-        "" | "keychain" => {}
-        other => return Err(Error::usage(format!("LOOM_TOKEN_STORE is keychain or file, not {other:?}"))),
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(token) = keychain::load_or_migrate(&account(db), &file)? {
-            return Ok(token);
-        }
-        eprintln!(
-            "loom: the Keychain is locked or unavailable; using a temporary token file {} that is replaced \
-             (and browsers signed out) once the Keychain can be read again",
-            file.display()
-        );
-    }
-    file_store(&file)
+    // A test database never asks for owner proof; it alone may keep the token in a file.
+    let test_db = crate::owner::mode() == crate::owner::Mode::Off;
+    load_or_create_for(db, test_db, &std::env::var("LOOM_TOKEN_STORE").unwrap_or_default())
 }
 
-#[cfg(target_os = "macos")]
+fn load_or_create_for(db: &Path, test_db: bool, store: &str) -> Result<String> {
+    let file = db.parent().map(|d| d.join(FILE_NAME)).unwrap_or_else(|| PathBuf::from(FILE_NAME));
+    match store {
+        "file" if test_db => return file_store(&file),
+        "file" => return Err(Error::refused(FILE_REFUSED)),
+        "" | "keychain" | "system" => {}
+        other => return Err(Error::usage(format!("LOOM_TOKEN_STORE is system or file, not {other:?}"))),
+    }
+    match system::load_or_migrate(&account(db), &file)? {
+        Some(token) => Ok(token),
+        None if test_db => file_store(&file),
+        None => Err(Error::refused(format!(
+            "the board's token can't be kept safe here: {}. loom never keeps it in a file another program could \
+             read, so the board did not start.",
+            system::UNAVAILABLE
+        ))),
+    }
+}
+
+/// Why `LOOM_TOKEN_STORE=file` is refused on a real database.
+const FILE_REFUSED: &str = "LOOM_TOKEN_STORE=file would keep the board's token in a file any program of yours could \
+    read and then act as the owner on the board; loom allows it only for test databases. Unset it to use the \
+    system's store.";
+
 fn account(db: &Path) -> String {
     let dir = db.parent().and_then(|d| fs::canonicalize(d).ok());
     match (dir, db.file_name()) {
@@ -117,6 +131,15 @@ fn file_store(path: &Path) -> Result<String> {
 }
 
 #[cfg(target_os = "macos")]
+use keychain as system;
+#[cfg(windows)]
+use credentials as system;
+#[cfg(target_os = "linux")]
+use secret_service as system;
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+use none as system;
+
+#[cfg(target_os = "macos")]
 mod keychain {
     use std::path::Path;
 
@@ -127,6 +150,8 @@ mod keychain {
     use crate::error::{Error, Result};
 
     pub const SERVICE: &str = "loom";
+    pub const UNAVAILABLE: &str = "the Keychain is locked or unavailable (unlock it with `security unlock-keychain`, \
+        or sign in to this Mac in its own window) and start the board again";
     const NOT_FOUND: i32 = -25300;
     /// No such keychain, not available, no default keychain, user interaction not allowed (a locked
     /// keychain in an ssh session): this Mac has no Keychain loom can use.
@@ -163,12 +188,7 @@ mod keychain {
         Ok(Some(String::from_utf8(stored).map_err(|_| Error::internal("Keychain token is not text"))?))
     }
 
-    fn remove(path: &Path) -> Result<()> {
-        match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
-    }
+    use super::remove;
 
     #[cfg(test)]
     mod tests {
@@ -219,6 +239,195 @@ mod keychain {
     }
 }
 
+/// Deletes the old token file once the token is in the system's store.
+fn remove(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// The token the store holds, or the old file's moved into it, or a new one; `None` when the store can't be used.
+/// `read` is `Ok(None)` when the store has no token and `Err(None)` when it can't be used.
+fn migrate(
+    read: impl Fn() -> std::result::Result<Option<String>, Option<Error>>,
+    write: impl Fn(&str) -> std::result::Result<(), Option<Error>>,
+    legacy: &Path,
+) -> Result<Option<String>> {
+    match read() {
+        Ok(Some(token)) if valid(&token) => {
+            remove(legacy)?;
+            return Ok(Some(token));
+        }
+        Ok(_) => {}
+        Err(None) => return Ok(None),
+        Err(Some(e)) => return Err(e),
+    }
+    let token = match read_file(legacy)? {
+        Some(t) => t,
+        None => new_token()?,
+    };
+    match write(&token) {
+        Ok(()) => {}
+        Err(None) => return Ok(None),
+        Err(Some(e)) => return Err(e),
+    }
+    match read() {
+        Ok(Some(stored)) if stored == token => {
+            remove(legacy)?;
+            Ok(Some(token))
+        }
+        Ok(_) => Err(Error::internal("the system's store did not keep the board's token")),
+        Err(None) => Ok(None),
+        Err(Some(e)) => Err(e),
+    }
+}
+
+/// Linux: the Secret Service through `secret-tool` (libsecret), at its fixed path with a clean environment apart
+/// from the session bus it must reach.
+#[cfg(target_os = "linux")]
+mod secret_service {
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    use crate::error::{Error, Result};
+
+    pub const SECRET_TOOL: &str = "/usr/bin/secret-tool";
+    pub const UNAVAILABLE: &str = "this Linux has no Secret Service loom can use (install libsecret-tools and a \
+        keyring such as GNOME Keyring or KWallet, and run the board from your desktop session)";
+
+    fn tool(args: &[&str]) -> Command {
+        let mut c = Command::new(SECRET_TOOL);
+        c.args(args).env_clear();
+        for k in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG"] {
+            if let Ok(v) = std::env::var(k) {
+                c.env(k, v);
+            }
+        }
+        c
+    }
+
+    fn read(account: &str) -> std::result::Result<Option<String>, Option<Error>> {
+        if !Path::new(SECRET_TOOL).is_file() {
+            return Err(None);
+        }
+        let out = tool(&["lookup", "service", super::keychain_service(), "account", account])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|_| None)?;
+        // `lookup` exits 1 both for no such secret (silently) and for no Secret Service (saying why).
+        match (out.status.success(), out.stderr.is_empty()) {
+            (true, _) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_string())),
+            (false, true) => Ok(None),
+            (false, false) => Err(None),
+        }
+    }
+
+    fn write(account: &str, token: &str) -> std::result::Result<(), Option<Error>> {
+        let mut child = tool(&["store", "--label", "loom board", "service", super::keychain_service(), "account", account])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| None)?;
+        let wrote = child.stdin.take().map(|mut i| i.write_all(token.as_bytes()));
+        let ok = child.wait().map_err(|_| None)?.success();
+        if ok && matches!(wrote, Some(Ok(()))) { Ok(()) } else { Err(None) }
+    }
+
+    pub fn load_or_migrate(account: &str, legacy: &Path) -> Result<Option<String>> {
+        super::migrate(|| read(account), |t| write(account, t), legacy)
+    }
+}
+
+/// Windows: a generic credential in the Credential Manager.
+#[cfg(windows)]
+mod credentials {
+    use std::path::Path;
+
+    use windows::Win32::Foundation::{ERROR_NOT_FOUND, FILETIME};
+    use windows::Win32::Security::Credentials::{
+        CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
+    };
+    use windows::core::{HSTRING, PWSTR};
+
+    use crate::error::{Error, Result};
+
+    pub const UNAVAILABLE: &str = "the Windows Credential Manager can't be used in this session (sign in to Windows \
+        and start the board from your own desktop)";
+
+    fn target(account: &str) -> HSTRING {
+        HSTRING::from(format!("{}:{account}", super::keychain_service()))
+    }
+
+    fn read(account: &str) -> std::result::Result<Option<String>, Option<Error>> {
+        let name = target(account);
+        let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: CredReadW fills `cred` with a buffer we free with CredFree once its blob is copied.
+        match unsafe { CredReadW(&name, CRED_TYPE_GENERIC, None, &mut cred) } {
+            Ok(()) => {
+                let token = unsafe {
+                    let c = &*cred;
+                    let blob = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
+                    let t = String::from_utf8_lossy(blob).to_string();
+                    CredFree(cred as *const _);
+                    t
+                };
+                Ok(Some(token))
+            }
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(None),
+            Err(_) => Err(None),
+        }
+    }
+
+    fn write(account: &str, token: &str) -> std::result::Result<(), Option<Error>> {
+        let mut name: Vec<u16> = target(account).as_wide().iter().copied().chain([0]).collect();
+        let mut user: Vec<u16> = "loom".encode_utf16().chain([0]).collect();
+        let mut blob = token.as_bytes().to_vec();
+        let cred = CREDENTIALW {
+            Flags: CRED_FLAGS(0),
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(name.as_mut_ptr()),
+            Comment: PWSTR::null(),
+            LastWritten: FILETIME::default(),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            AttributeCount: 0,
+            Attributes: std::ptr::null_mut(),
+            TargetAlias: PWSTR::null(),
+            UserName: PWSTR(user.as_mut_ptr()),
+        };
+        // SAFETY: every pointer in `cred` points into a buffer alive for this call.
+        unsafe { CredWriteW(&cred, 0) }.map_err(|_| None)
+    }
+
+    pub fn load_or_migrate(account: &str, legacy: &Path) -> Result<Option<String>> {
+        super::migrate(|| read(account), |t| write(account, t), legacy)
+    }
+}
+
+/// Any other system: no store loom knows.
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+mod none {
+    use std::path::Path;
+
+    use crate::error::Result;
+
+    pub const UNAVAILABLE: &str = "this system has no secure store loom knows";
+
+    pub fn load_or_migrate(_account: &str, _legacy: &Path) -> Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+/// The store's service name, the same on every system.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn keychain_service() -> &'static str {
+    "loom"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +440,56 @@ mod tests {
         assert_eq!(inherited().as_deref(), Some(token.as_str()));
         assert!(std::env::var(HANDOFF_FD).is_err(), "cleared, so a later exec never reuses it");
         assert_eq!(inherited(), None);
+    }
+
+    /// CER-647: a real database never gets a token file, whatever `LOOM_TOKEN_STORE` says.
+    #[test]
+    fn a_real_database_never_gets_a_token_file() {
+        let dir = std::env::temp_dir().join(format!("loom-token-real-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("loom.db");
+        let refused = load_or_create_for(&db, false, "file").unwrap_err();
+        assert_eq!(refused.code, crate::error::ErrorCode::Refused);
+        assert!(refused.message.contains("only for test databases"), "{}", refused.message);
+        assert!(!dir.join(FILE_NAME).exists(), "no token file was written");
+        assert!(load_or_create_for(&db, true, "file").is_ok(), "a test database may keep one");
+        assert!(dir.join(FILE_NAME).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrate_moves_an_old_file_into_the_store_and_deletes_it() {
+        use std::cell::RefCell;
+        let dir = std::env::temp_dir().join(format!("loom-token-migrate-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join(FILE_NAME);
+        let old = "ab".repeat(32);
+        fs::write(&legacy, &old).unwrap();
+        let store: RefCell<Option<String>> = RefCell::new(None);
+        let read = || Ok(store.borrow().clone());
+        let write = |t: &str| {
+            *store.borrow_mut() = Some(t.to_string());
+            Ok(())
+        };
+        assert_eq!(migrate(read, write, &legacy).unwrap(), Some(old.clone()));
+        assert!(!legacy.exists(), "the old file is gone");
+        assert_eq!(store.borrow().as_deref(), Some(old.as_str()));
+        // Later: read from the store, no file appears.
+        assert_eq!(migrate(read, write, &legacy).unwrap(), Some(old));
+        assert!(!legacy.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unusable_store_gives_no_token_and_keeps_the_old_file() {
+        let dir = std::env::temp_dir().join(format!("loom-token-none-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join(FILE_NAME);
+        fs::write(&legacy, "cd".repeat(32)).unwrap();
+        assert_eq!(migrate(|| Err(None), |_| Ok(()), &legacy).unwrap(), None, "a store that can't be read");
+        assert_eq!(migrate(|| Ok(None), |_| Err(None), &legacy).unwrap(), None, "a store that can't be written");
+        assert!(legacy.exists(), "nothing is lost while the store is away");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
