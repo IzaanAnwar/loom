@@ -295,16 +295,18 @@ fn the_item_page_carries_its_thread_and_comments_edit_delete_and_mirror_from_the
 }
 
 /// A `loom ui` whose browser opener only records the URL it was given.
+#[cfg(unix)] // a fake browser opener script on PATH
 fn ui(dir: &Path, port: u16) -> std::process::Output {
     ui_with(dir, port, &[])
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 fn ui_with(dir: &Path, port: u16, env: &[(&str, &str)]) -> std::process::Output {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let opener = bin.join(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
     std::fs::write(&opener, format!("#!/bin/sh\necho \"$1\" >> {}\n", dir.join("opened").display())).unwrap();
-    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:/usr/bin:/bin", bin.display());
     loom(dir, T0)
         .env("PATH", path)
@@ -314,6 +316,7 @@ fn ui_with(dir: &Path, port: u16, env: &[(&str, &str)]) -> std::process::Output 
         .unwrap()
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn ui_refuses_an_agent_caller() {
     let s = start("ui-agent");
@@ -326,6 +329,7 @@ fn ui_refuses_an_agent_caller() {
     assert!(!s.dir.join("opened").exists(), "an agent got the login URL");
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn under_full_access_an_agent_serves_on_loopback_only_and_never_takes_the_sign_in_link() {
     let dir = temp_dir("serve-granted");
@@ -404,6 +408,7 @@ fn squatter(kind: Squat) -> (u16, std::sync::Arc<std::sync::Mutex<String>>) {
     (port, seen)
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn ui_opens_nothing_for_a_listener_that_is_not_loom() {
     let dir = temp_dir("ui-foreign");
@@ -415,6 +420,7 @@ fn ui_opens_nothing_for_a_listener_that_is_not_loom() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn ui_opens_a_one_time_link_never_the_token() {
     let s = start("ui-loom");
@@ -442,6 +448,7 @@ fn a_login_code_expires_after_60_seconds() {
     assert_eq!(request(&s, "GET", &path_of(&fresh), &[], "").status, 303, "59 s old");
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn a_squatter_gets_no_code_and_an_agent_cannot_serve_on_its_port() {
     let dir = temp_dir("ui-squat");
@@ -457,6 +464,7 @@ fn a_squatter_gets_no_code_and_an_agent_cannot_serve_on_its_port() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn a_probe_answer_with_the_wrong_hmac_gets_no_code() {
     let dir = temp_dir("ui-wrong-proof");
@@ -1299,7 +1307,7 @@ fn doc_open_records_the_doc_and_an_agent_opens_a_running_board_but_never_starts_
     std::fs::create_dir_all(&bin).unwrap();
     let opener = bin.join(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
     std::fs::write(&opener, format!("#!/bin/sh\necho \"$1\" >> {}\n", dir.join("opened").display())).unwrap();
-    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let doc_open = |port: u16, file: &Path| {
         loom(&dir, T0)

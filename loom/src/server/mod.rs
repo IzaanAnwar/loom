@@ -556,8 +556,16 @@ fn sign_in_link(app: &mut App, addr: SocketAddr, next: Option<&str>) -> Result<S
 
 /// `fallback` says what to do instead; it never repeats a sign-in link.
 fn open_browser(url: &str, fallback: &str) -> Result<()> {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let status = Command::new(opener).arg(url).status()?;
+    // CER-652: Windows hands a URL to the default browser through the shell's URL handler (no `start`, whose quoting
+    // would split a link at `&`).
+    let (opener, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else {
+        ("xdg-open", &[])
+    };
+    let status = Command::new(opener).args(args).arg(url).status()?;
     if !status.success() {
         return Err(Error::internal(format!("{opener} failed; {fallback}")));
     }
