@@ -370,6 +370,8 @@ signals = ["prod_incident"]
 transcripts = ["~/.claude/projects/*"]
 docs = []
 exclude = []
+# CER-655: every Claude account folder's transcripts and memories too (`~/.claude`, `~/.claude-<name>`).
+accounts = "~/.claude*"
 
 # CER-351: `loom doc open <path>` shows a file rendered in the board. It serves files under the [gh] clones directory,
 # the agents' scratch folder (/tmp/claude-<uid>) and these roots; never loom's data or config folders, dotfiles or .git.

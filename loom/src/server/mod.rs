@@ -383,6 +383,7 @@ fn routes() -> Router<Shared> {
         .route("/api/render", post(api::render))
         .route("/api/search", get(api::search))
         .route("/api/search/preview", get(api::search_preview))
+        .route("/api/search/chat", get(api::search_chat))
         .route("/api/search/recent", get(api::search_recent))
         .route("/api/search/related", get(api::search_related))
         .route("/api/search/log", post(api::search_log).delete(api::search_log_clear))

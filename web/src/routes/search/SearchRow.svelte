@@ -24,6 +24,7 @@
       {#if row.more > 0}<span class="more">+{row.more}</span>{/if}
     </span>
   {/if}
+  {#if row.reply}<span class="line2 reply" data-reply><span class="where">agent ·</span>{row.reply}</span>{/if}
 </span>
 
 <style>
@@ -61,6 +62,9 @@
     margin-right: var(--s2);
     font-size: var(--text-xs);
     font-weight: 600;
+    color: var(--text-2);
+  }
+  .reply {
     color: var(--text-2);
   }
   .chip {

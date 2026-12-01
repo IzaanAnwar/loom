@@ -37,7 +37,9 @@ export const PREVIEWED: SearchKind[] = ['prompt', 'answer', 'report', 'doc'];
  * section in the drawer. */
 export function openRow(r: Opened, terms: string[] = []) {
   remember(r);
-  if (PREVIEWED.includes(r.kind)) {
+  // CER-655: the owner's message or an agent's reply opens its conversation at that moment, not a preview.
+  const chatAt = new URLSearchParams(r.target.split('?')[1] ?? '').get('at');
+  if (PREVIEWED.includes(r.kind) && !chatAt) {
     ui.preview = { id: r.id, terms };
     return;
   }
@@ -65,7 +67,7 @@ export function openRow(r: Opened, terms: string[] = []) {
                 : null;
   const item = path.match(/^\/work\/([^/]+)$/);
   if (item) ui.openPeek(decodeURIComponent(item[1]));
-  else navigate(path);
+  else navigate(chatAt ? `${path}?at=${encodeURIComponent(chatAt)}` : path);
   if (selector) {
     // The page renders after the route changes; scroll once the matched field is there.
     let tries = 0;

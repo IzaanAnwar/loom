@@ -19,7 +19,7 @@ import type {
   IssueLink,
   Session,
 } from './types';
-import type { Coord, SearchLogStats, SearchPreview, SearchResults, SearchRow, ReviewProfile, Settings, CapacityView, CapacityPool, Today } from './types';
+import type { ChatView, Coord, SearchLogStats, SearchPreview, SearchResults, SearchRow, ReviewProfile, Settings, CapacityView, CapacityPool, Today } from './types';
 import type { Now, NowCard, SessionCard, Rule, RuntimeSetting, Channel, StreamPage, MessageView, Pr, LivePlan, EpicRow, PlanReport } from './types';
 import type { BurnUp, Digest, DocView, DocsRecent, FlowView, PerfSnapshot, WhyView } from './types';
 import type { DeskPage, DeskThread, ItemStatus, OwnerRoom, RenderedText, Uploaded, TeammateSend, OpenedSecret } from './types';
@@ -68,6 +68,8 @@ export const api = {
       if (!r.ok) throw new ApiError(`${r.status} ${r.statusText}`, r.status);
       return (await r.json()) as SearchResults;
     }),
+  searchChat: (session: string, at: number) =>
+    call<ChatView>('GET', `/api/search/chat?session=${enc(session)}&at=${at}`),
   searchPreview: (id: string) => call<SearchPreview>('GET', `/api/search/preview?id=${enc(id)}`),
   searchRecent: () => call<SearchRow[]>('GET', '/api/search/recent'),
   searchRelated: (id: string) => call<SearchRow[]>('GET', `/api/search/related?id=${enc(id)}`),

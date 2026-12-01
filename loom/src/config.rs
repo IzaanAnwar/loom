@@ -280,6 +280,11 @@ pub struct SearchConfig {
     /// Where the board's "this was the one" key appends a case (`~/` allowed); unset, the key is off.
     #[serde(default)]
     pub eval_file: Option<String>,
+    /// CER-655: the Claude account folders (a glob such as `~/.claude*`) whose transcripts (`projects/*`) and
+    /// memories (`projects/*/memory/*.md`) are searched beside `transcripts` and `docs`, so every account's history
+    /// is found whichever one a session ran in. Unset, only the globs above.
+    #[serde(default)]
+    pub accounts: Option<String>,
 }
 
 impl Default for MistakesConfig {

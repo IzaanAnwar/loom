@@ -24,7 +24,10 @@ mkdirSync(`${root}bin`, { recursive: true });
 const config = readFileSync(`${repo}loom/fixtures/test-loom.toml`, 'utf8')
   .replace('ancestors = ["claude"]', 'ancestors = []')
   .replace('interval = "2m"', 'interval = "1m"')
-  .replace(/^clones = .*$/m, `clones = "${root}clones"`);
+  .replace(/^clones = .*$/m, `clones = "${root}clones"`)
+  // CER-655: search reads the demo's own Claude account folders (one transcript of the owner's chats), not yours.
+  .replace('transcripts = ["~/.claude-work/projects/*"]', `transcripts = []\naccounts = "${root}accounts/.claude*"`)
+  .replace('docs = ["~/Work/acme/briefs/**/*.md", "~/.claude-work/projects/*/memory/*.md"]', 'docs = []');
 writeFileSync(`${root}loom.toml`, config);
 
 const env = (extra = {}) => {
@@ -125,6 +128,32 @@ const sha87 = 'a87f00d1e2c3b4a5968778695a4b3c2d1e0f9a87';
 
 // Sessions and their agents. Earlier runs ended (with models and tokens) before today's live ones started.
 const S = { loom: 'demo-0001-loom-builder', landing: 'demo-0002-landing-navbar', cm: 'demo-0003-cm-billing', dns: 'demo-0004-dns-ops' };
+// CER-655: the owner asked "what is status" in two sessions of a second account; search finds each time and lands in
+// the conversation.
+{
+  const chat = (sid, rows) => {
+    const dir = `${root}accounts/.claude-work/projects/-w-acme`;
+    mkdirSync(dir, { recursive: true });
+    const line = ([who, text, mins]) => JSON.stringify(who === 'you'
+      ? { type: 'user', origin: { kind: 'human' }, timestamp: minsAgo(mins), message: { role: 'user', content: text } }
+      : { type: 'assistant', timestamp: minsAgo(mins), message: { role: 'assistant', content: [{ type: 'text', text }] } });
+    writeFileSync(`${dir}/${sid}.jsonl`, rows.map(line).join('\n') + '\n');
+  };
+  chat(S.loom, [
+    ['you', 'pick up CER-2 and get the expiry alerts to QA', 300],
+    ['agent', 'On it: CER-2 has a PR open; QA deploy waits on review.', 298],
+    ['you', 'what is status', 180],
+    ['agent', 'CER-2 is in review with CI green; the reminder email copy waits on your approval (D-1).', 179],
+    ['you', 'ok, ping me when QA passes', 170],
+    ['agent', 'Will do.', 169],
+  ]);
+  chat(S.dns, [
+    ['you', 'what is status of the DS rollover?', 90],
+    ['agent', 'The DS rollover test fails when the signature validity is under 7 days; the fix is in CER-9.', 89],
+    ['you', 'what is status', 30],
+    ['agent', 'CER-9 is building; the DNSSEC question D-3 waits on you.', 29],
+  ]);
+}
 const startSession = (sid, cwd, when) =>
   hook('session-start', { session_id: sid, cwd, source: 'startup', transcript_path: `/tmp/${sid}.jsonl`, hook_event_name: 'SessionStart' }, at(when));
 startSession(S.loom, repo, minsAgo(240));

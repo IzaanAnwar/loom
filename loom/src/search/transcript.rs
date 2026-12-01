@@ -347,3 +347,101 @@ mod tests {
         assert_eq!(title_of("**Needs you:** nothing right now.\n\nCER-142 is merged"), "CER-142 is merged");
     }
 }
+
+/// CER-655: one message of a conversation as the board shows it around a search hit.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ChatLine {
+    /// The transcript line it is on.
+    pub line: i64,
+    /// `you` (the owner's own words) or `agent`.
+    pub who: &'static str,
+    pub text: String,
+    pub at: String,
+}
+
+/// A message's text as shown: secrets withheld, cut to this many characters.
+const CHAT_CAP: usize = 2000;
+
+/// CER-655: the owner's messages and the agent's text replies of a main transcript, `around` on each side of the
+/// one on (or last before) line `at`; and that message's index in the list.
+pub fn conversation(path: &std::path::Path, at: i64, around: usize) -> std::io::Result<(Vec<ChatLine>, Option<usize>)> {
+    let r = BufReader::with_capacity(256 * 1024, std::fs::File::open(path)?);
+    let mut all: Vec<ChatLine> = Vec::new();
+    for (i, raw) in std::io::BufRead::split(r, b'\n').enumerate() {
+        let buf = raw?;
+        let line_no = i as i64 + 1;
+        if buf.len() > LINE_CAP {
+            continue;
+        }
+        let Some(ty) = line_type(&buf) else { continue };
+        let Ok(v) = serde_json::from_slice::<Value>(&buf) else { continue };
+        let content = v.pointer("/message/content").unwrap_or(&Value::Null);
+        let (who, text) = match ty {
+            b"user" if v.pointer("/origin/kind").and_then(Value::as_str) == Some("human") => {
+                let Some(words) = owner_words(&texts(content)) else { continue };
+                ("you", words)
+            }
+            b"assistant" => {
+                let t = texts(content);
+                if t.trim().is_empty() {
+                    continue;
+                }
+                ("agent", t)
+            }
+            _ => continue,
+        };
+        let text = withhold_lines(clip(text.trim(), CHAT_CAP));
+        all.push(ChatLine { line: line_no, who, text, at: at_of(&v) });
+    }
+    let focus = all.iter().rposition(|c| c.line <= at);
+    let Some(f) = focus else { return Ok((all.into_iter().take(around * 2 + 1).collect(), None)) };
+    let start = f.saturating_sub(around);
+    let end = (f + around + 1).min(all.len());
+    Ok((all[start..end].to_vec(), Some(f - start)))
+}
+
+/// CER-655: the Claude account folder a transcript lives in (`~/.claude-work` for
+/// `~/.claude-work/projects/<project>/<session>.jsonl`).
+pub fn account_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    path.ancestors().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".claude"))).map(|p| p.to_path_buf())
+}
+
+#[cfg(test)]
+mod chat_tests {
+    use super::*;
+
+    #[test]
+    fn a_conversation_is_read_around_the_message_with_its_account() {
+        let dir = std::env::temp_dir().join(format!("loom-chat-{}", std::process::id()));
+        let file = dir.join(".claude-work/projects/-w-acme/s1.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let human = |t: &str, at: &str| {
+            format!(
+                r#"{{"type":"user","origin":{{"kind":"human"}},"timestamp":"{at}","message":{{"role":"user","content":"{t}"}}}}"#
+            )
+        };
+        let agent = |t: &str, at: &str| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"{at}","message":{{"role":"assistant","content":[{{"type":"text","text":"{t}"}}]}}}}"#
+            )
+        };
+        let lines = [
+            human("first question", "2026-11-30T10:00:00Z"),
+            agent("first reply", "2026-11-30T10:00:05Z"),
+            human("what is status", "2026-11-30T11:00:00Z"),
+            agent("CER-12 is in review, CI green.", "2026-11-30T11:00:09Z"),
+            human("thanks", "2026-11-30T11:05:00Z"),
+        ];
+        std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+        let (chat, focus) = conversation(&file, 3, 1).unwrap();
+        assert_eq!(focus, Some(1));
+        assert_eq!(chat.iter().map(|c| (c.who, c.text.as_str())).collect::<Vec<_>>(), vec![
+            ("agent", "first reply"),
+            ("you", "what is status"),
+            ("agent", "CER-12 is in review, CI green.")
+        ]);
+        assert_eq!(chat[1].line, 3);
+        assert_eq!(account_dir(&file), Some(dir.join(".claude-work")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
