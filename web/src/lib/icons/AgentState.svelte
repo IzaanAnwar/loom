@@ -18,8 +18,15 @@
     queued: 'queued',
   };
   const worst = $derived(summary.worst && SHOWN.has(summary.worst) ? summary.worst : null);
+  /** Waiting on you is the waiting orange everywhere (the hub's waits too); a stuck run is amber, a lost one red. */
   const tone = $derived(
-    worst === 'lost' || worst === 'failed' ? 'bad' : worst === 'awaiting_owner' || worst === 'stalled' || worst === 'interrupted' ? 'warn' : 'on',
+    worst === 'lost' || worst === 'failed'
+      ? 'bad'
+      : worst === 'awaiting_owner'
+        ? 'wait'
+        : worst === 'stalled' || worst === 'interrupted'
+          ? 'warn'
+          : 'on',
   );
 </script>
 
@@ -43,26 +50,25 @@
     font-weight: 500;
     white-space: nowrap;
   }
+  /* The icon takes the chip's own text colour: one colour per chip. */
+  .agent :global(.si) {
+    color: currentColor;
+  }
   .on {
     color: var(--accent-ink);
     background: var(--accent-soft);
   }
-  .on :global(.si) {
-    color: var(--accent);
+  .wait {
+    color: var(--waiting-ink);
+    background: var(--waiting-soft);
   }
   .warn {
     color: var(--amber-ink);
     background: var(--amber-soft);
   }
-  .warn :global(.si) {
-    color: var(--amber);
-  }
   .bad {
     color: var(--red-ink);
     background: var(--red-soft);
-  }
-  .bad :global(.si) {
-    color: var(--red);
   }
   .pulse {
     width: 5px;

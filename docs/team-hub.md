@@ -18,6 +18,38 @@ On QA (merged), Verified (QA verified, not released), Shipped (in prod and its p
 item is done moves nothing. A card paused until a release, a decision or another card moves on by itself once that
 happens.
 
+A card also carries its own story, all of it kept on the hub (none of it leaves a laptop): a description in
+Markdown, labels (the board filters by them), a size (XS to XL, shown next to the finish range), a comment thread
+(only a comment's author edits or deletes it), links to other cards (blocks, blocked by, relates to, shown on both
+cards; a card blocked by one not yet shipped says so on the board; a block that would close a loop is refused), and
+a history, newest first and by day: who created, assigned, edited (and what), split, labelled, sized, commented,
+linked or paused it, and what the laptops' facts say: stage moves, PRs opened, reviewed (loom's own review rounds by
+number), merged and closed, CI on a PR head, the first prod release of its repo after each merge, and its Jira story
+made, linked or moved. A fact line names whose laptop saw it, never as the one who did it. When several laptops
+report the same review it shows once, and CI shows only its latest result per PR head, so a busy PR never crowds out
+what people did. The board carries each card's newest ten lines and its comment count; the card's panel reads the
+whole history and the comments when it opens (`GET /hub/api/outcomes/{id}/story`).
+
+Jira is optional: a card may have none. On a hub started with `--jira-project`, a card gets a Jira story only when
+someone asks: "Create a Jira story" on the card, the new-feature and split forms' checkboxes (one story per module),
+or `loom link split TEAM-4 --module "Send job@ana" --module "Templates@bo" --jira` from an agent planning on a laptop.
+A Jira key can also be linked, changed or unlinked by hand on the card, but only a key of the hub's `--jira-project`
+or of a project its host allows with `--jira-projects ENG,OPS`; any other is refused with a plain message (the hub
+writes into every story it links, so its host chooses which projects).
+
+The card and its story name each other. The card shows its key (opening on the Jira site). The story's description
+carries one fenced section, between a `-- loom hub --` line and a `-- end loom hub --` line: the card's id and link,
+its feature or its modules with their keys. The hub writes only that section, the same way on stories it made and
+stories linked by hand: it reads the description, replaces the section (or adds it at the end), and leaves every
+other word people wrote as it was. It never comments on a story. It writes only when the section's text changes,
+which is rare (a key linked, a module split off, a module's story made); a new laptop item under the card changes
+nothing in Jira, as items stay on the card. A hub upgraded to this version edits no story by itself: its first Jira
+pass records the text each linked story would have and writes it only once something about that card changes. When
+Jira fails for a card, that card waits before its next try, 15 minutes doubling up to a day; a create whose answer
+never came is looked up before another is made, and a section is read back before it is written again. The laptop
+item a card lands as carries the card's link and its Jira key, and a key linked or unlinked later reaches the item
+as a comment. Beyond that the hub moves the story's status from the card's stage; nothing else syncs.
+
 Each link pass sends:
 
 | What | Fields |
@@ -25,6 +57,7 @@ Each link pass sends:
 | Items under a card | id, repo, stage and since when, PR links, whether prod checks pass; never the title |
 | Items under no card (other work) | a top item's title (credentials masked), repo and stage |
 | PRs, mistakes, flaky tests, prod releases | the PR link, review rounds, revert or not; escaped or caught; the repo; the tag |
+| PR activity under a card | a PR closed without a merge; a review's state (approved, changes requested, comments) or, for loom's own review rounds, the round's number, never its words; CI finished on a PR head: its sha and passing or failing, never a check's name or output |
 | Owner questions | the short question (masked, at most 300 characters), its repo, asked and answered times, and when one closed without an answer (done, dropped or superseded); for a no on a gate or approval, the reason; never an answer's value |
 | Per card, as the laptop sees it now | the finish range (its approved plan, else measured throughput) with its sample size, waits on teammates and outside, its PRs and their CI while open |
 | Per laptop | live agent sessions, reviews owed |

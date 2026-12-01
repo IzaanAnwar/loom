@@ -1,4 +1,4 @@
-import type { Card, CardAssign, CardCreate, CardEdit, CardSplit, Column, HubBoard, Overview, PersonView } from '../../lib/hub-types';
+import type { Card, CardAssign, CardCreate, CardEdit, CardLinkPost, CardSplit, CardStory, Column, HubBoard, Overview, PersonView } from '../../lib/hub-types';
 
 /** The team hub's client: its API under /hub/api (same origin, signed-in cookie) and the data the pages share. */
 
@@ -62,6 +62,15 @@ export const hubApi = {
   split: (id: string, s: CardSplit) => call<Card[]>('POST', `/hub/api/outcomes/${encodeURIComponent(id)}/split`, s),
   assign: (id: string, a: CardAssign) => call<Card>('POST', `/hub/api/outcomes/${encodeURIComponent(id)}/assign`, a),
   edit: (id: string, e: CardEdit) => call<Card>('PATCH', `/hub/api/outcomes/${encodeURIComponent(id)}`, e),
+  story: (id: string) => call<CardStory>('GET', `/hub/api/outcomes/${encodeURIComponent(id)}/story`),
+  comment: (id: string, body: string) => call<CardStory>('POST', `/hub/api/outcomes/${encodeURIComponent(id)}/comments`, { body }),
+  editComment: (id: string, cid: string, body: string) =>
+    call<CardStory>('PATCH', `/hub/api/outcomes/${encodeURIComponent(id)}/comments/${encodeURIComponent(cid)}`, { body }),
+  deleteComment: (id: string, cid: string) =>
+    call<CardStory>('DELETE', `/hub/api/outcomes/${encodeURIComponent(id)}/comments/${encodeURIComponent(cid)}`),
+  link: (id: string, l: CardLinkPost) => call<CardStory>('POST', `/hub/api/outcomes/${encodeURIComponent(id)}/links`, l),
+  unlink: (id: string, other: string) =>
+    call<CardStory>('DELETE', `/hub/api/outcomes/${encodeURIComponent(id)}/links/${encodeURIComponent(other)}`),
   newToken: (name: string) => call<{ token: string }>('POST', '/hub/api/tokens', { name }),
   revokeToken: (id: string) => call<unknown>('POST', `/hub/api/tokens/${encodeURIComponent(id)}/revoke`, {}),
 };
@@ -97,9 +106,67 @@ class Hub {
   /** A person's display name from the board's people, else their id. */
   name = (id: string | null | undefined): string => {
     if (!id) return 'Unassigned';
-    return this.board?.people.find((p) => p.id === id)?.name ?? this.people?.find((p) => p.id === id)?.name ?? id;
+    return (
+      this.board?.people.find((p) => p.id === id)?.name ??
+      this.people?.find((p) => p.id === id)?.name ??
+      (this.me?.id === id ? this.me.name : null) ??
+      id
+    );
   };
   card = (id: string | null | undefined): Card | undefined => (id ? this.board?.cards.find((c) => c.id === id) : undefined);
+
+  /** CER-646: one note at the foot of the page, with Undo after a removal (a Jira key, a label, a card link). */
+  toast = $state<{ id: number; text: string; undo?: () => Promise<string | null> } | null>(null);
+  #toastSeq = 0;
+  notify = (text: string, undo?: () => Promise<string | null>): void => {
+    const id = ++this.#toastSeq;
+    this.toast = { id, text, undo };
+    setTimeout(() => {
+      if (this.toast?.id === id) this.toast = null;
+    }, 8000);
+  };
+
+  /** The open card's whole history and comments (`CardStory`), read when its panel opens. */
+  story = $state<CardStory | null>(null);
+
+  async loadStory(id: string): Promise<void> {
+    try {
+      const s = await hubApi.story(id);
+      if (this.peek === id) this.story = s;
+    } catch (e) {
+      if (this.peek === id) this.error = (e as Error).message;
+    }
+  }
+
+  /** One card read again, put in place on the board (and its labels in the board's filter). */
+  patch(c: Card): void {
+    const b = this.board;
+    if (!b) return;
+    const i = b.cards.findIndex((x) => x.id === c.id);
+    if (i < 0) return;
+    b.cards[i] = c;
+    b.labels = [...new Set(b.cards.flatMap((x) => x.labels))].sort();
+  }
+
+  /** A write that answers with its card (or the card's story): that card is put in place, no board read. With
+   *  `board` (a link touches two cards), the board is read again. The error's words, or null. */
+  write = async (w: () => Promise<Card | CardStory>, opts: { board?: boolean } = {}): Promise<string | null> => {
+    try {
+      const r = await w();
+      const s = 'comments' in r ? r : null;
+      const c = s ? s.card : (r as Card);
+      this.patch(c);
+      if (s) {
+        if (this.peek === c.id) this.story = s;
+      } else if (this.peek === c.id) {
+        await this.loadStory(c.id);
+      }
+      if (opts.board) await this.load();
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
 
   async load(): Promise<void> {
     try {
@@ -115,8 +182,10 @@ class Hub {
         this.error = e.message;
       });
     this.error = null;
+    const open = this.peek;
     await Promise.all([
       settle(hubApi.cards(), (v) => (this.board = v)),
+      open ? this.loadStory(open) : Promise.resolve(),
       settle(hubApi.overview(), (v) => (this.overview = v)),
       settle(hubApi.people(), (v) => (this.people = v)),
       settle(hubApi.tokens(), (v) => (this.tokens = v)),
@@ -159,6 +228,10 @@ export const cap = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) :
 
 /** Server-written text for people: a capital first letter and YYYY-MM-DD dates as "Dec 9". */
 export const prose = (s: string): string => cap(s.replace(/\b\d{4}-\d{2}-\d{2}\b/g, (d) => day(d)));
+
+/** A Jira key's page on the hub's Jira site, when the site is known. */
+export const jiraUrl = (key: string, site: string | null | undefined): string | undefined =>
+  site && /^[a-z0-9.-]+$/i.test(site) && /^[A-Z][A-Z0-9]*-\d+$/.test(key) ? `https://${site}/browse/${key}` : undefined;
 
 /** "1 part", "2 parts". */
 export const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;

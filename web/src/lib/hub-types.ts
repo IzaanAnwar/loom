@@ -97,12 +97,56 @@ export interface Part {
   since: string;
 }
 
+/** One line of a card's history. `created` to `resumed`, `labels`, `estimate`, `comment`, `link` and `jira` are what
+ *  people (or the hub's Jira sync, `by` null) did on the hub; `stage`, `pr`, `review`, `ci` and `release` come from
+ *  the laptops' facts. */
 export interface HistoryEntry {
   at: string;
-  kind: 'created' | 'assigned' | 'edited' | 'split' | 'paused' | 'resumed' | 'stage';
-  /** Who did it on the hub; for `stage`, whose laptop said so. */
+  kind:
+    | 'created'
+    | 'assigned'
+    | 'edited'
+    | 'split'
+    | 'paused'
+    | 'resumed'
+    | 'labels'
+    | 'estimate'
+    | 'comment'
+    | 'link'
+    | 'jira'
+    | 'stage'
+    | 'pr'
+    | 'review'
+    | 'ci'
+    | 'release';
+  /** Who did it on the hub; for a fact, whose laptop said so; null for the hub itself. */
   by: string | null;
   text: string;
+  /** The PR it is about (https only). */
+  link: string | null;
+}
+
+/** A card's size. */
+export type Size = 'xs' | 's' | 'm' | 'l' | 'xl';
+export const SIZES: Size[] = ['xs', 's', 'm', 'l', 'xl'];
+
+/** A comment on a card; only its author edits or deletes it. */
+export interface CardComment {
+  id: string;
+  by: string;
+  at: string;
+  edited_at: string | null;
+  /** Markdown, rendered by the server's sanitiser. */
+  body: string;
+}
+
+/** A link to another card, from this card's side (both cards show it). */
+export interface CardLink {
+  kind: 'blocks' | 'blocked_by' | 'relates';
+  card: string;
+  title: string;
+  /** The other card shipped or closed: a block by it no longer holds. */
+  done: boolean;
 }
 
 /** A commitment on the hub (TEAM-n): a feature, or a module of one (`parent`). */
@@ -136,11 +180,30 @@ export interface Card {
   risk_reasons: string[];
   prs: CardPr[];
   parts: Part[];
-  /** Newest first, at most 50. */
+  /** The newest lines only (at most 10, newest first); the panel reads the whole history with `CardStory`. */
   history: HistoryEntry[];
   created_by: string;
   created_at: string;
   closed_at: string | null;
+  /** Lowercase, sorted. */
+  labels: string[];
+  estimate: Size | null;
+  /** A Jira story was asked for and the hub's sync hasn't made it yet. */
+  jira_wanted: boolean;
+  /** Comments not deleted; the panel reads them with `CardStory`. */
+  comment_count: number;
+  links: CardLink[];
+  /** Cards not yet shipped that block this one. */
+  blocked_by: string[];
+}
+
+/** `GET /hub/api/outcomes/{id}/story`: one card with its whole history (newest first; every line people made on
+ *  the hub kept, CI collapsed to the latest per PR head) and its comments (oldest first). The panel reads it when it
+ *  opens; comment and link writes answer with it. */
+export interface CardStory {
+  card: Card;
+  history: HistoryEntry[];
+  comments: CardComment[];
 }
 
 /** `GET /hub/api/cards`: every open card and those shipped in the last 14 days. */
@@ -149,6 +212,12 @@ export interface HubBoard {
   cards: Card[];
   people: PersonRef[];
   repos: string[];
+  /** Every label on the cards, for the board's filter. */
+  labels: string[];
+  /** The Jira project the hub makes stories in; null: no Jira on this hub. */
+  jira_project: string | null;
+  /** The Jira site keys open on (`acme.atlassian.net`), once the sync has run. */
+  jira_site: string | null;
 }
 
 /** An item under no card, as its owner's laptop names it. */
@@ -309,11 +378,17 @@ export interface CardCreate {
   repo?: string | null;
   jira_key?: string | null;
   release_notes?: string;
+  labels?: string[];
+  estimate?: Size | null;
+  /** Ask the hub's Jira sync for a story (needs `jira_project`). */
+  jira_story?: boolean;
 }
 
-/** `POST /hub/api/outcomes/{id}/split`: modules of a feature, each a card of its own. Returns the new cards. */
+/** `POST /hub/api/outcomes/{id}/split` (laptops: `/hub/v1/...`, `loom link split`): modules of a feature, each a
+ *  card of its own, with one Jira story each when `jira_stories`. Returns the new cards. */
 export interface CardSplit {
   modules: Omit<CardCreate, 'parent'>[];
+  jira_stories?: boolean;
 }
 
 /** `POST /hub/api/outcomes/{id}/assign` (assignee null: unassigned). */
@@ -328,7 +403,28 @@ export interface CardEdit {
   priority?: Priority;
   target_date?: string | null;
   repo?: string | null;
+  /** A key of the hub's Jira project or one it allows (`--jira-projects`); any other is refused. */
   jira_key?: string | null;
+  /** The key the editor saw (null: none and no story asked for); a card changed since is refused. */
+  expect_jira_key?: string | null;
   release_notes?: string;
   pause?: { kind: Pause['kind']; ref: string; until: Pause['until'] } | null;
+  /** The whole new set. */
+  labels?: string[];
+  estimate?: Size | null;
+  /** true asks the hub's Jira sync for a story; false takes the ask back. */
+  jira_story?: boolean;
+}
+
+/** `POST /hub/api/outcomes/{id}/comments`, and `PATCH .../comments/{cid}` by its author (`DELETE` removes it).
+ *  Each returns the card's `CardStory`. */
+export interface CommentPostHub {
+  body: string;
+}
+
+/** `POST /hub/api/outcomes/{id}/links` (`DELETE .../links/{other}` removes it). Returns the card's `CardStory`;
+ *  a `blocks` link that would close a loop is refused. */
+export interface CardLinkPost {
+  kind: CardLink['kind'];
+  card: string;
 }

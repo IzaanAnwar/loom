@@ -180,6 +180,47 @@ pub struct CardRow {
     pub target_date: Option<String>,
     pub release_notes: String,
     pub pause: Option<Value>,
+    /// CER-646: a size (xs, s, m, l, xl).
+    #[serde(default)]
+    pub estimate: Option<String>,
+    /// CER-646: a Jira story was asked for and the hub's sync makes it.
+    #[serde(default)]
+    pub jira_want: bool,
+    /// CER-646: the hub made the card's Jira story (one linked by hand is not).
+    #[serde(default)]
+    pub jira_made: bool,
+    /// CER-646: the cross-link text last written to the story's fenced hub section (or, after an upgrade, the text
+    /// it would have had, so an upgrade writes nothing).
+    #[serde(default)]
+    pub jira_note: Option<String>,
+    /// CER-646: Jira calls for this card failed this many times in a row; the sync tries it again after
+    /// `jira_retry_at` (15 minutes, doubling to a day).
+    #[serde(default)]
+    pub jira_tries: i64,
+    #[serde(default)]
+    pub jira_retry_at: Option<Ts>,
+}
+
+/// CER-646: a comment on a card. A deleted one has no words left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardComment {
+    pub id: String,
+    pub card_id: String,
+    pub by: String,
+    pub at: Ts,
+    pub body: String,
+    pub edited_at: Option<Ts>,
+    pub deleted_at: Option<Ts>,
+}
+
+/// CER-646: a link between two cards: `from_id` blocks `to_id`, or they relate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardLinkRow {
+    pub from_id: String,
+    pub to_id: String,
+    pub kind: String,
+    pub by: String,
+    pub at: Ts,
 }
 
 /// CER-638: what a person did to a card on the hub.

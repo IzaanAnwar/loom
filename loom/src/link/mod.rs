@@ -158,6 +158,15 @@ impl HttpTransport {
         Ok(serde_json::from_value(self.call("GET", "/hub/v1/outcomes", None)?)?)
     }
 
+    /// CER-646: splits a card into modules as this laptop's person, with one Jira story each when `jira`.
+    pub fn split(&self, card: &str, modules: &[Value], jira: bool) -> Result<Value> {
+        if card.is_empty() || card.len() > 64 || !card.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(Error::usage(format!("{card:?} is no card id such as TEAM-4")));
+        }
+        let path = format!("/hub/v1/outcomes/{card}/split");
+        self.call("POST", &path, Some(&json!({"modules": modules, "jira_stories": jira})))
+    }
+
     /// Reserves a migration number (`key` None: the next free one) or an area team-wide; Err names the holder.
     pub fn reserve(&self, kind: &str, repo: &str, key: Option<&str>, branch: Option<&str>) -> Result<Value> {
         let v = self.call("POST", "/hub/v1/reservations", Some(&json!({"kind": kind, "repo": repo, "key": key, "branch": branch})))?;
@@ -274,14 +283,31 @@ pub fn set_aside(r: &dyn Reader) -> Result<Vec<(String, Value)>> {
         .collect())
 }
 
+/// Meta `link.jira.<card>`: the Jira key this laptop's item last heard its card has ("" for none).
+const JIRA_SEEN: &str = "link.jira.";
+
 /// The outcomes assigned to this person become local items with the same id (their agent tasks hang under them);
-/// one already here keeps its local facts and gets the team board's title.
+/// one already here keeps its local facts and gets the team board's title. CER-646: the item carries its card's
+/// link and Jira story; a story linked, changed or unlinked later reaches the item as a comment.
 pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<String>> {
     let mut made = Vec::new();
     let take = ops::settings::flag(&*tx, ctx.cfg, "team.handoffs")?;
+    let hub = tx.meta(URL)?;
     for o in outcomes {
+        let key = o.jira_key.clone().unwrap_or_default();
         match tx.work(&o.id)? {
-            Some(_) => {}
+            Some(_) => {
+                let seen = tx.meta(&format!("{JIRA_SEEN}{}", o.id))?.unwrap_or_default();
+                if seen != key {
+                    let text = match (seen.is_empty(), key.is_empty()) {
+                        (_, false) => format!("Jira story {key} linked to {} on the team board.", o.id),
+                        (false, true) => format!("Jira story {seen} unlinked from {} on the team board.", o.id),
+                        (true, true) => unreachable!("seen differs from key"),
+                    };
+                    ops::comment::add(tx, ctx, &o.id, &text, false)?;
+                    tx.set_meta(&format!("{JIRA_SEEN}{}", o.id), &key)?;
+                }
+            }
             // CER-632: with hand-overs switched off, an assignment waits for the owner: told once, made later.
             None if !take => {
                 if tx.has_dedupe(&format!("team.assign.held:{}", o.id))? {
@@ -302,6 +328,12 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
             None => {
                 let card = o.card.clone().unwrap_or_default();
                 let mut body = format!("Assigned on the team board ({}). Its stage rolls up from the items under it.", o.id);
+                if let Some(u) = &hub {
+                    body.push_str(&format!(" Card: {}/hub/#board/{}.", u.trim_end_matches('/'), o.id));
+                }
+                if !key.is_empty() {
+                    body.push_str(&format!(" Jira story {key}."));
+                }
                 if let Some(p) = &card.parent_id {
                     body.push_str(&format!(" A module of {p}."));
                 }
@@ -322,6 +354,7 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
                 };
                 let num: i64 = o.id.rsplit_once('-').and_then(|(_, n)| n.parse().ok()).unwrap_or(0);
                 ops::work::create_team(tx, ctx, &input, &o.id, num)?;
+                tx.set_meta(&format!("{JIRA_SEEN}{}", o.id), &key)?;
                 made.push(o.id.clone());
             }
         }
@@ -769,8 +802,29 @@ pub enum LinkCmd {
         #[arg(long)]
         branch: Option<String>,
     },
+    /// Split a team card into modules on the hub (an agent's plan becomes the team's modules), each landing on its
+    /// person's laptop; `--jira` asks the hub for one Jira story per module, each naming its card and feature.
+    Split {
+        /// The feature's card, such as TEAM-4.
+        card: String,
+        /// A module as `title` or `title@person` (repeat it, one per module).
+        #[arg(long = "module", required = true)]
+        modules: Vec<String>,
+        #[arg(long)]
+        jira: bool,
+    },
     /// Stop linking: forget the hub and its token. The owner's command.
     Leave,
+}
+
+/// `title@person` as a module (the person after the last `@`, when it is an id).
+fn module_arg(m: &str) -> Value {
+    match m.rsplit_once('@') {
+        Some((t, p)) if !t.trim().is_empty() && !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) => {
+            json!({"title": t.trim(), "assignee": p})
+        }
+        _ => json!({"title": m.trim()}),
+    }
 }
 
 pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
@@ -849,6 +903,16 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             let k = v.pointer("/reservation/key").and_then(Value::as_str).unwrap_or("?").to_string();
             Out::new(&v, format!("{kind} {repo} {k} is yours team-wide"))
         }
+        LinkCmd::Split { card, modules, jira } => {
+            let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
+            let hub = HttpTransport::new(&link.url, &read_token(app)?);
+            let mods: Vec<Value> = modules.iter().map(|m| module_arg(m)).collect();
+            let v = hub.split(&card, &mods, jira)?;
+            let ids: Vec<String> =
+                v.as_array().into_iter().flatten().filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
+            let story = if jira { "; the hub makes a Jira story for each" } else { "" };
+            Out::new(&v, format!("{card} split into {}{story}", ids.join(", ")))
+        }
         LinkCmd::Leave => {
             app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner unlinks this laptop").map(|_| ()))?;
             let _ = std::fs::remove_file(token_path(app));
@@ -860,5 +924,17 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             })?;
             Out::new(&json!({"linked": false}), "unlinked")
         }
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_module_is_a_title_with_an_optional_person() {
+        assert_eq!(super::module_arg("Send job@ana"), json!({"title": "Send job", "assignee": "ana"}));
+        assert_eq!(super::module_arg(" Mail a@b c "), json!({"title": "Mail a@b c"}));
+        assert_eq!(super::module_arg("Templates"), json!({"title": "Templates"}));
     }
 }

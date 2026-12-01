@@ -8,7 +8,17 @@
     rows = 8,
     placeholder = '',
     onsubmit,
-  }: { value: string; label: string; id: string; rows?: number; placeholder?: string; onsubmit?: () => void } = $props();
+    sans = false,
+  }: {
+    value: string;
+    label: string;
+    id: string;
+    rows?: number;
+    placeholder?: string;
+    onsubmit?: () => void;
+    /** Write in the UI's sans face, its placeholder at text contrast (the team hub's fields); the laptop keeps mono. */
+    sans?: boolean;
+  } = $props();
 
   let tab = $state<'write' | 'preview'>('write');
   let html = $state('');
@@ -42,7 +52,7 @@
     </div>
   </div>
   {#if tab === 'write'}
-    <textarea {id} class="input mono-ish" {rows} {placeholder} bind:value onkeydown={keydown}></textarea>
+    <textarea {id} class="input" class:mono-ish={!sans} class:sans {rows} {placeholder} bind:value onkeydown={keydown}></textarea>
   {:else}
     <div class="preview md" data-preview={id}>
       {#if error}
@@ -91,6 +101,14 @@
   .mono-ish {
     font-family: var(--mono);
     font-size: var(--text-md);
+  }
+  .sans {
+    font-family: var(--font);
+    font-size: var(--text-md);
+  }
+  .sans::placeholder {
+    color: var(--text-3);
+    opacity: 1;
   }
   .preview {
     min-height: 80px;

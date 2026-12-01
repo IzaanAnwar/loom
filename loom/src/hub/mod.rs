@@ -13,6 +13,7 @@ pub mod jira;
 pub mod model;
 pub mod oidc;
 pub mod sealed;
+pub mod story;
 pub mod team;
 
 use std::net::SocketAddr;
@@ -33,11 +34,14 @@ use model::*;
 /// Every laptop token starts with this, so a leaked one is easy to spot and a scanner can match it.
 pub const TOKEN_PREFIX: &str = "lhub_";
 /// The fact kinds the hub keeps; anything else is refused whatever a laptop sends.
-pub const FACT_KINDS: [&str; 16] = [
+pub const FACT_KINDS: [&str; 19] = [
     board::ITEM_STAGE,
     board::ITEM_LEFT,
     cards::PR_OPENED,
     insights::PR_MERGED,
+    cards::PR_CLOSED,
+    cards::PR_REVIEWED,
+    cards::PR_CI,
     "deploy.qa",
     cards::RELEASE_PROD,
     board::DECISION_ASKED,
@@ -68,6 +72,11 @@ pub struct HubState {
 impl HubState {
     pub fn now(&self) -> Ts {
         self.clock.now()
+    }
+
+    /// CER-646: a card asked for a Jira story: the server's sync runs now.
+    pub fn wake_jira(&self) {
+        jira::wake();
     }
 
     /// The origin a board write must come from.
@@ -105,6 +114,18 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/api/outcomes/{id}", axum::routing::patch(api::edit))
         .route("/hub/api/outcomes/{id}/assign", post(api::assign))
         .route("/hub/api/outcomes/{id}/split", post(api::split))
+        .route("/hub/api/outcomes/{id}/story", get(api::card_story))
+        .route("/hub/api/outcomes/{id}/comments", post(api::comment))
+        .route(
+            "/hub/api/outcomes/{id}/comments/{cid}",
+            axum::routing::patch(api::edit_comment).delete(api::delete_comment),
+        )
+        .route("/hub/api/outcomes/{id}/links", post(api::link))
+        .route("/hub/api/outcomes/{id}/links/{other}", axum::routing::delete(api::unlink))
+        .route("/hub/v1/outcomes/{id}/split", post(api::laptop_split))
+        // CER-646: the board's one Markdown renderer (pulldown-cmark + ammonia), for card words and comments.
+        .route("/api/render", post(api::render))
+        .route("/api/preview", post(api::preview))
         .route("/hub/api/cards", get(api::hub_cards))
         .route("/hub/api/overview", get(api::overview))
         .route("/hub/api/people", get(api::people))
@@ -301,9 +322,14 @@ pub enum HubCmd {
         /// Only for a single-tenant issuer, whose emails the directory's admins set.
         #[arg(long)]
         oidc_trust_email: bool,
-        /// Keep this Jira project in sync for the team (every 15 minutes, through `acli` on the hub's host).
+        /// Keep this Jira project in sync for the team (every 15 minutes, and right after a card asks for a story,
+        /// through `acli` on the hub's host). Without it the hub makes no Jira stories.
         #[arg(long)]
         jira_project: Option<String>,
+        /// Other Jira projects whose keys people may link to a card by hand, comma-separated (ENG,OPS). The hub
+        /// writes its section into every linked story, so it links keys of `--jira-project` and these only.
+        #[arg(long, value_delimiter = ',')]
+        jira_projects: Vec<String>,
     },
     /// Copy the hub's database, consistent while the hub runs, to a new file (`VACUUM INTO`).
     Backup {
@@ -317,7 +343,8 @@ pub enum HubCmd {
     /// Laptop tokens (run on the hub's host; people also make them on the team board).
     #[command(subcommand)]
     Token(TokenCmd),
-    /// Keep Jira in sync for the team once: a card per outcome, its status from the rolled-up stage.
+    /// Keep Jira in sync for the team once: a story for each card that asked for one, its status from the rolled-up
+    /// stage, and the cross-link between the card and its story.
     Jira {
         #[arg(long)]
         db: PathBuf,
@@ -411,7 +438,16 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             allow_domains,
             oidc_trust_email,
             jira_project,
+            jira_projects,
         } => {
+            let jira_projects: Vec<String> = jira_projects.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+            if let Some(bad) = jira_project
+                .iter()
+                .chain(&jira_projects)
+                .find(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+            {
+                return Err(Error::usage(format!("{bad:?} is no Jira project key, such as ENG")));
+            }
             if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) || prefix.is_empty() {
                 return Err(Error::usage("--prefix is letters and digits, such as TEAM"));
             }
@@ -440,16 +476,34 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
                 }
             }
             let store: Arc<dyn HubStore> = Arc::new(SqliteHub::open(&db)?);
+            // CER-646: the board offers Jira stories only with a project, and a story links back to the hub.
+            store.set_meta(cards::META_JIRA_PROJECT, jira_project.as_deref().unwrap_or(""))?;
+            store.set_meta(cards::META_JIRA_PROJECTS, &jira_projects.join(","))?;
+            store.set_meta(jira::META_HUB_URL, oidc.as_ref().map(|o| o.public_url.as_str()).unwrap_or(""))?;
             if let Some(project) = jira_project {
                 let jira_db = store.clone();
                 std::thread::Builder::new().name("loom-hub-jira".into()).spawn(move || {
+                    // Cards left alone are said once each time the set changes, not every pass.
+                    let mut skipped: Vec<String> = Vec::new();
                     loop {
                         match jira::sync(&*jira_db, &project, "Story", &crate::clock::SystemClock) {
-                            Ok(s) if !s.failed.is_empty() => eprintln!("loom hub: jira: {}", s.failed.join("; ")),
-                            Ok(_) => {}
+                            Ok(s) => {
+                                if !s.failed.is_empty() {
+                                    eprintln!("loom hub: jira: {}", s.failed.join("; "));
+                                }
+                                if s.skipped != skipped {
+                                    if !s.skipped.is_empty() {
+                                        eprintln!(
+                                            "loom hub: jira: left alone (a project this hub doesn't write to): {}",
+                                            s.skipped.join("; ")
+                                        );
+                                    }
+                                    skipped = s.skipped;
+                                }
+                            }
                             Err(e) => eprintln!("loom hub: jira: {}", e.message),
                         }
-                        std::thread::sleep(std::time::Duration::from_secs(900));
+                        jira::sleep(std::time::Duration::from_secs(900));
                     }
                 })?;
             }
@@ -507,9 +561,17 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             Out::new(&json!({"revoked": done}), if done { format!("{id} revoked") } else { format!("{id}: no live token of {person}") })
         }
         HubCmd::Jira { db, project, issue_type } => {
+            // One pass only: the board's Jira project stays what the server set (none without --jira-project).
             let h = SqliteHub::open(&db)?;
             let s = jira::sync(&h, &project, &issue_type, &*clock)?;
-            let text = format!("{} created, {} moved, {} failed", s.created.len(), s.moved.len(), s.failed.len());
+            let text = format!(
+                "{} created, {} written, {} moved, {} failed, {} later",
+                s.created.len(),
+                s.linked.len(),
+                s.moved.len(),
+                s.failed.len(),
+                s.later.len()
+            );
             Out::new(&s, text)
         }
         HubCmd::Audit { db, person } => {

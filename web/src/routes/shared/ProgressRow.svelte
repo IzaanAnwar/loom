@@ -21,10 +21,27 @@
   const word = $derived(row.status === 'waiting' ? `waits on ${row.waiting_on ?? 'the owner'}` : WORD[row.status]);
 </script>
 
-<div class="prow" data-epic-row={row.work.id} data-status={row.status}>
-  {#if !titled}
+{#if !titled}
+  <!-- An item's own page and peek: two plain lines that wrap in a narrow panel, one progress figure. -->
+  <div class="prow stacked" data-epic-row={row.work.id} data-status={row.status}>
     <span class="t">Progress</span>
-  {:else if linked}
+    <div class="lines">
+      <p class="l1">
+        <span class="bar" role="img" aria-label="{row.parts.pct}% of parts live"><span class="fill" style:width="{row.parts.pct}%"></span></span>
+        <span>{live}</span>
+      </p>
+      <p class="l2">
+        <span class:muted={row.when.startsWith('no date')}>{row.when}</span>
+        <span class="status" class:risk={row.status === 'at_risk'} class:wait={row.status === 'waiting'}>
+          {#if row.status === 'at_risk'}<Icon name="flag" size={12} />{/if}<span>{word}</span>
+        </span>
+      </p>
+      {#if row.status === 'at_risk' && row.reasons.length}<p class="why">{row.reasons.join('; ')}</p>{/if}
+    </div>
+  </div>
+{:else}
+<div class="prow" data-epic-row={row.work.id} data-status={row.status}>
+  {#if linked}
     <a class="t" href={workPath(row.work.id)} onclick={link} title={row.work.title}>{row.title}</a>
   {:else}
     <span class="t" title={row.work.title}>{row.title}</span>
@@ -42,6 +59,7 @@
     <p class="why">{row.reasons.join('; ')}</p>
   {/if}
 </div>
+{/if}
 
 <style>
   .prow {
@@ -79,10 +97,11 @@
     background: var(--surface-sunken);
     overflow: hidden;
   }
+  /* Progress fills green, like the cards' proofs: the accent is for the primary action and selection. */
   .fill {
     display: block;
     height: 100%;
-    background: var(--accent);
+    background: var(--green);
   }
   .pct {
     font-weight: 600;
@@ -119,6 +138,49 @@
     color: var(--warning-ink);
     font-size: var(--text-sm);
     white-space: normal;
+  }
+  .stacked {
+    grid-template-columns: 88px minmax(0, 1fr);
+    align-items: start;
+    padding: var(--s2) var(--s3);
+  }
+  .stacked .t {
+    min-height: 0;
+    color: var(--text-2);
+    font-weight: 500;
+  }
+  .lines {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .lines p {
+    margin: 0;
+  }
+  .l1 {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    font-weight: 500;
+  }
+  .l1 .bar {
+    flex: none;
+    width: 120px;
+  }
+  .l2 {
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .l2 .status {
+    display: inline;
+    white-space: normal;
+  }
+  .l2 .status::before {
+    content: '· ';
+    color: var(--text-3);
+  }
+  .l2 .status :global(svg) {
+    vertical-align: -2px;
   }
   @media (max-width: 720px) {
     .prow {
