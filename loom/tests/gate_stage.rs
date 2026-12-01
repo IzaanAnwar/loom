@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use loom::cli::app::Caller;
 use loom::cli::hook::text;
 use loom::domain::event::ty;
 use loom::domain::input::{DecisionAsk, EvidenceAdd};
@@ -25,7 +26,13 @@ fn quiet_council(name: &str) -> Env {
 
 /// One sync of the owner's open PR on `work`, changing a billing path, at `head` with checks `rollup`.
 fn sync(env: &mut Env, work: &str, head: &str, rollup: &str) {
+    sync_files(env, work, head, rollup, &["src/lib/payments/invoice.ts"]);
+}
+
+/// `sync`, with the PR changing `files`.
+fn sync_files(env: &mut Env, work: &str, head: &str, rollup: &str, files: &[&str]) {
     env.advance(1);
+    let nodes: Vec<_> = files.iter().map(|f| json!({"path": f})).collect();
     let node = json!({
         "repository": {"nameWithOwner": "acme/acme-app"},
         "number": 560, "title": "feat: invoices", "url": PR, "state": "OPEN", "isDraft": false,
@@ -35,8 +42,8 @@ fn sync(env: &mut Env, work: &str, head: &str, rollup: &str) {
         "reviews": {"nodes": []},
         "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": rollup, "contexts": {"nodes": []}}}}]},
         "reviewRequests": {"nodes": []}, "closingIssuesReferences": {"nodes": []},
-        "files": {"nodes": [{"path": "src/lib/payments/invoice.ts"}]},
-        "updatedAt": env.now().to_string(), "changedFiles": 1
+        "files": {"nodes": nodes},
+        "updatedAt": env.now().to_string(), "changedFiles": files.len()
     });
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let at = env.now();
@@ -497,7 +504,16 @@ fn a_dropped_merge_gate_holds_until_the_owners_own_yes() {
     sync(&mut env, &w, "1234567abcd", "SUCCESS");
     let d = gate(&mut env, &w);
     env.advance(4 * 24 * 60);
-    env.as_(&human(), |tx, ctx| ops::decide::drop(tx, ctx, &d.id, Some("not needed any more")));
+    // The owner's own Drop while the PR is open changes nothing, so it says what does.
+    let id = d.id.clone();
+    let refused = env.try_as(&human(), Source::Cli, |tx, ctx| ops::decide::drop(tx, ctx, &id, Some("not needed any more")));
+    assert!(refused.unwrap_err().message.contains("close the PR to clear this"));
+    // A drop recorded otherwise (an agent before gates were the owner's alone) still holds.
+    env.start_session("s0");
+    let (id, work) = (d.id.clone(), w.clone());
+    env.emit(&session("s0"), Source::Cli, move |ctx| {
+        ctx.event(ty::DECISION_DROPPED).decision(&id).work(Some(&work)).data(json!({"reason": "not needed any more"}))
+    });
     let g = owner_only_check(&mut env, &w);
     assert!(!g.ok, "dropped while its PR is open: the merge still waits");
     let why = loom::cli::core::gate::closed_by(&g);
@@ -531,20 +547,197 @@ fn a_dropped_merge_gate_holds_until_the_owners_own_yes() {
     assert!(!on_needs_you(&mut env, &d.id));
 }
 
-/// Review B1: loom's own drops let a merge gate go: the PR no longer touches its paths, its PR closed, its item
-/// shipped.
+/// Review B1, re-review NEW-B1: only loom's own drops let a merge gate go: moot (the PR no longer touches its paths)
+/// or its PR closed, recorded by loom itself. The same words from anyone else, or "the item shipped" from anyone,
+/// release nothing while the PR is open.
 #[test]
-fn a_merge_gate_loom_dropped_as_moot_lets_the_merge_go() {
+fn only_loom_dropping_a_gate_as_moot_lets_the_merge_go() {
     let mut env = quiet_council("gate-owner-moot");
     let w = env.work("Invoices");
     sync(&mut env, &w, "1234567abcd", "SUCCESS");
     let d = gate(&mut env, &w);
-    let (id, work) = (d.id.clone(), w.clone());
-    env.emit(&human(), Source::Cli, move |ctx| {
-        ctx.event(ty::DECISION_DROPPED).decision(&id).work(Some(&work)).data(json!({"reason": ops::gate::MOOT_GATE}))
-    });
-    assert!(owner_only_check(&mut env, &w).ok, "moot: nothing to hold");
+    let drop_as = |env: &mut Env, who: Caller, reason: &'static str, loom: bool| {
+        let (id, work) = (d.id.clone(), w.clone());
+        env.as_(&who, move |tx, ctx| {
+            let by = if loom { ops::gate::loom_ctx(tx, ctx)? } else { ctx.clone() };
+            let ev = by.event(ty::DECISION_DROPPED).decision(&id).work(Some(&work)).data(json!({"reason": reason}));
+            ops::emit(tx, &by, ev).map(|_| ())
+        });
+    };
+    drop_as(&mut env, human(), ops::gate::MOOT_GATE, false);
+    assert!(!owner_only_check(&mut env, &w).ok, "the moot words from the owner's terminal release nothing");
+    drop_as(&mut env, session("s1"), ops::gate::MOOT_GATE, false);
+    assert!(!owner_only_check(&mut env, &w).ok, "nor from an agent");
+    drop_as(&mut env, human(), ops::gate::SHIPPED_GATE, true);
+    assert!(!owner_only_check(&mut env, &w).ok, "an item shipping never releases a merge gate while its PR is open");
+    assert!(on_needs_you(&mut env, &d.id));
+    drop_as(&mut env, human(), ops::gate::MOOT_GATE, true);
+    assert!(owner_only_check(&mut env, &w).ok, "moot, by loom: nothing to hold");
     assert!(!on_needs_you(&mut env, &d.id));
+}
+
+/// Re-review NEW-B1: an agent can't cancel an item whose open PR waits on a merge gate; cancelled anyway (the owner,
+/// a tracker), the gate still holds the merge and stays on Needs you until the owner answers or the PR closes.
+#[test]
+fn a_cancelled_item_never_releases_its_open_prs_merge_gate() {
+    let mut env = quiet_council("gate-owner-cancel");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    review(&mut env, &w, true, Some("1234567abcd"));
+    let d = gate(&mut env, &w);
+    assert!(on_needs_you(&mut env, &d.id));
+    let id = w.clone();
+    let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::cancel(tx, ctx, &id, "not needed"));
+    let msg = refused.unwrap_err().message;
+    assert!(msg.contains("Only the owner cancels it") && msg.contains(&d.id), "{msg}");
+    assert_ne!(env.state(&w).stage, Stage::Cancelled);
+    env.as_(&human(), |tx, ctx| ops::work::cancel(tx, ctx, &w, "folded into another item"));
+    assert_eq!(env.state(&w).stage, Stage::Cancelled);
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Open, "its gate isn't dropped while the PR is open");
+    assert!(!owner_only_check(&mut env, &w).ok, "the merge still waits on the owner");
+    let by_pr = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(PR), GateFor::Merge));
+    assert!(!by_pr.unwrap().ok, "gate check --pr too");
+    assert!(on_needs_you(&mut env, &d.id), "the owner sees it on Needs you");
+    owner_answers(&mut env, &d.id, "Approve").unwrap();
+    assert!(owner_only_check(&mut env, &w).ok, "the owner's yes lets it go");
+}
+
+/// Re-review NEW-B2: a PR's merge gate holds its merge whichever item the PR is linked to now; an agent can't move
+/// the PR off the gated item, and the owner doing so changes nothing for `gate check --pr`.
+#[test]
+fn a_pr_moved_to_another_item_keeps_its_merge_gate() {
+    let mut env = quiet_council("gate-owner-relink");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    let other = env.work_with(loom::domain::input::WorkCreate {
+        title: "Copy fix".into(),
+        risk: Some(Risk::Low),
+        ..Default::default()
+    });
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    let check_pr = |env: &mut Env| {
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(PR), GateFor::Merge))
+            .unwrap()
+    };
+    let o = other.clone();
+    env.as_(&session("s1"), move |tx, ctx| loom::gh::sync::link_pr_why(tx, ctx, &o, PR, Some("it delivers the copy")));
+    let ww = w.clone();
+    let refused = env.try_as(&session("s1"), Source::Cli, move |tx, ctx| loom::gh::sync::unlink_pr(tx, ctx, &ww, PR, "wrong item"));
+    assert!(refused.unwrap_err().message.contains("Only the owner moves it"));
+    let ww = w.clone();
+    env.as_(&human(), move |tx, ctx| loom::gh::sync::unlink_pr(tx, ctx, &ww, PR, "wrong item"));
+    let p = env.db.read(|r| r.pr(PR)).unwrap().unwrap();
+    assert_eq!(p.work_id.as_deref(), Some(other.as_str()), "the PR is on the low-risk item now");
+    let g = check_pr(&mut env);
+    assert!(!g.ok && g.open.iter().any(|x| x.id == d.id), "{:?}", g.open);
+    let o = other.clone();
+    let on_other = env
+        .try_as(&session("s1"), Source::Cli, move |tx, ctx| ops::gate::check(&*tx, ctx, Some(&o), Some(PR), GateFor::Merge))
+        .unwrap();
+    assert!(!on_other.ok, "checked against the new item too");
+}
+
+/// Re-review NEW-S2: a path gate is judged moot by the PR's files against the paths it opened with: editing
+/// loom.toml's domains or paths releases nothing; a new head that no longer touches them does.
+#[test]
+fn editing_the_config_never_releases_an_open_path_gate() {
+    let mut env = quiet_council("gate-owner-config-paths");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    env.cfg.domain.get_mut("billing").unwrap().paths = vec!["**/nothing/**".into()];
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    sync(&mut env, &w, "2345678bcde", "SUCCESS");
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Open, "other paths in loom.toml: still open");
+    env.cfg.gate.merge.domains.retain(|x| x != "billing");
+    sync(&mut env, &w, "3456789cdef", "SUCCESS");
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Open, "billing no longer gated in loom.toml: still open");
+    assert!(!owner_only_check(&mut env, &w).ok);
+    sync_files(&mut env, &w, "456789adef0", "SUCCESS", &["README.md"]);
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Dropped, "the PR's files left billing: moot");
+    assert!(owner_only_check(&mut env, &w).ok);
+}
+
+/// Re-review NEW-S1: a Hold says the builder was told only when a live session got it.
+#[test]
+fn a_hold_is_told_only_to_a_live_session() {
+    let mut env = quiet_council("gate-owner-told");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
+    let w = env.work("Invoices");
+    let ask = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge the invoices change".into(),
+        ask: "Approve the merge?".into(),
+        unblocks: "the invoices release".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w.clone()),
+    };
+    let asked = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), None));
+    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()) };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &asked.id, "Approve", &how)).unwrap();
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("on"), None));
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "exit", None));
+    owner_answers(&mut env, &asked.id, "Hold").unwrap();
+    let held = card_of(&mut env, &asked.id).held.expect("the Hold shows");
+    assert!(!held.told, "s1 ended: nobody got it");
+    env.start_session("s2");
+    env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, PR, ClaimHow::Auto, None));
+    owner_answers(&mut env, &asked.id, "Hold, add screenshots").unwrap();
+    assert!(card_of(&mut env, &asked.id).held.unwrap().told, "s2 holds the PR and is live");
+    assert!(told(&mut env, "s2").iter().any(|t| t.contains("add screenshots")));
+}
+
+/// Re-review nit: the owner's own Hold on a gate keeps it on Needs you while the PR is open, with Approve there: no
+/// terminal supersede needed.
+#[test]
+fn an_owner_held_gate_stays_on_needs_you_with_approve() {
+    let mut env = quiet_council("gate-owner-held");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    review(&mut env, &w, true, Some("1234567abcd"));
+    let d = gate(&mut env, &w);
+    let held = owner_answers(&mut env, &d.id, "Hold").unwrap();
+    assert_eq!(held.state, DecisionState::Answered);
+    assert!(on_needs_you(&mut env, &d.id), "the owner's Hold keeps it on Needs you");
+    let card = card_of(&mut env, &d.id);
+    assert_eq!(card.held.as_ref().map(|h| h.said.as_str()), Some("Hold"));
+    assert!(card.passed_by.is_none());
+    let g = owner_only_check(&mut env, &w);
+    let why = loom::cli::core::gate::closed_by(&g);
+    assert!(why.contains("waits on the owner's Approve on Needs you") && !why.contains("supersede"), "{why}");
+    let passed = owner_answers(&mut env, &d.id, "Approve").unwrap();
+    assert_eq!(passed.answer.as_deref(), Some("Approve"));
+    assert!(owner_only_check(&mut env, &w).ok);
+    assert!(!on_needs_you(&mut env, &d.id));
+}
+
+/// Re-review nit: a session holding a PR whose merge gate an agent passed (still waiting on the owner) keeps its
+/// claims while quiet.
+#[test]
+fn a_session_whose_pr_waits_on_the_owners_gate_keeps_its_claims() {
+    let mut env = quiet_council("gate-owner-quiet");
+    env.start_session("s1");
+    env.start_session("s2");
+    env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, PR, ClaimHow::Auto, None));
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), None));
+    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()) };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how)).unwrap();
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("on"), None));
+    assert!(on_needs_you(&mut env, &d.id));
+    env.advance(49 * 60);
+    env.as_(&human(), |tx, ctx| ops::truth::sweep(tx, ctx, true));
+    let kept = env.db.read(|r| r.claims(None)).unwrap().iter().any(|c| c.target == PR && c.session_id == "s2");
+    assert!(kept, "s2's PR waits on the owner's gate: its claim stays");
 }
 
 /// Review S2: a merge gate an agent asked (naming no PR) that an agent passed waits on Needs you while its item has an

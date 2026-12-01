@@ -458,7 +458,7 @@ fn key(o: &Overlap) -> String {
     format!("overlap:{}:{}|{}", o.repo, x.branch, y.branch)
 }
 
-fn service() -> Actor {
+pub(crate) fn service() -> Actor {
     Actor {
         id: ACTOR.to_string(),
         kind: ActorKind::Service,

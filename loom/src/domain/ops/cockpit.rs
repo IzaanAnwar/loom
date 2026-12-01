@@ -884,7 +884,7 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
                 at: e.ts,
                 told: e.data.get("told").and_then(|v| v.as_bool()).unwrap_or(false),
             }),
-        None => None,
+        None => owner_held(r, &d)?,
     };
     if d.kind == DecisionKind::Task && descriptions.iter().all(|x| x.trim().is_empty()) {
         descriptions = d.options.iter().map(|o| super::ask_card::task_does(o, brief.verify.as_deref())).collect();
@@ -925,6 +925,40 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         held,
         row,
     })
+}
+
+/// The owner's own Hold (or other words that aren't a yes) on a merge gate whose PR is open: the card says so and
+/// offers Approve again, no terminal supersede needed.
+fn owner_held(r: &dyn Reader, d: &Decision) -> Result<Option<Held>> {
+    let held = d.gate_for == Some(GateFor::Merge)
+        && matches!(d.state, DecisionState::Answered | DecisionState::Done)
+        && super::gate::answered_by_owner(d)
+        && !d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
+    let (Some(said), Some(at)) = (d.answer.clone(), d.answered_at) else { return Ok(None) };
+    if !held || !super::gate::pr_open_for(r, d)? {
+        return Ok(None);
+    }
+    // The latest of the answer and the owner's later words on it (a second Hold is a note).
+    let q = EventQuery {
+        decision_id: Some(d.id.clone()),
+        kinds: vec![ty::DECISION_ANSWERED.into(), ty::DECISION_NOTED.into()],
+        newest_first: true,
+        limit: Some(20),
+        ..Default::default()
+    };
+    let latest = r.events(&q)?.into_iter().find(|e| {
+        e.kind == ty::DECISION_ANSWERED || e.data.get("held").and_then(|v| v.as_bool()) == Some(true)
+    });
+    let told = |e: &Event| e.data.get("told").and_then(|v| v.as_bool()).unwrap_or(false);
+    Ok(Some(match latest {
+        Some(e) if e.kind == ty::DECISION_NOTED => Held {
+            said: e.data.get("note").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+            at: e.ts,
+            told: told(&e),
+        },
+        Some(e) => Held { said, at, told: told(&e) },
+        None => Held { said, at, told: false },
+    }))
 }
 
 /// The card for one decision by id, wherever the board shows it.

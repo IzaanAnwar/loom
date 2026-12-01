@@ -24,10 +24,11 @@
   const task = $derived(d.kind === 'task');
   /** CER-645: an open question or approval shows as the one ask card Needs you shows; a task keeps its body view. */
   const asCard = $derived(open && !task && d.kind !== 'note');
-  /** D-1023: a merge gate someone else passed or dropped may still wait on the owner's own Approve (`passed_by`). */
+  /** D-1023: a merge gate someone else passed or dropped, or the owner held, may still wait on the owner's own
+   *  Approve (`passed_by`, `held`). */
   const maybeOwed = $derived(!open && d.gate_for === 'merge');
   let card = $state<Card | null>(null);
-  const owed = $derived(maybeOwed && !!card?.passed_by);
+  const owed = $derived(maybeOwed && (!!card?.passed_by || !!card?.held));
   const shown = $derived((asCard && !!card) || owed);
   $effect(() => {
     if (!asCard && !maybeOwed) return;
@@ -110,7 +111,7 @@
     <footer class="muted">
       {#if d.unblocks}<span class="unblocks" title="Unblocks: {d.unblocks}">Unblocks {d.unblocks}</span>{/if}
       <span class="spacer"></span>
-      <button class="text" disabled={busy} onclick={() => run(() => api.done(d.id))}>Mark done</button>
+      {#if d.gate_for !== 'merge'}<button class="text" disabled={busy} onclick={() => run(() => api.done(d.id))}>Mark done</button>{/if}
       {#if d.gate_for === 'merge'}{:else if confirmDrop}
         <button class="text danger" disabled={busy} onclick={() => run(() => api.drop(d.id))}>Confirm drop</button>
         <button class="text" onclick={() => (confirmDrop = false)}>Keep</button>

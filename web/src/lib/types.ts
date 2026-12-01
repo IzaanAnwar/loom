@@ -2267,7 +2267,7 @@ export interface NowCard extends DecisionRow {
   still_needed: boolean;
   /** D-1023: a merge gate someone else passed or dropped ("passed by agent:main in s1"): it waits on the owner. */
   passed_by?: string;
-  /** The owner's Hold (or other words) on such a gate, and whether the session behind its PR was told. */
+  /** The owner's Hold (or other words) on such a gate, or on any merge gate whose PR is open, and whether a live session behind its PR was told. */
   held?: { said: string; at: string; told: boolean };
 }
 

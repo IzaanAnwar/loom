@@ -45,6 +45,9 @@ pub fn closed_by(g: &GateCheck) -> String {
         } else if approved && d.state != DecisionState::Open {
             let by = d.answer_from.as_ref().map(ops::decide::describe).or(d.answered_by.clone()).unwrap_or_default();
             t.push(format!("  approved by {by}, not the owner: waits on the owner's own Approve on Needs you"));
+        } else if let Some(a) = d.answer.as_deref().filter(|_| d.state != DecisionState::Open && g.before == GateFor::Merge) {
+            // An owner-held merge gate waits on their Approve on Needs you; no terminal supersede needed.
+            t.push(format!("  answered \"{a}\", not a yes: waits on the owner's Approve on Needs you"));
         } else if let Some(a) = d.answer.as_deref().filter(|_| d.state != DecisionState::Open) {
             t.push(format!(
                 "  answered \"{a}\", not a yes; if the owner approves: `loom decide supersede {} --answer Approve \

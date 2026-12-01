@@ -352,7 +352,12 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
             waiting_on_review += 1;
             continue;
         }
-        if d.gate_for.is_some() && super::gate::item_shipped(r, d.work_id.as_deref())? {
+        // A shipped or cancelled item's gates are moot, but a merge gate whose PR is open still holds that merge
+        // (re-review NEW-B1): it stays here for the owner.
+        if d.gate_for.is_some()
+            && super::gate::item_shipped(r, d.work_id.as_deref())?
+            && !(d.gate_for == Some(GateFor::Merge) && super::gate::pr_open_for(r, &d)?)
+        {
             continue;
         }
         let session_name = match &d.asked_by_session {
@@ -380,11 +385,10 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
 
 /// D-1023: merge gates an agent, the council or a rule approved, or anyone dropped, while their PR is still open (an
 /// agent-asked gate naming no PR: while its item has an open PR), with merge gates the owner's alone: they hold the
-/// merge until the owner's own answer, so they wait on Needs you with the open ones.
+/// merge until the owner's own answer, so they wait on Needs you with the open ones. So does a gate answered with
+/// anything but a yes (the owner's own Hold too) while its PR is open: its Approve is on the card, no terminal needed.
 pub fn passed_without_owner(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
-    if !super::settings::gates_owner_only(r, ctx.cfg)? {
-        return Ok(Vec::new());
-    }
+    let owner_only = super::settings::gates_owner_only(r, ctx.cfg)?;
     let q = DecisionQuery {
         states: vec![DecisionState::Answered, DecisionState::Done, DecisionState::Dropped],
         gate_for: Some(GateFor::Merge),
@@ -396,7 +400,8 @@ pub fn passed_without_owner(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> 
             DecisionState::Dropped => super::gate::dropped_but_holding(r, ctx, &d)?,
             _ => {
                 let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
-                approved && !super::gate::answered_by_owner(&d) && super::gate::pr_open_for(r, &d)?
+                let owed = !approved || (owner_only && !super::gate::answered_by_owner(&d));
+                owed && super::gate::pr_open_for(r, &d)?
             }
         };
         if holds {

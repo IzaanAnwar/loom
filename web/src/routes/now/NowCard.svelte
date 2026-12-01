@@ -127,7 +127,7 @@
   <h3 id="q-{card.id}" class="headline">{card.headline}</h3>
   {#if card.origin}<p class="origin" data-origin>{card.origin}</p>{/if}
 
-  {#if card.liveness || card.explain_asked || explained || stillNeeded || card.passed_by}
+  {#if card.liveness || card.explain_asked || explained || stillNeeded || card.passed_by || card.held}
     <ul class="flags">
       {#if card.passed_by}<li class="warn" data-passed-by>Earlier {card.passed_by}; merge gates are yours now, so it waits for your answer</li>{/if}
       {#if card.held}<li data-held>You said “{card.held.said}” {agoText(card.held.at, clock.now)}; {card.held.told ? 'the builder was told' : 'no session holds its PR, so nobody was told'}</li>{/if}

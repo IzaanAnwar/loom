@@ -16,7 +16,7 @@ use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;
-use crate::store::{DecisionQuery, EventQuery, Reader, RunQuery, Tx, WorkQuery};
+use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx, WorkQuery};
 
 pub const KEY: &str = "truth";
 const HOUR: u64 = 3600;
@@ -156,13 +156,27 @@ fn claims_released(r: &dyn Reader, session: &str, now: Ts, waiting: &BTreeSet<St
     Ok(None)
 }
 
-/// The sessions still waiting on something: an open question they asked, or a PR they hold with an open gate.
-fn sessions_waiting(r: &dyn Reader, claims: &[Claim]) -> Result<BTreeSet<String>> {
-    let open = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
+/// The sessions still waiting on something: an open question they asked, or a PR they hold with an open gate, or a
+/// merge gate someone else passed, dropped or held that still waits on the owner (re-review nit).
+fn sessions_waiting(r: &dyn Reader, ctx: &Ctx, claims: &[Claim]) -> Result<BTreeSet<String>> {
+    let mut open = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
+    open.extend(super::home::passed_without_owner(r, ctx)?);
     let mut out: BTreeSet<String> = open.iter().filter_map(|d| d.asked_by_session.clone()).collect();
-    let gated: BTreeSet<&str> =
-        open.iter().filter(|d| d.gate_for.is_some()).filter_map(|d| super::gate::pr_of(&d.unblocks)).collect();
-    for c in claims.iter().filter(|c| c.kind == ClaimKind::Pr && gated.contains(c.target.as_str())) {
+    let mut gated: BTreeSet<String> = BTreeSet::new();
+    for d in open.iter().filter(|d| d.gate_for.is_some()) {
+        match (super::gate::pr_of(&d.unblocks), d.state, d.work_id.as_deref()) {
+            (Some(url), _, _) => {
+                gated.insert(url.to_string());
+            }
+            // An agent-asked gate naming no PR holds its item's open PRs.
+            (None, s, Some(w)) if s != DecisionState::Open => {
+                let q = PrQuery { work_id: Some(w.to_string()), states: vec![PrState::Open, PrState::Draft], ..Default::default() };
+                gated.extend(r.prs(&q)?.into_iter().map(|p| p.url));
+            }
+            _ => {}
+        }
+    }
+    for c in claims.iter().filter(|c| c.kind == ClaimKind::Pr && gated.contains(&c.target)) {
         out.insert(c.session_id.clone());
     }
     Ok(out)
@@ -211,7 +225,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, fix: bool) -> Result<Truth> {
         }
     }
     let claims = tx.claims(None)?;
-    let waiting = sessions_waiting(&*tx, &claims)?;
+    let waiting = sessions_waiting(&*tx, ctx, &claims)?;
     for c in claims {
         if let Some(reason) = claims_released(&*tx, &c.session_id, ctx.now, &waiting)? {
             t.claims_released += 1;

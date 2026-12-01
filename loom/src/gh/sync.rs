@@ -188,7 +188,7 @@ fn sync_one(
     for w in snap.pr.work_id.iter().chain(&snap.pr.also_work).filter(|w| !before.contains(w)) {
         ops::evidence::share_qa_deploys(tx, ctx, &snap.pr, w)?;
     }
-    open_gates(tx, ctx, &snap, report)?;
+    open_gates(tx, ctx, &snap, old.as_ref().and_then(|o| o.head_sha.as_deref()), report)?;
     if let Some(work_id) = snap.pr.work_id.as_deref() {
         ops::gate::restage(tx, ctx, work_id, Some(&snap.pr.url))?;
     }
@@ -624,6 +624,20 @@ pub fn unlink_pr(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason: &
         }
         return Err(Error::usage(format!("{url} doesn't link {work_id}")));
     }
+    // Re-review NEW-B2: an agent doesn't move an open PR off the item whose merge gate holds it (a gate naming no PR
+    // follows its item's PRs); the gates that name the PR hold its merge on any item anyway.
+    if ctx.actor.kind == ActorKind::Agent && matches!(p.state, PrState::Open | PrState::Draft) {
+        let gates: Vec<String> = ops::gate::holding(&*tx, ctx, Some(work_id), Some(url), GateFor::Merge)?
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        if !gates.is_empty() {
+            return Err(Error::refused(format!(
+                "{url} waits on the owner's merge gate on {work_id} ({}). Only the owner moves it off {work_id}",
+                gates.join(", ")
+            )));
+        }
+    }
     if primary {
         p.work_id = (!p.also_work.is_empty()).then(|| p.also_work.remove(0));
     } else {
@@ -742,37 +756,71 @@ fn dropped_as_moot(r: &dyn crate::store::Reader, id: &str) -> Result<bool> {
     }))
 }
 
-/// Gates apply to the self actor's open PRs on a work item; other authors' PRs are read-only here.
-fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport) -> Result<()> {
+/// The path patterns a sync-opened path gate was opened with (none for a gate from before they were kept).
+fn gate_paths(r: &dyn Reader, id: &str) -> Result<Option<Vec<String>>> {
+    let q = EventQuery { decision_id: Some(id.to_string()), kinds: vec![ty::DECISION_ASKED.into()], limit: Some(1), ..Default::default() };
+    Ok(r.events(&q)?.first().and_then(|e| {
+        e.data.get("paths")?.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+    }))
+}
+
+/// Gates apply to the self actor's open PRs on a work item; other authors' PRs are read-only here. `old_head` is the
+/// PR's head before this sync.
+fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, old_head: Option<&str>, report: &mut SyncReport) -> Result<()> {
     let (Some(work_id), true, PrState::Open) = (s.pr.work_id.as_deref(), s.own, s.pr.state) else {
         return Ok(());
     };
     let Some(work) = tx.work(work_id)? else { return Ok(()) };
     let label = format!("{}#{}", s.pr.repo.rsplit('/').next().unwrap_or(&s.pr.repo), s.pr.number);
-    let gh_needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files);
-    let needs = match gh_needs.iter().any(|n| n.domain.is_some()) {
-        true => match crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr)
-            .and_then(|c| c.own_files(&ctx.cfg.gate.merge.trunks))
-        {
-            Some(own) => gate::merge_needs(ctx.cfg, &work, &label, &own, Some(own.len() as u32)),
-            None => gh_needs,
-        },
-        false => gh_needs,
-    };
     let gates = tx.decisions(&DecisionQuery {
         work_id: Some(work_id.to_string()),
         gate_for: Some(GateFor::Merge),
         ..Default::default()
     })?;
-    for d in gates.iter().filter(|d| {
-        d.state == DecisionState::Open
-            && d.answer.is_none()
-            && ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str())
-            && d.what.starts_with(&format!("Merge gate: {label} changes "))
-            && !needs.iter().any(|n| n.what == d.what)
-    }) {
-        let ev = ctx.event(ty::DECISION_DROPPED).decision(&d.id).work(Some(work_id));
-        ops::emit(tx, ctx, ev.data(json!({"reason": MOOT_GATE})))?;
+    let path_gate = format!("Merge gate: {label} changes ");
+    let path_gates: Vec<&Decision> = gates
+        .iter()
+        .filter(|d| {
+            d.state == DecisionState::Open
+                && d.answer.is_none()
+                && ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str())
+                && d.what.starts_with(&path_gate)
+        })
+        .collect();
+    let gh_needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files);
+    let own = match gh_needs.iter().any(|n| n.domain.is_some()) || !path_gates.is_empty() {
+        true => crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(&ctx.cfg.gate.merge.trunks)),
+        false => None,
+    };
+    let (files, changed): (&[String], Option<u32>) = match &own {
+        Some(o) => (o.as_slice(), Some(o.len() as u32)),
+        None => (s.files.as_slice(), s.changed_files),
+    };
+    let needs = match &own {
+        Some(o) => gate::merge_needs(ctx.cfg, &work, &label, o, Some(o.len() as u32)),
+        None => gh_needs,
+    };
+    // Re-review NEW-S2: a path gate is moot only when the PR's files no longer touch the paths it was opened with
+    // (nor today's); loom.toml's domains or paths changing since release nothing. A gate from before its paths were
+    // kept is judged by today's rules, and only on a new head.
+    let new_head = old_head.is_some_and(|h| s.pr.head_sha.as_deref() != Some(h));
+    let mut moot = Vec::new();
+    for d in path_gates {
+        let still = needs.iter().any(|n| n.what == d.what)
+            || match gate_paths(&*tx, &d.id)? {
+                Some(paths) => gate::still_touches(&paths, files, changed),
+                None => !new_head,
+            };
+        if !still {
+            moot.push(d.id.clone());
+        }
+    }
+    if !moot.is_empty() {
+        let loom = ops::gate::loom_ctx(tx, ctx)?;
+        for id in moot {
+            let ev = loom.event(ty::DECISION_DROPPED).decision(&id).work(Some(work_id));
+            ops::emit(tx, &loom, ev.data(json!({"reason": MOOT_GATE})))?;
+        }
     }
     if needs.is_empty() {
         return Ok(());
@@ -786,7 +834,11 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
         }
     }
     for need in needs.into_iter().filter(|n| !asked.contains(&n.what)) {
-        let d = ops::decide::ask(
+        let extra = match need.domain.is_some() {
+            true => json!({"paths": need.paths}),
+            false => json!({}),
+        };
+        let d = ops::decide::ask_with(
             tx,
             ctx,
             &DecisionAsk {
@@ -798,6 +850,7 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
                 gate_for: Some(GateFor::Merge),
                 work_id: Some(work_id.to_string()),
             },
+            extra,
         )?;
         report.gates_opened.push(d.id);
     }
