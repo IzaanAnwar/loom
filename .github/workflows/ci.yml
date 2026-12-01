@@ -57,6 +57,10 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # Fifty test binaries with full debug info outgrow a runner's disk and memory at link time.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     defaults:
       run:
         shell: bash

@@ -211,7 +211,15 @@ pub fn relayed(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
     };
     let mut out = Vec::new();
     for d in r.decisions(&q)? {
+        // Cheap checks first (Needs you reads this on every load, CER-572): an Approve not given by the owner
+        // themselves, on a stored plan.
+        if !d.answer.as_deref().is_some_and(approves) || super::gate::answered_by_owner(&d) {
+            continue;
+        }
         let Some(work_id) = d.work_id.clone() else { continue };
+        if stored(r, &d.id)?.is_none() {
+            continue;
+        }
         let Some(parent) = r.work(&work_id)? else { continue };
         if waits_on_owner(r, ctx, &d, &parent)? {
             out.push(d);

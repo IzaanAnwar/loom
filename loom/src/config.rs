@@ -754,6 +754,7 @@ mod tests {
         assert_eq!(merged, full, "a key the built-in has is missing from fixtures/test-loom.toml");
     }
 
+    #[cfg(unix)] // Unix path fixtures
     #[test]
     fn the_database_is_loom_db_else_the_configured_path_under_home() {
         let s = StoreConfig { path: "~/.local/share/acme/loom.db".into() };
@@ -815,6 +816,7 @@ mod tests {
         assert_eq!(Config::locate(&env, &|_| true), Some(PathBuf::from("/tmp/x.toml")));
     }
 
+    #[cfg(unix)] // Unix path fixtures
     #[test]
     fn the_xdg_file_is_next_then_the_home_config() {
         let env = env_of(&[("LOOM_CONFIG", ""), ("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/h")]);
@@ -825,6 +827,7 @@ mod tests {
         assert_eq!(Config::locate(&env, &|_| true), Some(PathBuf::from("/h/.config/loom/loom.toml")), "not absolute");
     }
 
+    #[cfg(unix)] // Unix path fixtures
     #[test]
     fn no_file_means_the_built_in_and_the_working_directory_is_never_read() {
         let env = env_of(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/h")]);

@@ -615,6 +615,7 @@ mod tests {
         assert!(h.contains(r#"class="markdown-alert-note""#), "{h}");
     }
 
+    #[cfg(unix)] // Unix absolute paths as doc links
     #[test]
     fn a_documents_links_open_in_the_reader_and_its_images_load_raw() {
         let h = render_doc(DOC, Path::new("/w/repo/docs")).html;
@@ -646,6 +647,7 @@ mod tests {
         assert!(h.contains(r#"<div id="doc-api">x</div>"#), "ids are prefixed and unknown classes dropped: {h}");
     }
 
+    #[cfg(unix)] // Unix absolute paths as doc links
     #[test]
     fn a_doc_path_in_a_body_links_to_the_reader() {
         let html = render("Read `/w/briefs/plan.md` and [this](/w/x.md) or `not/abs.md` or `/w/tool.exe`.");
@@ -741,6 +743,7 @@ mod tests {
         assert!(!html.contains("<input"), "{html}");
     }
 
+    #[cfg(unix)] // Unix absolute paths as doc links
     #[test]
     fn a_local_screenshot_shows_inline_and_a_bare_report_path_opens_in_the_reader() {
         let html = render("See `/Users/me/shots/now.png` and the report /Users/me/reports/audit.md.");

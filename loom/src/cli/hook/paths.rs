@@ -17,7 +17,7 @@ impl Paths {
             data_dir: components(&normalize(data_dir)),
             db_file: "loom.db".into(),
             config_dir: None,
-            home: home.trim_end_matches('/').to_string(),
+            home: normalize(home).trim_end_matches('/').to_string(),
         }
     }
 
@@ -35,6 +35,7 @@ impl Paths {
 
     /// `word` as an absolute path: `~` and `$HOME` expanded, a relative one taken from `cwd`, `.` and `..` folded.
     pub fn resolve(&self, cwd: &str, word: &str) -> String {
+        let word = &slashes(word);
         let home = self.home.as_str();
         let expanded = if let Some(rest) = word.strip_prefix("~/") {
             format!("{home}/{rest}")
@@ -42,10 +43,10 @@ impl Paths {
             home.to_string()
         } else if let Some(rest) = word.strip_prefix("$HOME").or_else(|| word.strip_prefix("${HOME}")) {
             format!("{home}{rest}")
-        } else if word.starts_with('/') {
+        } else if word.starts_with('/') || drive(word) {
             word.to_string()
         } else {
-            format!("{}/{word}", cwd.trim_end_matches('/'))
+            format!("{}/{word}", normalize(cwd).trim_end_matches('/'))
         };
         normalize(&expanded)
     }
@@ -72,7 +73,7 @@ impl Paths {
         if !shaped {
             return false;
         }
-        let dir = std::path::PathBuf::from(format!("/{}/artefacts", self.data_dir.join("/")));
+        let dir = std::path::PathBuf::from(format!("{}/artefacts", on_disk(&self.data_dir)));
         let file = dir.join(&parts[n + 1]);
         let plain = |p: &std::path::Path, want_dir: bool| {
             std::fs::symlink_metadata(p)
@@ -127,7 +128,28 @@ fn components(path: &str) -> Vec<String> {
     path.split('/').filter(|c| !c.is_empty()).map(str::to_string).collect()
 }
 
+/// CER-652: on Windows a path may use `\\` and start with a drive (`C:\\Users`): both read as `/C:/Users` here, so the
+/// same checks hold. Unix paths are left as they are.
+fn slashes(path: &str) -> String {
+    if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() }
+}
+
+/// A Windows path from a drive's root (`C:/…`).
+fn drive(path: &str) -> bool {
+    let b = path.as_bytes();
+    cfg!(windows) && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/')
+}
+
+/// The components back as a path the system opens: `/a/b`, or `C:/a/b` on Windows.
+fn on_disk(parts: &[String]) -> String {
+    match parts.first() {
+        Some(first) if drive(first) => parts.join("/"),
+        _ => format!("/{}", parts.join("/")),
+    }
+}
+
 fn normalize(path: &str) -> String {
+    let path = slashes(path);
     let mut out: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -241,5 +263,21 @@ mod tests {
         assert!(glob_match("ac?e", "acme"));
         assert!(glob_match("[a]*", "acme") && !glob_match("[!a]*", "acme"));
         assert!(!glob_match("loom.db*", "serve.token"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::Paths;
+
+    /// CER-652: a Windows path, with backslashes or a drive, reaches the data directory as a Unix one does.
+    #[test]
+    fn windows_paths_are_guarded_like_unix_ones() {
+        let p = Paths::new(r"C:\Users\me\AppData\loom", r"C:\Users\me");
+        assert!(p.is_guarded(&p.resolve(r"C:\work", r"C:\Users\me\AppData\loom\serve.token")));
+        assert!(p.is_guarded(&p.resolve(r"C:\Users\me\AppData", r"loom\x")));
+        assert!(p.is_guarded(&p.resolve(r"C:\work", "~/AppData/loom/serve.token")));
+        assert!(!p.is_guarded(&p.resolve(r"C:\work", r"C:\Users\me\AppData\loom\loom.db")), "the database may be read");
+        assert!(!p.is_guarded(&p.resolve(r"C:\work", r"C:\work\README.md")));
     }
 }

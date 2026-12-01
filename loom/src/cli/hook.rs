@@ -1483,7 +1483,8 @@ mod tests {
         let caller = hook_caller(&Input::default());
         let actor = db.read(|r| Ok(caller.resolve(r, &cfg, now, Source::Hook)?.actor)).unwrap();
         assert_eq!(actor.kind, ActorKind::Agent);
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

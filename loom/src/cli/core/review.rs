@@ -306,6 +306,7 @@ mod tests {
         review::ExternalReviewer { command: command.into(), model: "m-1".into(), timeout: timeout.into() }
     }
 
+    #[cfg(unix)] // sh and a process group
     #[test]
     fn the_external_reviewer_is_optional_and_never_approves_by_failing() {
         let dir = std::env::temp_dir().join(format!("loom-review-external-{}", std::process::id()));
