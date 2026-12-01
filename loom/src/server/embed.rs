@@ -25,7 +25,7 @@ pub fn listen(sock: &Path, embedder: Arc<Embedder>) -> std::io::Result<()> {
     let (listener, secret) = {
         let l = std::os::unix::net::UnixListener::bind(sock)?;
         crate::sys::make_private(sock)?;
-        (l, None)
+        (l, None::<String>)
     };
     #[cfg(not(unix))]
     let (listener, secret) = {
