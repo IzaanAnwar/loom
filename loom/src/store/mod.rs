@@ -22,7 +22,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -297,6 +297,8 @@ pub trait Reader {
     fn run_cache(&self, key: &str) -> Result<Option<CachedRun>>;
     /// Each work item's newest event time.
     fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>>;
+    /// CER-572: each item's newest fact's seq (`truth::FACT_KINDS` less echoes), from the `work_activity` rollup.
+    fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>>;
     /// Each work item's newest act by an agent or a person (seq, time): no sync, import, usage, claim or
     /// derived state events.
     fn work_acted(&self) -> Result<std::collections::BTreeMap<String, (i64, Ts)>>;

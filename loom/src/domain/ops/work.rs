@@ -886,6 +886,7 @@ pub fn board_with(
         ..Default::default()
     };
     let touched = r.work_touched()?;
+    let fact_seqs = r.work_fact_seqs()?;
     let acted = r.work_acted()?;
     let truth = super::truth::Truth::read(r)?;
     // CER-585: only items with a claim or a test weakening on record are checked, read once by kind.
@@ -905,8 +906,12 @@ pub fn board_with(
         }
         c.owner = super::claim::owner(r, ctx.now, ClaimKind::Work, &c.work.id)?;
         c.blocked_why = super::standing::blocked_why(r, ctx.cfg, ctx.now, &c.work)?;
-        // Final review N4: the item's last fact is read once per card, for its words and the pause alike.
-        let last = super::truth::last_fact_event(r, &c.work.id, super::truth::ECHOES)?;
+        // Final review N4: the item's last fact is read once per card, for its words and the pause alike; CER-572:
+        // found by the `work_activity` rollup's seq, one row read instead of a walk of the item's log.
+        let last = match fact_seqs.get(&c.work.id) {
+            Some(seq) => r.event(*seq)?,
+            None => None,
+        };
         c.last_fact = last.as_ref().and_then(super::card_truth::fact_of);
         let running = c.work.exec_summary.counts.keys().any(|s| s.is_live());
         c.quiet = super::truth::is_quiet(&c.work, c.last_fact.as_ref().map(|f| f.at), running, ctx.now);

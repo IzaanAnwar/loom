@@ -581,9 +581,9 @@ impl Bin {
         let cfg = TEST_CONFIG
             .replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]")
             .replace("builders = 4", &format!("builders = {builders}"))
-            .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", dir.join("clones").display()))
-            .replace("\"~/Work/acme/.worktrees/.loom-target\"", &format!("\"{}\"", dir.join("builds").display()))
-            .replace("\"~/Work/acme/.worktrees\"", &format!("\"{}\"", dir.join("worktrees").display()));
+            .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", toml_path(&dir.join("clones"))))
+            .replace("\"~/Work/acme/.worktrees/.loom-target\"", &format!("\"{}\"", toml_path(&dir.join("builds"))))
+            .replace("\"~/Work/acme/.worktrees\"", &format!("\"{}\"", toml_path(&dir.join("worktrees"))));
         std::fs::write(dir.join("loom.toml"), cfg).unwrap();
         // Hooks never create the database (CER-285); the session that runs them has one.
         drop(loom::store::Db::open(&dir.join("data/loom.db")).unwrap());

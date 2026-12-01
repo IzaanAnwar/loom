@@ -408,7 +408,7 @@ impl Bin {
         let clones = dir.join("clones");
         let cfg = TEST_CONFIG
             .replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]")
-            .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", clones.display()));
+            .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", toml_path(&clones)));
         std::fs::write(dir.join("loom.toml"), cfg).unwrap();
         // Hooks never create the database (CER-285); the session that runs them has one.
         drop(loom::store::Db::open(&dir.join("data/loom.db")).unwrap());

@@ -26,6 +26,11 @@ impl Drop for Server {
 
 const T0: &str = "2026-11-03T12:00:00Z";
 
+/// A path as a TOML basic string holds it: Windows' backslashes would read as escapes (CER-652).
+fn toml_path(p: &Path) -> String {
+    p.display().to_string().replace('\\', "/")
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("loom-server-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -46,7 +51,7 @@ fn loom_at(bin: &Path, dir: &Path, now: &str) -> Command {
             &config,
             TEST_CONFIG
                 .replace("ancestors = [\"claude\"]", "ancestors = []")
-                .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", dir.join("clones").display())),
+                .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", toml_path(&dir.join("clones")))),
         )
         .unwrap();
     }

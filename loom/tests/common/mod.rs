@@ -32,6 +32,12 @@ impl Drop for Env {
     }
 }
 
+/// A path as a TOML basic string holds it: Windows' backslashes would read as escapes (CER-652).
+#[allow(dead_code)]
+pub fn toml_path(p: &std::path::Path) -> String {
+    p.display().to_string().replace('\\', "/")
+}
+
 pub fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("loom-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

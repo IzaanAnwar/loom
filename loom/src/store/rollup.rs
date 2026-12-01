@@ -138,13 +138,15 @@ pub fn apply(c: &Connection, e: &Event) -> Result<()> {
     let f = rollup::facts(e);
     if let Some(w) = &e.work_id {
         c.prepare_cached(
-            "INSERT INTO work_activity (work_id, touched_seq, touched_at, acted_seq, acted_at) VALUES (?1, ?2, ?3, \
-             CASE WHEN ?4 THEN ?2 END, CASE WHEN ?4 THEN ?3 END) ON CONFLICT (work_id) DO UPDATE SET \
+            "INSERT INTO work_activity (work_id, touched_seq, touched_at, acted_seq, acted_at, fact_seq) VALUES (?1, ?2, \
+             ?3, CASE WHEN ?4 THEN ?2 END, CASE WHEN ?4 THEN ?3 END, CASE WHEN ?5 THEN ?2 END) \
+             ON CONFLICT (work_id) DO UPDATE SET \
              touched_seq = excluded.touched_seq, touched_at = excluded.touched_at, \
              acted_seq = CASE WHEN ?4 THEN excluded.touched_seq ELSE acted_seq END, \
-             acted_at = CASE WHEN ?4 THEN excluded.touched_at ELSE acted_at END",
+             acted_at = CASE WHEN ?4 THEN excluded.touched_at ELSE acted_at END, \
+             fact_seq = CASE WHEN ?5 THEN excluded.touched_seq ELSE fact_seq END",
         )?
-        .execute(params![w, e.seq, e.ts, f.acted])?;
+        .execute(params![w, e.seq, e.ts, f.acted, f.fact])?;
     }
     if let Some(r) = &e.run_id {
         c.prepare_cached(
@@ -204,6 +206,7 @@ pub fn inbox(c: &Connection, key: &(String, String, bool), by: i64) -> Result<()
 struct WorkRow {
     touched: (i64, Option<Ts>),
     acted: Option<(i64, Ts)>,
+    fact: Option<i64>,
 }
 
 #[derive(Default)]
@@ -238,6 +241,9 @@ pub fn rebuild(c: &Connection, mut events: impl FnMut(i64) -> Result<Vec<Event>>
             if let Some(w) = &e.work_id {
                 let row = work.entry(w.clone()).or_default();
                 row.touched = (e.seq, Some(e.ts));
+                if f.fact {
+                    row.fact = Some(e.seq);
+                }
                 if f.acted {
                     row.acted = Some((e.seq, e.ts));
                 }
@@ -280,9 +286,10 @@ pub fn rebuild(c: &Connection, mut events: impl FnMut(i64) -> Result<Vec<Event>>
     for (id, w) in work {
         let Some(at) = w.touched.1 else { continue };
         c.prepare_cached(
-            "INSERT INTO work_activity (work_id, touched_seq, touched_at, acted_seq, acted_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO work_activity (work_id, touched_seq, touched_at, acted_seq, acted_at, fact_seq) \
+             VALUES (?, ?, ?, ?, ?, ?)",
         )?
-        .execute(params![id, w.touched.0, at, w.acted.map(|a| a.0), w.acted.map(|a| a.1)])?;
+        .execute(params![id, w.touched.0, at, w.acted.map(|a| a.0), w.acted.map(|a| a.1), w.fact])?;
     }
     for (id, r) in runs {
         let Some(at) = r.last.1 else { continue };
@@ -337,8 +344,8 @@ pub fn rebuild(c: &Connection, mut events: impl FnMut(i64) -> Result<Vec<Event>>
 /// Every rollup row as one line, by table and key, and the search index's rows by seq: `check` compares two dumps.
 pub fn dump(c: &Connection) -> Result<Vec<String>> {
     let queries = [
-        "SELECT json_array('work_activity', work_id, touched_seq, touched_at, acted_seq, acted_at) FROM work_activity \
-         ORDER BY work_id",
+        "SELECT json_array('work_activity', work_id, touched_seq, touched_at, acted_seq, acted_at, fact_seq) \
+         FROM work_activity ORDER BY work_id",
         "SELECT json_array('run_activity', run_id, last_seq, last_at, action_at, doing_seq, doing_kind, doing_subject) \
          FROM run_activity ORDER BY run_id",
         "SELECT json_array('activity_day', scope, key, day, events, tools, tool_fails, tests, test_fails, commits, \
