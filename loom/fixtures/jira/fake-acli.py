@@ -112,11 +112,6 @@ if cmd == "transition":
     issues[flag("--key")]["status"] = flag("--status")
     save()
     out({"ok": True})
-if cmd == "comment" and len(args) > 3 and args[3] == "create":
-    comments = issues[flag("--key")].setdefault("comments", [])
-    comments.append({"id": str(len(comments) + 1), "body": flag("--body")})
-    save()
-    out({"ok": True})
 if cmd == "comment":
     out({"comments": issues[flag("--key")].get("comments", [])})
 print("fake acli: unknown call " + " ".join(args), file=sys.stderr)

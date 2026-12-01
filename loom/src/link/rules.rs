@@ -353,6 +353,11 @@ impl AllowList {
 fn pr_activity(e: &Event, url: &str) -> Option<(&'static str, Value)> {
     match e.kind.as_str() {
         ty::PR_CLOSED => Some((PR_CLOSED, json!({"pr": url}))),
+        // loom's own review rounds, written in the PR's body: their number, no state.
+        crate::gh::sync::PR_REVIEWED if e.data.get("via").and_then(Value::as_str) == Some("body") => {
+            let round = e.data.get("round").and_then(Value::as_u64).filter(|n| *n < 1_000)?;
+            Some((PR_REVIEWED, json!({"pr": url, "state": "round", "round": round})))
+        }
         crate::gh::sync::PR_REVIEWED => {
             let state = match e.data.get("state").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
                 Some("approved") => "approved",

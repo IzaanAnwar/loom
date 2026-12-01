@@ -1,13 +1,14 @@
 <script lang="ts">
-  import type { Card, CardComment } from '../../../lib/hub-types';
+  import type { Card, CardComment, CardStory } from '../../../lib/hub-types';
   import Markdown from '../../../lib/Markdown.svelte';
   import Avatar from '../../../lib/icons/Avatar.svelte';
   import { ago } from '../../../lib/format';
   import MarkdownField from '../../board/MarkdownField.svelte';
   import { dayTime, hub, hubApi } from '../hub.svelte';
 
-  /** The card's thread: who said what and when, oldest first; its author edits or deletes their own. */
-  let { card }: { card: Card } = $props();
+  /** The card's thread: who said what and when, oldest first; its author edits or deletes their own. `comments`
+   *  come with the card's story, read when the panel opens (null until then). */
+  let { card, comments }: { card: Card; comments: CardComment[] | null } = $props();
 
   const now = Date.now();
   let draft = $state('');
@@ -16,7 +17,7 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
 
-  async function run(w: () => Promise<unknown>) {
+  async function run(w: () => Promise<CardStory>) {
     busy = true;
     error = await hub.write(w);
     busy = false;
@@ -44,10 +45,12 @@
 </script>
 
 <section class="comments" aria-labelledby="cm-{card.id}">
-  <h3 class="section-title" id="cm-{card.id}">Comments {#if card.comments.length}<span class="count">{card.comments.length}</span>{/if}</h3>
-  {#if card.comments.length}
+  <h3 class="section-title" id="cm-{card.id}">Comments {#if card.comment_count}<span class="count">{card.comment_count}</span>{/if}</h3>
+  {#if comments === null}
+    {#if card.comment_count}<p class="faint">Loading comments…</p>{:else}<p class="faint">No comments yet. Questions and decisions about this card go here.</p>{/if}
+  {:else if comments.length}
     <ol class="thread">
-      {#each card.comments as c (c.id)}
+      {#each comments as c (c.id)}
         <li data-comment={c.id}>
           <Avatar who={c.by} label={hub.name(c.by)} size={20} />
           <div class="cbody">

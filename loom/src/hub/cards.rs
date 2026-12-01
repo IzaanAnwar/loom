@@ -44,7 +44,10 @@ const CARD_FACTS: [&str; 9] =
 const SNAP_FRESH_DAYS: u64 = 14;
 /// A forecast sampling fewer finished items than this is thin.
 pub const THIN_SAMPLE: u32 = 10;
+/// A card's whole history (the panel's read) keeps every line people made on the hub, up to this many, and up to
+/// this many lines from the laptops' facts; the board's card carries the newest `HISTORY_SHORT`.
 const HISTORY_MAX: usize = 200;
+pub const HISTORY_SHORT: usize = 10;
 const SHIPPED_DAYS: u64 = 14;
 const OTHER_MAX: usize = 30;
 /// A laptop's sessions count as live this long after its last snapshot.
@@ -170,12 +173,13 @@ pub struct Card {
     pub created_by: String,
     pub created_at: Ts,
     pub closed_at: Option<Ts>,
-    /// CER-646: its labels, its size, whether a Jira story was asked for and isn't made yet, its comments, its
-    /// links to other cards, and the cards not yet shipped that block it.
+    /// CER-646: its labels, its size, whether a Jira story was asked for and isn't made yet, how many comments it
+    /// has, its links to other cards, and the cards not yet shipped that block it.
     pub labels: Vec<String>,
     pub estimate: Option<String>,
     pub jira_wanted: bool,
-    pub comments: Vec<super::story::CommentView>,
+    /// The comments not deleted (the panel reads them with the whole history: `story::story`).
+    pub comment_count: usize,
     pub links: Vec<super::story::LinkView>,
     pub blocked_by: Vec<String>,
 }
@@ -202,6 +206,8 @@ pub struct HubBoard {
 /// CER-646: `hub_meta` keys: the Jira project the server syncs (set when it starts) and the site `acli` is signed
 /// in to (set by the sync).
 pub const META_JIRA_PROJECT: &str = "jira.project";
+/// CER-646: other Jira projects whose keys people may link to a card by hand (`--jira-projects`, comma-separated).
+pub const META_JIRA_PROJECTS: &str = "jira.projects";
 pub const META_JIRA_SITE: &str = "jira.site";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -393,7 +399,8 @@ struct World {
 }
 
 impl World {
-    fn read(db: &dyn HubStore, now: Ts) -> Result<World> {
+    /// `only`: the one card a read shows (its labels and links are read, no other card's).
+    fn read(db: &dyn HubStore, now: Ts, only: Option<&str>) -> Result<World> {
         let outcomes = db.outcomes(now.minus(std::time::Duration::from_secs(SHIPPED_DAYS * 86_400)))?;
         let rows: BTreeMap<String, CardRow> = db.cards()?.into_iter().map(|c| (c.id.clone(), c)).collect();
         let mut items = BTreeMap::new();
@@ -417,7 +424,9 @@ impl World {
         let paused_for_release = rows.values().any(|r| r.pause.as_ref().is_some_and(|p| p["kind"] == "release"));
         let kinds: &[&str] = if paused_for_release { &[RELEASE_PROD, ITEM_STAGE] } else { &[RELEASE_PROD] };
         let releases = db.facts_since(kinds, since)?;
-        let story = super::story::Story::read(db, &outcomes)?;
+        let shown: Vec<&str> =
+            outcomes.iter().map(|o| o.id.as_str()).filter(|o| only.is_none_or(|x| x == *o)).collect();
+        let story = super::story::Story::read(db, &shown, &outcomes)?;
         Ok(World {
             story,
             now,
@@ -612,17 +621,23 @@ fn pr_number(url: &str) -> Option<i64> {
 }
 
 /// Everything that happened to a card, newest first: what people did on the hub (its own record) and what the
-/// laptops' facts say (`story::fact_history`).
-fn history(db: &dyn HubStore, w: &World, id: &str, facts: &[&Fact], closed: Option<Ts>) -> Result<Vec<HistoryEntry>> {
+/// laptops' facts say (`story::fact_history`). `full`: the panel's read, where the facts never push out a line
+/// people made; else the board's newest `HISTORY_SHORT`.
+fn history(db: &dyn HubStore, w: &World, id: &str, facts: &[&Fact], closed: Option<Ts>, full: bool) -> Result<Vec<HistoryEntry>> {
+    let max = if full { HISTORY_MAX } else { HISTORY_SHORT };
     let mut out: Vec<HistoryEntry> = db
-        .card_events(id, HISTORY_MAX)?
+        .card_events(id, max)?
         .into_iter()
         .map(|e| HistoryEntry { at: e.at, kind: e.kind, by: e.by, text: e.text, link: None })
         .collect();
-    out.extend(super::story::fact_history(id, facts, &w.releases, closed));
+    let mut from_facts = super::story::fact_history(id, facts, &w.releases, closed);
+    from_facts.truncate(max);
+    out.extend(from_facts);
     // Stable: entries at one time keep the order they were made in.
     out.sort_by(|a, b| b.at.cmp(&a.at));
-    out.truncate(HISTORY_MAX);
+    if !full {
+        out.truncate(HISTORY_SHORT);
+    }
     Ok(out)
 }
 
@@ -643,7 +658,13 @@ fn risk(card: &Card, today: &str) -> Vec<String> {
 
 /// Every card on the board: open ones and those shipped in the last 14 days, features before their modules.
 pub fn cards(db: &dyn HubStore, now: Ts) -> Result<Vec<Card>> {
-    let w = World::read(db, now)?;
+    cards_of(db, now, None)
+}
+
+/// The board's cards, or only `only` with its whole history (a single-card read: every card's column is still
+/// worked out, as pauses and links read other cards', but nothing else of theirs).
+fn cards_of(db: &dyn HubStore, now: Ts, only: Option<&str>) -> Result<Vec<Card>> {
+    let w = World::read(db, now, only)?;
     let parts_of = |id: &str| -> Vec<(String, ItemState)> {
         w.family(id)
             .iter()
@@ -675,6 +696,9 @@ pub fn cards(db: &dyn HubStore, now: Ts) -> Result<Vec<Card>> {
     }
     let mut out = Vec::new();
     for o in order {
+        if only.is_some_and(|x| x != o.id) {
+            continue;
+        }
         let row = w.rows.get(&o.id).cloned().unwrap_or_else(|| CardRow {
             id: o.id.clone(),
             priority: "none".into(),
@@ -745,14 +769,14 @@ pub fn cards(db: &dyn HubStore, now: Ts) -> Result<Vec<Card>> {
             risk_reasons: vec![],
             prs: prs(&w, &fam, &facts),
             parts,
-            history: history(db, &w, &o.id, &facts, o.closed_at)?,
+            history: history(db, &w, &o.id, &facts, o.closed_at, only.is_some())?,
             created_by: o.created_by.clone(),
             created_at: o.created_at,
             closed_at: o.closed_at,
             labels: w.story.labels(&o.id),
             estimate: row.estimate.clone(),
             jira_wanted: row.jira_want && o.jira_key.is_none(),
-            comments: super::story::comments(db, &o.id)?,
+            comment_count: db.card_comment_count(&o.id)?,
             links: vec![],
             blocked_by: vec![],
             modules,
@@ -762,8 +786,9 @@ pub fn cards(db: &dyn HubStore, now: Ts) -> Result<Vec<Card>> {
         card.at_risk = !card.risk_reasons.is_empty();
         out.push(card);
     }
-    // Links read every card's settled column: a block holds until the blocking card ships.
-    let columns: BTreeMap<String, Column> = out.iter().map(|c| (c.id.clone(), c.column)).collect();
+    // Links read every card's settled column: a block holds until the blocking card ships (a pause never holds a
+    // shipped card back).
+    let columns: BTreeMap<String, Column> = settled.iter().map(|(id, (c, _))| (id.clone(), *c)).collect();
     for c in &mut out {
         c.links = w.story.links(&c.id, &columns);
         c.blocked_by = c
@@ -1138,6 +1163,27 @@ fn check_text(what: &str, t: &str) -> Result<String> {
     Ok(t.trim().to_string())
 }
 
+/// CER-646: a key people link by hand belongs to the hub's Jira project or one it allows: the hub writes its
+/// section into that story, so only projects its host chose.
+fn linkable(db: &dyn HubStore, key: &str) -> Result<()> {
+    let mut allowed: Vec<String> = db.meta(META_JIRA_PROJECT)?.into_iter().filter(|p| !p.is_empty()).collect();
+    for p in db.meta(META_JIRA_PROJECTS)?.unwrap_or_default().split(',') {
+        let p = p.trim();
+        if !p.is_empty() && !allowed.iter().any(|a| a == p) {
+            allowed.push(p.to_string());
+        }
+    }
+    let project = key.split_once('-').map(|(p, _)| p).unwrap_or_default();
+    if allowed.iter().any(|a| a == project) {
+        return Ok(());
+    }
+    Err(Error::refused(if allowed.is_empty() {
+        format!("{key} can't be linked: this hub links no Jira project (its host starts it with --jira-project)")
+    } else {
+        format!("{key} is in Jira project {project}, which this hub doesn't link; it links {}", allowed.join(", "))
+    }))
+}
+
 fn check_jira(k: &str) -> Result<String> {
     let ok = k.split_once('-').is_some_and(|(p, n)| {
         !p.is_empty()
@@ -1211,6 +1257,9 @@ fn check_card(db: &dyn HubStore, input: CardInput) -> Result<NewCard> {
         return Err(Error::usage(format!("no person {a} on this hub")));
     }
     let jira = input.jira_key.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()?;
+    if let Some(k) = &jira {
+        linkable(db, k)?;
+    }
     // A card with its key given has its story already.
     let jira_want = input.jira_story == Some(true) && jira.is_none();
     if jira_want {
@@ -1227,6 +1276,8 @@ fn check_card(db: &dyn HubStore, input: CardInput) -> Result<NewCard> {
             jira_want,
             jira_made: false,
             jira_note: None,
+            jira_tries: 0,
+            jira_retry_at: None,
             id: String::new(),
             parent_id,
             description: check_text("the description", input.description.as_deref().unwrap_or(""))?,
@@ -1385,6 +1436,11 @@ pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Resu
     }
     let labels = e.labels.as_deref().map(super::story::check_labels).transpose()?;
     let key = e.jira_key.as_ref().map(|k| k.as_deref().filter(|k| !k.is_empty()).map(check_jira).transpose()).transpose()?;
+    if let Some(Some(k)) = &key
+        && o.jira_key.as_deref() != Some(k.as_str())
+    {
+        linkable(db, k)?;
+    }
     if e.jira_story == Some(true) && o.jira_key.is_none() && key.as_ref().is_none_or(Option::is_none) {
         jira_project(db)?;
     }
@@ -1424,7 +1480,7 @@ pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Resu
         lines.push(("estimate", t.unwrap_or_else(|| "cleared the size".into())));
     }
     if let Some(new) = &labels {
-        let old: Vec<String> = db.card_labels()?.into_iter().filter(|(c, _)| c == id).map(|(_, l)| l).collect();
+        let old: Vec<String> = db.card_labels(id)?;
         let added: Vec<&String> = new.iter().filter(|l| !old.contains(l)).collect();
         let removed: Vec<&String> = old.iter().filter(|l| !new.contains(l)).collect();
         if !added.is_empty() || !removed.is_empty() {
@@ -1491,8 +1547,18 @@ pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Resu
 }
 
 /// One card as the board shows it.
+/// One card as the board shows it (its newest history lines), read on its own.
 pub fn card(db: &dyn HubStore, id: &str, now: Ts) -> Result<Card> {
-    cards(db, now)?.into_iter().find(|c| c.id == id).ok_or_else(|| Error::usage(format!("no card {id} on the board")))
+    let (mut c, _) = card_with_history(db, id, now)?;
+    c.history.truncate(HISTORY_SHORT);
+    Ok(c)
+}
+
+/// One card and its whole history, newest first.
+pub fn card_with_history(db: &dyn HubStore, id: &str, now: Ts) -> Result<(Card, Vec<HistoryEntry>)> {
+    let c = cards_of(db, now, Some(id))?.into_iter().next().ok_or_else(|| Error::usage(format!("no card {id} on the board")))?;
+    let history = c.history.clone();
+    Ok((c, history))
 }
 
 #[cfg(test)]

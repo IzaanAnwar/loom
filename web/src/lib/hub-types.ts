@@ -180,7 +180,7 @@ export interface Card {
   risk_reasons: string[];
   prs: CardPr[];
   parts: Part[];
-  /** Newest first, at most 200. */
+  /** The newest lines only (at most 10, newest first); the panel reads the whole history with `CardStory`. */
   history: HistoryEntry[];
   created_by: string;
   created_at: string;
@@ -190,11 +190,20 @@ export interface Card {
   estimate: Size | null;
   /** A Jira story was asked for and the hub's sync hasn't made it yet. */
   jira_wanted: boolean;
-  /** Oldest first. */
-  comments: CardComment[];
+  /** Comments not deleted; the panel reads them with `CardStory`. */
+  comment_count: number;
   links: CardLink[];
   /** Cards not yet shipped that block this one. */
   blocked_by: string[];
+}
+
+/** `GET /hub/api/outcomes/{id}/story`: one card with its whole history (newest first; every line people made on
+ *  the hub kept, CI collapsed to the latest per PR head) and its comments (oldest first). The panel reads it when it
+ *  opens; comment and link writes answer with it. */
+export interface CardStory {
+  card: Card;
+  history: HistoryEntry[];
+  comments: CardComment[];
 }
 
 /** `GET /hub/api/cards`: every open card and those shipped in the last 14 days. */
@@ -394,6 +403,7 @@ export interface CardEdit {
   priority?: Priority;
   target_date?: string | null;
   repo?: string | null;
+  /** A key of the hub's Jira project or one it allows (`--jira-projects`); any other is refused. */
   jira_key?: string | null;
   release_notes?: string;
   pause?: { kind: Pause['kind']; ref: string; until: Pause['until'] } | null;
@@ -405,12 +415,13 @@ export interface CardEdit {
 }
 
 /** `POST /hub/api/outcomes/{id}/comments`, and `PATCH .../comments/{cid}` by its author (`DELETE` removes it).
- *  Each returns the card. */
+ *  Each returns the card's `CardStory`. */
 export interface CommentPostHub {
   body: string;
 }
 
-/** `POST /hub/api/outcomes/{id}/links` (`DELETE .../links/{other}` removes it). Returns the card. */
+/** `POST /hub/api/outcomes/{id}/links` (`DELETE .../links/{other}` removes it). Returns the card's `CardStory`;
+ *  a `blocks` link that would close a loop is refused. */
 export interface CardLinkPost {
   kind: CardLink['kind'];
   card: string;

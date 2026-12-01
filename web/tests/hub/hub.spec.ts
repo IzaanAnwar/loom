@@ -23,11 +23,18 @@ async function mock(page: Page, writes: { method: string; path: string; body: un
     const req = route.request();
     const path = new URL(req.url()).pathname.replace('/hub/api/', '');
     if (path === 'charts') return route.fulfill({ json: fixture.charts });
+    const id = path.startsWith('outcomes/') ? path.split('/')[1] : 'TEAM-12';
     if (req.method() !== 'GET') {
       writes.push({ method: req.method(), path, body: req.postDataJSON() });
-      const id = path.startsWith('outcomes/') ? path.split('/')[1] : 'TEAM-12';
       const made = { ...(demo.board.cards.find((c) => c.id === id) ?? demo.board.cards[0]), id, title: 'Made', modules: [], parent: null };
-      return route.fulfill({ json: path.endsWith('/split') ? [made] : made });
+      if (path.endsWith('/split')) return route.fulfill({ json: [made] });
+      // Comment and link writes answer with the card's story, other card writes with the card as it stands.
+      if (/\/(comments|links)(\/|$)/.test(path)) return route.fulfill({ json: demo.story(id) });
+      return route.fulfill({ json: demo.board.cards.find((c) => c.id === id) ?? made });
+    }
+    if (/^outcomes\/[^/]+\/story$/.test(path)) {
+      const st = demo.story(id);
+      return st ? route.fulfill({ json: st }) : route.fulfill({ status: 400, json: { error: { message: `no card ${id}` } } });
     }
     const data: Record<string, unknown> = {
       me: demo.me,
@@ -135,6 +142,14 @@ test('card panel: description, labels, size, Jira, links, comments and a history
   }
   await expect(panel.getByRole('link', { name: /ACME-41/ })).toHaveAttribute('href', 'https://acme.atlassian.net/browse/ACME-41');
   await expect(panel.getByLabel('Size')).toHaveValue('l');
+  // The board's card carries its newest 10 lines and a comment count; the panel reads the whole story.
+  expect(demo.board.cards.find((c) => c.id === 'TEAM-4')!.history.length).toBe(10);
+  await expect(panel.locator('li[data-kind="created"]')).toBeVisible();
+  await expect(panel.getByText('Review round 2 on acme-api#14')).toBeVisible();
+  // A PR line names the PR, with whose laptop saw it in muted text (not as the one who did it).
+  const pr = panel.locator('li[data-kind="pr"]').first();
+  await expect(pr).toContainText('PR acme-app#88 opened');
+  await expect(pr.locator('.via')).toHaveText("· Ana's laptop");
   // Only its author edits or deletes a comment (the demo's person is lead).
   await expect(panel.locator('[data-comment="CC-2"]').getByRole('button', { name: 'Edit' })).toBeVisible();
   await expect(panel.locator('[data-comment="CC-1"]').getByRole('button', { name: 'Edit' })).toHaveCount(0);

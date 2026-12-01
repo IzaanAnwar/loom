@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { SIZES, type Card, type CardPr, type Rollup, type Size } from '../../../lib/hub-types';
   import type { CiState } from '../../../lib/types';
   import { STAGE_LABEL } from '../../../lib/stages';
@@ -49,16 +50,19 @@
   async function assign(e: Event) {
     const v = (e.currentTarget as HTMLSelectElement).value;
     assigning = true;
-    error = null;
-    try {
-      await hubApi.assign(card.id, { assignee: v || null });
-      await hub.load();
-    } catch (err) {
-      error = (err as Error).message;
-    } finally {
-      assigning = false;
-    }
+    error = await hub.write(() => hubApi.assign(card.id, { assignee: v || null }));
+    assigning = false;
   }
+
+  /** The card's whole history and comments, read when the panel opens on it. */
+  const story = $derived(hub.story?.card.id === card.id ? hub.story : null);
+  $effect(() => {
+    const id = card.id;
+    if (untrack(() => hub.story?.card.id) !== id) {
+      hub.story = null;
+      void hub.loadStory(id);
+    }
+  });
 
   function onkey(e: KeyboardEvent) {
     if (e.key === 'Escape' && !splitting && !e.defaultPrevented) hub.peek = null;
@@ -232,9 +236,9 @@
       </section>
     {/if}
 
-    <CardComments {card} />
+    <CardComments {card} comments={story?.comments ?? null} />
 
-    <CardHistory {card} />
+    <CardHistory {card} history={story?.history ?? card.history} />
   </article>
 </SidePanel>
 

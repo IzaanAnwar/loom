@@ -403,8 +403,8 @@ fn reservations_hold_team_wide_and_insights_and_the_daily_report_read_the_facts(
     assert!(r.text.contains("2 merged") && r.text.contains("1 in prod"), "{}", r.text);
 }
 
-/// The hub keeps Jira in sync once for the team (the laptop's sync is per laptop): one card per outcome, created
-/// once, its status moved from the rolled-up stage. Through the binary and the Jira fake (`fixtures/jira`).
+/// The hub keeps Jira in sync once for the team (the laptop's sync is per laptop): one story per card that asks,
+/// created once, its status moved from the rolled-up stage. Through the binary and the Jira fake (`fixtures/jira`).
 #[test]
 fn the_hub_runs_the_jira_sync_once_for_the_team() {
     let dir = temp_dir("hub-jira");
@@ -458,10 +458,16 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
     let moved = run();
     assert_eq!(moved["moved"], json!(["TEAM-1 Done"]), "{moved}");
     assert_eq!(state()["issues"]["ENG-1"]["status"], "Done");
-    // CER-646: the story the hub made names its card, and the laptop item once one is under it.
-    let desc = state()["issues"]["ENG-1"]["description"].to_string();
-    assert!(desc.contains("TEAM-1 on the team board") && desc.contains("ENG-3 (acme-ana)"), "{desc}");
-    assert_eq!(moved["linked"], json!(["TEAM-1"]), "{moved}");
+    // CER-646: the story the hub made names its card in the hub's fenced section; a laptop item under the card
+    // writes nothing to Jira, and the hub never comments.
+    let desc = state()["issues"]["ENG-1"]["description"].clone();
+    let section = loom::hub::jira::section(Some(&desc)).unwrap_or_default();
+    assert!(section.starts_with("TEAM-1 on the team board") && !section.contains("ENG-3"), "{desc}");
+    assert!(moved.get("linked").is_none(), "{moved}");
+    let log = std::fs::read_to_string(dir.join("acli.log")).unwrap();
+    assert!(!log.contains("\"comment\""), "no Jira comments: {log}");
+    // A one-off `loom hub jira` leaves the board's Jira project as the server set it (none here).
+    assert_eq!(db.meta(loom::hub::cards::META_JIRA_PROJECT).unwrap(), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

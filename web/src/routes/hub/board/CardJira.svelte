@@ -1,10 +1,11 @@
 <script lang="ts">
-  import type { Card } from '../../../lib/hub-types';
+  import type { Card, CardStory } from '../../../lib/hub-types';
   import Icon from '../../../lib/icons/Icon.svelte';
   import { hub, hubApi, jiraUrl } from '../hub.svelte';
 
   /** A card's Jira story, which is optional: its key (opening on the Jira site), linked, changed or unlinked by
-   *  hand, or one asked of the hub's Jira sync. The story's description names the card and its link back. */
+   *  hand (a key of the hub's Jira project or one it allows), or one asked of the hub's Jira sync. The story's
+   *  description carries a fenced hub section naming the card and its link back; the rest of it is people's. */
   let { card }: { card: Card } = $props();
 
   let editing = $state(false);
@@ -14,7 +15,7 @@
   const project = $derived(hub.board?.jira_project ?? null);
   const url = $derived(card.jira_key ? jiraUrl(card.jira_key, hub.board?.jira_site) : undefined);
 
-  async function run(w: () => Promise<unknown>) {
+  async function run(w: () => Promise<Card | CardStory>) {
     busy = true;
     error = await hub.write(w);
     busy = false;

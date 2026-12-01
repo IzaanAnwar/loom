@@ -568,7 +568,8 @@ pub async fn edit(
 ) -> ApiResult<Response> {
     let p = need!(person(&s, &headers, true).await?, "not signed in: /hub/login");
     let (db, now) = (s.db.clone(), s.now());
-    let asks = e.jira_story == Some(true);
+    // An ask, or a key linked by hand (its story gets the hub's section), runs the Jira sync now.
+    let asks = e.jira_story == Some(true) || matches!(e.jira_key, Some(Some(_)));
     let c = blocking(move || cards::edit(&*db, &p, &id, e, now)).await?;
     if asks {
         s.wake_jira();
@@ -581,6 +582,17 @@ pub async fn hub_cards(State(s): State<Arc<HubState>>, headers: HeaderMap) -> Ap
     need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
     let (db, now) = (s.db.clone(), s.now());
     Ok(Json(blocking(move || cards::board(&*db, now)).await?).into_response())
+}
+
+/// CER-646: one card with its whole history and its comments, read when its panel opens.
+pub async fn card_story(
+    State(s): State<Arc<HubState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || story::story(&*db, &id, now)).await?).into_response())
 }
 
 pub async fn overview(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {

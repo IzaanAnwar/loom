@@ -90,7 +90,7 @@ pub fn check_estimate(e: &str) -> Result<String> {
         .ok_or_else(|| Error::usage(format!("a size is one of {}", SIZES.join(", "))))
 }
 
-/// Labels, comments and links for every card, read once per board.
+/// Labels and links of the cards a read shows, each card's read on its own (by its keys), once per read.
 pub(super) struct Story {
     labels: BTreeMap<String, Vec<String>>,
     links: Vec<CardLinkRow>,
@@ -98,12 +98,18 @@ pub(super) struct Story {
 }
 
 impl Story {
-    pub(super) fn read(db: &dyn HubStore, outcomes: &[Outcome]) -> Result<Story> {
+    /// `ids`: the cards shown; `outcomes`: the board's, for the titles of linked cards.
+    pub(super) fn read(db: &dyn HubStore, ids: &[&str], outcomes: &[Outcome]) -> Result<Story> {
         let mut labels: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (card, label) in db.card_labels()? {
-            labels.entry(card).or_default().push(label);
+        let mut links: Vec<CardLinkRow> = Vec::new();
+        for id in ids {
+            labels.insert(id.to_string(), db.card_labels(id)?);
+            for l in db.card_links(id)? {
+                if !links.iter().any(|x| x.from_id == l.from_id && x.to_id == l.to_id) {
+                    links.push(l);
+                }
+            }
         }
-        let links = db.card_links()?;
         let mut titles: BTreeMap<String, (String, bool)> =
             outcomes.iter().map(|o| (o.id.clone(), (o.title.clone(), o.closed_at.is_some()))).collect();
         // A linked card off the board (closed long ago) still has its title.
@@ -148,6 +154,20 @@ impl Story {
     }
 }
 
+/// CER-646: `GET /hub/api/outcomes/{id}/story`: the card, its whole history (newest first) and its comments (oldest
+/// first), which the panel reads when it opens; the board carries only a short history and a comment count.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CardStory {
+    pub card: Card,
+    pub history: Vec<HistoryEntry>,
+    pub comments: Vec<CommentView>,
+}
+
+pub fn story(db: &dyn HubStore, id: &str, now: Ts) -> Result<CardStory> {
+    let (card, history) = cards::card_with_history(db, id, now)?;
+    Ok(CardStory { card, history, comments: comments(db, id)? })
+}
+
 /// The comments people can read: every one not deleted, oldest first.
 pub(super) fn comments(db: &dyn HubStore, id: &str) -> Result<Vec<CommentView>> {
     Ok(db
@@ -162,13 +182,27 @@ fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str)
 }
 
-/// `acme-app#12` for a PR link, else the link itself.
+/// `acme-app#12` for a PR link (`#12` without its repo), else the link itself.
 fn pr_name(url: &str, repo: Option<&str>) -> String {
     let number = url.rsplit('/').next().filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
     match (repo, number) {
         (Some(r), Some(n)) => format!("{r}#{n}"),
-        (None, Some(n)) => format!("PR #{n}"),
+        (None, Some(n)) => format!("#{n}"),
         _ => url.to_string(),
+    }
+}
+
+/// A stage as the board names it.
+fn stage_label(s: Stage) -> &'static str {
+    match s {
+        Stage::Planned => "Planned",
+        Stage::Building => "Building",
+        Stage::InPr => "In PR",
+        Stage::Merged => "Merged",
+        Stage::OnQa => "On QA",
+        Stage::QaVerified => "QA verified",
+        Stage::InProd => "In prod",
+        Stage::Cancelled => "Cancelled",
     }
 }
 
@@ -176,15 +210,23 @@ fn entry(at: Ts, kind: &str, by: Option<&str>, text: String, link: Option<&str>)
     HistoryEntry { at, kind: kind.into(), by: by.map(str::to_string), text, link: link.map(str::to_string) }
 }
 
-/// What the laptops' facts add to a card's history: stage moves (whose laptop said so), PRs opened, reviewed,
-/// merged and closed, CI on a PR head, and the prod releases of its repos after a part of it merged.
+/// What the laptops' facts add to a card's history, newest first: stage moves, PRs opened, reviewed, merged and
+/// closed, CI on a PR head, and the first prod release of a repo after each merge into it. `by` is whose laptop
+/// said so, never who did it. Several laptops report the same PR: a review state shows once, and CI only its
+/// latest result per PR head, so a busy PR never crowds out what people did.
 pub(super) fn fact_history(id: &str, facts: &[&Fact], releases: &[Fact], closed: Option<Ts>) -> Vec<HistoryEntry> {
+    let mut facts: Vec<&Fact> = facts.to_vec();
+    facts.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
     let mut out = Vec::new();
-    let mut merged_in: BTreeMap<String, Ts> = BTreeMap::new();
-    for f in facts {
+    // Where a part merged: each merged PR, and each item's first stage at merged or later.
+    let mut merges: Vec<(String, Ts)> = Vec::new();
+    let mut merged_items: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut reviews: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut ci: BTreeMap<(String, String), &Fact> = BTreeMap::new();
+    for f in &facts {
         let by = Some(f.person_id.as_str());
         // A module's facts show on its feature with the module named.
-        let on = f.outcome_id.as_deref().filter(|o| *o != id).map(|o| format!("{o}: ")).unwrap_or_default();
+        let on = f.outcome_id.as_deref().filter(|o| *o != id).map(|o| format!(" (module {o})")).unwrap_or_default();
         let pr = s(&f.data, "pr");
         let name = pr.map(|u| pr_name(u, f.repo.as_deref())).unwrap_or_default();
         match f.kind.as_str() {
@@ -196,17 +238,16 @@ pub(super) fn fact_history(id: &str, facts: &[&Fact], releases: &[Fact], closed:
                 if stage >= Stage::Merged
                     && stage != Stage::Cancelled
                     && let Some(r) = &f.repo
+                    && merged_items.insert((work.clone(), r.clone()))
                 {
-                    let t = merged_in.entry(r.clone()).or_insert(f.at);
-                    *t = (*t).min(f.at);
+                    merges.push((r.clone(), f.at));
                 }
-                out.push(entry(f.at, "stage", by, format!("{on}{work} {}", stage.words()), None));
+                out.push(entry(f.at, "stage", by, format!("{work} moved to {}{on}", stage_label(stage)), None));
             }
-            PR_OPENED if pr.is_some() => out.push(entry(f.at, "pr", by, format!("{on}opened {name}"), pr)),
+            PR_OPENED if pr.is_some() => out.push(entry(f.at, "pr", by, format!("PR {name} opened{on}"), pr)),
             PR_MERGED if pr.is_some() => {
                 if let Some(r) = &f.repo {
-                    let t = merged_in.entry(r.clone()).or_insert(f.at);
-                    *t = (*t).min(f.at);
+                    merges.push((r.clone(), f.at));
                 }
                 let rounds = f.data.get("review_rounds").and_then(Value::as_u64).unwrap_or(0);
                 let after = match rounds {
@@ -214,34 +255,52 @@ pub(super) fn fact_history(id: &str, facts: &[&Fact], releases: &[Fact], closed:
                     1 => " after 1 review round".into(),
                     n => format!(" after {n} review rounds"),
                 };
-                out.push(entry(f.at, "pr", by, format!("{on}merged {name}{after}"), pr));
+                out.push(entry(f.at, "pr", by, format!("PR {name} merged{after}{on}"), pr));
             }
-            PR_CLOSED if pr.is_some() => out.push(entry(f.at, "pr", by, format!("{on}closed {name} without merging"), pr)),
+            PR_CLOSED if pr.is_some() => out.push(entry(f.at, "pr", by, format!("PR {name} closed without merging{on}"), pr)),
             PR_REVIEWED if pr.is_some() => {
-                // Whose laptop saw it, not who reviewed: the text names only the PR and the review's state.
-                let what = match s(&f.data, "state").unwrap_or("") {
-                    "approved" => "approved",
-                    "changes_requested" => "changes requested",
-                    _ => "comments",
+                let state = s(&f.data, "state").unwrap_or("");
+                let round = f.data.get("round").and_then(Value::as_u64);
+                let what = match (state, round) {
+                    // loom's own review rounds (written in the PR's body) carry their number, not a state.
+                    ("round", Some(n)) => format!("Review round {n} on {name}{on}"),
+                    ("approved", _) => format!("Review on {name}: approved{on}"),
+                    ("changes_requested", _) => format!("Review on {name}: changes requested{on}"),
+                    _ => format!("Review on {name}: comments{on}"),
                 };
-                out.push(entry(f.at, "review", by, format!("{on}review on {name}: {what}"), pr));
+                let same = (pr.unwrap_or_default().to_string(), format!("{state}{}", round.map(|n| n.to_string()).unwrap_or_default()));
+                if reviews.insert(same) {
+                    out.push(entry(f.at, "review", by, what, pr));
+                }
             }
             PR_CI if pr.is_some() => {
-                let head = s(&f.data, "head_sha").map(|h| format!(" at {}", h.chars().take(7).collect::<String>()));
-                let what = if s(&f.data, "state") == Some("passing") { "passed" } else { "failed" };
-                out.push(entry(f.at, "ci", by, format!("{on}CI {what} on {name}{}", head.unwrap_or_default()), pr));
+                // The latest result per PR head (facts run oldest first).
+                ci.insert((pr.unwrap_or_default().to_string(), s(&f.data, "head_sha").unwrap_or("").to_string()), f);
             }
             _ => {}
         }
     }
-    for r in releases.iter().filter(|r| r.kind == RELEASE_PROD) {
-        let Some(repo) = &r.repo else { continue };
-        let after_merge = merged_in.get(repo).is_some_and(|t| r.at >= *t);
-        if after_merge && closed.is_none_or(|c| r.at <= c) {
-            let tag = s(&r.data, "tag").map(|t| format!(" {t}")).unwrap_or_default();
-            out.push(entry(r.at, "release", Some(&r.person_id), format!("released {repo}{tag} to prod"), None));
-        }
+    for f in ci.values() {
+        let pr = s(&f.data, "pr");
+        let name = pr.map(|u| pr_name(u, f.repo.as_deref())).unwrap_or_default();
+        let on = f.outcome_id.as_deref().filter(|o| *o != id).map(|o| format!(" (module {o})")).unwrap_or_default();
+        let head = s(&f.data, "head_sha").filter(|h| !h.is_empty()).map(|h| format!(" at {}", h.chars().take(7).collect::<String>()));
+        let what = if s(&f.data, "state") == Some("passing") { "passed" } else { "failed" };
+        out.push(entry(f.at, "ci", Some(&f.person_id), format!("CI {what} on {name}{}{on}", head.unwrap_or_default()), pr));
     }
+    // Each merge's first prod release of its repo (before the card closed), each release once.
+    let mut prod: Vec<&Fact> = releases.iter().filter(|r| r.kind == RELEASE_PROD && r.repo.is_some()).collect();
+    prod.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+    let mut shown: BTreeSet<&str> = BTreeSet::new();
+    for (repo, at) in &merges {
+        let Some(r) = prod.iter().find(|r| r.repo.as_deref() == Some(repo.as_str()) && r.at >= *at) else { continue };
+        if closed.is_some_and(|c| r.at > c) || !shown.insert(r.id.as_str()) {
+            continue;
+        }
+        let tag = s(&r.data, "tag").map(|t| format!(" {t}")).unwrap_or_default();
+        out.push(entry(r.at, "release", Some(&r.person_id), format!("{repo}{tag} released to prod"), None));
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at));
     out
 }
 
@@ -266,7 +325,7 @@ fn event(db: &dyn HubStore, card: &str, at: Ts, by: &str, kind: &str, text: Stri
     db.add_card_event(&CardEvent { card_id: card.into(), at, by: Some(by.into()), kind: kind.into(), text })
 }
 
-pub fn comment(db: &dyn HubStore, by: &str, id: &str, body: &str, now: Ts) -> Result<Card> {
+pub fn comment(db: &dyn HubStore, by: &str, id: &str, body: &str, now: Ts) -> Result<CardStory> {
     need_card(db, id)?;
     let body = check_comment(body)?;
     let c = CardComment {
@@ -280,7 +339,7 @@ pub fn comment(db: &dyn HubStore, by: &str, id: &str, body: &str, now: Ts) -> Re
     };
     db.add_card_comment(&c)?;
     event(db, id, now, by, "comment", "commented".into())?;
-    cards::card(db, id, now)
+    story(db, id, now)
 }
 
 /// The comment `cid` on card `id`, when `by` wrote it and it is still there.
@@ -295,32 +354,32 @@ fn own_comment(db: &dyn HubStore, by: &str, id: &str, cid: &str) -> Result<CardC
     Ok(c)
 }
 
-pub fn edit_comment(db: &dyn HubStore, by: &str, id: &str, cid: &str, body: &str, now: Ts) -> Result<Card> {
+pub fn edit_comment(db: &dyn HubStore, by: &str, id: &str, cid: &str, body: &str, now: Ts) -> Result<CardStory> {
     let c = own_comment(db, by, id, cid)?;
     let body = check_comment(body)?;
     if body != c.body {
         db.edit_card_comment(cid, &body, now)?;
         event(db, id, now, by, "comment", "edited a comment".into())?;
     }
-    cards::card(db, id, now)
+    story(db, id, now)
 }
 
-pub fn delete_comment(db: &dyn HubStore, by: &str, id: &str, cid: &str, now: Ts) -> Result<Card> {
+pub fn delete_comment(db: &dyn HubStore, by: &str, id: &str, cid: &str, now: Ts) -> Result<CardStory> {
     own_comment(db, by, id, cid)?;
     db.delete_card_comment(cid, now)?;
     event(db, id, now, by, "comment", "deleted a comment".into())?;
-    cards::card(db, id, now)
+    story(db, id, now)
 }
 
 /// Links card `id` to `other`: it blocks it, is blocked by it, or they relate. One link per pair of cards.
-pub fn link(db: &dyn HubStore, by: &str, id: &str, kind: LinkKind, other: &str, now: Ts) -> Result<Card> {
+pub fn link(db: &dyn HubStore, by: &str, id: &str, kind: LinkKind, other: &str, now: Ts) -> Result<CardStory> {
     need_card(db, id)?;
     let other = other.trim();
     if other == id {
         return Err(Error::usage("a card can't link to itself"));
     }
     need_card(db, other)?;
-    if db.card_links()?.iter().any(|l| (l.from_id == id && l.to_id == other) || (l.from_id == other && l.to_id == id)) {
+    if db.card_links(id)?.iter().any(|l| (l.from_id == id && l.to_id == other) || (l.from_id == other && l.to_id == id)) {
         return Err(Error::usage(format!("{id} and {other} are already linked: remove that link first")));
     }
     let (from, to, stored) = match kind {
@@ -328,6 +387,11 @@ pub fn link(db: &dyn HubStore, by: &str, id: &str, kind: LinkKind, other: &str, 
         LinkKind::BlockedBy => (other, id, "blocks"),
         LinkKind::Relates => (id, other, "relates"),
     };
+    if stored == "blocks" && blocks_path(db, to, from)? {
+        return Err(Error::usage(format!(
+            "{from} can't block {to}: {to} already blocks {from} through other cards, and neither could ever start"
+        )));
+    }
     db.add_card_link(&CardLinkRow { from_id: from.into(), to_id: to.into(), kind: stored.into(), by: by.into(), at: now })?;
     let back = match kind {
         LinkKind::Blocks => LinkKind::BlockedBy,
@@ -336,17 +400,34 @@ pub fn link(db: &dyn HubStore, by: &str, id: &str, kind: LinkKind, other: &str, 
     };
     event(db, id, now, by, "link", format!("linked: {} {other}", kind.words()))?;
     event(db, other, now, by, "link", format!("linked: {} {id}", back.words()))?;
-    cards::card(db, id, now)
+    story(db, id, now)
 }
 
-pub fn unlink(db: &dyn HubStore, by: &str, id: &str, other: &str, now: Ts) -> Result<Card> {
+/// Whether `from` blocks `to`, directly or through other cards.
+fn blocks_path(db: &dyn HubStore, from: &str, to: &str) -> Result<bool> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut next = vec![from.to_string()];
+    while let Some(c) = next.pop() {
+        if c == to {
+            return Ok(true);
+        }
+        // A board holds a few hundred cards; this stops well before any loop could.
+        if !seen.insert(c.clone()) || seen.len() > 5_000 {
+            continue;
+        }
+        next.extend(db.card_links(&c)?.into_iter().filter(|l| l.kind == "blocks" && l.from_id == c).map(|l| l.to_id));
+    }
+    Ok(false)
+}
+
+pub fn unlink(db: &dyn HubStore, by: &str, id: &str, other: &str, now: Ts) -> Result<CardStory> {
     need_card(db, id)?;
     if !db.drop_card_link(id, other)? {
         return Err(Error::usage(format!("{id} has no link to {other}")));
     }
     event(db, id, now, by, "link", format!("removed the link to {other}"))?;
     event(db, other, now, by, "link", format!("removed the link to {id}"))?;
-    cards::card(db, id, now)
+    story(db, id, now)
 }
 
 #[cfg(test)]
@@ -370,6 +451,6 @@ mod tests {
     #[test]
     fn a_pr_reads_as_repo_and_number() {
         assert_eq!(pr_name("https://github.com/acme/acme-app/pull/12", Some("acme-app")), "acme-app#12");
-        assert_eq!(pr_name("https://github.com/acme/acme-app/pull/12", None), "PR #12");
+        assert_eq!(pr_name("https://github.com/acme/acme-app/pull/12", None), "#12");
     }
 }

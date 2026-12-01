@@ -207,12 +207,14 @@ CREATE TABLE IF NOT EXISTS card (
   release_notes TEXT NOT NULL DEFAULT '',
   pause         TEXT,                     -- JSON: kind, ref, until, text, since, by
   -- CER-646 (added by `SqliteHub::open` on older hubs): a size, and the card's Jira story as the hub keeps it:
-  -- asked for (the sync makes it), made by the hub (its description is the hub's to keep current), and the
-  -- cross-link text last written to Jira (its description, or a comment on a story linked by hand).
+  -- asked for (the sync makes it), made by the hub, the cross-link text last written to the fenced hub section
+  -- of its description (the hub never touches the rest), and its back-off after Jira failures.
   estimate      TEXT,
   jira_want     INTEGER NOT NULL DEFAULT 0,
   jira_made     INTEGER NOT NULL DEFAULT 0,
-  jira_note     TEXT
+  jira_note     TEXT,
+  jira_tries    INTEGER NOT NULL DEFAULT 0,
+  jira_retry_at TEXT
 );
 CREATE INDEX IF NOT EXISTS card_parent ON card (parent_id);
 

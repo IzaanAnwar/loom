@@ -186,12 +186,19 @@ pub struct CardRow {
     /// CER-646: a Jira story was asked for and the hub's sync makes it.
     #[serde(default)]
     pub jira_want: bool,
-    /// CER-646: the hub made the card's Jira story, so its description is the hub's to keep current.
+    /// CER-646: the hub made the card's Jira story (one linked by hand is not).
     #[serde(default)]
     pub jira_made: bool,
-    /// CER-646: the cross-link text last written to Jira (the description of a story the hub made, else a comment).
+    /// CER-646: the cross-link text last written to the story's fenced hub section (or, after an upgrade, the text
+    /// it would have had, so an upgrade writes nothing).
     #[serde(default)]
     pub jira_note: Option<String>,
+    /// CER-646: Jira calls for this card failed this many times in a row; the sync tries it again after
+    /// `jira_retry_at` (15 minutes, doubling to a day).
+    #[serde(default)]
+    pub jira_tries: i64,
+    #[serde(default)]
+    pub jira_retry_at: Option<Ts>,
 }
 
 /// CER-646: a comment on a card. A deleted one has no words left.

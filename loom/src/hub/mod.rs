@@ -114,6 +114,7 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/api/outcomes/{id}", axum::routing::patch(api::edit))
         .route("/hub/api/outcomes/{id}/assign", post(api::assign))
         .route("/hub/api/outcomes/{id}/split", post(api::split))
+        .route("/hub/api/outcomes/{id}/story", get(api::card_story))
         .route("/hub/api/outcomes/{id}/comments", post(api::comment))
         .route(
             "/hub/api/outcomes/{id}/comments/{cid}",
@@ -325,6 +326,10 @@ pub enum HubCmd {
         /// through `acli` on the hub's host). Without it the hub makes no Jira stories.
         #[arg(long)]
         jira_project: Option<String>,
+        /// Other Jira projects whose keys people may link to a card by hand, comma-separated (ENG,OPS). The hub
+        /// writes its section into every linked story, so it links keys of `--jira-project` and these only.
+        #[arg(long, value_delimiter = ',')]
+        jira_projects: Vec<String>,
     },
     /// Copy the hub's database, consistent while the hub runs, to a new file (`VACUUM INTO`).
     Backup {
@@ -433,7 +438,16 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             allow_domains,
             oidc_trust_email,
             jira_project,
+            jira_projects,
         } => {
+            let jira_projects: Vec<String> = jira_projects.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+            if let Some(bad) = jira_project
+                .iter()
+                .chain(&jira_projects)
+                .find(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+            {
+                return Err(Error::usage(format!("{bad:?} is no Jira project key, such as ENG")));
+            }
             if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) || prefix.is_empty() {
                 return Err(Error::usage("--prefix is letters and digits, such as TEAM"));
             }
@@ -464,6 +478,7 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             let store: Arc<dyn HubStore> = Arc::new(SqliteHub::open(&db)?);
             // CER-646: the board offers Jira stories only with a project, and a story links back to the hub.
             store.set_meta(cards::META_JIRA_PROJECT, jira_project.as_deref().unwrap_or(""))?;
+            store.set_meta(cards::META_JIRA_PROJECTS, &jira_projects.join(","))?;
             store.set_meta(jira::META_HUB_URL, oidc.as_ref().map(|o| o.public_url.as_str()).unwrap_or(""))?;
             if let Some(project) = jira_project {
                 let jira_db = store.clone();
@@ -532,10 +547,17 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             Out::new(&json!({"revoked": done}), if done { format!("{id} revoked") } else { format!("{id}: no live token of {person}") })
         }
         HubCmd::Jira { db, project, issue_type } => {
+            // One pass only: the board's Jira project stays what the server set (none without --jira-project).
             let h = SqliteHub::open(&db)?;
-            h.set_meta(cards::META_JIRA_PROJECT, &project)?;
             let s = jira::sync(&h, &project, &issue_type, &*clock)?;
-            let text = format!("{} created, {} moved, {} failed", s.created.len(), s.moved.len(), s.failed.len());
+            let text = format!(
+                "{} created, {} written, {} moved, {} failed, {} later",
+                s.created.len(),
+                s.linked.len(),
+                s.moved.len(),
+                s.failed.len(),
+                s.later.len()
+            );
             Out::new(&s, text)
         }
         HubCmd::Audit { db, person } => {

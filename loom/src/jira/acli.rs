@@ -287,11 +287,6 @@ pub fn transition(key: &str, status: &str, deadline: Duration) -> Result<(), Str
         .map(|_| ())
 }
 
-/// CER-646: adds a plain-text comment to a work item.
-pub fn add_comment(key: &str, body: &str, deadline: Duration) -> Result<(), String> {
-    call(&["jira", "workitem", "comment", "create", "--key", key, "--body", body, "--json"], None, deadline).map(|_| ())
-}
-
 pub fn comments(key: &str, deadline: Duration) -> Result<Vec<Comment>, String> {
     let out = call(&["jira", "workitem", "comment", "list", "--key", key, "--json"], None, deadline)?;
     serde_json::from_slice::<Comments>(&out)

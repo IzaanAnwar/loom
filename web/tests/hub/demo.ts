@@ -1,5 +1,5 @@
 import fixture from '../../src/lib/hub-fixture.json' with { type: 'json' };
-import type { Card, HubBoard, Overview, PersonView } from '../../src/lib/hub-types';
+import type { Card, CardComment, CardStory, HistoryEntry, HubBoard, Overview, PersonView } from '../../src/lib/hub-types';
 
 /** A fuller team than the contract fixture, built on it, for the hub page tests and screenshots only. */
 
@@ -28,7 +28,7 @@ function card(id: string, over: Partial<Card>): Card {
     labels: [],
     estimate: null,
     jira_wanted: false,
-    comments: [],
+    comment_count: 0,
     links: [],
     blocked_by: [],
     ...over,
@@ -145,7 +145,7 @@ export const board: HubBoard = {
 const feature = cards.find((c) => c.id === 'TEAM-4')!;
 feature.description =
   'Customers get a reminder **30, 7 and 1 day** before a renewal, by email.\n\n- The 1-day reminder names the amount\n- Nobody gets one for a cancelled plan';
-feature.comments = [
+const featureComments: CardComment[] = [
   { id: 'CC-1', by: 'bo', at: T('11-29T11:00'), edited_at: null, body: 'The 1-day reminder needs the **new template**; see TEAM-6.' },
   { id: 'CC-2', by: 'lead', at: T('11-30T09:12'), edited_at: T('11-30T09:20'), body: 'Agreed. Ship the 30 and 7 day ones first if the vendor is slow.' },
 ];
@@ -153,13 +153,14 @@ feature.links = [
   { kind: 'relates', card: 'TEAM-3', title: 'Two-factor sign-in', done: false },
   { kind: 'blocks', card: 'TEAM-10', title: 'Usage export as CSV', done: false },
 ];
-feature.history = [
-  { at: T('12-01T09:40'), kind: 'ci', by: 'ana', text: 'TEAM-5: CI passed on acme-api#14 at 9a1b2c3', link: 'https://github.com/acme/acme-api/pull/14' },
-  { at: T('12-01T09:05'), kind: 'review', by: 'ana', text: 'TEAM-5: review on acme-api#14: changes requested', link: 'https://github.com/acme/acme-api/pull/14' },
-  { at: T('12-01T08:30'), kind: 'ci', by: 'ana', text: 'TEAM-5: CI failed on acme-api#14 at 77e0f1d', link: 'https://github.com/acme/acme-api/pull/14' },
+const featureHistory: HistoryEntry[] = [
+  { at: T('12-01T09:40'), kind: 'ci', by: 'ana', text: 'CI passed on acme-api#14 at 9a1b2c3 (module TEAM-5)', link: 'https://github.com/acme/acme-api/pull/14' },
+  { at: T('12-01T09:20'), kind: 'review', by: 'ana', text: 'Review round 2 on acme-api#14 (module TEAM-5)', link: 'https://github.com/acme/acme-api/pull/14' },
+  { at: T('12-01T09:05'), kind: 'review', by: 'ana', text: 'Review on acme-api#14: changes requested (module TEAM-5)', link: 'https://github.com/acme/acme-api/pull/14' },
+  { at: T('12-01T08:30'), kind: 'ci', by: 'ana', text: 'CI failed on acme-api#14 at 77e0f1d (module TEAM-5)', link: 'https://github.com/acme/acme-api/pull/14' },
   { at: T('11-30T16:10'), kind: 'ci', by: 'ana', text: 'CI passed on acme-app#88 at 4f2a9c1', link: 'https://github.com/acme/acme-app/pull/88' },
-  { at: T('11-30T15:00'), kind: 'pr', by: 'ana', text: 'opened acme-app#88', link: 'https://github.com/acme/acme-app/pull/88' },
-  { at: T('11-30T15:00'), kind: 'stage', by: 'ana', text: 'ENG-31 in PR', link: null },
+  { at: T('11-30T15:00'), kind: 'pr', by: 'ana', text: 'PR acme-app#88 opened', link: 'https://github.com/acme/acme-app/pull/88' },
+  { at: T('11-30T15:00'), kind: 'stage', by: 'ana', text: 'ENG-31 moved to In PR', link: null },
   { at: T('11-30T09:12'), kind: 'comment', by: 'lead', text: 'commented', link: null },
   { at: T('11-29T11:00'), kind: 'comment', by: 'bo', text: 'commented', link: null },
   { at: T('11-29T10:00'), kind: 'labels', by: 'lead', text: 'added the labels billing, email', link: null },
@@ -170,6 +171,16 @@ feature.history = [
   { at: T('11-27T16:00'), kind: 'jira', by: 'lead', text: 'linked Jira ACME-41', link: null },
   { at: T('11-27T16:00'), kind: 'created', by: 'lead', text: 'created and assigned to ana', link: null },
 ];
+// The board carries the newest lines and a count; the panel reads the rest (`story`).
+feature.history = featureHistory.slice(0, 10);
+feature.comment_count = featureComments.length;
+
+/** `GET /hub/api/outcomes/{id}/story`: the card with its whole history and its comments. */
+export function story(id: string): CardStory | undefined {
+  const c = cards.find((x) => x.id === id);
+  if (!c) return undefined;
+  return c === feature ? { card: c, history: featureHistory, comments: featureComments } : { card: c, history: c.history, comments: [] };
+}
 
 export const overview: Overview = {
   ...(fixture.overview as Overview),

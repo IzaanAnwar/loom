@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Card, CardLink } from '../../../lib/hub-types';
+  import type { Card, CardLink, CardStory } from '../../../lib/hub-types';
   import Icon from '../../../lib/icons/Icon.svelte';
   import { hub, hubApi } from '../hub.svelte';
   import ColumnIcon from './ColumnIcon.svelte';
@@ -17,9 +17,10 @@
   const linked = $derived(new Set(card.links.map((l) => l.card)));
   const choices = $derived((hub.board?.cards ?? []).filter((c) => c.id !== card.id && !linked.has(c.id)));
 
-  async function run(w: () => Promise<unknown>) {
+  /** A link shows on both cards, so the board is read again after one. */
+  async function run(w: () => Promise<CardStory>) {
     busy = true;
-    error = await hub.write(w);
+    error = await hub.write(w, { board: true });
     busy = false;
     return !error;
   }

@@ -5,8 +5,9 @@
   import { day, hub, prose } from '../hub.svelte';
 
   /** Everything that happened to a card, newest first and grouped by day: what people did on the hub and what the
-   *  laptops' facts say (stage moves, PRs, reviews, CI, releases, Jira). */
-  let { card }: { card: Card } = $props();
+   *  laptops' facts say (stage moves, PRs, reviews, CI, releases, Jira). `history` is the whole of it once the
+   *  card's story is read; until then the board's newest lines. */
+  let { card, history }: { card: Card; history: HistoryEntry[] } = $props();
 
   const FIRST = 30;
   const ICON: Record<HistoryEntry['kind'], IconName> = {
@@ -27,8 +28,9 @@
     ci: 'ci',
     release: 'rocket',
   };
-  /** Lines a laptop reported: they name whose laptop said so after the words, not as the one who did it. */
-  const FACT = new Set<HistoryEntry['kind']>(['stage', 'review', 'ci', 'release']);
+  /** Lines a laptop reported: they name whose laptop said so after the words, in muted text, never as the one who
+   *  did it (a PR merged on GitHub, seen by that laptop). */
+  const FACT = new Set<HistoryEntry['kind']>(['stage', 'pr', 'review', 'ci', 'release']);
   /** Dates as "Dec 9", the first letter as the server wrote it (it follows a name). */
   const keepCase = (t: string) => {
     const p = prose(t);
@@ -42,7 +44,7 @@
   const yesterday = dayKey(now - 86_400_000);
   const label = (k: string) => (k === today ? 'Today' : k === yesterday ? 'Yesterday' : day(k, now));
   const time = (t: string) => new Date(t).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const shown = $derived(all ? card.history : card.history.slice(0, FIRST));
+  const shown = $derived(all ? history : history.slice(0, FIRST));
   const days = $derived.by(() => {
     const out: { key: string; items: HistoryEntry[] }[] = [];
     for (const h of shown) {
@@ -76,8 +78,8 @@
       </ol>
     </div>
   {/each}
-  {#if card.history.length > FIRST}
-    <button class="more" onclick={() => (all = !all)}>{all ? 'Show less' : `Show all ${card.history.length}`}</button>
+  {#if history.length > FIRST}
+    <button class="more" onclick={() => (all = !all)}>{all ? 'Show less' : `Show all ${history.length}`}</button>
   {/if}
 </section>
 
