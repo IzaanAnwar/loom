@@ -20,7 +20,6 @@ crypto_box = "0.9.1"
 csv = "1.4.0"
 getrandom = "0.4.3"
 futures-util = { version = "0.3.34", default-features = false }
-libc = "0.2.177"
 mime_guess = "2.0.5"
 owner-proof = { path = "owner-proof" }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
@@ -37,6 +36,9 @@ ulid = "3.0.0"
 unicode-normalization = "0.1.26"
 
 # CER-652: what loom asks of Windows itself (processes, the console, the Credential Manager).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.177"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.62.2", features = [
   "Win32_Foundation",
