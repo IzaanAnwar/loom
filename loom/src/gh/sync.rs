@@ -782,7 +782,13 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
         gate_for: Some(GateFor::Merge),
         ..Default::default()
     })?;
-    for d in tx.decisions(&DecisionQuery { gate_for: Some(GateFor::Merge), ..Default::default() })? {
+    // CER-654: read only the gates naming this PR, not every merge gate ever, on each PR's sync.
+    let naming = DecisionQuery {
+        gate_for: Some(GateFor::Merge),
+        unblocks_pr: Some(s.pr.url.clone()),
+        ..Default::default()
+    };
+    for d in tx.decisions(&naming)? {
         if ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str()) && !gates.iter().any(|g| g.id == d.id) {
             gates.push(d);
         }
@@ -822,9 +828,22 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
         }
         _ => None,
     };
-    let needs = match &own {
-        Some(o) => gate::merge_needs(ctx.cfg, &work, &label, o, Some(o.len() as u32), false),
-        None => gh_needs.clone(),
+    // CER-654: GitHub names a renamed file by its new path only, so a list with a rename gates every domain. On a PR
+    // into a trunk the clone, read at GitHub's base, names the old paths too: the gates are GitHub's list's plus
+    // those of the old paths (extra gates only, never fewer), and no domain is gated just for not being visible.
+    let whole_list = s.changed_files.is_none_or(|n| n as usize <= s.files.len());
+    let renamed_paths = match (own.is_none() && base_is_trunk && whole_list && !s.renamed.is_empty(), s.base_oid.as_deref()) {
+        (true, Some(base)) => crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &[])),
+        _ => None,
+    };
+    let needs = match (&own, &renamed_paths) {
+        (Some(o), _) => gate::merge_needs(ctx.cfg, &work, &label, o, Some(o.len() as u32), false),
+        (None, Some(old)) => {
+            let mut all: Vec<String> = s.files.clone();
+            all.extend(old.iter().filter(|f| !s.files.contains(f)).cloned());
+            gate::merge_needs(ctx.cfg, &work, &label, &all, Some(all.len() as u32), false)
+        }
+        _ => gh_needs.clone(),
     };
     // Re-review NEW-S2, third review B1 (D-1023): a path gate is moot only when GitHub's own file list for the PR no
     // longer touches the paths it was opened with (a cut-short list or one with a rename touches them all), and

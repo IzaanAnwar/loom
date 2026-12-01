@@ -88,6 +88,9 @@ pub struct DecisionQuery {
     pub kinds: Vec<DecisionKind>,
     /// Only decisions answered at or after this (CER-574: the recent answers, not every answer ever).
     pub answered_since: Option<Ts>,
+    /// CER-654: only decisions whose `unblocks` ends naming this PR url (as `ops::gate::pr_of` reads it); a
+    /// superset the caller still checks with `pr_of`.
+    pub unblocks_pr: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]

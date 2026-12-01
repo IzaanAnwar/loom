@@ -1016,6 +1016,16 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// `git` that may fail: its output, or the error text.
+fn git_ok(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 /// Commits `files` (written, or removed when the content is None) in `dir` and returns the new head.
 fn commit_files(dir: &std::path::Path, files: &[(&str, Option<&str>)], msg: &str) -> String {
     for (path, content) in files {
@@ -1283,6 +1293,101 @@ fn the_clone_narrows_a_stale_bases_files_only_at_githubs_tips() {
     };
     assert_eq!(run("gate-clone-narrow", true), 0, "the billing file is release's, not this PR's");
     assert_eq!(run("gate-clone-narrow-unknown", false), 1, "a tip the clone lacks narrows nothing");
+}
+
+/// CER-654: a clone that hasn't fetched the trunk tip GitHub names fetches it once, so CER-308 trimming still works:
+/// the billing file that is already on release opens no gate for a PR into a stale branch.
+#[test]
+fn a_clone_missing_the_trunk_tip_fetches_it_and_still_trims() {
+    let mut env = quiet_council("gate-clone-fetch-tip");
+    let upstream = env.dir.join("upstream");
+    std::fs::create_dir_all(&upstream).unwrap();
+    git(&upstream, &["init", "-q", "-b", "release"]);
+    git(&upstream, &["config", "user.email", "t@example.com"]);
+    git(&upstream, &["config", "user.name", "t"]);
+    let stale = commit_files(&upstream, &[("README.md", Some("acme\n"))], "base");
+    git(&upstream, &["branch", "stale"]);
+    let clones = env.dir.join("clones");
+    std::fs::create_dir_all(&clones).unwrap();
+    git(&clones, &["clone", "-q", upstream.to_str().unwrap(), "acme-app"]);
+    let clone = clones.join("acme-app");
+    git(&clone, &["config", "user.email", "t@example.com"]);
+    git(&clone, &["config", "user.name", "t"]);
+    // Release moves on upstream after the clone was made: the clone lacks GitHub's release tip.
+    let release = commit_files(&upstream, &[("src/lib/payments/audit.ts", Some("audited\n"))], "billing on release");
+    git(&clone, &["checkout", "-q", "-b", "feature", &stale]);
+    let head = commit_files(&clone, &[("a.ts", Some("one\n"))], "the change");
+    assert!(git_ok(&clone, &["cat-file", "-e", &format!("{release}^{{commit}}")]).is_err(), "the clone lacks the tip");
+    let tips = [("release", release.as_str())];
+    let w = env.work("Own change");
+    let files: &[&str] = &["a.ts", "src/lib/payments/audit.ts"];
+    sync_pr(&mut env, &w, Pull { head: &head, files, base: "stale", base_oid: Some(&stale), tips: &tips, ..Pull::default() });
+    let open = gates(&mut env, &w).into_iter().filter(|d| d.state == DecisionState::Open).count();
+    assert_eq!(open, 0, "the tip was fetched and the billing file is release's, not this PR's");
+    assert!(git_ok(&clone, &["cat-file", "-e", &format!("{release}^{{commit}}")]).is_ok(), "fetched once");
+}
+
+/// CER-654: on a PR into a trunk, a rename's old path is read from the clone at GitHub's base: a billing file moved
+/// out of billing still opens the billing gate (extra gates only), and a rename that never touched billing no
+/// longer gates billing just because GitHub's list hides where it came from. Without the clone, every domain is
+/// gated as before.
+#[test]
+fn a_trunk_prs_rename_is_resolved_by_the_clone_at_githubs_base() {
+    let run = |name: &str, from: &str, to: &str, with_clone: bool| {
+        let mut env = quiet_council(name);
+        let clone = env.dir.join("clones").join("acme-app");
+        std::fs::create_dir_all(&clone).unwrap();
+        git(&clone, &["init", "-q", "-b", "main"]);
+        git(&clone, &["config", "user.email", "t@example.com"]);
+        git(&clone, &["config", "user.name", "t"]);
+        let base = commit_files(&clone, &[(from, Some("same\n"))], "base");
+        git(&clone, &["update-ref", "refs/remotes/origin/main", &base]);
+        git(&clone, &["checkout", "-q", "-b", "feature"]);
+        git(&clone, &["mv", from, to]);
+        let head = commit_files(&clone, &[], "move it");
+        let w = env.work("Move");
+        let files = [to];
+        let base_oid = if with_clone { base.clone() } else { "e".repeat(40) };
+        sync_pr(
+            &mut env,
+            &w,
+            Pull { head: &head, files: &files, renamed: &files, base: "main", base_oid: Some(&base_oid), ..Pull::default() },
+        );
+        gates(&mut env, &w).into_iter().filter(|d| d.what.contains("billing paths")).count()
+    };
+    assert_eq!(run("gate-rename-out", "src/lib/payments/invoice.ts", "src/lib/legacy/invoice.ts", true), 1, "old path");
+    assert_eq!(run("gate-rename-plain", "docs/a.md", "docs/b.md", true), 0, "nothing of billing moved");
+    assert_eq!(run("gate-rename-blind", "docs/a.md", "docs/b.md", false), 1, "no clone at the base: every domain");
+}
+
+/// CER-654: sync reads the merge gates naming a PR from the store by that PR, not every merge gate ever.
+#[test]
+fn the_merge_gate_scan_reads_only_the_prs_gates() {
+    let mut env = quiet_council("gate-scan-by-pr");
+    let w = env.work("Invoices");
+    let one = "https://github.com/acme/acme-app/pull/1";
+    let two = "https://github.com/acme/acme-app/pull/12";
+    for url in [one, two] {
+        let ask = DecisionAsk {
+            kind: DecisionKind::Approval,
+            what: format!("Merge gate for {url}"),
+            ask: "Approve the merge?".into(),
+            unblocks: format!("the merge of the PR ({url})"),
+            options: vec!["Approve".into(), "Hold".into()],
+            gate_for: Some(GateFor::Merge),
+            work_id: Some(w.clone()),
+        };
+        env.as_(&human(), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    }
+    let q = |url: &str| loom::store::DecisionQuery {
+        gate_for: Some(GateFor::Merge),
+        unblocks_pr: Some(url.to_string()),
+        ..Default::default()
+    };
+    let named = |url: &str| env.db.read(|r| r.decisions(&q(url))).unwrap();
+    assert_eq!(named(one).len(), 1, "PR 1 only, not PR 12 whose url starts the same");
+    assert!(named(one)[0].unblocks.ends_with(&format!("({one})")));
+    assert_eq!(named(two).len(), 1);
 }
 
 /// Final review S2: GitHub's list names a renamed file by its new path only, so a list with a rename is not fully

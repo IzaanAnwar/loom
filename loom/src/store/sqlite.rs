@@ -1711,6 +1711,9 @@ impl Reader for SqliteTx<'_> {
                 if let Some(t) = q.answered_since {
                     f.raw("answered_at >= ?", [SqlValue::Text(t.to_string())]);
                 }
+                if let Some(url) = &q.unblocks_pr {
+                    f.raw("instr(unblocks, ?) > 0", [SqlValue::Text(format!("({url})"))]);
+                }
                 let sql = format!("SELECT {DECISION_COLS} FROM decision{} ORDER BY num", f.sql());
                 self.many(&sql, params_from_iter(f.args), decision_row)
             },
