@@ -279,6 +279,11 @@ fn after_apply(tx: &mut dyn Tx, ctx: &Ctx, cause: &Event, applied: project::Appl
         if cause.kind == ty::PR_CLOSED {
             gate::retire_closed_pr(tx, ctx, url)?;
         }
+        // Third review nit: a shipped or cancelled item kept its merge gates while this PR was open; with it merged
+        // or closed they are closed now, not left open behind a card Needs you no longer shows.
+        for w in gate::items_gating(&*tx, cause.work_id.as_deref(), url)? {
+            gate::close_shipped(tx, ctx, &w)?;
+        }
     }
     for id in &refresh {
         project::refresh_work(tx, id)?;

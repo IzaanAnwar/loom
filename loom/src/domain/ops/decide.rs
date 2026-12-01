@@ -716,18 +716,21 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     // session got it is kept with the answer, so the card says so (re-review NEW-S1).
     let mut data = json!({"answer": answer.trim(), "from": from_caller(&*tx, ctx, how)?});
     if d.gate_for.is_some() && !gate_approves(d.kind, &d.options, answer) {
-        let told = match d.asked_by_session.is_none() {
-            true => {
-                let text = format!(
-                    "The owner answered {} \"{}\": {}. It stays unmerged: wait for their note, or do what was asked.",
-                    d.id,
-                    answer.trim(),
-                    d.what
-                );
-                tell_asker(tx, ctx, &d, text, true)?
-            }
-            // The asker hears the answer as every asker does (`cockpit::share_answer`), when it is live.
-            false => hold_reaches(&*tx, ctx, &d)?.is_some(),
+        // An asker hears the answer as every asker does (`cockpit::share_answer`) when it is live; otherwise (a gate
+        // sync opened, an asker since gone) the session holding its PR is told here, and only one getting it counts
+        // (third review S1).
+        let asker_live = match d.asked_by_session.as_deref() {
+            Some(s) => tx.session(s)?.is_some_and(|x| x.ended_at.is_none()),
+            None => false,
+        };
+        let told = asker_live || {
+            let text = format!(
+                "The owner answered {} \"{}\": {}. It stays unmerged: wait for their note, or do what was asked.",
+                d.id,
+                answer.trim(),
+                d.what
+            );
+            tell_asker(tx, ctx, &d, text, true)?
         };
         data["told"] = json!(told);
     }

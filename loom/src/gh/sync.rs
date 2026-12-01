@@ -624,9 +624,9 @@ pub fn unlink_pr(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason: &
         }
         return Err(Error::usage(format!("{url} doesn't link {work_id}")));
     }
-    // Re-review NEW-B2: an agent doesn't move an open PR off the item whose merge gate holds it (a gate naming no PR
+    // Re-review NEW-B2: only the owner moves an open PR off the item whose merge gate holds it (a gate naming no PR
     // follows its item's PRs); the gates that name the PR hold its merge on any item anyway.
-    if ctx.actor.kind == ActorKind::Agent && matches!(p.state, PrState::Open | PrState::Draft) {
+    if !ctx.is_human() && matches!(p.state, PrState::Open | PrState::Draft) {
         let gates: Vec<String> = ops::gate::holding(&*tx, ctx, Some(work_id), Some(url), GateFor::Merge)?
             .into_iter()
             .map(|d| d.id)
@@ -740,7 +740,9 @@ fn changed_fields(o: &Pr, n: &Pr) -> Vec<&'static str> {
     c
 }
 
-/// The gate's latest drop was sync's, as moot.
+/// The gate's latest drop was loom's, as moot: a need for it again asks it again (review S1). A gate dropped for a
+/// closed PR is not: once the PR reopens that same gate holds again (`ops::gate::dropped_but_holding`), so no second
+/// one is asked (third review B2).
 fn dropped_as_moot(r: &dyn crate::store::Reader, id: &str) -> Result<bool> {
     let q = crate::store::EventQuery {
         decision_id: Some(id.to_string()),
@@ -749,11 +751,7 @@ fn dropped_as_moot(r: &dyn crate::store::Reader, id: &str) -> Result<bool> {
         limit: Some(1),
         ..Default::default()
     };
-    // Final review F-S2: a gate dropped because its PR closed is asked again once the PR is open and needs it.
-    Ok(r.events(&q)?.first().is_some_and(|e| {
-        let why = e.data.get("reason").and_then(|v| v.as_str());
-        why == Some(MOOT_GATE) || why == Some(ops::gate::CLOSED_PR_GATE)
-    }))
+    Ok(r.events(&q)?.first().is_some_and(|e| e.data.get("reason").and_then(|v| v.as_str()) == Some(MOOT_GATE)))
 }
 
 /// The path patterns a sync-opened path gate was opened with (none for a gate from before they were kept).
@@ -778,37 +776,41 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, old_head: Option<&str>, 
         ..Default::default()
     })?;
     let path_gate = format!("Merge gate: {label} changes ");
-    let path_gates: Vec<&Decision> = gates
-        .iter()
-        .filter(|d| {
-            d.state == DecisionState::Open
-                && d.answer.is_none()
-                && ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str())
-                && d.what.starts_with(&path_gate)
-        })
-        .collect();
+    // An open path gate, or one dropped when its PR closed that holds again now it reopened (third review B2).
+    let mut path_gates: Vec<&Decision> = Vec::new();
+    for d in gates.iter().filter(|d| {
+        d.answer.is_none() && ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str()) && d.what.starts_with(&path_gate)
+    }) {
+        let live = match d.state {
+            DecisionState::Open => true,
+            DecisionState::Dropped => ops::gate::dropped_for_closed_pr(&*tx, &d.id)?,
+            _ => false,
+        };
+        if live {
+            path_gates.push(d);
+        }
+    }
     let gh_needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files);
-    let own = match gh_needs.iter().any(|n| n.domain.is_some()) || !path_gates.is_empty() {
+    // The clone's own-change files (CER-308) decide which gates open, never which drop: its refs are local and can be
+    // moved (third review B1).
+    let own = match gh_needs.iter().any(|n| n.domain.is_some()) {
         true => crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(&ctx.cfg.gate.merge.trunks)),
         false => None,
     };
-    let (files, changed): (&[String], Option<u32>) = match &own {
-        Some(o) => (o.as_slice(), Some(o.len() as u32)),
-        None => (s.files.as_slice(), s.changed_files),
-    };
     let needs = match &own {
         Some(o) => gate::merge_needs(ctx.cfg, &work, &label, o, Some(o.len() as u32)),
-        None => gh_needs,
+        None => gh_needs.clone(),
     };
-    // Re-review NEW-S2: a path gate is moot only when the PR's files no longer touch the paths it was opened with
-    // (nor today's); loom.toml's domains or paths changing since release nothing. A gate from before its paths were
-    // kept is judged by today's rules, and only on a new head.
+    // Re-review NEW-S2, third review B1 (D-1023): a path gate is moot only when GitHub's own file list for the PR no
+    // longer touches the paths it was opened with, and today's rules on that list don't need it either; loom.toml's
+    // domains or paths changing since release nothing. A gate from before its paths were kept is judged by today's
+    // rules, and only on a new head.
     let new_head = old_head.is_some_and(|h| s.pr.head_sha.as_deref() != Some(h));
     let mut moot = Vec::new();
     for d in path_gates {
-        let still = needs.iter().any(|n| n.what == d.what)
+        let still = gh_needs.iter().any(|n| n.what == d.what)
             || match gate_paths(&*tx, &d.id)? {
-                Some(paths) => gate::still_touches(&paths, files, changed),
+                Some(paths) => gate::still_touches(&paths, &s.files, s.changed_files),
                 None => !new_head,
             };
         if !still {
@@ -825,7 +827,8 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, old_head: Option<&str>, 
     if needs.is_empty() {
         return Ok(());
     }
-    // A gate dropped as moot opens again once the PR's change needs it again (review S1).
+    // A gate dropped as moot opens again once the PR's change needs it again (review S1); one dropped for a closed
+    // PR counts as asked: it holds again itself (third review B2).
     let mut asked: Vec<String> = Vec::new();
     for d in gates {
         let moot = d.state == DecisionState::Dropped && dropped_as_moot(&*tx, &d.id)?;

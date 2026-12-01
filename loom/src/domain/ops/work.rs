@@ -365,8 +365,8 @@ pub fn unblock(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>) -> Re
 pub fn cancel(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: &str) -> Result<Work> {
     need_work(tx, id)?;
     // Re-review NEW-B1: an item whose open PR a merge gate holds is the owner's to cancel; a cancel never releases
-    // the gate, so an agent's would only hide the PR behind a cancelled card.
-    if ctx.actor.kind == ActorKind::Agent {
+    // the gate, so anyone else's (an agent's, a service's) would only hide the PR behind a cancelled card.
+    if !ctx.is_human() {
         let held = super::gate::held_prs(&*tx, ctx, id)?;
         if let Some((url, gates)) = held.first() {
             return Err(Error::refused(format!(

@@ -1146,8 +1146,9 @@ fn a_migration_below_the_targets_highest_fails() {
     assert_eq!(v.checks.iter().find(|c| c.id == "migration-number").unwrap().mark, council::Mark::Pass);
 }
 
-/// CER-308 (Raijin 5): a PR into a branch behind release shows release's files too; only its own change gates, and
-/// a gate those files opened is dropped once the clone shows it.
+/// CER-308 (Raijin 5): a PR into a branch behind release shows release's files too; only its own change opens a gate.
+/// A gate GitHub's list opened (no clone then) stays, though: only GitHub's own list for the PR leaving the paths
+/// drops one (D-1023, third review B1), never the local clone.
 #[test]
 fn gate_paths_are_the_prs_own_change_not_a_stale_bases() {
     let mut env = Env::new("train-gate-own-files");
@@ -1172,7 +1173,10 @@ fn gate_paths_are_the_prs_own_change_not_a_stale_bases() {
     );
     std::fs::rename(&away, &clone).unwrap();
     open_pr_into(&mut env, APP, 590, &w, &head, "SUCCESS", &files, "patch-release");
-    let open: Vec<Decision> = gates(&mut env, &w).into_iter().filter(|d| d.state == DecisionState::Open).collect();
+    assert_eq!(open_gate(&mut env, &w).what, "Merge gate: acme-app#590 changes billing paths", "the clone drops nothing");
+    let w2 = env.work("Own change, read with the clone");
+    open_pr_into(&mut env, APP, 593, &w2, &head, "SUCCESS", &files, "patch-release");
+    let open: Vec<Decision> = gates(&mut env, &w2).into_iter().filter(|d| d.state == DecisionState::Open).collect();
     assert!(open.is_empty(), "the billing file is release's, not this PR's: {open:?}");
 }
 
@@ -1372,7 +1376,8 @@ fn pr_in_state(env: &mut Env, n: i64, work: &str, head: &str, files: &[&str], st
     env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
 }
 
-/// Final review F-S2: closing a PR drops its gate; reopening it asks the gate again, and the merge is held.
+/// Final review F-S2, third review B2: closing a PR drops its gate; reopening it brings the same gate back (none is
+/// asked twice), and the merge is held.
 #[test]
 fn f_s2_a_reopened_pr_asks_its_closed_gate_again() {
     let mut env = Env::new("train-gate-close-reopen");
@@ -1388,6 +1393,8 @@ fn f_s2_a_reopened_pr_asks_its_closed_gate_again() {
     pr_in_state(&mut env, 592, &w, &head, &files, "CLOSED");
     assert!(gates(&mut env, &w).iter().all(|d| d.state != DecisionState::Open), "closed: the gate is dropped");
     pr_in_state(&mut env, 592, &w, &head, &files, "OPEN");
-    assert_eq!(open_gate(&mut env, &w).what, "Merge gate: acme-app#592 changes billing paths", "asked again");
-    assert!(!gate_check(&mut env, &url(APP, 592)).ok, "the merge is held again");
+    let all = gates(&mut env, &w);
+    assert_eq!(all.len(), 1, "no second gate: {all:?}");
+    let g = gate_check(&mut env, &url(APP, 592));
+    assert!(!g.ok && g.open.iter().any(|d| d.id == all[0].id), "the same gate holds the merge again");
 }

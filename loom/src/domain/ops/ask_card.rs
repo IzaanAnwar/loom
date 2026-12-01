@@ -574,6 +574,10 @@ pub fn passed_by(r: &dyn Reader, d: &Decision) -> Result<Option<String>> {
         return Ok(None);
     }
     if d.state == DecisionState::Dropped {
+        // Dropped by loom only because its PR closed: reopened, it is simply open again (third review B2).
+        if super::gate::dropped_for_closed_pr(r, &d.id)? {
+            return Ok(None);
+        }
         let q = crate::store::EventQuery {
             decision_id: Some(d.id.clone()),
             kinds: vec![crate::domain::event::ty::DECISION_DROPPED.into()],
