@@ -202,6 +202,20 @@ pub fn dropped_by_loom(r: &dyn Reader, d: &Decision) -> Result<bool> {
     Ok(loom_dropped(&e, MOOT_GATE) || (loom_dropped(&e, CLOSED_PR_GATE) && !pr_open_for(r, d)?))
 }
 
+/// The path patterns a sync-opened path gate was opened with (`decision.asked` `data.paths`); None for a gate from
+/// before they were kept.
+pub fn opened_paths(r: &dyn Reader, id: &str) -> Result<Option<Vec<String>>> {
+    let q = crate::store::EventQuery {
+        decision_id: Some(id.to_string()),
+        kinds: vec![ty::DECISION_ASKED.into()],
+        limit: Some(1),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.first().and_then(|e| {
+        e.data.get("paths")?.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+    }))
+}
+
 /// The PR a merge gate is for is still open: the one its `unblocks` names, else (an agent-asked gate) any open PR on
 /// its item.
 pub fn pr_open_for(r: &dyn Reader, d: &Decision) -> Result<bool> {

@@ -506,7 +506,12 @@ pub fn gate_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<G
         f.pr_title = p.title.clone();
         f.files_changed = p.detail.changed_files.or((!p.detail.files.is_empty()).then_some(p.detail.files.len() as u32));
         if let Some(dm) = &domain {
-            let pats = cfg.domain.get(dm).map(|x| x.paths.clone()).unwrap_or_default();
+            // Final review N1: the paths the gate opened with, as the moot check reads them; today's loom.toml
+            // only for a gate from before they were kept.
+            let pats = match super::gate::opened_paths(r, &d.id)? {
+                Some(p) => p,
+                None => cfg.domain.get(dm).map(|x| x.paths.clone()).unwrap_or_default(),
+            };
             f.matched = p
                 .detail
                 .files

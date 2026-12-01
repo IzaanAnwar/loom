@@ -42,6 +42,13 @@ struct Pull<'a> {
     state: &'a str,
     title: &'a str,
     branch: Option<&'a str>,
+    base: &'a str,
+    /// GitHub's `baseRefOid`.
+    base_oid: Option<&'a str>,
+    /// The repo's trunk tips as GitHub reports them: (branch, commit id).
+    tips: &'a [(&'a str, &'a str)],
+    /// Paths GitHub lists as RENAMED.
+    renamed: &'a [&'a str],
 }
 
 impl Default for Pull<'_> {
@@ -53,13 +60,25 @@ impl Default for Pull<'_> {
             state: "OPEN",
             title: "feat: invoices",
             branch: None,
+            base: "release",
+            base_oid: None,
+            tips: &[],
+            renamed: &[],
         }
     }
 }
 
 fn sync_pr(env: &mut Env, work: &str, p: Pull) {
     env.advance(1);
-    let nodes: Vec<_> = p.files.iter().map(|f| json!({"path": f})).collect();
+    let nodes: Vec<_> = p
+        .files
+        .iter()
+        .map(|f| json!({"path": f, "changeType": if p.renamed.contains(f) { "RENAMED" } else { "MODIFIED" }}))
+        .collect();
+    let mut repository = json!({"nameWithOwner": "acme/acme-app"});
+    for (i, (name, oid)) in p.tips.iter().enumerate() {
+        repository[format!("t{i}")] = json!({"name": name, "target": {"oid": oid}});
+    }
     let at = env.now().to_string();
     let (merged_at, merge_commit, closed_at) = match p.state {
         "MERGED" => (json!(at), json!({"oid": "m3rg3d0000"}), json!(at)),
@@ -68,10 +87,10 @@ fn sync_pr(env: &mut Env, work: &str, p: Pull) {
     };
     let branch = p.branch.map(str::to_string).unwrap_or_else(|| format!("{}-invoices", work.to_lowercase()));
     let node = json!({
-        "repository": {"nameWithOwner": "acme/acme-app"},
+        "repository": repository,
         "number": 560, "title": p.title, "url": PR, "state": p.state, "isDraft": false,
         "createdAt": "2026-11-03T09:00:00Z", "mergedAt": merged_at, "closedAt": closed_at, "body": "",
-        "headRefName": branch, "headRefOid": p.head, "baseRefName": "release",
+        "headRefName": branch, "headRefOid": p.head, "baseRefName": p.base, "baseRefOid": p.base_oid,
         "author": {"login": "owner-login", "__typename": "User"}, "mergeCommit": merge_commit, "reviewDecision": null,
         "reviews": {"nodes": []},
         "commits": {"nodes": [{"commit": {"oid": p.head, "statusCheckRollup": {"state": p.rollup, "contexts": {"nodes": []}}}}]},
@@ -487,7 +506,11 @@ fn merge_gates_are_the_owners_alone_and_show_what_their_pr_holds() {
     assert!(card.passed_by.as_deref().is_some_and(|p| p.starts_with("passed by agent:")), "{:?}", card.passed_by);
     // No session holds its PR: Hold says so rather than promise the builder hears it.
     assert_eq!(card.descriptions, vec![ops::ask_card::GATE_APPROVE, ops::ask_card::GATE_HOLD_NOBODY]);
-    assert!(card.headline.starts_with("Approve the billing change in ") && card.headline.ends_with("#560: feat: invoices?"), "{}", card.headline);
+    assert!(
+        card.headline.starts_with("Approve the billing change in ") && card.headline.ends_with("#560: feat: invoices?"),
+        "{}",
+        card.headline
+    );
     // The owner's own Approve passes it.
     env.as_(&human(), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &Default::default())).unwrap();
     assert!(check(&mut env), "the owner's yes passes it");
@@ -540,7 +563,8 @@ fn a_dropped_merge_gate_holds_until_the_owners_own_yes() {
     env.advance(4 * 24 * 60);
     // The owner's own Drop while the PR is open changes nothing, so it says what does.
     let id = d.id.clone();
-    let refused = env.try_as(&human(), Source::Cli, |tx, ctx| ops::decide::drop(tx, ctx, &id, Some("not needed any more")));
+    let refused =
+        env.try_as(&human(), Source::Cli, |tx, ctx| ops::decide::drop(tx, ctx, &id, Some("not needed any more")));
     assert!(refused.unwrap_err().message.contains("close the PR to clear this"));
     // A drop recorded otherwise (an agent before gates were the owner's alone) still holds.
     env.start_session("s0");
@@ -579,6 +603,63 @@ fn a_dropped_merge_gate_holds_until_the_owners_own_yes() {
     assert_eq!(passed.state, DecisionState::Answered);
     assert!(owner_only_check(&mut env, &w).ok, "the owner's yes lets the merge through");
     assert!(!on_needs_you(&mut env, &d.id));
+}
+
+/// Final review B1: every owner answer on a merge gate someone else passed or dropped is an owner act. With owner
+/// proof required (D-648) and no terminal, a terminal answer (a Hold, a question back, a yes) is refused before
+/// anything is written; the board's answer, proven by its sign-in, still passes it. It runs in a child process: the
+/// proof mode is set once per process.
+#[test]
+fn an_owner_answer_on_a_held_gate_needs_the_owners_proof() {
+    const CHILD: &str = "LOOM_TEST_OWNER_PROOF_CHILD";
+    const NAME: &str = "an_owner_answer_on_a_held_gate_needs_the_owners_proof";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    loom::owner::without_terminal();
+    let mut env = quiet_council("gate-owner-proof");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    env.start_session("s0");
+    let (id, work) = (d.id.clone(), w.clone());
+    env.emit(&session("s0"), Source::Cli, move |ctx| {
+        ctx.event(ty::DECISION_DROPPED).decision(&id).work(Some(&work)).data(json!({"reason": "not needed any more"}))
+    });
+    loom::owner::set_mode(loom::owner::Mode::Required);
+    let events = |env: &mut Env| {
+        let q = loom::store::EventQuery { decision_id: Some(d.id.clone()), ..Default::default() };
+        env.db_read(|r| r.events(&q)).len()
+    };
+    let before = events(&mut env);
+    for answer in ["Hold", "what does it change?", "put a plain summary in the PR body first", "Approve"] {
+        let (id, answer) = (d.id.clone(), answer.to_string());
+        let refused = env.try_as(&human(), Source::Cli, move |tx, ctx| {
+            ops::decide::answer_with(tx, ctx, &id, &answer, &Default::default())
+        });
+        let e = refused.expect_err("no terminal: no owner");
+        assert!(e.message.contains("no terminal"), "{}", e.message);
+    }
+    assert_eq!(events(&mut env), before, "nothing written");
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Dropped);
+    assert!(!owner_only_check(&mut env, &w).ok, "still holding");
+    // The board proves the owner by its sign-in.
+    let id = d.id.clone();
+    let passed = env
+        .try_as(&human(), Source::Ui, move |tx, ctx| {
+            ops::decide::answer_with(tx, ctx, &id, "Approve", &Default::default())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(passed.state, DecisionState::Answered);
+    assert!(owner_only_check(&mut env, &w).ok, "the board's yes lets the merge through");
 }
 
 /// Review B1, re-review NEW-B1: only loom's own drops let a merge gate go: moot (the PR no longer touches its paths)
@@ -630,7 +711,8 @@ fn a_cancelled_item_never_releases_its_open_prs_merge_gate() {
     assert_eq!(env.state(&w).stage, Stage::Cancelled);
     assert_eq!(env.db_decision(&d.id).state, DecisionState::Open, "its gate isn't dropped while the PR is open");
     assert!(!owner_only_check(&mut env, &w).ok, "the merge still waits on the owner");
-    let by_pr = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(PR), GateFor::Merge));
+    let by_pr =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(PR), GateFor::Merge));
     assert!(!by_pr.unwrap().ok, "gate check --pr too");
     assert!(on_needs_you(&mut env, &d.id), "the owner sees it on Needs you");
     owner_answers(&mut env, &d.id, "Approve").unwrap();
@@ -658,7 +740,8 @@ fn a_pr_moved_to_another_item_keeps_its_merge_gate() {
     let o = other.clone();
     env.as_(&session("s1"), move |tx, ctx| loom::gh::sync::link_pr_why(tx, ctx, &o, PR, Some("it delivers the copy")));
     let ww = w.clone();
-    let refused = env.try_as(&session("s1"), Source::Cli, move |tx, ctx| loom::gh::sync::unlink_pr(tx, ctx, &ww, PR, "wrong item"));
+    let refused = env
+        .try_as(&session("s1"), Source::Cli, move |tx, ctx| loom::gh::sync::unlink_pr(tx, ctx, &ww, PR, "wrong item"));
     assert!(refused.unwrap_err().message.contains("Only the owner moves it"));
     let ww = w.clone();
     env.as_(&human(), move |tx, ctx| loom::gh::sync::unlink_pr(tx, ctx, &ww, PR, "wrong item"));
@@ -668,7 +751,9 @@ fn a_pr_moved_to_another_item_keeps_its_merge_gate() {
     assert!(!g.ok && g.open.iter().any(|x| x.id == d.id), "{:?}", g.open);
     let o = other.clone();
     let on_other = env
-        .try_as(&session("s1"), Source::Cli, move |tx, ctx| ops::gate::check(&*tx, ctx, Some(&o), Some(PR), GateFor::Merge))
+        .try_as(&session("s1"), Source::Cli, move |tx, ctx| {
+            ops::gate::check(&*tx, ctx, Some(&o), Some(PR), GateFor::Merge)
+        })
         .unwrap();
     assert!(!on_other.ok, "checked against the new item too");
 }
@@ -817,7 +902,8 @@ fn no_agent_supersedes_drops_or_copies_onto_a_merge_gate() {
     let d = gate(&mut env, &w);
     let relayed = ops::decide::How { relayed: true, context: Some("owner in chat: 'merge it'".into()) };
     let id = d.id.clone();
-    let drop = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::drop_with(tx, ctx, &id, Some("moot"), &relayed));
+    let drop =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::drop_with(tx, ctx, &id, Some("moot"), &relayed));
     assert!(drop.unwrap_err().message.contains("owner's alone"));
     let twin_ask = DecisionAsk {
         kind: DecisionKind::Approval,
@@ -830,9 +916,8 @@ fn no_agent_supersedes_drops_or_copies_onto_a_merge_gate() {
     };
     let twin = env.as_(&human(), |tx, ctx| ops::decide::ask(tx, ctx, &twin_ask));
     owner_answers(&mut env, &twin.id, "Approve").unwrap();
-    let copied = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
-        ops::decide::answer_from_twin(tx, ctx, &id, &twin.id, &relayed)
-    });
+    let copied = env
+        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_from_twin(tx, ctx, &id, &twin.id, &relayed));
     assert!(copied.unwrap_err().message.contains("owner's alone"));
     owner_answers(&mut env, &d.id, "Hold").unwrap();
     let superseded = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
@@ -1121,7 +1206,8 @@ fn only_the_owner_moves_a_gated_pr_and_a_merge_closes_a_shipped_items_gate() {
     let refused = env.try_as(&service, Source::Cli, |tx, ctx| ops::work::cancel(tx, ctx, &id, "not planned"));
     assert_eq!(refused.unwrap_err().code, ErrorCode::Refused, "a service doesn't cancel it either");
     let id = w.clone();
-    let refused = env.try_as(&service, Source::Cli, move |tx, ctx| loom::gh::sync::unlink_pr(tx, ctx, &id, PR, "wrong"));
+    let refused =
+        env.try_as(&service, Source::Cli, move |tx, ctx| loom::gh::sync::unlink_pr(tx, ctx, &id, PR, "wrong"));
     assert_eq!(refused.unwrap_err().code, ErrorCode::Refused, "nor unlink its PR");
 
     env.as_(&human(), |tx, ctx| ops::work::cancel(tx, ctx, &w, "folded into another item"));
@@ -1129,4 +1215,165 @@ fn only_the_owner_moves_a_gated_pr_and_a_merge_closes_a_shipped_items_gate() {
     sync_pr(&mut env, &w, Pull { state: "MERGED", ..Pull::default() });
     assert_eq!(env.db_decision(&d.id).state, DecisionState::Dropped, "merged: the cancelled item's gate is closed");
     assert!(!on_needs_you(&mut env, &d.id));
+}
+
+/// A clone of acme-app with `release` and `main` at one base commit and a `feature` head on top that changes a
+/// billing file; then the clone's own remote refs (origin/release, origin/main, origin/stale) are moved to that head,
+/// so a read of its refs sees no change of the PR's own. Returns (base, head).
+fn moved_clone(env: &Env) -> (String, String) {
+    let clone = env.dir.join("clones").join("acme-app");
+    std::fs::create_dir_all(&clone).unwrap();
+    git(&clone, &["init", "-q", "-b", "release"]);
+    git(&clone, &["config", "user.email", "t@example.com"]);
+    git(&clone, &["config", "user.name", "t"]);
+    let base = commit_files(&clone, &[("README.md", Some("acme\n"))], "base");
+    git(&clone, &["checkout", "-q", "-b", "feature"]);
+    let head = commit_files(&clone, &[("src/lib/payments/invoice.ts", Some("bill\n"))], "invoices");
+    for r in ["release", "main", "stale"] {
+        git(&clone, &["update-ref", &format!("refs/remotes/origin/{r}"), &head]);
+    }
+    (base, head)
+}
+
+/// Final review S1: the local clone narrows which gates open only for a PR into a branch that isn't a trunk, and
+/// only read at the commits GitHub names for its base and the trunks. Moving origin/main (or the base's own ref) in
+/// the clone opens the gate all the same: a PR into main by GitHub's list, a PR into another branch by GitHub's tips.
+#[test]
+fn a_moved_trunk_ref_in_the_clone_still_opens_the_gate() {
+    let mut env = quiet_council("gate-clone-moved-main");
+    let (_, head) = moved_clone(&env);
+    let w = env.work("Invoices");
+    sync_pr(&mut env, &w, Pull { head: &head, base: "main", base_oid: Some(&head), ..Pull::default() });
+    assert!(gate(&mut env, &w).what.contains("billing paths"), "into main: GitHub's own list");
+
+    let mut env = quiet_council("gate-clone-moved-stale");
+    let (base, head) = moved_clone(&env);
+    let w = env.work("Invoices");
+    let tips = [("main", base.as_str()), ("release", base.as_str())];
+    sync_pr(&mut env, &w, Pull { head: &head, base: "stale", base_oid: Some(&base), tips: &tips, ..Pull::default() });
+    assert!(gate(&mut env, &w).what.contains("billing paths"), "into another branch: read at GitHub's tips");
+}
+
+/// Final review S1 (the CER-308 case still narrows): a PR into a branch behind a trunk, read at GitHub's tips, opens
+/// no gate for a file that is already on the trunk; a trunk tip the clone lacks narrows nothing.
+#[test]
+fn the_clone_narrows_a_stale_bases_files_only_at_githubs_tips() {
+    let run = |name: &str, known_tip: bool| {
+        let mut env = quiet_council(name);
+        let clone = env.dir.join("clones").join("acme-app");
+        std::fs::create_dir_all(&clone).unwrap();
+        git(&clone, &["init", "-q", "-b", "release"]);
+        git(&clone, &["config", "user.email", "t@example.com"]);
+        git(&clone, &["config", "user.name", "t"]);
+        let stale = commit_files(&clone, &[("README.md", Some("acme\n"))], "base");
+        let release = commit_files(&clone, &[("src/lib/payments/audit.ts", Some("audited\n"))], "billing on release");
+        git(&clone, &["checkout", "-q", "-b", "feature"]);
+        let head = commit_files(&clone, &[("a.ts", Some("one\n"))], "the change");
+        git(&clone, &["update-ref", "refs/remotes/origin/stale", &stale]);
+        let tip = if known_tip { release.clone() } else { "f".repeat(40) };
+        let tips = [("release", tip.as_str())];
+        let w = env.work("Own change");
+        let files: &[&str] = &["a.ts", "src/lib/payments/audit.ts"];
+        sync_pr(
+            &mut env,
+            &w,
+            Pull { head: &head, files, base: "stale", base_oid: Some(&stale), tips: &tips, ..Pull::default() },
+        );
+        gates(&mut env, &w).into_iter().filter(|d| d.state == DecisionState::Open).count()
+    };
+    assert_eq!(run("gate-clone-narrow", true), 0, "the billing file is release's, not this PR's");
+    assert_eq!(run("gate-clone-narrow-unknown", false), 1, "a tip the clone lacks narrows nothing");
+}
+
+/// Final review S2: GitHub's list names a renamed file by its new path only, so a list with a rename is not fully
+/// visible: every domain is gated, and a gate it holds never drops as moot.
+#[test]
+fn a_renamed_gated_file_opens_the_gate_and_never_drops_it_as_moot() {
+    let mut env = quiet_council("gate-renamed");
+    let w = env.work("Invoices");
+    let moved: &[&str] = &["src/lib/legacy/invoice.ts"];
+    sync_pr(&mut env, &w, Pull { files: moved, renamed: moved, ..Pull::default() });
+    let billing = gates(&mut env, &w).into_iter().find(|d| d.what.contains("billing paths")).expect("a billing gate");
+    assert!(billing.ask.contains("renames or copies"), "{}", billing.ask);
+
+    let mut env = quiet_council("gate-renamed-out");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    sync_pr(&mut env, &w, Pull { head: "2345678bcde", files: moved, renamed: moved, ..Pull::default() });
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Open, "renamed out of billing: GitHub doesn't say so");
+    assert!(!owner_only_check(&mut env, &w).ok);
+}
+
+/// Final review S3, S4, N2: a gate drops as moot only for a PR into a trunk (a PR into another branch can be
+/// retargeted after), never one from before its paths were kept, and also one an agent passed (not the owner's own
+/// yes) once GitHub's list leaves its paths.
+#[test]
+fn a_gate_drops_as_moot_only_into_a_trunk_and_only_with_its_paths() {
+    let mut env = quiet_council("gate-moot-trunk");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    let readme: &[&str] = &["README.md"];
+    sync_pr(&mut env, &w, Pull { head: "2345678bcde", files: readme, base: "stale", ..Pull::default() });
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Open, "into a branch that isn't a trunk: never moot");
+    assert!(!owner_only_check(&mut env, &w).ok);
+    sync_pr(&mut env, &w, Pull { head: "2345678bcde", files: readme, ..Pull::default() });
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Dropped, "back into release, GitHub's list left billing");
+
+    // A gate from before its paths were kept: only the owner or the PR closing releases it.
+    let mut env = quiet_council("gate-moot-legacy");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    let ask = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge gate: acme-app#560 changes billing paths".into(),
+        ask: "Approve the billing change before merge".into(),
+        unblocks: format!("{w} merge ({PR})"),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w.clone()),
+    };
+    let legacy = env.as_(&human(), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    assert_eq!(gate(&mut env, &w).id, legacy.id, "none asked twice");
+    sync_pr(&mut env, &w, Pull { head: "2345678bcde", files: readme, ..Pull::default() });
+    assert_eq!(env.db_decision(&legacy.id).state, DecisionState::Open, "no stored paths: never moot");
+
+    // An agent's yes from before gates were the owner's alone: moot once GitHub's list leaves billing.
+    let mut env = quiet_council("gate-moot-agent-passed");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    let (id, work) = (d.id.clone(), w.clone());
+    env.emit(&session("s1"), Source::Cli, move |ctx| {
+        ctx.event(ty::DECISION_ANSWERED).decision(&id).work(Some(&work)).data(json!({"answer": "Approve"}))
+    });
+    assert!(!owner_only_check(&mut env, &w).ok, "an agent's yes waits on the owner");
+    sync_pr(&mut env, &w, Pull { head: "2345678bcde", files: readme, ..Pull::default() });
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Dropped, "GitHub's list left billing: moot");
+    assert!(owner_only_check(&mut env, &w).ok);
+    assert!(!on_needs_you(&mut env, &d.id));
+}
+
+/// Final review N3: after a retitle puts another item first, the old item's gate for the same change still counts
+/// as asked: no second gate on the new first item.
+#[test]
+fn a_retitle_asks_no_second_gate_for_the_same_change() {
+    let mut env = quiet_council("gate-retitle-dup");
+    let w = env.work("Invoices");
+    let other = env.work_with(loom::domain::input::WorkCreate {
+        title: "Copy fix".into(),
+        risk: Some(Risk::Low),
+        ..Default::default()
+    });
+    let title = format!("feat: invoices ({w})");
+    sync_pr(&mut env, &w, Pull { title: &title, branch: Some("feature-x"), ..Pull::default() });
+    let d = gate(&mut env, &w);
+    let title = format!("fix: copy ({other})");
+    sync_pr(&mut env, &w, Pull { head: "2345678bcde", title: &title, branch: Some("feature-x"), ..Pull::default() });
+    assert_eq!(env.db.read(|r| r.pr(PR)).unwrap().unwrap().work_id.as_deref(), Some(other.as_str()));
+    assert!(gates(&mut env, &other).is_empty(), "{:?}", gates(&mut env, &other));
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Open);
 }

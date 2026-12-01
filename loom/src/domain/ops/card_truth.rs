@@ -135,8 +135,12 @@ pub fn describe(e: &Event) -> Option<String> {
 /// The item's newest fact in words (`truth::is_fact` facts only: no sync bookkeeping or loom's own marks), the same
 /// fact `truth::last_fact` dates.
 pub fn last_fact(r: &dyn Reader, id: &str) -> Result<Option<LastFact>> {
-    Ok(super::truth::last_fact_event(r, id, super::truth::ECHOES)?
-        .and_then(|e| describe(&e).map(|text| LastFact { text, at: e.ts })))
+    Ok(super::truth::last_fact_event(r, id, super::truth::ECHOES)?.as_ref().and_then(fact_of))
+}
+
+/// That newest fact (`truth::last_fact_event` with `ECHOES` skipped) in words, when it reads as one.
+pub fn fact_of(e: &Event) -> Option<LastFact> {
+    describe(e).map(|text| LastFact { text, at: e.ts })
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ Merges PR (merge commit) only when every check passed on a head that contains th
   - Refuses a PR another live Claude Code session claims (exit 5): it pushed the branch or created the PR. The
     owner releases the claim with `loom session release pr URL`.
   - Runs `loom sync gh --pr` and `loom gate check --before merge` first and again just before merging, and merges
-    only the head loom synced for that check (--match-head-commit); a head that moved is read again. While a
+    only the head loom synced for that check (--match-head-commit); a head or base that moved is read again. While a
     gate is open it waits (the owner approves it in loom, or the review and checks it waits on land), printing
     what it waits on and the command that clears each failing check whenever that changes; exits 5 when the gate
     is still open at the timeout, or when the PR has no loom work item to hang gates on. After the merge,
@@ -90,7 +90,7 @@ delete_branch() {
 
 # The other author's check, the policy gates and the sync that opens them all live in loom.
 gate() {
-  local synced own synced_head code=0
+  local synced own synced_head synced_base code=0
   stale_head=false
   synced="$(loom --json sync gh --pr "$url")" || { echo "loom sync gh --pr $url failed; not merging." >&2; exit 1; }
   # The gates loom checks are for the head it just synced: one other than the head this loop checked (a push in
@@ -98,6 +98,14 @@ gate() {
   synced_head="$(jq -r '.pr.head_sha // empty' <<<"$synced")"
   if [[ "$synced_head" != "$head" ]]; then
     echo "$repo#$pr moved (loom synced ${synced_head:-no head}, this check read $head); reading it again." >&2
+    stale_head=true
+    return
+  fi
+  # Likewise its base: loom judges a gate moot only for a PR into a trunk, so gates checked against one base are
+  # never taken for a PR since moved onto another.
+  synced_base="$(jq -r '.pr.base // empty' <<<"$synced")"
+  if [[ "$synced_base" != "$base" ]]; then
+    echo "$repo#$pr changed base (loom synced ${synced_base:-no base}, this check read $base); reading it again." >&2
     stale_head=true
     return
   fi

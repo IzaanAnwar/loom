@@ -763,6 +763,9 @@ fn owner_must_pass(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
 /// lets the merge through; a question back, a Hold or other words keep the gate on Needs you, recorded as the owner's
 /// note, and the session behind its PR is told.
 fn owner_passes(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, answer: &str, how: &How) -> Result<Outcome<Decision>> {
+    // Final review B1: every owner answer here (a question back, a Hold or note, a yes) is an owner act: proven
+    // (D-648, Touch ID at a terminal; the board by its sign-in) before anything is written.
+    let ctx = &guard_gate(ctx, d, "answer")?;
     let id = d.id.as_str();
     if is_question_back(&d.options, answer) {
         tell_question_back(tx, ctx, d, answer)?;

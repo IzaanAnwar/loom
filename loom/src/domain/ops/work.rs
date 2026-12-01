@@ -905,13 +905,13 @@ pub fn board_with(
         }
         c.owner = super::claim::owner(r, ctx.now, ClaimKind::Work, &c.work.id)?;
         c.blocked_why = super::standing::blocked_why(r, ctx.cfg, ctx.now, &c.work)?;
-        c.last_fact = super::card_truth::last_fact(r, &c.work.id)?;
+        // Final review N4: the item's last fact is read once per card, for its words and the pause alike.
+        let last = super::truth::last_fact_event(r, &c.work.id, super::truth::ECHOES)?;
+        c.last_fact = last.as_ref().and_then(super::card_truth::fact_of);
         let running = c.work.exec_summary.counts.keys().any(|s| s.is_live());
         c.quiet = super::truth::is_quiet(&c.work, c.last_fact.as_ref().map(|f| f.at), running, ctx.now);
         // CER-645: building with nothing running and no fact for two days reads as paused, not "Building".
-        if !c.paused && c.last_fact.as_ref().is_some_and(|f| ctx.now.secs_since(f.at) >= super::standing::QUIET_BUILDING_SECS) {
-            c.paused = super::standing::quiet_building(r, ctx.now, &c.work)?;
-        }
+        c.paused = c.paused || super::standing::quiet_since(ctx.now, &c.work, last.as_ref().map(|e| e.ts));
         cards.push(c);
     }
     // CER-645: a child's PR shows on its parent too, so a grouped PR links every item it carries. Review N8: apart

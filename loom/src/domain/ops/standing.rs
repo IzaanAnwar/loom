@@ -373,10 +373,20 @@ pub const QUIET_BUILDING_SECS: i64 = 48 * 3600;
 
 /// Building, nothing running on it, and no fact on it for `QUIET_BUILDING_SECS` (CER-361 read "building" for 246h).
 pub fn quiet_building(r: &dyn Reader, now: Ts, w: &Work) -> Result<bool> {
-    if w.stage != Stage::Building || w.exec_summary.counts.keys().any(|s| s.is_live() || *s == ExecState::Queued) {
+    if !building_idle(w) {
         return Ok(false);
     }
-    Ok(super::truth::last_fact(r, &w.id)?.is_some_and(|t| now.secs_since(t) >= QUIET_BUILDING_SECS))
+    Ok(quiet_since(now, w, super::truth::last_fact(r, &w.id)?))
+}
+
+/// `quiet_building` with the item's last fact already read (`truth::last_fact`): the board reads it once per card.
+pub fn quiet_since(now: Ts, w: &Work, last_fact: Option<Ts>) -> bool {
+    building_idle(w) && last_fact.is_some_and(|t| now.secs_since(t) >= QUIET_BUILDING_SECS)
+}
+
+/// Building with nothing running or queued on it.
+fn building_idle(w: &Work) -> bool {
+    w.stage == Stage::Building && !w.exec_summary.counts.keys().any(|s| s.is_live() || *s == ExecState::Queued)
 }
 
 /// The standing without its parts and waits, for a reader without the config; `of` is the whole of it.

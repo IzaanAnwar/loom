@@ -24,6 +24,15 @@ pub struct Snapshot {
     pub commits: Vec<SeenCommit>,
     /// The checks on the head once they all finished.
     pub ci_run: Option<CiRun>,
+    /// The base branch's tip per GitHub (`baseRefOid`).
+    pub base_oid: Option<String>,
+    /// Final review S2: GitHub's list has a renamed or copied file, whose source path it doesn't give: the list
+    /// doesn't show every path the PR touches.
+    pub renamed: bool,
+    /// The repo's trunk tips per GitHub (`Data::trunk_tips`), as (branch, commit id); set by the sync.
+    pub trunk_tips: Vec<(String, String)>,
+    /// The repo's default branch per GitHub; set by the sync.
+    pub default_branch: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,6 +147,10 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     }
     let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
     let files: Vec<String> = n.files.as_ref().map(|f| f.iter().map(|p| p.path.clone()).collect()).unwrap_or_default();
+    let renamed = n
+        .files
+        .as_ref()
+        .is_some_and(|f| f.iter().any(|p| matches!(p.change_type.as_deref(), Some("RENAMED" | "COPIED"))));
     let detail = PrDetail {
         reviews: latest,
         requested: requested.clone(),
@@ -224,6 +237,10 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         changed_files: n.changed_files,
         commits,
         ci_run,
+        base_oid: n.base_ref_oid.clone(),
+        renamed,
+        trunk_tips: Vec::new(),
+        default_branch: None,
     }
 }
 

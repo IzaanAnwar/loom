@@ -34,8 +34,23 @@ fn open_pr(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &s
 fn open_pr_into(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &str, files: &[&str], base: &str) {
     env.advance(1);
     let files: Vec<_> = files.iter().map(|f| json!({"path": f})).collect();
+    // GitHub's own commit ids for the base and the trunks: the clone's origin refs, as pushed (final review S1).
+    let clone = env.dir.join("clones").join("acme-app");
+    let tip = |b: &str| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{b}")])
+            .output()
+            .ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let mut repository = json!({"nameWithOwner": repo});
+    if let Some(oid) = tip("release") {
+        repository["t0"] = json!({"name": "release", "target": {"oid": oid}});
+    }
     let node = json!({
-        "repository": {"nameWithOwner": repo},
+        "repository": repository, "baseRefOid": tip(base),
         "number": n, "title": format!("{work}: change"), "url": url(repo, n), "state": "OPEN", "isDraft": false,
         "createdAt": "2026-11-03T09:00:00Z", "mergedAt": null, "closedAt": null, "body": "",
         "headRefName": format!("{}-change-{n}", work.to_lowercase()), "headRefOid": head, "baseRefName": base,

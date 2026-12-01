@@ -1,7 +1,7 @@
 //! The home screen's three answers, in order: what needs the owner, who is working right now (sessions, their
 //! subagents, teammates), and what starts next and why. Read-only; every row says how old its data is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -394,8 +394,21 @@ pub fn passed_without_owner(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> 
         gate_for: Some(GateFor::Merge),
         ..Default::default()
     };
+    // Final review N4: one read of the open PRs narrows the gates to those whose PR (or, naming none, whose item's
+    // PR) is open; each left is then judged in full.
+    let open = r.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })?;
+    let urls: BTreeSet<&str> = open.iter().map(|p| p.url.as_str()).collect();
+    let items: BTreeSet<&str> =
+        open.iter().flat_map(|p| p.work_id.iter().chain(&p.also_work)).map(String::as_str).collect();
     let mut out = Vec::new();
     for d in r.decisions(&q)? {
+        let maybe_open = match super::gate::pr_of(&d.unblocks) {
+            Some(url) => urls.contains(url),
+            None => d.work_id.as_deref().is_some_and(|w| items.contains(w)),
+        };
+        if !maybe_open {
+            continue;
+        }
         let holds = match d.state {
             DecisionState::Dropped => super::gate::dropped_but_holding(r, ctx, &d)?,
             _ => {

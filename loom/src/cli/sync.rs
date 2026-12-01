@@ -117,7 +117,7 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
 /// Syncs the one PR at `url` (a full PR URL).
 pub fn sync_pr(app: &mut App, url: &str) -> Result<SyncReport> {
     let (owner, name, number) = gh::parse_pr_url(url)?;
-    let query = client::pr_query(&owner, &name, number);
+    let query = client::pr_query(&owner, &name, number, &app.cfg.gate.merge.trunks);
     let fetched_at = app.clock.now();
     let t = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
     let resp = client::run(&query, t)?;
