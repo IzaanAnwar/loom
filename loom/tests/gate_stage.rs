@@ -4,12 +4,13 @@ mod common;
 
 use common::*;
 use loom::cli::hook::text;
+use loom::domain::event::ty;
 use loom::domain::input::{DecisionAsk, EvidenceAdd};
 use loom::domain::model::*;
 use loom::domain::ops;
 use loom::error::ErrorCode;
 use loom::gh::node::Response;
-use loom::store::{DecisionQuery, Store};
+use loom::store::{DecisionQuery, Store, Tx};
 use serde_json::json;
 
 const PR: &str = "https://github.com/acme/acme-app/pull/560";
@@ -442,11 +443,257 @@ fn merge_gates_are_the_owners_alone_and_show_what_their_pr_holds() {
     let g = card.gate.expect("a gate card");
     assert_eq!((g.pr_title.as_deref(), g.ci.as_str()), (Some("feat: invoices"), "green"));
     assert_eq!(g.matched, vec!["src/lib/payments/invoice.ts"]);
-    assert!(g.passed_by.is_some(), "it says who passed it before");
-    assert_eq!(card.descriptions, vec![ops::ask_card::GATE_APPROVE, ops::ask_card::GATE_HOLD]);
+    assert!(card.passed_by.as_deref().is_some_and(|p| p.starts_with("passed by agent:")), "{:?}", card.passed_by);
+    // No session holds its PR: Hold says so rather than promise the builder hears it.
+    assert_eq!(card.descriptions, vec![ops::ask_card::GATE_APPROVE, ops::ask_card::GATE_HOLD_NOBODY]);
     assert!(card.headline.starts_with("Approve the billing change in ") && card.headline.ends_with("#560: feat: invoices?"), "{}", card.headline);
     // The owner's own Approve passes it.
     env.as_(&human(), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &Default::default())).unwrap();
     assert!(check(&mut env), "the owner's yes passes it");
     assert!(!home(&mut env).needs_me.decisions.iter().any(|r| r.decision.id == d.id));
+}
+
+fn owner_only_check(env: &mut Env, w: &str) -> GateCheck {
+    let (cfg, now, w) = (env.cfg.clone(), env.now(), w.to_string());
+    env.db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::gate::check(r, &ctx, Some(&w), Some(PR), GateFor::Merge)
+        })
+        .unwrap()
+}
+
+fn card_of(env: &mut Env, id: &str) -> ops::cockpit::Card {
+    let (cfg, now, id) = (env.cfg.clone(), env.now(), id.to_string());
+    env.db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            ops::cockpit::card_for(r, &ctx, &id)
+        })
+        .unwrap()
+}
+
+fn on_needs_you(env: &mut Env, id: &str) -> bool {
+    home(env).needs_me.decisions.iter().any(|r| r.decision.id == id)
+}
+
+fn told(env: &mut Env, sid: &str) -> Vec<String> {
+    let now = env.now();
+    env.db.read(|r| ops::msg::list(r, now, sid, false)).unwrap().into_iter().map(|m| m.text).collect()
+}
+
+fn owner_answers(env: &mut Env, id: &str, answer: &str) -> std::result::Result<Decision, loom::error::Error> {
+    let (id, answer) = (id.to_string(), answer.to_string());
+    env.as_(&human(), move |tx, ctx| ops::decide::answer_with(tx, ctx, &id, &answer, &Default::default()))
+}
+
+/// Review B1, S1, S3, S10: a merge gate the owner (or anyone) dropped while its PR is open still holds the merge, waits
+/// on Needs you with no "drop it" offer, and only the owner's own yes passes it; a Hold or a question back keeps it
+/// there and reaches the session holding its PR, and Hold says so only when a session holds it.
+#[test]
+fn a_dropped_merge_gate_holds_until_the_owners_own_yes() {
+    let mut env = quiet_council("gate-owner-dropped");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    env.advance(4 * 24 * 60);
+    env.as_(&human(), |tx, ctx| ops::decide::drop(tx, ctx, &d.id, Some("not needed any more")));
+    let g = owner_only_check(&mut env, &w);
+    assert!(!g.ok, "dropped while its PR is open: the merge still waits");
+    let why = loom::cli::core::gate::closed_by(&g);
+    assert!(why.contains("waits on the owner's own Approve on Needs you"), "{why}");
+    assert!(!why.contains("supersede"), "{why}");
+    assert!(on_needs_you(&mut env, &d.id), "it waits on Needs you");
+    let card = card_of(&mut env, &d.id);
+    assert!(!card.still_needed, "a gate is never offered as no longer needed");
+    assert!(card.passed_by.as_deref().is_some_and(|p| p.starts_with("dropped by")), "{:?}", card.passed_by);
+    assert_eq!(card.descriptions[1], ops::ask_card::GATE_HOLD_NOBODY, "no session holds the PR: nobody is told");
+
+    env.start_session("s1");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, PR, ClaimHow::Auto, None));
+    assert_eq!(card_of(&mut env, &d.id).descriptions[1], ops::ask_card::GATE_HOLD, "s1 holds the PR");
+    // Hold, a question back and other words keep it held and on Needs you; s1 hears each.
+    let held = owner_answers(&mut env, &d.id, "Hold").expect("a Hold is noted");
+    assert_eq!(held.state, DecisionState::Dropped, "nothing replaces the gate's state");
+    assert!(owner_answers(&mut env, &d.id, "what does it change?").is_err(), "a question is no answer");
+    owner_answers(&mut env, &d.id, "put a plain summary in the PR body first").unwrap();
+    assert!(!owner_only_check(&mut env, &w).ok);
+    assert!(on_needs_you(&mut env, &d.id));
+    let held = card_of(&mut env, &d.id).held.expect("the owner's words show on the card");
+    assert!(held.told && held.said.contains("plain summary"), "{held:?}");
+    let heard = told(&mut env, "s1");
+    assert!(heard.iter().any(|t| t.contains("didn't approve") && t.contains("Hold")), "{heard:?}");
+    assert!(heard.iter().any(|t| t.contains("what does it change?")), "{heard:?}");
+    // The owner's own yes passes it.
+    let passed = owner_answers(&mut env, &d.id, "Approve").unwrap();
+    assert_eq!(passed.state, DecisionState::Answered);
+    assert!(owner_only_check(&mut env, &w).ok, "the owner's yes lets the merge through");
+    assert!(!on_needs_you(&mut env, &d.id));
+}
+
+/// Review B1: loom's own drops let a merge gate go: the PR no longer touches its paths, its PR closed, its item
+/// shipped.
+#[test]
+fn a_merge_gate_loom_dropped_as_moot_lets_the_merge_go() {
+    let mut env = quiet_council("gate-owner-moot");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    let (id, work) = (d.id.clone(), w.clone());
+    env.emit(&human(), Source::Cli, move |ctx| {
+        ctx.event(ty::DECISION_DROPPED).decision(&id).work(Some(&work)).data(json!({"reason": ops::gate::MOOT_GATE}))
+    });
+    assert!(owner_only_check(&mut env, &w).ok, "moot: nothing to hold");
+    assert!(!on_needs_you(&mut env, &d.id));
+}
+
+/// Review S2: a merge gate an agent asked (naming no PR) that an agent passed waits on Needs you while its item has an
+/// open PR, and holds that PR's merge.
+#[test]
+fn an_agent_asked_merge_gate_an_agent_passed_waits_on_the_owner() {
+    let mut env = quiet_council("gate-owner-asked");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
+    let w = env.work("Invoices");
+    let ask = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge the invoices change".into(),
+        ask: "Approve the merge?".into(),
+        unblocks: "the invoices release".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w.clone()),
+    };
+    let asked = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), None));
+    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()) };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &asked.id, "Approve", &how)).unwrap();
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("on"), None));
+    assert!(!on_needs_you(&mut env, &asked.id), "no PR open on its item yet");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    assert!(on_needs_you(&mut env, &asked.id), "its item has an open PR now");
+    let g = owner_only_check(&mut env, &w);
+    assert!(g.open.iter().any(|d| d.id == asked.id), "{:?}", g.open);
+    let why = loom::cli::core::gate::closed_by(&g);
+    assert!(why.contains("approved by agent:main") && why.contains("not the owner"), "{why}");
+}
+
+/// D-1023 tests the review listed: with merge gates the owner's alone, no agent supersedes, drops or copies a twin's
+/// answer onto a merge gate, under full access and relaying the owner's words alike.
+#[test]
+fn no_agent_supersedes_drops_or_copies_onto_a_merge_gate() {
+    let mut env = quiet_council("gate-owner-agent-ways");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let d = gate(&mut env, &w);
+    let relayed = ops::decide::How { relayed: true, context: Some("owner in chat: 'merge it'".into()) };
+    let id = d.id.clone();
+    let drop = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::drop_with(tx, ctx, &id, Some("moot"), &relayed));
+    assert!(drop.unwrap_err().message.contains("owner's alone"));
+    let twin_ask = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge the invoices change".into(),
+        ask: "Approve?".into(),
+        unblocks: "the invoices release".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let twin = env.as_(&human(), |tx, ctx| ops::decide::ask(tx, ctx, &twin_ask));
+    owner_answers(&mut env, &twin.id, "Approve").unwrap();
+    let copied = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+        ops::decide::answer_from_twin(tx, ctx, &id, &twin.id, &relayed)
+    });
+    assert!(copied.unwrap_err().message.contains("owner's alone"));
+    owner_answers(&mut env, &d.id, "Hold").unwrap();
+    let superseded = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+        ops::decide::supersede(tx, ctx, &id, "Approve", "the owner said so", &relayed)
+    });
+    assert!(superseded.unwrap_err().message.contains("owner's alone"));
+    assert!(!owner_only_check(&mut env, &w).ok);
+}
+
+/// Review B2: only the owner's own stored setting turns owner-only gates off; a config file saying off (which an agent
+/// can write) changes nothing.
+#[test]
+fn a_config_file_never_turns_owner_only_gates_off() {
+    let mut env = quiet_council("gate-owner-config");
+    env.cfg.settings.insert(ops::settings::GATES_OWNER_ONLY.into(), "off".into());
+    let cfg = env.cfg.clone();
+    assert!(env.db.read(|r| ops::settings::gates_owner_only(r, &cfg)).unwrap(), "loom.toml says off: still on");
+    let listed = env.db.read(|r| ops::settings::list(r, &cfg)).unwrap();
+    let s = listed.iter().find(|s| s.key == ops::settings::GATES_OWNER_ONLY).unwrap();
+    assert_eq!((s.value.as_str(), s.default.as_str()), ("on", "on"));
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
+    let d = gate(&mut env, &w);
+    let how = ops::decide::How { relayed: true, context: Some("owner in chat".into()) };
+    let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+        ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how).map(|o| o.map(|_| ()))
+    });
+    assert!(refused.unwrap_err().message.contains("owner's alone"));
+}
+
+/// The review's missing tests: Explain more is the owner's alone, and its mark clears when the asker rewords the ask
+/// or, for a gate, when its PR body changes.
+#[test]
+fn explain_more_is_the_owners_and_clears_on_a_rewording_or_a_new_pr_body() {
+    let mut env = quiet_council("gate-explain");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let g = gate(&mut env, &w);
+    let ask = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "Export columns".into(),
+        ask: "Which columns go out first?".into(),
+        unblocks: "the export ships with the release".into(),
+        options: vec!["All".into(), "Core".into()],
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let q = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    let id = q.id.clone();
+    let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::explain(tx, ctx, &id, None));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Refused, "only the owner asks for it");
+    env.as_(&human(), |tx, ctx| ops::decide::explain(tx, ctx, &q.id, Some("what is a column here?")));
+    assert!(card_of(&mut env, &q.id).explain_asked.is_some());
+    assert!(told(&mut env, "s1").iter().any(|t| t.contains("plainer explanation") && t.contains("what is a column")));
+    env.advance(5);
+    let reword = ops::question::Reword {
+        why: Some("The export ships Friday and waits on the columns".into()),
+        situation: Some("The export is built; nobody picked its columns".into()),
+        does: vec!["every column goes out".into(), "five columns go out".into()],
+        ..Default::default()
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::question::reword(tx, ctx, &q.id, &reword));
+    assert!(card_of(&mut env, &q.id).explain_asked.is_none(), "the rewording answers it");
+
+    env.as_(&human(), |tx, ctx| ops::decide::explain(tx, ctx, &g.id, None));
+    assert!(card_of(&mut env, &g.id).explain_asked.is_some());
+    env.advance(5);
+    let now = env.now();
+    let body = GhThread {
+        id: "pr-body-560".into(),
+        work_id: Some(w.clone()),
+        parent: PR.into(),
+        kind: ThreadKind::PrBody,
+        author: Some("owner-login".into()),
+        body_md: "Adds invoices.\n\n- Bills each customer monthly".into(),
+        state: None,
+        path: None,
+        line: None,
+        url: None,
+        created_at: now,
+        updated_at: now,
+        synced_at: now,
+    };
+    env.db.write(|tx: &mut dyn Tx| tx.upsert_thread(&body)).unwrap();
+    let card = card_of(&mut env, &g.id);
+    assert!(card.explain_asked.is_none(), "a PR body edited after the ask clears it");
+    assert_eq!(card.gate.unwrap().summary, vec!["Adds invoices.", "Bills each customer monthly"]);
 }

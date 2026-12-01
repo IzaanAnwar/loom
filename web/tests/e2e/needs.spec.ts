@@ -190,5 +190,8 @@ test('a UI merge gate shows its PR, its screenshots and what each answer does', 
   await expect(img).toHaveAttribute('src', `/api/docs/file${root}clones/shots/gate.png`);
   await expect.poll(() => img.evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBe(1);
   await expect(card.getByRole('button', { name: /^Approve/ })).toContainText('Merges the PR once its checks pass');
-  await expect(card.getByRole('button', { name: /^Hold/ })).toContainText('the builder is told');
+  // No session holds the PR: Hold says nobody is told rather than promise it (review S10), and a gate is never
+  // offered as "no longer needed".
+  await expect(card.getByRole('button', { name: /^Hold/ })).toContainText('nobody is told');
+  await expect(card.locator('[data-still-needed]')).toHaveCount(0);
 });

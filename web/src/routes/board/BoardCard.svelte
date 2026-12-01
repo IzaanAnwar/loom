@@ -19,7 +19,9 @@
   const open = () => ui.openPeek(card.id);
   const moved = $derived(provenance(card.stage_cause));
   // The newest PR by number, whatever order the server sent them in.
-  const newest = $derived(card.prs.length ? [card.prs.reduce((a, b) => (b.number > a.number ? b : a))] : []);
+  // CER-645: a parent with no PR of its own shows its children's (kept apart, so no PR counts twice).
+  const shownPrs = $derived(card.prs.length ? card.prs : (card.child_prs ?? []));
+  const newest = $derived(shownPrs.length ? [shownPrs.reduce((a, b) => (b.number > a.number ? b : a))] : []);
 </script>
 
 <CardFrame
@@ -53,8 +55,8 @@
     {#if card.priority !== 'none'}<span class="pri"><PriorityIcon priority={card.priority} /></span>{/if}
     <AgentState summary={card.exec_summary} />
     {#if card.worked_by?.length}<span class="chip ok" title="Working on it now: {card.worked_by.join(', ')}">{card.worked_by[0]}{card.worked_by.length > 1 ? ` +${card.worked_by.length - 1}` : ''} on it</span>{/if}
-    {#each newest as pr (pr.url)}<PrChip {...pr} compact />{/each}{#if card.prs.length > 1}<span class="more-prs" title="{card.prs.length} PRs">+{card.prs.length - 1}</span>{/if}
-    {#if !card.prs.length && card.pushed?.length}<span class="chip" title="Pushed, no PR yet: {card.pushed.map((p) => p.branch).join(', ')}"><Icon name="branch" size={11} />pushed · {card.pushed[0].commits} commit{card.pushed[0].commits === 1 ? '' : 's'}</span>{/if}
+    {#each newest as pr (pr.url)}<PrChip {...pr} compact />{/each}{#if shownPrs.length > 1}<span class="more-prs" title="{shownPrs.length} PRs{card.prs.length ? '' : ' of its children'}">+{shownPrs.length - 1}</span>{/if}
+    {#if !shownPrs.length && card.pushed?.length}<span class="chip" title="Pushed, no PR yet: {card.pushed.map((p) => p.branch).join(', ')}"><Icon name="branch" size={11} />pushed · {card.pushed[0].commits} commit{card.pushed[0].commits === 1 ? '' : 's'}</span>{/if}
     {#if card.claimed_unproven}<span class="chip warning" data-unproven title="A report said “{card.claimed_unproven}”, but loom recorded no passing test run after the last edit">claimed, not proven</span>{/if}
     {#if card.tests_weakened}<span class="chip warning" data-weakened title="{card.tests_weakened}">tests weakened</span>{/if}
     {#if card.stale_hours}<span class="chip warning" title="No news for {card.stale_hours} hours, past its stage's normal time">no news {Math.round(card.stale_hours / 24)}d</span>{/if}

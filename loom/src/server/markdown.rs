@@ -14,7 +14,9 @@ pub fn render(md: &str) -> String {
     // (a raw-file image of a path, built here) go in after it, at markers no author text can carry.
     let md = md.replace([SHOT_OPEN, SHOT_CLOSE], "");
     let md = md.as_str();
-    let shots = std::cell::RefCell::new(Vec::<String>::new());
+    // Review S9: each render's markers carry a fresh nonce, so an entity (`&#xE000;0&#xE001;`) the sanitiser decodes
+    // into the private-use characters, in text or an attribute, never matches one; any left over are removed.
+    let shots = std::cell::RefCell::new(Shots { nonce: ulid::Ulid::generate().to_string(), html: Vec::new() });
     // The CSP blocks remote images, so an image renders as a link to it. A task list item's box is a glyph, so no
     // form input ever reaches the page.
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
@@ -69,9 +71,11 @@ pub fn render(md: &str) -> String {
     let mut raw = String::with_capacity(md.len() * 3 / 2);
     html::push_html(&mut raw, parser);
     let mut clean = sanitizer().clean(&raw).to_string();
-    for (i, html) in shots.into_inner().into_iter().enumerate() {
-        clean = clean.replace(&format!("{SHOT_OPEN}{i}{SHOT_CLOSE}"), &html);
+    let shots = shots.into_inner();
+    for (i, html) in shots.html.iter().enumerate() {
+        clean = clean.replace(&shots.marker(i), html);
     }
+    let clean = clean.replace([SHOT_OPEN, SHOT_CLOSE], "");
     // A table scrolls sideways in its own box on a narrow screen. Sanitised HTML holds `<table>` only as a real
     // table (text is escaped), so the wrapper can't be smuggled in or around.
     clean.trim_end().replace("<table>", r#"<div class="md-table"><table>"#).replace("</table>", "</table></div>")
@@ -297,7 +301,19 @@ fn reader_path(s: &str) -> Option<String> {
 const SHOT_OPEN: char = '\u{E000}';
 const SHOT_CLOSE: char = '\u{E001}';
 
-fn image_html(s: &str, shots: &std::cell::RefCell<Vec<String>>) -> Option<String> {
+/// loom's own images of one render, put in after the sanitiser at markers only this render knows.
+struct Shots {
+    nonce: String,
+    html: Vec<String>,
+}
+
+impl Shots {
+    fn marker(&self, i: usize) -> String {
+        format!("{SHOT_OPEN}{}-{i}{SHOT_CLOSE}", self.nonce)
+    }
+}
+
+fn image_html(s: &str, shots: &std::cell::RefCell<Shots>) -> Option<String> {
     let href = reader_path(s)?;
     let abs = doc::join(Path::new("/"), s.trim());
     if Kind::of(&abs)? != Kind::Image {
@@ -312,13 +328,13 @@ fn image_html(s: &str, shots: &std::cell::RefCell<Vec<String>>) -> Option<String
         escape(&name)
     );
     let mut all = shots.borrow_mut();
-    all.push(html);
-    Some(format!("{SHOT_OPEN}{}{SHOT_CLOSE}", all.len() - 1))
+    all.html.push(html);
+    Some(all.marker(all.html.len() - 1))
 }
 
 /// A text with bare local paths (`/Users/me/report.md`, `~/shots/a.png`) as reader links or images; None when it
 /// names none the reader shows.
-fn linked_paths(text: &str, shots: &std::cell::RefCell<Vec<String>>) -> Option<String> {
+fn linked_paths(text: &str, shots: &std::cell::RefCell<Shots>) -> Option<String> {
     let mut out = String::with_capacity(text.len() + 64);
     let mut any = false;
     let mut word = String::new();
@@ -734,6 +750,17 @@ mod tests {
         // An author's own image never renders, nor can text forge loom's marker.
         let forged = render("\u{E000}0\u{E001} <img src=\"/api/docs/file/x.png\">");
         assert!(!forged.contains("<img"), "{forged}");
+        // Review S9: nor can an entity the sanitiser decodes, in text or inside an attribute, next to a real image.
+        let shot = "`/Users/me/shots/now.png`";
+        for md in [
+            format!("{shot} <a title=\"&#xE000;0&#xE001;\" href=\"https://x.io\">t</a>"),
+            format!("{shot} [t](https://x.io \"&#xE000;0&#xE001;\") &#xE000;0&#xE001;"),
+        ] {
+            let html = render(&md);
+            assert_eq!(html.matches("<img").count(), 1, "{html}");
+            assert!(!html.contains(['\u{E000}', '\u{E001}']), "{html}");
+            assert!(!html.contains("title=\"<"), "{html}");
+        }
         assert!(render("a [link /Users/me/a.md](https://x.io) stays").contains("link /Users/me/a.md</a>"));
     }
 

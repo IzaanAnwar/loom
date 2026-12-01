@@ -378,25 +378,28 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     Ok(NeedsMe { decisions, waiting_on_review, reviews, conflicts, messages, system, count })
 }
 
-/// D-1023: merge gates an agent, the council or a rule approved on a PR still open, while merge gates are the
-/// owner's alone: they hold the merge until the owner's own answer, so they wait on Needs you with the open ones.
+/// D-1023: merge gates an agent, the council or a rule approved, or anyone dropped, while their PR is still open (an
+/// agent-asked gate naming no PR: while its item has an open PR), with merge gates the owner's alone: they hold the
+/// merge until the owner's own answer, so they wait on Needs you with the open ones.
 pub fn passed_without_owner(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
     if !super::settings::gates_owner_only(r, ctx.cfg)? {
         return Ok(Vec::new());
     }
     let q = DecisionQuery {
-        states: vec![DecisionState::Answered, DecisionState::Done],
+        states: vec![DecisionState::Answered, DecisionState::Done, DecisionState::Dropped],
         gate_for: Some(GateFor::Merge),
         ..Default::default()
     };
     let mut out = Vec::new();
     for d in r.decisions(&q)? {
-        let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
-        if !approved || super::gate::answered_by_owner(&d) {
-            continue;
-        }
-        let Some(url) = super::gate::pr_of(&d.unblocks) else { continue };
-        if r.pr(url)?.is_some_and(|p| matches!(p.state, PrState::Open | PrState::Draft)) {
+        let holds = match d.state {
+            DecisionState::Dropped => super::gate::dropped_but_holding(r, ctx, &d)?,
+            _ => {
+                let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
+                approved && !super::gate::answered_by_owner(&d) && super::gate::pr_open_for(r, &d)?
+            }
+        };
+        if holds {
             out.push(d);
         }
     }

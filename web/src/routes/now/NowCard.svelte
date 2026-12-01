@@ -36,6 +36,8 @@
   /** The page is sending an answer to this ask from a key or chip: the card waits too. */
   const off = $derived(busy || locked);
   const isTask = $derived(card.kind === 'task' || card.kind === 'command');
+  /** D-1023: a gate is never dropped from here; only the owner's answer clears it. */
+  const stillNeeded = $derived(card.still_needed && !card.gate_for);
   const options = $derived(card.options.length ? card.options : isTask ? ['Done'] : []);
   const KIND: Record<string, string> = { decision: 'Question', approval: 'Approval', review: 'Review', command: 'Run this', note: 'Note', task: 'Task' };
   const kindWord = $derived(card.gate_for ? `${card.gate_for[0].toUpperCase()}${card.gate_for.slice(1)} gate` : (KIND[card.kind] ?? card.kind));
@@ -125,14 +127,15 @@
   <h3 id="q-{card.id}" class="headline">{card.headline}</h3>
   {#if card.origin}<p class="origin" data-origin>{card.origin}</p>{/if}
 
-  {#if card.liveness || card.explain_asked || explained || card.still_needed || card.gate?.passed_by}
+  {#if card.liveness || card.explain_asked || explained || stillNeeded || card.passed_by}
     <ul class="flags">
-      {#if card.gate?.passed_by}<li class="warn" data-passed-by>Passed earlier by {card.gate.passed_by}; merge gates are yours now, so it waits for your answer</li>{/if}
+      {#if card.passed_by}<li class="warn" data-passed-by>Earlier {card.passed_by}; merge gates are yours now, so it waits for your answer</li>{/if}
+      {#if card.held}<li data-held>You said “{card.held.said}” {agoText(card.held.at, clock.now)}; {card.held.told ? 'the builder was told' : 'no session holds its PR, so nobody was told'}</li>{/if}
       {#if card.explain_asked || explained}<li data-explain-asked>You asked for a plainer explanation{card.explain_asked ? ` ${agoText(card.explain_asked, clock.now)}` : ''}; the asker rewords it here</li>{/if}
-      {#if card.liveness || card.still_needed}
-        <li class="warn" data-liveness={card.liveness ? '' : undefined} data-still-needed={card.still_needed ? '' : undefined}>
-          <span>{[card.liveness ? `${card.liveness}.` : '', card.still_needed ? `Open ${agoText(card.opened_at, clock.now).replace(' ago', '')}: is it still needed?` : ''].filter(Boolean).join(' ')}</span>
-          {#if card.still_needed}
+      {#if card.liveness || stillNeeded}
+        <li class="warn" data-liveness={card.liveness ? '' : undefined} data-still-needed={stillNeeded ? '' : undefined}>
+          <span>{[card.liveness ? `${card.liveness}.` : '', stillNeeded ? `Open ${agoText(card.opened_at, clock.now).replace(' ago', '')}: is it still needed?` : ''].filter(Boolean).join(' ')}</span>
+          {#if stillNeeded}
             {#if dropping}
               <span class="acts"><button class="btn small" disabled={off} onclick={drop}>Drop it</button><button class="btn small" onclick={() => (dropping = false)}>Keep it</button></span>
             {:else}

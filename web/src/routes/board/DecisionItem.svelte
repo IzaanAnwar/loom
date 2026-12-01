@@ -24,9 +24,13 @@
   const task = $derived(d.kind === 'task');
   /** CER-645: an open question or approval shows as the one ask card Needs you shows; a task keeps its body view. */
   const asCard = $derived(open && !task && d.kind !== 'note');
+  /** D-1023: a merge gate someone else passed or dropped may still wait on the owner's own Approve (`passed_by`). */
+  const maybeOwed = $derived(!open && d.gate_for === 'merge');
   let card = $state<Card | null>(null);
+  const owed = $derived(maybeOwed && !!card?.passed_by);
+  const shown = $derived((asCard && !!card) || owed);
   $effect(() => {
-    if (!asCard) return;
+    if (!asCard && !maybeOwed) return;
     const id = d.id;
     void d.state;
     api.card(id).then(
@@ -62,7 +66,7 @@
 </script>
 
 <article class="decision" class:gate={!!d.gate_for} data-decision={d.id} aria-label="{d.id} {d.what}">
-  {#if !(asCard && card) || waiting}<header>
+  {#if !shown || waiting}<header>
     {#if here}<span class="mono">{d.id}</span>{:else}<a class="mono" href={decisionPath(d.id)} onclick={link}>{d.id}</a>{/if}
     {#if d.gate_for}<span class="chip warning">gate: {d.gate_for}</span>{/if}
     {#if waiting}<span class="chip" title="The PR needs a passing review on its head and green checks before this reaches Needs me">Waiting on review</span>{/if}
@@ -76,10 +80,10 @@
       {:else}<span class="chip {d.state === 'answered' ? 'ok' : ''}">{human(d.state)}</span>{/if}
     {/if}
   </header>{/if}
-  {#if asCard && card}
+  {#if shown && card}
     <NowCard {card} />
   {:else}<p class="what">{d.what}</p>{/if}
-  {#if asCard}{:else if task}
+  {#if asCard || owed}{:else if task}
     <TaskBody id={d.id} ask={d.ask} />
   {:else if d.ask && d.ask !== d.what}<div class="ask muted"><Markdown text={d.ask} cut={here ? 900 : 300} copy="the question" /></div>{/if}
   {#if waiting}<p class="muted waiting">Agents are still reviewing this PR. You can answer now, or wait until it shows in Needs me.</p>{/if}
@@ -107,14 +111,14 @@
       {#if d.unblocks}<span class="unblocks" title="Unblocks: {d.unblocks}">Unblocks {d.unblocks}</span>{/if}
       <span class="spacer"></span>
       <button class="text" disabled={busy} onclick={() => run(() => api.done(d.id))}>Mark done</button>
-      {#if confirmDrop}
+      {#if d.gate_for === 'merge'}{:else if confirmDrop}
         <button class="text danger" disabled={busy} onclick={() => run(() => api.drop(d.id))}>Confirm drop</button>
         <button class="text" onclick={() => (confirmDrop = false)}>Keep</button>
       {:else}
         <button class="text" disabled={busy} onclick={() => (confirmDrop = true)}>Drop</button>
       {/if}
     </footer>
-  {:else if d.answer && !confirms}
+  {:else if d.answer && !confirms && !owed}
     <p class="answer">
       <span class="muted">{d.answered_by ?? 'Answered'}{d.answered_grant ? ' (full access)' : ''}:</span>
       {d.answer}

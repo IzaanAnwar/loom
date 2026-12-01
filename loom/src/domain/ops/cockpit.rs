@@ -205,10 +205,10 @@ pub fn wait_on(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
 /// it covers; anything else is a new decision.
 pub fn ask(tx: &mut dyn Tx, ctx: &Ctx, questions: &[Question], tool_use_id: Option<&str>) -> Result<Vec<Asked>> {
     let mut work = session_work(&*tx, ctx)?;
-    // CER-645: a question from a session on no item is about the item its words name.
+    // CER-645: a question from a session on no item is about the one item its words name (review S6: exactly one).
     if work.is_none() {
         let text: Vec<String> = questions.iter().map(|q| format!("{} {}", q.header.as_deref().unwrap_or(""), q.question)).collect();
-        work = super::ask_card::linked_item(&*tx, &ctx.cfg.work.prefix, &text.join(" "))?;
+        work = super::ask_card::sole_item(&*tx, &ctx.cfg.work.prefix, &text.join(" "))?;
     }
     let handle = match super::msg::me(&*tx, ctx)? {
         Some(m) => super::msg::handle(&*tx, &m)?,
@@ -355,9 +355,10 @@ fn open(
         kind: DecisionKind::Decision,
         what,
         ask: q.question.clone(),
-        // CER-645: a real why, not "X's next step": the item and what waits on it.
+        // CER-645: a real why, not "X's next step": the item and what waits on it. Review N6: no stage words frozen
+        // at the ask; the card says where the item stands when it is shown (`ask_card::placeholder_why`).
         unblocks: match work.map(|w| tx.work(w)).transpose()?.flatten() {
-            Some(w) => format!("{} \u{201c}{}\u{201d} waits on this answer ({})", w.id, w.title, w.stage.words()),
+            Some(w) => format!("{} \u{201c}{}\u{201d} waits on this answer", w.id, w.title),
             None => format!("{handle}'s turn waits on this answer"),
         },
         options: q.labels(),
@@ -743,8 +744,26 @@ pub struct Card {
     /// Whether its asker is still there: "Its asker ended 30 Nov; the answer still reaches CER-525".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liveness: Option<String>,
-    /// Open past `ask_card::STILL_NEEDED_AFTER_SECS`: the card asks whether it is still needed.
+    /// Open past `ask_card::STILL_NEEDED_AFTER_SECS`: the card asks whether it is still needed (never a merge gate:
+    /// only the owner's answer clears one).
     pub still_needed: bool,
+    /// D-1023: a merge gate someone else passed or dropped ("passed by agent:main in s1"): it still waits on the
+    /// owner's own answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passed_by: Option<String>,
+    /// The owner's Hold (or other words) on such a gate, and whether the session behind its PR was told: "You said
+    /// “Hold” · the builder was told".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<Held>,
+}
+
+/// The owner's latest non-yes on a merge gate someone else passed: it stays on Needs you.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Held {
+    pub said: String,
+    pub at: Ts,
+    /// A session was told; false: none holds its PR, so nobody was.
+    pub told: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -840,6 +859,33 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
             })
             .collect();
     }
+    // Review S10: Hold promises the builder is told only when a live session holds the PR.
+    if gate.is_some() && super::decide::hold_reaches(r, ctx, &d)?.is_none() {
+        for (o, desc) in d.options.iter().zip(descriptions.iter_mut()) {
+            if o.eq_ignore_ascii_case("hold") && desc.as_str() == ac::GATE_HOLD {
+                *desc = ac::GATE_HOLD_NOBODY.to_string();
+            }
+        }
+    }
+    let passed_by = ac::passed_by(r, &d)?;
+    let held = match &passed_by {
+        Some(_) => r
+            .events(&EventQuery {
+                decision_id: Some(d.id.clone()),
+                kinds: vec![ty::DECISION_NOTED.into()],
+                newest_first: true,
+                limit: Some(1),
+                ..Default::default()
+            })?
+            .into_iter()
+            .find(|e| e.data.get("held").and_then(|v| v.as_bool()) == Some(true))
+            .map(|e| Held {
+                said: e.data.get("note").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                at: e.ts,
+                told: e.data.get("told").and_then(|v| v.as_bool()).unwrap_or(false),
+            }),
+        None => None,
+    };
     if d.kind == DecisionKind::Task && descriptions.iter().all(|x| x.trim().is_empty()) {
         descriptions = d.options.iter().map(|o| super::ask_card::task_does(o, brief.verify.as_deref())).collect();
     }
@@ -872,7 +918,11 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         explain_asked,
         earlier: ac::earlier(r, &d)?,
         liveness: ac::liveness(r, ctx.now, &d)?,
-        still_needed: d.state == DecisionState::Open && ctx.now.secs_since(d.opened_at) >= ac::STILL_NEEDED_AFTER_SECS,
+        still_needed: d.state == DecisionState::Open
+            && d.gate_for.is_none()
+            && ctx.now.secs_since(d.opened_at) >= ac::STILL_NEEDED_AFTER_SECS,
+        passed_by,
+        held,
         row,
     })
 }

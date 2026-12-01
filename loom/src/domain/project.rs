@@ -743,6 +743,7 @@ impl Gathered {
         let mut f = Facts {
             activity: evs.iter().any(|e| matches!(e.kind.as_str(), ty::GIT_PUSH | ty::GIT_COMMIT | ty::WORKTREE_ADDED))
                 || live_run(&evs),
+            live_run: live_run(&evs),
             released: self.releases.iter().filter(|e| e.seq <= upto && counts(e)).map(|e| e.seq).max(),
             ..Default::default()
         };

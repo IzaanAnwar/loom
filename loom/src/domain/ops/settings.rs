@@ -38,9 +38,10 @@ pub struct Spec {
 /// gates after review.
 pub const GATES_OWNER_ONLY: &str = "gates.owner_only";
 
-/// Whether merge gates are the owner's alone (`gates.owner_only`, on by default).
-pub fn gates_owner_only(r: &dyn Reader, cfg: &crate::config::Config) -> Result<bool> {
-    flag(r, cfg, GATES_OWNER_ONLY)
+/// Whether merge gates are the owner's alone (`gates.owner_only`, on by default). Only the owner's own stored
+/// setting turns it off: a config file (loom.toml, `LOOM_CONFIG`) never does, since an agent can write one.
+pub fn gates_owner_only(r: &dyn Reader, _cfg: &crate::config::Config) -> Result<bool> {
+    Ok(stored(r)?.get(GATES_OWNER_ONLY).is_none_or(|v| v.trim() != "off"))
 }
 
 pub const SPECS: &[Spec] = &[
@@ -292,6 +293,10 @@ fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
 }
 
 fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
+    // D-1023: who passes merge gates has no config default; the built-in "on" stands until the owner sets it.
+    if s.key == GATES_OWNER_ONLY {
+        return s.fallback.to_string();
+    }
     cfg.settings.get(s.key).cloned().unwrap_or_else(|| s.fallback.to_string())
 }
 

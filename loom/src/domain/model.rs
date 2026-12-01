@@ -611,6 +611,12 @@ pub struct WorkCard {
     /// CER-645: its newest fact in words, and when (board only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_fact: Option<crate::domain::ops::card_truth::LastFact>,
+    /// CER-645: quiet as Home counts it (`truth::is_quiet`): the board's Quiet filter (board only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+    /// CER-645: its children's PRs a parent shows, apart from its own `prs` so no PR counts twice (board only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub child_prs: Vec<PrChip>,
 }
 
 fn is_zero(n: &u32) -> bool {

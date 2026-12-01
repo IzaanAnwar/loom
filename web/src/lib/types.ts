@@ -143,6 +143,10 @@ export interface WorkCard extends Work {
   carried_by?: string;
   /** CER-645: its newest fact in words and when (board only). */
   last_fact?: { text: string; at: string };
+  /** CER-645: quiet as Home counts it (Now horizon, unfinished, nothing running, no fact for 3 days): board only. */
+  quiet?: boolean;
+  /** CER-645: a parent's children's PRs, apart from its own `prs` so none counts twice (board only). */
+  child_prs?: PrChip[];
 }
 
 export interface Event {
@@ -2259,8 +2263,12 @@ export interface NowCard extends DecisionRow {
   earlier?: { id: string; what: string; answer: string; at?: string | null }[];
   /** "Its asker ended 30 Nov; the answer still reaches CER-525". */
   liveness?: string;
-  /** Open three days or more: still needed? */
+  /** Open three days or more: still needed? Never a merge gate. */
   still_needed: boolean;
+  /** D-1023: a merge gate someone else passed or dropped ("passed by agent:main in s1"): it waits on the owner. */
+  passed_by?: string;
+  /** The owner's Hold (or other words) on such a gate, and whether the session behind its PR was told. */
+  held?: { said: string; at: string; told: boolean };
 }
 
 /** CER-645: what a merge gate's PR gives the owner to judge. */
@@ -2279,7 +2287,6 @@ export interface GateFacts {
   screenshots?: string[];
   ui: boolean;
   domain?: string;
-  passed_by?: string;
 }
 export interface Now {
   away: boolean;

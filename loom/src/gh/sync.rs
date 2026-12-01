@@ -14,6 +14,7 @@ use crate::clock::Ts;
 use crate::domain::event::{NewEvent, ty};
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
+use crate::domain::ops::gate::MOOT_GATE;
 use crate::domain::ops::{self, Ctx};
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, Tx};
@@ -724,9 +725,6 @@ fn changed_fields(o: &Pr, n: &Pr) -> Vec<&'static str> {
     diff("merge_sha", o.merge_sha != n.merge_sha);
     c
 }
-
-/// Why sync drops a domain gate the PR's own change no longer needs.
-const MOOT_GATE: &str = "the PR's own change no longer touches these paths (judged against its fork point)";
 
 /// The gate's latest drop was sync's, as moot.
 fn dropped_as_moot(r: &dyn crate::store::Reader, id: &str) -> Result<bool> {

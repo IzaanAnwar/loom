@@ -1615,3 +1615,29 @@ fn an_agents_what_or_why_with_a_command_is_refused() {
     };
     assert!(err.message.contains("a command for agents"), "{}", err.message);
 }
+
+/// Review S6: an ask bound to no item is recorded on the item its words name only when they name exactly one; the
+/// card still links the first one it names, for display.
+#[test]
+fn an_ask_is_recorded_on_an_item_only_when_its_words_name_just_one() {
+    let mut env = Env::new("cockpit-sole-item");
+    let (a, b) = (env.work("Export"), env.work("Import"));
+    let asked = |env: &mut Env, what: String| {
+        let ask = DecisionAsk {
+            kind: DecisionKind::Decision,
+            what,
+            ask: "Which first?".into(),
+            unblocks: "the release".into(),
+            options: vec!["Yes".into(), "No".into()],
+            gate_for: None,
+            work_id: None,
+        };
+        env.as_(&human(), |tx, ctx| ops::decide::ask(tx, ctx, &ask))
+    };
+    let one = asked(&mut env, format!("The {a} export columns"));
+    assert_eq!(one.work_id.as_deref(), Some(a.as_str()));
+    let two = asked(&mut env, format!("Unlike {b}, {a} needs columns"));
+    assert_eq!(two.work_id, None, "two items named: not guessed");
+    let card = read(&mut env, |r, ctx| cockpit::card_for(r, ctx, &two.id));
+    assert_eq!(card.row.work.map(|w| w.id), Some(b), "the card links the first it names");
+}

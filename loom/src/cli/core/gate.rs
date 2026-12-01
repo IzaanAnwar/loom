@@ -3,7 +3,7 @@ use clap::{ArgGroup, Subcommand};
 use super::text;
 use crate::cli::app::{App, Out};
 use crate::domain::model::*;
-use crate::domain::ops::gate;
+use crate::domain::ops::{self, gate};
 use crate::error::Result;
 
 #[derive(Debug, Subcommand)]
@@ -36,7 +36,16 @@ pub fn closed_by(g: &GateCheck) -> String {
     }
     for d in &g.open {
         t.push(text::decision_line(d));
-        if let Some(a) = d.answer.as_deref().filter(|_| d.state != DecisionState::Open) {
+        let approved = d.answer.as_deref().is_some_and(|a| ops::decide::gate_approves(d.kind, &d.options, a));
+        if d.state == DecisionState::Dropped {
+            // D-1023: a merge gate dropped while its PR is open still waits on the owner (no supersede for agents).
+            t.push("  dropped while its PR is open, not by the owner's answer: waits on the owner's own Approve on \
+                    Needs you"
+                .to_string());
+        } else if approved && d.state != DecisionState::Open {
+            let by = d.answer_from.as_ref().map(ops::decide::describe).or(d.answered_by.clone()).unwrap_or_default();
+            t.push(format!("  approved by {by}, not the owner: waits on the owner's own Approve on Needs you"));
+        } else if let Some(a) = d.answer.as_deref().filter(|_| d.state != DecisionState::Open) {
             t.push(format!(
                 "  answered \"{a}\", not a yes; if the owner approves: `loom decide supersede {} --answer Approve \
                  --reason \"...\"`",

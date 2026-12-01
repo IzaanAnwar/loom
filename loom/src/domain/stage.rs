@@ -31,6 +31,8 @@ pub struct Facts {
     pub prs: Vec<PrFact>,
     /// A run (not a session's own) or git activity on the item's branch.
     pub activity: bool,
+    /// A run of its own is live on it now (part of `activity`).
+    pub live_run: bool,
     /// QA-verified evidence, oldest first: (seq, ok).
     pub qa: Vec<(i64, bool)>,
     /// The newest prod release that names the item.
@@ -59,9 +61,12 @@ pub fn settle(f: &Facts) -> Settled {
     if f.children.is_empty() {
         return own;
     }
-    // CER-645: a parent's own "building" from a run or a push, with no PR of its own, is its children being built:
-    // it never holds the parent below them (CER-636 read Building while all its children were in PR).
-    let own_part = if own.stage == Stage::Building && f.prs.is_empty() { Stage::Planned } else { own.stage };
+    // CER-645: a parent's own "building" from a past run or a push, with no PR of its own, is its children being
+    // built: it never holds the parent below them (CER-636 read Building while all its children were in PR). A failed
+    // QA check or a run live on the parent itself is its own building, and still holds it.
+    let qa_failed = f.qa.last().is_some_and(|(_, ok)| !ok);
+    let children_only = own.stage == Stage::Building && f.prs.is_empty() && !qa_failed && !f.live_run;
+    let own_part = if children_only { Stage::Planned } else { own.stage };
     let stage = match rollup(own_part, &f.children) {
         Stage::Planned if own.stage == Stage::Building => Stage::Building,
         s => s,
@@ -231,6 +236,17 @@ mod tests {
         assert_eq!(settle(&f).stage, Building, "its own run is still activity");
         let own_pr = Facts { prs: vec![pr(PrState::Open, None)], children: vec![OnQa], ..Default::default() };
         assert_eq!(settle(&own_pr).stage, InPr, "a PR of its own still counts");
+    }
+
+    /// Review S4: the parent's own building holds it when a run is live on the parent itself or its QA failed.
+    #[test]
+    fn a_parents_live_run_or_failed_qa_still_holds_it_at_building() {
+        let live = Facts { activity: true, live_run: true, children: vec![InPr, InPr], ..Default::default() };
+        assert_eq!(settle(&live).stage, Building, "a run live on the parent is its own work");
+        let failed = Facts { qa: vec![(3, false)], children: vec![OnQa, OnQa], ..Default::default() };
+        assert_eq!(settle(&failed).stage, Building, "its own QA failed: it is being fixed");
+        let pushed = Facts { activity: true, children: vec![InPr, InPr], ..Default::default() };
+        assert_eq!(settle(&pushed).stage, InPr, "a past push with no run live: its children's building");
     }
 
     fn pr(state: PrState, merged_seq: Option<i64>) -> PrFact {

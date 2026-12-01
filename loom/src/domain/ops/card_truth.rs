@@ -8,7 +8,19 @@ use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;
-use crate::store::{EventQuery, Reader};
+use crate::store::Reader;
+
+/// Who moved an item by hand, as the board names them (review N5): the owner, a session by its name, loom.
+fn who(r: &dyn Reader, c: &StageCause) -> Result<String> {
+    if c.actor.starts_with("service:") {
+        return Ok("loom".to_string());
+    }
+    if c.actor.starts_with("agent:") {
+        let session = c.session.as_deref().map(|s| r.session(s)).transpose()?.flatten();
+        return Ok(session.map(|s| super::msg::session_label(&s)).unwrap_or_else(|| "an agent".to_string()));
+    }
+    Ok(if c.actor == "owner" { "the owner".to_string() } else { c.actor.clone() })
+}
 
 /// How a finished item ended, in words; None for one still in flight.
 pub fn finish(r: &dyn Reader, w: &Work) -> Result<Option<String>> {
@@ -18,7 +30,7 @@ pub fn finish(r: &dyn Reader, w: &Work) -> Result<Option<String>> {
     }
     if let Some(c) = w.stage_cause.as_ref().filter(|c| c.accepted || (c.kind == ty::WORK_MOVED && c.overrides)) {
         let why = c.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(|r| format!(": {r}")).unwrap_or_default();
-        return Ok(Some(format!("Done · accepted by hand by {}{why}", c.actor)));
+        return Ok(Some(format!("Done · accepted by hand by {}{why}", who(r, c)?)));
     }
     if w.stage == Stage::InProd {
         if w.state != WorkState::Done {
@@ -39,14 +51,24 @@ pub fn finish(r: &dyn Reader, w: &Work) -> Result<Option<String>> {
     }))
 }
 
-/// What carried a finished item: its newest merged PR, else the parent it was done under, else its newest evidence.
-pub fn carried_by(r: &dyn Reader, w: &Work, prs: &[PrChip]) -> Result<Option<String>> {
+/// What carried a finished item: its merged PRs (review N5: the last merged in each repo, newest first; numbers of
+/// two repos say nothing about which came last), else the parent it was done under, else its newest evidence.
+pub fn carried_by(r: &dyn Reader, w: &Work, prs: &[Pr]) -> Result<Option<String>> {
     if finish(r, w)?.is_none() {
         return Ok(None);
     }
-    if let Some(p) = prs.iter().filter(|p| p.state == PrState::Merged).max_by_key(|p| p.number) {
-        let repo = p.url.split("/pull/").next().and_then(|u| u.rsplit('/').next()).unwrap_or("PR");
-        return Ok(Some(format!("by {repo}#{}", p.number)));
+    let mut merged: Vec<&Pr> = prs.iter().filter(|p| p.state == PrState::Merged).collect();
+    merged.sort_by(|a, b| b.merged_at.cmp(&a.merged_at).then(b.number.cmp(&a.number)));
+    let mut labels: Vec<String> = Vec::new();
+    let mut repos: Vec<&str> = Vec::new();
+    for p in merged {
+        if !repos.contains(&p.repo.as_str()) {
+            repos.push(&p.repo);
+            labels.push(format!("{}#{}", p.repo.rsplit('/').next().unwrap_or(&p.repo), p.number));
+        }
+    }
+    if !labels.is_empty() {
+        return Ok(Some(format!("by {}", labels.join(", "))));
     }
     if let Some(parent) = &w.parent_id {
         return Ok(Some(format!("no PR of its own: done under {parent}")));
@@ -110,13 +132,11 @@ pub fn describe(e: &Event) -> Option<String> {
     })
 }
 
-/// The item's newest fact in words (`truth::is_fact` facts only: no sync bookkeeping or loom's own marks).
+/// The item's newest fact in words (`truth::is_fact` facts only: no sync bookkeeping or loom's own marks), the same
+/// fact `truth::last_fact` dates.
 pub fn last_fact(r: &dyn Reader, id: &str) -> Result<Option<LastFact>> {
-    let q = EventQuery { work_id: Some(id.to_string()), newest_first: true, limit: Some(80), ..Default::default() };
-    Ok(r.events(&q)?
-        .into_iter()
-        .filter(|e| super::truth::is_fact(&e.kind) && e.kind != ty::WORK_STATE_CHANGED && e.kind != ty::WORK_STAGE_CHANGED)
-        .find_map(|e| describe(&e).map(|text| LastFact { text, at: e.ts })))
+    Ok(super::truth::last_fact_event(r, id, super::truth::ECHOES)?
+        .and_then(|e| describe(&e).map(|text| LastFact { text, at: e.ts })))
 }
 
 #[cfg(test)]

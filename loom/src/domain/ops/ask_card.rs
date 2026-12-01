@@ -117,7 +117,8 @@ pub fn headline(what: &str, ask: &str) -> (String, Option<String>) {
     context.extend(distinct);
     let topic = topic.trim().trim_end_matches(':').to_string();
     // The sentence that asks; with none, the topic alone names it ("Plan for CER-28: 3 items"), else the first line.
-    let question = match asking.iter().rev().find(|s| s.ends_with('?')) {
+    // Review N1: the first question is the one the ask leads with; later ones are follow-ups.
+    let question = match asking.iter().find(|s| s.ends_with('?')) {
         Some(q) => q.clone(),
         None if !topic.is_empty() => String::new(),
         None => asking.first().cloned().unwrap_or_else(|| ask.trim().to_string()),
@@ -141,10 +142,15 @@ pub fn headline(what: &str, ask: &str) -> (String, Option<String>) {
     (clip(&head, 220), (!seen.is_empty()).then(|| clip(&seen.join(" · "), 240)))
 }
 
-/// A "why it matters" that says nothing: the pop-up's old "Nami's next step (on CER-n)", or none.
+/// A "why it matters" loom wrote, not the asker: the pop-up's old "Nami's next step (on CER-n)", its "CER-n “…”
+/// waits on this answer", or none. The card says it afresh from the item (where it stands now), as no chip.
 pub fn placeholder_why(why: &str) -> bool {
     let w = why.trim().trim_end_matches('.').to_lowercase();
-    w.is_empty() || w == "next step" || w.ends_with("'s next step") || w.contains("'s next step on ")
+    w.is_empty()
+        || w == "next step"
+        || w.ends_with("'s next step")
+        || w.contains("'s next step on ")
+        || w.ends_with("waits on this answer")
 }
 
 /// Why an ask matters when its asker gave nothing real: what waits on it, from the item it is about.
@@ -156,20 +162,37 @@ pub fn why_from_item(work: Option<&WorkRef>, pop_up: bool) -> String {
     }
 }
 
-/// The first item id in `text` (`CER-12`) that exists: what an ask with no item names.
-pub fn linked_item(r: &dyn Reader, prefix: &str, text: &str) -> Result<Option<String>> {
+/// The item ids (`CER-12`) a text names, each once, in order.
+fn item_ids(prefix: &str, text: &str) -> Vec<String> {
     let want = format!("{}-", prefix.to_uppercase());
+    let mut out: Vec<String> = Vec::new();
     for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
         let up = w.to_uppercase();
         let Some(n) = up.strip_prefix(&want) else { continue };
-        if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
-            continue;
+        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && !out.contains(&up) {
+            out.push(up);
         }
-        if let Some(work) = r.work(&up)? {
+    }
+    out
+}
+
+/// The first item id in `text` (`CER-12`) that exists: what an ask with no item is shown about (display only).
+pub fn linked_item(r: &dyn Reader, prefix: &str, text: &str) -> Result<Option<String>> {
+    for id in item_ids(prefix, text) {
+        if let Some(work) = r.work(&id)? {
             return Ok(Some(work.id));
         }
     }
     Ok(None)
+}
+
+/// Review S6: the item an ask with none bound is recorded on, only when its words name exactly one item and it
+/// exists; a text naming two ("unlike CER-3, CER-4 …") is not guessed at.
+pub fn sole_item(r: &dyn Reader, prefix: &str, text: &str) -> Result<Option<String>> {
+    match item_ids(prefix, text).as_slice() {
+        [one] => Ok(r.work(one)?.map(|w| w.id)),
+        _ => Ok(None),
+    }
 }
 
 /// The loom commands in an owner text (`` `loom decide wait D-882` ``): they are for agents, shown apart.
@@ -228,14 +251,48 @@ pub fn task_does(option: &str, verify: Option<&str>) -> String {
 /// when it reads plainly. `decide ask` refuses a what or why with any.
 pub fn lint(text: &str) -> Vec<String> {
     let mut out: Vec<String> = agent_commands(text).into_iter().map(|c| format!("a command for agents (`{c}`)")).collect();
-    let lower = text.to_lowercase();
-    for jargon in ["promote it", "the council", "proof matrix", "loom decide", "loom work"] {
-        if lower.contains(jargon) && !out.iter().any(|o| o.contains(jargon)) {
-            out.push(format!("loom's own words (\"{jargon}\")"));
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '-'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    let has = |phrase: &[&str]| words.windows(phrase.len()).any(|w| w.iter().zip(phrase).all(|(a, b)| a == b));
+    // Review S7: whole words only ("promoted items" or "the council's checks" are plain words), and a loom command
+    // only as one (`loom work show`, not "the loom workflow").
+    for jargon in [&["promote", "it"][..], &["proof", "matrix"][..]] {
+        let said = jargon.join(" ");
+        if has(jargon) && !out.iter().any(|o| o.contains(&said)) {
+            out.push(format!("loom's own words (\"{said}\")"));
+        }
+    }
+    for w in words.windows(3).filter(|w| w[0] == "loom") {
+        let real = LOOM_SUBCOMMANDS.iter().any(|(cmd, subs)| *cmd == w[1] && subs.contains(&w[2].as_str()));
+        let said = w.join(" ");
+        if real && !out.iter().any(|o| o.contains(&said)) {
+            out.push(format!("a command for agents (\"{said}\")"));
         }
     }
     out
 }
+
+/// The loom commands an owner text names in plain words: (command, its subcommands).
+pub const LOOM_SUBCOMMANDS: &[(&str, &[&str])] = &[
+    (
+        "work",
+        &[
+            "new", "find", "why", "show", "list", "edit", "block", "unblock", "order", "cancel", "move", "link", "unlink",
+            "link-issue", "unlink-issue", "plan", "jira", "after", "handoff", "decompose",
+        ],
+    ),
+    (
+        "decide",
+        &[
+            "ask", "check", "present", "reword", "wait", "answer", "scope", "suggest", "supersede", "conflicts", "ready",
+            "done", "drop", "list", "show",
+        ],
+    ),
+];
 
 /// An earlier answer the owner gave on the same item, or to a decision this ask names.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -342,9 +399,6 @@ pub struct GateFacts {
     /// A domain gate's domain ("schema", "billing").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    /// Who passed it before merge gates were the owner's alone; the owner's own answer is still needed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub passed_by: Option<String>,
 }
 
 /// A gate's headline: what the owner approves, on which PR.
@@ -363,6 +417,8 @@ pub fn gate_headline(g: &GateFacts) -> String {
 /// What each answer to a gate does, in plain words (D-1023).
 pub const GATE_APPROVE: &str = "Merges the PR once its checks pass; then it goes to QA";
 pub const GATE_HOLD: &str = "Stays unmerged; the builder is told and waits for your note";
+/// Hold when no live session holds the PR: nobody is told, and the card says so rather than promise it.
+pub const GATE_HOLD_NOBODY: &str = "Stays unmerged; no session holds its PR now, so nobody is told until one picks it up";
 
 fn is_image(s: &str) -> bool {
     let l = s.to_lowercase();
@@ -495,6 +551,11 @@ pub fn gate_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<G
             for e in r.evidence(w)?.iter().filter(|e| e.kind == EvidenceKind::Screenshot && e.ok) {
                 let text = format!("{} {}", e.reference.clone().unwrap_or_default(), e.body_md);
                 for img in images_in(&text) {
+                    // Review N2: a `~/` path is the reader's home; the board loads absolute paths only.
+                    let img = match img.strip_prefix("~/") {
+                        Some(_) => crate::doc::join(std::path::Path::new("/"), &img).to_string_lossy().into_owned(),
+                        None => img,
+                    };
                     if !f.screenshots.contains(&img) {
                         f.screenshots.push(img);
                     }
@@ -503,10 +564,26 @@ pub fn gate_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<G
             f.screenshots.truncate(6);
         }
     }
-    if !matches!(d.state, DecisionState::Open) && !super::gate::answered_by_owner(d) {
-        f.passed_by = d.answer_from.as_ref().map(super::decide::describe).or(d.answered_by.clone());
-    }
     Ok(Some(f))
+}
+
+/// D-1023: who passed (or dropped) a merge gate that is not the owner's own answer, so it still waits on the owner:
+/// "agent:main in s1, context owner rule R-1". None for an open gate or one the owner answered.
+pub fn passed_by(r: &dyn Reader, d: &Decision) -> Result<Option<String>> {
+    if d.gate_for != Some(GateFor::Merge) || d.state == DecisionState::Open || super::gate::answered_by_owner(d) {
+        return Ok(None);
+    }
+    if d.state == DecisionState::Dropped {
+        let q = crate::store::EventQuery {
+            decision_id: Some(d.id.clone()),
+            kinds: vec![crate::domain::event::ty::DECISION_DROPPED.into()],
+            newest_first: true,
+            limit: Some(1),
+            ..Default::default()
+        };
+        return Ok(r.events(&q)?.first().map(|e| format!("dropped by {}", e.actor_id)));
+    }
+    Ok(d.answer_from.as_ref().map(super::decide::describe).or(d.answered_by.clone()).map(|b| format!("passed by {b}")))
 }
 
 #[cfg(test)]
@@ -544,11 +621,20 @@ mod tests {
         assert!(context.unwrap().ends_with("distinct from D-2 (which layout ships first)"));
     }
 
+    /// Review N1: the first question leads; a later one is a follow-up.
+    #[test]
+    fn the_headline_is_the_first_question() {
+        let (head, _) = headline("", "Ship the CSV export first? If yes, which columns? Reply here.");
+        assert_eq!(head, "Ship the CSV export first?");
+    }
+
     #[test]
     fn a_placeholder_why_is_found_and_replaced_by_the_item() {
         assert!(placeholder_why("Nami's next step"));
         assert!(placeholder_why("Nami's next step on CER-607."));
         assert!(!placeholder_why("CER-644 merge (https://github.com/o/r/pull/1)"));
+        assert!(placeholder_why("CER-607 \u{201c}Landing plan\u{201d} waits on this answer"));
+        assert!(placeholder_why("Nami's turn waits on this answer"));
         let w = WorkRef { id: "CER-607".into(), title: "Landing plan".into(), state: WorkState::InProgress, stage: Stage::Building };
         assert_eq!(why_from_item(Some(&w), true), "CER-607 \u{201c}Landing plan\u{201d} (building) waits on your answer");
     }
@@ -568,6 +654,28 @@ mod tests {
         assert_eq!(without_commands("creating the 3 children (`loom work decompose CER-1`)"), "creating the 3 children");
         assert!(lint("CER-507 is waiting for you to promote it")[0].contains("promote it"));
         assert!(lint("The landing page ships tomorrow").is_empty());
+        assert!(lint("then run loom work show CER-1 to see it")[0].contains("loom work show"));
+        assert!(lint("Loom decide wait D-4 after this").len() == 1);
+    }
+
+    /// Review S7: whole words and real subcommands only; an ask about the council itself is plain.
+    #[test]
+    fn plain_words_that_contain_jargon_pass() {
+        for ok in [
+            "Should the council also check the release notes?",
+            "The loom workflow for promoted items changes",
+            "Our loom workshop decides nothing (proof matrices aside)",
+            "loom work is slow this week",
+            "Unpromote it? No: keep the proof-matrix page",
+        ] {
+            assert!(lint(ok).is_empty(), "{ok}: {:?}", lint(ok));
+        }
+    }
+
+    #[test]
+    fn only_one_named_item_is_recorded() {
+        assert_eq!(item_ids("CER", "About cer-12, see CER-12 and CER-9x"), vec!["CER-12"]);
+        assert_eq!(item_ids("CER", "unlike CER-3, CER-4 needs it"), vec!["CER-3", "CER-4"]);
     }
 
     #[test]
