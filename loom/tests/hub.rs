@@ -1544,6 +1544,67 @@ fn a_pass_that_lost_the_lease_never_moves_the_room_back() {
     assert_eq!(cursor.as_deref(), Some("2"), "B's cursor stands");
 }
 
+/// CER-565: a pass whose lease another pass took while its send was on the wire gets a late 429; it must not move
+/// the room's retry deadline the other pass set, nor clear it.
+#[test]
+fn a_lost_lease_pass_never_moves_the_rooms_deadline() {
+    const THEIRS: &str = "1|2";
+    struct Stolen {
+        dir: PathBuf,
+        url: String,
+        sends: usize,
+    }
+    impl TeamTransport for Stolen {
+        fn send(&mut self, _envs: &[Envelope]) -> loom::error::Result<()> {
+            self.sends += 1;
+            // While this send was on the wire another pass took the lease and set the room's deadline.
+            let mut other = bo_laptop(&self.dir, "bo", &self.url);
+            other
+                .write(Source::Sync, |tx, _| {
+                    tx.set_meta("link.lease", &format!("another-pass|{}", T0.parse::<Ts>().unwrap().plus(std::time::Duration::from_secs(300))))?;
+                    tx.set_meta("link.room_retry_at", THEIRS)
+                })
+                .unwrap();
+            Err(loom::error::Error::internal("the hub answered 429: slow down")
+                .with_details(json!({"status": 429, "retry_after": 600})))
+        }
+        fn pull(&mut self, _person: &str, _cursor: Option<&str>) -> loom::error::Result<loom::domain::team::Pulled> {
+            let question = Envelope { kind: TeamKind::Status, text: String::new(), ..fyi("01JSTOLEN0000000000000001", "") };
+            Ok(loom::domain::team::Pulled { envelopes: vec![question], cursor: Some("1".into()) })
+        }
+    }
+    struct Hub<'a>(std::cell::RefCell<Option<&'a mut Stolen>>);
+    impl link::HubLink for Hub<'_> {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            Ok(vec![])
+        }
+        fn push_facts(&self, _facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            Ok(())
+        }
+        fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
+            self.0.borrow_mut().take().map(|t| Box::new(t) as Box<dyn TeamTransport + '_>)
+        }
+    }
+    impl TeamTransport for &mut Stolen {
+        fn send(&mut self, envs: &[Envelope]) -> loom::error::Result<()> {
+            (**self).send(envs)
+        }
+        fn pull(&mut self, person: &str, cursor: Option<&str>) -> loom::error::Result<loom::domain::team::Pulled> {
+            (**self).pull(person, cursor)
+        }
+    }
+    let dir = temp_dir("hub-room-lost-429");
+    let url = "http://127.0.0.1:9".to_string();
+    let mut a = bo_laptop(&dir, "bo", &url);
+    let mut t = Stolen { dir: dir.clone(), url: url.clone(), sends: 0 };
+    let p = link::pass(&mut a, &Hub(std::cell::RefCell::new(Some(&mut t))), &link::rules::AllowList).unwrap();
+    assert!(p.room.as_ref().is_some_and(|r| r.offline.is_some()), "the late 429 is reported: {p:?}");
+    assert_eq!(t.sends, 1, "the lost pass sends nothing more");
+    let deadline = a.read(|r, _| r.meta("link.room_retry_at")).unwrap();
+    assert_eq!(deadline.as_deref(), Some(THEIRS), "the other pass's deadline stands");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Round 8: a status answer the hub can't take now (429) keeps its Retry-After and the room's deadline; nothing is
 /// cleared and the next pass waits.
 #[test]

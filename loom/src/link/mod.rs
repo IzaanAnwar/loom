@@ -408,11 +408,17 @@ fn waiting_until(app: &mut App, key: &str, now: crate::clock::Ts) -> Result<Opti
         .map(|(_, at)| at))
 }
 
-/// Keeps the hub's Retry-After from `e` under `key`.
-fn wait_for(app: &mut App, key: &str, e: &Error, now: crate::clock::Ts) -> Result<()> {
+/// Keeps the hub's Retry-After from `e` under `key`, only while `holder` still holds the link lease (CER-565): a
+/// pass that lost it on the wire never moves the deadline another pass set.
+fn wait_for(app: &mut App, key: &str, e: &Error, now: crate::clock::Ts, holder: &str) -> Result<()> {
     if let Some(secs) = e.details.get("retry_after").and_then(Value::as_u64) {
         let at = now.plus(std::time::Duration::from_secs(secs).min(RETRY_CAP));
-        app.write(Source::Sync, |tx, _| tx.set_meta(key, &format!("{now}|{at}")))?;
+        app.write(Source::Sync, |tx, _| {
+            if holds(&*tx, holder)? {
+                tx.set_meta(key, &format!("{now}|{at}"))?;
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -539,7 +545,7 @@ fn facts_step(
         }
     };
     out.cursor = batch.cursor;
-    let wait = |app: &mut App, e: &Error| wait_for(app, RETRY_AT, e, now);
+    let wait = |app: &mut App, e: &Error| wait_for(app, RETRY_AT, e, now, holder);
     // A batch the hub refuses for good is sent fact by fact: the refused ones are set aside with the hub's reason and
     // the rest go, so one bad fact never holds the queue. Anything else (an outage, a busy hub) leaves the batch to
     // go again as it is.
@@ -639,16 +645,20 @@ fn send_room(
     now: crate::clock::Ts,
     holder: &str,
 ) -> Result<Vec<String>> {
-    if !renew_link(app, holder)? {
-        return Err(lost());
-    }
     let mut taken = Vec::new();
     let mut refused: Vec<(Envelope, String)> = Vec::new();
     for chunk in envs.chunks(crate::hub::api::BATCH_MAX) {
+        // CER-565: renewed before every send, so a long run of sends never outlives the lease.
+        if !renew_link(app, holder)? {
+            return Err(lost());
+        }
         match t.send(chunk) {
             Ok(()) => taken.extend(chunk.iter().map(|e| e.id.clone())),
             Err(e) if e.code == crate::error::ErrorCode::Usage => {
                 for env in chunk {
+                    if !renew_link(app, holder)? {
+                        return Err(lost());
+                    }
                     match t.send(std::slice::from_ref(env)) {
                         Ok(()) => taken.push(env.id.clone()),
                         Err(e) if e.code == crate::error::ErrorCode::Usage => refused.push((env.clone(), e.message)),
@@ -693,7 +703,7 @@ fn room_step(app: &mut App, t: &mut dyn TeamTransport, holder: &str) -> Result<o
         if e.code == crate::error::ErrorCode::Refused {
             return Err(e);
         }
-        wait_for(app, ROOM_RETRY_AT, &e, now)?;
+        wait_for(app, ROOM_RETRY_AT, &e, now, holder)?;
         out.offline = Some(e.message);
         Ok(out)
     };
@@ -752,7 +762,7 @@ fn room_step(app: &mut App, t: &mut dyn TeamTransport, holder: &str) -> Result<o
             Err(e) => return offline(app, e, out),
         }
     }
-    app.write(Source::Sync, |tx, _| tx.delete_meta(ROOM_RETRY_AT))?;
+    app.write(Source::Sync, |tx, _| if holds(&*tx, holder)? { tx.delete_meta(ROOM_RETRY_AT) } else { Ok(()) })?;
     Ok(out)
 }
 
