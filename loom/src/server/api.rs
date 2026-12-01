@@ -1107,14 +1107,9 @@ pub async fn search_chat(State(s): State<Shared>, Query(q): Query<ChatQuery>) ->
     };
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let config = account.as_ref().filter(|a| home.as_ref().is_none_or(|h| *a != &h.join(".claude")));
-    let mut resume = String::new();
-    if let Some(cwd) = &cwd {
-        resume.push_str(&format!("cd {cwd} && "));
-    }
-    if let Some(a) = config {
-        resume.push_str(&format!("CLAUDE_CONFIG_DIR={} ", tilde(a)));
-    }
-    resume.push_str(&format!("claude --resume {sid}"));
+    // Review B1: every word quoted for the shell it is pasted into.
+    let dir = config.map(|a| ops::reach::home_word(a, home.as_deref()));
+    let resume = ops::reach::resume_line(cwd.as_deref(), dir.as_deref(), "claude --resume ".into(), &sid);
     Ok(Json(ChatView {
         session_id: sid,
         session,

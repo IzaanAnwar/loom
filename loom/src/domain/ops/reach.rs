@@ -110,11 +110,62 @@ fn resume_command(r: &dyn Reader, s: &Session) -> Result<String> {
         .pop()
         .and_then(|e| e.data["comm"].as_str().and_then(Runtime::by_process))
         .unwrap_or(runtime::CLAUDE_CODE);
-    let resume = runtime.resume_command(&s.id);
-    Ok(match &s.cwd {
-        Some(cwd) => format!("cd {cwd} && {resume}"),
-        None => resume,
-    })
+    Ok(resume_line(s.cwd.as_deref(), None, runtime.resume_command(""), &s.id))
+}
+
+/// The command that reopens a session in a terminal, safe to paste into a POSIX shell: the folder, the account
+/// folder and the session id are each one quoted word, whatever they hold (review B1: a cwd with `$( )`, a space or
+/// a `'` ran or broke the pasted command). `resume` is the runtime's command without the id (`claude --resume `);
+/// `config_dir`, when given, is set as `CLAUDE_CONFIG_DIR` for that one command.
+pub fn resume_line(cwd: Option<&str>, config_dir: Option<&str>, resume: String, sid: &str) -> String {
+    let q = super::home::shell_quote;
+    let mut out = String::new();
+    if let Some(cwd) = cwd {
+        out.push_str(&format!("cd {} && ", q(cwd)));
+    }
+    if let Some(dir) = config_dir {
+        out.push_str(&format!("CLAUDE_CONFIG_DIR={dir} "));
+    }
+    out.push_str(resume.trim_end());
+    out.push(' ');
+    out.push_str(&q(sid));
+    out
+}
+
+/// A folder as one shell word: under the home folder `~/` and the rest quoted (so the shell still expands `~`),
+/// else the whole path quoted.
+pub fn home_word(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if !rest.as_os_str().is_empty() => format!("~/{}", super::home::shell_quote(&rest.display().to_string())),
+        _ => super::home::shell_quote(&path.display().to_string()),
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    /// Review B1: a folder or account name with `$( )`, a space or a `'` stays one inert word.
+    #[test]
+    fn the_resume_command_quotes_every_word() {
+        let cwd = "/w/it's a $(touch pwned) dir";
+        let home = std::path::Path::new("/Users/me");
+        let account = home.join(".claude it's $(id)");
+        let line = resume_line(Some(cwd), Some(&home_word(&account, Some(home))), "claude --resume ".into(), "s-1");
+        assert_eq!(
+            line,
+            "cd '/w/it'\\''s a $(touch pwned) dir' && CLAUDE_CONFIG_DIR=~/'.claude it'\\''s $(id)' claude --resume s-1"
+        );
+        let odd = resume_line(None, None, "claude --resume ".into(), "x; rm -rf ~");
+        assert_eq!(odd, "claude --resume 'x; rm -rf ~'");
+        assert_eq!(home_word(std::path::Path::new("/opt/a b/.claude"), Some(home)), "'/opt/a b/.claude'");
+        assert_eq!(home_word(&home.join(".claude-work"), Some(home)), "~/.claude-work");
+        // Each pasted line parses back into the same words (`sh -n` would run nothing).
+        let out = std::process::Command::new("sh").args(["-c", &format!("set -- {}; printf '%s\\n' \"$2\"", line.replace(" && ", " "))]).output();
+        if let Ok(o) = out {
+            assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), cwd, "the cwd is one word, nothing ran");
+        }
+    }
 }
 
 /// When the used-up usage window resets, from the latest samples.
