@@ -115,6 +115,17 @@ class Hub {
   };
   card = (id: string | null | undefined): Card | undefined => (id ? this.board?.cards.find((c) => c.id === id) : undefined);
 
+  /** CER-646: one note at the foot of the page, with Undo after a removal (a Jira key, a label, a card link). */
+  toast = $state<{ id: number; text: string; undo?: () => Promise<string | null> } | null>(null);
+  #toastSeq = 0;
+  notify = (text: string, undo?: () => Promise<string | null>): void => {
+    const id = ++this.#toastSeq;
+    this.toast = { id, text, undo };
+    setTimeout(() => {
+      if (this.toast?.id === id) this.toast = null;
+    }, 8000);
+  };
+
   /** The open card's whole history and comments (`CardStory`), read when its panel opens. */
   story = $state<CardStory | null>(null);
 

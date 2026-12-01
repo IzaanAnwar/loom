@@ -13,7 +13,10 @@
     done: 'done',
     cancelled: 'quiet',
   };
-  const tone = $derived(state in WORK_TONE ? WORK_TONE[state as WorkState] : execTone(state as ExecState));
+  /** Waiting on the owner has its own hue, apart from building's amber. */
+  const tone = $derived(
+    state === 'awaiting_owner' ? 'waiting' : state in WORK_TONE ? WORK_TONE[state as WorkState] : execTone(state as ExecState),
+  );
   const name = $derived(label ?? human(state));
 </script>
 
@@ -63,13 +66,17 @@
     color: var(--accent);
   }
   .progress {
-    color: var(--yellow);
+    color: var(--status-building);
+  }
+  .waiting {
+    color: var(--status-waiting);
   }
   .review {
     color: var(--green);
   }
+  /* Done is teal: the accent marks only the primary action and the selected state. */
   .done {
-    color: var(--accent);
+    color: var(--teal);
   }
   .ok {
     color: var(--success);

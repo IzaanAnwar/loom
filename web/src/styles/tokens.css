@@ -61,6 +61,12 @@
   --green-ink: #1b6e45;
   --yellow: #d8a11a;
   --violet: #8a5cd6;
+  /* CER-646: status marks (icons, the parts bar), each at 3:1 or more on the surfaces they sit on. Building and
+     waiting differ in hue; verified is teal so the accent stays for the primary action and the selected state. */
+  --status-building: #a16207;
+  --status-waiting: #c2410c;
+  --teal: #0e7490;
+  --bar-idle: #84848e;
   /* CER-574: chart series in fixed order (blue, orange, aqua), validated for colour-blind separation on this surface;
      a chart never cycles them. Marks only: chart text stays in the text tokens. */
   --series-1: #2a78d6;
@@ -73,6 +79,9 @@
   --surface: var(--g0);
   --surface-raised: var(--g0);
   --surface-sunken: var(--g2);
+  /* CER-646: panels and drawers over the page. */
+  --surface-overlay: var(--g1);
+  --shadow-overlay: var(--shadow-float);
   --surface-hover: rgb(28 28 32 / 0.045);
   --surface-active: rgb(28 28 32 / 0.075);
   --text: var(--g10);
@@ -115,6 +124,10 @@
   --green-ink: #79d6a6;
   --yellow: #e9b741;
   --violet: #a988ea;
+  --status-building: #e3a630;
+  --status-waiting: #f0844a;
+  --teal: #3cc3dc;
+  --bar-idle: #75757f;
   --series-1: #3987e5;
   --series-2: #d95926;
   --series-3: #199e70;
@@ -125,6 +138,9 @@
   --surface: var(--g2);
   --surface-raised: var(--g3);
   --surface-sunken: var(--g0);
+  /* Dark overlays sit one step above the page with an 8% white ring instead of a shadow stack. */
+  --surface-overlay: #1a1a1d;
+  --shadow-overlay: 0 0 0 1px rgb(255 255 255 / 0.08);
   --surface-hover: rgb(255 255 255 / 0.045);
   --surface-active: rgb(255 255 255 / 0.08);
   --text: var(--g10);
@@ -168,6 +184,10 @@
     --green-ink: #79d6a6;
     --yellow: #e9b741;
     --violet: #a988ea;
+    --status-building: #e3a630;
+    --status-waiting: #f0844a;
+    --teal: #3cc3dc;
+    --bar-idle: #75757f;
     --series-1: #3987e5;
     --series-2: #d95926;
     --series-3: #199e70;
@@ -178,6 +198,9 @@
     --surface: var(--g2);
     --surface-raised: var(--g3);
     --surface-sunken: var(--g0);
+    /* Dark overlays sit one step above the page with an 8% white ring instead of a shadow stack. */
+    --surface-overlay: #1a1a1d;
+    --shadow-overlay: 0 0 0 1px rgb(255 255 255 / 0.08);
     --surface-hover: rgb(255 255 255 / 0.045);
     --surface-active: rgb(255 255 255 / 0.08);
     --text: var(--g10);

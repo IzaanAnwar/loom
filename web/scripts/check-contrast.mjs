@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 
 const css = readFileSync(new URL('../src/styles/tokens.css', import.meta.url), 'utf8');
 const TEXT = ['--text', '--text-2', '--text-3', '--accent', '--accent-ink', '--red-ink', '--amber-ink', '--green-ink'];
-const SURFACES = ['--g0', '--g1', '--g2', '--g3', '--g4'];
+const SURFACES = ['--g0', '--g1', '--g2', '--g3', '--g4', '--surface-overlay'];
+/** CER-646: status marks (icons, the parts bar) read at 3:1 on the surfaces they sit on: cards, columns, panels. */
+const MARKS = ['--status-building', '--status-waiting', '--teal', '--green', '--bar-idle'];
+const MARK_SURFACES = ['--g0', '--g1', '--g2', '--surface-overlay'];
 
 /** The `--name: #hex` pairs of one block, references to the scale resolved. */
 function block(start) {
@@ -13,6 +16,7 @@ function block(start) {
   return vars;
 }
 const light = block(css.indexOf(':root {'));
+if (!light['--surface-overlay']) throw new Error('--surface-overlay is missing from the light tokens');
 const dark = { ...light, ...block(css.indexOf(":root[data-theme='dark']")) };
 
 function hex(vars, name, seen = 0) {
@@ -39,8 +43,18 @@ for (const [theme, vars] of [['light', light], ['dark', dark]]) {
     }
   }
 }
+for (const [theme, vars] of [['light', light], ['dark', dark]]) {
+  for (const t of MARKS) {
+    for (const s of MARK_SURFACES) {
+      const r = ratio(hex(vars, t), hex(vars, s));
+      if (r < 3) bad.push(`${theme}: mark ${t} on ${s} is ${r.toFixed(2)}:1 (needs 3:1)`);
+    }
+  }
+}
 if (bad.length) {
-  console.error(`Text contrast under 4.5:1:\n  ${bad.join('\n  ')}`);
+  console.error(`Contrast too low:\n  ${bad.join('\n  ')}`);
   process.exit(1);
 }
-console.log(`contrast: ${TEXT.length} text tokens on ${SURFACES.length} surfaces, light and dark, all at 4.5:1 or more`);
+console.log(
+  `contrast: ${TEXT.length} text tokens on ${SURFACES.length} surfaces at 4.5:1 or more, ${MARKS.length} status marks on ${MARK_SURFACES.length} at 3:1 or more, light and dark`,
+);

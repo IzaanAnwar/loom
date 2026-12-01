@@ -2,7 +2,6 @@
   import type { Card } from '../../../lib/hub-types';
   import Avatar from '../../../lib/icons/Avatar.svelte';
   import PriorityIcon from '../../../lib/icons/PriorityIcon.svelte';
-  import RepoIcon from '../../../lib/icons/RepoIcon.svelte';
   import Icon from '../../../lib/icons/Icon.svelte';
   import CardFrame from '../../board/CardFrame.svelte';
   import { COLUMN_LABEL, day, hub } from '../hub.svelte';
@@ -26,22 +25,19 @@
     }
   }}
   data-card={card.id} data-column={card.column}>
-  {#snippet lead()}
-    {#if card.repo}<RepoIcon repo={card.repo} size={14} />{/if}
-  {/snippet}
   {#snippet trail()}
     {#if card.assignee}<Avatar who={card.assignee} label="Assignee: {hub.name(card.assignee)}" size={16} />{:else}<span class="nobody">Unassigned</span>{/if}
   {/snippet}
 
-  {#if parent}<p class="parent">Module of <span class="mono">{parent.id}</span> {parent.title}</p>{/if}
+  {#if parent}<p class="parent">Module of <span class="key">{parent.id}</span> {parent.title}</p>{/if}
 
   <div class="facts">
     {#if card.priority !== 'none'}<span class="pri"><PriorityIcon priority={card.priority} /></span>{/if}
     {#if card.at_risk}<span class="chip critical" title={card.risk_reasons.join('; ')}><Icon name="flag" size={11} />At risk</span>{/if}
     {#if card.target_date}<span class="chip" title="Target date"><Icon name="clock" size={11} />{day(card.target_date)}</span>{/if}
-    {#if card.jira_key}<span class="chip mono" title="Jira {card.jira_status ?? ''}">{card.jira_key}</span>{/if}
+    {#if card.jira_key}<span class="chip" title="Jira story{card.jira_status ? `: ${card.jira_status}` : ''}"><Icon name="ticket" size={11} />{card.jira_key}</span>{/if}
     {#if card.estimate}<span class="chip size">Size {card.estimate.toUpperCase()}</span>{/if}
-    {#each card.labels.slice(0, 2) as l (l)}<span class="chip label">{l}</span>{/each}
+    {#each card.labels.slice(0, 2) as l (l)}<span class="chip label"><Icon name="tag" size={10} />{l}</span>{/each}
     {#if card.labels.length > 2}<span class="chip label" title={card.labels.slice(2).join(', ')}>+{card.labels.length - 2}</span>{/if}
   </div>
 
@@ -107,7 +103,10 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
+  /* Labels read as tags: their icon on a soft tint. */
   .label {
+    border-color: transparent;
+    background: var(--surface-active);
     color: var(--text-2);
   }
   .blocked {
@@ -200,7 +199,7 @@
   .track span {
     display: block;
     height: 100%;
-    background: var(--accent);
+    background: var(--green);
   }
   .n {
     font-variant-numeric: tabular-nums;

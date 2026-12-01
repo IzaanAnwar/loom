@@ -9,6 +9,7 @@
   let { card }: { card: Card } = $props();
 
   let editing = $state(false);
+  let menu = $state(false);
   let key = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -25,12 +26,21 @@
   function start() {
     key = card.jira_key ?? (project ? `${project}-` : '');
     error = null;
+    menu = false;
     editing = true;
   }
 
+  /** Unlinking keeps the story in Jira; Undo links it again. */
   async function unlink() {
-    if (!confirm(`Unlink ${card.jira_key} from ${card.id}? The Jira story stays in Jira; you can link it again.`)) return;
-    await run(() => hubApi.edit(card.id, { jira_key: null }));
+    menu = false;
+    const id = card.id;
+    const was = card.jira_key;
+    if (!was || !(await run(() => hubApi.edit(id, { jira_key: null })))) return;
+    hub.notify(`Unlinked ${was} from ${id}. The story stays in Jira.`, () => hub.write(() => hubApi.edit(id, { jira_key: was })));
+  }
+
+  function closeMenu(e: FocusEvent) {
+    if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) menu = false;
   }
 
   async function save(e: SubmitEvent) {
@@ -50,11 +60,19 @@
       <button type="button" class="btn ghost small" onclick={() => (editing = false)}>Cancel</button>
     </form>
   {:else if card.jira_key}
-    {#if url}<a class="mono keylink" href={url} target="_blank" rel="noreferrer">{card.jira_key}<Icon name="external" size={11} /></a>{:else}<span class="mono">{card.jira_key}</span>{/if}
+    <Icon name="ticket" size={14} />
+    {#if url}<a class="keylink" href={url} target="_blank" rel="noreferrer">{card.jira_key}<Icon name="external" size={11} /></a>{:else}<span>{card.jira_key}</span>{/if}
+    <!-- Jira's own words for the status, as Jira writes them. -->
     {#if card.jira_status}<span class="chip">{card.jira_status}</span>{/if}
-    <span class="acts">
-      <button class="btn ghost small" onclick={start} disabled={busy} aria-label="Change the Jira key">Change</button>
-      <button class="btn ghost small" onclick={unlink} disabled={busy} aria-label="Unlink the Jira story">Unlink</button>
+    <span class="menu" onfocusout={closeMenu}>
+      <button class="btn ghost small icon dots" onclick={() => (menu = !menu)} disabled={busy} aria-haspopup="menu" aria-expanded={menu}
+        aria-label="Jira story actions" title="Change or unlink"><Icon name="more" size={14} /></button>
+      {#if menu}
+        <span class="pop" role="menu" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), e.preventDefault(), (menu = false))}>
+          <button role="menuitem" onclick={start}><Icon name="edit" size={13} />Change key</button>
+          <button role="menuitem" onclick={unlink}><Icon name="close" size={13} />Unlink</button>
+        </span>
+      {/if}
     </span>
   {:else if card.jira_wanted}
     <span class="chip active" title="The hub's Jira sync makes it on its next turn">Story requested</span>
@@ -92,11 +110,54 @@
     gap: var(--s3);
     margin-left: auto;
   }
-  .acts .btn {
-    color: var(--text-3);
+  .menu {
+    position: relative;
+    margin-left: auto;
   }
-  .acts .btn:hover {
+  .dots {
+    width: 28px;
+    height: 28px;
+    color: var(--text-2);
+  }
+  .pop {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 5;
+    display: grid;
+    min-width: 160px;
+    padding: 4px;
+    border-radius: var(--radius);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-overlay);
+    transform-origin: top right;
+    animation: pop 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: scale(0.95);
+    }
+  }
+  .pop button {
+    all: unset;
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    min-height: 32px;
+    padding: 0 var(--s2);
+    border-radius: var(--radius-sm);
     color: var(--text);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+  .pop button:hover,
+  .pop button:focus-visible {
+    background: var(--surface-hover);
+  }
+  .pop button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .slim {
     width: 120px;

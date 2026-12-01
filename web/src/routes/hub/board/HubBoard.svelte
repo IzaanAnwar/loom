@@ -101,6 +101,28 @@
   const total = (col: Column) => filtered.filter((c) => c.column === col).length;
   const filtering = $derived(!!(view.person || view.repo || view.feature || view.priority || view.label || view.q));
   const clear = () => Object.assign(view, { person: '', repo: '', feature: '', priority: '', label: '', q: '' });
+  type Facet = 'person' | 'repo' | 'feature' | 'priority' | 'label';
+  /** A set filter's words: "Ana", "email", "TEAM-4 Renewals reminders". */
+  const facetText = (f: Facet): string => {
+    const v = view[f];
+    if (f === 'person') return v === '-' ? 'Unassigned' : hub.name(v);
+    if (f === 'feature') return `${v} ${hub.card(v)?.title ?? ''}`.trim();
+    if (f === 'priority') return PRIORITY_WORD[v as Priority] ?? v;
+    return v;
+  };
+  const FACET_LABEL: Record<Facet, string> = { person: 'Person', repo: 'Repo', feature: 'Feature', priority: 'Priority', label: 'Label' };
+  const set = $derived((Object.keys(FACET_LABEL) as Facet[]).filter((f) => view[f]));
+  /** An empty column under filters says which cards it has none of. */
+  function noneIn(col: Column): string {
+    const where = COLUMN_LABEL[col];
+    if (set.length !== 1 || view.q.trim()) return `No matching cards in ${where}`;
+    const f = set[0];
+    const t = facetText(f);
+    if (f === 'person') return view.person === '-' ? `No unassigned cards in ${where}` : `No cards for ${t} in ${where}`;
+    if (f === 'feature') return `No cards from ${view.feature} in ${where}`;
+    if (f === 'priority') return `No ${t.toLowerCase()} priority cards in ${where}`;
+    return `No ${t} cards in ${where}`;
+  }
 </script>
 
 <main class="page" data-hub-board>
@@ -129,28 +151,45 @@
   </PageHeader>
 
   <div class="filterbar" aria-label="Filters">
-    <select class="facet" class:set={view.person} bind:value={view.person} aria-label="Filter by person">
-      <option value="">Person</option>
-      <option value="-">Unassigned</option>
-      {#each hub.board?.people ?? [] as p (p.id)}<option value={p.id}>{p.name ?? p.id}</option>{/each}
-    </select>
-    <select class="facet" class:set={view.repo} bind:value={view.repo} aria-label="Filter by repo">
-      <option value="">Repo</option>
-      {#each hub.board?.repos ?? [] as r (r)}<option value={r}>{r}</option>{/each}
-    </select>
-    <select class="facet" class:set={view.feature} bind:value={view.feature} aria-label="Filter by feature">
-      <option value="">Feature</option>
-      {#each features as f (f.id)}<option value={f.id}>{f.id} {f.title}</option>{/each}
-    </select>
-    <select class="facet" class:set={view.priority} bind:value={view.priority} aria-label="Filter by priority">
-      <option value="">Priority</option>
-      {#each PRIORITIES as p (p)}<option value={p}>{PRIORITY_WORD[p]}</option>{/each}
-    </select>
-    <select class="facet" class:set={view.label} bind:value={view.label} aria-label="Filter by label">
-      <option value="">Label</option>
-      {#each hub.board?.labels ?? [] as l (l)}<option value={l}>{l}</option>{/each}
-    </select>
-    {#if filtering}<button class="btn ghost small" onclick={clear}>Clear</button>{/if}
+    {#snippet chip(f: Facet)}
+      <span class="fchip"
+        ><span class="k">{FACET_LABEL[f]}:</span> {facetText(f)}<button onclick={() => (view[f] = '')} aria-label="Remove the filter {FACET_LABEL[f]}: {facetText(f)}"
+          ><Icon name="close" size={11} /></button
+        ></span
+      >
+    {/snippet}
+    {#if view.person}{@render chip('person')}{:else}
+      <select class="facet" bind:value={view.person} aria-label="Filter by person">
+        <option value="">Person</option>
+        <option value="-">Unassigned</option>
+        {#each hub.board?.people ?? [] as p (p.id)}<option value={p.id}>{p.name ?? p.id}</option>{/each}
+      </select>
+    {/if}
+    {#if view.repo}{@render chip('repo')}{:else}
+      <select class="facet" bind:value={view.repo} aria-label="Filter by repo">
+        <option value="">Repo</option>
+        {#each hub.board?.repos ?? [] as r (r)}<option value={r}>{r}</option>{/each}
+      </select>
+    {/if}
+    {#if view.feature}{@render chip('feature')}{:else}
+      <select class="facet" bind:value={view.feature} aria-label="Filter by feature">
+        <option value="">Feature</option>
+        {#each features as f (f.id)}<option value={f.id}>{f.id} {f.title}</option>{/each}
+      </select>
+    {/if}
+    {#if view.priority}{@render chip('priority')}{:else}
+      <select class="facet" bind:value={view.priority} aria-label="Filter by priority">
+        <option value="">Priority</option>
+        {#each PRIORITIES as p (p)}<option value={p}>{PRIORITY_WORD[p]}</option>{/each}
+      </select>
+    {/if}
+    {#if view.label}{@render chip('label')}{:else}
+      <select class="facet" bind:value={view.label} aria-label="Filter by label">
+        <option value="">Label</option>
+        {#each hub.board?.labels ?? [] as l (l)}<option value={l}>{l}</option>{/each}
+      </select>
+    {/if}
+    {#if filtering}<button class="btn ghost small" onclick={clear}>Clear filters</button>{/if}
     <span class="grow"></span>
     <span class="shown" title="Cards move on their own as each person's laptop reports progress">{filtered.length} of {all.length} cards</span>
   </div>
@@ -201,7 +240,13 @@
         <div class="stack">
           {#each cards as card (card.id)}<HubCard {card} />{/each}
         </div>
-        {#if !cards.length && view.group === 'none'}<p class="empty">{EMPTY[key as Column]}</p>{/if}
+        {#if !cards.length && view.group === 'none'}
+          {#if filtering}
+            <p class="empty">{noneIn(key as Column)}<br /><button class="btn ghost small" onclick={clear}>Clear filters</button></p>
+          {:else}
+            <p class="empty">{EMPTY[key as Column]}</p>
+          {/if}
+        {/if}
       {/snippet}
     </LaneGrid>
   {/if}
@@ -301,9 +346,42 @@
     font-size: var(--text-sm);
     max-width: 180px;
   }
-  .facet.set {
-    border-color: var(--accent);
-    color: var(--accent-ink);
+  /* A set filter: its field and value, removable. */
+  .fchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    max-width: 240px;
+    padding: 0 0 0 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--surface-active);
+    color: var(--text);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fchip .k {
+    color: var(--text-2);
+  }
+  .fchip button {
+    all: unset;
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .fchip button:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+  .fchip button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .grow {
     flex: 1;

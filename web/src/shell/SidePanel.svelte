@@ -52,8 +52,9 @@
     width: clamp(440px, 46vw, 760px);
     max-width: calc(100vw - 16px);
     border-radius: var(--radius);
-    background: var(--surface-app);
-    box-shadow: var(--shadow-float);
+    /* An overlay tier: a step above the page in dark mode, ringed rather than shadowed there. */
+    background: var(--surface-overlay);
+    box-shadow: var(--shadow-overlay);
     overflow: hidden;
     animation: slide var(--slow) var(--ease);
   }

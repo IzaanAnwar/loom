@@ -25,8 +25,15 @@
   const jiraProject = $derived(hub.board?.jira_project ?? null);
   let featureStory = $state(false);
   const named = $derived(modules.filter((m) => m.title.trim()).length);
-  const addLabel = $derived(named === 1 ? 'Add 1 module' : named ? `Add ${named} modules` : 'Add modules');
+  /** Jira is optional: nothing is ticked until someone asks for stories. */
   let moduleStories = $state(false);
+  /** The main button says what it makes: "Add 1 module", "Add 2 modules and Jira stories". */
+  const addLabel = $derived.by(() => {
+    if (!named) return 'Add modules';
+    const what = named === 1 ? 'Add 1 module' : `Add ${named} modules`;
+    if (!jiraProject || !moduleStories) return what;
+    return `${what} and ${named === 1 ? 'Jira story' : 'Jira stories'}`;
+  });
   /** The feature once created, so a retry after a failed split only splits. */
   let made = $state<Card | null>(null);
 
@@ -81,11 +88,15 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="drawer" onclose={onclose} aria-labelledby="nf-h">
+<!-- Splitting a card opens over its panel, exactly where the panel is, with a way back to it. -->
+<dialog bind:this={dialog} class="drawer" class:over={!!parent} onclose={onclose} aria-labelledby="nf-h">
   <form class="body" onsubmit={save}>
     <header>
+      {#if parent}
+        <button type="button" class="btn ghost small icon" onclick={() => dialog.close()} aria-label="Back to {parent.id}" title="Back to {parent.id}"><Icon name="back" size={14} /></button>
+      {/if}
       <h2 id="nf-h">{parent ? `Split ${parent.id} into modules` : 'New feature'}</h2>
-      <button type="button" class="btn ghost small icon" onclick={() => dialog.close()} aria-label="Close"><Icon name="close" size={14} /></button>
+      {#if !parent}<button type="button" class="btn ghost small icon" onclick={() => dialog.close()} aria-label="Close"><Icon name="close" size={14} /></button>{/if}
     </header>
 
     {#if parent}
@@ -123,7 +134,7 @@
     {/if}
 
     <fieldset class="mods">
-      <legend>Modules <span class="faint">each lands on its person's laptop</span></legend>
+      <legend>Modules <span class="faint">Each module goes to the person you pick.</span></legend>
       {#if modules.length}<div class="mod head" aria-hidden="true"><span>Module</span><span>Person</span><span>Repo</span><span></span></div>{/if}
       {#each modules as m, i (m.key)}
         <div class="mod">
@@ -143,7 +154,7 @@
       {#if jiraProject}
         <label class="check">
           <input type="checkbox" bind:checked={moduleStories} />Create a Jira story for each module
-          <span class="faint">in {jiraProject}; each story links back to its card, and the card shows its key</span>
+          <span class="faint">Stories go to the {jiraProject} Jira project and link back here.</span>
         </label>
       {:else}
         <p class="faint small">This hub keeps no Jira project, so modules get no Jira stories. You can link a Jira key on a card later.</p>
@@ -194,6 +205,40 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: var(--s2);
+  }
+  .over header {
+    justify-content: flex-start;
+  }
+  /* Over the card panel: the panel's own place and shape (SidePanel), so no sliver of it shows. */
+  .drawer.over {
+    position: fixed;
+    inset: 8px 8px 8px auto;
+    width: clamp(440px, 46vw, 760px);
+    max-width: calc(100vw - 16px);
+    height: auto;
+    max-height: none;
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--surface-overlay);
+    box-shadow: var(--shadow-overlay);
+    animation: none;
+  }
+  .drawer.over::backdrop {
+    background: transparent;
+  }
+  @media (max-width: 960px) {
+    .drawer.over {
+      width: calc(100vw - 16px);
+    }
+  }
+  @media (max-width: 720px) {
+    .drawer.over {
+      inset: 0;
+      width: 100vw;
+      max-width: none;
+      border-radius: 0;
+    }
   }
   h2 {
     margin: 0;

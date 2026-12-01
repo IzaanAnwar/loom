@@ -85,7 +85,10 @@ test('board: six fact columns, modules on feature cards, swimlanes, list, filter
 
   await page.getByLabel('Filter by person').selectOption('bo');
   await expect(page.locator('[data-card]')).toHaveCount(2);
-  await page.getByRole('button', { name: 'Clear' }).click();
+  // A set filter shows as its field and value, removable; an empty column says what it has none of.
+  await expect(page.getByRole('button', { name: 'Remove the filter Person: Bo' })).toBeVisible();
+  await expect(page.locator('.empty', { hasText: 'No cards for Bo in Shaping' })).toBeVisible();
+  await page.locator('.filterbar').getByRole('button', { name: 'Clear filters' }).click();
 
   await page.getByRole('button', { name: 'List' }).click();
   await expect(page.getByRole('listitem').filter({ hasText: 'Two-factor sign-in' })).toBeVisible();
@@ -94,7 +97,7 @@ test('board: six fact columns, modules on feature cards, swimlanes, list, filter
 
   await page.locator('[data-card="TEAM-6"] .title').click();
   const panel = page.locator('[data-hub-panel="TEAM-6"]');
-  for (const text of ['Parts by stage', 'Likely done', 'Waiting on', 'Pull requests', 'History', 'Few finished items']) await expect(panel.getByText(text).first()).toBeVisible();
+  for (const text of ['Parts', 'Likely done', 'Waiting on', 'Pull requests', 'History', 'Few finished items']) await expect(panel.getByText(text).first()).toBeVisible();
   await expect(panel.getByText('#12')).toBeVisible();
   await page.waitForTimeout(400);
   await shot(page, 'card-panel');
@@ -137,19 +140,19 @@ test('card panel: description, labels, size, Jira, links, comments and a history
   const panel = page.locator('[data-hub-panel="TEAM-4"]');
   await expect(panel).toBeVisible();
   await expect(panel.locator('.desc strong', { hasText: '30, 7 and 1 day' })).toBeVisible();
-  for (const text of ['billing', 'Linked cards', 'Relates to', 'Two-factor sign-in', 'Comments', 'new template', 'Today', 'Yesterday', 'Changes requested']) {
+  for (const text of ['billing', 'Linked cards', 'Relates to', 'Two-factor sign-in', 'Comments', 'new template', 'Today', 'Yesterday', '0 of 4 done']) {
     await expect(panel.getByText(text, { exact: false }).first()).toBeVisible();
   }
   await expect(panel.getByRole('link', { name: /ACME-41/ })).toHaveAttribute('href', 'https://acme.atlassian.net/browse/ACME-41');
   await expect(panel.getByLabel('Size')).toHaveValue('l');
   // The board's card carries its newest 10 lines and a comment count; the panel reads the whole story.
   expect(demo.board.cards.find((c) => c.id === 'TEAM-4')!.history.length).toBe(10);
-  await expect(panel.locator('li[data-kind="created"]')).toBeVisible();
-  await expect(panel.getByText('Review round 2 on acme-api#14')).toBeVisible();
-  // A PR line names the PR, with whose laptop saw it in muted text (not as the one who did it).
+  // Every line reads who (bold) and what they did, people by name.
+  await expect(panel.locator('li[data-kind="created"]')).toContainText('Lead created and assigned to Ana');
+  // A PR line names whose laptop saw it as the one who reported it (not as the one who did it).
   const pr = panel.locator('li[data-kind="pr"]').first();
-  await expect(pr).toContainText('PR acme-app#88 opened');
-  await expect(pr.locator('.via')).toHaveText("· Ana's laptop");
+  await expect(pr).toContainText('opened PR acme-app#88');
+  await expect(pr.locator('b')).toHaveText("Ana's laptop");
   // Only its author edits or deletes a comment (the demo's person is lead).
   await expect(panel.locator('[data-comment="CC-2"]').getByRole('button', { name: 'Edit' })).toBeVisible();
   await expect(panel.locator('[data-comment="CC-1"]').getByRole('button', { name: 'Edit' })).toHaveCount(0);
@@ -163,30 +166,64 @@ test('card panel: description, labels, size, Jira, links, comments and a history
   await shot(page, 'card-panel-story-dark');
   await page.emulateMedia({ colorScheme: 'light' });
 
+  // CI results and reviews fold into one line; opened, a module's facts name the module.
+  await panel.getByRole('button', { name: /reported 4 CI and review events/ }).click();
+  await expect(panel.getByText('reported review round 2 on acme-api#14 in Reminder schedule and send job')).toBeVisible();
+
   await panel.getByRole('button', { name: 'Edit description' }).click();
   await panel.getByRole('textbox', { name: 'Description' }).fill('New **words**');
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
-  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  await panel.getByRole('button', { name: 'Add label', exact: true }).click();
   await panel.getByLabel('New label').fill('Urgent fix');
   await panel.getByLabel('New label').press('Enter');
   await panel.getByLabel('Size').selectOption('xl');
-  page.once('dialog', (d) => void d.accept());
-  await panel.getByRole('button', { name: 'Unlink the Jira story' }).click();
+  // Unlinking needs no confirm: it says what happened and offers Undo.
+  await panel.getByRole('button', { name: 'Jira story actions' }).click();
+  await panel.getByRole('menuitem', { name: 'Unlink' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Unlinked ACME-41 from TEAM-4' })).toBeVisible();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  // An empty comment isn't sent: the box takes focus and says so.
+  await panel.getByRole('button', { name: 'Comment', exact: true }).click();
+  await expect(panel.getByText('Write a comment first')).toBeVisible();
+  await expect(panel.getByRole('textbox', { name: 'New comment' })).toBeFocused();
   await panel.getByRole('textbox', { name: 'New comment' }).fill('Looks good');
   await panel.getByRole('button', { name: 'Comment', exact: true }).click();
   await panel.getByRole('button', { name: 'Link a card' }).click();
   await panel.getByLabel('Link kind').selectOption('blocked_by');
   await panel.getByLabel('Card to link').selectOption('TEAM-11');
   await panel.getByRole('button', { name: 'Link', exact: true }).click();
-  await expect.poll(() => writes.length).toBe(6);
+  // A new owner shows on the overview and the people page too: the board is read again.
+  let reads = 0;
+  page.on('request', (r) => r.method() === 'GET' && r.url().endsWith('/hub/api/cards') && reads++);
+  await panel.getByLabel('Owner').selectOption('bo');
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  await expect.poll(() => writes.length).toBe(8);
   expect(writes).toEqual([
     { method: 'PATCH', path: 'outcomes/TEAM-4', body: { description: 'New **words**' } },
     { method: 'PATCH', path: 'outcomes/TEAM-4', body: { labels: ['billing', 'email', 'Urgent fix'] } },
     { method: 'PATCH', path: 'outcomes/TEAM-4', body: { estimate: 'xl' } },
     { method: 'PATCH', path: 'outcomes/TEAM-4', body: { jira_key: null } },
+    { method: 'PATCH', path: 'outcomes/TEAM-4', body: { jira_key: 'ACME-41' } },
     { method: 'POST', path: 'outcomes/TEAM-4/comments', body: { body: 'Looks good' } },
     { method: 'POST', path: 'outcomes/TEAM-4/links', body: { kind: 'blocked_by', card: 'TEAM-11' } },
+    { method: 'POST', path: 'outcomes/TEAM-4/assign', body: { assignee: 'bo' } },
   ]);
+});
+
+test('a removed label or card link comes back with Undo', async ({ page }) => {
+  const writes: { method: string; path: string; body: unknown }[] = [];
+  await mock(page, writes);
+  await page.goto('/hub/#board/TEAM-4');
+  const panel = page.locator('[data-hub-panel="TEAM-4"]');
+  await panel.getByRole('button', { name: 'Remove label billing' }).click();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await panel.getByRole('button', { name: 'Remove the link to TEAM-3' }).click();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect.poll(() => writes.length).toBe(4);
+  expect(writes[0]).toMatchObject({ method: 'PATCH', body: { labels: ['email'] } });
+  expect(writes[1]).toMatchObject({ method: 'PATCH', body: { labels: expect.arrayContaining(['billing', 'email']) } });
+  expect(writes[2]).toMatchObject({ method: 'DELETE', path: 'outcomes/TEAM-4/links/TEAM-3' });
+  expect(writes[3]).toMatchObject({ method: 'POST', path: 'outcomes/TEAM-4/links', body: { kind: 'relates', card: 'TEAM-3' } });
 });
 
 test('a card with no Jira story links a key or asks for one', async ({ page }) => {
@@ -216,6 +253,8 @@ test('board: labels filter, a blocked card says so', async ({ page }) => {
   await expect(page.locator('[data-card="TEAM-3"]').getByText('security')).toBeVisible();
   await page.getByLabel('Filter by label').selectOption('email');
   await expect(page.locator('[data-card]')).toHaveCount(3);
+  await expect(page.locator('.fchip', { hasText: 'Label: email' })).toBeVisible();
+  await expect(page.locator('.empty', { hasText: 'No email cards in Shaping' }).getByRole('button', { name: 'Clear filters' })).toBeVisible();
   await page.waitForTimeout(300);
   await shot(page, 'board-labels-blocked');
   await page.getByRole('button', { name: 'List' }).click();
@@ -231,10 +270,17 @@ test('split with one Jira story per module', async ({ page }) => {
   const dialog = page.getByRole('dialog', { name: 'Split TEAM-7 into modules' });
   await dialog.getByLabel('Module 1', { exact: true }).fill('Invite emails');
   await dialog.getByLabel('Module 1 person').selectOption('bo');
-  await dialog.getByRole('checkbox', { name: /Create a Jira story for each module/ }).check();
+  // Jira is optional: the box starts unticked, and the button says what it makes.
+  const stories = dialog.getByRole('checkbox', { name: /Create a Jira story for each module/ });
+  await expect(stories).not.toBeChecked();
+  await expect(dialog.getByRole('button', { name: 'Add 1 module', exact: true })).toBeVisible();
+  await stories.check();
   await page.waitForTimeout(300);
   await shot(page, 'split-jira-stories');
-  await dialog.getByRole('button', { name: 'Add 1 module' }).click();
+  // The form sits exactly over the card's panel.
+  const [form, panel] = await Promise.all([dialog.boundingBox(), page.locator('[data-hub-panel="TEAM-7"]').boundingBox()]);
+  expect(form).toEqual(panel);
+  await dialog.getByRole('button', { name: 'Add 1 module and Jira story' }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).toMatchObject({ path: 'outcomes/TEAM-7/split', body: { jira_stories: true, modules: [{ title: 'Invite emails', assignee: 'bo' }] } });
 });

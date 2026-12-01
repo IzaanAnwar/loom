@@ -210,7 +210,8 @@ fn entry(at: Ts, kind: &str, by: Option<&str>, text: String, link: Option<&str>)
     HistoryEntry { at, kind: kind.into(), by: by.map(str::to_string), text, link: link.map(str::to_string) }
 }
 
-/// What the laptops' facts add to a card's history, newest first: stage moves, PRs opened, reviewed, merged and
+/// What the laptops' facts add to a card's history, newest first, each line the words after whose laptop said so
+/// ("moved ENG-3 to In PR", "reported CI passed on acme-app#7"): stage moves, PRs opened, reviewed, merged and
 /// closed, CI on a PR head, and the first prod release of a repo after each merge into it. `by` is whose laptop
 /// said so, never who did it. Several laptops report the same PR: a review state shows once, and CI only its
 /// latest result per PR head, so a busy PR never crowds out what people did.
@@ -242,9 +243,9 @@ pub(super) fn fact_history(id: &str, facts: &[&Fact], releases: &[Fact], closed:
                 {
                     merges.push((r.clone(), f.at));
                 }
-                out.push(entry(f.at, "stage", by, format!("{work} moved to {}{on}", stage_label(stage)), None));
+                out.push(entry(f.at, "stage", by, format!("moved {work} to {}{on}", stage_label(stage)), None));
             }
-            PR_OPENED if pr.is_some() => out.push(entry(f.at, "pr", by, format!("PR {name} opened{on}"), pr)),
+            PR_OPENED if pr.is_some() => out.push(entry(f.at, "pr", by, format!("opened PR {name}{on}"), pr)),
             PR_MERGED if pr.is_some() => {
                 if let Some(r) = &f.repo {
                     merges.push((r.clone(), f.at));
@@ -255,18 +256,18 @@ pub(super) fn fact_history(id: &str, facts: &[&Fact], releases: &[Fact], closed:
                     1 => " after 1 review round".into(),
                     n => format!(" after {n} review rounds"),
                 };
-                out.push(entry(f.at, "pr", by, format!("PR {name} merged{after}{on}"), pr));
+                out.push(entry(f.at, "pr", by, format!("merged PR {name}{after}{on}"), pr));
             }
-            PR_CLOSED if pr.is_some() => out.push(entry(f.at, "pr", by, format!("PR {name} closed without merging{on}"), pr)),
+            PR_CLOSED if pr.is_some() => out.push(entry(f.at, "pr", by, format!("closed PR {name} without merging{on}"), pr)),
             PR_REVIEWED if pr.is_some() => {
                 let state = s(&f.data, "state").unwrap_or("");
                 let round = f.data.get("round").and_then(Value::as_u64);
                 let what = match (state, round) {
                     // loom's own review rounds (written in the PR's body) carry their number, not a state.
-                    ("round", Some(n)) => format!("Review round {n} on {name}{on}"),
-                    ("approved", _) => format!("Review on {name}: approved{on}"),
-                    ("changes_requested", _) => format!("Review on {name}: changes requested{on}"),
-                    _ => format!("Review on {name}: comments{on}"),
+                    ("round", Some(n)) => format!("reported review round {n} on {name}{on}"),
+                    ("approved", _) => format!("reported {name} approved{on}"),
+                    ("changes_requested", _) => format!("reported changes requested on {name}{on}"),
+                    _ => format!("reported review comments on {name}{on}"),
                 };
                 let same = (pr.unwrap_or_default().to_string(), format!("{state}{}", round.map(|n| n.to_string()).unwrap_or_default()));
                 if reviews.insert(same) {
@@ -286,7 +287,7 @@ pub(super) fn fact_history(id: &str, facts: &[&Fact], releases: &[Fact], closed:
         let on = f.outcome_id.as_deref().filter(|o| *o != id).map(|o| format!(" (module {o})")).unwrap_or_default();
         let head = s(&f.data, "head_sha").filter(|h| !h.is_empty()).map(|h| format!(" at {}", h.chars().take(7).collect::<String>()));
         let what = if s(&f.data, "state") == Some("passing") { "passed" } else { "failed" };
-        out.push(entry(f.at, "ci", Some(&f.person_id), format!("CI {what} on {name}{}{on}", head.unwrap_or_default()), pr));
+        out.push(entry(f.at, "ci", Some(&f.person_id), format!("reported CI {what} on {name}{}{on}", head.unwrap_or_default()), pr));
     }
     // Each merge's first prod release of its repo (before the card closed), each release once.
     let mut prod: Vec<&Fact> = releases.iter().filter(|r| r.kind == RELEASE_PROD && r.repo.is_some()).collect();
@@ -298,7 +299,7 @@ pub(super) fn fact_history(id: &str, facts: &[&Fact], releases: &[Fact], closed:
             continue;
         }
         let tag = s(&r.data, "tag").map(|t| format!(" {t}")).unwrap_or_default();
-        out.push(entry(r.at, "release", Some(&r.person_id), format!("{repo}{tag} released to prod"), None));
+        out.push(entry(r.at, "release", Some(&r.person_id), format!("reported {repo}{tag} released to prod"), None));
     }
     out.sort_by(|a, b| b.at.cmp(&a.at));
     out

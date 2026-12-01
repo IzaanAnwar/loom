@@ -1163,9 +1163,8 @@ fn check_text(what: &str, t: &str) -> Result<String> {
     Ok(t.trim().to_string())
 }
 
-/// CER-646: a key people link by hand belongs to the hub's Jira project or one it allows: the hub writes its
-/// section into that story, so only projects its host chose.
-fn linkable(db: &dyn HubStore, key: &str) -> Result<()> {
+/// CER-646: the Jira projects this hub links: its own (`--jira-project`) and the ones it allows by hand.
+pub fn linked_projects(db: &dyn HubStore) -> Result<Vec<String>> {
     let mut allowed: Vec<String> = db.meta(META_JIRA_PROJECT)?.into_iter().filter(|p| !p.is_empty()).collect();
     for p in db.meta(META_JIRA_PROJECTS)?.unwrap_or_default().split(',') {
         let p = p.trim();
@@ -1173,6 +1172,13 @@ fn linkable(db: &dyn HubStore, key: &str) -> Result<()> {
             allowed.push(p.to_string());
         }
     }
+    Ok(allowed)
+}
+
+/// CER-646: a key people link by hand belongs to the hub's Jira project or one it allows: the hub writes its
+/// section into that story, so only projects its host chose.
+fn linkable(db: &dyn HubStore, key: &str) -> Result<()> {
+    let allowed = linked_projects(db)?;
     let project = key.split_once('-').map(|(p, _)| p).unwrap_or_default();
     if allowed.iter().any(|a| a == project) {
         return Ok(());
@@ -1546,7 +1552,6 @@ pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Resu
     card(db, id, now)
 }
 
-/// One card as the board shows it.
 /// One card as the board shows it (its newest history lines), read on its own.
 pub fn card(db: &dyn HubStore, id: &str, now: Ts) -> Result<Card> {
     let (mut c, _) = card_with_history(db, id, now)?;

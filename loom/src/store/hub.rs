@@ -204,8 +204,8 @@ impl SqliteHub {
     }
 }
 
-/// CER-646: `hub_meta` key set when an older hub gets the Jira note column: the next Jira sync records each
-/// linked story's note as written without writing it, so the upgrade itself edits no story.
+/// CER-646: `hub_meta` key set when an older hub gets the Jira note or tries column: the next Jira sync records
+/// each linked story's note as written without writing it (whatever note it held), so the upgrade edits no story.
 pub const META_JIRA_SEED: &str = "jira.note.seed";
 
 /// CER-646: columns added to the hub's own tables since they shipped, added to an older hub on open.
@@ -225,7 +225,8 @@ fn add_columns(c: &Connection) -> Result<()> {
     for (col, ty) in CARD {
         if !have.iter().any(|h| h == col) {
             c.execute_batch(&format!("ALTER TABLE card ADD COLUMN {col} {ty}"))?;
-            if col == "jira_note" {
+            // A hub from before the note, or from before the fenced section (it has the note, not the tries).
+            if col == "jira_note" || col == "jira_tries" {
                 c.execute("INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, '1')", [META_JIRA_SEED])?;
             }
         }
@@ -1644,6 +1645,31 @@ mod tests {
         assert_eq!((c.estimate.as_deref(), c.jira_want), (Some("m"), true));
         drop(h);
         SqliteHub::open(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CER-646: a hub that ran the unfenced note (the note column, not the tries) is seeded too, so its first
+    /// pass with the fenced section records the new text instead of rewriting every story.
+    #[test]
+    fn a_hub_with_the_unfenced_note_is_seeded_on_open() {
+        let dir = std::env::temp_dir().join(format!("loom-hubstore-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hub.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE card (id TEXT PRIMARY KEY, parent_id TEXT, description TEXT NOT NULL DEFAULT '', \
+                 priority TEXT NOT NULL DEFAULT 'none', target_date TEXT, release_notes TEXT NOT NULL DEFAULT '', \
+                 pause TEXT, estimate TEXT, jira_want INTEGER NOT NULL DEFAULT 0, \
+                 jira_made INTEGER NOT NULL DEFAULT 0, jira_note TEXT); \
+                 INSERT INTO card (id, jira_made, jira_note) VALUES ('TEAM-1', 1, 'TEAM-1 on the team board.');",
+            )
+            .unwrap();
+        let h = SqliteHub::open(&path).unwrap();
+        assert_eq!(h.meta(META_JIRA_SEED).unwrap().as_deref(), Some("1"));
+        assert_eq!(h.card("TEAM-1").unwrap().unwrap().jira_note.as_deref(), Some("TEAM-1 on the team board."));
+        drop(h);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

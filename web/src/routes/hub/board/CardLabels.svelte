@@ -18,6 +18,17 @@
     busy = false;
   }
 
+  /** A removed label comes back with Undo. */
+  async function remove(l: string) {
+    const id = card.id;
+    await save(card.labels.filter((x) => x !== l));
+    if (error) return;
+    hub.notify(`Removed the label ${l}`, () => {
+      const now = hub.card(id)?.labels ?? [];
+      return hub.write(() => hubApi.edit(id, { labels: [...new Set([...now, l])] }));
+    });
+  }
+
   async function add(e: SubmitEvent) {
     e.preventDefault();
     const l = text.trim();
@@ -32,7 +43,7 @@
 
 <div class="labels">
   {#each card.labels as l (l)}
-    <span class="chip label">{l}<button class="x" onclick={() => save(card.labels.filter((x) => x !== l))} disabled={busy} aria-label="Remove label {l}"><Icon name="close" size={10} /></button></span>
+    <span class="chip label"><Icon name="tag" size={11} />{l}<button class="x" onclick={() => remove(l)} disabled={busy} aria-label="Remove label {l}"><Icon name="close" size={10} /></button></span>
   {/each}
   {#if adding}
     <form class="add" onsubmit={add}>
@@ -42,7 +53,7 @@
       <datalist id="labels-{card.id}">{#each suggest as l (l)}<option value={l}></option>{/each}</datalist>
     </form>
   {:else}
-    <button class="more" onclick={() => (adding = true)}><Icon name="plus" size={12} />{card.labels.length ? 'Add' : 'Add a label'}</button>
+    <button class="more" onclick={() => (adding = true)}><Icon name="plus" size={12} />Add label</button>
   {/if}
   {#if error}<span class="error" role="alert">{error}</span>{/if}
 </div>
@@ -52,10 +63,14 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px;
+    gap: 6px 8px;
   }
+  /* A label reads as a tag: its icon and a soft tint. */
   .label {
-    padding-right: 2px;
+    gap: 4px;
+    padding-right: 0;
+    border-color: transparent;
+    background: var(--surface-active);
     color: var(--text-2);
   }
   .x {
@@ -63,17 +78,17 @@
     position: relative;
     display: inline-grid;
     place-items: center;
-    width: 16px;
-    height: 16px;
+    width: 20px;
+    height: 20px;
     border-radius: 3px;
     color: var(--text-3);
     cursor: pointer;
   }
-  /* A 24px target around the small mark. */
+  /* A 40px target around the small mark (the labels sit 8px apart, so no two targets meet). */
   .x::before {
     content: '';
     position: absolute;
-    inset: -4px;
+    inset: -10px;
   }
   .x:hover {
     background: var(--surface-active);

@@ -24,10 +24,21 @@
     return !error;
   }
 
+  /** An empty comment isn't sent: the box takes focus and says so. */
+  let empty = $state(false);
   async function send() {
-    if (!draft.trim() || busy) return;
+    if (busy) return;
+    if (!draft.trim()) {
+      empty = true;
+      document.getElementById(`cm-new-${card.id}`)?.focus();
+      return;
+    }
+    empty = false;
     if (await run(() => hubApi.comment(card.id, draft))) draft = '';
   }
+  $effect(() => {
+    if (draft.trim()) empty = false;
+  });
 
   function startEdit(c: CardComment) {
     editing = c.id;
@@ -65,7 +76,7 @@
               {/if}
             </div>
             {#if editing === c.id}
-              <MarkdownField id="cm-edit-{c.id}" label="Edit comment" bind:value={edit} rows={3} onsubmit={() => saveEdit(c)} />
+              <MarkdownField id="cm-edit-{c.id}" label="Edit comment" bind:value={edit} rows={3} onsubmit={() => saveEdit(c)} sans />
               <div class="row">
                 <button class="btn primary small" onclick={() => saveEdit(c)} disabled={busy || !edit.trim()}>Save</button>
                 <button class="btn ghost small" onclick={() => (editing = null)}>Cancel</button>
@@ -81,10 +92,11 @@
     <p class="faint">No comments yet. Questions and decisions about this card go here.</p>
   {/if}
   <div class="new">
-    <MarkdownField id="cm-new-{card.id}" label="New comment" bind:value={draft} rows={3} placeholder="Write a comment" onsubmit={send} />
+    <MarkdownField id="cm-new-{card.id}" label="New comment" bind:value={draft} rows={3} placeholder="Write a comment" onsubmit={send} sans />
+    {#if empty}<p class="error" role="alert">Write a comment first</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="row">
-      <button class="btn primary small" onclick={send} disabled={busy || !draft.trim()}>Comment</button>
+      <button class="btn primary small" onclick={send} disabled={busy}>{busy ? 'Sending…' : 'Comment'}</button>
       <span class="faint hint"><kbd>⌘</kbd> <kbd>Enter</kbd> sends</span>
     </div>
   </div>

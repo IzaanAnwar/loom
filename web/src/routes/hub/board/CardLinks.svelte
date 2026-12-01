@@ -25,6 +25,13 @@
     return !error;
   }
 
+  /** A removed link comes back with Undo, the same kind as before. */
+  async function remove(l: CardLink) {
+    const id = card.id;
+    if (!(await run(() => hubApi.unlink(id, l.card)))) return;
+    hub.notify(`Removed the link to ${l.card}`, () => hub.write(() => hubApi.link(id, { kind: l.kind, card: l.card }), { board: true }));
+  }
+
   async function add(e: SubmitEvent) {
     e.preventDefault();
     if (!other) return;
@@ -44,9 +51,9 @@
         <li>
           <span class="kind" class:blocked={l.kind === 'blocked_by' && !l.done}>{KIND[l.kind]}</span>
           {#if c}<ColumnIcon column={c.column} />{/if}
-          <button class="open" onclick={() => hub.open(l.card)} disabled={!c}><span class="mono">{l.card}</span> {l.title}</button>
+          <button class="open" onclick={() => hub.open(l.card)} disabled={!c}><span class="key">{l.card}</span> {l.title}</button>
           {#if l.done}<span class="faint small">Shipped</span>{/if}
-          <button class="btn ghost small icon" onclick={() => confirm(`Remove the link between ${card.id} and ${l.card}?`) && run(() => hubApi.unlink(card.id, l.card))} disabled={busy} aria-label="Remove the link to {l.card}" title="Remove link"><Icon name="close" size={12} /></button>
+          <button class="btn ghost small icon x" onclick={() => remove(l)} disabled={busy} aria-label="Remove the link to {l.card}" title="Remove link"><Icon name="close" size={12} /></button>
         </li>
       {/each}
     </ul>
@@ -66,7 +73,7 @@
       <button type="button" class="btn ghost small" onclick={() => (adding = false)}>Cancel</button>
     </form>
   {:else}
-    <button class="more" onclick={() => (adding = true)}><Icon name="link" size={12} />Link a card</button>
+    <button class="more" onclick={() => (adding = true)}><Icon name="plus" size={12} />Link a card</button>
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </section>
@@ -89,6 +96,17 @@
     gap: 6px var(--s2);
     padding: 4px 0;
     border-bottom: 1px solid var(--line);
+  }
+  /* The remove mark: 32px drawn, 40px to hit. */
+  .x {
+    position: relative;
+    width: 32px;
+    height: 32px;
+  }
+  .x::before {
+    content: '';
+    position: absolute;
+    inset: -4px;
   }
   .kind {
     flex: none;

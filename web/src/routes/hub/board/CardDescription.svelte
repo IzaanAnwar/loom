@@ -38,7 +38,7 @@
   {#if editing}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="edit" onkeydown={onkey}>
-      <MarkdownField id="desc-{card.id}" label="Description" bind:value={text} rows={6} placeholder="What the customer gets, and what done looks like" onsubmit={save} />
+      <MarkdownField id="desc-{card.id}" label="Description" bind:value={text} rows={6} placeholder="What the customer gets, and what done looks like" onsubmit={save} sans />
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="row">
         <button class="btn primary small" onclick={save} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>

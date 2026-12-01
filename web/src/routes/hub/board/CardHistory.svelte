@@ -21,22 +21,31 @@
     estimate: 'tag',
     comment: 'comment',
     link: 'link',
-    jira: 'issue',
+    jira: 'ticket',
     stage: 'board',
     pr: 'pr',
     review: 'review',
     ci: 'ci',
     release: 'rocket',
   };
-  /** Lines a laptop reported: they name whose laptop said so after the words, in muted text, never as the one who
-   *  did it (a PR merged on GitHub, seen by that laptop). */
+  /** Lines a laptop reported: whose laptop said so is the subject, never the one who did it (a PR merged on
+   *  GitHub, seen by that laptop). */
   const FACT = new Set<HistoryEntry['kind']>(['stage', 'pr', 'review', 'ci', 'release']);
-  /** Dates as "Dec 9", the first letter as the server wrote it (it follows a name). */
-  const keepCase = (t: string) => {
-    const p = prose(t);
-    return t[0] === t[0]?.toLowerCase() ? p[0].toLowerCase() + p.slice(1) : p;
+  /** CI results and reviews fold into one line per run of them. */
+  const NOISY = new Set<HistoryEntry['kind']>(['ci', 'review']);
+  /** Every line reads the same: who (bold), then what they did. */
+  const who = (h: HistoryEntry): string =>
+    h.by === null ? (h.kind === 'jira' ? 'Jira sync' : 'The hub') : FACT.has(h.kind) ? `${hub.name(h.by)}'s laptop` : hub.name(h.by);
+  /** The words after the name: people by their names, a module by its title, dates as "Dec 9". */
+  const words = (h: HistoryEntry): string => {
+    const t = prose(h.text)
+      .replace(/\b(assigned to) ([^\s,;]+)/i, (_, v: string, id: string) => `${v} ${hub.name(id.replace(/\.$/, ''))}`)
+      .replace(/ \(module ([A-Za-z0-9]+-\d+)\)/g, (_, id: string) => ` in ${hub.card(id)?.title ?? id}`);
+    // "Set the size" follows a name in lower case; "CI", "PR" and keys keep theirs.
+    return /^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t;
   };
   let all = $state(false);
+  let unfolded = $state<Set<string>>(new Set());
   const now = Date.now();
   /** The viewer's own calendar day (YYYY-MM-DD), the same day the times below are in. */
   const dayKey = (t: string | number) => new Date(t).toLocaleDateString('en-CA');
@@ -45,17 +54,33 @@
   const label = (k: string) => (k === today ? 'Today' : k === yesterday ? 'Yesterday' : day(k, now));
   const time = (t: string) => new Date(t).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false });
   const shown = $derived(all ? history : history.slice(0, FIRST));
+  type Row = { key: string; items: HistoryEntry[] };
   const days = $derived.by(() => {
-    const out: { key: string; items: HistoryEntry[] }[] = [];
+    const out: { key: string; rows: Row[] }[] = [];
     for (const h of shown) {
       const k = dayKey(h.at);
-      if (out.at(-1)?.key !== k) out.push({ key: k, items: [] });
-      out.at(-1)!.items.push(h);
+      if (out.at(-1)?.key !== k) out.push({ key: k, rows: [] });
+      const rows = out.at(-1)!.rows;
+      const last = rows.at(-1);
+      if (last && NOISY.has(h.kind) && NOISY.has(last.items[0].kind)) last.items.push(h);
+      else rows.push({ key: `${k}:${h.at}:${rows.length}`, items: [h] });
     }
     return out;
   });
-  /** A failed CI or a change asked for reads as a warning. */
+  const fold = (r: Row) => {
+    const n = new Set(unfolded);
+    if (n.has(r.key)) n.delete(r.key);
+    else n.add(r.key);
+    unfolded = n;
+  };
+  /** A failed CI reads as a warning, a pass or a release as good. */
   const tone = (h: HistoryEntry) => (h.kind === 'ci' && h.text.includes('failed') ? 'bad' : h.kind === 'ci' || h.kind === 'release' ? 'good' : '');
+  const foldText = (items: HistoryEntry[]) => {
+    const ci = items.filter((h) => h.kind === 'ci').length;
+    const rv = items.length - ci;
+    const what = ci && rv ? 'CI and review events' : ci ? 'CI results' : 'reviews';
+    return `${items.length} ${what}`;
+  };
 </script>
 
 <section class="history" aria-labelledby="hi-{card.id}">
@@ -64,16 +89,32 @@
     <div class="day">
       <h4>{label(d.key)}</h4>
       <ol>
-        {#each d.items as h, i (i)}
-          <li data-kind={h.kind}>
-            <span class="ic {tone(h)}"><Icon name={ICON[h.kind] ?? 'more'} size={12} /></span>
-            <span class="what">
-              {#if h.by && !FACT.has(h.kind)}<b>{hub.name(h.by)}</b> {keepCase(h.text)}{:else}{prose(h.text)}{/if}
-              {#if h.link && safeUrl(h.link)}<a href={safeUrl(h.link)} target="_blank" rel="noreferrer" aria-label="Open the pull request on GitHub"><Icon name="external" size={11} /></a>{/if}
-              {#if h.by && FACT.has(h.kind)}<span class="via">· {hub.name(h.by)}'s laptop</span>{/if}
-            </span>
-            <time datetime={h.at}>{time(h.at)}</time>
-          </li>
+        {#each d.rows as r (r.key)}
+          {#if r.items.length > 1 && !unfolded.has(r.key)}
+            {@const bad = r.items.some((h) => tone(h) === 'bad')}
+            <li class="folded">
+              <span class="ic {bad ? 'bad' : 'good'}"><Icon name="ci" size={12} /></span>
+              <button class="what fold" onclick={() => fold(r)} aria-expanded="false">
+                <b>{who(r.items[0])}</b> reported {foldText(r.items)}{bad ? ', one failing' : ''}
+                <Icon name="down" size={11} />
+              </button>
+              <time datetime={r.items[0].at}>{time(r.items.at(-1)!.at)}–{time(r.items[0].at)}</time>
+            </li>
+          {:else}
+            {#if r.items.length > 1}
+              <li class="folded"><span class="ic"></span><button class="what fold" onclick={() => fold(r)} aria-expanded="true">Hide {foldText(r.items)}<Icon name="down" size={11} /></button><span></span></li>
+            {/if}
+            {#each r.items as h, i (i)}
+              <li data-kind={h.kind}>
+                <span class="ic {tone(h)}"><Icon name={ICON[h.kind] ?? 'more'} size={12} /></span>
+                <span class="what">
+                  <b>{who(h)}</b> {words(h)}
+                  {#if h.link && safeUrl(h.link)}<a href={safeUrl(h.link)} target="_blank" rel="noreferrer" aria-label="Open the pull request on GitHub"><Icon name="external" size={11} /></a>{/if}
+                </span>
+                <time datetime={h.at}>{time(h.at)}</time>
+              </li>
+            {/each}
+          {/if}
         {/each}
       </ol>
     </div>
@@ -98,29 +139,25 @@
     font-size: var(--text-xs);
     font-weight: 600;
   }
+  /* No rail: the icons stand in a column of their own, 10px from the words. */
   ol {
     margin: 0;
-    padding: 0 0 0 9px;
+    padding: 0;
     list-style: none;
-    border-left: 1px solid var(--line);
   }
   li {
-    position: relative;
     display: grid;
-    grid-template-columns: 18px minmax(0, 1fr) auto;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
     align-items: baseline;
-    gap: var(--s2);
-    padding: 3px 0 3px 4px;
+    column-gap: 10px;
+    padding: 3px 0;
     font-size: var(--text-sm);
   }
   .ic {
     display: inline-grid;
     place-items: center;
-    width: 18px;
-    height: 18px;
-    margin-left: -19px;
-    border-radius: 50%;
-    background: var(--surface-app);
+    width: 16px;
+    height: 16px;
     color: var(--text-3);
     align-self: center;
   }
@@ -130,6 +167,23 @@
   .ic.good {
     color: var(--green-ink);
   }
+  .fold {
+    all: unset;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    cursor: pointer;
+  }
+  .fold:hover {
+    color: var(--text);
+  }
+  .fold:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  .folded .fold[aria-expanded='true'] :global(svg) {
+    transform: rotate(180deg);
+  }
   .what {
     color: var(--text-2);
     min-width: 0;
@@ -138,10 +192,6 @@
   .what b {
     color: var(--text);
     font-weight: 600;
-  }
-  .via {
-    color: var(--text-3);
-    font-size: var(--text-xs);
   }
   .what a {
     display: inline-flex;

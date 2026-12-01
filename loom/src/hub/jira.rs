@@ -40,6 +40,9 @@ pub struct Synced {
     /// CER-646: cards left for a later pass after Jira failed for them (each waits longer after each failure).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub later: Vec<String>,
+    /// Cards whose key is in a Jira project the hub doesn't write to: left alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
     /// When the sync's lease last ran to, after its latest renewal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_until: Option<crate::clock::Ts>,
@@ -59,8 +62,13 @@ pub fn status_for(stage: Stage) -> &'static str {
 pub trait Cards {
     fn create(&mut self, c: &acli::Create) -> std::result::Result<String, String>;
     fn transition(&mut self, key: &str, status: &str) -> std::result::Result<(), String>;
-    /// CER-646: the story's description as Jira holds it (ADF), None when it has none.
+    /// CER-646: the story's description as Jira holds it (ADF), None when it has none. A story Jira no longer
+    /// has under this key (moved or deleted) is an error, so its new self is never written over.
     fn description(&mut self, _key: &str) -> std::result::Result<Option<Value>, String> {
+        Ok(None)
+    }
+    /// The story's status as Jira writes it, when known: a move whose answer never came may have saved.
+    fn status(&mut self, _key: &str) -> std::result::Result<Option<String>, String> {
         Ok(None)
     }
     /// CER-646: replaces the story's description (the sync sends it back with only its own section changed).
@@ -88,6 +96,17 @@ fn plain_id(s: &str) -> std::result::Result<&str, String> {
     }
 }
 
+/// The story under exactly this key. Jira answers a moved story's old key with its new one: that is not this story.
+fn issue(key: &str, fields: &str) -> std::result::Result<acli::Issue, String> {
+    let found = acli::search(&format!("key = {}", plain_id(key)?), fields, DEADLINE)?;
+    found.into_iter().find(|i| i.key == key).ok_or_else(|| missing(key))
+}
+
+/// Why a story isn't written: Jira has no story under its key any more.
+pub fn missing(key: &str) -> String {
+    format!("{key} not found in Jira (moved or deleted?); link its new key")
+}
+
 impl Cards for Acli {
     fn create(&mut self, c: &acli::Create) -> std::result::Result<String, String> {
         acli::create(c, DEADLINE)
@@ -96,8 +115,10 @@ impl Cards for Acli {
         acli::transition(key, status, DEADLINE)
     }
     fn description(&mut self, key: &str) -> std::result::Result<Option<Value>, String> {
-        let found = acli::search(&format!("key = {}", plain_id(key)?), "key,description", DEADLINE)?;
-        Ok(found.into_iter().find(|i| i.key == key).and_then(|i| i.fields.description))
+        Ok(issue(key, "key,description")?.fields.description)
+    }
+    fn status(&mut self, key: &str) -> std::result::Result<Option<String>, String> {
+        Ok(issue(key, "key,status")?.fields.status.map(|s| s.name))
     }
     fn describe(&mut self, key: &str, description: &Value) -> std::result::Result<(), String> {
         acli::edit(&acli::Edit { key: key.into(), description: Some(description.clone()), ..Default::default() }, DEADLINE)
@@ -202,11 +223,28 @@ fn is_marker(node: &Value, marker: &str) -> bool {
     node.get("type").and_then(Value::as_str) == Some("paragraph") && adf::text_of(node).trim() == marker
 }
 
-/// Where the hub's section sits among the description's top-level nodes: its markers, inclusive.
+/// Where the hub's section sits among the description's top-level nodes: its markers, inclusive. Each end marker
+/// pairs with the last start marker before it; the first such pair is the section. A start whose end a person
+/// deleted pairs with nothing, so the words typed after it are never taken for the hub's.
 fn span(nodes: &[Value]) -> Option<(usize, usize)> {
-    let s = nodes.iter().position(|n| is_marker(n, START))?;
-    let e = nodes[s..].iter().position(|n| is_marker(n, END))? + s;
-    Some((s, e))
+    let mut start = None;
+    for (i, n) in nodes.iter().enumerate() {
+        if is_marker(n, START) {
+            start = Some(i);
+        } else if is_marker(n, END)
+            && let Some(s) = start
+        {
+            return Some((s, i));
+        }
+    }
+    None
+}
+
+/// The cross-link older hubs wrote without markers: the one line the first team hub put in each story it made
+/// (`TEAM-1 on the team board (written by loom). ...`), dropped when the fenced section first goes in.
+fn is_old_note(node: &Value) -> bool {
+    node.get("type").and_then(Value::as_str) == Some("paragraph")
+        && adf::text_of(node).trim().ends_with("on the team board (written by loom). Status follows its items' facts.")
 }
 
 /// The text between the hub's markers as Jira holds it, one line per paragraph; None when there is no section.
@@ -227,7 +265,10 @@ pub fn with_section(desc: Option<&Value>, note: &str) -> Value {
         Some((s, e)) => {
             nodes.splice(s..=e, fenced);
         }
-        None => nodes.extend(fenced),
+        None => {
+            nodes.retain(|n| !is_old_note(n));
+            nodes.extend(fenced);
+        }
     }
     json!({"type": "doc", "version": 1, "content": nodes})
 }
@@ -325,6 +366,18 @@ struct Pass<'a> {
     issue_type: &'a str,
     cards: &'a mut dyn Cards,
     out: Synced,
+    /// Description writes left this pass for cards whose text changed only in its link (a new `--public-url`).
+    url_writes: usize,
+}
+
+/// At most this many stories are rewritten per pass when only the hub's link changed, so a new public URL
+/// spreads its writes over passes instead of rewriting every story at once.
+const URL_WRITES_PER_PASS: usize = 10;
+
+/// Whether `old` and `new` differ only in their first line (the card's link).
+fn only_link_changed(old: &str, new: &str) -> bool {
+    let (o, n) = (old.split_once('\n'), new.split_once('\n'));
+    matches!((o, n), (Some((a, x)), Some((b, y))) if a != b && x == y)
 }
 
 impl Pass<'_> {
@@ -332,63 +385,67 @@ impl Pass<'_> {
         renew(self.db, self.clock, self.holder, &mut self.out)
     }
 
-    /// One card: its story made if asked for and missing, its hub section written if its text changed, its status
-    /// moved if its stage did.
-    fn card(&mut self, mut o: crate::hub::model::Outcome, stage: Stage, text: &str, notes: &mut Notes) -> std::result::Result<(), Stop> {
+    /// A card that asked for a story and has none: the story a lost or unrecorded create made is found first (a
+    /// timeout, a crash before the key was kept, an ask taken back and asked again), else one is made.
+    fn create(&mut self, id: &str, title: &str, text: &str, notes: &mut Notes) -> std::result::Result<(), Stop> {
         let db = self.db;
-        let mut written = db.card(&o.id)?.unwrap_or_default().jira_note;
-        if o.jira_key.is_none() {
-            self.renew()?;
-            // Read right before acting: an ask taken back while this pass waited on Jira for other cards stands.
-            let row = db.card(&o.id)?.unwrap_or_default();
-            if !row.jira_want {
-                return Ok(());
-            }
-            // After a failed try, a create whose answer never came (a timeout) may have made the story: look first.
-            let found = if row.jira_tries > 0 { self.cards.find(self.project, &o.id).map_err(Stop::Jira)? } else { None };
-            let key = match &found {
-                Some(k) => k.clone(),
-                None => {
-                    let c = acli::Create {
-                        project: self.project.to_string(),
-                        issue_type: self.issue_type.to_string(),
-                        summary: format!("{} {}", o.id, o.title),
-                        description: with_section(None, text),
-                        labels: vec![LABEL.to_string()],
-                        assignee: None,
-                        parent: None,
-                        due: None,
-                    };
-                    self.renew()?;
-                    self.cards.create(&c).map_err(Stop::Jira)?
-                }
-            };
-            // The ask was taken back while Jira made the story: the card stays without one, and the story is named.
-            if found.is_none() && !db.card(&o.id)?.unwrap_or_default().jira_want {
-                self.out.failed.push(format!("{}: {key} was made after the ask was taken back; close {key} in Jira", o.id));
-                return Ok(());
-            }
-            let status = status_for(Stage::Planned);
-            if db.set_jira(&o.id, &key, status)? {
-                // A found story's section is checked below, as Jira holds it.
-                written = found.is_none().then(|| text.to_string());
-                db.jira_written(&o.id, written.as_deref().unwrap_or(""), true)?;
-                hub_event(db, &o.id, self.clock.now(), format!("created the Jira story {key}"))?;
-                notes.keys.insert(o.id.clone(), Some(key.clone()));
-                o.jira_key = Some(key);
-                o.jira_status = Some(status.to_string());
-                self.out.created.push(o.id.clone());
-            } else {
-                // Another writer set the outcome's card meanwhile: that one is the outcome's; this story is left
-                // alone and named, never written to again.
-                self.out.failed.push(format!("{}: {key} was made while another card was set; close {key} in Jira", o.id));
-                let Some(fresh) = db.outcome(&o.id)? else { return Ok(()) };
-                o = fresh;
-                written = db.card(&o.id)?.unwrap_or_default().jira_note;
-            }
+        self.renew()?;
+        // Read right before acting: an ask taken back while this pass waited on Jira for other cards stands.
+        if !db.card(id)?.unwrap_or_default().jira_want {
+            return Ok(());
         }
+        let found = self.cards.find(self.project, id).map_err(Stop::Jira)?;
+        let key = match &found {
+            Some(k) => k.clone(),
+            None => {
+                let c = acli::Create {
+                    project: self.project.to_string(),
+                    issue_type: self.issue_type.to_string(),
+                    summary: format!("{id} {title}"),
+                    description: with_section(None, text),
+                    labels: vec![LABEL.to_string()],
+                    assignee: None,
+                    parent: None,
+                    due: None,
+                };
+                self.renew()?;
+                self.cards.create(&c).map_err(Stop::Jira)?
+            }
+        };
+        // The ask was taken back while Jira made the story: the card stays without one, and the story is named.
+        // Asked again, the next pass finds this story instead of making another.
+        if !db.card(id)?.unwrap_or_default().jira_want {
+            self.out.failed.push(format!("{id}: {key} was made after the ask was taken back; close {key} in Jira or ask again"));
+            return Ok(());
+        }
+        let status = status_for(Stage::Planned);
+        if db.set_jira(id, &key, status)? {
+            // A found story's section is checked by the write step, as Jira holds it.
+            db.jira_written(id, if found.is_none() { text } else { "" }, true)?;
+            let verb = if found.is_none() { "created" } else { "found" };
+            hub_event(db, id, self.clock.now(), format!("{verb} the Jira story {key}"))?;
+            notes.keys.insert(id.to_string(), Some(key));
+            self.out.created.push(id.to_string());
+        } else {
+            // Another writer set the outcome's card meanwhile: that one is the outcome's; this story is left alone
+            // and named, never written to again.
+            self.out.failed.push(format!("{id}: {key} was made while another card was set; close {key} in Jira"));
+        }
+        Ok(())
+    }
+
+    /// A card with a story: its hub section written if its text changed, its status moved if its stage did.
+    fn write(&mut self, o: &crate::hub::model::Outcome, stage: Stage, text: &str, url: bool) -> std::result::Result<(), Stop> {
+        let db = self.db;
         let Some(key) = o.jira_key.clone() else { return Ok(()) };
-        if written.as_deref() != Some(text) {
+        let written = db.card(&o.id)?.unwrap_or_default().jira_note;
+        let link_only = written.as_deref().is_some_and(|w| only_link_changed(w, text));
+        // Only the hub's link changed: never to no link at all, and a few stories per pass.
+        let paced = link_only && (!url || self.url_writes == 0);
+        if written.as_deref() != Some(text) && !paced {
+            if link_only {
+                self.url_writes -= 1;
+            }
             // Read the story first: only the hub's section changes, and a write that may have saved before a
             // timeout is not made twice.
             self.renew()?;
@@ -408,8 +465,13 @@ impl Pass<'_> {
         }
         let want = status_for(stage);
         if o.jira_status.as_deref() != Some(want) {
+            // A move whose answer never came may have saved: Jira's own status first.
             self.renew()?;
-            self.cards.transition(&key, want).map_err(Stop::Jira)?;
+            let now = self.cards.status(&key).map_err(Stop::Jira)?;
+            if now.as_deref() != Some(want) {
+                self.renew()?;
+                self.cards.transition(&key, want).map_err(Stop::Jira)?;
+            }
             if db.set_jira(&o.id, &key, want)? {
                 hub_event(db, &o.id, self.clock.now(), format!("moved the Jira story {key} to {want}"))?;
                 self.out.moved.push(format!("{} {want}", o.id));
@@ -417,6 +479,30 @@ impl Pass<'_> {
         }
         Ok(())
     }
+
+    /// A card's try done: a Jira failure makes it wait longer each time, a success clears its waiting.
+    fn settle(&mut self, id: &str, tries: i64, done: std::result::Result<(), Stop>) -> Result<()> {
+        match done {
+            Ok(()) if tries > 0 => self.db.set_jira_retry(id, 0, None),
+            Ok(()) => Ok(()),
+            Err(Stop::Jira(e)) => {
+                let tries = tries + 1;
+                self.db.set_jira_retry(id, tries, Some(self.clock.now().plus(retry_after(tries))))?;
+                self.out.failed.push(format!("{id}: {e}"));
+                Ok(())
+            }
+            Err(Stop::Hub(e)) => Err(e),
+        }
+    }
+}
+
+/// The Jira projects the sync writes to: its own and the ones the hub links by hand.
+fn writable(db: &dyn HubStore, project: &str) -> Result<Vec<String>> {
+    let mut all = crate::hub::cards::linked_projects(db)?;
+    if !all.iter().any(|p| p == project) {
+        all.push(project.to_string());
+    }
+    Ok(all)
 }
 
 fn sync_held(
@@ -428,7 +514,7 @@ fn sync_held(
     cards: &mut dyn Cards,
 ) -> Result<Synced> {
     let now = clock.now();
-    let mut p = Pass { db, clock, holder, project, issue_type, cards, out: Synced::default() };
+    let mut p = Pass { db, clock, holder, project, issue_type, cards, out: Synced::default(), url_writes: URL_WRITES_PER_PASS };
     // The site keys open on, every pass: the host may have signed `acli` in to another site since.
     p.renew()?;
     if let Some(site) = p.cards.site().filter(|s| !s.is_empty())
@@ -438,34 +524,50 @@ fn sync_held(
     }
     // An upgraded hub's first pass records each linked story's text as written, so the upgrade edits no story.
     let seed = db.meta(META_JIRA_SEED)?.as_deref() == Some("1");
+    let projects = writable(db, project)?;
     let b = board::board(db, now)?;
     let mut notes = Notes::read(db, &b.outcomes)?;
-    for v in b.outcomes {
+    let url = notes.url.is_some();
+    // Stories first, features before their modules, so a split's feature names its modules' keys in one write.
+    let mut asks: Vec<&board::OutcomeView> = b.outcomes.iter().filter(|v| v.outcome.jira_key.is_none()).collect();
+    asks.sort_by_key(|v| notes.parent.contains_key(&v.outcome.id));
+    for v in asks {
         // Read again right before acting: the board read may be minutes old by now (each Jira call can wait).
         let Some(o) = db.outcome(&v.outcome.id)? else { continue };
         let row = db.card(&o.id)?.unwrap_or_default();
-        // Notes only for cards that have a story or want one.
-        if o.jira_key.is_none() && !row.jira_want {
+        if o.jira_key.is_some() || !row.jira_want {
             continue;
-        }
-        let text = notes.note(db, &o.id)?;
-        if seed && o.jira_key.is_some() && row.jira_note.is_none() {
-            db.jira_written(&o.id, &text, false)?;
         }
         if row.jira_retry_at.is_some_and(|t| t > clock.now()) {
             p.out.later.push(o.id.clone());
             continue;
         }
-        match p.card(o.clone(), v.stage, &text, &mut notes) {
-            Ok(()) if row.jira_tries > 0 => db.set_jira_retry(&o.id, 0, None)?,
-            Ok(()) => {}
-            Err(Stop::Jira(e)) => {
-                let tries = row.jira_tries + 1;
-                db.set_jira_retry(&o.id, tries, Some(clock.now().plus(retry_after(tries))))?;
-                p.out.failed.push(format!("{}: {e}", o.id));
-            }
-            Err(Stop::Hub(e)) => return Err(e),
+        let text = notes.note(db, &o.id)?;
+        let done = p.create(&o.id, &o.title, &text, &mut notes);
+        p.settle(&o.id, row.jira_tries, done)?;
+    }
+    for v in &b.outcomes {
+        let Some(o) = db.outcome(&v.outcome.id)? else { continue };
+        let Some(key) = o.jira_key.as_deref() else { continue };
+        // A key in a project the hub doesn't write to (linked before the host narrowed its projects) is left alone.
+        if !projects.iter().any(|p| Some(p.as_str()) == key.split_once('-').map(|(p, _)| p)) {
+            p.out.skipped.push(format!("{}: {key}", o.id));
+            continue;
         }
+        let row = db.card(&o.id)?.unwrap_or_default();
+        let text = notes.note(db, &o.id)?;
+        // Stories this pass made or found are written by it, not seeded.
+        if seed && row.jira_note.as_deref() != Some(text.as_str()) && !p.out.created.contains(&o.id) {
+            db.jira_written(&o.id, &text, false)?;
+        }
+        if row.jira_retry_at.is_some_and(|t| t > clock.now()) {
+            if !p.out.later.contains(&o.id) {
+                p.out.later.push(o.id.clone());
+            }
+            continue;
+        }
+        let done = p.write(&o, v.stage, &text, url);
+        p.settle(&o.id, db.card(&o.id)?.unwrap_or_default().jira_tries, done)?;
     }
     if seed {
         db.set_meta(META_JIRA_SEED, "")?;
@@ -497,6 +599,59 @@ mod tests {
         assert_eq!(section(Some(&second)).as_deref(), Some("TEAM-1 on the team board.\nModules: TEAM-2 (ACME-9)."));
         assert_eq!(section(None), None);
         assert_eq!(section(Some(&people)), None);
+    }
+
+    fn para(t: &str) -> Value {
+        paragraph(t)
+    }
+
+    fn texts(d: &Value) -> Vec<String> {
+        d["content"].as_array().unwrap().iter().map(adf::text_of).collect()
+    }
+
+    /// A person deletes the end marker and types below: the hub's next write never takes their words for its own,
+    /// and the write after that replaces only the hub's new section.
+    #[test]
+    fn a_lone_start_marker_never_swallows_what_people_typed() {
+        let first = with_section(None, "TEAM-1 on the team board.");
+        let mut edited = first.clone();
+        let nodes = edited["content"].as_array_mut().unwrap();
+        nodes.retain(|n| !is_marker(n, END));
+        nodes.push(para("Typed after the hub's lines."));
+        assert_eq!(section(Some(&edited)), None, "a start with no end is no section");
+        let second = with_section(Some(&edited), "TEAM-1 on the team board.\nModules: TEAM-2.");
+        assert!(texts(&second).contains(&"Typed after the hub's lines.".to_string()), "{second}");
+        assert_eq!(section(Some(&second)).as_deref(), Some("TEAM-1 on the team board.\nModules: TEAM-2."));
+        let third = with_section(Some(&second), "TEAM-1 on the team board.\nModules: TEAM-2, TEAM-3.");
+        let t = texts(&third);
+        assert!(t.contains(&"Typed after the hub's lines.".to_string()), "{t:?}");
+        assert_eq!(t.len(), texts(&second).len(), "the hub's section replaced in place: {t:?}");
+        assert_eq!(section(Some(&third)).as_deref(), Some("TEAM-1 on the team board.\nModules: TEAM-2, TEAM-3."));
+        // An end marker before any start pairs with nothing either.
+        let stray = json!({"type": "doc", "version": 1, "content": [para(END), para("mine"), para(START), para("hub"), para(END)]});
+        assert_eq!(section(Some(&stray)).as_deref(), Some("hub"));
+    }
+
+    /// A story the first team hub made carries its one unfenced line; the first fenced write drops it, and keeps
+    /// everything else.
+    #[test]
+    fn the_first_write_drops_the_first_hubs_unfenced_line() {
+        let old = json!({"type": "doc", "version": 1, "content": [
+            para("TEAM-1 on the team board (written by loom). Status follows its items' facts."),
+            para("Why: renewals slip.")]});
+        let d = with_section(Some(&old), "TEAM-1 on the team board.");
+        let t = texts(&d);
+        assert_eq!(t[0], "Why: renewals slip.");
+        assert!(!t.iter().any(|l| l.contains("(written by loom)")), "{t:?}");
+        assert_eq!(section(Some(&d)).as_deref(), Some("TEAM-1 on the team board."));
+    }
+
+    #[test]
+    fn only_a_changed_first_line_is_a_link_change() {
+        assert!(only_link_changed("A: https://a\nrest", "A: https://b\nrest"));
+        assert!(!only_link_changed("A: https://a\nrest", "A: https://a\nmore"));
+        assert!(!only_link_changed("A: https://a\nrest", "A: https://b\nmore"));
+        assert!(!only_link_changed("same", "same"));
     }
 
     #[test]
