@@ -68,6 +68,7 @@
     return out;
   });
   const fold = (r: Row) => {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a fresh copy, assigned whole to the state
     const n = new Set(unfolded);
     if (n.has(r.key)) n.delete(r.key);
     else n.add(r.key);
