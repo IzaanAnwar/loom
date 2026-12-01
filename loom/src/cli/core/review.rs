@@ -298,7 +298,8 @@ fn ratio(s: &str) -> Result<(u32, u32)> {
     Ok((a.trim().parse().map_err(|_| bad())?, b.trim().parse().map_err(|_| bad())?))
 }
 
-#[cfg(test)]
+// Its one test runs `sh` in a process group: Unix only.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -306,7 +307,6 @@ mod tests {
         review::ExternalReviewer { command: command.into(), model: "m-1".into(), timeout: timeout.into() }
     }
 
-    #[cfg(unix)] // sh and a process group
     #[test]
     fn the_external_reviewer_is_optional_and_never_approves_by_failing() {
         let dir = std::env::temp_dir().join(format!("loom-review-external-{}", std::process::id()));

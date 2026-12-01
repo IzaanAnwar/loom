@@ -285,6 +285,7 @@ fn gate_check_exits_5_while_open() {
     assert_eq!(cli.json(T0, &["gate", "check", "--work", &w, "--before", "merge"]).0, 0);
 }
 
+#[cfg(unix)] // only Unix-only tests use it
 fn heavy_held(cli: &Cli) -> Option<i64> {
     let v = cli.ok(T0, &["lock", "list"]);
     v.as_array().unwrap().iter().find(|l| l["domain"] == "heavy").map(|l| l["pid"].as_i64().unwrap())
@@ -328,6 +329,7 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     assert_eq!(heavy_held(&cli), None);
 }
 
+#[cfg(unix)] // only Unix-only tests use it
 fn kill_orphan(pidfile: &Path) {
     if let Ok(pid) = std::fs::read_to_string(pidfile) {
         let _ = Command::new("kill").args(["-9", pid.trim()]).status();

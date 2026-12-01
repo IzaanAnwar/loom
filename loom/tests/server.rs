@@ -381,6 +381,7 @@ fn path_of(url: &str) -> String {
     url.splitn(4, '/').nth(3).map(|p| format!("/{p}")).unwrap()
 }
 
+#[cfg(unix)] // only Unix-only tests use it
 #[derive(Clone, Copy)]
 enum Squat {
     Plain,
@@ -390,6 +391,7 @@ enum Squat {
     WrongProof,
 }
 
+#[cfg(unix)] // only Unix-only tests use it
 /// A listener on a free port that records what it is sent.
 fn squatter(kind: Squat) -> (u16, std::sync::Arc<std::sync::Mutex<String>>) {
     let foreign = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1252,6 +1254,7 @@ fn reader_tree(dir: &Path) -> (PathBuf, PathBuf) {
     (docs, outside)
 }
 
+#[cfg(unix)] // only Unix-only tests use it
 fn q(p: &Path) -> String {
     p.display().to_string().replace(' ', "%20")
 }
