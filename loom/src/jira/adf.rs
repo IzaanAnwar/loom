@@ -49,7 +49,7 @@ pub fn plain(v: &Value) -> String {
     }
 }
 
-fn top(desc: Option<&Value>) -> Vec<Value> {
+pub(crate) fn top(desc: Option<&Value>) -> Vec<Value> {
     match desc {
         Some(Value::Object(_)) => {
             desc.and_then(|d| d.get("content")).and_then(Value::as_array).cloned().unwrap_or_default()
@@ -123,7 +123,7 @@ fn linked(text: &str) -> Vec<Value> {
     out
 }
 
-fn linked_paragraph(text: &str) -> Value {
+pub(crate) fn linked_paragraph(text: &str) -> Value {
     if text.is_empty() {
         return paragraph(text);
     }

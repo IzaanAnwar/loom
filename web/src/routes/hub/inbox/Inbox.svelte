@@ -5,7 +5,7 @@
 
   /** Secrets and files sent to me or by me: labels and states only, never a value. */
 
-  type State = { word: string; tone: 'ok' | 'active' | 'warning' | '' };
+  type State = { word: string; tone: 'ok' | 'active' | 'warning' | 'waiting' | '' };
   const stateOf = (r: AuditRow): State =>
     r.taken_at
       ? { word: `Opened ${when(r.taken_at)}`, tone: 'ok' }
@@ -13,7 +13,7 @@
         ? { word: 'Withdrawn by its sender', tone: '' }
         : r.expired_at
           ? { word: 'Expired unopened', tone: 'warning' }
-          : { word: 'Waiting', tone: 'warning' };
+          : { word: 'Waiting', tone: 'waiting' };
 
   const when = (ts: string): string =>
     dayTime(ts);

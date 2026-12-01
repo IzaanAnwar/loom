@@ -32,13 +32,24 @@
           { "person": "ana", "work_id": "ENG-32", "repo": "acme-app", "stage": "planned", "since": "2026-11-28T09:00:00.000Z" }
         ],
         "history": [
-          { "at": "2026-11-30T15:00:00.000Z", "kind": "stage", "by": "ana", "text": "ENG-31 in PR" },
-          { "at": "2026-11-28T09:00:00.000Z", "kind": "split", "by": "lead", "text": "split into TEAM-5, TEAM-6" },
-          { "at": "2026-11-27T16:00:00.000Z", "kind": "created", "by": "lead", "text": "created and assigned to ana" }
+          { "at": "2026-11-30T16:10:00.000Z", "kind": "ci", "by": "ana", "text": "reported CI passed on acme-app#88 at 4f2a9c1", "link": "https://github.com/acme/acme-app/pull/88" },
+          { "at": "2026-11-30T15:00:00.000Z", "kind": "pr", "by": "ana", "text": "opened PR acme-app#88", "link": "https://github.com/acme/acme-app/pull/88" },
+          { "at": "2026-11-30T15:00:00.000Z", "kind": "stage", "by": "ana", "text": "moved ENG-31 to In PR", "link": null },
+          { "at": "2026-11-29T11:00:00.000Z", "kind": "comment", "by": "bo", "text": "commented", "link": null },
+          { "at": "2026-11-28T09:00:00.000Z", "kind": "split", "by": "lead", "text": "split into TEAM-5 and TEAM-6, each with a Jira story", "link": null },
+          { "at": "2026-11-27T16:00:00.000Z", "kind": "created", "by": "lead", "text": "created this card and assigned it to ana", "link": null }
         ],
         "created_by": "lead",
         "created_at": "2026-11-27T16:00:00.000Z",
-        "closed_at": null
+        "closed_at": null,
+        "labels": ["billing", "email"],
+        "estimate": "l",
+        "jira_wanted": false,
+        "comment_count": 1,
+        "links": [
+          { "kind": "relates", "card": "TEAM-3", "title": "Two-factor sign-in", "done": false }
+        ],
+        "blocked_by": []
       },
       {
         "id": "TEAM-6",
@@ -80,18 +91,30 @@
           { "person": "bo", "work_id": "ENG-7", "repo": "acme-api", "stage": "building", "since": "2026-11-30T10:00:00.000Z" }
         ],
         "history": [
-          { "at": "2026-11-29T08:00:00.000Z", "kind": "paused", "by": "lead", "text": "paused until TEAM-5 merged" }
+          { "at": "2026-11-29T09:00:00.000Z", "kind": "link", "by": "lead", "text": "linked: blocked by TEAM-5", "link": null },
+          { "at": "2026-11-29T08:00:00.000Z", "kind": "paused", "by": "lead", "text": "paused until TEAM-5 merged", "link": null }
         ],
         "created_by": "lead",
         "created_at": "2026-11-28T09:00:00.000Z",
-        "closed_at": null
+        "closed_at": null,
+        "labels": ["email"],
+        "estimate": "s",
+        "jira_wanted": true,
+        "comment_count": 1,
+        "links": [
+          { "kind": "blocked_by", "card": "TEAM-5", "title": "Reminder schedule and send job", "done": false }
+        ],
+        "blocked_by": ["TEAM-5"]
       }
     ],
     "people": [
       { "id": "ana", "name": "Ana" },
       { "id": "bo", "name": "Bo" }
     ],
-    "repos": ["acme-api", "acme-app"]
+    "repos": ["acme-api", "acme-app"],
+    "labels": ["billing", "email"],
+    "jira_project": "ACME",
+    "jira_site": "acme.atlassian.net"
   },
   "overview": {
     "at": "2026-12-01T10:00:00.000Z",
@@ -239,5 +262,238 @@
         { "model": "sonnet", "tokens": 20400000, "cost_usd": 51.9 }
       ]
     }
+  },
+  "story": {
+    "card": {
+      "id": "TEAM-4",
+      "parent": null,
+      "modules": [
+        "TEAM-5",
+        "TEAM-6"
+      ],
+      "title": "Renewals reminders",
+      "description": "Customers get a reminder 30, 7 and 1 day before a renewal.",
+      "priority": "high",
+      "target_date": "2026-12-12",
+      "assignee": "ana",
+      "repo": "acme-app",
+      "jira_key": "ACME-41",
+      "jira_status": "In Progress",
+      "release_notes": "Deploy acme-api first (new endpoint), then acme-app.",
+      "column": "building",
+      "column_since": "2026-11-28T09:00:00.000Z",
+      "waiting": [],
+      "paused": null,
+      "rollup": {
+        "planned": 1,
+        "building": 1,
+        "in_pr": 1,
+        "merged": 0,
+        "on_qa": 1,
+        "qa_verified": 0,
+        "in_prod": 0,
+        "total": 4
+      },
+      "rework": {
+        "reopened": 0,
+        "review_rounds": 3,
+        "rejected_rounds": 1,
+        "mistakes_escaped": 0,
+        "red_after_merge": 0
+      },
+      "forecast": {
+        "p50": "2026-12-08",
+        "p85": "2026-12-11",
+        "sample_size": 24,
+        "thin": false,
+        "basis": "approved plan, measured pace",
+        "at": "2026-12-01T09:58:00.000Z"
+      },
+      "at_risk": false,
+      "risk_reasons": [],
+      "prs": [
+        {
+          "url": "https://github.com/acme/acme-app/pull/88",
+          "repo": "acme-app",
+          "number": 88,
+          "state": "open",
+          "ci": "passing"
+        }
+      ],
+      "parts": [
+        {
+          "person": "ana",
+          "work_id": "ENG-31",
+          "repo": "acme-app",
+          "stage": "in_pr",
+          "since": "2026-11-30T15:00:00.000Z"
+        },
+        {
+          "person": "ana",
+          "work_id": "ENG-32",
+          "repo": "acme-app",
+          "stage": "planned",
+          "since": "2026-11-28T09:00:00.000Z"
+        }
+      ],
+      "history": [
+        {
+          "at": "2026-11-30T16:10:00.000Z",
+          "kind": "ci",
+          "by": "ana",
+          "text": "reported CI passed on acme-app#88 at 4f2a9c1",
+          "link": "https://github.com/acme/acme-app/pull/88"
+        },
+        {
+          "at": "2026-11-30T15:00:00.000Z",
+          "kind": "pr",
+          "by": "ana",
+          "text": "opened PR acme-app#88",
+          "link": "https://github.com/acme/acme-app/pull/88"
+        },
+        {
+          "at": "2026-11-30T15:00:00.000Z",
+          "kind": "stage",
+          "by": "ana",
+          "text": "moved ENG-31 to In PR",
+          "link": null
+        },
+        {
+          "at": "2026-11-29T11:00:00.000Z",
+          "kind": "comment",
+          "by": "bo",
+          "text": "commented",
+          "link": null
+        },
+        {
+          "at": "2026-11-28T09:00:00.000Z",
+          "kind": "split",
+          "by": "lead",
+          "text": "split into TEAM-5 and TEAM-6, each with a Jira story",
+          "link": null
+        },
+        {
+          "at": "2026-11-27T16:00:00.000Z",
+          "kind": "created",
+          "by": "lead",
+          "text": "created this card and assigned it to ana",
+          "link": null
+        }
+      ],
+      "created_by": "lead",
+      "created_at": "2026-11-27T16:00:00.000Z",
+      "closed_at": null,
+      "labels": [
+        "billing",
+        "email"
+      ],
+      "estimate": "l",
+      "jira_wanted": false,
+      "comment_count": 1,
+      "links": [
+        {
+          "kind": "relates",
+          "card": "TEAM-3",
+          "title": "Two-factor sign-in",
+          "done": false
+        }
+      ],
+      "blocked_by": []
+    },
+    "history": [
+      {
+        "at": "2026-11-30T16:10:00.000Z",
+        "kind": "ci",
+        "by": "ana",
+        "text": "reported CI passed on acme-app#88 at 4f2a9c1",
+        "link": "https://github.com/acme/acme-app/pull/88"
+      },
+      {
+        "at": "2026-11-30T15:40:00.000Z",
+        "kind": "review",
+        "by": "ana",
+        "text": "reported review round 2 on acme-app#88",
+        "link": "https://github.com/acme/acme-app/pull/88"
+      },
+      {
+        "at": "2026-11-30T15:20:00.000Z",
+        "kind": "review",
+        "by": "bo",
+        "text": "reported changes requested on acme-app#88",
+        "link": "https://github.com/acme/acme-app/pull/88"
+      },
+      {
+        "at": "2026-11-30T15:00:00.000Z",
+        "kind": "pr",
+        "by": "ana",
+        "text": "opened PR acme-app#88",
+        "link": "https://github.com/acme/acme-app/pull/88"
+      },
+      {
+        "at": "2026-11-30T15:00:00.000Z",
+        "kind": "stage",
+        "by": "ana",
+        "text": "moved ENG-31 to In PR",
+        "link": null
+      },
+      {
+        "at": "2026-11-30T09:00:00.000Z",
+        "kind": "release",
+        "by": "bo",
+        "text": "acme-api v2.4.0 released to prod",
+        "link": null
+      },
+      {
+        "at": "2026-11-29T16:00:00.000Z",
+        "kind": "pr",
+        "by": "bo",
+        "text": "merged PR acme-api#12 after 1 review round (module TEAM-5)",
+        "link": "https://github.com/acme/acme-api/pull/12"
+      },
+      {
+        "at": "2026-11-29T11:00:00.000Z",
+        "kind": "comment",
+        "by": "bo",
+        "text": "commented",
+        "link": null
+      },
+      {
+        "at": "2026-11-28T09:05:00.000Z",
+        "kind": "jira",
+        "by": null,
+        "text": "moved Jira story ACME-41 to In Progress",
+        "link": null
+      },
+      {
+        "at": "2026-11-28T09:00:00.000Z",
+        "kind": "split",
+        "by": "lead",
+        "text": "split into TEAM-5 and TEAM-6, each with a Jira story",
+        "link": null
+      },
+      {
+        "at": "2026-11-27T16:05:00.000Z",
+        "kind": "labels",
+        "by": "lead",
+        "text": "added the labels billing, email",
+        "link": null
+      },
+      {
+        "at": "2026-11-27T16:00:00.000Z",
+        "kind": "created",
+        "by": "lead",
+        "text": "created this card and assigned it to ana",
+        "link": null
+      }
+    ],
+    "comments": [
+      {
+        "id": "CC-01JDXH8V3K2N4M6P8R0T2V4X6Z",
+        "by": "bo",
+        "at": "2026-11-29T11:00:00.000Z",
+        "edited_at": null,
+        "body": "The 1-day reminder needs the **new template**; see TEAM-6."
+      }
+    ]
   }
 }

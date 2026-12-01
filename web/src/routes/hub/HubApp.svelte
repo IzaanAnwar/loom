@@ -22,8 +22,11 @@
     { id: 'inbox', label: 'Inbox', icon: 'inbox' },
     { id: 'settings', label: 'Settings', icon: 'link' },
   ];
-  const pageOf = (h: string): Page => PAGES.find((p) => `#${p.id}` === h)?.id ?? 'overview';
+  /** `#board/TEAM-12` is the board with that card open: the link a Jira story and a laptop item carry. */
+  const pageOf = (h: string): Page => PAGES.find((p) => `#${p.id}` === h.split('/')[0])?.id ?? 'overview';
+  const cardOf = (h: string): string | null => (/^#board\/[A-Za-z0-9]+-\d+$/.test(h) ? h.split('/')[1] : null);
   let page = $state<Page>(pageOf(location.hash));
+  if (cardOf(location.hash)) hub.peek = cardOf(location.hash);
   let menu = $state(false);
 
   // Insights is its own module (CER-638); the hub runs without it until it lands.
@@ -49,7 +52,12 @@
   }
 
   onMount(() => {
-    const onHash = () => (page = pageOf(location.hash));
+    document.body.classList.add('hub');
+    const onHash = () => {
+      page = pageOf(location.hash);
+      const c = cardOf(location.hash);
+      if (c) hub.peek = c;
+    };
     window.addEventListener('hashchange', onHash);
     window.addEventListener('popstate', onHash);
     void hub.load();
@@ -109,7 +117,64 @@
 
 {#if open}{#key open.id}<CardPanel card={open} />{/key}{/if}
 
+<div class="toasts" aria-live="polite">
+  {#if hub.toast}
+    {@const t = hub.toast}
+    <div class="toast" role="status">
+      <span>{t.text}</span>
+      {#if t.undo}
+        <button class="btn ghost small" onclick={async () => {
+          const undo = t.undo;
+          hub.toast = null;
+          const err = await undo?.();
+          if (err) hub.notify(`Couldn't undo: ${err}`);
+        }}>Undo</button>
+      {/if}
+    </div>
+  {/if}
+</div>
+
 <style>
+  /* Keys such as TEAM-4 keep a plain hyphen (the font's contextual forms raise it between capitals). */
+  :global(body.hub) {
+    font-variant-ligatures: no-contextual;
+  }
+  .toasts {
+    position: fixed;
+    bottom: var(--s4);
+    left: 50%;
+    z-index: 40;
+    transform: translateX(-50%);
+  }
+  .toast {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    min-height: 40px;
+    padding: 0 var(--s2) 0 var(--s3);
+    border-radius: var(--radius);
+    background: var(--surface-overlay);
+    color: var(--text);
+    font-size: var(--text-md);
+    box-shadow: var(--shadow-overlay);
+    animation: rise var(--medium) cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  .toast .btn {
+    min-height: 32px;
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .toast {
+      animation: none;
+    }
+  }
   .shell {
     display: grid;
     grid-template-columns: 220px minmax(0, 1fr);

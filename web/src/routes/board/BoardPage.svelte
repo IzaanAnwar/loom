@@ -91,6 +91,7 @@
         key: col.key,
         label: col.label,
         state: col.state,
+        stage: col.stages[col.stages.length - 1],
         cards: views.sorted(col.key, cards.filter((c) => columnOf(c) === col.key)),
       })).filter((g) => g.cards.length);
     }
@@ -231,7 +232,7 @@
     <LaneGrid {columns} {lanes} grouped={group !== 'none'}>
       {#snippet head(key: string)}
         {@const col = columns.find((c) => c.key === key)!}
-        <StatusIcon state={STAGE_STATE[col.stages[col.stages.length - 1]]} label={col.label} />
+        <StatusIcon state={STAGE_STATE[col.stages[col.stages.length - 1]]} stage={col.stages[col.stages.length - 1]} label={col.label} />
         <span class="cl">{col.label}</span>
         <span class="count" title={col.stages.map((st) => `${STAGE_LABEL[st]} ${cards.filter((c) => c.stage === st).length}`).join(' · ')}
           >{total(col.key)}</span

@@ -74,7 +74,7 @@ for (const [file, type] of Object.entries(checks)) {
 const hubFixture = `${web}src/lib/hub-fixture.json`;
 lines.push(
   "import type * as Hub from '../src/lib/hub-types';",
-  `export const hub: { board: Hub.HubBoard; overview: Hub.Overview; people: Hub.PersonView[]; charts: Hub.HubInsights } = ${readFileSync(hubFixture, 'utf8').trim()};`,
+  `export const hub: { board: Hub.HubBoard; overview: Hub.Overview; people: Hub.PersonView[]; charts: Hub.HubInsights; story: Hub.CardStory } = ${readFileSync(hubFixture, 'utf8').trim()};`,
 );
 i++;
 mkdirSync(out, { recursive: true });

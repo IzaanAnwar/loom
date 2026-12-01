@@ -13,7 +13,7 @@
   import ListGroups from './ListGroups.svelte';
 
   /** The same cards as the board, one dense row each, in groups with a heading and a count. */
-  let { groups }: { groups: { key: string; label: string; state?: WorkCard['state']; cards: WorkCard[] }[] } = $props();
+  let { groups }: { groups: { key: string; label: string; state?: WorkCard['state']; stage?: WorkCard['stage']; cards: WorkCard[] }[] } = $props();
 </script>
 
 <ListGroups
@@ -25,18 +25,18 @@
   rowAttrs={(c) => ({ 'data-state': c.state })}
 >
   {#snippet icon(key: string)}
-    {@const state = groups.find((g) => g.key === key)?.state}
-    {#if state}<StatusIcon {state} />{/if}
+    {@const g = groups.find((g) => g.key === key)}
+    {#if g?.state}<StatusIcon state={g.state} stage={g.stage} />{/if}
   {/snippet}
   {#snippet row(c: WorkCard)}
       <span class="pri"><PriorityIcon priority={c.priority} /></span>
       <span class="id">{c.id}</span>
-      <StatusIcon state={c.state} />
+      <StatusIcon state={c.state} stage={c.stage} />
       <button class="title" tabindex="-1" onclick={() => ui.openPeek(c.id)}>{c.title}</button>
       <span class="facts">
         <AgentState summary={c.exec_summary} />
         {#if c.blocked}<span class="chip critical"><Icon name="block" size={11} />blocked</span>{/if}
-        {#if c.decisions_open || c.gates_open}<span class="chip warning"><Icon name="flag" size={11} />{c.decisions_open + c.gates_open}</span>{/if}
+        {#if c.decisions_open || c.gates_open}<span class="chip waiting" title="Waiting on your answer"><Icon name="flag" size={11} />{c.decisions_open + c.gates_open}</span>{/if}
         {#each c.prs as pr (pr.url)}<PrChip {...pr} compact />{/each}
         {#each c.areas as a (a)}<span class="chip label wide"><span class="dot"></span>{a}</span>{/each}
         {#if c.proofs_total}<span class="proofs wide" title="Proofs met">{c.proofs_done}/{c.proofs_total}</span>{/if}

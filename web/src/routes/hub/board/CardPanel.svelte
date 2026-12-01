@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Card, CardPr, Rollup } from '../../../lib/hub-types';
+  import { untrack } from 'svelte';
+  import { SIZES, type Card, type CardPr, type Priority, type Size } from '../../../lib/hub-types';
   import type { CiState } from '../../../lib/types';
   import { STAGE_LABEL } from '../../../lib/stages';
   import { ago, safeUrl } from '../../../lib/format';
@@ -11,6 +12,13 @@
   import { COLUMN_LABEL, cap, count, day, hub, hubApi, prose } from '../hub.svelte';
   import ColumnIcon from './ColumnIcon.svelte';
   import NewFeature from './NewFeature.svelte';
+  import CardDescription from './CardDescription.svelte';
+  import CardLabels from './CardLabels.svelte';
+  import CardJira from './CardJira.svelte';
+  import CardLinks from './CardLinks.svelte';
+  import CardComments from './CardComments.svelte';
+  import CardHistory from './CardHistory.svelte';
+  import CardTarget from './CardTarget.svelte';
 
   /** One commitment in full: its parts by stage, the finish range, what holds it, its PRs and what happened. */
   let { card }: { card: Card } = $props();
@@ -20,34 +28,67 @@
   let error = $state<string | null>(null);
   const now = Date.now();
 
-  const STAGES: { key: keyof Omit<Rollup, 'total'>; label: string; tone: string }[] = [
-    { key: 'planned', label: 'Planned', tone: 's1' },
-    { key: 'building', label: 'Building', tone: 's2' },
-    { key: 'in_pr', label: 'In PR', tone: 's3' },
-    { key: 'merged', label: 'Merged', tone: 's4' },
-    { key: 'on_qa', label: 'On QA', tone: 's5' },
-    { key: 'qa_verified', label: 'QA verified', tone: 's6' },
-    { key: 'in_prod', label: 'In prod', tone: 's7' },
-  ];
+  /** The parts in four buckets; done counts as the board's card does (QA verified or in prod). */
+  const buckets = $derived.by(() => {
+    const r = card.rollup;
+    return [
+      { key: 'idle', label: 'Not started', n: r.planned, title: 'Planned' },
+      { key: 'building', label: 'Building', n: r.building + r.in_pr + r.merged, title: 'Building, in PR or merged' },
+      { key: 'qa', label: 'On QA', n: r.on_qa, title: 'On QA' },
+      { key: 'done', label: 'Done', n: r.qa_verified + r.in_prod, title: 'QA verified or in prod' },
+    ];
+  });
+  const doneOf = (c: Card) => c.rollup.qa_verified + c.rollup.in_prod;
+  const PRIORITY_WORD: Record<Priority, string> = { urgent: 'Urgent', high: 'High', medium: 'Medium', low: 'Low', none: 'No priority' };
+  /** "for 3 days", "for 5 hours": how long a card has been in its column. */
+  function lasting(since: string): string {
+    const mins = Math.max(0, (now - Date.parse(since)) / 60_000);
+    if (mins < 60) return `for ${count(Math.max(1, Math.round(mins)), 'minute')}`;
+    if (mins < 24 * 60) return `for ${count(Math.round(mins / 60), 'hour')}`;
+    return `for ${count(Math.round(mins / (24 * 60)), 'day')}`;
+  }
+  /** Whether the finish range meets the target date. */
+  const track = $derived.by(() => {
+    const f = card.forecast;
+    const t = card.target_date;
+    if (!f || !t) return null;
+    if (f.p85 <= t) return { text: `on track for ${day(t)}`, tone: '' };
+    if (f.p50 <= t) return { text: `may miss ${day(t)}`, tone: 'warn' };
+    return { text: `late for ${day(t)}`, tone: 'bad' };
+  });
   const CI: Record<string, CiState> = { passing: 'success', failing: 'failure', pending: 'pending' };
   const prCi = (pr: CardPr): CiState => (pr.ci ? CI[pr.ci] : 'none');
   const modules = $derived(card.modules.map((id) => hub.card(id)).filter((c) => !!c));
   const parent = $derived(hub.card(card.parent));
   const reworked = $derived(Object.values(card.rework).some((n) => n > 0));
 
+  async function size(e: Event) {
+    const v = (e.currentTarget as HTMLSelectElement).value as Size | '';
+    error = await hub.write(() => hubApi.edit(card.id, { estimate: v || null }));
+  }
+
+  async function priority(e: Event) {
+    const v = (e.currentTarget as HTMLSelectElement).value as Priority;
+    error = await hub.write(() => hubApi.edit(card.id, { priority: v }));
+  }
+
+  /** An owner shows on the overview, the people page and a module's feature: the board is read again. */
   async function assign(e: Event) {
     const v = (e.currentTarget as HTMLSelectElement).value;
     assigning = true;
-    error = null;
-    try {
-      await hubApi.assign(card.id, { assignee: v || null });
-      await hub.load();
-    } catch (err) {
-      error = (err as Error).message;
-    } finally {
-      assigning = false;
-    }
+    error = await hub.write(() => hubApi.assign(card.id, { assignee: v || null }), { board: true });
+    assigning = false;
   }
+
+  /** The card's whole history and comments, read when the panel opens on it. */
+  const story = $derived(hub.story?.card.id === card.id ? hub.story : null);
+  $effect(() => {
+    const id = card.id;
+    if (untrack(() => hub.story?.card.id) !== id) {
+      hub.story = null;
+      void hub.loadStory(id);
+    }
+  });
 
   function onkey(e: KeyboardEvent) {
     if (e.key === 'Escape' && !splitting && !e.defaultPrevented) hub.peek = null;
@@ -66,11 +107,11 @@
   <article class="detail">
     {#if parent}<button class="up" onclick={() => hub.open(parent.id)}>Module of {parent.id} {parent.title}</button>{/if}
     <h2>{card.title}</h2>
-    {#if card.description}<p class="desc">{card.description}</p>{/if}
+    <CardDescription {card} />
 
     <dl class="props">
       <dt>Stage</dt>
-      <dd><ColumnIcon column={card.column} />{COLUMN_LABEL[card.column]} <span class="faint">since {ago(card.column_since, now)}</span></dd>
+      <dd><ColumnIcon column={card.column} />{COLUMN_LABEL[card.column]} <span class="faint">{lasting(card.column_since)}</span></dd>
       <dt>Owner</dt>
       <dd>
         <select class="input slim" value={card.assignee ?? ''} onchange={assign} disabled={assigning} aria-label="Owner">
@@ -79,14 +120,35 @@
         </select>
       </dd>
       <dt>Priority</dt>
-      <dd><PriorityIcon priority={card.priority} />{card.priority === 'none' ? 'No priority' : card.priority[0].toUpperCase() + card.priority.slice(1)}</dd>
+      <dd>
+        <PriorityIcon priority={card.priority} />
+        <select class="input slim short" value={card.priority} onchange={priority} aria-label="Priority">
+          {#each Object.entries(PRIORITY_WORD) as [k, w] (k)}<option value={k}>{w}</option>{/each}
+        </select>
+      </dd>
       <dt>Target</dt>
-      <dd>{card.target_date ? day(card.target_date) : '–'}</dd>
+      <dd><CardTarget {card} onerror={(e) => (error = e)} /></dd>
+      <dt>Size</dt>
+      <dd>
+        <select class="input slim" value={card.estimate ?? ''} onchange={size} aria-label="Size">
+          <option value="">No size</option>
+          {#each SIZES as z (z)}<option value={z}>{z.toUpperCase()}</option>{/each}
+        </select>
+      </dd>
+      <dt>Labels</dt>
+      <dd><CardLabels {card} /></dd>
       {#if card.repo}<dt>Repo</dt><dd class="mono">{card.repo}</dd>{/if}
       <dt>Jira</dt>
-      <dd>{#if card.jira_key}<span class="mono">{card.jira_key}</span>{#if card.jira_status}<span class="chip">{card.jira_status}</span>{/if}{:else}<span class="faint">Not linked</span>{/if}</dd>
+      <dd class="wrap"><CardJira {card} /></dd>
     </dl>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
+
+    {#if card.blocked_by.length}
+      <section class="blocked" aria-label="Blocked">
+        <Icon name="block" size={14} />
+        <p>Blocked by {#each card.blocked_by as b, i (b)}{i ? ', ' : ''}<button class="inline" onclick={() => hub.open(b)}>{b}</button>{/each}: it waits until {card.blocked_by.length === 1 ? 'that card ships' : 'those cards ship'}.</p>
+      </section>
+    {/if}
 
     {#if card.at_risk}
       <section class="risk" aria-label="At risk">
@@ -96,13 +158,13 @@
     {/if}
 
     <section>
-      <h3 class="section-title">Parts by stage <span class="count">{card.rollup.total}</span></h3>
+      <h3 class="section-title">Parts <span class="count">{doneOf(card)} of {card.rollup.total} done</span></h3>
       {#if card.rollup.total}
-        <div class="bar" role="img" aria-label={STAGES.map((s) => `${s.label} ${card.rollup[s.key]}`).join(', ')}>
-          {#each STAGES as s (s.key)}{#if card.rollup[s.key]}<span class="seg {s.tone}" style:flex={card.rollup[s.key]} title="{s.label} {card.rollup[s.key]}"></span>{/if}{/each}
+        <div class="bar" role="img" aria-label={buckets.map((b) => `${b.label} ${b.n}`).join(', ')}>
+          {#each buckets as b (b.key)}{#if b.n}<span class="seg {b.key}" style:flex={b.n} title="{b.title}: {b.n}"></span>{/if}{/each}
         </div>
         <ul class="legend">
-          {#each STAGES as s (s.key)}<li class:zero={!card.rollup[s.key]}><span class="sw {s.tone}"></span>{s.label}<b>{card.rollup[s.key]}</b></li>{/each}
+          {#each buckets.filter((b) => b.n) as b (b.key)}<li title={b.title}><span class="sw {b.key}"></span>{b.label}<b>{b.n}</b></li>{/each}
         </ul>
       {:else}
         <p class="faint">No laptop item under it yet. It shows here once its owner's agents start on it.</p>
@@ -113,14 +175,13 @@
       <h3 class="section-title">Likely done</h3>
       {#if card.forecast}
         <p class="forecast" class:thin={card.forecast.thin}>
-          <b>{day(card.forecast.p50)} – {day(card.forecast.p85)}</b>
-          <span class="faint" title="Half the time by the first date, 85% of the time by the second (P50–P85); {card.forecast.basis}"
-            >Based on {count(card.forecast.sample_size, 'finished item')}</span
-          >
+          <b title="Half the time by the first date, 85% of the time by the second (P50–P85); {card.forecast.basis}">{day(card.forecast.p50)} – {day(card.forecast.p85)}</b>
+          {#if track}<span class="track {track.tone}">· {track.text}</span>{/if}
         </p>
+        <p class="faint small">Based on {count(card.forecast.sample_size, 'finished item')}.</p>
         {#if card.forecast.thin}<p class="faint small">Few finished items to go on, so treat this range as rough.</p>{/if}
       {:else}
-        <p class="faint">No forecast yet: its owner's laptop has not planned it.</p>
+        <p class="faint">No forecast yet: its owner's laptop has not planned it.{#if card.estimate} Size {card.estimate.toUpperCase()}.{/if}</p>
       {/if}
     </section>
 
@@ -133,7 +194,7 @@
           {/if}
           {#each card.waiting as w (w.since + w.what)}
             <li>
-              <span class="chip {w.kind === 'owner' ? 'warning' : ''}">{w.kind === 'external' ? cap(w.who) : w.kind === 'owner' ? `${hub.name(w.who)}'s decision` : hub.name(w.who)}</span>
+              <span class="chip {w.kind === 'owner' ? 'waiting' : ''}">{w.kind === 'external' ? cap(w.who) : w.kind === 'owner' ? `${hub.name(w.who)}'s decision` : hub.name(w.who)}</span>
               <span>{w.what}</span>
               <span class="faint">{ago(w.since, now)}</span>
             </li>
@@ -147,15 +208,19 @@
         <h3 class="section-title">Modules <span class="count">{modules.length}</span></h3>
         <ul class="rows">
           {#each modules as m (m.id)}
-            <li>
+            <li class="mod">
               <ColumnIcon column={m.column} />
-              <button class="link" onclick={() => hub.open(m.id)}><span class="mono">{m.id}</span> {m.title}</button>
-              {#if m.assignee}<Avatar who={m.assignee} label={hub.name(m.assignee)} size={16} />{:else}<span class="faint">Unassigned</span>{/if}
+              <button class="link" onclick={() => hub.open(m.id)}><span class="key">{m.id}</span> {m.title}</button>
+              <span class="faint">{COLUMN_LABEL[m.column]}</span>
+              <span class="who">{#if m.assignee}<Avatar who={m.assignee} label={hub.name(m.assignee)} size={16} /><span aria-hidden="true">{hub.name(m.assignee)}</span>{:else}<span class="faint">Unassigned</span>{/if}</span>
+              <span class="faint num">{m.rollup.total ? `${doneOf(m)}/${m.rollup.total} parts` : 'No parts yet'}</span>
             </li>
           {/each}
         </ul>
       </section>
     {/if}
+
+    <CardLinks {card} />
 
     {#if card.prs.length}
       <section>
@@ -202,14 +267,9 @@
       </section>
     {/if}
 
-    <section>
-      <h3 class="section-title">History</h3>
-      <ol class="history">
-        {#each card.history as h, i (i)}
-          <li><span class="when" title={h.at}>{ago(h.at, now)}</span><span>{h.by ? `${hub.name(h.by)}: ` : ''}{h.text}</span></li>
-        {/each}
-      </ol>
-    </section>
+    <CardComments {card} comments={story?.comments ?? null} />
+
+    <CardHistory {card} history={story?.history ?? card.history} />
   </article>
 </SidePanel>
 
@@ -249,10 +309,30 @@
     line-height: 1.3;
     letter-spacing: -0.01em;
   }
-  .desc {
-    margin: calc(-1 * var(--s3)) 0 0;
-    color: var(--text-2);
-    max-width: 65ch;
+  .blocked {
+    display: flex;
+    gap: var(--s2);
+    padding: var(--s2) var(--s3);
+    border-radius: var(--radius);
+    background: var(--red-soft);
+    color: var(--red-ink);
+    font-size: var(--text-sm);
+  }
+  .blocked p {
+    margin: 0;
+  }
+  .inline {
+    all: unset;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .inline:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  dd.wrap {
+    flex-wrap: wrap;
   }
   .props {
     display: grid;
@@ -261,22 +341,53 @@
     margin: 0;
     font-size: var(--text-sm);
   }
+  /* Each label sits on its field's line: both 28px tall. */
   dt {
     color: var(--text-3);
-    line-height: 24px;
+    line-height: 28px;
   }
   dd {
     display: flex;
     align-items: center;
     gap: 6px;
     margin: 0;
-    min-height: 24px;
+    min-height: 28px;
   }
-  .slim {
-    width: auto;
+  /* One inline-edit look for every field: a quiet control that shows its border on hover and focus. */
+  /* One width for every field, so their chevrons line up in one column; Priority's icon comes out of its width. */
+  .slim,
+  dd :global(.trigger) {
+    width: 168px;
     min-height: 26px;
     padding: 0 22px 0 6px;
+    border-color: transparent;
+    background-color: transparent;
     font-size: var(--text-sm);
+  }
+  .slim.short {
+    width: calc(168px - 20px);
+  }
+  .slim:hover,
+  .slim:focus-visible,
+  dd :global(.trigger:hover),
+  dd :global(.trigger:focus-visible) {
+    border-color: var(--line-strong);
+    background-color: var(--surface);
+  }
+  .mod .link {
+    flex: 1 1 200px;
+  }
+  .key {
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .who {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
   }
   .risk {
     display: flex;
@@ -306,29 +417,17 @@
   }
   .seg,
   .sw {
-    background: var(--surface-active);
+    background: var(--bar-idle);
   }
-  /* One step per stage, light to dark: planned is pale, in prod is the darkest. */
-  .s1 {
-    background: color-mix(in oklab, var(--green) 14%, var(--surface));
+  .building {
+    background: var(--status-building);
   }
-  .s2 {
-    background: color-mix(in oklab, var(--green) 28%, var(--surface));
-  }
-  .s3 {
-    background: color-mix(in oklab, var(--green) 42%, var(--surface));
-  }
-  .s4 {
-    background: color-mix(in oklab, var(--green) 56%, var(--surface));
-  }
-  .s5 {
-    background: color-mix(in oklab, var(--green) 70%, var(--surface));
-  }
-  .s6 {
-    background: color-mix(in oklab, var(--green) 85%, var(--surface));
-  }
-  .s7 {
+  /* The same colours as the status icons: On QA green, Verified (done) teal. */
+  .qa {
     background: var(--green);
+  }
+  .done {
+    background: var(--teal);
   }
   .legend {
     display: flex;
@@ -344,9 +443,6 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-  }
-  .legend li.zero {
-    color: var(--text-3);
   }
   .legend b {
     font-weight: 600;
@@ -371,6 +467,15 @@
   .forecast.thin b {
     color: var(--text-3);
   }
+  .track {
+    color: var(--text-2);
+  }
+  .track.warn {
+    color: var(--amber-ink);
+  }
+  .track.bad {
+    color: var(--red-ink);
+  }
   .small {
     margin: 0;
     font-size: var(--text-xs);
@@ -382,12 +487,15 @@
     border-top: 1px solid var(--line);
     font-size: var(--text-sm);
   }
+  /* One row height for module, PR, item and linked-card rows: 40px. */
   .rows li {
+    box-sizing: border-box;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px var(--s2);
-    padding: 6px 0;
+    min-height: 40px;
+    padding: 4px 0;
     border-bottom: 1px solid var(--line);
   }
   .link {
@@ -416,23 +524,6 @@
     margin: 0;
     white-space: pre-wrap;
     font-size: var(--text-sm);
-  }
-  .history {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    font-size: var(--text-sm);
-  }
-  .history li {
-    display: flex;
-    gap: var(--s3);
-    padding: 4px 0;
-  }
-  .when {
-    flex: none;
-    width: 40px;
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
   }
   .error {
     margin: 0;

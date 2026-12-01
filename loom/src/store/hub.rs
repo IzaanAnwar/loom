@@ -58,7 +58,7 @@ pub trait HubStore: Send + Sync {
 
     fn insert_outcome(&self, o: &Outcome) -> Result<()>;
     /// Each writer changes only its own columns, so none undoes another's write from a stale read (the Jira sync
-    /// waits on Jira between its read and its write). The card's key, once set, stays.
+    /// waits on Jira between its read and its write). Only a person changes a key once set (`set_jira_key`).
     /// Sets the outcome's card: claims `key` when it has none, else records `status` only when `key` is its card.
     /// Whether it applied (false: the outcome holds another card).
     fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool>;
@@ -131,6 +131,32 @@ pub trait HubStore: Send + Sync {
     fn add_card_event(&self, e: &CardEvent) -> Result<()>;
     /// A card's events, newest first, at most `limit`.
     fn card_events(&self, card: &str, limit: usize) -> Result<Vec<CardEvent>>;
+    /// CER-646: a person's Jira change to a card (an ask, or a key linked by hand): never touched by `put_card`,
+    /// so an edit can't undo it. It clears the card's Jira back-off.
+    fn set_card_jira(&self, id: &str, want: bool, made: bool, note: Option<&str>) -> Result<()>;
+    /// CER-646: the sync wrote (or found) `note` in the story's hub section; `made`: it made the story, so the ask
+    /// is met. Only these columns, so an ask taken back meanwhile stands.
+    fn jira_written(&self, id: &str, note: &str, made: bool) -> Result<()>;
+    /// CER-646: the card's Jira back-off: `tries` failures in a row, the next try not before `retry_at`.
+    fn set_jira_retry(&self, id: &str, tries: i64, retry_at: Option<Ts>) -> Result<()>;
+    /// CER-646: sets, changes or clears a card's Jira key by hand (its status goes until the next sync).
+    fn set_jira_key(&self, id: &str, key: Option<&str>) -> Result<()>;
+    /// A card's labels, sorted.
+    fn card_labels(&self, card: &str) -> Result<Vec<String>>;
+    fn set_card_labels(&self, card: &str, labels: &[String]) -> Result<()>;
+    /// A card's comments, oldest first, deleted ones included.
+    fn card_comments(&self, card: &str) -> Result<Vec<CardComment>>;
+    fn card_comment(&self, id: &str) -> Result<Option<CardComment>>;
+    /// How many of a card's comments are not deleted.
+    fn card_comment_count(&self, card: &str) -> Result<usize>;
+    fn add_card_comment(&self, c: &CardComment) -> Result<()>;
+    fn edit_card_comment(&self, id: &str, body: &str, at: Ts) -> Result<()>;
+    fn delete_card_comment(&self, id: &str, at: Ts) -> Result<()>;
+    /// The links from or to a card.
+    fn card_links(&self, card: &str) -> Result<Vec<CardLinkRow>>;
+    fn add_card_link(&self, l: &CardLinkRow) -> Result<()>;
+    /// Drops the link between two cards, whichever way it points.
+    fn drop_card_link(&self, a: &str, b: &str) -> Result<bool>;
     /// Every laptop item's newest stage, under a card or not.
     fn person_items(&self) -> Result<Vec<PersonItem>>;
     /// Owner questions open now or asked since `since`.
@@ -168,6 +194,7 @@ impl SqliteHub {
         // CER-632: deleted ciphertext is overwritten, not left in free pages.
         c.pragma_update(None, "secure_delete", "ON")?;
         c.execute_batch(HUB_SCHEMA)?;
+        add_columns(&c)?;
         let hub = SqliteHub { c: Mutex::new(c) };
         // F-74: a hub whose projection is older than this binary's (or missing) rebuilds it from its facts.
         if hub.meta(PROJECTION_KEY)?.as_deref() != Some(PROJECTION_VERSION) {
@@ -175,6 +202,36 @@ impl SqliteHub {
         }
         Ok(hub)
     }
+}
+
+/// CER-646: `hub_meta` key set when an older hub gets the Jira note or tries column: the next Jira sync records
+/// each linked story's note as written without writing it (whatever note it held), so the upgrade edits no story.
+pub const META_JIRA_SEED: &str = "jira.note.seed";
+
+/// CER-646: columns added to the hub's own tables since they shipped, added to an older hub on open.
+fn add_columns(c: &Connection) -> Result<()> {
+    const CARD: [(&str, &str); 6] = [
+        ("estimate", "TEXT"),
+        ("jira_want", "INTEGER NOT NULL DEFAULT 0"),
+        ("jira_made", "INTEGER NOT NULL DEFAULT 0"),
+        ("jira_note", "TEXT"),
+        ("jira_tries", "INTEGER NOT NULL DEFAULT 0"),
+        ("jira_retry_at", "TEXT"),
+    ];
+    let have: Vec<String> = {
+        let mut st = c.prepare("SELECT name FROM pragma_table_info('card')")?;
+        st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+    };
+    for (col, ty) in CARD {
+        if !have.iter().any(|h| h == col) {
+            c.execute_batch(&format!("ALTER TABLE card ADD COLUMN {col} {ty}"))?;
+            // A hub from before the note, or from before the fenced section (it has the note, not the tries).
+            if col == "jira_note" || col == "jira_tries" {
+                c.execute("INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, '1')", [META_JIRA_SEED])?;
+            }
+        }
+    }
+    Ok(())
 }
 
 const PROJECTION_KEY: &str = "projection.version";
@@ -1093,11 +1150,13 @@ impl HubStore for SqliteHub {
     }
 
     fn put_card(&self, c: &CardRow) -> Result<()> {
+        // The Jira columns are written on insert only; after that `set_card_jira` keeps them.
         self.c.lock()?.execute(
-            "INSERT INTO card (id, parent_id, description, priority, target_date, release_notes, pause) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET parent_id = excluded.parent_id, \
-             description = excluded.description, priority = excluded.priority, target_date = excluded.target_date, \
-             release_notes = excluded.release_notes, pause = excluded.pause",
+            "INSERT INTO card (id, parent_id, description, priority, target_date, release_notes, pause, estimate, \
+             jira_want, jira_made, jira_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
+             parent_id = excluded.parent_id, description = excluded.description, priority = excluded.priority, \
+             target_date = excluded.target_date, release_notes = excluded.release_notes, pause = excluded.pause, \
+             estimate = excluded.estimate",
             params![
                 c.id,
                 c.parent_id,
@@ -1105,10 +1164,145 @@ impl HubStore for SqliteHub {
                 c.priority,
                 c.target_date,
                 c.release_notes,
-                c.pause.as_ref().map(Value::to_string)
+                c.pause.as_ref().map(Value::to_string),
+                c.estimate,
+                c.jira_want,
+                c.jira_made,
+                c.jira_note
             ],
         )?;
         Ok(())
+    }
+
+    fn set_card_jira(&self, id: &str, want: bool, made: bool, note: Option<&str>) -> Result<()> {
+        self.c.lock()?.execute(
+            "INSERT INTO card (id, jira_want, jira_made, jira_note) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
+             jira_want = excluded.jira_want, jira_made = excluded.jira_made, jira_note = excluded.jira_note, \
+             jira_tries = 0, jira_retry_at = NULL",
+            params![id, want, made, note],
+        )?;
+        Ok(())
+    }
+
+    fn jira_written(&self, id: &str, note: &str, made: bool) -> Result<()> {
+        self.c.lock()?.execute(
+            "INSERT INTO card (id, jira_made, jira_note) VALUES (?1, ?3, ?2) ON CONFLICT (id) DO UPDATE SET \
+             jira_note = ?2, jira_made = jira_made OR ?3, jira_want = CASE WHEN ?3 THEN 0 ELSE jira_want END",
+            params![id, note, made],
+        )?;
+        Ok(())
+    }
+
+    fn set_jira_retry(&self, id: &str, tries: i64, retry_at: Option<Ts>) -> Result<()> {
+        self.c.lock()?.execute(
+            "INSERT INTO card (id, jira_tries, jira_retry_at) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
+             jira_tries = ?2, jira_retry_at = ?3",
+            params![id, tries, retry_at],
+        )?;
+        Ok(())
+    }
+
+    fn set_jira_key(&self, id: &str, key: Option<&str>) -> Result<()> {
+        self.c.lock()?.execute("UPDATE outcome SET jira_key = ?, jira_status = NULL WHERE id = ?", params![key, id])?;
+        Ok(())
+    }
+
+    fn card_labels(&self, card: &str) -> Result<Vec<String>> {
+        let c = self.c.lock()?;
+        // The primary key (card_id, label).
+        let mut st = c.prepare("SELECT label FROM card_label WHERE card_id = ? ORDER BY label LIMIT 100")?;
+        Ok(st.query_map([card], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn set_card_labels(&self, card: &str, labels: &[String]) -> Result<()> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM card_label WHERE card_id = ?", [card])?;
+        for l in labels {
+            tx.execute("INSERT OR IGNORE INTO card_label (card_id, label) VALUES (?, ?)", params![card, l])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn card_comments(&self, card: &str) -> Result<Vec<CardComment>> {
+        let c = self.c.lock()?;
+        // card_comment_card (card_id, at).
+        let mut st = c.prepare(&format!(
+            "SELECT {COMMENT} FROM card_comment WHERE card_id = ? ORDER BY at, id LIMIT {LIST_MAX}"
+        ))?;
+        Ok(st.query_map([card], comment_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn card_comment_count(&self, card: &str) -> Result<usize> {
+        // card_comment_card (card_id, at).
+        let n: i64 = self.c.lock()?.query_row(
+            "SELECT COUNT(*) FROM card_comment WHERE card_id = ? AND deleted_at IS NULL",
+            [card],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
+    fn card_comment(&self, id: &str) -> Result<Option<CardComment>> {
+        Ok(self
+            .c
+            .lock()?
+            .query_row(&format!("SELECT {COMMENT} FROM card_comment WHERE id = ?"), [id], comment_row)
+            .optional()?)
+    }
+
+    fn add_card_comment(&self, x: &CardComment) -> Result<()> {
+        self.c.lock()?.execute(
+            &format!("INSERT INTO card_comment ({COMMENT}) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+            params![x.id, x.card_id, x.by, x.at, x.body, x.edited_at, x.deleted_at],
+        )?;
+        Ok(())
+    }
+
+    fn edit_card_comment(&self, id: &str, body: &str, at: Ts) -> Result<()> {
+        self.c.lock()?.execute(
+            "UPDATE card_comment SET body = ?, edited_at = ? WHERE id = ? AND deleted_at IS NULL",
+            params![body, at, id],
+        )?;
+        Ok(())
+    }
+
+    fn delete_card_comment(&self, id: &str, at: Ts) -> Result<()> {
+        self.c.lock()?.execute(
+            "UPDATE card_comment SET body = '', deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
+            params![at, id],
+        )?;
+        Ok(())
+    }
+
+    fn card_links(&self, card: &str) -> Result<Vec<CardLinkRow>> {
+        let c = self.c.lock()?;
+        // The primary key (from_id, to_id) and card_link_to.
+        let mut st = c.prepare(&format!(
+            "SELECT from_id, to_id, kind, by_person, at FROM card_link WHERE from_id = ?1 \
+             UNION SELECT from_id, to_id, kind, by_person, at FROM card_link WHERE to_id = ?1 \
+             ORDER BY at, from_id, to_id LIMIT {LIST_MAX}"
+        ))?;
+        let rows = st.query_map([card], |r| {
+            Ok(CardLinkRow { from_id: r.get(0)?, to_id: r.get(1)?, kind: r.get(2)?, by: r.get(3)?, at: r.get(4)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn add_card_link(&self, l: &CardLinkRow) -> Result<()> {
+        self.c.lock()?.execute(
+            "INSERT INTO card_link (from_id, to_id, kind, by_person, at) VALUES (?, ?, ?, ?, ?)",
+            params![l.from_id, l.to_id, l.kind, l.by, l.at],
+        )?;
+        Ok(())
+    }
+
+    fn drop_card_link(&self, a: &str, b: &str) -> Result<bool> {
+        Ok(self.c.lock()?.execute(
+            "DELETE FROM card_link WHERE (from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)",
+            params![a, b],
+        )? > 0)
     }
 
     fn add_card_event(&self, e: &CardEvent) -> Result<()> {
@@ -1239,12 +1433,25 @@ impl HubStore for SqliteHub {
     }
 }
 
+const COMMENT: &str = "id, card_id, by_person, at, body, edited_at, deleted_at";
+fn comment_row(r: &Row) -> rusqlite::Result<CardComment> {
+    Ok(CardComment {
+        id: r.get(0)?,
+        card_id: r.get(1)?,
+        by: r.get(2)?,
+        at: r.get(3)?,
+        body: r.get(4)?,
+        edited_at: r.get(5)?,
+        deleted_at: r.get(6)?,
+    })
+}
+
 impl SqliteHub {
     fn card_list(&self, cond: &str, arg: Option<&str>) -> Result<Vec<CardRow>> {
         let c = self.c.lock()?;
         let mut st = c.prepare(&format!(
-            "SELECT id, parent_id, description, priority, target_date, release_notes, pause FROM card {cond} \
-             ORDER BY id LIMIT {LIST_MAX}"
+            "SELECT id, parent_id, description, priority, target_date, release_notes, pause, estimate, jira_want, \
+             jira_made, jira_note, jira_tries, jira_retry_at FROM card {cond} ORDER BY id LIMIT {LIST_MAX}"
         ))?;
         let rows = st.query_map(rusqlite::params_from_iter(arg), |r| {
             let pause: Option<String> = r.get(6)?;
@@ -1256,6 +1463,12 @@ impl SqliteHub {
                 target_date: r.get(4)?,
                 release_notes: r.get(5)?,
                 pause: pause.and_then(|p| serde_json::from_str(&p).ok()),
+                estimate: r.get(7)?,
+                jira_want: r.get(8)?,
+                jira_made: r.get(9)?,
+                jira_note: r.get(10)?,
+                jira_tries: r.get(11)?,
+                jira_retry_at: r.get(12)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1403,6 +1616,61 @@ mod tests {
         h.rebuild_projection().unwrap();
         assert_eq!(stage(&h), "in_prod", "after the rebuild");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// CER-646: a hub made before the card's size and Jira columns gets them on open, its cards kept.
+    #[test]
+    fn an_older_hub_gets_the_new_card_columns_on_open() {
+        let dir = std::env::temp_dir().join(format!("loom-hubstore-cols-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hub.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE card (id TEXT PRIMARY KEY, parent_id TEXT, description TEXT NOT NULL DEFAULT '', \
+                 priority TEXT NOT NULL DEFAULT 'none', target_date TEXT, release_notes TEXT NOT NULL DEFAULT '', \
+                 pause TEXT); INSERT INTO card (id, description) VALUES ('TEAM-1', 'kept');",
+            )
+            .unwrap();
+        let h = SqliteHub::open(&path).unwrap();
+        let c = h.card("TEAM-1").unwrap().unwrap();
+        assert_eq!((c.description.as_str(), c.estimate.clone(), c.jira_want), ("kept", None, false));
+        assert_eq!(h.meta(META_JIRA_SEED).unwrap().as_deref(), Some("1"), "its first Jira pass writes nothing");
+        let fresh = SqliteHub::open(&dir.join("fresh.db")).unwrap();
+        assert_eq!(fresh.meta(META_JIRA_SEED).unwrap(), None, "a new hub has no stories to keep quiet about");
+        h.put_card(&CardRow { estimate: Some("m".into()), ..c }).unwrap();
+        h.set_card_jira("TEAM-1", true, false, None).unwrap();
+        let c = h.card("TEAM-1").unwrap().unwrap();
+        assert_eq!((c.estimate.as_deref(), c.jira_want), (Some("m"), true));
+        drop(h);
+        SqliteHub::open(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CER-646: a hub that ran the unfenced note (the note column, not the tries) is seeded too, so its first
+    /// pass with the fenced section records the new text instead of rewriting every story.
+    #[test]
+    fn a_hub_with_the_unfenced_note_is_seeded_on_open() {
+        let dir = std::env::temp_dir().join(format!("loom-hubstore-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hub.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE card (id TEXT PRIMARY KEY, parent_id TEXT, description TEXT NOT NULL DEFAULT '', \
+                 priority TEXT NOT NULL DEFAULT 'none', target_date TEXT, release_notes TEXT NOT NULL DEFAULT '', \
+                 pause TEXT, estimate TEXT, jira_want INTEGER NOT NULL DEFAULT 0, \
+                 jira_made INTEGER NOT NULL DEFAULT 0, jira_note TEXT); \
+                 INSERT INTO card (id, jira_made, jira_note) VALUES ('TEAM-1', 1, 'TEAM-1 on the team board.');",
+            )
+            .unwrap();
+        let h = SqliteHub::open(&path).unwrap();
+        assert_eq!(h.meta(META_JIRA_SEED).unwrap().as_deref(), Some("1"));
+        assert_eq!(h.card("TEAM-1").unwrap().unwrap().jira_note.as_deref(), Some("TEAM-1 on the team board."));
+        drop(h);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// F-77: a question on the outcome itself (no laptop item) is in its owner queue.

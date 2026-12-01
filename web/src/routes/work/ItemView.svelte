@@ -155,7 +155,7 @@
       {#if view.next}
         <p class="next" data-next={view.next.owes}>
           <span class="muted">Next</span>
-          <span>{view.next.what}</span>{#if view.next.owes === 'owner'}<span class="chip warning">owner</span>{:else if view.next.who}<span class="chip">{view.next.who}</span>{/if}
+          <span>{view.next.what}</span>{#if view.next.owes === 'owner'}<span class="chip waiting">owner</span>{:else if view.next.who}<span class="chip">{view.next.who}</span>{/if}
           {#if view.next.command && view.next.owes !== 'owner'}
             <details class="for-agents"><summary>for agents</summary><code class="mono">{view.next.command}</code></details>
           {/if}
