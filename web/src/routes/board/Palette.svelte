@@ -101,8 +101,10 @@
     if (top) out.push({ key: `r-${top.id}`, type: 'row', r: top, section: 'Top hit', top: true });
     for (const g of res.groups.filter((g) => g.shown)) {
       // CER-655: every time the owner typed the words shows, not two of them.
-      const shown = g.rows.some((r) => r.why === 'phrase') ? 8 : 2;
-      for (const r of g.rows.filter((r) => r.id !== top?.id).slice(0, shown)) out.push({ key: `r-${r.id}`, type: 'row', r, section: g.label });
+      const mine = g.rows.some((r) => r.why === 'phrase');
+      const shown = mine ? 8 : 2;
+      for (const r of g.rows.filter((r) => r.id !== top?.id).slice(0, shown))
+        out.push({ key: `r-${r.id}`, type: 'row', r, section: mine ? 'Your messages' : g.label });
     }
     return out;
   });
@@ -276,7 +278,7 @@
     />
     <button class="btn ghost small icon close" onclick={close} aria-label="Close" title="Close  Esc"><Icon name="close" size={14} /></button>
   </div>
-  {#if query.trim()}
+  {#if query.trim() && (said || res?.groups.some((g) => g.rows.some((r) => r.kind === 'prompt' || r.kind === 'answer')))}
     <div class="said" role="group" aria-label="Who said it">
       {#each SAID as s (s.label)}
         <button class="said-opt" aria-pressed={said === s.token} onclick={() => setSaid(s.token)}>{s.label}</button>

@@ -7,7 +7,12 @@
   let { row, top = false }: { row: SearchRow; top?: boolean } = $props();
 
   const led = $derived(ledTo(row));
-  const right = $derived(row.state ?? '');
+  /** CER-655: the owner's messages show when, to the minute, so newest first can be seen. */
+  const right = $derived(
+    row.kind === 'prompt' && row.at
+      ? `${row.session ?? ''} · ${new Date(row.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`
+      : (row.state ?? ''),
+  );
 </script>
 
 <span class="icon" aria-hidden="true"><Icon name={KIND_ICON[row.kind]} size={16} /></span>
@@ -24,7 +29,7 @@
       {#if row.more > 0}<span class="more">+{row.more}</span>{/if}
     </span>
   {/if}
-  {#if row.reply}<span class="line2 reply" data-reply><span class="where">agent ·</span>{row.reply}</span>{/if}
+  {#if row.reply}<span class="line2 reply" data-reply><span class="where">Agent replied ·</span>{row.reply}</span>{/if}
 </span>
 
 <style>
@@ -66,6 +71,8 @@
   }
   .reply {
     color: var(--text-2);
+    padding-left: 12px;
+    border-left: 2px solid var(--border);
   }
   .chip {
     flex: none;

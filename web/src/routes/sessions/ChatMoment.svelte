@@ -1,7 +1,6 @@
 <script lang="ts">
   import { api } from '../../lib/api';
   import { copyText } from '../../lib/copy';
-  import { clockTime } from '../../lib/format';
   import Markdown from '../../lib/Markdown.svelte';
   import type { ChatView } from '../../lib/types';
 
@@ -12,6 +11,14 @@
   let chat = $state<ChatView | null>(null);
   let error = $state('');
   let focus = $state<HTMLElement | null>(null);
+  let copied = $state(false);
+  const hhmm = (at: string) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  async function copy() {
+    if (!chat) return;
+    await copyText(chat.resume, 'the command');
+    copied = true;
+    setTimeout(() => (copied = false), 2000);
+  }
 
   $effect(() => {
     chat = null;
@@ -30,8 +37,8 @@
   <header>
     <h2>Conversation</h2>
     {#if chat}
-      <span class="where">{chat.account ?? ''}</span>
-      <button class="btn small" onclick={() => copyText(chat!.resume, 'the resume command')} title={chat.resume} data-resume>Continue this chat</button>
+      <span class="where">{#if chat.account}Account: {chat.account}{/if}</span>
+      <button class="btn small" onclick={copy} title={chat.resume} data-resume>{copied ? 'Copied' : 'Copy command to continue'}</button>
     {/if}
   </header>
   {#if error}<p class="err" role="alert">{error}</p>{/if}
@@ -41,12 +48,12 @@
       {#each chat.lines as l, i (l.line)}
         {#if i === chat.focus}
           <li class="msg {l.who} hit" bind:this={focus} aria-current="true" data-line={l.line}>
-            <span class="who">{l.who === 'you' ? 'You' : 'Agent'} · {clockTime(l.at)}</span>
+            <span class="who">{l.who === 'you' ? 'You' : 'Agent'} · {hhmm(l.at)}</span>
             <div class="body"><Markdown text={l.text} cut={1200} /></div>
           </li>
         {:else}
           <li class="msg {l.who}" data-line={l.line}>
-            <span class="who">{l.who === 'you' ? 'You' : 'Agent'} · {clockTime(l.at)}</span>
+            <span class="who">{l.who === 'you' ? 'You' : 'Agent'} · {hhmm(l.at)}</span>
             <div class="body"><Markdown text={l.text} cut={600} /></div>
           </li>
         {/if}
@@ -61,7 +68,7 @@
   .moment {
     display: grid;
     gap: 8px;
-    margin: 0 24px 16px;
+    margin: 16px 24px;
     padding: 12px 14px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -89,7 +96,8 @@
     display: block;
     padding: 6px 8px;
     border-radius: var(--radius);
-    background: var(--surface-2, var(--card));
+    background: var(--bg);
+    border: 1px solid var(--divider, var(--border));
     font-size: var(--text-xs);
     overflow-wrap: anywhere;
   }

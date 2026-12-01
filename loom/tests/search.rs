@@ -290,7 +290,7 @@ fn rows_say_where_they_matched_and_answer_inline() {
     let r = ask(&fx, "seprate email secuity");
     let p = r.results.iter().find(|x| x.kind.as_str() == "prompt").unwrap();
     assert_eq!(p.source, Some("owner_words"));
-    assert!(p.place.starts_with("you, in"));
+    assert!(p.place.starts_with("You said in"));
     let r = ask(&fx, "phishing scan");
     let a = r.results.iter().find(|x| x.kind.as_str() == "answer").expect("the turn's final answer");
     assert_eq!(a.source, Some("agent_words"));

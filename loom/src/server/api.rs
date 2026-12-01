@@ -1075,6 +1075,15 @@ pub struct ChatView {
     pub resume: String,
 }
 
+/// A path under the home folder written from `~` (the shell expands it, and the page names no home folder).
+fn tilde(p: &std::path::Path) -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match home.as_ref().and_then(|h| p.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => p.display().to_string(),
+    }
+}
+
 /// `GET /api/search/chat?session=&at=`: the messages around transcript line `at` of a session (CER-655).
 pub async fn search_chat(State(s): State<Shared>, Query(q): Query<ChatQuery>) -> ApiResult<Json<ChatView>> {
     let sid = q.session.clone();
@@ -1103,7 +1112,7 @@ pub async fn search_chat(State(s): State<Shared>, Query(q): Query<ChatQuery>) ->
         resume.push_str(&format!("cd {cwd} && "));
     }
     if let Some(a) = config {
-        resume.push_str(&format!("CLAUDE_CONFIG_DIR={} ", a.display()));
+        resume.push_str(&format!("CLAUDE_CONFIG_DIR={} ", tilde(a)));
     }
     resume.push_str(&format!("claude --resume {sid}"));
     Ok(Json(ChatView {
@@ -1111,7 +1120,7 @@ pub async fn search_chat(State(s): State<Shared>, Query(q): Query<ChatQuery>) ->
         session,
         lines,
         focus,
-        account: account.map(|a| a.display().to_string()),
+        account: account.map(|a| tilde(&a)),
         resume,
     }))
 }

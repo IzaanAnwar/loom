@@ -810,8 +810,8 @@ pub(crate) fn detail(
         Kind::Commit => "commit".into(),
         Kind::Message => "message".into(),
         Kind::Session => "session".into(),
-        Kind::Prompt => format!("you, in {}", session_label.clone().unwrap_or_default()),
-        Kind::Answer => format!("answer, in {}", session_label.clone().unwrap_or_default()),
+        Kind::Prompt => format!("You said in {}", session_label.clone().unwrap_or_default()),
+        Kind::Answer => format!("Agent replied in {}", session_label.clone().unwrap_or_default()),
         Kind::Report => "report".into(),
         Kind::Doc => d.title.split(" › ").next().unwrap_or("").to_string(),
     };

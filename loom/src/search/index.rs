@@ -87,11 +87,12 @@ pub fn account_dirs(pattern: &str) -> Vec<PathBuf> {
 /// The transcript roots and doc globs to read: the configured ones and, per account folder, its projects and
 /// memories (CER-655).
 fn sources_of(cfg: &crate::config::SearchConfig) -> (Vec<String>, Vec<String>) {
-    let mut transcripts = cfg.transcripts.clone();
-    let mut docs = cfg.docs.clone();
-    for dir in cfg.accounts.as_deref().map(account_dirs).unwrap_or_default() {
+    let norm = |g: &String| if cfg!(windows) { g.replace('\\', "/") } else { g.clone() };
+    let mut transcripts: Vec<String> = cfg.transcripts.iter().map(norm).collect();
+    let mut docs: Vec<String> = cfg.docs.iter().map(norm).collect();
+    for dir in cfg.accounts.as_deref().filter(|a| !a.is_empty()).map(account_dirs).unwrap_or_default() {
         for (list, glob) in [(&mut transcripts, "projects/*"), (&mut docs, "projects/*/memory/*.md")] {
-            let g = format!("{}/{glob}", dir.display());
+            let g = format!("{}/{glob}", slashed(&dir));
             if !list.contains(&g) {
                 list.push(g);
             }

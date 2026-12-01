@@ -26,7 +26,8 @@ const config = readFileSync(`${repo}loom/fixtures/test-loom.toml`, 'utf8')
   .replace('interval = "2m"', 'interval = "1m"')
   .replace(/^clones = .*$/m, `clones = "${root}clones"`)
   // CER-655: search reads the demo's own Claude account folders (one transcript of the owner's chats), not yours.
-  .replace('transcripts = ["~/.claude-work/projects/*"]', `transcripts = []\naccounts = "${root}accounts/.claude*"`)
+  .replace('transcripts = ["~/.claude-work/projects/*"]', 'transcripts = []')
+  .replace('accounts = ""', `accounts = "${root}accounts/.claude*"`)
   .replace('docs = ["~/Work/acme/briefs/**/*.md", "~/.claude-work/projects/*/memory/*.md"]', 'docs = []');
 writeFileSync(`${root}loom.toml`, config);
 
