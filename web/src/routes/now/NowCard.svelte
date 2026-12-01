@@ -243,10 +243,11 @@
     <p class="done" role="status">You answered “{sent}”. {isTask ? 'The agent checks it and closes the task.' : 'The asking session hears it now.'}</p>
   {:else if card.owner_confirms}
     <div class="confirm" role="group" aria-label="Your approval" data-owner-confirms>
-      <p>{card.answer_from?.handle ?? 'An agent'} approved for you. Items are only created when you approve.</p>
+      <p id="confirm-{card.id}">Waiting for you. {card.answer_from?.handle ?? 'An agent'} said yes on your behalf, but the items are only created when you approve.</p>
       <div class="options" class:inline={!full}>
-        <button class="option first" disabled={off} onclick={approve} data-option="1">
+        <button class="option first" disabled={off} onclick={approve} data-option="1" aria-describedby="confirm-{card.id}">
           <span class="label">{#if keys}<kbd aria-hidden="true">1</kbd>{/if}Approve and create</span>
+          {#if full}<span class="desc">Creates the plan's items under {card.work_id}</span>{/if}
         </button>
       </div>
     </div>
@@ -681,9 +682,17 @@
     gap: 8px;
   }
   .confirm p {
-    margin: 0;
-    color: var(--text-2);
+    margin: 4px 0 0;
+    padding-left: 8px;
+    border-left: 2px solid var(--warning-ink);
+    color: var(--text);
+    font-weight: 500;
     font-size: var(--text-sm);
+  }
+  @media (pointer: coarse) {
+    .confirm kbd {
+      display: none;
+    }
   }
   .error {
     margin: 0;
