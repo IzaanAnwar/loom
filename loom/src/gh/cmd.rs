@@ -182,9 +182,10 @@ pub const GIT_DEADLINE: Duration = Duration::from_secs(20);
 pub fn git(dir: &std::path::Path, args: &[&str], deadline: Duration) -> std::io::Result<std::process::Output> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
-    // CER-660: under the sync's write lock a partial clone must not fetch missing objects on demand either.
+    // CER-660: under the sync's write lock a partial clone must not fetch missing objects on demand either (an older
+    // git ignores GIT_NO_LAZY_FETCH; an empty protocol allow list stops every transport).
     if !super::heads::network_allowed() {
-        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        cmd.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
     }
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let drain = |p: Option<Box<dyn Read + Send>>| {
