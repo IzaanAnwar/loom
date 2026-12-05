@@ -100,7 +100,11 @@
     const top = res.top;
     if (top) out.push({ key: `r-${top.id}`, type: 'row', r: top, section: 'Top hit', top: true });
     for (const g of res.groups.filter((g) => g.shown)) {
-      for (const r of g.rows.filter((r) => r.id !== top?.id).slice(0, 2)) out.push({ key: `r-${r.id}`, type: 'row', r, section: g.label });
+      // CER-655: every time the owner typed the words shows, not two of them.
+      const mine = g.rows.some((r) => r.why === 'phrase');
+      const shown = mine ? 8 : 2;
+      for (const r of g.rows.filter((r) => r.id !== top?.id).slice(0, shown))
+        out.push({ key: `r-${r.id}`, type: 'row', r, section: mine ? 'Your messages' : g.label });
     }
     return out;
   });
@@ -127,6 +131,20 @@
   $effect(() => {
     if (activeKey !== null && !entries.some((e) => e.key === activeKey)) activeKey = entries[0]?.key ?? null;
   });
+
+  /** CER-655: everything, the owner's own messages, or the agents' replies (a `type:` filter on the query). */
+  const SAID = [
+    { label: 'Everything', token: '' },
+    { label: 'Said by me', token: 'type:prompt' },
+    { label: 'Agent replies', token: 'type:answer' },
+  ];
+  const said = $derived(SAID.find((s) => s.token && query.split(/\s+/).includes(s.token))?.token ?? '');
+  function setSaid(token: string) {
+    const words = query.split(/\s+/).filter((w) => w && !SAID.some((s) => s.token && s.token === w));
+    query = [...words, token].filter(Boolean).join(' ');
+    oninput();
+    input.focus();
+  }
 
   function schedule(q: string) {
     clearTimeout(timer);
@@ -260,6 +278,13 @@
     />
     <button class="btn ghost small icon close" onclick={close} aria-label="Close" title="Close  Esc"><Icon name="close" size={14} /></button>
   </div>
+  {#if query.trim() && (said || res?.groups.some((g) => g.rows.some((r) => r.kind === 'prompt' || r.kind === 'answer')))}
+    <div class="said" role="group" aria-label="Who said it">
+      {#each SAID as s (s.label)}
+        <button class="said-opt" aria-pressed={said === s.token} onclick={() => setSaid(s.token)}>{s.label}</button>
+      {/each}
+    </div>
+  {/if}
   {#if res && query.trim() && res.parsed.chips.length}
     <div class="chips" aria-label="Filters">
       {#each res.parsed.chips as c (c.token + c.kind)}
@@ -323,6 +348,24 @@
 </dialog>
 
 <style>
+  .said {
+    display: flex;
+    gap: 4px;
+    padding: 0 12px 8px;
+  }
+  .said-opt {
+    padding: 2px 8px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: none;
+    color: var(--text-2);
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+  .said-opt[aria-pressed='true'] {
+    border-color: var(--accent);
+    color: var(--text);
+  }
   .palette {
     margin: 12vh auto auto;
     width: min(640px, calc(100vw - 32px));

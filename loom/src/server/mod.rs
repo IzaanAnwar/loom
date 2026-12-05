@@ -383,6 +383,7 @@ fn routes() -> Router<Shared> {
         .route("/api/render", post(api::render))
         .route("/api/search", get(api::search))
         .route("/api/search/preview", get(api::search_preview))
+        .route("/api/search/chat", get(api::search_chat))
         .route("/api/search/recent", get(api::search_recent))
         .route("/api/search/related", get(api::search_related))
         .route("/api/search/log", post(api::search_log).delete(api::search_log_clear))
@@ -534,7 +535,7 @@ fn ensure_serving(app: &App, port: u16) -> Result<(SocketAddr, bool)> {
         let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.args(["serve", "--port", &port.to_string()]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        crate::sys::own_group(&mut cmd);
         cmd.spawn()?;
         if !(0..50).any(|_| {
             std::thread::sleep(Duration::from_millis(100));
@@ -556,8 +557,16 @@ fn sign_in_link(app: &mut App, addr: SocketAddr, next: Option<&str>) -> Result<S
 
 /// `fallback` says what to do instead; it never repeats a sign-in link.
 fn open_browser(url: &str, fallback: &str) -> Result<()> {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let status = Command::new(opener).arg(url).status()?;
+    // CER-652: Windows hands a URL to the default browser through the shell's URL handler (no `start`, whose quoting
+    // would split a link at `&`).
+    let (opener, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else {
+        ("xdg-open", &[])
+    };
+    let status = Command::new(opener).args(args).arg(url).status()?;
     if !status.success() {
         return Err(Error::internal(format!("{opener} failed; {fallback}")));
     }

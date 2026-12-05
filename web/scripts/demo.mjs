@@ -24,7 +24,11 @@ mkdirSync(`${root}bin`, { recursive: true });
 const config = readFileSync(`${repo}loom/fixtures/test-loom.toml`, 'utf8')
   .replace('ancestors = ["claude"]', 'ancestors = []')
   .replace('interval = "2m"', 'interval = "1m"')
-  .replace(/^clones = .*$/m, `clones = "${root}clones"`);
+  .replace(/^clones = .*$/m, `clones = "${root}clones"`)
+  // CER-655: search reads the demo's own Claude account folders (one transcript of the owner's chats), not yours.
+  .replace('transcripts = ["~/.claude-work/projects/*"]', 'transcripts = []')
+  .replace('accounts = ""', `accounts = "${root}accounts/.claude*"`)
+  .replace('docs = ["~/Work/acme/briefs/**/*.md", "~/.claude-work/projects/*/memory/*.md"]', 'docs = []');
 writeFileSync(`${root}loom.toml`, config);
 
 const env = (extra = {}) => {
@@ -125,6 +129,32 @@ const sha87 = 'a87f00d1e2c3b4a5968778695a4b3c2d1e0f9a87';
 
 // Sessions and their agents. Earlier runs ended (with models and tokens) before today's live ones started.
 const S = { loom: 'demo-0001-loom-builder', landing: 'demo-0002-landing-navbar', cm: 'demo-0003-cm-billing', dns: 'demo-0004-dns-ops' };
+// CER-655: the owner asked "what is status" in two sessions of a second account; search finds each time and lands in
+// the conversation.
+{
+  const chat = (sid, rows) => {
+    const dir = `${root}accounts/.claude-work/projects/-w-acme`;
+    mkdirSync(dir, { recursive: true });
+    const line = ([who, text, mins]) => JSON.stringify(who === 'you'
+      ? { type: 'user', origin: { kind: 'human' }, timestamp: minsAgo(mins), message: { role: 'user', content: text } }
+      : { type: 'assistant', timestamp: minsAgo(mins), message: { role: 'assistant', content: [{ type: 'text', text }] } });
+    writeFileSync(`${dir}/${sid}.jsonl`, rows.map(line).join('\n') + '\n');
+  };
+  chat(S.loom, [
+    ['you', 'pick up CER-2 and get the expiry alerts to QA', 300],
+    ['agent', 'On it: CER-2 has a PR open; QA deploy waits on review.', 298],
+    ['you', 'what is status', 180],
+    ['agent', 'CER-2 is in review with CI green; the reminder email copy waits on your approval (D-1).', 179],
+    ['you', 'ok, ping me when QA passes', 170],
+    ['agent', 'Will do.', 169],
+  ]);
+  chat(S.dns, [
+    ['you', 'what is status of the DS rollover?', 90],
+    ['agent', 'The DS rollover test fails when the signature validity is under 7 days; the fix is in CER-9.', 89],
+    ['you', 'what is status', 30],
+    ['agent', 'CER-9 is building; the DNSSEC question D-3 waits on you.', 29],
+  ]);
+}
 const startSession = (sid, cwd, when) =>
   hook('session-start', { session_id: sid, cwd, source: 'startup', transcript_path: `/tmp/${sid}.jsonl`, hook_event_name: 'SessionStart' }, at(when));
 startSession(S.loom, repo, minsAgo(240));
@@ -207,7 +237,11 @@ writeFileSync(`${root}transfer-plan.toml`, [
   '[[item]]\nkey = "ui"\ntitle = "Lock toggle on the domain page"\nrepo = "acme-app"\ntype = "feature"\naccountable = "ana"\nsecond = "bo"\nblocked_by = ["lock"]\nproofs = ["A customer turns the lock on in QA and a transfer is refused"]\nestimate = { low = 1, likely = 1, high = 2 }',
   '[[item]]\nkey = "mail"\ntitle = "Email the owner when a transfer is refused"\nrepo = "acme-notifier"\ntype = "feature"\naccountable = "cy"\nsecond = "ana"\nblocked_by = ["lock"]\nproofs = ["The refusal email reaches the QA inbox"]\nestimate = { low = 0.5, likely = 1, high = 2 }',
 ].join('\n\n') + '\n');
-loom(['work', 'decompose', ids.transfer, '--plan', `${root}transfer-plan.toml`, '--propose'], { LOOM_SESSION: S.dns, ...at(minsAgo(25)) });
+const transferPlan = loom(['work', 'decompose', ids.transfer, '--plan', `${root}transfer-plan.toml`, '--propose'], { LOOM_SESSION: S.dns, ...at(minsAgo(25)) });
+// CER-637: the agent relays the owner's "go ahead" from its chat; it never counts, so Needs you keeps the plan with
+// the owner's own Approve and create.
+loom(['decide', 'answer', transferPlan.id, 'Approve', '--relayed', '--context', 'the owner said go ahead in chat'],
+  { LOOM_SESSION: S.dns, ...at(minsAgo(20)) });
 
 // What the fake gh answers: PRs, issues, deploys on merge commits, and each item's conversation.
 const login = { me: 'owner-login', cy: 'CyOtherLogin', ana: 'ana-gh' };

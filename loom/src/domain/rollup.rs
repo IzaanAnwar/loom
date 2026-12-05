@@ -53,6 +53,8 @@ const TEXT_FIELDS: [&str; 12] =
 pub struct Facts {
     /// An act on its item by an agent or a person.
     pub acted: bool,
+    /// CER-572: a fact on its item as the board's "last fact" counts one (`truth::FACT_KINDS` less `ECHOES`).
+    pub fact: bool,
     /// A run's own action (`ACTION_KINDS`).
     pub action: bool,
     /// About the work, not bookkeeping: what a run is doing.
@@ -79,6 +81,7 @@ pub fn facts(e: &Event) -> Facts {
     let kind = e.kind.as_str();
     Facts {
         acted: !matches!(e.source, Source::Sync | Source::Import) && !NOT_ACTS.contains(&kind),
+        fact: crate::domain::ops::truth::FACT_KINDS.contains(&kind) && !crate::domain::ops::truth::ECHOES.contains(&kind),
         action: ACTION_KINDS.contains(&kind),
         doing: !BOOKKEEPING.iter().any(|p| kind.starts_with(p)) && !private(e),
         tool: (kind == ty::TOOL_BASH).then(|| ok(e)),

@@ -190,7 +190,7 @@ fn external(x: &review::ExternalReviewer, brief: &Path, repo: &Path, out: &Path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    crate::sys::own_group(&mut cmd);
     super::lock::forward_signals();
     let child = cmd.spawn().map_err(|e| Error::internal(format!("cannot run sh: {e}")))?;
     let (status, stdout, stderr) = wait_or_kill(child, deadline)?;
@@ -239,7 +239,7 @@ fn wait_or_kill(
         match child.try_wait().map_err(|e| Error::internal(e.to_string()))? {
             Some(s) => break Some(s),
             None if started.elapsed() >= deadline => {
-                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+                crate::sys::stop_group(child.id(), crate::sys::KILL);
                 let _ = child.wait();
                 break None;
             }
@@ -247,7 +247,7 @@ fn wait_or_kill(
                 // A signal to loom (Ctrl-C, a stopped background task) goes to the reviewer and its children.
                 let sig = super::lock::pending_signal();
                 if sig != 0 {
-                    unsafe { libc::kill(-(child.id() as libc::pid_t), sig) };
+                    crate::sys::stop_group(child.id(), sig);
                 }
                 std::thread::sleep(Duration::from_millis(50))
             }
@@ -298,7 +298,8 @@ fn ratio(s: &str) -> Result<(u32, u32)> {
     Ok((a.trim().parse().map_err(|_| bad())?, b.trim().parse().map_err(|_| bad())?))
 }
 
-#[cfg(test)]
+// Its one test runs `sh` in a process group: Unix only.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

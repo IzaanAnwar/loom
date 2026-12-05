@@ -290,7 +290,7 @@ fn rows_say_where_they_matched_and_answer_inline() {
     let r = ask(&fx, "seprate email secuity");
     let p = r.results.iter().find(|x| x.kind.as_str() == "prompt").unwrap();
     assert_eq!(p.source, Some("owner_words"));
-    assert!(p.place.starts_with("you, in"));
+    assert!(p.place.starts_with("You said in"));
     let r = ask(&fx, "phishing scan");
     let a = r.results.iter().find(|x| x.kind.as_str() == "answer").expect("the turn's final answer");
     assert_eq!(a.source, Some("agent_words"));
@@ -621,4 +621,53 @@ fn related_rows_follow_the_readers_scope() {
     assert!(owner.contains(&loom::search::model::Kind::Message), "the owner's related has the message: {owner:?}");
     let agent = kinds(&engine::reader_scope(true, Some("s2".into())));
     assert!(!agent.contains(&loom::search::model::Kind::Message), "an agent's has none: {agent:?}");
+}
+
+/// CER-655: an id however the owner types it (`d1`, `D1`, `D 1`, `d-1`, `1`) opens that decision first; a bare
+/// number with no such decision opens the item.
+#[test]
+fn ids_are_found_however_they_are_typed() {
+    let mut fx = fixture("search-id-forms");
+    seed(&mut fx);
+    let _ix = index(&fx, quiet_all(&fx));
+    for q in ["D-1", "d1", "D1", "D 1", "d-1", "1"] {
+        let r = ask(&fx, q);
+        assert_eq!(r.top.as_ref().map(|t| t.id.as_str()), Some("decision:D-1"), "{q}");
+    }
+    let r = ask(&fx, "3");
+    assert_eq!(r.top.as_ref().map(|t| t.id.as_str()), Some("work:CER-3"), "no D-3: the item");
+    assert_eq!(ask(&fx, "cer3").top.map(|t| t.id), Some("work:CER-3".to_string()));
+}
+
+/// CER-655: searching what the owner typed ("what is status") puts every message of theirs holding it first,
+/// newest first, each with the agent's reply after it and a link to that moment of the conversation.
+#[test]
+fn the_owners_own_messages_come_first_newest_first_with_the_reply() {
+    let mut fx = fixture("search-said");
+    seed(&mut fx);
+    let mut t = std::fs::read_to_string(&fx.main).unwrap();
+    t += &prompt("what is status of the notifier", "2026-11-05T12:00:00.000Z");
+    t += &answer("CER-2 is in review; QA proof is next.", "2026-11-05T12:00:30.000Z");
+    t += &prompt("ok and what is status now", "2026-11-05T13:00:00.000Z");
+    t += &answer("CER-2 passed QA.", "2026-11-05T13:00:20.000Z");
+    t += &prompt("status page colours", "2026-11-05T14:00:00.000Z");
+    t += &prompt("so what is the status now?", "2026-11-05T15:00:00.000Z");
+    std::fs::write(&fx.main, t).unwrap();
+    let _ix = index(&fx, quiet_all(&fx));
+    let r = ask(&fx, "what is status");
+    let said: Vec<&engine::Row> = r.results.iter().take_while(|x| x.why == "phrase").collect();
+    assert_eq!(said.len(), 3, "{:?}", ids(&r));
+    assert!(said[0].at > said[1].at && said[1].at > said[2].at, "newest first");
+    assert!(said[0].title.contains("what is the status now"), "near-identical wording: {}", said[0].title);
+    assert!(said[1].snippet.contains("what is status now"), "{}", said[1].snippet);
+    assert_eq!(said[1].reply.as_deref(), Some("CER-2 passed QA."));
+    assert!(said[1].target.starts_with("/sessions/") && said[1].target.contains("?at="), "{}", said[1].target);
+    assert_eq!(r.top.as_ref().map(|t| t.id.clone()), Some(said[0].id.clone()));
+    assert!(!said.iter().any(|x| x.snippet.contains("colours")), "only the words as typed");
+}
+
+/// A time past every fixture file's last change, so every turn reads as closed.
+fn quiet_all(fx: &Fixture) -> Ts {
+    let last = [mtime(&fx.main), mtime(&fx.docs)].into_iter().max().unwrap();
+    last.plus(std::time::Duration::from_secs(11 * 60))
 }

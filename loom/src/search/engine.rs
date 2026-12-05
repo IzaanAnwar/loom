@@ -118,6 +118,9 @@ pub struct Row {
     pub more: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explain: Option<Explain>,
+    /// CER-655: on the owner's own message, the start of the agent's reply right after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -305,8 +308,15 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     let mut bm25: HashMap<i64, f64> = HashMap::new();
     let mut semantic = req.semantic.unwrap_or(if req.embed.is_some() { Semantic::On } else { Semantic::NoServe });
 
-    if let Some(id) = &parsed.jump {
-        let target = jump_target(db, id, cfg)?.filter(|(_, _, kind)| !(req.agent && *kind == Kind::Message));
+    if let Some(first) = &parsed.jump {
+        let usable = |id: &str| -> Result<Option<(String, String, Kind)>> {
+            Ok(jump_target(db, id, cfg)?.filter(|(_, _, kind)| !(req.agent && *kind == Kind::Message)))
+        };
+        // CER-655: a bare number is the decision when one has it, else the item.
+        let (id, target) = match (usable(first)?, &parsed.alt_jump) {
+            (None, Some(alt)) => (alt, usable(alt)?),
+            (t, _) => (first, t),
+        };
         if let Some((key, title, kind)) = target {
             let doc = db.doc_by_key(&key)?;
             jump_row = Some(match doc {
@@ -474,6 +484,36 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     }
     let total = cands.len() + usize::from(top.as_ref().is_some_and(|t| t.why == "id"));
     let (suggestion, relax) = if total == 0 { no_results(db, &parsed)? } else { (None, None) };
+    // CER-655: the owner looking for what they typed ("what is status"): every message of theirs holding the
+    // words as typed comes first, newest first, then the rest as ranked.
+    let (mut top, mut all, mut groups) = (top, all, groups);
+    let words = req.q.split_whitespace().count();
+    if parsed.jump.is_none() && !req.q.contains('"') && !req.q.contains(':') && words >= 2 {
+        let prompts = Request { q: format!("{} type:prompt", req.q.trim()), limit: MAX_ROWS, embed: None, ..req.clone() };
+        let typed: Vec<String> =
+            text::fold(&req.q).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
+        let mut said = search(db, cfg, &prompts)?.results;
+        said.retain(|r| r.kind == Kind::Prompt && in_order(&typed, &text::fold(&format!("{} {}", r.title, r.snippet))));
+        said.sort_by(|a, b| b.at.cmp(&a.at));
+        if !said.is_empty() {
+            for r in &mut said {
+                r.why = "phrase";
+            }
+            let ids: HashSet<String> = said.iter().map(|r| r.id.clone()).collect();
+            all.retain(|r| !ids.contains(&r.id));
+            all.splice(0..0, said.iter().take(limit).cloned());
+            all.truncate(limit);
+            if let Some(g) = groups.iter_mut().find(|g| g.group == said[0].group) {
+                g.rows.retain(|r| !ids.contains(&r.id));
+                g.rows.splice(0..0, said.iter().cloned());
+                g.total = g.rows.len().max(g.total);
+                g.shown = true;
+            }
+            if !top.as_ref().is_some_and(|t| t.why == "id") {
+                top = said.first().cloned();
+            }
+        }
+    }
     Ok(Results {
         query: req.q.clone(),
         parsed,
@@ -689,6 +729,7 @@ fn bare_row(kind: Kind, key: String, title: String, id: &str) -> Row {
         place: "go to".into(),
         why: "id",
         score: f64::INFINITY,
+        reply: None,
         at: String::new(),
         state: None,
         work_id,
@@ -769,8 +810,8 @@ pub(crate) fn detail(
         Kind::Commit => "commit".into(),
         Kind::Message => "message".into(),
         Kind::Session => "session".into(),
-        Kind::Prompt => format!("you, in {}", session_label.clone().unwrap_or_default()),
-        Kind::Answer => format!("answer, in {}", session_label.clone().unwrap_or_default()),
+        Kind::Prompt => format!("You said in {}", session_label.clone().unwrap_or_default()),
+        Kind::Answer => format!("Agent replied in {}", session_label.clone().unwrap_or_default()),
         Kind::Report => "report".into(),
         Kind::Doc => d.title.split(" › ").next().unwrap_or("").to_string(),
     };
@@ -823,7 +864,7 @@ pub(crate) fn detail(
         group: kind.group(),
         id: d.key.clone(),
         title: d.title.clone(),
-        target: d.target.clone(),
+        target: if matches!(kind, Kind::Prompt | Kind::Answer) { chat_target(&d.key, &d.target) } else { d.target.clone() },
         snippet,
         marks,
         place,
@@ -842,7 +883,51 @@ pub(crate) fn detail(
         },
         more: 0,
         explain: None,
+        reply: if kind == Kind::Prompt { reply_after(db, &d.key)? } else { None },
     })
+}
+
+/// CER-655: the words as typed, in that order, with at most two other words between each ("what is status" is in
+/// "so what is the status now").
+fn in_order(words: &[String], text: &str) -> bool {
+    let have: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    (0..have.len()).any(|start| {
+        let mut at = start;
+        for (i, w) in words.iter().enumerate() {
+            let window = if i == 0 { at..(at + 1).min(have.len()) } else { at..(at + 3).min(have.len()) };
+            match window.clone().find(|&j| have[j] == w.as_str()) {
+                Some(j) => at = j + 1,
+                None => return false,
+            }
+        }
+        true
+    })
+}
+
+/// CER-655: the agent's reply right after the owner's message `key` (`prompt:<session>:<line>`): the title of the
+/// session's first answer on a later line.
+fn reply_after(db: &SearchDb, key: &str) -> Result<Option<String>> {
+    let Some((session, line)) = key.strip_prefix("prompt:").and_then(|r| r.rsplit_once(':')) else { return Ok(None) };
+    let Ok(line) = line.parse::<i64>() else { return Ok(None) };
+    let next = db
+        .keys_with_prefix(&format!("answer:{session}:"))?
+        .into_iter()
+        .filter_map(|k| k.rsplit_once(':').and_then(|(_, l)| l.parse::<i64>().ok()).map(|l| (l, k)))
+        .filter(|(l, _)| *l > line)
+        .min_by_key(|(l, _)| *l);
+    Ok(match next {
+        Some((_, k)) => db.doc_by_key(&k)?.map(|d| d.title),
+        None => None,
+    })
+}
+
+/// CER-655: where the owner's message or an agent's answer opens: its session page, at that line of the transcript.
+fn chat_target(key: &str, fallback: &str) -> String {
+    let rest = key.strip_prefix("prompt:").or_else(|| key.strip_prefix("answer:"));
+    match rest.and_then(|r| r.rsplit_once(':')) {
+        Some((session, line)) if line.chars().all(|c| c.is_ascii_digit()) => format!("/sessions/{session}?at={line}"),
+        _ => fallback.to_string(),
+    }
 }
 
 fn item_state(l: &Live) -> String {

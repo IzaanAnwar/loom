@@ -27,7 +27,7 @@ pub struct TagCut {
 }
 
 fn join(base: Option<&str>, dir: &str) -> String {
-    if Path::new(dir).is_absolute() {
+    if Path::new(dir).has_root() {
         return dir.to_string();
     }
     match base {

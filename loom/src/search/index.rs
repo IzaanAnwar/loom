@@ -54,14 +54,56 @@ impl std::ops::AddAssign for Pass {
 
 pub fn expand_home(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(rest),
+        // CER-652: Windows names the home folder USERPROFILE.
+        Some(rest) => PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default())
+            .join(rest),
         None => PathBuf::from(p),
     }
 }
 
+/// A path with `/` between its parts, as the globs here are written (CER-652: Windows writes `\`).
+fn slashed(p: &Path) -> String {
+    let s = p.display().to_string();
+    if cfg!(windows) { s.replace('\\', "/") } else { s }
+}
+
+/// CER-655: the account folders `pattern` names (`~/.claude*`): folders in its parent (dot folders included, which
+/// `expand_glob` skips) whose name matches and that hold a `projects` folder.
+pub fn account_dirs(pattern: &str) -> Vec<PathBuf> {
+    let full = expand_home(pattern);
+    let (Some(parent), Some(name)) = (full.parent(), full.file_name().map(|n| n.to_string_lossy().to_string())) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else { return Vec::new() };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| glob_match(&name, &n.to_string_lossy())) && p.join("projects").is_dir())
+        .collect();
+    out.sort();
+    out
+}
+
+/// The transcript roots and doc globs to read: the configured ones and, per account folder, its projects and
+/// memories (CER-655).
+fn sources_of(cfg: &crate::config::SearchConfig) -> (Vec<String>, Vec<String>) {
+    let norm = |g: &String| if cfg!(windows) { g.replace('\\', "/") } else { g.clone() };
+    let mut transcripts: Vec<String> = cfg.transcripts.iter().map(norm).collect();
+    let mut docs: Vec<String> = cfg.docs.iter().map(norm).collect();
+    for dir in cfg.accounts.as_deref().filter(|a| !a.is_empty()).map(account_dirs).unwrap_or_default() {
+        for (list, glob) in [(&mut transcripts, "projects/*"), (&mut docs, "projects/*/memory/*.md")] {
+            let g = format!("{}/{glob}", slashed(&dir));
+            if !list.contains(&g) {
+                list.push(g);
+            }
+        }
+    }
+    (transcripts, docs)
+}
+
 /// The paths a glob (`*` within a segment, `**` across) names, walking from its literal prefix.
 pub fn expand_glob(pattern: &str) -> Vec<PathBuf> {
-    let full = expand_home(pattern).display().to_string();
+    let full = slashed(&expand_home(pattern));
     let segs: Vec<&str> = full.split('/').collect();
     let lit = segs.iter().take_while(|s| !s.contains('*')).count();
     let base = segs[..lit].join("/");
@@ -81,7 +123,7 @@ pub fn expand_glob(pattern: &str) -> Vec<PathBuf> {
             if name.to_string_lossy().starts_with('.') {
                 continue;
             }
-            let s = path.display().to_string();
+            let s = slashed(&path);
             if glob_match(&full, &s) {
                 out.push(path.clone());
                 if out.len() >= MAX_FILES {
@@ -127,7 +169,8 @@ impl<'a> Indexer<'a> {
         if crate::config::Config::user_dir().is_some_and(|d| real(p).starts_with(real(&d))) {
             return true;
         }
-        self.ctx.cfg.search.exclude.iter().any(|g| glob_match(&expand_home(g).display().to_string(), path))
+        let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() };
+        self.ctx.cfg.search.exclude.iter().any(|g| glob_match(&slashed(&expand_home(g)), &path))
     }
 
     /// Writes docs in transactions of at most `BATCH_CHUNKS` chunks; denied keys and targets are left out.
@@ -228,16 +271,11 @@ impl<'a> Indexer<'a> {
     pub fn files_pass(&mut self, now: Ts) -> Result<Pass> {
         let mut pass = Pass::default();
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        let roots: Vec<PathBuf> = self
-            .ctx
-            .cfg
-            .search
-            .transcripts
-            .clone()
-            .iter()
-            .flat_map(|g| expand_glob(g))
-            .filter(|p| p.is_dir())
-            .collect();
+        let (transcripts, docs) = sources_of(&self.ctx.cfg.search);
+        let mut roots: Vec<PathBuf> = transcripts.iter().flat_map(|g| expand_glob(g)).filter(|p| p.is_dir()).collect();
+        // The same folder named twice (a configured glob and its account) is read once.
+        roots.sort();
+        roots.dedup();
         for root in roots {
             let mains = expand_glob(&format!("{}/*.jsonl", root.display()));
             let subs = expand_glob(&format!("{}/*/subagents/agent-*.jsonl", root.display()));
@@ -252,7 +290,9 @@ impl<'a> Indexer<'a> {
                 pass += self.transcript(&path, log, now)?;
             }
         }
-        let docs: Vec<PathBuf> = self.ctx.cfg.search.docs.clone().iter().flat_map(|g| expand_glob(g)).collect();
+        let mut docs: Vec<PathBuf> = docs.iter().flat_map(|g| expand_glob(g)).collect();
+        docs.sort();
+        docs.dedup();
         for path in docs {
             let s = path.display().to_string();
             let text =
@@ -519,5 +559,33 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
             let wait = last.map(|t| INDEX_EVERY.saturating_sub(t.elapsed())).unwrap_or_default();
             std::thread::sleep(wait.max(Duration::from_millis(200)));
         }
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+
+    /// CER-655: every Claude account folder's transcripts and memories are read, whichever the config names.
+    #[test]
+    fn every_account_folder_is_searched() {
+        let home = std::env::temp_dir().join(format!("loom-accounts-{}", std::process::id()));
+        for d in [".claude/projects/-w", ".claude-work/projects/-w", ".claude-old", ".config/projects/-w"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let found = account_dirs(&format!("{}/.claude*", home.display()));
+        assert_eq!(found, vec![home.join(".claude"), home.join(".claude-work")], "only folders with projects");
+        let cfg = crate::config::SearchConfig {
+            transcripts: vec![format!("{}/.claude-work/projects/*", home.display())],
+            accounts: Some(format!("{}/.claude*", home.display())),
+            ..Default::default()
+        };
+        let (transcripts, docs) = sources_of(&cfg);
+        assert_eq!(transcripts.len(), 2, "the configured one is not read twice: {transcripts:?}");
+        assert!(transcripts.iter().any(|t| t.contains("/.claude/projects/*")));
+        assert!(docs.iter().any(|d| d.ends_with(".claude-work/projects/*/memory/*.md")));
+        let none = crate::config::SearchConfig::default();
+        assert_eq!(sources_of(&none).0, Vec::<String>::new(), "unset, only what is configured");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

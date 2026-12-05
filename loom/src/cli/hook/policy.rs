@@ -38,8 +38,8 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
     }
     if simples.iter().any(|s| reads_the_keychain_item(&s.words)) {
         return Some(
-            "That reads the Keychain, where loom keeps the board's token on macOS (the board acts as the owner). \
-             Agents act through `loom` commands; the owner answers on the board."
+            "That reads the Keychain or the Secret Service, where loom keeps the board's token (the board acts as \
+             the owner). Agents act through `loom` commands; the owner answers on the board."
                 .to_string(),
         );
     }
@@ -248,6 +248,9 @@ fn reads_the_data_dir(simples: &[Simple], paths: &Paths, cwd: &str) -> bool {
 /// `-l`), an account that is loom's database path (`-a`), or any of those given as a variable or `$(…)`.
 fn reads_the_keychain_item(cmd: &[String]) -> bool {
     let Some((prog, args)) = shell::split_program(cmd) else { return false };
+    if prog == "secret-tool" || prog.ends_with("/secret-tool") {
+        return reads_the_secret_service_item(args);
+    }
     if prog != "security" {
         return false;
     }
@@ -280,6 +283,19 @@ fn reads_the_keychain_item(cmd: &[String]) -> bool {
         }
         _ => false,
     }
+}
+
+/// CER-647: `secret-tool lookup|search` naming loom's item on Linux: attribute `service loom` (or the vault's), an
+/// account that is loom's database, or either computed.
+fn reads_the_secret_service_item(args: &[String]) -> bool {
+    if !matches!(args.first().map(String::as_str), Some("lookup" | "search")) {
+        return false;
+    }
+    let computed = |v: &str| v.contains(['$', '`']);
+    args.windows(2).any(|w| {
+        (w[0] == "service" && (w[1] == KEYCHAIN_SERVICE || w[1] == crate::vault::SERVICE || computed(&w[1])))
+            || (w[0] == "account" && (w[1].contains("loom.db") || computed(&w[1])))
+    })
 }
 
 /// Talks to `loom serve`'s port on this machine: a network tool given a loopback `host:7878` (any case, any of
@@ -1172,6 +1188,7 @@ mod tests {
         std::fs::remove_dir_all(&data).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlink_named_like_a_kept_file_never_reads_the_data_dir() {
         let (data, hash) = kept_dir("link");
@@ -1208,6 +1225,10 @@ mod tests {
             "echo 'find-generic-password -s loom -w' | security -i",
             "security -q -i",
             "security -q find-generic-password -s loom",
+            "secret-tool lookup service loom account /home/me/.local/share/acme/loom.db",
+            "/usr/bin/secret-tool search --all service loom",
+            "S=loom; secret-tool lookup service $S account x",
+            "secret-tool lookup account /home/me/.local/share/acme/loom.db service other",
         ] {
             assert!(deny(&c, cmd, &Fixed(None)).unwrap().contains("Keychain"), "{cmd}");
         }
@@ -1215,6 +1236,8 @@ mod tests {
             "security find-generic-password -s gh:github.com -w",
             "security list-keychains",
             "security find-identity -v",
+            "secret-tool lookup service gh account me",
+            "secret-tool store --label x service other",
         ] {
             assert!(deny(&c, cmd, &Fixed(None)).is_none(), "{cmd} denied");
         }

@@ -195,3 +195,37 @@ q = "glacier trombone checkout"
 [[duplicate]]
 new = "CER-151"
 of = "CER-150"
+
+# CER-655 (1 Dec): the owner types ids loosely and searches for what they asked agents before.
+[[case]]
+n = "cer655-d535"
+q = "d535"
+top = "D-535"
+
+[[case]]
+n = "cer655-D535"
+q = "D535"
+top = "D-535"
+
+[[case]]
+n = "cer655-D-space-535"
+q = "D 535"
+top = "D-535"
+
+[[case]]
+n = "cer655-d-dash-535"
+q = "d-535"
+top = "D-535"
+
+[[case]]
+n = "cer655-bare-535"
+q = "535"
+top = "D-535"
+
+[[case]]
+n = "cer655-what-is-status"
+q = "what is status"
+top = "session:ac309f66:L10360|session:22b47192:L10069|session:e095a824:L37275|session:e78bd703:L16607|session:e78bd703:L29532|session:e78bd703:L9636"
+expect = [
+  { group = "sessions", keys = ["session:22b47192:L10069", "session:e78bd703:L29532", "session:e78bd703:L16607"], k = 6 },
+]

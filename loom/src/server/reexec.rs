@@ -1,10 +1,7 @@
 //! `loom serve` restarts itself when its binary is replaced (`make install`), so a running server never keeps
 //! syncing with the code and the built-in config of an older loom.
 
-use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 const CHECK_EVERY: Duration = Duration::from_secs(10);
@@ -20,7 +17,16 @@ pub struct Stamp {
 
 fn stamp(path: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(path).ok()?;
-    Some(Stamp { ino: m.ino(), mtime: m.mtime(), mtime_nsec: m.mtime_nsec(), len: m.len() })
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(Stamp { ino: m.ino(), mtime: m.mtime(), mtime_nsec: m.mtime_nsec(), len: m.len() })
+    }
+    #[cfg(not(unix))]
+    {
+        let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(Stamp { ino: 0, mtime: t.as_secs() as i64, mtime_nsec: i64::from(t.subsec_nanos()), len: m.len() })
+    }
 }
 
 /// Restart once the binary differs from the one started and has stayed the same for a whole check, so a copy
@@ -36,9 +42,20 @@ fn exe_path() -> std::io::Result<PathBuf> {
     Ok(s.strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or(exe))
 }
 
+/// Windows can't replace a running program in place (CER-652): the board keeps running the binary it started on
+/// until it is started again.
+#[cfg(not(unix))]
+pub fn watch(_token: String) -> std::io::Result<()> {
+    let _ = (exe_path, stamp, settled_change, CHECK_EVERY);
+    Ok(())
+}
+
 /// Watches the binary from a thread and execs the new one with the same arguments, handing it the board token
 /// (see `token::handoff`). An exec that fails leaves this server running.
+#[cfg(unix)]
 pub fn watch(token: String) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
     let exe = exe_path()?;
     let mut started = stamp(&exe);
     std::thread::Builder::new().name("loom-reexec".into()).spawn(move || {

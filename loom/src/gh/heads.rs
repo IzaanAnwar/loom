@@ -127,8 +127,16 @@ impl PrClone {
     /// clone's own refs, which anyone on the laptop can move; a trunk tip the clone lacks narrows nothing, and a
     /// base tip it lacks answers None. Renames are listed as a delete and an add (`--no-renames`), so the old path
     /// counts too (final review S2).
+    ///
+    /// CER-654: a base or trunk commit the clone lacks is fetched once (`fetch_commits`) before it is given up on, so
+    /// a clone that hasn't fetched lately still trims.
     pub fn own_files(&self, base_oid: &str, trunk_tips: &[(String, String)]) -> Option<Vec<String>> {
         let d = &self.dir;
+        let wanted: Vec<(&str, &str)> = std::iter::once((self.base_branch.as_str(), base_oid))
+            .chain(trunk_tips.iter().map(|(b, t)| (b.as_str(), t.as_str())))
+            .filter(|(_, oid)| !oid.is_empty())
+            .collect();
+        self.fetch_commits(&wanted);
         if base_oid.is_empty() || !has(d, base_oid) {
             return None;
         }
@@ -148,6 +156,38 @@ impl PrClone {
             }
         }
         Some(files.into_iter().collect())
+    }
+
+    /// CER-654: the commits GitHub names (`(branch, commit)`) that the clone lacks, fetched once per commit per
+    /// process: their branches first (one fetch), then any commit still missing by its id. A commit already tried is
+    /// never fetched again, so a sync pass over many PRs costs one fetch.
+    pub fn fetch_commits(&self, wanted: &[(&str, &str)]) {
+        static TRIED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        let d = &self.dir;
+        let missing: Vec<(&str, &str)> = wanted
+            .iter()
+            .copied()
+            .filter(|(_, oid)| oid.chars().all(|c| c.is_ascii_hexdigit()) && !has(d, oid))
+            .filter(|(_, oid)| TRIED.lock().is_ok_and(|mut t| t.insert(format!("{}\0{oid}", d.display()))))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let mut specs: Vec<String> = Vec::new();
+        for (branch, _) in &missing {
+            let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+            if !branch.is_empty() && !specs.contains(&spec) {
+                specs.push(spec);
+            }
+        }
+        let mut args = vec!["fetch", "--quiet", "--no-tags", "origin"];
+        args.extend(specs.iter().map(String::as_str));
+        if !specs.is_empty() {
+            let _ = git(d, &args);
+        }
+        for (_, oid) in missing.iter().filter(|(_, oid)| !has(d, oid)) {
+            let _ = git(d, &["fetch", "--quiet", "--no-tags", "origin", oid]);
+        }
     }
 
     /// The newest commit of the head's history that is not a merge of the base into it: the head itself unless

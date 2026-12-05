@@ -195,6 +195,95 @@ fn hub_facts(h: &Hub) -> Vec<loom::hub::model::Fact> {
     h.db.facts_since(&loom::hub::FACT_KINDS, "2000-01-01T00:00:00Z".parse().unwrap()).unwrap()
 }
 
+/// CER-654 (D-1023): a merge gate an agent answered, the owner answered Hold, or loom dropped when its PR closed and
+/// that holds again on reopen, waits on the owner on the team hub too, never "answered"; the owner's own yes clears it.
+#[test]
+fn the_hub_shows_a_held_merge_gate_as_waiting_on_the_owner() {
+    let h = start_hub("hub-held-gate");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Invoices export", Some("acme-app".into()), Some("acme-ana".into()), now)
+        .unwrap();
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let c1 = work(&mut a, "the task", Some("TEAM-1"));
+    let url = "https://github.com/acme/acme-app/pull/77".to_string();
+    let mut pr = Pr {
+        url: url.clone(),
+        repo: "acme/acme-app".into(),
+        number: 77,
+        author_id: None,
+        branch: Some("x".into()),
+        base: Some("main".into()),
+        work_id: Some(c1.clone()),
+        also_work: vec![],
+        title: Some("the change".into()),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 1,
+        ci: CiState::Success,
+        checks: json!([]),
+        head_sha: Some(format!("{:040x}", 77)),
+        merge_sha: None,
+        opened_at: Some(now),
+        merged_at: None,
+        synced_at: now,
+        detail: Default::default(),
+    };
+    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
+    let ask = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge gate: acme-app#77 changes billing paths".into(),
+        ask: "Approve the merge?".into(),
+        unblocks: format!("the merge of acme-app#77 ({url})"),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(c1.clone()),
+    };
+    let d = a.write(Source::Cli, |tx, ctx| ops::decide::ask(tx, ctx, &ask)).unwrap();
+    let waiting = |a: &mut App| {
+        while link::pass(a, &to_a, &link::rules::AllowList).unwrap().facts > 0 {}
+        let b = hub::board::board(&*h.db, now).unwrap();
+        b.outcomes.iter().find(|v| v.outcome.id == "TEAM-1").unwrap().waiting_on_owner
+    };
+    assert_eq!(waiting(&mut a), 1, "asked");
+
+    // (A non-owner's yes holds the same way: gate_stage's owner-only test checks `merge_gate_holds` on it.)
+    let holds = |a: &mut App, id: &str| a.read(|r, _| ops::gate::merge_gate_holds(r, &ops::need_decision(r, id)?)).unwrap();
+    // The owner holds it: still waiting on the owner. The owner's own yes clears it.
+    a.write(Source::Cli, |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Hold").map(|_| ())).unwrap();
+    assert!(holds(&mut a, &d.id));
+    assert_eq!(waiting(&mut a), 1, "Hold keeps it waiting");
+    a.write(Source::Cli, |tx, ctx| {
+        ops::decide::supersede(tx, ctx, &d.id, "Approve", "the owner approves", &Default::default()).map(|_| ())
+    })
+    .unwrap();
+    assert!(!holds(&mut a, &d.id));
+    assert_eq!(waiting(&mut a), 0, "the owner approved");
+
+    // A second PR's gate: loom drops it when the PR closes, and it holds again once the PR reopens.
+    let url2 = "https://github.com/acme/acme-app/pull/78".to_string();
+    pr.url = url2.clone();
+    pr.number = 78;
+    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
+    let ask2 = DecisionAsk { unblocks: format!("the merge of acme-app#78 ({url2})"), what: "Merge gate: acme-app#78 changes billing paths".into(), ..ask };
+    let d2 = a.write(Source::Cli, |tx, ctx| ops::decide::ask(tx, ctx, &ask2)).unwrap();
+    assert_eq!(waiting(&mut a), 1);
+    pr.state = PrState::Closed;
+    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
+    a.write(Source::Sync, |tx, ctx| ops::gate::retire_closed_pr(tx, ctx, &url2)).unwrap();
+    assert_eq!(waiting(&mut a), 0, "closed: nothing to merge");
+    a.clock = Box::new(FixedClock::new(now.plus(std::time::Duration::from_secs(3600))));
+    pr.state = PrState::Open;
+    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
+    gh(&mut a, ty::PR_UPDATED, &c1, &url2, json!({"changed": ["state"]}));
+    assert!(holds(&mut a, &d2.id));
+    assert_eq!(waiting(&mut a), 1, "reopened: waiting on the owner again");
+}
+
 #[test]
 fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in_prod() {
     let h = start_hub("hub-e2e");
@@ -405,6 +494,7 @@ fn reservations_hold_team_wide_and_insights_and_the_daily_report_read_the_facts(
 
 /// The hub keeps Jira in sync once for the team (the laptop's sync is per laptop): one story per card that asks,
 /// created once, its status moved from the rolled-up stage. Through the binary and the Jira fake (`fixtures/jira`).
+#[cfg(unix)] // a fake acli symlinked onto PATH
 #[test]
 fn the_hub_runs_the_jira_sync_once_for_the_team() {
     let dir = temp_dir("hub-jira");
@@ -1425,6 +1515,7 @@ fn an_envelope_for_an_unknown_person_is_refused_and_set_aside() {
 }
 
 /// Round 7: the production Jira sync renews its lease with live time (not the time it started).
+#[cfg(unix)] // a fake acli symlinked onto PATH
 #[test]
 fn the_production_jira_sync_renews_with_live_time() {
     struct Ticking(std::cell::Cell<Ts>);
@@ -1542,6 +1633,67 @@ fn a_pass_that_lost_the_lease_never_moves_the_room_back() {
     assert!(p.offline.as_deref().is_some_and(|w| w.contains("lease")), "A stopped: {p:?}");
     let cursor = a.read(|r, _| r.meta("team.cursor")).unwrap();
     assert_eq!(cursor.as_deref(), Some("2"), "B's cursor stands");
+}
+
+/// CER-565: a pass whose lease another pass took while its send was on the wire gets a late 429; it must not move
+/// the room's retry deadline the other pass set, nor clear it.
+#[test]
+fn a_lost_lease_pass_never_moves_the_rooms_deadline() {
+    const THEIRS: &str = "1|2";
+    struct Stolen {
+        dir: PathBuf,
+        url: String,
+        sends: usize,
+    }
+    impl TeamTransport for Stolen {
+        fn send(&mut self, _envs: &[Envelope]) -> loom::error::Result<()> {
+            self.sends += 1;
+            // While this send was on the wire another pass took the lease and set the room's deadline.
+            let mut other = bo_laptop(&self.dir, "bo", &self.url);
+            other
+                .write(Source::Sync, |tx, _| {
+                    tx.set_meta("link.lease", &format!("another-pass|{}", T0.parse::<Ts>().unwrap().plus(std::time::Duration::from_secs(300))))?;
+                    tx.set_meta("link.room_retry_at", THEIRS)
+                })
+                .unwrap();
+            Err(loom::error::Error::internal("the hub answered 429: slow down")
+                .with_details(json!({"status": 429, "retry_after": 600})))
+        }
+        fn pull(&mut self, _person: &str, _cursor: Option<&str>) -> loom::error::Result<loom::domain::team::Pulled> {
+            let question = Envelope { kind: TeamKind::Status, text: String::new(), ..fyi("01JSTOLEN0000000000000001", "") };
+            Ok(loom::domain::team::Pulled { envelopes: vec![question], cursor: Some("1".into()) })
+        }
+    }
+    struct Hub<'a>(std::cell::RefCell<Option<&'a mut Stolen>>);
+    impl link::HubLink for Hub<'_> {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            Ok(vec![])
+        }
+        fn push_facts(&self, _facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            Ok(())
+        }
+        fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
+            self.0.borrow_mut().take().map(|t| Box::new(t) as Box<dyn TeamTransport + '_>)
+        }
+    }
+    impl TeamTransport for &mut Stolen {
+        fn send(&mut self, envs: &[Envelope]) -> loom::error::Result<()> {
+            (**self).send(envs)
+        }
+        fn pull(&mut self, person: &str, cursor: Option<&str>) -> loom::error::Result<loom::domain::team::Pulled> {
+            (**self).pull(person, cursor)
+        }
+    }
+    let dir = temp_dir("hub-room-lost-429");
+    let url = "http://127.0.0.1:9".to_string();
+    let mut a = bo_laptop(&dir, "bo", &url);
+    let mut t = Stolen { dir: dir.clone(), url: url.clone(), sends: 0 };
+    let p = link::pass(&mut a, &Hub(std::cell::RefCell::new(Some(&mut t))), &link::rules::AllowList).unwrap();
+    assert!(p.room.as_ref().is_some_and(|r| r.offline.is_some()), "the late 429 is reported: {p:?}");
+    assert_eq!(t.sends, 1, "the lost pass sends nothing more");
+    let deadline = a.read(|r, _| r.meta("link.room_retry_at")).unwrap();
+    assert_eq!(deadline.as_deref(), Some(THEIRS), "the other pass's deadline stands");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Round 8: a status answer the hub can't take now (429) keeps its Retry-After and the room's deadline; nothing is
@@ -1674,8 +1826,8 @@ fn cer632_secrets_and_files_go_end_to_end_to_the_person() {
         link::pass(app, t, &link::rules::AllowList).unwrap();
     }
     assert_eq!(h.db.keys_of("acme-bo").unwrap().len(), 2, "each laptop registered its key");
-    let mode = std::fs::metadata(h.dir.join("bo").join("team.key")).unwrap().permissions();
-    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777, 0o600);
+    let mode = std::fs::metadata(h.dir.join("bo").join("team.key")).unwrap();
+    assert_eq!(loom::sys::mode(&mode), if cfg!(unix) { Some(0o600) } else { None });
 
     const VALUE: &str = "s3cr3t-staging-db-pass-7781";
     let marker = b"FILE-MARKER-4417-plaintext".to_vec();

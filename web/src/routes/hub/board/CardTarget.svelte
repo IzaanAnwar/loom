@@ -62,7 +62,6 @@
     ><span class:faint={!card.target_date}>{card.target_date ? day(card.target_date) : 'No target'}</span><span class="chev"><Icon name="down" size={14} /></span></button
   >
   {#if open}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div class="pop" role="dialog" aria-label="Target date" tabindex="-1" onkeydown={keys}>
       <!-- svelte-ignore a11y_autofocus -->
       <input class="input" type="date" min="2000-01-01" max="2999-12-31" bind:value={draft} aria-label="Target date" aria-invalid={!!problem} autofocus

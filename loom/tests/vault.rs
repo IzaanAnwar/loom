@@ -144,6 +144,8 @@ fn a_shared_report_is_kept_and_named_to_its_reader() {
 /// owner, however far it forked from its session and whatever environment it cleared: owner acts are refused and the
 /// vault gives nothing out. (The process is put in its own session, so even a test run from a terminal has none, and
 /// no Touch ID dialog can appear.)
+// A detached session (setsid) and `env -i`: Unix only; Windows has its own console check (owner-proof crate).
+#[cfg(unix)]
 #[test]
 fn a_cleared_environment_is_not_the_owner() {
     use std::os::unix::process::CommandExt;

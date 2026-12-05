@@ -237,6 +237,18 @@ impl SqliteStore {
                     // v22: the rollups are recomputed from the whole log in this migration, also when an older binary
                     // ran in between (it sets its own version and leaves the rollups behind the log).
                     let rollups_new = v >= 1 && v < SCHEMA_VERSION;
+                    // v23 (CER-572): `work_activity.fact_seq`; the rollups are rebuilt below, which fills it.
+                    let has_fact_seq = store
+                        .conn
+                        .prepare("SELECT 1 FROM pragma_table_info('work_activity') WHERE name = 'fact_seq'")?
+                        .exists([])?;
+                    let has_table = store
+                        .conn
+                        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_activity'")?
+                        .exists([])?;
+                    if has_table && !has_fact_seq {
+                        store.conn.execute_batch("ALTER TABLE work_activity ADD COLUMN fact_seq INTEGER")?;
+                    }
                     store.conn.execute_batch(SCHEMA)?;
                     if rollups_new {
                         rebuild_rollups(&store.conn)?;
@@ -450,11 +462,10 @@ fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
 /// The database holds commands, summaries and decisions: new directories are 0700 and a new file 0600
 /// (SQLite gives its -wal and -shm files the database file's mode).
 fn create_private(path: &Path) -> Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        crate::sys::private_dir(std::fs::DirBuilder::new().recursive(true)).create(dir)?;
     }
-    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
+    match crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true)).open(path) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e.into()),
@@ -620,11 +631,25 @@ impl SqliteTx<'_> {
         let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
         // CER-561: with a session, run, decision or recipient named, its own index is the narrow one; SQLite (no
         // ANALYZE) took the type index and scanned every event of the kind. `+type` keeps the type off the index.
+        // CER-572: a session's events of some kinds use the (session, type, seq) index, so the type stays on it.
         let narrow = q.run_id.is_some()
-            || q.session_id.is_some()
+            || (q.session_id.is_some() && kinds.is_empty())
             || q.decision_id.is_some()
             || q.inbox_for.is_some()
             || q.to_session.is_some();
+        // CER-572: an item's newest event of some kinds (its last fact, on every board card) is the max over the
+        // (work_id, type, seq) index, read from the index alone; walking the item's events back read row after row.
+        if let (Some(work), true, Some(1), true) = (&q.work_id, q.newest_first, q.limit, !kinds.is_empty())
+            && only_work_and_kinds(q)
+        {
+            let marks = vec!["?"; kinds.len()].join(", ");
+            let sql = format!(
+                "SELECT {EVENT_COLS} FROM event WHERE seq = \
+                 (SELECT max(seq) FROM event WHERE work_id = ? AND type IN ({marks}))"
+            );
+            let args = std::iter::once(work.as_str()).chain(kinds.iter().copied());
+            return self.many(&sql, params_from_iter(args), event_row);
+        }
         f.any_of(if narrow { "+type" } else { "type" }, &kinds);
         f.eq("work_id", q.work_id.as_deref());
         f.eq("run_id", q.run_id.as_deref());
@@ -857,6 +882,25 @@ impl Filter {
     fn sql(&self) -> String {
         if self.clauses.is_empty() { String::new() } else { format!(" WHERE {}", self.clauses.join(" AND ")) }
     }
+}
+
+/// CER-572: the query names an item and kinds, and nothing else that narrows it.
+fn only_work_and_kinds(q: &EventQuery) -> bool {
+    q.after_seq.is_none()
+        && q.before_seq.is_none()
+        && q.run_id.is_none()
+        && q.session_id.is_none()
+        && q.decision_id.is_none()
+        && q.subject.is_none()
+        && !q.no_run
+        && q.since.is_none()
+        && q.until.is_none()
+        && q.inbox_for.is_none()
+        && !q.undelivered
+        && q.to_session.is_none()
+        && q.text.is_none()
+        && q.reply_to.is_empty()
+        && !q.threaded
 }
 
 fn limit(n: Option<usize>) -> String {
@@ -1712,6 +1756,9 @@ impl Reader for SqliteTx<'_> {
                 if let Some(t) = q.answered_since {
                     f.raw("answered_at >= ?", [SqlValue::Text(t.to_string())]);
                 }
+                if let Some(url) = &q.unblocks_pr {
+                    f.raw("instr(unblocks, ?) > 0", [SqlValue::Text(format!("({url})"))]);
+                }
                 let sql = format!("SELECT {DECISION_COLS} FROM decision{} ORDER BY num", f.sql());
                 self.many(&sql, params_from_iter(f.args), decision_row)
             },
@@ -2147,6 +2194,15 @@ impl Reader for SqliteTx<'_> {
             "SELECT a.work_id, a.touched_at FROM work_activity a JOIN work w ON w.id = a.work_id",
             [],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Ts>(1)?)),
+        )?;
+        Ok(rows.into_iter().collect())
+    }
+
+    fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>> {
+        let rows = self.many(
+            "SELECT work_id, fact_seq FROM work_activity WHERE fact_seq IS NOT NULL",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )?;
         Ok(rows.into_iter().collect())
     }

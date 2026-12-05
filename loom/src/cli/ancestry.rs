@@ -2,8 +2,6 @@
 //! runs a script or re-execs through python is still its child. One `ps` call, a bounded walk, and only
 //! a positive match counts; any failure reads as no.
 
-use std::collections::HashMap;
-use std::process::Command;
 use std::sync::OnceLock;
 
 const MAX_HOPS: usize = 64;
@@ -21,16 +19,12 @@ pub fn nearest(names: &[&str]) -> Option<String> {
     if names.is_empty() {
         return None;
     }
-    let out = Command::new("ps").args(["-A", "-o", "pid=,ppid=,comm="]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let table = parse(&String::from_utf8_lossy(&out.stdout));
-    let mut pid = std::os::unix::process::parent_id();
+    let table = crate::sys::process_table(false)?;
+    let mut pid = crate::sys::parent_pid();
     for _ in 0..MAX_HOPS {
         let (ppid, comm) = table.get(&pid)?;
         let base = comm.rsplit('/').next().unwrap_or(comm).trim_start_matches('-');
-        if names.contains(&base) {
+        if names.iter().any(|n| same_program(n, base)) {
             return Some(base.to_string());
         }
         if *ppid <= 1 || *ppid == pid {
@@ -44,12 +38,8 @@ pub fn nearest(names: &[&str]) -> Option<String> {
 /// The command lines of this process's ancestors, nearest first, up to (not including) `stop` (Claude Code's own
 /// process, `CLAUDE_PID`). Empty when `ps` fails.
 pub fn ancestor_commands(stop: Option<u32>) -> Vec<String> {
-    let Ok(out) = Command::new("ps").args(["-A", "-ww", "-o", "pid=,ppid=,args="]).output() else { return Vec::new() };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    let table = parse(&String::from_utf8_lossy(&out.stdout));
-    let mut pid = std::os::unix::process::parent_id();
+    let Some(table) = crate::sys::process_table(true) else { return Vec::new() };
+    let mut pid = crate::sys::parent_pid();
     let mut lines = Vec::new();
     for _ in 0..MAX_HOPS {
         if Some(pid) == stop {
@@ -65,31 +55,8 @@ pub fn ancestor_commands(stop: Option<u32>) -> Vec<String> {
     lines
 }
 
-/// pid → (ppid, comm); comm may contain spaces.
-fn parse(text: &str) -> HashMap<u32, (u32, String)> {
-    let mut table = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim_start();
-        let Some((pid, rest)) = line.split_once(char::is_whitespace) else { continue };
-        let rest = rest.trim_start();
-        let Some((ppid, comm)) = rest.split_once(char::is_whitespace) else { continue };
-        if let (Ok(pid), Ok(ppid)) = (pid.parse(), ppid.parse()) {
-            table.insert(pid, (ppid, comm.trim().to_string()));
-        }
-    }
-    table
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse;
-
-    #[test]
-    fn parses_ps_rows_with_spaces_in_comm() {
-        let t = parse(
-            "  659     1 /Applications/Ghostty.app/Contents/MacOS/ghostty\n 1321   965 claude\n80679  1321 /Applications/My App/x\n",
-        );
-        assert_eq!(t[&1321], (965, "claude".to_string()));
-        assert_eq!(t[&80679].1, "/Applications/My App/x");
-    }
+/// A configured name matches a process's: Linux keeps only the first 15 bytes of a program's name (`comm`), so a
+/// longer name matches its cut (CER-652: the suites ran on Linux for the first time).
+fn same_program(name: &str, comm: &str) -> bool {
+    name == comm || (cfg!(target_os = "linux") && comm.len() == 15 && name.starts_with(comm))
 }

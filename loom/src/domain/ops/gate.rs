@@ -95,7 +95,7 @@ pub fn holding(r: &dyn Reader, ctx: &Ctx, work: Option<&str>, pr: Option<&str>, 
         }
     }
     if let (GateFor::Merge, Some(url)) = (before, pr) {
-        let q = DecisionQuery { states, gate_for: Some(GateFor::Merge), ..Default::default() };
+        let q = DecisionQuery { states, gate_for: Some(GateFor::Merge), unblocks_pr: Some(url.to_string()), ..Default::default() };
         for d in r.decisions(&q)?.into_iter().filter(|d| pr_of(&d.unblocks) == Some(url)) {
             add(&mut found, d);
         }
@@ -162,16 +162,39 @@ pub const SHIPPED_GATE: &str = "the item shipped; its gate is moot";
 /// dropped because its PR closed holds again once the PR is reopened, whatever the setting: the drop only stood for
 /// the PR being closed (third review B2).
 pub fn dropped_but_holding(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
+    let _ = ctx;
+    dropped_holds(r, d)
+}
+
+fn dropped_holds(r: &dyn Reader, d: &Decision) -> Result<bool> {
     if d.state != DecisionState::Dropped || d.gate_for != Some(GateFor::Merge) || !pr_open_for(r, d)? {
         return Ok(false);
     }
     if dropped_for_closed_pr(r, &d.id)? {
         return Ok(true);
     }
-    if !super::settings::gates_owner_only(r, ctx.cfg)? {
+    if !super::settings::owner_only_stored(r)? {
         return Ok(false);
     }
     Ok(!dropped_by_loom(r, d)?)
+}
+
+/// CER-654: whether a merge gate holds its merge now, as `holding` judges each gate (open; answered with anything but
+/// a yes, or under D-1023 by anyone but the owner; dropped but holding): what the team hub must show as waiting on
+/// the owner. From the store alone, for the link, which has no Ctx.
+pub fn merge_gate_holds(r: &dyn Reader, d: &Decision) -> Result<bool> {
+    if d.gate_for != Some(GateFor::Merge) {
+        return Ok(false);
+    }
+    Ok(match d.state {
+        DecisionState::Open => true,
+        DecisionState::Dropped => dropped_holds(r, d)?,
+        _ => {
+            let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
+            let owner_only = super::settings::owner_only_stored(r)?;
+            (!approved || (owner_only && !answered_by_owner(d))) && pr_open_for(r, d)?
+        }
+    })
 }
 
 /// The gate's latest drop, if any.

@@ -2,7 +2,6 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -27,6 +26,11 @@ impl Drop for Server {
 
 const T0: &str = "2026-11-03T12:00:00Z";
 
+/// A path as a TOML basic string holds it: Windows' backslashes would read as escapes (CER-652).
+fn toml_path(p: &Path) -> String {
+    p.display().to_string().replace('\\', "/")
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("loom-server-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -47,7 +51,7 @@ fn loom_at(bin: &Path, dir: &Path, now: &str) -> Command {
             &config,
             TEST_CONFIG
                 .replace("ancestors = [\"claude\"]", "ancestors = []")
-                .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", dir.join("clones").display())),
+                .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", toml_path(&dir.join("clones")))),
         )
         .unwrap();
     }
@@ -129,8 +133,8 @@ fn auth_checks() {
     let json = ("Content-Type", "application/json");
     let preview = r#"{"body_md": "**bold** <script>alert(1)</script>"}"#;
 
-    let mode = std::fs::metadata(s.dir.join("serve.token")).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600, "token file mode");
+    let mode = loom::sys::mode(&std::fs::metadata(s.dir.join("serve.token")).unwrap());
+    assert_eq!(mode, if cfg!(unix) { Some(0o600) } else { None }, "token file mode");
 
     assert_eq!(request(&s, "GET", "/api/board", &[], "").status, 401, "no cookie");
     assert_eq!(request(&s, "GET", "/", &[("Cookie", "loom_token=wrong")], "").status, 401, "wrong cookie");
@@ -296,16 +300,18 @@ fn the_item_page_carries_its_thread_and_comments_edit_delete_and_mirror_from_the
 }
 
 /// A `loom ui` whose browser opener only records the URL it was given.
+#[cfg(unix)] // a fake browser opener script on PATH
 fn ui(dir: &Path, port: u16) -> std::process::Output {
     ui_with(dir, port, &[])
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 fn ui_with(dir: &Path, port: u16, env: &[(&str, &str)]) -> std::process::Output {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let opener = bin.join(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
     std::fs::write(&opener, format!("#!/bin/sh\necho \"$1\" >> {}\n", dir.join("opened").display())).unwrap();
-    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:/usr/bin:/bin", bin.display());
     loom(dir, T0)
         .env("PATH", path)
@@ -315,6 +321,7 @@ fn ui_with(dir: &Path, port: u16, env: &[(&str, &str)]) -> std::process::Output 
         .unwrap()
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn ui_refuses_an_agent_caller() {
     let s = start("ui-agent");
@@ -327,6 +334,7 @@ fn ui_refuses_an_agent_caller() {
     assert!(!s.dir.join("opened").exists(), "an agent got the login URL");
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn under_full_access_an_agent_serves_on_loopback_only_and_never_takes_the_sign_in_link() {
     let dir = temp_dir("serve-granted");
@@ -373,6 +381,7 @@ fn path_of(url: &str) -> String {
     url.splitn(4, '/').nth(3).map(|p| format!("/{p}")).unwrap()
 }
 
+#[cfg(unix)] // only Unix-only tests use it
 #[derive(Clone, Copy)]
 enum Squat {
     Plain,
@@ -382,6 +391,7 @@ enum Squat {
     WrongProof,
 }
 
+#[cfg(unix)] // only Unix-only tests use it
 /// A listener on a free port that records what it is sent.
 fn squatter(kind: Squat) -> (u16, std::sync::Arc<std::sync::Mutex<String>>) {
     let foreign = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -405,6 +415,7 @@ fn squatter(kind: Squat) -> (u16, std::sync::Arc<std::sync::Mutex<String>>) {
     (port, seen)
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn ui_opens_nothing_for_a_listener_that_is_not_loom() {
     let dir = temp_dir("ui-foreign");
@@ -416,6 +427,7 @@ fn ui_opens_nothing_for_a_listener_that_is_not_loom() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn ui_opens_a_one_time_link_never_the_token() {
     let s = start("ui-loom");
@@ -443,6 +455,7 @@ fn a_login_code_expires_after_60_seconds() {
     assert_eq!(request(&s, "GET", &path_of(&fresh), &[], "").status, 303, "59 s old");
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn a_squatter_gets_no_code_and_an_agent_cannot_serve_on_its_port() {
     let dir = temp_dir("ui-squat");
@@ -458,6 +471,7 @@ fn a_squatter_gets_no_code_and_an_agent_cannot_serve_on_its_port() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)] // a fake browser opener script on PATH
 #[test]
 fn a_probe_answer_with_the_wrong_hmac_gets_no_code() {
     let dir = temp_dir("ui-wrong-proof");
@@ -779,6 +793,21 @@ fn the_roadmap_shows_an_agents_proposal_and_the_board_approves_and_creates_it() 
     );
 }
 
+/// CER-647: on a real database (one that asks for owner proof) the board never keeps its token in a readable file:
+/// `LOOM_TOKEN_STORE=file` refuses to start the board and writes nothing, so no other program of the user's can read
+/// the token and answer on the board as the owner.
+#[test]
+fn a_real_database_never_writes_the_boards_token_to_a_file() {
+    let dir = temp_dir("token-real-db");
+    let born = loom(&dir, T0).env_remove("LOOM_OWNER_PROOF").args(["work", "list"]).output().unwrap();
+    assert!(born.status.success(), "{}", String::from_utf8_lossy(&born.stderr));
+    let out = loom(&dir, T0).args(["serve", "--port", "0", "--no-sync"]).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "refused: {said}");
+    assert!(said.contains("only for test databases"), "{said}");
+    assert!(!dir.join("serve.token").exists(), "no token file");
+}
+
 // CER-611: an agent relaying the owner's "approved" answers a plan approval; the CLI won't create the plan on it,
 // so the decision page says it waits on the owner and offers Approve and create, which records the owner's answer.
 #[test]
@@ -810,6 +839,11 @@ fn a_relayed_plan_approval_waits_for_the_owners_approve_and_create() {
     let page = get(&format!("/api/decisions/{d}"));
     assert_eq!((page["decision"]["state"].as_str(), page["owner_confirms"].as_bool()), (Some("answered"), Some(true)));
     assert_eq!(get("/api/roadmap")["epics"][0]["proposal"]["decision_id"], d.as_str(), "the roadmap offers it too");
+    // CER-637: the relayed answer never takes it out of Needs you, where the owner's Approve and create stays.
+    let now = get("/api/now");
+    let card = now["cards"].as_array().unwrap().iter().find(|c| c["id"] == d.as_str()).expect("Needs you keeps it");
+    assert_eq!(card["owner_confirms"], true, "{card}");
+    assert!(now["needs"]["count"].as_u64().unwrap() >= 1, "{now}");
 
     let made = request(&s, "POST", &format!("/api/work/{id}/decompose"), &h, &format!(r#"{{"decision": "{d}"}}"#));
     assert_eq!(made.status, 200, "{}", made.body);
@@ -817,10 +851,13 @@ fn a_relayed_plan_approval_waits_for_the_owners_approve_and_create() {
     let page = get(&format!("/api/decisions/{d}"));
     assert_eq!(page["owner_confirms"], false, "{page}");
     assert_eq!(page["decision"]["answered_by"], "owner", "{page}");
+    let now = get("/api/now");
+    assert!(now["cards"].as_array().unwrap().iter().all(|c| c["id"] != d.as_str()), "approved, it leaves Needs you: {now}");
 }
 
 /// The chunk-1 bug: after `make install` serve re-execs and reads the token from the Keychain, which can wait on an
 /// access prompt; the search index must be built anyway. A FIFO as the token file blocks the read the same way.
+#[cfg(unix)] // a FIFO
 #[test]
 fn the_search_index_builds_while_the_token_read_waits() {
     let dir = temp_dir("serve-token-wait");
@@ -882,6 +919,7 @@ fn work_new_and_find_need_no_serve_or_index() {
 
 /// After `make install` replaces the binary, serve re-execs: the new image gets the token from the old one (it never
 /// reads the token store, which here blocks like a Keychain prompt) and its indexer runs.
+#[cfg(unix)] // exec and a FIFO
 #[test]
 fn a_reexec_after_install_hands_the_token_over_and_keeps_indexing() {
     let dir = temp_dir("serve-reexec");
@@ -1198,6 +1236,7 @@ fn no_command_shows_another_sessions_desk_words() {
 }
 
 // CER-351: the doc reader serves documents under its roots only, renders them sanitised, and runs nothing they hold.
+#[cfg(unix)] // symlinks
 fn reader_tree(dir: &Path) -> (PathBuf, PathBuf) {
     let docs = dir.join("clones/acme-docs/design");
     let outside = dir.join("outside");
@@ -1215,10 +1254,12 @@ fn reader_tree(dir: &Path) -> (PathBuf, PathBuf) {
     (docs, outside)
 }
 
+#[cfg(unix)] // only Unix-only tests use it
 fn q(p: &Path) -> String {
     p.display().to_string().replace(' ', "%20")
 }
 
+#[cfg(unix)] // symlinks (reader_tree)
 #[test]
 fn the_doc_reader_serves_files_under_its_roots_only() {
     let dir = temp_dir("reader");
@@ -1263,6 +1304,7 @@ fn the_doc_reader_serves_files_under_its_roots_only() {
     );
 }
 
+#[cfg(unix)] // symlinks (reader_tree)
 #[test]
 fn doc_open_records_the_doc_and_an_agent_opens_a_running_board_but_never_starts_one() {
     let dir = temp_dir("doc-open");
@@ -1273,7 +1315,7 @@ fn doc_open_records_the_doc_and_an_agent_opens_a_running_board_but_never_starts_
     std::fs::create_dir_all(&bin).unwrap();
     let opener = bin.join(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
     std::fs::write(&opener, format!("#!/bin/sh\necho \"$1\" >> {}\n", dir.join("opened").display())).unwrap();
-    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let doc_open = |port: u16, file: &Path| {
         loom(&dir, T0)

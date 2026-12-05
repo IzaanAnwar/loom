@@ -204,6 +204,8 @@ fn owner_needs_scan_finds_worktree_queues() {
     assert_eq!(db.loom(&["import", "owner-needs"], &[]).0, 2);
 }
 
+// It names a fake agent by a symlink to loom: Unix only.
+#[cfg(unix)]
 #[test]
 fn the_migration_refuses_an_agent_caller() {
     let db = Db::new("agent");
@@ -279,6 +281,8 @@ fn linear_import_wants_a_fresh_database() {
     assert_eq!(db.ok(&["work", "show", "CER-1"])["work"]["title"], "A native item");
 }
 
+// A fake `gh` shell script: Unix only.
+#[cfg(unix)]
 #[test]
 fn gh_issues_sync_is_read_only_and_follows_closes_and_reopens() {
     let db = Db::new("gh");

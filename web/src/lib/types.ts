@@ -356,6 +356,8 @@ export interface Lineage {
 export interface DecisionRow extends Decision {
   work: WorkRef | null;
   session_name: string | null;
+  /** A plan approval an agent answered relaying the owner: it never counts, so it waits for the owner's own Approve and create (CER-637). */
+  owner_confirms?: boolean;
 }
 
 export interface SessionLane {
@@ -2085,7 +2087,7 @@ export interface SearchRow {
   /** Matched words in `snippet`: [from, len] in characters. */
   marks: [number, number][];
   where: string;
-  why: 'id' | 'words' | 'both' | 'similar' | 'mention' | 'recent';
+  why: 'id' | 'words' | 'both' | 'similar' | 'mention' | 'recent' | 'phrase';
   score: number | null;
   at: string;
   state: string | null;
@@ -2095,6 +2097,18 @@ export interface SearchRow {
   refs: string[];
   source?: 'owner_words' | 'agent_words';
   more: number;
+  /** CER-655: on the owner's own message, the start of the agent's reply right after it. */
+  reply?: string;
+}
+
+/** CER-655: `GET /api/search/chat`: the conversation around a message. */
+export interface ChatView {
+  session_id: string;
+  session: string | null;
+  lines: { line: number; who: 'you' | 'agent'; text: string; at: string }[];
+  focus: number | null;
+  account: string | null;
+  resume: string;
 }
 
 export interface SearchChip {

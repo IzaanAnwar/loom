@@ -109,12 +109,13 @@ struct BodyFile {
 
 impl BodyFile {
     fn write(body: &str) -> Result<BodyFile> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let dir = std::env::temp_dir().join(format!("loom-body-{}-{}", std::process::id(), crate::server::random_hex(8)?));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        crate::sys::private_dir(&mut std::fs::DirBuilder::new()).create(&dir)?;
         let path = dir.join("body.json");
         let f = BodyFile { dir, path, len: body.len() };
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&f.path)?.write_all(body.as_bytes())?;
+        crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true))
+            .open(&f.path)?
+            .write_all(body.as_bytes())?;
         Ok(f)
     }
 }

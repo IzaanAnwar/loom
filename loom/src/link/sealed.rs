@@ -340,13 +340,9 @@ pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
 /// Writes an opened file into `dir` under its name (never over an existing file), 0600; the path.
 pub fn save(o: &Opened, dir: &std::path::Path) -> Result<std::path::PathBuf> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let name = o.name.as_deref().and_then(e2e::clean_name).unwrap_or_else(|| format!("{}.bin", o.waiting.id));
     let path = dir.join(&name);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let mut f = crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true))
         .open(&path)
         .map_err(|e| Error::usage(format!("cannot write {}: {e}", path.display())))?;
     f.write_all(&o.bytes)?;

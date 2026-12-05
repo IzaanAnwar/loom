@@ -1,7 +1,11 @@
 //! Owner proof (D-648): an owner act from the terminal is proven by the person, never inferred from the
-//! environment. The process asks macOS for Touch ID or the Mac password (LocalAuthentication) once, and only when it
-//! has a controlling terminal: an agent's shell has none, so it is refused without a dialog, and a dialog the owner
-//! did not expect is theirs to decline. The board proves the owner by its signed-in cookie instead.
+//! environment. The process asks the system once, and only when it has a terminal: an agent's shell has none, so it
+//! is refused without a dialog, and a dialog the owner did not expect is theirs to decline. The board proves the owner
+//! by its signed-in cookie instead.
+//!
+//! macOS asks for Touch ID or the Mac password (LocalAuthentication, below). Windows asks Windows Hello, Linux asks
+//! polkit for the user's password, and Linux under WSL asks Windows Hello (CER-651, the `owner-proof` crate); any
+//! other system refuses with the board.
 //!
 //! A database born with `LOOM_OWNER_PROOF=off` in the environment (the test suites set it in `.cargo/config.toml`)
 //! records that at birth and never asks; the mode can't be changed afterwards, so an existing database always asks.
@@ -43,7 +47,7 @@ pub fn without_terminal() {
 
 /// The process has a controlling terminal: someone at a keyboard could have typed this.
 pub fn at_terminal() -> bool {
-    *TERMINAL.get_or_init(|| std::fs::File::open("/dev/tty").is_ok())
+    *TERMINAL.get_or_init(owner_proof::at_terminal)
 }
 
 /// Ok once the person has proven they are the owner in this process; refused otherwise.
@@ -56,11 +60,17 @@ pub fn prove() -> Result<()> {
 
 fn ask() -> std::result::Result<(), String> {
     if !at_terminal() {
-        return Err("that is an owner act: loom asks the owner for Touch ID or the Mac password in their own \
-                    terminal, and this process has no terminal. The owner does it in a terminal or on the board."
-            .into());
+        return Err(no_terminal(platform::check()));
     }
     platform::authenticate("confirm an owner action in loom")
+}
+
+/// Said before any dialog when the process has no terminal, naming this system's check.
+fn no_terminal(check: &str) -> String {
+    format!(
+        "that is an owner act: loom asks the owner for {check} in their own terminal, and this process has no \
+         terminal. The owner does it in a terminal or on the board."
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -111,6 +121,10 @@ mod platform {
     unsafe extern "C" fn reply(block: *const Block, ok: bool, _error: Id) {
         // SAFETY: `answer` points at a leaked Sender, valid for the life of the process.
         let _ = unsafe { &*(*block).answer }.send(ok);
+    }
+
+    pub fn check() -> &'static str {
+        "Touch ID or the Mac password"
     }
 
     fn sel(name: &str) -> Sel {
@@ -165,9 +179,31 @@ mod platform {
     }
 }
 
+/// Windows Hello on Windows and under WSL, polkit on Linux, the board anywhere else (CER-651).
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    pub fn authenticate(_reason: &str) -> Result<(), String> {
-        Err("owner acts from a terminal need macOS Touch ID or the password; on this system use the board".into())
+    pub fn check() -> &'static str {
+        owner_proof::check_name()
+    }
+
+    pub fn authenticate(reason: &str) -> Result<(), String> {
+        owner_proof::authenticate(reason)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_terminal_names_this_systems_check_and_the_board() {
+        let said = no_terminal(platform::check());
+        assert!(said.contains(platform::check()) && said.contains("on the board"), "{said}");
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            said,
+            "that is an owner act: loom asks the owner for Touch ID or the Mac password in their own terminal, and \
+             this process has no terminal. The owner does it in a terminal or on the board."
+        );
     }
 }

@@ -1,0 +1,143 @@
+//! Owner proof outside macOS (CER-651, D-648): an owner act from the terminal asks the operating system's own check
+//! of the person at the keyboard, the way loom asks for Touch ID on a Mac.
+//!
+//! - Windows: Windows Hello (fingerprint, face or PIN), through the WinRT `UserConsentVerifier`.
+//! - Linux under WSL: the same Windows Hello check, through Windows PowerShell at its fixed path on the Windows drive.
+//! - Linux: polkit's prompt for the user's own password (`pkcheck`, with a terminal agent when no desktop one runs).
+//!
+//! Only a process with a terminal asks; anything missing or declined refuses with a pointer to the board, which proves
+//! the owner by its signed-in cookie instead.
+
+pub mod hello;
+pub mod polkit;
+#[cfg(windows)]
+mod windows;
+pub mod wsl;
+
+/// Where an owner act still works when the terminal check can't be done.
+pub const BOARD: &str = "the owner can do it on the board instead";
+
+/// The refusal every platform gives: what went wrong, that nothing happened, and where to go.
+pub fn refused(why: &str) -> String {
+    format!("the owner was not confirmed ({why}); nothing was done, and {BOARD}")
+}
+
+/// The device only a process with a terminal can open: the controlling terminal on Unix, the console on Windows. An
+/// agent's shell has neither (it runs in its own session, or without a console), so it never gets a dialog.
+pub const TERMINAL: &str = if cfg!(windows) { "CONIN$" } else { "/dev/tty" };
+
+/// The process has a terminal: someone at a keyboard could have typed this.
+pub fn at_terminal() -> bool {
+    opens(TERMINAL)
+}
+
+fn opens(device: &str) -> bool {
+    // The console input buffer is opened for reading and writing, as Windows documents for CONIN$.
+    std::fs::OpenOptions::new().read(true).write(cfg!(windows)).open(device).is_ok()
+}
+
+/// The check this system asks for, in the owner's words.
+pub fn check_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        "Windows Hello"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if wsl::powershell().is_some() { "Windows Hello" } else { "your system password prompt" }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        "a system check"
+    }
+}
+
+/// Asks this system's check once; Ok only when the person passed it.
+pub fn authenticate(reason: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::authenticate(reason)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match wsl::powershell() {
+            Some(powershell) => wsl::authenticate(powershell, reason),
+            None => polkit::authenticate(),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = reason;
+        Err(refused("this system has no check loom can ask"))
+    }
+}
+
+/// Runs a child to its end or kills it at the deadline (`None`): a prompt nobody answers must not hold loom forever.
+#[cfg(target_os = "linux")]
+fn finish(mut child: std::process::Child, within: std::time::Duration) -> Option<std::process::Output> {
+    use std::io::Read;
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < within => std::thread::sleep(std::time::Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_end(&mut stdout);
+    }
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_end(&mut stderr);
+    }
+    Some(std::process::Output { status, stdout, stderr })
+}
+
+/// How long the owner has to answer, as on macOS.
+#[cfg(target_os = "linux")]
+const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The environment a system check runs with: language and terminal only. Nothing the caller's environment says can
+/// point the check at another bus, program or module.
+#[cfg(target_os = "linux")]
+fn plain_env(keep: &[&str]) -> Vec<(String, String)> {
+    keep.iter().filter_map(|k| std::env::var(k).ok().map(|v| ((*k).to_string(), v))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_says_nothing_was_done_and_points_to_the_board() {
+        let r = refused("Windows Hello was cancelled");
+        assert_eq!(
+            r,
+            "the owner was not confirmed (Windows Hello was cancelled); nothing was done, and the owner can do it on \
+             the board instead"
+        );
+    }
+
+    #[test]
+    fn a_device_that_does_not_open_is_no_terminal() {
+        assert!(!opens(if cfg!(windows) { r"\\.\no-such-console" } else { "/no/such/tty" }));
+    }
+
+    #[test]
+    fn the_terminal_is_the_platform_device() {
+        assert_eq!(TERMINAL, if cfg!(windows) { "CONIN$" } else { "/dev/tty" });
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    #[test]
+    fn another_system_refuses_with_the_board() {
+        let r = authenticate("confirm").unwrap_err();
+        assert!(r.contains("on the board"), "{r}");
+    }
+}

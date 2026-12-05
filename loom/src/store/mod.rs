@@ -22,7 +22,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -88,6 +88,9 @@ pub struct DecisionQuery {
     pub kinds: Vec<DecisionKind>,
     /// Only decisions answered at or after this (CER-574: the recent answers, not every answer ever).
     pub answered_since: Option<Ts>,
+    /// CER-654: only decisions whose `unblocks` ends naming this PR url (as `ops::gate::pr_of` reads it); a
+    /// superset the caller still checks with `pr_of`.
+    pub unblocks_pr: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -294,6 +297,8 @@ pub trait Reader {
     fn run_cache(&self, key: &str) -> Result<Option<CachedRun>>;
     /// Each work item's newest event time.
     fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>>;
+    /// CER-572: each item's newest fact's seq (`truth::FACT_KINDS` less echoes), from the `work_activity` rollup.
+    fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>>;
     /// Each work item's newest act by an agent or a person (seq, time): no sync, import, usage, claim or
     /// derived state events.
     fn work_acted(&self) -> Result<std::collections::BTreeMap<String, (i64, Ts)>>;

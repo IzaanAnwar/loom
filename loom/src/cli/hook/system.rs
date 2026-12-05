@@ -25,15 +25,13 @@ pub fn agent_process() -> Option<(i64, String)> {
 }
 
 fn nearest_runtime() -> Option<(i64, String)> {
-    let mut pid = i64::from(std::os::unix::process::parent_id());
+    let mut pid = i64::from(crate::sys::parent_pid());
     for _ in 0..MAX_ANCESTORS {
-        let out = ps(&["-o", "ppid=,comm=", "-p", &pid.to_string()])?;
-        let (ppid, comm) = out.trim().split_once(char::is_whitespace)?;
-        let comm = comm.trim();
-        if Runtime::by_process(comm).is_some() {
-            return Some((pid, comm.to_string()));
+        let (ppid, comm) = proc_info(pid)?;
+        if Runtime::by_process(&comm).is_some() {
+            return Some((pid, comm));
         }
-        pid = ppid.trim().parse().ok()?;
+        pid = ppid;
         if pid <= 1 {
             return None;
         }
@@ -43,23 +41,54 @@ fn nearest_runtime() -> Option<(i64, String)> {
 
 /// The command name of a live process; `None` when no such process runs.
 pub fn command_name(pid: i64) -> Option<String> {
-    ps(&["-o", "comm=", "-p", &pid.to_string()]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    proc_info(pid).map(|(_, comm)| comm).filter(|s| !s.is_empty())
+}
+
+/// A live process's parent and command name: `ps` on Unix, the process snapshot on Windows (CER-652).
+fn proc_info(pid: i64) -> Option<(i64, String)> {
+    #[cfg(unix)]
+    {
+        let out = ps(&["-o", "ppid=,comm=", "-p", &pid.to_string()])?;
+        let (ppid, comm) = out.trim().split_once(char::is_whitespace)?;
+        Some((ppid.trim().parse().ok()?, comm.trim().to_string()))
+    }
+    #[cfg(not(unix))]
+    {
+        let (ppid, comm) = crate::sys::process_table(false)?.remove(&u32::try_from(pid).ok()?)?;
+        Some((i64::from(ppid), comm))
+    }
 }
 
 /// Whether `pid` still runs `comm`. A `ps` that can't run counts as alive, so nothing is ended on a guess.
 pub fn still_running(pid: i64, comm: &str) -> bool {
-    match Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output() {
-        Ok(out) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == comm,
-        Err(_) => true,
+    #[cfg(unix)]
+    {
+        match Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output() {
+            Ok(out) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == comm,
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match crate::sys::process_table(false) {
+            Some(t) => u32::try_from(pid).ok().and_then(|p| t.get(&p)).is_some_and(|(_, c)| c == comm),
+            None => true,
+        }
     }
 }
 
+#[cfg(unix)]
 fn ps(args: &[&str]) -> Option<String> {
     let out = Command::new("ps").args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 pub fn hostname() -> String {
+    if cfg!(windows) {
+        if let Some(h) = std::env::var("COMPUTERNAME").ok().filter(|h| !h.is_empty()) {
+            return h;
+        }
+    }
     Command::new("uname")
         .arg("-n")
         .output()

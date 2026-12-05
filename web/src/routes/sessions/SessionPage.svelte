@@ -4,7 +4,8 @@
   import { clock } from '../../lib/clock.svelte';
   import { ago, clockTime, prName } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
-  import { link, runPath } from '../../lib/router.svelte';
+  import { link, route, runPath } from '../../lib/router.svelte';
+  import ChatMoment from './ChatMoment.svelte';
   import { throttle } from '../../lib/throttle';
   import { ui } from '../../lib/ui.svelte';
   import type { Message, SessionView } from '../../lib/types';
@@ -17,6 +18,8 @@
   /** One session: what it owns (areas, items, PRs, branches), its agents, and its message thread, where the
    *  owner can write to it. It reads the owner's message on its next turn. */
   let { id }: { id: string } = $props();
+  /** CER-655: a search hit opens the session at its transcript line. */
+  const at = $derived(Number(new URLSearchParams(route.search).get('at')) || 0);
 
   let view = $state<SessionView | null>(null);
   let error = $state<string | null>(null);
@@ -75,6 +78,7 @@
     <a class="btn ghost small" href="/team" onclick={link}><Icon name="team" size={13} />Team</a>
   </PageHeader>
 
+  {#if at}<ChatMoment session={id} {at} />{/if}
   {#if error}
     <p class="err" role="alert">{error}</p>
   {:else if view}

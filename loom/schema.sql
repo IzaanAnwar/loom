@@ -597,6 +597,9 @@ CREATE INDEX IF NOT EXISTS event_type_seq ON event (type, seq);
 -- v21 (CER-566): a session's events in a time window (its card's signs, the room's view of it) read only that
 -- window; by (session_id, seq) the read walked the session's whole history to the first event.
 CREATE INDEX IF NOT EXISTS event_session_ts ON event (session_id, ts) WHERE session_id IS NOT NULL;
+-- v23 (CER-572): "a session's newest event of a kind" (how to resume it, on Now, Home and the room) walked the
+-- session's whole history row by row when it had none; by (session, type) it is one index seek.
+CREATE INDEX IF NOT EXISTS event_session_type ON event (session_id, type, seq) WHERE session_id IS NOT NULL;
 -- v12 search (CER-158): a derived cache, rebuilt by `loom search reindex`; `loom rebuild` leaves it alone.
 -- One doc per thing a click opens; its chunks are the FTS rows. Owner prompts, final answers and subagent
 -- reports keep their (masked) text; doc sections keep only where they are in the file.
@@ -713,7 +716,9 @@ CREATE TABLE IF NOT EXISTS work_activity (
   touched_seq INTEGER NOT NULL,
   touched_at  TEXT NOT NULL,
   acted_seq   INTEGER,
-  acted_at    TEXT
+  acted_at    TEXT,
+  -- v23 (CER-572): its newest fact (`truth::FACT_KINDS` less echoes), the board's "last fact" on every card.
+  fact_seq    INTEGER
 ) WITHOUT ROWID;
 -- Each run's newest event, newest action (a command, an edit, a commit, a push, a worktree) and newest event about
 -- the work: what a room member is doing, without reading its tail.

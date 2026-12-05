@@ -969,7 +969,8 @@ pub fn card_for(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Card> {
         None => None,
     };
     let session_name = d.asked_by_session.as_deref().map(|s| r.session(s)).transpose()?.flatten().and_then(|s| s.name);
-    card(r, ctx, &super::home::DecisionRow { decision: d, work, session_name })
+    let owner_confirms = super::proposal::is_relayed(r, ctx, &d)?;
+    card(r, ctx, &super::home::DecisionRow { decision: d, work, session_name, owner_confirms })
 }
 
 /// The owner's queue: every open ask, oldest first, each answerable where it is shown.

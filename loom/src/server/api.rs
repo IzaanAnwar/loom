@@ -1057,6 +1057,70 @@ pub async fn search(
 }
 
 #[derive(Deserialize)]
+pub struct ChatQuery {
+    session: String,
+    at: i64,
+}
+
+/// CER-655: the conversation around a message, as the search hit "lands in it".
+#[derive(Serialize)]
+pub struct ChatView {
+    pub session_id: String,
+    pub session: Option<String>,
+    pub lines: Vec<crate::search::transcript::ChatLine>,
+    /// The hit's index in `lines`.
+    pub focus: Option<usize>,
+    /// The Claude account folder the transcript is in, and the command that reopens the chat in a terminal there.
+    pub account: Option<String>,
+    pub resume: String,
+}
+
+/// A path under the home folder written from `~` (the shell expands it, and the page names no home folder).
+fn tilde(p: &std::path::Path) -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match home.as_ref().and_then(|h| p.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => p.display().to_string(),
+    }
+}
+
+/// `GET /api/search/chat?session=&at=`: the messages around transcript line `at` of a session (CER-655).
+pub async fn search_chat(State(s): State<Shared>, Query(q): Query<ChatQuery>) -> ApiResult<Json<ChatView>> {
+    let sid = q.session.clone();
+    if sid.is_empty() || !sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(Error::usage("session is a session id").into());
+    }
+    let (path, session) = {
+        let sid = sid.clone();
+        s.search
+            .call(move |db, _, _| Ok((db.source_ending(&format!("{sid}.jsonl"))?, db.session_names()?.remove(&sid))))
+            .await?
+    };
+    let Some(path) = path.map(std::path::PathBuf::from).filter(|p| p.exists()) else {
+        return Err(Error::not_found("transcript of session", &sid).into());
+    };
+    let (lines, focus) = crate::search::transcript::conversation(&path, q.at, 6).map_err(Error::from)?;
+    let account = crate::search::transcript::account_dir(&path);
+    let cwd = {
+        let sid = sid.clone();
+        s.db.read(move |r, _| Ok(r.session(&sid)?.and_then(|x| x.cwd))).await?
+    };
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let config = account.as_ref().filter(|a| home.as_ref().is_none_or(|h| *a != &h.join(".claude")));
+    // Review B1: every word quoted for the shell it is pasted into.
+    let dir = config.map(|a| ops::reach::home_word(a, home.as_deref()));
+    let resume = ops::reach::resume_line(cwd.as_deref(), dir.as_deref(), "claude --resume ".into(), &sid);
+    Ok(Json(ChatView {
+        session_id: sid,
+        session,
+        lines,
+        focus,
+        account: account.map(|a| tilde(&a)),
+        resume,
+    }))
+}
+
+#[derive(Deserialize)]
 pub struct PreviewQuery {
     id: String,
 }

@@ -122,11 +122,15 @@ fn doctor_names_the_folder_the_plugin_each_hook_and_how_loom_is_found() {
     // Every core hook ran, found on PATH, and loom is on this PATH: nothing to fix.
     let bin_dir = b.dir.join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_loom"), bin_dir.join("loom")).unwrap();
+    #[cfg(not(unix))]
+    std::fs::copy(env!("CARGO_BIN_EXE_loom"), bin_dir.join("loom.exe")).unwrap();
     for h in ["session-start", "context", "pre-bash", "pre-read", "post-tool", "stop"] {
         b.hook(h, &folder, "path");
     }
-    let path = format!("{}:/usr/bin:/bin", bin_dir.display());
+    let path = std::env::join_paths([bin_dir.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
+    let path = path.to_str().unwrap().to_string();
     let (code, v) = b.doctor(&folder, &path);
     assert!(problems(&v).is_empty(), "{:?}", problems(&v));
     assert_eq!(code, 0);

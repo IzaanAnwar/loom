@@ -25,7 +25,7 @@ fn files_containing(needles: &[&str]) -> Vec<String> {
             let text = std::fs::read_to_string(p).unwrap();
             needles.iter().any(|n| text.contains(n))
         })
-        .map(|p| p.strip_prefix(root).unwrap().display().to_string())
+        .map(|p| p.strip_prefix(root).unwrap().display().to_string().replace('\\', "/"))
         .collect()
 }
 

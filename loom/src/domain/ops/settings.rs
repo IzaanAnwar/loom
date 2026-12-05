@@ -41,6 +41,11 @@ pub const GATES_OWNER_ONLY: &str = "gates.owner_only";
 /// Whether merge gates are the owner's alone (`gates.owner_only`, on by default). Only the owner's own stored
 /// setting turns it off: a config file (loom.toml, `LOOM_CONFIG`) never does, since an agent can write one.
 pub fn gates_owner_only(r: &dyn Reader, _cfg: &crate::config::Config) -> Result<bool> {
+    owner_only_stored(r)
+}
+
+/// `gates_owner_only` from the store alone, for readers without a config (the link's facts, CER-654).
+pub fn owner_only_stored(r: &dyn Reader) -> Result<bool> {
     Ok(stored(r)?.get(GATES_OWNER_ONLY).is_none_or(|v| v.trim() != "off"))
 }
 

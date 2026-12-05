@@ -74,7 +74,7 @@
       {#each sends as s (s.id)}
         <li data-send={s.id}>
           <Icon name={s.kind === 'secret' ? 'shield' : 'doc'} size={13} />
-          <span class="label"><strong>{s.label}</strong>{#if s.name && s.name !== s.label}{' '}<span class="mono muted">{s.name}</span>{/if}</span>
+          <span class="label"><strong>{s.label}</strong>{#if s.name && s.name !== s.label} <span class="mono muted">{s.name}</span>{/if}</span>
           <span class="muted">{s.kind} from {s.from} · {size(s.size)} · {ago(s.at, clock.now)}</span>
           <button class="btn small" disabled={busy === s.id} onclick={() => open(s)}>{s.kind === 'secret' ? 'Show once' : 'Download once'}</button>
         </li>

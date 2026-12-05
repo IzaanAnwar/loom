@@ -80,6 +80,10 @@ pub struct DecisionRow {
     pub decision: Decision,
     pub work: Option<WorkRef>,
     pub session_name: Option<String>,
+    /// CER-637: a plan approval an agent answered relaying the owner. It never counts (D-1023: only the owner's own
+    /// answer does), so it stays in Needs you with the owner's Approve and create until the owner acts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_confirms: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -366,7 +370,22 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
             }
             None => None,
         };
-        decisions.push(DecisionRow { work: work_ref(r, d.work_id.as_deref())?, decision: d, session_name });
+        decisions.push(DecisionRow {
+            work: work_ref(r, d.work_id.as_deref())?,
+            decision: d,
+            session_name,
+            owner_confirms: false,
+        });
+    }
+    // CER-637: a relayed answer took the plan approval out of the open ones, but it waits on the owner all the same.
+    for d in super::proposal::relayed(r, ctx)? {
+        let session_name = match &d.asked_by_session {
+            Some(s) => {
+                names.entry(s.clone()).or_insert_with(|| r.session(s).ok().flatten().and_then(|s| s.name)).clone()
+            }
+            None => None,
+        };
+        decisions.push(DecisionRow { work: work_ref(r, d.work_id.as_deref())?, decision: d, session_name, owner_confirms: true });
     }
     decisions.sort_by(|a, b| {
         (a.decision.opened_at, a.decision.id.len(), &a.decision.id).cmp(&(
@@ -521,7 +540,7 @@ pub fn agent_with(r: &dyn Reader, ctx: &Ctx, run: Run, facts: &RunFacts) -> Resu
     })
 }
 
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-~".contains(c)) {
         s.to_string()
     } else {

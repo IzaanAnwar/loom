@@ -429,6 +429,8 @@ signals = ["prod_incident"]
 # from these transcript directories, and these Markdown docs (by section, text read from the file when shown).
 [search]
 transcripts = ["~/.claude-work/projects/*"]
+# CER-655: empty, so the suites never read the account folders of the machine they run on.
+accounts = ""
 docs = ["~/Work/acme/briefs/**/*.md", "~/.claude-work/projects/*/memory/*.md"]
 # The search design and its eval set would match their own test queries.
 exclude = ["**/briefs/reports/cer-158-*", "**/loom/tests/search-eval.toml"]

@@ -38,6 +38,7 @@ fn processes_opening_a_new_database_at_once_never_see_locked() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(unix)] // Unix permission bits
 #[test]
 fn the_data_dir_and_database_are_private() {
     use loom::store::{Db, Store};

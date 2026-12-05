@@ -285,11 +285,13 @@ fn gate_check_exits_5_while_open() {
     assert_eq!(cli.json(T0, &["gate", "check", "--work", &w, "--before", "merge"]).0, 0);
 }
 
+#[cfg(unix)] // only Unix-only tests use it
 fn heavy_held(cli: &Cli) -> Option<i64> {
     let v = cli.ok(T0, &["lock", "list"]);
     v.as_array().unwrap().iter().find(|l| l["domain"] == "heavy").map(|l| l["pid"].as_i64().unwrap())
 }
 
+#[cfg(unix)] // Unix signals and kill -9
 #[test]
 fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     let cli = Cli::new("cli-lock");
@@ -327,6 +329,7 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     assert_eq!(heavy_held(&cli), None);
 }
 
+#[cfg(unix)] // only Unix-only tests use it
 fn kill_orphan(pidfile: &Path) {
     if let Ok(pid) = std::fs::read_to_string(pidfile) {
         let _ = Command::new("kill").args(["-9", pid.trim()]).status();
@@ -532,6 +535,7 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     assert_eq!(as_agent(&cli, later, &["decide", "answer", &d4, "Approve"]).0, 3, "revoked");
 }
 
+#[cfg(unix)] // Unix signals and kill -9
 #[test]
 fn a_signal_to_loom_stops_the_command_and_releases_the_lock() {
     for (name, number) in [("TERM", 15), ("HUP", 1), ("INT", 2)] {
@@ -583,6 +587,7 @@ fn a_long_lease_still_heartbeats_within_lost_after() {
     assert_eq!(lost.as_array().unwrap().len(), 0, "heartbeat every lost_after/3, not ttl/3: {lost}");
 }
 
+#[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn an_agent_process_above_the_caller_makes_it_an_agent() {
     let cli = Cli::new("cli-ancestor");
@@ -607,6 +612,7 @@ fn an_agent_process_above_the_caller_makes_it_an_agent() {
     assert_eq!(out.status.code(), Some(0), "the owner's terminal: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+#[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn the_process_tree_is_read_once_per_process() {
     let cli = Cli::new("cli-ancestry-once");
@@ -740,6 +746,7 @@ fn a_stalled_github_sync_is_flagged_in_status_brief_and_home() {
 
 /// CER-284: a `gh` that never answers is stopped at `sync.gh_timeout` and recorded as a failed sync with its cause;
 /// one that is signed out says so. Before, `Command::output()` waited for ever and the board went silently stale.
+#[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn a_hanging_or_signed_out_gh_is_a_recorded_failure_not_a_silent_stall() {
     let cli = Cli::new("cli-gh-deadline");
@@ -781,6 +788,7 @@ fn a_hanging_or_signed_out_gh_is_a_recorded_failure_not_a_silent_stall() {
 /// CER-284: with no `loom serve` running, a session's tool call starts the sync once nothing synced for `[sync]
 /// interval`, or once a push's request went unserved; the hooks running in between start none. Before, only `loom ui`
 /// kept the sync going and it stopped for days.
+#[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn a_tool_call_keeps_the_github_sync_going_without_loom_serve() {
     let cli = Cli::new("cli-sync-from-hooks");
@@ -870,6 +878,7 @@ fn inside_claude_code_a_moved_home_or_config_dir_is_ignored() {
 /// CER-285: a stranger's machine with no config: `loom config init` writes a starter from gh and git, values come
 /// from the user's file over the built-in defaults, every change is checked, and an agent can't touch who the
 /// owner is or what counts as an agent.
+#[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn a_fresh_machine_gets_its_config_from_discovery_and_agents_cant_change_the_owner() {
     let cli = Cli::new("cli-config-init");
@@ -1268,6 +1277,7 @@ fn work_list_searches_titles_and_bodies() {
 }
 
 /// CER-308 (Yuki 16): a Testcontainers run is refused while Docker is down, instead of failing as broken tests.
+#[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn a_heavy_maven_run_is_refused_while_docker_is_down() {
     let cli = Cli::new("cli-docker-preflight");
@@ -1321,6 +1331,7 @@ fn an_agent_reads_the_database_with_db_query() {
 /// worktree was added: new branch, existing branch, relative path, by a subagent, through a shell variable. Both
 /// `loom clean --apply` and the clean before a heavy run on a low disk remove it, and keep the folders of worktrees
 /// that still exist and of one written within the window.
+#[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added() {
     let cli = Cli::new("cli-clean-orphans");

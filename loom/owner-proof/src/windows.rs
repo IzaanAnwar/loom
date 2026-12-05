@@ -1,0 +1,58 @@
+//! Windows: Windows Hello (fingerprint, face or PIN) through the WinRT `UserConsentVerifier`. The dialog is tied to the
+//! console window when there is one, so it opens in front of the terminal the owner typed in.
+
+use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
+use windows::Win32::System::Console::GetConsoleWindow;
+use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+use windows::core::{HSTRING, factory};
+use windows_future::IAsyncOperation;
+
+use crate::{hello, refused};
+
+pub fn authenticate(reason: &str) -> Result<(), String> {
+    available()?;
+    let message = HSTRING::from(reason);
+    let asked = for_console(&message)
+        .or_else(|_| UserConsentVerifier::RequestVerificationAsync(&message))
+        .and_then(|op| op.join())
+        .map_err(|_| refused("Windows Hello could not be asked"))?;
+    hello::verification(asked.0)
+}
+
+/// Windows Hello can be shown here; asks nothing of the person.
+fn available() -> Result<(), String> {
+    let available = UserConsentVerifier::CheckAvailabilityAsync()
+        .and_then(|op| op.join())
+        .map_err(|_| refused("Windows Hello could not be started"))?;
+    hello::availability(available.0)
+}
+
+/// The request owned by the console window, so Windows puts the dialog in front of it.
+fn for_console(message: &HSTRING) -> windows::core::Result<IAsyncOperation<UserConsentVerificationResult>> {
+    // SAFETY: GetConsoleWindow takes nothing and returns a handle or null.
+    let window = unsafe { GetConsoleWindow() };
+    if window.is_invalid() {
+        return Err(windows::core::Error::empty());
+    }
+    let interop = factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
+    // SAFETY: `window` is this process's live console window and `message` outlives the call.
+    unsafe { interop.RequestVerificationForWindowAsync(window, message) }
+}
+
+#[cfg(test)]
+mod tests {
+    /// On a real Windows machine (CI runs it with `--ignored`): the WinRT check starts and answers in words loom knows.
+    /// It only asks whether Windows Hello is available, so no dialog can appear.
+    #[test]
+    #[ignore = "calls WinRT on a real Windows machine"]
+    fn windows_hello_availability_answers() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(super::available()));
+        let answer =
+            rx.recv_timeout(std::time::Duration::from_secs(60)).expect("Windows Hello answered within a minute");
+        eprintln!("Windows Hello availability: {answer:?}");
+        if let Err(why) = answer {
+            assert!(why.contains("on the board") && !why.contains("could not be started"), "{why}");
+        }
+    }
+}

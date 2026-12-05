@@ -17,15 +17,7 @@ pub(crate) const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 
 /// The account's home directory from the password database, not `$HOME`.
 pub fn real_home() -> Option<PathBuf> {
-    // SAFETY: getpwuid returns a pointer into static storage or null; it is read once, right away.
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() || (*pw).pw_dir.is_null() {
-            return None;
-        }
-        let dir = std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned();
-        (!dir.is_empty()).then(|| PathBuf::from(dir))
-    }
+    crate::sys::account_home()
 }
 
 /// `HOME` and `XDG_CONFIG_HOME` as loom trusts them: inside an agent runtime (its markers, which pre-bash keeps agents
@@ -288,6 +280,11 @@ pub struct SearchConfig {
     /// Where the board's "this was the one" key appends a case (`~/` allowed); unset, the key is off.
     #[serde(default)]
     pub eval_file: Option<String>,
+    /// CER-655: the Claude account folders (a glob such as `~/.claude*`) whose transcripts (`projects/*`) and
+    /// memories (`projects/*/memory/*.md`) are searched beside `transcripts` and `docs`, so every account's history
+    /// is found whichever one a session ran in. Unset, only the globs above.
+    #[serde(default)]
+    pub accounts: Option<String>,
 }
 
 impl Default for MistakesConfig {
@@ -762,6 +759,7 @@ mod tests {
         assert_eq!(merged, full, "a key the built-in has is missing from fixtures/test-loom.toml");
     }
 
+    #[cfg(unix)] // Unix path fixtures
     #[test]
     fn the_database_is_loom_db_else_the_configured_path_under_home() {
         let s = StoreConfig { path: "~/.local/share/acme/loom.db".into() };
@@ -823,6 +821,7 @@ mod tests {
         assert_eq!(Config::locate(&env, &|_| true), Some(PathBuf::from("/tmp/x.toml")));
     }
 
+    #[cfg(unix)] // Unix path fixtures
     #[test]
     fn the_xdg_file_is_next_then_the_home_config() {
         let env = env_of(&[("LOOM_CONFIG", ""), ("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/h")]);
@@ -833,6 +832,7 @@ mod tests {
         assert_eq!(Config::locate(&env, &|_| true), Some(PathBuf::from("/h/.config/loom/loom.toml")), "not absolute");
     }
 
+    #[cfg(unix)] // Unix path fixtures
     #[test]
     fn no_file_means_the_built_in_and_the_working_directory_is_never_read() {
         let env = env_of(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/h")]);

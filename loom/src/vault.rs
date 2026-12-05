@@ -86,13 +86,13 @@ impl Store {
                     .map_err(|e| Error::internal(format!("Keychain store: {e}")))
             }
             Store::File { dir } => {
-                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
                 std::fs::create_dir_all(dir)?;
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+                crate::sys::make_private_dir(dir)?;
                 let path = dir.join(name);
                 let mut f =
-                    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path)?;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                    crate::sys::private_file(std::fs::OpenOptions::new().write(true).create(true).truncate(true))
+                        .open(&path)?;
+                crate::sys::make_private(&path)?;
                 f.write_all(value)?;
                 Ok(())
             }

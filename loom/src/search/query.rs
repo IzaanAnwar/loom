@@ -51,6 +51,9 @@ pub struct Parsed {
     pub ids: Vec<String>,
     /// The query is exactly this id or name.
     pub jump: Option<String>,
+    /// CER-655: a bare number names a decision (`jump`) or, when there is none, this item.
+    #[serde(skip)]
+    pub alt_jump: Option<String>,
     pub chips: Vec<Chip>,
     #[serde(skip)]
     pub kinds: Vec<String>,
@@ -218,6 +221,14 @@ pub fn exact_id(w: &str, names: &Names) -> Option<String> {
         {
             return Some(format!("{p}-{n}"));
         }
+        // CER-655: typed without the dash (`d535`, `D535`). A `d` and seven or more digits stays a sha.
+        if let Some(n) = compact.strip_prefix(p)
+            && !n.is_empty()
+            && n.chars().all(|c| c.is_ascii_digit())
+            && (p != "D" || n.len() <= 5)
+        {
+            return Some(format!("{p}-{n}"));
+        }
     }
     if let [(repo, n)] = text::repo_numbers(w).as_slice()
         && (w.contains("github.com/") || !w.contains(char::is_whitespace))
@@ -238,6 +249,16 @@ pub fn parse(q: &str, now: Ts, names: &Names) -> Parsed {
     if let Some(id) = exact_id(q, names) {
         p.jump = Some(id.clone());
         p.ids.push(id);
+        return p;
+    }
+    // CER-655: a bare number (`535`) is the decision D-535, else the item with that number.
+    if !q.is_empty() && q.len() <= 6 && q.chars().all(|c| c.is_ascii_digit()) {
+        let n = q.trim_start_matches('0');
+        let n = if n.is_empty() { "0" } else { n };
+        let (decision, item) = (format!("D-{n}"), format!("{}-{n}", names.work_prefix.to_ascii_uppercase()));
+        p.ids = vec![decision.clone(), item.clone()];
+        p.jump = Some(decision);
+        p.alt_jump = Some(item);
         return p;
     }
     let lower = q.to_lowercase();

@@ -218,6 +218,10 @@ while (( $(date +%s) < deadline )); do
   (( behind == 0 )) || continue
   gate
   if $stale_head || $gate_open; then sleep "$poll"; continue; fi
+  # CER-654, the base race: the base can still move between check_behind above and this merge. --match-head-commit
+  # pins only the PR's head, not its base; GitHub then merges the head into the newer base, unchecked against it.
+  # Only branch protection's "Require branches to be up to date before merging" closes that window (GitHub refuses
+  # the merge while the PR is behind); without it a base push in these few seconds lands untested beside this PR.
   gh pr merge "$pr" -R "$repo" --merge --match-head-commit "$head" >/dev/null
   finish; exit 0
 done

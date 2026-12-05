@@ -46,6 +46,21 @@ fn check(env: &mut Env) -> Vec<String> {
     env.db.write(loom::cli::core::rollup::check).unwrap()
 }
 
+/// CER-572: the board's "last fact" comes from the rollup's `fact_seq`, the same event the log walk finds
+/// (`truth::last_fact_event` with echoes skipped), for every item.
+#[test]
+fn the_rollups_last_fact_is_the_logs() {
+    let (mut env, w, _) = history("rollup-last-fact");
+    let other = env.work("an item with only its creation");
+    let seqs = env.db.read(|r| r.work_fact_seqs()).unwrap();
+    for id in [w.as_str(), other.as_str()] {
+        let walked = env.db.read(|r| ops::truth::last_fact_event(r, id, ops::truth::ECHOES)).unwrap().map(|e| e.seq);
+        assert_eq!(seqs.get(id).copied(), walked, "{id}");
+    }
+    assert!(seqs.contains_key(&w));
+    assert_eq!(check(&mut env), Vec::<String>::new(), "a rebuild gives the same fact_seq");
+}
+
 #[test]
 fn rollups_kept_as_events_arrive_equal_a_rebuild_from_the_log() {
     let (mut env, w, run) = history("rollup-equal");
