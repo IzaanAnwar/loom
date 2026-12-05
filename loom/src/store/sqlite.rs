@@ -463,9 +463,9 @@ fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
 /// (SQLite gives its -wal and -shm files the database file's mode).
 fn create_private(path: &Path) -> Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        crate::sys::private_dir(std::fs::DirBuilder::new().recursive(true)).create(dir)?;
+        crate::sys::create_private_dir(dir)?;
     }
-    match crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true)).open(path) {
+    match crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), path) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e.into()),

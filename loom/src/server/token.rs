@@ -134,7 +134,7 @@ fn file_store(path: &Path) -> Result<String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let mut f = crate::sys::private_file(OpenOptions::new().write(true).create(true).truncate(true)).open(path)?;
+    let mut f = crate::sys::open_private(OpenOptions::new().write(true).create(true).truncate(true), path)?;
     crate::sys::make_private(path)?;
     f.write_all(token.as_bytes())?;
     Ok(token)

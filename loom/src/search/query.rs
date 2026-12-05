@@ -204,6 +204,15 @@ pub fn since_value(v: &str, now: Ts) -> Option<Ts> {
 /// The id `w` is exactly: `CER-35` (also `cer 35`, `cer35`), `D-60`, `M-46735`, `MK-35`, `REL-7`, `repo#n`, a PR
 /// URL, a sha of 7+ hex characters.
 pub fn exact_id(w: &str, names: &Names) -> Option<String> {
+    id_of(w, names, 1)
+}
+
+/// CER-661: a word inside a longer query names an id typed without its dash (`d535`, `m46735`) only with three or
+/// more digits: `m1`, `m2`, `d2` there are words (chip names, sizes), not message 1 or decision 2.
+const DASHLESS_DIGITS_IN_TEXT: usize = 3;
+
+/// `exact_id`, where an id typed without its dash needs at least `dashless_digits` digits.
+fn id_of(w: &str, names: &Names, dashless_digits: usize) -> Option<String> {
     let w = w.trim().trim_end_matches(['.', ',', '?']);
     let upper = w.to_ascii_uppercase();
     let prefix = names.work_prefix.to_ascii_uppercase();
@@ -223,7 +232,7 @@ pub fn exact_id(w: &str, names: &Names) -> Option<String> {
         }
         // CER-655: typed without the dash (`d535`, `D535`). A `d` and seven or more digits stays a sha.
         if let Some(n) = compact.strip_prefix(p)
-            && !n.is_empty()
+            && n.len() >= dashless_digits.max(1)
             && n.chars().all(|c| c.is_ascii_digit())
             && (p != "D" || n.len() <= 5)
         {
@@ -251,7 +260,8 @@ pub fn parse(q: &str, now: Ts, names: &Names) -> Parsed {
         p.ids.push(id);
         return p;
     }
-    // CER-655: a bare number (`535`) is the decision D-535, else the item with that number.
+    // CER-655: a bare number (`535`) is the decision D-535, else the item with that number. CER-661: it is also a
+    // word, so `404` or `2026` finds the text holding it: after the id when one has the number, alone when none does.
     if !q.is_empty() && q.len() <= 6 && q.chars().all(|c| c.is_ascii_digit()) {
         let n = q.trim_start_matches('0');
         let n = if n.is_empty() { "0" } else { n };
@@ -259,6 +269,8 @@ pub fn parse(q: &str, now: Ts, names: &Names) -> Parsed {
         p.ids = vec![decision.clone(), item.clone()];
         p.jump = Some(decision);
         p.alt_jump = Some(item);
+        p.terms.push(q.to_string());
+        p.meaning = q.to_string();
         return p;
     }
     let lower = q.to_lowercase();
@@ -293,7 +305,8 @@ pub fn parse(q: &str, now: Ts, names: &Names) -> Parsed {
             i += 1;
             continue;
         }
-        if let Some(id) = exact_id(w, names) {
+        let digits = if words.len() > 1 { DASHLESS_DIGITS_IN_TEXT } else { 1 };
+        if let Some(id) = id_of(w, names, digits) {
             p.ids.push(id);
             meaning.push(w.clone());
             i += 1;
@@ -449,6 +462,29 @@ mod tests {
         }
         assert_eq!(parse("deadbeefcafe", now(), &n).jump, None, "no digit: a word");
         assert_eq!(parse("tld scope", now(), &n).jump, None);
+    }
+
+    /// CER-661: inside a longer query an id typed without its dash needs three digits; `m1`, `m2`, `d2` stay words.
+    #[test]
+    fn short_dashless_tokens_inside_a_query_stay_words() {
+        let n = names();
+        let p = parse("m1 or m2 build speed", now(), &n);
+        assert!(p.ids.is_empty(), "{:?}", p.ids);
+        assert!(p.terms.contains(&"m1".to_string()) && p.terms.contains(&"m2".to_string()), "{:?}", p.terms);
+        assert!(parse("d2 audit", now(), &n).ids.is_empty());
+        assert_eq!(parse("why d535 waits", now(), &n).ids, ["D-535"]);
+        assert_eq!(parse("m46735 reply", now(), &n).ids, ["M-46735"]);
+        assert_eq!(parse("D-2 audit", now(), &n).ids, ["D-2"], "with the dash it is the decision");
+        assert_eq!(parse("d2", now(), &n).jump.as_deref(), Some("D-2"), "alone it still opens the decision");
+    }
+
+    /// CER-661: a bare number names the decision, else the item, and is also a word for the text holding it.
+    #[test]
+    fn a_bare_number_is_an_id_and_a_word() {
+        let p = parse("0404", now(), &names());
+        assert_eq!((p.jump.as_deref(), p.alt_jump.as_deref()), (Some("D-404"), Some("CER-404")));
+        assert_eq!(p.terms, ["0404"]);
+        assert_eq!(parse("2026", now(), &names()).terms, ["2026"]);
     }
 
     #[test]

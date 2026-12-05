@@ -379,11 +379,18 @@ impl SearchDb {
         Ok(())
     }
 
-    /// The indexed file whose path ends with `/<suffix>`: a session's or subagent's transcript.
+    /// The indexed file whose path ends with `/<suffix>` (or `\<suffix>` on Windows): a session's or subagent's
+    /// transcript. CER-661: the name matches exactly, case and all; LIKE folded case and read `_` and `%` as
+    /// wildcards, so another session's transcript could answer.
     pub fn source_ending(&self, suffix: &str) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row("SELECT path FROM search_source WHERE path LIKE '%/' || ? LIMIT 1", [suffix], |r| r.get(0))
+            .query_row(
+                "SELECT path FROM search_source WHERE substr(path, -length(?1) - 1) IN ('/' || ?1, '\\' || ?1) \
+                 LIMIT 1",
+                [suffix],
+                |r| r.get(0),
+            )
             .optional()?)
     }
 

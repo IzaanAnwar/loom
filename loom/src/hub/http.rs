@@ -111,10 +111,10 @@ impl BodyFile {
     fn write(body: &str) -> Result<BodyFile> {
         let dir = std::env::temp_dir().join(format!("loom-body-{}-{}", std::process::id(), crate::server::random_hex(8)?));
         crate::sys::private_dir(&mut std::fs::DirBuilder::new()).create(&dir)?;
+        crate::sys::make_private_dir(&dir)?;
         let path = dir.join("body.json");
         let f = BodyFile { dir, path, len: body.len() };
-        crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true))
-            .open(&f.path)?
+        crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &f.path)?
             .write_all(body.as_bytes())?;
         Ok(f)
     }

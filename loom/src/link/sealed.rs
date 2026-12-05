@@ -342,8 +342,7 @@ pub fn save(o: &Opened, dir: &std::path::Path) -> Result<std::path::PathBuf> {
     use std::io::Write;
     let name = o.name.as_deref().and_then(e2e::clean_name).unwrap_or_else(|| format!("{}.bin", o.waiting.id));
     let path = dir.join(&name);
-    let mut f = crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true))
-        .open(&path)
+    let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &path)
         .map_err(|e| Error::usage(format!("cannot write {}: {e}", path.display())))?;
     f.write_all(&o.bytes)?;
     Ok(path)

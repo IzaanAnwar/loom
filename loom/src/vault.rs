@@ -89,9 +89,10 @@ impl Store {
                 std::fs::create_dir_all(dir)?;
                 crate::sys::make_private_dir(dir)?;
                 let path = dir.join(name);
-                let mut f =
-                    crate::sys::private_file(std::fs::OpenOptions::new().write(true).create(true).truncate(true))
-                        .open(&path)?;
+                let mut f = crate::sys::open_private(
+                    std::fs::OpenOptions::new().write(true).create(true).truncate(true),
+                    &path,
+                )?;
                 crate::sys::make_private(&path)?;
                 f.write_all(value)?;
                 Ok(())
