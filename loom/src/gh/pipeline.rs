@@ -591,6 +591,8 @@ pub struct SyncAll {
 }
 
 pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<SyncAll> {
+    // CER-660: the clones are only read under the write lock; `fetch` brought in what they need.
+    let _local = super::heads::local_only();
     let mut health = SyncHealth::read(&*tx)?;
     let was_failing = health.failing();
     health.attempt_at = Some(caller.now);

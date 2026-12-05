@@ -236,7 +236,8 @@ pub async fn today(State(s): State<Shared>) -> ApiResult<Json<ops::today::Today>
 fn today_seq(r: &dyn Reader) -> crate::error::Result<i64> {
     use crate::domain::event::ty;
     let mut max = kpi_seq(r)?;
-    for k in [ty::MSG_SENT, ty::SESSION_STARTED, ty::SESSION_ENDED] {
+    // The load line reads each live session's claims too.
+    for k in [ty::MSG_SENT, ty::SESSION_STARTED, ty::SESSION_ENDED, ty::CLAIM_SET, ty::CLAIM_RELEASED] {
         let q = EventQuery { kinds: vec![k.into()], newest_first: true, limit: Some(1), ..Default::default() };
         max = max.max(r.events(&q)?.first().map_or(0, |e| e.seq));
     }
@@ -435,7 +436,8 @@ pub async fn insights(
     Query(q): Query<InsightsQuery>,
 ) -> ApiResult<Json<crate::kpi::insights::Insights>> {
     // CER-572: the insights read every item, run, PR and decision; kept until a fact they count changes (or a minute).
-    let key = format!("insights:{}", q.window.as_deref().unwrap_or(""));
+    // An empty `window=` is a bad window (400), never the cached answer for no window.
+    let key = format!("insights:{:?}", q.window);
     let seq = s.db.read(|r, _| kpi_seq(r)).await?;
     if let Some(v) = s.facts.get(&key, seq) {
         return Ok(Json(serde_json::from_value(v).map_err(|e| Error::internal(e.to_string()))?));
@@ -450,7 +452,7 @@ pub async fn insights(
 fn kpi_seq(r: &dyn Reader) -> crate::error::Result<i64> {
     let mut max = fact_seq(r)?;
     use crate::domain::event::ty;
-    let runs = [ty::RUN_STARTED, ty::RUN_ENDED, ty::RUN_LOST, ty::RUN_QUEUED, ty::WORK_CREATED];
+    let runs = [ty::RUN_STARTED, ty::RUN_ENDED, ty::RUN_LOST, ty::RUN_QUEUED, ty::RUN_USAGE, ty::WORK_CREATED];
     for k in crate::kpi::EVENT_TYPES.iter().chain(runs.iter()) {
         let q = EventQuery { kinds: vec![(*k).into()], newest_first: true, limit: Some(1), ..Default::default() };
         max = max.max(r.events(&q)?.first().map_or(0, |e| e.seq));
@@ -649,7 +651,7 @@ pub struct KpiQuery {
 /// A person grouping (`by=actor`) or a bad window is a usage error: 400.
 pub async fn kpi(State(s): State<Shared>, Query(q): Query<KpiQuery>) -> ApiResult<Json<crate::kpi::KpiReport>> {
     // CER-572: as the insights, kept until a fact they count changes (or a minute).
-    let key = format!("kpi:{}:{}", q.window.as_deref().unwrap_or(""), q.by.as_deref().unwrap_or(""));
+    let key = format!("kpi:{:?}:{:?}", q.window, q.by);
     let seq = s.db.read(|r, _| kpi_seq(r)).await?;
     if let Some(v) = s.facts.get(&key, seq) {
         return Ok(Json(serde_json::from_value(v).map_err(|e| Error::internal(e.to_string()))?));

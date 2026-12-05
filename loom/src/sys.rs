@@ -26,7 +26,14 @@ pub fn private_file(o: &mut OpenOptions) -> &mut OpenOptions {
 pub fn open_private(o: &mut OpenOptions, path: &Path) -> std::io::Result<std::fs::File> {
     let f = private_file(o).open(path)?;
     #[cfg(windows)]
-    owner_only(path, false)?;
+    if let Err(e) = owner_only(path, false) {
+        // Nothing was written yet: an empty file left with the folder's access would be taken as made next time.
+        if f.metadata().is_ok_and(|m| m.len() == 0) {
+            drop(f);
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(e);
+    }
     Ok(f)
 }
 

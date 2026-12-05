@@ -379,16 +379,16 @@ impl SearchDb {
         Ok(())
     }
 
-    /// The indexed file whose path ends with `/<suffix>` (or `\<suffix>` on Windows): a session's or subagent's
-    /// transcript. CER-661: the name matches exactly, case and all; LIKE folded case and read `_` and `%` as
-    /// wildcards, so another session's transcript could answer.
+    /// The indexed file whose path ends with `/<suffix>` (or `\<suffix>` on Windows, where `\` separates too): a
+    /// session's or subagent's transcript. CER-661: the name matches exactly, case and all; LIKE folded case and read
+    /// `_` and `%` as wildcards, so another session's transcript could answer.
     pub fn source_ending(&self, suffix: &str) -> Result<Option<String>> {
+        let back = if cfg!(windows) { "\\" } else { "/" };
         Ok(self
             .conn
             .query_row(
-                "SELECT path FROM search_source WHERE substr(path, -length(?1) - 1) IN ('/' || ?1, '\\' || ?1) \
-                 LIMIT 1",
-                [suffix],
+                "SELECT path FROM search_source WHERE substr(path, -length(?1) - 1) IN ('/' || ?1, ?2 || ?1) LIMIT 1",
+                [suffix, back],
                 |r| r.get(0),
             )
             .optional()?)

@@ -184,7 +184,11 @@ impl SqliteHub {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             crate::sys::create_private_dir(dir)?;
         }
-        let _ = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), path);
+        match crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
         let c = Connection::open(path)?;
         c.busy_timeout(Duration::from_secs(5))?;
         c.pragma_update(None, "journal_mode", "WAL")?;

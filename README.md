@@ -63,7 +63,7 @@ Without the check (not set up, cancelled, timed out, or another system) the act 
 Where Windows and Linux are weaker than macOS (kept as built, D-1102):
 - **The Linux terminal prompt is weaker than Touch ID.** Without a desktop prompt, polkit asks for your password in the terminal. A program that holds that terminal (an agent running loom under `script`, say) can type the password itself if it knows it. A Mac's dialog can't be typed into by a program. A polkit rule that says yes without asking (some systems let the admin group do anything) also lets the check pass with no prompt at all.
 - **The board's token is easier to read on Windows and Linux.** On macOS the Keychain asks before any other program reads it. The Windows Credential Manager and the Linux Secret Service don't: any program running as you can read the token, and with it act as you on the board. loom's hooks stop an agent's direct reads, not a script it writes and runs.
-- **Search reads every Claude account folder on the laptop** (`[search] accounts`, default `~/.claude*`): if two people share one login, each sees the other's prompts in search, labelled as their own. Set `accounts` to your own folder (or leave it out) to search only yours.
+- **Search reads every Claude account folder on the laptop** (`[search] accounts`, default `~/.claude*`): if two people share one login, each sees the other's prompts in search, labelled as their own. To search only yours, set `accounts = ""` (no account folders) and point `[search] transcripts` at your own folder's `projects/*` (the default is `~/.claude/projects/*`), then `loom search reindex`.
 
 ## Claude Code distribution
 

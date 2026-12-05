@@ -24,19 +24,23 @@ pub const PR_REVIEWED: &str = "pr.reviewed";
 pub const PR_READY: &str = "pr.ready";
 pub const PR_CHECK_FAILED: &str = "pr.check_failed";
 
-/// CER-660: what the gates of the self actor's open PRs read from their clones (`open_gates`: the head, the base and
-/// the trunk tips GitHub names), fetched before the sync's write transaction. Inside it the clone is only read, so a
-/// slow or hanging `git fetch` never holds the database write lock that hooks wait on. Other authors' PRs open no
-/// gates and fetch nothing.
+/// CER-660: what the sync's write transaction reads from the clones, fetched before it: every open PR's head (the
+/// council's checks and review carrying read it), and for the self actor's open PRs the base and trunk tips GitHub
+/// names (`open_gates`). Inside the transaction the clones are only read (`heads::local_only`), so a slow or hanging
+/// `git fetch` never holds the database write lock that hooks wait on.
 pub fn prefetch(gh: &super::GhConfig, self_login: Option<&str>, resp: &Response, at: Ts) {
     let Some(data) = resp.data.as_ref() else { return };
     for (repo, node) in data.prs() {
         let who = Who { self_login, author_id: None, work_id: None, stale_before: None };
         let snap = snapshot(repo, node, who, at);
-        let (true, PrState::Open, Some(base)) = (snap.own, snap.pr.state, snap.base_oid.as_deref()) else { continue };
+        if !matches!(snap.pr.state, PrState::Open | PrState::Draft) {
+            continue;
+        }
         let Some(clone) = crate::gh::heads::PrClone::open(gh, &snap.pr) else { continue };
-        let tips = data.trunks(repo).map(|t| t.tips()).unwrap_or_default();
-        clone.own_files_fetch(base, &tips);
+        if let (true, Some(base)) = (snap.own, snap.base_oid.as_deref()) {
+            let tips = data.trunks(repo).map(|t| t.tips()).unwrap_or_default();
+            clone.own_files_fetch(base, &tips);
+        }
     }
 }
 
@@ -54,6 +58,7 @@ pub fn apply(
     fetched_at: Ts,
     only_pr: Option<&str>,
 ) -> Result<SyncReport> {
+    let _local = super::heads::local_only();
     let ctx = Ctx {
         cfg: caller.cfg,
         now: caller.now,
@@ -837,7 +842,7 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
     // PR into a trunk opens by GitHub's own list.
     let own = match (gh_needs.iter().any(|n| n.domain.is_some()), base_is_trunk, s.base_oid.as_deref()) {
         (true, false, Some(base)) => {
-            crate::gh::heads::PrClone::open_local(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &s.trunk_tips))
+            crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &s.trunk_tips))
         }
         _ => None,
     };
@@ -847,7 +852,7 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
     let whole_list = s.changed_files.is_none_or(|n| n as usize <= s.files.len());
     let renamed_paths = match (own.is_none() && base_is_trunk && whole_list && s.renamed, s.base_oid.as_deref()) {
         (true, Some(base)) => {
-            crate::gh::heads::PrClone::open_local(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &[]))
+            crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &[]))
         }
         _ => None,
     };

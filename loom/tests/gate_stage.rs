@@ -1375,6 +1375,38 @@ fn the_sync_transaction_never_fetches_from_the_network() {
     assert!(missing(&stale), "nothing was fetched in the transaction");
 }
 
+/// CER-660: a PR head the clone lacks is fetched before the sync's write transaction, never inside it (the gates,
+/// restaging and the council read it there).
+#[test]
+fn a_missing_pr_head_is_fetched_before_the_transaction_only() {
+    let run = |name: &str, prefetch: bool| {
+        let mut env = quiet_council(name);
+        let upstream = env.dir.join("upstream");
+        std::fs::create_dir_all(&upstream).unwrap();
+        git(&upstream, &["init", "-q", "-b", "release"]);
+        git(&upstream, &["config", "user.email", "t@example.com"]);
+        git(&upstream, &["config", "user.name", "t"]);
+        let base = commit_files(&upstream, &[("README.md", Some("acme\n"))], "base");
+        git(&upstream, &["branch", "stale"]);
+        let clones = env.dir.join("clones");
+        std::fs::create_dir_all(&clones).unwrap();
+        git(&clones, &["clone", "-q", upstream.to_str().unwrap(), "acme-app"]);
+        let clone = clones.join("acme-app");
+        // The PR's head exists only upstream, as GitHub keeps it (refs/pull/<n>/head).
+        git(&upstream, &["checkout", "-q", "-b", "feature", &base]);
+        let head = commit_files(&upstream, &[("a.ts", Some("one\n"))], "the change");
+        git(&upstream, &["update-ref", "refs/pull/560/head", &head]);
+        let w = env.work("Own change");
+        let files: &[&str] = &["a.ts", "src/lib/payments/audit.ts"];
+        let pull =
+            Pull { head: &head, files, base: "stale", base_oid: Some(&base), no_prefetch: !prefetch, ..Pull::default() };
+        sync_pr(&mut env, &w, pull);
+        git_ok(&clone, &["cat-file", "-e", &format!("{head}^{{commit}}")]).is_ok()
+    };
+    assert!(!run("gate-head-no-fetch-in-tx", false), "the transaction fetched the head");
+    assert!(run("gate-head-prefetched", true), "the prefetch brings the head in");
+}
+
 /// CER-654: on a PR into a trunk, a rename's old path is read from the clone at GitHub's base: a billing file moved
 /// out of billing still opens the billing gate (extra gates only), and a rename that never touched billing no
 /// longer gates billing just because GitHub's list hides where it came from. Without the clone, every domain is

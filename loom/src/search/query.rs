@@ -305,7 +305,7 @@ pub fn parse(q: &str, now: Ts, names: &Names) -> Parsed {
             i += 1;
             continue;
         }
-        let digits = if words.len() > 1 { DASHLESS_DIGITS_IN_TEXT } else { 1 };
+        let digits = if parts.len() > 1 { DASHLESS_DIGITS_IN_TEXT } else { 1 };
         if let Some(id) = id_of(w, names, digits) {
             p.ids.push(id);
             meaning.push(w.clone());
@@ -472,6 +472,7 @@ mod tests {
         assert!(p.ids.is_empty(), "{:?}", p.ids);
         assert!(p.terms.contains(&"m1".to_string()) && p.terms.contains(&"m2".to_string()), "{:?}", p.terms);
         assert!(parse("d2 audit", now(), &n).ids.is_empty());
+        assert!(parse("m1 \"build speed\"", now(), &n).ids.is_empty(), "a phrase makes it a longer query too");
         assert_eq!(parse("why d535 waits", now(), &n).ids, ["D-535"]);
         assert_eq!(parse("m46735 reply", now(), &n).ids, ["M-46735"]);
         assert_eq!(parse("D-2 audit", now(), &n).ids, ["D-2"], "with the dash it is the decision");

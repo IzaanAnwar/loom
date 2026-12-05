@@ -331,7 +331,9 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
             });
         }
         let jumped = jump_row.as_ref().map(|r| r.id.clone()).unwrap_or_default();
-        for (i, d) in db.mentions(id, &sc, MAX_ROWS)?.into_iter().enumerate() {
+        // CER-661: a bare number neither id has is only a word: no mentions of an id that isn't there.
+        let mentioned = if number_words && jump_row.is_none() { Vec::new() } else { db.mentions(id, &sc, MAX_ROWS)? };
+        for (i, d) in mentioned.into_iter().enumerate() {
             if d.key == jumped || row_key(&d) == jumped {
                 continue;
             }
@@ -344,7 +346,9 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
             });
         }
         if number_words && let Some(any) = parsed.fts_any() {
-            let text = lexical(db, &parsed, &sc, req, &any, &mut bm25)?;
+            // An id that isn't there boosts nothing: text naming it is ranked as text.
+            let words = if jump_row.is_none() { Parsed { ids: Vec::new(), ..parsed.clone() } } else { parsed.clone() };
+            let text = lexical(db, &words, &sc, req, &any, &mut bm25)?;
             let floor = cands.iter().map(|c| c.score).fold(1.0, f64::min);
             let top = text.iter().map(|c| c.score).fold(f64::MIN_POSITIVE, f64::max);
             for mut c in text {

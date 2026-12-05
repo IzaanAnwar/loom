@@ -53,18 +53,36 @@ pub fn follows(cfg: &GhConfig, repo: &str, weak: &str, rev: &str) -> bool {
     yes
 }
 
+thread_local! {
+    static LOCAL_ONLY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// CER-660: while one is held on this thread, the clones are only read: no `git fetch` runs. The GitHub sync holds
+/// one for its whole write transaction (the gates, restaging, the council's checks), so a slow or hanging fetch never
+/// holds the database write lock that hooks wait on; `sync::prefetch` fetches what it reads before the transaction.
+pub struct LocalOnly(());
+
+pub fn local_only() -> LocalOnly {
+    LOCAL_ONLY.with(|n| n.set(n.get() + 1));
+    LocalOnly(())
+}
+
+impl Drop for LocalOnly {
+    fn drop(&mut self) {
+        LOCAL_ONLY.with(|n| n.set(n.get().saturating_sub(1)));
+    }
+}
+
+fn network_allowed() -> bool {
+    LOCAL_ONLY.with(|n| n.get() == 0)
+}
+
 impl PrClone {
-    /// The PR's clone, with its head fetched once when the clone lacks it.
+    /// The PR's clone, with its head fetched once when the clone lacks it (unless `local_only` holds).
     pub fn open(cfg: &GhConfig, pr: &Pr) -> Option<PrClone> {
         let c = Self::locate(cfg, pr)?;
         c.fetch_once();
         c.ready().then_some(c)
-    }
-
-    /// CER-660: the PR's clone as it is, with no network: what a write transaction reads, so a slow fetch never
-    /// holds the database write lock. `prefetch` brings in what it needs before the transaction.
-    pub fn open_local(cfg: &GhConfig, pr: &Pr) -> Option<PrClone> {
-        Self::locate(cfg, pr).filter(PrClone::ready)
     }
 
     fn ready(&self) -> bool {
@@ -89,7 +107,7 @@ impl PrClone {
     /// with the base branch for an open PR so a merge of it is recognised.
     fn fetch_once(&self) {
         static FETCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-        if has(&self.dir, &self.head) {
+        if !network_allowed() || has(&self.dir, &self.head) {
             return;
         }
         // CER-584: once per head, not once per PR: in a long-lived `loom serve` the PR's next head (each "update
@@ -145,7 +163,7 @@ impl PrClone {
     ///
     /// CER-654: a base or trunk commit the clone lacks is fetched once (`own_files_fetch`) before it is given up on,
     /// so a clone that hasn't fetched lately still trims. CER-660: that fetch runs before the sync's write
-    /// transaction; this reads only what the clone has.
+    /// transaction (`sync::prefetch`); this reads only what the clone has.
     pub fn own_files(&self, base_oid: &str, trunk_tips: &[(String, String)]) -> Option<Vec<String>> {
         let d = &self.dir;
         if base_oid.is_empty() || !has(d, base_oid) {
@@ -184,6 +202,9 @@ impl PrClone {
     /// never fetched again, so a sync pass over many PRs costs one fetch.
     pub fn fetch_commits(&self, wanted: &[(&str, &str)]) {
         static TRIED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        if !network_allowed() {
+            return;
+        }
         let d = &self.dir;
         let missing: Vec<(&str, &str)> = wanted
             .iter()
