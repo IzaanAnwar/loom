@@ -73,7 +73,7 @@ impl Drop for LocalOnly {
     }
 }
 
-fn network_allowed() -> bool {
+pub(crate) fn network_allowed() -> bool {
     LOCAL_ONLY.with(|n| n.get() == 0)
 }
 

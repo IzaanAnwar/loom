@@ -236,8 +236,17 @@ pub async fn today(State(s): State<Shared>) -> ApiResult<Json<ops::today::Today>
 fn today_seq(r: &dyn Reader) -> crate::error::Result<i64> {
     use crate::domain::event::ty;
     let mut max = kpi_seq(r)?;
-    // The load line reads each live session's claims too.
-    for k in [ty::MSG_SENT, ty::SESSION_STARTED, ty::SESSION_ENDED, ty::CLAIM_SET, ty::CLAIM_RELEASED] {
+    // The load line reads each live session's claims too, and "blocked" reads the blocked flag (no stage change).
+    let today = [
+        ty::MSG_SENT,
+        ty::SESSION_STARTED,
+        ty::SESSION_ENDED,
+        ty::CLAIM_SET,
+        ty::CLAIM_RELEASED,
+        ty::WORK_BLOCKED,
+        ty::WORK_UNBLOCKED,
+    ];
+    for k in today {
         let q = EventQuery { kinds: vec![k.into()], newest_first: true, limit: Some(1), ..Default::default() };
         max = max.max(r.events(&q)?.first().map_or(0, |e| e.seq));
     }
@@ -452,7 +461,18 @@ pub async fn insights(
 fn kpi_seq(r: &dyn Reader) -> crate::error::Result<i64> {
     let mut max = fact_seq(r)?;
     use crate::domain::event::ty;
-    let runs = [ty::RUN_STARTED, ty::RUN_ENDED, ty::RUN_LOST, ty::RUN_QUEUED, ty::RUN_USAGE, ty::WORK_CREATED];
+    let runs = [
+        ty::RUN_STARTED,
+        ty::RUN_ENDED,
+        ty::RUN_LOST,
+        ty::RUN_QUEUED,
+        ty::RUN_ERROR,
+        ty::RUN_REVIVED,
+        ty::RUN_REOPENED,
+        ty::RUN_RESUMED,
+        ty::RUN_USAGE,
+        ty::WORK_CREATED,
+    ];
     for k in crate::kpi::EVENT_TYPES.iter().chain(runs.iter()) {
         let q = EventQuery { kinds: vec![(*k).into()], newest_first: true, limit: Some(1), ..Default::default() };
         max = max.max(r.events(&q)?.first().map_or(0, |e| e.seq));
