@@ -111,9 +111,10 @@ impl BodyFile {
     fn write(body: &str) -> Result<BodyFile> {
         let dir = std::env::temp_dir().join(format!("loom-body-{}-{}", std::process::id(), crate::server::random_hex(8)?));
         crate::sys::private_dir(&mut std::fs::DirBuilder::new()).create(&dir)?;
-        crate::sys::make_private_dir(&dir)?;
         let path = dir.join("body.json");
+        // Built first, so its Drop removes the folder whatever fails next.
         let f = BodyFile { dir, path, len: body.len() };
+        crate::sys::make_private_dir(&f.dir)?;
         crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &f.path)?
             .write_all(body.as_bytes())?;
         Ok(f)

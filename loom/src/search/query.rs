@@ -207,8 +207,9 @@ pub fn exact_id(w: &str, names: &Names) -> Option<String> {
     id_of(w, names, 1)
 }
 
-/// CER-661: a word inside a longer query names an id typed without its dash (`d535`, `m46735`) only with three or
-/// more digits: `m1`, `m2`, `d2` there are words (chip names, sizes), not message 1 or decision 2.
+/// CER-661: a word inside a longer query names a decision or message typed without its dash (`d535`, `m46735`) only
+/// with three or more digits: `m1`, `m2`, `d2` there are words (chip names, sizes), not message 1 or decision 2.
+/// `rel7` and `mk12` stay ids.
 const DASHLESS_DIGITS_IN_TEXT: usize = 3;
 
 /// `exact_id`, where an id typed without its dash needs at least `dashless_digits` digits.
@@ -232,7 +233,7 @@ fn id_of(w: &str, names: &Names, dashless_digits: usize) -> Option<String> {
         }
         // CER-655: typed without the dash (`d535`, `D535`). A `d` and seven or more digits stays a sha.
         if let Some(n) = compact.strip_prefix(p)
-            && n.len() >= dashless_digits.max(1)
+            && n.len() >= if matches!(p, "D" | "M") { dashless_digits.max(1) } else { 1 }
             && n.chars().all(|c| c.is_ascii_digit())
             && (p != "D" || n.len() <= 5)
         {
@@ -472,6 +473,7 @@ mod tests {
         assert!(p.ids.is_empty(), "{:?}", p.ids);
         assert!(p.terms.contains(&"m1".to_string()) && p.terms.contains(&"m2".to_string()), "{:?}", p.terms);
         assert!(parse("d2 audit", now(), &n).ids.is_empty());
+        assert_eq!(parse("rel7 notes", now(), &n).ids, ["REL-7"], "release and mistake numbers are small");
         assert!(parse("m1 \"build speed\"", now(), &n).ids.is_empty(), "a phrase makes it a longer query too");
         assert_eq!(parse("why d535 waits", now(), &n).ids, ["D-535"]);
         assert_eq!(parse("m46735 reply", now(), &n).ids, ["M-46735"]);

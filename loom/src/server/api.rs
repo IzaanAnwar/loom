@@ -245,6 +245,12 @@ fn today_seq(r: &dyn Reader) -> crate::error::Result<i64> {
         ty::CLAIM_RELEASED,
         ty::WORK_BLOCKED,
         ty::WORK_UNBLOCKED,
+        // The horizon (Blocked, Plans and the load read Now only), Needs you's gates and words, and the load limits.
+        ty::WORK_PLANNED,
+        ty::DECISION_SUPERSEDED,
+        ty::DECISION_REWORDED,
+        ty::DECISION_STAGED,
+        ty::SETTING_SET,
     ];
     for k in today {
         let q = EventQuery { kinds: vec![k.into()], newest_first: true, limit: Some(1), ..Default::default() };
