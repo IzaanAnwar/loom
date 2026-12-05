@@ -308,6 +308,8 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     let mut bm25: HashMap<i64, f64> = HashMap::new();
     let mut semantic = req.semantic.unwrap_or(if req.embed.is_some() { Semantic::On } else { Semantic::NoServe });
 
+    // CER-661: a bare number is an id and a word: its text matches follow the id's own rows.
+    let number_words = parsed.alt_jump.is_some() && parsed.has_words();
     if let Some(first) = &parsed.jump {
         let usable = |id: &str| -> Result<Option<(String, String, Kind)>> {
             Ok(jump_target(db, id, cfg)?.filter(|(_, _, kind)| !(req.agent && *kind == Kind::Message)))
@@ -329,7 +331,9 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
             });
         }
         let jumped = jump_row.as_ref().map(|r| r.id.clone()).unwrap_or_default();
-        for (i, d) in db.mentions(id, &sc, MAX_ROWS)?.into_iter().enumerate() {
+        // CER-661: a bare number neither id has is only a word: no mentions of an id that isn't there.
+        let mentioned = if number_words && jump_row.is_none() { Vec::new() } else { db.mentions(id, &sc, MAX_ROWS)? };
+        for (i, d) in mentioned.into_iter().enumerate() {
             if d.key == jumped || row_key(&d) == jumped {
                 continue;
             }
@@ -340,6 +344,21 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
                 why: "mention",
                 ..Cand::default()
             });
+        }
+        if number_words && let Some(any) = parsed.fts_any() {
+            // An id that isn't there boosts nothing: text naming it is ranked as text.
+            let words = if jump_row.is_none() { Parsed { ids: Vec::new(), ..parsed.clone() } } else { parsed.clone() };
+            let text = lexical(db, &words, &sc, req, &any, &mut bm25)?;
+            let floor = cands.iter().map(|c| c.score).fold(1.0, f64::min);
+            let top = text.iter().map(|c| c.score).fold(f64::MIN_POSITIVE, f64::max);
+            for mut c in text {
+                if c.key == jumped || cands.iter().any(|x| x.key == c.key) {
+                    continue;
+                }
+                // Below every id row, in the text's own order.
+                c.score = floor * 0.5 * (c.score / top).clamp(0.0, 1.0);
+                cands.push(c);
+            }
         }
     } else if parsed.has_words() {
         let lex = match parsed.fts_any() {
@@ -489,9 +508,13 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     let (mut top, mut all, mut groups) = (top, all, groups);
     let words = req.q.split_whitespace().count();
     if parsed.jump.is_none() && !req.q.contains('"') && !req.q.contains(':') && words >= 2 {
-        let prompts = Request { q: format!("{} type:prompt", req.q.trim()), limit: MAX_ROWS, embed: None, ..req.clone() };
-        let typed: Vec<String> =
-            text::fold(&req.q).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
+        let prompts =
+            Request { q: format!("{} type:prompt", req.q.trim()), limit: MAX_ROWS, embed: None, ..req.clone() };
+        let typed: Vec<String> = text::fold(&req.q)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect();
         let mut said = search(db, cfg, &prompts)?.results;
         said.retain(|r| r.kind == Kind::Prompt && in_order(&typed, &text::fold(&format!("{} {}", r.title, r.snippet))));
         said.sort_by(|a, b| b.at.cmp(&a.at));
@@ -864,7 +887,11 @@ pub(crate) fn detail(
         group: kind.group(),
         id: d.key.clone(),
         title: d.title.clone(),
-        target: if matches!(kind, Kind::Prompt | Kind::Answer) { chat_target(&d.key, &d.target) } else { d.target.clone() },
+        target: if matches!(kind, Kind::Prompt | Kind::Answer) {
+            chat_target(&d.key, &d.target)
+        } else {
+            d.target.clone()
+        },
         snippet,
         marks,
         place,

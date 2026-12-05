@@ -31,7 +31,7 @@ pub fn listen(sock: &Path, embedder: Arc<Embedder>) -> std::io::Result<()> {
     let (listener, secret) = {
         let l = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let secret = crate::server::random_hex(16).map_err(|e| std::io::Error::other(e.message))?;
-        let mut f = crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true)).open(sock)?;
+        let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), sock)?;
         f.write_all(crate::search::sock::endpoint(l.local_addr()?.port(), &secret).as_bytes())?;
         (l, Some(secret))
     };
@@ -60,7 +60,8 @@ fn answer(stream: Stream, secret: Option<&str>, e: &Embedder) {
     let mut read = BufReader::new(read.take(MAX_LINE as u64 * 2));
     if let Some(secret) = secret {
         let mut first = String::new();
-        if read.read_line(&mut first).is_err() || first.trim_end() != secret {
+        // CER-661: compared in constant time, so the answer's timing says nothing of how much of it matched.
+        if read.read_line(&mut first).is_err() || !super::auth::same(first.trim_end(), secret) {
             return;
         }
     }

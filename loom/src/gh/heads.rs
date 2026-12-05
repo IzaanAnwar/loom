@@ -53,8 +53,43 @@ pub fn follows(cfg: &GhConfig, repo: &str, weak: &str, rev: &str) -> bool {
     yes
 }
 
+thread_local! {
+    static LOCAL_ONLY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// CER-660: while one is held on this thread, the clones are only read: no `git fetch` runs. The GitHub sync holds
+/// one for its whole write transaction (the gates, restaging, the council's checks), so a slow or hanging fetch never
+/// holds the database write lock that hooks wait on; `sync::prefetch` fetches what it reads before the transaction.
+pub struct LocalOnly(());
+
+pub fn local_only() -> LocalOnly {
+    LOCAL_ONLY.with(|n| n.set(n.get() + 1));
+    LocalOnly(())
+}
+
+impl Drop for LocalOnly {
+    fn drop(&mut self) {
+        LOCAL_ONLY.with(|n| n.set(n.get().saturating_sub(1)));
+    }
+}
+
+pub(crate) fn network_allowed() -> bool {
+    LOCAL_ONLY.with(|n| n.get() == 0)
+}
+
 impl PrClone {
+    /// The PR's clone, with its head fetched once when the clone lacks it (unless `local_only` holds).
     pub fn open(cfg: &GhConfig, pr: &Pr) -> Option<PrClone> {
+        let c = Self::locate(cfg, pr)?;
+        c.fetch_once();
+        c.ready().then_some(c)
+    }
+
+    fn ready(&self) -> bool {
+        has(&self.dir, &self.head) && git(&self.dir, &["rev-parse", "--verify", "--quiet", &self.base]).is_ok()
+    }
+
+    fn locate(cfg: &GhConfig, pr: &Pr) -> Option<PrClone> {
         let name = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
         let dir = cfg.clone_dir(name).ok().filter(|d| d.join(".git").exists())?;
         let head = pr.head_sha.clone()?;
@@ -65,16 +100,14 @@ impl PrClone {
             (Some(m), false) => format!("{m}^1"),
             (None, false) => return None,
         };
-        let c = PrClone { dir, number: pr.number, head, base, base_branch, open };
-        c.fetch_once();
-        (has(&c.dir, &c.head) && git(&c.dir, &["rev-parse", "--verify", "--quiet", &c.base]).is_ok()).then_some(c)
+        Some(PrClone { dir, number: pr.number, head, base, base_branch, open })
     }
 
     /// A head the clone hasn't seen (a squash merge, or a push since the last fetch) is fetched once per process,
     /// with the base branch for an open PR so a merge of it is recognised.
     fn fetch_once(&self) {
         static FETCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-        if has(&self.dir, &self.head) {
+        if !network_allowed() || has(&self.dir, &self.head) {
             return;
         }
         // CER-584: once per head, not once per PR: in a long-lived `loom serve` the PR's next head (each "update
@@ -128,15 +161,11 @@ impl PrClone {
     /// base tip it lacks answers None. Renames are listed as a delete and an add (`--no-renames`), so the old path
     /// counts too (final review S2).
     ///
-    /// CER-654: a base or trunk commit the clone lacks is fetched once (`fetch_commits`) before it is given up on, so
-    /// a clone that hasn't fetched lately still trims.
+    /// CER-654: a base or trunk commit the clone lacks is fetched once (`own_files_fetch`) before it is given up on,
+    /// so a clone that hasn't fetched lately still trims. CER-660: that fetch runs before the sync's write
+    /// transaction (`sync::prefetch`); this reads only what the clone has.
     pub fn own_files(&self, base_oid: &str, trunk_tips: &[(String, String)]) -> Option<Vec<String>> {
         let d = &self.dir;
-        let wanted: Vec<(&str, &str)> = std::iter::once((self.base_branch.as_str(), base_oid))
-            .chain(trunk_tips.iter().map(|(b, t)| (b.as_str(), t.as_str())))
-            .filter(|(_, oid)| !oid.is_empty())
-            .collect();
-        self.fetch_commits(&wanted);
         if base_oid.is_empty() || !has(d, base_oid) {
             return None;
         }
@@ -158,11 +187,24 @@ impl PrClone {
         Some(files.into_iter().collect())
     }
 
+    /// The base and trunk commits `own_files` reads, fetched when the clone lacks them (network: never inside a
+    /// write transaction).
+    pub fn own_files_fetch(&self, base_oid: &str, trunk_tips: &[(String, String)]) {
+        let wanted: Vec<(&str, &str)> = std::iter::once((self.base_branch.as_str(), base_oid))
+            .chain(trunk_tips.iter().map(|(b, t)| (b.as_str(), t.as_str())))
+            .filter(|(_, oid)| !oid.is_empty())
+            .collect();
+        self.fetch_commits(&wanted);
+    }
+
     /// CER-654: the commits GitHub names (`(branch, commit)`) that the clone lacks, fetched once per commit per
     /// process: their branches first (one fetch), then any commit still missing by its id. A commit already tried is
     /// never fetched again, so a sync pass over many PRs costs one fetch.
     pub fn fetch_commits(&self, wanted: &[(&str, &str)]) {
         static TRIED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        if !network_allowed() {
+            return;
+        }
         let d = &self.dir;
         let missing: Vec<(&str, &str)> = wanted
             .iter()

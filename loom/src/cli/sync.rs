@@ -121,6 +121,7 @@ pub fn sync_pr(app: &mut App, url: &str) -> Result<SyncReport> {
     let fetched_at = app.clock.now();
     let t = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
     let resp = client::run(&query, t)?;
+    gh::sync::prefetch(&app.cfg.gh, app.cfg.me.gh_login.as_deref(), &resp, fetched_at);
     app.write(Source::Sync, |tx, ctx| gh::sync::apply(tx, ctx, &resp, fetched_at, Some(url)))
 }
 
@@ -179,7 +180,13 @@ fn jira(app: &mut App, dry_run: bool, preview: Preview) -> Result<Out> {
     out
 }
 
-fn jira_locked(app: &mut App, cfg: &crate::config::Config, dry_run: bool, preview: &Preview, now: crate::clock::Ts) -> Result<Out> {
+fn jira_locked(
+    app: &mut App,
+    cfg: &crate::config::Config,
+    dry_run: bool,
+    preview: &Preview,
+    now: crate::clock::Ts,
+) -> Result<Out> {
     use crate::jira::sync;
     let plan = match app.read(|r, ctx| sync::plan(r, &crate::domain::ops::Ctx { cfg, now, ..ctx.clone() })) {
         Ok(mut p) => {

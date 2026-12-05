@@ -99,7 +99,7 @@ fn read_token(app: &App) -> Result<String> {
 
 fn write_token(path: &std::path::Path, token: &str) -> Result<()> {
     use std::io::Write;
-    let mut f = crate::sys::private_file(std::fs::OpenOptions::new().write(true).create(true).truncate(true)).open(path)?;
+    let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create(true).truncate(true), path)?;
     f.write_all(token.as_bytes())?;
     Ok(())
 }

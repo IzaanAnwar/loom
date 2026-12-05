@@ -172,7 +172,7 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
 
     answers.push(Answer { question: Question::Trend, text: trend(r, ctx, &changes, &this_week, &last_week)?, href: "/insights".into() });
     answers.push(Answer { question: Question::Plans, text: plans(r, ctx)?, href: "/roadmap".into() });
-    let team = super::load::team(r, ctx)?;
+    let team = super::load::team_with(r, ctx, Some(&needs))?;
     answers.push(Answer { question: Question::Load, text: team.sentence(), href: "/".into() });
     answers.push(Answer { question: Question::Output, text: team.output_sentence(), href: "/progress".into() });
 

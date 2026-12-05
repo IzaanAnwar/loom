@@ -639,6 +639,60 @@ fn ids_are_found_however_they_are_typed() {
     assert_eq!(ask(&fx, "cer3").top.map(|t| t.id), Some("work:CER-3".to_string()));
 }
 
+/// CER-661: a bare number is also a word. With no decision or item of that number, `404` finds the text holding it;
+/// when one exists it opens first, and the text holding the number follows.
+#[test]
+fn a_bare_number_also_finds_the_text_holding_it() {
+    let mut fx = fixture("search-number-words");
+    seed(&mut fx);
+    let renew = fx
+        .env
+        .work_with(WorkCreate { title: "Renewals fail with HTTP 404 from the registry".into(), ..Default::default() });
+    let tries =
+        fx.env.work_with(WorkCreate { title: "Retry budget is 3 tries per order".into(), ..Default::default() });
+    // A mention of an id that doesn't exist here (another tracker's) doesn't jump ahead of the text.
+    fx.env.work_with(WorkCreate {
+        title: "Old tracker import".into(),
+        body_md: "Came over from the old tracker as CER-404.".into(),
+        ..Default::default()
+    });
+    let _ix = index(&fx, quiet_all(&fx));
+    let r = ask(&fx, "404");
+    assert_eq!(r.top.as_ref().map(|t| t.id.clone()), Some(format!("work:{renew}")), "{:?}", ids(&r));
+    let r = ask(&fx, "3");
+    assert_eq!(r.top.as_ref().map(|t| t.id.as_str()), Some("work:CER-3"), "{:?}", ids(&r));
+    let at = ids(&r).iter().position(|k| *k == format!("work:{tries}"));
+    assert!(at.is_some_and(|i| i > 0), "the text holding 3 follows the item: {:?}", ids(&r));
+}
+
+/// CER-661: a transcript is found by its exact file name: case counts, `_` and `%` are no wildcards, and a shorter
+/// id never answers for a longer one; a Windows path's backslash counts as the separator.
+#[test]
+fn a_transcript_is_found_by_its_exact_name() {
+    let fx = fixture("search-source-exact");
+    let mut db = SearchDb::open(&fx.env.dir.join("loom.db"), false).unwrap();
+    let row = |p: &str| loom::search::model::SourceRow {
+        path: p.into(),
+        size: 0,
+        mtime: String::new(),
+        done_off: 0,
+        done_line: 0,
+    };
+    let win = r"C:\h\.claude\x\win-3.jsonl";
+    for p in ["/h/.claude/projects/x/abc-1.jsonl", "/h/.claude/projects/x/ABC-2.jsonl", "/p/other\\lone.jsonl", win] {
+        db.set_source(&row(p)).unwrap();
+    }
+    assert_eq!(db.source_ending("abc-1.jsonl").unwrap().as_deref(), Some("/h/.claude/projects/x/abc-1.jsonl"));
+    assert_eq!(db.source_ending("1.jsonl").unwrap(), None, "a shorter id");
+    assert_eq!(db.source_ending("abc-2.jsonl").unwrap(), None, "case counts");
+    assert_eq!(db.source_ending("abc_1.jsonl").unwrap(), None, "_ is no wildcard");
+    assert_eq!(db.source_ending("%.jsonl").unwrap(), None, "% is no wildcard");
+    // A backslash separates only on Windows; on Unix it is part of a file's name.
+    let want = |p: &'static str| cfg!(windows).then_some(p.to_string());
+    assert_eq!(db.source_ending("win-3.jsonl").unwrap(), want(win));
+    assert_eq!(db.source_ending("lone.jsonl").unwrap(), want("/p/other\\lone.jsonl"));
+}
+
 /// CER-655: searching what the owner typed ("what is status") puts every message of theirs holding it first,
 /// newest first, each with the agent's reply after it and a link to that moment of the conversation.
 #[test]

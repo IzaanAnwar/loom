@@ -7,8 +7,8 @@ use std::fs::{DirBuilder, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Opens a file only its owner can read and write (0600). On Windows the user's own profile folders already keep
-/// other accounts out, and a new file inherits that.
+/// Opens a file only its owner can read and write (0600). On Windows, which has no mode at open, `open_private`
+/// sets the access list right after; use it for anything secret.
 pub fn private_file(o: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
     {
@@ -21,7 +21,23 @@ pub fn private_file(o: &mut OpenOptions) -> &mut OpenOptions {
     }
 }
 
-/// Creates folders only their owner can enter (0700); on Windows they inherit the profile's access.
+/// CER-661: opens `path` as a file only its owner can read and write: 0600 on Unix; on Windows an access list naming
+/// only this user, set before anything is written to it.
+pub fn open_private(o: &mut OpenOptions, path: &Path) -> std::io::Result<std::fs::File> {
+    let f = private_file(o).open(path)?;
+    #[cfg(windows)]
+    if let Err(e) = owner_only(path, false) {
+        // Nothing was written yet: an empty file left with the folder's access would be taken as made next time.
+        if f.metadata().is_ok_and(|m| m.len() == 0) {
+            drop(f);
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(e);
+    }
+    Ok(f)
+}
+
+/// Creates folders only their owner can enter (0700). On Windows `make_private_dir` sets the access list after.
 pub fn private_dir(b: &mut DirBuilder) -> &mut DirBuilder {
     #[cfg(unix)]
     {
@@ -34,32 +50,112 @@ pub fn private_dir(b: &mut DirBuilder) -> &mut DirBuilder {
     }
 }
 
-/// Makes an existing file 0600 (a no-op on Windows, see `private_file`).
+/// Creates `dir` and any missing parents; the folder itself, when this made it, only its owner can enter (0700, or
+/// on Windows `make_private_dir`'s access list). A folder that was already there keeps its access.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let existed = dir.is_dir();
+    private_dir(DirBuilder::new().recursive(true)).create(dir)?;
+    #[cfg(windows)]
+    if !existed {
+        make_private_dir(dir)?;
+    }
+    let _ = existed;
+    Ok(())
+}
+
+/// Makes an existing file 0600; on Windows, an access list naming only this user (CER-661).
 pub fn make_private(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        owner_only(path, false)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
         Ok(())
     }
 }
 
-/// Makes an existing folder 0700 (a no-op on Windows).
+/// Makes an existing folder 0700; on Windows, an access list naming only this user that what is made in it inherits
+/// (CER-661).
 pub fn make_private_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        owner_only(path, true)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
         Ok(())
     }
+}
+
+/// CER-661: the access list of a private file or folder on Windows: full access for this user alone, with the
+/// entries inherited from above cut (a data dir outside the profile, say `C:\loom`, would otherwise let every local
+/// account read it). A folder passes the entry down to files and folders made in it.
+#[cfg(windows)]
+fn owner_only(path: &Path, folder: bool) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetTokenInformation, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        SetFileSecurityW, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::{PCWSTR, PWSTR};
+
+    let fail = |what: &str| std::io::Error::other(format!("cannot make {} private: {what}", path.display()));
+    // SAFETY: the token handle is closed, and the two LocalAlloc'd results freed, before returning; the token's user
+    // is read from a buffer of the size GetTokenInformation asked for, aligned for TOKEN_USER; both wide strings
+    // end in a nul and outlive the calls that read them.
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).map_err(|_| fail("no process token"))?;
+        let mut len = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(std::mem::size_of::<TOKEN_USER>().div_ceil(8))];
+        let got = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast()), len, &mut len);
+        let _ = CloseHandle(token);
+        got.map_err(|_| fail("no user in the process token"))?;
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut sid = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut sid).map_err(|_| fail("no user id"))?;
+        let sid_text = sid.to_string().unwrap_or_default();
+        let _ = LocalFree(Some(HLOCAL(sid.0.cast())));
+        if sid_text.is_empty() {
+            return Err(fail("no user id"));
+        }
+        let sddl: Vec<u16> = owner_only_sddl(&sid_text, folder).encode_utf16().chain([0]).collect();
+        let mut sd = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None)
+            .map_err(|_| fail("the access list was refused"))?;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        let set = SetFileSecurityW(PCWSTR(wide.as_ptr()), what, sd);
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        set.ok().map_err(|_| fail("the system refused the access list"))
+    }
+}
+
+/// The access list as SDDL: protected (`P`, nothing inherited), one allow entry of full file access (`FA`) for the
+/// user's SID, inherited by objects and containers (`OICI`) when it is a folder's.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn owner_only_sddl(sid: &str, folder: bool) -> String {
+    let inherit = if folder { "OICI" } else { "" };
+    format!("D:P(A;{inherit};FA;;;{sid})")
 }
 
 /// The file's permission bits (`0o777` mask) on Unix; `None` on Windows, which has none.
@@ -403,6 +499,35 @@ mod tests {
         let m = mode(&std::fs::metadata(&p).unwrap());
         assert_eq!(m, if cfg!(unix) { Some(0o600) } else { None });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CER-661: a private file is 0600 on Unix and, on Windows, readable through an access list naming its user.
+    #[test]
+    fn open_private_makes_a_file_its_owner_can_use() {
+        let dir = std::env::temp_dir().join(format!("loom-sys-open-private-{}", std::process::id()));
+        let sub = dir.join("made");
+        create_private_dir(&sub).unwrap();
+        let p = sub.join("secret");
+        {
+            use std::io::Write;
+            let mut f = open_private(OpenOptions::new().write(true).create_new(true), &p).unwrap();
+            f.write_all(b"s3cret").unwrap();
+        }
+        assert_eq!(std::fs::read(&p).unwrap(), b"s3cret", "the owner still reads it");
+        make_private(&p).unwrap();
+        make_private_dir(&sub).unwrap();
+        std::fs::write(&p, b"again").unwrap();
+        if cfg!(unix) {
+            assert_eq!(mode(&std::fs::metadata(&p).unwrap()), Some(0o600));
+            assert_eq!(mode(&std::fs::metadata(&sub).unwrap()), Some(0o700));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_windows_access_list_names_only_the_user() {
+        assert_eq!(owner_only_sddl("S-1-5-21-1-2-3-1001", false), "D:P(A;;FA;;;S-1-5-21-1-2-3-1001)");
+        assert_eq!(owner_only_sddl("S-1-5-21-1-2-3-1001", true), "D:P(A;OICI;FA;;;S-1-5-21-1-2-3-1001)");
     }
 
     #[test]

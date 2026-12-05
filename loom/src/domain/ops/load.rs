@@ -77,6 +77,11 @@ fn is_critical(w: &Work) -> bool {
 }
 
 pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
+    team_with(r, ctx, None)
+}
+
+/// `team` with Needs you already read by the caller (CER-572: Today read it twice).
+pub fn team_with(r: &dyn Reader, ctx: &Ctx, needs: Option<&super::home::NeedsMe>) -> Result<Team> {
     let max = super::settings::count(r, ctx.cfg, "load.max_items")? as u32;
     let works: BTreeMap<String, Work> =
         r.works(&WorkQuery::default())?.into_iter().map(|w| (w.id.clone(), w)).collect();
@@ -139,7 +144,14 @@ pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
     // or runs (`holder`'s rule) and that aren't an epic with open parts, a teammate also the items of their open PRs and their open Jira tickets, and the
     // owner, whose agents write as them, the reviews and decisions that wait on them.
     let external = crate::jira::external(r)?;
-    let needs = super::home::needs_me(r, ctx)?;
+    let read;
+    let needs = match needs {
+        Some(n) => n,
+        None => {
+            read = super::home::needs_me(r, ctx)?;
+            &read
+        }
+    };
     let mut people = Vec::new();
     // An epic with open parts is held through its parts, never counted again itself.
     let parents = super::next::open_parents(r)?;

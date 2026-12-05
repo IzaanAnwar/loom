@@ -182,8 +182,9 @@ impl LaptopKey {
                     // A random suffix, not the wall clock (hygiene: only clock.rs reads it).
                     let tag = crate::server::random_hex(8)?;
                     let tmp = dir.join(format!(".{KEY_FILE}.{}.{tag}", std::process::id()));
-                    let written = crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true))
-                        .open(&tmp)
+                    let opened =
+                        crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &tmp);
+                    let written = opened
                         .and_then(|mut f| {
                             f.write_all(to_hex(&k.secret.to_bytes()).as_bytes()).and_then(|_| f.sync_all())
                         })

@@ -460,12 +460,14 @@ fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
 }
 
 /// The database holds commands, summaries and decisions: new directories are 0700 and a new file 0600
-/// (SQLite gives its -wal and -shm files the database file's mode).
+/// (SQLite gives its -wal and -shm files the database file's mode). On Windows a new file and a folder made here get
+/// an access list naming only the user; the -wal and -shm files take their folder's, so a data folder that was
+/// already there keeps its own access for them.
 fn create_private(path: &Path) -> Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        crate::sys::private_dir(std::fs::DirBuilder::new().recursive(true)).create(dir)?;
+        crate::sys::create_private_dir(dir)?;
     }
-    match crate::sys::private_file(std::fs::OpenOptions::new().write(true).create_new(true)).open(path) {
+    match crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), path) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e.into()),

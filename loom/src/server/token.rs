@@ -5,6 +5,10 @@
 //! - Linux: the Secret Service (GNOME Keyring, KWallet) through `/usr/bin/secret-tool`, attributes service=loom and
 //!   account=<database path>.
 //!
+//! Only the Keychain asks before another program reads the token. Any program running as the user reads the
+//! Credential Manager entry or the Secret Service item without a prompt: no weaker than the old 0600 file, but no
+//! barrier to a script an agent writes and runs (kept as built, D-1102; CONTRACT's threat model says so).
+//!
 //! Never a readable file: without a usable store the board refuses to start and says how to fix it. An old token
 //! file is moved into the store and deleted. Only a test database (born with `LOOM_OWNER_PROOF=off`, D-648) may keep
 //! it in a 0600 file next to the database, with the store unavailable or `LOOM_TOKEN_STORE=file`.
@@ -134,7 +138,7 @@ fn file_store(path: &Path) -> Result<String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let mut f = crate::sys::private_file(OpenOptions::new().write(true).create(true).truncate(true)).open(path)?;
+    let mut f = crate::sys::open_private(OpenOptions::new().write(true).create(true).truncate(true), path)?;
     crate::sys::make_private(path)?;
     f.write_all(token.as_bytes())?;
     Ok(token)

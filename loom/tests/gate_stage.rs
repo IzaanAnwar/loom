@@ -49,6 +49,8 @@ struct Pull<'a> {
     tips: &'a [(&'a str, &'a str)],
     /// Paths GitHub lists as RENAMED.
     renamed: &'a [&'a str],
+    /// CER-660: the transaction alone, without the clone fetch the real syncs run before it.
+    no_prefetch: bool,
 }
 
 impl Default for Pull<'_> {
@@ -64,6 +66,7 @@ impl Default for Pull<'_> {
             base_oid: None,
             tips: &[],
             renamed: &[],
+            no_prefetch: false,
         }
     }
 }
@@ -100,6 +103,9 @@ fn sync_pr(env: &mut Env, work: &str, p: Pull) {
     });
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let at = env.now();
+    if !p.no_prefetch {
+        loom::gh::sync::prefetch(&env.cfg.gh, env.cfg.me.gh_login.as_deref(), &resp, at);
+    }
     env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
 }
 
@@ -1324,10 +1330,81 @@ fn a_clone_missing_the_trunk_tip_fetches_it_and_still_trims() {
     let tips = [("release", release.as_str())];
     let w = env.work("Own change");
     let files: &[&str] = &["a.ts", "src/lib/payments/audit.ts"];
-    sync_pr(&mut env, &w, Pull { head: &head, files, base: "stale", base_oid: Some(&stale), tips: &tips, ..Pull::default() });
+    sync_pr(
+        &mut env,
+        &w,
+        Pull { head: &head, files, base: "stale", base_oid: Some(&stale), tips: &tips, ..Pull::default() },
+    );
     let open = gates(&mut env, &w).into_iter().filter(|d| d.state == DecisionState::Open).count();
     assert_eq!(open, 0, "the tip was fetched and the billing file is release's, not this PR's");
     assert!(git_ok(&clone, &["cat-file", "-e", &format!("{release}^{{commit}}")]).is_ok(), "fetched once");
+}
+
+/// CER-660: the sync's write transaction never fetches: a clone lacking GitHub's base tip is only read there (it
+/// can't narrow, so GitHub's list opens the gate), and the tip is still missing afterwards. The fetch runs before
+/// the transaction (`sync::prefetch`).
+#[test]
+fn the_sync_transaction_never_fetches_from_the_network() {
+    let mut env = quiet_council("gate-clone-no-fetch-in-tx");
+    let upstream = env.dir.join("upstream");
+    std::fs::create_dir_all(&upstream).unwrap();
+    git(&upstream, &["init", "-q", "-b", "release"]);
+    git(&upstream, &["config", "user.email", "t@example.com"]);
+    git(&upstream, &["config", "user.name", "t"]);
+    let first = commit_files(&upstream, &[("README.md", Some("acme\n"))], "base");
+    git(&upstream, &["branch", "stale"]);
+    let clones = env.dir.join("clones");
+    std::fs::create_dir_all(&clones).unwrap();
+    git(&clones, &["clone", "-q", upstream.to_str().unwrap(), "acme-app"]);
+    let clone = clones.join("acme-app");
+    git(&clone, &["config", "user.email", "t@example.com"]);
+    git(&clone, &["config", "user.name", "t"]);
+    git(&clone, &["checkout", "-q", "-b", "feature", &first]);
+    let head = commit_files(&clone, &[("a.ts", Some("one\n"))], "the change");
+    // The base moves on upstream after the clone was made: the clone lacks GitHub's base tip.
+    git(&upstream, &["checkout", "-q", "stale"]);
+    let stale = commit_files(&upstream, &[("docs/notes.md", Some("later\n"))], "stale moves on");
+    let missing = |c: &str| git_ok(&clone, &["cat-file", "-e", &format!("{c}^{{commit}}")]).is_err();
+    assert!(missing(&stale), "the clone lacks the base tip");
+    let w = env.work("Own change");
+    let files: &[&str] = &["a.ts", "src/lib/payments/audit.ts"];
+    let pull = Pull { head: &head, files, base: "stale", base_oid: Some(&stale), no_prefetch: true, ..Pull::default() };
+    sync_pr(&mut env, &w, pull);
+    let open = gates(&mut env, &w).into_iter().filter(|d| d.state == DecisionState::Open).count();
+    assert_eq!(open, 1, "the clone can't be read at GitHub's base: GitHub's own list gates");
+    assert!(missing(&stale), "nothing was fetched in the transaction");
+}
+
+/// CER-660: a PR head the clone lacks is fetched before the sync's write transaction, never inside it (the gates,
+/// restaging and the council read it there).
+#[test]
+fn a_missing_pr_head_is_fetched_before_the_transaction_only() {
+    let run = |name: &str, prefetch: bool| {
+        let mut env = quiet_council(name);
+        let upstream = env.dir.join("upstream");
+        std::fs::create_dir_all(&upstream).unwrap();
+        git(&upstream, &["init", "-q", "-b", "release"]);
+        git(&upstream, &["config", "user.email", "t@example.com"]);
+        git(&upstream, &["config", "user.name", "t"]);
+        let base = commit_files(&upstream, &[("README.md", Some("acme\n"))], "base");
+        git(&upstream, &["branch", "stale"]);
+        let clones = env.dir.join("clones");
+        std::fs::create_dir_all(&clones).unwrap();
+        git(&clones, &["clone", "-q", upstream.to_str().unwrap(), "acme-app"]);
+        let clone = clones.join("acme-app");
+        // The PR's head exists only upstream, as GitHub keeps it (refs/pull/<n>/head).
+        git(&upstream, &["checkout", "-q", "-b", "feature", &base]);
+        let head = commit_files(&upstream, &[("a.ts", Some("one\n"))], "the change");
+        git(&upstream, &["update-ref", "refs/pull/560/head", &head]);
+        let w = env.work("Own change");
+        let files: &[&str] = &["a.ts", "src/lib/payments/audit.ts"];
+        let pull =
+            Pull { head: &head, files, base: "stale", base_oid: Some(&base), no_prefetch: !prefetch, ..Pull::default() };
+        sync_pr(&mut env, &w, pull);
+        git_ok(&clone, &["cat-file", "-e", &format!("{head}^{{commit}}")]).is_ok()
+    };
+    assert!(!run("gate-head-no-fetch-in-tx", false), "the transaction fetched the head");
+    assert!(run("gate-head-prefetched", true), "the prefetch brings the head in");
 }
 
 /// CER-654: on a PR into a trunk, a rename's old path is read from the clone at GitHub's base: a billing file moved
@@ -1355,7 +1432,14 @@ fn a_trunk_prs_rename_is_resolved_by_the_clone_at_githubs_base() {
         sync_pr(
             &mut env,
             &w,
-            Pull { head: &head, files: &files, renamed: &files, base: "main", base_oid: Some(&base_oid), ..Pull::default() },
+            Pull {
+                head: &head,
+                files: &files,
+                renamed: &files,
+                base: "main",
+                base_oid: Some(&base_oid),
+                ..Pull::default()
+            },
         );
         gates(&mut env, &w).into_iter().filter(|d| d.what.contains("billing paths")).count()
     };

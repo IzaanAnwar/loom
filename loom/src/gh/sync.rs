@@ -24,6 +24,26 @@ pub const PR_REVIEWED: &str = "pr.reviewed";
 pub const PR_READY: &str = "pr.ready";
 pub const PR_CHECK_FAILED: &str = "pr.check_failed";
 
+/// CER-660: what the sync's write transaction reads from the clones, fetched before it: every open PR's head (the
+/// council's checks and review carrying read it), and for the self actor's open PRs the base and trunk tips GitHub
+/// names (`open_gates`). Inside the transaction the clones are only read (`heads::local_only`), so a slow or hanging
+/// `git fetch` never holds the database write lock that hooks wait on.
+pub fn prefetch(gh: &super::GhConfig, self_login: Option<&str>, resp: &Response, at: Ts) {
+    let Some(data) = resp.data.as_ref() else { return };
+    for (repo, node) in data.prs() {
+        let who = Who { self_login, author_id: None, work_id: None, stale_before: None };
+        let snap = snapshot(repo, node, who, at);
+        if !matches!(snap.pr.state, PrState::Open | PrState::Draft) {
+            continue;
+        }
+        let Some(clone) = crate::gh::heads::PrClone::open(gh, &snap.pr) else { continue };
+        if let (true, Some(base)) = (snap.own, snap.base_oid.as_deref()) {
+            let tips = data.trunks(repo).map(|t| t.tips()).unwrap_or_default();
+            clone.own_files_fetch(base, &tips);
+        }
+    }
+}
+
 /// The newest `synced_at` over every PR, which `--if-stale` compares with.
 pub fn last_synced(r: &dyn Reader) -> Result<Option<Ts>> {
     r.prs_synced_at()
@@ -38,6 +58,7 @@ pub fn apply(
     fetched_at: Ts,
     only_pr: Option<&str>,
 ) -> Result<SyncReport> {
+    let _local = super::heads::local_only();
     let ctx = Ctx {
         cfg: caller.cfg,
         now: caller.now,
@@ -783,11 +804,8 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
         ..Default::default()
     })?;
     // CER-654: read only the gates naming this PR, not every merge gate ever, on each PR's sync.
-    let naming = DecisionQuery {
-        gate_for: Some(GateFor::Merge),
-        unblocks_pr: Some(s.pr.url.clone()),
-        ..Default::default()
-    };
+    let naming =
+        DecisionQuery { gate_for: Some(GateFor::Merge), unblocks_pr: Some(s.pr.url.clone()), ..Default::default() };
     for d in tx.decisions(&naming)? {
         if ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str()) && !gates.iter().any(|g| g.id == d.id) {
             gates.push(d);
@@ -833,7 +851,9 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
     // those of the old paths (extra gates only, never fewer), and no domain is gated just for not being visible.
     let whole_list = s.changed_files.is_none_or(|n| n as usize <= s.files.len());
     let renamed_paths = match (own.is_none() && base_is_trunk && whole_list && s.renamed, s.base_oid.as_deref()) {
-        (true, Some(base)) => crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &[])),
+        (true, Some(base)) => {
+            crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &[]))
+        }
         _ => None,
     };
     let needs = match (&own, &renamed_paths) {
