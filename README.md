@@ -49,7 +49,7 @@ A lightweight, shared execution system for Claude Code, Codex, and human product
 6. **Branches and PRs:** `<prefix>-123-short-outcome` (lowercase, the id first) and `Work: <PREFIX>-123` in the PR body. A partial PR uses a branch without the id and `Part of <PREFIX>-123`.
 
 ### Owner proof
-Owner acts typed in a terminal (full access, the vault, `session work-as`, Jira writes) ask the system to confirm it is you, once per command. A process without a terminal, such as an agent's shell, is refused before any prompt; the board always works instead, proven by its sign-in.
+Owner acts typed in a terminal (full access, the vault, `session work-as`, Jira writes) ask the system to confirm it is you, once per command. On macOS and Linux a process without a terminal, such as an agent's shell, is refused before any prompt; on Windows an agent's process can still make the Windows Hello prompt appear (it can't pass it without you). The board always works instead, proven by its sign-in.
 
 | System | What loom asks | Setup |
 |---|---|---|
@@ -59,6 +59,11 @@ Owner acts typed in a terminal (full access, the vault, `session work-as`, Jira 
 | Linux | your system password prompt (polkit asks for your own password; in a terminal without a desktop prompt, it asks in the terminal) | polkit installed, then once: `sudo install -m 0644 loom/owner-proof/org.loom.owner-proof.policy /usr/share/polkit-1/actions/` |
 
 Without the check (not set up, cancelled, timed out, or another system) the act is refused, nothing is done, and the message points to the board. loom runs on macOS, Linux and Windows, natively or under WSL.
+
+Where Windows and Linux are weaker than macOS (kept as built, D-1102):
+- **The Linux terminal prompt is weaker than Touch ID.** Without a desktop prompt, polkit asks for your password in the terminal. A program that holds that terminal (an agent running loom under `script`, say) can type the password itself if it knows it. A Mac's dialog can't be typed into by a program. A polkit rule that says yes without asking (some systems let the admin group do anything) also lets the check pass with no prompt at all.
+- **The board's token is easier to read on Windows and Linux.** On macOS the Keychain asks before any other program reads it. The Windows Credential Manager and the Linux Secret Service don't: any program running as you can read the token, and with it act as you on the board. loom's hooks stop an agent's direct reads, not a script it writes and runs.
+- **Search reads every Claude account folder on the laptop** (`[search] accounts`, default `~/.claude*`): if two people share one login, each sees the other's prompts in search, labelled as their own. Set `accounts` to your own folder (or leave it out) to search only yours.
 
 ## Claude Code distribution
 
