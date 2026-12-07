@@ -326,7 +326,10 @@ pub fn earlier(r: &dyn Reader, d: &Decision) -> Result<Vec<Earlier>> {
     }
     let mut out: Vec<Earlier> = Vec::new();
     for x in found {
-        let owners = x.answer_from.as_ref().is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal));
+        let owners = x
+            .answer_from
+            .as_ref()
+            .is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt));
         let Some(answer) = x.answer.clone().filter(|_| owners && x.id != d.id) else { continue };
         if out.iter().any(|e| e.id == x.id) {
             continue;

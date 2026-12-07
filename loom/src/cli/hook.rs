@@ -524,11 +524,26 @@ fn owner_prompt_answers(app: &mut App, input: &Input) -> String {
     else {
         return String::new();
     };
-    if ops::cockpit::is_loom_prompt(prompt) || only_mail_prompt(prompt) {
+    if ops::cockpit::is_loom_prompt(prompt) || only_mail_prompt(prompt) || ops::prompt_answer::sent_by_a_program(prompt)
+    {
         return String::new();
     }
+    let attempts = ops::prompt_answer::attempts(prompt);
+    if attempts.is_empty() {
+        return String::new();
+    }
+    // Review M1: a prompt an agent or a script submitted (`claude -p`, `codex exec`, a resumed session it drives)
+    // is no owner's typing.
+    if let Err(why) = system::typed_by_a_person(&system::hook_ancestry()) {
+        let ids: Vec<&str> = attempts.iter().map(|a| a.decision.as_str()).collect();
+        return format!(
+            "loom: this prompt answers {} but was not recorded as the owner's: {why}. The owner answers on the \
+             board, in the question box, or by typing in their own interactive session.",
+            ids.join(", ")
+        );
+    }
     let mut results = Vec::new();
-    for a in ops::prompt_answer::attempts(prompt) {
+    for a in attempts {
         match app.write(Source::Hook, |tx, ctx| ops::prompt_answer::record(tx, ctx, sid, &a)) {
             Ok(Some(r)) => results.push(r),
             Ok(None) => {}

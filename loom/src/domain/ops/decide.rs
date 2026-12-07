@@ -312,6 +312,8 @@ pub fn from_caller(tx: &dyn Reader, ctx: &Ctx, how: &How) -> Result<AnswerFrom> 
         Source::Import => AnswerVia::Import,
         _ if ctx.actor.id == super::council::ACTOR => AnswerVia::Council,
         _ if ctx.actor.id == super::rule::ACTOR => AnswerVia::Rule,
+        // CER-728: the owner's typing in a session's prompt, as the prompt hook records it.
+        _ if ctx.is_human() && ctx.source == Source::Hook => AnswerVia::Prompt,
         _ if ctx.is_human() => AnswerVia::Terminal,
         _ => AnswerVia::Session,
     };
@@ -693,6 +695,7 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
         ))));
     }
     let ctx = &guard_gate(ctx, &d, "answer")?;
+    super::skip_ci::guard_answer(&*tx, ctx, &d)?;
     guard_relay(&*tx, ctx, &d, how)?;
     guard_agent_gate(&*tx, ctx, &d, how)?;
     if asks_more_on_gate(&d, answer) {
@@ -995,6 +998,7 @@ pub fn describe(f: &AnswerFrom) -> String {
     let who = match f.via {
         AnswerVia::Board => format!("{} on the board", f.actor),
         AnswerVia::Terminal => format!("{} in a terminal", f.actor),
+        AnswerVia::Prompt => format!("{} typing in a session's prompt", f.actor),
         AnswerVia::Council => match f.head.as_deref() {
             Some(h) => format!("the council at {}", super::gate::short(h)),
             None => "the council".to_string(),
@@ -1022,6 +1026,7 @@ pub fn describe(f: &AnswerFrom) -> String {
 pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &str, how: &How) -> Result<Decision> {
     let d = need_decision(tx, id)?;
     let ctx = &guard_gate(ctx, &d, "supersede")?;
+    super::skip_ci::guard_answer(&*tx, ctx, &d)?;
     guard_relay(&*tx, ctx, &d, how)?;
     guard_agent_gate(&*tx, ctx, &d, how)?;
     match d.state {
@@ -1032,7 +1037,10 @@ pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &st
     if answer.trim().is_empty() || reason.trim().is_empty() {
         return Err(Error::usage("supersede needs --answer and --reason"));
     }
-    let owners = d.answer_from.as_ref().is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal))
+    let owners = d
+        .answer_from
+        .as_ref()
+        .is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt))
         || d.answered_by.as_deref().is_some_and(|a| a == ctx.cfg.me.id);
     if owners && !ctx.is_human() && ctx.on_behalf_of.is_none() && !(how.relayed && how.context.is_some()) {
         return Err(Error::refused(format!(

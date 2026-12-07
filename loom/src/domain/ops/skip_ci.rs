@@ -51,6 +51,43 @@ fn asked_of(r: &dyn Reader, id: &str) -> Result<Option<Asked>> {
     Ok(r.events(&q)?.first().and_then(|e| serde_json::from_value(e.data.get(KEY)?.clone()).ok()))
 }
 
+/// Whether decision `id` is a question to merge before CI finishes.
+pub fn is_question(r: &dyn Reader, id: &str) -> Result<bool> {
+    Ok(asked_of(r, id)?.is_some())
+}
+
+/// Review S2: only the owner answers the question, on the board or in a terminal: an agent's "Wait for CI" would
+/// cancel the owner's merge, and its "Merge now" would leave a question the owner can no longer answer.
+pub fn guard_answer(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<()> {
+    if !is_question(r, &d.id)? {
+        return Ok(());
+    }
+    if ctx.is_human() && matches!(ctx.source, Source::Cli | Source::Ui | Source::Import) {
+        return ctx.prove_owner();
+    }
+    Err(Error::refused(format!(
+        "{} asks the owner whether to merge before CI finishes; only the owner answers it, on the board or in a \
+         terminal. Wait for it: `loom decide wait {}`",
+        d.id, d.id
+    )))
+}
+
+/// The checks that failed on the PR's head as the last sync read them.
+fn failing(pr: &Pr) -> Vec<String> {
+    const FAILED: [&str; 6] = ["failure", "error", "cancelled", "timed_out", "action_required", "startup_failure"];
+    let mut out: Vec<String> = pr
+        .checks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c.get("conclusion").and_then(|v| v.as_str()).is_some_and(|x| FAILED.contains(&x)))
+        .filter_map(|c| c.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The newest question about `pr` at `head` that wasn't dropped.
 fn for_head(r: &dyn Reader, work: &str, pr: &str, head: &str) -> Result<Option<(Decision, Asked)>> {
     let q =
@@ -130,12 +167,16 @@ pub fn ask(
 }
 
 /// The owner's own "Merge now" for `pr` at its current head, as the council's CI check and a merge gate's stage
-/// read it. A PR whose checks failed passes only when the question named failed checks.
+/// read it. A PR whose checks failed passes only when every check failing now was named in the question (review
+/// M3: naming one failure never covers another).
 pub fn approved_for(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
     let (Some(work), Some(head)) = (pr.work_id.as_deref(), pr.head_sha.as_deref()) else { return Ok(None) };
     let Some((d, a)) = for_head(r, work, &pr.url, head)? else { return Ok(None) };
     let s = view(d, a);
-    let covers = pr.ci != CiState::Failure || !s.asked.failed.is_empty();
+    let covers = pr.ci != CiState::Failure || {
+        let now = failing(pr);
+        !now.is_empty() && now.iter().all(|f| s.asked.failed.contains(f))
+    };
     Ok((s.approved && covers).then_some(s.decision))
 }
 

@@ -52,7 +52,9 @@ fn a_typed_approve_answers_an_open_decision_as_the_owner() {
     assert_eq!(d.state, DecisionState::Answered);
     let from = d.answer_from.clone().unwrap();
     assert!(!from.relayed && from.context.as_deref().is_some_and(|c| c.contains("the owner's prompt")), "{from:?}");
-    assert!(ops::gate::answered_by_owner(&d), "the same trust as the board's click");
+    assert_eq!(from.via, AnswerVia::Prompt);
+    assert_eq!(d.answered_by.as_deref(), Some(env.cfg.me.id.as_str()), "the owner's own answer");
+    assert!(!ops::gate::answered_by_owner(&d), "typing never stands for the board's or a terminal's proof");
 }
 
 #[test]
@@ -152,65 +154,107 @@ fn pr(work: &str, head: &str, ci: CiState) -> Pr {
     p
 }
 
-#[test]
-fn merge_before_ci_needs_the_owners_own_merge_now_for_that_head() {
-    let mut env = Env::new("prompt-skip-ci");
+/// A PR at `head` whose checks `failed` failed.
+fn failed_pr(work: &str, head: &str, failed: &[&str]) -> Pr {
+    let mut p = pr(work, head, CiState::Failure);
+    p.checks = serde_json::Value::Array(
+        failed.iter().map(|n| serde_json::json!({"name": n, "status": "completed", "conclusion": "failure"})).collect(),
+    );
+    p
+}
+
+fn skip_env(name: &str) -> (Env, String, String) {
+    let mut env = Env::new(name);
     env.start_session("s1");
     let w = env.work("Reminders");
     env.as_(&human(), |tx, _| tx.upsert_pr(&pr(&w, "abc1234def", CiState::Pending)));
     let pending = vec!["build".to_string()];
-    let s = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
-    assert!(!s.approved && !s.wait);
+    let failed = vec!["lint".to_string()];
+    let s = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &failed));
+    (env, w, s.decision)
+}
+
+#[test]
+fn merge_before_ci_needs_the_owners_own_merge_now_for_that_head() {
+    let (mut env, w, id) = skip_env("prompt-skip-ci");
+    let pending = vec!["build".to_string()];
     let again = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
-    assert_eq!(again.decision, s.decision, "one question per head");
-    let d = decision(&mut env, &s.decision);
+    assert_eq!(again.decision, id, "one question per head");
+    let d = decision(&mut env, &id);
     assert!(d.what.contains("acme-app#77 (feat: reminders)") && d.what.contains("still running: build"), "{}", d.what);
 
-    // The session answering its own question is not the owner.
-    let how = ops::decide::How { relayed: true, context: Some("the owner said merge".into()) };
-    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &s.decision, "Merge now", &how)).unwrap();
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &id, "Merge now"));
     let p = pr(&w, "abc1234def", CiState::Pending);
-    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &p)), None);
-
-    let s2 = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
-    assert_eq!(s2.decision, s.decision);
-    let mut env2 = Env::new("prompt-skip-ci-owner");
-    env2.start_session("s1");
-    let w2 = env2.work("Reminders");
-    env2.as_(&human(), |tx, _| tx.upsert_pr(&pr(&w2, "abc1234def", CiState::Pending)));
-    let s = env2.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
-    let got = typed(&mut env2, &format!("{} merge now", s.decision));
-    assert!(matches!(got.first(), Some(Answered::Recorded { answer, .. }) if answer == skip_ci::MERGE_NOW), "{got:?}");
-    let p = pr(&w2, "abc1234def", CiState::Pending);
-    assert_eq!(env2.db_read(|r| skip_ci::approved_for(r, &p)), Some(s.decision.clone()));
-    let moved = pr(&w2, "fff9999aaa", CiState::Pending);
-    assert_eq!(env2.db_read(|r| skip_ci::approved_for(r, &moved)), None, "only for that head");
-    let failed = pr(&w2, "abc1234def", CiState::Failure);
-    assert_eq!(env2.db_read(|r| skip_ci::approved_for(r, &failed)), None, "a failed check it didn't name blocks");
+    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &p)), Some(id.clone()));
+    let moved = pr(&w, "fff9999aaa", CiState::Pending);
+    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &moved)), None, "only for that head");
 
     // The council's CI check takes the owner's call for that head.
-    let cfg = env2.cfg.clone();
-    let work = env2.state(&w2);
-    let v = env2.db_read(|r| ops::council::evaluate(r, &cfg, &p, &work, ops::council::When::Merge));
+    let cfg = env.cfg.clone();
+    let work = env.state(&w);
+    let v = env.db_read(|r| ops::council::evaluate(r, &cfg, &p, &work, ops::council::When::Merge));
     if let Some(ci) = v.checks.iter().find(|c| c.kind == ops::council::CheckKind::CiOnHead) {
         assert_eq!(ci.mark, ops::council::Mark::Pass, "{}", ci.why);
     }
 
-    let e = env2.as_(&session("s1"), |tx, ctx| skip_ci::record_merged(tx, ctx, PR, "abc1234def"));
+    let e = env.as_(&session("s1"), |tx, ctx| skip_ci::record_merged(tx, ctx, PR, "abc1234def"));
     let e = e.expect("recorded");
-    assert!(e.flags.iter().any(|f| f == skip_ci::FLAG) && !e.ok && e.body_md.contains(&s.decision));
-    let twice = env2.as_(&session("s1"), |tx, ctx| skip_ci::record_merged(tx, ctx, PR, "abc1234def"));
+    assert!(e.flags.iter().any(|f| f == skip_ci::FLAG) && !e.ok && e.body_md.contains(&id));
+    let twice = env.as_(&session("s1"), |tx, ctx| skip_ci::record_merged(tx, ctx, PR, "abc1234def"));
     assert!(twice.is_none(), "recorded once");
+}
 
-    // "Wait for CI" refuses the early merge.
-    let mut env3 = Env::new("prompt-skip-ci-wait");
-    env3.start_session("s1");
-    let w3 = env3.work("Reminders");
-    env3.as_(&human(), |tx, _| tx.upsert_pr(&pr(&w3, "abc1234def", CiState::Pending)));
-    let s = env3.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
-    typed(&mut env3, &format!("{} wait for CI", s.decision));
-    let s = env3.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
+/// Review M3: naming one failed check never covers another that fails too.
+#[test]
+fn only_the_failed_checks_the_question_named_are_merged_over() {
+    let (mut env, w, id) = skip_env("prompt-skip-ci-failed");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &id, "Merge now"));
+    let named = failed_pr(&w, "abc1234def", &["lint"]);
+    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &named)), Some(id.clone()));
+    let more = failed_pr(&w, "abc1234def", &["lint", "e2e"]);
+    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &more)), None, "e2e was never named");
+    let unread = pr(&w, "abc1234def", CiState::Failure);
+    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &unread)), None, "failing checks unknown: no cover");
+}
+
+/// Review S2 and M1: only the owner answers the question, on the board or in a terminal; an agent's answer and the
+/// owner's typing are refused, and "Wait for CI" refuses the early merge.
+#[test]
+fn an_agent_or_a_typed_answer_never_answers_the_merge_before_ci_question() {
+    let (mut env, w, id) = skip_env("prompt-skip-ci-agent");
+    let how = ops::decide::How { relayed: true, context: Some("the owner said wait".into()) };
+    let r =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &id, "Wait for CI", &how));
+    assert!(r.is_err(), "an agent's answer is refused: {r:?}");
+    let got = typed(&mut env, &format!("{id} merge now"));
+    assert!(matches!(got.first(), Some(Answered::Refused { why, .. }) if why.contains("board")), "{got:?}");
+    assert_eq!(decision(&mut env, &id).state, DecisionState::Open);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &id, "Wait for CI"));
+    let s = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &[], &[]));
     assert!(s.wait && !s.approved);
+    let p = pr(&w, "abc1234def", CiState::Pending);
+    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &p)), None);
+}
+
+/// Review M1: a gate is never passed by typing.
+#[test]
+fn a_typed_approve_never_passes_a_gate() {
+    let mut env = Env::new("prompt-gate");
+    env.start_session("s1");
+    let work = env.work("Billing export");
+    let input = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge gate: acme-app#9 changes billing".into(),
+        ask: "Approve the merge?".into(),
+        unblocks: "the merge".into(),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(work),
+    };
+    let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id;
+    let got = typed(&mut env, &format!("approve {d}"));
+    assert!(matches!(got.first(), Some(Answered::Refused { why, .. }) if why.contains("gate")), "{got:?}");
+    assert_eq!(decision(&mut env, &d).state, DecisionState::Open);
 }
 
 /// CER-727: owner-facing text names each id with what it is; ids already described, and ids in `code`, stay as they are.

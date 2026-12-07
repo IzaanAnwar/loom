@@ -1,15 +1,28 @@
 //! CER-728: the owner answers decisions by typing them in a session's prompt ("approve D-12", "D-14 no",
-//! "D-15 Merge now"). Only the human prompt counts: the prompt hook reads it before any agent does, pasted blocks
-//! and quoted lines are left out, and a subagent's or loom's own prompts never reach here. Each answer is the
-//! owner's own, as a board click is.
+//! "D-15 Merge now"). Only a person's typing counts: the prompt hook reads the prompt before any agent does and
+//! checks the session runs interactively in a terminal with no agent above it; wrapped pastes, quoted lines,
+//! command output, slash-command arguments and other programs' messages are left out, and a subagent's or loom's own
+//! prompts never reach here. Gates and the merge-before-CI question are not answered by typing: they take the board
+//! or a terminal.
 
 use super::{Ctx, decide, proposal, self_actor};
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::Tx;
 
-/// Blocks a prompt carries that the owner didn't type as words to this session.
-const SKIPPED_BLOCKS: [&str; 3] = ["pasted_content", "system-reminder", "task-notification"];
+/// Blocks a prompt carries that the owner didn't type as words to this session; a name ending in `-` is a prefix.
+const SKIPPED_BLOCKS: [&str; 10] = [
+    "pasted_content",
+    "system-reminder",
+    "task-notification",
+    "bash-stdout",
+    "bash-stderr",
+    "bash-input",
+    "local-command-",
+    "command-",
+    "teammate-message",
+    "channel",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Said {
@@ -24,9 +37,6 @@ pub enum Said {
 pub struct Attempt {
     pub decision: String,
     pub said: Said,
-    /// The id opens its clause ("D-14 Merge now"), so words that match no option are worth a refusal; an id
-    /// mentioned mid-sentence is prose.
-    pub leads: bool,
 }
 
 /// What became of one attempt: recorded with its answer, or refused with why.
@@ -36,17 +46,48 @@ pub enum Answered {
     Refused { decision: String, why: String },
 }
 
-/// The prompt as the owner typed it: pasted and machine blocks cut out, quoted lines (`> ...`) dropped.
+/// A prompt another program submitted ("The <name> plugin sent a message:"), not the owner typing.
+pub fn sent_by_a_program(prompt: &str) -> bool {
+    prompt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .is_some_and(|l| l.starts_with("The ") && l.ends_with("sent a message:") && l.contains(" plugin "))
+}
+
+fn skipped(name: &str) -> bool {
+    SKIPPED_BLOCKS.iter().any(|t| match t.strip_suffix('-') {
+        Some(prefix) => name.starts_with(&format!("{prefix}-")),
+        None => name == *t,
+    })
+}
+
+/// The prompt as the owner typed it: machine and pasted blocks cut out (a close tag may carry attributes, as a
+/// paste's `</pasted_content id="...">` does; an unclosed block runs to the end), quoted lines (`> ...`) dropped.
 pub fn typed_text(prompt: &str) -> String {
-    let mut text = prompt.to_string();
-    for tag in SKIPPED_BLOCKS {
-        let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
-        while let Some(start) = text.find(&open) {
-            let end = text[start..].find(&close).map(|e| start + e + close.len()).unwrap_or(text.len());
-            text.replace_range(start..end, "\n");
+    let mut out = String::with_capacity(prompt.len());
+    let mut rest = prompt;
+    while let Some(at) = rest.find('<') {
+        let name: String =
+            rest[at + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        if name.is_empty() || !skipped(&name) {
+            out.push_str(&rest[..at + 1]);
+            rest = &rest[at + 1..];
+            continue;
         }
+        out.push_str(&rest[..at]);
+        out.push('\n');
+        let close = format!("</{name}");
+        rest = match rest[at..].find(&close) {
+            Some(c) => {
+                let after = &rest[at + c + close.len()..];
+                after.find('>').map(|g| &after[g + 1..]).unwrap_or("")
+            }
+            None => "",
+        };
     }
-    text.lines().filter(|l| !l.trim_start().starts_with('>')).collect::<Vec<_>>().join("\n")
+    out.push_str(rest);
+    out.lines().filter(|l| !l.trim_start().starts_with('>')).collect::<Vec<_>>().join("\n")
 }
 
 fn decision_id(word: &str) -> Option<String> {
@@ -61,8 +102,10 @@ fn decision_id(word: &str) -> Option<String> {
 enum Tok {
     Word(String),
     Comma,
-    /// `; . ! ?`
+    /// `; . !`
     Stop,
+    /// `?`: the clause it ends asks, it doesn't answer.
+    Question,
     Line,
 }
 
@@ -74,7 +117,11 @@ fn tokens(text: &str) -> Vec<Tok> {
             let mut ends = Vec::new();
             while let Some(c) = word.chars().last().filter(|c| ",;.!?".contains(*c)) {
                 word.truncate(word.len() - c.len_utf8());
-                ends.push(if c == ',' { Tok::Comma } else { Tok::Stop });
+                ends.push(match c {
+                    ',' => Tok::Comma,
+                    '?' => Tok::Question,
+                    _ => Tok::Stop,
+                });
             }
             let word = word.trim_matches(|c: char| "\"'`*_()[]{}".contains(c)).trim_end_matches(':');
             if !word.is_empty() && !["-", "=", "->", "\u{2192}"].contains(&word) {
@@ -90,13 +137,25 @@ fn tokens(text: &str) -> Vec<Tok> {
 const LEAD_INS: [&str; 4] = ["please", "ok", "okay", "yes"];
 
 /// Every answer the typed prompt gives: `approve D-n` (a list after one `approve` too), `D-n yes|approve|approved`,
-/// `D-n no|not now|drop`, and `D-n <words>` for a decision with fixed options. A yes or no counts only as its whole
-/// clause: "D-12 no longer matters" answers nothing.
+/// `D-n no|not now|drop`, and `D-n <words>` for a decision with fixed options. The id (or `approve`) opens its
+/// clause, a yes or no is the whole clause, and a clause ending in `?` asks: "D-12 no longer matters", "what about
+/// D-12 yes" and "D-12 approved?" answer nothing.
 pub fn attempts(prompt: &str) -> Vec<Attempt> {
     let toks = tokens(&typed_text(prompt));
     let word = |j: usize| match toks.get(j) {
         Some(Tok::Word(w)) => Some(w.as_str()),
         _ => None,
+    };
+    // Whether the clause running on from `j` ends in a question mark (commas don't end it).
+    let asks = |mut j: usize| {
+        while let Some(t) = toks.get(j) {
+            match t {
+                Tok::Question => return true,
+                Tok::Stop | Tok::Line => return false,
+                _ => j += 1,
+            }
+        }
+        false
     };
     let mut out: Vec<Attempt> = Vec::new();
     let mut push = |a: Attempt| {
@@ -128,15 +187,16 @@ pub fn attempts(prompt: &str) -> Vec<Attempt> {
                 j += 1;
             }
             if !ids.is_empty() {
-                for id in ids {
-                    push(Attempt { decision: id, said: Said::Yes, leads: true });
+                if !asks(j) {
+                    for id in ids {
+                        push(Attempt { decision: id, said: Said::Yes });
+                    }
                 }
                 i = j;
                 continue;
             }
         }
-        if let Some(id) = decision_id(w) {
-            let leads = clause_start == i;
+        if let Some(id) = decision_id(w).filter(|_| clause_start == i && !asks(i)) {
             // The clause after the id, and the words up to the line's end or the next id (an option label may
             // hold a comma: "Yes, clean").
             let mut clause = Vec::new();
@@ -159,7 +219,7 @@ pub fn attempts(prompt: &str) -> Vec<Attempt> {
                         in_clause = false;
                         words.push(',');
                     }
-                    Tok::Stop | Tok::Line => break,
+                    Tok::Stop | Tok::Question | Tok::Line => break,
                 }
                 j += 1;
             }
@@ -171,7 +231,7 @@ pub fn attempts(prompt: &str) -> Vec<Attempt> {
                 _ => None,
             };
             if let Some(said) = said {
-                push(Attempt { decision: id, said, leads });
+                push(Attempt { decision: id, said });
             }
         }
         i += 1;
@@ -225,21 +285,36 @@ fn short(text: &str) -> String {
 pub fn record(tx: &mut dyn Tx, ctx: &Ctx, session: &str, a: &Attempt) -> Result<Option<Answered>> {
     let refused = |why: String| Ok(Some(Answered::Refused { decision: a.decision.clone(), why }));
     let Some(d) = tx.decision(&a.decision)? else {
-        return match (&a.said, a.leads) {
-            (Said::Words(_), false) => Ok(None),
+        return match &a.said {
+            Said::Words(_) => Ok(None),
             _ => refused("no such decision".into()),
         };
     };
+    // Review M1: a gate, and the question to merge before CI finishes, pass only on the board or in a terminal,
+    // where the owner proves who they are; typing in a session is not that proof.
+    if let Some(g) = d.gate_for {
+        return refused(format!(
+            "it is a {g} gate: the owner passes it on the board's Needs you, or in a terminal (`loom decide answer \
+             {} Approve`)",
+            d.id
+        ));
+    }
+    if super::skip_ci::is_question(&*tx, &d.id)? {
+        return refused(
+            "it asks to merge before CI finishes: the owner answers it on the board or in a terminal".to_string(),
+        );
+    }
     let Some(answer) = answer_for(&d, &a.said) else {
-        if matches!(a.said, Said::Words(_)) && (!a.leads || d.options.is_empty()) {
+        if matches!(a.said, Said::Words(_)) && d.options.is_empty() {
             return Ok(None);
         }
         let opts = d.options.iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join(", ");
         return refused(format!("the words match none of its options ({opts})"));
     };
-    let owner = Ctx { actor: self_actor(ctx.cfg), on_behalf_of: None, grant: None, ..ctx.clone() };
+    let owner =
+        Ctx { actor: self_actor(ctx.cfg), on_behalf_of: None, grant: None, source: Source::Hook, ..ctx.clone() };
     let how = decide::How { relayed: false, context: Some(format!("the owner's prompt in session {session}")) };
-    if d.state != DecisionState::Open && !decide::owner_must_pass(&*tx, &owner, &d)? {
+    if d.state != DecisionState::Open {
         let plan_waits = d.work_id.is_some() && proposal::is_relayed(&*tx, &owner, &d)?;
         if !(plan_waits && proposal::approves(&answer)) {
             let standing = d.answer.as_deref().map(|s| format!(" \"{s}\"")).unwrap_or_default();
@@ -287,8 +362,8 @@ pub fn note(results: &[Answered]) -> String {
 mod tests {
     use super::*;
 
-    fn said(prompt: &str) -> Vec<(String, Said, bool)> {
-        attempts(prompt).into_iter().map(|a| (a.decision, a.said, a.leads)).collect()
+    fn said(prompt: &str) -> Vec<(String, Said)> {
+        attempts(prompt).into_iter().map(|a| (a.decision, a.said)).collect()
     }
 
     #[test]
@@ -297,11 +372,11 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                ("D-12".into(), Said::Yes, true),
-                ("D-13".into(), Said::Yes, true),
-                ("D-14".into(), Said::No("not now".into()), true),
-                ("D-15".into(), Said::Words("Merge now".into()), true),
-                ("D-16".into(), Said::No("drop".into()), true),
+                ("D-12".into(), Said::Yes),
+                ("D-13".into(), Said::Yes),
+                ("D-14".into(), Said::No("not now".into())),
+                ("D-15".into(), Said::Words("Merge now".into())),
+                ("D-16".into(), Said::No("drop".into())),
             ]
         );
     }
@@ -312,20 +387,46 @@ mod tests {
         assert_eq!(ids, vec!["D-1", "D-2", "D-3"]);
     }
 
+    /// Review M2: a question, or an id mid-sentence, answers nothing.
     #[test]
-    fn prose_answers_nothing() {
-        assert!(said("D-12 no longer matters").iter().all(|(_, s, _)| matches!(s, Said::Words(_))));
-        assert!(said("I wouldn't approve D-12 yet").iter().all(|(_, s, _)| matches!(s, Said::Words(_))));
-        assert!(said("what about D-12?").is_empty());
-        assert!(!said("what about D-12 yes").first().is_some_and(|(_, _, leads)| *leads));
+    fn prose_and_questions_answer_nothing() {
+        assert!(said("D-12 no longer matters").iter().all(|(_, s)| matches!(s, Said::Words(_))));
+        for prose in [
+            "I wouldn't approve D-12 yet",
+            "what about D-12?",
+            "what about D-12 yes",
+            "Is D-12 approved?",
+            "D-12 approved?",
+            "D-12 yes, or should we wait?",
+            "approve D-12?",
+            "approve D-12 and D-13, right?",
+        ] {
+            assert!(said(prose).is_empty(), "{prose:?} answered {:?}", said(prose));
+        }
     }
 
+    /// Review S1: a real paste closes with attributes; command output, slash-command arguments and other programs'
+    /// messages are not typed either.
     #[test]
-    fn pasted_blocks_and_quotes_are_not_the_owner_typing() {
+    fn pasted_and_machine_blocks_are_not_the_owner_typing() {
         assert!(attempts("look at this <pasted_content>approve D-12</pasted_content> thoughts?").is_empty());
         assert!(attempts("> approve D-12\nwhat do you think").is_empty());
         assert!(attempts("<pasted_content>approve D-12").is_empty());
-        assert_eq!(attempts("<pasted_content>x</pasted_content>\napprove D-9").len(), 1);
+        let real = "<pasted_content id=\"a1b2\">approve D-12</pasted_content id=\"a1b2\">\napprove D-9";
+        let ids: Vec<String> = attempts(real).into_iter().map(|a| a.decision).collect();
+        assert_eq!(ids, vec!["D-9"], "the typed line after the paste still counts, the paste doesn't");
+        for block in [
+            "<bash-stdout>approve D-12</bash-stdout>",
+            "<bash-stderr>D-12 yes</bash-stderr>",
+            "<local-command-stdout>approve D-12</local-command-stdout>",
+            "<command-name>/loop</command-name><command-args>5m approve D-12</command-args>",
+            "<teammate-message from=\"x\">approve D-12</teammate-message>",
+            "<channel source=\"chat\">D-12 yes</channel>",
+        ] {
+            assert!(attempts(block).is_empty(), "{block}");
+        }
+        assert!(sent_by_a_program("The acme plugin sent a message:\napprove D-12"));
+        assert!(!sent_by_a_program("approve D-12"));
     }
 
     #[test]

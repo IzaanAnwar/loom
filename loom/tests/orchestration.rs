@@ -1556,10 +1556,11 @@ fn a_loom_scoped_rule_approves_a_plan_on_an_item_in_looms_repo() {
     assert_eq!(err.exit, 3, "another repo is not loom's");
 }
 
-/// CER-728: the owner's typed "approve D-n" in a session's prompt is the owner's own answer, and the hook says so; a
-/// subagent's prompt answers nothing.
+/// CER-728 review M1: a prompt submitted by a program (here the test, as `claude -p` or `codex exec` would be: no
+/// interactive agent session in a terminal above the hook) answers nothing, and the session is told why; a
+/// subagent's prompt answers nothing either.
 #[test]
-fn a_typed_approval_in_the_prompt_is_recorded_and_a_subagents_is_not() {
+fn a_prompt_no_person_typed_answers_nothing() {
     let b = Bin::new("orch-typed-approval");
     let cwd = b.clone_dir("acme-landing");
     b.start("s1", &cwd);
@@ -1573,8 +1574,8 @@ fn a_typed_approval_in_the_prompt_is_recorded_and_a_subagents_is_not() {
         "context",
         json!({"session_id": "s1", "hook_event_name": "UserPromptSubmit", "prompt": format!("approve {one}")}),
     ));
-    assert!(said.contains(&format!("{one} (Rotate the staging key?): \"Approve\"")), "{said}");
+    assert!(said.contains(&format!("answers {one} but was not recorded as the owner's")), "{said}");
     let state = |id: &str| b.json(&["decide", "show", id], &[])["state"].as_str().unwrap_or_default().to_string();
-    assert_eq!(state(&one), "answered");
+    assert_eq!(state(&one), "open");
     assert_eq!(state(&two), "open", "a subagent's prompt is not the owner's");
 }
