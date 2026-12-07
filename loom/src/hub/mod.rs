@@ -216,6 +216,9 @@ pub fn create_outcome(
         jira_key: None,
         jira_status: None,
         closed_at: None,
+        ended: None,
+        end_reason: None,
+        ended_by: None,
         card: None,
     };
     db.insert_outcome(&o)?;
@@ -378,6 +381,23 @@ pub enum HubCmd {
         repo: Option<String>,
         #[arg(long, default_value = "TEAM")]
         prefix: String,
+    },
+    /// CER-726: cancel a card (run on the hub's host; the team board does the same): it leaves the board's
+    /// columns, and its assignee's item is cancelled on their laptop's next sync.
+    Cancel {
+        #[arg(long)]
+        db: PathBuf,
+        id: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// CER-726: close a card as done without shipping, with why.
+    Close {
+        #[arg(long)]
+        db: PathBuf,
+        id: String,
+        #[arg(long)]
+        reason: String,
     },
 }
 
@@ -599,6 +619,14 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             let h = SqliteHub::open(&db)?;
             let o = create_outcome(&h, &prefix, "hub-admin", &title, repo, to, clock.now())?;
             Out::new(&o, format!("{} {}", o.id, o.title))
+        }
+        HubCmd::Cancel { db, id, reason } => {
+            let c = cards::end(&SqliteHub::open(&db)?, cards::HUB_ADMIN, &id, cards::CANCELLED, &reason, clock.now())?;
+            Out::new(&c, format!("{} cancelled: {reason}", c.id))
+        }
+        HubCmd::Close { db, id, reason } => {
+            let c = cards::end(&SqliteHub::open(&db)?, cards::HUB_ADMIN, &id, cards::CLOSED, &reason, clock.now())?;
+            Out::new(&c, format!("{} closed without shipping: {reason}", c.id))
         }
     }
 }

@@ -238,8 +238,12 @@ fn shown(r: &dyn Reader, now: crate::clock::Ts, session: Option<&str>) -> Result
         None => (all, 0),
     };
     let mut briefs = text::Briefs::new();
-    for d in &mine {
+    let mut mine = mine;
+    for d in &mut mine {
         briefs.insert(d.id.clone(), ops::question::brief(r, &d.id)?);
+        // CER-727: the owner reads every id with what it is.
+        d.what = ops::question::named(r, &d.what)?;
+        d.ask = ops::question::named(r, &d.ask)?;
     }
     Ok(Shown { mine, briefs, others })
 }
@@ -428,6 +432,7 @@ fn remember_reminder(tx: &mut dyn Tx, sid: &str, decisions: &[Decision]) -> Resu
 /// they are marked read here). A prompt proves the session is live, so one loom never saw start (it began
 /// before the plugin's hooks were installed) or wrongly ended is started here.
 fn context(app: &mut App, input: &Input) -> Result<Out> {
+    let answered = owner_prompt_answers(app, input);
     let (decisions, messages, repeated, named) = app.write(Source::Hook, |tx, ctx| {
         if let Some(sid) = input.session_id.as_deref()
             && input.agent_id.is_none()
@@ -507,8 +512,45 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
     }
     let reminder = if repeated { text::decisions_unchanged(&decisions.mine) } else { decisions.text() };
     let parts: Vec<String> =
-        [named, text::messages(&messages), reminder].into_iter().filter(|p| !p.is_empty()).collect();
+        [answered, named, text::messages(&messages), reminder].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
+}
+
+/// CER-728: the decisions the owner answered by typing them in this prompt, each recorded as the owner's own
+/// answer in a transaction of its own (a refusal rolls back only itself). Only a session's own prompt counts: never
+/// a subagent's, never loom's own wake-ups.
+fn owner_prompt_answers(app: &mut App, input: &Input) -> String {
+    let (None, Some(sid), Some(prompt)) = (&input.agent_id, input.session_id.as_deref(), input.prompt.as_deref())
+    else {
+        return String::new();
+    };
+    if ops::cockpit::is_loom_prompt(prompt) || only_mail_prompt(prompt) || ops::prompt_answer::sent_by_a_program(prompt)
+    {
+        return String::new();
+    }
+    let attempts = ops::prompt_answer::attempts(prompt);
+    if attempts.is_empty() {
+        return String::new();
+    }
+    // Review M1: a prompt an agent or a script submitted (`claude -p`, `codex exec`, a resumed session it drives)
+    // is no owner's typing.
+    if let Err(why) = system::typed_by_a_person(&system::hook_ancestry()) {
+        let ids: Vec<&str> = attempts.iter().map(|a| a.decision.as_str()).collect();
+        return format!(
+            "loom: this prompt answers {} but was not recorded as the owner's: {why}. The owner answers on the \
+             board, in the question box, or by typing in their own interactive session.",
+            ids.join(", ")
+        );
+    }
+    let mut results = Vec::new();
+    for a in attempts {
+        match app.write(Source::Hook, |tx, ctx| ops::prompt_answer::record(tx, ctx, sid, &a)) {
+            Ok(Some(r)) => results.push(r),
+            Ok(None) => {}
+            Err(e) => results.push(ops::prompt_answer::Answered::Refused { decision: a.decision, why: e.message }),
+        }
+    }
+    ops::prompt_answer::note(&results)
 }
 
 const NAMED_MAX: usize = 12;

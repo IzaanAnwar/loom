@@ -55,6 +55,22 @@ pub(super) fn unauthorized(why: &str) -> Response {
 }
 
 /// Runs a store call off the async workers.
+/// A fact's text as the credential check reads it: one `key: value` line per string, not the JSON on one line, where
+/// quotes and commas glue a title's last word to the next field and look like a password.
+fn as_lines(v: &Value) -> String {
+    fn walk(key: &str, v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(if key.is_empty() { s.clone() } else { format!("{key}: {s}") }),
+            Value::Array(a) => a.iter().for_each(|x| walk(key, x, out)),
+            Value::Object(m) => m.iter().for_each(|(k, x)| walk(k, x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk("", v, &mut out);
+    out.join("\n")
+}
+
 pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| Error::internal(e.to_string()))?
 }
@@ -211,7 +227,7 @@ pub async fn facts(
         if f.kind.starts_with(cards::SNAP_PREFIX) && key.is_none_or(|k| k.is_empty() || k.len() > 200) {
             return Err(Error::usage("a snapshot fact names what it is of (data.key, up to 200 characters)").into());
         }
-        if let Some(what) = crate::domain::mask::credential_in(&f.data.to_string()) {
+        if let Some(what) = crate::domain::mask::credential_in(&as_lines(&f.data)) {
             return Err(Error::refused(format!("a fact looks like it carries a credential ({what})")).into());
         }
         if let Some(bad) = pr_links(&f.data).into_iter().find(|u| !safe_link(u)) {
@@ -772,4 +788,23 @@ fn constant_eq(a: &[u8], b: &[u8]) -> bool {
 
 pub async fn health() -> Json<Value> {
     Json(json!({"ok": true}))
+}
+
+#[cfg(test)]
+mod fact_text_tests {
+    use super::as_lines;
+    use serde_json::json;
+
+    #[test]
+    fn a_title_ending_in_a_pr_ref_is_no_credential() {
+        let data = json!({"title": "Homepage says what we sell: plain headline, product cards with prices that go straight to login (landing#139)", "horizon": "next", "state": "todo"});
+        assert!(crate::domain::mask::credential_in(&data.to_string()).is_some(), "the old check read the JSON line");
+        assert_eq!(crate::domain::mask::credential_in(&as_lines(&data)), None);
+    }
+
+    #[test]
+    fn a_real_login_and_password_is_still_caught() {
+        let data = json!({"note": "login for QA owner@example.test Fake9#pass"});
+        assert!(crate::domain::mask::credential_in(&as_lines(&data)).is_some());
+    }
 }

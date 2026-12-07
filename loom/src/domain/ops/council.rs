@@ -488,7 +488,12 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
                 (ok, why, evidence_link(&work.id, e))
             }
             CheckKind::CiOnHead => {
-                let (ok, why) = ci_on(pr);
+                let (ok, why) = match (ci_on(pr), super::skip_ci::approved_for(r, pr)?) {
+                    ((false, why), Some(d)) => {
+                        (true, format!("{why}; the owner chose to merge before CI finishes ({d})"))
+                    }
+                    (ci, _) => ci,
+                };
                 (ok, why, Some(format!("{}/checks", pr.url)))
             }
             CheckKind::EvidenceFlag => {

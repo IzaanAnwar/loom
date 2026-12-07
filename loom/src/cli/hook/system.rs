@@ -39,6 +39,84 @@ fn nearest_runtime() -> Option<(i64, String)> {
     None
 }
 
+/// One process on the way up from a hook: its program, its command line and its terminal (`??` or empty: none).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Proc {
+    pub comm: String,
+    pub args: String,
+    pub tty: String,
+}
+
+/// The processes above this hook, nearest first (a bounded walk); empty when `ps` can't run.
+pub fn hook_ancestry() -> Vec<Proc> {
+    let (Some(comms), Some(args)) = (crate::sys::process_table(false), crate::sys::process_table(true)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut pid = crate::sys::parent_pid();
+    for _ in 0..64 {
+        let Some((ppid, comm)) = comms.get(&pid) else { break };
+        let tty = if Runtime::by_process(base(comm)).is_some() {
+            tty_of(pid)
+        } else {
+            String::new()
+        };
+        out.push(Proc { comm: comm.clone(), args: args.get(&pid).map(|a| a.1.clone()).unwrap_or_default(), tty });
+        if *ppid <= 1 || *ppid == pid {
+            break;
+        }
+        pid = *ppid;
+    }
+    out
+}
+
+/// A process's terminal; none off unix, so a typed answer is never taken there.
+fn tty_of(pid: u32) -> String {
+    #[cfg(unix)]
+    return ps(&["-o", "tty=", "-p", &pid.to_string()]).unwrap_or_default().trim().to_string();
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        String::new()
+    }
+}
+
+fn base(comm: &str) -> &str {
+    comm.rsplit('/').next().unwrap_or(comm).trim_start_matches('-')
+}
+
+/// Flags and subcommands that run an agent session with no one typing: a one-shot prompt, a script's stream, an
+/// `exec` run.
+const UNATTENDED: [&str; 6] = ["-p", "--print", "exec", "--output-format", "--input-format", "--sdk-url"];
+
+/// CER-728 review M1: whether a prompt this hook sees was typed by a person at the session: the nearest agent
+/// runtime above the hook runs in a terminal, interactively, and no agent runtime started it. Err says why not.
+pub fn typed_by_a_person(chain: &[Proc]) -> std::result::Result<(), String> {
+    let is_runtime = |p: &Proc| Runtime::by_process(base(&p.comm)).is_some();
+    let Some(at) = chain.iter().position(is_runtime) else {
+        return Err("loom sees no agent session process above this prompt".into());
+    };
+    // Between the session and this hook only the shells that run a hook command: anything else (a test runner, a
+    // script, an agent's tool shell, which sources its shell snapshot) means someone ran the hook by hand.
+    let shells = ["sh", "bash", "zsh", "dash", "fish"];
+    if let Some(p) = chain[..at].iter().find(|p| !shells.contains(&base(&p.comm)) || p.args.contains("shell-snapshots"))
+    {
+        return Err(format!("the hook did not come from the session itself (`{}` runs between them)", base(&p.comm)));
+    }
+    let session = &chain[at];
+    let words: Vec<&str> = session.args.split_whitespace().collect();
+    if let Some(flag) = words.iter().skip(1).find(|w| UNATTENDED.iter().any(|u| w.split('=').next() == Some(*u))) {
+        return Err(format!("the session runs unattended (`{flag}`)"));
+    }
+    if matches!(session.tty.as_str(), "" | "?" | "??") {
+        return Err("the session has no terminal".into());
+    }
+    if let Some(parent) = chain[at + 1..].iter().find(|p| is_runtime(p)) {
+        return Err(format!("another agent session ({}) started this one", base(&parent.comm)));
+    }
+    Ok(())
+}
+
 /// The command name of a live process; `None` when no such process runs.
 pub fn command_name(pid: i64) -> Option<String> {
     proc_info(pid).map(|(_, comm)| comm).filter(|s| !s.is_empty())
@@ -358,5 +436,42 @@ mod tests {
         std::fs::write(&path, lines.join("\n")).unwrap();
         assert_eq!(last_assistant_text(path.to_str().unwrap()).as_deref(), Some("Needs you\n1. x"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod typed_tests {
+    use super::*;
+
+    fn p(comm: &str, args: &str, tty: &str) -> Proc {
+        Proc { comm: comm.into(), args: args.into(), tty: tty.into() }
+    }
+
+    /// CER-728 review M1: only a person at an interactive session's terminal types an answer.
+    #[test]
+    fn only_an_interactive_session_no_agent_started_counts_as_typed() {
+        let shell = p("/bin/zsh", "-zsh", "");
+        let hook = p("bash", "bash /plugin/hooks/loom-hook.sh context", "");
+        let owner = [hook.clone(), p("claude", "claude", "ttys003"), shell.clone()];
+        assert_eq!(typed_by_a_person(&owner), Ok(()));
+        let by_hand = [
+            p("zsh", "zsh -c source /h/.claude/shell-snapshots/snapshot.sh && loom hook context", ""),
+            p("claude", "claude", "ttys003"),
+        ];
+        assert!(typed_by_a_person(&by_hand).unwrap_err().contains("did not come from the session"));
+        let runner = [p("cargo", "cargo test", ""), p("zsh", "zsh", ""), p("claude", "claude", "ttys003")];
+        assert!(typed_by_a_person(&runner).is_err());
+        let print = [p("claude", "claude -p approve D-12", "ttys003"), shell.clone()];
+        assert!(typed_by_a_person(&print).unwrap_err().contains("-p"));
+        let resumed = [p("claude", "claude --resume abc --print", "ttys003"), shell.clone()];
+        assert!(typed_by_a_person(&resumed).is_err());
+        let exec = [p("codex", "codex exec D-12 yes", "ttys003"), shell.clone()];
+        assert!(typed_by_a_person(&exec).unwrap_err().contains("exec"));
+        let headless = [p("claude", "claude", "??"), shell.clone()];
+        assert!(typed_by_a_person(&headless).unwrap_err().contains("terminal"));
+        let spawned =
+            [p("claude", "claude", "ttys004"), p("zsh", "zsh -c claude", ""), p("claude", "claude", "ttys003")];
+        assert!(typed_by_a_person(&spawned).unwrap_err().contains("another agent session"));
+        assert!(typed_by_a_person(&[shell]).is_err(), "no session process seen");
     }
 }

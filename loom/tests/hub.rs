@@ -2128,3 +2128,132 @@ fn cer632_the_hub_caps_waiting_sends_and_a_sender_withdraws_one() {
     assert!(audit.iter().any(|x| x.send_id == first && x.withdrawn_at.is_some()));
     assert_eq!(h.db.sealed_for(&tok).unwrap().len() as i64, loom::hub::sealed::WAITING_PER_SENDER - 1);
 }
+
+/// CER-726: a cancelled card leaves the board's columns (its history keeps it) and its assignee's item is cancelled
+/// on the next sync; a closed one is done without shipping. Both need a reason, and settle never reopens them.
+#[test]
+fn a_cancelled_card_leaves_the_board_and_its_laptop_item_is_cancelled() {
+    use loom::hub::cards;
+    let h = start_hub("hub-cancel");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    for title in ["Invoices export", "Invoices export (twin)", "Docs refresh"] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", title, None, Some("acme-ana".into()), now).unwrap();
+    }
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    assert_eq!(link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().adopted.len(), 3);
+
+    assert!(cards::end(&*h.db, "acme-lead", "TEAM-2", cards::CANCELLED, "  ", now).is_err(), "a reason is required");
+    let edit = |cancel: Option<&str>, close: Option<&str>| -> cards::CardEdit {
+        serde_json::from_value(json!({"cancel": cancel, "close": close})).unwrap()
+    };
+    let c = cards::edit(&*h.db, "acme-lead", "TEAM-2", edit(Some("a duplicate of TEAM-1"), None), now).unwrap();
+    assert_eq!(c.ended.as_deref(), Some(cards::CANCELLED));
+    assert!(c.history.iter().any(|e| e.text.contains("a duplicate of TEAM-1")), "{:?}", c.history);
+    let c = cards::edit(&*h.db, "acme-lead", "TEAM-3", edit(None, Some("done by hand in the wiki")), now).unwrap();
+    assert_eq!((c.ended.as_deref(), c.column), (Some(cards::CLOSED), cards::Column::Shipped));
+    assert!(cards::edit(&*h.db, "acme-lead", "TEAM-2", edit(Some("again"), None), now).is_err(), "already ended");
+
+    hub::board::settle(&*h.db, &["TEAM-2".into(), "TEAM-3".into()], now).unwrap();
+    assert!(h.db.outcome("TEAM-2").unwrap().unwrap().closed_at.is_some(), "settle never reopens an ended card");
+    let board = cards::board(&*h.db, now).unwrap();
+    let ended: Vec<(&str, Option<&str>)> =
+        board.cards.iter().map(|c| (c.id.as_str(), c.ended.as_deref())).collect();
+    assert!(ended.contains(&("TEAM-2", Some(cards::CANCELLED))), "kept for the Cancelled filter: {ended:?}");
+    let shipped = cards::overview(&*h.db, now).unwrap().shipped_this_week;
+    assert!(shipped.is_empty(), "closed without shipping is not shipped: {shipped:?}");
+
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let state = |a: &mut App, id: &str| a.read(|r, _| ops::need_work(r, id)).unwrap().state;
+    assert_eq!(state(&mut a, "TEAM-2"), WorkState::Cancelled, "the assignee's item is cancelled on sync");
+    assert_eq!(state(&mut a, "TEAM-3"), WorkState::Cancelled);
+    assert_ne!(state(&mut a, "TEAM-1"), WorkState::Cancelled);
+}
+
+/// CER-726 review S3: only a card's creator, its owner or the hub's host closes or cancels it; a shipped card stays
+/// shipped; on the laptop an item in prod, or one whose PR waits on the owner's merge gate, is never cancelled, and
+/// a cancel is the hub's act, not the laptop owner's.
+#[test]
+fn ending_a_card_is_its_peoples_call_and_never_undoes_shipped_or_gated_work() {
+    use loom::hub::cards;
+    let h = start_hub("hub-cancel-guard");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    for title in ["Invoices export", "Docs refresh", "Billing gate", "Old report", "Shipped thing"] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", title, None, Some("acme-ana".into()), now).unwrap();
+    }
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+
+    let refused = cards::end(&*h.db, "acme-ben", "TEAM-1", cards::CANCELLED, "not mine", now).unwrap_err();
+    assert!(refused.message.contains("creator"), "{}", refused.message);
+    h.db.set_closed("TEAM-5", Some(now)).unwrap();
+    let shipped = cards::end(&*h.db, cards::HUB_ADMIN, "TEAM-5", cards::CLOSED, "tidy", now).unwrap_err();
+    assert!(shipped.message.contains("shipped"), "{}", shipped.message);
+    assert_eq!(h.db.outcome("TEAM-5").unwrap().unwrap().closed_at, Some(now), "the shipped date stays");
+
+    // TEAM-2 is in prod on the laptop; TEAM-3 has a PR waiting on the owner's merge gate.
+    let child = work(&mut a, "the docs", Some("TEAM-2"));
+    ship(&mut a, &child, 41);
+    let url = "https://github.com/acme/acme-app/pull/88".to_string();
+    let pr = Pr {
+        url: url.clone(),
+        repo: "acme/acme-app".into(),
+        number: 88,
+        author_id: None,
+        branch: Some("team-3-x".into()),
+        base: Some("main".into()),
+        work_id: Some("TEAM-3".into()),
+        also_work: vec![],
+        title: Some("billing".into()),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 1,
+        ci: CiState::Success,
+        checks: json!([]),
+        head_sha: Some(format!("{:040x}", 88)),
+        merge_sha: None,
+        opened_at: Some(now),
+        merged_at: None,
+        synced_at: now,
+        detail: Default::default(),
+    };
+    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
+    let gate = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge gate: acme-app#88 changes billing paths".into(),
+        ask: "Approve the merge?".into(),
+        unblocks: format!("the merge of acme-app#88 ({url})"),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some("TEAM-3".into()),
+    };
+    a.write(Source::Cli, |tx, ctx| ops::decide::ask(tx, ctx, &gate)).unwrap();
+
+    for (id, by) in [("TEAM-2", "acme-ana"), ("TEAM-3", "acme-lead"), ("TEAM-4", cards::HUB_ADMIN)] {
+        cards::end(&*h.db, by, id, cards::CANCELLED, "not needed", now).unwrap();
+    }
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let item = |a: &mut App, id: &str| a.read(|r, _| ops::need_work(r, id)).unwrap();
+    assert_ne!(item(&mut a, "TEAM-2").state, WorkState::Cancelled, "work in prod stays");
+    assert_ne!(item(&mut a, "TEAM-3").state, WorkState::Cancelled, "a PR waiting on the merge gate keeps its item");
+    assert_eq!(item(&mut a, "TEAM-4").state, WorkState::Cancelled);
+    let by = a
+        .read(|r, _| {
+            let q = loom::store::EventQuery {
+                work_id: Some("TEAM-4".into()),
+                kinds: vec![ty::WORK_CANCELLED.into()],
+                ..Default::default()
+            };
+            Ok(r.events(&q)?.into_iter().map(|e| (e.actor_id, e.data["reason"].clone())).collect::<Vec<_>>())
+        })
+        .unwrap();
+    assert_eq!(by.len(), 1);
+    assert_eq!(by[0].0, "service:hub", "the hub's act, not the laptop owner's");
+    assert!(by[0].1.as_str().unwrap_or_default().contains("by hub-admin"), "{:?}", by[0].1);
+}

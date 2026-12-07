@@ -800,9 +800,11 @@ str_enum!(AnswerVia {
     Council = "council",
     Import = "import",
     Rule = "rule",
+    Prompt = "prompt",
 });
 
-/// An answer's provenance: the owner on the board or in a terminal, an agent in a session (maybe relaying the
+/// An answer's provenance (`prompt`: the owner typing in an interactive session, CER-728; never a gate's pass):
+/// the owner on the board or in a terminal, an agent in a session (maybe relaying the
 /// owner's words), or the council passing a gate on its checks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnswerFrom {

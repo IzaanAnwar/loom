@@ -23,10 +23,12 @@
     feature: string;
     priority: string;
     label: string;
+    /** 'cancelled' shows only cancelled cards; else they are off the columns. */
+    ended: string;
     q: string;
   }
   const KEY = 'loom.hub.board';
-  const BLANK: View = { layout: 'board', group: 'none', person: '', repo: '', feature: '', priority: '', label: '', q: '' };
+  const BLANK: View = { layout: 'board', group: 'none', person: '', repo: '', feature: '', priority: '', label: '', ended: '', q: '' };
   function saved(): View {
     try {
       return { ...BLANK, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<View>) };
@@ -69,6 +71,7 @@
         (!view.feature || featureOf(c) === view.feature) &&
         (!view.priority || c.priority === view.priority) &&
         (!view.label || c.labels.includes(view.label)) &&
+        (view.ended === 'cancelled' ? c.ended === 'cancelled' : c.ended !== 'cancelled') &&
         (!q || [c.id, c.title, c.jira_key ?? '', c.repo ?? '', hub.name(c.assignee), ...c.labels].some((s) => s.toLowerCase().includes(q))),
     );
   });
@@ -99,18 +102,19 @@
   );
   const columns = COLUMNS.map((key) => ({ key }));
   const total = (col: Column) => filtered.filter((c) => c.column === col).length;
-  const filtering = $derived(!!(view.person || view.repo || view.feature || view.priority || view.label || view.q));
-  const clear = () => Object.assign(view, { person: '', repo: '', feature: '', priority: '', label: '', q: '' });
-  type Facet = 'person' | 'repo' | 'feature' | 'priority' | 'label';
+  const filtering = $derived(!!(view.person || view.repo || view.feature || view.priority || view.label || view.ended || view.q));
+  const clear = () => Object.assign(view, { person: '', repo: '', feature: '', priority: '', label: '', ended: '', q: '' });
+  type Facet = 'person' | 'repo' | 'feature' | 'priority' | 'label' | 'ended';
   /** A set filter's words: "Ana", "email", "TEAM-4 Renewals reminders". */
   const facetText = (f: Facet): string => {
     const v = view[f];
     if (f === 'person') return v === '-' ? 'Unassigned' : hub.name(v);
     if (f === 'feature') return `${v} ${hub.card(v)?.title ?? ''}`.trim();
     if (f === 'priority') return PRIORITY_WORD[v as Priority] ?? v;
+    if (f === 'ended') return 'Cancelled';
     return v;
   };
-  const FACET_LABEL: Record<Facet, string> = { person: 'Person', repo: 'Repo', feature: 'Feature', priority: 'Priority', label: 'Label' };
+  const FACET_LABEL: Record<Facet, string> = { person: 'Person', repo: 'Repo', feature: 'Feature', priority: 'Priority', label: 'Label', ended: 'Show' };
   const set = $derived((Object.keys(FACET_LABEL) as Facet[]).filter((f) => view[f]));
   /** An empty column under filters says which cards it has none of. */
   function noneIn(col: Column): string {
@@ -121,6 +125,7 @@
     if (f === 'person') return view.person === '-' ? `No unassigned cards in ${where}` : `No cards for ${t} in ${where}`;
     if (f === 'feature') return `No cards from ${view.feature} in ${where}`;
     if (f === 'priority') return `No ${t.toLowerCase()} priority cards in ${where}`;
+    if (f === 'ended') return `No cancelled cards in ${where}`;
     return `No ${t} cards in ${where}`;
   }
 </script>
@@ -187,6 +192,12 @@
       <select class="facet" bind:value={view.label} aria-label="Filter by label">
         <option value="">Label</option>
         {#each hub.board?.labels ?? [] as l (l)}<option value={l}>{l}</option>{/each}
+      </select>
+    {/if}
+    {#if view.ended}{@render chip('ended')}{:else}
+      <select class="facet" bind:value={view.ended} aria-label="Show cancelled cards">
+        <option value="">Show</option>
+        <option value="cancelled">Cancelled</option>
       </select>
     {/if}
     {#if filtering}<button class="btn ghost small clear" onclick={clear}><Icon name="close" size={12} />Clear filters</button>{/if}

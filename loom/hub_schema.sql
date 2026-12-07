@@ -107,7 +107,10 @@ CREATE TABLE IF NOT EXISTS outcome (
   assigned_at  TEXT,
   jira_key     TEXT,
   jira_status  TEXT,
-  closed_at    TEXT
+  closed_at    TEXT,
+  ended        TEXT,                      -- 'closed' (done without shipping) or 'cancelled', set by a person
+  end_reason   TEXT,
+  ended_by     TEXT
 );
 CREATE INDEX IF NOT EXISTS outcome_assignee ON outcome (assignee_id, closed_at);
 

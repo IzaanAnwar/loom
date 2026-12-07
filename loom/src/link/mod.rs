@@ -293,6 +293,10 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
     let take = ops::settings::flag(&*tx, ctx.cfg, "team.handoffs")?;
     let hub = tx.meta(URL)?;
     for o in outcomes {
+        if let Some(ended) = o.ended.as_deref() {
+            end_item(tx, ctx, o, ended)?;
+            continue;
+        }
         let key = o.jira_key.clone().unwrap_or_default();
         match tx.work(&o.id)? {
             Some(_) => {
@@ -359,6 +363,39 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
         }
     }
     Ok(made)
+}
+
+/// CER-726: a card closed or cancelled on the team board cancels its item here (one never made here stays unmade),
+/// recorded as the hub's act with who ended it, never as this laptop's owner's. An item already done or in prod
+/// stays, and so does one whose open PR waits on the owner's merge gate: the owner is told once (review S3).
+fn end_item(tx: &mut dyn Tx, ctx: &Ctx, o: &Outcome, ended: &str) -> Result<()> {
+    let Some(w) = tx.work(&o.id)? else { return Ok(()) };
+    if matches!(w.state, WorkState::Cancelled | WorkState::Done) || matches!(w.stage, Stage::Cancelled | Stage::InProd)
+    {
+        return Ok(());
+    }
+    let how = if ended == crate::hub::cards::CANCELLED { "cancelled" } else { "closed without shipping" };
+    let who = o.ended_by.as_deref().unwrap_or("someone");
+    let held = ops::gate::held_prs(&*tx, ctx, &o.id)?;
+    if let Some((url, gates)) = held.first() {
+        let key = format!("team.end.held:{}", o.id);
+        if tx.has_dedupe(&key)? {
+            return Ok(());
+        }
+        let ev = ctx.event("team.end.held").subject(o.id.clone()).data(json!({"pr": url, "gates": gates}));
+        ops::emit(tx, ctx, ev.dedupe(key))?;
+        let text = format!(
+            "{} ({}) was {how} on the team board by {who}, but its PR {url} waits on your merge gate ({}): it stays \
+             until you close the PR or cancel the item",
+            o.id,
+            o.title,
+            gates.join(", ")
+        );
+        return ops::team::tell_owner(tx, ctx, &text);
+    }
+    let hub = ops::gate::hub_ctx(tx, ctx)?;
+    let reason = format!("{how} on the team board by {who}: {}", o.end_reason.as_deref().unwrap_or("no reason given"));
+    ops::work::cancel(tx, &hub, &o.id, &reason).map(|_| ())
 }
 
 /// One pass: pull the assigned outcomes, then push the shared facts after the cursor. A hub out of reach leaves

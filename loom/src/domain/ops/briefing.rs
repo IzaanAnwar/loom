@@ -397,7 +397,7 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         rules,
         text: String::new(),
     };
-    b.text = text(&b, ctx.now);
+    b.text = super::question::named(&*tx, &text(&b, ctx.now))?;
     if mark {
         tx.set_meta(&cursor_key(&sid), &seq.to_string())?;
         msg::ack(tx, ctx, &sid, &b.messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
