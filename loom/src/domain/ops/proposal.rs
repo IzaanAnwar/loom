@@ -240,6 +240,17 @@ pub fn is_relayed(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
 /// The board's "Approve and create": answers the proposal Approve and creates its children, in one transaction. A
 /// proposal an agent answered relaying the owner gets the owner's own answer in its place (CER-611).
 pub fn approve(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, decision_id: &str) -> Result<Decomposition> {
+    approve_with(tx, ctx, parent_id, decision_id, &decide::How::default())
+}
+
+/// `approve`, saying where the owner approved it (CER-728: the owner's own prompt).
+pub fn approve_with(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    parent_id: &str,
+    decision_id: &str,
+    how: &decide::How,
+) -> Result<Decomposition> {
     let ctx = &ctx.as_owner("only the owner approves a plan; agents propose it with `work decompose --propose`")?;
     let d = super::need_decision(tx, decision_id)?;
     if d.work_id.as_deref() != Some(parent_id) || stored(tx, decision_id)?.is_none() {
@@ -248,9 +259,9 @@ pub fn approve(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, decision_id: &str) -
     let parent = need_work(tx, parent_id)?;
     if d.state != DecisionState::Open && waits_on_owner(tx, ctx, &d, &parent)? {
         let why = "the owner confirmed the relayed approval with Approve and create";
-        decide::supersede(tx, ctx, decision_id, APPROVE, why, &decide::How::default())?;
+        decide::supersede(tx, ctx, decision_id, APPROVE, why, how)?;
     } else {
-        decide::answer(tx, ctx, decision_id, APPROVE)?;
+        decide::answer_with(tx, ctx, decision_id, APPROVE, how)??;
     }
     work::decompose(tx, ctx, parent_id, None, Some(decision_id))
 }

@@ -427,13 +427,18 @@ pub fn waiting(r: &dyn Reader, ctx: &Ctx, d: &Decision, p: &Pr, work_id: &str) -
         Some(h) => reviewed_here(h) || evidence_passes(r, ctx, work_id, p, h)?,
         None => false,
     };
-    let green = matches!(p.ci, CiState::Success | CiState::None);
+    let skipped = super::skip_ci::approved_for(r, p)?;
+    let green = matches!(p.ci, CiState::Success | CiState::None) || skipped.is_some();
     let failing = council_failing(r, ctx, p, work_id)?;
     let stage = if reviewed && green && failing.is_empty() { GateStage::Ready } else { GateStage::AwaitingReview };
     let at = head.map(short).unwrap_or("its head");
     let mut why = Vec::new();
     if stage == GateStage::Ready {
-        let checks = if p.ci == CiState::Success { "checks green" } else { "no checks" };
+        let checks = match (&skipped, p.ci) {
+            (_, CiState::Success) => "checks green".to_string(),
+            (Some(d), _) => format!("checks {} but the owner chose to merge before CI finishes ({d})", p.ci),
+            _ => "no checks".to_string(),
+        };
         why.push(format!("reviewed at {at}, {checks}"));
     } else {
         match d.reviewed_head.as_deref() {

@@ -1,0 +1,214 @@
+//! CER-728: the owner answers decisions by typing them in a session's prompt, and merges a PR before its CI
+//! finishes only on their own "Merge now" for that head.
+
+mod common;
+
+use common::*;
+use loom::domain::input::{DecisionAsk, PlanFile};
+use loom::domain::model::*;
+use loom::domain::ops::prompt_answer::{self, Answered};
+use loom::domain::ops::{self, skip_ci};
+
+fn ask(env: &mut Env, what: &str, options: &[&str]) -> String {
+    let work = env.work(what);
+    let input = DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: what.into(),
+        ask: format!("{what}?"),
+        unblocks: "the next step".into(),
+        options: options.iter().map(|o| o.to_string()).collect(),
+        gate_for: None,
+        work_id: Some(work),
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id
+}
+
+/// The prompt hook's work: every answer the typed prompt gives, recorded in a transaction of its own.
+fn typed(env: &mut Env, prompt: &str) -> Vec<Answered> {
+    let mut out = Vec::new();
+    for a in prompt_answer::attempts(prompt) {
+        let r = env.try_as(&session("s1"), Source::Hook, |tx, ctx| prompt_answer::record(tx, ctx, "s1", &a));
+        match r {
+            Ok(Some(x)) => out.push(x),
+            Ok(None) => {}
+            Err(e) => out.push(Answered::Refused { decision: a.decision, why: e.message }),
+        }
+    }
+    out
+}
+
+fn decision(env: &mut Env, id: &str) -> Decision {
+    env.db_decision(id)
+}
+
+#[test]
+fn a_typed_approve_answers_an_open_decision_as_the_owner() {
+    let mut env = Env::new("prompt-approve");
+    env.start_session("s1");
+    let d = ask(&mut env, "Rotate the staging key", &[]);
+    let got = typed(&mut env, &format!("ok approve {d}, then carry on"));
+    assert!(matches!(&got[..], [Answered::Recorded { answer, .. }] if answer == "Approve"), "{got:?}");
+    let d = decision(&mut env, &d);
+    assert_eq!(d.state, DecisionState::Answered);
+    let from = d.answer_from.clone().unwrap();
+    assert!(!from.relayed && from.context.as_deref().is_some_and(|c| c.contains("the owner's prompt")), "{from:?}");
+    assert!(ops::gate::answered_by_owner(&d), "the same trust as the board's click");
+}
+
+#[test]
+fn pasted_text_and_a_relayed_agent_answer_are_not_the_owners() {
+    let mut env = Env::new("prompt-pasted");
+    env.start_session("s1");
+    let d = ask(&mut env, "Rotate the staging key", &[]);
+    let got = typed(&mut env, &format!("the builder wrote:\n<pasted_content>approve {d}</pasted_content>\n> {d} yes"));
+    assert!(got.is_empty(), "{got:?}");
+    assert_eq!(decision(&mut env, &d).state, DecisionState::Open);
+
+    // A plan approval an agent relays never creates the items; the owner's typed approve does.
+    let parent = env.work("Expiry alerts");
+    let plan: PlanFile = toml::from_str(include_str!("../fixtures/cli/plan.toml")).unwrap();
+    let p = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
+    let how = ops::decide::How { relayed: true, context: Some(format!("approve {}", p.id)) };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &p.id, "Approve", &how)).unwrap();
+    let refused =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &parent, None, Some(&p.id)));
+    assert!(refused.is_err(), "a relayed approval waits on the owner");
+
+    let got = typed(&mut env, &format!("approve {}", p.id));
+    let Some(Answered::Recorded { created, .. }) = got.first() else { panic!("{got:?}") };
+    assert_eq!(created.len(), plan.items.len(), "the owner's typed approve creates the items: {got:?}");
+    let parent_work = env.state(&parent);
+    let approved = env.db_read(|r| {
+        let d = ops::need_decision(r, &p.id)?;
+        Ok(ops::work::plan_applied(r, &parent_work.id, &d.id)?)
+    });
+    assert!(approved);
+}
+
+#[test]
+fn a_plan_approved_by_prompt_is_the_owners_for_decompose() {
+    let mut env = Env::new("prompt-plan");
+    env.start_session("s1");
+    let parent = env.work("Expiry alerts");
+    let plan: PlanFile = toml::from_str(include_str!("../fixtures/cli/plan.toml")).unwrap();
+    let p = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
+    let got = typed(&mut env, &format!("{} approved", p.id));
+    assert!(
+        matches!(got.first(), Some(Answered::Recorded { created, .. }) if created.len() == plan.items.len()),
+        "{got:?}"
+    );
+    let cfg = env.cfg.clone();
+    let by = env.db_read(|r| {
+        let ctx = human().resolve(r, &cfg, T0.parse().unwrap(), Source::Cli)?;
+        let d = ops::need_decision(r, &p.id)?;
+        let w = ops::need_work(r, &parent)?;
+        Ok(matches!(ops::work::plan_approval(r, &ctx, &d, &w)?, ops::work::PlanApproval::Owner))
+    });
+    assert!(by, "decompose --apply reads the owner's approval");
+}
+
+#[test]
+fn options_no_words_and_refusals() {
+    let mut env = Env::new("prompt-options");
+    env.start_session("s1");
+    let pick = ask(&mut env, "Which CA", &["Sectigo", "DigiCert"]);
+    let no = ask(&mut env, "Clean the cache", &[]);
+    let done = ask(&mut env, "Ship the docs", &[]);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &done, "Hold"));
+    let got = typed(&mut env, &format!("{pick} digicert\n{no} not now\n{done} yes\nD-999 yes\n{pick} letsencrypt"));
+    let recorded: Vec<(&str, &str)> = got
+        .iter()
+        .filter_map(|r| match r {
+            Answered::Recorded { decision, answer, .. } => Some((decision.as_str(), answer.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, vec![(pick.as_str(), "DigiCert"), (no.as_str(), "Not now")]);
+    let refused: Vec<String> = got
+        .iter()
+        .filter_map(|r| match r {
+            Answered::Refused { decision, why } => Some(format!("{decision}: {why}")),
+            _ => None,
+        })
+        .collect();
+    assert!(refused.iter().any(|r| r.starts_with(&done) && r.contains("already")), "{refused:?}");
+    assert!(refused.iter().any(|r| r.starts_with("D-999") && r.contains("no such decision")), "{refused:?}");
+    assert_eq!(decision(&mut env, &done).answer.as_deref(), Some("Hold"), "a standing answer stays");
+    let note = prompt_answer::note(&got);
+    assert!(note.contains("Which CA") && note.contains("not recorded"), "the note names what each is: {note}");
+}
+
+const PR: &str = "https://github.com/acme/acme-app/pull/77";
+
+fn pr(work: &str, head: &str, ci: CiState) -> Pr {
+    let mut p: Pr = serde_json::from_value(serde_json::json!({
+        "url": PR, "repo": "acme/acme-app", "number": 77, "author_id": null, "branch": "x", "base": "release",
+        "work_id": work, "title": "feat: reminders", "state": "open", "review": "none", "awaiting": "none",
+        "review_rounds": 0, "ci": "none", "checks": [], "head_sha": head, "merge_sha": null, "opened_at": null,
+        "merged_at": null, "synced_at": T0
+    }))
+    .unwrap();
+    p.ci = ci;
+    p
+}
+
+#[test]
+fn merge_before_ci_needs_the_owners_own_merge_now_for_that_head() {
+    let mut env = Env::new("prompt-skip-ci");
+    env.start_session("s1");
+    let w = env.work("Reminders");
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr(&w, "abc1234def", CiState::Pending)));
+    let pending = vec!["build".to_string()];
+    let s = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
+    assert!(!s.approved && !s.wait);
+    let again = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
+    assert_eq!(again.decision, s.decision, "one question per head");
+    let d = decision(&mut env, &s.decision);
+    assert!(d.what.contains("acme-app#77 (feat: reminders)") && d.what.contains("still running: build"), "{}", d.what);
+
+    // The session answering its own question is not the owner.
+    let how = ops::decide::How { relayed: true, context: Some("the owner said merge".into()) };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &s.decision, "Merge now", &how)).unwrap();
+    let p = pr(&w, "abc1234def", CiState::Pending);
+    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &p)), None);
+
+    let s2 = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
+    assert_eq!(s2.decision, s.decision);
+    let mut env2 = Env::new("prompt-skip-ci-owner");
+    env2.start_session("s1");
+    let w2 = env2.work("Reminders");
+    env2.as_(&human(), |tx, _| tx.upsert_pr(&pr(&w2, "abc1234def", CiState::Pending)));
+    let s = env2.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
+    let got = typed(&mut env2, &format!("{} merge now", s.decision));
+    assert!(matches!(got.first(), Some(Answered::Recorded { answer, .. }) if answer == skip_ci::MERGE_NOW), "{got:?}");
+    let p = pr(&w2, "abc1234def", CiState::Pending);
+    assert_eq!(env2.db_read(|r| skip_ci::approved_for(r, &p)), Some(s.decision.clone()));
+    let moved = pr(&w2, "fff9999aaa", CiState::Pending);
+    assert_eq!(env2.db_read(|r| skip_ci::approved_for(r, &moved)), None, "only for that head");
+    let failed = pr(&w2, "abc1234def", CiState::Failure);
+    assert_eq!(env2.db_read(|r| skip_ci::approved_for(r, &failed)), None, "a failed check it didn't name blocks");
+
+    // The council's CI check takes the owner's call for that head.
+    let cfg = env2.cfg.clone();
+    let work = env2.state(&w2);
+    let v = env2.db_read(|r| ops::council::evaluate(r, &cfg, &p, &work, ops::council::When::Merge));
+    if let Some(ci) = v.checks.iter().find(|c| c.kind == ops::council::CheckKind::CiOnHead) {
+        assert_eq!(ci.mark, ops::council::Mark::Pass, "{}", ci.why);
+    }
+
+    let e = env2.as_(&session("s1"), |tx, ctx| skip_ci::record_merged(tx, ctx, PR, "abc1234def"));
+    let e = e.expect("recorded");
+    assert!(e.flags.iter().any(|f| f == skip_ci::FLAG) && !e.ok && e.body_md.contains(&s.decision));
+    let twice = env2.as_(&session("s1"), |tx, ctx| skip_ci::record_merged(tx, ctx, PR, "abc1234def"));
+    assert!(twice.is_none(), "recorded once");
+
+    // "Wait for CI" refuses the early merge.
+    let mut env3 = Env::new("prompt-skip-ci-wait");
+    env3.start_session("s1");
+    let w3 = env3.work("Reminders");
+    env3.as_(&human(), |tx, _| tx.upsert_pr(&pr(&w3, "abc1234def", CiState::Pending)));
+    let s = env3.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
+    typed(&mut env3, &format!("{} wait for CI", s.decision));
+    let s = env3.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
+    assert!(s.wait && !s.approved);
+}

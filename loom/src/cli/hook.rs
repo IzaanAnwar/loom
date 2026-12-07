@@ -428,6 +428,7 @@ fn remember_reminder(tx: &mut dyn Tx, sid: &str, decisions: &[Decision]) -> Resu
 /// they are marked read here). A prompt proves the session is live, so one loom never saw start (it began
 /// before the plugin's hooks were installed) or wrongly ended is started here.
 fn context(app: &mut App, input: &Input) -> Result<Out> {
+    let answered = owner_prompt_answers(app, input);
     let (decisions, messages, repeated, named) = app.write(Source::Hook, |tx, ctx| {
         if let Some(sid) = input.session_id.as_deref()
             && input.agent_id.is_none()
@@ -507,8 +508,30 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
     }
     let reminder = if repeated { text::decisions_unchanged(&decisions.mine) } else { decisions.text() };
     let parts: Vec<String> =
-        [named, text::messages(&messages), reminder].into_iter().filter(|p| !p.is_empty()).collect();
+        [answered, named, text::messages(&messages), reminder].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
+}
+
+/// CER-728: the decisions the owner answered by typing them in this prompt, each recorded as the owner's own
+/// answer in a transaction of its own (a refusal rolls back only itself). Only a session's own prompt counts: never
+/// a subagent's, never loom's own wake-ups.
+fn owner_prompt_answers(app: &mut App, input: &Input) -> String {
+    let (None, Some(sid), Some(prompt)) = (&input.agent_id, input.session_id.as_deref(), input.prompt.as_deref())
+    else {
+        return String::new();
+    };
+    if ops::cockpit::is_loom_prompt(prompt) || only_mail_prompt(prompt) {
+        return String::new();
+    }
+    let mut results = Vec::new();
+    for a in ops::prompt_answer::attempts(prompt) {
+        match app.write(Source::Hook, |tx, ctx| ops::prompt_answer::record(tx, ctx, sid, &a)) {
+            Ok(Some(r)) => results.push(r),
+            Ok(None) => {}
+            Err(e) => results.push(ops::prompt_answer::Answered::Refused { decision: a.decision, why: e.message }),
+        }
+    }
+    ops::prompt_answer::note(&results)
 }
 
 const NAMED_MAX: usize = 12;

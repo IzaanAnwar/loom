@@ -482,7 +482,7 @@ fn tell_asker(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, text: String, not_self: 
     Ok(true)
 }
 
-fn normalized(text: &str) -> String {
+pub fn normalized(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
@@ -741,7 +741,7 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
 
 /// A merge gate answered (or dropped while its PR is open), but not by the owner, while merge gates are the owner's
 /// alone: the owner's own answer is still needed. Only for the owner themselves (a human caller).
-fn owner_must_pass(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
+pub fn owner_must_pass(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
     if !ctx.is_human() || d.gate_for != Some(GateFor::Merge) {
         return Ok(false);
     }

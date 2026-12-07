@@ -18,10 +18,32 @@ pub enum GateCmd {
         #[arg(long)]
         before: GateFor,
     },
+    /// CER-728: ask the owner once per PR head whether to merge before CI finishes ("Merge now" / "Wait for CI").
+    /// Exits 0 on the owner's own "Merge now", 3 when they chose to wait, 5 while it is open. With --merged, records
+    /// the early merge as evidence on the item.
+    SkipCi {
+        #[arg(long)]
+        pr: String,
+        #[arg(long)]
+        head: String,
+        /// A check still running (repeatable).
+        #[arg(long)]
+        pending: Vec<String>,
+        /// A check that already failed (repeatable): only named ones may be merged over.
+        #[arg(long)]
+        failed: Vec<String>,
+        #[arg(long)]
+        merged: bool,
+    },
 }
 
 pub fn run(app: &mut App, cmd: GateCmd) -> Result<Out> {
-    let GateCmd::Check { work, pr, before } = cmd;
+    let (work, pr, before) = match cmd {
+        GateCmd::Check { work, pr, before } => (work, pr, before),
+        GateCmd::SkipCi { pr, head, pending, failed, merged } => {
+            return skip_ci(app, &pr, &head, &pending, &failed, merged);
+        }
+    };
     let g = app.read(|r, ctx| gate::check(r, ctx, work.as_deref(), pr.as_deref(), before))?;
     let text = if g.ok { format!("No open {before} gate.") } else { closed_by(&g) };
     let exit = if g.ok { 0 } else { 5 };
@@ -71,4 +93,22 @@ pub fn closed_by(g: &GateCheck) -> String {
         t.push(format!("Claimed by session {}", o.claim.session_id));
     }
     t.join("\n")
+}
+
+fn skip_ci(app: &mut App, pr: &str, head: &str, pending: &[String], failed: &[String], merged: bool) -> Result<Out> {
+    if merged {
+        let e = app.write(Source::Cli, |tx, ctx| ops::skip_ci::record_merged(tx, ctx, pr, head))?;
+        let text = match &e {
+            Some(e) => format!("recorded the early merge of {pr} on {}", e.work_id),
+            None => "already recorded".to_string(),
+        };
+        return Out::new(&e, text);
+    }
+    let s = app.write(Source::Cli, |tx, ctx| ops::skip_ci::ask(tx, ctx, pr, head, pending, failed))?;
+    let (text, exit) = match (s.approved, s.wait) {
+        (true, _) => (format!("{}: the owner said {}", s.decision, ops::skip_ci::MERGE_NOW), 0),
+        (false, true) => (format!("{}: the owner chose \"{}\"", s.decision, s.answer.clone().unwrap_or_default()), 3),
+        _ => (format!("{} waits on the owner: {} or {}", s.decision, ops::skip_ci::MERGE_NOW, ops::skip_ci::WAIT), 5),
+    };
+    Ok(Out::new(&s, text)?.exit(exit))
 }

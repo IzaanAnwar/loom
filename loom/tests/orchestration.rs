@@ -1555,3 +1555,26 @@ fn a_loom_scoped_rule_approves_a_plan_on_an_item_in_looms_repo() {
         .unwrap_err();
     assert_eq!(err.exit, 3, "another repo is not loom's");
 }
+
+/// CER-728: the owner's typed "approve D-n" in a session's prompt is the owner's own answer, and the hook says so; a
+/// subagent's prompt answers nothing.
+#[test]
+fn a_typed_approval_in_the_prompt_is_recorded_and_a_subagents_is_not() {
+    let b = Bin::new("orch-typed-approval");
+    let cwd = b.clone_dir("acme-landing");
+    b.start("s1", &cwd);
+    let one = b.json(&["decide", "ask", "Rotate the staging key?", "Yes or no", "the deploy"], &[]);
+    let two = b.json(&["decide", "ask", "Drop the old bucket?", "Yes or no", "the cleanup"], &[]);
+    let (one, two) = (one["id"].as_str().unwrap().to_string(), two["id"].as_str().unwrap().to_string());
+    let sub = json!({"session_id": "s1", "agent_id": "ag-1", "hook_event_name": "UserPromptSubmit",
+                     "prompt": format!("{two} yes")});
+    b.hook("context", sub);
+    let said = context_of(&b.hook(
+        "context",
+        json!({"session_id": "s1", "hook_event_name": "UserPromptSubmit", "prompt": format!("approve {one}")}),
+    ));
+    assert!(said.contains(&format!("{one} (Rotate the staging key?): \"Approve\"")), "{said}");
+    let state = |id: &str| b.json(&["decide", "show", id], &[])["state"].as_str().unwrap_or_default().to_string();
+    assert_eq!(state(&one), "answered");
+    assert_eq!(state(&two), "open", "a subagent's prompt is not the owner's");
+}
