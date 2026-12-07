@@ -387,8 +387,13 @@ pub enum TeamCmd {
         #[arg(long)]
         why: Option<String>,
     },
-    /// Ask a teammate's laptop what it works on; it answers by itself with what its outbound rules allow.
-    Status { person: String },
+    /// Ask a teammate's laptop what it works on; it answers by itself with what its outbound rules allow. Waits for
+    /// the answer (syncing with the hub meanwhile) and prints it; `--timeout 0s` only sends the question.
+    Status {
+        person: String,
+        #[arg(long, default_value = "90s")]
+        timeout: String,
+    },
     /// What waits to leave this laptop for the team hub.
     Outbox,
     /// Teammates' sessions' claims (items, branches, PRs, repo areas) and who owns what on the team board, as of the
@@ -423,14 +428,29 @@ fn team_cmd(app: &mut App, cmd: TeamCmd) -> Result<Out> {
             app.write(Source::Cli, |tx, ctx| team::drop_held(tx, ctx, &id, why.as_deref()))?;
             Out::new(&json!({"dropped": id}), format!("{id} dropped; its text is not kept"))
         }
-        TeamCmd::Status { person } => {
+        TeamCmd::Status { person, timeout } => {
             let to = crate::domain::team::Address::parse(&person)
                 .filter(|a| team::teammate(&app.cfg, &a.label()).is_some())
                 .ok_or_else(|| Error::usage(format!("{person:?} is not a [team] member")))?;
+            let timeout = parse_duration(&timeout)?;
             let out = team::Outgoing { kind: crate::domain::team::TeamKind::Status, ..Default::default() };
             let e = app.write(Source::Cli, |tx, ctx| team::queue(tx, ctx, &to, &out))?;
-            let line = format!("{}: queued; the answer reaches you after this laptop's next team sync", e.id);
-            Out::new(&e, line)
+            if timeout.is_zero() {
+                let line = format!("asked {}'s laptop; its answer reaches your room after the next team sync", to.label());
+                return Out::new(&e, line);
+            }
+            match status_answer(app, &e.id, timeout)? {
+                Some(m) => Out::new(&m, format!("{}: {}", m.id, m.text)),
+                None => Out::new(
+                    &e,
+                    format!(
+                        "no answer from {}'s laptop after {}s (it may be offline or not linked); a late answer \
+                         reaches your room",
+                        to.label(),
+                        timeout.as_secs()
+                    ),
+                ),
+            }
         }
         TeamCmd::Outbox => {
             let queued = app.read(|r, _| team::pending(r))?;
@@ -566,11 +586,47 @@ fn post(app: &mut App, p: Post) -> Result<Sent> {
     app.write(Source::Cli, |tx, ctx| msg::post(tx, ctx, &p))
 }
 
-/// Polls until `id` has a reply; the caller's run keeps its heartbeat meanwhile.
+/// How often a wait on a teammate passes with the hub.
+const TEAM_PASS: Duration = Duration::from_secs(10);
+
+/// A link pass when one is due; a hub out of reach is no error here, the next pass retries.
+fn team_pass(app: &mut App, last: &mut Option<Instant>) {
+    if last.is_none_or(|t| t.elapsed() >= TEAM_PASS) {
+        *last = Some(Instant::now());
+        let _ = crate::link::pass_if_linked(app);
+    }
+}
+
+/// Waits for a teammate laptop's answer to the status question `envelope`, passing with the hub meanwhile.
+fn status_answer(app: &mut App, envelope: &str, timeout: Duration) -> Result<Option<Message>> {
+    let started = Instant::now();
+    let mut last = None;
+    loop {
+        team_pass(app, &mut last);
+        let found = app.read(|r, _| {
+            let q = crate::store::EventQuery { kinds: vec![crate::domain::event::ty::MSG_SENT.to_string()], ..Default::default() };
+            Ok(r.events(&q)?.iter().rev().take(200).find(|e| {
+                e.data.get("team").and_then(|t| t.get("reply_to")).and_then(serde_json::Value::as_str) == Some(envelope)
+            }).map(msg::incoming))
+        })?;
+        if found.is_some() || started.elapsed() >= timeout {
+            return Ok(found);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Polls until `id` has a reply; the caller's run keeps its heartbeat meanwhile. A request to a teammate passes with
+/// the hub while it waits, so their answer can arrive.
 fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Message> {
     let started = Instant::now();
     let mut beat = Instant::now();
+    let mut last = None;
+    let to_team = app.read(|r, _| Ok(msg::original(r, id).ok().is_some_and(|e| e.data.get("team_to").is_some())))?;
     loop {
+        if to_team {
+            team_pass(app, &mut last);
+        }
         let has = app.read(|r, ctx| {
             let mut desks = desk::Memo::default();
             let orig = room::readable(r, ctx, id, &mut desks)?;

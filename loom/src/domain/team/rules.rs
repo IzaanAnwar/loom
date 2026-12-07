@@ -197,6 +197,54 @@ impl StatusAnswer {
             usage: self.usage.filter(|_| share.usage),
         }
     }
+
+    /// The answer as the asker reads it: who is live, what they work on, how much usage is left.
+    pub fn text(&self, who: &str) -> String {
+        let mut lines = vec![format!("{who}'s laptop:")];
+        match &self.presence {
+            None => lines.push("sessions: not shared".into()),
+            Some(p) if p.is_empty() => lines.push("sessions: none live".into()),
+            Some(p) => {
+                let busy: Vec<&str> = p.iter().filter(|r| r.status == "busy").map(|r| r.session.as_str()).collect();
+                let rest = p.len() - busy.len();
+                let mut line = format!("sessions: {} live, {} busy", p.len(), busy.len());
+                if !busy.is_empty() {
+                    line.push_str(&format!(" ({})", busy.join(", ")));
+                }
+                if rest > 0 {
+                    line.push_str(&format!(", {rest} idle"));
+                }
+                lines.push(line);
+            }
+        }
+        match &self.items {
+            None => lines.push("working on: not shared".into()),
+            Some(i) if i.is_empty() => lines.push("working on: no item claimed".into()),
+            Some(i) => {
+                lines.push("working on:".into());
+                lines.extend(i.iter().map(|r| format!("  {} {} [{}]", r.id, r.title, r.stage)));
+            }
+        }
+        match &self.usage {
+            Some(u) if !u.is_empty() => {
+                let parts: Vec<String> = u
+                    .iter()
+                    .map(|r| {
+                        let w = match r.window.as_str() {
+                            "five_hour" => "5h",
+                            "seven_day" => "7d",
+                            other => other,
+                        };
+                        format!("{w} {:.0}%", r.pct)
+                    })
+                    .collect();
+                lines.push(format!("usage used: {}", parts.join(", ")));
+            }
+            Some(_) => {}
+            None => lines.push("usage: not shared".into()),
+        }
+        lines.join("\n")
+    }
 }
 
 #[cfg(test)]

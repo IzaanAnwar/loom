@@ -198,6 +198,53 @@ fn a_status_question_is_answered_by_loom_with_only_the_allowed_fields() {
 }
 
 #[test]
+fn cer_724_a_question_to_a_person_reaches_a_live_session_on_a_laptop_with_no_orchestrator() {
+    let mut a = laptop("t1b-ana", "ana", &["bo"]);
+    let mut b = laptop("t1b-bo", "bo", &["ana"]);
+    named(&mut a, "a1", "Kaze");
+    named(&mut b, "b2", "Umi");
+    let q = send(&mut a, "a1", "bo", Kind::Request, "is the release branch cut?");
+    let hub = MemoryHub::new();
+    sync(&mut a, &hub);
+    assert_eq!(sync(&mut b, &hub).delivered, 1);
+    let got = inbox(&mut b, "b2").into_iter().find(|m| m.text.contains("release branch")).expect("Umi has the question");
+    let r = Post { kind: Kind::Reply, reply_to: Some(got.id.clone()), text: "yes, cut at noon".into(), ..Default::default() };
+    b.as_(&session("b2"), |tx, ctx| msg::post(tx, ctx, &r));
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+    let answer = inbox(&mut a, "a1").into_iter().find(|m| m.text == "yes, cut at noon").expect("ana got the answer");
+    assert_eq!(answer.reply_to.as_deref(), Some(q.id.as_str()), "it answers ana's question");
+}
+
+#[test]
+fn a_status_answer_reads_as_text_and_names_claimed_items() {
+    let (mut a, mut b, hub) = two_laptops("t5b");
+    let claimed = b.work("Webhook retries");
+    b.as_(&session("b1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &claimed, ClaimHow::Explicit, None));
+    b.as_(&human(), |tx, ctx| ops::usage::sample(tx, ctx, "five_hour", 42.0, None, None));
+    let q = a.as_(&session("a1"), |tx, ctx| {
+        team::queue(
+            tx,
+            ctx,
+            &Address::parse("bo").unwrap(),
+            &team::Outgoing { kind: TeamKind::Status, ..Default::default() },
+        )
+    });
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+    let answer = inbox(&mut a, "a1")
+        .into_iter()
+        .find(|m| m.text.starts_with("bo's laptop:"))
+        .expect("the asker reads the answer as text");
+    assert!(answer.text.contains("sessions: "), "{}", answer.text);
+    assert!(answer.text.contains(&format!("{claimed} Webhook retries")), "claimed without a run: {}", answer.text);
+    assert!(answer.text.contains("5h 42%"), "{}", answer.text);
+    let sent = a.db.read(|r| ops::msg::original(r, &answer.id)).unwrap();
+    assert_eq!(sent.data["team"]["reply_to"], q.id.as_str(), "the answer names the question it answers");
+}
+
+#[test]
 fn a_hand_over_moves_claims_only_when_accepted() {
     let (mut a, mut b, hub) = two_laptops("t6");
     hold_asks(&mut b);

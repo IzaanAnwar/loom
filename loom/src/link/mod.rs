@@ -372,6 +372,14 @@ fn lease_free(value: Option<&str>, now: crate::clock::Ts) -> bool {
     }
 }
 
+/// One link pass when this laptop is linked; None when it isn't. Waits on a teammate run it, since a session blocked
+/// in a wait makes no tool calls and so starts no sync of its own.
+pub fn pass_if_linked(app: &mut App) -> Result<Option<Pass>> {
+    let Some(link) = app.read(|r, _| linked(r))? else { return Ok(None) };
+    let hub = HttpTransport::new(&link.url, &read_token(app)?);
+    pass(app, &hub, &rules::AllowList).map(Some)
+}
+
 pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Result<Pass> {
     let holder = crate::server::random_hex(8)?;
     let now = app.clock.now();

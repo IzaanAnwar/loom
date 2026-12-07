@@ -558,29 +558,44 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         Some(d) => format!("{} (covered by {d} on {}'s board)", env.text, env.from.person),
         None => env.text.clone(),
     };
-    let text = if text.trim().is_empty() { format!("{} from {}", env.kind.as_str(), env.from.label()) } else { text };
+    let status = (env.kind == TeamKind::Status)
+        .then(|| env.detail.clone().and_then(|d| serde_json::from_value::<StatusAnswer>(d).ok()))
+        .flatten();
+    let text = match status {
+        Some(a) if text.trim().is_empty() => a.text(&env.from.label()),
+        _ if text.trim().is_empty() => format!("{} from {}", env.kind.as_str(), env.from.label()),
+        _ => text,
+    };
     let reply_to = local.filter(|_| kind == Kind::Reply);
     let p = Post {
         kind: if reply_to.is_none() && kind == Kind::Reply { Kind::Fyi } else { kind },
-        to: if reply_to.is_some() { None } else { Some(target(&*tx, loom, env)) },
+        to: if reply_to.is_some() { None } else { Some(target(&*tx, loom, env)?) },
         text,
         work,
         follow_up: follow_up && reply_to.is_some(),
         reply_to,
         detail,
-        team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind, "work": env.work})),
+        team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind, "work": env.work, "reply_to": env.reply_to})),
         ..Default::default()
     };
     msg::post(tx, loom, &p)
 }
 
 /// Where a teammate's envelope goes here: the session it names when that is a session or a name the room keeps mail
-/// for, else this laptop's orchestrator (a role, `all`, the owner, or a name the room can't take is never a target).
-fn target(r: &dyn Reader, loom: &Ctx, env: &Envelope) -> String {
-    match &env.to.session {
-        Some(s) if matches!(msg::To::parse(r, loom, s), Ok(msg::To::Session(_) | msg::To::Mailbox(_))) => s.clone(),
-        _ => "orchestrator".into(),
+/// for, else this laptop's orchestrator, else its most recently active live session (CER-724: most laptops never
+/// name an orchestrator, and mail to the role waited unread); the orchestrator mailbox only when no session is live.
+/// A role, `all`, the owner, or a name the room can't take is never a target.
+fn target(r: &dyn Reader, loom: &Ctx, env: &Envelope) -> Result<String> {
+    if let Some(s) = &env.to.session
+        && matches!(msg::To::parse(r, loom, s), Ok(msg::To::Session(_) | msg::To::Mailbox(_)))
+    {
+        return Ok(s.clone());
     }
+    let live: Vec<_> = r.live_sessions()?.into_iter().filter(|s| !s.is_guest()).collect();
+    if let Some(o) = live.iter().find(|s| s.is_orchestrator) {
+        return Ok(o.id.clone());
+    }
+    Ok(live.into_iter().max_by_key(|s| s.last_seen_at).map(|s| s.id).unwrap_or_else(|| "orchestrator".into()))
 }
 
 /// A teammate accepted this laptop's hand-over: the claims it named leave the session that sent it (the receiver's
@@ -681,7 +696,11 @@ pub fn status_fields(r: &dyn Reader) -> Result<StatusAnswer> {
         presence.push(PresenceRow { session, status });
         let runs =
             r.runs(&RunQuery { session_id: Some(s.id.clone()), states: super::live_states(), ..Default::default() })?;
-        for w in runs.iter().filter_map(|run| run.work_id.clone()) {
+        let claimed = r.claims(Some(&s.id))?.into_iter().filter(|c| c.kind == ClaimKind::Work).map(|c| c.target);
+        for w in runs.iter().filter_map(|run| run.work_id.clone()).chain(claimed) {
+            if items.contains_key(&w) {
+                continue;
+            }
             if let Some(work) = r.work(&w)? {
                 // Review r1 (F-51): a title that looks like a credential is withheld, never sent.
                 let title = if crate::domain::mask::credential_in(&work.title).is_some() {
