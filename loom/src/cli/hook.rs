@@ -238,8 +238,12 @@ fn shown(r: &dyn Reader, now: crate::clock::Ts, session: Option<&str>) -> Result
         None => (all, 0),
     };
     let mut briefs = text::Briefs::new();
-    for d in &mine {
+    let mut mine = mine;
+    for d in &mut mine {
         briefs.insert(d.id.clone(), ops::question::brief(r, &d.id)?);
+        // CER-727: the owner reads every id with what it is.
+        d.what = ops::question::named(r, &d.what)?;
+        d.ask = ops::question::named(r, &d.ask)?;
     }
     Ok(Shown { mine, briefs, others })
 }

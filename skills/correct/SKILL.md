@@ -58,7 +58,7 @@ A class that can no longer happen at all can be retired: `loom mistake class MC-
 
 ## 6. Report
 
-For each class, give:
+For each class, give (each id with what it is in plain words next to it, never a bare id):
 
 - the class and its evidence (`MK-n` ids and links);
 - the layer that should have caught it, the level you chose and the check's ref;

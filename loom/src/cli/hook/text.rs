@@ -6,7 +6,8 @@ use crate::domain::model::*;
 
 const NEEDS_YOU_RULE: &str = "Start your reply with the numbered \"Needs you\" block (what to do, exact command/link/question, \
 what it unblocks, since when). Ask every decision, approval or yes/no with AskUserQuestion and concrete options, \
-recommended first. Record a new item with `loom decide ask`; when the owner has dealt with one, `loom decide done <id>` \
+recommended first. Name every item, PR or decision with what it is in plain words next to its id, never a bare id. \
+Record a new item with `loom decide ask`; when the owner has dealt with one, `loom decide done <id>` \
 or `loom decide drop <id>`.";
 
 const TASK_RULE: &str = " A task is text the owner sends or reads: in the block give its first lines and \"full text \
@@ -146,7 +147,12 @@ pub fn fingerprint(all: &[Decision]) -> String {
 
 /// The owner items when they are what the session was shown last turn: one line, not the list again.
 pub fn decisions_unchanged(all: &[Decision]) -> String {
-    let ids = |f: &dyn Fn(&Decision) -> bool| all.iter().filter(|d| f(d)).map(|d| d.id.as_str()).collect::<Vec<_>>();
+    let named = |d: &Decision| {
+        let what: String = d.what.chars().take(50).collect();
+        let more = if what.len() < d.what.len() { "…" } else { "" };
+        format!("{} ({what}{more})", d.id)
+    };
+    let ids = |f: &dyn Fn(&Decision) -> bool| all.iter().filter(|d| f(d)).map(named).collect::<Vec<_>>();
     let open = ids(&|d| d.state == DecisionState::Open && d.kind != DecisionKind::Note && !d.waits_on_review());
     let answered = ids(&|d| d.state == DecisionState::Answered);
     let notes = ids(&|d| d.state == DecisionState::Open && d.kind == DecisionKind::Note);

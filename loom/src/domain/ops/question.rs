@@ -499,3 +499,97 @@ mod tests {
         }
     }
 }
+
+const NAME_CHARS: usize = 60;
+
+/// CER-727: the ids `text` names bare (an item, a decision), each with what it is. An id is described when "(" follows
+/// it, it sits inside parentheses after its description, or its own title follows it ("CER-5 Billing export").
+/// Ids in `code` are commands, not prose, and are skipped.
+pub fn bare_ids(r: &dyn Reader, text: &str) -> Result<Vec<(String, String)>> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for part in text.split('`').step_by(2) {
+        for id in super::channel::mentions(part) {
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id.clone());
+            let what = match r.work(&id)? {
+                Some(w) => w.title,
+                None => match r.decision(&id)? {
+                    Some(d) => d.what,
+                    None => continue,
+                },
+            };
+            let what: String = what.split_whitespace().collect::<Vec<_>>().join(" ");
+            if what.is_empty() || described(part, &id, &what) {
+                continue;
+            }
+            let short = match what.char_indices().nth(NAME_CHARS) {
+                Some((i, _)) => format!("{}…", what[..i].trim_end()),
+                None => what,
+            };
+            out.push((id, short));
+        }
+    }
+    Ok(out)
+}
+
+/// Every place `id` stands as a word in `text` already says what it is.
+fn described(text: &str, id: &str, what: &str) -> bool {
+    let head: String = what.chars().take(20).collect::<String>().to_lowercase();
+    let mut any = false;
+    for at in word_starts(text, id) {
+        any = true;
+        let before = text[..at].chars().next_back();
+        let after = text[at + id.len()..].trim_start_matches([' ', ':', ']']);
+        let titled = after.to_lowercase().starts_with(&head);
+        if !after.starts_with('(') && before != Some('(') && !titled {
+            return false;
+        }
+    }
+    any
+}
+
+fn word_starts<'a>(text: &'a str, id: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(id).map(|(at, _)| at).filter(move |&at| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + id.len()..].chars().next();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '-') && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// `text` with what each bare id is put next to it, once per id, outside `code`.
+pub fn named(r: &dyn Reader, text: &str) -> Result<String> {
+    let bare = bare_ids(r, text)?;
+    if bare.is_empty() {
+        return Ok(text.to_string());
+    }
+    let mut done: Vec<&str> = Vec::new();
+    let mut out = String::with_capacity(text.len() + bare.len() * 40);
+    for (i, part) in text.split('`').enumerate() {
+        if i > 0 {
+            out.push('`');
+        }
+        if i % 2 == 1 {
+            out.push_str(part);
+            continue;
+        }
+        let mut rest = part;
+        loop {
+            let next = bare
+                .iter()
+                .filter(|(id, _)| !done.contains(&id.as_str()))
+                .filter_map(|(id, what)| word_starts(rest, id).next().map(|at| (at, id, what)))
+                .min_by_key(|(at, _, _)| *at);
+            let Some((at, id, what)) = next else { break };
+            let end = at + id.len();
+            out.push_str(&rest[..end]);
+            out.push_str(&format!(" ({what})"));
+            done.push(id);
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+    }
+    Ok(out)
+}

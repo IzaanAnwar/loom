@@ -61,6 +61,7 @@ Each round is one independent reviewer, given only a brief, never your conclusio
   - **Money, security and privacy,** when they apply: consistency for money (the quote equals the charge, one redemption, holds released on every failure), tenancy, secrets and personal data kept out of logs, and least privilege.
   - **Quality** (the `code-quality-guardian` skill): the smallest correct change, no over-engineering, no comment pollution (comments only for a non-obvious why), clear names and boundaries, and tests that fail without the fix.
 - **Answer each finding yourself.** If you agree, make the smallest fix with one focused failing-first test. If you disagree, say why with evidence (file:line, a test, output). A nit or out-of-scope finding is declined in one line and listed as a follow-up. Don't agree just to end the loop, and don't let review grow the diff: cut first.
+- **Owner-facing summaries:** Name every item in owner-facing text with what it is in plain words next to its id (`CER-725 (the app keeps a guest's cart after sign-in)`, a PR, a ticket, a `D-n`), never a bare id or a bare list of ids (AGENTS.md, Owner attention).
 - **Keep a ledger:** the `F-n` ids, severity, outcome, and the reviewer model and usage if the tool reports them (never guess usage).
 - **Each round's summary starts with a count by severity** ("0 blocker, 1 should, 3 nit, 1 pre-existing"). When nothing needs fixing, it says so in one line.
 - **Stop early** if a round returns only nits.

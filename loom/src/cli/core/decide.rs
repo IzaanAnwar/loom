@@ -312,7 +312,21 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 Ok(asked)
             })?;
             match asked {
-                decide::Asked::New(d) => one(d),
+                decide::Asked::New(d) => {
+                    let text = format!("{} {}", d.what, d.ask);
+                    let bare = app.read(|r, _| question::bare_ids(r, &text))?;
+                    if bare.is_empty() {
+                        return one(d);
+                    }
+                    let named: Vec<String> = bare.iter().map(|(id, what)| format!("{id} ({what})")).collect();
+                    let hint = format!(
+                        "{}\nThe owner reads ids with what they are: name {} that way (`loom decide reword {}`).",
+                        text::decision_line(&d),
+                        named.join(", "),
+                        d.id
+                    );
+                    Out::new(&d, hint)
+                }
                 decide::Asked::Refused(_, why) => Err(Error::refused(why)),
                 decide::Asked::Existing(d, line) => {
                     let text = format!("{}\nNot asked again: {line}.", text::decision_line(&d));

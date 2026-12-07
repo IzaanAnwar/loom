@@ -212,3 +212,23 @@ fn merge_before_ci_needs_the_owners_own_merge_now_for_that_head() {
     let s = env3.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
     assert!(s.wait && !s.approved);
 }
+
+/// CER-727: owner-facing text names each id with what it is; ids already described, and ids in `code`, stay as they are.
+#[test]
+fn bare_ids_get_what_they_are() {
+    let mut env = Env::new("prompt-named");
+    env.start_session("s1");
+    let w = env.work("Guest cart kept after sign-in");
+    let d = ask(&mut env, "Rotate the staging key", &[]);
+    let text = format!("{w} and {d} wait; {w} again; run `loom work show {w}`. Also {w} (the cart).");
+    let named = env.db_read(|r| ops::question::named(r, &text));
+    assert_eq!(
+        named,
+        format!(
+            "{w} (Guest cart kept after sign-in) and {d} (Rotate the staging key) wait; {w} again; run `loom work show \
+             {w}`. Also {w} (the cart)."
+        )
+    );
+    let described = format!("{w} Guest cart kept after sign-in, and {d} (the key)");
+    assert!(env.db_read(|r| ops::question::bare_ids(r, &described)).is_empty());
+}
