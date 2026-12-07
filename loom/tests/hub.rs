@@ -2128,3 +2128,46 @@ fn cer632_the_hub_caps_waiting_sends_and_a_sender_withdraws_one() {
     assert!(audit.iter().any(|x| x.send_id == first && x.withdrawn_at.is_some()));
     assert_eq!(h.db.sealed_for(&tok).unwrap().len() as i64, loom::hub::sealed::WAITING_PER_SENDER - 1);
 }
+
+/// CER-726: a cancelled card leaves the board's columns (its history keeps it) and its assignee's item is cancelled
+/// on the next sync; a closed one is done without shipping. Both need a reason, and settle never reopens them.
+#[test]
+fn a_cancelled_card_leaves_the_board_and_its_laptop_item_is_cancelled() {
+    use loom::hub::cards;
+    let h = start_hub("hub-cancel");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    for title in ["Invoices export", "Invoices export (twin)", "Docs refresh"] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", title, None, Some("acme-ana".into()), now).unwrap();
+    }
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    assert_eq!(link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().adopted.len(), 3);
+
+    assert!(cards::end(&*h.db, "acme-lead", "TEAM-2", cards::CANCELLED, "  ", now).is_err(), "a reason is required");
+    let edit = |cancel: Option<&str>, close: Option<&str>| -> cards::CardEdit {
+        serde_json::from_value(json!({"cancel": cancel, "close": close})).unwrap()
+    };
+    let c = cards::edit(&*h.db, "acme-lead", "TEAM-2", edit(Some("a duplicate of TEAM-1"), None), now).unwrap();
+    assert_eq!(c.ended.as_deref(), Some(cards::CANCELLED));
+    assert!(c.history.iter().any(|e| e.text.contains("a duplicate of TEAM-1")), "{:?}", c.history);
+    let c = cards::edit(&*h.db, "acme-lead", "TEAM-3", edit(None, Some("done by hand in the wiki")), now).unwrap();
+    assert_eq!((c.ended.as_deref(), c.column), (Some(cards::CLOSED), cards::Column::Shipped));
+    assert!(cards::edit(&*h.db, "acme-lead", "TEAM-2", edit(Some("again"), None), now).is_err(), "already ended");
+
+    hub::board::settle(&*h.db, &["TEAM-2".into(), "TEAM-3".into()], now).unwrap();
+    assert!(h.db.outcome("TEAM-2").unwrap().unwrap().closed_at.is_some(), "settle never reopens an ended card");
+    let board = cards::board(&*h.db, now).unwrap();
+    let ended: Vec<(&str, Option<&str>)> =
+        board.cards.iter().map(|c| (c.id.as_str(), c.ended.as_deref())).collect();
+    assert!(ended.contains(&("TEAM-2", Some(cards::CANCELLED))), "kept for the Cancelled filter: {ended:?}");
+    let shipped = cards::overview(&*h.db, now).unwrap().shipped_this_week;
+    assert!(shipped.is_empty(), "closed without shipping is not shipped: {shipped:?}");
+
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let state = |a: &mut App, id: &str| a.read(|r, _| ops::need_work(r, id)).unwrap().state;
+    assert_eq!(state(&mut a, "TEAM-2"), WorkState::Cancelled, "the assignee's item is cancelled on sync");
+    assert_eq!(state(&mut a, "TEAM-3"), WorkState::Cancelled);
+    assert_ne!(state(&mut a, "TEAM-1"), WorkState::Cancelled);
+}

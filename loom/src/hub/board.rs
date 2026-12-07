@@ -116,7 +116,7 @@ pub fn rolled_up(children: &[Child]) -> Stage {
 pub fn settle(db: &dyn HubStore, ids: &[String], now: Ts) -> Result<Vec<Outcome>> {
     let mut changed = Vec::new();
     for id in ids {
-        let Some(mut o) = db.outcome(id)? else { continue };
+        let Some(mut o) = db.outcome(id)?.filter(|o| o.ended.is_none()) else { continue };
         let kids = children(db, id)?;
         let shipped = !kids.is_empty() && rolled_up(&kids) == Stage::InProd;
         let last = kids.iter().filter(|c| c.stage == Stage::InProd).map(|c| c.since).max().unwrap_or(now);

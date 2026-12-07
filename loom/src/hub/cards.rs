@@ -173,6 +173,10 @@ pub struct Card {
     pub created_by: String,
     pub created_at: Ts,
     pub closed_at: Option<Ts>,
+    /// CER-726: closed without shipping (`closed`, in Shipped) or cancelled (`cancelled`, off the board's columns),
+    /// and why.
+    pub ended: Option<String>,
+    pub end_reason: Option<String>,
     /// CER-646: its labels, its size, whether a Jira story was asked for and isn't made yet, how many comments it
     /// has, its links to other cards, and the cards not yet shipped that block it.
     pub labels: Vec<String>,
@@ -643,7 +647,7 @@ fn history(db: &dyn HubStore, w: &World, id: &str, facts: &[&Fact], closed: Opti
 
 fn risk(card: &Card, today: &str) -> Vec<String> {
     let mut out = Vec::new();
-    if card.column == Column::Shipped {
+    if card.column == Column::Shipped || card.ended.is_some() {
         return out;
     }
     if let Some(t) = &card.target_date {
@@ -713,7 +717,10 @@ fn cards_of(db: &dyn HubStore, now: Ts, only: Option<&str>) -> Result<Vec<Card>>
         if let Some(p) = &paused {
             since = since.max(p.met_at.unwrap_or(p.since));
         }
-        let col = column(&live, !waits.is_empty() || pause_open);
+        let col = match o.ended.as_deref() {
+            Some(CLOSED) => Column::Shipped,
+            _ => column(&live, !waits.is_empty() || pause_open),
+        };
         let since = match (col, o.closed_at) {
             (Column::Shipped, Some(c)) => c,
             _ => since,
@@ -769,10 +776,12 @@ fn cards_of(db: &dyn HubStore, now: Ts, only: Option<&str>) -> Result<Vec<Card>>
             risk_reasons: vec![],
             prs: prs(&w, &fam, &facts),
             parts,
-            history: history(db, &w, &o.id, &facts, o.closed_at, only.is_some())?,
+            history: history(db, &w, &o.id, &facts, o.closed_at.filter(|_| o.ended.is_none()), only.is_some())?,
             created_by: o.created_by.clone(),
             created_at: o.created_at,
             closed_at: o.closed_at,
+            ended: o.ended.clone(),
+            end_reason: o.end_reason.clone(),
             labels: w.story.labels(&o.id),
             estimate: row.estimate.clone(),
             jira_wanted: row.jira_want && o.jira_key.is_none(),
@@ -973,7 +982,7 @@ pub fn overview(db: &dyn HubStore, now: Ts) -> Result<Overview> {
         at: now,
         shipped_this_week: cards
             .iter()
-            .filter(|c| c.column == Column::Shipped && c.closed_at.is_some_and(|t| t >= week))
+            .filter(|c| c.column == Column::Shipped && c.ended.is_none() && c.closed_at.is_some_and(|t| t >= week))
             .map(card_ref)
             .collect(),
         at_risk: cards
@@ -1140,6 +1149,41 @@ pub struct CardEdit {
     /// CER-646: ask the hub's Jira sync for a story (true), or take the ask back (false).
     #[serde(default)]
     pub jira_story: Option<bool>,
+    /// CER-726: cancel the card, with why: it leaves the board's columns and its assignee's item is cancelled.
+    #[serde(default)]
+    pub cancel: Option<String>,
+    /// CER-726: close it as done without shipping, with why.
+    #[serde(default)]
+    pub close: Option<String>,
+}
+
+pub const CLOSED: &str = "closed";
+pub const CANCELLED: &str = "cancelled";
+
+/// CER-726: closes (done without shipping) or cancels a card by hand, with why; its modules end with it. A card
+/// that already ended is refused.
+pub fn end(db: &dyn HubStore, by: &str, id: &str, ended: &str, reason: &str, now: Ts) -> Result<Card> {
+    let o = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no card {id}")))?;
+    let reason = check_text("the reason", reason.trim())?;
+    if reason.is_empty() {
+        return Err(Error::usage(format!("say why the card is {ended}")));
+    }
+    if let Some(e) = &o.ended {
+        return Err(Error::refused(format!("{id} is already {e}")));
+    }
+    let mut ids = vec![id.to_string()];
+    for c in db.cards()?.into_iter().filter(|c| c.parent_id.as_deref() == Some(id)) {
+        if db.outcome(&c.id)?.is_some_and(|m| m.ended.is_none()) {
+            ids.push(c.id);
+        }
+    }
+    for x in &ids {
+        db.end_outcome(x, ended, &reason, now)?;
+        let what = if x == id { "this card".to_string() } else { format!("this module with {id}") };
+        let verb = if ended == CANCELLED { "cancelled" } else { "closed without shipping" };
+        event(db, x, now, by, ended, format!("{verb} {what}: {reason}"))?;
+    }
+    card(db, id, now)
 }
 
 const TEXT_MAX: usize = 4_000;
@@ -1429,6 +1473,12 @@ fn pause_of(db: &dyn HubStore, id: &str, by: &str, p: PauseInput, now: Ts) -> Re
 /// A Jira key is linked, changed or cleared by hand here (the sync then moves its status); asking for a story
 /// leaves the making to the sync.
 pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Result<Card> {
+    match (&e.cancel, &e.close) {
+        (Some(_), Some(_)) => return Err(Error::usage("a card is cancelled or closed, not both")),
+        (Some(r), None) => return end(db, by, id, CANCELLED, r, now),
+        (None, Some(r)) => return end(db, by, id, CLOSED, r, now),
+        (None, None) => {}
+    }
     let o = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no card {id}")))?;
     let mut row =
         db.card(id)?.unwrap_or_else(|| CardRow { id: id.into(), priority: "none".into(), ..Default::default() });

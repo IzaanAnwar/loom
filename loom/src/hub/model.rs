@@ -75,6 +75,11 @@ pub struct Outcome {
     pub jira_key: Option<String>,
     pub jira_status: Option<String>,
     pub closed_at: Option<Ts>,
+    /// CER-726: a person closed it without shipping (`closed`) or cancelled it (`cancelled`), with why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
     /// CER-638: the card's hub fields, sent to its assignee's laptop with it (the board reads them on its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardRow>,

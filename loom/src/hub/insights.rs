@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::board::{self, DECISION_ANSWERED, DECISION_ASKED, ITEM_STAGE};
-use super::model::Fact;
+use super::model::{Fact, Outcome};
 use crate::clock::Ts;
 use crate::domain::model::Stage;
 use crate::error::Result;
@@ -126,7 +126,8 @@ pub fn insights(db: &dyn HubStore, since: Ts, until: Ts) -> Result<Insights> {
         }
     }
     // Lead time per outcome released in the window, for its assignee and repo.
-    for o in db.outcomes(since)?.into_iter().filter(|o| o.closed_at.is_some_and(|c| c >= since && c <= until)) {
+    let released = |o: &Outcome| o.ended.is_none() && o.closed_at.is_some_and(|c| c >= since && c <= until);
+    for o in db.outcomes(since)?.into_iter().filter(released) {
         let (Some(from), Some(to)) = (o.assigned_at.or(Some(o.created_at)), o.closed_at) else { continue };
         let h = to.secs_since(from).max(0) as f64 / 3600.0;
         team.lead_h.push(h);

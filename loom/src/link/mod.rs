@@ -293,6 +293,10 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
     let take = ops::settings::flag(&*tx, ctx.cfg, "team.handoffs")?;
     let hub = tx.meta(URL)?;
     for o in outcomes {
+        if let Some(ended) = o.ended.as_deref() {
+            end_item(tx, ctx, o, ended)?;
+            continue;
+        }
         let key = o.jira_key.clone().unwrap_or_default();
         match tx.work(&o.id)? {
             Some(_) => {
@@ -359,6 +363,30 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
         }
     }
     Ok(made)
+}
+
+/// CER-726: a card closed or cancelled on the team board cancels its item here (one never made here stays unmade).
+/// An item whose open PR waits on the owner's merge gate stays, and the owner is told once.
+fn end_item(tx: &mut dyn Tx, ctx: &Ctx, o: &Outcome, ended: &str) -> Result<()> {
+    let Some(w) = tx.work(&o.id)? else { return Ok(()) };
+    if w.state == WorkState::Cancelled || w.stage == Stage::Cancelled {
+        return Ok(());
+    }
+    let how = if ended == crate::hub::cards::CANCELLED { "cancelled" } else { "closed without shipping" };
+    let reason = format!("{how} on the team board: {}", o.end_reason.as_deref().unwrap_or("no reason given"));
+    match ops::work::cancel(tx, ctx, &o.id, &reason) {
+        Ok(_) => Ok(()),
+        Err(e) if e.code == crate::error::ErrorCode::Refused => {
+            let key = format!("team.end.held:{}", o.id);
+            if tx.has_dedupe(&key)? {
+                return Ok(());
+            }
+            let ev = ctx.event("team.end.held").subject(o.id.clone()).data(json!({"reason": e.message}));
+            ops::emit(tx, ctx, ev.dedupe(key))?;
+            ops::team::tell_owner(tx, ctx, &format!("{} was {how} on the team board, but {}", o.id, e.message))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// One pass: pull the assigned outcomes, then push the shared facts after the cursor. A hub out of reach leaves

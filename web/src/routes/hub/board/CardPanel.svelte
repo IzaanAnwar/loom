@@ -25,6 +25,11 @@
 
   let splitting = $state(false);
   let assigning = $state(false);
+  /** Closing or cancelling it: the reason box is open. */
+  let ending = $state<'close' | 'cancel' | null>(null);
+  let reason = $state('');
+  let saving = $state(false);
+  const ENDED = { closed: 'Closed without shipping', cancelled: 'Cancelled' } as const;
   let error = $state<string | null>(null);
   const now = Date.now();
 
@@ -80,6 +85,19 @@
     assigning = false;
   }
 
+  /** A cancelled card leaves the columns, so the board is read again; modules end with their feature. */
+  async function end() {
+    const why = reason.trim();
+    if (!ending || !why) return;
+    saving = true;
+    error = await hub.write(() => hubApi.edit(card.id, ending === 'cancel' ? { cancel: why } : { close: why }), { board: true });
+    saving = false;
+    if (!error) {
+      ending = null;
+      reason = '';
+    }
+  }
+
   /** The card's whole history and comments, read when the panel opens on it. */
   const story = $derived(hub.story?.card.id === card.id ? hub.story : null);
   $effect(() => {
@@ -91,6 +109,11 @@
   });
 
   function onkey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && ending && !e.defaultPrevented) {
+      e.preventDefault();
+      ending = null;
+      return;
+    }
     if (e.key === 'Escape' && !splitting && !e.defaultPrevented) hub.peek = null;
   }
 </script>
@@ -100,7 +123,11 @@
 <SidePanel label="{card.id} details" onclose={() => (hub.peek = null)} data-hub-panel={card.id}>
   {#snippet actions()}
     <span class="pid">{card.id}</span>
-    {#if !card.parent}<button class="btn ghost small" onclick={() => (splitting = true)}><Icon name="group" size={13} />Split into modules</button>{/if}
+    {#if !card.parent && !card.ended}<button class="btn ghost small" onclick={() => (splitting = true)}><Icon name="group" size={13} />Split into modules</button>{/if}
+    {#if !card.ended}
+      <button class="btn ghost small" onclick={() => (ending = 'close')} aria-pressed={ending === 'close'}>Close</button>
+      <button class="btn ghost small" onclick={() => (ending = 'cancel')} aria-pressed={ending === 'cancel'}>Cancel card</button>
+    {/if}
   {/snippet}
   {#snippet hint()}<kbd>Esc</kbd> close{/snippet}
 
@@ -142,6 +169,34 @@
       <dd class="wrap"><CardJira {card} /></dd>
     </dl>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
+
+    {#if card.ended}
+      <section class="ended" aria-label={ENDED[card.ended]}>
+        <p><b>{ENDED[card.ended]}</b>{#if card.end_reason}: {card.end_reason}{/if}</p>
+      </section>
+    {:else if ending}
+      <form
+        class="end"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void end();
+        }}
+      >
+        <label class="field" for="end-reason">
+          {ending === 'cancel'
+            ? 'Why cancel it? It leaves the board, and its owner’s laptop item is cancelled.'
+            : 'Why close it without shipping? It moves to Shipped as done.'}
+        </label>
+        <!-- svelte-ignore a11y_autofocus -->
+        <textarea id="end-reason" rows="2" bind:value={reason} placeholder="A duplicate of another card" autofocus></textarea>
+        <div class="end-actions">
+          <button class="btn small {ending === 'cancel' ? 'danger' : 'primary'}" type="submit" disabled={!reason.trim() || saving}>
+            {ending === 'cancel' ? 'Cancel card' : 'Close card'}
+          </button>
+          <button class="btn ghost small" type="button" onclick={() => (ending = null)}>Keep it open</button>
+        </div>
+      </form>
+    {/if}
 
     {#if card.blocked_by.length}
       <section class="blocked" aria-label="Blocked">
@@ -524,6 +579,31 @@
     margin: 0;
     white-space: pre-wrap;
     font-size: var(--text-sm);
+  }
+  .ended {
+    padding: var(--s2) var(--s3);
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: var(--text-sm);
+  }
+  .ended p {
+    margin: 0;
+  }
+  .end {
+    display: grid;
+    gap: var(--s2);
+    font-size: var(--text-sm);
+  }
+  .end textarea {
+    width: 100%;
+    box-sizing: border-box;
+    font: inherit;
+  }
+  .end-actions {
+    display: flex;
+    gap: var(--s2);
   }
   .error {
     margin: 0;

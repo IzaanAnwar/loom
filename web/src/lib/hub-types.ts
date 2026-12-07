@@ -185,6 +185,9 @@ export interface Card {
   created_by: string;
   created_at: string;
   closed_at: string | null;
+  /** Closed by hand without shipping (in Shipped), or cancelled (off the board's columns), and why. */
+  ended: 'closed' | 'cancelled' | null;
+  end_reason: string | null;
   /** Lowercase, sorted. */
   labels: string[];
   estimate: Size | null;
@@ -414,6 +417,10 @@ export interface CardEdit {
   estimate?: Size | null;
   /** true asks the hub's Jira sync for a story; false takes the ask back. */
   jira_story?: boolean;
+  /** Cancel the card, with why: it leaves the columns and its owner's laptop item is cancelled. */
+  cancel?: string;
+  /** Close it as done without shipping, with why. */
+  close?: string;
 }
 
 /** `POST /hub/api/outcomes/{id}/comments`, and `PATCH .../comments/{cid}` by its author (`DELETE` removes it).
