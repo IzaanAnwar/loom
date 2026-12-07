@@ -57,7 +57,7 @@ pub fn hook_ancestry() -> Vec<Proc> {
     for _ in 0..64 {
         let Some((ppid, comm)) = comms.get(&pid) else { break };
         let tty = if Runtime::by_process(base(comm)).is_some() {
-            ps(&["-o", "tty=", "-p", &pid.to_string()]).unwrap_or_default().trim().to_string()
+            tty_of(pid)
         } else {
             String::new()
         };
@@ -68,6 +68,17 @@ pub fn hook_ancestry() -> Vec<Proc> {
         pid = *ppid;
     }
     out
+}
+
+/// A process's terminal; none off unix, so a typed answer is never taken there.
+fn tty_of(pid: u32) -> String {
+    #[cfg(unix)]
+    return ps(&["-o", "tty=", "-p", &pid.to_string()]).unwrap_or_default().trim().to_string();
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        String::new()
+    }
 }
 
 fn base(comm: &str) -> &str {
