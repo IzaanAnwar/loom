@@ -45,6 +45,23 @@ pub fn loom_ctx<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>) -> Result<Ctx<'a>> {
     Ok(Ctx { actor, session_id: None, run_id: None, grant: None, on_behalf_of: None, ..ctx.clone() })
 }
 
+/// CER-726 review S3: the team hub as an actor, for what a teammate did on the team board (a card cancelled there
+/// cancels its item here): never recorded as this laptop's owner's act.
+pub fn hub_ctx<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>) -> Result<Ctx<'a>> {
+    let actor = Actor {
+        id: "service:hub".to_string(),
+        kind: ActorKind::Service,
+        name: Some("team hub".to_string()),
+        gh_login: None,
+        linear_id: None,
+        is_self: false,
+    };
+    if tx.actor(&actor.id)?.is_none() {
+        tx.upsert_actor(&actor)?;
+    }
+    Ok(Ctx { actor, session_id: None, run_id: None, grant: None, on_behalf_of: None, ..ctx.clone() })
+}
+
 /// A gate whose PR is closed without merging: moot, whatever its state says (gates from before CER-583).
 pub fn on_closed_pr(r: &dyn Reader, d: &Decision) -> Result<bool> {
     let Some(url) = pr_of(&d.unblocks) else { return Ok(false) };

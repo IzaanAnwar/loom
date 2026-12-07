@@ -218,6 +218,7 @@ pub fn create_outcome(
         closed_at: None,
         ended: None,
         end_reason: None,
+        ended_by: None,
         card: None,
     };
     db.insert_outcome(&o)?;
@@ -620,11 +621,11 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             Out::new(&o, format!("{} {}", o.id, o.title))
         }
         HubCmd::Cancel { db, id, reason } => {
-            let c = cards::end(&SqliteHub::open(&db)?, "hub-admin", &id, cards::CANCELLED, &reason, clock.now())?;
+            let c = cards::end(&SqliteHub::open(&db)?, cards::HUB_ADMIN, &id, cards::CANCELLED, &reason, clock.now())?;
             Out::new(&c, format!("{} cancelled: {reason}", c.id))
         }
         HubCmd::Close { db, id, reason } => {
-            let c = cards::end(&SqliteHub::open(&db)?, "hub-admin", &id, cards::CLOSED, &reason, clock.now())?;
+            let c = cards::end(&SqliteHub::open(&db)?, cards::HUB_ADMIN, &id, cards::CLOSED, &reason, clock.now())?;
             Out::new(&c, format!("{} closed without shipping: {reason}", c.id))
         }
     }

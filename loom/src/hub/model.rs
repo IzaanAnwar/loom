@@ -80,6 +80,9 @@ pub struct Outcome {
     pub ended: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_reason: Option<String>,
+    /// Who closed or cancelled it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by: Option<String>,
     /// CER-638: the card's hub fields, sent to its assignee's laptop with it (the board reads them on its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardRow>,

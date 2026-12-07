@@ -1160,10 +1160,21 @@ pub struct CardEdit {
 pub const CLOSED: &str = "closed";
 pub const CANCELLED: &str = "cancelled";
 
-/// CER-726: closes (done without shipping) or cancels a card by hand, with why; its modules end with it. A card
-/// that already ended is refused.
+/// Who besides a card's creator and assignee may close or cancel it: the hub's host (`loom hub cancel|close`).
+pub const HUB_ADMIN: &str = "hub-admin";
+
+/// CER-726: closes (done without shipping) or cancels a card by hand, with why; its modules still open end with it.
+/// Only its creator, its assignee or the hub's host may (review S3), and a card that shipped or already ended stays
+/// as it is.
 pub fn end(db: &dyn HubStore, by: &str, id: &str, ended: &str, reason: &str, now: Ts) -> Result<Card> {
     let o = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no card {id}")))?;
+    if by != HUB_ADMIN && by != o.created_by && o.assignee_id.as_deref() != Some(by) {
+        return Err(Error::refused(format!(
+            "only {id}'s creator ({}) or its owner{} closes or cancels it",
+            o.created_by,
+            o.assignee_id.as_deref().map(|a| format!(" ({a})")).unwrap_or_default()
+        )));
+    }
     let reason = check_text("the reason", reason.trim())?;
     if reason.is_empty() {
         return Err(Error::usage(format!("say why the card is {ended}")));
@@ -1171,14 +1182,17 @@ pub fn end(db: &dyn HubStore, by: &str, id: &str, ended: &str, reason: &str, now
     if let Some(e) = &o.ended {
         return Err(Error::refused(format!("{id} is already {e}")));
     }
+    if let Some(at) = o.closed_at {
+        return Err(Error::refused(format!("{id} shipped ({at}); a shipped card stays shipped")));
+    }
     let mut ids = vec![id.to_string()];
     for c in db.cards()?.into_iter().filter(|c| c.parent_id.as_deref() == Some(id)) {
-        if db.outcome(&c.id)?.is_some_and(|m| m.ended.is_none()) {
+        if db.outcome(&c.id)?.is_some_and(|m| m.ended.is_none() && m.closed_at.is_none()) {
             ids.push(c.id);
         }
     }
     for x in &ids {
-        db.end_outcome(x, ended, &reason, now)?;
+        db.end_outcome(x, ended, &reason, by, now)?;
         let what = if x == id { "this card".to_string() } else { format!("this module with {id}") };
         let verb = if ended == CANCELLED { "cancelled" } else { "closed without shipping" };
         event(db, x, now, by, ended, format!("{verb} {what}: {reason}"))?;

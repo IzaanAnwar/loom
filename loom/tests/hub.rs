@@ -2171,3 +2171,89 @@ fn a_cancelled_card_leaves_the_board_and_its_laptop_item_is_cancelled() {
     assert_eq!(state(&mut a, "TEAM-3"), WorkState::Cancelled);
     assert_ne!(state(&mut a, "TEAM-1"), WorkState::Cancelled);
 }
+
+/// CER-726 review S3: only a card's creator, its owner or the hub's host closes or cancels it; a shipped card stays
+/// shipped; on the laptop an item in prod, or one whose PR waits on the owner's merge gate, is never cancelled, and
+/// a cancel is the hub's act, not the laptop owner's.
+#[test]
+fn ending_a_card_is_its_peoples_call_and_never_undoes_shipped_or_gated_work() {
+    use loom::hub::cards;
+    let h = start_hub("hub-cancel-guard");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    for title in ["Invoices export", "Docs refresh", "Billing gate", "Old report", "Shipped thing"] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", title, None, Some("acme-ana".into()), now).unwrap();
+    }
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+
+    let refused = cards::end(&*h.db, "acme-ben", "TEAM-1", cards::CANCELLED, "not mine", now).unwrap_err();
+    assert!(refused.message.contains("creator"), "{}", refused.message);
+    h.db.set_closed("TEAM-5", Some(now)).unwrap();
+    let shipped = cards::end(&*h.db, cards::HUB_ADMIN, "TEAM-5", cards::CLOSED, "tidy", now).unwrap_err();
+    assert!(shipped.message.contains("shipped"), "{}", shipped.message);
+    assert_eq!(h.db.outcome("TEAM-5").unwrap().unwrap().closed_at, Some(now), "the shipped date stays");
+
+    // TEAM-2 is in prod on the laptop; TEAM-3 has a PR waiting on the owner's merge gate.
+    let child = work(&mut a, "the docs", Some("TEAM-2"));
+    ship(&mut a, &child, 41);
+    let url = "https://github.com/acme/acme-app/pull/88".to_string();
+    let pr = Pr {
+        url: url.clone(),
+        repo: "acme/acme-app".into(),
+        number: 88,
+        author_id: None,
+        branch: Some("team-3-x".into()),
+        base: Some("main".into()),
+        work_id: Some("TEAM-3".into()),
+        also_work: vec![],
+        title: Some("billing".into()),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 1,
+        ci: CiState::Success,
+        checks: json!([]),
+        head_sha: Some(format!("{:040x}", 88)),
+        merge_sha: None,
+        opened_at: Some(now),
+        merged_at: None,
+        synced_at: now,
+        detail: Default::default(),
+    };
+    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
+    let gate = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge gate: acme-app#88 changes billing paths".into(),
+        ask: "Approve the merge?".into(),
+        unblocks: format!("the merge of acme-app#88 ({url})"),
+        options: vec!["Approve".into(), "Hold".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some("TEAM-3".into()),
+    };
+    a.write(Source::Cli, |tx, ctx| ops::decide::ask(tx, ctx, &gate)).unwrap();
+
+    for (id, by) in [("TEAM-2", "acme-ana"), ("TEAM-3", "acme-lead"), ("TEAM-4", cards::HUB_ADMIN)] {
+        cards::end(&*h.db, by, id, cards::CANCELLED, "not needed", now).unwrap();
+    }
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let item = |a: &mut App, id: &str| a.read(|r, _| ops::need_work(r, id)).unwrap();
+    assert_ne!(item(&mut a, "TEAM-2").state, WorkState::Cancelled, "work in prod stays");
+    assert_ne!(item(&mut a, "TEAM-3").state, WorkState::Cancelled, "a PR waiting on the merge gate keeps its item");
+    assert_eq!(item(&mut a, "TEAM-4").state, WorkState::Cancelled);
+    let by = a
+        .read(|r, _| {
+            let q = loom::store::EventQuery {
+                work_id: Some("TEAM-4".into()),
+                kinds: vec![ty::WORK_CANCELLED.into()],
+                ..Default::default()
+            };
+            Ok(r.events(&q)?.into_iter().map(|e| (e.actor_id, e.data["reason"].clone())).collect::<Vec<_>>())
+        })
+        .unwrap();
+    assert_eq!(by.len(), 1);
+    assert_eq!(by[0].0, "service:hub", "the hub's act, not the laptop owner's");
+    assert!(by[0].1.as_str().unwrap_or_default().contains("by hub-admin"), "{:?}", by[0].1);
+}

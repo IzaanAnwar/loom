@@ -69,7 +69,7 @@ pub trait HubStore: Send + Sync {
     fn renew_lease(&self, name: &str, holder: &str, until: Ts) -> Result<bool>;
     fn set_closed(&self, id: &str, at: Option<Ts>) -> Result<()>;
     /// CER-726: closes or cancels an outcome by hand (`ended` = closed or cancelled), with why.
-    fn end_outcome(&self, id: &str, ended: &str, reason: &str, at: Ts) -> Result<()>;
+    fn end_outcome(&self, id: &str, ended: &str, reason: &str, by: &str, at: Ts) -> Result<()>;
     fn set_assignee(&self, id: &str, who: Option<&str>, at: Option<Ts>) -> Result<()>;
     /// CER-638: a card's title and repo as people edit them on the board.
     fn edit_outcome(&self, id: &str, title: &str, repo: Option<&str>) -> Result<()>;
@@ -228,7 +228,7 @@ fn add_columns(c: &Connection) -> Result<()> {
         Ok(st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     };
     let outcome = columns("outcome")?;
-    for col in ["ended", "end_reason"] {
+    for col in ["ended", "end_reason", "ended_by"] {
         if !outcome.iter().any(|h| h == col) {
             c.execute_batch(&format!("ALTER TABLE outcome ADD COLUMN {col} TEXT"))?;
         }
@@ -401,7 +401,7 @@ fn seq_fact_row(r: &Row) -> rusqlite::Result<(i64, Fact)> {
 
 const OUTCOME: &str =
     "id, num, title, repo, assignee_id, created_by, created_at, assigned_at, jira_key, jira_status, closed_at, ended, \
-     end_reason";
+     end_reason, ended_by";
 fn outcome_row(r: &Row) -> rusqlite::Result<Outcome> {
     Ok(Outcome {
         id: r.get(0)?,
@@ -417,6 +417,7 @@ fn outcome_row(r: &Row) -> rusqlite::Result<Outcome> {
         closed_at: r.get(10)?,
         ended: r.get(11)?,
         end_reason: r.get(12)?,
+        ended_by: r.get(13)?,
         card: None,
     })
 }
@@ -686,7 +687,7 @@ impl HubStore for SqliteHub {
 
     fn insert_outcome(&self, o: &Outcome) -> Result<()> {
         self.c.lock()?.execute(
-            &format!("INSERT INTO outcome ({OUTCOME}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            &format!("INSERT INTO outcome ({OUTCOME}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
                 o.id,
                 o.num,
@@ -700,7 +701,8 @@ impl HubStore for SqliteHub {
                 o.jira_status,
                 o.closed_at,
                 o.ended,
-                o.end_reason
+                o.end_reason,
+                o.ended_by
             ],
         )?;
         Ok(())
@@ -761,10 +763,10 @@ impl HubStore for SqliteHub {
         Ok(())
     }
 
-    fn end_outcome(&self, id: &str, ended: &str, reason: &str, at: Ts) -> Result<()> {
+    fn end_outcome(&self, id: &str, ended: &str, reason: &str, by: &str, at: Ts) -> Result<()> {
         self.c.lock()?.execute(
-            "UPDATE outcome SET ended = ?, end_reason = ?, closed_at = ? WHERE id = ?",
-            params![ended, reason, at, id],
+            "UPDATE outcome SET ended = ?, end_reason = ?, ended_by = ?, closed_at = ? WHERE id = ?",
+            params![ended, reason, by, at, id],
         )?;
         Ok(())
     }
