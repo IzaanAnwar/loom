@@ -375,7 +375,11 @@ fn an_agent_under_full_access_says_why_and_never_passes_an_owner_only_gate_alone
     };
     // D-1023: merge gates are the owner's alone by default: not even the owner's words relayed pass one, and an
     // agent can't switch that off under the grant.
-    let relayed = ops::decide::How { relayed: true, context: Some("owner in chat: 'approve 610'".into()) };
+    let relayed = ops::decide::How {
+        relayed: true,
+        context: Some("owner in chat: 'approve 610'".into()),
+        picked: false,
+    };
     let refused = answer(&mut env, relayed).unwrap_err();
     assert!(refused.message.contains("owner's alone"), "{}", refused.message);
     let off = |tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx| {
@@ -385,10 +389,18 @@ fn an_agent_under_full_access_says_why_and_never_passes_an_owner_only_gate_alone
     env.as_(&human(), off);
     let bare = answer(&mut env, ops::decide::How::default()).unwrap_err();
     assert_eq!(bare.code, ErrorCode::Refused, "the grant alone passes no gate");
-    let rule = ops::decide::How { relayed: false, context: Some("owner rule: merges are the orchestrator's".into()) };
+    let rule = ops::decide::How {
+        relayed: false,
+        context: Some("owner rule: merges are the orchestrator's".into()),
+        picked: false,
+    };
     let ruled = answer(&mut env, rule).unwrap_err();
     assert!(ruled.message.contains("needs the owner"), "{}", ruled.message);
-    let owners = ops::decide::How { relayed: true, context: Some("owner in Hoshi's chat 20:24: 'approve 610'".into()) };
+    let owners = ops::decide::How {
+        relayed: true,
+        context: Some("owner in Hoshi's chat 20:24: 'approve 610'".into()),
+        picked: false,
+    };
     answer(&mut env, owners).unwrap().unwrap();
     let passed = env.db.read(|r| r.decision(&d.id)).unwrap().unwrap();
     let from = passed.answer_from.unwrap();
@@ -490,7 +502,7 @@ fn merge_gates_are_the_owners_alone_and_show_what_their_pr_holds() {
     };
     // The flow before D-1023: an agent passes it under the grant, saying why.
     set(&mut env, "off");
-    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()) };
+    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()), picked: false };
     env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how)).unwrap();
     assert!(check(&mut env), "passed by an agent while the setting is off");
     // Owner-only: that answer no longer lets the merge through, and the gate waits on the owner with its PR's facts.
@@ -806,7 +818,7 @@ fn a_hold_is_told_only_to_a_live_session() {
     };
     let asked = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), None));
-    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()) };
+    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()), picked: false };
     env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &asked.id, "Approve", &how)).unwrap();
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("on"), None));
     sync(&mut env, &w, "1234567abcd", "SUCCESS");
@@ -858,7 +870,7 @@ fn a_session_whose_pr_waits_on_the_owners_gate_keeps_its_claims() {
     let d = gate(&mut env, &w);
     env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, PR, ClaimHow::Auto, None));
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), None));
-    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()) };
+    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()), picked: false };
     env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how)).unwrap();
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("on"), None));
     assert!(on_needs_you(&mut env, &d.id));
@@ -887,7 +899,7 @@ fn an_agent_asked_merge_gate_an_agent_passed_waits_on_the_owner() {
     };
     let asked = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), None));
-    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()) };
+    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()), picked: false };
     env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &asked.id, "Approve", &how)).unwrap();
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("on"), None));
     assert!(!on_needs_you(&mut env, &asked.id), "no PR open on its item yet");
@@ -909,7 +921,7 @@ fn no_agent_supersedes_drops_or_copies_onto_a_merge_gate() {
     let w = env.work("Invoices");
     sync(&mut env, &w, "1234567abcd", "SUCCESS");
     let d = gate(&mut env, &w);
-    let relayed = ops::decide::How { relayed: true, context: Some("owner in chat: 'merge it'".into()) };
+    let relayed = ops::decide::How { relayed: true, context: Some("owner in chat: 'merge it'".into()), picked: false };
     let id = d.id.clone();
     let drop =
         env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::drop_with(tx, ctx, &id, Some("moot"), &relayed));
@@ -952,7 +964,7 @@ fn a_config_file_never_turns_owner_only_gates_off() {
     env.start_session("s1");
     env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
     let d = gate(&mut env, &w);
-    let how = ops::decide::How { relayed: true, context: Some("owner in chat".into()) };
+    let how = ops::decide::How { relayed: true, context: Some("owner in chat".into()), picked: false };
     let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
         ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how).map(|o| o.map(|_| ()))
     });

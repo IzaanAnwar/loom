@@ -13,6 +13,9 @@ export function answerSource(f: AnswerFrom): string {
     case 'prompt':
       who = `${f.actor} typing in a session's prompt`;
       break;
+    case 'question':
+      who = `${f.actor} in the question box`;
+      break;
     case 'council':
       who = f.head ? `the council at ${f.head.slice(0, 7)}` : 'the council';
       break;

@@ -677,7 +677,7 @@ export interface Decision {
   answer_from?: AnswerFrom;
 }
 
-export type AnswerVia = 'board' | 'terminal' | 'prompt' | 'session' | 'council' | 'import';
+export type AnswerVia = 'board' | 'terminal' | 'prompt' | 'question' | 'session' | 'council' | 'import';
 
 /** An answer's provenance: the owner on the board or in a terminal, an agent in a session, or the council. */
 export interface AnswerFrom {

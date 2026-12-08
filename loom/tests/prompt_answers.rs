@@ -70,7 +70,7 @@ fn pasted_text_and_a_relayed_agent_answer_are_not_the_owners() {
     let parent = env.work("Expiry alerts");
     let plan: PlanFile = toml::from_str(include_str!("../fixtures/cli/plan.toml")).unwrap();
     let p = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan));
-    let how = ops::decide::How { relayed: true, context: Some(format!("approve {}", p.id)) };
+    let how = ops::decide::How { relayed: true, context: Some(format!("approve {}", p.id)), picked: false };
     env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &p.id, "Approve", &how)).unwrap();
     let refused =
         env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::work::decompose(tx, ctx, &parent, None, Some(&p.id)));
@@ -222,7 +222,7 @@ fn only_the_failed_checks_the_question_named_are_merged_over() {
 #[test]
 fn an_agent_or_a_typed_answer_never_answers_the_merge_before_ci_question() {
     let (mut env, w, id) = skip_env("prompt-skip-ci-agent");
-    let how = ops::decide::How { relayed: true, context: Some("the owner said wait".into()) };
+    let how = ops::decide::How { relayed: true, context: Some("the owner said wait".into()), picked: false };
     let r =
         env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &id, "Wait for CI", &how));
     assert!(r.is_err(), "an agent's answer is refused: {r:?}");

@@ -39,7 +39,11 @@ fn a_relay_citing_an_answer_whose_scope_does_not_cover_the_question_is_refused_w
     env.as_(&human(), |tx, ctx| grant_scope::set(tx, ctx, &granted, &["Nami".into()], "read-only kubectl on QA"));
 
     let other = ask(&mut env, "s2", DecisionKind::Approval, "Restart the QA pods", "Restart the QA pods with kubectl?");
-    let how = ops::decide::How { relayed: true, context: Some(format!("the owner said go in {granted}")) };
+    let how = ops::decide::How {
+        relayed: true,
+        context: Some(format!("the owner said go in {granted}")),
+        picked: false,
+    };
     let err = env
         .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &other, "go", &how))
         .unwrap_err();

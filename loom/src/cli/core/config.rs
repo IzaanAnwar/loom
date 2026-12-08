@@ -326,13 +326,20 @@ fn write_checked_with(
                  agent's, so it would only ask you again. Run this in a separate terminal: `{command}`"
             )));
         }
-        let d = app.write(Source::Cli, |tx, ctx| crate::domain::ops::decide::ask(tx, ctx, &ask))?;
-        return Err(Error::refused(format!(
-            "{} {} the owner's to change; asked the owner as {} (they run `{command}`)",
-            keys.join(", "),
-            if keys.len() == 1 { "is" } else { "are" },
-            d.id
-        )));
+        // CER-745: the owner approved this exact command by their pick in this session's question box.
+        let approved =
+            app.write(Source::Cli, |tx, ctx| crate::domain::ops::pick::approve_command(tx, ctx, &command))?;
+        if approved.is_none() {
+            let d = app.write(Source::Cli, |tx, ctx| crate::domain::ops::decide::ask(tx, ctx, &ask))?;
+            return Err(Error::refused(format!(
+                "{} {} the owner's to change; asked the owner as {}: they run `{command}`, or pick yes when you put \
+                 {} to them in the question box, then run it again",
+                keys.join(", "),
+                if keys.len() == 1 { "is" } else { "are" },
+                d.id,
+                d.id
+            )));
+        }
     }
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;

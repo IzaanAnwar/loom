@@ -299,6 +299,8 @@ const CONTEXT_CHARS: usize = 500;
 pub struct How {
     pub relayed: bool,
     pub context: Option<String>,
+    /// CER-745: the answer is the owner's pick in the question box, which the caller's command records.
+    pub picked: bool,
 }
 
 pub fn answer(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str) -> Result<Decision> {
@@ -312,6 +314,7 @@ pub fn from_caller(tx: &dyn Reader, ctx: &Ctx, how: &How) -> Result<AnswerFrom> 
         Source::Import => AnswerVia::Import,
         _ if ctx.actor.id == super::council::ACTOR => AnswerVia::Council,
         _ if ctx.actor.id == super::rule::ACTOR => AnswerVia::Rule,
+        _ if ctx.is_human() && how.picked => AnswerVia::Question,
         // CER-728: the owner's typing in a session's prompt, as the prompt hook records it.
         _ if ctx.is_human() && ctx.source == Source::Hook => AnswerVia::Prompt,
         _ if ctx.is_human() => AnswerVia::Terminal,
@@ -694,6 +697,27 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
             answer.trim()
         ))));
     }
+    // CER-745: the asking session's command after the owner picked this answer to the gate in its question box is
+    // the owner's answer; a relayed one never is.
+    let picked = match ctx.actor.kind == ActorKind::Agent && d.gate_for.is_some() && !how.relayed {
+        true => super::pick::covering(&*tx, &d, ctx.session_id.as_deref(), answer)?,
+        false => None,
+    };
+    let (owner, from_pick);
+    let (ctx, how) = match &picked {
+        Some(p) => {
+            owner = Ctx {
+                actor: super::self_actor(ctx.cfg),
+                source: Source::Hook,
+                grant: None,
+                on_behalf_of: None,
+                ..ctx.clone()
+            };
+            from_pick = How { relayed: false, context: Some(p.context()), picked: true };
+            (&owner, &from_pick)
+        }
+        None => (ctx, how),
+    };
     let ctx = &guard_gate(ctx, &d, "answer")?;
     super::skip_ci::guard_answer(&*tx, ctx, &d)?;
     guard_relay(&*tx, ctx, &d, how)?;
@@ -951,6 +975,7 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
     let copied = How {
         relayed: true,
         context: how.context.clone().or_else(|| Some(format!("the owner's answer to {twin}"))),
+        picked: false,
     };
     guard_agent_gate(&*tx, ctx, &d, &copied)?;
     let (Some(answer), Some(source)) = (t.answer.clone(), t.answer_from.clone()) else {
@@ -999,6 +1024,7 @@ pub fn describe(f: &AnswerFrom) -> String {
         AnswerVia::Board => format!("{} on the board", f.actor),
         AnswerVia::Terminal => format!("{} in a terminal", f.actor),
         AnswerVia::Prompt => format!("{} typing in a session's prompt", f.actor),
+        AnswerVia::Question => format!("{} in the question box", f.actor),
         AnswerVia::Council => match f.head.as_deref() {
             Some(h) => format!("the council at {}", super::gate::short(h)),
             None => "the council".to_string(),
@@ -1040,7 +1066,9 @@ pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &st
     let owners = d
         .answer_from
         .as_ref()
-        .is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt))
+        .is_some_and(|f| {
+            matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt | AnswerVia::Question)
+        })
         || d.answered_by.as_deref().is_some_and(|a| a == ctx.cfg.me.id);
     if owners && !ctx.is_human() && ctx.on_behalf_of.is_none() && !(how.relayed && how.context.is_some()) {
         return Err(Error::refused(format!(

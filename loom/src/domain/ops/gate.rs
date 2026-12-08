@@ -276,7 +276,10 @@ pub fn pr_open_for(r: &dyn Reader, d: &Decision) -> Result<bool> {
 /// council's or a rule's, and not an agent acting on the owner's behalf.
 pub fn answered_by_owner(d: &Decision) -> bool {
     match &d.answer_from {
-        Some(f) => matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Import) && d.answered_grant.is_none(),
+        Some(f) => {
+            matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Import | AnswerVia::Question)
+                && d.answered_grant.is_none()
+        }
         None => d.answered_grant.is_none() && d.answered_by.as_deref().is_some_and(|b| !b.starts_with("service:") && !b.starts_with("agent:")),
     }
 }

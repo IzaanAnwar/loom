@@ -95,6 +95,9 @@ pub mod ty {
     pub const DECISION_DISTINCT: &str = "decision.distinct";
     /// CER-584: a later answer in other words that picks no other option: kept as a note on the decision.
     pub const DECISION_NOTED: &str = "decision.noted";
+    /// CER-745: the owner picked an answer to a gate or an owner config change in an interactive session's question
+    /// box (data `answer`, `head` for a merge gate, `tool_use_id`): that session's command for it is the owner's.
+    pub const DECISION_PICKED: &str = "decision.picked";
     /// The asking agent checked a task the owner marked done (CER-316): passed or failed, and what it saw.
     pub const DECISION_CHECKED: &str = "decision.checked";
     /// CER-645: the owner asked for a plainer explanation instead of answering (`{note?}`); the ask stays open and is

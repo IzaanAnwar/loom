@@ -283,7 +283,10 @@ impl Match {
 /// Another agent's answer to the owner's question never stands in for the owner.
 pub fn owner_answer(d: &Decision) -> Option<String> {
     let from = d.answer_from.as_ref()?;
-    let owners = matches!(from.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt | AnswerVia::Rule);
+    let owners = matches!(
+        from.via,
+        AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt | AnswerVia::Question | AnswerVia::Rule
+    );
     (owners && matches!(d.state, DecisionState::Answered | DecisionState::Done)).then(|| d.answer.clone()).flatten()
 }
 

@@ -801,9 +801,11 @@ str_enum!(AnswerVia {
     Import = "import",
     Rule = "rule",
     Prompt = "prompt",
+    Question = "question",
 });
 
-/// An answer's provenance (`prompt`: the owner typing in an interactive session, CER-728; never a gate's pass):
+/// An answer's provenance (`prompt`: the owner typing in an interactive session, CER-728; `question`: the owner's
+/// pick in the question box of an interactive session, CER-745):
 /// the owner on the board or in a terminal, an agent in a session (maybe relaying the
 /// owner's words), or the council passing a gate on its checks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

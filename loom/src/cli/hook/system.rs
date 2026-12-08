@@ -117,6 +117,12 @@ pub fn typed_by_a_person(chain: &[Proc]) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Whether a person runs this hook's session at their terminal (`typed_by_a_person`): what a typed answer or a pick in
+/// the question box needs to count as the owner's.
+pub fn owner_at_the_session() -> std::result::Result<(), String> {
+    typed_by_a_person(&hook_ancestry())
+}
+
 /// The command name of a live process; `None` when no such process runs.
 pub fn command_name(pid: i64) -> Option<String> {
     proc_info(pid).map(|(_, comm)| comm).filter(|s| !s.is_empty())

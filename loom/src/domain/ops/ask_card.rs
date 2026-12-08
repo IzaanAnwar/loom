@@ -329,7 +329,9 @@ pub fn earlier(r: &dyn Reader, d: &Decision) -> Result<Vec<Earlier>> {
         let owners = x
             .answer_from
             .as_ref()
-            .is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt));
+            .is_some_and(|f| {
+                matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt | AnswerVia::Question)
+            });
         let Some(answer) = x.answer.clone().filter(|_| owners && x.id != d.id) else { continue };
         if out.iter().any(|e| e.id == x.id) {
             continue;

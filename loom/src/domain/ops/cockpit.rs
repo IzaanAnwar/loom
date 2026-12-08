@@ -187,6 +187,11 @@ pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool, incoming: (&s
     if d.state == DecisionState::Open && own && d.gate_for.is_none() && scoped {
         return Ok(Verdict::Join);
     }
+    // CER-745: an open gate the pop-up names (with its options) is put to the owner in the question box; the pick is
+    // recorded as theirs only from an interactive session, and the session's command for it is then accepted.
+    if pop_up && d.state == DecisionState::Open && d.gate_for.is_some() && m.how == reask::How::Named {
+        return Ok(Verdict::Join);
+    }
     let handle = reask::handle_of(r, d.asked_by_session.as_deref())?;
     Ok(Verdict::Refuse(reask::refusal(m, handle.as_deref(), ctx.now, pop_up, own)))
 }
@@ -419,8 +424,17 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// The owner answered the pop-up (PostToolUse): each question's decision is answered in the owner's name, through
-/// the terminal, unless the board or a rule answered it first. Only decisions this call asked or joined.
-pub fn answered_in_terminal(tx: &mut dyn Tx, ctx: &Ctx, tool_use_id: &str, response: &Value) -> Result<Vec<String>> {
+/// the terminal, unless the board or a rule answered it first. Only decisions this call asked or joined. CER-745:
+/// when the session runs interactively at the owner's terminal (`owner_here`), the pick on a gate or an owner config
+/// change is recorded as the owner's (`pick::record`): a gate is never answered here, only the session's command for
+/// it is accepted after.
+pub fn answered_in_terminal(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    tool_use_id: &str,
+    response: &Value,
+    owner_here: bool,
+) -> Result<Vec<String>> {
     let asks = recent_asks(&*tx, ctx.now.minus(std::time::Duration::from_secs(86_400)))?;
     let this_call: Vec<&AskRow> =
         asks.iter().filter(|a| a.tool_use.as_deref() == Some(tool_use_id) && a.session == ctx.session_id).collect();
@@ -454,7 +468,13 @@ pub fn answered_in_terminal(tx: &mut dyn Tx, ctx: &Ctx, tool_use_id: &str, respo
         }
         let Some(id) = id else { continue };
         let d = need_decision(&*tx, &id)?;
-        if d.state != DecisionState::Open || d.gate_for.is_some() || done.contains(&d.id) {
+        if d.state != DecisionState::Open || done.contains(&d.id) {
+            continue;
+        }
+        if owner_here && (d.gate_for.is_some() || d.kind == DecisionKind::Command) {
+            super::pick::record(tx, ctx, &d, &answer, tool_use_id)?;
+        }
+        if d.gate_for.is_some() {
             continue;
         }
         // The owner asked back ("what is cer 469?"): the decision stays open and the asker is told, never dropped.
