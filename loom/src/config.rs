@@ -60,6 +60,8 @@ pub struct Config {
     pub runs: RunsConfig,
     pub capacity: CapacityConfig,
     #[serde(default)]
+    pub today: TodayConfig,
+    #[serde(default)]
     pub domain: BTreeMap<String, DomainConfig>,
     #[serde(default)]
     pub gh: crate::gh::GhConfig,
@@ -515,6 +517,20 @@ pub struct RunsConfig {
 
 fn default_call_alive() -> String {
     "2h".into()
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct TodayConfig {
+    pub running_agents: usize,
+    pub waiting_reviews: usize,
+    pub utc_offset_minutes: i16,
+}
+
+impl Default for TodayConfig {
+    fn default() -> Self {
+        Self { running_agents: 4, waiting_reviews: 5, utc_offset_minutes: 0 }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

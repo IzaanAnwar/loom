@@ -572,3 +572,10 @@ A derived cache in the same file: `search_doc` (one per thing a click opens; `ke
 - **Query** (`search::query`): an exact id (`CER-n`, `cer n`, `D-n`, `M-n`, `MK-n`, `REL-n`, `repo#n`, a PR URL, a sha of 7+ hex characters with a digit, a session name or id) is a jump, then the docs that name it; `"…"` is a required phrase; `type:` `repo:` `in:` `by:` `since:` `is:` are filters; a time word (`today`, `yesterday`, a weekday, `this week`, `last week`, UTC days) or a person's or session's name next to other words is an `auto` chip; question filler is dropped; plural, `-ed` and `-ing` endings are trimmed (stem of 4+ characters). A row (an item with its handoff, comments and evidence is one row) must hold every term across its chunks; it ranks by its best chunk's bm25 (title 3, body 1, each term a prefix from 3 characters), plus 0.3 of up to 3 other matching docs (`depth`), ×1.3 for items and decisions and ×0.7 for commits (`kind`), ×2 when it names an id in the query (`entity`), ×0.85 for done or cancelled items for the owner (`finished`). No OR fallback: no row holds every word, no result, and "did you mean" offers indexed words within 2 edits of the unknown ones.
 - **No export.** Results are snippets; no command or route returns stored texts in bulk, and the preview returns one doc. Nothing leaves the machine.
 
+
+`loom today` reads the current day using `[today].utc_offset_minutes` (UTC by
+default). `running_agents` and `waiting_reviews` default to 4 and 5. Older done
+items age out of Today and remain in the agent board’s history. Use
+`loom work snooze ENG-42 --until 2026-01-02` to hide an item until that date
+or `loom work link-shared ENG-42 shared:01ARZ3NDEKTSV4RRFFQ69G5FAV` to link
+it to the shared board.

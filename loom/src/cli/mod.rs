@@ -165,7 +165,7 @@ pub enum Command {
     Feed(core::feed::FeedArgs),
     /// The team's weekly flow: merged, verified, shipped, time per stage.
     Progress(core::feed::ProgressArgs),
-    /// The manager's five questions in sentences: needs me, shipped, blocked, where work waits, the trend.
+    /// What needs your attention, today’s work and what finished today.
     Today,
     /// Per service: what merged since its last prod tag, each item's proof matrix, the tag order, ready or not.
     Train(core::train::TrainArgs),

@@ -92,6 +92,7 @@ pub mod team_reach;
 pub mod team_receipts;
 pub mod thread;
 pub mod today;
+pub mod today_board;
 pub mod topic;
 pub mod train;
 pub mod truth;
