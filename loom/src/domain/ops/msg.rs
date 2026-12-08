@@ -1058,7 +1058,7 @@ fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Ki
     )))
 }
 
-const CARRIED: [&str; 14] = [
+const CARRIED: [&str; 15] = [
     "to",
     "text",
     "kind",
@@ -1068,6 +1068,7 @@ const CARRIED: [&str; 14] = [
     "to_owner",
     "reply_to",
     "work",
+    "shared_work",
     "by",
     "via",
     "desk",
