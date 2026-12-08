@@ -88,7 +88,7 @@ pub fn parse_tag_arg(cfg: &GhConfig, arg: &str) -> Result<TagArg> {
     Ok(TagArg { key, repo, prev, tag })
 }
 
-fn is_tag_name(t: &str) -> bool {
+pub(super) fn is_tag_name(t: &str) -> bool {
     !t.is_empty()
         && !t.starts_with('-')
         && !t.contains("..")
@@ -124,6 +124,14 @@ pub(crate) fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
     let start = start + tag[start..].find(|c: char| c.is_ascii_digit())?;
     let parts: Option<Vec<u64>> = tag[start..].split('.').map(|p| p.parse().ok()).collect();
     Some((&tag[..start], parts?))
+}
+
+/// A pre-release or build tag (`rel-v1.0.0-rc1`, `v1.2.0+build5`): a version sits before its last number, so its
+/// prefix is never a release family of its own.
+pub(crate) fn prerelease(tag: &str) -> bool {
+    version(tag).is_some_and(|(prefix, _)| {
+        prefix.as_bytes().windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit())
+    })
 }
 
 /// The highest tag with the same prefix and a lower version, so `rel-v0.3.19` follows `rel-v0.3.18`

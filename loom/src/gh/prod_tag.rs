@@ -7,7 +7,7 @@ use super::lineage::{TagAsk, TagRow};
 use super::release::{self, Range, ReleaseRecorded, Shipped, TagArg};
 use crate::config::{Config, DeployConfig};
 use crate::domain::ops::Ctx;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::store::{Reader, Tx};
 
 /// One `[gh.repos]` key whose prod tags the sync follows.
@@ -51,7 +51,7 @@ pub fn watches(r: &dyn Reader, cfg: &Config) -> Result<Vec<Watch>> {
         let released: Vec<String> = releases.iter().filter_map(|x| x.tags.get(key).cloned()).collect();
         let mut families: Vec<String> = released
             .iter()
-            .filter(|t| !qa_tag(&cfg.deploy, key, t))
+            .filter(|t| !qa_tag(&cfg.deploy, key, t) && !release::prerelease(t))
             .filter_map(|t| release::version(t).map(|(p, _)| p.to_string()))
             .collect();
         families.sort();
@@ -73,7 +73,7 @@ pub fn asks(watches: &[Watch]) -> Vec<TagAsk> {
     for w in watches {
         let globs = w.prod_tags.iter().map(|g| g.split(['*', '?', '[']).next().unwrap_or_default().to_string());
         for family in w.families.iter().cloned().chain(globs) {
-            let ask = TagAsk { repo: w.full.clone(), family };
+            let ask = TagAsk { repo: w.full.clone(), family, after: None };
             if !out.contains(&ask) {
                 out.push(ask);
             }
@@ -86,32 +86,71 @@ fn prod_tag(w: &Watch, tag: &str) -> bool {
     w.prod_tags.iter().any(|g| super::gate::glob_match(g, tag))
 }
 
-/// The tags to record for `w`, oldest first: newer than its family's newest recorded tag, or of a family nothing
-/// recorded and matching `[coord] prod_tags`; no QA tag; and a deploy workflow of the key passed on the tag itself.
-pub fn deployed(w: &Watch, tags: &[TagRow], deploy: &DeployConfig) -> Vec<String> {
-    let newest = |family: &str| {
-        w.released.iter().filter_map(|t| release::version(t)).filter(|(p, _)| *p == family).map(|(_, v)| v).max()
+/// Where a tag name stands for `w`, before its runs are looked at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Seen {
+    /// Newer than its family's newest recorded tag, or of a family nothing recorded that `[coord] prod_tags` admits.
+    New,
+    /// Of a recorded family and no newer than its newest recorded tag.
+    Old,
+    /// A QA tag, a pre-release, no version, or a family nothing recorded and `[coord] prod_tags` does not admit.
+    Other,
+}
+
+fn seen(w: &Watch, tag: &str, deploy: &DeployConfig) -> (Seen, Vec<u64>) {
+    // A pre-release (`rel-v1.0.0-rc1`) parses as its own family (`rel-v1.0.0-rc`) that `rel-v*` matches: it is
+    // dropped before a family is chosen, or it would claim the whole history ahead of `rel-v1.0.0`.
+    if qa_tag(deploy, &w.key, tag) || release::prerelease(tag) {
+        return (Seen::Other, Vec::new());
+    }
+    let Some((family, v)) = release::version(tag) else { return (Seen::Other, Vec::new()) };
+    let newest =
+        w.released.iter().filter_map(|t| release::version(t)).filter(|(p, _)| *p == family).map(|(_, v)| v).max();
+    let seen = match newest {
+        Some(n) if v > n => Seen::New,
+        Some(_) => Seen::Old,
+        None if prod_tag(w, tag) => Seen::New,
+        None => Seen::Other,
     };
+    (seen, v)
+}
+
+/// The tags to record for `w`, oldest first: newer than its family's newest recorded tag, or of a family nothing
+/// recorded and matching `[coord] prod_tags`; no QA tag or pre-release; and a deploy workflow of the key passed on
+/// the tag itself.
+pub fn deployed(w: &Watch, tags: &[TagRow], deploy: &DeployConfig) -> Vec<String> {
     let mut found: Vec<(Vec<u64>, String)> = tags
         .iter()
-        .filter(|t| t.repo == w.full && !qa_tag(deploy, &w.key, &t.name))
+        .filter(|t| t.repo == w.full)
         .filter_map(|t| {
-            let (family, v) = release::version(&t.name)?;
-            let newer = match newest(family) {
-                Some(n) => v > n,
-                None => prod_tag(w, &t.name),
-            };
+            let (seen, v) = seen(w, &t.name, deploy);
             let passed = t.runs.iter().any(|d| {
                 d.passed()
                     && d.branch.as_deref() == Some(t.name.as_str())
                     && deploy.is_qa_deploy(Some(&w.key), &d.workflow)
             });
-            (newer && passed).then(|| (v, t.name.clone()))
+            (seen == Seen::New && passed).then(|| (v, t.name.clone()))
         })
         .collect();
     found.sort();
     found.dedup();
     found.into_iter().map(|(_, t)| t).collect()
+}
+
+/// One page of a prod tag ask (`names`, newest first) for the watches of `repo`: how many could be new prod
+/// releases, and whether the page reached a recorded release's tag or an older one, past which nothing is new.
+pub fn page_seen(watches: &[Watch], repo: &str, names: &[String], deploy: &DeployConfig) -> (usize, bool) {
+    let mut new = 0;
+    let mut old = false;
+    for name in names {
+        let seen: Vec<Seen> = watches.iter().filter(|w| w.full == repo).map(|w| seen(w, name, deploy).0).collect();
+        if seen.contains(&Seen::New) {
+            new += 1;
+        } else if seen.contains(&Seen::Old) {
+            old = true;
+        }
+    }
+    (new, old)
 }
 
 /// Reads each tag's range from the clone, oldest first: a later tag's range starts at the one before it. With no
@@ -142,11 +181,24 @@ pub fn ranges(w: &Watch, tags: &[String]) -> Vec<(String, std::result::Result<De
     out
 }
 
-/// Records a detected tag, unless a release already holds it (someone ran `release record` meanwhile).
+/// Records a detected tag, unless a release already holds it (someone ran `release record` meanwhile). A
+/// whole-history range was read while the key had no release; a release recorded for the key since then makes it
+/// stale, so it is refused and the next sync reads the range again.
 pub fn record(tx: &mut dyn Tx, ctx: &Ctx, d: Detected) -> Result<Option<ReleaseRecorded>> {
-    let held = tx.releases()?.iter().any(|r| r.tags.get(&d.shipped.key) == Some(&d.shipped.tag));
-    if held {
+    let releases = tx.releases()?;
+    if releases.iter().any(|r| r.tags.get(&d.shipped.key) == Some(&d.shipped.tag)) {
         return Ok(None);
+    }
+    if d.shipped.prev.is_empty()
+        && let Some(r) = releases.iter().find(|r| r.tags.contains_key(&d.shipped.key))
+    {
+        return Err(Error::refused(format!(
+            "{id} was recorded for {key} after this sync read {tag}'s whole history as its first release; not \
+             recorded, the next sync reads its range again",
+            id = r.id,
+            key = d.shipped.key,
+            tag = d.shipped.tag
+        )));
     }
     release::record(tx, ctx, vec![d.shipped], &[d.range]).map(Some)
 }
@@ -234,5 +286,41 @@ mod tests {
         w.released.push("pre.v0.8.40".into());
         let qa = vec![tag("pre.v0.8.47", vec![run("pre.v0.8.47", "Terraform Deploy", "success")])];
         assert!(deployed(&w, &qa, &deploy()).is_empty(), "a QA tag is never a prod release");
+    }
+
+    /// Review round 2 (round 1 S1): an rc of the same prefix parses as family `rel-v1.0.0-rc`, which `rel-v*`
+    /// matches; it is dropped before a family is chosen, so only the stable tag counts.
+    #[test]
+    fn a_same_prefix_rc_is_no_prod_release() {
+        let mut w = watch();
+        w.released.clear();
+        w.families.clear();
+        w.prod_tags = vec!["rel-v*".into()];
+        let tags = vec![
+            tag("rel-v1.0.0", vec![run("rel-v1.0.0", "Terraform Deploy", "success")]),
+            tag("rel-v1.0.0-rc1", vec![run("rel-v1.0.0-rc1", "Terraform Deploy", "success")]),
+            tag("rel-v1.0.1+build5", vec![run("rel-v1.0.1+build5", "Terraform Deploy", "success")]),
+        ];
+        assert_eq!(deployed(&w, &tags, &deploy()), ["rel-v1.0.0"]);
+        w.released.push("rel-v1.0.0-rc1".into());
+        assert_eq!(deployed(&w, &tags, &deploy()), ["rel-v1.0.0"], "a recorded rc is no family either");
+    }
+
+    /// Review round 2 (round 1 N5): a page of QA tags, rcs and tags no prod glob admits holds nothing new, so the
+    /// sync reads the next page; a page that reaches a recorded tag stops it.
+    #[test]
+    fn a_page_of_rejected_tags_asks_for_the_next() {
+        let mut fresh = watch();
+        fresh.released.clear();
+        fresh.families.clear();
+        fresh.prod_tags = vec!["core.v*".into()];
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let qa = names(&["pre.v0.8.50", "core.v0.8.50-rc2", "core.v0.8.50-rc1", "pre.v0.8.49", "edge.v0.1.0"]);
+        assert_eq!(page_seen(&[fresh.clone()], "acme/acme-infra", &qa, &deploy()), (0, false));
+        let next = names(&["core.v0.8.49", "pre.v0.8.48"]);
+        assert_eq!(page_seen(&[fresh], "acme/acme-infra", &next, &deploy()), (1, false));
+        let reached = names(&["pre.v0.8.46", "core.v0.8.45", "core.v0.8.44"]);
+        assert_eq!(page_seen(&[watch()], "acme/acme-infra", &reached, &deploy()), (1, true));
+        assert_eq!(page_seen(&[watch()], "acme/other", &reached, &deploy()), (0, false), "another repo's watch");
     }
 }

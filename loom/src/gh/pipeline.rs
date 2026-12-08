@@ -341,7 +341,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
         if let Some(globs) = repo.key.as_ref().and_then(|key| cfg.deploy.qa_tags.get(key)) {
             for glob in globs {
                 let family = glob.split('*').next().unwrap_or_default().to_string();
-                let ask = lineage::TagAsk { repo: repo.repo.clone(), family };
+                let ask = lineage::TagAsk { repo: repo.repo.clone(), family, after: None };
                 if !tags_asked.contains(&ask) {
                     tags_asked.push(ask);
                 }
@@ -531,21 +531,78 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         .iter()
         .filter_map(|a| thread::query(a).map(|q| (a.clone(), thread::run(&q, t).map_err(|e| e.message))))
         .collect();
+    let more = |q: &str| lineage::run(q, t).map_err(|e| e.message);
     let (contained, releases) = match &lineage {
-        Some(Ok(resp)) => (contained(plan, resp, at), prod_releases(plan, resp, at)),
+        Some(Ok(resp)) => (contained(plan, resp, at), prod_releases(plan, resp, at, &more)),
         _ => (Vec::new(), Vec::new()),
     };
     Fetched { at, prs, lineage, tags, threads, contained, releases }
 }
 
-/// The new prod tags whose deploy passed, with the range each ships (read from the clone).
+/// Pages read past the first for one prod tag ask, at most.
+pub const MORE_TAG_PAGES: usize = 4;
+
+/// The new prod tags whose deploy passed, with the range each ships (read from the clone). A prod tag ask whose
+/// page held fewer than `TAGS_PER_FAMILY` tags that could be new, and reached no recorded tag, reads its next page
+/// with `more` (a lineage call), so newer QA tags or pre-releases sharing the prefix cannot hide a prod tag.
 pub fn prod_releases(
     plan: &Plan,
     resp: &lineage::Response,
     at: Ts,
+    more: &dyn Fn(&str) -> std::result::Result<lineage::Response, String>,
 ) -> Vec<(String, std::result::Result<prod_tag::Detected, String>)> {
-    let rows = lineage::parse(resp, &plan.lineage, at);
-    plan.prod_tags.iter().flat_map(|w| prod_tag::ranges(w, &prod_tag::deployed(w, &rows.tags, &plan.deploy))).collect()
+    let mut tags = lineage::parse(resp, &plan.lineage, at).tags;
+    let mut out = Vec::new();
+    let prod = prod_tag::asks(&plan.prod_tags);
+    // (the ask, the next page's cursor, the tags seen so far that could be new)
+    let mut open: Vec<(lineage::TagAsk, String, usize)> = Vec::new();
+    let follow = |ask: &lineage::TagAsk, page: &lineage::TagPage, seen: usize, open: &mut Vec<_>| {
+        let (new, reached) = prod_tag::page_seen(&plan.prod_tags, &ask.repo, &page.names, &plan.deploy);
+        let seen = seen + new;
+        if let Some(next) = page.next.clone().filter(|_| !reached && seen < lineage::TAGS_PER_FAMILY as usize) {
+            open.push((lineage::TagAsk { after: None, ..ask.clone() }, next, seen));
+        }
+    };
+    for page in lineage::tag_pages(resp, &plan.lineage) {
+        let ask = &plan.lineage.tags[page.ask];
+        if prod.contains(ask) {
+            follow(ask, &page, 0, &mut open);
+        }
+    }
+    for _ in 0..MORE_TAG_PAGES {
+        if open.is_empty() {
+            break;
+        }
+        let asking = std::mem::take(&mut open);
+        let ask = lineage::Ask {
+            tags: asking.iter().map(|(a, c, _)| lineage::TagAsk { after: Some(c.clone()), ..a.clone() }).collect(),
+            jobs: plan.lineage.jobs.clone(),
+            ..Default::default()
+        };
+        let answer = match lineage::query(&plan.clones, &ask) {
+            Ok(Some(q)) => more(&q),
+            Ok(None) => break,
+            Err(e) => Err(e.message),
+        };
+        let resp = match answer {
+            Ok(resp) => resp,
+            Err(e) => {
+                out.extend(asking.iter().map(|(a, _, _)| (format!("{} {}* past its first page", a.repo, a.family), Err(e.clone()))));
+                break;
+            }
+        };
+        for row in lineage::parse(&resp, &ask, at).tags {
+            if !tags.iter().any(|t| t.repo == row.repo && t.name == row.name) {
+                tags.push(row);
+            }
+        }
+        for page in lineage::tag_pages(&resp, &ask) {
+            let (a, _, seen) = &asking[page.ask];
+            follow(a, &page, *seen, &mut open);
+        }
+    }
+    out.extend(plan.prod_tags.iter().flat_map(|w| prod_tag::ranges(w, &prod_tag::deployed(w, &tags, &plan.deploy))));
+    out
 }
 
 /// For each commit read (merge commits, then branch commits newest first) with a passing run that deploys QA for
