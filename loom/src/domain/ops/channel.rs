@@ -401,7 +401,10 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
                 continue;
             }
             if in_spec(r, ctx, &mut works, &e, &m, &spec, desk.is_some())? {
-                if !notices && (is_notice(&e) || (ctx.is_human() && super::team_chat::quiet_for_owner(&m))) {
+                // CER-771: an agent's chatter is muted for the owner, but not a message that names them: the
+                // channel counts it as a mention, so the owner must find it here.
+                let muted = ctx.is_human() && super::team_chat::quiet_for_owner(&m) && !names_owner(ctx, &m);
+                if !notices && (is_notice(&e) || muted) {
                     notices_hidden += 1;
                     continue;
                 }

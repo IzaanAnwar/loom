@@ -1276,7 +1276,9 @@ fn browser(h: &Hub, method: &str, path: &str, cookie: Option<&str>, origin: Opti
     if !body.is_empty() {
         head.push_str("Content-Type: application/json\r\n");
     }
-    write!(s, "{head}\r\n{body}").unwrap();
+    // One write: the hub answers a missing route from the head alone and closes, and a body still on its way then
+    // resets the connection before the answer is read.
+    s.write_all(format!("{head}\r\n{body}").as_bytes()).unwrap();
     let mut buf = Vec::new();
     s.read_to_end(&mut buf).unwrap();
     let buf = String::from_utf8_lossy(&buf).to_string();

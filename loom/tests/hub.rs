@@ -1795,21 +1795,14 @@ fn a_busy_hub_on_a_status_answer_keeps_the_rooms_deadline() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// CER-596: the hub has only the team pages. A laptop board page sends the browser to `/hub`; the team board and
-/// an unknown API path answer as they are.
+/// CER-767: the hub serves no browser pages, so a laptop board page is not found there either; nothing redirects.
 #[test]
-fn the_hub_sends_laptop_pages_to_the_team_board() {
+fn the_hub_has_no_laptop_pages() {
     let h = start_hub("hub-pages");
-    for path in ["/", "/board", "/room/M-1"] {
+    for path in ["/", "/board", "/room/M-1", "/api/home"] {
         let (status, headers, _) = raw(&h.url, "GET", path, None);
-        assert!((300..400).contains(&status), "{path}: {status}");
-        let to = headers.iter().find(|(k, _)| k == "location").map(|(_, v)| v.as_str());
-        assert_eq!(to, Some("/hub"), "{path}");
+        assert_eq!(status, 404, "{path}: {headers:?}");
     }
-    let (status, _, _) = raw(&h.url, "GET", "/api/home", None);
-    assert_eq!(status, 404);
-    let (status, _, _) = raw(&h.url, "GET", "/hub", None);
-    assert!(!(300..400).contains(&status), "/hub is the team board: {status}");
 }
 
 /// CER-596: a first link over a long history that shares nothing reaches the shared facts after it in one pass.
