@@ -13,31 +13,39 @@ const PRUNE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const KEEP_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 
 pub(in crate::cli::core) fn before_heavy(app: &mut App) {
-    let result = app.write(Source::Cli, |tx, ctx| {
-        let last = tx.meta(PRUNE_KEY)?.and_then(|last| last.parse::<crate::clock::Ts>().ok());
-        if last.is_some_and(|last| last > ctx.now.minus(PRUNE_INTERVAL))
-            || !lock::held(tx, "heavy", ctx.now)?.is_empty()
-        {
-            return Ok(0);
-        }
-
-        let root = super::expand(&settings::get(tx, ctx.cfg, "scheduler.target_root")?);
-        let cutoff = UNIX_EPOCH + Duration::from_millis(ctx.now.minus(KEEP_AGE).unix_ms().max(0) as u64);
-        // The write transaction serializes against new heavy leases, including when several runs queue together.
-        let mut freed = 0;
-        for_each_dir(&root, |target| {
-            for_each_dir(target, |profile| {
-                freed += prune_profile(profile, cutoff);
-            });
-        });
-        tx.set_meta(PRUNE_KEY, &ctx.now.to_string())?;
-        Ok(freed)
-    });
-    match result {
+    match prune_when_due(app, prune_root) {
         Ok(freed) if freed > 0 => eprintln!("loom: pruned {} of stale Cargo artifacts", super::gb(freed)),
         Err(error) => eprintln!("loom: could not prune stale Cargo artifacts: {error}"),
         _ => {}
     }
+}
+
+/// A short write transaction takes the turn: the throttle, the heavy-lease check and the stamp. The walk runs after
+/// it commits, so no other writer waits on the filesystem; Cargo's own locks keep a build that starts meanwhile safe.
+fn prune_when_due(app: &mut App, prune: impl FnOnce(&Path, SystemTime) -> u64) -> crate::error::Result<u64> {
+    let due = app.write(Source::Cli, |tx, ctx| {
+        let last = tx.meta(PRUNE_KEY)?.and_then(|last| last.parse::<crate::clock::Ts>().ok());
+        if last.is_some_and(|last| last > ctx.now.minus(PRUNE_INTERVAL))
+            || !lock::held(tx, "heavy", ctx.now)?.is_empty()
+        {
+            return Ok(None);
+        }
+        let root = super::expand(&settings::get(tx, ctx.cfg, "scheduler.target_root")?);
+        let cutoff = UNIX_EPOCH + Duration::from_millis(ctx.now.minus(KEEP_AGE).unix_ms().max(0) as u64);
+        tx.set_meta(PRUNE_KEY, &ctx.now.to_string())?;
+        Ok(Some((root, cutoff)))
+    })?;
+    Ok(due.map_or(0, |(root, cutoff)| prune(&root, cutoff)))
+}
+
+fn prune_root(root: &Path, cutoff: SystemTime) -> u64 {
+    let mut freed = 0;
+    for_each_dir(root, |target| {
+        for_each_dir(target, |profile| {
+            freed += prune_profile(profile, cutoff);
+        });
+    });
+    freed
 }
 
 fn for_each_dir(root: &Path, mut visit: impl FnMut(&Path)) {
@@ -119,6 +127,44 @@ fn stale_artifact(path: &Path, cutoff: SystemTime) -> Option<(u64, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review round 1 S2: the walk runs after the throttle's transaction commits, so another writer is not locked out
+    /// while it reads the disk, and the stamp is already visible to it; a second call inside the interval walks nothing.
+    #[test]
+    fn the_prune_walk_runs_outside_the_write_transaction() {
+        let dir = std::env::temp_dir().join(format!("loom-cargo-prune-tx-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("loom.db");
+        let mut cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
+        cfg.settings.insert("scheduler.target_root".into(), dir.join("targets").display().to_string());
+        let now: crate::clock::Ts = "2026-11-25T10:00:00Z".parse().unwrap();
+        let mut app = App {
+            db: crate::store::Db::open(&db_path).unwrap(),
+            cfg,
+            clock: Box::new(crate::clock::FixedClock::new(now)),
+            caller: crate::cli::app::Caller { check_ancestors: false, ..Default::default() },
+            json: false,
+        };
+        let mut walked = None;
+        prune_when_due(&mut app, |root, _| {
+            let other = rusqlite::Connection::open(&db_path).unwrap();
+            other.busy_timeout(Duration::ZERO).unwrap();
+            let write = other.execute_batch("BEGIN IMMEDIATE; COMMIT;");
+            let stamp: Option<String> =
+                other.query_row("SELECT value FROM meta WHERE key = ?1", [PRUNE_KEY], |row| row.get(0)).ok();
+            walked = Some((root.to_path_buf(), write.is_ok(), stamp));
+            0
+        })
+        .unwrap();
+        let (root, wrote, stamp) = walked.expect("due on the first call");
+        assert_eq!(root, dir.join("targets"));
+        assert!(wrote, "another writer can take the write lock during the walk");
+        assert_eq!(stamp, Some(now.to_string()), "the stamp committed before the walk");
+        prune_when_due(&mut app, |_, _| panic!("walked again inside the interval")).unwrap();
+        drop(app);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn pruning_drops_only_stale_artifacts_and_keeps_each_target() {
