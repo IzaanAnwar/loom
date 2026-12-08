@@ -227,14 +227,21 @@ fn range_prs(r: &dyn Reader, repo: &str, range: &Range) -> Result<Vec<String>> {
 
 /// Work items the range links to that exist, in id order.
 pub fn shipped_work(r: &dyn Reader, prefix: &str, prs: &[String], range: &Range) -> Result<Vec<String>> {
-    let mut ids: Vec<String> = Vec::new();
+    let mut ids = Vec::new();
+    let mut rejected = BTreeSet::new();
     for url in prs {
-        if let Some(p) = r.pr(url)? {
-            ids.extend(p.work_id.into_iter().chain(p.also_work));
-        }
+        let Some(pr) = r.pr(url)? else { continue };
+        let linked: Vec<_> = pr.work_id.into_iter().chain(pr.also_work).collect();
+        let named = pr.detail.named.into_iter()
+            .chain(link::work_from_title(pr.title.as_deref().unwrap_or_default(), prefix))
+            .chain(pr.branch.as_deref().and_then(|branch| link::work_from_branch(branch, prefix)));
+        // A release must respect the PR sync's link decision, even when the merge copied the same foreign id.
+        rejected.extend(named.filter(|id| !linked.contains(id)));
+        ids.extend(linked);
     }
-    ids.extend(range.branches.iter().filter_map(|b| link::work_from_branch(b, prefix)));
-    ids.extend(link::work_from_text(&range.text, prefix, link::SHIPPED_KEYWORDS));
+    let inferred = range.branches.iter().filter_map(|branch| link::work_from_branch(branch, prefix))
+        .chain(link::work_from_text(&range.text, prefix, link::SHIPPED_KEYWORDS));
+    ids.extend(inferred.filter(|id| !rejected.contains(id)));
     let mut out = Vec::new();
     for id in ids {
         if !out.contains(&id) && r.work(&id)?.is_some() {
@@ -368,7 +375,14 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
         && held.iter().all(|(_, _, r)| r.is_some_and(|r| r.id == first.id))
     {
         let mut release = (*first).clone();
-        let added: Vec<String> = work_ids.into_iter().filter(|w| !release.work_ids.contains(w)).collect();
+        let unlinked: BTreeSet<_> = tx.events(&EventQuery {
+            kinds: vec![ty::RELEASE_UNLINKED.to_string()],
+            subject: Some(release.id.clone()),
+            ..Default::default()
+        })?.into_iter().filter_map(|event| event.work_id).collect();
+        let added: Vec<String> = work_ids.into_iter()
+            .filter(|work| !release.work_ids.contains(work) && !unlinked.contains(work))
+            .collect();
         if !added.is_empty() {
             release.work_ids.extend(added.iter().cloned());
             release.work_ids.sort();

@@ -264,6 +264,11 @@ fn a_teammates_pr_naming_an_item_by_number_is_proposed_not_linked() {
     assert!(links(&mut env, &url(ENG, 27)).is_empty(), "a branch number match alone doesn't link a teammate's PR");
     assert_eq!(proposed(&mut env, &unrelated), [url(ENG, 27)], "it is proposed on the item instead");
     assert!(env.state(&unrelated).stage == Stage::Planned, "and the item doesn't move");
+    let foreign_body = Box::leak(format!("Work: {unrelated}").into_boxed_str());
+    let foreign = n(31, "mailbox-settings".into(), foreign_body);
+    sync_by(&mut env, ana, &[&foreign]);
+    assert!(links(&mut env, &url(ENG, 31)).is_empty(), "foreign work ids in the PR body are proposals");
+
 
     let own = n(28, format!("{}-x", theirs.to_lowercase()), "");
     let mentioned = n(29, "feature".into(), Box::leak(format!("Work: {named}").into_boxed_str()));
