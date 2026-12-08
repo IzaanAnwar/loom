@@ -42,6 +42,7 @@ fn nearest_runtime() -> Option<(i64, String)> {
 /// One process on the way up from a hook: its program, its command line and its terminal (`??` or empty: none).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Proc {
+    pub pid: u32,
     pub comm: String,
     pub args: String,
     pub tty: String,
@@ -61,7 +62,7 @@ pub fn hook_ancestry() -> Vec<Proc> {
         } else {
             String::new()
         };
-        out.push(Proc { comm: comm.clone(), args: args.get(&pid).map(|a| a.1.clone()).unwrap_or_default(), tty });
+        out.push(Proc { pid, comm: comm.clone(), args: args.get(&pid).map(|a| a.1.clone()).unwrap_or_default(), tty });
         if *ppid <= 1 || *ppid == pid {
             break;
         }
@@ -117,10 +118,86 @@ pub fn typed_by_a_person(chain: &[Proc]) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// Whether a person runs this hook's session at their terminal (`typed_by_a_person`): what a typed answer or a pick in
-/// the question box needs to count as the owner's.
+/// Whether a person runs this hook's session at their terminal (`typed_by_a_person`) and no agent launched it
+/// (`launched_by_an_agent`): what a typed answer or a pick in the question box needs to count as the owner's.
 pub fn owner_at_the_session() -> std::result::Result<(), String> {
-    typed_by_a_person(&hook_ancestry())
+    let chain = hook_ancestry();
+    typed_by_a_person(&chain)?;
+    launched_by_an_agent(&chain, &env_of, &tmux_attached)
+}
+
+/// Variables an agent's shells carry (the runtimes' session markers, loom's own) that a session a person started from
+/// their terminal never begins with.
+const AGENT_ENV: [&str; 6] = [
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    "LOOM_SESSION",
+    "LOOM_AGENT",
+    "LOOM_RUN",
+];
+
+/// Programs that run a session with nobody at it, or for another program to drive.
+const LAUNCHERS: [&str; 8] = ["script", "expect", "unbuffer", "osascript", "nohup", "setsid", "dtach", "abduco"];
+
+/// CER-730: a session an agent started through a detached launcher, which the process walk doesn't show: the session
+/// process began with an agent's variables (an agent's `tmux new`, `script`, a launcher it ran inherits them), a
+/// launcher program sits above it, or it runs in a tmux session no terminal is attached to. `env_of` reads a process's
+/// starting environment as `ps eww` prints it (its command line, then `NAME=value` words); `attached` says whether a
+/// tmux session (its `$TMUX` value) has a client. A session whose environment can't be read is refused.
+pub fn launched_by_an_agent(
+    chain: &[Proc],
+    env_of: &dyn Fn(u32) -> Option<String>,
+    attached: &dyn Fn(&str) -> Option<bool>,
+) -> std::result::Result<(), String> {
+    let is_runtime = |p: &Proc| Runtime::by_process(base(&p.comm)).is_some();
+    let Some(at) = chain.iter().position(is_runtime) else {
+        return Err("loom sees no agent session process above this prompt".into());
+    };
+    if let Some(p) = chain[at + 1..].iter().find(|p| LAUNCHERS.contains(&base(&p.comm))) {
+        return Err(format!("the session was started through `{}`", base(&p.comm)));
+    }
+    let Some(env) = env_of(chain[at].pid) else {
+        return Err("loom can't read how the session was started".into());
+    };
+    let words: Vec<&str> = env.split_whitespace().collect();
+    let markers: Vec<&str> = crate::domain::runtime::session_markers().chain(AGENT_ENV).collect();
+    if let Some(m) = markers.iter().find(|m| words.iter().any(|w| w.split_once('=').is_some_and(|(k, _)| k == **m))) {
+        return Err(format!("the session began with an agent's environment (`{m}`)"));
+    }
+    if let Some(tmux) = words.iter().find_map(|w| w.strip_prefix("TMUX=")) {
+        match attached(tmux) {
+            Some(true) => {}
+            Some(false) => return Err("the session runs in a tmux session no terminal is attached to".into()),
+            None => return Err("loom can't tell whether a terminal is attached to the session's tmux".into()),
+        }
+    }
+    Ok(())
+}
+
+/// A process's starting environment, as `ps eww` prints it after its command line; none off unix.
+fn env_of(pid: u32) -> Option<String> {
+    #[cfg(unix)]
+    return ps(&["eww", "-o", "command=", "-p", &pid.to_string()]).filter(|s| !s.trim().is_empty());
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Whether the tmux session a `$TMUX` value names (`socket,server pid,session index`) has a client attached.
+fn tmux_attached(tmux: &str) -> Option<bool> {
+    let mut parts = tmux.split(',');
+    let socket = parts.next().filter(|s| !s.is_empty())?;
+    let session = parts.nth(1)?;
+    let out = Command::new("tmux")
+        .args(["-S", socket, "list-clients", "-t", &format!("${session}"), "-F", "#{client_name}"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| !String::from_utf8_lossy(&out.stdout).trim().is_empty())
 }
 
 /// The command name of a live process; `None` when no such process runs.
@@ -450,7 +527,40 @@ mod typed_tests {
     use super::*;
 
     fn p(comm: &str, args: &str, tty: &str) -> Proc {
-        Proc { comm: comm.into(), args: args.into(), tty: tty.into() }
+        Proc { pid: 0, comm: comm.into(), args: args.into(), tty: tty.into() }
+    }
+
+    /// CER-730: a session an agent started through a launcher the process walk doesn't show is no person's.
+    #[test]
+    fn a_session_an_agent_launched_is_refused() {
+        let hook = p("bash", "bash /plugin/hooks/loom-hook.sh context", "");
+        let mut session = p("claude", "claude", "ttys003");
+        session.pid = 42;
+        let owner = [hook.clone(), session.clone(), p("zsh", "-zsh", ""), p("login", "login -pf ada", "")];
+        let clean =
+            |_: u32| Some("claude TERM_PROGRAM=Apple_Terminal HOME=/Users/ada CLAUDE_CONFIG_DIR=/x".to_string());
+        let attached = |_: &str| Some(true);
+        assert_eq!(launched_by_an_agent(&owner, &clean, &attached), Ok(()));
+
+        for marker in ["CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=abc", "CODEX_THREAD_ID=t", "LOOM_SESSION=s1"] {
+            let env = move |_: u32| Some(format!("claude HOME=/Users/ada {marker}"));
+            let why = launched_by_an_agent(&owner, &env, &attached).unwrap_err();
+            assert!(why.contains("agent's environment"), "{marker}: {why}");
+        }
+        assert!(launched_by_an_agent(&owner, &|_| None, &attached).unwrap_err().contains("can't read"));
+
+        for launcher in ["script", "osascript", "nohup", "expect"] {
+            let chain = [hook.clone(), session.clone(), p("zsh", "zsh", ""), p(launcher, launcher, "")];
+            let why = launched_by_an_agent(&chain, &clean, &attached).unwrap_err();
+            assert!(why.contains(launcher), "{why}");
+        }
+
+        let in_tmux = |_: u32| Some("claude HOME=/Users/ada TMUX=/tmp/tmux-501/default,99,3".to_string());
+        let tmux = [hook.clone(), session.clone(), p("zsh", "-zsh", ""), p("tmux", "tmux", "")];
+        assert_eq!(launched_by_an_agent(&tmux, &in_tmux, &attached), Ok(()), "an attached tmux is a person's terminal");
+        let detached = |t: &str| Some(t != "/tmp/tmux-501/default,99,3");
+        assert!(launched_by_an_agent(&tmux, &in_tmux, &detached).unwrap_err().contains("no terminal is attached"));
+        assert!(launched_by_an_agent(&tmux, &in_tmux, &|_| None).is_err());
     }
 
     /// CER-728 review M1: only a person at an interactive session's terminal types an answer.

@@ -54,7 +54,7 @@ fn a_typed_approve_answers_an_open_decision_as_the_owner() {
     assert!(!from.relayed && from.context.as_deref().is_some_and(|c| c.contains("the owner's prompt")), "{from:?}");
     assert_eq!(from.via, AnswerVia::Prompt);
     assert_eq!(d.answered_by.as_deref(), Some(env.cfg.me.id.as_str()), "the owner's own answer");
-    assert!(!ops::gate::answered_by_owner(&d), "typing never stands for the board's or a terminal's proof");
+    assert!(ops::gate::answered_by_owner(&d), "CER-730: the owner's typing in their own session is theirs");
 }
 
 #[test]
@@ -236,9 +236,10 @@ fn an_agent_or_a_typed_answer_never_answers_the_merge_before_ci_question() {
     assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &p)), None);
 }
 
-/// Review M1: a gate is never passed by typing.
+/// CER-730: once the prompt hook refuses sessions an agent started (`system::launched_by_an_agent`), the owner's typed
+/// approve passes a gate as their answer.
 #[test]
-fn a_typed_approve_never_passes_a_gate() {
+fn a_typed_approve_passes_a_gate() {
     let mut env = Env::new("prompt-gate");
     env.start_session("s1");
     let work = env.work("Billing export");
@@ -253,8 +254,11 @@ fn a_typed_approve_never_passes_a_gate() {
     };
     let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id;
     let got = typed(&mut env, &format!("approve {d}"));
-    assert!(matches!(got.first(), Some(Answered::Refused { why, .. }) if why.contains("gate")), "{got:?}");
-    assert_eq!(decision(&mut env, &d).state, DecisionState::Open);
+    assert!(matches!(got.first(), Some(Answered::Recorded { answer, .. }) if answer == "Approve"), "{got:?}");
+    let d = decision(&mut env, &d);
+    assert_eq!(d.state, DecisionState::Answered);
+    assert_eq!(d.answer_from.as_ref().map(|f| f.via), Some(AnswerVia::Prompt));
+    assert!(ops::gate::answered_by_owner(&d));
 }
 
 /// CER-727: owner-facing text names each id with what it is; ids already described, and ids in `code`, stay as they are.

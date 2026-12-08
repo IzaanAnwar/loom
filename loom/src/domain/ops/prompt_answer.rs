@@ -2,8 +2,8 @@
 //! "D-15 Merge now"). Only a person's typing counts: the prompt hook reads the prompt before any agent does and
 //! checks the session runs interactively in a terminal with no agent above it; wrapped pastes, quoted lines,
 //! command output, slash-command arguments and other programs' messages are left out, and a subagent's or loom's own
-//! prompts never reach here. Gates and the merge-before-CI question are not answered by typing: they take the board
-//! or a terminal.
+//! prompts never reach here. CER-730: a session an agent started, also through a detached launcher, never counts,
+//! so a typed approve passes a gate too; the merge-before-CI question still takes the board or a terminal.
 
 use super::{Ctx, decide, proposal, self_actor};
 use crate::domain::model::*;
@@ -290,15 +290,8 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, session: &str, a: &Attempt) -> Result<
             _ => refused("no such decision".into()),
         };
     };
-    // Review M1: a gate, and the question to merge before CI finishes, pass only on the board or in a terminal,
-    // where the owner proves who they are; typing in a session is not that proof.
-    if let Some(g) = d.gate_for {
-        return refused(format!(
-            "it is a {g} gate: the owner passes it on the board's Needs you, or in a terminal (`loom decide answer \
-             {} Approve`)",
-            d.id
-        ));
-    }
+    // CER-730: a gate passes on the owner's typing too, now the prompt hook refuses a session an agent started, also
+    // through a detached launcher. The question to merge before CI finishes still takes the board or a terminal.
     if super::skip_ci::is_question(&*tx, &d.id)? {
         return refused(
             "it asks to merge before CI finishes: the owner answers it on the board or in a terminal".to_string(),
@@ -313,7 +306,11 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, session: &str, a: &Attempt) -> Result<
     };
     let owner =
         Ctx { actor: self_actor(ctx.cfg), on_behalf_of: None, grant: None, source: Source::Hook, ..ctx.clone() };
-    let how = decide::How { relayed: false, context: Some(format!("the owner's prompt in session {session}")), picked: false };
+    let how = decide::How {
+        relayed: false,
+        context: Some(format!("the owner's prompt in session {session}")),
+        picked: false,
+    };
     if d.state != DecisionState::Open {
         let plan_waits = d.work_id.is_some() && proposal::is_relayed(&*tx, &owner, &d)?;
         if !(plan_waits && proposal::approves(&answer)) {
