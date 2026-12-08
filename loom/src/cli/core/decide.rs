@@ -7,7 +7,7 @@ use crate::cli::app::{App, Out};
 use crate::clock::parse_duration;
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
-use crate::domain::ops::{artefact, cockpit, decide, question, run};
+use crate::domain::ops::{artefact, cockpit, decide, proven, question, run};
 use crate::error::{Error, ErrorCode, Result};
 use crate::store::DecisionQuery;
 
@@ -355,11 +355,24 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         DecideCmd::Wait { id, timeout } => one(wait(app, &id, parse_duration(&timeout)?)?),
         DecideCmd::Answer { id, answer, relayed, context, twin } => match (answer, twin) {
             (None, Some(twin)) => {
-                let how = decide::How { relayed, context };
+                let how = decide::How { relayed, context, head: None };
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_from_twin(tx, ctx, &id, &twin, &how))?)
             }
             (Some(answer), None) => {
-                let how = decide::How { relayed, context };
+                let how = decide::How { relayed, context, head: None };
+                // CER-745: an agent's approving answer to a gate it may not pass alone asks the owner's proof,
+                // showing loom's own words for the act.
+                let ask = app.read(|r, ctx| {
+                    let d = crate::domain::ops::need_decision(r, &id)?;
+                    match proven::needed(r, ctx, &d, &answer, &how) {
+                        true => proven::gate_prompt(r, &d).map(Some),
+                        false => Ok(None),
+                    }
+                })?;
+                if let Some((prompt, head)) = ask {
+                    let p = proven::Proven::by(prompt, head, &crate::owner::prove_fresh)?;
+                    return one(app.write(Source::Cli, |tx, ctx| proven::answer(tx, ctx, &id, &answer, &p))??);
+                }
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_with(tx, ctx, &id, &answer, &how))??)
             }
             _ => Err(Error::usage("give the answer, or --from D-m to copy the owner's answer to the same question")),
@@ -398,7 +411,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             Out::new(&found, text)
         }
         DecideCmd::Supersede { id, answer, reason, relayed, context } => {
-            let how = decide::How { relayed, context };
+            let how = decide::How { relayed, context, head: None };
             one(app.write(Source::Cli, |tx, ctx| decide::supersede(tx, ctx, &id, &answer, &reason, &how))?)
         }
         DecideCmd::Conflicts => {
@@ -451,7 +464,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             one(app.write(Source::Cli, |tx, ctx| decide::check(tx, ctx, &id, pass, &note))?)
         }
         DecideCmd::Drop { id, reason, relayed, context } => {
-            let how = decide::How { relayed, context };
+            let how = decide::How { relayed, context, head: None };
             one(app.write(Source::Cli, |tx, ctx| decide::drop_with(tx, ctx, &id, reason.as_deref(), &how))?)
         }
         DecideCmd::List { all, work } => {

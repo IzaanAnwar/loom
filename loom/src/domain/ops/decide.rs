@@ -299,6 +299,8 @@ const CONTEXT_CHARS: usize = 500;
 pub struct How {
     pub relayed: bool,
     pub context: Option<String>,
+    /// CER-745: the PR head an owner proof was given for; that answer passes its merge gate at this head only.
+    pub head: Option<String>,
 }
 
 pub fn answer(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str) -> Result<Decision> {
@@ -335,7 +337,7 @@ pub fn from_caller(tx: &dyn Reader, ctx: &Ctx, how: &How) -> Result<AnswerFrom> 
         handle,
         relayed: how.relayed && !ctx.is_human(),
         context,
-        head: None,
+        head: how.head.clone(),
         replaced: None,
         reason: None,
     })
@@ -901,6 +903,11 @@ fn guard_agent_gate(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Resul
     Ok(())
 }
 
+/// Why loom refuses an agent's answer to gate `d` (`guard_gate`, `guard_agent_gate`), or None when it would take it.
+pub fn agent_gate_refusal(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Option<Error> {
+    guard_gate(ctx, d, "answer").and_then(|c| guard_agent_gate(r, &c, d, how)).err()
+}
+
 /// The gate's PR has a council check only the owner passes, at its current head.
 fn gate_needs_owner(r: &dyn Reader, cfg: &crate::config::Config, d: &Decision) -> Result<bool> {
     let Some(pr) = super::gate::pr_of(&d.unblocks).map(|u| r.pr(u)).transpose()?.flatten() else { return Ok(false) };
@@ -951,6 +958,7 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
     let copied = How {
         relayed: true,
         context: how.context.clone().or_else(|| Some(format!("the owner's answer to {twin}"))),
+        head: None,
     };
     guard_agent_gate(&*tx, ctx, &d, &copied)?;
     let (Some(answer), Some(source)) = (t.answer.clone(), t.answer_from.clone()) else {

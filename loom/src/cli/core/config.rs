@@ -13,6 +13,7 @@ use crate::cli::app::{App, Out};
 use crate::config::{BUILT_IN, Config, merge};
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::{DecisionKind, Source};
+use crate::domain::ops::proven;
 use crate::error::{Error, Result};
 
 /// The only keys an agent may change on its own: what repos exist and where they are, and what search leaves out. Any
@@ -326,13 +327,25 @@ fn write_checked_with(
                  agent's, so it would only ask you again. Run this in a separate terminal: `{command}`"
             )));
         }
-        let d = app.write(Source::Cli, |tx, ctx| crate::domain::ops::decide::ask(tx, ctx, &ask))?;
-        return Err(Error::refused(format!(
-            "{} {} the owner's to change; asked the owner as {} (they run `{command}`)",
-            keys.join(", "),
-            if keys.len() == 1 { "is" } else { "are" },
-            d.id
-        )));
+        // CER-745: the owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
+        let proof = match proven::config_prompt(&touched) {
+            Some(prompt) => crate::owner::prove_fresh(&prompt).map_err(|e| e.message),
+            None => Err("the change is too large to show whole in one owner dialog".to_string()),
+        };
+        if proof.is_ok() {
+            app.write(Source::Cli, |tx, ctx| proven::config_applied(tx, ctx, &command))?;
+        } else {
+            let why = proof.err().unwrap_or_default();
+            let extra = json!({"command": command});
+            let d = app.write(Source::Cli, |tx, ctx| crate::domain::ops::decide::ask_with(tx, ctx, &ask, extra))?;
+            return Err(Error::refused(format!(
+                "{} {} the owner's to change, and the owner didn't confirm it ({why}); asked the owner as {} (they \
+                 run `{command}`, or confirm when you run it again)",
+                keys.join(", "),
+                if keys.len() == 1 { "is" } else { "are" },
+                d.id
+            )));
+        }
     }
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;

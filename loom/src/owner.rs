@@ -27,6 +27,8 @@ pub enum Mode {
 
 static MODE: OnceLock<Mode> = OnceLock::new();
 static PROVED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+/// Set by a fresh proof (`prove_fresh`): this process's one act is the owner's.
+static FRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TERMINAL: OnceLock<bool> = OnceLock::new();
 
 /// Set once per process from the database (`cli::app::App::open`); a library caller that never sets it, such as a
@@ -52,10 +54,27 @@ pub fn at_terminal() -> bool {
 
 /// Ok once the person has proven they are the owner in this process; refused otherwise.
 pub fn prove() -> Result<()> {
-    if mode() == Mode::Off {
+    if mode() == Mode::Off || FRESH.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(());
     }
     PROVED.get_or_init(ask).clone().map_err(Error::refused)
+}
+
+/// CER-745 (D-1392): one owner proof for the one act an agent's command asks for, the system's dialog showing
+/// `reason`, loom's own words for that act. Asked with or without a terminal (the dialog needs the person, and a
+/// program can't answer it), and never kept for another act: the command does that one act and ends.
+pub fn prove_fresh(reason: &str) -> Result<()> {
+    // A database that never asks has no proof to give, so an agent's act is never confirmed there.
+    if mode() == Mode::Off {
+        return Err(Error::refused(
+            "this database never asks for owner proof, so nothing can confirm an agent's command: the owner does it \
+             on the board or in their own terminal",
+        ));
+    }
+    platform::authenticate(reason)
+        .map_err(|e| Error::refused(format!("{e}. The owner can also do it on the board, or in their own terminal")))?;
+    FRESH.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
 }
 
 fn ask() -> std::result::Result<(), String> {

@@ -537,7 +537,7 @@ pub async fn answer(
     Path(id): Path<String>,
     Body(req): Body<AnswerRequest>,
 ) -> ApiResult<Json<Decision>> {
-    let how = ops::decide::How { relayed: false, context: req.context.clone() };
+    let how = ops::decide::How { relayed: false, context: req.context.clone(), head: None };
     let d = s.db.write(move |tx, ctx| ops::decide::answer_with(tx, ctx, &id, &req.answer, &how)).await??;
     Ok(Json(d))
 }
