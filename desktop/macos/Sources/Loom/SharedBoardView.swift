@@ -53,19 +53,10 @@ struct SharedBoardView: View {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(stages, id: \.self) { stage in
-                            VStack(alignment: .leading, spacing: 9) {
-                                Text(stage.replacingOccurrences(of: "_", with: " ").capitalized)
-                                    .font(.subheadline.weight(.semibold))
-                                ScrollView {
-                                    LazyVStack(spacing: 6) {
-                                        ForEach(visible.filter { $0.stage == stage }) { card in row(card) }
-                                    }
-                                }
-                            }
-                            .padding(12)
-                            .frame(width: 210)
-                            .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+                            column(stage.words.capitalized, visible.filter { $0.isOpen && $0.stage == stage })
                         }
+                        let closed = visible.filter { !$0.isOpen }
+                        if !closed.isEmpty { column("Closed", closed) }
                     }
                     .padding(16)
                 }
@@ -81,11 +72,32 @@ struct SharedBoardView: View {
         }
     }
 
+    private func column(_ title: String, _ cards: [SharedCard]) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title).font(.subheadline.weight(.semibold))
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(cards) { card in row(card) }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 210)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+    }
+
     private func row(_ item: SharedCard) -> some View {
         Button { model.select(.shared(item.id)) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title).font(.body.weight(.medium))
-                if let assignee = item.assignee { Text(assignee).font(.caption).foregroundStyle(.secondary) }
+                HStack(spacing: 6) {
+                    if let ended = item.ended {
+                        Text(ended.capitalized).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    } else if layout == .list {
+                        Text(item.stage.words).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let assignee = item.assignee { Text(assignee).font(.caption).foregroundStyle(.secondary) }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())

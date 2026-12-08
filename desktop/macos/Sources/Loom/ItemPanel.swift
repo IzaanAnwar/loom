@@ -40,7 +40,11 @@ struct ItemPanel: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(item.body).textSelection(.enabled)
                 if let assignee = item.assignee { LabeledContent("Assignee", value: assignee) }
-                Text(item.stage.replacingOccurrences(of: "_", with: " ")).foregroundStyle(.secondary)
+                if let ended = item.ended {
+                    Text("\(ended.capitalized) · was \(item.stage.words)").foregroundStyle(.secondary)
+                } else {
+                    Text(item.stage.words).foregroundStyle(.secondary)
+                }
                 ForEach(item.labels, id: \.self) { Label($0, systemImage: "tag") }
                 if let parent = item.parent, let card = model.shared.first(where: { $0.id == parent }) {
                     Button(card.title) { model.select(.shared(card.id)) }

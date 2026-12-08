@@ -84,6 +84,10 @@ struct SharedCard: Decodable, Identifiable {
     let link: URL
     let parts: [Part]
     let history: [FieldChange]
+    /// "closed" once it ended without shipping: shown apart from its stage, which comes only from facts.
+    let ended: String?
+
+    var isOpen: Bool { ended == nil }
 }
 
 struct SharedDraft: Encodable {
