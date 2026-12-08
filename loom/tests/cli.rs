@@ -1540,11 +1540,15 @@ fn a_codex_session_joins_the_room_gets_mail_mid_turn_and_acts_as_itself() {
 fn evidence_shows_the_revision_and_work_list_filters_by_accountable() {
     let cli = Cli::new("evidence-revision-and-accountable");
     let id = cli.work("First change", "medium");
-    cli.work("Second change", "medium");
-    cli.ok(T0, &["work", "edit", &id, "--accountable", "owner"]);
+    let other = cli.work("Second change", "medium");
+    // A new item is accountable to the configured self person ("owner") by default; give the second one to someone else.
+    cli.ok(T0, &["work", "edit", &other, "--accountable", "ana"]);
     let cards = cli.ok(T0, &["work", "list", "--accountable", "owner"]);
     assert_eq!(cards.as_array().unwrap().len(), 1);
     assert!(cards.to_string().contains(&id));
+    let theirs = cli.ok(T0, &["work", "list", "--accountable", "ana"]);
+    assert_eq!(theirs.as_array().unwrap().len(), 1);
+    assert!(theirs.to_string().contains(&other));
 
     let sha = "3f9a2c1";
     let evidence = cli.ok(T0, &["evidence", "add", "--work", &id, "--kind", "review", "--revision", sha]);
