@@ -5,7 +5,7 @@ use crate::cli::app::{App, Out};
 use crate::domain::input::RunStart;
 use crate::domain::model::*;
 use crate::domain::ops::{self, run};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::store::RunQuery;
 
 #[derive(Debug, Subcommand)]
@@ -46,6 +46,11 @@ pub enum RunCmd {
         /// With --all: list what would resume and what wouldn't, resume nothing.
         #[arg(long, requires = "all")]
         dry_run: bool,
+    },
+    /// Retry an existing GitHub Actions run that failed before its jobs started.
+    Rerun {
+        /// GitHub Actions run URL.
+        url: String,
     },
     /// Link a run (run id or Claude agent id) to a work item.
     Bind {
@@ -169,6 +174,7 @@ pub fn run(app: &mut App, cmd: RunCmd) -> Result<Out> {
             Out::new(&b, format!("{}\nNew run: {}", b.brief.trim_end(), b.run.id))
         }
         RunCmd::Resume { run: None, dry_run, .. } => resume_all(app, dry_run),
+        RunCmd::Rerun { url } => rerun_github(app, &url),
         RunCmd::Bind { run_or_agent, work, parent, kind } => {
             let r =
                 app.write(Source::Cli, |tx, ctx| run::bind(tx, ctx, &run_or_agent, &work, parent.as_deref(), kind))?;
@@ -251,6 +257,62 @@ pub struct ResumeRow {
     pub cwd: Option<String>,
     pub resumed: Option<String>,
     pub skipped: Option<String>,
+}
+
+fn rerun_github(app: &mut App, url: &str) -> Result<Out> {
+    let (repo, id) = url.strip_prefix("https://github.com/")
+        .and_then(|path| path.split_once("/actions/runs/"))
+        .filter(|(_, id)| id.parse::<u64>().is_ok_and(|id| id > 0))
+        .ok_or_else(|| Error::usage("expected a GitHub Actions run URL"))?;
+    let (key, _) = app.cfg.gh.resolve(repo).ok_or_else(|| Error::usage("the run's repository is not configured"))?;
+    let repo = app.cfg.gh.repo_full(&app.cfg.gh.repos[&key])?;
+    let (deadline, owner) = app.read(|r, ctx| Ok((crate::gh::cmd::timeout(r, ctx.cfg), ctx.is_human())))?;
+    retry_startup_failure(&repo, id, owner, |args| {
+        let output = crate::gh::cmd::run(args, None, deadline)
+            .map_err(|failure| Error::internal(failure.text("GitHub Actions rerun")))?;
+        if output.success { Ok(output.stdout) } else { Err(Error::internal(output.stderr)) }
+    })?;
+    Out::new(&serde_json::json!({"url": url}), format!("Requested a full rerun of {url}"))
+}
+
+fn retry_startup_failure(
+    repo: &str,
+    id: &str,
+    owner: bool,
+    mut gh: impl FnMut(&[&str]) -> Result<Vec<u8>>,
+) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct RunState {
+        conclusion: String,
+        event: String,
+    }
+
+    let output = gh(&["run", "view", id, "--repo", repo, "--json", "conclusion,event"])?;
+    let state: RunState = serde_json::from_slice(&output)?;
+    if state.conclusion != "startup_failure" {
+        return Err(Error::refused(format!("run {id} did not fail at startup")));
+    }
+    if !owner && state.event != "pull_request" {
+        return Err(Error::refused("only the owner can rerun a workflow outside pull_request CI"));
+    }
+    // A startup failure can have zero failed jobs. Omit --failed so GitHub starts the entire workflow again.
+    gh(&["run", "rerun", id, "--repo", repo])?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_startup_failure_reruns_the_whole_workflow() {
+    let mut calls = Vec::new();
+    retry_startup_failure("acme/project", "42", false, |args| {
+        calls.push(args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        if args[1] == "view" {
+            Ok(br#"{"conclusion":"startup_failure","event":"pull_request"}"#.to_vec())
+        } else {
+            Ok(Vec::new())
+        }
+    }).unwrap();
+    assert_eq!(calls[1], ["run", "rerun", "42", "--repo", "acme/project"]);
 }
 
 /// Whether a worktree has uncommitted changes; None when it isn't a git checkout.
