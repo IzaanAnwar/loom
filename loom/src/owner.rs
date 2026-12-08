@@ -90,9 +90,10 @@ pub fn prove_act(reason: &str) -> Result<()> {
 fn confirm(reason: &str) -> Result<()> {
     if !platform::shows_reason(reason) {
         return Err(Error::refused(format!(
-            "{} here can't show loom's words for this act (\"{reason}\"), so it can't confirm it: the owner does it on \
-             the board",
-            platform::check()
+            "{} here can't show loom's words for this act (\"{reason}\"; {}), so it can't confirm it: the owner does \
+             it on the board",
+            platform::check(),
+            platform::unshown_why()
         )));
     }
     platform::authenticate(reason)
@@ -175,6 +176,10 @@ mod platform {
         true
     }
 
+    pub fn unshown_why() -> &'static str {
+        ""
+    }
+
     fn sel(name: &str) -> Sel {
         let c = CString::new(name).expect("selector");
         unsafe { sel_registerName(c.as_ptr()) }
@@ -236,6 +241,10 @@ mod platform {
 
     pub fn shows_reason(reason: &str) -> bool {
         owner_proof::shows_reason(reason)
+    }
+
+    pub fn unshown_why() -> &'static str {
+        owner_proof::unshown_why()
     }
 
     pub fn authenticate(reason: &str) -> Result<(), String> {

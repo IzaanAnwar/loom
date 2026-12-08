@@ -199,11 +199,11 @@ pub enum DecideCmd {
 
 /// CER-745 review S6: the owner's own terminal answer to a gate asks their proof with loom's words for that gate, so
 /// a command another program typed into a terminal shows what it would pass.
-fn owner_gate_words(app: &mut App, id: &str) -> Result<()> {
+fn owner_gate_words(app: &mut App, id: &str, verb: &str) -> Result<()> {
     let words = app.read(|r, ctx| {
         let d = crate::domain::ops::need_decision(r, id)?;
         match ctx.is_human() && d.gate_for.is_some() {
-            true => proven::gate_words(r, &d).map(Some),
+            true => proven::gate_words(r, &d, verb).map(Some),
             false => Ok(None),
         }
     })?;
@@ -372,7 +372,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         DecideCmd::Answer { id, answer, relayed, context, twin } => match (answer, twin) {
             (None, Some(twin)) => {
                 let how = decide::How { relayed, context, head: None };
-                owner_gate_words(app, &id)?;
+                owner_gate_words(app, &id, "answer")?;
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_from_twin(tx, ctx, &id, &twin, &how))?)
             }
             (Some(answer), None) => {
@@ -389,7 +389,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                     let p = proven::Proven::by(prompt, head, &crate::owner::prove_fresh)?;
                     return one(app.write(Source::Cli, |tx, ctx| proven::answer(tx, ctx, &id, &answer, &p))??);
                 }
-                owner_gate_words(app, &id)?;
+                owner_gate_words(app, &id, "answer")?;
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_with(tx, ctx, &id, &answer, &how))??)
             }
             _ => Err(Error::usage("give the answer, or --from D-m to copy the owner's answer to the same question")),
@@ -429,7 +429,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         }
         DecideCmd::Supersede { id, answer, reason, relayed, context } => {
             let how = decide::How { relayed, context, head: None };
-            owner_gate_words(app, &id)?;
+            owner_gate_words(app, &id, "answer")?;
             one(app.write(Source::Cli, |tx, ctx| decide::supersede(tx, ctx, &id, &answer, &reason, &how))?)
         }
         DecideCmd::Conflicts => {
@@ -483,6 +483,8 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         }
         DecideCmd::Drop { id, reason, relayed, context } => {
             let how = decide::How { relayed, context, head: None };
+            // A drop lets a gate through: the owner's check names the gate it drops.
+            owner_gate_words(app, &id, "drop")?;
             one(app.write(Source::Cli, |tx, ctx| decide::drop_with(tx, ctx, &id, reason.as_deref(), &how))?)
         }
         DecideCmd::List { all, work } => {

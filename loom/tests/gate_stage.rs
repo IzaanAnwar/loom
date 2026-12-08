@@ -1719,8 +1719,11 @@ fn the_proof_text_never_carries_the_askers_words() {
     let (prompt, head) = env.db.read(|r| ops::proven::gate_prompt(r, &d)).unwrap();
     let risk = env.state(&w).risk;
     assert_eq!((prompt, head), (format!("approve the prod gate {} on {w} (risk {risk})", d.id), None));
-    let words = env.db.read(|r| ops::proven::gate_words(r, &d)).unwrap();
+    let words = env.db.read(|r| ops::proven::gate_words(r, &d, "answer")).unwrap();
     assert_eq!(words, format!("answer the prod gate {} on {w} (risk {risk})", d.id), "the owner's own answer too");
+    // Review re-check: a drop lets a gate through, so the owner's own drop names the gate it drops.
+    let words = env.db.read(|r| ops::proven::gate_words(r, &d, "drop")).unwrap();
+    assert_eq!(words, format!("drop the prod gate {} on {w} (risk {risk})", d.id));
 
     // CER-745 review S4: a merge gate with no PR head loom has seen can't be confirmed: it would pass every head.
     let input = DecisionAsk { gate_for: Some(GateFor::Merge), what: "Merge it".into(), ..input };

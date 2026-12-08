@@ -71,6 +71,22 @@ pub fn shows_reason(reason: &str) -> bool {
     }
 }
 
+/// Why `shows_reason` is false here, for the refusal: where the owner goes instead.
+pub fn unshown_why() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        if wsl::powershell().is_some() {
+            return "Windows Hello under WSL shows only letters, digits, spaces and .,:- so gate and config \
+                    confirmations always go to the board";
+        }
+        "polkit shows its own fixed message, not loom's"
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "this system can't show loom's words"
+    }
+}
+
 /// Asks this system's check once; Ok only when the person passed it.
 pub fn authenticate(reason: &str) -> Result<(), String> {
     #[cfg(windows)]

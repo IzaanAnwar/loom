@@ -43,9 +43,9 @@ pub fn gate_prompt(r: &dyn Reader, d: &Decision) -> Result<(String, Option<Strin
     Ok((text, head))
 }
 
-/// What the owner's own terminal answer to gate `d` shows: its facts, with or without a head.
-pub fn gate_words(r: &dyn Reader, d: &Decision) -> Result<String> {
-    Ok(format!("answer {}", gate_facts(r, d)?.0))
+/// What the owner's own terminal act on gate `d` (`verb`: answer, drop) shows: its facts, with or without a head.
+pub fn gate_words(r: &dyn Reader, d: &Decision, verb: &str) -> Result<String> {
+    Ok(format!("{verb} {}", gate_facts(r, d)?.0))
 }
 
 /// The gate as loom names it ("the merge gate D-12 for acme/app#5 at 1a2b3c4 on CER-12 (risk high)"), and its head.
@@ -86,6 +86,8 @@ fn invisible(c: char) -> bool {
                 | '\u{180e}'
                 | '\u{200b}'..='\u{200f}'
                 | '\u{202a}'..='\u{202e}'
+                | '\u{2028}'
+                | '\u{2029}'
                 | '\u{2060}'..='\u{206f}'
                 | '\u{feff}'
                 | '\u{fff9}'..='\u{fffb}'
@@ -164,6 +166,7 @@ mod tests {
             Some("change loom's owner config: agent.ancestors = [\"claude\\u{200b}\"]")
         );
         assert_eq!(shown("acme/acme-app"), "acme/acme-app");
+        assert_eq!(shown("a\u{2028}b\u{2029}c"), "a\\u{2028}b\\u{2029}c", "line and paragraph separators too");
     }
 }
 

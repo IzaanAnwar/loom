@@ -95,11 +95,14 @@ pub fn authenticate(powershell: &std::path::Path, reason: &str) -> Result<(), St
 mod tests {
     use super::*;
 
+    /// Gate and config confirmations always carry characters the cut removes ("#", "/", "(", "="), so under WSL they
+    /// always go to the board; only plain text would be shown.
     #[test]
     fn a_reason_with_cut_characters_is_not_shown_as_given() {
+        assert!(!shows("approve the merge gate D-12 for acme/acme-app#560 at 1234567 on CER-12 (risk high)"));
+        assert!(!shows("approve the prod gate D-12 on CER-12 (risk low)"));
         assert!(!shows("change loom's owner config: agent.ancestors = []"));
-        assert!(!shows("approve the merge gate D-1 for acme/app#5"));
-        assert!(shows("approve the prod gate D-1 on CER-12, risk low"));
+        assert!(shows("confirm an owner action in loom"));
     }
 
     #[test]
