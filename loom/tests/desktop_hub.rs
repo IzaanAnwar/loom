@@ -6,7 +6,7 @@ use std::time::Duration;
 use loom::cli::app::{App, Caller};
 use loom::clock::{Clock, FixedClock, Ts};
 use loom::config::Config;
-use loom::contract::{Frame, SharedDraft, SharedJira, SharedOrder};
+use loom::contract::{Frame, SharedArchive, SharedDraft, SharedEdit, SharedJira, SharedOrder};
 use loom::domain::model::{Horizon, Source};
 use loom::domain::team::{Address, Envelope, TeamKind};
 use loom::hub::{self, HubConfig, HubState, model::Person};
@@ -256,5 +256,34 @@ fn the_live_feed_keeps_the_board_and_only_wakes_the_room() {
     let replay = link::desktop::apply(&mut app, &hub, vec![Frame::Change { seq: 2, item: kept }], Some(2)).unwrap();
     assert!(!replay);
     assert!(titles(&mut app).is_empty(), "an old frame never comes back");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// CER-789: the desktop's item panel edits, comments on and archives a shared item through the laptop's token; a
+/// stranger's request is refused.
+#[test]
+fn a_laptop_edits_comments_on_and_archives_a_shared_item() {
+    let dir = common::temp_dir("desktop-edit");
+    let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
+    let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+    let token = person(&db, "alex", now);
+    let state = Arc::new(HubState { db, cfg: HubConfig { prefix: "TEAM".into() }, clock: Box::new(Frozen(now)) });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || hub::serve_on(listener, state));
+    std::thread::sleep(Duration::from_millis(200));
+    let laptop = HttpTransport::new(&url, &token);
+    let item = laptop.create_shared(draft("Notes")).unwrap();
+    let edit = SharedEdit { id: item.id, title: Some("Release notes".into()), labels: Some(vec!["docs".into()]), ..Default::default() };
+    let edited = laptop.edit_shared(edit.clone()).unwrap();
+    assert_eq!((edited.title.as_str(), edited.labels.clone()), ("Release notes", vec!["docs".to_string()]));
+    let commented = laptop.comment_shared(item.id, "Include upgrade notes.").unwrap();
+    assert_eq!(commented.comments.iter().map(|c| (c.author.as_str(), c.body.as_str())).collect::<Vec<_>>(), [("alex", "Include upgrade notes.")]);
+    let archived = laptop.archive_shared(SharedArchive { id: item.id, archived: true }).unwrap();
+    assert!(archived.archived_at.is_some());
+    let restored = laptop.archive_shared(SharedArchive { id: item.id, archived: false }).unwrap();
+    assert!(restored.archived_at.is_none());
+    assert!(HttpTransport::new(&url, "not-a-token").edit_shared(edit).is_err(), "only a laptop token reaches it");
     let _ = std::fs::remove_dir_all(dir);
 }

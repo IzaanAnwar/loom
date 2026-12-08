@@ -70,6 +70,12 @@ pub struct SharedItem {
     /// `cancelled` or `closed` once the item ended; a client drops a cancelled item from its board.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<String>,
+    /// The repo it belongs to (`app` or `acme/app`): the desktop's space for it. None on no repo's board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// When someone archived it: it leaves the board for the Archive page until restored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Ts>,
 }
 
 impl SharedItem {
@@ -139,13 +145,49 @@ pub struct SharedJira {
 mod double_option {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub fn serialize<S: Serializer>(value: &Option<Option<String>>, s: S) -> Result<S::Ok, S::Error> {
-        value.as_ref().map(Option::as_deref).unwrap_or(None).serialize(s)
+    pub fn serialize<T: Serialize, S: Serializer>(value: &Option<Option<T>>, s: S) -> Result<S::Ok, S::Error> {
+        value.as_ref().and_then(Option::as_ref).serialize(s)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
-        Option::<String>::deserialize(d).map(Some)
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+        Option::<T>::deserialize(d).map(Some)
     }
+}
+
+/// `shared.edit`: only the fields given change. `assignee`, `parent` and `repo` take null to clear; `labels` is the
+/// whole new set. Every change lands in the item's history as old and new.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedEdit {
+    pub id: SharedId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub assignee: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub parent: Option<Option<SharedId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub repo: Option<Option<String>>,
+}
+
+/// `shared.comment`: a comment on a shared item, as the person this laptop is linked as.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedCommentArgs {
+    pub id: SharedId,
+    pub text: String,
+}
+
+/// `shared.archive`: archive (`true`) or restore (`false`). Archiving changes neither the stage nor the plan.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedArchive {
+    pub id: SharedId,
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

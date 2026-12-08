@@ -84,10 +84,27 @@ struct SharedCard: Decodable, Identifiable {
     let link: URL
     let parts: [Part]
     let history: [FieldChange]
+    let comments: [Comment]?
     /// "closed" once it ended without shipping: shown apart from its stage, which comes only from facts.
     let ended: String?
+    /// The repo it belongs to: its space in the sidebar.
+    let repo: String?
+    /// When someone archived it: it waits on the Archive page until restored.
+    let archivedAt: String?
+
+    struct Comment: Decodable, Identifiable {
+        let id: String
+        let author: String
+        let body: String
+        let at: String
+    }
 
     var isOpen: Bool { ended == nil }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, body, assignee, parent, stage, horizon, rank, labels, link, parts, history, comments, ended, repo
+        case archivedAt = "archived_at"
+    }
 }
 
 struct SharedDraft: Encodable {
@@ -96,7 +113,7 @@ struct SharedDraft: Encodable {
     let assignee: String?
     let parent: String?
     let horizon: String
-    let labels: [String] = []
+    let labels: [String]
 }
 
 struct AgentQuery: Encodable {
@@ -124,24 +141,115 @@ struct SharedOrder: Encodable {
 struct AgentDetail: Decodable {
     struct Detail: Decodable {
         struct Item: Decodable {
+            let id: String
             let title: String
             let stage: String
             let body: String?
+            let repo: String?
+            let horizon: String?
+            let parentID: String?
+            let areas: [String]?
             enum CodingKeys: String, CodingKey {
-                case title, stage
+                case id, title, stage, repo, horizon, areas
                 case body = "body_md"
+                case parentID = "parent_id"
+            }
+        }
+        struct Comment: Decodable, Identifiable {
+            let id: String
+            let actorID: String
+            let body: String
+            let createdAt: String
+            enum CodingKeys: String, CodingKey {
+                case id
+                case actorID = "actor_id"
+                case body = "body_md"
+                case createdAt = "created_at"
             }
         }
         let work: Item
-        let prs: [ReviewLink]
+        let prs: [PullRequestInfo]
+        let evidence: [EvidenceInfo]
+        let comments: [Comment]
+        let children: [WorkRef]
     }
 
     let detail: Detail
     let sharedID: String?
     let history: [FieldChange]
+    let handoff: HandoffNote?
     enum CodingKeys: String, CodingKey {
-        case detail, history
+        case detail, history, handoff
         case sharedID = "shared_id"
+    }
+}
+
+struct WorkRef: Decodable, Identifiable, Hashable {
+    let id: String
+    let title: String
+    let stage: String
+}
+
+/// A PR as the item panel shows it: its state, CI and review.
+struct PullRequestInfo: Decodable, Identifiable, Hashable {
+    let url: URL
+    let repo: String
+    let number: Int
+    let title: String?
+    let state: String
+    let review: String
+    let ci: String
+    var id: URL { url }
+}
+
+/// Evidence recorded for an item: a review, a QA check, a test run.
+struct EvidenceInfo: Decodable, Identifiable, Hashable {
+    let id: String
+    let kind: String
+    let reference: String?
+    let body: String
+    let ok: Bool
+    let createdAt: String
+    enum CodingKeys: String, CodingKey {
+        case id, kind, ok
+        case reference = "ref"
+        case body = "body_md"
+        case createdAt = "created_at"
+    }
+}
+
+struct HandoffNote: Decodable, Hashable {
+    let body: String
+    let updatedAt: String
+    let updatedBy: String
+    enum CodingKeys: String, CodingKey {
+        case body = "body_md"
+        case updatedAt = "updated_at"
+        case updatedBy = "updated_by"
+    }
+}
+
+/// A local item that carries out a shared item (`shared.links`).
+struct LinkedWork: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let stage: String
+    let prs: [PullRequestInfo]
+    let evidence: [EvidenceInfo]
+    let handoff: HandoffNote?
+}
+
+/// A space: one configured repo (`spaces.list`).
+struct Space: Decodable, Identifiable, Hashable {
+    let key: String
+    let repo: String
+    let name: String
+    var id: String { key }
+
+    /// Whether an item's repo (a key, a bare name or owner/name) is this space's.
+    func holds(_ repo: String?) -> Bool {
+        guard let repo else { return false }
+        return repo == key || repo == name || repo.lowercased() == self.repo.lowercased()
     }
 }
 

@@ -141,3 +141,48 @@ fn a_private_linked_item_never_leaves_the_laptop() {
     }).unwrap();
     assert_eq!(parts.into_iter().map(|part| part.link.local_id).collect::<Vec<_>>(), [open]);
 }
+
+/// CER-789: `agent.order` moves an item between plan lanes and within one by its rank, numbering an unranked lane
+/// first; the stage stays what the facts say.
+#[test]
+fn ordering_an_agent_item_changes_its_plan_and_place_only() {
+    let mut env = Env::new("agent-order");
+    let add = |title: &str| WorkCreate { title: title.into(), horizon: Some(Horizon::Next), ..Default::default() };
+    let a = env.work_with(add("A"));
+    let b = env.work_with(add("B"));
+    let c = env.work_with(add("C"));
+    let lane = |env: &mut Env, horizon: Horizon| {
+        let mut works = env.db_read(|r| r.works(&loom::store::WorkQuery { horizons: vec![horizon], ..Default::default() }));
+        works.sort_by(|x, y| x.plan_rank.unwrap_or(f64::INFINITY).total_cmp(&y.plan_rank.unwrap_or(f64::INFINITY)).then(x.created_at.cmp(&y.created_at)));
+        works.into_iter().map(|w| w.id).collect::<Vec<_>>()
+    };
+    let stage = env.state(&c).stage;
+    let moved = env.as_(&human(), |tx, ctx| today_board::order(tx, ctx, &c, Some(&a), Horizon::Next));
+    assert_eq!(moved.stage, stage);
+    assert_eq!(lane(&mut env, Horizon::Next), [c.clone(), a.clone(), b.clone()]);
+    env.as_(&human(), |tx, ctx| today_board::order(tx, ctx, &c, Some(&b), Horizon::Next));
+    assert_eq!(lane(&mut env, Horizon::Next), [a.clone(), c.clone(), b.clone()]);
+    let later = env.as_(&human(), |tx, ctx| today_board::order(tx, ctx, &a, None, Horizon::Later));
+    assert_eq!(later.horizon, Horizon::Later);
+    assert_eq!(lane(&mut env, Horizon::Next), [c.clone(), b.clone()]);
+    let refused = env.try_as(&human(), Source::Ui, |tx, ctx| today_board::order(tx, ctx, &b, Some(&a), Horizon::Next));
+    assert!(refused.is_err(), "the item to drop before must be in that lane");
+}
+
+/// CER-789: a shared item's panel lists the local items linked to it with their PRs, evidence and handoff note.
+#[test]
+fn a_shared_item_lists_its_linked_local_items() {
+    let mut env = Env::new("shared-links");
+    let shared: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let linked = env.work("Linked item");
+    let other = env.work("Other item");
+    env.as_(&human(), |tx, ctx| today_board::link(tx, ctx, &linked, shared));
+    env.as_(&human(), |tx, ctx| ops::handoff::write(tx, ctx, &linked, "Tests pass; docs left.", false));
+    let links = env.db_read(|r| today_board::links(r, shared));
+    assert_eq!(links.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), [linked.as_str()]);
+    assert_eq!(links[0].handoff.as_ref().map(|h| h.body_md.as_str()), Some("Tests pass; docs left."));
+    assert!(links[0].prs.is_empty() && links[0].evidence.is_empty());
+    let unrelated: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
+    assert!(env.db_read(|r| today_board::links(r, unrelated)).is_empty());
+    let _ = other;
+}

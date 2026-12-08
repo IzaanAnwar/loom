@@ -15,6 +15,20 @@ struct AgentCard: Decodable, Identifiable, Hashable {
     let stage: String
     let pr: PullRequest?
     let on: String?
+    let state: String?
+    let horizon: String?
+    let planRank: Double?
+    let repo: String?
+    let parentID: String?
+    let areas: [String]?
+    let accountable: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, stage, pr, on, state, horizon, repo, areas
+        case planRank = "plan_rank"
+        case parentID = "parent_id"
+        case accountable = "accountable_id"
+    }
 }
 
 struct TodaySnapshot: Decodable {
@@ -47,26 +61,14 @@ final class TodayModel {
     var agentFilter = AgentFilter.active
     var teammates: [Teammate] = []
     var isActing = false
-    var page: Page = .today
+    var page: Destination = .today
     var selection: Selection?
     var agentDetail: AgentDetail?
     var search = false
     var create = false
+    /// The shell's spaces, filters and editing state.
+    let shell = Shell()
     private(set) var client: DesktopClient?
-
-    enum Page: String, CaseIterable, Hashable {
-        case today = "Today"
-        case shared = "Shared board"
-        case agent = "Agent board"
-
-        var symbol: String {
-            switch self {
-            case .today: "sun.max"
-            case .shared: "square.grid.2x2"
-            case .agent: "cpu"
-            }
-        }
-    }
 
     enum AgentFilter: Hashable {
         case active
@@ -88,6 +90,7 @@ final class TodayModel {
             let client = try DesktopClient()
             self.client = client
             var cursor = try await client.poll(after: -1).nextSeq
+            await loadSpaces()
             await refresh()
             while !Task.isCancelled {
                 try await Task.sleep(for: .milliseconds(350))
@@ -147,8 +150,13 @@ final class TodayModel {
     }
 
     func select(_ selection: Selection?) {
+        if self.selection != selection { shell.renaming = nil }
         self.selection = selection
         agentDetail = nil
+        shell.links = []
+        if case .shared(let id) = selection {
+            Task { await loadLinks(id) }
+        }
         guard case .agent(let id) = selection, let client else { return }
         Task {
             do {
@@ -173,14 +181,22 @@ final class TodayModel {
         }
     }
 
-    func newItem(title: String, body: String, assignee: String?, parent: String?, horizon: String) async -> Bool {
+    func newItem(
+        title: String, body: String, assignee: String?, parent: String?, horizon: String, labels: [String] = []
+    ) async -> Bool {
         guard let client, !isActing else { return false }
         isActing = true
         defer { isActing = false }
         do {
             let item: SharedCard = try await client.call("shared.create", arguments: SharedDraft(
-                title: title, body: body, assignee: assignee, parent: parent, horizon: horizon
+                title: title, body: body, assignee: assignee, parent: parent, horizon: horizon, labels: labels
             ))
+            // A new item made inside a space belongs to that space's repo.
+            if let space = shell.space {
+                let _: SharedCard = try await client.call("shared.edit", arguments: [
+                    "id": JSONArg.string(item.id), "repo": .string(space.key),
+                ])
+            }
             await reloadShared()
             select(.shared(item.id))
             page = .shared

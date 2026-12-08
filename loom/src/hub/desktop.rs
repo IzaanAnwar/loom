@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::HubState;
 use super::api::{ApiResult, blocking, laptop_token, unauthorized};
-use crate::contract::{AgentPart, Frame, SharedDraft, SharedId, SharedJira, SharedOrder};
+use crate::contract::{AgentPart, Frame, SharedArchive, SharedDraft, SharedEdit, SharedId, SharedJira, SharedOrder};
 use crate::domain::ops::claim::check_session_name;
 use crate::domain::team::rules::PresenceRow;
 use crate::clock::Ts;
@@ -76,6 +76,19 @@ pub async fn jira(State(s): State<Arc<HubState>>, headers: HeaderMap, Json(input
     }).await?;
     super::jira::wake();
     Ok(Json(item).into_response())
+}
+
+/// Renames, describes, labels, assigns, regroups or moves a shared item to a repo; never its stage.
+pub async fn edit(State(s): State<Arc<HubState>>, headers: HeaderMap, Json(input): Json<SharedEdit>) -> ApiResult<Response> {
+    let token = laptop!(s, headers);
+    let item = blocking(move || s.db.shared_edit(&token.person_id, input, s.now())).await?;
+    super::jira::wake();
+    Ok(Json(item).into_response())
+}
+
+pub async fn archive(State(s): State<Arc<HubState>>, headers: HeaderMap, Json(input): Json<SharedArchive>) -> ApiResult<Response> {
+    let token = laptop!(s, headers);
+    Ok(Json(blocking(move || s.db.shared_archive(&token.person_id, input.id, input.archived, s.now())).await?).into_response())
 }
 
 #[derive(Deserialize)]

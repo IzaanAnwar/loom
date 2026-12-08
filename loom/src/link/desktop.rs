@@ -10,7 +10,7 @@ use super::{HttpTransport, linked, read_token};
 use crate::cli::app::{App, Caller};
 use crate::clock::SystemClock;
 use crate::config::Config;
-use crate::contract::{AgentPart, Frame, SharedDraft, SharedItem, SharedJira, SharedOrder, Teammate};
+use crate::contract::{AgentPart, Frame, SharedArchive, SharedDraft, SharedEdit, SharedId, SharedItem, SharedJira, SharedOrder, Teammate};
 use crate::domain::model::Source;
 use crate::domain::ops::{self, today_board};
 use crate::domain::team::rules::PresenceRow;
@@ -55,6 +55,19 @@ impl HttpTransport {
 
     pub fn order_shared(&self, order: SharedOrder) -> Result<SharedItem> {
         Ok(serde_json::from_value(self.call("POST", "/hub/v1/items/order", Some(&serde_json::to_value(order)?))?)?)
+    }
+
+    pub fn edit_shared(&self, edit: SharedEdit) -> Result<SharedItem> {
+        Ok(serde_json::from_value(self.call("POST", "/hub/v1/items/edit", Some(&serde_json::to_value(edit)?))?)?)
+    }
+
+    pub fn comment_shared(&self, id: SharedId, text: &str) -> Result<SharedItem> {
+        let path = format!("/hub/v1/items/{id}/comments");
+        Ok(serde_json::from_value(self.call("POST", &path, Some(&json!({ "text": text })))?)?)
+    }
+
+    pub fn archive_shared(&self, archive: SharedArchive) -> Result<SharedItem> {
+        Ok(serde_json::from_value(self.call("POST", "/hub/v1/items/archive", Some(&serde_json::to_value(archive)?))?)?)
     }
 
     pub async fn websocket(&self, after: i64) -> Result<DesktopSocket> {

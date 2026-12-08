@@ -32,11 +32,18 @@ structured error. These are the named operations for the first desktop app.
 | `today.get` | `{}` | Today sections and workload warnings |
 | `agent.list` | `{done?}` | Local agent cards still going, or with `done` the newest finished |
 | `team.list` | `{}` | The hub's people `{id, name}` |
-| `agent.get` | `{id}` | Local item, history and links |
+| `agent.get` | `{id}` | Local item, its whole history, handoff note and links |
 | `shared.list` | `{}` | Shared cards |
 | `shared.create` | `{title, body, parent, assignee, labels, horizon?}` | Created shared card |
 | `shared.order` | `{id, before, horizon}` | Updated shared card |
 | `shared.jira` | `{id, story?, key?, expect_key?}` | Shared card after asking for, taking back or linking its Jira story |
+| `shared.edit` | `{id, title?, body?, labels?, assignee?, parent?, repo?}` | Shared card; null clears `assignee`, `parent` and `repo`; each change joins its history |
+| `shared.comment` | `{id, text}` | Shared card with the comment |
+| `shared.archive` | `{id, archived}` | Shared card, archived (`archived_at` set) or restored; stage and plan stay |
+| `shared.links` | `{id}` | This laptop's items linked to it: `[{id, title, stage, prs, evidence, handoff}]` |
+| `agent.order` | `{id, before, horizon}` | Local item in its new plan lane and place; never a stage |
+| `agent.edit` | `{id, title}` | Renamed local item |
+| `spaces.list` | `{}` | `[{key, repo, name}]`: each configured repo, a space in the app |
 | `decision.answer` | `{id, answer}` | Decision |
 | `settings.set` | `{key, value}` | Updated setting |
 | `changes.poll` | `{after_seq, limit}` | `{events, next_seq, changed, has_more}` |

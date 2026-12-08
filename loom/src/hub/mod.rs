@@ -91,6 +91,8 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/v1/items", get(desktop::list).post(desktop::create))
         .route("/hub/v1/items/order", post(desktop::order))
         .route("/hub/v1/items/jira", post(desktop::jira))
+        .route("/hub/v1/items/edit", post(desktop::edit))
+        .route("/hub/v1/items/archive", post(desktop::archive))
         .route("/hub/v1/items/{id}/comments", post(desktop::comment))
         .route("/hub/v1/parts", post(desktop::parts))
         .route("/hub/v1/presence", post(desktop::presence))
