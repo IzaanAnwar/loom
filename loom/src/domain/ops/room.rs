@@ -305,7 +305,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             let m = Member { session: s.id.clone(), agent: run.agent_id.clone() };
             let act = activity.get(&run.id);
             let mut row = RoomMember {
-                handle: format!("{label}/{}", super::names::agent_name_among(run, &session_runs)),
+                handle: format!("{label}/{}", super::names::agent_name_among(r, run, &session_runs)?),
                 session_id: s.id.clone(),
                 agent_id: run.agent_id.clone(),
                 parent: Some(label.clone()),

@@ -131,6 +131,9 @@ pub fn check_session_name(name: &str) -> Result<()> {
 
 /// Names the caller's session (or `session`) for the board.
 pub fn name_session(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, name: &str) -> Result<Session> {
+    if super::names::caller_agent(tx, ctx)?.is_some() {
+        return Err(Error::refused("a subagent can only rename its own handle"));
+    }
     if session.is_none() {
         super::session::ensure(tx, ctx)?;
     }

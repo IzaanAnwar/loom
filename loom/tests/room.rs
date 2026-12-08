@@ -1374,3 +1374,18 @@ fn the_sweeper_closes_a_killed_agent_run_without_waiting_for_a_heartbeat() {
     let lost = env.as_(&session("s2"), ops::run::sweep);
     assert!(lost.iter().any(|lost| lost.id == run.id && lost.exec_state == ExecState::Lost));
 }
+
+#[test]
+fn naming_a_subagent_keeps_the_parent_session_handle() {
+    let mut env = two_sessions("room-agent-rename");
+    let work = env.work("Read local history");
+    let run = env.subagent("s2", "ag-77aa88bb", &work);
+    let caller = agent("s2", "ag-77aa88bb");
+    let name = env.as_(&caller, |tx, ctx| ops::names::name_agent(tx, ctx, &run, "History"));
+    assert_eq!(name, "acme-a0/History");
+    let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
+    assert!(who.members.iter().any(|member| member.handle == "acme-a0/History"));
+    assert!(who.members.iter().any(|member| member.handle == "acme-a0"));
+    let sent = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, &name, "Check the history"));
+    assert_eq!(sent.recipients, ["s2/ag-77aa88bb"]);
+}
