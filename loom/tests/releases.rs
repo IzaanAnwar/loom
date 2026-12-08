@@ -156,3 +156,32 @@ fn a_renamed_key_carries_its_releases() {
     let again = env.as_(&human(), |tx, ctx| release::rename_key(tx, ctx, "app", "frontend"));
     assert!(again.is_empty(), "nothing left under the old key");
 }
+
+/// CER-784 review S5: a rename that moved the releases but never wrote the config is put back on load: a release
+/// key the config doesn't name goes back to the key it was renamed from; a fresh mark (a write in progress) waits.
+#[test]
+fn a_rename_that_stopped_before_the_config_is_put_back() {
+    let mut env = Env::new("releases-rename-stopped");
+    let key = env.cfg.gh.repos.keys().next().unwrap().clone();
+    let now = env.now();
+    let release = Release {
+        id: "REL-1".into(),
+        tags: [(key.clone(), "v1".to_string())].into(),
+        recorded_at: now,
+        verified_at: None,
+        work_ids: vec![],
+        merged_into: None,
+        rollback: Default::default(),
+    };
+    env.as_(&human(), |tx, ctx| {
+        tx.insert_release(&release, 1)?;
+        tx.set_meta(release::KEYS_MOVING, &ctx.now.to_string())?;
+        release::rename_key(tx, ctx, &key, "renamed-key")
+    });
+    assert!(env.as_(&human(), |tx, ctx| release::reconcile_keys(tx, ctx)).is_empty(), "a write may still be going");
+    env.advance(5);
+    assert_eq!(env.as_(&human(), |tx, ctx| release::reconcile_keys(tx, ctx)), ["REL-1"]);
+    let rels = env.db_read(|r| r.releases());
+    assert_eq!(rels[0].tags.get(&key).map(String::as_str), Some("v1"));
+    assert!(env.db_read(|r| r.meta(release::KEYS_MOVING)).is_none());
+}

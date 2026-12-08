@@ -407,6 +407,43 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
     Ok(ReleaseRecorded { release, existing: false, shipped, added: Vec::new(), amended: Vec::new() })
 }
 
+/// Set (to when) while a config change moves releases to renamed keys, until its file is written.
+pub const KEYS_MOVING: &str = "release.keys_moving";
+/// A config write is quick: a mark this old is one whose write stopped.
+const MOVING_FOR: Duration = Duration::from_secs(60);
+
+/// CER-784 review S5: a key rename that stopped after the releases moved and before the config was written leaves
+/// release keys the config doesn't name. Each goes back to the one configured key it maps to: the key it was renamed
+/// from, else the configured repo it names. Runs only while a stale mark says a rename stopped. The releases moved.
+pub fn reconcile_keys(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<String>> {
+    let Some(mark) = tx.meta(KEYS_MOVING)? else { return Ok(vec![]) };
+    if mark.parse::<Ts>().is_ok_and(|at| ctx.now.secs_since(at) < MOVING_FOR.as_secs() as i64) {
+        return Ok(vec![]);
+    }
+    let gh = &ctx.cfg.gh;
+    let renames = tx.events(&EventQuery { kinds: vec![ty::RELEASE_KEY_RENAMED.into()], ..Default::default() })?;
+    let missing: BTreeSet<String> =
+        tx.releases()?.into_iter().flat_map(|r| r.tags.into_keys()).filter(|k| !gh.repos.contains_key(k)).collect();
+    let mut moved = Vec::new();
+    for key in missing {
+        let mut to: BTreeSet<String> = renames
+            .iter()
+            .filter(|e| e.data["to"].as_str() == Some(key.as_str()))
+            .filter_map(|e| e.data["from"].as_str().filter(|from| gh.repos.contains_key(*from)).map(str::to_string))
+            .collect();
+        if to.is_empty()
+            && let Some((configured, _)) = gh.resolve(&key)
+        {
+            to.insert(configured);
+        }
+        if let [only] = to.into_iter().collect::<Vec<_>>().as_slice() {
+            moved.extend(rename_key(tx, ctx, &key, only)?);
+        }
+    }
+    tx.delete_meta(KEYS_MOVING)?;
+    Ok(moved)
+}
+
 /// CER-784: a `[gh.repos]` key renamed in the config takes its releases along: each release tagged under `from`
 /// (and not already under `to`) carries the tag and its rollback under `to`. The ids of the releases moved.
 pub fn rename_key(tx: &mut dyn Tx, ctx: &Ctx, from: &str, to: &str) -> Result<Vec<String>> {
