@@ -1508,6 +1508,27 @@ fn a_codex_session_joins_the_room_gets_mail_mid_turn_and_acts_as_itself() {
     assert_eq!(runs[0].transcript_path, None, "a Codex transcript isn't read as Claude Code's");
 
     hook(None, "session-start", json!({"session_id": "s-peer", "cwd": "/w", "source": "startup"}));
+    hook(
+        None,
+        "subagent-start",
+        json!({"session_id": "s-peer", "agent_id": "a-peer", "agent_type": "Explore", "cwd": "/w"}),
+    );
+    let room = as_codex(&["room", "who"]);
+    let peer = room["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["session_id"] == "s-peer" && m["parent"].is_null())
+        .unwrap();
+    let peer_name = peer["handle"].as_str().unwrap();
+    let out = cli.cmd(T0, &["room", "who"]).env("CODEX_THREAD_ID", thread).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.lines().next().unwrap().contains("Sessions are peers"), "{text}");
+    let mut lines = text.lines().skip_while(|line| !line.starts_with(&format!("{peer_name} (s-peer)")));
+    assert!(lines.next().is_some(), "{text}");
+    assert!(lines.next().is_some_and(|line| line.starts_with(&format!("  └ {peer_name}/"))), "{text}");
+
     let say = &["room", "say", "--to", name.as_str(), "use the acme-7 fixture"];
     assert!(cli.cmd(T0, say).env("LOOM_SESSION", "s-peer").output().unwrap().status.success());
     let after_tool = hook(

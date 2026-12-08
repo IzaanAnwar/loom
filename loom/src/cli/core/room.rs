@@ -785,14 +785,15 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             let gone = |m: &room::RoomMember| m.gone(now);
             let parent =
                 room.members.iter().find(|m| room.me.as_ref() == Some(&m.handle)).and_then(|m| m.parent.clone());
-            let mut lines = vec![match (&room.me, parent) {
+            let header = match (&room.me, parent) {
                 (Some(me), Some(p)) => format!(
                     "loom room: you are \"{me}\"; your parent is \"{p}\" (no --to reaches it); {} member(s) here",
                     room.members.len()
                 ),
                 (Some(me), None) => format!("loom room: you are \"{me}\"; {} member(s) here", room.members.len()),
                 (None, _) => format!("loom room: {} member(s) here", room.members.len()),
-            }];
+            };
+            let mut lines = vec![format!("{header}. Sessions are peers, with their subagents beneath them.")];
             if let Some(s) = &room.supervisor {
                 lines.push(supervisor_line(s));
             }
