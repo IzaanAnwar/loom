@@ -1,0 +1,134 @@
+# CER-775: builds the Windows desktop app (WinUI 3 over loom's Rust core through loom-ffi's C ABI) on windows-latest,
+# tests the C# core against the real loom_ffi.dll, drives the published app with Windows UI tests (Today, the boards, an
+# item thread and the room), and uploads the zipped app with its screenshots. Run by hand with "release" to publish
+# the zip as a GitHub release the app's updater offers. Builds are not code-signed yet.
+# Adapted from OpenBoard's .github/workflows/windows.yml (MIT). See THIRD_PARTY_NOTICES.md.
+name: desktop-windows
+
+on:
+  pull_request:
+    paths: ["desktop/windows/**", "loom/**", ".github/workflows/desktop-windows.yml"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish the zip as release windows-v<version> (the app's updater offers it)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  VERSION: 0.1.${{ github.run_number }}
+
+jobs:
+  app:
+    name: Loom for Windows
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: loom
+          key: desktop-windows
+
+      - name: Build loom_ffi.dll and the loom command
+        working-directory: loom
+        shell: bash
+        run: |
+          cargo build --locked --release -p loom-ffi --lib
+          cargo build --locked --release -p loom --bin loom
+          ls -l target/release/loom_ffi.dll target/release/loom.exe
+      - name: loom-ffi and owner-proof tests
+        working-directory: loom
+        shell: bash
+        run: cargo test --locked --release -p loom-ffi -p owner-proof
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: desktop/windows/global.json
+      - name: C# core tests against the real loom_ffi.dll
+        env:
+          LOOM_FFI_REQUIRED: "1"
+          LOOM_OWNER_PROOF: "off"
+        run: dotnet test desktop/windows/tests/Loom.Core.Tests -c Release -p:CoreLibraryDir="${{ github.workspace }}/loom/target/release/" --logger "console;verbosity=normal"
+
+      - name: Publish the app (x64)
+        shell: pwsh
+        run: |
+          dotnet publish desktop/windows/src/Loom.App -c Release -r win-x64 -p:Platform=x64 `
+            -p:Version=$env:VERSION -p:UpdateRepo=${{ github.repository }} `
+            -p:CoreLibraryDir="$PWD/loom/target/release/" -o "$PWD/dist/Loom-windows-x64"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Check the published files
+        shell: pwsh
+        run: |
+          foreach ($file in 'Loom.exe', 'loom_ffi.dll', 'Microsoft.UI.Xaml.dll', 'resources.pri', 'THIRD_PARTY_NOTICES.md') {
+            $path = "dist/Loom-windows-x64/$file"
+            if (-not (Test-Path $path)) { Write-Host "missing $path"; exit 1 }
+          }
+          $size = (Get-ChildItem -Recurse dist/Loom-windows-x64 | Measure-Object Length -Sum).Sum / 1MB
+          Write-Host ("x64: {0:N1} MB" -f $size)
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the WinApp CLI
+        shell: pwsh
+        run: npm install --prefix "$env:RUNNER_TEMP/loom-winapp" @microsoft/winappcli@0.8.0
+      - name: UI tests (Today, boards, item thread, room)
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $winapp = "$env:RUNNER_TEMP/loom-winapp/node_modules/@microsoft/winappcli/bin/win-x64/winapp.exe"
+          ./desktop/windows/tests/ui/run.ps1 -App "$PWD/dist/Loom-windows-x64" -Out "$PWD/artifacts/screenshots" `
+            -Loom "$PWD/loom/target/release/loom.exe" -Config "$PWD/loom/fixtures/test-loom.toml" -WinApp $winapp
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Loom-windows-screenshots
+          path: artifacts/screenshots
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Zip the app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          Compress-Archive -Path dist/Loom-windows-x64/* -DestinationPath artifacts/Loom-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Loom-windows-x64
+          path: artifacts/Loom-windows-x64.zip
+          retention-days: 7
+
+  release:
+    name: Publish the Windows release
+    needs: app
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Loom-windows-x64
+      - name: Create release windows-v${{ env.VERSION }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "windows-v$VERSION" Loom-windows-x64.zip -R "${{ github.repository }}" \
+            --target "${{ github.sha }}" --title "Loom for Windows $VERSION" \
+            --notes "Unsigned build: Windows may ask once (More info, Run anyway). The app offers this update by itself."
