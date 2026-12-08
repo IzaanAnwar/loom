@@ -163,14 +163,14 @@ pub fn query(cfg: &GhConfig, ask: &Ask) -> Result<Option<String>> {
     }
     for (i, t) in ask.tags.iter().enumerate() {
         let Some((owner, name)) = t.repo.split_once('/').filter(|(o, n)| is_slug(o) && is_slug(n)) else { continue };
-        if !is_branch(&t.family) {
+        if !t.family.is_empty() && !is_branch(&t.family) {
             continue;
         }
+        let filter = if t.family.is_empty() { String::new() } else { format!("query: \"{}\", ", t.family) };
         parts.push(format!(
-            "t{i}: repository(owner: \"{owner}\", name: \"{name}\") {{ refs(refPrefix: \"refs/tags/\", query: \"{}\", \
+            "t{i}: repository(owner: \"{owner}\", name: \"{name}\") {{ refs(refPrefix: \"refs/tags/\", {filter} \
              first: {TAGS_PER_FAMILY}, orderBy: {{field: TAG_COMMIT_DATE, direction: DESC}}) {{ nodes {{ name target {{ \
              ... on Commit {{ oid {suites} }} ... on Tag {{ target {{ ... on Commit {{ oid {suites} }} }} }} }} }} }} }}",
-            t.family
         ));
     }
     if parts.is_empty() {

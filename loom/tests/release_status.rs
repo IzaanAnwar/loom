@@ -64,6 +64,7 @@ fn each_service_lists_what_merged_into_each_branch_since_its_prod_release() {
         };
         tx.insert_release(&release("REL-1", "rel-v0.3.15", "2026-10-29T12:00:00Z"), 1)?;
         tx.insert_release(&release("REL-2", "rel-v0.3.16", "2026-11-02T12:00:00Z"), 2)?;
+        tx.insert_release(&release("REL-3", "rel-v0.3.9", "2026-11-03T12:00:00Z"), 3)?;
         let app = "acme-app";
         tx.upsert_pr(&pr(app, 600, Some("release"), PrState::Merged, Some("2026-11-01T10:00:00Z")))?;
         tx.upsert_pr(&pr(app, 640, Some("release"), PrState::Merged, Some("2026-11-03T09:00:00Z")))?;

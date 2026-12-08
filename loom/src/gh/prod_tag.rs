@@ -1,7 +1,4 @@
-//! CER-506: a prod release is in loom as soon as its tag's prod deploy passed, so "live" never waits for someone to
-//! run `loom release record`. The sync reads the newest tags of each tag family a release already recorded for a
-//! `[deploy.repos]` key; a tag newer than the family's newest recorded one, whose deploy workflow passed on it, is
-//! recorded like `release record --tag key=tag`, as the sync. A family nothing recorded yet is not backfilled.
+//! Discover production tags from successful deploy runs, including a service's first recorded tag.
 
 use std::path::PathBuf;
 
@@ -38,7 +35,7 @@ fn qa_tag(deploy: &DeployConfig, key: &str, tag: &str) -> bool {
     deploy.qa_tags.get(key).is_some_and(|globs| globs.iter().any(|g| super::gate::glob_match(g, tag)))
 }
 
-/// The keys with a deploy workflow, a local clone and at least one recorded release.
+/// The keys with a deploy workflow, and a local clone.
 pub fn watches(r: &dyn Reader, cfg: &Config) -> Result<Vec<Watch>> {
     let releases = r.releases()?;
     let mut out = Vec::new();
@@ -56,19 +53,20 @@ pub fn watches(r: &dyn Reader, cfg: &Config) -> Result<Vec<Watch>> {
             .collect();
         families.sort();
         families.dedup();
-        if !families.is_empty() {
-            let full = cfg.gh.repo_full(entry)?;
-            out.push(Watch { key: key.clone(), repo: repo.to_string(), full, dir, released, families });
-        }
+        let full = cfg.gh.repo_full(entry)?;
+        out.push(Watch { key: key.clone(), repo: repo.to_string(), full, dir, released, families });
     }
     Ok(out)
 }
 
 pub fn asks(watches: &[Watch]) -> Vec<TagAsk> {
-    watches.iter().flat_map(|w| w.families.iter().map(|f| TagAsk { repo: w.full.clone(), family: f.clone() })).collect()
+    watches.iter().flat_map(|w| {
+        w.families.iter().cloned().chain(std::iter::once(String::new()))
+            .map(|family| TagAsk { repo: w.full.clone(), family })
+    }).collect()
 }
 
-/// The tags to record for `w`, oldest first: of a watched family, newer than its newest recorded tag, no QA tag,
+/// The tags to record for `w`, oldest first: newer than its family's newest recorded tag (if any), no QA tag,
 /// and a deploy workflow of the key passed on the tag itself.
 pub fn deployed(w: &Watch, tags: &[TagRow], deploy: &DeployConfig) -> Vec<String> {
     let newest = |family: &str| {
@@ -79,7 +77,7 @@ pub fn deployed(w: &Watch, tags: &[TagRow], deploy: &DeployConfig) -> Vec<String
         .filter(|t| t.repo == w.full && !qa_tag(deploy, &w.key, &t.name))
         .filter_map(|t| {
             let (family, v) = release::version(&t.name)?;
-            let newer = w.families.iter().any(|f| f == family) && newest(family).is_some_and(|n| v > n);
+            let newer = newest(family).is_none_or(|n| v > n);
             let passed = t.runs.iter().any(|d| {
                 d.passed()
                     && d.branch.as_deref() == Some(t.name.as_str())
@@ -100,7 +98,7 @@ pub fn ranges(w: &Watch, tags: &[String]) -> Vec<(String, std::result::Result<De
     for tag in tags {
         let arg = TagArg { key: w.key.clone(), repo: w.repo.clone(), prev: None, tag: tag.clone() };
         let refs: Vec<&str> = released.iter().map(String::as_str).collect();
-        let read = release::read_range(&w.dir, &arg, &refs).map_err(|e| e.message).map(|(prev, range)| Detected {
+        let read = release::read_tag_range(&w.dir, &arg, &refs, true).map_err(|e| e.message).map(|(prev, range)| Detected {
             shipped: Shipped {
                 key: w.key.clone(),
                 repo: w.repo.clone(),
@@ -188,14 +186,19 @@ mod tests {
     }
 
     #[test]
-    fn qa_tags_other_workflows_runs_elsewhere_and_unrecorded_families_are_skipped() {
+    fn only_successful_prod_tag_runs_count_including_a_new_family() {
         let tags = vec![
             tag("pre.v0.8.47", vec![run("pre.v0.8.47", "Terraform Deploy", "success")]),
             tag("core.v0.8.47", vec![run("core.v0.8.47", "Lint", "success")]),
             tag("core.v0.8.48", vec![run("main", "Terraform Deploy", "success")]),
             tag("edge.v0.1.2", vec![run("edge.v0.1.2", "Terraform Deploy", "success")]),
         ];
-        assert!(deployed(&watch(), &tags, &deploy()).is_empty());
+        assert_eq!(deployed(&watch(), &tags, &deploy()), ["edge.v0.1.2"]);
+        let mut first = watch();
+        first.released.clear();
+        first.families.clear();
+        assert_eq!(deployed(&first, &tags, &deploy()), ["edge.v0.1.2"]);
+        assert_eq!(asks(&[first])[0].family, "");
         let mut w = watch();
         w.families.push("pre.v".into());
         w.released.push("pre.v0.8.40".into());

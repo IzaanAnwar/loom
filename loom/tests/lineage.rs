@@ -729,7 +729,7 @@ fn record_by_hand(env: &mut Env, tag: &str, prev: &str) -> loom::gh::release::Re
 }
 
 /// CER-506: the sync records a prod release once a new tag's deploy passed on it, with the work and PRs of its range,
-/// marked as the sync's. It never backfills a family nothing recorded, nor flags older tags, QA tags or a failed
+/// marked as the sync's. It never flags older tags in an established family, QA tags or a failed
 /// deploy; a tag recorded by hand before or after the sync sees it is recorded once.
 #[test]
 fn a_new_prod_tag_whose_deploy_passed_is_recorded_by_the_sync_once() {
@@ -745,10 +745,10 @@ fn a_new_prod_tag_whose_deploy_passed_is_recorded_by_the_sync_once() {
     git(&clone, &["tag", "rel-v0.3.11", &next]);
     git(&clone, &["tag", "pre.v0.3.12", &next]);
 
-    assert!(plan(&mut env).lineage.tags.is_empty(), "no family recorded yet: nothing is backfilled");
+    assert!(plan(&mut env).lineage.tags.iter().any(|ask| ask.repo == "acme/acme-app" && ask.family.is_empty()));
     record_by_hand(&mut env, "rel-v0.3.9", "rel-v0.3.8");
     let p = plan(&mut env);
-    assert_eq!(p.lineage.tags, vec![lineage::TagAsk { repo: "acme/acme-app".into(), family: "rel-v".into() }]);
+    assert!(p.lineage.tags.iter().any(|ask| ask.repo == "acme/acme-app" && ask.family == "rel-v"));
 
     let answer = tags_answer(&[
         ("pre.v0.3.12", &next, "SUCCESS"),

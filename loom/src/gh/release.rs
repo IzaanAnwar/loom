@@ -140,8 +140,15 @@ pub fn prev_tag(tags: &[&str], tag: &str) -> Option<String> {
 /// The range `prev..tag`: `prev` is the one given, else the newest lower tag recorded as released for this key
 /// (`released`), else the highest lower tag in the clone.
 pub fn read_range(dir: &Path, arg: &TagArg, released: &[&str]) -> Result<(String, Range)> {
+    read_tag_range(dir, arg, released, false)
+}
+
+pub(super) fn read_tag_range(dir: &Path, arg: &TagArg, released: &[&str], allow_first: bool) -> Result<(String, Range)> {
     if !dir.join(".git").exists() {
         return Err(Error::usage(format!("no git clone at {}", dir.display())));
+    }
+    if !is_tag_name(&arg.tag) {
+        return Err(Error::usage("invalid release tag"));
     }
     ensure_tag(dir, &arg.tag)?;
     let prev = match arg.prev.clone().or_else(|| prev_tag(released, &arg.tag)) {
@@ -152,15 +159,21 @@ pub fn read_range(dir: &Path, arg: &TagArg, released: &[&str]) -> Result<(String
         None => {
             let list = git(dir, &["tag", "--list"])?;
             let tags: Vec<&str> = list.lines().collect();
-            prev_tag(&tags, &arg.tag).ok_or_else(|| {
-                Error::usage(format!(
-                    "no earlier tag than {} in {}; pass {}=<prev>..{}",
-                    arg.tag, arg.repo, arg.key, arg.tag
-                ))
-            })?
+            match prev_tag(&tags, &arg.tag) {
+                Some(prev) => prev,
+                None if allow_first => String::new(),
+                None => {
+                    return Err(Error::usage(format!(
+                        "no earlier tag than {} in {}; pass {}=<prev>..{}",
+                        arg.tag, arg.repo, arg.key, arg.tag
+                    )));
+                }
+            }
         }
     };
-    let log = git(dir, &["log", "--format=%H%x1f%s%x1f%b%x1e", &format!("refs/tags/{prev}..refs/tags/{}", arg.tag)])?;
+    let tip = format!("refs/tags/{}", arg.tag);
+    let rev = if prev.is_empty() { tip } else { format!("refs/tags/{prev}..{tip}") };
+    let log = git(dir, &["log", "--format=%H%x1f%s%x1f%b%x1e", &rev])?;
     Ok((prev, parse_log(&log)))
 }
 
@@ -381,6 +394,9 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
     let rollback: BTreeMap<String, Rollback> = shipped
         .iter()
         .filter_map(|s| {
+            if s.prev.is_empty() {
+                return None;
+            }
             let steps = ctx.cfg.rollback_steps(&s.key, &s.prev, &s.tag)?;
             Some((s.key.clone(), Rollback { prev: s.prev.clone(), steps }))
         })
@@ -581,9 +597,19 @@ pub fn status(r: &dyn Reader, cfg: &GhConfig) -> Result<Vec<ServiceStatus>> {
             let entry = cfg.repos.get(key);
             let repo = entry.map(|entry| GhConfig::repo_name(entry).to_string());
             let full = entry.and_then(|entry| cfg.repo_full(entry).ok());
-            let mut tagged = releases.iter().filter_map(|r| r.tags.get(key).map(|t| (r, t)));
-            let latest = tagged.next();
-            let before = tagged.map(|(_, t)| t).find(|t| Some(*t) != latest.map(|(_, l)| l)).cloned();
+            let tagged: Vec<_> = releases.iter().filter_map(|r| r.tags.get(key).map(|t| (r, t))).collect();
+            // Versions compete within a tag family. Independent families have no common version sequence.
+            let latest = tagged.iter().copied().find(|(_, tag)| {
+                version(tag).is_none_or(|(family, current)| !tagged.iter().any(|(_, other)| {
+                    version(other).is_some_and(|(other_family, other_version)| {
+                        family == other_family && current < other_version
+                    })
+                }))
+            });
+            let before = latest.and_then(|(_, tag)| {
+                let tags: Vec<_> = tagged.iter().map(|(_, tag)| tag.as_str()).collect();
+                prev_tag(&tags, tag)
+            });
             let since = latest.map(|(r, _)| r.recorded_at);
             let installed = match (latest, full.as_deref()) {
                 (None, Some(full)) => installs.get(full).cloned(),
