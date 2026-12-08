@@ -121,7 +121,7 @@ fn e2e(app: &mut App, spec: &str) -> Result<Out> {
             proof::label(&app.cfg, &pr)
         )));
     }
-    let (owner, name, _) = crate::gh::parse_pr_url(&url)?;
+    let (owner, name, _) = app.cfg.gh.own_pr(&url)?;
     let key = app.cfg.gh.repo_key_for_pr_url(&url);
     let flow = key.as_deref().and_then(|k| app.cfg.qa.e2e.get(k)).ok_or_else(|| {
         Error::usage(format!(

@@ -21,11 +21,16 @@ pub struct Write {
     pub body: String,
 }
 
+/// The issue's URL on the GitHub this process talks to.
 pub fn issue_url(reference: &str) -> Option<String> {
+    issue_url_on(&super::host::web(), reference)
+}
+
+pub fn issue_url_on(web: &str, reference: &str) -> Option<String> {
     let (repo, n) = reference.split_once('#')?;
     let (owner, name) = repo.split_once('/')?;
     (super::is_slug(owner) && super::is_slug(name) && n.parse::<u64>().is_ok())
-        .then(|| format!("https://github.com/{owner}/{name}/issues/{n}"))
+        .then(|| format!("{web}/{owner}/{name}/issues/{n}"))
 }
 
 /// Linked by the owner, or by an agent under full access on the owner's behalf.
@@ -132,7 +137,11 @@ mod tests {
 
     #[test]
     fn issue_urls_from_refs_only_when_safe() {
-        assert_eq!(issue_url("acme/acme-app#12").as_deref(), Some("https://github.com/acme/acme-app/issues/12"));
+        assert_eq!(issue_url_on("https://github.com", "acme/acme-app#12").as_deref(), Some("https://github.com/acme/acme-app/issues/12"));
+        assert_eq!(
+            issue_url_on("https://github.acme.example", "acme/app#3").as_deref(),
+            Some("https://github.acme.example/acme/app/issues/3")
+        );
         assert_eq!(issue_url("a/b#x"), None);
         assert_eq!(issue_url("a\"/b#1"), None);
     }

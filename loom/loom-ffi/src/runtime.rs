@@ -83,7 +83,8 @@ pub(crate) struct Runtime {
     app: App,
     poller: ChangePoller,
     _live_link: Option<desktop::LiveLink>,
-    /// The user's config file the repo picker writes.
+    /// The config file this instance runs on, which the repo picker writes; with none (loom's built-in defaults) the
+    /// picker makes the user's file, and the instance runs on it from then on.
     config_file: Option<PathBuf>,
     /// CER-783: a Connect GitHub sign-in waiting for its code; the device code never leaves this process.
     sign_in: Option<(Endpoints, DeviceCode)>,
@@ -204,13 +205,22 @@ impl Runtime {
             }
             Operation::GithubReposPick => {
                 let args: RepoPickArgs = arguments(args)?;
-                self.app.read(|_, ctx| require_owner(ctx))?;
+                let ask = self.app.read(|r, ctx| {
+                    require_owner(ctx)?;
+                    ask_native(r)
+                })?;
                 let file = self.config_file.clone().ok_or_else(|| Error::usage("loom has no config file to write"))?;
                 let listed = github::repos(&self.app.cfg.gh)?;
                 let entries = github::pick_entries(&self.app.cfg.gh, &listed, &args.repos)?;
                 if !entries.is_empty() {
-                    loom::cli::core::config::add_repos(&self.app.cfg, &file, &entries)?;
+                    // CER-783 review S1: a repo under a new owner is the owner's to add: this app's own system check
+                    // with loom's words, on this instance's config and database; never `App::open`.
+                    let cfg = self.app.cfg.clone();
+                    let confirm = |words: &str| if ask { loom::owner::confirm_action(words) } else { Ok(()) };
+                    let writer = loom::cli::core::config::Writer::Desktop { app: &mut self.app, confirm: &confirm };
+                    loom::cli::core::config::add_repos_with(&cfg, &file, &entries, writer)?;
                     self.app.cfg = Config::layered(&std::fs::read_to_string(&file)?, &file.display().to_string())?;
+                    github::configure(&self.app.cfg.gh, github::keychain_allowed());
                 }
                 let added: Vec<Value> = entries.iter().map(|(k, r)| json!({"key": k, "repo": r})).collect();
                 value(json!({"added": added}))

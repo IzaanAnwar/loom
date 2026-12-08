@@ -144,11 +144,25 @@ impl GhConfig {
         Ok(repos)
     }
 
-    /// The configured repo key from a GitHub PR URL.
+    /// The configured repo key from a PR URL on this GitHub.
     pub fn repo_key_for_pr_url(&self, url: &str) -> Option<String> {
-        parse_pr_url(url).ok()?;
-        let (repo, _) = url.strip_prefix("https://github.com/")?.rsplit_once("/pull/")?;
-        self.resolve(repo).map(|(key, _)| key)
+        let (owner, name, _) = self.own_pr(url).ok()?;
+        self.resolve(&format!("{owner}/{name}")).map(|(key, _)| key)
+    }
+
+    /// Where this GitHub's web pages are (`https://github.com` or `https://<[gh] host>`): every PR and issue URL loom
+    /// builds or reads for it starts here.
+    pub fn web(&self) -> String {
+        web_base(&self.host)
+    }
+
+    /// `owner`, `name` and number of a PR URL on this GitHub; a PR on another host is refused.
+    pub fn own_pr(&self, url: &str) -> Result<(String, String, i64)> {
+        let web = self.web();
+        if !url.get(..web.len()).is_some_and(|p| p.eq_ignore_ascii_case(&web)) || !url[web.len()..].starts_with('/') {
+            return Err(Error::usage(format!("not a PR on {web}: {url}")));
+        }
+        parse_pr_url(url)
     }
 
     pub fn repo_names(&self) -> Vec<&str> {
@@ -213,8 +227,8 @@ impl GhConfig {
     pub fn pr_url(&self, spec: &str) -> Result<String> {
         let spec = spec.trim();
         if spec.starts_with("https://") {
-            let (owner, name, n) = parse_pr_url(spec)?;
-            return Ok(format!("https://github.com/{owner}/{name}/pull/{n}"));
+            let (owner, name, n) = self.own_pr(spec)?;
+            return Ok(format!("{}/{owner}/{name}/pull/{n}", self.web()));
         }
         let bad = || {
             Error::usage(format!(
@@ -231,7 +245,7 @@ impl GhConfig {
                 .ok_or_else(|| Error::usage(format!("no repo {repo:?} in loom.toml [gh.repos]")))?;
             self.repo_full(&self.repos[&key])?
         };
-        Ok(format!("https://github.com/{full}/pull/{n}"))
+        Ok(format!("{}/{full}/pull/{n}", self.web()))
     }
 
     /// The configured repo a directory is in: a clone under `clones`, a git worktree of one (its `.git` file
@@ -316,13 +330,22 @@ pub struct SyncedPr {
     pub own: bool,
 }
 
-/// `owner/name` and number from `https://github.com/owner/name/pull/N`.
+/// The web base of a GitHub host as `[gh] host` names it (empty: github.com).
+pub fn web_base(host: &str) -> String {
+    api::Endpoints::for_host(host).map(|e| e.web).unwrap_or_else(|_| "https://github.com".into())
+}
+
+/// `owner/name` and number from `https://<host>/owner/name/pull/N`, on github.com or a GitHub Enterprise Server
+/// (`GhConfig::own_pr` also checks the host is the configured one).
 pub fn parse_pr_url(url: &str) -> Result<(String, String, i64)> {
     let bad = || Error::usage(format!("not a GitHub PR URL: {url}"));
-    let rest = url.strip_prefix("https://github.com/").ok_or_else(bad)?;
+    let rest = url.strip_prefix("https://").ok_or_else(bad)?;
     let parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
     match parts.as_slice() {
-        [owner, name, "pull", n] if is_slug(owner) && is_slug(name) => {
+        [host, owner, name, "pull", n]
+            if !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+                && is_slug(owner) && is_slug(name) =>
+        {
             Ok((owner.to_string(), name.to_string(), n.parse().map_err(|_| bad())?))
         }
         _ => Err(bad()),
@@ -331,7 +354,7 @@ pub fn parse_pr_url(url: &str) -> Result<(String, String, i64)> {
 
 /// GitHub owner and repo names; also what keeps config values out of the GraphQL text.
 pub fn is_slug(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    !s.is_empty() && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// The `ext_ref` of a GitHub issue imported as work (`ext_source = github`), as `import gh-issues` writes it.
@@ -418,6 +441,25 @@ mod tests {
         );
         assert!(parse_pr_url("https://github.com/a/b/issues/1").is_err());
         assert!(parse_pr_url("https://github.com/a/b\"){x}/pull/1").is_err());
+    }
+
+    /// CER-783 review S3: PR URLs are built and read from the configured host's web base, so a GitHub Enterprise
+    /// Server config takes its own PR URLs and refuses another host's.
+    #[test]
+    fn pr_urls_follow_the_configured_host() {
+        let mut ghes = GhConfig { owner: "acme".into(), host: "github.acme.example".into(), ..Default::default() };
+        ghes.repos.insert("app".into(), "acme-app".into());
+        let url = "https://github.acme.example/acme/acme-app/pull/7";
+        assert_eq!(ghes.pr_url("app#7").unwrap(), url);
+        assert_eq!(ghes.pr_url(url).unwrap(), url);
+        assert_eq!(ghes.own_pr(url).unwrap(), ("acme".into(), "acme-app".into(), 7));
+        assert_eq!(ghes.repo_key_for_pr_url(url).as_deref(), Some("app"));
+        assert!(ghes.own_pr("https://github.com/acme/acme-app/pull/7").is_err(), "another host");
+        assert!(ghes.own_pr("https://github.acme.example.evil.example/acme/acme-app/pull/7").is_err());
+        let com = GhConfig { owner: "acme".into(), repos: ghes.repos.clone(), ..Default::default() };
+        assert_eq!(com.pr_url("app#7").unwrap(), "https://github.com/acme/acme-app/pull/7");
+        assert!(com.own_pr(url).is_err());
+        assert!(!is_slug("..") && !is_slug(".") && is_slug("docs.site"), "N3");
     }
 
     #[test]

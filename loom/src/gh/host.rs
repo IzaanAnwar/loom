@@ -32,12 +32,17 @@ pub struct Target {
 }
 
 impl Target {
-    /// From `https://<host>/<owner>/<name>/issues/<n>` or `…/pull/<n>`.
+    /// From `<web>/<owner>/<name>/issues/<n>` or `…/pull/<n>`, on the GitHub this process talks to (`web()`).
     pub fn from_url(url: &str) -> Option<Target> {
-        let rest = url.strip_prefix("https://")?;
-        let parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
+        Target::on(&web(), url)
+    }
+
+    /// The same on the GitHub whose web base is `web`; an issue or PR of another host is none.
+    pub fn on(web: &str, url: &str) -> Option<Target> {
+        let rest = url.get(..web.len()).filter(|p| p.eq_ignore_ascii_case(web)).and(url.get(web.len()..))?;
+        let parts: Vec<&str> = rest.strip_prefix('/')?.trim_end_matches('/').split('/').collect();
         match parts.as_slice() {
-            [_, owner, name, kind @ ("issues" | "pull"), n] if is_slug(owner) && is_slug(name) => Some(Target {
+            [owner, name, kind @ ("issues" | "pull"), n] if is_slug(owner) && is_slug(name) => Some(Target {
                 repo: format!("{owner}/{name}"),
                 number: n.parse().ok().filter(|n| *n > 0)?,
                 url: url.to_string(),
@@ -49,14 +54,17 @@ impl Target {
 }
 
 pub trait GitHost: Send + Sync {
-    /// How the host is reached: `api` or `gh`.
-    fn via(&self) -> &'static str;
     /// The JSON body of a GraphQL query (PR search and sync, PR by number, CI checks, reviews, merges, deploy runs,
     /// tags, threads); a GraphQL error is in the body for the caller to read.
     fn graphql(&self, query: &str, deadline: Duration) -> std::result::Result<Vec<u8>, String>;
     fn viewer(&self, deadline: Duration) -> std::result::Result<String, String>;
     /// The signed-in person's repos and their organizations' repos.
     fn repos(&self, deadline: Duration) -> std::result::Result<Vec<HostRepo>, String>;
+    /// A repo's open issues (never its PRs), at most `limit`, each as `gh issue list --json` shapes it
+    /// (`number`, `title`, `body`, `labels`, `assignees`, `createdAt`, `state`, `stateReason`).
+    fn open_issues(&self, repo: &str, limit: usize, deadline: Duration) -> std::result::Result<Vec<Value>, String>;
+    /// One issue in the same shape.
+    fn issue(&self, repo: &str, number: i64, deadline: Duration) -> std::result::Result<Value, String>;
     /// A comment on an issue or PR; its URL when the host names it.
     fn comment(&self, t: &Target, body: &str, deadline: Duration) -> std::result::Result<String, String>;
     fn issue_open(&self, t: &Target, deadline: Duration) -> std::result::Result<bool, String>;
@@ -76,12 +84,20 @@ pub trait GitHost: Send + Sync {
 
 pub enum GitHub {
     Api(Api),
-    /// The `gh` CLI as the user running loom: today's path, until Connect GitHub has a token.
-    Cli,
+    /// The `gh` CLI as the user running loom: today's path, until Connect GitHub has a token. It names the
+    /// configured host to `gh` (`GH_HOST`), so a GitHub Enterprise Server config never talks to github.com.
+    Cli(Endpoints),
 }
 
-fn gh(args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> std::result::Result<String, String> {
-    match cmd::run(args, stdin, deadline) {
+impl GitHub {
+    fn gh(&self, args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> std::result::Result<String, String> {
+        let GitHub::Cli(ep) = self else { return Err("the gh CLI is not how this host is reached".into()) };
+        gh_on(ep, args, stdin, deadline)
+    }
+}
+
+fn gh_on(ep: &Endpoints, args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> std::result::Result<String, String> {
+    match cmd::run_on(&ep.host, args, stdin, deadline) {
         Ok(o) if o.success => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
         Ok(o) if o.stderr.is_empty() => Err(String::from_utf8_lossy(&o.stdout).trim().chars().take(300).collect()),
         Ok(o) => Err(o.stderr),
@@ -89,29 +105,43 @@ fn gh(args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> std::result::R
     }
 }
 
+const ISSUE_FIELDS: &str = "number,title,body,labels,assignees,createdAt,state,stateReason";
+
+/// A REST issue in the shape `gh issue list --json` gives it, so both ways read the same.
+fn issue_shape(v: &Value) -> Value {
+    let names = |list: &str, field: &str| -> Vec<Value> {
+        v.get(list).and_then(Value::as_array).into_iter().flatten()
+            .filter_map(|x| x.get(field).cloned()).map(|n| json!({field: n})).collect()
+    };
+    let upper = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_ascii_uppercase);
+    json!({
+        "number": v.get("number"),
+        "title": v.get("title"),
+        "body": v.get("body").and_then(Value::as_str).unwrap_or_default(),
+        "labels": names("labels", "name"),
+        "assignees": names("assignees", "login"),
+        "createdAt": v.get("created_at"),
+        "state": upper("state"),
+        "stateReason": upper("state_reason"),
+    })
+}
+
 fn safe_word(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('-') && !s.contains("..") && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 impl GitHost for GitHub {
-    fn via(&self) -> &'static str {
-        match self {
-            GitHub::Api(_) => "api",
-            GitHub::Cli => "gh",
-        }
-    }
-
     fn graphql(&self, query: &str, deadline: Duration) -> std::result::Result<Vec<u8>, String> {
         match self {
             GitHub::Api(a) => a.graphql(query, deadline),
-            GitHub::Cli => cmd::graphql(query, deadline),
+            GitHub::Cli(ep) => cmd::graphql_on(&ep.host, query, deadline),
         }
     }
 
     fn viewer(&self, deadline: Duration) -> std::result::Result<String, String> {
         match self {
             GitHub::Api(a) => a.viewer(deadline),
-            GitHub::Cli => Ok(gh(&["api", "user", "--jq", ".login"], None, deadline)?.trim().to_string())
+            GitHub::Cli(_) => Ok(self.gh(&["api", "user", "--jq", ".login"], None, deadline)?.trim().to_string())
                 .and_then(|l| if l.is_empty() { Err("gh named no signed-in user".into()) } else { Ok(l) }),
         }
     }
@@ -119,8 +149,8 @@ impl GitHost for GitHub {
     fn repos(&self, deadline: Duration) -> std::result::Result<Vec<HostRepo>, String> {
         match self {
             GitHub::Api(a) => a.repos(deadline),
-            GitHub::Cli => {
-                let out = gh(
+            GitHub::Cli(_) => {
+                let out = self.gh(
                     &[
                         "api",
                         "--paginate",
@@ -138,6 +168,30 @@ impl GitHost for GitHub {
         }
     }
 
+    fn open_issues(&self, repo: &str, limit: usize, deadline: Duration) -> std::result::Result<Vec<Value>, String> {
+        match self {
+            GitHub::Api(a) => {
+                let all = a.pages(&format!("repos/{repo}/issues?state=open&per_page=100"), deadline)?;
+                Ok(all.iter().filter(|v| v.get("pull_request").is_none()).take(limit).map(issue_shape).collect())
+            }
+            GitHub::Cli(_) => {
+                let limit = limit.to_string();
+                let out = self.gh(&["issue", "list", "-R", repo, "--state", "open", "--limit", &limit, "--json", ISSUE_FIELDS], None, deadline)?;
+                serde_json::from_str(&out).map_err(|e| format!("gh issue list -R {repo}: {e}"))
+            }
+        }
+    }
+
+    fn issue(&self, repo: &str, number: i64, deadline: Duration) -> std::result::Result<Value, String> {
+        match self {
+            GitHub::Api(a) => Ok(issue_shape(&a.rest(Method::GET, &format!("repos/{repo}/issues/{number}"), None, deadline)?)),
+            GitHub::Cli(_) => {
+                let out = self.gh(&["issue", "view", &number.to_string(), "-R", repo, "--json", ISSUE_FIELDS], None, deadline)?;
+                serde_json::from_str(&out).map_err(|e| format!("gh issue view {number} -R {repo}: {e}"))
+            }
+        }
+    }
+
     fn comment(&self, t: &Target, body: &str, deadline: Duration) -> std::result::Result<String, String> {
         match self {
             GitHub::Api(a) => {
@@ -145,9 +199,9 @@ impl GitHost for GitHub {
                 let v = a.rest(Method::POST, &path, Some(&json!({"body": body})), deadline)?;
                 Ok(v.get("html_url").and_then(Value::as_str).unwrap_or_default().to_string())
             }
-            GitHub::Cli => {
+            GitHub::Cli(_) => {
                 let what = if t.is_pr { "pr" } else { "issue" };
-                let out = gh(&[what, "comment", &t.url, "--body-file", "-"], Some(body.as_bytes()), deadline)?;
+                let out = self.gh(&[what, "comment", &t.url, "--body-file", "-"], Some(body.as_bytes()), deadline)?;
                 Ok(out.lines().map(str::trim).find(|l| l.starts_with("https://")).unwrap_or_default().to_string())
             }
         }
@@ -159,7 +213,7 @@ impl GitHost for GitHub {
                 let v = a.rest(Method::GET, &format!("repos/{}/issues/{}", t.repo, t.number), None, deadline)?;
                 Ok(v.get("state").and_then(Value::as_str) == Some("open"))
             }
-            GitHub::Cli => Ok(gh(&["issue", "view", &t.url, "--json", "state", "--jq", ".state"], None, deadline)?.trim() == "OPEN"),
+            GitHub::Cli(_) => Ok(self.gh(&["issue", "view", &t.url, "--json", "state", "--jq", ".state"], None, deadline)?.trim() == "OPEN"),
         }
     }
 
@@ -170,7 +224,7 @@ impl GitHost for GitHub {
                 let path = format!("repos/{}/issues/{}", t.repo, t.number);
                 a.rest(Method::PATCH, &path, Some(&json!({"state": "closed"})), deadline).map(|_| ())
             }
-            GitHub::Cli => gh(&["issue", "close", &t.url, "--comment", comment], None, deadline).map(|_| ()),
+            GitHub::Cli(_) => self.gh(&["issue", "close", &t.url, "--comment", comment], None, deadline).map(|_| ()),
         }
     }
 
@@ -180,7 +234,7 @@ impl GitHost for GitHub {
                 let v = a.rest(Method::GET, &format!("repos/{}/pulls/{}", t.repo, t.number), None, deadline)?;
                 Ok(v.get("body").and_then(Value::as_str).unwrap_or_default().to_string())
             }
-            GitHub::Cli => gh(&["pr", "view", &t.url, "--json", "body", "--jq", ".body"], None, deadline),
+            GitHub::Cli(_) => self.gh(&["pr", "view", &t.url, "--json", "body", "--jq", ".body"], None, deadline),
         }
     }
 
@@ -190,7 +244,7 @@ impl GitHost for GitHub {
                 let path = format!("repos/{}/pulls/{}", t.repo, t.number);
                 a.rest(Method::PATCH, &path, Some(&json!({"body": body})), deadline).map(|_| ())
             }
-            GitHub::Cli => gh(&["pr", "edit", &t.url, "--body-file", "-"], Some(body.as_bytes()), deadline).map(|_| ()),
+            GitHub::Cli(_) => self.gh(&["pr", "edit", &t.url, "--body-file", "-"], Some(body.as_bytes()), deadline).map(|_| ()),
         }
     }
 
@@ -210,14 +264,14 @@ impl GitHost for GitHub {
                 let path = format!("repos/{repo}/actions/workflows/{workflow}/dispatches");
                 a.rest(Method::POST, &path, Some(&json!({"ref": git_ref, "inputs": inputs})), deadline).map(|_| ())
             }
-            GitHub::Cli => {
+            GitHub::Cli(_) => {
                 let mut args =
                     vec!["workflow".to_string(), "run".into(), workflow.into(), "--repo".into(), repo.into(), "--ref".into(), git_ref.into()];
                 for (k, v) in inputs {
                     args.extend(["-f".to_string(), format!("{k}={v}")]);
                 }
                 let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-                gh(&argv, None, deadline).map(|_| ())
+                self.gh(&argv, None, deadline).map(|_| ())
             }
         }
     }
@@ -241,19 +295,38 @@ pub fn configure(gh: &GhConfig, keychain: bool) {
     }
 }
 
+fn setup() -> Setup {
+    SETUP.lock().ok().and_then(|s| s.clone()).unwrap_or_default()
+}
+
+/// The one gate on the system's store: only a process `configure`d for a real database (never a test one) reads
+/// or writes a GitHub token there.
+pub fn keychain_allowed() -> bool {
+    setup().keychain
+}
+
+/// The web base of the GitHub this process talks to (github.com until `configure`).
+pub fn web() -> String {
+    super::web_base(&setup().host)
+}
+
+fn cli(host: &str) -> GitHub {
+    GitHub::Cli(Endpoints::for_host(host).or_else(|_| Endpoints::for_host("")).expect("github.com has endpoints"))
+}
+
 /// The host every GitHub call goes through: the API when a token is stored for the configured host, else `gh`. The
 /// token is read once per process, on the first call that needs GitHub.
 pub fn current() -> Arc<dyn GitHost> {
-    let setup = SETUP.lock().ok().and_then(|s| s.clone()).unwrap_or_default();
+    let setup = setup();
     let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((s, h)) = cur.as_ref()
         && *s == setup
     {
         return h.clone();
     }
-    let host: Arc<dyn GitHost> = match setup.keychain.then(|| signed_in(&setup.host)) {
-        Some(Ok(Some(api))) => Arc::new(GitHub::Api(api)),
-        _ => Arc::new(GitHub::Cli),
+    let host: Arc<dyn GitHost> = match signed_in(&setup.host) {
+        Ok(Some(api)) => Arc::new(GitHub::Api(api)),
+        _ => Arc::new(cli(&setup.host)),
     };
     *cur = Some((setup, host.clone()));
     host
@@ -275,9 +348,12 @@ fn account(ep: &Endpoints) -> String {
     format!("github:{}", ep.host.to_ascii_lowercase())
 }
 
-/// The API client for `host` when a token is stored for it.
+/// The API client for `host` when a token is stored for it (none where the store is off limits).
 pub fn signed_in(host: &str) -> std::result::Result<Option<Api>, String> {
     let ep = Endpoints::for_host(host)?;
+    if !keychain_allowed() {
+        return Ok(None);
+    }
     let token = crate::server::token::secret::get(&account(&ep)).map_err(|e| e.message)?;
     token.filter(|t| !t.trim().is_empty()).map(|t| Api::new(ep, t.trim().to_string())).transpose()
 }
@@ -295,6 +371,9 @@ pub fn connect_start(gh: &GhConfig) -> Result<(Endpoints, DeviceCode)> {
 
 /// Checks the new token names a user, then keeps it in the system's store; the signed-in login.
 pub fn connect_finish(ep: &Endpoints, token: String) -> Result<String> {
+    if !keychain_allowed() {
+        return Err(Error::refused("this loom runs on a test database: it keeps no GitHub sign-in"));
+    }
     let api = Api::new(ep.clone(), token.clone()).map_err(Error::internal)?;
     let login = api.viewer(ASK_DEADLINE).map_err(Error::internal)?;
     crate::server::token::secret::put(&account(ep), &token, "loom GitHub sign-in")?;
@@ -305,6 +384,9 @@ pub fn connect_finish(ep: &Endpoints, token: String) -> Result<String> {
 /// Removes the stored token; true when there was one.
 pub fn disconnect(gh: &GhConfig) -> Result<bool> {
     let ep = Endpoints::for_host(&gh.host).map_err(Error::usage)?;
+    if !keychain_allowed() {
+        return Ok(false);
+    }
     let had = crate::server::token::secret::delete(&account(&ep))?;
     reset();
     Ok(had)
@@ -323,7 +405,7 @@ pub fn status(gh: &GhConfig) -> GithubStatus {
     };
     let (via, login) = match signed_in(&gh.host) {
         Ok(Some(api)) => ("api", api.viewer(ASK_DEADLINE)),
-        Ok(None) => ("gh", GitHub::Cli.viewer(ASK_DEADLINE)),
+        Ok(None) => ("gh", cli(&gh.host).viewer(ASK_DEADLINE)),
         Err(e) => ("none", Err(e)),
     };
     match login {
@@ -393,14 +475,19 @@ mod tests {
     }
 
     #[test]
-    fn targets_come_from_issue_and_pr_urls() {
-        let t = Target::from_url("https://github.com/acme/app/pull/7").unwrap();
+    fn targets_come_from_issue_and_pr_urls_on_the_configured_host() {
+        let t = Target::on("https://github.com", "https://github.com/acme/app/pull/7").unwrap();
         assert_eq!((t.repo.as_str(), t.number, t.is_pr), ("acme/app", 7, true));
-        let i = Target::from_url("https://github.acme.example/acme/app/issues/12").unwrap();
+        let ghes = "https://github.acme.example";
+        let i = Target::on(ghes, "https://github.acme.example/acme/app/issues/12").unwrap();
         assert_eq!((i.repo.as_str(), i.number, i.is_pr), ("acme/app", 12, false));
-        for bad in ["https://github.com/acme/app/pull/x", "http://github.com/a/b/pull/1", "https://github.com/a\"/b/issues/1"] {
-            assert_eq!(Target::from_url(bad), None, "{bad}");
+        for bad in ["https://github.com/acme/app/pull/x", "http://github.com/a/b/pull/1", "https://github.com/a\"/b/issues/1",
+            "https://github.com/../app/pull/1", "https://github.com/acme/./pull/1"]
+        {
+            assert_eq!(Target::on("https://github.com", bad), None, "{bad}");
         }
+        assert_eq!(Target::on(ghes, "https://github.com/acme/app/pull/7"), None, "N3: another host's PR is no target");
+        assert_eq!(Target::on("https://github.com", "https://github.com.evil.example/acme/app/pull/7"), None);
     }
 
     #[test]
@@ -422,8 +509,39 @@ mod tests {
         assert!(pick_entries(&gh, &list, &["stranger/repo".to_string()]).is_err(), "only repos the sign-in sees");
     }
 
+    /// CER-783 review S6: `import gh-issues` reads through the host; the API's issues come in the shape `gh` gives,
+    /// without the PRs GitHub lists among them.
     #[test]
-    fn without_setup_the_gh_cli_is_used() {
-        assert_eq!(current().via(), "gh");
+    fn open_issues_through_the_api_read_as_gh_gives_them() {
+        use super::super::api::fake::{ok, serve};
+        let s = serve(|req, _| {
+            assert!(req.path.starts_with("/api/v3/repos/acme/app/issues?state=open"), "{}", req.path);
+            ok(r#"[{"number":3,"title":"Crash","body":null,"labels":[{"name":"bug"}],"assignees":[{"login":"ana"}],
+                "created_at":"2026-11-01T10:00:00Z","state":"open","state_reason":null},
+               {"number":4,"title":"A PR","pull_request":{},"created_at":"2026-11-01T10:00:00Z","state":"open"}]"#)
+        });
+        let api = Api::new(Endpoints::for_host(&s.base).unwrap(), "gho_test".into()).unwrap();
+        let issues = GitHub::Api(api).open_issues("acme/app", 100, ASK_DEADLINE).unwrap();
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        let issue: crate::cli::import::gh_issues::GhIssue = serde_json::from_value(issues[0].clone()).unwrap();
+        assert_eq!((issue.number, issue.state.as_str(), issue.body.as_str()), (3, "OPEN", ""));
+        assert_eq!(issue.labels[0].name, "bug");
+        assert_eq!(issue.assignees[0].login, "ana");
+    }
+
+    #[test]
+    fn the_gh_cli_names_the_configured_host() {
+        let GitHub::Cli(ep) = cli("github.acme.example") else { panic!("the CLI") };
+        assert_eq!(ep.host, "github.acme.example");
+        let GitHub::Cli(ep) = cli("") else { panic!("the CLI") };
+        assert_eq!(ep.host, "github.com");
+    }
+
+    /// S4: without `configure` for a real database, nothing reads or writes the system's store.
+    #[test]
+    fn without_setup_the_store_is_never_read() {
+        assert!(!keychain_allowed());
+        assert!(signed_in("").unwrap().is_none());
+        assert!(connect_finish(&Endpoints::for_host("").unwrap(), "gho_x".into()).is_err());
     }
 }

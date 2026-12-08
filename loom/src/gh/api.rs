@@ -23,7 +23,7 @@ const MAX_PAGES: usize = 50;
 const MAX_RETRIES: u32 = 3;
 
 /// Where one GitHub lives: github.com, or a GitHub Enterprise Server host.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoints {
     /// As configured (`github.com`, `github.acme.example`): the keychain account and what messages name.
     pub host: String,
@@ -134,10 +134,6 @@ impl Api {
         self.sleep = Arc::new(sleep);
         self.now_secs = Arc::new(now_secs);
         self
-    }
-
-    pub fn endpoints(&self) -> &Endpoints {
-        &self.ep
     }
 
     fn scrub(&self, s: String) -> String {
@@ -302,12 +298,23 @@ pub struct DeviceCode {
 }
 
 /// One look at whether the person has entered the code.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub enum Poll {
     Pending,
     /// Asked to poll less often: the new interval (0 when GitHub named none).
     SlowDown(u64),
     Token(String),
+}
+
+/// Never the token, whatever prints it.
+impl std::fmt::Debug for Poll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Poll::Pending => f.write_str("Pending"),
+            Poll::SlowDown(n) => f.debug_tuple("SlowDown").field(n).finish(),
+            Poll::Token(_) => f.write_str("Token(***)"),
+        }
+    }
 }
 
 fn form_post(url: &str, form: &[(&str, &str)]) -> Result<Value, String> {
@@ -623,6 +630,7 @@ mod tests {
         let code = device_start(&ep, "Iv1.acme").unwrap();
         assert_eq!(code.user_code, "ABCD-1234");
         assert!(!serde_json::to_string(&code).unwrap().contains("dc-1"), "the device code stays in loom");
+        assert_eq!(format!("{:?}", Poll::Token(TOKEN.into())), "Token(***)", "N1: no token in a Debug print");
         let slept: Mutex<Vec<u64>> = Mutex::default();
         let token = device_wait(&ep, "Iv1.acme", &code, &|d| slept.lock().unwrap().push(d.as_secs())).unwrap();
         assert_eq!(token, "gho_new");

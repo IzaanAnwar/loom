@@ -199,8 +199,8 @@ pub fn parse_log(log: &str) -> Range {
 
 /// The PRs the range carries, by URL: those its subjects name, and merged PRs whose merge commit is in it (a rebase
 /// merge names none).
-fn range_prs(r: &dyn Reader, repo: &str, range: &Range) -> Result<Vec<String>> {
-    let mut urls: BTreeSet<String> = range.prs.iter().map(|n| format!("https://github.com/{repo}/pull/{n}")).collect();
+fn range_prs(r: &dyn Reader, web: &str, repo: &str, range: &Range) -> Result<Vec<String>> {
+    let mut urls: BTreeSet<String> = range.prs.iter().map(|n| format!("{web}/{repo}/pull/{n}")).collect();
     if !range.shas.is_empty() {
         let shas: BTreeSet<&str> = range.shas.iter().map(String::as_str).collect();
         for p in r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })? {
@@ -330,7 +330,7 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
             Some(full) => full,
             None => ctx.cfg.gh.repo_full(&s.repo)?,
         };
-        let urls = range_prs(tx, &repo, range)?;
+        let urls = range_prs(tx, &ctx.cfg.gh.web(), &repo, range)?;
         let urls = deployed_by_line(&*tx, ctx.cfg, &s.key, &s.tag, urls)?;
         // Review PR #106 r1 A-S5: under a tag line's paths only its deployed PRs name items: a merge subject's
         // branch or a "fixes" line can't be checked against the paths, so it would bring back what was left out.

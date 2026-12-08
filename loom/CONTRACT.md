@@ -76,6 +76,16 @@ HTTPS; until then it uses the `gh` CLI. The token lives only in the system's sto
 `https://<host>/api/graphql`); `[gh] client_id` is the OAuth app's client id (no secret). Both are the owner's keys. Two entries with the same repo name under different owners are refused,
 and so is a key that is another entry's repo name.
 
+With `[gh] host` set, the `gh` CLI is called for that host (`GH_HOST`), and PR and issue URLs are built and read
+under its web base (`https://<host>/owner/name/pull/N`); a PR URL of another host is refused where loom acts on it.
+Only a database with owner proof on (never a test database) reads or keeps the sign-in in the system's store, for
+the CLI as for `App::open`. `import gh-issues` reads through the host too. Two paths stay on the `gh` CLI on purpose:
+`config init`'s discovery (it runs before any config or sign-in exists) and the hooks' login lookup (a hook never
+waits on a sign-in or the system's store). Adding a repo under a new owner is the owner's: the CLI asks their proof
+in the terminal, the desktop app its own system check with loom's words (`owner::confirm_action`) on its own config
+and database. A renamed `[gh.repos]` key moves its releases before the config is written; a rename that stopped
+between the two is put back on the next load.
+
 | Variable | Meaning |
 |---|---|
 | `LOOM_DB` | Database path. Default: the config's `[store] path` (built in: `~/.local/share/loom/loom.db`) |

@@ -101,10 +101,11 @@ pub fn service_of(cfg: &Config, pr: &Pr) -> Option<String> {
 /// A PR as people write it: its URL (`/files`, `#…` after it allowed), `owner/name#N`, or `<key or name>#N`.
 pub fn pr_url(cfg: &Config, s: &str) -> Option<String> {
     let s = s.trim().trim_end_matches(['.', ',', ';', ')']);
-    if let Some(rest) = s.strip_prefix("https://github.com/") {
-        let parts: Vec<&str> = rest.split(['/', '#', '?']).collect();
+    let web = cfg.gh.web();
+    if let Some(rest) = s.get(..web.len()).filter(|p| p.eq_ignore_ascii_case(&web)).and(s.get(web.len()..)) {
+        let parts: Vec<&str> = rest.trim_start_matches('/').split(['/', '#', '?']).collect();
         if parts.len() >= 4 && parts[2] == "pull" && parts[3].parse::<u64>().is_ok() {
-            return Some(format!("https://github.com/{}/{}/pull/{}", parts[0], parts[1], parts[3]));
+            return Some(format!("{web}/{}/{}/pull/{}", parts[0], parts[1], parts[3]));
         }
         return None;
     }

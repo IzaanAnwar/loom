@@ -176,7 +176,8 @@ pub fn hostname() -> String {
         .unwrap_or_else(|| "localhost".to_string())
 }
 
-/// `gh <args>` in `cwd`, its stdout when it exits 0 within 5 s.
+/// `gh <args>` in `cwd`, its stdout when it exits 0 within 5 s. `gh` on purpose, not the GitHub host: a hook reads
+/// the login of the session's own `gh` in its own directory, and never waits on a sign-in or the system's store.
 pub fn gh(args: &[&str], cwd: Option<&str>) -> Option<String> {
     let mut cmd = Command::new("gh");
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());

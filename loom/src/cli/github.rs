@@ -27,7 +27,10 @@ pub enum GithubCmd {
 
 pub fn run(cmd: GithubCmd) -> Result<Out> {
     let cfg = Config::load()?;
-    host::configure(&cfg.gh, true);
+    // As `App::open` decides it, without opening the database for writing: a test database keeps no sign-in.
+    let db = cfg.store.db_path()?;
+    let keychain = !db.is_file() || crate::cli::app::proves_owner(&mut crate::store::Db::open_reader(&db)?)?;
+    host::configure(&cfg.gh, keychain);
     match cmd {
         GithubCmd::Connect => {
             if !is_human(&cfg) {

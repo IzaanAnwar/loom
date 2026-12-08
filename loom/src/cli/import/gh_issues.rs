@@ -17,7 +17,6 @@ use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx, WorkQuery};
 
 const ACTOR: &str = "service:gh";
-const FIELDS: &str = "number,title,body,labels,assignees,createdAt,state,stateReason";
 const LIST_LIMIT: usize = 1000;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -63,14 +62,6 @@ pub struct Snapshot {
 /// Imports run from the owner's terminal before any read; a fixed deadline still stops a hung call.
 const IMPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-fn gh(args: &[&str]) -> Result<Vec<u8>> {
-    let out = crate::gh::cmd::run(args, None, IMPORT_TIMEOUT)
-        .map_err(|f| Error::internal(f.text(&format!("gh {}", args.join(" ")))))?;
-    if !out.success {
-        return Err(Error::internal(format!("gh {}: {}", args.join(" "), out.stderr)));
-    }
-    Ok(out.stdout)
-}
 
 pub fn check_repo(repo: &str) -> Result<()> {
     if repo.split('/').count() != 2 || repo.contains(char::is_whitespace) {
@@ -79,15 +70,17 @@ pub fn check_repo(repo: &str) -> Result<()> {
     Ok(())
 }
 
+/// Through the GitHub host (its API with Connect GitHub's sign-in, else `gh`), as every GitHub read is.
 pub fn fetch_open(repo: &str) -> Result<Vec<GhIssue>> {
-    let limit = LIST_LIMIT.to_string();
-    let out = gh(&["issue", "list", "-R", repo, "--state", "open", "--limit", &limit, "--json", FIELDS])?;
-    serde_json::from_slice(&out).map_err(|e| Error::internal(format!("gh issue list -R {repo}: {e}")))
+    let all = crate::gh::host::current().open_issues(repo, LIST_LIMIT, IMPORT_TIMEOUT).map_err(Error::internal)?;
+    all.into_iter()
+        .map(|v| serde_json::from_value(v).map_err(|e| Error::internal(format!("the open issues of {repo}: {e}"))))
+        .collect()
 }
 
 pub fn fetch_one(repo: &str, number: i64) -> Result<GhIssue> {
-    let out = gh(&["issue", "view", &number.to_string(), "-R", repo, "--json", FIELDS])?;
-    serde_json::from_slice(&out).map_err(|e| Error::internal(format!("gh issue view {number} -R {repo}: {e}")))
+    let v = crate::gh::host::current().issue(repo, number, IMPORT_TIMEOUT).map_err(Error::internal)?;
+    serde_json::from_value(v).map_err(|e| Error::internal(format!("issue {number} of {repo}: {e}")))
 }
 
 /// Issue numbers of `repo`'s imported items that are still open in loom but not in `open`.
