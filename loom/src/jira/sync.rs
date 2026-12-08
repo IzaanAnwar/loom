@@ -108,8 +108,8 @@ pub fn plan(r: &dyn Reader, ctx: &Ctx) -> Result<Plan> {
 }
 
 /// Jira reads can be slow (CER-752): at least `acli::MIN_DEADLINE`, unless the user chose a `sync.gh_timeout` of their
-/// own, which is kept even when shorter.
-fn deadline(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Duration> {
+/// own, which is kept even when shorter. `sync jira --project` asks for the signed-in site with it too.
+pub fn deadline(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Duration> {
     let t = crate::gh::cmd::timeout(r, cfg);
     let chosen = !ops::settings::is_default(r, cfg, crate::gh::cmd::TIMEOUT_KEY)?;
     Ok(if chosen { t } else { t.max(acli::MIN_DEADLINE) })
@@ -795,6 +795,11 @@ mod tests {
         assert_eq!(db.read(|r| deadline(r, &cfg)).unwrap(), acli::MIN_DEADLINE);
         cfg.settings.insert(crate::gh::cmd::TIMEOUT_KEY.into(), "30s".into());
         assert_eq!(db.read(|r| deadline(r, &cfg)).unwrap(), Duration::from_secs(30));
+        // Review round 2 (round 1 N2): the user's file setting the built-in value is still the user's choice.
+        let user = crate::config::Config::layered("[settings]\n\"sync.gh_timeout\" = \"60s\"\n", "user").unwrap();
+        assert_eq!(db.read(|r| deadline(r, &user)).unwrap(), Duration::from_secs(60));
+        let other = crate::config::Config::layered("[settings]\n\"room.page\" = \"20\"\n", "user").unwrap();
+        assert_eq!(db.read(|r| deadline(r, &other)).unwrap(), acli::MIN_DEADLINE, "another key leaves it at loom's");
         drop(db);
         let _ = std::fs::remove_file(path);
     }

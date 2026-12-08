@@ -105,8 +105,9 @@ struct Comments {
     comments: Vec<Comment>,
 }
 
-/// The Jira sync's deadline when the user chose no timeout of their own.
-pub(super) const MIN_DEADLINE: Duration = Duration::from_secs(120);
+/// A Jira call's deadline when the user chose no timeout of their own: the sync's, a dry run's site lookup and the
+/// hub's.
+pub(crate) const MIN_DEADLINE: Duration = Duration::from_secs(120);
 const READ_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 
 /// Whether a call only reads, said by each caller: only a read is retried after a timeout.

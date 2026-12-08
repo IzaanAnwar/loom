@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -103,6 +103,10 @@ pub struct Config {
     /// Defaults for the runtime settings (`ops::settings`), by key.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
+    /// The `[settings]` keys the user's file sets, whatever their value: one set to the built-in value is still the
+    /// user's choice (`ops::settings::is_default`).
+    #[serde(skip)]
+    pub user_settings: BTreeSet<String>,
     #[serde(default)]
     pub store: StoreConfig,
     #[serde(default)]
@@ -622,9 +626,13 @@ impl Config {
     /// The user's `text` over the built-in defaults: tables merge key by key, any other value replaces.
     pub fn layered(text: &str, source: &str) -> Result<Config> {
         let user: toml::Table = toml::from_str(text).map_err(|e| Error::usage(format!("bad config {source}: {e}")))?;
+        let user_settings: BTreeSet<String> =
+            user.get("settings").and_then(toml::Value::as_table).into_iter().flat_map(|t| t.keys().cloned()).collect();
         let mut base: toml::Table = toml::from_str(BUILT_IN).expect("the built-in config parses");
         merge(&mut base, user);
-        Config::parse(&toml::to_string(&base).map_err(|e| Error::internal(e.to_string()))?, source)
+        let mut cfg = Config::parse(&toml::to_string(&base).map_err(|e| Error::internal(e.to_string()))?, source)?;
+        cfg.user_settings = user_settings;
+        Ok(cfg)
     }
 
     /// Where the user's config is or would be written: `LOOM_CONFIG`, else `<user_dir>/loom.toml`.
