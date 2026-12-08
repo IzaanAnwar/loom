@@ -33,6 +33,12 @@ operations! {
     DecisionAnswer => "decision.answer",
     SettingsSet => "settings.set",
     ChangesPoll => "changes.poll",
+    GithubStatus => "github.status",
+    GithubConnectStart => "github.connect.start",
+    GithubConnectPoll => "github.connect.poll",
+    GithubDisconnect => "github.disconnect",
+    GithubRepos => "github.repos",
+    GithubReposPick => "github.repos.pick",
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,4 +74,51 @@ pub struct ChangesPage {
     pub next_seq: i64,
     pub changed: bool,
     pub has_more: bool,
+}
+
+/// CER-783: how loom reaches GitHub. `via` is `api` (Connect GitHub's token), `gh` (the gh CLI, until then) or `none`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GithubStatus {
+    pub host: String,
+    pub via: String,
+    pub login: Option<String>,
+    pub error: Option<String>,
+    /// Whether `gh.client_id` names the OAuth app Connect GitHub signs in with.
+    pub client_id_set: bool,
+    /// The configured repos, as `owner/name`.
+    pub repos: Vec<String>,
+}
+
+/// The code to enter on GitHub, and where.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GithubSignIn {
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    /// Seconds between `github.connect.poll` calls.
+    pub interval: u64,
+}
+
+/// One `github.connect.poll`: `pending` (poll again after `interval`) or `connected`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GithubPoll {
+    pub state: String,
+    pub login: Option<String>,
+    pub interval: u64,
+}
+
+/// A repo the signed-in person can pick; `key` when it is in `[gh.repos]` already.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GithubRepo {
+    pub full_name: String,
+    pub private: bool,
+    pub archived: bool,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepoPickArgs {
+    /// `owner/name` of each repo to add to `[gh.repos]`.
+    pub repos: Vec<String>,
 }

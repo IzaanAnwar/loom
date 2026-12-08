@@ -323,6 +323,8 @@ owner = "acme"
 clones = "~/Work/acme"
 # `acme-cert-manager` is `cert-manager`.
 name_prefixes = ["acme-"]
+host = ""
+client_id = ""
 
 [gh.repos]
 agent = "acme-agent"

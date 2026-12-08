@@ -1,10 +1,12 @@
 //! WI-4: the GitHub evidence plane. `sync` snapshots PRs into `pr` and emits their lifecycle events,
 //! `gate` opens the policy gates, `release` reads shipped work from local clones.
 
+pub mod api;
 pub mod client;
 pub mod cmd;
 pub mod gate;
 pub mod heads;
+pub mod host;
 pub mod jira_note;
 pub mod lineage;
 pub mod link;
@@ -43,6 +45,12 @@ pub struct GhConfig {
     /// Prefixes a repo's short name drops, stripped in this order (`["acme-"]`: `acme-billing` is `billing`).
     #[serde(default)]
     pub name_prefixes: Vec<String>,
+    /// CER-783: the GitHub host; empty is github.com, else a GitHub Enterprise Server host.
+    #[serde(default)]
+    pub host: String,
+    /// CER-783: the client id of the OAuth app `loom github connect` signs in with (device flow; no secret).
+    #[serde(default)]
+    pub client_id: String,
 }
 
 impl GhConfig {
@@ -70,6 +78,9 @@ impl GhConfig {
     /// Refuses two entries with the same repo name under different owners: clones, short ids and KPIs are keyed
     /// by the bare name, so they would mix the two repos.
     pub fn validate(&self) -> Result<()> {
+        if !self.host.trim().is_empty() {
+            api::Endpoints::for_host(&self.host).map_err(Error::usage)?;
+        }
         let mut seen: BTreeMap<String, String> = BTreeMap::new();
         for entry in self.repos.values() {
             let Ok(full) = self.repo_full(entry) else { continue };

@@ -150,6 +150,7 @@ impl App {
         app.replay_if_pending()?;
         let off = app.db.read(|r| r.meta(crate::owner::META_KEY))?.is_some_and(|v| v == "off");
         crate::owner::set_mode(if off { crate::owner::Mode::Off } else { crate::owner::Mode::Required });
+        crate::gh::host::configure(&app.cfg.gh, !off);
         app.read_as_caller();
         Ok(app)
     }
@@ -163,6 +164,8 @@ impl App {
         let mut app = App { db: Db::open(database)?, cfg, clock, caller, json: true };
         app.ensure_self()?;
         app.replay_if_pending()?;
+        let off = app.db.read(|r| r.meta(crate::owner::META_KEY))?.is_some_and(|v| v == "off");
+        crate::gh::host::configure(&app.cfg.gh, !off);
         app.read_as_caller();
         Ok(app)
     }

@@ -3,7 +3,12 @@ use std::path::{Path, PathBuf};
 use loom::cli::app::{App, Caller};
 use loom::clock::SystemClock;
 use loom::config::Config;
-use loom::contract::{ChangesArgs, ChangesPage, DecisionAnswerArgs, HistoryEntry, ItemArgs, Operation, SettingArgs};
+use loom::contract::{
+    ChangesArgs, ChangesPage, DecisionAnswerArgs, GithubPoll, GithubSignIn, HistoryEntry, ItemArgs, Operation,
+    RepoPickArgs, SettingArgs,
+};
+use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
+use loom::gh::host as github;
 use loom::link::desktop;
 use loom::domain::model::{Event, Source};
 use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
@@ -78,11 +83,16 @@ pub(crate) struct Runtime {
     app: App,
     poller: ChangePoller,
     _live_link: Option<desktop::LiveLink>,
+    /// The user's config file the repo picker writes.
+    config_file: Option<PathBuf>,
+    /// CER-783: a Connect GitHub sign-in waiting for its code; the device code never leaves this process.
+    sign_in: Option<(Endpoints, DeviceCode)>,
 }
 
 impl Runtime {
     pub(crate) fn open(paths: Paths) -> Result<Self> {
         let cfg = paths.config()?;
+        let config_file = paths.config.clone().or_else(Config::user_file);
         let mut caller = match paths.caller {
             Identity::Owner => Caller::default(),
             Identity::Session { id } if !id.trim().is_empty() => Caller { session_id: Some(id), ..Default::default() },
@@ -100,7 +110,7 @@ impl Runtime {
         } else {
             Some(desktop::spawn(paths.database, app.cfg.clone())?)
         };
-        Ok(Self { app, poller, _live_link: live_link })
+        Ok(Self { app, poller, _live_link: live_link, config_file, sign_in: None })
     }
 
     pub(crate) fn dispatch(&mut self, name: &str, raw: &str) -> Result<Value> {
@@ -141,6 +151,70 @@ impl Runtime {
                 value(item)
             }
             Operation::ChangesPoll => value(self.poller.poll(arguments(args)?)?),
+            Operation::GithubStatus => {
+                empty(args)?;
+                value(github::status(&self.app.cfg.gh))
+            }
+            Operation::GithubConnectStart => {
+                empty(args)?;
+                self.app.read(|_, ctx| require_owner(ctx))?;
+                let (ep, code) = github::connect_start(&self.app.cfg.gh)?;
+                let shown = GithubSignIn {
+                    user_code: code.user_code.clone(),
+                    verification_uri: code.verification_uri.clone(),
+                    expires_in: code.expires_in,
+                    interval: code.interval.max(1),
+                };
+                self.sign_in = Some((ep, code));
+                value(shown)
+            }
+            Operation::GithubConnectPoll => {
+                empty(args)?;
+                self.app.read(|_, ctx| require_owner(ctx))?;
+                let (ep, code) = self.sign_in.as_mut().ok_or_else(|| Error::usage("start Connect GitHub first"))?;
+                let polled = github_api::device_poll(ep, self.app.cfg.gh.client_id.trim(), &code.device_code);
+                let poll = match polled {
+                    Ok(Poll::Pending) => GithubPoll { state: "pending".into(), login: None, interval: code.interval.max(1) },
+                    Ok(Poll::SlowDown(n)) => {
+                        code.interval = if n > code.interval { n } else { code.interval + 5 };
+                        GithubPoll { state: "pending".into(), login: None, interval: code.interval }
+                    }
+                    Ok(Poll::Token(token)) => {
+                        let ep = ep.clone();
+                        self.sign_in = None;
+                        let login = github::connect_finish(&ep, token)?;
+                        GithubPoll { state: "connected".into(), login: Some(login), interval: 0 }
+                    }
+                    Err(e) => {
+                        self.sign_in = None;
+                        return Err(Error::refused(e));
+                    }
+                };
+                value(poll)
+            }
+            Operation::GithubDisconnect => {
+                empty(args)?;
+                self.app.read(|_, ctx| require_owner(ctx))?;
+                self.sign_in = None;
+                value(json!({"removed": github::disconnect(&self.app.cfg.gh)?}))
+            }
+            Operation::GithubRepos => {
+                empty(args)?;
+                value(github::repos(&self.app.cfg.gh)?)
+            }
+            Operation::GithubReposPick => {
+                let args: RepoPickArgs = arguments(args)?;
+                self.app.read(|_, ctx| require_owner(ctx))?;
+                let file = self.config_file.clone().ok_or_else(|| Error::usage("loom has no config file to write"))?;
+                let listed = github::repos(&self.app.cfg.gh)?;
+                let entries = github::pick_entries(&self.app.cfg.gh, &listed, &args.repos)?;
+                if !entries.is_empty() {
+                    loom::cli::core::config::add_repos(&self.app.cfg, &file, &entries)?;
+                    self.app.cfg = Config::layered(&std::fs::read_to_string(&file)?, &file.display().to_string())?;
+                }
+                let added: Vec<Value> = entries.iter().map(|(k, r)| json!({"key": k, "repo": r})).collect();
+                value(json!({"added": added}))
+            }
         }
     }
 }

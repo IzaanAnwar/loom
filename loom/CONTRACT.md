@@ -32,6 +32,12 @@ structured error. These are the named operations for the first desktop app.
 | `decision.answer` | `{id, answer}` | Decision |
 | `settings.set` | `{key, value}` | Updated setting |
 | `changes.poll` | `{after_seq, limit}` | `{events, next_seq, changed, has_more}` |
+| `github.status` | `{}` | `{host, via, login, error, client_id_set, repos}`: `via` is `api`, `gh` or `none` |
+| `github.connect.start` | `{}` | `{user_code, verification_uri, expires_in, interval}` (owner only) |
+| `github.connect.poll` | `{}` | `{state, login, interval}`: `pending` or `connected`; call every `interval` seconds |
+| `github.disconnect` | `{}` | `{removed}` |
+| `github.repos` | `{}` | `[{full_name, private, archived, key}]`: the signed-in person's and their orgs' repos |
+| `github.repos.pick` | `{repos}` | `{added: [{key, repo}]}`: writes each as `[gh.repos] key = "owner/name"` |
 
 Use `-1` to start from the current sequence. Poll with an exclusive cursor. Events are ordered by sequence. Apply the page,
 persist `next_seq`, and keep polling while `has_more` is true. `changed` can
@@ -55,7 +61,13 @@ Each owner's module already exists with its clap subcommand enum and a `run` stu
 `[gh.repos]` maps local repo keys to GitHub repositories. A bare name uses `[gh] owner`. A qualified
 value such as `loom = "otherowner/loom"` sets the owner for that entry. PRs from either owner are
 synced, and a work PR merged into a branch such as `desktop-app` counts as merged for its item. Write the
-slug in GitHub's own letter case. Two entries with the same repo name under different owners are refused,
+slug in GitHub's own letter case.
+
+GitHub is reached through one interface (`gh::host::GitHost`). With a token from `loom github connect` (the
+OAuth device flow; the app's Settings > GitHub does the same) loom calls GitHub's REST and GraphQL APIs itself over
+HTTPS; until then it uses the `gh` CLI. The token lives only in the system's store (service `loom`, account
+`github:<host>`). `[gh] host` names a GitHub Enterprise Server (API `https://<host>/api/v3`, GraphQL
+`https://<host>/api/graphql`); `[gh] client_id` is the OAuth app's client id (no secret). Both are the owner's keys. Two entries with the same repo name under different owners are refused,
 and so is a key that is another entry's repo name.
 
 | Variable | Meaning |

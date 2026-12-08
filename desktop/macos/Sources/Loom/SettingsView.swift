@@ -2,6 +2,19 @@ import SwiftUI
 
 struct SettingsView: View {
     let model: TodayModel
+
+    var body: some View {
+        TabView {
+            GeneralSettingsView(model: model)
+                .tabItem { Label("General", systemImage: "gearshape") }
+            GitHubSettingsView(model: model)
+                .tabItem { Label("GitHub", systemImage: "arrow.triangle.pull") }
+        }
+    }
+}
+
+struct GeneralSettingsView: View {
+    let model: TodayModel
     @State private var key = ""
     @State private var value = ""
     @State private var feedback: String?

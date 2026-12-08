@@ -73,19 +73,14 @@ pub fn plan(r: &dyn Reader) -> Result<Vec<Write>> {
     Ok(out)
 }
 
-/// One `gh issue comment`, or `gh issue close --comment` (a closed issue just gets the comment).
+/// One issue comment, or a close with the comment (a closed issue just gets the comment).
 pub fn perform(w: &Write, deadline: std::time::Duration) -> std::result::Result<(), String> {
-    let gh = |args: &[&str]| -> std::result::Result<String, String> {
-        match super::cmd::run(args, None, deadline) {
-            Ok(o) if o.success => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
-            Ok(o) => Err(o.stderr),
-            Err(f) => Err(f.text(&format!("gh {}", args[..2.min(args.len())].join(" ")))),
-        }
-    };
-    if w.close && gh(&["issue", "view", &w.url, "--json", "state", "--jq", ".state"])? == "OPEN" {
-        gh(&["issue", "close", &w.url, "--comment", &w.body]).map(|_| ())
+    let host = super::host::current();
+    let target = super::host::Target::from_url(&w.url).ok_or_else(|| format!("not an issue URL: {}", w.url))?;
+    if w.close && host.issue_open(&target, deadline)? {
+        host.close_issue(&target, &w.body, deadline)
     } else {
-        gh(&["issue", "comment", &w.url, "--body", &w.body]).map(|_| ())
+        host.comment(&target, &w.body, deadline).map(|_| ())
     }
 }
 

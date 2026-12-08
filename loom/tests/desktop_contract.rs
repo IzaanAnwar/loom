@@ -30,4 +30,7 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("setting", SettingArgs);
     fixture!("shared-draft", SharedDraft);
     fixture!("shared-order", SharedOrder);
+    fixture!("repo-pick", RepoPickArgs);
+    fixture!("github-status", GithubStatus);
+    fixture!("github-repo", GithubRepo);
 }

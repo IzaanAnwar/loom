@@ -7,5 +7,11 @@
   "shared.order",
   "decision.answer",
   "settings.set",
-  "changes.poll"
+  "changes.poll",
+  "github.status",
+  "github.connect.start",
+  "github.connect.poll",
+  "github.disconnect",
+  "github.repos",
+  "github.repos.pick"
 ]

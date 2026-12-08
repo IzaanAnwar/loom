@@ -270,8 +270,23 @@ fn owner_changes(next: &toml::Table, file: &Path) -> Result<Vec<(String, String)
 }
 
 /// A person at a terminal: no agent session signal and no `[agent] ancestors` process above this one.
-fn is_human(cfg: &Config) -> bool {
+pub(crate) fn is_human(cfg: &Config) -> bool {
     !crate::cli::app::Caller::from_env().has_env_signal() && !crate::cli::ancestry::agent_ancestor(&cfg.agent.ancestors)
+}
+
+/// CER-783: the repo picker's entries (`key = "owner/name"`) added to `[gh.repos]` in the user's file, with the same
+/// checks as `loom config set`.
+pub fn add_repos(cfg: &Config, file: &Path, entries: &[(String, String)]) -> Result<()> {
+    let mut user = read_user(file)?;
+    for (key, repo) in entries {
+        set(&mut user, &["gh".into(), "repos".into(), key.clone()], toml::Value::String(repo.clone()))?;
+    }
+    let command = entries
+        .iter()
+        .map(|(k, r)| format!("loom config set gh.repos.{k} {}", shell_quote(r)))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    write_checked(cfg, file, user, &command)
 }
 
 fn write_checked(cfg: &Config, file: &Path, next: toml::Table, command: &str) -> Result<()> {

@@ -2,6 +2,7 @@ pub mod ancestry;
 pub mod app;
 pub mod bench;
 pub mod core;
+pub mod github;
 pub mod hook;
 pub mod import;
 pub mod kpi;
@@ -308,6 +309,9 @@ pub enum Command {
     Config(core::config::ConfigCmd),
     /// Check the database and config.
     Doctor,
+    /// Connect GitHub (browser sign-in, token in the system's store), its status, and picking repos.
+    #[command(subcommand)]
+    Github(github::GithubCmd),
     /// The team hub: the server mode on its own database, its people and laptop tokens.
     #[command(subcommand)]
     Hub(crate::hub::HubCmd),
@@ -453,6 +457,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Link(c) => crate::link::run(app, c),
         C::Team(c) => crate::link::pins::run(app, c),
         C::Config(c) => core::config::run(c),
+        C::Github(c) => github::run(c),
         C::Plugin(c) => core::plugin::run(app, c),
         C::Release(c) => release::run(app, c),
         C::Hook(c) => hook::run(app, c),

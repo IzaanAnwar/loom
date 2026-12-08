@@ -39,7 +39,7 @@ final class TodayModel {
     var agentDetail: AgentDetail?
     var search = false
     var create = false
-    private var client: DesktopClient?
+    private(set) var client: DesktopClient?
 
     enum Page: String, CaseIterable {
         case today = "Today"
