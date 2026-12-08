@@ -62,7 +62,7 @@ struct ItemPanel: View {
                 if let id = item.sharedID, let shared = model.shared.first(where: { $0.id == id }) {
                     Button(shared.title) { model.select(.shared(id)) }
                 }
-                ForEach(item.detail.prs) { pr in Link(pr.title, destination: pr.url) }
+                ForEach(item.detail.prs) { pr in Link(pr.title ?? pr.url.absoluteString, destination: pr.url) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

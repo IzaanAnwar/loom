@@ -46,7 +46,7 @@ fn two_laptops_receive_committed_board_changes_and_resume_after_reconnect() {
     let mut live = rt.block_on(b.websocket(0)).unwrap();
     let card = a.create_shared(SharedDraft {
         title: "Release notes".into(), body: "Summarize changes.".into(),
-        assignee: Some("sam".into()), parent: None, labels: vec![],
+        assignee: Some("sam".into()), parent: None, labels: vec![], horizon: None,
     }).unwrap();
     let received = rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), live.next()).await }).unwrap().unwrap();
     let Frame::Change { seq, item } = received else { panic!("expected a shared item change") };
@@ -73,7 +73,7 @@ fn person(db: &SqliteHub, id: &str, now: Ts) -> String {
 }
 
 fn draft(title: &str) -> SharedDraft {
-    SharedDraft { title: title.into(), body: String::new(), assignee: None, parent: None, labels: vec![] }
+    SharedDraft { title: title.into(), body: String::new(), assignee: None, parent: None, labels: vec![], horizon: None }
 }
 
 /// S6: laptops on the previous loom read `/hub/v1/cards` in its old shape; the shared board is at `/hub/v1/items`.
@@ -96,6 +96,9 @@ fn the_old_cards_endpoint_keeps_its_shape() {
     assert!(old["cards"].is_array(), "the commitment board's shape: {old}");
     let items = HttpTransport::new(&url, &token).shared_items().unwrap();
     assert_eq!(items.iter().map(|item| item.title.as_str()).collect::<Vec<_>>(), ["Release notes"]);
+    // CER-769 (UI round 1, finding 7): the new item dialog offers the hub's people as assignees.
+    let people = HttpTransport::new(&url, &token).teammates().unwrap();
+    assert_eq!(people.iter().map(|person| person.id.as_str()).collect::<Vec<_>>(), ["alex"]);
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -32,13 +32,21 @@ struct SharedBoardView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 145)
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             Divider()
             if let error = model.sharedError {
                 Text(error).foregroundStyle(.secondary).padding()
             }
             if visible.isEmpty {
-                ContentUnavailableView("No shared items", systemImage: "square.grid.2x2")
+                ContentUnavailableView {
+                    Label("No shared items", systemImage: "square.grid.2x2")
+                } description: {
+                    Text("Nothing is planned for \(horizon) yet.")
+                } actions: {
+                    Button("New shared item") { model.create = true }.buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if layout == .list {
                 List(visible) { item in row(item) }
             } else {
@@ -63,6 +71,7 @@ struct SharedBoardView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .navigationTitle("Shared board")
         .task {
             while !Task.isCancelled {

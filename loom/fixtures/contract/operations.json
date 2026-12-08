@@ -1,6 +1,7 @@
 [
   "today.get",
   "agent.list",
+  "team.list",
   "agent.get",
   "shared.list",
   "shared.create",

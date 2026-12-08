@@ -17,9 +17,10 @@ struct LoomApp: App {
                 Button("New Shared Item…") { model.create = true }.keyboardShortcut("n")
             }
             CommandMenu("Navigate") {
-                Button("Today") { model.page = .today }.keyboardShortcut("0")
+                Button("Today") { model.page = .today }.keyboardShortcut("1")
+                Button("Shared Board") { model.page = .shared }.keyboardShortcut("2")
+                Button("Agent Board") { model.page = .agent }.keyboardShortcut("3")
                 Button("Search or Run a Command…") { model.search = true }.keyboardShortcut("k")
-                Button("Agent Board") { model.page = .agent }
             }
         }
 

@@ -116,6 +116,9 @@ pub struct SharedDraft {
     pub parent: Option<SharedId>,
     pub assignee: Option<String>,
     pub labels: Vec<String>,
+    /// Where it is planned; now when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horizon: Option<Horizon>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

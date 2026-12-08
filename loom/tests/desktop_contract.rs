@@ -26,6 +26,8 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("changes-args", ChangesArgs);
     fixture!("changes-page", ChangesPage);
     fixture!("item-args", ItemArgs);
+    fixture!("agent-list", AgentListArgs);
+    fixture!("teammates", Vec<Teammate>);
     fixture!("decision-answer", DecisionAnswerArgs);
     fixture!("setting", SettingArgs);
     fixture!("shared-draft", SharedDraft);

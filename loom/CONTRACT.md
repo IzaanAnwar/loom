@@ -30,10 +30,11 @@ structured error. These are the named operations for the first desktop app.
 | Name | Args | Result |
 |---|---|---|
 | `today.get` | `{}` | Today sections and workload warnings |
-| `agent.list` | `{}` | Local agent cards |
+| `agent.list` | `{done?}` | Local agent cards still going, or with `done` the newest finished |
+| `team.list` | `{}` | The hub's people `{id, name}` |
 | `agent.get` | `{id}` | Local item, history and links |
 | `shared.list` | `{}` | Shared cards |
-| `shared.create` | `{title, body, parent, assignee, labels}` | Created shared card |
+| `shared.create` | `{title, body, parent, assignee, labels, horizon?}` | Created shared card |
 | `shared.order` | `{id, before, horizon}` | Updated shared card |
 | `decision.answer` | `{id, answer}` | Decision |
 | `settings.set` | `{key, value}` | Updated setting |
@@ -586,7 +587,15 @@ A derived cache in the same file: `search_doc` (one per thing a click opens; `ke
 
 
 `loom today`, the board's `/api/today` and the desktop's `today.get` read one
-model. The day starts at `[today].utc_offset_minutes` (UTC by default). Today
+model. The day starts at `[today].utc_offset_minutes` when set, else at the
+computer's local midnight. Each item row carries its fact-derived stage, its
+newest PR with that PR's CI (`pr`), and who is on it (`on`: the live session,
+else the accountable person); `owner` says whether the reader sees the owner's
+decisions. The desktop's `agent.list` lists items still going, newest first,
+or with `{"done": true}` the newest finished ones; `team.list` lists the hub's
+people for a new shared item's assignee, and a draft may name its `horizon`.
+The app opens exactly the files its `--db <path>` (and `--config <path>`)
+launch arguments name, never the user's setup, and refuses `--config` alone. Today
 warns when the builders or the owner's review queue reach their `[capacity]`
 limits (`capacity.builders`, `capacity.review.owner`). Older done
 items age out of Today and remain in the agent board’s history. Use

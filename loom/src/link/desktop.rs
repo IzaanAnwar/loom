@@ -10,7 +10,7 @@ use super::{HttpTransport, linked, read_token};
 use crate::cli::app::{App, Caller};
 use crate::clock::SystemClock;
 use crate::config::Config;
-use crate::contract::{Frame, SharedDraft, SharedItem, SharedOrder};
+use crate::contract::{Frame, SharedDraft, SharedItem, SharedOrder, Teammate};
 use crate::domain::model::Source;
 use crate::domain::ops::{self, today_board};
 use crate::domain::team::rules::PresenceRow;
@@ -41,6 +41,11 @@ impl HttpTransport {
 
     pub fn create_shared(&self, draft: SharedDraft) -> Result<SharedItem> {
         Ok(serde_json::from_value(self.call("POST", "/hub/v1/items", Some(&serde_json::to_value(draft)?))?)?)
+    }
+
+    /// The people on the hub, for a shared item's assignee.
+    pub fn teammates(&self) -> Result<Vec<Teammate>> {
+        Ok(serde_json::from_value(self.call("GET", "/hub/v1/people", None)?)?)
     }
 
     pub fn order_shared(&self, order: SharedOrder) -> Result<SharedItem> {
