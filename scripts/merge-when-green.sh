@@ -114,6 +114,7 @@ gate() {
     stale_head=true
     return
   fi
+  scope_checks "$synced"
   own="$(jq -r '.pr.own' <<<"$synced")"
   [[ "$own" == true ]] || { echo "$repo#$pr was written by $(jq -r '.pr.author_id // "someone else"' <<<"$synced"): read-only here; not merging." >&2; exit 4; }
   # Gates hang off the work item, so a PR without one would pass them unchecked.
@@ -157,13 +158,22 @@ finish() {
   echo "Merged $repo#$pr into $base as $sha; $issue is closed."
 }
 
+# Filter external-ref checks by their links, never by a possibly shared job name.
+scope_checks() {
+  scoped_head="$(jq -r '.pr.head_sha // empty' <<<"$1")"
+  unrelated_check_urls="$(jq -c '.pr.detail.unrelated_check_urls // []' <<<"$1")"
+}
+
 # The checks as gh reports them (a JSON array; [] for none).
 read_checks() {
-  checks="$(gh pr checks "$pr" -R "$repo" --json name,bucket 2>&1)" || true
+  checks="$(gh pr checks "$pr" -R "$repo" --json name,bucket,link 2>&1)" || true
   if [[ "$checks" == *'no checks reported'* ]]; then
     checks='[]'
   elif ! jq -e 'type == "array"' <<<"$checks" >/dev/null 2>&1; then
     echo "gh pr checks failed: $checks" >&2; exit 1
+  fi
+  if [[ "$scoped_head" == "$head" && "$unrelated_check_urls" != '[]' ]]; then
+    checks="$(jq -c --argjson urls "$unrelated_check_urls" 'map(select(.link as $link | $urls | index($link) | not))' <<<"$checks")"
   fi
 }
 
@@ -200,6 +210,7 @@ check_behind() {
 
 gated=false gate_open=false stale_head=false shown_gate='' shown_notice=''
 skip_ok=false skip_head='' skip_named='' asked_open=false shown_ask=''
+scoped_head='' unrelated_check_urls='[]'
 poll="${MWG_POLL_SEC:-30}"
 deadline=$(( $(date +%s) + ${MWG_TIMEOUT_SEC:-$(( ${MWG_TIMEOUT_MIN:-90} * 60 ))} ))
 while (( $(date +%s) < deadline )); do
@@ -213,7 +224,8 @@ while (( $(date +%s) < deadline )); do
   [[ "$draft" == false ]] || { echo "$repo#$pr is a draft; not merging." >&2; exit 1; }
   [[ "$skip_head" == "$head" ]] || skip_ok=false
   if $owner_skip && ! $skip_ok; then
-    loom sync gh --pr "$url" >/dev/null || { echo "loom sync gh --pr $url failed; not merging." >&2; exit 1; }
+    synced_for_ci="$(loom --json sync gh --pr "$url")" || { echo "loom sync gh --pr $url failed; not merging." >&2; exit 1; }
+    scope_checks "$synced_for_ci"
     ask_skip
     if $asked_open; then sleep "$poll"; continue; fi
     $skip_ok && gated=false

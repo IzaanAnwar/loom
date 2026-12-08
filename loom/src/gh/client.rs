@@ -12,8 +12,8 @@ const PR_FIELDS: &str =
     author { login __typename } mergeCommit { oid } reviewDecision mergeable mergeStateStatus
     closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
     reviews(first: 50) { nodes { id state submittedAt author { login } } }
-    commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 50) { nodes {
-      ... on CheckRun { name status conclusion startedAt completedAt detailsUrl }
+    commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 50) { pageInfo { hasNextPage } nodes {
+      ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { branch { name } workflowRun { event } } }
       ... on StatusContext { context state createdAt targetUrl } } } } } } }
     recent: commits(last: 10) { totalCount nodes { commit { oid messageHeadline committedDate
       author { name user { login } } } } }

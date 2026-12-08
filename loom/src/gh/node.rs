@@ -282,7 +282,38 @@ pub struct Rollup {
     /// SUCCESS, FAILURE, ERROR, PENDING or EXPECTED.
     pub state: String,
     #[serde(default)]
-    pub contexts: Nodes<CheckContext>,
+    pub contexts: CheckContexts,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckContexts {
+    #[serde(flatten)]
+    pub checks: Nodes<CheckContext>,
+    pub page_info: Option<CheckPage>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckPage {
+    pub has_next_page: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckSuite {
+    pub branch: Option<CheckBranch>,
+    pub workflow_run: Option<CheckWorkflowRun>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckBranch {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckWorkflowRun {
+    pub event: Option<String>,
 }
 
 /// A CheckRun (name, status, conclusion) or a StatusContext (context, state).
@@ -295,6 +326,7 @@ pub struct CheckContext {
     pub started_at: Option<Ts>,
     pub completed_at: Option<Ts>,
     pub details_url: Option<String>,
+    pub check_suite: Option<CheckSuite>,
     pub context: Option<String>,
     pub state: Option<String>,
     pub created_at: Option<Ts>,

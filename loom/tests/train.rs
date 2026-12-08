@@ -1433,3 +1433,28 @@ fn a_review_carries_over_an_empty_retrigger_commit() {
     assert_eq!(mark(&matrix, proof::CellKey::Review).mark, Yes);
     assert!(matrix.council[0].checks.iter().any(|check| check.why.contains("has the same tree")));
 }
+
+#[test]
+fn a_tag_deploy_failure_leaves_a_pr_with_no_ci_ready_for_its_gate() {
+    let mut env = Env::new("gate-no-pr-ci");
+    council_only(&mut env, &["ci"]);
+    let work = env.work("Invoice alerts");
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/gh/graphql-repos.json")).unwrap();
+    let mut node = fixture["data"]["open"]["nodes"][1].clone();
+    node["body"] = json!(format!("Work: {work}"));
+    node["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] = json!([{
+        "name": "Deploy",
+        "status": "COMPLETED",
+        "conclusion": "FAILURE",
+        "checkSuite": {"branch": {"name": "v1.2.3"}, "workflowRun": {"event": "push"}}
+    }]);
+    let response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
+    let now = env.now();
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &response, now, None));
+
+    assert_eq!(open_gate(&mut env, &work).stage, Some(GateStage::Ready));
+    let matrix = matrix(&mut env, &work);
+    assert!(matrix.council.iter().flat_map(|verdict| &verdict.checks)
+        .any(|check| check.why == "no checks run on this repo"));
+}

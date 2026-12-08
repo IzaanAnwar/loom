@@ -934,6 +934,9 @@ pub struct PrDetail {
     /// The items its body's linking lines name, so a later relink weighs them without the body.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub named: Vec<String>,
+    /// Check links attached to this commit by pushes on refs other than the PR head.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unrelated_check_urls: Vec<String>,
 }
 
 impl PrDetail {
