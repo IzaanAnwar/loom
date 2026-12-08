@@ -6,6 +6,7 @@ use loom::error::{Error, Result};
 use serde_json::{Value, json};
 
 mod c_abi;
+mod pages;
 mod runtime;
 
 use runtime::{Paths, Runtime};
