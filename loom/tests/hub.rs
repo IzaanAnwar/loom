@@ -767,33 +767,6 @@ fn a_sign_in_callback_needs_the_browser_that_started_it() {
 }
 
 
-fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
-}
-
-/// The cookies a response sets, as `name=value` pairs a browser would send back (cleared ones left out).
-fn cookies(headers: &[(String, String)]) -> Vec<String> {
-    headers
-        .iter()
-        .filter(|(k, v)| k == "set-cookie" && !v.contains("Max-Age=0"))
-        .map(|(_, v)| v.split(';').next().unwrap().to_string())
-        .collect()
-}
-
-/// Signs in through the provider with `next` on the login link: the session cookie and where the callback sends
-/// the browser.
-fn sign_in(url: &str, next: Option<&str>) -> (String, String) {
-    let login = next.map_or("/hub/login".to_string(), |n| format!("/hub/login?next={n}"));
-    let (_, headers, _) = raw(url, "GET", &login, None);
-    let location = header(&headers, "location").unwrap();
-    let st = location.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string();
-    let jar = cookies(&headers).join("; ");
-    let (status, headers, _) = raw(url, "GET", &format!("/hub/callback?code=c-1&state={st}"), Some(&jar));
-    assert!((300..400).contains(&status), "{status}");
-    let session = cookies(&headers).into_iter().find(|c| c.starts_with("loom_hub=")).expect("a session");
-    (session, header(&headers, "location").unwrap().to_string())
-}
-
 #[test]
 fn the_native_hub_has_no_browser_pages() {
     let (url, _db, dir, _) = oidc_hub("native-hub");

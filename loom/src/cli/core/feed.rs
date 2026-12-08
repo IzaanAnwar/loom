@@ -110,7 +110,7 @@ pub fn today(app: &mut App) -> Result<Out> {
         lines.push(format!("{} {}", message.id, message.text));
     }
     for pr in &board.reviews {
-        lines.push(format!("Review {} ({})", pr.title, pr.url));
+        lines.push(format!("Review {} ({})", pr.title.as_deref().unwrap_or("untitled"), pr.url));
     }
     lines.extend(board.blocked.iter().map(|work| {
         format!("Blocked · {} {} {}", work.id, work.title, work.block_note.as_deref().unwrap_or(""))

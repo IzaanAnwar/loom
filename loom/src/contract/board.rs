@@ -13,7 +13,7 @@ pub struct SharedId(Ulid);
 
 impl SharedId {
     pub fn new() -> Self {
-        Self(Ulid::new())
+        Self(Ulid::generate())
     }
 }
 
