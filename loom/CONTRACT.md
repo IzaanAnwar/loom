@@ -579,8 +579,10 @@ A derived cache in the same file: `search_doc` (one per thing a click opens; `ke
 - **No export.** Results are snippets; no command or route returns stored texts in bulk, and the preview returns one doc. Nothing leaves the machine.
 
 
-`loom today` reads the current day using `[today].utc_offset_minutes` (UTC by
-default). `running_agents` and `waiting_reviews` default to 4 and 5. Older done
+`loom today`, the board's `/api/today` and the desktop's `today.get` read one
+model. The day starts at `[today].utc_offset_minutes` (UTC by default). Today
+warns when the builders or the owner's review queue reach their `[capacity]`
+limits (`capacity.builders`, `capacity.review.owner`). Older done
 items age out of Today and remain in the agent board’s history. Use
 `loom work snooze ENG-42 --until 2026-01-02` to hide an item until that date
 or `loom work link-shared ENG-42 shared:01ARZ3NDEKTSV4RRFFQ69G5FAV` to link

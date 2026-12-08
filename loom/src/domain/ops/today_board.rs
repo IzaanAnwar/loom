@@ -7,10 +7,10 @@ use time::{Date, OffsetDateTime};
 use super::{Ctx, home, msg, need_work, question};
 use crate::clock::Ts;
 use crate::contract::{AgentItemLink, AgentPart, SharedId};
-use crate::domain::model::{ExecState, Horizon, Pr, RunKind, Stage, Work, WorkState};
+use crate::domain::model::{Horizon, LimitStatus, Pr, Stage, Work, WorkState};
 use crate::domain::{project, stage};
 use crate::error::{Error, Result};
-use crate::store::{EventQuery, Reader, RunQuery, Tx, WorkQuery};
+use crate::store::{EventQuery, Reader, Tx, WorkQuery};
 
 const DATE: &[time::format_description::FormatItem<'static>] = format_description!("[year]-[month]-[day]");
 const SNOOZE: &str = "today.snooze.";
@@ -106,17 +106,18 @@ pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
             board.add(work, &ctx.actor.id, touched, start, ctx.now);
         }
     }
-    let agents = r.runs(&RunQuery { states: vec![ExecState::Running], ..Default::default() })?
-        .into_iter()
-        .filter(|run| run.kind != RunKind::Session)
-        .count();
-    let reviews = board.reviews.len();
-    let limits = &ctx.cfg.today;
-    if agents > limits.running_agents {
-        board.warnings.push(format!("{agents} agents running, limit {}", limits.running_agents));
-    }
-    if reviews > limits.waiting_reviews {
-        board.warnings.push(format!("{reviews} PRs waiting for review, limit {}", limits.waiting_reviews));
+    // Too much in flight: the same limits `loom capacity` keeps (builders, the owner's review queue).
+    for limit in super::capacity::compute(r, ctx)?.limits {
+        let what = match limit.name.as_str() {
+            "builders" => "builders running",
+            "review.owner" => "reviews and approvals waiting on you",
+            _ => continue,
+        };
+        if limit.status == LimitStatus::Full
+            && let Some(max) = limit.limit
+        {
+            board.warnings.push(format!("{} {what}, limit {max}", limit.load));
+        }
     }
     Ok(board)
 }

@@ -8,7 +8,7 @@ use loom::link::desktop;
 use loom::domain::model::{Event, Source};
 use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
 use loom::store::Reader;
-use loom::domain::ops::{today_board, work};
+use loom::domain::ops::{today, today_board, work};
 use loom::error::{Error, Result};
 use loom::store::{Db, EventQuery, Store, WorkQuery};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -109,7 +109,7 @@ impl Runtime {
         match operation {
             Operation::Today => {
                 empty(args)?;
-                value(self.app.read(today_board::read)?)
+                value(self.app.read(today::today)?)
             }
             Operation::AgentList => {
                 empty(args)?;

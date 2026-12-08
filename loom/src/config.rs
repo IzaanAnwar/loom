@@ -519,18 +519,11 @@ fn default_call_alive() -> String {
     "2h".into()
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// Where Today's day starts. Its load warnings use `[capacity]`.
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct TodayConfig {
-    pub running_agents: usize,
-    pub waiting_reviews: usize,
     pub utc_offset_minutes: i16,
-}
-
-impl Default for TodayConfig {
-    fn default() -> Self {
-        Self { running_agents: 4, waiting_reviews: 5, utc_offset_minutes: 0 }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
