@@ -42,6 +42,9 @@ pub struct Briefing {
     /// Open decisions and gates on those items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gates: Vec<String>,
+    /// CER-744: where those items' Jira cards say something loom left as it is (set in Jira), or both changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jira: Vec<String>,
     pub prs: Vec<String>,
     pub areas: Vec<String>,
     pub answered: Vec<Answered>,
@@ -247,6 +250,11 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
             gates.push(clip(&format!("{} {kind} on {id}, {stage}: {}", d.id, d.what), LINE));
         }
     }
+    let sides = if ctx.cfg.jira.enabled() { crate::jira::map::sides(r)? } else { Default::default() };
+    let jira: Vec<String> = ids
+        .iter()
+        .flat_map(|id| sides.of_work(id).into_iter().map(move |d| clip(&format!("{id}: {}", d.line()), LINE + 80)))
+        .collect();
     let areas: Vec<String> = area::active(r, ctx.now, Some(&sid))?.iter().map(|a| a.claim.label()).collect();
 
     let mut answered = Vec::new();
@@ -385,6 +393,7 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         items,
         more_items,
         gates,
+        jira,
         prs: prs.iter().take(5).map(pr_line).collect(),
         areas,
         answered,
@@ -454,6 +463,10 @@ fn text(b: &Briefing, now: Ts) -> String {
     if !b.gates.is_empty() {
         t.push("Open on your items:".into());
         t.extend(b.gates.iter().map(|g| format!("  {g}")));
+    }
+    if !b.jira.is_empty() {
+        t.push("Jira differs from loom on your items (loom never writes back a change made in Jira):".into());
+        t.extend(b.jira.iter().map(|j| format!("  {j}")));
     }
     if !b.answered.is_empty() {
         t.push("The owner answered:".into());

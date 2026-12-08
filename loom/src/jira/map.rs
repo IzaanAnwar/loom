@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::ops::{Ctx, emit, need_work};
 use crate::error::{Error, Result};
@@ -71,6 +72,139 @@ pub fn abouts(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
     for e in r.events(&q)? {
         if let (Some(key), Some(h)) = (e.subject, e.data.get("about").and_then(|h| h.as_str())) {
             out.insert(key, h.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// A loom-owned field the sync compares three ways (CER-744): what loom last settled for both sides, the card now and
+/// the issue now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Field {
+    Status,
+    Summary,
+}
+
+impl Field {
+    pub const ALL: [Field; 2] = [Field::Status, Field::Summary];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Field::Status => "status",
+            Field::Summary => "summary",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Field> {
+        Field::ALL.into_iter().find(|f| f.as_str() == s)
+    }
+
+    /// Jira matches status names without case; a summary is compared as written.
+    pub fn same(self, a: &str, b: &str) -> bool {
+        match self {
+            Field::Status => a.trim().eq_ignore_ascii_case(b.trim()),
+            Field::Summary => a.trim() == b.trim(),
+        }
+    }
+}
+
+/// Both sides of a field as loom last settled them. A `None` loom side is one loom still has to write; a `None` Jira
+/// side is one nobody is known to have changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub loom: Option<String>,
+    pub jira: Option<String>,
+}
+
+/// A difference the sync leaves as it is: a change made in Jira that loom respects, or one both sides made (a
+/// conflict, asked once).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Drift {
+    pub work_id: String,
+    pub key: String,
+    pub field: Field,
+    pub jira: String,
+    pub loom: String,
+    pub conflict: bool,
+    pub at: Ts,
+    /// Who changed it in Jira, when known.
+    pub by: Option<String>,
+    /// The owner's decision that asks about a conflict nobody holds.
+    pub decision: Option<String>,
+}
+
+impl Drift {
+    pub fn line(&self) -> String {
+        let (key, field, jira, loom) = (&self.key, self.field.as_str(), &self.jira, &self.loom);
+        if self.conflict {
+            return format!(
+                "Jira {key} {field}: Jira says \"{jira}\", loom says \"{loom}\", both changed: nothing is written until \
+                 `loom work jira keep {} --jira|--loom`",
+                self.work_id
+            );
+        }
+        let by = self.by.as_deref().map(|b| format!(" by {b}")).unwrap_or_default();
+        format!("Jira {key}: {field} \"{jira}\", set in Jira{by} (seen {}); loom says \"{loom}\"", self.at)
+    }
+}
+
+/// What the sync settled per issue and field, and the differences it leaves alone.
+#[derive(Clone, Debug, Default)]
+pub struct Sides {
+    pub seen: BTreeMap<(String, Field), Seen>,
+    pub drift: BTreeMap<(String, Field), Drift>,
+}
+
+impl Sides {
+    pub fn of_work(&self, work_id: &str) -> Vec<&Drift> {
+        self.drift.values().filter(|d| d.work_id == work_id).collect()
+    }
+}
+
+/// Folds the writes (`jira.linked` of a created card, `jira.written`), the settled views (`jira.seen`) and the
+/// conflicts (`jira.conflict`) into each issue's last settled sides and open differences.
+pub fn sides(r: &dyn Reader) -> Result<Sides> {
+    let kinds = [ty::JIRA_LINKED, ty::JIRA_WRITTEN, ty::JIRA_SEEN, ty::JIRA_CONFLICT];
+    let q = EventQuery { kinds: kinds.iter().map(|k| k.to_string()).collect(), ..Default::default() };
+    let mut out = Sides::default();
+    let text = |v: Option<&serde_json::Value>| v.and_then(|x| x.as_str()).map(str::to_string);
+    for e in r.events(&q)? {
+        let (Some(key), Some(work_id)) = (e.subject.clone(), e.work_id.clone()) else { continue };
+        if e.kind == ty::JIRA_LINKED || e.kind == ty::JIRA_WRITTEN {
+            for f in Field::ALL {
+                if let Some(v) = e.data.get(f.as_str()) {
+                    let v = text(Some(v));
+                    out.seen.insert((key.clone(), f), Seen { loom: v.clone(), jira: v });
+                    out.drift.remove(&(key.clone(), f));
+                }
+            }
+            continue;
+        }
+        let Some(field) = e.data.get("field").and_then(|f| f.as_str()).and_then(Field::parse) else { continue };
+        let (loom, jira) = (text(e.data.get("loom")), text(e.data.get("jira")));
+        let drift = |conflict| Drift {
+            work_id: work_id.clone(),
+            key: key.clone(),
+            field,
+            jira: jira.clone().unwrap_or_default(),
+            loom: loom.clone().unwrap_or_default(),
+            conflict,
+            at: e.ts,
+            by: text(e.data.get("by")),
+            decision: text(e.data.get("decision")),
+        };
+        if e.kind == ty::JIRA_CONFLICT {
+            out.drift.insert((key.clone(), field), drift(true));
+            continue;
+        }
+        let how = e.data.get("how").and_then(|h| h.as_str()).unwrap_or_default();
+        let kept = field == Field::Status && matches!(how, "respected" | "kept_jira");
+        out.seen.insert((key.clone(), field), Seen { loom: loom.clone(), jira: jira.clone() });
+        if kept {
+            out.drift.insert((key.clone(), field), drift(false));
+        } else {
+            out.drift.remove(&(key.clone(), field));
         }
     }
     Ok(out)
@@ -172,7 +306,7 @@ pub fn link(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, key: &str) -> Result<Link
         .event(ty::JIRA_LINKED)
         .work(Some(work_id))
         .subject(key.clone())
-        .data(json!({"board": board, "how": "linked"}));
+        .data(json!({"board": board, "how": "linked", "status": null}));
     emit(tx, ctx, ev)?;
     Ok(Link { work_id: work_id.to_string(), key, how: "linked".into() })
 }

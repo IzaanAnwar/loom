@@ -35,6 +35,7 @@
     {/if}
     {#if facts.no_qa_proof}<span class="warn">no QA proof: shipped through its release's prod checks</span>{/if}
     {#if facts.jira}<span>Jira <a href={safeUrl(facts.jira.url)} target="_blank" rel="noopener noreferrer">{facts.jira.key}</a></span>{/if}
+    {#each facts.jira?.differs ?? [] as d (d)}<span class="warn">{d}</span>{/each}
   </p>
   <details open={waits.length > 0 || facts.prereqs.some((p) => p.stage !== 'in_prod')}>
     <summary>{waits.length ? `Waits: ${waits[0]}${waits.length > 1 ? ` and ${waits.length - 1} more` : ''}` : facts.prereqs.length ? `Waits on ${facts.prereqs.length}` : 'Waits on nothing'}</summary>
