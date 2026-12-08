@@ -244,6 +244,7 @@ pub fn run(app: &mut App, cmd: ReleaseCmd) -> Result<Out> {
                 None => gh.clone_dir(&name)?,
             };
             let full = gh.repo_full(&gh.repos[&key])?;
+            release::check_origin(gh, &dir, &full)?;
             let sha = release::rev_parse(&dir, &rev)?;
             let candidates = app.read(|r, _| release::not_installed(r, &full))?;
             let contained: Vec<_> =

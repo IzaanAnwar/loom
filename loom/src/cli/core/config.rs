@@ -266,7 +266,37 @@ fn owner_changes(next: &toml::Table, file: &Path) -> Result<Vec<(String, String)
             out.push((dotted(p), after.get(p).cloned().unwrap_or_else(|| "(removed)".into())));
         }
     }
+    out.extend(new_owner_repos(&read_user(file)?, next));
     Ok(out)
+}
+
+/// CER-784: `[gh.repos]` entries a change adds or points under a GitHub owner that neither `[gh] owner` nor any entry
+/// in force names. Which owners' repos loom syncs, and whose clones and reviews count, is the owner's to widen.
+fn new_owner_repos(now: &toml::Table, next: &toml::Table) -> Vec<(String, String)> {
+    let gh = |user: &toml::Table| {
+        let mut t = built_in();
+        merge(&mut t, user.clone());
+        let gh = t.get("gh").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+        let owner = gh.get("owner").and_then(toml::Value::as_str).unwrap_or_default().to_ascii_lowercase();
+        let repos: std::collections::BTreeMap<String, String> = gh
+            .get("repos")
+            .and_then(toml::Value::as_table)
+            .map(|r| r.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
+            .unwrap_or_default();
+        (owner, repos)
+    };
+    let (owner, repos) = gh(now);
+    let known: std::collections::BTreeSet<String> = std::iter::once(owner)
+        .chain(repos.values().filter_map(|e| e.split_once('/').map(|(o, _)| o.to_ascii_lowercase())))
+        .filter(|o| !o.is_empty())
+        .collect();
+    gh(next)
+        .1
+        .into_iter()
+        .filter(|(k, e)| repos.get(k) != Some(e))
+        .filter(|(_, e)| e.split_once('/').is_some_and(|(o, _)| !known.contains(&o.to_ascii_lowercase())))
+        .map(|(k, e)| (dotted(&["gh".into(), "repos".into(), k]), format!("{e:?}")))
+        .collect()
 }
 
 /// A person at a terminal: no agent session signal and no `[agent] ancestors` process above this one.
@@ -304,7 +334,7 @@ fn write_checked_with(
 ) -> Result<()> {
     let before = std::fs::read(file).ok();
     let text = toml::to_string(&next).map_err(|e| Error::internal(e.to_string()))?;
-    Config::layered(&text, &file.display().to_string())?;
+    let after = Config::layered(&text, &file.display().to_string())?;
     let touched = owner_changes(&next, file)?;
     let mut applied: Option<(App, String)> = None;
     if !touched.is_empty() && is_human(cfg) && cfg.store.db_path()?.is_file() {
@@ -385,7 +415,25 @@ fn write_checked_with(
     if let Some((mut app, command)) = applied {
         app.write(Source::Cli, |tx, ctx| proven::config_applied(tx, ctx, &command))?;
     }
-    Ok(())
+    carry_release_keys(&before, &after)
+}
+
+/// CER-784: release history is keyed by `[gh.repos]` key, so a key renamed to the same repo (in one change, or a
+/// `set` of the new key then an `unset` of the old) takes its releases along. Opens an existing database only.
+fn carry_release_keys(before: &Option<Vec<u8>>, after: &Config) -> Result<()> {
+    let text = String::from_utf8_lossy(before.as_deref().unwrap_or_default()).to_string();
+    let Ok(old) = Config::layered(&text, "the config before the change") else { return Ok(()) };
+    let renames = after.gh.renamed_keys(&old.gh);
+    if renames.is_empty() || !after.store.db_path()?.is_file() {
+        return Ok(());
+    }
+    let mut app = App::open(false)?;
+    app.write(Source::Cli, |tx, ctx| {
+        for (from, to) in &renames {
+            crate::gh::release::rename_key(tx, ctx, from, to)?;
+        }
+        Ok(())
+    })
 }
 
 /// The file is as it was read before the owner's confirmation, or the change is refused.
@@ -565,6 +613,25 @@ mod tests {
         assert_eq!(owner_repo("git@github.com:acme/widgets.git"), Some(("acme".into(), "widgets".into())));
         assert_eq!(owner_repo("https://github.com/acme/widgets"), Some(("acme".into(), "widgets".into())));
         assert_eq!(owner_repo("https://gitlab.com/acme/widgets"), None);
+    }
+
+    /// CER-784: an agent may add repos under owners already in the config, not under a new one.
+    #[test]
+    fn a_repo_under_a_new_owner_is_the_owners_change() {
+        let now: toml::Table =
+            toml::from_str("[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"acme-app\"\ndesktop = \"otherowner/loom\"\n").unwrap();
+        let with = |extra: &str| -> toml::Table {
+            let mut t = now.clone();
+            let (k, v) = extra.split_once('=').unwrap();
+            set(&mut t, &["gh".into(), "repos".into(), k.into()], toml::Value::String(v.into())).unwrap();
+            t
+        };
+        for fine in ["web=acme-web", "web=acme/acme-web", "site=OtherOwner/site"] {
+            assert!(new_owner_repos(&now, &with(fine)).is_empty(), "{fine}");
+        }
+        assert_eq!(new_owner_repos(&now, &with("x=stranger/x")), [("gh.repos.x".to_string(), "\"stranger/x\"".to_string())]);
+        assert_eq!(new_owner_repos(&now, &with("desktop=stranger/loom")).len(), 1, "repointing an entry counts too");
+        assert!(new_owner_repos(&now, &now).is_empty());
     }
 
     #[test]

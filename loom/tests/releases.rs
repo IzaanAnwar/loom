@@ -127,3 +127,32 @@ fn r1_a_s5_an_excluded_pr_does_not_return_through_its_branch_or_commit_text() {
     let rec = env.as_(&human(), |tx, ctx| release::record(tx, ctx, vec![shipped], &[range.clone()]));
     assert_eq!(rec.release.work_ids, vec![dashboards.clone()], "only what the obs line deploys");
 }
+
+/// CER-784: a `[gh.repos]` key renamed in the config carries its releases and their rollback steps.
+#[test]
+fn a_renamed_key_carries_its_releases() {
+    let mut env = Env::new("releases-rename");
+    let now = env.now();
+    let release = |id: &str, key: &str, tag: &str| Release {
+        id: id.into(),
+        tags: [(key.to_string(), tag.to_string())].into(),
+        recorded_at: now,
+        verified_at: None,
+        work_ids: vec![],
+        merged_into: None,
+        rollback: [(key.to_string(), Rollback { prev: "v0".into(), steps: vec!["roll back".into()] })].into(),
+    };
+    env.as_(&human(), |tx, _| {
+        tx.insert_release(&release("REL-1", "app", "v1"), 1)?;
+        tx.insert_release(&release("REL-2", "app", "v2"), 2)?;
+        tx.insert_release(&release("REL-3", "web", "w1"), 3)
+    });
+    let moved = env.as_(&human(), |tx, ctx| release::rename_key(tx, ctx, "app", "frontend"));
+    assert_eq!(moved, ["REL-1", "REL-2"]);
+    let rels = env.db_read(|r| r.releases());
+    assert_eq!(rels[0].tags.get("frontend").map(String::as_str), Some("v1"));
+    assert!(!rels[1].tags.contains_key("app") && rels[1].rollback.contains_key("frontend"));
+    assert_eq!(rels[2].tags.get("web").map(String::as_str), Some("w1"), "other keys stay");
+    let again = env.as_(&human(), |tx, ctx| release::rename_key(tx, ctx, "app", "frontend"));
+    assert!(again.is_empty(), "nothing left under the old key");
+}

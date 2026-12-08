@@ -113,6 +113,29 @@ impl GhConfig {
         Ok(())
     }
 
+    /// CER-784: the keys a config change renamed, as (old, new): a key gone from `before` whose repo `self` still
+    /// names under another key (a key new to the config first).
+    pub fn renamed_keys(&self, before: &GhConfig) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (old, entry) in &before.repos {
+            if self.repos.contains_key(old) {
+                continue;
+            }
+            let Ok(full) = before.repo_full(entry) else { continue };
+            let mut keys: Vec<&String> = self
+                .repos
+                .iter()
+                .filter(|(_, e)| self.repo_full(e).is_ok_and(|f| f.eq_ignore_ascii_case(&full)))
+                .map(|(k, _)| k)
+                .collect();
+            keys.sort_by_key(|k| before.repos.contains_key(k.as_str()));
+            if let Some(new) = keys.first() {
+                out.push((old.clone(), (*new).clone()));
+            }
+        }
+        out
+    }
+
     /// The distinct GitHub repositories configured for sync.
     pub fn full_repos(&self) -> Result<Vec<String>> {
         let mut repos = self.repos.values().map(|entry| self.repo_full(entry)).collect::<Result<Vec<_>>>()?;
@@ -369,6 +392,20 @@ mod tests {
         mono.repos.insert("acme-platform".into(), "acme-platform".into());
         mono.repos.insert("worker".into(), "acme-platform".into());
         assert!(mono.validate().is_ok(), "two keys for one repo, one named after it, stay valid");
+    }
+
+    #[test]
+    fn a_key_renamed_to_the_same_repo_is_found() {
+        let mut before = GhConfig { owner: "acme".into(), ..Default::default() };
+        before.repos.insert("app".into(), "acme-app".into());
+        before.repos.insert("old".into(), "acme-old".into());
+        before.repos.insert("web".into(), "acme-web".into());
+        let mut after = before.clone();
+        after.repos.remove("app");
+        after.repos.insert("frontend".into(), "acme/acme-app".into());
+        after.repos.remove("old");
+        assert_eq!(after.renamed_keys(&before), [("app".to_string(), "frontend".to_string())], "a dropped repo is no rename");
+        assert!(before.renamed_keys(&before).is_empty());
     }
 
     #[test]

@@ -407,6 +407,33 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
     Ok(ReleaseRecorded { release, existing: false, shipped, added: Vec::new(), amended: Vec::new() })
 }
 
+/// CER-784: a `[gh.repos]` key renamed in the config takes its releases along: each release tagged under `from`
+/// (and not already under `to`) carries the tag and its rollback under `to`. The ids of the releases moved.
+pub fn rename_key(tx: &mut dyn Tx, ctx: &Ctx, from: &str, to: &str) -> Result<Vec<String>> {
+    let mut moved = Vec::new();
+    for mut rel in tx.releases()? {
+        if rel.tags.contains_key(to) {
+            continue;
+        }
+        let Some(tag) = rel.tags.remove(from) else { continue };
+        rel.tags.insert(to.to_string(), tag);
+        if let Some(steps) = rel.rollback.remove(from) {
+            rel.rollback.insert(to.to_string(), steps);
+        }
+        tx.update_release(&rel)?;
+        ops::emit(
+            tx,
+            ctx,
+            ctx.event(ty::RELEASE_KEY_RENAMED)
+                .subject(rel.id.as_str())
+                .data(json!({"from": from, "to": to}))
+                .dedupe(format!("{}:{}:{from}:{to}", ty::RELEASE_KEY_RENAMED, rel.id)),
+        )?;
+        moved.push(rel.id);
+    }
+    Ok(moved)
+}
+
 /// `release merge`: a release recorded twice over the same tags folds into the one that holds them all. Its work
 /// joins that release, and listings, KPIs and `release status` no longer see it.
 pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Release> {
@@ -644,6 +671,32 @@ mod tests {
         assert_eq!(repo_of_remote(&gh, "git@github.com:otherowner/loom.git").as_deref(), Some("desktop"));
         assert_eq!(repo_of_remote(&gh, "https://github.com/someone/loom.git"), None, "a mirror is not the repo");
         assert_eq!(repo_of_remote(&gh, "https://gitlab.com/acme/acme-engineering.git"), None);
+        let ghes = crate::gh::GhConfig { host: "github.acme.example".into(), ..gh.clone() };
+        assert_eq!(repo_of_remote(&ghes, "git@github.acme.example:otherowner/loom.git").as_deref(), Some("desktop"));
+        assert_eq!(repo_of_remote(&ghes, "git@github.com:otherowner/loom.git"), None, "another host");
+    }
+
+    /// CER-784: a clone under the clones directory whose origin is another owner's `loom` is not the configured one.
+    #[test]
+    fn a_clone_of_another_owners_same_named_repo_is_refused() {
+        let root = std::env::temp_dir().join(format!("loom-origin-check-{}", std::process::id()));
+        let dir = root.join("loom");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success());
+        run(&["init", "-q"]);
+        let mut gh = crate::gh::GhConfig { owner: "acme".into(), clones: Some(root.display().to_string()), ..Default::default() };
+        gh.repos.insert("desktop".into(), "otherowner/loom".into());
+        assert_eq!(repo_of_checkout(&gh, &dir).as_deref(), Some("desktop"), "no origin: its place names it");
+        assert!(check_origin(&gh, &dir, "otherowner/loom").is_ok());
+        run(&["remote", "add", "origin", "git@github.com:someone/loom.git"]);
+        assert_eq!(repo_of_checkout(&gh, &dir), None, "another owner's loom, though it sits where loom's clone goes");
+        let e = check_origin(&gh, &dir, "otherowner/loom").unwrap_err();
+        assert!(e.message.contains("is a clone of someone/loom"), "{}", e.message);
+        run(&["remote", "set-url", "origin", "https://github.com/OtherOwner/loom.git"]);
+        assert_eq!(repo_of_checkout(&gh, &dir).as_deref(), Some("desktop"));
+        assert!(check_origin(&gh, &dir, "otherowner/loom").is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     use super::*;
@@ -715,23 +768,49 @@ pub struct Installed {
     pub work_ids: Vec<String>,
 }
 
-/// The `[gh.repos]` key of a checkout, identified by its GitHub origin or its location under the clones directory.
+/// The `[gh.repos]` key of a checkout, identified by its GitHub origin, or by its location under the clones
+/// directory when it has no GitHub origin. CER-784: a GitHub origin no entry names is no configured repo, wherever
+/// the clone sits (a same-named repo of another owner would be counted as the configured one).
 pub fn repo_of_checkout(gh: &super::GhConfig, dir: &Path) -> Option<String> {
+    if let Some(slug) = origin_slug(gh, dir) {
+        return gh.resolve(&slug).map(|(key, _)| key);
+    }
     let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    git(dir, &["remote", "get-url", "origin"])
-        .ok()
-        .and_then(|url| repo_of_remote(gh, url.trim()))
-        .or_else(|| gh.repo_for_path(&abs.to_string_lossy()).and_then(|name| gh.resolve(&name).map(|(key, _)| key)))
+    gh.repo_for_path(&abs.to_string_lossy()).and_then(|name| gh.resolve(&name).map(|(key, _)| key))
 }
 
-fn repo_of_remote(gh: &super::GhConfig, url: &str) -> Option<String> {
-    let path = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("git@github.com:"))
-        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
+/// The `owner/name` a checkout's `origin` names on GitHub (github.com or `[gh] host`), if it is a GitHub remote.
+fn origin_slug(gh: &super::GhConfig, dir: &Path) -> Option<String> {
+    git(dir, &["remote", "get-url", "origin"]).ok().and_then(|url| remote_slug(gh, url.trim()))
+}
+
+/// CER-784: refuses a checkout whose GitHub origin is another repo than `full` (`owner/name`); one with no GitHub
+/// origin passes.
+pub fn check_origin(gh: &super::GhConfig, dir: &Path, full: &str) -> Result<()> {
+    match origin_slug(gh, dir) {
+        Some(slug) if !slug.eq_ignore_ascii_case(full) => Err(Error::refused(format!(
+            "{} is a clone of {slug}, not of {full} as [gh.repos] names it: point it at {full} or fix the entry",
+            dir.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The `owner/name` of a GitHub remote URL (https, ssh or scp form) on github.com or `[gh] host`.
+pub fn remote_slug(gh: &super::GhConfig, url: &str) -> Option<String> {
+    let ep = super::api::Endpoints::for_host(&gh.host).ok()?;
+    let host = ep.web.split_once("://").map_or(ep.web.as_str(), |(_, h)| h);
+    let path = [format!("https://{host}/"), format!("git@{host}:"), format!("ssh://git@{host}/")]
+        .iter()
+        .find_map(|p| url.strip_prefix(p.as_str()).map(str::to_string))?;
     let full = path.trim_end_matches('/').trim_end_matches(".git");
-    full.split_once('/')?;
-    gh.resolve(full).map(|(key, _)| key)
+    let (owner, name) = full.split_once('/')?;
+    (super::is_slug(owner) && super::is_slug(name)).then(|| full.to_string())
+}
+
+#[cfg(test)]
+fn repo_of_remote(gh: &super::GhConfig, url: &str) -> Option<String> {
+    remote_slug(gh, url).and_then(|full| gh.resolve(&full).map(|(key, _)| key))
 }
 
 pub fn rev_parse(dir: &Path, rev: &str) -> Result<String> {

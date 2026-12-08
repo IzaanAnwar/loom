@@ -2877,8 +2877,8 @@ impl Tx for SqliteTx<'_> {
 
     fn update_release(&mut self, r: &Release) -> Result<()> {
         self.c.execute(
-            "UPDATE release SET tags = ?, verified_at = ?, merged_into = ? WHERE id = ?",
-            params![json_text(&r.tags), r.verified_at, r.merged_into, r.id],
+            "UPDATE release SET tags = ?, verified_at = ?, merged_into = ?, rollback = ? WHERE id = ?",
+            params![json_text(&r.tags), r.verified_at, r.merged_into, json_text(&r.rollback), r.id],
         )?;
         for w in &r.work_ids {
             self.c.execute("INSERT OR IGNORE INTO release_work (release_id, work_id) VALUES (?, ?)", [&r.id, w])?;

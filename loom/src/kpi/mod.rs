@@ -171,7 +171,7 @@ const REVERTS_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 pub fn reverts_from_clones(cfg: &Config) -> Vec<(String, Ts)> {
     type Cached = Option<(std::time::Instant, String, Vec<(String, Ts)>)>;
     static CACHE: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
-    let key = format!("{:?}|{:?}", cfg.gh.clones, cfg.gh.repo_names());
+    let key = format!("{:?}|{:?}|{:?}", cfg.gh.clones, cfg.gh.full_repos().ok(), cfg.gh.host);
     if let Ok(c) = CACHE.lock()
         && let Some((at, k, v)) = c.as_ref()
         && *k == key
@@ -191,6 +191,11 @@ fn read_reverts(cfg: &Config) -> Vec<(String, Ts)> {
     for name in cfg.gh.repo_names() {
         let Ok(dir) = cfg.gh.clone_dir(name) else { continue };
         if !dir.join(".git").exists() {
+            continue;
+        }
+        // CER-784: a clone of another owner's same-named repo says nothing about the configured one.
+        let Some(full) = cfg.gh.full_for_name(name) else { continue };
+        if crate::gh::release::check_origin(&cfg.gh, &dir, &full).is_err() {
             continue;
         }
         let mut args = vec!["log", "--max-count=200", "--format=%cI%x09%s", "--grep=^Revert \""];
