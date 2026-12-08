@@ -1,0 +1,41 @@
+{
+  "id": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "title": "Write the release notes",
+  "body": "Summarize the changes.",
+  "parent": null,
+  "assignee": "alex",
+  "horizon": "now",
+  "rank": 10,
+  "stage": "in_pr",
+  "labels": [
+    "release"
+  ],
+  "comments": [
+    {
+      "id": "comment-1",
+      "author": "alex",
+      "body": "Include upgrade notes.",
+      "at": "2026-01-01T12:00:00.000Z"
+    }
+  ],
+  "history": [
+    {
+      "field": "title",
+      "old": "Draft notes",
+      "new": "Write the release notes",
+      "actor": "alex",
+      "at": "2026-01-01T12:00:00.000Z"
+    }
+  ],
+  "link": "https://loom.example/items/shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "parts": [
+    {
+      "link": {
+        "laptop": "example-laptop",
+        "local_id": "ENG-42",
+        "shared_id": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV"
+      },
+      "stage": "in_pr"
+    }
+  ]
+}

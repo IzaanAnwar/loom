@@ -6,6 +6,38 @@ Build and install: `make -C loom install` (builds `web/` with pnpm when it exist
 
 Look at the board on demo data: `pnpm -C web demo` seeds a scratch database through the CLI and hooks (fourteen items over every state, four named sessions, agents running, waiting, stalled, lost, completed and failed, two releases from a scratch clone, next and later items with stale ones and untriaged issues for the Planned page, epics on now and next with an agent's added child and an agent's plan proposal for the Roadmap, handoffs, area claims, messages between sessions and from the owner, and a held release lease), runs `loom serve --port 7980` on it with a fake `gh` (`web/scripts/demo-gh.mjs`: PRs, reviews, review comments, commits, issues, deploys and comment mirroring) and serves the web app on http://localhost:5180 with the API proxied and signed in. It never touches the real database or GitHub; its PR and issue numbers are 9001 and up, so none is a real one, and the board says it shows demo data. `LOOM_DEMO_PORT` and `LOOM_DEMO_API_PORT` move it.
 
+## Desktop and shared board
+
+The shared board uses canonical `shared:<ULID>` ids. They have no overlap with local
+work ids. A local item belongs to a laptop and links to a shared id. The hub owns
+shared content and its canonical item link. Linked agent facts supply the stage.
+Ordering and planning updates carry no stage field.
+
+The websocket contract uses JSON frames tagged by `type`. Subscribe with the
+last applied sequence, then apply change, presence, chat, receipt and sealed
+frames in sequence order. The hub scopes frames to the authenticated subscriber.
+Sealed frames carry ciphertext. A reconnect subscribes from the persisted cursor.
+
+The desktop bridge takes `call(name, args)` and returns a JSON value or a
+structured error. These are the named operations for the first desktop app.
+
+| Name | Args | Result |
+|---|---|---|
+| `today.get` | `{}` | Today sections and workload warnings |
+| `agent.list` | `{}` | Local agent cards |
+| `agent.get` | `{id}` | Local item, history and links |
+| `shared.list` | `{}` | Shared cards |
+| `shared.create` | `{title, body, parent, assignee, labels}` | Created shared card |
+| `shared.order` | `{id, before, horizon}` | Updated shared card |
+| `decision.answer` | `{id, answer}` | Decision |
+| `settings.set` | `{key, value}` | Updated setting |
+| `changes.poll` | `{after_seq, limit}` | `{events, next_seq, changed, has_more}` |
+
+Poll with an exclusive cursor. Events are ordered by sequence. Apply the page,
+persist `next_seq`, and keep polling while `has_more` is true. `changed` can
+also be true after a database commit that wrote no events. Fixtures under
+`fixtures/contract/` exercise the wire contract.
+
 ## Files and ownership
 
 | Path | Owner |

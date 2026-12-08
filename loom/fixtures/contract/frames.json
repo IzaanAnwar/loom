@@ -1,0 +1,105 @@
+[
+  {
+    "type": "subscribe",
+    "after_seq": 90
+  },
+  {
+    "type": "change",
+    "seq": 91,
+    "item": {
+      "id": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "title": "Write the release notes",
+      "body": "Summarize the changes.",
+      "parent": null,
+      "assignee": "alex",
+      "horizon": "now",
+      "rank": 10,
+      "stage": "in_pr",
+      "labels": [
+        "release"
+      ],
+      "comments": [
+        {
+          "id": "comment-1",
+          "author": "alex",
+          "body": "Include upgrade notes.",
+          "at": "2026-01-01T12:00:00.000Z"
+        }
+      ],
+      "history": [
+        {
+          "field": "title",
+          "old": "Draft notes",
+          "new": "Write the release notes",
+          "actor": "alex",
+          "at": "2026-01-01T12:00:00.000Z"
+        }
+      ],
+      "link": "https://loom.example/items/shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "parts": [
+        {
+          "link": {
+            "laptop": "example-laptop",
+            "local_id": "ENG-42",
+            "shared_id": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV"
+          },
+          "stage": "in_pr"
+        }
+      ]
+    }
+  },
+  {
+    "type": "presence",
+    "seq": 92,
+    "person": "alex",
+    "sessions": [
+      {
+        "session": "example",
+        "status": "idle"
+      }
+    ]
+  },
+  {
+    "type": "chat",
+    "seq": 93,
+    "envelope": {
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+      "from": {
+        "person": "alex"
+      },
+      "to": {
+        "person": "sam",
+        "session": "example"
+      },
+      "kind": "fyi",
+      "text": "Notes are ready.",
+      "sent_at": "2026-01-01T12:00:00.000Z"
+    }
+  },
+  {
+    "type": "receipt",
+    "seq": 94,
+    "message_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+    "person": "sam",
+    "status": "delivered",
+    "at": "2026-01-01T12:00:00.000Z"
+  },
+  {
+    "type": "receipt",
+    "seq": 95,
+    "message_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+    "person": "sam",
+    "status": "read",
+    "at": "2026-01-01T12:00:00.000Z"
+  },
+  {
+    "type": "sealed",
+    "seq": 96,
+    "message_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+    "sender_laptop": "example-laptop",
+    "payload": {
+      "nonce": "AA==",
+      "ciphertext": "AA=="
+    }
+  }
+]

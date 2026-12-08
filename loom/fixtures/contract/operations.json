@@ -1,0 +1,11 @@
+[
+  "today.get",
+  "agent.list",
+  "agent.get",
+  "shared.list",
+  "shared.create",
+  "shared.order",
+  "decision.answer",
+  "settings.set",
+  "changes.poll"
+]
