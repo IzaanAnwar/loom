@@ -86,10 +86,14 @@ impl GhConfig {
             }
         }
         // A key that is another entry's repo name makes "name or key" lookups (paths, search, `repo#n`) ambiguous.
-        for key in self.repos.keys() {
-            if let Some((other, _)) =
-                self.repos.iter().find(|(k, e)| *k != key && Self::repo_name(e).eq_ignore_ascii_case(key))
-            {
+        let same_repo = |a: &str, b: &str| match (self.repo_full(a), self.repo_full(b)) {
+            (Ok(a), Ok(b)) => a.eq_ignore_ascii_case(&b),
+            _ => Self::repo_name(a).eq_ignore_ascii_case(Self::repo_name(b)),
+        };
+        for (key, entry) in &self.repos {
+            if let Some((other, _)) = self.repos.iter().find(|(k, e)| {
+                *k != key && Self::repo_name(e).eq_ignore_ascii_case(key) && !same_repo(e, entry)
+            }) {
                 return Err(Error::usage(format!(
                     "loom.toml [gh.repos] key {key:?} is also the repo name of {other:?}: rename the key"
                 )));
@@ -350,6 +354,10 @@ mod tests {
         cfg.repos.insert("web".into(), "frontend".into());
         cfg.repos.insert("frontend-key".into(), "frontend-key".into());
         assert!(cfg.validate().is_ok(), "a key equal to its own repo name is fine");
+        let mut mono = GhConfig { owner: "acme".into(), ..Default::default() };
+        mono.repos.insert("acme-platform".into(), "acme-platform".into());
+        mono.repos.insert("worker".into(), "acme-platform".into());
+        assert!(mono.validate().is_ok(), "two keys for one repo, one named after it, stay valid");
     }
 
     #[test]
