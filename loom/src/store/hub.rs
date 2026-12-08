@@ -14,12 +14,25 @@ use crate::error::{Error, Result};
 use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_LEFT, ITEM_STAGE};
 use crate::hub::model::*;
 
+mod desktop;
+
+use crate::contract::{AgentPart, Frame, SharedDraft, SharedId, SharedItem, SharedOrder};
+use crate::domain::team::rules::PresenceRow;
+
 pub const HUB_SCHEMA: &str = include_str!("../../hub_schema.sql");
 /// The most rows one list returns.
 pub const LIST_MAX: usize = 5_000;
 
 /// What the hub needs from its database.
 pub trait HubStore: Send + Sync {
+    fn shared_items(&self) -> Result<Vec<SharedItem>>;
+    fn shared_create(&self, person: &str, draft: SharedDraft, now: Ts) -> Result<SharedItem>;
+    fn shared_order(&self, person: &str, order: SharedOrder, now: Ts) -> Result<SharedItem>;
+    fn shared_comment(&self, person: &str, id: SharedId, text: &str, now: Ts) -> Result<SharedItem>;
+    fn shared_parts(&self, laptop: &LaptopToken, parts: Vec<AgentPart>, now: Ts) -> Result<()>;
+    fn shared_stage(&self, outcome: &str) -> Result<Option<crate::domain::model::Stage>>;
+    fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts) -> Result<(Vec<Frame>, i64)>;
+    fn desktop_presence(&self, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()>;
     fn upsert_person(&self, p: &Person) -> Result<()>;
     fn person(&self, id: &str) -> Result<Option<Person>>;
     fn person_by_subject(&self, issuer: &str, subject: &str) -> Result<Option<Person>>;
@@ -200,6 +213,7 @@ impl SqliteHub {
         c.pragma_update(None, "secure_delete", "ON")?;
         c.execute_batch(HUB_SCHEMA)?;
         add_columns(&c)?;
+        desktop::migrate(&c)?;
         let hub = SqliteHub { c: Mutex::new(c) };
         // F-74: a hub whose projection is older than this binary's (or missing) rebuilds it from its facts.
         if hub.meta(PROJECTION_KEY)?.as_deref() != Some(PROJECTION_VERSION) {
@@ -436,6 +450,38 @@ fn reservation_row(r: &Row) -> rusqlite::Result<Reservation> {
 }
 
 impl HubStore for SqliteHub {
+    fn shared_items(&self) -> Result<Vec<SharedItem>> {
+        desktop::items(&*self.c.lock()?)
+    }
+
+    fn shared_create(&self, person: &str, draft: SharedDraft, now: Ts) -> Result<SharedItem> {
+        desktop::create(&mut *self.c.lock()?, person, draft, now)
+    }
+
+    fn shared_order(&self, person: &str, order: SharedOrder, now: Ts) -> Result<SharedItem> {
+        desktop::order(&mut *self.c.lock()?, person, order, now)
+    }
+
+    fn shared_comment(&self, person: &str, id: SharedId, text: &str, now: Ts) -> Result<SharedItem> {
+        desktop::comment(&mut *self.c.lock()?, person, id, text, now)
+    }
+
+    fn shared_parts(&self, laptop: &LaptopToken, parts: Vec<AgentPart>, now: Ts) -> Result<()> {
+        desktop::parts(&mut *self.c.lock()?, laptop, parts, now)
+    }
+
+    fn shared_stage(&self, outcome: &str) -> Result<Option<crate::domain::model::Stage>> {
+        desktop::stage(&*self.c.lock()?, outcome)
+    }
+
+    fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts) -> Result<(Vec<Frame>, i64)> {
+        desktop::frames(&*self.c.lock()?, laptop, after, now)
+    }
+
+    fn desktop_presence(&self, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()> {
+        desktop::presence(&mut *self.c.lock()?, laptop, sessions, now)
+    }
+
     fn upsert_person(&self, p: &Person) -> Result<()> {
         self.c.lock()?.execute(
             &format!(
@@ -686,7 +732,9 @@ impl HubStore for SqliteHub {
     }
 
     fn insert_outcome(&self, o: &Outcome) -> Result<()> {
-        self.c.lock()?.execute(
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        tx.execute(
             &format!("INSERT INTO outcome ({OUTCOME}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
                 o.id,
@@ -705,6 +753,8 @@ impl HubStore for SqliteHub {
                 o.ended_by
             ],
         )?;
+        desktop::identity(&tx, &o.id, o.num)?;
+        tx.commit()?;
         Ok(())
     }
 

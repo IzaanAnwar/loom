@@ -794,52 +794,14 @@ fn sign_in(url: &str, next: Option<&str>) -> (String, String) {
     (session, header(&headers, "location").unwrap().to_string())
 }
 
-/// CER-746: a hub page path is a shareable link. Signed in, it is the app; signed out, it goes to sign-in and
-/// comes back to it. A return path that leaves the hub's pages falls back to /hub, and the APIs are unchanged.
 #[test]
-fn a_hub_link_survives_sign_in_and_only_returns_to_hub_pages() {
-    let (url, _db, dir, _) = oidc_hub("hub-links");
-    let (status, headers, _) = raw(&url, "GET", "/hub/board/TEAM-12", None);
-    assert!((300..400).contains(&status), "{status}");
-    assert_eq!(header(&headers, "location"), Some("/hub/login?next=/hub/board/TEAM-12"));
-    let (session, back) = sign_in(&url, Some("/hub/board/TEAM-12"));
-    assert_eq!(back, "/hub/board/TEAM-12");
-
-    let (app_status, _, app) = raw(&url, "GET", "/hub", Some(&session));
-    for page in ["/hub/board/TEAM-12", "/hub/board/acme-ana/ENG-3", "/hub/board", "/hub/people", "/hub/settings"] {
-        let (status, headers, body) = raw(&url, "GET", page, Some(&session));
-        assert_eq!((status, body.as_str()), (app_status, app.as_str()), "{page} is the app: {headers:?}");
+fn the_native_hub_has_no_browser_pages() {
+    let (url, _db, dir, _) = oidc_hub("native-hub");
+    for path in ["/hub", "/hub/board/TEAM-12", "/hub/people", "/hub/api/me", "/api/render"] {
+        assert_eq!(raw(&url, "GET", path, None).0, 404, "{path}");
     }
-    for page in ["/hub/people", "/hub/board/acme-ana/ENG-3"] {
-        let (_, headers, _) = raw(&url, "GET", page, None);
-        assert_eq!(header(&headers, "location"), Some(format!("/hub/login?next={page}").as_str()));
-    }
-
-    let away = ["//evil.example", "https://evil.example/hub/board", "/hub/../x", "/hub//evil.example", "/hub/api/me"];
-    for bad in away.into_iter().chain(["/hub/login", "/elsewhere"]) {
-        let encoded: String = bad.bytes().map(|b| format!("%{b:02X}")).collect();
-        let (_, back) = sign_in(&url, Some(&encoded));
-        assert_eq!(back, "/hub", "{bad}");
-    }
-    assert_eq!(sign_in(&url, None).1, "/hub");
-    for (next, ok) in [
-        ("/hub/board/TEAM-12", true),
-        ("/hub/board/a.b@acme.example/ENG-1", true),
-        ("/hub/%2e%2e/x", false),
-        ("/hub/a\\b", false),
-        ("/hub/", false),
-    ] {
-        assert_eq!(loom::hub::api::safe_next(next).is_some(), ok, "{next}");
-    }
-
-    let (status, _, body) = raw(&url, "GET", "/hub/api/me", None);
-    assert_eq!(status, 401, "{body}");
-    let (status, _, body) = raw(&url, "GET", "/hub/api/me", Some(&session));
-    assert_eq!(status, 200, "{body}");
-    assert!(body.contains("acme-ana"), "{body}");
-    let (status, _, _) = raw(&url, "GET", "/hub/v1/whoami", None);
-    assert_eq!(status, 401);
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(raw(&url, "GET", "/hub/v1/insights", None).0, 401);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// CER-746: `loom hub cards` reads the team board with the laptop's token: id, title, assignee, column, target
@@ -860,11 +822,12 @@ fn a_laptop_lists_the_hub_cards_with_its_token() {
 
     let out = link::cards(&mut a, Some("shaping"), None).unwrap();
     let ids: Vec<&str> = out.json["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["TEAM-1", "TEAM-2"], "{}", out.text);
+    assert_eq!(ids.len(), 2, "{}", out.text);
+    assert!(ids.iter().all(|id| id.parse::<loom::contract::SharedId>().is_ok()));
     let first = &out.json["cards"][0];
     assert_eq!((first["title"].as_str(), first["assignee"].as_str()), (Some("Export"), Some("acme-ana")));
-    assert_eq!(first["link"].as_str(), Some(format!("{}/hub/board/TEAM-1", h.url).as_str()));
-    assert!(out.text.contains(&format!("TEAM-2  Import  (acme-ben, shaping)  {}/hub/board/TEAM-2", h.url)), "{}", out.text);
+    assert_eq!(first["link"].as_str(), Some(format!("loom://item/{}", ids[0]).as_str()));
+    assert!(out.text.contains("Import  (acme-ben, shaping)"));
     let ben = link::cards(&mut a, None, Some("acme-ben")).unwrap();
     assert_eq!(ben.json["cards"].as_array().unwrap().len(), 1, "{}", ben.text);
     assert_eq!(link::cards(&mut a, Some("shipped"), None).unwrap().text, "no cards on the hub match");
@@ -1327,7 +1290,7 @@ fn link_passes_take_turns() {
     let p = link::pass(&mut a, &racing, &link::rules::AllowList).unwrap();
     assert!(p.offline.is_none(), "{p:?}");
     let second = racing.seen.borrow_mut().take().expect("the second pass ran");
-    assert!(second.offline.as_deref().is_some_and(|w| w.contains("another link pass")), "{second:?}");
+    assert!(second.joined_existing, "{second:?}");
     mv(&mut a, "TEAM-3");
     while link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().facts > 0 {}
     let ids = |o: &str| -> Vec<String> { h.db.outcome_items(o).unwrap().into_iter().map(|i| i.work_id).collect() };

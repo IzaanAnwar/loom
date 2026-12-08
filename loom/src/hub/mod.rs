@@ -7,6 +7,7 @@ pub mod api;
 pub mod board;
 pub mod cards;
 pub mod charts;
+pub mod desktop;
 pub mod http;
 pub mod insights;
 pub mod jira;
@@ -96,7 +97,14 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/v1/envelopes", post(api::send).get(api::pull))
         .route("/hub/v1/facts", post(api::facts))
         .route("/hub/v1/outcomes", get(api::my_outcomes))
-        .route("/hub/v1/cards", get(api::laptop_cards))
+        .route("/hub/v1/cards", get(desktop::list))
+        .route("/hub/v1/items", get(desktop::list).post(desktop::create))
+        .route("/hub/v1/items/order", post(desktop::order))
+        .route("/hub/v1/items/{id}/comments", post(desktop::comment))
+        .route("/hub/v1/parts", post(desktop::parts))
+        .route("/hub/v1/presence", post(desktop::presence))
+        .route("/hub/v1/events", get(desktop::events))
+        .route("/hub/v1/socket", get(desktop::socket))
         .route("/hub/v1/reservations", post(api::reserve).delete(api::release))
         .route("/hub/v1/key", axum::routing::put(sealed::put_key))
         .route("/hub/v1/keys/{person}", get(sealed::keys))
@@ -107,72 +115,16 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/v1/sealed/{id}/take", post(sealed::take))
         .route("/hub/v1/sealed/{id}", axum::routing::delete(sealed::withdraw))
         .route("/hub/v1/team", post(team::exchange))
-        .route("/hub/api/me", get(api::me))
-        .route("/hub/api/board", get(api::team_board))
-        .route("/hub/api/directory", get(api::directory))
-        .route("/hub/api/sealed", get(sealed::audit))
-        .route("/hub/api/outcomes", post(api::new_outcome))
-        .route("/hub/api/outcomes/{id}", axum::routing::patch(api::edit))
-        .route("/hub/api/outcomes/{id}/assign", post(api::assign))
-        .route("/hub/api/outcomes/{id}/split", post(api::split))
-        .route("/hub/api/outcomes/{id}/story", get(api::card_story))
-        .route("/hub/api/outcomes/{id}/comments", post(api::comment))
-        .route(
-            "/hub/api/outcomes/{id}/comments/{cid}",
-            axum::routing::patch(api::edit_comment).delete(api::delete_comment),
-        )
-        .route("/hub/api/outcomes/{id}/links", post(api::link))
-        .route("/hub/api/outcomes/{id}/links/{other}", axum::routing::delete(api::unlink))
         .route("/hub/v1/outcomes/{id}/split", post(api::laptop_split))
-        // CER-646: the board's one Markdown renderer (pulldown-cmark + ammonia), for card words and comments.
-        .route("/api/render", post(api::render))
-        .route("/api/preview", post(api::preview))
-        .route("/hub/api/cards", get(api::hub_cards))
-        .route("/hub/api/overview", get(api::overview))
-        .route("/hub/api/people", get(api::people))
-        .route("/hub/api/charts", get(api::charts))
-        .route("/hub/api/insights", get(api::team_insights))
-        .route("/hub/api/report", get(api::daily))
-        .route("/hub/api/tokens", get(api::tokens).post(api::new_token))
-        .route("/hub/api/tokens/{id}/revoke", post(api::revoke_token))
+        .route("/hub/v1/overview", get(api::overview))
+        .route("/hub/v1/people", get(api::people))
+        .route("/hub/v1/charts", get(api::charts))
+        .route("/hub/v1/insights", get(api::team_insights))
+        .route("/hub/v1/report", get(api::daily))
         .route("/hub/login", get(api::login))
         .route("/hub/callback", get(api::callback))
         .route("/hub/logout", post(api::logout))
-        .fallback(pages)
         .with_state(state)
-}
-
-/// The hub's page paths (CER-746): `/hub/<page>` and a card or item under `/hub/board/`.
-const PAGES: [&str; 6] = ["overview", "board", "people", "insights", "inbox", "settings"];
-
-fn is_page(path: &str) -> bool {
-    let mut parts = path.strip_prefix("/hub/").unwrap_or("").split('/');
-    match parts.next() {
-        Some("board") => true,
-        Some(p) => PAGES.contains(&p) && parts.all(str::is_empty),
-        None => false,
-    }
-}
-
-/// The hub serves only the team pages: the bundle's files as they are and `/hub/...` as the app. Any other page is
-/// the laptop board's, which has no API here, so the browser goes to `/hub`; an unknown API path stays a 404. A page
-/// path asked for without a session goes to sign-in, which comes back to it.
-async fn pages(
-    axum::extract::State(s): axum::extract::State<Arc<HubState>>,
-    headers: axum::http::HeaderMap,
-    uri: axum::http::Uri,
-) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    let path = uri.path();
-    if s.cfg.oidc.is_some() && is_page(path) && matches!(api::person(&s, &headers, false).await, Ok(None)) {
-        let to = api::safe_next(path).map_or_else(|| "/hub/login".to_string(), |n| format!("/hub/login?next={n}"));
-        return axum::response::Redirect::to(&to).into_response();
-    }
-    let file = path.rsplit('/').next().is_some_and(|last| last.contains('.'));
-    if path == "/hub" || path.starts_with("/hub/") || path == "/api" || path.starts_with("/api/") || file {
-        return crate::server::assets_fallback(uri).await;
-    }
-    axum::response::Redirect::to("/hub").into_response()
 }
 
 /// Random hex from the system's generator.

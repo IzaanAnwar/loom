@@ -303,3 +303,76 @@ CREATE TABLE IF NOT EXISTS hub_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- Native shared ids wrap the existing outcome and card, so linked Jira stories keep their identity.
+CREATE TABLE IF NOT EXISTS desktop_item (
+  id          TEXT PRIMARY KEY,
+  outcome_id  TEXT NOT NULL UNIQUE REFERENCES outcome (id),
+  horizon     TEXT NOT NULL CHECK (horizon IN ('now', 'next', 'later')),
+  rank        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS desktop_part (
+  token_id    TEXT NOT NULL REFERENCES laptop_token (id),
+  local_id    TEXT NOT NULL,
+  item_id     TEXT NOT NULL REFERENCES desktop_item (id),
+  stage       TEXT NOT NULL,
+  PRIMARY KEY (token_id, local_id)
+);
+CREATE INDEX IF NOT EXISTS desktop_part_item ON desktop_part (item_id);
+
+CREATE TABLE IF NOT EXISTS desktop_history (
+  seq         INTEGER PRIMARY KEY,
+  item_id     TEXT NOT NULL REFERENCES desktop_item (id),
+  field       TEXT NOT NULL,
+  old         TEXT NOT NULL,
+  new         TEXT NOT NULL,
+  actor       TEXT NOT NULL,
+  at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS desktop_history_item ON desktop_history (item_id, seq);
+
+-- All recipients have their own cursor over one durable sequence. Sealed entries reference
+-- their existing expiry-controlled copy without keeping an additional copy of ciphertext.
+CREATE TABLE IF NOT EXISTS desktop_feed (
+  seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind        TEXT NOT NULL,
+  ref         TEXT NOT NULL,
+  person     TEXT,
+  token      TEXT,
+  detail     TEXT
+);
+CREATE INDEX IF NOT EXISTS desktop_feed_person ON desktop_feed (person, seq);
+CREATE INDEX IF NOT EXISTS desktop_feed_token ON desktop_feed (token, seq);
+
+CREATE TRIGGER IF NOT EXISTS desktop_chat AFTER INSERT ON envelope BEGIN
+  INSERT INTO desktop_feed (kind, ref, person) VALUES ('chat', new.id, new.to_person);
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_sealed AFTER INSERT ON sealed BEGIN
+  INSERT INTO desktop_feed (kind, ref, token) VALUES ('sealed', new.send_id, new.to_token);
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_receipt_insert AFTER INSERT ON envelope_receipt BEGIN
+  INSERT INTO desktop_feed (kind, ref, person, detail)
+    SELECT 'receipt', new.id, from_person, json_object('person', new.from_person, 'status', new.state, 'at', new.at)
+    FROM envelope WHERE id = new.id AND new.state IN ('delivered', 'read');
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_receipt_update AFTER UPDATE ON envelope_receipt WHEN old.state != new.state BEGIN
+  INSERT INTO desktop_feed (kind, ref, person, detail)
+    SELECT 'receipt', new.id, from_person, json_object('person', new.from_person, 'status', new.state, 'at', new.at)
+    FROM envelope WHERE id = new.id AND new.state IN ('delivered', 'read');
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_outcome_edit AFTER UPDATE OF title, assignee_id ON outcome
+WHEN old.title != new.title OR old.assignee_id IS NOT new.assignee_id BEGIN
+  INSERT INTO desktop_feed (kind, ref)
+    SELECT 'change', id FROM desktop_item WHERE outcome_id = new.id;
+END;
+
+CREATE TABLE IF NOT EXISTS desktop_presence (
+  token      TEXT PRIMARY KEY REFERENCES laptop_token (id),
+  sessions   TEXT NOT NULL,
+  at         TEXT NOT NULL
+);

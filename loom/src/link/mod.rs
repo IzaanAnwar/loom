@@ -8,6 +8,7 @@
 //! answer is deduped by the hub (a fact's id is its event's id).
 
 pub mod attach;
+pub mod desktop;
 pub mod pins;
 pub mod rules;
 pub mod sealed;
@@ -247,6 +248,8 @@ impl TeamTransport for HttpTransport {
 /// What one pass did.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pass {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined_existing: bool,
     pub outcomes: Vec<String>,
     pub adopted: Vec<String>,
     pub facts: usize,
@@ -433,7 +436,7 @@ pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Re
         Ok(true)
     })?;
     if !taken {
-        return Ok(Pass { offline: Some("another link pass is running; this one waits its turn".into()), ..Default::default() });
+        return Ok(Pass { joined_existing: true, ..Default::default() });
     }
     let done = pass_held(app, hub, rules, &holder);
     let _ = app.write(Source::Sync, |tx, _| {
@@ -891,32 +894,28 @@ fn module_arg(m: &str) -> Value {
 pub fn cards(app: &mut App, column: Option<&str>, person: Option<&str>) -> Result<Out> {
     let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
     let hub = HttpTransport::new(&link.url, &read_token(app)?);
-    let board = hub.cards()?;
-    let s = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).map(str::to_string);
-    let rows: Vec<Value> = board["cards"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| s(c, "ended").as_deref() != Some("cancelled"))
-        .filter(|c| column.is_none_or(|col| s(c, "column").as_deref() == Some(col)))
-        .filter(|c| person.is_none_or(|p| s(c, "assignee").as_deref() == Some(p)))
-        .map(|c| {
-            let id = s(c, "id").unwrap_or_default();
-            json!({"id": id, "title": s(c, "title"), "assignee": s(c, "assignee"), "column": s(c, "column"),
-                "target_date": s(c, "target_date"), "link": format!("{}/hub/board/{id}", hub.url)})
-        })
+    let board: Vec<crate::contract::SharedItem> = serde_json::from_value(hub.cards()?)?;
+    let column_for = |stage| match stage {
+        Stage::Planned => "shaping",
+        Stage::Building => "building",
+        Stage::InPr | Stage::Merged => "waiting",
+        Stage::OnQa => "on_qa",
+        Stage::QaVerified => "verified",
+        Stage::InProd => "shipped",
+        Stage::Cancelled => "cancelled",
+    };
+    let rows: Vec<_> = board.into_iter()
+        .filter(|item| item.stage != Stage::Cancelled)
+        .filter(|item| column.is_none_or(|name| column_for(item.stage) == name))
+        .filter(|item| person.is_none_or(|person| item.assignee.as_deref() == Some(person)))
         .collect();
     let text = if rows.is_empty() {
-        "no cards on the hub match".to_string()
+        "no cards on the hub match".into()
     } else {
-        rows.iter()
-            .map(|r| {
-                let f = |k: &str| r[k].as_str().unwrap_or("-").to_string();
-                let target = r["target_date"].as_str().map(|d| format!(" · target {d}")).unwrap_or_default();
-                format!("{}  {}  ({}, {}{target})  {}", f("id"), f("title"), f("assignee"), f("column"), f("link"))
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        rows.iter().map(|item| format!(
+            "{}  {}  ({}, {})  {}", item.id, item.title,
+            item.assignee.as_deref().unwrap_or("-"), column_for(item.stage), item.link,
+        )).collect::<Vec<_>>().join("\n")
     };
     Out::new(&json!({"cards": rows}), text)
 }
@@ -943,7 +942,10 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
             let hub = HttpTransport::new(&link.url, &read_token(app)?);
             let p = pass(app, &hub, &rules::AllowList)?;
+            let _ = desktop::publish(app, &hub);
+            let _ = desktop::pull(app, &hub);
             let mut text = match &p.offline {
+                _ if p.joined_existing => "shared board refreshed; the background link owns the fact pass".into(),
                 Some(why) => format!("the hub is out of reach ({why}); facts stay queued"),
                 None => format!("{} outcomes ({} new here), {} facts sent", p.outcomes.len(), p.adopted.len(), p.facts),
             };

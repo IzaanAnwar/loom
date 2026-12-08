@@ -276,6 +276,7 @@ pub async fn my_outcomes(State(s): State<Arc<HubState>>, headers: HeaderMap) -> 
     let db = s.db.clone();
     let rows = blocking(move || {
         let mut os = db.outcomes_of(&p)?;
+        os.retain(|outcome| outcome.id.parse::<crate::contract::SharedId>().is_err());
         for o in &mut os {
             o.card = db.card(&o.id)?;
         }
@@ -621,13 +622,13 @@ pub async fn card_story(
 }
 
 pub async fn overview(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
-    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
     let (db, now) = (s.db.clone(), s.now());
     Ok(Json(blocking(move || cards::overview(&*db, now)).await?).into_response())
 }
 
 pub async fn people(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
-    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
     let (db, now) = (s.db.clone(), s.now());
     Ok(Json(blocking(move || cards::people(&*db, now)).await?).into_response())
 }
@@ -643,7 +644,7 @@ pub async fn team_insights(
     headers: HeaderMap,
     Query(w): Query<Window>,
 ) -> ApiResult<Response> {
-    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
     let (db, now) = (s.db.clone(), s.now());
     let days = w.days.unwrap_or(30).clamp(1, 365);
     let since = now.minus(std::time::Duration::from_secs(days * 86_400));
@@ -657,13 +658,13 @@ pub struct Weeks {
 
 /// CER-640: the team's Insights by week (`HubInsights`).
 pub async fn charts(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(w): Query<Weeks>) -> ApiResult<Response> {
-    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
     let (db, now) = (s.db.clone(), s.now());
     Ok(Json(blocking(move || charts::charts(&*db, now, w.weeks.unwrap_or(12))).await?).into_response())
 }
 
 pub async fn daily(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(w): Query<Window>) -> ApiResult<Response> {
-    need!(person(&s, &headers, false).await?, "not signed in: /hub/login");
+    need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
     let (db, now) = (s.db.clone(), s.now());
     let start: Ts = match w.day.as_deref() {
         Some(d) => format!("{d}T00:00:00Z").parse().map_err(|_| Error::usage(format!("{d:?} is no YYYY-MM-DD day")))?,

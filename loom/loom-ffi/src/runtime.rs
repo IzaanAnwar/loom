@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use loom::cli::app::{App, Caller};
 use loom::clock::SystemClock;
 use loom::config::Config;
-use loom::contract::{ChangesArgs, ChangesPage, DecisionAnswerArgs, HistoryEntry, ItemArgs, Operation, SettingArgs, SharedItem};
+use loom::contract::{ChangesArgs, ChangesPage, DecisionAnswerArgs, HistoryEntry, ItemArgs, Operation, SettingArgs};
+use loom::link::desktop;
 use loom::domain::model::{Event, Source};
 use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
 use loom::store::Reader;
@@ -76,6 +77,7 @@ fn find_tool(name: &str) -> Option<PathBuf> {
 pub(crate) struct Runtime {
     app: App,
     poller: ChangePoller,
+    _live_link: Option<desktop::LiveLink>,
 }
 
 impl Runtime {
@@ -93,7 +95,12 @@ impl Runtime {
         }
         let app = App::open_embedded(cfg, &paths.database, caller, Box::new(SystemClock))?;
         let poller = ChangePoller::new(&app, &paths.database)?;
-        Ok(Self { app, poller })
+        let live_link = if app.caller.has_env_signal() {
+            None
+        } else {
+            Some(desktop::spawn(paths.database, app.cfg.clone())?)
+        };
+        Ok(Self { app, poller, _live_link: live_link })
     }
 
     pub(crate) fn dispatch(&mut self, name: &str, raw: &str) -> Result<Value> {
@@ -121,9 +128,18 @@ impl Runtime {
             Operation::SettingsSet => value(set_setting(&mut self.app, arguments(args)?)?),
             Operation::SharedList => {
                 empty(args)?;
-                value(Vec::<SharedItem>::new())
+                value(self.app.read(|r, _| desktop::cached(r))?)
             }
-            Operation::SharedCreate | Operation::SharedOrder => Err(Error::refused("the shared board is offline")),
+            Operation::SharedCreate | Operation::SharedOrder => {
+                self.app.read(|_, ctx| require_owner(ctx))?;
+                let hub = desktop::transport(&mut self.app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))?;
+                let item = if operation == Operation::SharedCreate {
+                    hub.create_shared(arguments(args)?)?
+                } else {
+                    hub.order_shared(arguments(args)?)?
+                };
+                value(item)
+            }
             Operation::ChangesPoll => value(self.poller.poll(arguments(args)?)?),
         }
     }

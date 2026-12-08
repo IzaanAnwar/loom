@@ -1290,67 +1290,15 @@ fn browser(h: &Hub, method: &str, path: &str, cookie: Option<&str>, origin: Opti
     (status, json.unwrap_or(Value::Null))
 }
 
-/// Through the API, with two people signed in: a write needs a session and the hub's own Origin (PATCH and DELETE
-/// too); only a comment's author edits or deletes it; the renderer needs a session and caps its input; the board
-/// carries a short history and a comment count, the card's own read the whole history and its comments.
 #[test]
-fn story_writes_over_http_need_a_session_the_origin_and_the_author() {
-    let h = start_signed_hub("story-http");
-    for p in ["ana", "bo"] {
-        person(&h, p);
+fn browser_writes_are_retired() {
+    let h = start_signed_hub("native-hub-no-browser-writes");
+    person(&h, "ana");
+    let session = signed_in(&h, "ana");
+    let origin = Some(h.url.as_str());
+    for path in ["/hub/api/outcomes/TEAM-1/comments", "/api/render", "/api/preview"] {
+        assert_eq!(browser(&h, "POST", path, Some(&session), origin, Some(&json!({}))).0, 404, "{path}");
     }
-    let (ana, bo) = (signed_in(&h, "ana"), signed_in(&h, "bo"));
-    let origin = h.url.clone();
-    let o = Some(origin.as_str());
-    cards::create(&*h.db, "TEAM", "ana", input("Send job"), now()).unwrap();
-
-    let path = "/hub/api/outcomes/TEAM-1/comments";
-    assert_eq!(browser(&h, "POST", path, None, o, Some(&json!({"body": "hi"}))).0, 401, "no session");
-    assert_eq!(browser(&h, "POST", path, Some(&ana), None, Some(&json!({"body": "hi"}))).0, 403, "no Origin");
-    let (st, v) = browser(&h, "POST", path, Some(&ana), o, Some(&json!({"body": "Needs a **retry**."})));
-    assert_eq!(st, 201, "{v}");
-    let cid = v["comments"][0]["id"].as_str().unwrap().to_string();
-    let one = format!("{path}/{cid}");
-    let edit = json!({"body": "bo was here"});
-    assert_eq!(browser(&h, "PATCH", &one, Some(&bo), o, Some(&edit)).0, 403, "only its author edits it");
-    assert_eq!(browser(&h, "DELETE", &one, Some(&bo), o, None).0, 403, "only its author deletes it");
-    assert_eq!(browser(&h, "PATCH", &one, Some(&ana), None, Some(&edit)).0, 403, "PATCH needs the Origin");
-    assert_eq!(browser(&h, "DELETE", &one, Some(&ana), Some("https://evil.example"), None).0, 403, "DELETE too");
-    assert_eq!(h.db.card_comment(&cid).unwrap().unwrap().body, "Needs a **retry**.", "nothing changed");
-    let (st, v) = browser(&h, "PATCH", &one, Some(&ana), o, Some(&json!({"body": "Needs a retry."})));
-    assert_eq!((st, v["comments"][0]["body"].as_str()), (200, Some("Needs a retry.")), "{v}");
-    assert_eq!(browser(&h, "DELETE", &one, Some(&ana), o, None).0, 200);
-    assert!(h.db.card_comment(&cid).unwrap().unwrap().deleted_at.is_some());
-
-    // The renderer: signed-in people only, and capped.
-    let item = |n: usize| json!({"text": "x".repeat(n)});
-    let few = json!({"items": [item(10)]});
-    assert_eq!(browser(&h, "POST", "/api/render", None, None, Some(&few)).0, 401, "render needs a session");
-    assert_eq!(browser(&h, "POST", "/api/preview", None, None, Some(&json!({"body_md": "x"}))).0, 401);
-    let (st, v) = browser(&h, "POST", "/api/render", Some(&ana), None, Some(&few));
-    assert_eq!(st, 200, "{v}");
-    let big = json!({"items": [item(64 * 1024 + 1)]});
-    assert_eq!(browser(&h, "POST", "/api/render", Some(&ana), None, Some(&big)).0, 400, "a text over 64 KB");
-    let many = json!({"items": (0..601).map(|_| item(1)).collect::<Vec<_>>()});
-    assert_eq!(browser(&h, "POST", "/api/render", Some(&ana), None, Some(&many)).0, 400, "over 600 texts");
-    let long = json!({"body_md": "x".repeat(64 * 1024 + 1)});
-    assert_eq!(browser(&h, "POST", "/api/preview", Some(&ana), None, Some(&long)).0, 400, "a preview over 64 KB");
-
-    // The board's card: the newest history lines and a count; the card's own read: everything.
-    for n in 0..14 {
-        story::comment(&*h.db, if n % 2 == 0 { "ana" } else { "bo" }, "TEAM-1", &format!("note {n}"), at(10 + n)).unwrap();
-    }
-    let (st, b) = browser(&h, "GET", "/hub/api/cards", Some(&bo), None, None);
-    assert_eq!(st, 200);
-    let c = &b["cards"][0];
-    assert_eq!((c["comment_count"].as_u64(), c["history"].as_array().map(Vec::len)), (Some(14), Some(cards::HISTORY_SHORT)), "{c}");
-    assert!(c.get("comments").is_none(), "no comments on the board");
-    let (st, s) = browser(&h, "GET", "/hub/api/outcomes/TEAM-1/story", Some(&bo), None, None);
-    assert_eq!(st, 200, "{s}");
-    assert_eq!(s["comments"].as_array().map(Vec::len), Some(14));
-    let hist = s["history"].as_array().unwrap();
-    assert!(hist.len() > cards::HISTORY_SHORT && hist.last().unwrap()["kind"] == "created", "{s}");
-    assert_eq!(browser(&h, "GET", "/hub/api/outcomes/TEAM-1/story", None, None, None).0, 401);
 }
 
 /// Proof 4 (with the laptop's outbound rules): a card's history holds what people did on the hub and what the

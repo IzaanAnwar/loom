@@ -68,6 +68,12 @@ pub trait Cards {
         Ok(None)
     }
     /// The story's status as Jira writes it, when known: a move whose answer never came may have saved.
+    fn summary(&mut self, _key: &str) -> std::result::Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn rename(&mut self, _key: &str, _title: &str) -> std::result::Result<(), String> {
+        Ok(())
+    }
     fn status(&mut self, _key: &str) -> std::result::Result<Option<String>, String> {
         Ok(None)
     }
@@ -117,6 +123,12 @@ impl Cards for Acli {
     fn description(&mut self, key: &str) -> std::result::Result<Option<Value>, String> {
         Ok(issue(key, "key,description")?.fields.description)
     }
+    fn summary(&mut self, key: &str) -> std::result::Result<Option<String>, String> {
+        Ok(Some(issue(key, "key,summary")?.fields.summary))
+    }
+    fn rename(&mut self, key: &str, title: &str) -> std::result::Result<(), String> {
+        acli::edit(&acli::Edit { key: key.into(), summary: Some(title.into()), ..Default::default() }, DEADLINE)
+    }
     fn status(&mut self, key: &str) -> std::result::Result<Option<String>, String> {
         Ok(issue(key, "key,status")?.fields.status.map(|s| s.name))
     }
@@ -127,7 +139,7 @@ impl Cards for Acli {
         let jql = format!(
             "project = {} AND labels = \"{LABEL}\" AND summary ~ \"\\\"{}\\\"\" ORDER BY key ASC",
             plain_id(project)?,
-            plain_id(card)?
+            if card.parse::<crate::contract::SharedId>().is_ok() { card } else { plain_id(card)? }
         );
         let prefix = format!("{card} ");
         Ok(acli::search(&jql, "key,summary", DEADLINE)?.into_iter().find(|i| i.fields.summary.starts_with(&prefix)).map(|i| i.key))
@@ -466,6 +478,9 @@ impl Pass<'_> {
             }
         }
         let want = status_for(stage);
+        if o.id.parse::<crate::contract::SharedId>().is_ok() {
+            return self.sync_shared_fields(o, &key, want);
+        }
         if o.jira_status.as_deref() != Some(want) {
             // A move whose answer never came may have saved: Jira's own status first.
             self.renew()?;
@@ -490,6 +505,59 @@ impl Pass<'_> {
         Ok(())
     }
 
+    fn sync_shared_fields(&mut self, o: &crate::hub::model::Outcome, key: &str, desired: &str) -> std::result::Result<(), Stop> {
+        let db = self.db;
+        let baseline = format!("desktop.jira.{}.{}", o.id, key);
+        let title_prefix = format!("{} ", o.id);
+        let title_was = db.meta(&format!("{baseline}.title"))?;
+        self.renew()?;
+        if let Some(summary) = self.cards.summary(key).map_err(Stop::Jira)? {
+            let jira = summary.strip_prefix(&title_prefix).unwrap_or(&summary).trim();
+            if !jira.is_empty() {
+                match reconcile(title_was.as_deref(), &o.title, jira) {
+                    Direction::In => {
+                        if crate::domain::mask::credential_in(jira).is_none()
+                            && !jira.chars().any(char::is_control)
+                            && db.outcome(&o.id)?.as_ref().is_some_and(|current| current.jira_key == o.jira_key && current.title == o.title)
+                        {
+                            db.edit_outcome(&o.id, jira, o.repo.as_deref())?;
+                            db.set_meta(&format!("{baseline}.title"), jira)?;
+                        }
+                    }
+                    Direction::Out => {
+                        self.renew()?;
+                        self.cards.rename(key, &format!("{title_prefix}{}", o.title)).map_err(Stop::Jira)?;
+                        db.set_meta(&format!("{baseline}.title"), &o.title)?;
+                    }
+                    Direction::Same => db.set_meta(&format!("{baseline}.title"), &o.title)?,
+                    Direction::Conflict => self.out.failed.push(format!("{} and {key} both changed title", o.id)),
+                }
+            }
+        }
+        let stage_was = db.meta(&format!("{baseline}.stage"))?;
+        self.renew()?;
+        if let Some(remote) = self.cards.status(key).map_err(Stop::Jira)? {
+            let local_changed = stage_was.as_deref().is_some_and(|prior| prior != desired);
+            let moved_in_jira = o.jira_status.as_deref().is_some_and(|prior| !prior.is_empty() && prior != remote);
+            if local_changed && moved_in_jira && remote != desired {
+                self.out.failed.push(format!("{} and {key} both changed status", o.id));
+            } else {
+                let status = if local_changed && remote != desired {
+                    self.renew()?;
+                    self.cards.transition(key, desired).map_err(Stop::Jira)?;
+                    self.out.moved.push(format!("{} {desired}", o.id));
+                    desired
+                } else {
+                    &remote
+                };
+                if db.set_jira(&o.id, key, status)? {
+                    db.set_meta(&format!("{baseline}.stage"), desired)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A card's try done: a Jira failure makes it wait longer each time, a success clears its waiting.
     fn settle(&mut self, id: &str, tries: i64, done: std::result::Result<(), Stop>) -> Result<()> {
         match done {
@@ -503,6 +571,20 @@ impl Pass<'_> {
             }
             Err(Stop::Hub(e)) => Err(e),
         }
+    }
+}
+
+enum Direction { In, Out, Same, Conflict }
+
+fn reconcile(baseline: Option<&str>, local: &str, remote: &str) -> Direction {
+    if local == remote {
+        return Direction::Same;
+    }
+    match baseline {
+        None => Direction::In,
+        Some(previous) if previous == local => Direction::In,
+        Some(previous) if previous == remote => Direction::Out,
+        Some(_) => Direction::Conflict,
     }
 }
 
@@ -553,6 +635,12 @@ fn sync_held(
             continue;
         }
         let text = notes.note(db, &o.id)?;
+        let text = if o.id.parse::<crate::contract::SharedId>().is_ok() {
+            match text.split_once('\n') {
+                Some((_, rest)) => format!("{} on the shared board: loom://item/{}\n{rest}", o.id, o.id),
+                None => format!("{} on the shared board: loom://item/{}", o.id, o.id),
+            }
+        } else { text };
         let done = p.create(&o.id, &o.title, &text, &mut notes);
         p.settle(&o.id, row.jira_tries, done)?;
     }
@@ -566,6 +654,12 @@ fn sync_held(
         }
         let row = db.card(&o.id)?.unwrap_or_default();
         let text = notes.note(db, &o.id)?;
+        let text = if o.id.parse::<crate::contract::SharedId>().is_ok() {
+            match text.split_once('\n') {
+                Some((_, rest)) => format!("{} on the shared board: loom://item/{}\n{rest}", o.id, o.id),
+                None => format!("{} on the shared board: loom://item/{}", o.id, o.id),
+            }
+        } else { text };
         // Stories this pass made or found are written by it, not seeded.
         if seed && row.jira_note.as_deref() != Some(text.as_str()) && !p.out.created.contains(&o.id) {
             db.jira_written(&o.id, &text, false)?;
@@ -576,7 +670,12 @@ fn sync_held(
             }
             continue;
         }
-        let done = p.write(&o, v.stage, &text, url);
+        let stage = if o.id.parse::<crate::contract::SharedId>().is_ok() {
+            db.shared_stage(&o.id)?.unwrap_or(v.stage)
+        } else {
+            v.stage
+        };
+        let done = p.write(&o, stage, &text, url);
         p.settle(&o.id, db.card(&o.id)?.unwrap_or_default().jira_tries, done)?;
     }
     if seed {
