@@ -326,8 +326,10 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, shipped: Vec<Shipped>, ranges: &[Range
 fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[Range]) -> Result<ReleaseRecorded> {
     let mut prs: Vec<String> = Vec::new();
     for (s, range) in shipped.iter_mut().zip(ranges) {
-        let entry = ctx.cfg.gh.repos.get(&s.key).unwrap_or(&s.repo);
-        let repo = ctx.cfg.gh.repo_full(entry)?;
+        let repo = match ctx.cfg.gh.full_for_name(&s.repo) {
+            Some(full) => full,
+            None => ctx.cfg.gh.repo_full(&s.repo)?,
+        };
         let urls = range_prs(tx, &repo, range)?;
         let urls = deployed_by_line(&*tx, ctx.cfg, &s.key, &s.tag, urls)?;
         // Review PR #106 r1 A-S5: under a tag line's paths only its deployed PRs name items: a merge subject's
