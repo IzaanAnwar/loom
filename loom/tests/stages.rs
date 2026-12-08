@@ -118,6 +118,46 @@ fn card(env: &mut Env, id: &str) -> WorkCard {
 }
 
 #[test]
+fn syncing_second_owner_pr_into_non_default_base_moves_item_to_merged() {
+    let mut env = Env::new("stages-desktop-app");
+    let repo = "otherowner/loom";
+    env.cfg.gh.repos.insert("desktop".into(), repo.into());
+    let work = env.work("Desktop app");
+    let pr_url = url(repo, 7);
+    let mut node = json!({
+        "repository": {
+            "nameWithOwner": repo,
+            "defaultBranchRef": {"name": "main", "target": {"oid": "1111111111"}}
+        },
+        "number": 7, "title": "Desktop app", "url": pr_url, "state": "OPEN", "isDraft": false,
+        "createdAt": env.now().to_string(), "body": format!("Work: {work}"),
+        "headRefName": format!("{}-desktop", work.to_lowercase()), "headRefOid": "aaaaaaa0001",
+        "baseRefName": "desktop-app", "author": {"login": "owner-login", "__typename": "User"},
+        "reviewDecision": "APPROVED",
+        "commits": {"nodes": [{"commit": {"oid": "aaaaaaa0001", "statusCheckRollup": {
+            "state": "SUCCESS", "contexts": {"nodes": []}
+        }}}]}
+    });
+    let open = serde_json::from_value(json!({"data": {"open": {"nodes": [node.clone()]}}})).unwrap();
+    let at = env.now();
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &open, at, None));
+    assert_eq!(stage(&mut env, &work).0, Stage::InPr);
+    let pr = env.db.read(|r| r.pr(&pr_url)).unwrap().unwrap();
+    assert_eq!(ops::proof::label(&env.cfg, &pr), "desktop#7");
+    assert_eq!(pr.ci, CiState::Success);
+    assert_eq!(pr.review, PrReview::Approved);
+
+    env.advance(1);
+    let at = env.now();
+    node["state"] = json!("MERGED");
+    node["mergedAt"] = json!(at.to_string());
+    node["mergeCommit"] = json!({"oid": sha(7)});
+    let merged = serde_json::from_value(json!({"data": {"done": {"nodes": [node]}}})).unwrap();
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &merged, at, None));
+    assert_eq!(stage(&mut env, &work), (Stage::Merged, WorkState::InReview));
+}
+
+#[test]
 fn an_item_walks_every_stage_from_its_facts() {
     let mut env = Env::new("stages-walk");
     let w = env.work("Alerts");

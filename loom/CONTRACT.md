@@ -52,6 +52,12 @@ Each owner's module already exists with its clap subcommand enum and a `run` stu
 
 ## Environment
 
+`[gh.repos]` maps local repo keys to GitHub repositories. A bare name uses `[gh] owner`. A qualified
+value such as `loom = "otherowner/loom"` sets the owner for that entry. PRs from either owner are
+synced, and a work PR merged into a branch such as `desktop-app` counts as merged for its item. Write the
+slug in GitHub's own letter case. Two entries with the same repo name under different owners are refused,
+and so is a key that is another entry's repo name.
+
 | Variable | Meaning |
 |---|---|
 | `LOOM_DB` | Database path. Default: the config's `[store] path` (built in: `~/.local/share/loom/loom.db`) |

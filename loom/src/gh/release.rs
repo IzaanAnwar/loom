@@ -199,14 +199,12 @@ pub fn parse_log(log: &str) -> Range {
 
 /// The PRs the range carries, by URL: those its subjects name, and merged PRs whose merge commit is in it (a rebase
 /// merge names none).
-pub fn range_prs(r: &dyn Reader, owner: &str, repo: &str, range: &Range) -> Result<Vec<String>> {
-    let mut urls: BTreeSet<String> =
-        range.prs.iter().map(|n| format!("https://github.com/{owner}/{repo}/pull/{n}")).collect();
+fn range_prs(r: &dyn Reader, repo: &str, range: &Range) -> Result<Vec<String>> {
+    let mut urls: BTreeSet<String> = range.prs.iter().map(|n| format!("https://github.com/{repo}/pull/{n}")).collect();
     if !range.shas.is_empty() {
-        let full = format!("{owner}/{repo}");
         let shas: BTreeSet<&str> = range.shas.iter().map(String::as_str).collect();
         for p in r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })? {
-            if p.repo == full && p.merge_sha.as_deref().is_some_and(|m| shas.contains(m)) {
+            if p.repo.eq_ignore_ascii_case(repo) && p.merge_sha.as_deref().is_some_and(|m| shas.contains(m)) {
                 urls.insert(p.url);
             }
         }
@@ -328,7 +326,11 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, shipped: Vec<Shipped>, ranges: &[Range
 fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[Range]) -> Result<ReleaseRecorded> {
     let mut prs: Vec<String> = Vec::new();
     for (s, range) in shipped.iter_mut().zip(ranges) {
-        let urls = range_prs(tx, &ctx.cfg.gh.owner, &s.repo, range)?;
+        let repo = match ctx.cfg.gh.full_for_name(&s.repo) {
+            Some(full) => full,
+            None => ctx.cfg.gh.repo_full(&s.repo)?,
+        };
+        let urls = range_prs(tx, &repo, range)?;
         let urls = deployed_by_line(&*tx, ctx.cfg, &s.key, &s.tag, urls)?;
         // Review PR #106 r1 A-S5: under a tag line's paths only its deployed PRs name items: a merge subject's
         // branch or a "fixes" line can't be checked against the paths, so it would bring back what was left out.
@@ -576,13 +578,15 @@ pub fn status(r: &dyn Reader, cfg: &GhConfig) -> Result<Vec<ServiceStatus>> {
     Ok(keys
         .into_iter()
         .map(|key| {
-            let repo = cfg.repos.get(key).cloned();
+            let entry = cfg.repos.get(key);
+            let repo = entry.map(|entry| GhConfig::repo_name(entry).to_string());
+            let full = entry.and_then(|entry| cfg.repo_full(entry).ok());
             let mut tagged = releases.iter().filter_map(|r| r.tags.get(key).map(|t| (r, t)));
             let latest = tagged.next();
             let before = tagged.map(|(_, t)| t).find(|t| Some(*t) != latest.map(|(_, l)| l)).cloned();
             let since = latest.map(|(r, _)| r.recorded_at);
-            let installed = match (latest, repo.as_deref()) {
-                (None, Some(name)) => installs.get(&format!("{}/{name}", cfg.owner)).cloned(),
+            let installed = match (latest, full.as_deref()) {
+                (None, Some(full)) => installs.get(full).cloned(),
                 _ => None,
             };
             let in_clone = latest
@@ -597,7 +601,7 @@ pub fn status(r: &dyn Reader, cfg: &GhConfig) -> Result<Vec<ServiceStatus>> {
             let mut all = BTreeSet::new();
             for p in merged
                 .iter()
-                .filter(|p| repo.as_deref().is_some_and(|name| p.repo.rsplit('/').next() == Some(name)) && unshipped(p))
+                .filter(|p| full.as_deref().is_some_and(|repo| p.repo.eq_ignore_ascii_case(repo)) && unshipped(p))
             {
                 all.insert(p.url.clone());
                 merged_since.entry(p.base.clone().unwrap_or_else(|| "unknown".into())).or_default().push(p.clone());
@@ -629,13 +633,15 @@ mod tests {
     fn a_checkout_names_its_repo_by_its_origin() {
         let mut gh = crate::gh::GhConfig { owner: "acme".into(), ..Default::default() };
         gh.repos.insert("engineering".into(), "acme-engineering".into());
+        gh.repos.insert("desktop".into(), "otherowner/loom".into());
         for url in [
             "https://github.com/acme/acme-engineering.git",
             "git@github.com:acme/acme-engineering.git",
             "https://github.com/Acme/acme-engineering",
         ] {
-            assert_eq!(repo_of_remote(&gh, url).as_deref(), Some("acme-engineering"), "{url}");
+            assert_eq!(repo_of_remote(&gh, url).as_deref(), Some("engineering"), "{url}");
         }
+        assert_eq!(repo_of_remote(&gh, "git@github.com:otherowner/loom.git").as_deref(), Some("desktop"));
         assert_eq!(repo_of_remote(&gh, "https://github.com/someone/loom.git"), None, "a mirror is not the repo");
         assert_eq!(repo_of_remote(&gh, "https://gitlab.com/acme/acme-engineering.git"), None);
     }
@@ -709,15 +715,13 @@ pub struct Installed {
     pub work_ids: Vec<String>,
 }
 
-/// The `[gh.repos]` repo a checkout is a clone of: by where it sits (`GhConfig::repo_for_path`), else by its
-/// `origin` remote (`https://github.com/<owner>/<name>(.git)` or `git@github.com:<owner>/<name>(.git)`).
+/// The `[gh.repos]` key of a checkout, identified by its GitHub origin or its location under the clones directory.
 pub fn repo_of_checkout(gh: &super::GhConfig, dir: &Path) -> Option<String> {
     let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    if let Some(name) = gh.repo_for_path(&abs.to_string_lossy()) {
-        return Some(name);
-    }
-    let url = git(dir, &["remote", "get-url", "origin"]).ok()?;
-    repo_of_remote(gh, url.trim())
+    git(dir, &["remote", "get-url", "origin"])
+        .ok()
+        .and_then(|url| repo_of_remote(gh, url.trim()))
+        .or_else(|| gh.repo_for_path(&abs.to_string_lossy()).and_then(|name| gh.resolve(&name).map(|(key, _)| key)))
 }
 
 fn repo_of_remote(gh: &super::GhConfig, url: &str) -> Option<String> {
@@ -725,8 +729,9 @@ fn repo_of_remote(gh: &super::GhConfig, url: &str) -> Option<String> {
         .strip_prefix("https://github.com/")
         .or_else(|| url.strip_prefix("git@github.com:"))
         .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
-    let (owner, name) = path.trim_end_matches('/').trim_end_matches(".git").split_once('/')?;
-    (owner.eq_ignore_ascii_case(&gh.owner) && gh.repo_names().contains(&name)).then(|| name.to_string())
+    let full = path.trim_end_matches('/').trim_end_matches(".git");
+    full.split_once('/')?;
+    gh.resolve(full).map(|(key, _)| key)
 }
 
 pub fn rev_parse(dir: &Path, rev: &str) -> Result<String> {
@@ -744,7 +749,7 @@ pub fn contains(dir: &Path, head: &str, merge: Option<&str>) -> bool {
 pub fn not_installed(r: &dyn Reader, repo: &str) -> Result<Vec<Pr>> {
     let mut out = Vec::new();
     for p in r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })? {
-        if p.repo != repo || p.merge_sha.is_none() || p.work_id.is_none() {
+        if !p.repo.eq_ignore_ascii_case(repo) || p.merge_sha.is_none() || p.work_id.is_none() {
             continue;
         }
         let mut done = true;

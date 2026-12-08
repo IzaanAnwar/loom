@@ -285,8 +285,8 @@ fn jump_target(db: &SearchDb, id: &str, cfg: &Config) -> Result<Option<(String, 
         db.exists(Exists::Decision, id)?.map(|(i, t)| (format!("decision:{i}"), format!("{i} {t}"), Kind::Decision))
     } else if id.starts_with("M-") {
         db.exists(Exists::Message, id)?.map(|(i, t)| (format!("msg:{i}"), t, Kind::Message))
-    } else if let Some((repo, n)) = id.split_once('#') {
-        let url = format!("https://github.com/{}/{repo}/pull/{n}", cfg.gh.owner);
+    } else if id.contains('#') {
+        let Ok(url) = cfg.gh.pr_url(id) else { return Ok(None) };
         db.exists(Exists::Pr, &url)?.map(|(u, t)| (format!("pr:{u}"), format!("{id} {t}"), Kind::Pr))
     } else if let Some((sid, name)) = db.exists(Exists::Session, id)? {
         Some((format!("session:{sid}"), name, Kind::Session))

@@ -785,8 +785,7 @@ impl Gathered {
                                 deployed: false,
                                 installed: installed.contains(url)
                                     || row.is_some_and(|p| {
-                                        let name = p.repo.rsplit('/').next().unwrap_or(&p.repo);
-                                        cfg.deploy.merge_ships(cfg.gh.resolve(name).map(|(k, _)| k).as_deref())
+                                        cfg.deploy.merge_ships(cfg.gh.resolve(&p.repo).map(|(k, _)| k).as_deref())
                                     }),
                                 released: false,
                                 revert: row.and_then(|p| p.title.as_deref()).is_some_and(|t| revert_of(t).is_some()),

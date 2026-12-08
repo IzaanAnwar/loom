@@ -82,8 +82,9 @@ pub fn plan(r: &dyn Reader, ctx: &Ctx) -> Result<Plan> {
     let health = SyncHealth::read_at(r, HEALTH_KEY)?;
     let since = health.ok_at.map_or(FIRST_LOOKBACK_MINS, |t| (now.secs_since(t).max(0) as u64) / 60 + OVERLAP_MINS);
     let mut repo_names = BTreeMap::new();
-    for (key, name) in &cfg.gh.repos {
-        for n in [key.as_str(), name.as_str(), cfg.gh.short_name(name)] {
+    for (key, entry) in &cfg.gh.repos {
+        let name = crate::gh::GhConfig::repo_name(entry);
+        for n in [key.as_str(), name, cfg.gh.short_name(name)] {
             repo_names.insert(n.to_ascii_lowercase(), key.clone());
         }
     }

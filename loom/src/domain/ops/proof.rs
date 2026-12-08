@@ -95,7 +95,7 @@ pub fn label(cfg: &Config, pr: &Pr) -> String {
 }
 
 pub fn service_of(cfg: &Config, pr: &Pr) -> Option<String> {
-    cfg.gh.resolve(name_of(pr)).map(|(k, _)| k)
+    cfg.gh.resolve(&pr.repo).map(|(k, _)| k)
 }
 
 /// A PR as people write it: its URL (`/files`, `#…` after it allowed), `owner/name#N`, or `<key or name>#N`.
@@ -110,11 +110,7 @@ pub fn pr_url(cfg: &Config, s: &str) -> Option<String> {
     }
     let (repo, n) = s.split_once('#')?;
     let n: u64 = n.parse().ok()?;
-    let (owner, name) = match repo.split_once('/') {
-        Some((o, name)) => (o.to_string(), name.to_string()),
-        None => (cfg.gh.owner.clone(), cfg.gh.resolve_service(repo)?.1),
-    };
-    (!owner.is_empty() && !name.is_empty()).then(|| format!("https://github.com/{owner}/{name}/pull/{n}"))
+    cfg.gh.pr_url(&format!("{repo}#{n}")).ok()
 }
 
 const NEEDS: [&str; 5] = ["needs:", "depends on:", "deploy after:", "requires:", "ship after:"];
