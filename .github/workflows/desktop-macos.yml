@@ -1,0 +1,43 @@
+# CER-747: builds the macOS desktop app (Swift UI over loom's Rust core) on a runner with Xcode, and uploads
+# Loom.app so it can be downloaded and run. SwiftUI's macros ship only with Xcode, not the Command Line Tools.
+name: desktop-macos
+
+on:
+  pull_request:
+    paths: ["desktop/macos/**", "loom/**", ".github/workflows/desktop-macos.yml"]
+  push:
+    branches: ["desktop-*"]
+    paths: ["desktop/macos/**", "loom/**", ".github/workflows/desktop-macos.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Loom.app (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/macos/.build
+          key: desktop-macos-${{ hashFiles('loom/Cargo.lock', 'desktop/macos/Package.swift') }}
+      - name: Build Loom.app
+        run: make -C desktop/macos app
+      - name: Zip the app
+        run: cd desktop/macos/.build && ditto -c -k --keepParent Loom.app Loom-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Loom-macos
+          path: desktop/macos/.build/Loom-macos.zip
+          retention-days: 7
