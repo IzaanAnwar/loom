@@ -478,32 +478,33 @@ fn is_busy(e: &rusqlite::Error) -> bool {
     matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
 }
 
+struct RollbackOnDrop<'a>(&'a Connection);
+
+impl Drop for RollbackOnDrop<'_> {
+    fn drop(&mut self) {
+        if !self.0.is_autocommit() {
+            let _ = self.0.execute_batch("ROLLBACK");
+        }
+    }
+}
+
 impl Store for SqliteStore {
     fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx) -> Result<T>) -> Result<T> {
         self.begin_immediate()?;
-        let mut tx = SqliteTx { c: &self.conn, seen: None, viewer: self.viewer.as_ref(), filtered: true };
-        let out = f(&mut tx);
-        match out {
-            Ok(v) => match self.conn.execute_batch("COMMIT") {
-                Ok(()) => Ok(v),
-                Err(e) => {
-                    let _ = self.conn.execute_batch("ROLLBACK");
-                    Err(e.into())
-                }
-            },
-            Err(e) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
-                Err(e)
-            }
-        }
+        let rollback = RollbackOnDrop(&self.conn);
+        let mut tx = SqliteTx { c: rollback.0, seen: None, viewer: self.viewer.as_ref(), filtered: true };
+        let value = f(&mut tx)?;
+        rollback.0.execute_batch("COMMIT")?;
+        Ok(value)
     }
 
     fn read<T>(&mut self, f: impl FnOnce(&dyn Reader) -> Result<T>) -> Result<T> {
         self.conn.execute_batch("BEGIN DEFERRED")?;
+        let rollback = RollbackOnDrop(&self.conn);
         let seen = Memo::default();
-        let out = f(&SqliteTx { c: &self.conn, seen: Some(&seen), viewer: self.viewer.as_ref(), filtered: true });
-        let _ = self.conn.execute_batch("COMMIT");
-        out
+        let value = f(&SqliteTx { c: rollback.0, seen: Some(&seen), viewer: self.viewer.as_ref(), filtered: true })?;
+        rollback.0.execute_batch("COMMIT")?;
+        Ok(value)
     }
 
     fn data_version(&mut self) -> Result<i64> {

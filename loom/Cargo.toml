@@ -5,7 +5,7 @@ edition = "2024"
 
 [workspace]
 # CER-651: the owner proof for Windows and Linux is its own small crate, so CI can build and test it on Windows.
-members = ["owner-proof"]
+members = ["owner-proof", "loom-ffi"]
 
 [features]
 # Store fault injection for the test suites only (`make -C loom test` turns it on); never in a built loom.

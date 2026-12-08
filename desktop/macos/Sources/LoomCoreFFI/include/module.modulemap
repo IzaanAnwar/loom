@@ -1,0 +1,4 @@
+module LoomCoreFFI {
+    header "LoomCoreFFI.h"
+    export *
+}

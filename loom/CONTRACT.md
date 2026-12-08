@@ -33,7 +33,7 @@ structured error. These are the named operations for the first desktop app.
 | `settings.set` | `{key, value}` | Updated setting |
 | `changes.poll` | `{after_seq, limit}` | `{events, next_seq, changed, has_more}` |
 
-Poll with an exclusive cursor. Events are ordered by sequence. Apply the page,
+Use `-1` to start from the current sequence. Poll with an exclusive cursor. Events are ordered by sequence. Apply the page,
 persist `next_seq`, and keep polling while `has_more` is true. `changed` can
 also be true after a database commit that wrote no events. Fixtures under
 `fixtures/contract/` exercise the wire contract.

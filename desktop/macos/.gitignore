@@ -1,0 +1,3 @@
+.build/
+/Sources/LoomCore/LoomCore.swift
+/Sources/LoomCoreFFI/include/LoomCoreFFI.h

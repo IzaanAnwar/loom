@@ -154,6 +154,30 @@ impl App {
         Ok(app)
     }
 
+    pub fn open_embedded(
+        cfg: Config,
+        database: &Path,
+        caller: Caller,
+        clock: Box<dyn Clock>,
+    ) -> Result<App> {
+        let mut app = App { db: Db::open(database)?, cfg, clock, caller, json: true };
+        app.ensure_self()?;
+        app.replay_if_pending()?;
+        app.read_as_caller();
+        Ok(app)
+    }
+
+    pub fn embedded_reader(&self, database: &Path) -> Result<Db> {
+        let mut db = Db::open_reader(database)?;
+        if self.caller.has_env_signal() {
+            db.set_viewer(Some(crate::store::Viewer {
+                owner: self.cfg.me.id.clone(),
+                session: self.caller.session_id.clone().or_else(|| self.caller.agent_session.clone()),
+            }));
+        }
+        Ok(db)
+    }
+
     /// An agent's process reads the store as its session (`store::Viewer`): another session's desk messages are
     /// left out of every event and feed read. The owner's process reads everything.
     pub fn read_as_caller(&mut self) {
