@@ -50,3 +50,24 @@ fn the_least_advanced_part_holds_the_shared_stage() {
     assert_eq!(counts[&Stage::InPr], 1);
     assert_eq!(today_board::rollup(&[part("left", Stage::QaVerified), part("right", Stage::Planned)]).0, Stage::Building);
 }
+
+/// Review round 1 (S12): `loom today`, `/api/today` and the desktop read one model, and its load warning is the
+/// builder limit `loom capacity` enforces.
+#[test]
+fn today_is_one_model_and_warns_at_the_builder_limit() {
+    let mut env = Env::new("today-one-model");
+    env.start_session("s1");
+    let limit = env.cfg.capacity.builders;
+    for n in 0..limit {
+        let id = env.work(&format!("Item {n}"));
+        env.builder("s1", &id).unwrap();
+    }
+    let now = env.now();
+    let today = env.db.read(|r| {
+        let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
+        loom::domain::ops::today::today(r, &ctx)
+    }).unwrap();
+    assert!(today.board.warnings.contains(&format!("{limit} builders running, limit {limit}")), "{:?}", today.board.warnings);
+    let json = serde_json::to_value(&today).unwrap();
+    assert!(json["answers"].is_array() && json["in_progress"].is_array() && json["warnings"].is_array(), "{json}");
+}

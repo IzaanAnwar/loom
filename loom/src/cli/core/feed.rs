@@ -87,7 +87,8 @@ pub struct ProgressArgs {
 }
 
 pub fn today(app: &mut App) -> Result<Out> {
-    let board = app.read(crate::domain::ops::today_board::read)?;
+    let today = app.read(crate::domain::ops::today::today)?;
+    let board = &today.board;
     let mut lines = vec![format!("Today · {}", board.date), "\nNeeds you".into()];
     for row in &board.decisions {
         let d = &row.row.decision;
@@ -124,7 +125,10 @@ pub fn today(app: &mut App) -> Result<Out> {
         lines.extend(works.iter().map(|w| format!("{} {}", w.id, w.title)));
     }
     lines.extend(board.warnings.iter().cloned());
-    Out::new(&board, lines.join("\n"))
+    lines.push("\nThis week".into());
+    let week = today.answers.iter().filter(|answer| answer.question != crate::domain::ops::today::Question::NeedsMe);
+    lines.extend(week.map(|answer| answer.text.clone()));
+    Out::new(&today, lines.join("\n"))
 }
 
 pub fn progress(app: &mut App, a: ProgressArgs) -> Result<Out> {

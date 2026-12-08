@@ -3,12 +3,18 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use loom::clock::{Clock, Ts};
+use loom::cli::app::{App, Caller};
+use loom::clock::{Clock, FixedClock, Ts};
+use loom::config::Config;
 use loom::contract::{Frame, SharedDraft, SharedOrder};
-use loom::domain::model::Horizon;
+use loom::domain::model::{Horizon, Source};
+use loom::domain::team::{Address, Envelope, TeamKind};
 use loom::hub::{self, HubConfig, HubState, model::Person};
-use loom::link::HttpTransport;
+use loom::link::{self, HttpTransport, Linked};
 use loom::store::hub::{HubStore, SqliteHub};
+use loom::store::{Db, Reader};
+
+const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 
 struct Frozen(Ts);
 
@@ -29,7 +35,7 @@ fn two_laptops_receive_committed_board_changes_and_resume_after_reconnect() {
     let (_, token_a) = hub::issue_token(&*db, "alex", "left", now).unwrap();
     let (_, token_b) = hub::issue_token(&*db, "sam", "right", now).unwrap();
     let state = Arc::new(HubState {
-        db, cfg: HubConfig { prefix: "TEAM".into(), oidc: None }, clock: Box::new(Frozen(now)),
+        db, cfg: HubConfig { prefix: "TEAM".into() }, clock: Box::new(Frozen(now)),
     });
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().unwrap();
     let socket = rt.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
@@ -58,5 +64,135 @@ fn two_laptops_receive_committed_board_changes_and_resume_after_reconnect() {
     assert!(rt.block_on(async { tokio::time::timeout(Duration::from_millis(600), from_latest.next()).await }).is_err());
     server.abort();
     drop(rt);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn person(db: &SqliteHub, id: &str, now: Ts) -> String {
+    db.upsert_person(&Person { id: id.into(), name: None, email: None, issuer: None, subject: None, created_at: now }).unwrap();
+    hub::issue_token(db, id, "laptop", now).unwrap().1
+}
+
+fn draft(title: &str) -> SharedDraft {
+    SharedDraft { title: title.into(), body: String::new(), assignee: None, parent: None, labels: vec![] }
+}
+
+/// S6: laptops on the previous loom read `/hub/v1/cards` in its old shape; the shared board is at `/hub/v1/items`.
+#[test]
+fn the_old_cards_endpoint_keeps_its_shape() {
+    let dir = common::temp_dir("desktop-cards");
+    let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
+    let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+    let token = person(&db, "alex", now);
+    db.shared_create("alex", draft("Release notes"), now).unwrap();
+    let state = Arc::new(HubState { db, cfg: HubConfig { prefix: "TEAM".into() }, clock: Box::new(Frozen(now)) });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || hub::serve_on(listener, state));
+    std::thread::sleep(Duration::from_millis(200));
+    let old = hub::http::call("GET", &format!("{url}/hub/v1/cards"), Some(&token), None, &[]).unwrap();
+    assert_eq!(old.status, 200, "{}", old.body);
+    let old: serde_json::Value = serde_json::from_str(&old.body).unwrap();
+    assert!(old["cards"].is_array(), "the commitment board's shape: {old}");
+    let items = HttpTransport::new(&url, &token).shared_items().unwrap();
+    assert_eq!(items.iter().map(|item| item.title.as_str()).collect::<Vec<_>>(), ["Release notes"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// S10: on the first sync of a shared item with a story, the hub's title wins and Jira is renamed, never the reverse.
+#[test]
+fn the_first_jira_sync_keeps_the_hub_title() {
+    struct Jira {
+        renamed: Vec<(String, String)>,
+        moved: Vec<(String, String)>,
+        summary: String,
+    }
+    impl loom::hub::jira::Cards for Jira {
+        fn create(&mut self, _: &loom::jira::acli::Create) -> Result<String, String> {
+            Err("no new stories here".into())
+        }
+        fn transition(&mut self, key: &str, status: &str) -> Result<(), String> {
+            self.moved.push((key.into(), status.into()));
+            Ok(())
+        }
+        fn summary(&mut self, _: &str) -> Result<Option<String>, String> {
+            Ok(Some(self.summary.clone()))
+        }
+        fn rename(&mut self, key: &str, title: &str) -> Result<(), String> {
+            self.renamed.push((key.into(), title.into()));
+            Ok(())
+        }
+        fn status(&mut self, _: &str) -> Result<Option<String>, String> {
+            Ok(Some("In Progress".into()))
+        }
+    }
+    let dir = common::temp_dir("desktop-jira");
+    let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
+    let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+    person(&db, "alex", now);
+    let item = db.shared_create("alex", draft("Hub title"), now).unwrap();
+    db.set_jira_key(&item.id.to_string(), Some("ENG-7")).unwrap();
+    let mut jira = Jira { renamed: vec![], moved: vec![], summary: format!("{} Jira title", item.id) };
+    loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut jira).unwrap();
+    assert_eq!(jira.renamed, [("ENG-7".to_string(), format!("{} Hub title", item.id))]);
+    assert_eq!(jira.moved, [("ENG-7".to_string(), "To Do".to_string())], "the hub's stage wins too");
+    assert_eq!(db.shared_items().unwrap()[0].title, "Hub title");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// S8: the live feed keeps the shared board (a snapshot replaces it, a cancelled item leaves it) and a room
+/// message in it only wakes the room pass: the frame itself delivers nothing.
+#[test]
+fn the_live_feed_keeps_the_board_and_only_wakes_the_room() {
+    let dir = common::temp_dir("desktop-apply");
+    let mut app = App {
+        db: Db::open(&dir.join("loom.db")).unwrap(),
+        cfg: Config::parse(TEST_CONFIG, "test").unwrap(),
+        clock: Box::new(FixedClock::new(common::T0.parse().unwrap())),
+        caller: Caller::default(),
+        json: false,
+    };
+    let hub = HttpTransport::new("http://127.0.0.1:9", "");
+    let linked = Linked { url: hub.url.clone(), person: "alex".into(), prefix: "TEAM".into() };
+    app.write(Source::Cli, |tx, _| link::set_linked(tx, &linked)).unwrap();
+    let now: Ts = common::T0.parse().unwrap();
+    let item = |title: &str| {
+        let db = SqliteHub::open(&dir.join(format!("{title}.db"))).unwrap();
+        person(&db, "alex", now);
+        db.shared_create("alex", draft(title), now).unwrap()
+    };
+    let (kept, gone) = (item("Kept"), item("Gone"));
+    let titles = |app: &mut App| {
+        let mut titles: Vec<String> = app.read(|r, _| link::desktop::cached(r)).unwrap().into_iter().map(|i| i.title).collect();
+        titles.sort();
+        titles
+    };
+    link::desktop::apply(&mut app, &hub, vec![Frame::Change { seq: 1, item: gone.clone() }], Some(1)).unwrap();
+    link::desktop::apply(&mut app, &hub, vec![Frame::Snapshot { seq: 2, items: vec![kept.clone()] }], Some(2)).unwrap();
+    assert_eq!(titles(&mut app), ["Kept"]);
+    let cancelled = loom::contract::SharedItem { ended: Some("cancelled".into()), ..kept.clone() };
+    link::desktop::apply(&mut app, &hub, vec![Frame::Change { seq: 3, item: cancelled }], Some(3)).unwrap();
+    assert!(titles(&mut app).is_empty());
+
+    let before = app.read(|r, _| r.last_seq()).unwrap();
+    let envelope = Envelope {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".into(),
+        from: Address::parse("sam").unwrap(),
+        to: Address::parse("alex").unwrap(),
+        kind: TeamKind::Fyi,
+        text: "Notes are ready.".into(),
+        work: None,
+        covered_by: None,
+        reply_to: None,
+        detail: None,
+        shared_work: None,
+        sent_at: now,
+    };
+    let wake = link::desktop::apply(&mut app, &hub, vec![Frame::Chat { seq: 4, envelope }], Some(4)).unwrap();
+    assert!(wake, "a room message wakes the room pass");
+    assert_eq!(app.read(|r, _| r.last_seq()).unwrap(), before, "the frame itself delivers nothing");
+    let replay = link::desktop::apply(&mut app, &hub, vec![Frame::Change { seq: 2, item: kept }], Some(2)).unwrap();
+    assert!(!replay);
+    assert!(titles(&mut app).is_empty(), "an old frame never comes back");
     let _ = std::fs::remove_dir_all(dir);
 }

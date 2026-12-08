@@ -14,9 +14,15 @@ shared content and its canonical item link. Linked agent facts supply the stage.
 Ordering and planning updates carry no stage field.
 
 The websocket contract uses JSON frames tagged by `type`. Subscribe with the
-last applied sequence, then apply change, presence, chat, receipt and sealed
+last applied sequence, then apply change, snapshot, chat, receipt and sealed
 frames in sequence order. The hub scopes frames to the authenticated subscriber.
 Sealed frames carry ciphertext. A reconnect subscribes from the persisted cursor.
+A cursor older than the hub keeps gets one `snapshot` that replaces the client's
+board. A change whose item has `ended: "cancelled"` removes it. Chat, receipt and
+sealed frames only wake the link's room pass, which delivers them. Presence
+frames carry no sequence: the hub sends each person's sessions on subscribe and
+when they change. Room envelopes keep `work` as a local item id; a shared item
+travels in `shared_work`, which older laptops ignore.
 
 The desktop bridge takes `call(name, args)` and returns a JSON value or a
 structured error. These are the named operations for the first desktop app.
@@ -591,8 +597,10 @@ A derived cache in the same file: `search_doc` (one per thing a click opens; `ke
 - **No export.** Results are snippets; no command or route returns stored texts in bulk, and the preview returns one doc. Nothing leaves the machine.
 
 
-`loom today` reads the current day using `[today].utc_offset_minutes` (UTC by
-default). `running_agents` and `waiting_reviews` default to 4 and 5. Older done
+`loom today`, the board's `/api/today` and the desktop's `today.get` read one
+model. The day starts at `[today].utc_offset_minutes` (UTC by default). Today
+warns when the builders or the owner's review queue reach their `[capacity]`
+limits (`capacity.builders`, `capacity.review.owner`). Older done
 items age out of Today and remain in the agent board’s history. Use
 `loom work snooze ENG-42 --until 2026-01-02` to hide an item until that date
 or `loom work link-shared ENG-42 shared:01ARZ3NDEKTSV4RRFFQ69G5FAV` to link

@@ -168,6 +168,14 @@ mod tests {
         assert_eq!(shown("acme/acme-app"), "acme/acme-app");
         assert_eq!(shown("a\u{2028}b\u{2029}c"), "a\\u{2028}b\\u{2029}c", "line and paragraph separators too");
     }
+
+    /// The desktop's Touch ID words for a setting name it a setting and show the value as stored.
+    #[test]
+    fn a_setting_prompt_shows_the_stored_value() {
+        let value = crate::domain::ops::settings::normalized("team.asks", "  off ").unwrap();
+        assert_eq!(setting_prompt("team.asks", &value).as_deref(), Some("change the loom setting team.asks = off"));
+        assert!(crate::domain::ops::settings::normalized("team.asks", "maybe").is_err());
+    }
 }
 
 const CONFIG_KEYS_MAX: usize = 8;
@@ -184,6 +192,15 @@ pub fn config_prompt(changes: &[(String, String)]) -> Option<String> {
     }
     let each: Vec<String> = changes.iter().map(|(k, v)| format!("{} = {}", shown(k), shown(v))).collect();
     Some(format!("change loom's owner config: {}", each.join(", ")))
+}
+
+/// loom's words for one setting as it will be stored (`settings::normalized`): `key = value`. None when the value
+/// is too long to show whole in one dialog.
+pub fn setting_prompt(key: &str, value: &str) -> Option<String> {
+    if value.chars().count() > CONFIG_VALUE_CHARS || value.contains('\n') {
+        return None;
+    }
+    Some(format!("change the loom setting {} = {}", shown(key), shown(value)))
 }
 
 /// What the owner's own terminal change shows when it is too large for `config_prompt`: how many keys, and which.

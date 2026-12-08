@@ -10,10 +10,10 @@ use super::{HttpTransport, linked, read_token};
 use crate::cli::app::{App, Caller};
 use crate::clock::SystemClock;
 use crate::config::Config;
-use crate::contract::{Frame, ReceiptKind, SharedDraft, SharedItem, SharedOrder};
+use crate::contract::{Frame, SharedDraft, SharedItem, SharedOrder};
 use crate::domain::model::Source;
-use crate::domain::ops::{self, team_receipts, today_board};
-use crate::domain::team::{TeamTransport, rules::PresenceRow, shared::{Receipt, ReceiptState, TeamSync}};
+use crate::domain::ops::{self, today_board};
+use crate::domain::team::rules::PresenceRow;
 use crate::error::{Error, Result};
 use crate::hub::{desktop::FeedPage, http};
 use crate::store::{Reader, Tx};
@@ -96,6 +96,9 @@ pub fn cached(r: &dyn Reader) -> Result<Vec<SharedItem>> {
 
 pub fn remember(tx: &mut dyn Tx, hub: &HttpTransport, item: &SharedItem) -> Result<()> {
     let key = format!("{}{}", hub.item_prefix(), item.id);
+    if item.cancelled() {
+        return tx.delete_meta(&key);
+    }
     let body = serde_json::to_string(item)?;
     if tx.meta(&key)?.as_deref() != Some(body.as_str()) {
         tx.set_meta(&key, &body)?;
@@ -107,59 +110,65 @@ fn cursor(app: &mut App, hub: &HttpTransport) -> Result<i64> {
     app.read(|r, _| Ok(r.meta(&hub.cursor_key())?.and_then(|value| value.parse().ok()).unwrap_or(0)))
 }
 
-fn frame_seq(frame: &Frame) -> Option<i64> {
-    match frame {
-        Frame::Subscribe { .. } => None,
-        Frame::Change { seq, .. } | Frame::Chat { seq, .. } | Frame::Presence { seq, .. }
-        | Frame::Receipt { seq, .. } | Frame::Sealed { seq, .. } => Some(*seq),
-    }
-}
-
-fn apply(app: &mut App, hub: &HttpTransport, frames: Vec<Frame>, next: i64) -> Result<()> {
-    let current = cursor(app, hub)?;
-    if current >= next { return Ok(()) }
-    let waiting = if frames.iter().any(|f| matches!(f, Frame::Sealed { .. })) { hub.waiting()? } else { vec![] };
-    app.write(Source::Sync, |tx, ctx| {
+/// Applies the board's frames and moves the cursor to `next`. True when a room message, a receipt or a sealed send
+/// arrived: those come through the link's room pass, never from the frame itself.
+pub fn apply(app: &mut App, hub: &HttpTransport, frames: Vec<Frame>, next: Option<i64>) -> Result<bool> {
+    app.write(Source::Sync, |tx, _| {
         let previous = tx.meta(&hub.cursor_key())?.and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
-        if next <= previous { return Ok(()) }
-        for frame in frames.into_iter().filter(|f| frame_seq(f).is_some_and(|seq| seq > previous)) {
+        let mut wake = false;
+        for frame in frames {
+            if let Frame::Presence { person, sessions, at } = &frame {
+                let key = format!("{}presence.{person}", hub.namespace());
+                let body = (!sessions.is_empty()).then(|| json!({"at": at, "sessions": sessions}).to_string());
+                if tx.meta(&key)? != body {
+                    match &body {
+                        Some(body) => tx.set_meta(&key, body)?,
+                        None => tx.delete_meta(&key)?,
+                    }
+                }
+                continue;
+            }
+            if frame.seq().is_none_or(|seq| seq <= previous) {
+                continue;
+            }
             match frame {
                 Frame::Change { item, .. } => remember(tx, hub, &item)?,
-                Frame::Chat { envelope, .. } => { ops::team::receive(tx, ctx, &envelope)?; }
-                Frame::Receipt { message_id, status, at, .. } => {
-                    let state = match status {
-                        ReceiptKind::Delivered => ReceiptState::Delivered,
-                        ReceiptKind::Read => ReceiptState::Read,
-                    };
-                    team_receipts::record(tx, ctx, &[Receipt { id: message_id, state, at, session: None }])?;
+                Frame::Snapshot { items, .. } => {
+                    for (key, _) in tx.meta_prefix(&hub.item_prefix())? {
+                        tx.delete_meta(&key)?;
+                    }
+                    for item in &items {
+                        remember(tx, hub, item)?;
+                    }
                 }
-                Frame::Presence { person, sessions, at, .. } => {
-                    tx.set_meta(&format!("{}presence.{person}", hub.namespace()), &json!({
-                        "at": at, "sessions": sessions,
-                    }).to_string())?;
-                }
-                Frame::Sealed { .. } | Frame::Subscribe { .. } => (),
+                Frame::Chat { .. } | Frame::Receipt { .. } | Frame::Sealed { .. } => wake = true,
+                Frame::Presence { .. } | Frame::Subscribe { .. } => (),
             }
         }
-        super::sealed::arrived(tx, ctx, &waiting)?;
-        tx.set_meta(&hub.cursor_key(), &next.to_string())
+        if let Some(next) = next.filter(|next| *next > previous) {
+            tx.set_meta(&hub.cursor_key(), &next.to_string())?;
+        }
+        Ok(wake)
     })
 }
 
-pub fn pull(app: &mut App, hub: &HttpTransport) -> Result<()> {
+/// Reads the feed until it is drained. True when the room has something new for the link's room pass.
+pub fn pull(app: &mut App, hub: &HttpTransport) -> Result<bool> {
+    let mut wake = false;
     loop {
         let after = cursor(app, hub)?;
         let page: FeedPage = serde_json::from_value(hub.call("GET", &format!("/hub/v1/events?after={after}"), None)?)?;
+        wake |= apply(app, hub, page.frames, Some(page.next_seq))?;
         if page.next_seq <= after {
-            return Ok(());
+            return Ok(wake);
         }
-        apply(app, hub, page.frames, page.next_seq)?;
     }
 }
 
+/// Sends this laptop's linked parts and its presence, each on its own: one failing never holds the other. Room
+/// messages and receipts go through the link pass only.
 pub fn publish(app: &mut App, hub: &HttpTransport) -> Result<()> {
-    flush_room(app, hub)?;
-    let (parts, sessions, receipts) = app.read(|r, ctx| {
+    let (parts, sessions, token) = app.read(|r, ctx| {
         let share = crate::domain::team::rules::Share::from_config(&ctx.cfg.team.share)?;
         let parts = if share.items { today_board::linked_parts(r, ctx, "")? } else { vec![] };
         let sessions = if !share.presence {
@@ -174,38 +183,24 @@ pub fn publish(app: &mut App, hub: &HttpTransport) -> Result<()> {
                     Ok(PresenceRow { session: ops::msg::session_label(&session), status })
                 }).collect::<Result<Vec<_>>>()?
         };
-        Ok((parts, sessions, team_receipts::owed(r, ctx)?))
+        Ok((parts, sessions, r.meta(super::TOKEN_ID)?))
     })?;
     let parts = serde_json::to_value(parts)?;
-    let presence = serde_json::to_value(sessions)?;
-    publish_if_changed(app, hub, "parts", &parts)?;
-    hub.call("POST", "/hub/v1/presence", Some(&presence))?;
-    if !receipts.is_empty() {
-        hub.team(&TeamSync { receipts: receipts.clone(), claims: None, sent: vec![], deps: vec![] })?;
-        app.write(Source::Sync, |tx, ctx| team_receipts::mark_reported(tx, ctx.now, &receipts))?;
-    }
-    Ok(())
+    let parts = publish_if_changed(app, hub, &sent_key(hub, token.as_deref(), "parts"), "parts", &parts);
+    let presence = hub.call("POST", "/hub/v1/presence", Some(&serde_json::to_value(sessions)?)).map(|_| ());
+    parts.and(presence)
 }
 
-pub fn flush_room(app: &mut App, hub: &HttpTransport) -> Result<()> {
-    let queued = app.read(|r, ctx| {
-        if ctx.cfg.team.share.messages { ops::team::pending(r) } else { Ok(vec![]) }
-    })?;
-    for chunk in queued.chunks(crate::hub::api::BATCH_MAX) {
-        let mut transport = hub.clone();
-        transport.send(chunk)?;
-        let ids = chunk.iter().map(|env| env.id.clone()).collect::<Vec<_>>();
-        app.write(Source::Sync, |tx, ctx| ops::team::mark_pushed(tx, ctx, &ids))?;
-    }
-    Ok(())
+/// Where this laptop remembers what it last sent under its current token: a new token (a re-join) sends again.
+fn sent_key(hub: &HttpTransport, token: Option<&str>, key: &str) -> String {
+    format!("{}sent.{}.{key}", hub.namespace(), token.unwrap_or("-"))
 }
 
-fn publish_if_changed(app: &mut App, hub: &HttpTransport, key: &str, data: &Value) -> Result<()> {
-    let meta = format!("{}sent.{key}", hub.namespace());
+fn publish_if_changed(app: &mut App, hub: &HttpTransport, meta: &str, key: &str, data: &Value) -> Result<()> {
     let hash = http::sha256_hex(&data.to_string());
-    if app.read(|r, _| r.meta(&meta))?.as_deref() != Some(hash.as_str()) {
+    if app.read(|r, _| r.meta(meta))?.as_deref() != Some(hash.as_str()) {
         hub.call("POST", &format!("/hub/v1/{key}"), Some(data))?;
-        app.write(Source::Sync, |tx, _| tx.set_meta(&meta, &hash))?;
+        app.write(Source::Sync, |tx, _| tx.set_meta(meta, &hash))?;
     }
     Ok(())
 }
@@ -224,11 +219,14 @@ pub fn spawn(database: PathBuf, cfg: Config) -> Result<LiveLink> {
     std::thread::Builder::new().name("loom-shared-link".into()).spawn(move || {
         let Ok(mut app) = App::open_embedded(cfg, &database, Caller::default(), Box::new(SystemClock)) else { return };
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        let mut live = Live::default();
         while !stop.load(Ordering::Relaxed) {
             if let Ok(Some(hub)) = transport(&mut app) {
-                let _ = connected(&mut app, &hub, &runtime, &stop);
-                let _ = publish(&mut app, &hub);
-                let _ = pull(&mut app, &hub);
+                let _ = connected(&mut app, &hub, &runtime, &stop, &mut live);
+                if pull(&mut app, &hub).unwrap_or(false) {
+                    live.wake = true;
+                }
+                live.tick(&mut app, &hub);
             }
             std::thread::sleep(PAUSE);
         }
@@ -236,27 +234,58 @@ pub fn spawn(database: PathBuf, cfg: Config) -> Result<LiveLink> {
     Ok(LiveLink(stopped))
 }
 
-fn connected(app: &mut App, hub: &HttpTransport, rt: &tokio::runtime::Runtime, stop: &AtomicBool) -> Result<()> {
+/// The background link's timers: parts and presence every couple of seconds, a full pass every minute, and a room
+/// pass once the hub pushed something for the room (kept until one ran).
+#[derive(Default)]
+struct Live {
+    exchange: Option<Instant>,
+    fact_pass: Option<Instant>,
+    wake: bool,
+}
+
+impl Live {
+    fn tick(&mut self, app: &mut App, hub: &HttpTransport) {
+        if self.exchange.is_none_or(|at| at.elapsed() >= EXCHANGE) {
+            let _ = publish(app, hub);
+            self.exchange = Some(Instant::now());
+        }
+        if self.fact_pass.is_none_or(|at| at.elapsed() >= super::EVERY) {
+            if super::pass(app, hub, &super::rules::AllowList).is_ok_and(|p| !p.joined_existing) {
+                self.wake = false;
+            }
+            self.fact_pass = Some(Instant::now());
+        }
+        if self.wake && super::room_pass(app, hub).unwrap_or(false) {
+            self.wake = false;
+        }
+    }
+}
+
+fn connected(app: &mut App, hub: &HttpTransport, rt: &tokio::runtime::Runtime, stop: &AtomicBool, live: &mut Live) -> Result<()> {
     let after = cursor(app, hub)?;
     let mut ws = rt.block_on(hub.websocket(after))?;
-    let mut last_exchange = None;
-    let mut last_fact_pass = None;
     while !stop.load(Ordering::Relaxed) {
-        if last_exchange.is_none_or(|at: Instant| at.elapsed() >= EXCHANGE) {
-            let _ = publish(app, hub);
-            last_exchange = Some(Instant::now());
-        }
-        if last_fact_pass.is_none_or(|at: Instant| at.elapsed() >= super::EVERY) {
-            let _ = super::pass(app, hub, &super::rules::AllowList);
-            last_fact_pass = Some(Instant::now());
-        }
+        live.tick(app, hub);
         let received = rt.block_on(async { tokio::time::timeout(PAUSE, ws.next()).await });
         if let Ok(frame) = received {
             let frame = frame?;
-            if let Some(next) = frame_seq(&frame) {
-                apply(app, hub, vec![frame], next)?;
+            let next = frame.seq();
+            if apply(app, hub, vec![frame], next)? {
+                live.wake = true;
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_sent_is_remembered_per_token() {
+        let hub = HttpTransport::new("https://hub.example", "");
+        assert_ne!(sent_key(&hub, Some("LT-1"), "parts"), sent_key(&hub, Some("LT-2"), "parts"));
+        assert_ne!(sent_key(&hub, None, "parts"), sent_key(&hub, Some("LT-1"), "parts"));
+    }
 }

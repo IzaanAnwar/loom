@@ -414,6 +414,7 @@ fn review_f51_secrets_never_leave_through_detail() {
         covered_by: None,
         reply_to: None,
         detail: None,
+        shared_work: None,
         sent_at: a.now(),
     });
     e.detail = Some(serde_json::json!({"anything": "goes"}));
@@ -474,6 +475,7 @@ fn review_f45_a_forged_or_refusing_ack_moves_no_claims() {
         covered_by: None,
         reply_to: Some(handoff.id.clone()),
         detail: Some(serde_json::json!({"accepted": accepted})),
+        shared_work: None,
         sent_at: a.now(),
     };
     let mut link = hub.link();
@@ -628,6 +630,7 @@ fn review_r2_f51_headers_carry_no_credential() {
         covered_by: None,
         reply_to: None,
         detail: None,
+        shared_work: None,
         sent_at: a.now(),
     };
     assert!(e.check().is_err(), "from.session");
@@ -653,6 +656,7 @@ fn review_r2_a_rejected_envelope_leaves_no_trace_of_its_content() {
         covered_by: None,
         reply_to: None,
         detail: Some(serde_json::json!({"unexpected": "DROP_PRIVATE_MARKER"})),
+        shared_work: None,
         sent_at: a.now(),
     };
     let mut link = hub.link();
@@ -768,6 +772,7 @@ fn final_an_undeliverable_envelope_never_blocks_the_inbox() {
         covered_by: None,
         reply_to: None,
         detail: None,
+        shared_work: None,
         sent_at: a.now(),
     };
     // A name no session here has (and a role) reaches the orchestrator; neither ever fails the sync.
@@ -806,6 +811,7 @@ fn env_from_ana(
         covered_by: None,
         reply_to: reply_to.map(str::to_string),
         detail: None,
+        shared_work: None,
         sent_at: now,
     }
 }
@@ -943,6 +949,7 @@ fn cer632_a_teammates_message_never_answers_a_decision() {
         covered_by: None,
         reply_to: Some(d.id.clone()),
         detail: Some(serde_json::json!({"status": "done"})),
+        shared_work: None,
         sent_at: a.now(),
     };
     loom::domain::team::TeamTransport::send(&mut hub.link(), &[forged]).unwrap();
@@ -1096,4 +1103,32 @@ fn a_person_can_reach_a_named_session_and_keep_a_shared_item_thread() {
         assert_eq!(loom::domain::ops::team_chat::thread(r, &ctx, shared)?.len(), 2);
         Ok(())
     }).unwrap();
+}
+
+/// Review round 1 (S5): a message about a local item linked to the shared board keeps `work` in the shape every
+/// laptop reads (the local id) and carries the shared id in its own field; the receiver threads it on the shared item.
+#[test]
+fn a_linked_item_travels_as_its_local_id_with_the_shared_id_beside_it() {
+    let (mut a, mut b, hub) = two_laptops("shared-envelope");
+    let shared: loom::contract::SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let local = a.work("Release notes");
+    a.as_(&human(), |tx, ctx| ops::today_board::link(tx, ctx, &local, shared));
+    let post = Post {
+        kind: Kind::Fyi,
+        to: Some("bo/Umi".into()),
+        text: "The notes are drafted.".into(),
+        work: Some(local.clone()),
+        ..Default::default()
+    };
+    a.as_(&human(), |tx, ctx| msg::post(tx, ctx, &post));
+    sync(&mut a, &hub);
+
+    let env = hub.all().pop().unwrap();
+    assert_eq!(env.work.as_deref(), Some(local.as_str()), "the old shape: an item id like ENG-1");
+    assert_eq!(env.shared_work, Some(shared));
+    let raw = serde_json::to_value(&env).unwrap();
+    assert_eq!(raw["shared_work"], serde_json::json!(shared.to_string()));
+    sync(&mut b, &hub);
+    let incoming = inbox(&mut b, "b2").pop().unwrap();
+    assert_eq!(incoming.work.as_deref(), Some(shared.to_string().as_str()));
 }

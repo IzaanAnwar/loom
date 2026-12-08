@@ -337,6 +337,11 @@ pub fn count(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<u
     Ok(v.trim().parse().unwrap_or_else(|_| spec(key).ok().and_then(|s| s.fallback.parse().ok()).unwrap_or(0)))
 }
 
+/// A value as `set` stores it (trimmed and checked against its kind).
+pub fn normalized(key: &str, value: &str) -> Result<String> {
+    check(spec(key)?, value)
+}
+
 fn check(s: &Spec, value: &str) -> Result<String> {
     let v = value.trim();
     match s.kind {

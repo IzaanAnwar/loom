@@ -414,6 +414,8 @@ pub struct Post {
     pub kind: Kind,
     /// Local terminal confirmation for a heuristic credential match.
     pub confirm_public: bool,
+    /// The shared board item it is about, besides (or instead of) a local `work` item.
+    pub shared_work: Option<crate::contract::SharedId>,
     /// Who it is for; a `reply` or `ack` goes to the sender of `reply_to` instead.
     pub to: Option<String>,
     pub text: String,
@@ -504,9 +506,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
              message, its owner can retry with `--confirm-public` in their terminal"
         )));
     }
-    let mut shared_work = p.work.as_deref().and_then(|id| id.parse::<crate::contract::SharedId>().ok());
-    let mut work = match (&p.work, shared_work) {
-        (Some(w), None) => Some(need_work(&*tx, w)?.id),
+    let mut shared_work = p.shared_work.or_else(|| p.work.as_deref().and_then(|id| id.parse::<crate::contract::SharedId>().ok()));
+    let mut work = match &p.work {
+        Some(w) if w.parse::<crate::contract::SharedId>().is_err() => Some(need_work(&*tx, w)?.id),
         _ => None,
     };
     let covered_by = match &p.covered_by {
@@ -519,12 +521,13 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     let from = me(&*tx, ctx)?;
     let mut team_reply: Option<String> = None;
     let mut team_work: Option<String> = None;
+    let mut team_shared: Option<crate::contract::SharedId> = None;
     let mut follow_team: Option<(crate::domain::team::Address, String)> = None;
     let (to, to_label, reply_to) = match &p.reply_to {
         Some(id) => {
             // Only to a message the caller may read: never into another session's desk thread (CER-316 r4 audit).
             let orig = super::room::readable(&*tx, ctx, id, &mut super::desk::Memo::default())?;
-            if p.work.is_none() {
+            if p.work.is_none() && p.shared_work.is_none() {
                 shared_work = orig.data["shared_work"].as_str().and_then(|value| value.parse().ok());
                 work.clone_from(&orig.work_id);
             }
@@ -570,6 +573,8 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                     // CER-632: an answer names the teammate's item by their id, not this board's.
                     team_work =
                         orig.data.get("team").and_then(|t| t.get("work")).and_then(Value::as_str).map(str::to_string);
+                    team_shared = orig.data.get("team").and_then(|t| t.get("shared_work")).and_then(Value::as_str)
+                        .and_then(|id| id.parse().ok());
                     Some(To::Team(from))
                 }
                 None if names_owner(ctx.cfg, &orig.actor_id) => Some(To::Owner(ctx.cfg.me.id.clone())),
@@ -785,17 +790,12 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         {
             d["title"] = json!(tx.work(w)?.map(|w| w.title));
         }
+        let linked = work.as_deref().map(|id| super::today_board::linked_id(tx, id)).transpose()?.flatten();
         let out = super::team::Outgoing {
             kind,
             text: text.to_string(),
-            work: if team_reply.is_some() {
-                team_work.clone()
-            } else if kind == crate::domain::team::TeamKind::Handoff {
-                work.clone()
-            } else {
-                let linked = work.as_deref().map(|id| super::today_board::linked_id(tx, id)).transpose()?.flatten();
-                shared_work.or(linked).map(|id| id.to_string()).or_else(|| work.clone())
-            },
+            work: if team_reply.is_some() { team_work.clone() } else { work.clone() },
+            shared_work: if team_reply.is_some() { team_shared } else { shared_work.or(linked) },
             covered_by: sent.data.get("covered_by").and_then(Value::as_str).map(str::to_string),
             reply_to: team_reply.clone(),
             detail,
@@ -819,6 +819,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 kind,
                 text: text.to_string(),
                 work: work.clone(),
+                shared_work,
                 msg: Some(format!("M-{}", sent.seq)),
                 ..Default::default()
             };
@@ -836,7 +837,8 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         let out = super::team::Outgoing {
             kind: crate::domain::team::TeamKind::Reply,
             text: text.to_string(),
-            work: shared_work.map(|id| id.to_string()).or_else(|| work.clone()),
+            work: work.clone(),
+            shared_work,
             reply_to: Some(original.clone()),
             detail: team_detail(&Post { kind: Kind::Reply, ..p.clone() }),
             msg: Some(format!("M-{}", sent.seq)),

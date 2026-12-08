@@ -9,21 +9,9 @@ replicaCount: 1  # SQLite on one volume: one writer.
 hub:
   # The outcome id prefix on every board (TEAM-12).
   prefix: TEAM
-  # OpenID Connect sign-in. Leave issuer empty to run without browser sign-in (laptops still use tokens).
-  oidc:
-    issuer: ""
-    clientId: ""
-    # Where people reach the hub; the sign-in redirect comes back to <publicUrl>/hub/callback.
-    publicUrl: ""
-    # Email domains whose verified addresses may sign in without being added first.
-    allowDomains: []
-    # The provider sends no email_verified claim (Microsoft Entra ID): count its emails as verified.
-    # Single-tenant issuers only; the hub refuses to start with a multi-tenant one.
-    trustEmail: false
-    # An existing Secret holding the client secret under `key`; never put the secret in values.
-    clientSecret:
-      existingSecret: ""
-      key: client-secret
+  # Where people reach the hub (https://...): Jira stories link back to it. Laptops and the desktop app link with
+  # tokens the hub admin makes on the hub's host (`loom hub token new`); the hub has no browser sign-in.
+  publicUrl: ""
 
 persistence:
   size: 1Gi

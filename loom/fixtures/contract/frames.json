@@ -49,8 +49,100 @@
     }
   },
   {
-    "type": "presence",
+    "type": "change",
     "seq": 92,
+    "item": {
+      "id": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "title": "Write the release notes",
+      "body": "Summarize the changes.",
+      "parent": null,
+      "assignee": "alex",
+      "horizon": "now",
+      "rank": 10,
+      "stage": "in_pr",
+      "labels": [
+        "release"
+      ],
+      "comments": [
+        {
+          "id": "comment-1",
+          "author": "alex",
+          "body": "Include upgrade notes.",
+          "at": "2026-01-01T12:00:00.000Z"
+        }
+      ],
+      "history": [
+        {
+          "field": "title",
+          "old": "Draft notes",
+          "new": "Write the release notes",
+          "actor": "alex",
+          "at": "2026-01-01T12:00:00.000Z"
+        }
+      ],
+      "link": "https://loom.example/items/shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "parts": [
+        {
+          "link": {
+            "laptop": "example-laptop",
+            "local_id": "ENG-42",
+            "shared_id": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV"
+          },
+          "stage": "in_pr"
+        }
+      ],
+      "ended": "cancelled"
+    }
+  },
+  {
+    "type": "snapshot",
+    "seq": 93,
+    "items": [
+      {
+        "id": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "title": "Write the release notes",
+        "body": "Summarize the changes.",
+        "parent": null,
+        "assignee": "alex",
+        "horizon": "now",
+        "rank": 10,
+        "stage": "in_pr",
+        "labels": [
+          "release"
+        ],
+        "comments": [
+          {
+            "id": "comment-1",
+            "author": "alex",
+            "body": "Include upgrade notes.",
+            "at": "2026-01-01T12:00:00.000Z"
+          }
+        ],
+        "history": [
+          {
+            "field": "title",
+            "old": "Draft notes",
+            "new": "Write the release notes",
+            "actor": "alex",
+            "at": "2026-01-01T12:00:00.000Z"
+          }
+        ],
+        "link": "https://loom.example/items/shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "parts": [
+          {
+            "link": {
+              "laptop": "example-laptop",
+              "local_id": "ENG-42",
+              "shared_id": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV"
+            },
+            "stage": "in_pr"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "type": "presence",
     "at": "2026-01-01T12:00:00.000Z",
     "person": "alex",
     "sessions": [
@@ -62,7 +154,7 @@
   },
   {
     "type": "chat",
-    "seq": 93,
+    "seq": 94,
     "envelope": {
       "id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
       "from": {
@@ -79,7 +171,7 @@
   },
   {
     "type": "receipt",
-    "seq": 94,
+    "seq": 95,
     "message_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
     "person": "sam",
     "status": "delivered",
@@ -87,7 +179,7 @@
   },
   {
     "type": "receipt",
-    "seq": 95,
+    "seq": 96,
     "message_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
     "person": "sam",
     "status": "read",
@@ -95,7 +187,7 @@
   },
   {
     "type": "sealed",
-    "seq": 96,
+    "seq": 97,
     "message_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
     "sender_laptop": "example-laptop",
     "payload": {

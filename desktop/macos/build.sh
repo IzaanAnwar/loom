@@ -17,8 +17,10 @@ trap 'rm -rf "$generated"' EXIT
 )
 (cd "$root/loom" && "$CARGO_TARGET_DIR/release/loom-bindgen" generate \
     --library "$CARGO_TARGET_DIR/release/libloom_ffi.dylib" \
-    --crate loom_ffi --config "$root/loom/loom-ffi/uniffi.toml" \
+    --crate loom_ffi \
     --language swift --out-dir "$generated")
+# Git keeps no empty folders: a fresh checkout has neither.
+mkdir -p "$here/Sources/LoomCore" "$here/Sources/LoomCoreFFI/include"
 cp "$generated/LoomCore.swift" "$here/Sources/LoomCore/"
 cp "$generated/LoomCoreFFI.h" "$here/Sources/LoomCoreFFI/include/"
 export LOOM_RUST_ARCHIVE="$CARGO_TARGET_DIR/release/libloom_ffi.a"

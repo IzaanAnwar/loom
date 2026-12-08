@@ -39,65 +39,113 @@ fn changed(db: &Connection, id: &str) -> Result<()> {
 }
 
 fn item(db: &Connection, id: &str) -> Result<SharedItem> {
-    let (outcome, title, assignee, horizon, rank, body, parent): (String, String, Option<String>, String, i64, String, Option<String>) =
-        db.query_row(
-            "SELECT o.id, o.title, o.assignee_id, d.horizon, d.rank, COALESCE(c.description,''), p.id
-             FROM desktop_item d JOIN outcome o ON o.id=d.outcome_id
-             LEFT JOIN card c ON c.id=o.id LEFT JOIN desktop_item p ON p.outcome_id=c.parent_id
-             WHERE d.id=?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-        ).optional()?.ok_or_else(|| Error::not_found("shared item", id))?;
-    let shared_id = id.parse()?;
-    let labels = db.prepare("SELECT label FROM card_label WHERE card_id=?1 ORDER BY label")?
-        .query_map([&outcome], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    let comments = db.prepare("SELECT id, by_person, body, at FROM card_comment WHERE card_id=?1 AND deleted_at IS NULL ORDER BY at,id")?
-        .query_map([&outcome], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?
-        .map(|row| {
-            let (id, author, body, at) = row?;
-            Ok(SharedComment { id, author, body, at: at.parse()? })
-        }).collect::<Result<_>>()?;
-    let history = db.prepare("SELECT field, old, new, actor, at FROM desktop_history WHERE item_id=?1 ORDER BY seq DESC")?
-        .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))?
-        .map(|row| {
-            let (field, old, new, actor, at) = row?;
-            Ok(HistoryEntry { field, old: serde_json::from_str(&old)?, new: serde_json::from_str(&new)?, actor, at: at.parse()? })
-        }).collect::<Result<_>>()?;
-    let parts = read_parts(db, shared_id, &outcome)?;
-    Ok(SharedItem {
-        id: shared_id, title, body, parent: parent.map(|p| p.parse()).transpose()?, assignee,
-        horizon: horizon.parse()?, rank, stage: today_board::rollup(&parts).0,
-        labels, comments, history, link: format!("loom://item/{id}"), parts,
-    })
+    load(db, &[id.to_string()])?.pop().ok_or_else(|| Error::not_found("shared item", id))
 }
 
-fn read_parts(db: &Connection, id: SharedId, outcome: &str) -> Result<Vec<AgentPart>> {
-    let mut stmt = db.prepare(
-        "SELECT token_id, local_id, stage FROM desktop_part WHERE item_id=?1
-         UNION ALL
-         SELECT 'legacy:' || person_id, work_id, stage FROM outcome_item
-         WHERE outcome_id=?2 AND stage IS NOT NULL AND (left_at IS NULL OR since > left_at)
-         ORDER BY 1, 2",
-    )?;
-    stmt.query_map(params![id.to_string(), outcome], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
-    })?.map(|row| {
-        let (laptop, local_id, stage) = row?;
-        Ok(AgentPart { link: AgentItemLink { laptop, local_id, shared_id: id }, stage: stage.parse()? })
+/// Shared items by id, in that order, with one query per table whatever their number.
+fn load(db: &Connection, ids: &[String]) -> Result<Vec<SharedItem>> {
+    let wanted = serde_json::to_string(ids)?;
+    type Row = (String, String, String, Option<String>, String, i64, String, Option<String>, Option<String>);
+    let rows: Vec<Row> = db.prepare(
+        "SELECT d.id, o.id, o.title, o.assignee_id, d.horizon, d.rank, COALESCE(c.description,''), p.id, o.ended
+         FROM json_each(?1) j JOIN desktop_item d ON d.id=j.value JOIN outcome o ON o.id=d.outcome_id
+         LEFT JOIN card c ON c.id=o.id LEFT JOIN desktop_item p ON p.outcome_id=c.parent_id
+         ORDER BY j.key",
+    )?.query_map([&wanted], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+    })?.collect::<rusqlite::Result<_>>()?;
+    let outcomes: Vec<&str> = rows.iter().map(|row| row.1.as_str()).collect();
+    let cards = serde_json::to_string(&outcomes)?;
+    let mut labels: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in db.prepare("SELECT card_id, label FROM card_label WHERE card_id IN (SELECT value FROM json_each(?1)) ORDER BY label")?
+        .query_map([&cards], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+    {
+        let (card, label) = row?;
+        labels.entry(card).or_default().push(label);
+    }
+    let mut comments: BTreeMap<String, Vec<SharedComment>> = BTreeMap::new();
+    for row in db.prepare(
+        "SELECT card_id, id, by_person, body, at FROM card_comment
+         WHERE card_id IN (SELECT value FROM json_each(?1)) AND deleted_at IS NULL ORDER BY at, id",
+    )?.query_map([&cards], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+    })? {
+        let (card, id, author, body, at) = row?;
+        comments.entry(card).or_default().push(SharedComment { id, author, body, at: at.parse()? });
+    }
+    let mut history: BTreeMap<String, Vec<HistoryEntry>> = BTreeMap::new();
+    for row in db.prepare(
+        "SELECT item_id, field, old, new, actor, at FROM desktop_history
+         WHERE item_id IN (SELECT value FROM json_each(?1)) ORDER BY seq DESC",
+    )?.query_map([&wanted], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?, r.get::<_, String>(5)?))
+    })? {
+        let (item, field, old, new, actor, at) = row?;
+        let entry = HistoryEntry { field, old: serde_json::from_str(&old)?, new: serde_json::from_str(&new)?, actor, at: at.parse()? };
+        history.entry(item).or_default().push(entry);
+    }
+    let mut parts = read_parts(db, &wanted, &outcomes)?;
+    rows.into_iter().map(|(id, outcome, title, assignee, horizon, rank, body, parent, ended)| {
+        let shared_id: SharedId = id.parse()?;
+        let mut own = parts.remove(&outcome).unwrap_or_default();
+        own.sort();
+        let own: Vec<AgentPart> = own.into_iter().map(|(laptop, local_id, stage)| {
+            AgentPart { link: AgentItemLink { laptop, local_id, shared_id }, stage }
+        }).collect();
+        Ok(SharedItem {
+            id: shared_id, title, body, parent: parent.map(|p| p.parse()).transpose()?, assignee,
+            horizon: horizon.parse()?, rank, stage: today_board::rollup(&own).0,
+            labels: labels.remove(&outcome).unwrap_or_default(),
+            comments: comments.remove(&outcome).unwrap_or_default(),
+            history: history.remove(&id).unwrap_or_default(),
+            link: format!("loom://item/{id}"), parts: own, ended,
+        })
     }).collect()
+}
+
+/// Each outcome's parts: linked laptops whose token is live, and the legacy children its facts name (a fact whose
+/// stage this binary can't read is skipped, as on the team board).
+fn read_parts(db: &Connection, items: &str, outcomes: &[&str]) -> Result<BTreeMap<String, Vec<(String, String, Stage)>>> {
+    let mut parts: BTreeMap<String, Vec<(String, String, Stage)>> = BTreeMap::new();
+    let rows = db.prepare(
+        "SELECT d.outcome_id, p.token_id, p.local_id, p.stage FROM desktop_part p
+         JOIN desktop_item d ON d.id=p.item_id JOIN laptop_token l ON l.id=p.token_id AND l.revoked_at IS NULL
+         WHERE p.item_id IN (SELECT value FROM json_each(?1))",
+    )?.query_map([items], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for (outcome, laptop, local_id, stage) in rows {
+        let Ok(stage) = stage.parse() else { continue };
+        parts.entry(outcome).or_default().push((laptop, local_id, stage));
+    }
+    let mut legacy: BTreeMap<String, Vec<crate::hub::model::ItemState>> = BTreeMap::new();
+    for row in super::outcome_item_rows(db, outcomes)? {
+        legacy.entry(row.outcome_id.clone()).or_default().push(row);
+    }
+    for (outcome, rows) in legacy {
+        for child in crate::hub::board::child_rows(rows) {
+            parts.entry(outcome.clone()).or_default().push((format!("legacy:{}", child.person_id), child.work_id, child.stage));
+        }
+    }
+    Ok(parts)
 }
 
 pub(super) fn stage(db: &Connection, outcome: &str) -> Result<Option<Stage>> {
     let id: Option<String> = db.query_row(
         "SELECT id FROM desktop_item WHERE outcome_id=?1", [outcome], |r| r.get(0)
     ).optional()?;
-    id.map(|id| Ok(today_board::rollup(&read_parts(db, id.parse()?, outcome)?).0)).transpose()
+    id.map(|id| Ok(item(db, &id)?.stage)).transpose()
+}
+
+fn listed(db: &Connection) -> Result<Vec<String>> {
+    let mut stmt = db.prepare("SELECT d.id FROM desktop_item d JOIN outcome o ON o.id=d.outcome_id
+        WHERE o.ended IS NULL OR o.ended!='cancelled' ORDER BY d.horizon,d.rank,d.id")?;
+    Ok(stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
 pub(super) fn items(db: &Connection) -> Result<Vec<SharedItem>> {
-    let mut stmt = db.prepare("SELECT d.id FROM desktop_item d JOIN outcome o ON o.id=d.outcome_id
-        WHERE o.ended IS NULL OR o.ended!='cancelled' ORDER BY d.horizon,d.rank,d.id")?;
-    stmt.query_map([], |r| r.get::<_, String>(0))?.map(|row| item(db, &row?)).collect()
+    load(db, &listed(db)?)
 }
 
 fn safe_text(text: &str, max: usize) -> Result<()> {
@@ -261,31 +309,68 @@ pub(super) fn parts(db: &mut Connection, laptop: &LaptopToken, incoming: Vec<Age
 }
 
 pub(super) fn presence(db: &mut Connection, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()> {
-    let tx = db.transaction()?;
     let body = serde_json::to_string(sessions)?;
-    let before: Option<(String, Ts)> = tx.query_row(
+    let before: Option<(String, Ts)> = db.query_row(
         "SELECT sessions,at FROM desktop_presence WHERE token=?1", [&laptop.id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     ).optional()?;
     if before.as_ref().is_none_or(|(old, at)| *old != body || now.secs_since(*at) >= 60) {
-        tx.execute(
+        db.execute(
             "INSERT INTO desktop_presence VALUES (?1,?2,?3)
              ON CONFLICT(token) DO UPDATE SET sessions=excluded.sessions,at=excluded.at",
             params![laptop.id, body, now.to_string()],
         )?;
-        let threshold = now.minus(std::time::Duration::from_secs(180));
-        let mut stmt = tx.prepare(
-            "SELECT p.sessions FROM desktop_presence p JOIN laptop_token l ON l.id=p.token
-             WHERE l.person_id=?1 AND l.revoked_at IS NULL AND p.at>=?2 ORDER BY p.at,l.id",
-        )?;
-        let mut sessions = BTreeMap::new();
-        for body in stmt.query_map(params![laptop.person_id, threshold], |r| r.get::<_, String>(0))? {
-            for row in serde_json::from_str::<Vec<PresenceRow>>(&body?)? {
-                sessions.insert(row.session.clone(), row);
-            }
+    }
+    Ok(())
+}
+
+/// How long a laptop's presence counts without a fresh report.
+const PRESENCE_FOR: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Each person's live sessions now, across their laptops with a live token that reported recently.
+pub(super) fn presence_now(db: &Connection, now: Ts) -> Result<Vec<Frame>> {
+    let mut stmt = db.prepare(
+        "SELECT l.person_id, p.sessions, p.at FROM desktop_presence p JOIN laptop_token l ON l.id=p.token
+         WHERE l.revoked_at IS NULL AND p.at>=?1 ORDER BY l.person_id, p.at, l.id",
+    )?;
+    let mut people: BTreeMap<String, (Ts, BTreeMap<String, PresenceRow>)> = BTreeMap::new();
+    for row in stmt.query_map([now.minus(PRESENCE_FOR).to_string()], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+    })? {
+        let (person, body, at) = row?;
+        let entry = people.entry(person).or_insert_with(|| (now, BTreeMap::new()));
+        entry.0 = at.parse()?;
+        for row in serde_json::from_str::<Vec<PresenceRow>>(&body)? {
+            entry.1.insert(row.session.clone(), row);
         }
-        let detail = json!({"at": now, "sessions": sessions.values().collect::<Vec<_>>()});
-        tx.execute("INSERT INTO desktop_feed (kind,ref,detail) VALUES ('presence',?1,?2)", params![laptop.person_id, detail.to_string()])?;
+    }
+    Ok(people.into_iter().map(|(person, (at, sessions))| {
+        Frame::Presence { person, at, sessions: sessions.into_values().collect() }
+    }).collect())
+}
+
+const FLOOR: &str = "desktop.feed.floor";
+
+fn floor(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("SELECT value FROM hub_meta WHERE key=?1", [FLOOR], |r| r.get::<_, String>(0))
+        .optional()?.and_then(|value| value.parse().ok()).unwrap_or(0))
+}
+
+fn last_seq(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("SELECT seq FROM sqlite_sequence WHERE name='desktop_feed'", [], |r| r.get(0)).optional()?.unwrap_or(0))
+}
+
+/// Drops all but the newest `keep` feed rows. A cursor below the floor gets a snapshot of the board instead; room
+/// messages, receipts and sealed sends keep their own stores and paths.
+pub(super) fn compact(db: &mut Connection, keep: i64) -> Result<()> {
+    let tx = db.transaction()?;
+    let target = last_seq(&tx)? - keep.max(0);
+    if target > floor(&tx)? {
+        tx.execute("DELETE FROM desktop_feed WHERE seq<=?1", [target])?;
+        tx.execute(
+            "INSERT INTO hub_meta (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![FLOOR, target.to_string()],
+        )?;
     }
     tx.commit()?;
     Ok(())
@@ -298,20 +383,27 @@ pub(super) fn frames(db: &Connection, laptop: &LaptopToken, after: i64, now: Ts)
     )? {
         return Err(Error::refused("this laptop token was revoked"));
     }
-    let mut rows = db.prepare(
+    if after < floor(db)? {
+        let seq = last_seq(db)?;
+        return Ok((vec![Frame::Snapshot { seq, items: items(db)? }], seq));
+    }
+    let entries = db.prepare(
         "SELECT seq, kind, ref, detail FROM desktop_feed WHERE seq>?1
          AND (person IS NULL OR person=?2) AND (token IS NULL OR token=?3) ORDER BY seq LIMIT 64",
-    )?;
+    )?.query_map(params![after, laptop.person_id, laptop.id], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let changed: Vec<String> = entries.iter().filter(|e| e.1 == "change").map(|e| e.2.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    let loaded: BTreeMap<String, SharedItem> = load(db, &changed)?.into_iter().map(|item| (item.id.to_string(), item)).collect();
     let mut cursor = after;
     let mut frames = Vec::new();
-    let entries = rows.query_map(params![after, laptop.person_id, laptop.id], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?))
-    })?;
-    for entry in entries {
-        let (seq, kind, reference, detail) = entry?;
+    for (seq, kind, reference, detail) in entries {
         cursor = seq;
         let frame = match kind.as_str() {
-            "change" => Frame::Change { seq, item: item(db, &reference)? },
+            "change" => {
+                let Some(item) = loaded.get(&reference) else { continue };
+                Frame::Change { seq, item: item.clone() }
+            }
             "chat" => {
                 let body: String = db.query_row("SELECT body FROM envelope WHERE id=?1", [&reference], |r| r.get(0))?;
                 Frame::Chat { seq, envelope: serde_json::from_str(&body)? }
@@ -321,12 +413,6 @@ pub(super) fn frames(db: &Connection, laptop: &LaptopToken, after: i64, now: Ts)
                 struct ReceiptData { person: String, status: ReceiptKind, at: Ts }
                 let r: ReceiptData = serde_json::from_str(detail.as_deref().unwrap_or(""))?;
                 Frame::Receipt { seq, message_id: reference, person: r.person, status: r.status, at: r.at }
-            }
-            "presence" => {
-                #[derive(serde::Deserialize)]
-                struct PresenceData { at: Ts, sessions: Vec<PresenceRow> }
-                let p: PresenceData = serde_json::from_str(detail.as_deref().unwrap_or(""))?;
-                Frame::Presence { seq, person: reference, at: p.at, sessions: p.sessions }
             }
             "sealed" => {
                 let row = db.query_row(
@@ -344,4 +430,139 @@ pub(super) fn frames(db: &Connection, laptop: &LaptopToken, after: i64, now: Ts)
         if sealed { break; }
     }
     Ok((frames, cursor))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::{HubStore, SqliteHub};
+    use crate::clock::Ts;
+    use crate::contract::*;
+    use crate::domain::model::Stage;
+    use crate::domain::team::rules::PresenceRow;
+    use crate::hub::model::{Fact, LaptopToken, Person};
+
+    fn hub(name: &str) -> SqliteHub {
+        let dir = std::env::temp_dir().join(format!("loom-desktop-store-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        SqliteHub::open(&dir.join("hub.db")).unwrap()
+    }
+
+    fn now() -> Ts {
+        "2026-01-01T12:00:00Z".parse().unwrap()
+    }
+
+    fn laptop(h: &SqliteHub, person: &str) -> LaptopToken {
+        h.upsert_person(&Person { id: person.into(), name: None, email: None, issuer: None, subject: None, created_at: now() })
+            .unwrap();
+        crate::hub::issue_token(h, person, "laptop", now()).unwrap().0
+    }
+
+    fn draft(title: &str) -> SharedDraft {
+        SharedDraft { title: title.into(), body: String::new(), parent: None, assignee: None, labels: vec![] }
+    }
+
+    fn stage_fact(id: &str, outcome: &str, work: &str, stage: &str) -> Fact {
+        Fact {
+            id: id.into(),
+            person_id: "alex".into(),
+            kind: crate::hub::board::ITEM_STAGE.into(),
+            outcome_id: Some(outcome.into()),
+            work_id: Some(work.into()),
+            repo: None,
+            at: now(),
+            data: json!({"stage": stage, "since": now()}),
+        }
+    }
+
+    fn changes(h: &SqliteHub, token: &LaptopToken, after: i64) -> (Vec<SharedItem>, i64) {
+        let (frames, next) = h.desktop_frames(token, after, now()).unwrap();
+        let items = frames.into_iter().filter_map(|f| match f { Frame::Change { item, .. } => Some(item), _ => None }).collect();
+        (items, next)
+    }
+
+    /// S1: a legacy fact whose stage this binary can't read is skipped, as on the team board; the board and every
+    /// laptop's feed still read.
+    #[test]
+    fn an_unreadable_legacy_stage_is_skipped() {
+        let h = hub("bad-stage");
+        let token = laptop(&h, "alex");
+        crate::hub::create_outcome(&h, "TEAM", "lead", "Legacy", None, None, now()).unwrap();
+        h.insert_facts(&[stage_fact("f1", "TEAM-1", "ENG-1", "in_pr"), stage_fact("f2", "TEAM-1", "ENG-2", "someday")]).unwrap();
+        let items = h.shared_items().unwrap();
+        assert_eq!(items[0].parts.len(), 1, "{:?}", items[0].parts);
+        assert_eq!(items[0].stage, Stage::InPr);
+        assert!(h.desktop_frames(&token, 0, now()).is_ok());
+    }
+
+    /// S2: a revoked laptop's parts stop counting, and every laptop hears the item changed.
+    #[test]
+    fn a_revoked_laptops_parts_stop_counting() {
+        let h = hub("revoked");
+        let (left, right) = (laptop(&h, "alex"), laptop(&h, "sam"));
+        let item = h.shared_create("alex", draft("Notes"), now()).unwrap();
+        let part = AgentPart { link: AgentItemLink { laptop: String::new(), local_id: "ENG-1".into(), shared_id: item.id }, stage: Stage::InPr };
+        h.shared_parts(&left, vec![part], now()).unwrap();
+        assert_eq!(h.shared_items().unwrap()[0].stage, Stage::InPr);
+        let (_, cursor) = changes(&h, &right, 0);
+        assert!(h.revoke_token("alex", &left.id, now()).unwrap());
+        assert!(h.shared_items().unwrap()[0].parts.is_empty());
+        let (changed, _) = changes(&h, &right, cursor);
+        assert!(!changed.is_empty() && changed.iter().all(|item| item.parts.is_empty()), "{changed:?}");
+    }
+
+    /// S3: a fact that moves a legacy part, and an end, reach the feed; a cancelled item says so and leaves the list.
+    #[test]
+    fn facts_and_ends_reach_the_feed() {
+        let h = hub("fact-feed");
+        let token = laptop(&h, "alex");
+        crate::hub::create_outcome(&h, "TEAM", "lead", "Legacy", None, None, now()).unwrap();
+        let (_, cursor) = changes(&h, &token, 0);
+        h.insert_facts(&[stage_fact("f1", "TEAM-1", "ENG-1", "on_qa")]).unwrap();
+        let (changed, cursor) = changes(&h, &token, cursor);
+        assert_eq!(changed.last().map(|item| item.stage), Some(Stage::OnQa), "{changed:?}");
+        crate::hub::cards::end(&h, crate::hub::cards::HUB_ADMIN, "TEAM-1", crate::hub::cards::CANCELLED, "dropped", now()).unwrap();
+        let (changed, _) = changes(&h, &token, cursor);
+        assert!(changed.last().is_some_and(SharedItem::cancelled), "{changed:?}");
+        assert!(h.shared_items().unwrap().is_empty());
+    }
+
+    /// S4: presence is a snapshot outside the feed, and a cursor older than the kept feed reads the board whole.
+    #[test]
+    fn presence_stays_out_of_the_feed_and_an_old_cursor_gets_a_snapshot() {
+        let h = hub("compact");
+        let token = laptop(&h, "alex");
+        let row = PresenceRow { session: "Kaze".into(), status: "busy".into() };
+        h.desktop_presence(&token, std::slice::from_ref(&row), now()).unwrap();
+        assert_eq!(h.desktop_frames(&token, 0, now()).unwrap(), (vec![], 0));
+        let presence = h.desktop_presence_now(now()).unwrap();
+        assert_eq!(presence, vec![Frame::Presence { person: "alex".into(), at: now(), sessions: vec![row] }]);
+        for title in ["One", "Two", "Three"] {
+            h.shared_create("alex", draft(title), now()).unwrap();
+        }
+        let (_, last) = changes(&h, &token, 0);
+        h.desktop_compact(1).unwrap();
+        let (frames, next) = h.desktop_frames(&token, 0, now()).unwrap();
+        assert_eq!(next, last);
+        let [Frame::Snapshot { seq, items }] = frames.as_slice() else { panic!("{frames:?}") };
+        assert_eq!((*seq, items.len()), (last, 3));
+        assert_eq!(changes(&h, &token, last - 1).0.len(), 1, "a cursor at the floor reads the feed");
+    }
+
+    /// S11: the feed is read by its sequence; no index sits unused beside it.
+    #[test]
+    fn the_feed_is_read_by_its_sequence() {
+        let h = hub("feed-plan");
+        let c = h.c.lock().unwrap();
+        let unused: i64 = c.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('desktop_feed_person','desktop_feed_token')", [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(unused, 0);
+        let plan: Vec<String> = c.prepare(
+            "EXPLAIN QUERY PLAN SELECT seq, kind, ref, detail FROM desktop_feed WHERE seq>?1
+             AND (person IS NULL OR person=?2) AND (token IS NULL OR token=?3) ORDER BY seq LIMIT 64",
+        ).unwrap().query_map(rusqlite::params![0, "alex", "LT-1"], |r| r.get(3)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert!(plan.iter().any(|step| step.contains("INTEGER PRIMARY KEY")), "{plan:?}");
+    }
 }

@@ -13,7 +13,7 @@ use loom::link::desktop;
 use loom::domain::model::{Event, Source};
 use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
 use loom::store::Reader;
-use loom::domain::ops::{today_board, work};
+use loom::domain::ops::{today, today_board, work};
 use loom::error::{Error, Result};
 use loom::store::{Db, EventQuery, Store, WorkQuery};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -119,7 +119,7 @@ impl Runtime {
         match operation {
             Operation::Today => {
                 empty(args)?;
-                value(self.app.read(today_board::read)?)
+                value(self.app.read(today::today)?)
             }
             Operation::AgentList => {
                 empty(args)?;
@@ -271,19 +271,18 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 }
 
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
-    let native = app.read(|r, ctx| {
+    let (value, native) = app.read(|r, ctx| {
         require_owner(ctx)?;
-        settings::spec(&args.key)?;
-        ask_native(r)
+        Ok((settings::normalized(&args.key, &args.value)?, ask_native(r)?))
     })?;
     if native {
-        let prompt = proven::config_prompt(&[(args.key.clone(), args.value.clone())])
+        let prompt = proven::setting_prompt(&args.key, &value)
             .ok_or_else(|| Error::refused("this setting value is too long to confirm in the desktop dialog"))?;
         loom::owner::confirm_action(&prompt)?;
     }
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
-        settings::set(tx, ctx, &args.key, Some(&args.value), None)
+        settings::set(tx, ctx, &args.key, Some(&value), None)
     })
 }
 
