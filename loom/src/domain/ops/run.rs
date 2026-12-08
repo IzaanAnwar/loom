@@ -423,7 +423,10 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     let calls: Vec<super::call::Call> =
         super::call::in_flight(&*tx, None)?.into_iter().filter(|c| c.at > ctx.now.minus(alive_for)).collect();
     let calling = |r: &Run| {
-        calls.iter().any(|c| c.agent == r.agent_id && r.session_id.as_deref() == Some(c.session.as_str()))
+        calls.iter().any(|c| match &r.agent_id {
+            Some(a) => c.agent.as_deref() == Some(a.as_str()),
+            None => c.agent.is_none() && r.session_id.as_deref() == Some(c.session.as_str()),
+        })
     };
     let mut lost = Vec::new();
     for r in live.into_iter().filter(|r| r.kind != RunKind::Session) {
