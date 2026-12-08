@@ -193,10 +193,7 @@ fn hold(
                         said_cleanup = true;
                     }
                     if wait.is_some_and(|w| started.elapsed() >= w) {
-                        return Err(Error::new(
-                            ErrorCode::Timeout,
-                            format!("{domain} waits for pid {pruner}'s Cargo cleanup"),
-                        ));
+                        return Err(give_up_on_cleanup(app, domain, pid, &host, pruner));
                     }
                     std::thread::sleep(POLL);
                     continue;
@@ -303,9 +300,17 @@ pub(in crate::cli::core) fn take_turn(tx: &mut dyn crate::store::Tx, ctx: &crate
     if claim.domain == HEAVY
         && let Some(pruner) = super::clean::cargo::cleaning(&*tx, ctx.now, claim.pid, claim.host)?
     {
+        // The run keeps its place in the queue while it waits for the cleanup.
+        lock::stay_queued(tx, ctx, claim, priority)?;
         return Ok(Turn::Cleanup(pruner));
     }
     lock::acquire_in_turn(tx, ctx, claim, priority, &holder_alive).map(Turn::Lock)
+}
+
+/// A run held back by another process's Cargo cleanup whose wait ran out leaves the queue and times out.
+pub(in crate::cli::core) fn give_up_on_cleanup(app: &mut App, domain: &str, pid: i64, host: &str, pruner: i64) -> Error {
+    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, host));
+    Error::new(ErrorCode::Timeout, format!("{domain} waits for pid {pruner}'s Cargo cleanup"))
 }
 
 fn machine_has_room(app: &mut App, pid: i64, host: &str) -> Result<bool> {

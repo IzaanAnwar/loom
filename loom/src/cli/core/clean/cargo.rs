@@ -207,11 +207,12 @@ mod tests {
     }
 
     /// Review round 2 S1: while the walk runs, another `lock run heavy` is not admitted (the pruner's cleanup
-    /// lease), though it skips pruning on the stamp; once the walk ends it takes its slot.
+    /// lease), though it skips pruning on the stamp; once the walk ends it takes its slot. Round 3 N2: meanwhile it
+    /// keeps its place in the queue, and one whose wait runs out leaves the queue.
     #[cfg(unix)]
     #[test]
     fn no_heavy_run_starts_while_the_prune_walks() {
-        use crate::cli::core::lock::{Turn, take_turn};
+        use crate::cli::core::lock::{Turn, give_up_on_cleanup, take_turn};
         use crate::store::Store;
         let dir = std::env::temp_dir().join(format!("loom-cargo-prune-lease-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -241,13 +242,31 @@ mod tests {
             .unwrap()
         };
         let mut during = None;
+        let mut queued = Vec::new();
+        let mut left = None;
         prune_when_due(&mut app, |_, _| {
             let mut db = crate::store::Db::open(&db_path).unwrap();
             during = Some(turn(&mut db));
+            queued = db.read(|r| lock::queue(r, "heavy")).unwrap();
+            // A second waiter whose wait ran out during the cleanup.
+            let mut quitter = App {
+                db: crate::store::Db::open(&db_path).unwrap(),
+                cfg: cfg.clone(),
+                clock: Box::new(crate::clock::FixedClock::new(now)),
+                caller: caller.clone(),
+                json: false,
+            };
+            let gone = lock::Claim { pid: other + 1_000_000, ..claim };
+            quitter.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &gone, 0)).unwrap();
+            let err = give_up_on_cleanup(&mut quitter, "heavy", gone.pid, &host, me);
+            let after = quitter.read(|r, _| lock::queue(r, "heavy")).unwrap();
+            left = Some((err.code, after.iter().any(|w| w.pid == gone.pid), after.iter().any(|w| w.pid == other)));
             0
         })
         .unwrap();
         assert!(matches!(during, Some(Turn::Cleanup(p)) if p == me), "held back while the walk runs");
+        assert!(queued.iter().any(|w| w.pid == other && w.seen_at == now), "it keeps its place: {queued:?}");
+        assert_eq!(left, Some((crate::error::ErrorCode::Timeout, false, true)), "only the one that gave up left");
         let mut db = crate::store::Db::open(&db_path).unwrap();
         assert!(matches!(turn(&mut db), Turn::Lock(Ok(_))), "admitted once the walk ended");
         drop((app, db));
