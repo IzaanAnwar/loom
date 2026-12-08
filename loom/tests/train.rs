@@ -1413,3 +1413,23 @@ fn f_s2_a_reopened_pr_asks_its_closed_gate_again() {
     let g = gate_check(&mut env, &url(APP, 592));
     assert!(!g.ok && g.open.iter().any(|d| d.id == all[0].id), "the same gate holds the merge again");
 }
+
+#[test]
+fn a_review_carries_over_an_empty_retrigger_commit() {
+    let mut env = Env::new("train-carry-empty");
+    let c = AppClone::new(&env);
+    c.checkout(&["-b", "cer-1-x"]);
+    let reviewed = c.commit("a.ts", "change\n", "the change");
+    git(&c.dir, &["commit", "-q", "--allow-empty", "-m", "Retrigger CI"], None);
+    let updated = c.head();
+    c.push();
+
+    let work = env.work("Carry review");
+    council_only(&mut env, &["review"]);
+    open_pr(&mut env, APP, 519, &work, &reviewed, "SUCCESS", &["a.ts"]);
+    review(&mut env, &work, &reviewed);
+    open_pr(&mut env, APP, 519, &work, &updated, "SUCCESS", &["a.ts"]);
+    let matrix = matrix(&mut env, &work);
+    assert_eq!(mark(&matrix, proof::CellKey::Review).mark, Yes);
+    assert!(matrix.council[0].checks.iter().any(|check| check.why.contains("has the same tree")));
+}
