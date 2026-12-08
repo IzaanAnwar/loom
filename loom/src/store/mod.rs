@@ -11,6 +11,17 @@ mod rollup;
 pub mod search;
 mod sqlite;
 
+/// Test support: a database left by an older loom (schema 3, only its `meta` table), with `key` set to `value`
+/// when given. SQL stays in this module (`tests/hygiene.rs`).
+#[cfg(test)]
+pub(crate) fn old_meta_db(path: &std::path::Path, key: &str, value: Option<&str>) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); PRAGMA user_version = 3;").unwrap();
+    if let Some(value) = value {
+        conn.execute("INSERT INTO meta VALUES (?1, ?2)", [key, value]).unwrap();
+    }
+}
+
 pub use sqlite::{SqliteStore, Viewer};
 
 use crate::clock::Ts;

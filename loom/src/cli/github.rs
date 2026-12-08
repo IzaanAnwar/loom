@@ -126,11 +126,7 @@ mod tests {
 
         let old = |name: &str, marker: Option<&str>| {
             let path = dir.join(name);
-            let conn = rusqlite::Connection::open(&path).unwrap();
-            conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); PRAGMA user_version = 3;").unwrap();
-            if let Some(marker) = marker {
-                conn.execute("INSERT INTO meta VALUES (?1, ?2)", [crate::owner::META_KEY, marker]).unwrap();
-            }
+            crate::store::old_meta_db(&path, crate::owner::META_KEY, marker);
             path
         };
         assert!(!keychain_allowed(&old("test.db", Some("off")), None));
