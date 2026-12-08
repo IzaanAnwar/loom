@@ -53,7 +53,7 @@ fn the_same_question_from_another_session_is_refused_and_its_answer_reaches_it()
 
     // The owner answers in s1's pop-up: recorded as the owner's, through the terminal, and s2 hears it as a message.
     let response = json!({"questions": [{"question": q.question}], "answers": {q.question.clone(): "Clean it"}});
-    let done = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response, true));
+    let done = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response));
     assert_eq!(done, vec![decision.clone()]);
     let d = read(&mut env, |r, _| ops::need_decision(r, &decision));
     assert_eq!(d.answer.as_deref(), Some("Clean it"));
@@ -86,17 +86,11 @@ fn a_terminal_answer_only_answers_what_that_call_asked() {
     let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!() };
     let response = json!({"answers": {"Merge it?": "Merge"}});
     // Another session, or another call, can't answer it as the owner.
-    assert!(
-        env.as_(&session("s2"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response, true))
-            .is_empty()
-    );
-    assert!(
-        env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-9", &response, true))
-            .is_empty()
-    );
+    assert!(env.as_(&session("s2"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response)).is_empty());
+    assert!(env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-9", &response)).is_empty());
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Open);
     // A pop-up closed without an answer drops what it opened.
-    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &serde_json::Value::Null, true));
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &serde_json::Value::Null));
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Dropped);
 }
 
@@ -109,7 +103,7 @@ fn a_question_back_is_never_recorded_as_the_answer() {
     let q = question("Tag prod now with CER-426 and CER-469?", &["Tag now", "Wait"]);
     let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!() };
     let response = json!({"answers": {q.question.clone(): "what is cer 469?"}});
-    let done = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response, true));
+    let done = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response));
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Open);
     let now = env.now();
@@ -348,11 +342,11 @@ fn another_agents_answer_never_stands_in_for_the_owners() {
     env.start_session("s2");
     let q = question("Ship landing v0.1.36 to prod?", &["Ship it", "Hold"]);
     let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!() };
-    let how = ops::decide::How { relayed: false, context: None, picked: false };
+    let how = ops::decide::How { relayed: false, context: None };
     let refused = env
         .try_as(&session("s2"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &decision, "Ship it", &how));
     assert!(refused.is_err(), "a session doesn't answer another session's question");
-    let how = ops::decide::How { relayed: true, context: Some("the owner said so in s2".into()), picked: false };
+    let how = ops::decide::How { relayed: true, context: Some("the owner said so in s2".into()) };
     env.as_(&session("s2"), |tx, ctx| ops::decide::answer_with(tx, ctx, &decision, "Ship it", &how)).unwrap();
     let qs = vec![q.clone()];
     let opened = vec![Asked::Opened { decision: decision.clone() }];
@@ -431,7 +425,7 @@ fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
 
     // One answer in Yuki's pop-up reaches Sora, who was refused twice and waits, as a message.
     let response = json!({"questions": [{"question": d176.question}], "answers": {d176.question.clone(): "Never without a person (Recommended)"}});
-    env.as_(&session("yuki"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-176", &response, true));
+    env.as_(&session("yuki"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-176", &response));
     let now = env.now();
     let sora = env.db.read(|r| ops::msg::list(r, now, "sora", false)).unwrap();
     assert!(sora.iter().any(|m| m.text.starts_with(&format!("{decision} is answered"))), "{sora:?}");
@@ -501,7 +495,7 @@ fn a_near_match_never_answers_and_other_items_or_environments_are_other_question
     let Asked::Opened { decision } = ask(&mut env, "yuki", &first, "tu-disk") else { panic!("opened") };
     let response =
         json!({"questions": [{"question": first.question}], "answers": {first.question.clone(): "Yes (Recommended)"}});
-    env.as_(&session("yuki"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-disk", &response, true));
+    env.as_(&session("yuki"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-disk", &response));
     env.advance(1);
     let reworded = question("Free disk is 9 GB on this laptop: should the build caches be cleaned now?", &yes);
     match ask(&mut env, "sora", &reworded, "tu-disk-2") {
@@ -554,9 +548,6 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
     // copies' own scores, so words alone can't tell them apart and blocking distinct questions cost every session
     // turns. Both are asked; D-225's own copy D-226 is refused against it.
     let let_through = ["D-243", "D-183", "D-225", "D-253"];
-    // CER-745: D-233 is a pop-up naming prod gate D-232 with its options: it joins the gate (`=>`) instead of being
-    // refused, so the owner's pick there is recorded.
-    const JOINED: &str = "joined";
 
     let mut env = Env::new("cockpit-replay");
     for _ in 0..10 {
@@ -653,10 +644,6 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
                 Ok(match reask::find(&*tx, ctx, &new)? {
                     Some(m) => match cockpit::verdict(&*tx, ctx, &m, r.pop_up, (what.as_str(), text.as_str()))? {
                         cockpit::Verdict::Refuse(why) => Some((m.decision.id.clone(), why)),
-                        // CER-745: a pop-up naming an open gate puts that gate to the owner.
-                        cockpit::Verdict::Join if m.decision.gate_for.is_some() => {
-                            Some((m.decision.id.clone(), JOINED.to_string()))
-                        }
                         _ => None,
                     },
                     None => None,
@@ -665,10 +652,6 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
             .unwrap();
         let Some((repeats, why)) = verdict else { panic!("{} ({:?}) was not refused", r.id, r.session) };
         let real = ids.iter().find(|(_, mine)| **mine == repeats).map(|(real, _)| real.clone()).unwrap();
-        if why == JOINED {
-            outcome.push(format!("{}=>{real}", r.id));
-            continue;
-        }
         assert!(why.contains(&repeats), "{why}");
         outcome.push(format!("{}->{real}", r.id));
     }
@@ -685,7 +668,7 @@ fn todays_copies_are_refused_and_different_questions_still_open() {
             "D-226->D-225",
             "D-230->D-229",
             "D-231->D-228",
-            "D-233=>D-232",
+            "D-233->D-232",
             "D-234->D-228",
             "D-237->D-228",
             "D-240->D-228",
@@ -713,7 +696,7 @@ fn another_scope_is_another_question_and_never_takes_its_answer() {
     );
     let Asked::Opened { decision } = ask(&mut env, "s1", &qa, "tu-qa") else { panic!("opened") };
     let response = json!({"answers": {qa.question.clone(): "Approve"}});
-    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-qa", &response, true));
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-qa", &response));
     env.advance(1);
     let prod = question(
         &format!("From Kaze, {w12}: the billing fix is reviewed and green. Deploy it to prod now?"),
@@ -834,7 +817,7 @@ fn a_named_decision_is_only_ever_refused_and_never_across_scopes() {
         question(&format!("From Kaze, {w}: the cache is 9 GB. Clean the build cache now?"), &["Clean", "Leave"]);
     let Asked::Opened { decision: cache } = ask(&mut env, "s1", &other, "tu-cache") else { panic!("opened") };
     let response = json!({"answers": {other.question.clone(): "Clean"}});
-    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-cache", &response, true));
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-cache", &response));
     let named_same = question(&format!("{} (see {cache})", other.question), &["Clean", "Leave"]);
     match ask(&mut env, "s2", &named_same, "tu-named") {
         Asked::Refused { decision, .. } => assert_eq!(decision, cache),
@@ -904,7 +887,7 @@ fn overlapping_scopes_are_refused_never_joined() {
         other => panic!("CER-1/3 is not CER-1/2's question; got {other:?}"),
     }
     let response = json!({"answers": {text: "Ship (Recommended)"}});
-    let answered = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-13", &response, true));
+    let answered = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-13", &response));
     assert!(answered.is_empty(), "the refused pop-up answers nothing");
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Open);
 }
@@ -1052,7 +1035,7 @@ fn another_session_cant_supersede_drop_or_reword_a_question_it_has_no_part_in() 
         }
     };
     assert!(!tried(&mut env, "s3", &sup(decision.clone(), How::default())), "nor replaces its answer");
-    let relayed = How { relayed: true, context: Some("the owner said so in M-12".into()), picked: false };
+    let relayed = How { relayed: true, context: Some("the owner said so in M-12".into()) };
     assert!(tried(&mut env, "s3", &sup(decision.clone(), relayed.clone())), "unless relaying the owner");
 
     let q2 = question("Free disk is 8 GB. Clean the npm cache?", &["Clean it", "Leave it"]);
@@ -1279,7 +1262,7 @@ fn cer_561_a_near_duplicate_can_be_shown_to_the_owner_here() {
     assert_eq!(d.ask, q.question);
     assert_eq!(ask(&mut env, "s2", &q, "tu-3"), Asked::Joined { decision: decision.clone() });
     let response = json!({"answers": {q.question.clone(): "Clean it"}});
-    let done = env.as_(&session("s2"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-3", &response, true));
+    let done = env.as_(&session("s2"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-3", &response));
     assert_eq!(done, vec![decision.clone()]);
     assert_eq!(decisions(&mut env), 1, "one need, one decision");
 }
@@ -1300,7 +1283,7 @@ fn cer_573_a_presented_question_named_in_a_reworded_pop_up_is_shown() {
     );
     assert_eq!(ask(&mut env, "s2", &reworded, "tu-2"), Asked::Joined { decision: decision.clone() });
     let response = json!({"answers": {reworded.question.clone(): "Yes, clean"}});
-    let done = env.as_(&session("s2"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-2", &response, true));
+    let done = env.as_(&session("s2"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-2", &response));
     assert_eq!(done, vec![decision.clone()]);
     assert_eq!(decisions(&mut env), 1, "one need, one decision");
 }
@@ -1336,7 +1319,7 @@ fn cer_561_one_approval_relayed_and_asked_makes_one_decision() {
     );
     assert_eq!(ask(&mut env, "s1", &pop, "tu-1"), Asked::Joined { decision: d.id.clone() });
     let response = json!({"answers": {pop.question.clone(): "Approve"}});
-    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response, true));
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response));
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &d.id)).answer.as_deref(), Some("Approve"));
     assert_eq!(decisions(&mut env), 1);
 
@@ -1345,8 +1328,8 @@ fn cer_561_one_approval_relayed_and_asked_makes_one_decision() {
     let other = question("Free disk is 9 GB on the build box. Clean the cache?", &["Clean it", "Leave it"]);
     let Asked::Opened { decision: copy } = ask(&mut env, "s1", &other, "tu-2") else { panic!("opened") };
     let response = json!({"answers": {other.question.clone(): "Clean it"}});
-    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-2", &response, true));
-    let how = ops::decide::How { relayed: true, context: Some(format!("AskUserQuestion, {copy}")), picked: false };
+    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-2", &response));
+    let how = ops::decide::How { relayed: true, context: Some(format!("AskUserQuestion, {copy}")) };
     env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &mine, "Clean it", &how)).unwrap();
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &copy)).state, DecisionState::Done, "carried over");
 }
@@ -1359,7 +1342,7 @@ fn cer_561_the_same_answer_with_a_typo_is_no_conflict() {
     env.start_session("s1");
     let d = ask_with(&mut env, "s1", DecisionKind::Decision, None, "acme drafts lost");
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "not sure scheck once"));
-    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()), picked: false };
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
     for again in ["not sure, check once", "Not Sure scheck once"] {
         let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, again, &how));
         assert!(r.is_ok(), "{again:?} says the same: {r:?}");
@@ -1429,7 +1412,7 @@ fn an_answer_in_other_words_is_a_note_not_a_conflict() {
     })
     .id;
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "Approve (Recommended)"));
-    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()), picked: false };
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
     for again in ["Approve, and ship it after the QA run", "yes, go ahead"] {
         let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, again, &how));
         assert!(r.is_ok(), "{again:?} agrees: {r:?}");
@@ -1493,7 +1476,7 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
         };
         env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id
     };
-    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()), picked: false };
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
     let d = ask(&mut env, "Ship the reminder copy", "Which copy ships?", vec!["Approve (Recommended)".into(), "Rewrite it".into()]);
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "Rewrite it"));
     let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, "Scrap the email entirely", &how));
@@ -1657,90 +1640,4 @@ fn an_ask_is_recorded_on_an_item_only_when_its_words_name_just_one() {
     assert_eq!(two.work_id, None, "two items named: not guessed");
     let card = read(&mut env, |r, ctx| cockpit::card_for(r, ctx, &two.id));
     assert_eq!(card.row.work.map(|w| w.id), Some(b), "the card links the first it names");
-}
-
-/// CER-745 (D-1386): a gate named in the question box is put to the owner there. Their pick, recorded only from an
-/// interactive session, makes that session's `decide answer` with the same option the owner's answer; another option,
-/// a relayed answer or a pick from a session an agent runs never passes it.
-#[test]
-fn a_gate_picked_in_the_question_box_passes_on_the_sessions_answer() {
-    let mut env = Env::new("cockpit-gate-pick");
-    env.start_session("s1");
-    env.start_session("s2");
-    let w = env.work("Release the renewal fix");
-    let input = DecisionAsk {
-        kind: DecisionKind::Approval,
-        what: "Release the renewal fix".into(),
-        ask: "Ship the renewal fix to prod?".into(),
-        unblocks: "the prod release".into(),
-        options: vec!["Approve".into(), "Hold".into()],
-        gate_for: Some(GateFor::Prod),
-        work_id: Some(w),
-    };
-    let gate = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id;
-    let q = question(&format!("{gate}: ship the renewal fix to prod?"), &["Approve", "Hold"]);
-    assert_eq!(ask(&mut env, "s1", &q, "tu-g1"), Asked::Joined { decision: gate.clone() }, "asked, not refused");
-    let response = json!({"answers": {q.question.clone(): "Approve"}});
-    let answer = |env: &mut Env, said: &str, relayed: bool| {
-        let how = ops::decide::How { relayed, context: relayed.then(|| "the owner said so".into()), picked: false };
-        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &gate, said, &how))
-            .and_then(|r| r)
-    };
-
-    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-g1", &response, false));
-    assert!(answer(&mut env, "Approve", false).is_err(), "a pick from a session no person runs is nobody's");
-    assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &gate)).state, DecisionState::Open);
-
-    assert_eq!(ask(&mut env, "s1", &q, "tu-g2"), Asked::Joined { decision: gate.clone() });
-    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-g2", &response, true));
-    assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &gate)).state, DecisionState::Open, "the pick alone");
-    assert!(answer(&mut env, "Hold", false).is_err(), "not what the owner picked");
-    assert!(answer(&mut env, "Approve", true).is_err(), "a relayed answer is still refused");
-    assert!(
-        env.try_as(&session("s2"), Source::Cli, |tx, ctx| {
-            ops::decide::answer_with(tx, ctx, &gate, "Approve", &Default::default()).and_then(|r| r)
-        })
-        .is_err(),
-        "another session's command isn't covered"
-    );
-    let d = answer(&mut env, "Approve", false).unwrap();
-    assert_eq!(d.state, DecisionState::Answered);
-    let from = d.answer_from.clone().unwrap();
-    assert_eq!((from.via, from.relayed), (AnswerVia::Question, false));
-    assert_eq!(d.answered_by.as_deref(), Some(env.cfg.me.id.as_str()), "the owner's answer");
-    assert!(ops::gate::answered_by_owner(&d));
-}
-
-/// CER-745: an owner config change an agent asked for applies once the owner picked a yes for that exact command in
-/// the asking session's question box, and only once.
-#[test]
-fn an_owner_config_change_applies_on_the_owners_pick() {
-    let mut env = Env::new("cockpit-config-pick");
-    env.start_session("s1");
-    env.start_session("s2");
-    let command = "loom config set agent.ancestors '[]'";
-    let input = DecisionAsk {
-        kind: DecisionKind::Command,
-        what: "Config change to agent.ancestors (owner keys)".into(),
-        ask: format!(
-            "An agent asked to change loom's config. The change:\nagent.ancestors = []\nIf you agree, run: `{command}`"
-        ),
-        unblocks: "the agent's config change".into(),
-        options: vec![],
-        gate_for: None,
-        work_id: None,
-    };
-    let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id;
-    let approve = |env: &mut Env, sid: &str, cmd: &str| {
-        env.as_(&session(sid), |tx, ctx| ops::pick::approve_command(tx, ctx, cmd))
-    };
-    assert_eq!(approve(&mut env, "s1", command), None, "nothing picked yet");
-    let q = question(&format!("{d}: change agent.ancestors?"), &["Yes, apply it", "No"]);
-    assert_eq!(ask(&mut env, "s1", &q, "tu-c1"), Asked::Joined { decision: d.clone() });
-    let response = json!({"answers": {q.question.clone(): "Yes, apply it"}});
-    env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-c1", &response, true));
-    assert_eq!(approve(&mut env, "s2", command), None, "another session's command");
-    assert_eq!(approve(&mut env, "s1", "loom config set agent.ancestors '[\"x\"]'"), None, "another change");
-    assert_eq!(approve(&mut env, "s1", command), Some(d.clone()));
-    assert_eq!(approve(&mut env, "s1", command), None, "one pick, one change");
 }

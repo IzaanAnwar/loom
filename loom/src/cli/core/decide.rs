@@ -355,11 +355,11 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         DecideCmd::Wait { id, timeout } => one(wait(app, &id, parse_duration(&timeout)?)?),
         DecideCmd::Answer { id, answer, relayed, context, twin } => match (answer, twin) {
             (None, Some(twin)) => {
-                let how = decide::How { relayed, context, picked: false };
+                let how = decide::How { relayed, context };
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_from_twin(tx, ctx, &id, &twin, &how))?)
             }
             (Some(answer), None) => {
-                let how = decide::How { relayed, context, picked: false };
+                let how = decide::How { relayed, context };
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_with(tx, ctx, &id, &answer, &how))??)
             }
             _ => Err(Error::usage("give the answer, or --from D-m to copy the owner's answer to the same question")),
@@ -398,7 +398,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             Out::new(&found, text)
         }
         DecideCmd::Supersede { id, answer, reason, relayed, context } => {
-            let how = decide::How { relayed, context, picked: false };
+            let how = decide::How { relayed, context };
             one(app.write(Source::Cli, |tx, ctx| decide::supersede(tx, ctx, &id, &answer, &reason, &how))?)
         }
         DecideCmd::Conflicts => {
@@ -451,7 +451,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             one(app.write(Source::Cli, |tx, ctx| decide::check(tx, ctx, &id, pass, &note))?)
         }
         DecideCmd::Drop { id, reason, relayed, context } => {
-            let how = decide::How { relayed, context, picked: false };
+            let how = decide::How { relayed, context };
             one(app.write(Source::Cli, |tx, ctx| decide::drop_with(tx, ctx, &id, reason.as_deref(), &how))?)
         }
         DecideCmd::List { all, work } => {

@@ -60,7 +60,6 @@ pub mod plan;
 pub mod plan_facts;
 pub mod process;
 pub mod progress;
-pub mod pick;
 pub mod prompt_answer;
 pub mod proof;
 pub mod proposal;

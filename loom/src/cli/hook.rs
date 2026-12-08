@@ -534,7 +534,7 @@ fn owner_prompt_answers(app: &mut App, input: &Input) -> String {
     }
     // Review M1: a prompt an agent or a script submitted (`claude -p`, `codex exec`, a resumed session it drives)
     // is no owner's typing.
-    if let Err(why) = system::owner_at_the_session() {
+    if let Err(why) = system::typed_by_a_person(&system::hook_ancestry()) {
         let ids: Vec<&str> = attempts.iter().map(|a| a.decision.as_str()).collect();
         return format!(
             "loom: this prompt answers {} but was not recorded as the owner's: {why}. The owner answers on the \
@@ -1116,10 +1116,6 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         })
         .collect();
     let denied = failure.and_then(mistake::denial);
-    // CER-745: a pick in the question box counts as the owner's only from a session a person runs at a terminal.
-    let owner_here = input.agent_id.is_none()
-        && input.tool_name.as_deref() == Some("AskUserQuestion")
-        && system::owner_at_the_session().is_ok();
     let job = |kind| facts.iter().find(|f| f.kind == kind).map(|f| f.subject.clone());
     let (started_job, ended_job) = (job(ty::JOB_STARTED), job(ty::JOB_ENDED));
     let mut watch = None;
@@ -1144,7 +1140,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         if input.tool_name.as_deref() == Some("AskUserQuestion")
             && let Some(id) = input.tool_use_id.as_deref()
         {
-            ops::cockpit::answered_in_terminal(tx, ctx, id, &input.tool_response, owner_here)?;
+            ops::cockpit::answered_in_terminal(tx, ctx, id, &input.tool_response)?;
         }
         let repeated = denied.is_none() && mistake::count_failure(tx, input, failure.is_some())?;
         if touches_github {
