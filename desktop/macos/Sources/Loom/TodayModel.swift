@@ -47,26 +47,12 @@ final class TodayModel {
     var agentFilter = AgentFilter.active
     var teammates: [Teammate] = []
     var isActing = false
-    var page: Page = .today
+    var page: Destination = .today
     var selection: Selection?
     var agentDetail: AgentDetail?
     var search = false
     var create = false
     private(set) var client: DesktopClient?
-
-    enum Page: String, CaseIterable, Hashable {
-        case today = "Today"
-        case shared = "Shared board"
-        case agent = "Agent board"
-
-        var symbol: String {
-            switch self {
-            case .today: "sun.max"
-            case .shared: "square.grid.2x2"
-            case .agent: "cpu"
-            }
-        }
-    }
 
     enum AgentFilter: Hashable {
         case active

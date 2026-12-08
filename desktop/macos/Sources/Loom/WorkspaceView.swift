@@ -3,29 +3,26 @@ import SwiftUI
 struct WorkspaceView: View {
     @Bindable var model: TodayModel
 
-    private var page: Binding<TodayModel.Page?> {
+    private var page: Binding<Destination?> {
         Binding(get: { model.page }, set: { if let page = $0 { model.page = page } })
     }
 
     var body: some View {
         NavigationSplitView {
             List(selection: page) {
-                ForEach(TodayModel.Page.allCases, id: \.self) { item in
-                    Label(item.rawValue, systemImage: item.symbol).tag(item)
+                ForEach(Destination.Section.allCases) { section in
+                    Section(section.rawValue) {
+                        ForEach(Destination.pages(in: section)) { item in
+                            Label(item.title, systemImage: item.symbol).tag(item)
+                        }
+                    }
                 }
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 155, ideal: 180)
         } detail: {
             HStack(spacing: 0) {
-                switch model.page {
-                case .today:
-                    TodayView(model: model)
-                case .shared:
-                    SharedBoardView(model: model)
-                case .agent:
-                    AgentBoardView(model: model)
-                }
+                model.page.view(model: model)
                 if model.selection != nil {
                     Divider()
                     ItemPanel(model: model)
@@ -69,7 +66,7 @@ struct WorkspaceView: View {
 }
 
 /// Agent work still going, grouped by its stage (from facts), newest first; Done shows the finished items.
-private struct AgentBoardView: View {
+struct AgentBoardView: View {
     let model: TodayModel
 
     private static let stages = ["planned", "building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod", "cancelled"]

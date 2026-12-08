@@ -15,16 +15,16 @@ struct SearchPalette: View {
     }
 
     private var results: [Entry] {
-        let commands = [
-            Entry(title: "Today", symbol: "sun.max") { model.page = .today },
+        let pages = Destination.allCases.map { page in
+            Entry(title: page.title, symbol: page.symbol) { model.page = page }
+        }
+        let commands = pages + [
             Entry(title: "New shared item", symbol: "plus") {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(230))
                     model.create = true
                 }
             },
-            Entry(title: "Shared board", symbol: "square.grid.2x2") { model.page = .shared },
-            Entry(title: "Agent board", symbol: "cpu") { model.page = .agent },
         ]
         let cards = model.shared.map { item in
             Entry(title: "\(item.title) · \(item.id)", symbol: "rectangle") { model.select(.shared(item.id)) }
