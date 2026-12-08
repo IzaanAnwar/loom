@@ -399,6 +399,8 @@ pub fn compute(d: &Dataset, cfg: &Config, now: Ts, window: &str, span: Duration,
     );
     let failed_release = |rel: &Release| {
         let repos = release_repos(rel);
+        let full: Vec<String> =
+            rel.tags.keys().filter_map(|k| cfg.gh.repos.get(k)).filter_map(|e| cfg.gh.repo_full(e).ok()).collect();
         let next = d
             .releases
             .iter()
@@ -410,7 +412,7 @@ pub fn compute(d: &Dataset, cfg: &Config, now: Ts, window: &str, span: Duration,
             at > rel.recorded_at
                 && at <= next
                 && p.title.as_deref().is_some_and(|t| t.starts_with("Revert \""))
-                && repos.iter().any(|r| p.repo.rsplit('/').next() == Some(r.as_str()))
+                && full.iter().any(|r| p.repo.eq_ignore_ascii_case(r))
         }) || d.reverts.iter().any(|(repo, at)| *at > rel.recorded_at && *at <= next && repos.contains(repo))
     };
     add(

@@ -85,6 +85,16 @@ impl GhConfig {
                 }
             }
         }
+        // A key that is another entry's repo name makes "name or key" lookups (paths, search, `repo#n`) ambiguous.
+        for key in self.repos.keys() {
+            if let Some((other, _)) =
+                self.repos.iter().find(|(k, e)| *k != key && Self::repo_name(e).eq_ignore_ascii_case(key))
+            {
+                return Err(Error::usage(format!(
+                    "loom.toml [gh.repos] key {key:?} is also the repo name of {other:?}: rename the key"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -335,6 +345,11 @@ mod tests {
         cfg.repos.insert("backend".into(), "frontend".into());
         assert_eq!(cfg.full_for_name("backend").as_deref(), Some("acme/backend"));
         assert_eq!(cfg.full_for_name("nothing"), None);
+        assert!(cfg.validate().unwrap_err().to_string().contains("key \"backend\" is also the repo name of \"app\""));
+        cfg.repos.remove("backend");
+        cfg.repos.insert("web".into(), "frontend".into());
+        cfg.repos.insert("frontend-key".into(), "frontend-key".into());
+        assert!(cfg.validate().is_ok(), "a key equal to its own repo name is fine");
     }
 
     #[test]
