@@ -33,6 +33,8 @@ use crate::store::{EventQuery, Reader, Tx};
 const URL: &str = "link.hub";
 const PERSON: &str = "link.person";
 const PREFIX: &str = "link.prefix";
+/// The hub's id of this laptop's token: what this laptop sent under it is remembered per token.
+pub const TOKEN_ID: &str = "link.token_id";
 const CURSOR: &str = "link.cursor";
 const LAST: &str = "link.last";
 /// The batch prepared for the hub and not yet acknowledged: its exact facts, the cursor and the sent outcomes it
@@ -139,10 +141,15 @@ impl HttpTransport {
     }
 
     pub fn whoami(&self) -> Result<(String, String)> {
+        self.whoami_token().map(|(person, prefix, _)| (person, prefix))
+    }
+
+    /// The person, the board prefix and the token's id (a hub older than the desktop sends no id).
+    pub fn whoami_token(&self) -> Result<(String, String, Option<String>)> {
         let v = self.call("GET", "/hub/v1/whoami", None)?;
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
         match (s("person"), s("prefix")) {
-            (Some(p), Some(x)) => Ok((p, x)),
+            (Some(p), Some(x)) => Ok((p, x, s("token"))),
             _ => Err(Error::internal("the hub's whoami is not the shape loom reads")),
         }
     }
@@ -158,9 +165,9 @@ impl HttpTransport {
         Ok(serde_json::from_value(self.call("GET", "/hub/v1/outcomes", None)?)?)
     }
 
-    /// CER-746: the team board's cards (`GET /hub/v1/cards`, the board's own read).
-    pub fn cards(&self) -> Result<Value> {
-        self.call("GET", "/hub/v1/cards", None)
+    /// The shared board's items (`GET /hub/v1/items`).
+    pub fn shared_items(&self) -> Result<Vec<crate::contract::SharedItem>> {
+        Ok(serde_json::from_value(self.call("GET", "/hub/v1/items", None)?)?)
     }
 
     /// CER-646: splits a card into modules as this laptop's person, with one Jira story each when `jira`.
@@ -426,6 +433,31 @@ pub fn pass_if_linked(app: &mut App) -> Result<Option<Pass>> {
 }
 
 pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Result<Pass> {
+    Ok(leased(app, |app, holder| pass_held(app, hub, rules, holder))?
+        .unwrap_or_else(|| Pass { joined_existing: true, ..Default::default() }))
+}
+
+/// The room's part of a pass, when the hub pushed a message, a receipt or a sealed send, or a session just sent one:
+/// the room (its sends through `send_room`), sealed sends and the team exchange, under the same lease and backoff
+/// as a full pass. Each step runs whatever the others did. False when another pass holds the lease and does it.
+pub fn room_pass(app: &mut App, hub: &dyn HubLink) -> Result<bool> {
+    let ran = leased(app, |app, holder| {
+        let room = match hub.room() {
+            Some(mut t) => room_step(app, &mut *t, holder).map(|_| ()),
+            None => Ok(()),
+        };
+        let sealed = hub.sealed().map_or(Ok(()), |h| sealed::step(app, h).map(|_| ()));
+        let team = match team::step(app, hub, holder) {
+            Err(e) if e.details.get("status").and_then(Value::as_u64) == Some(404) => Ok(()),
+            done => done.map(|_| ()),
+        };
+        room.and(sealed).and(team)
+    })?;
+    Ok(ran.is_some())
+}
+
+/// Runs `f` while this process holds the link lease; None when another pass holds it.
+fn leased<T>(app: &mut App, f: impl FnOnce(&mut App, &str) -> Result<T>) -> Result<Option<T>> {
     let holder = crate::server::random_hex(8)?;
     let now = app.clock.now();
     let taken = app.write(Source::Sync, |tx, _| {
@@ -436,16 +468,16 @@ pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Re
         Ok(true)
     })?;
     if !taken {
-        return Ok(Pass { joined_existing: true, ..Default::default() });
+        return Ok(None);
     }
-    let done = pass_held(app, hub, rules, &holder);
+    let done = f(app, &holder);
     let _ = app.write(Source::Sync, |tx, _| {
         if tx.meta(LEASE)?.is_some_and(|v| v.starts_with(&format!("{holder}|"))) {
             tx.delete_meta(LEASE)?;
         }
         Ok(())
     });
-    done
+    done.map(Some)
 }
 
 /// The deadline the hub set under `key` (Retry-After), while it holds: one set in the clock's future, or further
@@ -894,7 +926,7 @@ fn module_arg(m: &str) -> Value {
 pub fn cards(app: &mut App, column: Option<&str>, person: Option<&str>) -> Result<Out> {
     let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
     let hub = HttpTransport::new(&link.url, &read_token(app)?);
-    let board: Vec<crate::contract::SharedItem> = serde_json::from_value(hub.cards()?)?;
+    let board = hub.shared_items()?;
     let column_for = |stage| match stage {
         Stage::Planned => "shaping",
         Stage::Building => "building",
@@ -931,10 +963,16 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
                 return Err(Error::usage("give the laptop token on stdin (it starts with lhub_)"));
             }
             let hub = HttpTransport::new(&url, &token);
-            let (person, prefix) = hub.whoami()?;
+            let (person, prefix, token_id) = hub.whoami_token()?;
             write_token(&token_path(app), &token)?;
             let l = Linked { url: hub.url.clone(), person: person.clone(), prefix: prefix.clone() };
-            app.write(Source::Cli, |tx, _| set_linked(tx, &l))?;
+            app.write(Source::Cli, |tx, _| {
+                set_linked(tx, &l)?;
+                match &token_id {
+                    Some(id) => tx.set_meta(TOKEN_ID, id),
+                    None => tx.delete_meta(TOKEN_ID),
+                }
+            })?;
             sealed::register(app, &hub)?;
             Out::new(&json!({"hub": hub.url, "person": person, "prefix": prefix}), format!("linked to {} as {person}", hub.url))
         }
@@ -943,7 +981,9 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             let hub = HttpTransport::new(&link.url, &read_token(app)?);
             let p = pass(app, &hub, &rules::AllowList)?;
             let _ = desktop::publish(app, &hub);
-            let _ = desktop::pull(app, &hub);
+            if desktop::pull(app, &hub).unwrap_or(false) {
+                let _ = room_pass(app, &hub);
+            }
             let mut text = match &p.offline {
                 _ if p.joined_existing => "shared board refreshed; the background link owns the fact pass".into(),
                 Some(why) => format!("the hub is out of reach ({why}); facts stay queued"),
@@ -1013,7 +1053,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner unlinks this laptop").map(|_| ()))?;
             let _ = std::fs::remove_file(token_path(app));
             app.write(Source::Cli, |tx, _| {
-                for k in [URL, PERSON, PREFIX] {
+                for k in [URL, PERSON, PREFIX, TOKEN_ID] {
                     tx.delete_meta(k)?;
                 }
                 Ok(())

@@ -61,7 +61,7 @@ fn start_hub(name: &str) -> Hub {
     let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
     let state = Arc::new(HubState {
         db: db.clone(),
-        cfg: HubConfig { prefix: "TEAM".into(), oidc: None },
+        cfg: HubConfig { prefix: "TEAM".into() },
         clock: Box::new(At(now())),
     });
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1235,31 +1235,6 @@ fn comments_thread_on_a_card_and_links_show_on_both_cards() {
     assert!(story::unlink(&*h.db, "lead", "TEAM-2", "TEAM-1", at(9)).is_err());
 }
 
-/// A hub reached at its own loopback address as its public URL, so a browser write's Origin can match it.
-fn start_signed_hub(name: &str) -> Hub {
-    let dir = temp_dir(name);
-    let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.set_nonblocking(true).unwrap();
-    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-    let oidc = loom::hub::oidc::OidcConfig {
-        issuer: "https://id.acme.example".into(),
-        client_id: "hub".into(),
-        public_url: url.clone(),
-        ..Default::default()
-    };
-    let state = Arc::new(HubState { db: db.clone(), cfg: HubConfig { prefix: "TEAM".into(), oidc: Some(oidc) }, clock: Box::new(At(now())) });
-    std::thread::spawn(move || hub::serve_on(l, state));
-    Hub { url, db, dir }
-}
-
-/// A browser session for `who`: its cookie.
-fn signed_in(h: &Hub, who: &str) -> String {
-    let token = format!("session-of-{who}");
-    h.db.put_web_session(&loom::hub::http::sha256_hex(&token), who, at(24 * 60)).unwrap();
-    format!("loom_hub={token}")
-}
-
 /// One HTTP request to the hub as a browser would send it: status and JSON body.
 fn browser(h: &Hub, method: &str, path: &str, cookie: Option<&str>, origin: Option<&str>, body: Option<&Value>) -> (u16, Value) {
     use std::io::{Read, Write};
@@ -1292,14 +1267,18 @@ fn browser(h: &Hub, method: &str, path: &str, cookie: Option<&str>, origin: Opti
     (status, json.unwrap_or(Value::Null))
 }
 
+/// S7: the hub has no browser sign-in or browser routes left, whatever cookie a request carries.
 #[test]
 fn browser_writes_are_retired() {
-    let h = start_signed_hub("native-hub-no-browser-writes");
+    let h = start_hub("native-hub-no-browser-writes");
     person(&h, "ana");
-    let session = signed_in(&h, "ana");
     let origin = Some(h.url.as_str());
-    for path in ["/hub/api/outcomes/TEAM-1/comments", "/api/render", "/api/preview"] {
-        assert_eq!(browser(&h, "POST", path, Some(&session), origin, Some(&json!({}))).0, 404, "{path}");
+    let cookie = Some("loom_hub=session-of-ana");
+    for path in ["/hub/api/outcomes/TEAM-1/comments", "/api/render", "/api/preview", "/hub/logout"] {
+        assert_eq!(browser(&h, "POST", path, cookie, origin, Some(&json!({}))).0, 404, "{path}");
+    }
+    for path in ["/hub/login", "/hub/callback?code=c&state=s", "/hub/api/tokens"] {
+        assert_eq!(browser(&h, "GET", path, cookie, origin, None).0, 404, "{path}");
     }
 }
 

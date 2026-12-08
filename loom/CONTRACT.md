@@ -14,9 +14,15 @@ shared content and its canonical item link. Linked agent facts supply the stage.
 Ordering and planning updates carry no stage field.
 
 The websocket contract uses JSON frames tagged by `type`. Subscribe with the
-last applied sequence, then apply change, presence, chat, receipt and sealed
+last applied sequence, then apply change, snapshot, chat, receipt and sealed
 frames in sequence order. The hub scopes frames to the authenticated subscriber.
 Sealed frames carry ciphertext. A reconnect subscribes from the persisted cursor.
+A cursor older than the hub keeps gets one `snapshot` that replaces the client's
+board. A change whose item has `ended: "cancelled"` removes it. Chat, receipt and
+sealed frames only wake the link's room pass, which delivers them. Presence
+frames carry no sequence: the hub sends each person's sessions on subscribe and
+when they change. Room envelopes keep `work` as a local item id; a shared item
+travels in `shared_work`, which older laptops ignore.
 
 The desktop bridge takes `call(name, args)` and returns a JSON value or a
 structured error. These are the named operations for the first desktop app.

@@ -607,7 +607,7 @@ fn sync_send(app: &mut App, message: &Sent) {
     if matches!(queue, Ok(Some(_)))
         && let Ok(Some(hub)) = crate::link::desktop::transport(app)
     {
-        let _ = crate::link::desktop::flush_room(app, &hub);
+        let _ = crate::link::room_pass(app, &hub);
     }
 }
 

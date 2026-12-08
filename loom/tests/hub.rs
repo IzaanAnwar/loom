@@ -53,7 +53,7 @@ fn start_hub(name: &str) -> Hub {
     let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
     let state = Arc::new(HubState {
         db: db.clone(),
-        cfg: HubConfig { prefix: "TEAM".into(), oidc: None },
+        cfg: HubConfig { prefix: "TEAM".into() },
         clock: Box::new(At(T0.parse().unwrap())),
     });
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -663,119 +663,13 @@ fn raw(url: &str, method: &str, path: &str, cookie: Option<&str>) -> (u16, Vec<(
     (status, headers, body.to_string())
 }
 
-/// A hub with a sign-in provider on loopback (it admits ana@acme.example as acme-ana): the hub's URL, its database
-/// and folder, and how many codes the provider traded.
-fn oidc_hub(name: &str) -> (String, Arc<SqliteHub>, PathBuf, Arc<std::sync::atomic::AtomicUsize>) {
-    use axum::routing::{get, post};
-    let provider = TcpListener::bind("127.0.0.1:0").unwrap();
-    provider.set_nonblocking(true).unwrap();
-    let issuer = format!("http://127.0.0.1:{}", provider.local_addr().unwrap().port());
-    let exchanged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    {
-        let issuer = issuer.clone();
-        let exchanged = exchanged.clone();
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            rt.block_on(async move {
-                let doc = json!({"issuer": issuer, "authorization_endpoint": format!("{issuer}/auth"),
-                    "token_endpoint": format!("{issuer}/token"), "userinfo_endpoint": format!("{issuer}/userinfo")});
-                let app = axum::Router::new()
-                    .route("/.well-known/openid-configuration", get(move || async move { axum::Json(doc) }))
-                    .route(
-                        "/token",
-                        post(move || {
-                            exchanged.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            async { axum::Json(json!({"access_token": "provider-token"})) }
-                        }),
-                    )
-                    .route(
-                        "/userinfo",
-                        get(|| async {
-                            axum::Json(json!({"sub": "s-1", "email": "ana@acme.example", "email_verified": true}))
-                        }),
-                    );
-                let l = tokio::net::TcpListener::from_std(provider).unwrap();
-                axum::serve(l, app).await.unwrap();
-            });
-        });
-    }
-    let dir = temp_dir(name);
-    let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.set_nonblocking(true).unwrap();
-    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-    let state = Arc::new(HubState {
-        db: db.clone(),
-        cfg: HubConfig {
-            prefix: "TEAM".into(),
-            oidc: Some(loom::hub::oidc::OidcConfig {
-                issuer: issuer.clone(),
-                client_id: "loom".into(),
-                client_secret: None,
-                public_url: url.clone(),
-                allow_domains: vec![],
-                trust_email: false,
-            }),
-        },
-        clock: Box::new(At(T0.parse().unwrap())),
-    });
-    std::thread::spawn(move || hub::serve_on(l, state));
-    db.upsert_person(&loom::hub::model::Person {
-        id: "acme-ana".into(),
-        name: None,
-        email: Some("ana@acme.example".into()),
-        issuer: None,
-        subject: None,
-        created_at: T0.parse().unwrap(),
-    })
-    .unwrap();
-    (url, db, dir, exchanged)
-}
-
-/// F-71: a sign-in's state is bound to the browser that started it: a callback without the login cookie (a
-/// forwarded link, login CSRF) is refused before any code exchange; the browser that started it gets in.
-#[test]
-fn a_sign_in_callback_needs_the_browser_that_started_it() {
-    let (url, _db, dir, exchanged) = oidc_hub("hub-oidc");
-    let (status, headers, _) = raw(&url, "GET", "/hub/login", None);
-    assert!((300..400).contains(&status), "{status}");
-    let location = headers.iter().find(|(k, _)| k == "location").map(|(_, v)| v.clone()).unwrap();
-    let st = location.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string();
-    let login_cookie = headers
-        .iter()
-        .filter(|(k, _)| k == "set-cookie")
-        .map(|(_, v)| v.split(';').next().unwrap().to_string())
-        .find(|c| c.starts_with("loom_hub_login="))
-        .expect("the login sets a browser-bound cookie");
-
-    // Another browser (no cookie) follows the forwarded callback link: refused, and the code is never traded.
-    let path = format!("/hub/callback?code=c-1&state={st}");
-    let (status, headers, _) = raw(&url, "GET", &path, None);
-    assert!(status == 401 || status == 403, "{status}");
-    assert!(!headers.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("loom_hub=")), "no session");
-    // F-76: a refused callback clears the login cookie too.
-    assert!(
-        headers.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("loom_hub_login=;") && v.contains("Max-Age=0")),
-        "{headers:?}"
-    );
-    assert_eq!(exchanged.load(std::sync::atomic::Ordering::SeqCst), 0, "no code exchange without the cookie");
-
-    // The browser that started it gets in.
-    let (status, headers, _) = raw(&url, "GET", &path, Some(&login_cookie));
-    assert!((300..400).contains(&status), "{status}");
-    assert!(headers.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("loom_hub=")), "{headers:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-
 #[test]
 fn the_native_hub_has_no_browser_pages() {
-    let (url, _db, dir, _) = oidc_hub("native-hub");
-    for path in ["/hub", "/hub/board/TEAM-12", "/hub/people", "/hub/api/me", "/api/render"] {
-        assert_eq!(raw(&url, "GET", path, None).0, 404, "{path}");
+    let h = start_hub("native-hub");
+    for path in ["/hub", "/hub/board/TEAM-12", "/hub/people", "/hub/api/me", "/api/render", "/hub/login", "/hub/callback"] {
+        assert_eq!(raw(&h.url, "GET", path, None).0, 404, "{path}");
     }
-    assert_eq!(raw(&url, "GET", "/hub/v1/insights", None).0, 401);
-    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(raw(&h.url, "GET", "/hub/v1/insights", None).0, 401);
 }
 
 /// CER-746: `loom hub cards` reads the team board with the laptop's token: id, title, assignee, column, target

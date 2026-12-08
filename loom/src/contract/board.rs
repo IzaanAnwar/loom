@@ -67,6 +67,15 @@ pub struct SharedItem {
     pub history: Vec<HistoryEntry>,
     pub link: String,
     pub parts: Vec<AgentPart>,
+    /// `cancelled` or `closed` once the item ended; a client drops a cancelled item from its board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
+}
+
+impl SharedItem {
+    pub fn cancelled(&self) -> bool {
+        self.ended.as_deref() == Some("cancelled")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

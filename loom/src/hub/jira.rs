@@ -537,7 +537,8 @@ impl Pass<'_> {
         let stage_was = db.meta(&format!("{baseline}.stage"))?;
         self.renew()?;
         if let Some(remote) = self.cards.status(key).map_err(Stop::Jira)? {
-            let local_changed = stage_was.as_deref().is_some_and(|prior| prior != desired);
+            // With no baseline the hub's stage wins, as its title does.
+            let local_changed = stage_was.as_deref().is_none_or(|prior| prior != desired);
             let moved_in_jira = o.jira_status.as_deref().is_some_and(|prior| !prior.is_empty() && prior != remote);
             if local_changed && moved_in_jira && remote != desired {
                 self.out.failed.push(format!("{} and {key} both changed status", o.id));
@@ -574,14 +575,16 @@ impl Pass<'_> {
     }
 }
 
+#[derive(Debug, PartialEq)]
 enum Direction { In, Out, Same, Conflict }
 
+/// Which side's title moves. With no baseline (the first sync) the hub's title wins and Jira is updated.
 fn reconcile(baseline: Option<&str>, local: &str, remote: &str) -> Direction {
     if local == remote {
         return Direction::Same;
     }
     match baseline {
-        None => Direction::In,
+        None => Direction::Out,
         Some(previous) if previous == local => Direction::In,
         Some(previous) if previous == remote => Direction::Out,
         Some(_) => Direction::Conflict,

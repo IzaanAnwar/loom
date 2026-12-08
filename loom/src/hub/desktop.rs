@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,9 +14,12 @@ use super::api::{ApiResult, blocking, laptop_token, unauthorized};
 use crate::contract::{AgentPart, Frame, SharedDraft, SharedId, SharedOrder};
 use crate::domain::ops::claim::check_session_name;
 use crate::domain::team::rules::PresenceRow;
+use crate::clock::Ts;
 use crate::error::{Error, Result};
 
 const INTERVAL: Duration = Duration::from_millis(350);
+/// Feed rows the hub keeps; a laptop further behind gets a snapshot of the board.
+pub const FEED_KEEP: i64 = 20_000;
 
 #[derive(Serialize, Deserialize)]
 pub struct FeedPage {
@@ -80,7 +84,11 @@ pub async fn events(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(qu
     if query.after < 0 {
         return Err(Error::usage("the event cursor must be nonnegative").into());
     }
-    let (frames, next_seq) = blocking(move || s.db.desktop_frames(&token, query.after, s.now())).await?;
+    let (frames, next_seq) = blocking(move || {
+        let now = s.now();
+        let (frames, next) = s.db.desktop_frames(&token, query.after, now)?;
+        Ok((s.db.desktop_presence_now(now)?.into_iter().chain(frames).collect::<Vec<_>>(), next))
+    }).await?;
     Ok(Json(FeedPage { frames, next_seq }).into_response())
 }
 
@@ -120,12 +128,18 @@ async fn serve(mut ws: WebSocket, s: Arc<HubState>, token: super::model::LaptopT
         return Err(Error::usage("the event cursor must be nonnegative"));
     }
     let mut cursor = after_seq;
+    let mut seen: BTreeMap<String, Vec<PresenceRow>> = BTreeMap::new();
     loop {
-        let (frames, next) = {
+        let (frames, next, presence) = {
             let (s, token) = (s.clone(), token.clone());
-            blocking(move || s.db.desktop_frames(&token, cursor, s.now())).await?
+            blocking(move || {
+                let now = s.now();
+                let (frames, next) = s.db.desktop_frames(&token, cursor, now)?;
+                Ok((frames, next, s.db.desktop_presence_now(now)?))
+            }).await?
         };
-        for frame in frames {
+        let presence = presence_changes(&mut seen, presence, s.now());
+        for frame in presence.into_iter().chain(frames) {
             let body = serde_json::to_string(&frame)?;
             let sent = tokio::time::timeout(Duration::from_secs(5), ws.send(Message::Text(body.into()))).await;
             if !matches!(sent, Ok(Ok(()))) {
@@ -140,5 +154,49 @@ async fn serve(mut ws: WebSocket, s: Arc<HubState>, token: super::model::LaptopT
             Ok(None | Some(Err(_) | Ok(Message::Close(_)))) => return Ok(()),
             _ => (),
         }
+    }
+}
+
+/// The presence frames a subscriber hasn't seen: everyone on the first call, then each person whose sessions
+/// changed, and an empty list for a person whose laptops went quiet.
+fn presence_changes(seen: &mut BTreeMap<String, Vec<PresenceRow>>, now: Vec<Frame>, at: Ts) -> Vec<Frame> {
+    let mut out = Vec::new();
+    let mut current = BTreeMap::new();
+    for frame in now {
+        if let Frame::Presence { person, sessions, .. } = &frame {
+            current.insert(person.clone(), sessions.clone());
+            if seen.get(person) != Some(sessions) {
+                out.push(frame);
+            }
+        }
+    }
+    for person in seen.keys().filter(|person| !current.contains_key(*person)) {
+        out.push(Frame::Presence { person: person.clone(), at, sessions: vec![] });
+    }
+    *seen = current;
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(session: &str) -> PresenceRow {
+        PresenceRow { session: session.into(), status: "live".into() }
+    }
+
+    fn frame(person: &str, sessions: Vec<PresenceRow>) -> Frame {
+        Frame::Presence { person: person.into(), at: "2026-01-01T12:00:00Z".parse().unwrap(), sessions }
+    }
+
+    #[test]
+    fn a_subscriber_gets_presence_once_then_only_changes() {
+        let at = "2026-01-01T12:00:00Z".parse().unwrap();
+        let mut seen = BTreeMap::new();
+        assert_eq!(presence_changes(&mut seen, vec![frame("alex", vec![row("one")])], at).len(), 1);
+        assert!(presence_changes(&mut seen, vec![frame("alex", vec![row("one")])], at).is_empty());
+        let moved = presence_changes(&mut seen, vec![frame("alex", vec![row("two")])], at);
+        assert_eq!(moved, vec![frame("alex", vec![row("two")])]);
+        assert_eq!(presence_changes(&mut seen, vec![], at), vec![frame("alex", vec![])]);
     }
 }

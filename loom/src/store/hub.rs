@@ -33,6 +33,10 @@ pub trait HubStore: Send + Sync {
     fn shared_stage(&self, outcome: &str) -> Result<Option<crate::domain::model::Stage>>;
     fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts) -> Result<(Vec<Frame>, i64)>;
     fn desktop_presence(&self, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()>;
+    /// Each person's live sessions now (presence frames, outside the feed's sequence).
+    fn desktop_presence_now(&self, now: Ts) -> Result<Vec<Frame>>;
+    /// Keeps the newest `keep` feed rows; an older cursor reads a snapshot.
+    fn desktop_compact(&self, keep: i64) -> Result<()>;
     fn upsert_person(&self, p: &Person) -> Result<()>;
     fn person(&self, id: &str) -> Result<Option<Person>>;
     fn person_by_subject(&self, issuer: &str, subject: &str) -> Result<Option<Person>>;
@@ -45,12 +49,6 @@ pub trait HubStore: Send + Sync {
     /// Revokes one of `person`'s tokens; false when it isn't theirs or was revoked already.
     fn revoke_token(&self, person: &str, id: &str, now: Ts) -> Result<bool>;
 
-    fn put_web_session(&self, hash: &str, person: &str, expires: Ts) -> Result<()>;
-    fn web_session(&self, hash: &str, now: Ts) -> Result<Option<String>>;
-    fn drop_web_session(&self, hash: &str) -> Result<()>;
-    fn put_login_state(&self, state: &str, nonce: &str, verifier: &str, expires: Ts) -> Result<()>;
-    /// Takes the sign-in state once: (nonce, verifier) while it hasn't expired.
-    fn take_login_state(&self, state: &str, now: Ts) -> Result<Option<(String, String)>>;
 
     /// Stores envelopes once per id; returns how many were new.
     fn insert_envelopes(&self, rows: &[(String, String, String, String)], now: Ts) -> Result<usize>;
@@ -449,6 +447,29 @@ fn reservation_row(r: &Row) -> rusqlite::Result<Reservation> {
     })
 }
 
+/// The items under these outcomes as their newest stage facts left them (the primary key (outcome_id, person_id,
+/// work_id): one row per item, every one of them).
+pub(super) fn outcome_item_rows(c: &rusqlite::Connection, outcomes: &[&str]) -> Result<Vec<ItemState>> {
+    let mut st = c.prepare(
+        "SELECT outcome_id, person_id, work_id, repo, stage, since, prs FROM outcome_item \
+         WHERE outcome_id IN (SELECT value FROM json_each(?1)) \
+         AND stage IS NOT NULL AND (left_at IS NULL OR since > left_at) ORDER BY outcome_id, person_id, work_id",
+    )?;
+    let rows = st.query_map([serde_json::to_string(outcomes)?], |r| {
+        let prs: String = r.get(6)?;
+        Ok(ItemState {
+            outcome_id: r.get(0)?,
+            person_id: r.get(1)?,
+            work_id: r.get(2)?,
+            repo: r.get(3)?,
+            stage: r.get(4)?,
+            since: r.get(5)?,
+            prs: serde_json::from_str(&prs).unwrap_or_default(),
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 impl HubStore for SqliteHub {
     fn shared_items(&self) -> Result<Vec<SharedItem>> {
         desktop::items(&*self.c.lock()?)
@@ -480,6 +501,14 @@ impl HubStore for SqliteHub {
 
     fn desktop_presence(&self, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()> {
         desktop::presence(&mut *self.c.lock()?, laptop, sessions, now)
+    }
+
+    fn desktop_presence_now(&self, now: Ts) -> Result<Vec<Frame>> {
+        desktop::presence_now(&*self.c.lock()?, now)
+    }
+
+    fn desktop_compact(&self, keep: i64) -> Result<()> {
+        desktop::compact(&mut *self.c.lock()?, keep)
     }
 
     fn upsert_person(&self, p: &Person) -> Result<()> {
@@ -552,47 +581,6 @@ impl HubStore for SqliteHub {
             "UPDATE laptop_token SET revoked_at = ? WHERE id = ? AND person_id = ? AND revoked_at IS NULL",
             params![now, id, person],
         )? > 0)
-    }
-
-    fn put_web_session(&self, hash: &str, person: &str, expires: Ts) -> Result<()> {
-        let c = self.c.lock()?;
-        c.execute("DELETE FROM web_session WHERE expires_at < ?", params![expires.minus(Duration::from_secs(30 * 86_400))])?;
-        c.execute("INSERT INTO web_session (hash, person_id, expires_at) VALUES (?, ?, ?)", params![hash, person, expires])?;
-        Ok(())
-    }
-
-    fn web_session(&self, hash: &str, now: Ts) -> Result<Option<String>> {
-        Ok(self
-            .c
-            .lock()?
-            .query_row("SELECT person_id FROM web_session WHERE hash = ? AND expires_at > ?", params![hash, now], |r| r.get(0))
-            .optional()?)
-    }
-
-    fn drop_web_session(&self, hash: &str) -> Result<()> {
-        self.c.lock()?.execute("DELETE FROM web_session WHERE hash = ?", [hash])?;
-        Ok(())
-    }
-
-    fn put_login_state(&self, state: &str, nonce: &str, verifier: &str, expires: Ts) -> Result<()> {
-        let c = self.c.lock()?;
-        c.execute("DELETE FROM login_state WHERE expires_at < ?", params![expires.minus(Duration::from_secs(3600))])?;
-        c.execute(
-            "INSERT INTO login_state (state, nonce, verifier, expires_at) VALUES (?, ?, ?, ?)",
-            params![state, nonce, verifier, expires],
-        )?;
-        Ok(())
-    }
-
-    fn take_login_state(&self, state: &str, now: Ts) -> Result<Option<(String, String)>> {
-        let c = self.c.lock()?;
-        let got: Option<(String, String, Ts)> = c
-            .query_row("SELECT nonce, verifier, expires_at FROM login_state WHERE state = ?", [state], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
-            .optional()?;
-        c.execute("DELETE FROM login_state WHERE state = ?", [state])?;
-        Ok(got.filter(|(_, _, exp)| *exp > now).map(|(n, v, _)| (n, v)))
     }
 
     fn insert_envelopes(&self, rows: &[(String, String, String, String)], now: Ts) -> Result<usize> {
@@ -677,24 +665,7 @@ impl HubStore for SqliteHub {
 
     fn outcome_items(&self, outcome: &str) -> Result<Vec<ItemState>> {
         let c = self.c.lock()?;
-        // The primary key (outcome_id, person_id, work_id): one row per item, every one of them.
-        let mut st = c.prepare(
-            "SELECT outcome_id, person_id, work_id, repo, stage, since, prs FROM outcome_item WHERE outcome_id = ? \
-             AND stage IS NOT NULL AND (left_at IS NULL OR since > left_at) ORDER BY person_id, work_id",
-        )?;
-        let rows = st.query_map([outcome], |r| {
-            let prs: String = r.get(6)?;
-            Ok(ItemState {
-                outcome_id: r.get(0)?,
-                person_id: r.get(1)?,
-                work_id: r.get(2)?,
-                repo: r.get(3)?,
-                stage: r.get(4)?,
-                since: r.get(5)?,
-                prs: serde_json::from_str(&prs).unwrap_or_default(),
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        outcome_item_rows(&c, &[outcome])
     }
 
     fn open_decisions(&self, outcome: &str) -> Result<Vec<String>> {

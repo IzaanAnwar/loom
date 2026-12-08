@@ -10,7 +10,10 @@ use super::SharedItem;
 pub enum Frame {
     Subscribe { after_seq: i64 },
     Change { seq: i64, item: SharedItem },
-    Presence { seq: i64, person: String, at: Ts, sessions: Vec<PresenceRow> },
+    /// Every shared item at `seq`, sent instead of changes the hub no longer keeps: it replaces the client's board.
+    Snapshot { seq: i64, items: Vec<SharedItem> },
+    /// A person's live sessions now. Presence is a snapshot outside the sequence, sent on subscribe and on change.
+    Presence { person: String, at: Ts, sessions: Vec<PresenceRow> },
     Chat { seq: i64, envelope: Envelope },
     Receipt { seq: i64, message_id: String, person: String, status: ReceiptKind, at: Ts },
     Sealed { seq: i64, message_id: String, sender_laptop: String, payload: Boxed },
@@ -21,4 +24,15 @@ pub enum Frame {
 pub enum ReceiptKind {
     Delivered,
     Read,
+}
+
+impl Frame {
+    /// The feed position a frame moves the cursor to; presence and subscribe are outside the sequence.
+    pub fn seq(&self) -> Option<i64> {
+        match self {
+            Frame::Subscribe { .. } | Frame::Presence { .. } => None,
+            Frame::Change { seq, .. } | Frame::Snapshot { seq, .. } | Frame::Chat { seq, .. }
+            | Frame::Receipt { seq, .. } | Frame::Sealed { seq, .. } => Some(*seq),
+        }
+    }
 }

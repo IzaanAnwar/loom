@@ -1,7 +1,7 @@
 //! `loom hub` (CER-561): the team layer's server, the same binary in another mode with its own database. Laptops
 //! stay the source of truth: the hub holds only the shared copies they send (team room envelopes, summarised facts)
-//! and the outcomes people assign to people on the team board, so it can be rebuilt from the laptops. People sign in
-//! with any OpenID Connect provider; laptops use revocable tokens of which the hub keeps only the hash.
+//! and the shared board people plan on, so it can be rebuilt from the laptops. Laptops and the desktop app use
+//! revocable tokens the hub admin makes (`loom hub token new`); the hub keeps only their hash.
 
 pub mod api;
 pub mod board;
@@ -12,7 +12,6 @@ pub mod http;
 pub mod insights;
 pub mod jira;
 pub mod model;
-pub mod oidc;
 pub mod sealed;
 pub mod story;
 pub mod team;
@@ -61,7 +60,6 @@ pub const FACT_KINDS: [&str; 19] = [
 pub struct HubConfig {
     /// The outcome id prefix on every board: `TEAM-12`.
     pub prefix: String,
-    pub oidc: Option<oidc::OidcConfig>,
 }
 
 pub struct HubState {
@@ -79,15 +77,6 @@ impl HubState {
     pub fn wake_jira(&self) {
         jira::wake();
     }
-
-    /// The origin a board write must come from.
-    pub fn origin(&self) -> String {
-        let url = self.cfg.oidc.as_ref().map(|o| o.public_url.trim_end_matches('/').to_string()).unwrap_or_default();
-        match url.split_once("://") {
-            Some((scheme, rest)) => format!("{scheme}://{}", rest.split('/').next().unwrap_or(rest)),
-            None => url,
-        }
-    }
 }
 
 pub fn router(state: Arc<HubState>) -> Router {
@@ -97,7 +86,8 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/v1/envelopes", post(api::send).get(api::pull))
         .route("/hub/v1/facts", post(api::facts))
         .route("/hub/v1/outcomes", get(api::my_outcomes))
-        .route("/hub/v1/cards", get(desktop::list))
+        // Laptops older than the shared board read the commitment board here, in its own shape.
+        .route("/hub/v1/cards", get(api::laptop_cards))
         .route("/hub/v1/items", get(desktop::list).post(desktop::create))
         .route("/hub/v1/items/order", post(desktop::order))
         .route("/hub/v1/items/{id}/comments", post(desktop::comment))
@@ -121,9 +111,6 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/v1/charts", get(api::charts))
         .route("/hub/v1/insights", get(api::team_insights))
         .route("/hub/v1/report", get(api::daily))
-        .route("/hub/login", get(api::login))
-        .route("/hub/callback", get(api::callback))
-        .route("/hub/logout", post(api::logout))
         .with_state(state)
 }
 
@@ -239,40 +226,6 @@ pub fn reassign_on_accept(db: &dyn HubStore, ack: &crate::domain::team::Envelope
     Ok(())
 }
 
-/// Who may sign in: the person already known by this provider subject; else a person the admin added with this
-/// verified email; else, with a verified email in an allowed domain, a new person. Nobody else.
-pub fn admit(db: &dyn HubStore, cfg: &oidc::OidcConfig, who: &oidc::Identity, now: Ts) -> Result<Person> {
-    if let Some(p) = db.person_by_subject(&cfg.issuer, &who.subject)? {
-        return Ok(p);
-    }
-    let email = who.email.clone().filter(|_| who.email_verified);
-    let Some(email) = email else {
-        return Err(Error::refused("sign-in refused: the provider sent no verified email"));
-    };
-    let added = db.people()?.into_iter().find(|p| p.email.as_deref() == Some(email.as_str()) && p.subject.is_none());
-    let mut p = match added {
-        Some(p) => p,
-        None => {
-            let domain = email.rsplit_once('@').map(|(_, d)| d.to_string()).unwrap_or_default();
-            if !cfg.allow_domains.iter().any(|d| d.eq_ignore_ascii_case(&domain)) {
-                return Err(Error::refused("sign-in refused: ask the hub admin to add you (`loom hub person add`)"));
-            }
-            let id = oidc::id_from_email(&email).ok_or_else(|| Error::refused("sign-in refused: no usable id"))?;
-            if db.person(&id)?.is_some() {
-                return Err(Error::refused("sign-in refused: that id is someone else's; ask the hub admin to add you"));
-            }
-            Person { id, name: who.name.clone(), email: Some(email), issuer: None, subject: None, created_at: now }
-        }
-    };
-    p.issuer = Some(cfg.issuer.clone());
-    p.subject = Some(who.subject.clone());
-    if p.name.is_none() {
-        p.name = who.name.clone();
-    }
-    db.upsert_person(&p)?;
-    Ok(p)
-}
-
 #[derive(Debug, Subcommand)]
 pub enum HubCmd {
     /// Run the hub: its HTTP API and the team board, on its own database.
@@ -284,20 +237,17 @@ pub enum HubCmd {
         /// The outcome id prefix on every board.
         #[arg(long, default_value = "TEAM")]
         prefix: String,
-        /// The OpenID Connect issuer people sign in with (its discovery document is read from it).
-        #[arg(long)]
-        oidc_issuer: Option<String>,
-        #[arg(long)]
-        oidc_client_id: Option<String>,
-        /// Where people reach the hub: the sign-in redirect comes back here.
+        /// Where people reach the hub: stories in Jira link back to it.
         #[arg(long)]
         public_url: Option<String>,
-        /// An email domain whose verified addresses may sign in without being added (repeatable).
-        #[arg(long = "allow-domain")]
+        /// Browser sign-in was removed: these are accepted so an older deployment still starts, and ignored.
+        #[arg(long, hide = true)]
+        oidc_issuer: Option<String>,
+        #[arg(long, hide = true)]
+        oidc_client_id: Option<String>,
+        #[arg(long = "allow-domain", hide = true)]
         allow_domains: Vec<String>,
-        /// The provider sends no `email_verified` claim (Microsoft Entra ID does not): count its emails as verified.
-        /// Only for a single-tenant issuer, whose emails the directory's admins set.
-        #[arg(long)]
+        #[arg(long, hide = true)]
         oidc_trust_email: bool,
         /// Keep this Jira project in sync for the team (every 15 minutes, and right after a card asks for a story,
         /// through `acli` on the hub's host). Without it the hub makes no Jira stories.
@@ -326,7 +276,8 @@ pub enum HubCmd {
     /// People on the hub (run on the hub's host).
     #[command(subcommand)]
     Person(PersonCmd),
-    /// Laptop tokens (run on the hub's host; people also make them on the team board).
+    /// Laptop tokens: the hub admin makes one per laptop and revokes it when the laptop leaves (run on the hub's
+    /// host).
     #[command(subcommand)]
     Token(TokenCmd),
     /// Keep Jira in sync for the team once: a story for each card that asked for one, its status from the rolled-up
@@ -461,35 +412,24 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) || prefix.is_empty() {
                 return Err(Error::usage("--prefix is letters and digits, such as TEAM"));
             }
-            let oidc = match (oidc_issuer, oidc_client_id, public_url) {
-                (Some(issuer), Some(client_id), Some(public_url)) => Some(oidc::OidcConfig {
-                    issuer,
-                    client_id,
-                    client_secret: std::env::var("LOOM_HUB_OIDC_SECRET").ok().filter(|s| !s.is_empty()),
-                    public_url,
-                    allow_domains,
-                    trust_email: oidc_trust_email,
-                }),
-                (None, None, _) => None,
-                _ => return Err(Error::usage("sign-in needs --oidc-issuer, --oidc-client-id and --public-url together")),
-            };
-            if oidc_trust_email {
-                match &oidc {
-                    None => return Err(Error::usage("--oidc-trust-email needs sign-in (--oidc-issuer)")),
-                    Some(o) if oidc::multi_tenant(&o.issuer) => {
-                        return Err(Error::usage(
-                            "--oidc-trust-email needs a single-tenant issuer: a multi-tenant one lets any directory \
-                             claim any email",
-                        ));
-                    }
-                    Some(_) => {}
-                }
+            if oidc_issuer.is_some() || oidc_client_id.is_some() || !allow_domains.is_empty() || oidc_trust_email {
+                eprintln!("loom hub: browser sign-in was removed; the --oidc-* and --allow-domain flags are ignored. \
+                           Laptops link with tokens from `loom hub token new`");
             }
             let store: Arc<dyn HubStore> = Arc::new(SqliteHub::open(&db)?);
             // CER-646: the board offers Jira stories only with a project, and a story links back to the hub.
             store.set_meta(cards::META_JIRA_PROJECT, jira_project.as_deref().unwrap_or(""))?;
             store.set_meta(cards::META_JIRA_PROJECTS, &jira_projects.join(","))?;
-            store.set_meta(jira::META_HUB_URL, oidc.as_ref().map(|o| o.public_url.as_str()).unwrap_or(""))?;
+            store.set_meta(jira::META_HUB_URL, public_url.as_deref().unwrap_or(""))?;
+            let feed = store.clone();
+            std::thread::Builder::new().name("loom-hub-feed".into()).spawn(move || {
+                loop {
+                    if let Err(e) = feed.desktop_compact(desktop::FEED_KEEP) {
+                        eprintln!("loom hub: live feed: {}", e.message);
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(600));
+                }
+            })?;
             if let Some(project) = jira_project {
                 let jira_db = store.clone();
                 std::thread::Builder::new().name("loom-hub-jira".into()).spawn(move || {
@@ -517,7 +457,7 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
                     }
                 })?;
             }
-            let state = Arc::new(HubState { db: store, cfg: HubConfig { prefix, oidc }, clock: Box::new(crate::clock::SystemClock) });
+            let state = Arc::new(HubState { db: store, cfg: HubConfig { prefix }, clock: Box::new(crate::clock::SystemClock) });
             drop(clock);
             let listener = std::net::TcpListener::bind(bind).map_err(|e| Error::refused(format!("cannot listen on {bind}: {e}")))?;
             listener.set_nonblocking(true)?;
