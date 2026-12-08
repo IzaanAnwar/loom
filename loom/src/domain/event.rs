@@ -150,8 +150,14 @@ pub mod ty {
     pub const JIRA_LINKED: &str = "jira.linked";
     pub const JIRA_UNLINKED: &str = "jira.unlinked";
     /// CER-480: loom wrote the item's loom-owned fields to its Jira issue (subject its key; data `changed`, and the
-    /// `labels_added` and `labels_removed`).
+    /// `labels_added` and `labels_removed`; CER-744: the `status` and `summary` it wrote).
     pub const JIRA_WRITTEN: &str = "jira.written";
+    /// CER-744: loom's settled view of a loom-owned field on the issue (subject the key; data `field`, `loom`, `jira`,
+    /// `how`: agreed, respected, kept_jira or kept_loom): a change made in Jira is respected, never written back.
+    pub const JIRA_SEEN: &str = "jira.seen";
+    /// CER-744: both loom and Jira changed a field since loom last settled it (subject the key; data `field`, `loom`,
+    /// `jira`, `asked`, `decision`): nothing is written until `work jira keep` or the decision answers it.
+    pub const JIRA_CONFLICT: &str = "jira.conflict";
     /// CER-480: a Jira comment named a session, which got it as a room message (subject the comment id).
     pub const JIRA_MENTIONED: &str = "jira.mentioned";
 

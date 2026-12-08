@@ -30,7 +30,7 @@ fn main() -> ExitCode {
         // Never opens the database the config names: it seeds and times scratch ones.
         cli::Command::Bench(c) => cli::bench::run(c, json),
         // The hub runs on its own database, never the laptop's.
-        cli::Command::Hub(c) => loom::hub::run(c),
+        cli::Command::Hub(c) if !c.on_laptop() => loom::hub::run(c),
         cli::Command::Hook(_) if !App::db_exists() || legacy_hook() => Ok(cli::app::Out::silent()),
         cmd => App::open(json).and_then(|mut app| cli::dispatch(&mut app, cmd)),
     };

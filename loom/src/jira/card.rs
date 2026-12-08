@@ -233,7 +233,7 @@ fn card(
     }
     let lines: Vec<String> = lines.iter().map(|l| for_export(l)).collect();
 
-    let summary = crate::domain::ops::epic_rows::short_title(&for_export(&w.title), SUMMARY_MAX);
+    let summary = summary_of(&w.title);
     // Lists carry no bodies; only a card's own item and its parts are read whole.
     let body = r.work(&w.id)?.map(|x| x.body_md).unwrap_or_default();
     let earlier = vec![super::about::from_template(&w.title, &body), super::about::about(&w.title, &body)];
@@ -302,6 +302,11 @@ fn card(
         parent,
         link,
     })
+}
+
+/// The summary a card carries for an item title: the title up to its first clause, masked.
+pub fn summary_of(title: &str) -> String {
+    crate::domain::ops::epic_rows::short_title(&for_export(title), SUMMARY_MAX)
 }
 
 /// "On it: Ana and Bo, with agent sessions a0 and b2": the accountable person and teammates with a PR on it lately,

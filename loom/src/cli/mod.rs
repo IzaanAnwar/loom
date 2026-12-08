@@ -448,6 +448,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Where { id } => core::work::where_cmd(app, &id),
         C::Digest => core::work::digest_cmd(app),
         C::Doctor => core::status::doctor(app),
+        C::Hub(crate::hub::HubCmd::Cards { column, person }) => crate::link::cards(app, column.as_deref(), person.as_deref()),
         C::Bench(_) | C::Hub(_) => Err(crate::error::Error::internal("this command runs before the database opens")),
         C::Link(c) => crate::link::run(app, c),
         C::Team(c) => crate::link::pins::run(app, c),

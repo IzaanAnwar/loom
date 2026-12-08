@@ -1,7 +1,8 @@
 //! One Jira sync, in the steps the GitHub sync uses so `loom serve` keeps its database thread free while `acli`
 //! runs: `plan` reads the cards and the id map, `fetch` asks Jira (no database), `decide` compares (pure),
 //! `perform` writes to Jira, and `apply` records links, writes, the read-back and the sync's health in one
-//! transaction. A rerun on the same state decides nothing; a hand edit of a loom-owned field is written back.
+//! transaction. A rerun on the same state decides nothing. A loom-owned field is written only when loom's side changed;
+//! a change made in Jira is respected and recorded in loom, never written back (CER-744, `respect`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -11,7 +12,8 @@ use serde_json::json;
 
 use super::acli::{self, Comment, Create, Edit, Issue};
 use super::card::{self, Card};
-use super::map::{self, Link};
+use super::map::{self, Field, Link, Sides};
+use super::respect::{self, Note, Verdict};
 use super::{ACTOR, BOARD_PREFIX, EXTERNAL_KEY, External, HEALTH_KEY, adf};
 use crate::clock::Ts;
 use crate::domain::event::ty;
@@ -42,6 +44,8 @@ pub struct Plan {
     pub max_writes: u32,
     pub cards: Vec<Card>,
     pub links: BTreeMap<String, Link>,
+    /// What loom last settled per issue and field, and the differences it leaves alone (CER-744).
+    pub sides: Sides,
     /// `[gh.repos]` keys and the short names that name them, lower case, for reading repos off labels.
     pub repo_names: BTreeMap<String, String>,
     pub accounts: BTreeMap<String, String>,
@@ -67,6 +71,7 @@ impl Plan {
             .ok_or_else(|| crate::error::Error::usage(format!("{work_id} gets no Jira card to link")))?;
         card.link = Some(link.clone());
         self.links.insert(work_id.to_string(), link);
+        self.sides.seen.insert((key.to_string(), Field::Status), map::Seen::default());
         Ok(())
     }
 }
@@ -91,6 +96,7 @@ pub fn plan(r: &dyn Reader, ctx: &Ctx) -> Result<Plan> {
         max_writes: cfg.jira.max_writes,
         cards: card::cards(r, ctx)?,
         links: map::links(r)?,
+        sides: map::sides(r)?,
         repo_names,
         accounts: cfg.jira.accounts.clone(),
         never_adopt: map::never_adopt(r)?,
@@ -221,6 +227,8 @@ pub enum Action {
         from: String,
         to: String,
     },
+    /// A field loom leaves as it is in Jira, recorded in loom only.
+    Note(Note),
 }
 
 impl Action {
@@ -230,12 +238,21 @@ impl Action {
             | Action::Adopt { work_id, .. }
             | Action::Edit { work_id, .. }
             | Action::Transition { work_id, .. } => work_id,
+            Action::Note(n) => &n.work_id,
         }
     }
 
-    /// Whether it writes to Jira (an adoption only records the link in loom).
+    /// Whether it writes to Jira (an adoption or a note is recorded in loom only).
     pub fn writes(&self) -> bool {
-        !matches!(self, Action::Adopt { .. })
+        !matches!(self, Action::Adopt { .. } | Action::Note(_))
+    }
+
+    /// The report's line; a field merely found in step has none.
+    pub fn shown(&self) -> Option<String> {
+        match self {
+            Action::Note(n) => n.line(),
+            a => Some(a.line()),
+        }
     }
 
     pub fn line(&self) -> String {
@@ -255,6 +272,9 @@ impl Action {
                 format!("update   {work_id}: {} {}", edit.key, changed.join(", "))
             }
             Action::Transition { work_id, key, from, to } => format!("status   {work_id}: {key} {from} → {to}"),
+            Action::Note(n) => {
+                n.line().unwrap_or_else(|| format!("agreed   {}: {} {}", n.work_id, n.key, n.field.as_str()))
+            }
         }
     }
 }
@@ -315,7 +335,7 @@ pub fn decide(plan: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
                 about: (!c.about.is_empty()).then(|| adf::about_hash(&c.about)),
                 status: c.status.clone(),
             }),
-            Some(i) => card_actions.extend(compare(c, i)),
+            Some(i) => card_actions.extend(compare(c, i, &plan.sides)),
         }
         let cost = card_actions.iter().filter(|a| a.writes()).count() as u32;
         if cost > 0 && writes + cost > plan.max_writes {
@@ -341,14 +361,35 @@ fn ours(plan: &Plan, i: &Issue) -> bool {
 }
 
 /// The loom-owned fields that differ: the summary and assignee of a card loom made, the status, the labels it adds,
-/// the status labels it put on itself and no longer applies, and the loom block.
-fn compare(c: &Card, i: &Issue) -> Vec<Action> {
+/// the status labels it put on itself and no longer applies, and the loom block. The summary and status are written
+/// only when loom's side changed since it last settled them (`respect::judge`).
+fn compare(c: &Card, i: &Issue, sides: &Sides) -> Vec<Action> {
     let mut edit = Edit { key: i.key.clone(), ..Default::default() };
     let mut changed = Vec::new();
-    if c.owns_summary() && i.fields.summary.trim() != c.summary.trim() {
+    let mut notes = Vec::new();
+    let mut judge = |field: Field, loom: &str, jira: &str| {
+        let at = (i.key.clone(), field);
+        let linked = !c.owns_summary();
+        let v = respect::judge(field, loom, jira, sides.seen.get(&at), sides.drift.get(&at), linked);
+        if matches!(v, Verdict::Agreed | Verdict::Baseline | Verdict::Respected | Verdict::Conflict) {
+            notes.push(Action::Note(Note {
+                work_id: c.work_id.clone(),
+                key: i.key.clone(),
+                field,
+                loom: loom.to_string(),
+                jira: jira.to_string(),
+                verdict: v,
+                stage: c.stage,
+                linked,
+            }));
+        }
+        v == Verdict::Push
+    };
+    if c.owns_summary() && judge(Field::Summary, &c.summary, &i.fields.summary) {
         edit.summary = Some(c.summary.clone());
         changed.push("summary");
     }
+    let push_status = c.status.as_ref().is_some_and(|s| judge(Field::Status, s, i.status()));
     // People are assigned in Jira (D-718): loom fills an empty assignee and never replaces one someone set.
     if c.owns_summary()
         && let Some(a) = &c.assignee
@@ -371,14 +412,12 @@ fn compare(c: &Card, i: &Issue) -> Vec<Action> {
         edit.description = Some(adf::splice(with_about.as_ref().or(i.fields.description.as_ref()), &c.block));
         changed.push("loom block");
     }
-    let mut out = Vec::new();
+    let mut out = notes;
     if !edit.is_empty() {
         let about = with_about.is_some().then(|| adf::about_hash(&c.about));
         out.push(Action::Edit { work_id: c.work_id.clone(), edit, changed, about });
     }
-    if let Some(s) = &c.status
-        && !i.status().eq_ignore_ascii_case(s)
-    {
+    if push_status && let Some(s) = &c.status {
         out.push(Action::Transition {
             work_id: c.work_id.clone(),
             key: i.key.clone(),
@@ -411,6 +450,7 @@ pub fn perform(actions: &[Action], deadline: Duration) -> Vec<Done> {
                     }
                 }),
                 Action::Adopt { key, .. } => Ok(key.clone()),
+                Action::Note(n) => Ok(n.key.clone()),
                 Action::Edit { edit, .. } => acli::edit(edit, deadline).map(|_| edit.key.clone()),
                 Action::Transition { key, to, .. } => acli::transition(key, to, deadline).map(|_| key.clone()),
             };
@@ -445,7 +485,7 @@ pub fn dry_run(plan: &Plan, f: &Fetched, board: &str) -> JiraSync {
         Ok(ours) => {
             let (actions, warnings) = decide(plan, ours);
             out.unchanged = unchanged(plan, &actions);
-            out.actions = actions.iter().map(Action::line).collect();
+            out.actions = actions.iter().filter_map(Action::shown).collect();
             out.warnings = warnings;
             if let Ok(all) = &f.all {
                 out.external = externals(plan, all).len() as u32;
@@ -541,6 +581,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
     let was_failing = health.failing();
     health.attempt_at = Some(caller.now);
     health.warnings.clear();
+    let sides = map::sides(&*tx)?;
     if let Ok(ours) = &f.ours {
         health.warnings.extend(decide(plan, ours).1);
     }
@@ -549,6 +590,10 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
             health.warnings.push(format!("{}: {w}", d.action.work_id()));
         }
         let a = &d.action;
+        if let Action::Note(n) = a {
+            out.actions.extend(respect::record(tx, &ctx, n, &sides)?);
+            continue;
+        }
         let key = match &d.result {
             Ok(key) => key.clone(),
             Err(e) => {
@@ -559,8 +604,11 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
         let ev = match a {
             Action::Create { work_id, .. } | Action::Adopt { work_id, .. } => {
                 let data = match a {
-                    Action::Create { create, about, .. } => {
-                        json!({"board": board, "how": "created", "labels": create.labels, "about": about})
+                    Action::Create { create, about, status, .. } => {
+                        // A status not set at creation is one loom still has to write.
+                        let status = status.as_ref().filter(|_| d.warning.is_none());
+                        json!({"board": board, "how": "created", "labels": create.labels, "about": about,
+                            "status": status, "summary": create.summary})
                     }
                     _ => json!({"board": board, "how": "adopted"}),
                 };
@@ -576,6 +624,9 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
                 if let Some(h) = about {
                     data["about"] = h.clone().into();
                 }
+                if let Some(s) = &edit.summary {
+                    data["summary"] = s.clone().into();
+                }
                 ctx.event(ty::JIRA_WRITTEN).work(Some(work_id)).subject(key.clone()).data(data)
             }
             Action::Transition { work_id, to, .. } => ctx
@@ -583,6 +634,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
                 .work(Some(work_id))
                 .subject(key.clone())
                 .data(json!({"changed": ["status"], "status": to})),
+            Action::Note(_) => continue,
         };
         if ops::emit(tx, &ctx, ev)?.is_none() {
             health.warnings.push(format!("{}: {key} was already recorded; nothing new", a.work_id()));
@@ -590,6 +642,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
         }
         out.actions.push(format!("{} → {key}", a.line()));
     }
+    out.actions.extend(respect::settle_answers(tx, &ctx)?);
     match (&f.all, &f.ours) {
         (Ok(all), Ok(_)) => {
             let ext = externals(plan, all);
@@ -725,6 +778,7 @@ mod tests {
             max_writes: 20,
             cards,
             links: BTreeMap::new(),
+            sides: Sides::default(),
             repo_names: BTreeMap::new(),
             accounts: BTreeMap::new(),
             never_adopt: BTreeSet::new(),
@@ -751,32 +805,161 @@ mod tests {
     #[test]
     fn a_new_card_is_created_and_one_in_step_is_left_alone() {
         let mut c = card("ENG-1", Some("In Progress"));
-        let (actions, _) = decide(&plan(vec![c.clone()]), &[]);
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), &[]);
         assert!(matches!(&actions[..], [Action::Create { .. }]), "{actions:?}");
         c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
-        let (actions, _) = decide(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "in progress")]);
-        assert!(actions.is_empty(), "a rerun on the same state writes nothing: {actions:?}");
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "in progress")]);
+        assert!(!actions.iter().any(Action::writes), "a rerun on the same state writes nothing: {actions:?}");
     }
 
+    /// The writes and adoptions only: the tests before CER-744 never had settled sides, so loom records each field
+    /// it finds in step.
+    fn without_notes(p: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
+        let (a, w) = decide(p, ours);
+        (a.into_iter().filter(|a| !matches!(a, Action::Note(_))).collect(), w)
+    }
+
+    fn settled(p: &mut Plan, key: &str, field: Field, loom: &str, jira: &str) {
+        p.sides.seen.insert((key.into(), field), map::Seen { loom: Some(loom.into()), jira: Some(jira.into()) });
+    }
+
+    fn note_of(actions: &[Action], field: Field) -> Option<&Note> {
+        actions.iter().find_map(|a| match a {
+            Action::Note(n) if n.field == field => Some(n),
+            _ => None,
+        })
+    }
+
+    fn linked(id: &str, status: &str) -> Card {
+        let mut c = card(id, Some(status));
+        c.link = Some(Link { work_id: id.into(), key: "ENG-9".into(), how: "created".into() });
+        c
+    }
+
+    /// CER-744, the ping-pong: a person moves the card in Jira while loom's stage stays; loom used to plan a
+    /// transition back on every sync. Now it plans none and records Jira's status; their label stays too.
     #[test]
-    fn hand_edits_of_loom_fields_are_written_back_and_others_kept() {
-        let mut c = card("ENG-1", Some("In Progress"));
-        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
+    fn a_status_moved_in_jira_is_respected_not_moved_back() {
+        let c = linked("ENG-1", "In Progress");
+        let mut p = plan(vec![c.clone()]);
+        settled(&mut p, "ENG-9", Field::Status, "In Progress", "In Progress");
+        settled(&mut p, "ENG-9", Field::Summary, &c.summary, &c.summary);
         let mut i = as_jira(&c, "ENG-9", "Done");
-        i.fields.summary = "renamed by hand".into();
         i.fields.labels.push("P1".into());
+        let (actions, _) = decide(&p, &[i]);
+        assert!(!actions.iter().any(|a| matches!(a, Action::Transition { .. })), "never moved back: {actions:?}");
+        assert!(!actions.iter().any(Action::writes), "nothing to write: {actions:?}");
+        let n = note_of(&actions, Field::Status).expect("Jira's status is recorded");
+        assert_eq!((n.verdict, n.jira.as_str(), n.loom.as_str()), (Verdict::Respected, "Done", "In Progress"));
+    }
+
+    /// CER-744: once loom has respected Jira's status, a later sync on the same state is quiet, and loom's own next
+    /// change is written.
+    #[test]
+    fn after_respecting_jira_loom_pushes_only_its_own_change() {
+        let c = linked("ENG-1", "In Progress");
+        let mut p = plan(vec![c.clone()]);
+        settled(&mut p, "ENG-9", Field::Status, "In Progress", "Done");
+        settled(&mut p, "ENG-9", Field::Summary, &c.summary, &c.summary);
+        let i = as_jira(&c, "ENG-9", "Done");
+        assert!(decide(&p, std::slice::from_ref(&i)).0.is_empty(), "quiet while neither side moves");
+        p.cards[0].status = Some("In Review".into());
+        let (actions, _) = decide(&p, &[i]);
+        assert_eq!(
+            actions,
+            vec![Action::Transition {
+                work_id: "ENG-1".into(),
+                key: "ENG-9".into(),
+                from: "Done".into(),
+                to: "In Review".into()
+            }]
+        );
+    }
+
+    /// CER-744: a person renames a card loom made; loom adopts the title and plans no summary edit.
+    #[test]
+    fn a_card_renamed_in_jira_keeps_its_new_summary() {
+        let c = linked("ENG-1", "In Progress");
+        let mut p = plan(vec![c.clone()]);
+        settled(&mut p, "ENG-9", Field::Status, "In Progress", "In Progress");
+        settled(&mut p, "ENG-9", Field::Summary, &c.summary, &c.summary);
+        let mut i = as_jira(&c, "ENG-9", "In Progress");
+        i.fields.summary = "Renamed by a person".into();
+        let (actions, _) = decide(&p, &[i]);
+        assert!(!actions.iter().any(Action::writes), "{actions:?}");
+        let n = note_of(&actions, Field::Summary).unwrap();
+        assert_eq!((n.verdict, n.jira.as_str()), (Verdict::Respected, "Renamed by a person"));
+        // loom's own rename is still written.
+        p.cards[0].summary = "A new loom title".into();
+        let mut i = as_jira(&c, "ENG-9", "In Progress");
+        i.fields.summary = c.summary.clone();
+        let (actions, _) = decide(&p, &[i]);
+        let Some(Action::Edit { edit, changed, .. }) = actions.first() else { panic!("{actions:?}") };
+        assert_eq!((changed.as_slice(), edit.summary.as_deref()), (&["summary"][..], Some("A new loom title")));
+    }
+
+    /// CER-744: both sides changed: nothing is written and it is asked once; an open conflict stays quiet.
+    #[test]
+    fn both_sides_changed_is_a_conflict_asked_once() {
+        let c = linked("ENG-1", "In Review");
+        let mut p = plan(vec![c.clone()]);
+        settled(&mut p, "ENG-9", Field::Status, "In Progress", "In Progress");
+        settled(&mut p, "ENG-9", Field::Summary, &c.summary, &c.summary);
+        let i = as_jira(&c, "ENG-9", "Done");
+        let (actions, _) = decide(&p, std::slice::from_ref(&i));
+        assert!(!actions.iter().any(Action::writes), "{actions:?}");
+        assert_eq!(note_of(&actions, Field::Status).unwrap().verdict, Verdict::Conflict);
+        let drift = map::Drift {
+            work_id: "ENG-1".into(),
+            key: "ENG-9".into(),
+            field: Field::Status,
+            jira: "Done".into(),
+            loom: "In Review".into(),
+            conflict: true,
+            at: "2026-11-24T10:00:00Z".parse().unwrap(),
+            by: None,
+            decision: None,
+            asked: None,
+        };
+        p.sides.drift.insert(("ENG-9".into(), Field::Status), drift);
+        assert!(decide(&p, &[i]).0.is_empty(), "asked once: nothing until it is answered");
+    }
+
+    /// Review M2: a card loom made with no record of what loom wrote (written before CER-744, when loom wrote both fields
+    /// every sync): a difference is loom's change not written yet, so it is pushed, never adopted into the item.
+    #[test]
+    fn with_no_record_a_card_loom_made_gets_its_unwritten_change() {
+        let c = linked("ENG-1", "In Progress");
+        let mut i = as_jira(&c, "ENG-9", "To Do");
+        i.fields.summary = "An older loom title".into();
         let (actions, _) = decide(&plan(vec![c.clone()]), &[i]);
         assert!(
-            actions
-                .iter()
-                .any(|a| matches!(a, Action::Transition { to, from, .. } if to == "In Progress" && from == "Done"))
+            actions.iter().any(|a| matches!(a, Action::Transition { to, .. } if to == "In Progress")),
+            "{actions:?}"
         );
-        let Some(Action::Edit { edit, changed, .. }) = actions.iter().find(|a| matches!(a, Action::Edit { .. })) else {
+        let Some(Action::Edit { edit, .. }) = actions.iter().find(|a| matches!(a, Action::Edit { .. })) else {
             panic!("{actions:?}")
         };
-        assert_eq!(changed, &vec!["summary"]);
-        assert_eq!(edit.summary.as_deref(), Some("Outcome ENG-1"));
-        assert!(edit.labels_to_add.is_empty(), "a hand-added label stays and nothing is removed");
+        assert_eq!(edit.summary.as_deref(), Some(c.summary.as_str()));
+        assert!(!actions.iter().any(|a| matches!(a, Action::Note(_))), "nothing adopted: {actions:?}");
+    }
+
+    /// Review S3: a linked issue someone else made, with no record: its status is the baseline, never overwritten; loom
+    /// writes only its own later change.
+    #[test]
+    fn a_linked_issue_s_status_is_the_baseline() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-3".into(), how: "linked".into() });
+        let i = as_jira(&c, "ENG-3", "Done");
+        let mut p = plan(vec![c]);
+        let (actions, _) = decide(&p, std::slice::from_ref(&i));
+        assert!(!actions.iter().any(|a| matches!(a, Action::Transition { .. })), "{actions:?}");
+        assert_eq!(note_of(&actions, Field::Status).unwrap().verdict, Verdict::Baseline);
+        settled(&mut p, "ENG-3", Field::Status, "In Progress", "Done");
+        assert!(note_of(&decide(&p, std::slice::from_ref(&i)).0, Field::Status).is_none(), "quiet from then on");
+        p.cards[0].status = Some("In Review".into());
+        let (actions, _) = decide(&p, &[i]);
+        assert!(actions.iter().any(|a| matches!(a, Action::Transition { to, .. } if to == "In Review")), "{actions:?}");
     }
 
     /// CER-507: a card whose plan has a date is created with it as the due date; a card without one has none.
@@ -784,12 +967,12 @@ mod tests {
     fn a_create_carries_the_plans_date_as_its_due_date() {
         let mut c = card("ENG-1", Some("In Progress"));
         c.due = Some("2026-12-07".into());
-        let (actions, _) = decide(&plan(vec![c.clone()]), &[]);
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), &[]);
         let [Action::Create { create, .. }] = &actions[..] else { panic!("{actions:?}") };
         assert_eq!(create.body()["additionalAttributes"]["duedate"], "2026-12-07");
         assert!(create.argv().contains(&"--from-json".to_string()));
         c.due = None;
-        let (actions, _) = decide(&plan(vec![c]), &[]);
+        let (actions, _) = without_notes(&plan(vec![c]), &[]);
         let [Action::Create { create, .. }] = &actions[..] else { panic!("{actions:?}") };
         assert!(
             !create.argv().contains(&"--from-json".to_string()) && create.body().get("additionalAttributes").is_none()
@@ -806,14 +989,14 @@ mod tests {
         let mut i = as_jira(&c, "ENG-9", "In Progress");
         i.fields.description = adf::with_about(Some(&adf::splice(None, &c.block)), &old, &[], None);
         c.about_last = Some(adf::about_hash(&old));
-        let (actions, _) = decide(&plan(vec![c.clone()]), &[i.clone()]);
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), &[i.clone()]);
         let Some(Action::Edit { changed, about, .. }) = actions.first() else { panic!("{actions:?}") };
         assert!(changed.contains(&"description") && about.is_some(), "{actions:?}");
         let theirs = json!({"type": "doc", "version": 1, "content": [
             {"type": "heading", "attrs": {"level": 3}, "content": [{"type": "text", "text": "What this is"}]},
             {"type": "paragraph", "content": [{"type": "text", "text": "Written by hand"}]}]});
         i.fields.description = Some(adf::splice(Some(&theirs), &c.block));
-        let (actions, _) = decide(&plan(vec![c]), &[i]);
+        let (actions, _) = without_notes(&plan(vec![c]), &[i]);
         assert!(actions.is_empty(), "a hand-written card is left as it is: {actions:?}");
     }
 
@@ -823,11 +1006,11 @@ mod tests {
     fn an_unassigned_card_never_gets_or_loses_an_assignee() {
         let mut c = card("ENG-1", Some("In Progress"));
         c.assignee = None;
-        let (actions, _) = decide(&plan(vec![c.clone()]), &[]);
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), &[]);
         let [Action::Create { create, .. }] = &actions[..] else { panic!("{actions:?}") };
         assert_eq!(create.assignee, None);
         c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
-        let (actions, _) = decide(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "In Progress")]);
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "In Progress")]);
         assert!(actions.is_empty(), "someone's assignee on its issue stays: {actions:?}");
     }
 
@@ -840,7 +1023,7 @@ mod tests {
         i.fields.assignee = Some(Account { account_id: "someone-else".into(), ..Default::default() });
         i.fields.description = Some(json!({"type": "doc", "version": 1, "content": [
             {"type": "paragraph", "content": [{"type": "text", "text": "Their notes"}]}]}));
-        let (actions, _) = decide(&plan(vec![c]), &[i]);
+        let (actions, _) = without_notes(&plan(vec![c]), &[i]);
         let Some(Action::Edit { edit, changed, .. }) = actions.first() else { panic!("{actions:?}") };
         assert_eq!(changed, &vec!["loom block"]);
         let d = edit.description.as_ref().unwrap();
@@ -853,14 +1036,14 @@ mod tests {
     fn a_block_only_card_gets_its_human_section_once() {
         let mut c = card("ENG-1", Some("In Progress"));
         c.about = vec!["## Outcome".into(), "Reminders arrive".into()];
-        let (actions, _) = decide(&plan(vec![c.clone()]), &[]);
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), &[]);
         let Some(Action::Create { create, .. }) = actions.first() else { panic!("{actions:?}") };
         assert_eq!(adf::text_of(&create.description["content"][1]), "Reminders arrive");
         assert_eq!(adf::block_lines(Some(&create.description)).unwrap(), c.block);
 
         c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-9".into(), how: "created".into() });
         let mut old = as_jira(&c, "ENG-9", "In Progress");
-        let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&old));
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), std::slice::from_ref(&old));
         let Some(Action::Edit { edit, changed, .. }) = actions.first() else { panic!("{actions:?}") };
         assert_eq!(changed, &vec!["description", "loom block"]);
         let d = edit.description.clone().unwrap();
@@ -868,25 +1051,25 @@ mod tests {
         assert_eq!(adf::block_lines(Some(&d)).unwrap(), c.block, "the block is unchanged");
         old.fields.description = Some(d);
         assert!(
-            decide(&plan(vec![c.clone()]), std::slice::from_ref(&old)).0.is_empty(),
+            without_notes(&plan(vec![c.clone()]), std::slice::from_ref(&old)).0.is_empty(),
             "added once: a rerun writes nothing"
         );
 
         // CER-511 H: that bare section, read again from the item's prose, is replaced once by the fuller one.
         c.earlier = vec![c.about.clone()];
         c.about.extend(["## Why".to_string(), "Customers missed renewals.".to_string()]);
-        let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&old));
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), std::slice::from_ref(&old));
         let Some(Action::Edit { edit, .. }) = actions.first() else { panic!("{actions:?}") };
         let d = edit.description.clone().unwrap();
         assert_eq!(adf::text_of(&d["content"][3]), "Customers missed renewals.");
         old.fields.description = Some(d);
-        assert!(decide(&plan(vec![c]), &[old]).0.is_empty(), "replaced once");
+        assert!(without_notes(&plan(vec![c]), &[old]).0.is_empty(), "replaced once");
     }
 
     #[test]
     fn an_unrecorded_issue_of_this_board_is_adopted_not_duplicated() {
         let c = card("ENG-1", None);
-        let (actions, _) = decide(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "To Do")]);
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), &[as_jira(&c, "ENG-9", "To Do")]);
         assert_eq!(actions, vec![Action::Adopt { work_id: "ENG-1".into(), key: "ENG-9".into() }]);
     }
 
@@ -898,7 +1081,7 @@ mod tests {
         let mut other = as_jira(&c, "ENG-9", "To Do");
         other.fields.description =
             Some(adf::splice(None, &adf::lines_with_markers("ENG-1", &["Stage: building · board bo".into()])));
-        let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&other));
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), std::slice::from_ref(&other));
         assert!(matches!(&actions[..], [Action::Create { .. }]), "another board's card isn't ours: {actions:?}");
         let mine = as_jira(&c, "ENG-8", "To Do");
         let ext = externals(&plan(vec![c]), &[mine, other]);
@@ -917,19 +1100,19 @@ mod tests {
         c.loom_labels = vec!["loom".into(), "loom-board-ana".into(), "eng-1".into()];
         let mut i = as_jira(&c, "ENG-9", "In Progress");
         i.fields.labels = ["loom", "loom-board-ana", "ENG-1", "app", "P1"].map(String::from).into();
-        let (actions, _) = decide(&plan(vec![c.clone()]), std::slice::from_ref(&i));
+        let (actions, _) = without_notes(&plan(vec![c.clone()]), std::slice::from_ref(&i));
         let Some(Action::Edit { edit, .. }) = actions.first() else { panic!("{actions:?}") };
         assert_eq!(edit.labels_to_remove, ["loom", "loom-board-ana", "ENG-1"]);
         assert!(edit.labels_to_add.is_empty());
         i.fields.labels = ["app", "P1"].map(String::from).into();
-        assert!(decide(&plan(vec![c]), &[i]).0.is_empty(), "once: the person's P1 stays");
+        assert!(without_notes(&plan(vec![c]), &[i]).0.is_empty(), "once: the person's P1 stays");
     }
 
     #[test]
     fn writes_past_the_limit_wait() {
         let mut p = plan((1..=3).map(|n| card(&format!("ENG-{n}"), Some("In Progress"))).collect());
         p.max_writes = 2;
-        let (actions, warnings) = decide(&p, &[]);
+        let (actions, warnings) = without_notes(&p, &[]);
         assert_eq!(actions.len(), 2);
         assert!(warnings[0].contains("max_writes"), "{warnings:?}");
     }

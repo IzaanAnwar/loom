@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -24,6 +24,8 @@ const COOKIE: &str = "loom_hub";
 /// F-71: the sign-in in flight, bound to the browser that started it (its state, HttpOnly, ten minutes).
 const LOGIN_COOKIE: &str = "loom_hub_login";
 const LOGIN_SECS: u64 = 600;
+/// CER-746: the hub page a sign-in returns to, kept beside the login cookie and checked again when read.
+const NEXT_COOKIE: &str = "loom_hub_next";
 const SESSION_HOURS: u64 = 12;
 
 pub struct ApiError(Error);
@@ -600,6 +602,13 @@ pub async fn hub_cards(State(s): State<Arc<HubState>>, headers: HeaderMap) -> Ap
     Ok(Json(blocking(move || cards::board(&*db, now)).await?).into_response())
 }
 
+/// CER-746: the same board for a laptop token (`loom hub cards`), read-only.
+pub async fn laptop_cards(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
+    need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
+    let (db, now) = (s.db.clone(), s.now());
+    Ok(Json(blocking(move || cards::board(&*db, now)).await?).into_response())
+}
+
 /// CER-646: one card with its whole history and its comments, read when its panel opens.
 pub async fn card_story(
     State(s): State<Arc<HubState>>,
@@ -699,7 +708,22 @@ pub async fn revoke_token(
 
 // ---- sign-in
 
-pub async fn login(State(s): State<Arc<HubState>>) -> ApiResult<Response> {
+/// CER-746: a hub page path a sign-in may return to: under `/hub/`, never another site, an API or the sign-in
+/// itself. Anything else is None (the caller goes to `/hub`).
+pub fn safe_next(raw: &str) -> Option<&str> {
+    let rest = raw.strip_prefix("/hub/")?;
+    let plain = raw.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-_.~@".contains(&b));
+    let first = rest.split('/').next().unwrap_or("");
+    let reserved = ["api", "v1", "login", "callback", "logout"].contains(&first);
+    (plain && !rest.is_empty() && !raw.contains("//") && !raw.contains("..") && !reserved).then_some(raw)
+}
+
+#[derive(Deserialize)]
+pub struct LoginQuery {
+    next: Option<String>,
+}
+
+pub async fn login(State(s): State<Arc<HubState>>, Query(q): Query<LoginQuery>) -> ApiResult<Response> {
     let Some(cfg) = s.cfg.oidc.clone() else {
         return Err(Error::refused("this hub has no sign-in provider: start it with --oidc-issuer and --oidc-client-id").into());
     };
@@ -716,7 +740,14 @@ pub async fn login(State(s): State<Arc<HubState>>) -> ApiResult<Response> {
         "{LOGIN_COOKIE}={state}; Path=/hub; HttpOnly; SameSite=Lax; Max-Age={LOGIN_SECS}{}",
         if secure { "; Secure" } else { "" }
     );
-    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(&url)).into_response())
+    let next = match q.next.as_deref().and_then(safe_next) {
+        Some(n) => format!(
+            "{NEXT_COOKIE}={n}; Path=/hub; HttpOnly; SameSite=Lax; Max-Age={LOGIN_SECS}{}",
+            if secure { "; Secure" } else { "" }
+        ),
+        None => format!("{NEXT_COOKIE}=; Path=/hub; HttpOnly; SameSite=Lax; Max-Age=0"),
+    };
+    Ok((AppendHeaders([(header::SET_COOKIE, cookie), (header::SET_COOKIE, next)]), Redirect::to(&url)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -731,13 +762,15 @@ pub async fn callback(
     headers: HeaderMap,
     Query(c): Query<Callback>,
 ) -> Response {
-    let done = format!("{LOGIN_COOKIE}=; Path=/hub; HttpOnly; SameSite=Lax; Max-Age=0");
     let mut res = match finish_sign_in(s, headers, c).await {
         Ok(r) => r,
         Err(e) => e.into_response(),
     };
-    if let Ok(v) = axum::http::HeaderValue::from_str(&done) {
-        res.headers_mut().append(header::SET_COOKIE, v);
+    for name in [LOGIN_COOKIE, NEXT_COOKIE] {
+        let done = format!("{name}=; Path=/hub; HttpOnly; SameSite=Lax; Max-Age=0");
+        if let Ok(v) = axum::http::HeaderValue::from_str(&done) {
+            res.headers_mut().append(header::SET_COOKIE, v);
+        }
     }
     res
 }
@@ -751,6 +784,7 @@ async fn finish_sign_in(s: Arc<HubState>, headers: HeaderMap, c: Callback) -> Ap
     if !bound {
         return Ok(unauthorized("sign-in refused: start it again from /hub/login in this browser"));
     }
+    let back = cookie_named(&headers, NEXT_COOKIE).filter(|n| safe_next(n).is_some()).unwrap_or_else(|| "/hub".into());
     let (db, now) = (s.db.clone(), s.now());
     let secure = s.cfg.oidc.as_ref().is_some_and(|o| o.public_url.starts_with("https://"));
     let raw = blocking(move || {
@@ -769,7 +803,7 @@ async fn finish_sign_in(s: Arc<HubState>, headers: HeaderMap, c: Callback) -> Ap
         SESSION_HOURS * 3600,
         if secure { "; Secure" } else { "" }
     );
-    Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/hub")).into_response())
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(&back)).into_response())
 }
 
 pub async fn logout(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {

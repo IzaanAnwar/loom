@@ -67,6 +67,18 @@ impl Jira {
             .collect()
     }
 
+    /// The writes to a card's status or summary (loom's own block and labels left out).
+    fn overwrites(&self) -> usize {
+        self.writes()
+            .iter()
+            .filter(|c| {
+                c["argv"][2] == "transition"
+                    || serde_json::from_str::<Value>(c["stdin"].as_str().unwrap_or("{}"))
+                        .is_ok_and(|b| c["argv"][2] == "edit" && b.get("summary").is_some())
+            })
+            .count()
+    }
+
     fn cmd(&self, args: &[&str]) -> Command {
         let path = format!("{}:{}", self.dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
         let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
@@ -168,25 +180,106 @@ fn parents_go_to_jira_once_and_a_planted_secret_never_does() {
     assert_eq!(again["unchanged"], json!([parent]));
 }
 
-/// A hand-edited status or summary in Jira never moves the loom item; the next sync writes loom's back.
+/// CER-744: a person's status and summary change in Jira is respected: nothing is written back, the item adopts the
+/// summary as its title, its stage stays, the session holding it hears once, and the item shows Jira's status. loom's
+/// own next change is written.
 #[test]
-fn a_hand_edit_in_jira_is_written_back_and_never_moves_loom() {
+fn a_hand_edit_in_jira_is_respected_and_never_moves_loom() {
     let j = Jira::new("jira-hand-edit");
     let parent = j.work("Outcome title", &[]);
     j.work("child", &["--parent", &parent]);
     j.ok(&["sync", "jira"]);
+    j.start_session("s-1", "acme-a0");
+    assert!(
+        j.cmd(&["session", "claim", "work", &parent]).env("LOOM_SESSION", "s-1").output().unwrap().status.success()
+    );
     let mut s = j.state();
     s["issues"]["ENG-1"]["status"] = "Done".into();
     s["issues"]["ENG-1"]["summary"] = "renamed by hand".into();
     s["issues"]["ENG-1"]["labels"].as_array_mut().unwrap().push("P1".into());
     j.set_state(s);
     let stage_before = j.ok(&["work", "show", &parent])["work"]["stage"].clone();
+    let calls = j.overwrites();
     let back = j.ok(&["sync", "jira"]);
-    assert_eq!(back["actions"].as_array().unwrap().len(), 2, "{back}");
+    assert_eq!(j.overwrites(), calls, "nothing written back: {back}");
+    let lines = back["actions"].to_string();
+    assert!(lines.contains("respect") && lines.contains("Done"), "{lines}");
     let i = j.state()["issues"]["ENG-1"].clone();
-    assert_eq!((i["status"].as_str(), i["summary"].as_str()), (Some("To Do"), Some("Outcome title")));
-    assert!(i["labels"].as_array().unwrap().contains(&json!("P1")), "their label stays");
-    assert_eq!(j.ok(&["work", "show", &parent])["work"]["stage"], stage_before, "Jira never sets a loom stage");
+    assert_eq!((i["status"].as_str(), i["summary"].as_str()), (Some("Done"), Some("renamed by hand")));
+    let w = j.ok(&["work", "show", &parent])["work"].clone();
+    assert_eq!(w["title"], "renamed by hand", "the item adopts the summary set in Jira");
+    assert_eq!(w["stage"], stage_before, "Jira never sets a loom stage");
+    let differs = j.ok(&["work", "show", &parent, "--full"])["facts"]["jira"]["differs"].to_string();
+    assert!(differs.contains("status \\\"Done\\\", set in Jira"), "{differs}");
+    let mut db = Db::open(&j.dir.join("loom.db")).unwrap();
+    let told = |db: &mut Db| db.read(|r| loom::domain::ops::msg::list(r, T0.parse().unwrap(), "s-1", true)).unwrap();
+    let inbox = told(&mut db);
+    assert_eq!(inbox.len(), 1, "{inbox:?}");
+    assert!(inbox[0].text.contains("ENG-1 was moved to Done in Jira"), "{}", inbox[0].text);
+
+    let again = j.ok(&["sync", "jira"]);
+    assert_eq!(j.overwrites(), calls, "the CER-693 ping-pong is gone: {again}");
+    assert_eq!(told(&mut db).len(), 1, "told once");
+
+    j.ok(&["work", "cancel", &parent, "--reason", "dropped by the owner"]);
+    j.ok(&["sync", "jira"]);
+    assert_eq!(j.state()["issues"]["ENG-1"]["status"], "DROPPED", "loom's own change is written");
+    assert!(j.ok(&["work", "show", &parent, "--full"])["facts"]["jira"]["differs"].is_null());
+}
+
+/// CER-744: both sides changed: nothing is written and the owner is asked once (nobody holds the item); "Put loom's
+/// back" has the next sync write loom's status. A summary both changed, kept as Jira's, becomes the item's title.
+#[test]
+fn both_sides_changed_is_asked_once_and_the_answer_is_applied() {
+    let j = Jira::new("jira-conflict");
+    let parent = j.work("Outcome title", &[]);
+    j.work("child", &["--parent", &parent]);
+    j.ok(&["sync", "jira"]);
+    let mut s = j.state();
+    s["issues"]["ENG-1"]["status"] = "Done".into();
+    s["issues"]["ENG-1"]["summary"] = "Their name for it".into();
+    j.set_state(s);
+    j.ok(&["work", "cancel", &parent, "--reason", "dropped by the owner"]);
+    j.ok(&["work", "edit", &parent, "--title", "Our new name"]);
+    let calls = j.overwrites();
+    let out = j.ok(&["sync", "jira"]);
+    assert_eq!(j.overwrites(), calls, "nothing written: {out}");
+    assert!(out["actions"].to_string().contains("conflict"), "{out}");
+    let open = |j: &Jira| {
+        Db::open(&j.dir.join("loom.db"))
+            .unwrap()
+            .read(|r| {
+                let q = loom::store::DecisionQuery {
+                    states: vec![loom::domain::model::DecisionState::Open],
+                    work_id: Some(parent.clone()),
+                    ..Default::default()
+                };
+                r.decisions(&q)
+            })
+            .unwrap()
+    };
+    let asked = open(&j);
+    assert_eq!(asked.len(), 2, "one question per field: {asked:?}");
+    assert!(asked.iter().all(|d| d.options == ["Keep Jira", "Put loom's back"]));
+    let differs = j.ok(&["work", "show", &parent, "--full"])["facts"]["jira"]["differs"].to_string();
+    assert!(differs.contains("both changed"), "{differs}");
+    j.ok(&["sync", "jira"]);
+    assert_eq!(open(&j).len(), 2, "asked once");
+    assert_eq!(j.overwrites(), calls);
+
+    let status_q = asked.iter().find(|d| d.what.contains("status")).unwrap();
+    j.ok(&["decide", "answer", &status_q.id, "Put loom's back"]);
+    j.ok(&["sync", "jira"]);
+    j.ok(&["sync", "jira"]);
+    assert_eq!(j.state()["issues"]["ENG-1"]["status"], "DROPPED", "loom's status is put back");
+    let kept = j.ok(&["work", "jira", "keep", &parent, "--jira"]);
+    assert!(kept["kept"].to_string().contains("keeps Jira's"), "{kept}");
+    assert_eq!(j.ok(&["work", "show", &parent])["work"]["title"], "Their name for it");
+    assert!(open(&j).is_empty(), "the summary's question is settled with it");
+    let before = j.overwrites();
+    j.ok(&["sync", "jira"]);
+    assert_eq!(j.overwrites(), before, "Jira's summary stays");
+    assert_eq!(j.state()["issues"]["ENG-1"]["summary"], "Their name for it");
 }
 
 /// An item linked to an existing issue keeps that issue's summary, assignee and description; loom adds its labels
@@ -197,7 +290,7 @@ fn a_linked_issue_keeps_what_is_its_own() {
     let theirs = json!({"type": "doc", "version": 1, "content": [
         {"type": "paragraph", "content": [{"type": "text", "text": "Their plan"}]}]});
     j.set_state(json!({"site": SITE, "next": 60, "issues": {"ENG-53": {
-        "key": "ENG-53", "summary": "Their ticket", "type": "Story", "status": "To Do", "labels": ["P1"],
+        "key": "ENG-53", "summary": "Their ticket", "type": "Story", "status": "In Progress", "labels": ["P1"],
         "assignee": "acc-ana", "description": theirs}}}));
     let item = j.work("Hosted mailboxes", &[]);
     j.ok(&["work", "jira", "mark", &item]);
@@ -217,6 +310,119 @@ fn a_linked_issue_keeps_what_is_its_own() {
     assert!(!i["labels"].as_array().unwrap().contains(&json!(item)), "CER-507: the block, not a label, marks it");
     assert!(i["labels"].as_array().unwrap().contains(&json!("P1")), "their label stays");
     assert_eq!(j.ok(&["sync", "jira"])["actions"], json!([]), "linked and in step: nothing more");
+    // Review S3: their status is the baseline, and linking again doesn't reset it.
+    assert_eq!(i["status"], "In Progress", "loom's To Do never overwrites the status they set");
+    j.ok(&["work", "jira", "link", &item, "ENG-53"]);
+    j.ok(&["sync", "jira"]);
+    assert_eq!(j.state()["issues"]["ENG-53"]["status"], "In Progress");
+    assert_eq!(j.overwrites(), 0, "{:?}", j.writes());
+}
+
+/// Review M1: a card shows a title cut at its first clause; a typo fixed in that summary in Jira is respected but never
+/// replaces the longer title (nor bakes the cut into it).
+#[test]
+fn a_summary_edit_never_cuts_a_longer_title() {
+    let j = Jira::new("jira-long-title");
+    let parent = j.work("Fix login; handle SSO and MFA for tenants", &[]);
+    j.work("child", &["--parent", &parent]);
+    j.ok(&["sync", "jira"]);
+    assert_eq!(j.state()["issues"]["ENG-1"]["summary"], "Fix login…");
+    let mut s = j.state();
+    s["issues"]["ENG-1"]["summary"] = "Fix log-in…".into();
+    j.set_state(s);
+    let calls = j.overwrites();
+    j.ok(&["sync", "jira"]);
+    j.ok(&["sync", "jira"]);
+    assert_eq!(j.overwrites(), calls, "their summary is not written back");
+    assert_eq!(j.ok(&["work", "show", &parent])["work"]["title"], "Fix login; handle SSO and MFA for tenants");
+    let differs = j.ok(&["work", "show", &parent, "--full"])["facts"]["jira"]["differs"].to_string();
+    assert!(differs.contains("summary") && differs.contains("Fix log-in"), "{differs}");
+}
+
+/// Review S4: a conflict that clears by itself (Jira moved back to loom's value) closes the owner's open question.
+#[test]
+fn a_conflict_that_clears_itself_closes_its_question() {
+    let j = Jira::new("jira-conflict-clears");
+    let parent = j.work("Outcome title", &[]);
+    j.work("child", &["--parent", &parent]);
+    j.ok(&["sync", "jira"]);
+    let mut s = j.state();
+    s["issues"]["ENG-1"]["status"] = "Done".into();
+    j.set_state(s);
+    j.ok(&["work", "cancel", &parent, "--reason", "dropped by the owner"]);
+    j.ok(&["sync", "jira"]);
+    let decisions = |j: &Jira| {
+        Db::open(&j.dir.join("loom.db"))
+            .unwrap()
+            .read(|r| r.decisions(&loom::store::DecisionQuery { work_id: Some(parent.clone()), ..Default::default() }))
+            .unwrap()
+    };
+    let asked = decisions(&j);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].state, loom::domain::model::DecisionState::Open);
+    let mut s = j.state();
+    s["issues"]["ENG-1"]["status"] = "DROPPED".into();
+    j.set_state(s);
+    j.ok(&["sync", "jira"]);
+    assert_eq!(decisions(&j)[0].state, loom::domain::model::DecisionState::Dropped, "closed: nothing to answer");
+    assert!(j.ok(&["work", "show", &parent, "--full"])["facts"]["jira"]["differs"].is_null());
+}
+
+/// Review S5: the sync records against a plan read before acli ran. A note loom's side moved past meanwhile (a rename)
+/// is skipped instead of overwriting the rename, and a conflict another sync already asked about is not asked twice.
+#[test]
+fn a_stale_note_is_skipped_and_a_conflict_is_asked_once() {
+    use loom::jira::map::{self, Field};
+    use loom::jira::respect::{self, Note, Verdict};
+    let j = Jira::new("jira-stale-note");
+    let parent = j.work("Outcome title", &[]);
+    j.work("child", &["--parent", &parent]);
+    j.ok(&["sync", "jira"]);
+    j.ok(&["work", "edit", &parent, "--title", "Renamed in loom meanwhile"]);
+    let cfg = loom::config::Config::parse(&std::fs::read_to_string(j.dir.join("loom.toml")).unwrap(), "t").unwrap();
+    let ctx = loom::domain::ops::Ctx {
+        cfg: &cfg,
+        now: T0.parse().unwrap(),
+        actor: loom::domain::ops::self_actor(&cfg),
+        session_id: None,
+        run_id: None,
+        source: loom::domain::model::Source::Sync,
+        grant: None,
+        on_behalf_of: None,
+    };
+    let note = |field, loom: &str, jira: &str, verdict| Note {
+        work_id: parent.clone(),
+        key: "ENG-1".into(),
+        field,
+        loom: loom.into(),
+        jira: jira.into(),
+        verdict,
+        stage: loom::domain::model::Stage::Planned,
+        linked: false,
+    };
+    let mut db = Db::open(&j.dir.join("loom.db")).unwrap();
+    let renamed = note(Field::Summary, "Outcome title", "Their name", Verdict::Respected);
+    let line = db
+        .write(|tx| {
+            let sides = map::sides(&*tx)?;
+            respect::record(tx, &ctx, &renamed, &sides)
+        })
+        .unwrap();
+    assert_eq!(line, None, "loom renamed it since the plan: skipped");
+    assert_eq!(j.ok(&["work", "show", &parent])["work"]["title"], "Renamed in loom meanwhile");
+
+    let both = note(Field::Status, "In Review", "Done", Verdict::Conflict);
+    for _ in 0..2 {
+        db.write(|tx| {
+            let sides = map::sides(&*tx)?;
+            respect::record(tx, &ctx, &both, &sides)
+        })
+        .unwrap();
+    }
+    let open = db
+        .read(|r| r.decisions(&loom::store::DecisionQuery { work_id: Some(parent.clone()), ..Default::default() }))
+        .unwrap();
+    assert_eq!(open.len(), 1, "one question per issue and field: {open:?}");
 }
 
 /// The project's issues this board doesn't own come back read-only; a signed-out acli is a loud, recorded failure

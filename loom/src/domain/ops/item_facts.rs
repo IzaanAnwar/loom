@@ -103,6 +103,9 @@ pub struct MistakeRow {
 pub struct JiraCard {
     pub key: String,
     pub url: String,
+    /// CER-744: what the card says that loom left as it is (set in Jira), or a conflict waiting for an answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub differs: Vec<String>,
 }
 
 pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
@@ -168,8 +171,13 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
         .map(|m| MistakeRow { id: m.id, kind: m.kind, outcome: m.outcome, at: m.at })
         .collect();
     let room = super::room::thread(r, ctx, id)?;
-    let jira =
-        crate::jira::map::links(r)?.remove(id).map(|l| JiraCard { url: ctx.cfg.jira.browse_url(&l.key), key: l.key });
+    let jira = match crate::jira::map::links(r)?.remove(id) {
+        Some(l) => {
+            let differs = crate::jira::map::sides(r)?.of_work(id).iter().map(|d| d.line()).collect();
+            Some(JiraCard { url: ctx.cfg.jira.browse_url(&l.key), key: l.key, differs })
+        }
+        None => None,
+    };
     let truth = super::truth::Truth::read(r)?;
     let last_fact_at = super::truth::last_fact(r, id)?;
     let stage_set_by = match w.stage_since {

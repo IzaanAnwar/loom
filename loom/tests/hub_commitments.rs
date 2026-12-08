@@ -1574,7 +1574,7 @@ fn planning_splits_into_modules_with_a_jira_story_each_and_all_reference_each_ot
     let k3 = card(&h, "TEAM-3").jira_key.expect("TEAM-3 has its story");
     let k4 = card(&h, "TEAM-4").jira_key.expect("TEAM-4 has its story");
     let d3 = loom::hub::jira::section(jira.descs.get(&k3)).expect("the story the hub made has its section");
-    for want in ["TEAM-3 on the team board: https://hub.acme.example/hub/#board/TEAM-3", "Module of TEAM-1 (ACME-41)."] {
+    for want in ["TEAM-3 on the team board: https://hub.acme.example/hub/board/TEAM-3", "Module of TEAM-1 (ACME-41)."] {
         assert!(d3.contains(want), "{want:?} not in {d3}");
     }
     assert!(!d3.contains("send job"), "laptop items stay on the card: {d3}");
@@ -1605,7 +1605,7 @@ fn planning_splits_into_modules_with_a_jira_story_each_and_all_reference_each_ot
     // The laptop item carries the card's link and its Jira key.
     sync(&mut a, &ana, &h);
     let item = a.read(|r, _| ops::need_work(r, "TEAM-3")).unwrap();
-    assert!(item.body_md.contains("/hub/#board/TEAM-3"), "{}", item.body_md);
+    assert!(item.body_md.contains("/hub/board/TEAM-3"), "{}", item.body_md);
     let notes = a.read(|r, _| r.comments("TEAM-3")).unwrap();
     assert!(notes.iter().any(|n| n.body_md.contains(&format!("Jira story {k3} linked to TEAM-3"))), "{notes:?}");
 }
@@ -1810,7 +1810,7 @@ fn an_upgrade_from_the_unfenced_note_writes_nothing_and_link_changes_are_paced()
     for n in 1..=12 {
         let key = format!("ACME-{n}");
         cards::create(&*h.db, "TEAM", "lead", CardInput { jira_key: Some(key.clone()), ..input(&format!("Card {n}")) }, now()).unwrap();
-        let old = format!("TEAM-{n} on the team board: https://hub.acme.example/hub/#board/TEAM-{n}\nWritten by loom: the status follows the card's facts.");
+        let old = format!("TEAM-{n} on the team board: https://hub.acme.example/hub/board/TEAM-{n}\nWritten by loom: the status follows the card's facts.");
         h.db.jira_written(&format!("TEAM-{n}"), &old, true).unwrap();
         jira.descs.insert(key, people_wrote(&old));
     }

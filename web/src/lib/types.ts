@@ -2426,7 +2426,8 @@ export interface ItemFacts {
   overlaps: Overlap[];
   mistakes: { id: string; kind: string; outcome: string; at: string }[];
   room: Message[];
-  jira: { key: string; url: string } | null;
+  /** CER-744: `differs` lists what the card says that loom left as it is, or a conflict waiting for an answer. */
+  jira: { key: string; url: string; differs?: string[] } | null;
   last_fact_at: string | null;
   stale_hours: number | null;
   stage_set_by: { kind: string; at: string } | null;

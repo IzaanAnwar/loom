@@ -11,6 +11,7 @@ pub mod brief;
 pub mod card;
 pub mod map;
 pub mod progress;
+pub mod respect;
 pub mod sync;
 
 use std::collections::BTreeMap;

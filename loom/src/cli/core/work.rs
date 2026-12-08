@@ -329,6 +329,15 @@ pub enum JiraCmd {
     Link { id: String, key: String },
     /// loom stops writing to the item's issue; the issue stays in Jira. Owner only.
     Unlink { id: String },
+    /// Settle a field loom and the item's Jira card disagree on: keep what was set in Jira (--jira), or have the next
+    /// sync put loom's value back (--loom).
+    Keep {
+        id: String,
+        #[arg(long, conflicts_with = "loom", required_unless_present = "loom")]
+        jira: bool,
+        #[arg(long)]
+        loom: bool,
+    },
 }
 
 fn jira(app: &mut App, cmd: JiraCmd) -> Result<Out> {
@@ -353,6 +362,12 @@ fn jira(app: &mut App, cmd: JiraCmd) -> Result<Out> {
                 None => format!("{id} had no Jira issue"),
             };
             Out::new(&serde_json::json!({"work_id": id, "key": key}), text)
+        }
+        JiraCmd::Keep { id, jira, .. } => {
+            use crate::jira::respect::{self, Keep};
+            let side = if jira { Keep::Jira } else { Keep::Loom };
+            let lines = app.write(Source::Cli, |tx, ctx| respect::keep(tx, ctx, &id, side))?;
+            Out::new(&serde_json::json!({"work_id": id, "kept": lines}), lines.join("\n"))
         }
     }
 }
@@ -915,6 +930,7 @@ fn facts_text(f: &crate::domain::ops::item_facts::ItemFacts) -> String {
     out.push(format!("Room thread ({} messages)", f.room.len()));
     if let Some(j) = &f.jira {
         out.push(format!("Jira: {} {}", j.key, j.url));
+        out.extend(j.differs.iter().map(|d| format!("  {d}")));
     }
     out.join("\n")
 }
