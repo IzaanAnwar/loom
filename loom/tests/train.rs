@@ -1452,6 +1452,8 @@ fn a_tag_deploy_failure_leaves_a_pr_with_no_ci_ready_for_its_gate() {
     let response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let now = env.now();
     env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &response, now, None));
+    // A gate is ready only once its head is reviewed; the tag deploy's failure must not hold it after that.
+    review(&mut env, &work, "3f9a2c1d0e");
 
     assert_eq!(open_gate(&mut env, &work).stage, Some(GateStage::Ready));
     let matrix = matrix(&mut env, &work);
