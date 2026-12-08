@@ -744,6 +744,34 @@ mod tests {
         assert!(parse_tag_arg(&c, "cm=--upload-pack=x").is_err());
         assert!(parse_tag_arg(&c, "zz=v1").is_err());
     }
+
+    /// Review round 1 N4: with no earlier tag, a first tag reads its whole history only when allowed (a key that has no
+    /// release at all); otherwise it asks for the range.
+    #[test]
+    fn a_first_tag_reads_its_whole_history_only_when_allowed() {
+        let dir = std::env::temp_dir().join(format!("loom-first-tag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "feat: alerts (#12)"]);
+        git(&["tag", "rel-v0.1.0"]);
+        let arg = TagArg { key: "app".into(), repo: "acme-app".into(), prev: None, tag: "rel-v0.1.0".into() };
+        let (prev, range) = read_tag_range(&dir, &arg, &[], true).unwrap();
+        assert_eq!((prev.as_str(), range.commits, range.prs.as_slice()), ("", 2, &[12][..]));
+        let refused = read_tag_range(&dir, &arg, &["edge.v0.1.0"], false).unwrap_err();
+        assert!(refused.message.contains("no earlier tag than rel-v0.1.0"), "{}", refused.message);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// `release installed`: the items an install shipped and the PRs that carried them.

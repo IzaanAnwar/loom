@@ -759,7 +759,11 @@ fn a_new_prod_tag_whose_deploy_passed_is_recorded_by_the_sync_once() {
     git(&clone, &["tag", "rel-v0.3.11", &next]);
     git(&clone, &["tag", "pre.v0.3.12", &next]);
 
-    assert!(plan(&mut env).lineage.tags.iter().any(|ask| ask.repo == "acme/acme-app" && ask.family.is_empty()));
+    let unrecorded = plan(&mut env).lineage.tags;
+    assert!(
+        unrecorded.iter().any(|ask| ask.family == "rel-v") && !unrecorded.iter().any(|ask| ask.family.is_empty()),
+        "no family recorded: the [coord] prod_tags globs are asked for by name, never every tag: {unrecorded:?}"
+    );
     record_by_hand(&mut env, "rel-v0.3.9", "rel-v0.3.8");
     let p = plan(&mut env);
     assert!(p.lineage.tags.iter().any(|ask| ask.repo == "acme/acme-app" && ask.family == "rel-v"));
@@ -803,6 +807,42 @@ fn a_new_prod_tag_whose_deploy_passed_is_recorded_by_the_sync_once() {
     assert!(apply(&mut env, fetched).releases.is_empty(), "the tag a person recorded meanwhile is not doubled");
     let ids: Vec<String> = env.db.read(|r| r.releases()).unwrap().into_iter().map(|r| r.id).collect();
     assert_eq!(ids, vec!["REL-1", "REL-2", "REL-3"]);
+}
+
+/// Review round 1 S1 (CER-748): a key with no release records its first prod tag matching `[coord] prod_tags`, with
+/// the tag's whole history; an rc tag never counts. A new family on a key that has a release needs an earlier tag of
+/// its own to start from: it is never recorded with the whole history.
+#[test]
+fn a_first_prod_tag_matching_prod_tags_is_recorded_with_its_whole_history() {
+    let mut env = Env::new("lineage-first-prod-tag");
+    env.cfg.coord.prod_tags = vec!["rel-v*".into(), "edge.v*".into()];
+    let root = env.dir.join("clones");
+    let [(earlier, _), (head, head_sha), _] = three_merges(&mut env, &root);
+    let clone = root.join("acme-app");
+    git(&clone, &["tag", "rel-v1.0.0", "HEAD"]);
+    // Its version (1) sorts before rel-v1.0.0, so it is read first, while the key still has no release.
+    git(&clone, &["tag", "v0.2.0-rc1", "HEAD"]);
+
+    let p = plan(&mut env);
+    let asked: Vec<&str> = p.lineage.tags.iter().map(|ask| ask.family.as_str()).collect();
+    assert_eq!(asked[..2], ["rel-v", "edge.v"], "the prod_tags globs are asked for by name");
+    let answer = tags_answer(&[("v0.2.0-rc1", &head_sha, "SUCCESS"), ("rel-v1.0.0", &head_sha, "SUCCESS")]);
+    let fetched = sync_tags(&env, &p, &answer);
+    let all = apply(&mut env, fetched);
+    assert_eq!(all.releases, vec!["REL-1"], "the rc is no prod release: {:?}", all.health.warnings);
+    let rel = env.db.read(|r| r.release("REL-1")).unwrap().unwrap();
+    assert_eq!(rel.tags.get("app").map(String::as_str), Some("rel-v1.0.0"));
+    assert_eq!(rel.work_ids, vec![earlier, head], "the first tag ships its whole history");
+
+    let next = commit(&clone, "Merge pull request #12");
+    git(&clone, &["tag", "edge.v0.1.0", &next]);
+    let p = plan(&mut env);
+    let edge = tags_answer(&[("edge.v0.1.0", &next, "SUCCESS")]);
+    let fetched = sync_tags(&env, &p, &edge);
+    let all = apply(&mut env, fetched);
+    assert!(all.releases.is_empty(), "a new family of a released key has no range to read");
+    let warned = all.health.warnings.iter().any(|w| w.contains("app=edge.v0.1.0") && w.contains("no earlier tag"));
+    assert!(warned, "{:?}", all.health.warnings);
 }
 
 /// CER-584: a reviewed head carries over each later head that only merges the base in, also when the same process

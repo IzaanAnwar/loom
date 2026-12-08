@@ -1,4 +1,5 @@
-//! Discover production tags from successful deploy runs, including a service's first recorded tag.
+//! Discover production tags from successful deploy runs. A family no release recorded yet counts only for a tag
+//! that matches `[coord] prod_tags`; the first tag of a key with no release at all ships its whole history.
 
 use std::path::PathBuf;
 
@@ -22,6 +23,8 @@ pub struct Watch {
     pub released: Vec<String>,
     /// The tag prefixes (`rel-v`, `obs.v`) of those tags, QA tags left out.
     pub families: Vec<String>,
+    /// `[coord] prod_tags`: a tag of a family nothing recorded yet is a prod release only when it matches one.
+    pub prod_tags: Vec<String>,
 }
 
 /// A detected prod tag and the range it ships, read from the clone.
@@ -35,7 +38,7 @@ fn qa_tag(deploy: &DeployConfig, key: &str, tag: &str) -> bool {
     deploy.qa_tags.get(key).is_some_and(|globs| globs.iter().any(|g| super::gate::glob_match(g, tag)))
 }
 
-/// The keys with a deploy workflow, and a local clone.
+/// The keys with a deploy workflow and a local clone that have a recorded family or `[coord] prod_tags` to follow.
 pub fn watches(r: &dyn Reader, cfg: &Config) -> Result<Vec<Watch>> {
     let releases = r.releases()?;
     let mut out = Vec::new();
@@ -53,21 +56,38 @@ pub fn watches(r: &dyn Reader, cfg: &Config) -> Result<Vec<Watch>> {
             .collect();
         families.sort();
         families.dedup();
+        if families.is_empty() && cfg.coord.prod_tags.is_empty() {
+            continue;
+        }
         let full = cfg.gh.repo_full(entry)?;
-        out.push(Watch { key: key.clone(), repo: repo.to_string(), full, dir, released, families });
+        let prod_tags = cfg.coord.prod_tags.clone();
+        out.push(Watch { key: key.clone(), repo: repo.to_string(), full, dir, released, families, prod_tags });
     }
     Ok(out)
 }
 
+/// The recorded families and the literal prefix of each `[coord] prod_tags` glob, so a new prod family's newest tags
+/// are read by name, not crowded out of an unfiltered window by other tags.
 pub fn asks(watches: &[Watch]) -> Vec<TagAsk> {
-    watches.iter().flat_map(|w| {
-        w.families.iter().cloned().chain(std::iter::once(String::new()))
-            .map(|family| TagAsk { repo: w.full.clone(), family })
-    }).collect()
+    let mut out: Vec<TagAsk> = Vec::new();
+    for w in watches {
+        let globs = w.prod_tags.iter().map(|g| g.split(['*', '?', '[']).next().unwrap_or_default().to_string());
+        for family in w.families.iter().cloned().chain(globs) {
+            let ask = TagAsk { repo: w.full.clone(), family };
+            if !out.contains(&ask) {
+                out.push(ask);
+            }
+        }
+    }
+    out
 }
 
-/// The tags to record for `w`, oldest first: newer than its family's newest recorded tag (if any), no QA tag,
-/// and a deploy workflow of the key passed on the tag itself.
+fn prod_tag(w: &Watch, tag: &str) -> bool {
+    w.prod_tags.iter().any(|g| super::gate::glob_match(g, tag))
+}
+
+/// The tags to record for `w`, oldest first: newer than its family's newest recorded tag, or of a family nothing
+/// recorded and matching `[coord] prod_tags`; no QA tag; and a deploy workflow of the key passed on the tag itself.
 pub fn deployed(w: &Watch, tags: &[TagRow], deploy: &DeployConfig) -> Vec<String> {
     let newest = |family: &str| {
         w.released.iter().filter_map(|t| release::version(t)).filter(|(p, _)| *p == family).map(|(_, v)| v).max()
@@ -77,7 +97,10 @@ pub fn deployed(w: &Watch, tags: &[TagRow], deploy: &DeployConfig) -> Vec<String
         .filter(|t| t.repo == w.full && !qa_tag(deploy, &w.key, &t.name))
         .filter_map(|t| {
             let (family, v) = release::version(&t.name)?;
-            let newer = newest(family).is_none_or(|n| v > n);
+            let newer = match newest(family) {
+                Some(n) => v > n,
+                None => prod_tag(w, &t.name),
+            };
             let passed = t.runs.iter().any(|d| {
                 d.passed()
                     && d.branch.as_deref() == Some(t.name.as_str())
@@ -91,14 +114,15 @@ pub fn deployed(w: &Watch, tags: &[TagRow], deploy: &DeployConfig) -> Vec<String
     found.into_iter().map(|(_, t)| t).collect()
 }
 
-/// Reads each tag's range from the clone, oldest first: a later tag's range starts at the one before it.
+/// Reads each tag's range from the clone, oldest first: a later tag's range starts at the one before it. With no
+/// earlier tag, only a key that has no release at all takes the tag's whole history.
 pub fn ranges(w: &Watch, tags: &[String]) -> Vec<(String, std::result::Result<Detected, String>)> {
     let mut released = w.released.clone();
     let mut out = Vec::new();
     for tag in tags {
         let arg = TagArg { key: w.key.clone(), repo: w.repo.clone(), prev: None, tag: tag.clone() };
         let refs: Vec<&str> = released.iter().map(String::as_str).collect();
-        let read = release::read_tag_range(&w.dir, &arg, &refs, true).map_err(|e| e.message).map(|(prev, range)| Detected {
+        let read = release::read_tag_range(&w.dir, &arg, &refs, released.is_empty()).map_err(|e| e.message).map(|(prev, range)| Detected {
             shipped: Shipped {
                 key: w.key.clone(),
                 repo: w.repo.clone(),
@@ -163,6 +187,7 @@ mod tests {
             dir: PathBuf::from("/nonexistent"),
             released: vec!["core.v0.8.44".into(), "obs.v0.9.66".into()],
             families: vec!["core.v".into(), "obs.v".into()],
+            prod_tags: vec![],
         }
     }
 
@@ -185,20 +210,25 @@ mod tests {
         assert_eq!(deployed(&watch(), &tags, &deploy()), vec!["core.v0.8.45", "core.v0.8.46"], "oldest first");
     }
 
+    /// Review round 1 S1: a family nothing recorded (an rc line, a new preprod line) is a prod release only when its
+    /// tag matches `[coord] prod_tags`, and those globs are what the sync asks for.
     #[test]
-    fn only_successful_prod_tag_runs_count_including_a_new_family() {
+    fn only_successful_prod_tag_runs_count_and_a_new_family_needs_prod_tags() {
         let tags = vec![
             tag("pre.v0.8.47", vec![run("pre.v0.8.47", "Terraform Deploy", "success")]),
             tag("core.v0.8.47", vec![run("core.v0.8.47", "Lint", "success")]),
             tag("core.v0.8.48", vec![run("main", "Terraform Deploy", "success")]),
             tag("edge.v0.1.2", vec![run("edge.v0.1.2", "Terraform Deploy", "success")]),
+            tag("core.v0.8.49-rc1", vec![run("core.v0.8.49-rc1", "Terraform Deploy", "success")]),
         ];
-        assert_eq!(deployed(&watch(), &tags, &deploy()), ["edge.v0.1.2"]);
+        assert!(deployed(&watch(), &tags, &deploy()).is_empty(), "no prod_tags: no new family counts");
         let mut first = watch();
         first.released.clear();
         first.families.clear();
-        assert_eq!(deployed(&first, &tags, &deploy()), ["edge.v0.1.2"]);
-        assert_eq!(asks(&[first])[0].family, "");
+        first.prod_tags = vec!["edge.v*".into(), "rel-v*".into()];
+        assert_eq!(deployed(&first, &tags, &deploy()), ["edge.v0.1.2"], "the rc and preprod lines never count");
+        let asked: Vec<String> = asks(&[first]).into_iter().map(|a| a.family).collect();
+        assert_eq!(asked, ["edge.v", "rel-v"]);
         let mut w = watch();
         w.families.push("pre.v".into());
         w.released.push("pre.v0.8.40".into());
