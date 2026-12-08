@@ -229,7 +229,9 @@ fn workflow_only_merges_can_be_verified_without_a_qa_deploy() {
         };
         let result = env.try_as(&sync(), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &input));
         if needs_qa {
-            assert!(result.unwrap_err().message.contains("no passing QA deploy"));
+            let message = result.unwrap_err().message;
+            assert!(message.contains("qa_verified evidence was not stored"));
+            assert!(message.contains("no passing QA deploy"));
         } else {
             assert!(result.unwrap().ok);
             assert_eq!(stage(&mut env, &input.work_id), (Stage::QaVerified, WorkState::Done));
@@ -1849,4 +1851,11 @@ fn a_missed_deadline_reads_the_same_on_the_report_home_today_and_jira() {
     assert!(home.late && home.status == ops::epic_rows::Status::AtRisk, "{home:?}");
     assert!(today.contains("at risk: likely ready"), "{today}");
     assert!(card.contains("At risk: likely ready") && !card.contains("On track"), "{card}");
+}
+
+#[test]
+fn qa_revision_ignores_a_hex_scratchpad_path() {
+    let body = qa_body("3f9a2c1 (/0123456789abcdef0123456789abcdef01234567)");
+    assert!(ops::evidence::verification_problems(&body).is_empty());
+    assert_eq!(ops::evidence::revision_of(&body).as_deref(), Some("3f9a2c1"));
 }

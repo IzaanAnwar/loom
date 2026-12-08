@@ -136,7 +136,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
             let undeployed = undeployed_merges(tx, ctx, &input.work_id)?;
             if !undeployed.is_empty() {
                 let msg = format!(
-                    "Done refused: no passing QA deploy yet for {} (loom records it from the deploy workflow on the \
+                    "qa_verified evidence was not stored: no passing QA deploy yet for {} (loom records it from the deploy workflow on the \
                      merge commit; run `loom sync gh` once it has passed)",
                     undeployed.join(", ")
                 );
@@ -246,7 +246,7 @@ pub fn e2e_problems(body_md: &str) -> Vec<String> {
 /// The SHA-looking words of a Revision value, lowercased: `abc1234`, `ABC1234`, `` `abc1234` (merge of #12) ``.
 fn sha_words(v: &str) -> Vec<String> {
     v.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '=' | '(' | ')' | '`' | '"' | '\''))
-        .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase())
+        .map(|w| w.trim_matches(|c: char| matches!(c, '[' | ']' | '<' | '>' | '.' | ':')).to_ascii_lowercase())
         .filter(|w| is_sha(w))
         .collect()
 }
@@ -365,7 +365,7 @@ const E2E_TEMPLATE: &str = include_str!("../../../../templates/pre-merge-e2e.md"
 /// A refusal of a templated evidence body that lists the problems and prints the template to fill in.
 fn template_refusal(what: &str, file: &str, template: &str, problems: Vec<String>) -> Error {
     let msg = format!(
-        "{what} refused: {}.\nFill in {file} (every field; a field may run over several lines):\n{template}",
+        "{what} evidence was not stored: {}.\nFill in {file} (every field; a field may run over several lines):\n{template}",
         problems.join("; ")
     );
     Error::refused(msg).with_details(json!({"problems": problems, "template": file}))
