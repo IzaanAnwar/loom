@@ -5,9 +5,6 @@ name: desktop-macos
 on:
   pull_request:
     paths: ["desktop/macos/**", "loom/**", ".github/workflows/desktop-macos.yml"]
-  push:
-    branches: ["desktop-*"]
-    paths: ["desktop/macos/**", "loom/**", ".github/workflows/desktop-macos.yml"]
   workflow_dispatch:
 
 permissions:
