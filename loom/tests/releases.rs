@@ -152,3 +152,39 @@ fn a_foreign_prs_copied_work_id_does_not_attach_its_release_to_local_work() {
     let shipped = env.db_read(|r| release::shipped_work(r, "CER", &[foreign.url.clone()], &range));
     assert!(shipped.is_empty());
 }
+
+/// Review round 2 S4: folding a duplicate release into the one holding its tags never brings back an item unlinked
+/// from the survivor: neither onto its work list nor as the item's release.
+#[test]
+fn merging_a_duplicate_keeps_the_survivors_unlink() {
+    let mut env = Env::new("releases-merge-unlink");
+    let carried = env.work("Carried");
+    let wrong = env.work("Claimed wrongly");
+    let both = vec![carried.clone(), wrong.clone()];
+    for num in [1, 2] {
+        let id = format!("REL-{num}");
+        let rel = Release {
+            id: id.clone(),
+            tags: [("app".to_string(), "rel-v0.3.9".to_string())].into(),
+            recorded_at: env.now(),
+            verified_at: None,
+            work_ids: both.clone(),
+            merged_into: None,
+            rollback: Default::default(),
+        };
+        env.as_(&human(), |tx, ctx| {
+            tx.insert_release(&rel, num)?;
+            let ev = ctx.event(loom::domain::event::ty::RELEASE_RECORDED).subject(id.as_str());
+            loom::domain::ops::emit(tx, ctx, ev.data(serde_json::json!({"tags": rel.tags, "work_ids": both})))
+        });
+    }
+    assert_eq!(env.state(&wrong).released_in.as_deref(), Some("REL-2"), "recorded last into the duplicate");
+    env.as_(&human(), |tx, ctx| release::unlink(tx, ctx, "REL-1", &wrong, "this tag does not carry it"));
+
+    let keep = env.as_(&human(), |tx, ctx| release::merge(tx, ctx, "REL-2", "REL-1"));
+    assert_eq!(keep.work_ids, vec![carried.clone()], "the unlink holds on the survivor");
+    let stored = env.db_read(|r| r.release("REL-1")).unwrap();
+    assert_eq!(stored.work_ids, vec![carried.clone()]);
+    assert_ne!(env.state(&wrong).released_in.as_deref(), Some("REL-1"), "the merge does not move it there");
+    assert_eq!(env.state(&carried).released_in.as_deref(), Some("REL-1"));
+}

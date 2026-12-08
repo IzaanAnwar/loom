@@ -383,11 +383,7 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
         && held.iter().all(|(_, _, r)| r.is_some_and(|r| r.id == first.id))
     {
         let mut release = (*first).clone();
-        let unlinked: BTreeSet<_> = tx.events(&EventQuery {
-            kinds: vec![ty::RELEASE_UNLINKED.to_string()],
-            subject: Some(release.id.clone()),
-            ..Default::default()
-        })?.into_iter().filter_map(|event| event.work_id).collect();
+        let unlinked = unlinked_from(&*tx, &release.id)?;
         let added: Vec<String> = work_ids.into_iter()
             .filter(|work| !release.work_ids.contains(work) && !unlinked.contains(work))
             .collect();
@@ -445,6 +441,12 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
     Ok(ReleaseRecorded { release, existing: false, shipped, added: Vec::new(), amended: Vec::new() })
 }
 
+/// The items `release unlink` took off release `id`.
+fn unlinked_from(r: &dyn Reader, id: &str) -> Result<BTreeSet<String>> {
+    let query = EventQuery { kinds: vec![ty::RELEASE_UNLINKED.to_string()], subject: Some(id.to_string()), ..Default::default() };
+    Ok(r.events(&query)?.into_iter().filter_map(|event| event.work_id).collect())
+}
+
 /// `release merge`: a release recorded twice over the same tags folds into the one that holds them all. Its work
 /// joins that release, and listings, KPIs and `release status` no longer see it.
 pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Release> {
@@ -458,7 +460,10 @@ pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Relea
             "{into} does not hold {k} {t}; a release merges only into one holding all its tags"
         )));
     }
-    for w in &dup.work_ids {
+    // An item unlinked from the survivor stays off it: the duplicate's claim does not bring it back.
+    let unlinked = unlinked_from(&*tx, &keep.id)?;
+    let moved: Vec<String> = dup.work_ids.iter().filter(|w| !unlinked.contains(*w)).cloned().collect();
+    for w in &moved {
         if !keep.work_ids.contains(w) {
             keep.work_ids.push(w.clone());
         }
@@ -472,7 +477,7 @@ pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Relea
         ctx,
         ctx.event(ty::RELEASE_MERGED)
             .subject(from)
-            .data(json!({"into": into, "work_ids": dup.work_ids}))
+            .data(json!({"into": into, "work_ids": moved}))
             .dedupe(format!("{}:{from}", ty::RELEASE_MERGED)),
     )?;
     Ok(keep)
