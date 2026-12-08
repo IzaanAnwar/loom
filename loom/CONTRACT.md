@@ -54,6 +54,26 @@ structured error. These are the named operations for the first desktop app.
 | `github.repos` | `{}` | `[{full_name, private, archived, key}]`: the signed-in person's and their orgs' repos |
 | `github.repos.pick` | `{repos}` | `{added: [{key, repo}]}`: writes each as `[gh.repos] key = "owner/name"` |
 
+The page operations (CER-789) give the desktop app every page of the retired web board. Each reads or writes
+through the same domain operations the board's JSON API called, as the desktop's owner, and returns the same types.
+`fixtures/contract/page-args.json` holds an example of each one's arguments. Owner-only acts (closing or changing
+a gate, approving a plan, promoting an epic, accepting or retiring a rule, the review profile and capacity) take
+one system check (Touch ID) with loom's words first; nothing is written when it is declined.
+
+| Page | Operations |
+|---|---|
+| Now, Home, Decisions | `now.get`, `home.get`, `cards.list`, `board.get`, `decision.list {state?}`, `decision.get {id}`, `decision.card {id}`, `decision.done {id}`, `decision.drop {id}`, `decision.explain {id, note?}`, `decision.supersede {id, answer, reason}`, `plan.approve {id, decision}`, `presence.set {away_for?}` |
+| Room | `room.who`, `room.channels`, `room.stream {channel?, before?, notices}`, `room.read {channel, upto?}`, `room.message {id}`, `room.post {to?, text, work?, reply_to?, kind?, by?}`, `room.threads {hours?}`, `room.thread {id}`, `room.digest {hours?}`, `room.search {q, work?}`, `room.owner`, `secret.send {to, label, value}`, `secret.waiting`, `secret.open {id}` |
+| Agents, runs, team | `agents.list`, `run.get {id}`, `session.get {id}`, `session.message {id, text}`, `session.name {id, name}`, `coord.get`, `team.get`, `capacity.get`, `claim.release {kind, target}`, `area.release {repo, glob?}` |
+| Item page | `work.get {id}`, `work.why {id}`, `work.comment {id, body_md, mirror}`, `work.handoff.set {id, body_md}`, `work.plan {id, horizon, rank?}`, `work.plan.live {id}`, `work.plan.report {id}`, `work.burnup {id}`, `work.pr.link {id, pr}`, `work.pr.dismiss {id, pr, reason?}` |
+| Roadmap and plans | `roadmap.get {done_since?}`, `roadmap.seen {seq}`, `roadmap.promote {id}`, `epics.list`, `planned.get`, `planned.issue {issue, horizon?}`, `planned.park {refs}`, `overview.get`, `progress.get {weeks?}`, `flow.get {weeks?}` |
+| Insights and KPIs | `insights.get {window?}` (this laptop), `insights.team {days?, weeks?}` (the hub's `insights` and `charts`), `kpi.get {window?, by?}` |
+| Releases, reviews, learning | `releases.get`, `train.get {repo?}`, `review.list`, `review.set {repo, body_md, why?}`, `rules.list`, `rule.confirm {id}`, `rule.retire {id, why}`, `mistakes.list {filter}`, `mistake.note {id, text?, detected_by?, fix?, impact?}`, `learning.get` |
+| Docs, search, feed, settings | `doc.view {path}`, `docs.recent`, `search.query {q, limit?}`, `feed.get {work?, repo?, person?, session?, kind?, before?, limit?}`, `digest.get`, `settings.get`, `settings.list`, `capacity.set {builders?, heavy?, why?}` |
+
+`secret.send` seals the value to each linked laptop of one teammate; the value never reaches a log, an error or
+the room. `secret.open` hands a secret's value back once, or saves a file to the Downloads folder.
+
 Use `-1` to start from the current sequence. Poll with an exclusive cursor. Events are ordered by sequence. Apply the page,
 persist `next_seq`, and keep polling while `has_more` is true. `changed` can
 also be true after a database commit that wrote no events. Fixtures under

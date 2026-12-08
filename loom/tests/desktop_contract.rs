@@ -47,3 +47,76 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("github-status", GithubStatus);
     fixture!("github-repo", GithubRepo);
 }
+
+/// CER-789: every page operation has an args fixture, and each fixture round-trips through its args type.
+#[test]
+fn page_operation_args_round_trip() {
+    use loom::domain::ops::mistake::Filter;
+    use serde_json::Map;
+
+    fn args<T: DeserializeOwned + Serialize>(name: &str, value: &Value) {
+        let parsed = serde_json::from_value::<T>(value.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(&serde_json::to_value(parsed).unwrap(), value, "{name} round-trips");
+    }
+    fn empty(name: &str, value: &Value) {
+        assert_eq!(value, &Value::Object(Map::new()), "{name} takes an empty object");
+    }
+
+    let all: Map<String, Value> = serde_json::from_str(include_str!("../fixtures/contract/page-args.json")).unwrap();
+    let first = Operation::ALL.iter().position(|op| *op == Operation::NowGet).unwrap();
+    let pages = &Operation::ALL[first..];
+    assert_eq!(all.len(), pages.len(), "one fixture per page operation");
+    for op in pages {
+        let name = op.name();
+        let value = all.get(name).unwrap_or_else(|| panic!("{name} has no args fixture"));
+        use Operation::*;
+        match op {
+            NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomChannels | RoomOwner | SecretWaiting | AgentsList
+            | CoordGet | TeamGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
+            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList => empty(name, value),
+            DecisionGet | DecisionCard | DecisionDone | DecisionDrop | RoomMessage | RoomThread | SecretOpen | RunGet
+            | SessionGet | WorkGet | WorkWhy | WorkPlanLive | WorkPlanReport | WorkBurnUp | RuleConfirm => {
+                args::<ItemArgs>(name, value)
+            }
+            DecisionList => args::<DecisionListArgs>(name, value),
+            DecisionExplain => args::<ExplainArgs>(name, value),
+            DecisionSupersede => args::<SupersedeArgs>(name, value),
+            PlanApprove => args::<PlanApproveArgs>(name, value),
+            PresenceSet => args::<AwayArgs>(name, value),
+            RoomStream => args::<StreamArgs>(name, value),
+            RoomRead => args::<ReadArgs>(name, value),
+            RoomPost => args::<PostArgs>(name, value),
+            RoomThreads | RoomDigest => args::<HoursArgs>(name, value),
+            RoomSearch => args::<RoomSearchArgs>(name, value),
+            SecretSend => args::<SecretSendArgs>(name, value),
+            SessionMessage => args::<MessageArgs>(name, value),
+            SessionName => args::<NameArgs>(name, value),
+            ClaimRelease => args::<ClaimArgs>(name, value),
+            AreaRelease => args::<AreaArgs>(name, value),
+            WorkComment => args::<CommentArgs>(name, value),
+            WorkHandoffSet => args::<HandoffArgs>(name, value),
+            WorkPlan => args::<PlanArgs>(name, value),
+            WorkPrLink | WorkPrDismiss => args::<PrLinkArgs>(name, value),
+            RoadmapGet => args::<RoadmapArgs>(name, value),
+            RoadmapSeen => args::<SeenArgs>(name, value),
+            RoadmapPromote => args::<PromoteArgs>(name, value),
+            PlannedIssue => args::<IssueArgs>(name, value),
+            PlannedPark => args::<ParkArgs>(name, value),
+            ProgressGet | FlowGet => args::<WeeksArgs>(name, value),
+            InsightsGet | KpiGet => args::<WindowArgs>(name, value),
+            InsightsTeam => args::<TeamInsightsArgs>(name, value),
+            TrainGet => args::<TrainArgs>(name, value),
+            ReviewSet => args::<ReviewSetArgs>(name, value),
+            RuleRetire => args::<RetireArgs>(name, value),
+            MistakesList => args::<Filter>(name, value),
+            MistakeNote => args::<MistakeNoteArgs>(name, value),
+            DocView => args::<DocArgs>(name, value),
+            SearchQuery => args::<SearchArgs>(name, value),
+            FeedGet => args::<FeedArgs>(name, value),
+            CapacitySet => args::<CapacityArgs>(name, value),
+            other => panic!("{} is not a page operation", other.name()),
+        }
+    }
+    let secret: SecretSendArgs = serde_json::from_value(all["secret.send"].clone()).unwrap();
+    assert!(!format!("{secret:?}").contains(&secret.value), "a secret's value never reaches Debug");
+}

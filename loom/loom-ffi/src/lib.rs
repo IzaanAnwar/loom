@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 mod c_abi;
 mod c_abi_launch;
+mod pages;
 mod runtime;
 
 use runtime::{Paths, Runtime};

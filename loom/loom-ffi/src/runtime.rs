@@ -157,6 +157,10 @@ impl Runtime {
     pub(crate) fn dispatch(&mut self, name: &str, raw: &str) -> Result<Value> {
         let operation = Operation::parse(name).ok_or_else(|| Error::usage("unknown desktop operation"))?;
         let args = decode::<Value>(raw)?;
+        if crate::pages::handles(operation) {
+            return crate::pages::dispatch(&mut self.app, operation, args)
+                .unwrap_or_else(|| Err(Error::internal("a page operation was not dispatched")));
+        }
         match operation {
             Operation::Today => {
                 empty(args)?;
@@ -306,6 +310,7 @@ impl Runtime {
                 let added: Vec<Value> = entries.iter().map(|(k, r)| json!({"key": k, "repo": r})).collect();
                 value(json!({"added": added}))
             }
+            _ => Err(Error::internal("a page operation was not dispatched")),
         }
     }
 }
@@ -337,14 +342,14 @@ fn spaces(cfg: &Config) -> Vec<Space> {
     }).collect()
 }
 
-fn require_owner(ctx: &Ctx) -> Result<()> {
+pub(crate) fn require_owner(ctx: &Ctx) -> Result<()> {
     if ctx.is_human() && ctx.actor.is_self {
         return Ok(());
     }
     Err(Error::refused("this action needs the desktop owner"))
 }
 
-fn ask_native(r: &dyn Reader) -> Result<bool> {
+pub(crate) fn ask_native(r: &dyn Reader) -> Result<bool> {
     Ok(r.meta(loom::owner::META_KEY)?.as_deref() != Some("off"))
 }
 
@@ -493,7 +498,7 @@ pub(crate) fn decode<T: DeserializeOwned>(raw: &str) -> Result<T> {
     serde_json::from_str(raw).map_err(|e| Error::usage(format!("invalid JSON: {e}")))
 }
 
-fn empty(args: Value) -> Result<()> {
+pub(crate) fn empty(args: Value) -> Result<()> {
     if args.as_object().is_some_and(|fields| fields.is_empty()) {
         return Ok(());
     }

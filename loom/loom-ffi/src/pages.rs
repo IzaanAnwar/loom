@@ -1,0 +1,944 @@
+//! CER-789: the web board's pages as desktop operations. Each reads or writes through the same domain operations the
+//! board's JSON API called, on the desktop's own database and as its owner; results are those same types. Owner-only
+//! acts take one system check (Touch ID) with loom's words, as `decision.answer` and `settings.set` do.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+use loom::cli::app::App;
+use loom::contract::*;
+use loom::domain::model::{
+    DecisionKind, DecisionState, Event, Horizon, Pr, Source, WorkRef, WorkState,
+};
+use loom::domain::ops::{self, Ctx, decide, need_decision};
+use loom::error::{Error, Result};
+use loom::link::desktop;
+use loom::store::{DecisionQuery, EventQuery, Reader, RunQuery, WorkQuery};
+use serde_json::{Value, json};
+
+use crate::runtime::{arguments, ask_native, empty, require_owner, value};
+
+/// A page's timeline holds this many of the newest events, as the board's did.
+const TIMELINE_MAX: usize = 2000;
+/// The docs page lists this many documents agents opened.
+const RECENT_DOCS: usize = 50;
+/// A CSV or TSV document shows at most this many rows.
+const MAX_ROWS: usize = 5000;
+
+/// Whether `operation` is a page's: every operation from `now.get` on.
+pub(crate) fn handles(operation: Operation) -> bool {
+    let first = Operation::ALL.iter().position(|op| *op == Operation::NowGet);
+    let at = Operation::ALL.iter().position(|op| *op == operation);
+    matches!((first, at), (Some(first), Some(at)) if at >= first)
+}
+
+/// Runs one page operation. `None` when `operation` is not a page's (the runtime answers it).
+pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Option<Result<Value>> {
+    use Operation::*;
+    Some(match operation {
+        // Now and Decisions.
+        NowGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::cockpit::now(r, ctx)?))),
+        HomeGet => empty(args).and_then(|()| home(app)),
+        CardsList => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::cards::cards(r, ctx)?))),
+        BoardGet => empty(args).and_then(|()| {
+            read(app, &|r, ctx| {
+                let working = ops::work::working_of(&ops::cards::cards(r, ctx)?);
+                value(ops::work::board_with(r, ctx, None, working)?)
+            })
+        }),
+        DecisionList => arguments::<DecisionListArgs>(args).and_then(|a| {
+            let query = DecisionQuery { states: vec![a.state.unwrap_or(DecisionState::Open)], ..Default::default() };
+            read(app, &|r, _| value(decide::list(r, &query)?))
+        }),
+        DecisionGet => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| decision_view(r, ctx, &a.id))),
+        DecisionCard => {
+            arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| value(ops::cockpit::card_for(r, ctx, &a.id)?)))
+        }
+        DecisionDone | DecisionDrop => arguments::<ItemArgs>(args).and_then(|a| close_decision(app, operation, &a.id)),
+        DecisionExplain => arguments::<ExplainArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| value(decide::explain(tx, ctx, &a.id, a.note.as_deref())?))
+        }),
+        DecisionSupersede => arguments::<SupersedeArgs>(args).and_then(|a| supersede(app, a)),
+        PlanApprove => arguments::<PlanApproveArgs>(args).and_then(|a| approve_plan(app, a)),
+        PresenceSet => arguments::<AwayArgs>(args).and_then(|a| {
+            let away = a.away_for.as_deref().map(loom::clock::parse_duration).transpose()?;
+            owner_write(app, |tx, ctx| {
+                ops::cockpit::set_away(tx, ctx, away.map(|d| ctx.now.plus(d)))?;
+                value(ops::cockpit::now(&*tx, ctx)?)
+            })
+        }),
+
+        // Room (CER-772).
+        RoomWho => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room::who(r, ctx, true)?))),
+        RoomChannels => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::channel::channels(r, ctx)?))),
+        RoomStream => arguments::<StreamArgs>(args).and_then(|a| {
+            let channel = a.channel.clone().unwrap_or_else(|| ops::channel::ALL.to_string());
+            read(app, &|r, ctx| value(ops::channel::stream(r, ctx, &channel, a.before, a.notices)?))
+        }),
+        RoomRead => arguments::<ReadArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| value(ops::channel::mark_read(tx, ctx, &a.channel, a.upto)?))
+        }),
+        RoomMessage => {
+            arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| value(ops::room::show(r, ctx, &a.id)?)))
+        }
+        RoomPost => arguments::<PostArgs>(args).and_then(|a| room_post(app, a)),
+        RoomThreads => arguments::<HoursArgs>(args).and_then(|a| {
+            let hours = a.hours.unwrap_or(24 * 7).min(24 * 90);
+            read(app, &|r, ctx| value(ops::room::threads(r, ctx.now.minus(Duration::from_secs(hours * 3600)))?))
+        }),
+        RoomThread => arguments::<ItemArgs>(args).and_then(|a| {
+            read(app, &|r, ctx| {
+                let work = ops::need_work(r, &a.id)?;
+                Ok(json!({
+                    "messages": ops::room::thread(r, ctx, &work.id)?,
+                    "pins": ops::pin::list(r, Some(&work.id), false)?,
+                    "artefacts": ops::artefact::list(r, Some(&work.id))?,
+                    "work": work.id,
+                    "title": work.title,
+                }))
+            })
+        }),
+        RoomDigest => arguments::<HoursArgs>(args).and_then(|a| {
+            let hours = a.hours.unwrap_or(24).min(24 * 30);
+            read(app, &|r, ctx| value(ops::room::digest(r, ctx.now, ctx.now.minus(Duration::from_secs(hours * 3600)))?))
+        }),
+        RoomSearch => arguments::<RoomSearchArgs>(args).and_then(|a| {
+            read(app, &|r, ctx| value(ops::room::search(r, ctx, &a.q, a.work.as_deref(), ops::room::SEARCH_LIMIT)?))
+        }),
+        RoomOwner => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::owner_room::overview(r, ctx)?))),
+        SecretSend => arguments::<SecretSendArgs>(args).and_then(|a| secret_send(app, a)),
+        SecretWaiting => {
+            empty(args).and_then(|()| read(app, &|r, ctx| value(loom::link::sealed::waiting(r, ctx.now)?)))
+        }
+        SecretOpen => arguments::<ItemArgs>(args).and_then(|a| secret_open(app, &a.id)),
+
+        // Agents and runs.
+        AgentsList => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::home::agents(r, ctx)?))),
+        RunGet => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, _| run_view(r, &a.id))),
+        SessionGet => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| session_view(r, ctx, &a.id))),
+        SessionMessage => arguments::<MessageArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::msg::send(tx, ctx, &a.id, &a.text)?))),
+        SessionName => arguments::<NameArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| value(ops::claim::name_session(tx, ctx, Some(&a.id), &a.name)?))
+        }),
+        CoordGet => empty(args).and_then(|()| coord(app)),
+        TeamGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::progress::team(r, ctx)?))),
+        CapacityGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::capacity::compute(r, ctx)?))),
+        ClaimRelease => arguments::<ClaimArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| Ok(json!({"released": ops::claim::release(tx, ctx, a.kind, &a.target)?})))
+        }),
+        AreaRelease => arguments::<AreaArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| {
+                Ok(json!({"released": ops::area::unclaim(tx, ctx, &a.repo, a.glob.as_deref())?}))
+            })
+        }),
+
+        // The item page.
+        WorkGet => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| work_view(r, ctx, &a.id))),
+        WorkWhy => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| value(ops::why::why(r, ctx, &a.id)?))),
+        WorkComment => arguments::<CommentArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| value(ops::comment::add(tx, ctx, &a.id, &a.body_md, a.mirror)?))
+        }),
+        WorkHandoffSet => arguments::<HandoffArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| value(ops::handoff::write(tx, ctx, &a.id, &a.body_md, false)?))
+        }),
+        WorkPlan => arguments::<PlanArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::plan::plan(tx, ctx, &a.id, a.horizon, a.rank)?))),
+        WorkPlanLive => {
+            arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| value(ops::proposal::live(r, ctx, &a.id)?)))
+        }
+        WorkPlanReport => arguments::<ItemArgs>(args)
+            .and_then(|a| read(app, &|r, ctx| value(ops::report::plan_report(r, ctx, &a.id)?))),
+        WorkBurnUp => {
+            arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| value(ops::digest::burn_up(r, ctx, &a.id)?)))
+        }
+        WorkPrLink | WorkPrDismiss => arguments::<PrLinkArgs>(args).and_then(|a| pr_link(app, operation, a)),
+
+        // Roadmap and plans.
+        RoadmapGet => arguments::<RoadmapArgs>(args).and_then(|a| {
+            let done_since = a.done_since.as_deref().map(str::parse).transpose()?;
+            let query = ops::roadmap::RoadmapQuery { done_since, ..Default::default() };
+            read(app, &|r, ctx| value(ops::roadmap::roadmap(r, ctx, &query)?))
+        }),
+        RoadmapSeen => arguments::<SeenArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| Ok(json!({"seen_seq": ops::roadmap::mark_seen(tx, ctx, a.seq)?})))
+        }),
+        RoadmapPromote => arguments::<PromoteArgs>(args).and_then(|a| promote(app, &a.id)),
+        EpicsList => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::epic_rows::rows(r, ctx)?))),
+        PlannedGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::plan::planned(r, ctx)?))),
+        PlannedIssue => arguments::<IssueArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| value(ops::plan::plan_issue(tx, ctx, &a.issue, a.horizon)?))
+        }),
+        PlannedPark => arguments::<ParkArgs>(args).and_then(|a| {
+            owner_write(app, |tx, ctx| Ok(json!({"parked": ops::plan::park_issues(tx, ctx, &a.refs)?})))
+        }),
+        OverviewGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::roadmap::overview(r, ctx)?))),
+        ProgressGet => arguments::<WeeksArgs>(args)
+            .and_then(|a| read(app, &|r, ctx| value(ops::progress::progress(r, ctx, a.weeks)?))),
+        FlowGet => arguments::<WeeksArgs>(args).and_then(|a| {
+            let weeks = a.weeks.unwrap_or(12).clamp(2, 52);
+            read(app, &|r, ctx| value(ops::forecast::flow(r, ctx, weeks)?))
+        }),
+
+        // Insights and KPIs.
+        InsightsGet => arguments::<WindowArgs>(args).and_then(|a| {
+            if a.by.is_some() {
+                return Err(Error::usage("insights take a window only"));
+            }
+            read(app, &|r, ctx| value(loom::kpi::insights::query(r, ctx.cfg, ctx.now, a.window.as_deref())?))
+        }),
+        InsightsTeam => arguments::<TeamInsightsArgs>(args).and_then(|a| team_insights(app, a)),
+        KpiGet => arguments::<WindowArgs>(args).and_then(|a| {
+            read(app, &|r, ctx| value(loom::kpi::query(r, ctx.cfg, ctx.now, a.window.as_deref(), a.by.as_deref())?))
+        }),
+
+        // Releases, reviews, rules, mistakes and learning.
+        ReleasesGet => empty(args).and_then(|()| read(app, &releases)),
+        TrainGet => arguments::<TrainArgs>(args).and_then(|a| {
+            read(app, &|r, ctx| value(ops::train::train(r, ctx.cfg, ctx.now, a.repo.as_deref())?))
+        }),
+        ReviewList => empty(args).and_then(|()| {
+            let (cfg, edits) = app.read(|r, ctx| Ok((ctx.cfg.clone(), ops::review::all_edits(r)?)))?;
+            value(ops::review::profiles(&cfg, edits))
+        }),
+        ReviewSet => arguments::<ReviewSetArgs>(args).and_then(|a| review_set(app, a)),
+        RulesList => empty(args).and_then(|()| read(app, &|r, _| value(ops::rule::list(r, true)?))),
+        RuleConfirm | RuleRetire => rule_act(app, operation, args),
+        MistakesList => arguments::<ops::mistake::Filter>(args).and_then(|f| {
+            read(app, &|r, ctx| {
+                let stats = ops::mistake::stats(r, ctx.cfg, &f, ctx.now)?;
+                let limited = ops::mistake::Filter { limit: Some(f.limit.unwrap_or(200)), ..f.clone() };
+                Ok(json!({"mistakes": ops::mistake::list(r, ctx.cfg, &limited)?, "stats": stats}))
+            })
+        }),
+        MistakeNote => arguments::<MistakeNoteArgs>(args).and_then(|a| {
+            let note = ops::mistake::Annotation {
+                detected_by: a.detected_by,
+                fix: a.fix,
+                impact: a.impact,
+                note: a.text,
+                ..Default::default()
+            };
+            owner_write(app, |tx, ctx| value(ops::mistake::note(tx, ctx, &a.id, &note)?.mistake))
+        }),
+        LearningGet => {
+            empty(args).and_then(|()| read(app, &|r, ctx| value(ops::learning::page(r, ctx.cfg, ctx.now)?)))
+        }
+
+        // Docs, search, feed, digest and settings.
+        DocView => arguments::<DocArgs>(args).and_then(|a| doc_view(app, &a.path)),
+        DocsRecent => empty(args).and_then(|()| {
+            let roots = loom::doc::Roots::from_config(&app.cfg, app.db.path());
+            let docs = app.read(|r, _| ops::doc::recent(r, RECENT_DOCS))?;
+            let roots: Vec<String> = roots.allowed().iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            Ok(json!({"roots": roots, "docs": docs}))
+        }),
+        SearchQuery => arguments::<SearchArgs>(args).and_then(|a| search(app, a)),
+        FeedGet => arguments::<FeedArgs>(args).and_then(|a| {
+            let filter = ops::feed::FeedFilter {
+                work: a.work,
+                repo: a.repo,
+                person: a.person,
+                session: a.session,
+                kind: a.kind,
+                before: a.before,
+                changed_after: None,
+                limit: a.limit,
+            };
+            read(app, &|r, ctx| value(ops::feed::page(r, ctx, &filter)?))
+        }),
+        DigestGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::digest::digest(r, ctx)?))),
+        SettingsGet => empty(args).and_then(|()| {
+            read(app, &|r, ctx| {
+                let user_config = loom::config::Config::user_dir().map(|d| d.join("loom.toml").display().to_string());
+                Ok(json!({
+                    "config": ctx.cfg.source,
+                    "user_config": user_config,
+                    "guard": ctx.cfg.guard,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "repo_prefixes": ctx.cfg.gh.name_prefixes,
+                    "capacity": capacity_view(r, ctx)?,
+                }))
+            })
+        }),
+        SettingsList => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::settings::list(r, ctx.cfg)?))),
+        CapacitySet => arguments::<CapacityArgs>(args).and_then(|a| capacity_set(app, a)),
+
+        _ => return None,
+    })
+}
+
+fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {
+    app.read(|r, ctx| f(r, ctx))
+}
+
+/// A write only the desktop's owner makes, as the board's signed-in owner.
+fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> Result<Value>) -> Result<Value> {
+    app.write(Source::Ui, |tx, ctx| {
+        require_owner(ctx)?;
+        f(tx, ctx)
+    })
+}
+
+/// The owner confirms an act with loom's words: one system check (Touch ID or the password), never for a test
+/// database. Nothing is written when it is declined.
+fn confirm(app: &mut App, words: &str) -> Result<()> {
+    let ask = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        ask_native(r)
+    })?;
+    if ask { loom::owner::confirm_action(words) } else { Ok(()) }
+}
+
+/// One line of an owner's text in a confirm dialog.
+fn line(text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default().trim();
+    if first.chars().count() > 120 { format!("{}…", first.chars().take(119).collect::<String>()) } else { first.into() }
+}
+
+fn home(app: &mut App) -> Result<Value> {
+    use ops::home::{HomePart, assemble, home_part};
+    let (home, locks, grant, cfg) = app.read(|r, ctx| {
+        let head = home_part(r, ctx, HomePart::Head)?;
+        let live = home_part(r, ctx, HomePart::Live)?;
+        let rest = home_part(r, ctx, HomePart::Rest)?;
+        Ok((assemble(ctx, head, live, rest), r.locks()?, ops::grant::active(r, ctx.now)?, ctx.cfg.clone()))
+    })?;
+    let mut view = value(home)?;
+    view["machine"] = value(loom::server::machine::read(&cfg, locks, grant))?;
+    view["demo"] = false.into();
+    Ok(view)
+}
+
+fn timeline(r: &dyn Reader, query: EventQuery) -> Result<Vec<Event>> {
+    let mut events = r.events(&EventQuery { newest_first: true, limit: Some(TIMELINE_MAX), ..query })?;
+    events.sort_by(|a, b| a.ts.cmp(&b.ts).then(a.seq.cmp(&b.seq)));
+    Ok(events)
+}
+
+fn work_ref(r: &dyn Reader, id: Option<&str>) -> Result<Option<WorkRef>> {
+    Ok(match id {
+        Some(id) => r.work(id)?.map(|w| WorkRef::from(&w)),
+        None => None,
+    })
+}
+
+fn decision_view(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Value> {
+    let decision = decide::get(r, id)?;
+    let events = timeline(r, EventQuery { decision_id: Some(id.to_string()), ..Default::default() })?;
+    let conflicts: Vec<_> = decide::conflicts(r, ctx.now)?
+        .into_iter()
+        .filter(|c| c.decision == id || c.other.as_deref() == Some(id))
+        .collect();
+    let owner_confirms = match decision.work_id.as_deref().map(|w| r.work(w)).transpose()?.flatten() {
+        Some(parent) if decision.state != DecisionState::Open => {
+            ops::proposal::waits_on_owner(r, ctx, &decision, &parent)?
+        }
+        _ => false,
+    };
+    Ok(json!({
+        "work": work_ref(r, decision.work_id.as_deref())?,
+        "answers": decide::history(r, id)?,
+        "decision": decision,
+        "events": events,
+        "conflicts": conflicts,
+        "owner_confirms": owner_confirms,
+    }))
+}
+
+/// Done or Drop. Closing a gate is the owner's, with loom's words in the system check.
+fn close_decision(app: &mut App, operation: Operation, id: &str) -> Result<Value> {
+    let decision = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        need_decision(r, id)
+    })?;
+    let verb = if operation == Operation::DecisionDone { "Close" } else { "Drop" };
+    if decision.gate_for.is_some() {
+        confirm(app, &format!("{verb} gate {}: {}", decision.id, line(&decision.what)))?;
+    }
+    owner_write(app, |tx, ctx| {
+        if need_decision(&*tx, id)? != decision {
+            return Err(Error::refused("this decision changed. Review the current request first"));
+        }
+        let closed = if operation == Operation::DecisionDone { decide::done(tx, ctx, id)? } else { decide::drop(tx, ctx, id, None)? };
+        value(closed)
+    })
+}
+
+fn supersede(app: &mut App, a: SupersedeArgs) -> Result<Value> {
+    let decision = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        need_decision(r, &a.id)
+    })?;
+    if decision.gate_for.is_some() {
+        confirm(app, &format!("Change the answer to gate {} to \"{}\"", decision.id, line(&a.answer)))?;
+    }
+    owner_write(app, |tx, ctx| {
+        if need_decision(&*tx, &a.id)? != decision {
+            return Err(Error::refused("this decision changed. Review the current request first"));
+        }
+        value(decide::supersede(tx, ctx, &a.id, &a.answer, &a.reason, &decide::How::default())?)
+    })
+}
+
+/// "Approve and create": an approval is the owner's, confirmed with the plan's own words.
+fn approve_plan(app: &mut App, a: PlanApproveArgs) -> Result<Value> {
+    let (decision, parent) = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        Ok((need_decision(r, &a.decision)?, ops::need_work(r, &a.id)?))
+    })?;
+    if decision.kind != DecisionKind::Approval || decision.work_id.as_deref() != Some(parent.id.as_str()) {
+        return Err(Error::usage(format!("{} is not the plan approval of {}", decision.id, parent.id)));
+    }
+    confirm(app, &format!("Approve plan {} and create its items under {}: {}", decision.id, parent.id, line(&parent.title)))?;
+    owner_write(app, |tx, ctx| {
+        if need_decision(&*tx, &a.decision)? != decision {
+            return Err(Error::refused("this plan changed. Review the current proposal first"));
+        }
+        value(ops::proposal::approve(tx, ctx, &a.id, &a.decision)?)
+    })
+}
+
+fn room_post(app: &mut App, a: PostArgs) -> Result<Value> {
+    use ops::msg::Kind;
+    let kind = match (a.reply_to.is_some(), a.kind.as_deref()) {
+        (true, _) => Kind::Reply,
+        (false, None | Some("fyi")) => Kind::Fyi,
+        (false, Some("request")) => Kind::Request,
+        (false, Some("handoff")) => Kind::Handoff,
+        (false, Some(k)) => return Err(Error::usage(format!("unknown message kind {k:?}: fyi, request or handoff"))),
+    };
+    if kind == Kind::Handoff && a.work.is_none() {
+        return Err(Error::usage("a handoff names its item"));
+    }
+    let by = a.by.as_deref().map(loom::clock::parse_duration).transpose()?;
+    owner_write(app, |tx, ctx| {
+        let work = match a.work.as_deref() {
+            Some(w) => Some(ops::need_work(&*tx, w)?.id),
+            None => None,
+        };
+        let post = ops::msg::Post {
+            kind,
+            to: a.to,
+            text: a.text,
+            work,
+            reply_to: a.reply_to,
+            by: by.map(|d| ctx.now.plus(d)),
+            ..Default::default()
+        };
+        value(ops::msg::post(tx, ctx, &post)?)
+    })
+}
+
+/// A secret to one teammate, sealed to each of their linked laptops; the value is never echoed back.
+fn secret_send(app: &mut App, a: SecretSendArgs) -> Result<Value> {
+    use loom::domain::team::sealed::SealedKind;
+    app.read(|_, ctx| require_owner(ctx))?;
+    let sent = loom::link::sealed::send(app, Source::Ui, SealedKind::Secret, &a.to, &a.label, None, a.value.into_bytes())?;
+    value(sent)
+}
+
+/// Opens one send, once: a secret's value, or a file saved to the Downloads folder.
+fn secret_open(app: &mut App, id: &str) -> Result<Value> {
+    use loom::domain::team::sealed::SealedKind;
+    app.read(|_, ctx| require_owner(ctx))?;
+    let opened = loom::link::sealed::take(app, Source::Ui, id)?;
+    let w = &opened.waiting;
+    match w.kind {
+        SealedKind::Secret => Ok(json!({
+            "id": w.id, "kind": "secret", "label": w.label, "from": w.from,
+            "value": String::from_utf8_lossy(&opened.bytes),
+        })),
+        SealedKind::File | SealedKind::Attachment => {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or_else(|| Error::usage("no home folder"))?;
+            let path = loom::link::sealed::save(&opened, &home.join("Downloads"))?;
+            Ok(json!({"id": w.id, "kind": "file", "label": w.label, "from": w.from, "saved": path}))
+        }
+    }
+}
+
+fn run_view(r: &dyn Reader, id: &str) -> Result<Value> {
+    let run = r.run(id)?.ok_or_else(|| Error::not_found("run", id))?;
+    let parent = match &run.parent_run_id {
+        Some(p) => r.run(p)?,
+        None => None,
+    };
+    let children = r.runs(&RunQuery { parent_run_id: Some(id.to_string()), ..Default::default() })?;
+    let events = timeline(r, EventQuery { run_id: Some(id.to_string()), ..Default::default() })?;
+    let mut names = BTreeMap::new();
+    for x in std::iter::once(&run).chain(parent.as_ref()).chain(&children) {
+        names.insert(x.id.clone(), ops::names::run_name(r, x)?);
+    }
+    Ok(json!({
+        "work": work_ref(r, run.work_id.as_deref())?,
+        "run": run, "parent": parent, "children": children, "events": events, "names": names,
+    }))
+}
+
+fn session_view(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Value> {
+    let session = r.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
+    Ok(json!({
+        "lane": ops::home::lane(r, ctx, &session)?,
+        "areas": ops::area::active(r, ctx.now, Some(id))?,
+        "claims": r.claims(Some(id))?,
+        "repos": ops::area::session_repos(r, ctx.cfg, &session)?,
+        "messages": ops::msg::thread(r, ctx.now, id)?,
+        "session": session,
+    }))
+}
+
+/// Coordination: live processes, locks, claims and the machine's health.
+fn coord(app: &mut App) -> Result<Value> {
+    let cfg = app.cfg.clone();
+    let pids = loom::host::named(ops::process::ORBSTACK);
+    let rss = loom::host::rss(&pids);
+    let orbstack: Vec<loom::host::Proc> = pids
+        .iter()
+        .map(|p| loom::host::Proc {
+            pid: *p,
+            command: ops::process::ORBSTACK.into(),
+            rss_bytes: rss.get(p).copied(),
+            ..Default::default()
+        })
+        .collect();
+    let (facts, health) = loom::server::machine::health(&cfg);
+    let (listeners, host) = (loom::host::listeners(), loom::host::hostname());
+    let coord = app.read(|r, ctx| {
+        let seen = ops::process::Seen { listeners: &listeners, orbstack: &orbstack, host: &host, alive: &loom::host::alive };
+        let procs = ops::process::view(r, ctx, &seen)?.into_iter().filter(|p| p.alive).collect();
+        ops::coord::view(r, ctx, procs)
+    })?;
+    let mut view = value(coord)?;
+    view["facts"] = value(facts)?;
+    view["health"] = value(health)?;
+    view["guard"] = value(&cfg.guard)?;
+    Ok(view)
+}
+
+/// The item page: the item with its proof matrix, lineage (PRs, CI, deploys), thread, handoff, children's progress
+/// and facts.
+fn work_view(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Value> {
+    let mut detail = ops::work::show(r, id)?;
+    ops::proof::fill(r, ctx.cfg, ctx.now, &mut detail)?;
+    let lineage = ops::lineage::for_work(r, ctx.cfg, ctx.now, &detail.work)?;
+    let mut view = value(&detail)?;
+    view["lineage"] = value(lineage)?;
+    view["thread"] = value(ops::thread::for_work(r, id)?)?;
+    view["handoff"] = value(ops::handoff::get(r, id)?)?;
+    view["progress"] = value(ops::roadmap::progress_of(r, ctx, id)?)?;
+    view["facts"] = value(ops::item_facts::for_work(r, ctx, id)?)?;
+    Ok(view)
+}
+
+fn pr_link(app: &mut App, operation: Operation, a: PrLinkArgs) -> Result<Value> {
+    loom::gh::parse_pr_url(&a.pr)?;
+    owner_write(app, |tx, ctx| {
+        let pr: Pr = if operation == Operation::WorkPrLink {
+            loom::gh::sync::link_pr(tx, ctx, &a.id, &a.pr)?
+        } else {
+            let reason = a.reason.as_deref().unwrap_or("not this item's PR (dismissed in the app)");
+            loom::gh::sync::unlink_pr(tx, ctx, &a.id, &a.pr, reason)?
+        };
+        value(pr)
+    })
+}
+
+/// Promoting is the owner's: the epic and its children still waiting go on now. A plan, never a stage.
+fn promote(app: &mut App, id: &str) -> Result<Value> {
+    let (epic, waiting) = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        let epic = ops::need_work(r, id)?;
+        let waiting: Vec<String> = r
+            .works(&WorkQuery { parent_id: Some(epic.id.clone()), ..Default::default() })?
+            .into_iter()
+            .filter(|w| matches!(w.state, WorkState::Backlog | WorkState::Todo) && w.horizon != Horizon::Now)
+            .map(|w| w.id)
+            .collect();
+        Ok((epic, waiting))
+    })?;
+    confirm(app, &format!("Put {} and {} waiting children on now: {}", epic.id, waiting.len(), line(&epic.title)))?;
+    owner_write(app, |tx, ctx| {
+        let mut planned = Vec::new();
+        if epic.horizon != Horizon::Now {
+            planned.push(ops::plan::plan(tx, ctx, &epic.id, Horizon::Now, None)?.id);
+        }
+        for child in &waiting {
+            planned.push(ops::plan::plan(tx, ctx, child, Horizon::Now, None)?.id);
+        }
+        Ok(json!({"planned": planned}))
+    })
+}
+
+/// The hub's team insights and its weekly charts. Both are the hub's facts; this laptop only reads them.
+fn team_insights(app: &mut App, a: TeamInsightsArgs) -> Result<Value> {
+    let days = a.days.unwrap_or(30).clamp(1, 365);
+    let weeks = a.weeks.unwrap_or(12).clamp(1, 52);
+    let hub = desktop::transport(app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))?;
+    let insights = hub.call("GET", &format!("/hub/v1/insights?days={days}"), None)?;
+    let charts = hub.call("GET", &format!("/hub/v1/charts?weeks={weeks}"), None)?;
+    Ok(json!({"days": days, "weeks": weeks, "insights": insights, "charts": charts}))
+}
+
+fn releases(r: &dyn Reader, ctx: &Ctx) -> Result<Value> {
+    let mut releases = r.releases()?;
+    releases.sort_by_key(|r| std::cmp::Reverse(r.recorded_at));
+    let services = loom::gh::release::status(r, &ctx.cfg.gh)?;
+    let detected: std::collections::BTreeSet<String> = r
+        .events(&EventQuery { kinds: vec![loom::domain::event::ty::RELEASE_RECORDED.into()], ..Default::default() })?
+        .into_iter()
+        .filter(|e| e.source == Source::Sync)
+        .filter_map(|e| e.subject)
+        .collect();
+    let checked = loom::domain::project::checked_releases(r, i64::MAX - 1)?;
+    let due = ops::truth::CHECKS_DUE.as_secs() as i64;
+    let mut rows = Vec::new();
+    for release in releases {
+        let work = release.work_ids.iter().filter_map(|id| work_ref(r, Some(id)).transpose()).collect::<Result<Vec<_>>>()?;
+        let is_checked = checked.contains(&release.id);
+        let mut row = value(&release)?;
+        row["work"] = value(work)?;
+        row["detected"] = detected.contains(&release.id).into();
+        row["checked"] = is_checked.into();
+        row["checks_missing"] = (!is_checked && ctx.now.secs_since(release.recorded_at) >= due).into();
+        rows.push(row);
+    }
+    Ok(json!({
+        "at": ctx.now,
+        "synced_at": r.prs_synced_at()?,
+        "services": services,
+        "releases": rows,
+        "leases": ops::lock::release_leases(r, ctx.now)?,
+    }))
+}
+
+/// The owner's review profile for a repo: confirmed once, as every owner-only setting.
+fn review_set(app: &mut App, a: ReviewSetArgs) -> Result<Value> {
+    confirm(app, &format!("Change the review profile of {}", line(&a.repo)))?;
+    let (cfg, key, edits) = app.write(Source::Ui, |tx, ctx| {
+        require_owner(ctx)?;
+        ops::review::set(tx, ctx, &a.repo, &a.body_md, a.why.as_deref())?;
+        let key = ops::review::key_of(ctx.cfg, &a.repo)?;
+        Ok((ctx.cfg.clone(), key.clone(), ops::review::edits(&*tx, &key)?))
+    })?;
+    value(ops::review::profile(&cfg, &key, edits)?)
+}
+
+/// Accept (confirm) or reject (retire) a rule: the owner's, with the rule's own words in the system check.
+fn rule_act(app: &mut App, operation: Operation, args: Value) -> Result<Value> {
+    let (id, why) = if operation == Operation::RuleConfirm {
+        (arguments::<ItemArgs>(args)?.id, None)
+    } else {
+        let a: RetireArgs = arguments(args)?;
+        (a.id, Some(a.why))
+    };
+    let rule = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        r.rules(true)?.into_iter().find(|rule| rule.id == id).ok_or_else(|| Error::not_found("rule", &id))
+    })?;
+    let verb = if why.is_none() { "Accept" } else { "Retire" };
+    confirm(app, &format!("{verb} rule {}: {}", rule.id, line(&rule.text)))?;
+    owner_write(app, |tx, ctx| {
+        let done = match &why {
+            None => ops::rule::confirm(tx, ctx, &id)?,
+            Some(why) => ops::rule::retire(tx, ctx, &id, why)?,
+        };
+        value(done)
+    })
+}
+
+/// A local document the reader may show (`loom doc open`): its kind, and its text for the kinds read as text.
+/// Images and PDFs are shown by the app from `path`, which passed the reader's allowed folders.
+fn doc_view(app: &mut App, path: &str) -> Result<Value> {
+    use loom::doc::Kind;
+    if path.trim().is_empty() {
+        return Err(Error::usage("path is required"));
+    }
+    let roots = loom::doc::Roots::from_config(&app.cfg, app.db.path());
+    let doc = roots.resolve(Path::new(path))?;
+    let meta = std::fs::metadata(&doc.path)?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| loom::clock::Ts::from_unix_ms(d.as_millis() as i64));
+    let mut view = json!({
+        "path": doc.path,
+        "name": doc.path.file_name().map(|n| n.to_string_lossy().into_owned()),
+        "dir": doc.path.parent().map(|d| d.to_string_lossy().into_owned()),
+        "kind": doc.kind,
+        "size": doc.size,
+        "modified": modified,
+        "truncated": false,
+    });
+    if doc.kind.is_text() {
+        let (_, text) = roots.read_text(&doc.path)?;
+        match doc.kind {
+            Kind::Csv | Kind::Tsv => {
+                let (rows, cut) = loom::doc::table(&text, doc.kind == Kind::Tsv, MAX_ROWS)?;
+                view["rows"] = value(rows)?;
+                view["truncated"] = cut.into();
+            }
+            _ => {
+                if doc.kind == Kind::Code {
+                    view["language"] = doc.path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).into();
+                }
+                view["text"] = text.into();
+            }
+        }
+    }
+    Ok(view)
+}
+
+fn search(app: &mut App, a: SearchArgs) -> Result<Value> {
+    use loom::search::engine;
+    let request = engine::Request {
+        q: a.q,
+        limit: a.limit.unwrap_or(20).clamp(1, engine::MAX_ROWS),
+        now: Some(app.clock.now()),
+        embed: Some(loom::search::sock::embed_for(app.db.path())),
+        ..Default::default()
+    };
+    let db = loom::store::search::SearchDb::open(app.db.path(), true)?;
+    value(engine::search(&db, &app.cfg, &request)?)
+}
+
+fn capacity_view(r: &dyn Reader, ctx: &Ctx) -> Result<Value> {
+    let settings = ops::capacity::settings(r)?;
+    Ok(json!({
+        "builders": ops::capacity::builders_limit(r, ctx.cfg)?,
+        "builders_default": ctx.cfg.capacity.builders,
+        "heavy": ops::lock::holders(r, ctx.cfg, "heavy")?,
+        "heavy_default": ctx.cfg.domain.get("heavy").map_or(1, |d| d.holders.max(1)),
+        "pools": settings.pools,
+    }))
+}
+
+/// The builder and heavy-run limits are owner-only settings: one system check with the new numbers.
+fn capacity_set(app: &mut App, a: CapacityArgs) -> Result<Value> {
+    use ops::capacity::Change;
+    let mut changes = Vec::new();
+    let mut words = Vec::new();
+    if let Some(n) = a.builders {
+        changes.push(Change::Builders(n));
+        words.push(format!("builders to {n}"));
+    }
+    if let Some(n) = a.heavy {
+        changes.push(Change::Holders("heavy".into(), n));
+        words.push(format!("heavy runs to {n}"));
+    }
+    if changes.is_empty() {
+        return Err(Error::usage("nothing to change"));
+    }
+    confirm(app, &format!("Set loom's capacity: {}", words.join(", ")))?;
+    owner_write(app, |tx, ctx| {
+        for change in changes {
+            ops::capacity::set(tx, ctx, change, a.why.as_deref())?;
+        }
+        capacity_view(&*tx, ctx)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loom::cli::app::Caller;
+    use loom::clock::SystemClock;
+    use loom::config::Config;
+
+    fn scratch(name: &str) -> App {
+        let dir = std::env::temp_dir().join(format!("loom-ffi-pages-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config::layered("", "embedded defaults").unwrap();
+        // loom/.cargo/config.toml births test databases without owner proof: no Touch ID is asked.
+        App::open_embedded(cfg, &dir.join("loom.db"), Caller::default(), Box::new(SystemClock)).unwrap()
+    }
+
+    fn fixtures() -> serde_json::Map<String, Value> {
+        serde_json::from_str(include_str!("../../fixtures/contract/page-args.json")).unwrap()
+    }
+
+    fn page_ops() -> &'static [Operation] {
+        let first = Operation::ALL.iter().position(|op| *op == Operation::NowGet).unwrap();
+        &Operation::ALL[first..]
+    }
+
+    /// CER-789: every page operation is answered here, never by the runtime's other arms.
+    #[test]
+    fn every_page_operation_is_dispatched() {
+        let mut app = scratch("dispatch");
+        for op in page_ops() {
+            // A refused or failed call still dispatched; `None` would mean the operation fell through.
+            assert!(dispatch(&mut app, *op, json!({"unexpected": true})).is_some(), "{} is not dispatched", op.name());
+        }
+        assert!(dispatch(&mut app, Operation::Today, json!({})).is_none(), "the runtime keeps its own operations");
+        assert!(page_ops().iter().all(|op| handles(*op)) && !handles(Operation::GithubReposPick));
+    }
+
+    /// CER-789: each page's read answers on a new database with its fixture's arguments (or says what is missing).
+    #[test]
+    fn page_reads_answer_on_an_empty_database() {
+        let mut app = scratch("reads");
+        let args = fixtures();
+        let reads = [
+            ("now.get", "queue"),
+            ("home.get", "machine"),
+            ("cards.list", ""),
+            ("board.get", "columns"),
+            ("decision.list", ""),
+            ("room.who", "members"),
+            ("room.channels", ""),
+            ("room.threads", ""),
+            ("room.digest", ""),
+            ("room.owner", ""),
+            ("secret.waiting", ""),
+            ("agents.list", ""),
+            ("team.get", ""),
+            ("capacity.get", ""),
+            ("roadmap.get", ""),
+            ("epics.list", ""),
+            ("planned.get", ""),
+            ("overview.get", ""),
+            ("progress.get", ""),
+            ("flow.get", ""),
+            ("insights.get", ""),
+            ("kpi.get", ""),
+            ("releases.get", "services"),
+            ("rules.list", ""),
+            ("mistakes.list", "stats"),
+            ("learning.get", ""),
+            ("docs.recent", "roots"),
+            ("feed.get", "rows"),
+            ("digest.get", ""),
+            ("settings.get", "capacity"),
+            ("settings.list", ""),
+        ];
+        for (name, key) in reads {
+            let op = Operation::parse(name).unwrap();
+            let mut given = args[name].clone();
+            // A filter naming fixture rows narrows to nothing on an empty database; the read itself must answer.
+            if matches!(name, "feed.get" | "mistakes.list") {
+                given = json!({});
+            }
+            let answer = dispatch(&mut app, op, given).unwrap().unwrap_or_else(|e| panic!("{name}: {}", e.message));
+            if !key.is_empty() {
+                assert!(answer.get(key).is_some(), "{name} answers with {key}: {answer}");
+            }
+        }
+    }
+
+    /// CER-789: reads of one record name what is missing; arguments are checked against the contract.
+    #[test]
+    fn page_reads_of_a_missing_record_say_so() {
+        let mut app = scratch("missing");
+        let args = fixtures();
+        for name in ["decision.get", "decision.card", "run.get", "session.get", "work.get", "work.why", "room.thread"] {
+            let op = Operation::parse(name).unwrap();
+            let error = dispatch(&mut app, op, args[name].clone()).unwrap().unwrap_err();
+            assert!(error.message.contains("no ") || error.message.contains("not found"), "{name}: {}", error.message);
+        }
+        let error = dispatch(&mut app, Operation::NowGet, json!({"x": 1})).unwrap().unwrap_err();
+        assert!(error.message.contains("empty JSON object"));
+        let error = dispatch(&mut app, Operation::RoomPost, json!({"text": "hi", "colour": "red"})).unwrap().unwrap_err();
+        assert!(error.message.contains("invalid arguments"));
+    }
+
+    /// CER-789: the item page holds the proof matrix, lineage, thread and handoff; the owner's comment and handoff
+    /// land on it; a plan change never moves the stage.
+    #[test]
+    fn item_page_writes_reach_the_item() {
+        let mut app = scratch("item");
+        let created = app
+            .write(Source::Ui, |tx, ctx| {
+                let input = loom::domain::input::WorkCreate { title: "Example item".into(), ..Default::default() };
+                ops::work::create(tx, ctx, &input)
+            })
+            .unwrap();
+        let id = created.work.id.clone();
+        let call = |app: &mut App, op: Operation, args: Value| dispatch(app, op, args).unwrap().unwrap();
+        call(&mut app, Operation::WorkComment, json!({"id": id, "body_md": "looks right"}));
+        call(&mut app, Operation::WorkHandoffSet, json!({"id": id, "body_md": "next: QA"}));
+        let before = call(&mut app, Operation::WorkGet, json!({"id": id}));
+        call(&mut app, Operation::WorkPlan, json!({"id": id, "horizon": "later"}));
+        let view = call(&mut app, Operation::WorkGet, json!({"id": id}));
+        for key in ["work", "lineage", "thread", "handoff", "facts", "comments"] {
+            assert!(view.get(key).is_some(), "the item page has {key}: {view}");
+        }
+        assert_eq!(view["work"]["horizon"], "later");
+        assert_eq!(view["work"]["stage"], before["work"]["stage"], "a plan never moves the stage");
+        assert_eq!(view["comments"][0]["body_md"], "looks right");
+        assert!(view["handoff"]["body_md"].as_str().unwrap().contains("next: QA"));
+        let why = call(&mut app, Operation::WorkWhy, json!({"id": id}));
+        assert!(why.is_object());
+        let promoted = call(&mut app, Operation::RoadmapPromote, json!({"id": id}));
+        assert_eq!(promoted["planned"], json!([id]), "promote puts the epic on now");
+    }
+
+    /// CER-772: the owner posts in the room, reads the message with its receipts, and marks the channel read.
+    #[test]
+    fn room_post_reaches_the_stream() {
+        let mut app = scratch("room");
+        let call = |app: &mut App, op: Operation, args: Value| dispatch(app, op, args).unwrap().unwrap();
+        let sent = call(&mut app, Operation::RoomPost, json!({"text": "standup at ten"}));
+        let id = sent["id"].as_str().expect("a sent message has an id").to_string();
+        let shown = call(&mut app, Operation::RoomMessage, json!({"id": id}));
+        assert!(shown.to_string().contains("standup at ten"));
+        let page = call(&mut app, Operation::RoomStream, json!({}));
+        assert!(page.to_string().contains("standup at ten"), "{page}");
+        call(&mut app, Operation::RoomRead, json!({"channel": "all"}));
+        let refused = dispatch(&mut app, Operation::RoomPost, json!({"text": "x", "kind": "handoff"})).unwrap();
+        assert!(refused.unwrap_err().message.contains("handoff names its item"));
+    }
+
+    /// CER-772: sending a secret needs a teammate on a linked hub; the refusal never repeats the value.
+    #[test]
+    fn a_secret_never_comes_back_in_a_refusal() {
+        let mut app = scratch("secret");
+        let error = dispatch(
+            &mut app,
+            Operation::SecretSend,
+            json!({"to": "nobody", "label": "example", "value": "example-secret-value"}),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(!error.message.contains("example-secret-value"), "{}", error.message);
+    }
+
+    /// CER-773: team insights come from the hub only; an unlinked laptop is told to link.
+    #[test]
+    fn team_insights_need_a_linked_hub() {
+        let mut app = scratch("insights");
+        let error = dispatch(&mut app, Operation::InsightsTeam, json!({})).unwrap().unwrap_err();
+        assert!(error.message.contains("loom link join"), "{}", error.message);
+    }
+
+    /// CER-789: owner-only settings change through the app; a test database never asks for Touch ID.
+    #[test]
+    fn capacity_is_set_by_the_owner() {
+        let mut app = scratch("capacity");
+        let view = dispatch(&mut app, Operation::CapacitySet, json!({"builders": 2, "why": "test"})).unwrap().unwrap();
+        assert_eq!(view["builders"], 2);
+        let error = dispatch(&mut app, Operation::CapacitySet, json!({})).unwrap().unwrap_err();
+        assert!(error.message.contains("nothing to change"));
+    }
+
+    /// CER-789: the docs page shows only allowed files, and reads text kinds as text.
+    #[test]
+    fn docs_view_reads_allowed_markdown() {
+        let mut app = scratch("docs");
+        let roots = loom::doc::Roots::from_config(&app.cfg, app.db.path());
+        let Some(root) = roots.allowed().into_iter().find(|p| p.is_dir()) else { return };
+        let file = root.join(format!("loom-ffi-doc-{}.md", std::process::id()));
+        if std::fs::write(&file, "# Example\n\nbody").is_err() {
+            return;
+        }
+        let view = dispatch(&mut app, Operation::DocView, json!({"path": file})).unwrap();
+        let _ = std::fs::remove_file(&file);
+        let view = view.unwrap();
+        assert_eq!(view["kind"], "markdown");
+        assert!(view["text"].as_str().unwrap().contains("# Example"));
+        let error = dispatch(&mut app, Operation::DocView, json!({"path": "/etc/hosts"})).unwrap().unwrap_err();
+        assert!(!error.message.is_empty());
+    }
+}
