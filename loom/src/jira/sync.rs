@@ -170,19 +170,20 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
     );
     // Linked issues without the board's label are read one by one: a deleted one is then missing, not an error
     // that stops every sync (`key in (…)` fails as a whole).
+    let mut comments = Vec::new();
     let ours = acli::search(&ours_jql, acli::FIELDS_WITH_DESCRIPTION, t).map(|mut found| {
         let keys: Vec<&str> = plan.links.values().map(|l| l.key.as_str()).filter(|k| super::is_key(k)).collect();
         for k in keys {
-            if !found.iter().any(|i| i.key == k)
-                && let Ok(one) = acli::search(&format!("key = {k}"), acli::FIELDS_WITH_DESCRIPTION, t)
-            {
-                found.extend(one);
+            if !found.iter().any(|i| i.key == k) {
+                match acli::search(&format!("key = {k}"), acli::FIELDS_WITH_DESCRIPTION, t) {
+                    Ok(one) => found.extend(one),
+                    Err(e) => comments.push((k.to_string(), Err(e))),
+                }
             }
         }
         found.retain(|i| ours(plan, i) || plan.links.values().any(|l| l.key == i.key));
         found
     });
-    let mut comments = Vec::new();
     let recent = format!("project = {p} AND updated >= -{}m ORDER BY updated DESC", plan.comments_since_mins);
     match acli::search(&recent, "key", t) {
         Ok(issues) => {
