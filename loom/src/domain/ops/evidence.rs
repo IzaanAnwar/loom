@@ -245,9 +245,11 @@ pub fn e2e_problems(body_md: &str) -> Vec<String> {
 
 /// The SHA-looking words of a Revision value, lowercased: `abc1234`, `ABC1234`, `` `abc1234` (merge of #12) ``.
 fn sha_words(v: &str) -> Vec<String> {
-    v.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '=' | '(' | ')' | '`' | '"' | '\''))
-        // A path (`/tmp/0123…`) is never a revision, however hex its parts look.
+    v.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '`' | '"' | '\''))
+        // A path (`/tmp/0123…`, `/tmp/run=3f9a2c1`) is never a revision, however hex its parts look: it is dropped
+        // whole before `key=sha` words are split.
         .filter(|w| !w.contains('/'))
+        .flat_map(|w| w.split('='))
         .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase())
         .filter(|w| is_sha(w))
         .collect()
