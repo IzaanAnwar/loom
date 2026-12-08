@@ -5,12 +5,27 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::cli::app::App;
+use crate::clock::Ts;
 use crate::domain::model::Source;
 use crate::domain::ops::{lock, settings};
+use crate::store::Reader;
 
 const PRUNE_KEY: &str = "clean.cargo_pruned_at";
 const PRUNE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const KEEP_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// The cleanup lease (`Cleanup`) while a prune walks the targets.
+const CLEANUP_KEY: &str = "clean.cargo_cleanup";
+/// A walk takes seconds; a lease left by a pruner that died runs out after this.
+const CLEANUP_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// Who is pruning. No heavy run is admitted meanwhile: a script can start an older executable from `deps` without
+/// any Cargo lock, and the walk would remove it under it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Cleanup {
+    pid: i64,
+    host: String,
+    until: Ts,
+}
 
 pub(in crate::cli::core) fn before_heavy(app: &mut App) {
     match prune_when_due(app, prune_root) {
@@ -20,22 +35,47 @@ pub(in crate::cli::core) fn before_heavy(app: &mut App) {
     }
 }
 
-/// A short write transaction takes the turn: the throttle, the heavy-lease check and the stamp. The walk runs after
-/// it commits, so no other writer waits on the filesystem; Cargo's own locks keep a build that starts meanwhile safe.
+/// The pid of another process pruning now, while its cleanup lease runs and it is alive: a heavy run waits for it.
+pub(in crate::cli::core) fn cleaning(r: &dyn Reader, now: Ts, pid: i64, host: &str) -> crate::error::Result<Option<i64>> {
+    let Some(c) = lease(r)? else { return Ok(None) };
+    let mine = c.pid == pid && c.host == host;
+    let gone = c.until <= now || (c.host == host && !super::super::lock::pid_alive(c.pid));
+    Ok((!mine && !gone).then_some(c.pid))
+}
+
+fn lease(r: &dyn Reader) -> crate::error::Result<Option<Cleanup>> {
+    Ok(r.meta(CLEANUP_KEY)?.and_then(|v| serde_json::from_str(&v).ok()))
+}
+
+/// A short write transaction takes the turn: the throttle, the heavy-lease check, the stamp and the cleanup lease,
+/// which heavy admission honors until the walk ends. The walk runs after it commits, so no other writer waits on the
+/// filesystem.
 fn prune_when_due(app: &mut App, prune: impl FnOnce(&Path, SystemTime) -> u64) -> crate::error::Result<u64> {
+    let (pid, host) = (std::process::id() as i64, super::super::lock::hostname());
     let due = app.write(Source::Cli, |tx, ctx| {
-        let last = tx.meta(PRUNE_KEY)?.and_then(|last| last.parse::<crate::clock::Ts>().ok());
+        let last = tx.meta(PRUNE_KEY)?.and_then(|last| last.parse::<Ts>().ok());
         if last.is_some_and(|last| last > ctx.now.minus(PRUNE_INTERVAL))
             || !lock::held(tx, "heavy", ctx.now)?.is_empty()
+            || cleaning(&*tx, ctx.now, pid, &host)?.is_some()
         {
             return Ok(None);
         }
         let root = super::expand(&settings::get(tx, ctx.cfg, "scheduler.target_root")?);
         let cutoff = UNIX_EPOCH + Duration::from_millis(ctx.now.minus(KEEP_AGE).unix_ms().max(0) as u64);
         tx.set_meta(PRUNE_KEY, &ctx.now.to_string())?;
+        let lease = Cleanup { pid, host: host.clone(), until: ctx.now.plus(CLEANUP_TTL) };
+        tx.set_meta(CLEANUP_KEY, &serde_json::to_string(&lease).map_err(|e| crate::error::Error::internal(e.to_string()))?)?;
         Ok(Some((root, cutoff)))
     })?;
-    Ok(due.map_or(0, |(root, cutoff)| prune(&root, cutoff)))
+    let Some((root, cutoff)) = due else { return Ok(0) };
+    let freed = prune(&root, cutoff);
+    app.write(Source::Cli, |tx, _| {
+        if lease(&*tx)?.is_some_and(|c| c.pid == pid && c.host == host) {
+            tx.delete_meta(CLEANUP_KEY)?;
+        }
+        Ok(())
+    })?;
+    Ok(freed)
 }
 
 fn prune_root(root: &Path, cutoff: SystemTime) -> u64 {
@@ -163,6 +203,54 @@ mod tests {
         assert_eq!(stamp, Some(now.to_string()), "the stamp committed before the walk");
         prune_when_due(&mut app, |_, _| panic!("walked again inside the interval")).unwrap();
         drop(app);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Review round 2 S1: while the walk runs, another `lock run heavy` is not admitted (the pruner's cleanup
+    /// lease), though it skips pruning on the stamp; once the walk ends it takes its slot.
+    #[cfg(unix)]
+    #[test]
+    fn no_heavy_run_starts_while_the_prune_walks() {
+        use crate::cli::core::lock::{Turn, take_turn};
+        use crate::store::Store;
+        let dir = std::env::temp_dir().join(format!("loom-cargo-prune-lease-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("loom.db");
+        let mut cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
+        cfg.settings.insert("scheduler.target_root".into(), dir.join("targets").display().to_string());
+        let now: Ts = "2026-11-25T10:00:00Z".parse().unwrap();
+        let caller = crate::cli::app::Caller { check_ancestors: false, ..Default::default() };
+        let mut app = App {
+            db: crate::store::Db::open(&db_path).unwrap(),
+            cfg: cfg.clone(),
+            clock: Box::new(crate::clock::FixedClock::new(now)),
+            caller: caller.clone(),
+            json: false,
+        };
+        let host = crate::cli::core::lock::hostname();
+        let me = std::process::id() as i64;
+        // Another loom process on this host: its own pid, alive while the test runs (this one's parent).
+        let other = i64::from(std::os::unix::process::parent_id());
+        let claim = lock::Claim { domain: "heavy", ttl: Duration::from_secs(600), pid: other, host: &host, command: "cargo test" };
+        let turn = |db: &mut crate::store::Db| {
+            db.write(|tx| {
+                let ctx = caller.resolve(&*tx, &cfg, now, Source::Cli)?;
+                take_turn(tx, &ctx, &claim, 0)
+            })
+            .unwrap()
+        };
+        let mut during = None;
+        prune_when_due(&mut app, |_, _| {
+            let mut db = crate::store::Db::open(&db_path).unwrap();
+            during = Some(turn(&mut db));
+            0
+        })
+        .unwrap();
+        assert!(matches!(during, Some(Turn::Cleanup(p)) if p == me), "held back while the walk runs");
+        let mut db = crate::store::Db::open(&db_path).unwrap();
+        assert!(matches!(turn(&mut db), Turn::Lock(Ok(_))), "admitted once the walk ended");
+        drop((app, db));
         fs::remove_dir_all(dir).unwrap();
     }
 

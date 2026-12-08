@@ -184,8 +184,26 @@ fn hold(
         if domain == HEAVY {
             wait_for_machine(app, wait.map(|w| w.saturating_sub(started.elapsed())), pid, &host)?;
         }
+        let mut said_cleanup = false;
         loop {
-            match app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &claim, priority, &holder_alive))? {
+            let turn = match app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority))? {
+                Turn::Cleanup(pruner) => {
+                    if !said_cleanup {
+                        eprintln!("loom: waiting for pid {pruner} to finish pruning stale Cargo artifacts");
+                        said_cleanup = true;
+                    }
+                    if wait.is_some_and(|w| started.elapsed() >= w) {
+                        return Err(Error::new(
+                            ErrorCode::Timeout,
+                            format!("{domain} waits for pid {pruner}'s Cargo cleanup"),
+                        ));
+                    }
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+                Turn::Lock(turn) => turn,
+            };
+            match turn {
                 Ok(_) => {
                     let others: Vec<String> = app
                         .read(|r, ctx| lock::held(r, domain, ctx.now))?
@@ -272,6 +290,22 @@ fn hold(
     let _ = renewer.join();
     app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, Some(code)))?;
     Ok(code)
+}
+
+/// A heavy slot's turn: none while another process prunes the shared Cargo targets (its cleanup lease), else the
+/// queue's answer.
+pub(in crate::cli::core) enum Turn {
+    Cleanup(i64),
+    Lock(std::result::Result<crate::domain::model::Lock, (crate::domain::model::Lock, lock::Place)>),
+}
+
+pub(in crate::cli::core) fn take_turn(tx: &mut dyn crate::store::Tx, ctx: &crate::domain::ops::Ctx, claim: &Claim, priority: i64) -> Result<Turn> {
+    if claim.domain == HEAVY
+        && let Some(pruner) = super::clean::cargo::cleaning(&*tx, ctx.now, claim.pid, claim.host)?
+    {
+        return Ok(Turn::Cleanup(pruner));
+    }
+    lock::acquire_in_turn(tx, ctx, claim, priority, &holder_alive).map(Turn::Lock)
 }
 
 fn machine_has_room(app: &mut App, pid: i64, host: &str) -> Result<bool> {
@@ -453,6 +487,11 @@ fn exit_code(s: std::process::ExitStatus) -> i32 {
 /// The lease outlives a killed `loom`: its command runs in its own process group.
 pub(crate) fn holder_alive(l: &crate::domain::model::Lock) -> bool {
     signal_zero(&l.pid.to_string()) || l.child_pid.is_some_and(|c| signal_zero(&format!("-{c}")))
+}
+
+/// Whether process `pid` on this host is alive.
+pub(crate) fn pid_alive(pid: i64) -> bool {
+    signal_zero(&pid.to_string())
 }
 
 fn signal_zero(target: &str) -> bool {
