@@ -107,5 +107,6 @@ public class BoardTests
         Assert.Null(changes["assignee"]);
         Assert.Equal(["release", "docs"], (List<string>)changes["labels"]!);
         Assert.Equal("""{"title":"New title","assignee":null,"labels":["release","docs"]}""", Envelope.Encode(changes));
+        Assert.Equal("app", SharedEdit.Changes(item, "shared:e", "b", "alex", "shared:p", "release", "app", repoShown: true)["repo"]);
     }
 }

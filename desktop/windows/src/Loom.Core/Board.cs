@@ -145,13 +145,14 @@ public sealed record GroupProgress(string Key, string Title, int Done, int Total
 public static class SharedEdit
 {
     /// <summary>The fields that differ from the item; null clears an assignee or parent.</summary>
-    public static Dictionary<string, object?> Changes(SharedCard item, string title, string body, string? assignee, string? parent, string labels)
+    public static Dictionary<string, object?> Changes(SharedCard item, string title, string body, string? assignee, string? parent, string labels, string? repo = null, bool repoShown = false)
     {
         var changes = new Dictionary<string, object?>();
         if (title.Trim() != item.Title && title.Trim().Length > 0) changes["title"] = title.Trim();
         if (body != item.Body) changes["body"] = body;
         if (assignee != item.Assignee) changes["assignee"] = assignee;
         if (parent != item.Parent) changes["parent"] = parent;
+        if (repoShown && repo != item.Repo) changes["repo"] = repo;
         var list = labels.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct().ToList();
         if (!list.SequenceEqual(item.Labels)) changes["labels"] = list;
         return changes;

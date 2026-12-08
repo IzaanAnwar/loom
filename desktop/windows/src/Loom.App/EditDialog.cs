@@ -24,13 +24,18 @@ public static class EditDialog
         parent.Items.Add(new ComboBoxItem { Content = "None", Tag = "" });
         foreach (var other in shell.Model.Shared.Where(c => c.Id != item.Id && c.IsOpen)) parent.Items.Add(new ComboBoxItem { Content = other.Title, Tag = other.Id });
         parent.SelectedItem = parent.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == (item.Parent ?? "")) ?? parent.Items[0];
+        var space = new ComboBox { Header = "Space", HorizontalAlignment = HorizontalAlignment.Stretch }.Id("edit-space");
+        space.Items.Add(new ComboBoxItem { Content = "No space", Tag = "" });
+        foreach (var each in shell.Model.Spaces) space.Items.Add(new ComboBoxItem { Content = each.Name, Tag = each.Key });
+        if (item.Repo is { } repo && shell.Model.Spaces.All(s => s.Key != repo)) space.Items.Add(new ComboBoxItem { Content = repo, Tag = repo });
+        space.SelectedItem = space.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == (item.Repo ?? "")) ?? space.Items[0];
         var labels = new TextBox { Header = "Labels (comma separated)", Text = string.Join(", ", item.Labels) }.Id("edit-labels");
         var error = Ui.Prose("", Ui.Critical);
         var dialog = new ContentDialog
         {
             XamlRoot = shell.Content.XamlRoot,
             Title = "Edit shared item",
-            Content = Ui.Scroll(Ui.Column(12, title, body, assignee, parent, labels, error).Width(440)),
+            Content = Ui.Scroll(Ui.Column(12, title, body, assignee, parent, space, labels, error).Width(440)),
             PrimaryButtonText = "Save",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
@@ -38,7 +43,7 @@ public static class EditDialog
         dialog.PrimaryButtonClick += async (_, e) =>
         {
             var deferral = e.GetDeferral();
-            var changes = SharedEdit.Changes(item, title.Text, body.Text, Tag(assignee), Tag(parent), labels.Text);
+            var changes = SharedEdit.Changes(item, title.Text, body.Text, Tag(assignee), Tag(parent), labels.Text, Tag(space), repoShown: true);
             if (changes.Count > 0 && !await shell.Model.EditSharedAsync(item.Id, changes))
             {
                 error.Text = shell.Model.Error ?? "Loom could not save the item.";

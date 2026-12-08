@@ -197,7 +197,7 @@ public sealed class ItemPanel
             }
             else
             {
-                await Model.CallAsync("room.post", new { text, work });
+                await Model.CallAsync("room.post", new { to = "all", text, work });
             }
             reply.Text = "";
             threadError = null;

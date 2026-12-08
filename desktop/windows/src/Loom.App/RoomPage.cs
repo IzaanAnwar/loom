@@ -251,7 +251,7 @@ public sealed class RoomPage : Page
         object args = target.Length > 0
             ? new { to = target, text }
             : kind == "item" ? new { to = "all", text, work = channel }
-            : kind == "repo" ? new { to = channel, text }
+            : kind == "repo" ? new { to = channel.StartsWith("repo:", StringComparison.Ordinal) ? channel : $"repo:{channel}", text }
             : new { to = "all", text };
         try
         {
