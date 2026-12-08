@@ -83,12 +83,16 @@ impl Truth {
 
 /// Whether an event is a fact about the work or someone's act on it: runs, git, PRs, evidence, releases, deploys,
 /// decisions, handoffs and moves. Room messages (loom's own stale nudge included), loom's checks and marks, sync
-/// bookkeeping, usage samples, claims and overlaps are not (review B1: they made a stale mark flap off).
+/// bookkeeping, usage samples, claims and overlaps are not (review B1: they made a stale mark flap off), nor (CER-784)
+/// a release carried to a renamed `[gh.repos]` key: config bookkeeping, not news about any item.
 pub fn is_fact(kind: &str) -> bool {
     const FACT_PREFIXES: &[&str] =
         &["run.", "git.", "worktree.", "pr.", "evidence.", "release.", "deploy.", "install.", "decision.", "work."];
     FACT_PREFIXES.iter().any(|p| kind.starts_with(p))
-        && !matches!(kind, ty::RUN_USAGE | ty::WORK_CHECKED | ty::WORK_STALE | ty::RELEASE_UNCHECKED)
+        && !matches!(
+            kind,
+            ty::RUN_USAGE | ty::WORK_CHECKED | ty::WORK_STALE | ty::RELEASE_UNCHECKED | ty::RELEASE_KEY_RENAMED
+        )
 }
 
 /// Every event kind `is_fact` counts, so a read asks the store for facts alone (review S8: not the newest few

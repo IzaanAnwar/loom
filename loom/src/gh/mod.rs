@@ -240,8 +240,10 @@ impl GhConfig {
         let path = Path::new(path.trim_end_matches('/'));
         let names = self.repo_names();
         for name in &names {
+            // A checkout's path may come canonical (`/private/var/...` for `/var/...` on macOS): either form of the
+            // clones directory names it.
             if let Ok(dir) = self.clone_dir(name)
-                && path.starts_with(&dir)
+                && (path.starts_with(&dir) || dir.canonicalize().is_ok_and(|d| path.starts_with(d)))
             {
                 return Some(name.to_string());
             }
