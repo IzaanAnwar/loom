@@ -100,6 +100,9 @@ pub struct StartArgs {
     pub transcript: Option<String>,
     #[arg(long)]
     pub agent_id: Option<String>,
+    /// Dedicated subagent process, if the runtime starts one.
+    #[arg(long, requires = "agent_id")]
+    pub agent_pid: Option<u32>,
     #[arg(long)]
     pub parent: Option<String>,
 }
@@ -137,7 +140,11 @@ pub fn run(app: &mut App, cmd: RunCmd) -> Result<Out> {
             };
             let r = app.write(Source::Cli, |tx, ctx| {
                 run::sweep(tx, ctx)?;
-                run::start(tx, ctx, &input)
+                let started = run::start(tx, ctx, &input)?;
+                if let (Ok(run), Some(pid)) = (&started, a.agent_pid) {
+                    run::track_agent_process(tx, run, pid)?;
+                }
+                Ok(started)
             })??;
             let verb = if r.exec_state == ExecState::Queued { "queued" } else { "started" };
             Out::new(&r, format!("Run {} {verb} on {}", r.id, r.work_id.as_deref().unwrap_or("-")))

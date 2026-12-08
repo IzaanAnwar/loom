@@ -74,6 +74,7 @@ struct Input {
     cwd: Option<String>,
     hook_event_name: Option<String>,
     agent_id: Option<String>,
+    agent_pid: Option<u32>,
     agent_type: Option<String>,
     source: Option<String>,
     tool_name: Option<String>,
@@ -1274,6 +1275,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     app.caller.agent_id = None;
     app.caller.actor_id = Some(format!("agent:{}", input.agent_type.as_deref().unwrap_or("subagent")));
     let transcript = input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, &agent));
+    let process = input.agent_pid.or_else(|| system::agent_process().and_then(|(pid, _)| u32::try_from(pid).ok()));
     let prefix = app.cfg.work.prefix.clone();
     app.write(Source::Hook, |tx, ctx| {
         if tx.run_by_agent(&agent)?.is_some() {
@@ -1307,6 +1309,9 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
             Ok(run) => run,
             Err(e) => return Err(e),
         };
+        if let Some(pid) = process {
+            ops::run::track_agent_process(tx, &run, pid)?;
+        }
         if let Some(topic) = spawn.and_then(|s| s.headline) {
             let ctx = Ctx { session_id: input.session_id.clone(), run_id: Some(run.id.clone()), ..ctx.clone() };
             if let Err(e) = ops::topic::claim(tx, &ctx, &topic, run.work_id.as_deref(), Some(&run.id), &|_, _| None) {

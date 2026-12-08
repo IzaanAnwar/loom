@@ -115,7 +115,7 @@ Caller resolution, inside the write transaction: actor = `LOOM_ACTOR`, else the 
 | `comment <id> (-f file \| -m text) [--github]` | `Comment` (`cli/comment.json`; with `--github`, `cli/comment-mirror.json`). `--github` sets `mirror` pending to the item's first linked issue, else its open PR, else its newest PR (exit 2 when it has none); `loom serve` posts it. The command never calls `gh` |
 | `comment edit <comment-id> (-f\|-m)`, `comment delete <comment-id>` | `Comment` (with `edited_at` / `deleted_at`). Loom only: a copy already on GitHub keeps its first text, a pending one is not posted after a delete. An agent edits or deletes only comments its actor wrote (exit 3) |
 | `run rerun <GitHub Actions run URL>` | Requests a full rerun when the original run concluded `startup_failure`. An agent can rerun `pull_request` workflows. |
-| `run start --work ID [--kind builder] [--domain D]... [--queue] [--model] [--cwd] [--branch] [--transcript] [--agent-id] [--parent R]` | `Run` (`cli/run.json`); exit 4 `error-capacity.json`; with `--queue` a `queued` Run and exit 0 |
+| `run start --work ID [--kind builder] [--domain D]... [--queue] [--model] [--cwd] [--branch] [--transcript] [--agent-id [--agent-pid PID]] [--parent R]` | `Run` (`cli/run.json`); exit 4 `error-capacity.json`; with `--queue` a `queued` Run and exit 0. The sweeper marks a live run lost when its recorded dedicated agent process exits. |
 | `run stop <R> --outcome completed\|failed\|killed [--summary]`, `run show <R>`, `run bind <R\|agent-id> --work ID [--parent R] [--kind K]` | `Run` |
 | `run list [--live] [--lost] [--work] [--session] [--limit]` | `[Run]` (`cli/run-list.json`) |
 | `run resume <R>` | `ResumeBrief` (`cli/run-resume.json`); text mode prints `brief` |
