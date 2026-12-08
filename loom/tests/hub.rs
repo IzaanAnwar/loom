@@ -553,7 +553,7 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
     // writes nothing to Jira, and the hub never comments.
     let desc = state()["issues"]["ENG-1"]["description"].clone();
     let section = loom::hub::jira::section(Some(&desc)).unwrap_or_default();
-    assert!(section.starts_with("TEAM-1 on the team board") && !section.contains("ENG-3"), "{desc}");
+    assert!(section.starts_with("TEAM-1 on the shared board: loom://item/shared:") && !section.contains("ENG-3"), "{desc}");
     assert!(moved.get("linked").is_none(), "{moved}");
     let log = std::fs::read_to_string(dir.join("acli.log")).unwrap();
     assert!(!log.contains("\"comment\""), "no Jira comments: {log}");
@@ -1638,6 +1638,42 @@ fn a_lost_lease_pass_never_moves_the_rooms_deadline() {
     assert_eq!(t.sends, 1, "the lost pass sends nothing more");
     let deadline = a.read(|r, _| r.meta("link.room_retry_at")).unwrap();
     assert_eq!(deadline.as_deref(), Some(THEIRS), "the other pass's deadline stands");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review round 2, S4: a room the hub asks to wait is not done: the pass says when to try again, and until then it
+/// asks the hub nothing.
+#[test]
+fn a_room_backoff_is_owed_until_the_hubs_deadline() {
+    struct Busy(std::cell::Cell<usize>);
+    impl TeamTransport for &Busy {
+        fn send(&mut self, _envs: &[Envelope]) -> loom::error::Result<()> {
+            Ok(())
+        }
+        fn pull(&mut self, _person: &str, _cursor: Option<&str>) -> loom::error::Result<loom::domain::team::Pulled> {
+            self.0.set(self.0.get() + 1);
+            Err(loom::error::Error::internal("the hub answered 429: slow down")
+                .with_details(json!({"status": 429, "retry_after": 120})))
+        }
+    }
+    impl link::HubLink for Busy {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            Ok(vec![])
+        }
+        fn push_facts(&self, _facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            Ok(())
+        }
+        fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
+            Some(Box::new(self))
+        }
+    }
+    let dir = temp_dir("hub-room-backoff");
+    let mut a = bo_laptop(&dir, "bo", "http://127.0.0.1:9");
+    let hub = Busy(std::cell::Cell::new(0));
+    let at = T0.parse::<Ts>().unwrap().plus(std::time::Duration::from_secs(120));
+    assert_eq!(link::room_pass(&mut a, &hub).unwrap(), link::RoomLeft::Retry(Some(at)));
+    assert_eq!(link::room_pass(&mut a, &hub).unwrap(), link::RoomLeft::Retry(Some(at)));
+    assert_eq!(hub.0.get(), 1, "the second pass waits for the deadline");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

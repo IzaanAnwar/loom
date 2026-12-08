@@ -32,4 +32,6 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("setting", SettingArgs);
     fixture!("shared-draft", SharedDraft);
     fixture!("shared-order", SharedOrder);
+    let jira = fixture!("shared-jira", SharedJira);
+    assert_eq!((jira.story, jira.key, jira.expect_key), (Some(true), Some(None), None), "null unlinks; left out leaves");
 }

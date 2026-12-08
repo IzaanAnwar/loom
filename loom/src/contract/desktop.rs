@@ -31,6 +31,7 @@ operations! {
     SharedList => "shared.list",
     SharedCreate => "shared.create",
     SharedOrder => "shared.order",
+    SharedJira => "shared.jira",
     DecisionAnswer => "decision.answer",
     SettingsSet => "settings.set",
     ChangesPoll => "changes.poll",

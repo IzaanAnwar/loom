@@ -6,7 +6,7 @@ use std::time::Duration;
 use loom::cli::app::{App, Caller};
 use loom::clock::{Clock, FixedClock, Ts};
 use loom::config::Config;
-use loom::contract::{Frame, SharedDraft, SharedOrder};
+use loom::contract::{Frame, SharedDraft, SharedJira, SharedOrder};
 use loom::domain::model::{Horizon, Source};
 use loom::domain::team::{Address, Envelope, TeamKind};
 use loom::hub::{self, HubConfig, HubState, model::Person};
@@ -102,6 +102,32 @@ fn the_old_cards_endpoint_keeps_its_shape() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Review round 2, S3: a new shared item reaches the hub's Jira sync through its own authenticated entry point: the
+/// ask for a story, then a story linked by key.
+#[test]
+fn a_shared_item_asks_for_and_links_its_jira_story() {
+    let dir = common::temp_dir("desktop-jira-ask");
+    let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
+    let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+    let token = person(&db, "alex", now);
+    let state = Arc::new(HubState { db: db.clone(), cfg: HubConfig { prefix: "TEAM".into() }, clock: Box::new(Frozen(now)) });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || hub::serve_on(listener, state));
+    std::thread::sleep(Duration::from_millis(200));
+    let laptop = HttpTransport::new(&url, &token);
+    let item = laptop.create_shared(draft("Release notes")).unwrap();
+    let outcome = db.shared_outcome(item.id).unwrap().unwrap();
+    laptop.jira_shared(SharedJira { id: item.id, story: Some(true), ..Default::default() }).unwrap();
+    assert!(db.card(&outcome).unwrap().unwrap().jira_want, "the Jira sync will make its story");
+    laptop.jira_shared(SharedJira { id: item.id, key: Some(Some("ENG-9".into())), ..Default::default() }).unwrap();
+    assert_eq!(db.outcome(&outcome).unwrap().unwrap().jira_key.as_deref(), Some("ENG-9"));
+    let stranger = HttpTransport::new(&url, "not-a-token").jira_shared(SharedJira { id: item.id, story: Some(false), ..Default::default() });
+    assert!(stranger.is_err(), "only a laptop token reaches it");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// S10: on the first sync of a shared item with a story, the hub's title wins and Jira is renamed, never the reverse.
 #[test]
 fn the_first_jira_sync_keeps_the_hub_title() {
@@ -140,6 +166,38 @@ fn the_first_jira_sync_keeps_the_hub_title() {
     assert_eq!(jira.renamed, [("ENG-7".to_string(), format!("{} Hub title", item.id))]);
     assert_eq!(jira.moved, [("ENG-7".to_string(), "To Do".to_string())], "the hub's stage wins too");
     assert_eq!(db.shared_items().unwrap()[0].title, "Hub title");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Review round 2, S6: a story created as "To Do" whose Jira status differs before the first stage sync is no
+/// two-sided edit: the hub's stage wins and no conflict is reported.
+#[test]
+fn the_first_status_sync_after_creation_is_no_conflict() {
+    struct Jira {
+        moved: Vec<(String, String)>,
+    }
+    impl loom::hub::jira::Cards for Jira {
+        fn create(&mut self, _: &loom::jira::acli::Create) -> Result<String, String> {
+            Err("no new stories here".into())
+        }
+        fn transition(&mut self, key: &str, status: &str) -> Result<(), String> {
+            self.moved.push((key.into(), status.into()));
+            Ok(())
+        }
+        fn status(&mut self, _: &str) -> Result<Option<String>, String> {
+            Ok(Some("In Progress".into()))
+        }
+    }
+    let dir = common::temp_dir("desktop-jira-first-status");
+    let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
+    let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+    person(&db, "alex", now);
+    let item = db.shared_create("alex", draft("Hub title"), now).unwrap();
+    assert!(db.set_jira(&item.id.to_string(), "ENG-7", "To Do").unwrap());
+    let mut jira = Jira { moved: vec![] };
+    let out = loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut jira).unwrap();
+    assert!(out.failed.is_empty(), "{:?}", out.failed);
+    assert_eq!(jira.moved, [("ENG-7".to_string(), "To Do".to_string())]);
     let _ = std::fs::remove_dir_all(dir);
 }
 

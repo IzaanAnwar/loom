@@ -163,13 +163,13 @@ impl Runtime {
                 empty(args)?;
                 value(self.app.read(|r, _| desktop::cached(r))?)
             }
-            Operation::SharedCreate | Operation::SharedOrder => {
+            Operation::SharedCreate | Operation::SharedOrder | Operation::SharedJira => {
                 self.app.read(|_, ctx| require_owner(ctx))?;
                 let hub = self.hub()?;
-                let item = if operation == Operation::SharedCreate {
-                    hub.create_shared(arguments(args)?)?
-                } else {
-                    hub.order_shared(arguments(args)?)?
+                let item = match operation {
+                    Operation::SharedCreate => hub.create_shared(arguments(args)?)?,
+                    Operation::SharedOrder => hub.order_shared(arguments(args)?)?,
+                    _ => hub.jira_shared(arguments(args)?)?,
                 };
                 value(item)
             }

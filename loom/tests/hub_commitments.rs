@@ -1503,7 +1503,9 @@ fn planning_splits_into_modules_with_a_jira_story_each_and_all_reference_each_ot
     let k3 = card(&h, "TEAM-3").jira_key.expect("TEAM-3 has its story");
     let k4 = card(&h, "TEAM-4").jira_key.expect("TEAM-4 has its story");
     let d3 = loom::hub::jira::section(jira.descs.get(&k3)).expect("the story the hub made has its section");
-    for want in ["TEAM-3 on the team board: https://hub.acme.example/hub/board/TEAM-3", "Module of TEAM-1 (ACME-41)."] {
+    // Review round 2, S7: the story links the desktop app's shared item, never a retired browser page.
+    let link = format!("TEAM-3 on the shared board: loom://item/{}", h.db.shared_ids().unwrap()["TEAM-3"]);
+    for want in [link.as_str(), "Module of TEAM-1 (ACME-41)."] {
         assert!(d3.contains(want), "{want:?} not in {d3}");
     }
     assert!(!d3.contains("send job"), "laptop items stay on the card: {d3}");
@@ -1749,14 +1751,23 @@ fn an_upgrade_from_the_unfenced_note_writes_nothing_and_link_changes_are_paced()
     jira_pass(&h, &mut jira, at(2));
     assert!(jira.described.is_empty(), "and stays settled");
 
-    h.db.set_meta(loom::hub::jira::META_HUB_URL, "https://board.acme.example").unwrap();
+    // Stories still carrying a retired browser link (a hub that wrote them before the desktop link) move over a
+    // few per pass; with no public URL nothing is rewritten for the link alone.
+    let legacy = |h: &Hub| {
+        for n in 1..=12 {
+            let old = format!("TEAM-{n} on the team board: https://hub.acme.example/hub/board/TEAM-{n}\nWritten by loom: the status follows the card's facts.");
+            h.db.jira_written(&format!("TEAM-{n}"), &old, false).unwrap();
+        }
+    };
+    legacy(&h);
     jira_pass(&h, &mut jira, at(3));
     assert_eq!(jira.described.len(), 10, "a new link rewrites ten stories a pass");
     jira_pass(&h, &mut jira, at(4));
     assert_eq!(jira.described.len(), 12, "the rest on the next");
+    legacy(&h);
     h.db.set_meta(loom::hub::jira::META_HUB_URL, "").unwrap();
     jira_pass(&h, &mut jira, at(5));
-    assert_eq!(jira.described.len(), 12, "no rewrite to take a link away");
+    assert_eq!(jira.described.len(), 12, "no rewrite for the link alone without a public URL");
 
     // The host narrows the hub to another project: ACME keys are left alone.
     h.db.set_meta(cards::META_JIRA_PROJECT, "OPS").unwrap();

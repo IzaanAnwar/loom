@@ -36,6 +36,7 @@ structured error. These are the named operations for the first desktop app.
 | `shared.list` | `{}` | Shared cards |
 | `shared.create` | `{title, body, parent, assignee, labels, horizon?}` | Created shared card |
 | `shared.order` | `{id, before, horizon}` | Updated shared card |
+| `shared.jira` | `{id, story?, key?, expect_key?}` | Shared card after asking for, taking back or linking its Jira story |
 | `decision.answer` | `{id, answer}` | Decision |
 | `settings.set` | `{key, value}` | Updated setting |
 | `changes.poll` | `{after_seq, limit}` | `{events, next_seq, changed, has_more}` |

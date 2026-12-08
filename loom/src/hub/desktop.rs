@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::HubState;
 use super::api::{ApiResult, blocking, laptop_token, unauthorized};
-use crate::contract::{AgentPart, Frame, SharedDraft, SharedId, SharedOrder};
+use crate::contract::{AgentPart, Frame, SharedDraft, SharedId, SharedJira, SharedOrder};
 use crate::domain::ops::claim::check_session_name;
 use crate::domain::team::rules::PresenceRow;
 use crate::clock::Ts;
@@ -56,6 +56,26 @@ pub async fn create(State(s): State<Arc<HubState>>, headers: HeaderMap, Json(dra
 pub async fn order(State(s): State<Arc<HubState>>, headers: HeaderMap, Json(order): Json<SharedOrder>) -> ApiResult<Response> {
     let token = laptop!(s, headers);
     Ok(Json(blocking(move || s.db.shared_order(&token.person_id, order, s.now())).await?).into_response())
+}
+
+/// Asks for, takes back or links a shared item's Jira story through the card's own edit (review round 2, S3): the
+/// hub's Jira sync then makes or follows the story.
+pub async fn jira(State(s): State<Arc<HubState>>, headers: HeaderMap, Json(input): Json<SharedJira>) -> ApiResult<Response> {
+    let token = laptop!(s, headers);
+    let item = blocking(move || {
+        let missing = || Error::not_found("shared item", &input.id.to_string());
+        let outcome = s.db.shared_outcome(input.id)?.ok_or_else(missing)?;
+        let edit = super::cards::CardEdit {
+            jira_story: input.story,
+            jira_key: input.key,
+            expect_jira_key: input.expect_key,
+            ..Default::default()
+        };
+        super::cards::edit(&*s.db, &token.person_id, &outcome, edit, s.now())?;
+        s.db.shared_items()?.into_iter().find(|item| item.id == input.id).ok_or_else(missing)
+    }).await?;
+    super::jira::wake();
+    Ok(Json(item).into_response())
 }
 
 #[derive(Deserialize)]
@@ -128,7 +148,7 @@ async fn serve(mut ws: WebSocket, s: Arc<HubState>, token: super::model::LaptopT
         return Err(Error::usage("the event cursor must be nonnegative"));
     }
     let mut cursor = after_seq;
-    let mut seen: BTreeMap<String, Vec<PresenceRow>> = BTreeMap::new();
+    let mut seen: BTreeMap<String, (Vec<PresenceRow>, Ts)> = BTreeMap::new();
     loop {
         let (frames, next, presence) = {
             let (s, token) = (s.clone(), token.clone());
@@ -158,16 +178,18 @@ async fn serve(mut ws: WebSocket, s: Arc<HubState>, token: super::model::LaptopT
 }
 
 /// The presence frames a subscriber hasn't seen: everyone on the first call, then each person whose sessions
-/// changed, and an empty list for a person whose laptops went quiet.
-fn presence_changes(seen: &mut BTreeMap<String, Vec<PresenceRow>>, now: Vec<Frame>, at: Ts) -> Vec<Frame> {
+/// changed or whose heartbeat advanced (a client counts presence for three minutes after its `at`, review round 2
+/// S1), and an empty list for a person whose laptops went quiet.
+fn presence_changes(seen: &mut BTreeMap<String, (Vec<PresenceRow>, Ts)>, now: Vec<Frame>, at: Ts) -> Vec<Frame> {
     let mut out = Vec::new();
     let mut current = BTreeMap::new();
     for frame in now {
-        if let Frame::Presence { person, sessions, .. } = &frame {
-            current.insert(person.clone(), sessions.clone());
-            if seen.get(person) != Some(sessions) {
-                out.push(frame);
+        if let Frame::Presence { person, sessions, at } = &frame {
+            let state = (sessions.clone(), *at);
+            if seen.get(person) != Some(&state) {
+                out.push(frame.clone());
             }
+            current.insert(person.clone(), state);
         }
     }
     for person in seen.keys().filter(|person| !current.contains_key(*person)) {
@@ -198,5 +220,18 @@ mod tests {
         let moved = presence_changes(&mut seen, vec![frame("alex", vec![row("two")])], at);
         assert_eq!(moved, vec![frame("alex", vec![row("two")])]);
         assert_eq!(presence_changes(&mut seen, vec![], at), vec![frame("alex", vec![])]);
+    }
+
+    /// Review round 2, S1: the same sessions with a newer heartbeat reach the subscriber, so a client that expires
+    /// presence three minutes after its `at` keeps an active teammate.
+    #[test]
+    fn a_newer_heartbeat_reaches_the_subscriber() {
+        let at: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+        let later = at.plus(Duration::from_secs(60));
+        let beat = |at| Frame::Presence { person: "alex".into(), at, sessions: vec![row("one")] };
+        let mut seen = BTreeMap::new();
+        assert_eq!(presence_changes(&mut seen, vec![beat(at)], at).len(), 1);
+        assert_eq!(presence_changes(&mut seen, vec![beat(later)], later), vec![beat(later)]);
+        assert!(presence_changes(&mut seen, vec![beat(later)], later).is_empty());
     }
 }

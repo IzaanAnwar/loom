@@ -121,6 +121,33 @@ pub struct SharedDraft {
     pub horizon: Option<Horizon>,
 }
 
+/// A shared item's Jira story (review round 2, S3): ask the hub's Jira sync for one (`story: true`) or take the ask
+/// back (`false`), or link a story by its key (`key`; null unlinks). `expect_key` is the key the person saw.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedJira {
+    pub id: SharedId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub key: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub expect_key: Option<Option<String>>,
+}
+
+/// A field that may be left out (None), null (Some(None)) or set (Some(Some(..))).
+mod double_option {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Option<Option<String>>, s: S) -> Result<S::Ok, S::Error> {
+        value.as_ref().map(Option::as_deref).unwrap_or(None).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+        Option::<String>::deserialize(d).map(Some)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedOrder {

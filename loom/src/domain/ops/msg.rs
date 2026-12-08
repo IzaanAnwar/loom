@@ -735,6 +735,13 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         (None, Some(To::Agent(m))) if ctx.is_human() => Some(m.session.clone()),
         _ => None,
     };
+    // Review round 2, S5: a local item linked to the shared board gives the sender's own event its shared id, so
+    // the message is in the sender's thread on the shared item as well as the teammate's.
+    if shared_work.is_none()
+        && let Some(local) = work.as_deref()
+    {
+        shared_work = super::today_board::linked_id(&*tx, local)?;
+    }
     let mut data = json!({
         "to": to_label,
         "text": text,
@@ -790,12 +797,11 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         {
             d["title"] = json!(tx.work(w)?.map(|w| w.title));
         }
-        let linked = work.as_deref().map(|id| super::today_board::linked_id(tx, id)).transpose()?.flatten();
         let out = super::team::Outgoing {
             kind,
             text: text.to_string(),
             work: if team_reply.is_some() { team_work.clone() } else { work.clone() },
-            shared_work: if team_reply.is_some() { team_shared } else { shared_work.or(linked) },
+            shared_work: if team_reply.is_some() { team_shared } else { shared_work },
             covered_by: sent.data.get("covered_by").and_then(Value::as_str).map(str::to_string),
             reply_to: team_reply.clone(),
             detail,

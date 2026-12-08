@@ -131,6 +131,15 @@ fn read_parts(db: &Connection, items: &str, outcomes: &[&str]) -> Result<BTreeMa
     Ok(parts)
 }
 
+pub(super) fn ids(db: &Connection) -> Result<BTreeMap<String, SharedId>> {
+    let mut stmt = db.prepare("SELECT outcome_id, id FROM desktop_item")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    rows.map(|row| {
+        let (outcome, id) = row?;
+        Ok((outcome, id.parse()?))
+    }).collect()
+}
+
 pub(super) fn stage(db: &Connection, outcome: &str) -> Result<Option<Stage>> {
     let id: Option<String> = db.query_row(
         "SELECT id FROM desktop_item WHERE outcome_id=?1", [outcome], |r| r.get(0)

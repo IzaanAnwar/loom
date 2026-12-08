@@ -437,23 +437,44 @@ pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Re
         .unwrap_or_else(|| Pass { joined_existing: true, ..Default::default() }))
 }
 
+/// What a room pass left to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RoomLeft {
+    /// Every step ran through.
+    Done,
+    /// Another pass holds the lease and does it.
+    Held,
+    /// The room is offline or the hub asked it to wait: what woke it is still owed, at the hub's deadline when it
+    /// gave one (review round 2, S4).
+    Retry(Option<crate::clock::Ts>),
+}
+
 /// The room's part of a pass, when the hub pushed a message, a receipt or a sealed send, or a session just sent one:
 /// the room (its sends through `send_room`), sealed sends and the team exchange, under the same lease and backoff
-/// as a full pass. Each step runs whatever the others did. False when another pass holds the lease and does it.
-pub fn room_pass(app: &mut App, hub: &dyn HubLink) -> Result<bool> {
+/// as a full pass. Each step runs whatever the others did.
+pub fn room_pass(app: &mut App, hub: &dyn HubLink) -> Result<RoomLeft> {
     let ran = leased(app, |app, holder| {
         let room = match hub.room() {
-            Some(mut t) => room_step(app, &mut *t, holder).map(|_| ()),
-            None => Ok(()),
+            Some(mut t) => room_step(app, &mut *t, holder).map(|synced| synced.offline.is_none()),
+            None => Ok(true),
         };
         let sealed = hub.sealed().map_or(Ok(()), |h| sealed::step(app, h).map(|_| ()));
         let team = match team::step(app, hub, holder) {
             Err(e) if e.details.get("status").and_then(Value::as_u64) == Some(404) => Ok(()),
             done => done.map(|_| ()),
         };
-        room.and(sealed).and(team)
+        let through = room?;
+        sealed.and(team)?;
+        Ok(through)
     })?;
-    Ok(ran.is_some())
+    Ok(match ran {
+        None => RoomLeft::Held,
+        Some(true) => RoomLeft::Done,
+        Some(false) => {
+            let now = app.clock.now();
+            RoomLeft::Retry(waiting_until(app, ROOM_RETRY_AT, now)?)
+        }
+    })
 }
 
 /// Runs `f` while this process holds the link lease; None when another pass holds it.

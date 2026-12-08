@@ -121,3 +121,23 @@ fn rows_carry_the_pr_its_ci_and_who_is_on_it() {
     assert!(ids(&active).contains(&running) && !ids(&active).contains(&finished), "{:?}", ids(&active));
     assert_eq!(ids(&done), [finished]);
 }
+
+/// Review round 2, S2: a linked item under a private repo (here through its parent) never publishes its part.
+#[test]
+fn a_private_linked_item_never_leaves_the_laptop() {
+    let mut env = Env::new("private-parts");
+    env.cfg.link.private.repos = vec!["acme/app".into()];
+    let open = env.work("Open item");
+    let parent = env.work_with(WorkCreate { title: "Private parent".into(), repo: Some("acme/app".into()), ..Default::default() });
+    let child = env.work_with(WorkCreate { title: "Child".into(), parent_id: Some(parent), ..Default::default() });
+    let shared: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    for id in [&open, &child] {
+        env.as_(&human(), |tx, ctx| today_board::link(tx, ctx, id, shared));
+    }
+    let now = env.now();
+    let parts = env.db.read(|r| {
+        let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
+        loom::link::desktop::outgoing_parts(r, &ctx)
+    }).unwrap();
+    assert_eq!(parts.into_iter().map(|part| part.link.local_id).collect::<Vec<_>>(), [open]);
+}
