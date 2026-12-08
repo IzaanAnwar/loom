@@ -480,7 +480,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    const TOKEN: &str = "gho_fakeTokenThatMustNeverShow0123456789";
+    const TOKEN: &str = "gho_test_token_for_api_tests";
     const T: Duration = Duration::from_secs(10);
 
     fn client(base: &str) -> (Api, Arc<Mutex<Vec<Duration>>>) {
