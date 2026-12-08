@@ -272,16 +272,12 @@ pub fn pr_open_for(r: &dyn Reader, d: &Decision) -> Result<bool> {
     }
 }
 
-/// The gate's answer is the owner's own: given on the board, in a terminal, in an interactive session's question box
-/// or prompt (CER-745, CER-730), or imported; never an agent's, the council's or a rule's, and not an agent acting on
-/// the owner's behalf.
+/// The gate's answer is the owner's own: given on the board or in a terminal (or imported), never an agent's, the
+/// council's or a rule's, and not an agent acting on the owner's behalf.
 pub fn answered_by_owner(d: &Decision) -> bool {
     match &d.answer_from {
         Some(f) => {
-            matches!(
-                f.via,
-                AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Import | AnswerVia::Question | AnswerVia::Prompt
-            )
+            matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Import | AnswerVia::Question)
                 && d.answered_grant.is_none()
         }
         None => d.answered_grant.is_none() && d.answered_by.as_deref().is_some_and(|b| !b.starts_with("service:") && !b.starts_with("agent:")),
