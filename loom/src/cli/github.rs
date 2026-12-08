@@ -113,8 +113,8 @@ pub fn run(cmd: GithubCmd) -> Result<Out> {
 mod tests {
     use super::*;
 
-    /// Review round 2, S3 and S4: the store stays closed to a test database not made yet, to one marked off on an
-    /// older schema, and to a file that can't be read; a real one on an older schema awaiting migration may use it.
+    /// Review round 2, S3 and S4: the store stays closed to a test database not made yet and to a file that can't be
+    /// read, and nothing is created to decide it (an older schema's marker: `peek_meta`'s own test).
     #[test]
     fn github_status_decides_the_store_without_opening_the_database() {
         let dir = std::env::temp_dir().join(format!("loom-github-keychain-{}", std::process::id()));
@@ -123,14 +123,6 @@ mod tests {
         assert!(!keychain_allowed(&missing, Some("off")));
         assert!(keychain_allowed(&missing, None));
         assert!(!missing.exists(), "nothing is created");
-
-        let old = |name: &str, marker: Option<&str>| {
-            let path = dir.join(name);
-            crate::store::old_meta_db(&path, crate::owner::META_KEY, marker);
-            path
-        };
-        assert!(!keychain_allowed(&old("test.db", Some("off")), None));
-        assert!(keychain_allowed(&old("real.db", None), None));
         let garbage = dir.join("garbage.db");
         std::fs::write(&garbage, b"not a database at all, just some bytes that are long enough").unwrap();
         assert!(!keychain_allowed(&garbage, None));
