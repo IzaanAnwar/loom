@@ -157,6 +157,11 @@ impl HttpTransport {
         Ok(serde_json::from_value(self.call("GET", "/hub/v1/outcomes", None)?)?)
     }
 
+    /// CER-746: the team board's cards (`GET /hub/v1/cards`, the board's own read).
+    pub fn cards(&self) -> Result<Value> {
+        self.call("GET", "/hub/v1/cards", None)
+    }
+
     /// CER-646: splits a card into modules as this laptop's person, with one Jira story each when `jira`.
     pub fn split(&self, card: &str, modules: &[Value], jira: bool) -> Result<Value> {
         if card.is_empty() || card.len() > 64 || !card.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
@@ -332,7 +337,7 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
                 let card = o.card.clone().unwrap_or_default();
                 let mut body = format!("Assigned on the team board ({}). Its stage rolls up from the items under it.", o.id);
                 if let Some(u) = &hub {
-                    body.push_str(&format!(" Card: {}/hub/#board/{}.", u.trim_end_matches('/'), o.id));
+                    body.push_str(&format!(" Card: {}/hub/board/{}.", u.trim_end_matches('/'), o.id));
                 }
                 if !key.is_empty() {
                     body.push_str(&format!(" Jira story {key}."));
@@ -879,6 +884,41 @@ fn module_arg(m: &str) -> Value {
         }
         _ => json!({"title": m.trim()}),
     }
+}
+
+/// CER-746: `loom hub cards`: the team hub's cards still on the board (cancelled ones left out), optionally one
+/// column's or one person's, each with its link on the hub.
+pub fn cards(app: &mut App, column: Option<&str>, person: Option<&str>) -> Result<Out> {
+    let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
+    let hub = HttpTransport::new(&link.url, &read_token(app)?);
+    let board = hub.cards()?;
+    let s = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).map(str::to_string);
+    let rows: Vec<Value> = board["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| s(c, "ended").as_deref() != Some("cancelled"))
+        .filter(|c| column.is_none_or(|col| s(c, "column").as_deref() == Some(col)))
+        .filter(|c| person.is_none_or(|p| s(c, "assignee").as_deref() == Some(p)))
+        .map(|c| {
+            let id = s(c, "id").unwrap_or_default();
+            json!({"id": id, "title": s(c, "title"), "assignee": s(c, "assignee"), "column": s(c, "column"),
+                "target_date": s(c, "target_date"), "link": format!("{}/hub/board/{id}", hub.url)})
+        })
+        .collect();
+    let text = if rows.is_empty() {
+        "no cards on the hub match".to_string()
+    } else {
+        rows.iter()
+            .map(|r| {
+                let f = |k: &str| r[k].as_str().unwrap_or("-").to_string();
+                let target = r["target_date"].as_str().map(|d| format!(" · target {d}")).unwrap_or_default();
+                format!("{}  {}  ({}, {}{target})  {}", f("id"), f("title"), f("assignee"), f("column"), f("link"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Out::new(&json!({"cards": rows}), text)
 }
 
 pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {

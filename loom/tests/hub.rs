@@ -662,10 +662,9 @@ fn raw(url: &str, method: &str, path: &str, cookie: Option<&str>) -> (u16, Vec<(
     (status, headers, body.to_string())
 }
 
-/// F-71: a sign-in's state is bound to the browser that started it: a callback without the login cookie (a
-/// forwarded link, login CSRF) is refused before any code exchange; the browser that started it gets in.
-#[test]
-fn a_sign_in_callback_needs_the_browser_that_started_it() {
+/// A hub with a sign-in provider on loopback (it admits ana@acme.example as acme-ana): the hub's URL, its database
+/// and folder, and how many codes the provider traded.
+fn oidc_hub(name: &str) -> (String, Arc<SqliteHub>, PathBuf, Arc<std::sync::atomic::AtomicUsize>) {
     use axum::routing::{get, post};
     let provider = TcpListener::bind("127.0.0.1:0").unwrap();
     provider.set_nonblocking(true).unwrap();
@@ -699,7 +698,7 @@ fn a_sign_in_callback_needs_the_browser_that_started_it() {
             });
         });
     }
-    let dir = temp_dir("hub-oidc");
+    let dir = temp_dir(name);
     let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     l.set_nonblocking(true).unwrap();
@@ -729,7 +728,14 @@ fn a_sign_in_callback_needs_the_browser_that_started_it() {
         created_at: T0.parse().unwrap(),
     })
     .unwrap();
+    (url, db, dir, exchanged)
+}
 
+/// F-71: a sign-in's state is bound to the browser that started it: a callback without the login cookie (a
+/// forwarded link, login CSRF) is refused before any code exchange; the browser that started it gets in.
+#[test]
+fn a_sign_in_callback_needs_the_browser_that_started_it() {
+    let (url, _db, dir, exchanged) = oidc_hub("hub-oidc");
     let (status, headers, _) = raw(&url, "GET", "/hub/login", None);
     assert!((300..400).contains(&status), "{status}");
     let location = headers.iter().find(|(k, _)| k == "location").map(|(_, v)| v.clone()).unwrap();
@@ -760,6 +766,112 @@ fn a_sign_in_callback_needs_the_browser_that_started_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}
+
+/// The cookies a response sets, as `name=value` pairs a browser would send back (cleared ones left out).
+fn cookies(headers: &[(String, String)]) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|(k, v)| k == "set-cookie" && !v.contains("Max-Age=0"))
+        .map(|(_, v)| v.split(';').next().unwrap().to_string())
+        .collect()
+}
+
+/// Signs in through the provider with `next` on the login link: the session cookie and where the callback sends
+/// the browser.
+fn sign_in(url: &str, next: Option<&str>) -> (String, String) {
+    let login = next.map_or("/hub/login".to_string(), |n| format!("/hub/login?next={n}"));
+    let (_, headers, _) = raw(url, "GET", &login, None);
+    let location = header(&headers, "location").unwrap();
+    let st = location.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string();
+    let jar = cookies(&headers).join("; ");
+    let (status, headers, _) = raw(url, "GET", &format!("/hub/callback?code=c-1&state={st}"), Some(&jar));
+    assert!((300..400).contains(&status), "{status}");
+    let session = cookies(&headers).into_iter().find(|c| c.starts_with("loom_hub=")).expect("a session");
+    (session, header(&headers, "location").unwrap().to_string())
+}
+
+/// CER-746: a hub page path is a shareable link. Signed in, it is the app; signed out, it goes to sign-in and
+/// comes back to it. A return path that leaves the hub's pages falls back to /hub, and the APIs are unchanged.
+#[test]
+fn a_hub_link_survives_sign_in_and_only_returns_to_hub_pages() {
+    let (url, _db, dir, _) = oidc_hub("hub-links");
+    let (status, headers, _) = raw(&url, "GET", "/hub/board/TEAM-12", None);
+    assert!((300..400).contains(&status), "{status}");
+    assert_eq!(header(&headers, "location"), Some("/hub/login?next=/hub/board/TEAM-12"));
+    let (session, back) = sign_in(&url, Some("/hub/board/TEAM-12"));
+    assert_eq!(back, "/hub/board/TEAM-12");
+
+    let (app_status, _, app) = raw(&url, "GET", "/hub", Some(&session));
+    for page in ["/hub/board/TEAM-12", "/hub/board/acme-ana/ENG-3", "/hub/board", "/hub/people", "/hub/settings"] {
+        let (status, headers, body) = raw(&url, "GET", page, Some(&session));
+        assert_eq!((status, body.as_str()), (app_status, app.as_str()), "{page} is the app: {headers:?}");
+    }
+    for page in ["/hub/people", "/hub/board/acme-ana/ENG-3"] {
+        let (_, headers, _) = raw(&url, "GET", page, None);
+        assert_eq!(header(&headers, "location"), Some(format!("/hub/login?next={page}").as_str()));
+    }
+
+    let away = ["//evil.example", "https://evil.example/hub/board", "/hub/../x", "/hub//evil.example", "/hub/api/me"];
+    for bad in away.into_iter().chain(["/hub/login", "/elsewhere"]) {
+        let encoded: String = bad.bytes().map(|b| format!("%{b:02X}")).collect();
+        let (_, back) = sign_in(&url, Some(&encoded));
+        assert_eq!(back, "/hub", "{bad}");
+    }
+    assert_eq!(sign_in(&url, None).1, "/hub");
+    for (next, ok) in [
+        ("/hub/board/TEAM-12", true),
+        ("/hub/board/a.b@acme.example/ENG-1", true),
+        ("/hub/%2e%2e/x", false),
+        ("/hub/a\\b", false),
+        ("/hub/", false),
+    ] {
+        assert_eq!(loom::hub::api::safe_next(next).is_some(), ok, "{next}");
+    }
+
+    let (status, _, body) = raw(&url, "GET", "/hub/api/me", None);
+    assert_eq!(status, 401, "{body}");
+    let (status, _, body) = raw(&url, "GET", "/hub/api/me", Some(&session));
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("acme-ana"), "{body}");
+    let (status, _, _) = raw(&url, "GET", "/hub/v1/whoami", None);
+    assert_eq!(status, 401);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// CER-746: `loom hub cards` reads the team board with the laptop's token: id, title, assignee, column, target
+/// date and link, filtered by column or person; cancelled cards are left out, and a browser cookie is no token.
+#[test]
+fn a_laptop_lists_the_hub_cards_with_its_token() {
+    let h = start_hub("hub-cards");
+    let token = person(&h, "acme-ana");
+    person(&h, "acme-ben");
+    let now: Ts = T0.parse().unwrap();
+    for (title, to) in [("Export", "acme-ana"), ("Import", "acme-ben"), ("Dropped", "acme-ana")] {
+        hub::create_outcome(&*h.db, "TEAM", "acme-lead", title, None, Some(to.into()), now).unwrap();
+    }
+    hub::cards::end(&*h.db, hub::cards::HUB_ADMIN, "TEAM-3", hub::cards::CANCELLED, "not needed", now).unwrap();
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    std::fs::write(a.db.path().parent().unwrap().join(link::TOKEN_FILE), &token).unwrap();
+
+    let out = link::cards(&mut a, Some("shaping"), None).unwrap();
+    let ids: Vec<&str> = out.json["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["TEAM-1", "TEAM-2"], "{}", out.text);
+    let first = &out.json["cards"][0];
+    assert_eq!((first["title"].as_str(), first["assignee"].as_str()), (Some("Export"), Some("acme-ana")));
+    assert_eq!(first["link"].as_str(), Some(format!("{}/hub/board/TEAM-1", h.url).as_str()));
+    assert!(out.text.contains(&format!("TEAM-2  Import  (acme-ben, shaping)  {}/hub/board/TEAM-2", h.url)), "{}", out.text);
+    let ben = link::cards(&mut a, None, Some("acme-ben")).unwrap();
+    assert_eq!(ben.json["cards"].as_array().unwrap().len(), 1, "{}", ben.text);
+    assert_eq!(link::cards(&mut a, Some("shipped"), None).unwrap().text, "no cards on the hub match");
+
+    let (status, _, _) = raw(&h.url, "GET", "/hub/v1/cards", None);
+    assert_eq!(status, 401, "no token, no board");
+}
 
 /// F-78: moving a subtree moves every item in it: TEAM-1 → ENG-1 → ENG-2, then ENG-1 under TEAM-2.
 #[test]

@@ -30,6 +30,15 @@ report the same review it shows once, and CI shows only its latest result per PR
 what people did. The board carries each card's newest ten lines and its comment count; the card's panel reads the
 whole history and the comments when it opens (`GET /hub/api/outcomes/{id}/story`).
 
+Every card has its own address to share: `<public URL>/hub/board/TEAM-12` opens the board with that card's panel
+(the panel's Copy link copies it), and `/hub/board/<person>/<ITEM-ID>` opens one person's laptop item in the card it
+rolls up into (item ids repeat across laptops, so the person is part of it). The pages are paths too
+(`/hub/overview`, `/hub/people`, ...), and back and forward follow them. Someone not signed in goes through sign-in
+and lands on the link they opened; the hub only returns to its own pages. A link to a card that isn't on the board
+says so. The older `#board/TEAM-12` links still open and rewrite to the new form. An agent reads the same board from
+a laptop with its hub token: `loom hub cards [--column shaping] [--person ana] [--json]` lists each card's id, title,
+assignee, column, target date and link.
+
 Jira is optional: a card may have none. On a hub started with `--jira-project`, a card gets a Jira story only when
 someone asks: "Create a Jira story" on the card, the new-feature and split forms' checkboxes (one story per module),
 or `loom link split TEAM-4 --module "Send job@ana" --module "Templates@bo" --jira` from an agent planning on a laptop.

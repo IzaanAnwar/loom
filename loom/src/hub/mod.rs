@@ -96,6 +96,7 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/v1/envelopes", post(api::send).get(api::pull))
         .route("/hub/v1/facts", post(api::facts))
         .route("/hub/v1/outcomes", get(api::my_outcomes))
+        .route("/hub/v1/cards", get(api::laptop_cards))
         .route("/hub/v1/reservations", post(api::reserve).delete(api::release))
         .route("/hub/v1/key", axum::routing::put(sealed::put_key))
         .route("/hub/v1/keys/{person}", get(sealed::keys))
@@ -141,11 +142,32 @@ pub fn router(state: Arc<HubState>) -> Router {
         .with_state(state)
 }
 
+/// The hub's page paths (CER-746): `/hub/<page>` and a card or item under `/hub/board/`.
+const PAGES: [&str; 6] = ["overview", "board", "people", "insights", "inbox", "settings"];
+
+fn is_page(path: &str) -> bool {
+    let mut parts = path.strip_prefix("/hub/").unwrap_or("").split('/');
+    match parts.next() {
+        Some("board") => true,
+        Some(p) => PAGES.contains(&p) && parts.all(str::is_empty),
+        None => false,
+    }
+}
+
 /// The hub serves only the team pages: the bundle's files as they are and `/hub/...` as the app. Any other page is
-/// the laptop board's, which has no API here, so the browser goes to `/hub`; an unknown API path stays a 404.
-async fn pages(uri: axum::http::Uri) -> axum::response::Response {
+/// the laptop board's, which has no API here, so the browser goes to `/hub`; an unknown API path stays a 404. A page
+/// path asked for without a session goes to sign-in, which comes back to it.
+async fn pages(
+    axum::extract::State(s): axum::extract::State<Arc<HubState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
     use axum::response::IntoResponse;
     let path = uri.path();
+    if s.cfg.oidc.is_some() && is_page(path) && matches!(api::person(&s, &headers, false).await, Ok(None)) {
+        let to = api::safe_next(path).map_or_else(|| "/hub/login".to_string(), |n| format!("/hub/login?next={n}"));
+        return axum::response::Redirect::to(&to).into_response();
+    }
     let file = path.rsplit('/').next().is_some_and(|last| last.contains('.'));
     if path == "/hub" || path.starts_with("/hub/") || path == "/api" || path.starts_with("/api/") || file {
         return crate::server::assets_fallback(uri).await;
@@ -334,6 +356,15 @@ pub enum HubCmd {
         #[arg(long, value_delimiter = ',')]
         jira_projects: Vec<String>,
     },
+    /// CER-746: the team hub's cards, read from this laptop with its hub token (`loom link join`): id, title,
+    /// assignee, column, target date and the card's link.
+    Cards {
+        #[arg(long, value_parser = ["shaping", "building", "waiting", "on_qa", "verified", "shipped"])]
+        column: Option<String>,
+        /// Only the cards assigned to this person id.
+        #[arg(long)]
+        person: Option<String>,
+    },
     /// Copy the hub's database, consistent while the hub runs, to a new file (`VACUUM INTO`).
     Backup {
         #[arg(long)]
@@ -445,6 +476,13 @@ pub enum TokenCmd {
     },
 }
 
+impl HubCmd {
+    /// Whether this command runs on a laptop (its database and hub token) rather than on the hub's host.
+    pub fn on_laptop(&self) -> bool {
+        matches!(self, HubCmd::Cards { .. })
+    }
+}
+
 pub fn run(cmd: HubCmd) -> Result<Out> {
     let clock = crate::clock::from_env()?;
     match cmd {
@@ -535,6 +573,7 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             serve_on(listener, state)?;
             Out::new(&json!({"stopped": true}), "loom hub: stopped")
         }
+        HubCmd::Cards { .. } => Err(Error::internal("`loom hub cards` reads the laptop's database: it runs after it opens")),
         HubCmd::Backup { db, file } => {
             crate::store::readonly::backup(&db, &file)?;
             let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);

@@ -350,3 +350,69 @@ test('insights mounts the team charts', async ({ page }) => {
   await expect(page.locator('.main-pane h1')).toBeVisible();
   await shot(page, 'insights');
 });
+
+test('a card is a link: the address follows the panel, Copy link copies it, old links still open', async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { copied: string[] };
+    w.copied = [];
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t: string) => void w.copied.push(t) } });
+  });
+  await mock(page);
+  await page.goto('/hub/board');
+  await page.locator('[data-card="TEAM-6"] .title').click();
+  const panel = page.locator('[data-hub-panel="TEAM-6"]');
+  await expect(panel).toBeVisible();
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/hub/board/TEAM-6');
+  await page.waitForTimeout(300);
+  await shot(page, 'card-panel-link');
+  await panel.getByRole('button', { name: 'Copy link' }).click();
+  await expect(panel.getByRole('button', { name: 'Link copied' })).toHaveText('Copied');
+  expect(await page.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual([`${new URL(page.url()).origin}/hub/board/TEAM-6`]);
+  await page.waitForTimeout(300);
+  await shot(page, 'card-panel-copy-link');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForTimeout(300);
+  await shot(page, 'card-panel-copy-link-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  expect(new URL(page.url()).pathname).toBe('/hub/board');
+  await page.goBack();
+  await expect(panel).toBeVisible();
+  await page.goBack();
+  await expect(panel).toBeHidden();
+  await page.getByRole('link', { name: 'People' }).click();
+  expect(new URL(page.url()).pathname).toBe('/hub/people');
+
+  // A card opened from another page keeps that page under it, and closing returns to its address.
+  await page.locator('[data-card="TEAM-10"]').first().click();
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/hub/board/TEAM-10');
+  await expect(page.locator('[data-hub-page="people"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  expect(new URL(page.url()).pathname).toBe('/hub/people');
+
+  await page.goto('/hub/#board/TEAM-4');
+  await expect(page.locator('[data-hub-panel="TEAM-4"]')).toBeVisible();
+  expect(new URL(page.url()).pathname + new URL(page.url()).hash).toBe('/hub/board/TEAM-4');
+
+  // One person's laptop item opens in its card, its row marked.
+  await page.goto('/hub/board/ana/ENG-32');
+  await expect(page.locator('[data-hub-panel="TEAM-4"] li[aria-current="true"]')).toContainText('ENG-32');
+  await page.waitForTimeout(400);
+  await shot(page, 'card-panel-item-focus');
+
+  await page.goto('/hub/board/TEAM-99');
+  await expect(page.getByRole('status').filter({ hasText: "TEAM-99 isn't on the board. It was closed or never existed." })).toBeVisible();
+  await expect(page.locator('[data-hub-panel]')).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await shot(page, 'board-missing-card');
+  await page.goto('/hub/board/dee/ENG-58');
+  await expect(page.getByRole('status').filter({ hasText: "Dee's ENG-58, “Upgrade the test runner”, isn't under a card" })).toBeVisible();
+});
+
+test('signed out, Sign in carries the page back', async ({ page }) => {
+  await page.route('**/hub/api/**', (route) => route.fulfill({ status: 401, json: { error: { message: 'not signed in' } } }));
+  await page.goto('/hub/board/TEAM-4');
+  await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/hub/login?next=%2Fhub%2Fboard%2FTEAM-4');
+});

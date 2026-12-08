@@ -193,7 +193,7 @@ impl Notes {
     /// rarely, so a story is written rarely (the laptop items under a card are on the card, not in Jira).
     pub fn note(&mut self, db: &dyn HubStore, id: &str) -> Result<String> {
         let mut lines = vec![match &self.url {
-            Some(u) => format!("{id} on the team board: {}/hub/#board/{id}", u.trim_end_matches('/')),
+            Some(u) => format!("{id} on the team board: {}/hub/board/{id}", u.trim_end_matches('/')),
             None => format!("{id} on the team board."),
         }];
         let (parent, mods) = (self.parent.get(id).cloned(), self.modules.get(id).cloned());

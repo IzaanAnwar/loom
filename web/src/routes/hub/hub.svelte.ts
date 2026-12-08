@@ -1,4 +1,6 @@
 import type { Card, CardAssign, CardCreate, CardEdit, CardLinkPost, CardSplit, CardStory, Column, HubBoard, Overview, PersonView } from '../../lib/hub-types';
+import { STAGE_LABEL } from '../../lib/stages';
+import { pathOf, type Page, type Route, type Target } from './route';
 
 /** The team hub's client: its API under /hub/api (same origin, signed-in cookie) and the data the pages share. */
 
@@ -97,11 +99,71 @@ class Hub {
   /** The inbox has been read once, so an empty `audit` means nothing was sent. */
   auditLoaded = $state(false);
   daily = $state<string | null>(null);
+  /** The page under any open card. */
+  page = $state<Page>('overview');
+  /** What the address names: a card, or one person's laptop item (shown in the card it rolls up into). */
+  target = $state<Target | null>(null);
+
   /** The card open in the side panel, from any page. */
-  peek = $state<string | null>(null);
-  open = (id: string): void => {
-    this.peek = id;
+  get peek(): string | null {
+    const t = this.target;
+    if (!t) return null;
+    return t.kind === 'card' ? t.id : (this.partCard(t)?.id ?? null);
+  }
+  /** The laptop item the address names, highlighted in its card's panel. */
+  get focus(): { person: string; id: string } | null {
+    return this.target?.kind === 'item' ? this.target : null;
+  }
+
+  /** The card a laptop item rolls up into, its module before its feature. */
+  partCard = (t: { person: string; id: string }): Card | undefined => {
+    const has = (c: Card) => c.parts.some((p) => p.person === t.person && p.work_id === t.id);
+    const cards = this.board?.cards ?? [];
+    return cards.find((c) => c.parent && has(c)) ?? cards.find(has);
   };
+
+  /** What a link names that isn't on the board, once the board (and, for an item, the people) is read. */
+  get missing(): string | null {
+    const t = this.target;
+    if (!t || !this.board) return null;
+    if (t.kind === 'card') return this.card(t.id) ? null : `${t.id} isn't on the board. It was closed or never existed.`;
+    if (this.partCard(t) || !this.people) return null;
+    const who = this.name(t.person);
+    const other = this.people.find((p) => p.id === t.person)?.other_work.find((w) => w.work_id === t.id);
+    if (other) return `${who}'s ${t.id}, \u201c${other.title}\u201d, isn't under a card: it's their other work (${STAGE_LABEL[other.stage]}).`;
+    return `${who}'s ${t.id} isn't on the hub (finished a while ago, or never sent from their laptop).`;
+  }
+
+  #push(r: Route): void {
+    const path = pathOf(r);
+    if (location.pathname !== path) history.pushState({ page: this.page }, '', path);
+  }
+  /** Opens a card over the current page; the address names the card, so it can be shared. */
+  open = (id: string): void => {
+    this.target = { kind: 'card', id };
+    this.#push({ page: 'board', target: this.target });
+  };
+  /** Opens a laptop item in the card it rolls up into. */
+  openItem = (person: string, id: string): void => {
+    this.target = { kind: 'item', person, id };
+    this.#push({ page: 'board', target: this.target });
+  };
+  close = (): void => {
+    this.target = null;
+    this.#push({ page: this.page, target: null });
+  };
+  go = (page: Page): void => {
+    this.page = page;
+    this.target = null;
+    this.#push({ page, target: null });
+  };
+  /** The address changed (load, back, forward): `page` is the page that was under the card, when history kept it. */
+  follow = (r: Route, page?: Page): void => {
+    this.page = page ?? r.page;
+    this.target = r.target;
+  };
+  /** The absolute address of a card, for Copy link. */
+  link = (id: string): string => `${location.origin}${pathOf({ page: 'board', target: { kind: 'card', id } })}`;
 
   /** A person's display name from the board's people, else their id. */
   name = (id: string | null | undefined): string => {
@@ -182,7 +244,8 @@ class Hub {
         this.error = e.message;
       });
     this.error = null;
-    const open = this.peek;
+    // A card the board doesn't have (a stale link) has no story to read: the panel reads it once the card shows.
+    const open = this.card(this.peek) ? this.peek : null;
     await Promise.all([
       settle(hubApi.cards(), (v) => (this.board = v)),
       open ? this.loadStory(open) : Promise.resolve(),

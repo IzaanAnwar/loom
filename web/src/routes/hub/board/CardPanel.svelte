@@ -19,6 +19,7 @@
   import CardComments from './CardComments.svelte';
   import CardHistory from './CardHistory.svelte';
   import CardTarget from './CardTarget.svelte';
+  import { pathOf } from '../route';
 
   /** One commitment in full: its parts by stage, the finish range, what holds it, its PRs and what happened. */
   let { card }: { card: Card } = $props();
@@ -114,15 +115,33 @@
       ending = null;
       return;
     }
-    if (e.key === 'Escape' && !splitting && !e.defaultPrevented) hub.peek = null;
+    if (e.key === 'Escape' && !splitting && !e.defaultPrevented) hub.close();
   }
+
+  let copied = $state(false);
+  async function copyLink() {
+    const url = hub.link(card.id);
+    try {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+      setTimeout(() => (copied = false), 1600);
+    } catch {
+      hub.notify(`Couldn't copy the link: ${url}`);
+    }
+  }
+  const focused = (p: { person: string; work_id: string }) => hub.focus?.person === p.person && hub.focus.id === p.work_id;
+  const reveal = (el: HTMLElement) => el.scrollIntoView({ block: 'center' });
 </script>
 
 <svelte:window onkeydown={onkey} />
 
-<SidePanel label="{card.id} details" onclose={() => (hub.peek = null)} data-hub-panel={card.id}>
+<SidePanel label="{card.id} details" onclose={() => hub.close()} data-hub-panel={card.id}>
   {#snippet actions()}
     <span class="pid">{card.id}</span>
+    <button class="btn ghost small copy" onclick={copyLink} aria-label={copied ? 'Link copied' : 'Copy link'} title={hub.link(card.id)}>
+      <Icon name={copied ? 'check' : 'link'} size={13} />{copied ? 'Copied' : 'Copy link'}
+    </button>
+    <span class="sr-only" aria-live="polite">{copied ? 'Link copied' : ''}</span>
     {#if !card.parent && !card.ended}<button class="btn ghost small" onclick={() => (splitting = true)}><Icon name="group" size={13} />Split into modules</button>{/if}
     {#if !card.ended}
       <button class="btn ghost small" onclick={() => (ending = 'close')} aria-pressed={ending === 'close'}>Close</button>
@@ -296,7 +315,14 @@
         <h3 class="section-title">Laptop items <span class="count">{card.parts.length}</span></h3>
         <ul class="rows">
           {#each card.parts as p (p.person + p.work_id)}
-            <li><Avatar who={p.person} label={hub.name(p.person)} size={16} /><span class="mono">{p.work_id}</span><span>{STAGE_LABEL[p.stage]}</span><span class="faint">{ago(p.since, now)}</span></li>
+            <li class:focus={focused(p)} aria-current={focused(p) || undefined} {@attach focused(p) && reveal}>
+              <Avatar who={p.person} label={hub.name(p.person)} size={16} />
+              <a class="mono item" href={pathOf({ page: 'board', target: { kind: 'item', person: p.person, id: p.work_id } })} onclick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+                e.preventDefault();
+                hub.openItem(p.person, p.work_id);
+              }}>{p.work_id}</a><span>{STAGE_LABEL[p.stage]}</span><span class="faint">{ago(p.since, now)}</span>
+            </li>
           {/each}
         </ul>
       </section>
@@ -331,6 +357,22 @@
 {#if splitting}<NewFeature parent={card} onclose={() => (splitting = false)} />{/if}
 
 <style>
+  .copy {
+    min-width: 92px;
+  }
+  .rows li.focus {
+    margin: 0 calc(-1 * var(--s2));
+    padding-inline: var(--s2);
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+  }
+  a.item {
+    color: inherit;
+    text-decoration: none;
+  }
+  a.item:hover {
+    text-decoration: underline;
+  }
   .pid {
     color: var(--text-3);
     font-size: var(--text-sm);

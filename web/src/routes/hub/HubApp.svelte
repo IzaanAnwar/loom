@@ -4,6 +4,7 @@
   import { theme, cycleTheme } from '../../lib/theme.svelte';
   import SideShell from '../../shell/SideShell.svelte';
   import { hub } from './hub.svelte';
+  import { parse, pathOf, type Page } from './route';
   import Overview from './overview/Overview.svelte';
   import HubBoard from './board/HubBoard.svelte';
   import CardPanel from './board/CardPanel.svelte';
@@ -13,7 +14,6 @@
 
   /** The team hub (`loom hub serve`, under /hub): the laptop board's shell around the team's pages. People are
    *  assigned features and modules here; their agents' items stay on each laptop and roll up into the cards. */
-  type Page = 'overview' | 'board' | 'people' | 'insights' | 'inbox' | 'settings';
   const PAGES: { id: Page; label: string; icon: IconName }[] = [
     { id: 'overview', label: 'Overview', icon: 'home' },
     { id: 'board', label: 'Board', icon: 'board' },
@@ -22,11 +22,14 @@
     { id: 'inbox', label: 'Inbox', icon: 'inbox' },
     { id: 'settings', label: 'Settings', icon: 'link' },
   ];
-  /** `#board/TEAM-12` is the board with that card open: the link a Jira story and a laptop item carry. */
-  const pageOf = (h: string): Page => PAGES.find((p) => `#${p.id}` === h.split('/')[0])?.id ?? 'overview';
-  const cardOf = (h: string): string | null => (/^#board\/[A-Za-z0-9]+-\d+$/.test(h) ? h.split('/')[1] : null);
-  let page = $state<Page>(pageOf(location.hash));
-  if (cardOf(location.hash)) hub.peek = cardOf(location.hash);
+  /** `/hub/board/TEAM-12` is the board with that card open: the link a Jira story and a laptop item carry. */
+  function follow(page?: Page) {
+    const r = parse(location.pathname, location.hash);
+    if (r.legacy) history.replaceState(null, '', pathOf(r));
+    hub.follow(r, page);
+  }
+  follow();
+  const page = $derived(hub.page);
   let menu = $state(false);
 
   // Insights is its own module (CER-638); the hub runs without it until it lands.
@@ -46,35 +49,32 @@
   function go(e: MouseEvent, p: Page) {
     if (e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
-    page = p;
     menu = false;
-    history.pushState(null, '', `#${p}`);
+    hub.go(p);
   }
+  const signIn = () => `/hub/login?next=${encodeURIComponent(location.pathname)}`;
 
   onMount(() => {
     document.body.classList.add('hub');
-    const onHash = () => {
-      page = pageOf(location.hash);
-      const c = cardOf(location.hash);
-      if (c) hub.peek = c;
-    };
+    const onHash = () => follow();
+    const onPop = (e: PopStateEvent) => follow((e.state as { page?: Page } | null)?.page);
     window.addEventListener('hashchange', onHash);
-    window.addEventListener('popstate', onHash);
+    window.addEventListener('popstate', onPop);
     void hub.load();
     const t = setInterval(() => document.visibilityState === 'visible' && void hub.load(), 30_000);
     return () => {
       clearInterval(t);
       window.removeEventListener('hashchange', onHash);
-      window.removeEventListener('popstate', onHash);
+      window.removeEventListener('popstate', onPop);
     };
   });
 </script>
 
 <div class="shell">
-  <SideShell home="#overview" tag="team hub" onhome={(e) => go(e, 'overview')} bind:menu menuBadge={ownerWaits}>
+  <SideShell home="/hub/overview" tag="team hub" onhome={(e) => go(e, 'overview')} bind:menu menuBadge={ownerWaits}>
     <nav aria-label="Team pages">
       {#each PAGES as p (p.id)}
-        <a href="#{p.id}" class:on={page === p.id} aria-current={page === p.id ? 'page' : undefined} onclick={(e) => go(e, p.id)} title={p.label}>
+        <a href="/hub/{p.id}" class:on={page === p.id} aria-current={page === p.id ? 'page' : undefined} onclick={(e) => go(e, p.id)} title={p.label}>
           <Icon name={p.icon} size={15} /><span class="label">{p.label}</span>
           {#if p.id === 'overview' && ownerWaits}<span class="badge hot" aria-label="{ownerWaits} decisions waiting">{ownerWaits}</span>{/if}
           {#if p.id === 'inbox' && unread}<span class="badge" aria-label="{unread} unopened">{unread}</span>{/if}
@@ -94,9 +94,12 @@
       <div class="gate">
         <h1>Sign in to the team hub</h1>
         <p>Sign in to see the team's board, who has what, and what waits on whom.</p>
-        <a class="btn primary" href="/hub/login">Sign in</a>
+        <a class="btn primary" href={signIn()}>Sign in</a>
       </div>
     {:else}
+      {#if hub.missing}
+        <p class="missing" role="status"><Icon name="link" size={14} /><span>{hub.missing}</span><button class="btn ghost small" onclick={() => hub.close()}>Dismiss</button></p>
+      {/if}
       {#if hub.error}<p class="error" role="alert">Couldn't load everything: {hub.error}. <button class="btn small" onclick={() => hub.load()}>Try again</button></p>{/if}
       {#if page === 'overview'}
         <Overview />
@@ -220,6 +223,20 @@
     color: var(--red-ink);
     background: var(--red-soft);
     font-size: var(--text-sm);
+  }
+  .missing {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    margin: 0;
+    padding: var(--s1) var(--s4);
+    border-bottom: 1px solid var(--line);
+    color: var(--text-2);
+    background: var(--surface-raised);
+    font-size: var(--text-sm);
+  }
+  .missing span {
+    flex: 1;
   }
   .soon {
     padding: var(--s8) var(--s4);
