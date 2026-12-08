@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use loom::cli::app::{App, Caller};
 use loom::clock::SystemClock;
 use loom::config::Config;
-use loom::contract::{ChangesArgs, ChangesPage, ItemArgs, Operation};
+use loom::contract::{ChangesArgs, ChangesPage, DecisionAnswerArgs, HistoryEntry, ItemArgs, Operation, SettingArgs, SharedItem};
+use loom::domain::model::{Event, Source};
+use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
+use loom::store::Reader;
 use loom::domain::ops::{today_board, work};
 use loom::error::{Error, Result};
 use loom::store::{Db, EventQuery, Store, WorkQuery};
@@ -110,14 +113,120 @@ impl Runtime {
                 self.app.read(|r, _| {
                     let detail = work::show(r, &args.id)?;
                     let shared_id = today_board::linked_id(r, &detail.work.id)?;
-                    let history = r.events(&EventQuery { work_id: Some(detail.work.id.clone()), ..Default::default() })?;
+                    let history = item_history(&detail.events);
                     Ok(json!({"detail": detail, "shared_id": shared_id, "history": history}))
                 })
             }
+            Operation::DecisionAnswer => value(answer(&mut self.app, arguments(args)?)?),
+            Operation::SettingsSet => value(set_setting(&mut self.app, arguments(args)?)?),
+            Operation::SharedList => {
+                empty(args)?;
+                value(Vec::<SharedItem>::new())
+            }
+            Operation::SharedCreate | Operation::SharedOrder => Err(Error::refused("the shared board is offline")),
             Operation::ChangesPoll => value(self.poller.poll(arguments(args)?)?),
-            _ => Err(Error::unimplemented(name)),
         }
     }
+}
+
+fn require_owner(ctx: &Ctx) -> Result<()> {
+    if ctx.is_human() && ctx.actor.is_self {
+        return Ok(());
+    }
+    Err(Error::refused("this action needs the desktop owner"))
+}
+
+fn ask_native(r: &dyn Reader) -> Result<bool> {
+    Ok(r.meta(loom::owner::META_KEY)?.as_deref() != Some("off"))
+}
+
+fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model::Decision> {
+    let (decision, gate, ask) = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        let decision = need_decision(r, &args.id)?;
+        let gate = if decision.gate_for.is_none() {
+            None
+        } else if decide::gate_approves(decision.kind, &decision.options, &args.answer) {
+            Some(proven::gate_prompt(r, &decision)?)
+        } else {
+            Some((proven::gate_words(r, &decision, "reject")?, None))
+        };
+        Ok((decision, gate, ask_native(r)?))
+    })?;
+    let proof = gate
+        .as_ref()
+        .map(|(text, head)| {
+            proven::Proven::by(text.clone(), head.clone(), &|text| {
+                if ask { loom::owner::confirm_action(text) } else { Ok(()) }
+            })
+        })
+        .transpose()?;
+    app.write(Source::Ui, |tx, ctx| {
+        require_owner(ctx)?;
+        if need_decision(tx, &args.id)? != decision {
+            return Err(Error::refused("this decision changed. Review the current request before answering"));
+        }
+        if let Some(proof) = &proof
+            && decide::gate_approves(decision.kind, &decision.options, &args.answer)
+        {
+            return proven::answer(tx, ctx, &args.id, &args.answer, proof);
+        }
+        if let Some((shown, _)) = &gate
+            && proven::gate_words(tx, &decision, "reject")? != *shown
+        {
+            return Err(Error::refused("this gate changed while confirming the answer"));
+        }
+        decide::answer_with(tx, ctx, &args.id, &args.answer, &decide::How::default())
+    })?
+}
+
+fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
+    let native = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        settings::spec(&args.key)?;
+        ask_native(r)
+    })?;
+    if native {
+        let prompt = proven::config_prompt(&[(args.key.clone(), args.value.clone())])
+            .ok_or_else(|| Error::refused("this setting value is too long to confirm in the desktop dialog"))?;
+        loom::owner::confirm_action(&prompt)?;
+    }
+    app.write(Source::Ui, |tx, ctx| {
+        require_owner(ctx)?;
+        settings::set(tx, ctx, &args.key, Some(&args.value), None)
+    })
+}
+
+fn item_history(events: &[Event]) -> Vec<HistoryEntry> {
+    use loom::domain::event::ty;
+    let mut before = serde_json::Map::new();
+    let mut history = Vec::new();
+    for event in events {
+        if event.kind == ty::WORK_CREATED {
+            if let Some(fields) = event.data.as_object() {
+                before.extend(fields.clone());
+            }
+        } else if event.kind == ty::WORK_EDITED {
+            let fields = event.data.get("fields").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+            for field in fields {
+                let change = &event.data["changes"][field];
+                if let Some(new) = change.get("new").or_else(|| event.data.get(field)) {
+                    let prior = before.insert(field.to_owned(), new.clone()).unwrap_or_default();
+                    let old = change.get("old").cloned().unwrap_or(prior);
+                    history.push(HistoryEntry {
+                        field: field.to_owned(), old, new: new.clone(), actor: event.actor_id.clone(), at: event.ts,
+                    });
+                }
+            }
+        } else if event.kind == ty::WORK_STAGE_CHANGED {
+            history.push(HistoryEntry {
+                field: "stage".into(), old: event.data["from"].clone(), new: event.data["to"].clone(),
+                actor: event.actor_id.clone(), at: event.ts,
+            });
+        }
+    }
+    history.reverse();
+    history
 }
 
 struct ChangePoller {

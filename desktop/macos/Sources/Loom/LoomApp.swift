@@ -1,14 +1,28 @@
-// Window structure adapted from OpenBoard (MIT). See THIRD_PARTY_NOTICES.md.
+// Window and menu structure adapted from OpenBoard (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 @main
 struct LoomApp: App {
+    @State private var model = TodayModel()
+
     var body: some Scene {
         Window("Loom", id: "main") {
-            TodayView()
-                .frame(minWidth: 620, minHeight: 470)
+            WorkspaceView(model: model)
+                .frame(minWidth: 720, minHeight: 470)
         }
-        .defaultSize(width: 1000, height: 720)
+        .defaultSize(width: 1050, height: 720)
         .restorationBehavior(.disabled)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Shared Item…") { model.create = true }.keyboardShortcut("n")
+            }
+            CommandMenu("Navigate") {
+                Button("Today") { model.page = .today }.keyboardShortcut("0")
+                Button("Search or Run a Command…") { model.search = true }.keyboardShortcut("k")
+                Button("Agent Board") { model.page = .agent }
+            }
+        }
+
+        Settings { SettingsView(model: model) }
     }
 }

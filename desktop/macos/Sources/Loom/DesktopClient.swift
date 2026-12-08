@@ -15,7 +15,11 @@ actor DesktopClient {
     }
 
     func call<T: Decodable>(_ name: String, args: [String: String] = [:]) throws -> T {
-        let bytes = try JSONEncoder().encode(args)
+        try call(name, arguments: args)
+    }
+
+    func call<T: Decodable, Args: Encodable>(_ name: String, arguments: Args) throws -> T {
+        let bytes = try JSONEncoder().encode(arguments)
         return try decode(core.call(name: name, args: String(decoding: bytes, as: UTF8.self)))
     }
 

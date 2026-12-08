@@ -126,7 +126,7 @@ pub fn answer(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, proven: &Prove
         Some(m) => super::msg::handle(&*tx, &m)?,
         None => "a session".into(),
     };
-    let owner = Ctx { actor: self_actor(ctx.cfg), source: Source::Cli, grant: None, on_behalf_of: None, ..ctx.clone() };
+    let owner = Ctx { actor: self_actor(ctx.cfg), grant: None, on_behalf_of: None, ..ctx.clone() };
     let how = decide::How {
         relayed: false,
         context: Some(format!("the owner's proof at {handle}'s command: {}", proven.prompt)),
