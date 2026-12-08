@@ -68,7 +68,9 @@ public sealed class RoomPage : Page
         };
         var send = Ui.Button("Send", () => _ = PostAsync(), accent: true, glyph: Ui.GlyphSend).Id("room-send");
         var secret = Ui.Button("Send a secret", () => _ = SecretDialog.ShowAsync(Shell, members), glyph: Ui.GlyphLock).Id("room-secret");
-        var composer = Ui.Columns("auto, *, auto, auto", to, compose, send, secret).Margin(12, 8, 12, 12);
+        var inbox = Ui.Button("Sent to you", () => _ = SecretDialog.InboxAsync(Shell), glyph: Ui.GlyphLock).Id("room-sent-to-you");
+        var catchUp = Ui.Button("Catch up", () => _ = CatchUpAsync()).Id("room-catch-up");
+        var composer = Ui.Columns("auto, *, auto, auto, auto, auto", to, compose, send, secret, inbox, catchUp).Margin(12, 8, 12, 12);
         var center = Ui.Rows("auto, *, auto", status.Margin(12, 8, 12, 0), stream, composer);
 
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -227,6 +229,12 @@ public sealed class RoomPage : Page
         }
     }
 
+    /// <summary>A summary of the last day instead of a wall of unread messages (room.digest).</summary>
+    private async Task CatchUpAsync()
+    {
+        if (await Act.Run(Shell, "room.digest", new { hours = 24 }) is { } digest) await Act.Show(Shell, "The last 24 hours", JsonView.Build(digest));
+    }
+
     private void CloseThread()
     {
         openMessage = null;
@@ -315,5 +323,42 @@ public static class SecretDialog
         };
         await dialog.ShowAsync();
         value.Password = "";
+    }
+
+    /// <summary>What teammates sealed to this person: each opens once (the hub deletes it as it hands it over); a
+    /// secret is shown once to copy, a file is saved to Downloads.</summary>
+    public static async Task InboxAsync(MainWindow shell)
+    {
+        if (await Act.Run(shell, "secret.waiting", null) is not { } waiting) return;
+        var column = Ui.Column(8, Ui.Caption("Each opens once: the hub deletes it as it hands it to this laptop."));
+        var list = waiting.ValueKind == System.Text.Json.JsonValueKind.Array ? waiting.List() : waiting.List("waiting");
+        if (list.Count == 0) column.Children.Add(Ui.Caption("Nothing waits to be opened.").Id("secrets-empty"));
+        foreach (var send in list)
+        {
+            var id = send.Str("id") ?? "";
+            column.Children.Add(Ui.Columns("*, auto", Ui.Column(2, Ui.BodyStrong(send.Str("label") ?? ""),
+                Ui.Caption($"{send.Str("kind")} from {send.Str("from")} · expires {send.Str("expires_at")}")),
+                Ui.Button("Open", () => _ = OpenAsync(shell, id)).Id($"secret-open-{id}")));
+        }
+        await Act.Show(shell, "Sent to you", column);
+    }
+
+    private static async Task OpenAsync(MainWindow shell, string id)
+    {
+        if (await Act.Run(shell, "secret.open", new { id }) is not { } opened) return;
+        var column = Ui.Column(10, Ui.Caption($"From {opened.Str("from")}. Shown once: copy it now."));
+        if (opened.Str("saved") is { } saved)
+        {
+            column.Children.Add(Ui.Prose($"Saved to {saved}"));
+        }
+        else
+        {
+            var value = opened.Str("value") ?? "";
+            var shown = Ui.Prose(value);
+            shown.FontFamily = Ui.MonoFont;
+            column.Children.Add(shown);
+            column.Children.Add(Ui.Button("Copy", () => BoardPage.Copy(value)));
+        }
+        await Act.Show(shell, opened.Str("label") ?? "Secret", column, "Done");
     }
 }

@@ -15,6 +15,10 @@ namespace Loom.App;
 public sealed class MainWindow : Window
 {
     public AppModel Model { get; }
+    public AppSettings Settings { get; } = new(AppSettings.DefaultPath(Program.Launch));
+    private readonly SpaceBackdrop backdrop = new();
+    private string? themedSpace = "\0";
+    private bool spaceRestored;
 
     private readonly Grid root = new();
     private readonly Grid titleBar = new() { Height = 48 };
@@ -91,11 +95,24 @@ public sealed class MainWindow : Window
         Destination.Reviews => new ReviewsPage(this),
         Destination.Learning => new LearningPage(this),
         Destination.Docs => new DocsPage(this),
+        Destination.Feed => new FeedPage(this),
         Destination.Search => new SearchPage(this),
         _ => new SettingsPage(this),
     };
 
     public T PageOf<T>(Destination page) where T : Page => (T)pages[page];
+
+    private WorkPage? workPage;
+    private bool showingWork;
+
+    /// <summary>An item's own page (work.get), over the current page until another page is opened.</summary>
+    public void ShowItemPage(string id)
+    {
+        workPage ??= new WorkPage(this);
+        showingWork = true;
+        pageHost.Content = workPage.Element;
+        workPage.Show(id);
+    }
 
     private void BuildLayout()
     {
@@ -172,6 +189,8 @@ public sealed class MainWindow : Window
             CornerRadius = new CornerRadius(8, 0, 0, 0),
         };
         navigation.Content = card;
+        Grid.SetRowSpan(backdrop.Element, 2);
+        root.Children.Insert(0, backdrop.Element);
         Grid.SetRow(navigation, 1);
         root.Children.Add(navigation);
         Commands.Register(root, this);
@@ -197,6 +216,13 @@ public sealed class MainWindow : Window
 
     public void ShowPalette() => palette.Show();
 
+    /// <summary>Flips card density or the solid/glass card look; both boards redraw.</summary>
+    public void ToggleView(bool compact)
+    {
+        Settings.Save(v => compact ? v with { Compact = !v.Compact } : v with { SolidCards = !v.SolidCards });
+        RenderNow();
+    }
+
     public void ToggleSidebar() => navigation.IsPaneOpen = !navigation.IsPaneOpen;
 
     /// <summary>Switches the board showing between lanes and a list.</summary>
@@ -211,6 +237,7 @@ public sealed class MainWindow : Window
 
     public void Navigate(Destination page)
     {
+        showingWork = false;
         Showing = page;
         if (items.TryGetValue(page, out var item) && !ReferenceEquals(navigation.SelectedItem, item)) navigation.SelectedItem = item;
         pageHost.Content = pages[page].Element;
@@ -238,14 +265,41 @@ public sealed class MainWindow : Window
         });
     }
 
+    /// <summary>The space showing sets the window's tint and look; it is remembered for the next start.</summary>
+    public void ApplySpaceTheme()
+    {
+        var key = Model.Filter.SpaceKey;
+        var style = key is null ? null : Settings.Style(key);
+        backdrop.Render(style);
+        root.RequestedTheme = SpaceBackdrop.Theme(style);
+        themedSpace = key;
+    }
+
+    public void EditSpaceTheme()
+    {
+        if (Model.CurrentSpace is { } space) _ = ThemeEditor.ShowAsync(this, space.Key, space.Name);
+        else ShowError("Pick a space first: every space shows plain Mica.");
+    }
+
     private void RenderNow()
     {
+        if (!spaceRestored && Model.Spaces.Count > 0)
+        {
+            spaceRestored = true;
+            if (Settings.Current.LastSpace is { } last && Model.Spaces.Any(s => s.Key == last)) Model.Filter.SpaceKey = last;
+        }
+        if (themedSpace != Model.Filter.SpaceKey)
+        {
+            if (spaceRestored && Settings.Current.LastSpace != Model.Filter.SpaceKey) Settings.Save(v => v with { LastSpace = Model.Filter.SpaceKey });
+            ApplySpaceTheme();
+        }
         if (menuSpaces != Model.Spaces.Count)
         {
             menuSpaces = Model.Spaces.Count;
             Commands.Fill(menuBar, this);
         }
-        pages[Showing].Render();
+        if (showingWork) workPage?.Render();
+        else pages[Showing].Render();
         panel.Render();
         panelColumn.Width = new GridLength(Model.Selected is null ? 0 : 340);
         errorBar.Message = Model.Error ?? "";

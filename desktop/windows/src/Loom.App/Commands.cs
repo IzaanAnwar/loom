@@ -44,6 +44,8 @@ public static class Commands
             new("View", "sidebar", "Show or hide the sidebar", VirtualKey.S, Ctrl, shell.ToggleSidebar),
             new("View", "layout", "Switch board and list", VirtualKey.L, Ctrl, shell.SwitchLayout),
             new("View", "filters", "Clear filters", VirtualKey.F, CtrlShift, model.ClearFilters),
+            new("View", "density", "Compact or comfortable cards", VirtualKey.D, CtrlAlt, () => shell.ToggleView(compact: true)),
+            new("View", "cards", "Solid or glass cards", VirtualKey.G, Ctrl, () => shell.ToggleView(compact: false)),
         };
         foreach (var info in Destinations.All)
         {
@@ -52,6 +54,7 @@ public static class Commands
         list.Add(new("Space", "space-all", "Every space", VirtualKey.Number0, CtrlAlt, () => model.ShowSpace(null)));
         list.Add(new("Space", "space-next", "Next space", VirtualKey.Right, CtrlAlt, () => model.ShowAdjacentSpace(1)));
         list.Add(new("Space", "space-previous", "Previous space", VirtualKey.Left, CtrlAlt, () => model.ShowAdjacentSpace(-1)));
+        list.Add(new("Space", "space-theme", "Edit space theme…", VirtualKey.T, CtrlAlt, shell.EditSpaceTheme));
         foreach (var space in model.Spaces)
         {
             list.Add(new("Space", $"space-{space.Key}", space.Name, null, VirtualKeyModifiers.None, () => model.ShowSpace(space.Key)));

@@ -147,6 +147,7 @@ public sealed class ItemPanel
         {
             column.Children.Add(Ui.Button("Rename…", () => _ = ItemMenu.Rename(shell, BoardItem.From(card))).Id("panel-rename"));
         }
+        column.Children.Add(Ui.Button("Open the item page", () => shell.ShowItemPage(item.Detail.Work.Id), accent: true).Id("panel-open-page"));
         return Scrolled(column);
     }
 

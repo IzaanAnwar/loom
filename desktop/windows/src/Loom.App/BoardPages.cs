@@ -183,10 +183,12 @@ public sealed class BoardPage : Page
 
     private FrameworkElement Card(BoardItem item)
     {
-        var button = Ui.Subtle(Ui.Column(6, Ui.Text(item.Title, 14, FontWeights.Medium, wrap: true), Facts(item, stage: true)),
+        var button = Ui.Subtle(Ui.Column(Shell.Settings.Current.Compact ? 2 : 6, Ui.Text(item.Title, 14, FontWeights.Medium, wrap: true), Facts(item, stage: true)),
             () => Shell.Open(item.Selection), IsSelected(item));
-        button.Background = IsSelected(item) ? Ui.AccentSoft : Ui.CardBackground;
+        var view = Shell.Settings.Current;
+        button.Background = IsSelected(item) ? Ui.AccentSoft : view.SolidCards ? Ui.CardBackground : Ui.Transparent;
         button.BorderBrush = Ui.CardStroke;
+        button.Padding = view.Compact ? new Thickness(8, 4, 8, 4) : new Thickness(10, 8, 10, 8);
         Draggable(button, item);
         return button.Id($"card-{item.Id}", item.Title);
     }
