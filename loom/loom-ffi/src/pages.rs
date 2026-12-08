@@ -745,10 +745,18 @@ mod tests {
     use loom::config::Config;
 
     fn scratch(name: &str) -> App {
-        let dir = std::env::temp_dir().join(format!("loom-ffi-pages-{name}-{}", std::process::id()));
+        scratch_with(name, "")
+    }
+
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("loom-ffi-pages-{name}-{}", std::process::id()))
+    }
+
+    fn scratch_with(name: &str, config: &str) -> App {
+        let dir = scratch_dir(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let cfg = Config::layered("", "embedded defaults").unwrap();
+        let cfg = Config::layered(config, "test config").unwrap();
         // loom/.cargo/config.toml births test databases without owner proof: no Touch ID is asked.
         App::open_embedded(cfg, &dir.join("loom.db"), Caller::default(), Box::new(SystemClock)).unwrap()
     }
@@ -780,7 +788,7 @@ mod tests {
         let mut app = scratch("reads");
         let args = fixtures();
         let reads = [
-            ("now.get", "queue"),
+            ("now.get", "cards"),
             ("home.get", "machine"),
             ("cards.list", ""),
             ("board.get", "columns"),
@@ -924,19 +932,22 @@ mod tests {
     /// CER-789: the docs page shows only allowed files, and reads text kinds as text.
     #[test]
     fn docs_view_reads_allowed_markdown() {
-        let mut app = scratch("docs");
-        let roots = loom::doc::Roots::from_config(&app.cfg, app.db.path());
-        let Some(root) = roots.allowed().into_iter().find(|p| p.is_dir()) else { return };
-        let file = root.join(format!("loom-ffi-doc-{}.md", std::process::id()));
-        if std::fs::write(&file, "# Example\n\nbody").is_err() {
-            return;
-        }
-        let view = dispatch(&mut app, Operation::DocView, json!({"path": file})).unwrap();
-        let _ = std::fs::remove_file(&file);
-        let view = view.unwrap();
-        assert_eq!(view["kind"], "markdown");
+        let docs = scratch_dir("docs-root");
+        let _ = std::fs::remove_dir_all(&docs);
+        std::fs::create_dir_all(&docs).unwrap();
+        let docs = std::fs::canonicalize(&docs).unwrap();
+        let file = docs.join("notes.md");
+        std::fs::write(&file, "# Example\n\nbody").unwrap();
+        let config = format!("[doc]\nroots = [{:?}]\n", docs.display().to_string());
+        let mut app = scratch_with("docs", &config);
+        let view = dispatch(&mut app, Operation::DocView, json!({"path": file})).unwrap().unwrap();
+        assert_eq!((view["kind"].as_str(), view["name"].as_str()), (Some("markdown"), Some("notes.md")));
         assert!(view["text"].as_str().unwrap().contains("# Example"));
-        let error = dispatch(&mut app, Operation::DocView, json!({"path": "/etc/hosts"})).unwrap().unwrap_err();
-        assert!(!error.message.is_empty());
+        let recent = dispatch(&mut app, Operation::DocsRecent, json!({})).unwrap().unwrap();
+        assert!(recent["roots"].to_string().contains("docs-root"), "{recent}");
+        let outside = scratch_dir("docs").join("loom.db");
+        let error = dispatch(&mut app, Operation::DocView, json!({"path": outside})).unwrap().unwrap_err();
+        assert!(!error.message.is_empty(), "a file outside the allowed folders is refused");
+        let _ = std::fs::remove_dir_all(docs);
     }
 }
