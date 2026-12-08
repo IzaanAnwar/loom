@@ -37,5 +37,7 @@
       },
       "stage": "in_pr"
     }
-  ]
+  ],
+  "repo": "acme/app",
+  "archived_at": "2026-01-02T09:30:00.000Z"
 }

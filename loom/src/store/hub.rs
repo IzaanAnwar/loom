@@ -16,7 +16,7 @@ use crate::hub::model::*;
 
 mod desktop;
 
-use crate::contract::{AgentPart, Frame, SharedDraft, SharedId, SharedItem, SharedOrder};
+use crate::contract::{AgentPart, Frame, SharedDraft, SharedEdit, SharedId, SharedItem, SharedOrder};
 use crate::domain::team::rules::PresenceRow;
 
 pub const HUB_SCHEMA: &str = include_str!("../../hub_schema.sql");
@@ -29,6 +29,8 @@ pub trait HubStore: Send + Sync {
     fn shared_create(&self, person: &str, draft: SharedDraft, now: Ts) -> Result<SharedItem>;
     fn shared_order(&self, person: &str, order: SharedOrder, now: Ts) -> Result<SharedItem>;
     fn shared_comment(&self, person: &str, id: SharedId, text: &str, now: Ts) -> Result<SharedItem>;
+    fn shared_edit(&self, person: &str, edit: SharedEdit, now: Ts) -> Result<SharedItem>;
+    fn shared_archive(&self, person: &str, id: SharedId, archived: bool, now: Ts) -> Result<SharedItem>;
     fn shared_parts(&self, laptop: &LaptopToken, parts: Vec<AgentPart>, now: Ts) -> Result<()>;
     fn shared_stage(&self, outcome: &str) -> Result<Option<crate::domain::model::Stage>>;
     /// The card behind a shared item.
@@ -489,6 +491,14 @@ impl HubStore for SqliteHub {
 
     fn shared_comment(&self, person: &str, id: SharedId, text: &str, now: Ts) -> Result<SharedItem> {
         desktop::comment(&mut *self.c.lock()?, person, id, text, now)
+    }
+
+    fn shared_edit(&self, person: &str, edit: SharedEdit, now: Ts) -> Result<SharedItem> {
+        desktop::edit(&mut *self.c.lock()?, person, edit, now)
+    }
+
+    fn shared_archive(&self, person: &str, id: SharedId, archived: bool, now: Ts) -> Result<SharedItem> {
+        desktop::archive(&mut *self.c.lock()?, person, id, archived, now)
     }
 
     fn shared_parts(&self, laptop: &LaptopToken, parts: Vec<AgentPart>, now: Ts) -> Result<()> {

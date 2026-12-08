@@ -32,6 +32,13 @@ operations! {
     SharedCreate => "shared.create",
     SharedOrder => "shared.order",
     SharedJira => "shared.jira",
+    SharedEdit => "shared.edit",
+    SharedComment => "shared.comment",
+    SharedArchive => "shared.archive",
+    SharedLinks => "shared.links",
+    AgentOrder => "agent.order",
+    AgentEdit => "agent.edit",
+    SpacesList => "spaces.list",
     DecisionAnswer => "decision.answer",
     SettingsSet => "settings.set",
     ChangesPoll => "changes.poll",
@@ -62,6 +69,34 @@ pub struct Teammate {
 #[serde(deny_unknown_fields)]
 pub struct ItemArgs {
     pub id: String,
+}
+
+/// `agent.order`: moves a local item to a plan lane (`now`, `next`, `later`), before `before` or at the lane's end.
+/// It changes the plan and the order only; the stage stays what the facts say.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentOrder {
+    pub id: String,
+    pub before: Option<String>,
+    pub horizon: crate::domain::model::Horizon,
+}
+
+/// `agent.edit`: renames a local item.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentEdit {
+    pub id: String,
+    pub title: String,
+}
+
+/// A space in the desktop app: one configured repo (`[gh.repos] key = "owner/name"`). An item belongs to it when
+/// its repo is the key, the bare name or the `owner/name` slug.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Space {
+    pub key: String,
+    /// `owner/name`, or the entry as configured when it names no owner and `[gh] owner` is unset.
+    pub repo: String,
+    pub name: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

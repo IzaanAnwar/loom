@@ -263,6 +263,82 @@ pub fn linked_parts(r: &dyn Reader, ctx: &Ctx, laptop: &str) -> Result<Vec<Agent
         .collect()
 }
 
+/// A local item that carries out a shared item (`shared.links`): its stage, its PRs with their CI and review, the
+/// evidence recorded for it and its handoff note. Read on this laptop only.
+#[derive(Debug, Serialize)]
+pub struct LinkedWork {
+    pub id: String,
+    pub title: String,
+    pub stage: Stage,
+    pub prs: Vec<Pr>,
+    pub evidence: Vec<crate::domain::model::Evidence>,
+    pub handoff: Option<super::handoff::Handoff>,
+}
+
+/// The local items linked to `shared`, by id.
+pub fn links(r: &dyn Reader, shared: SharedId) -> Result<Vec<LinkedWork>> {
+    let wanted = shared.to_string();
+    let mut out = Vec::new();
+    for (key, linked) in r.meta_prefix(SHARED)? {
+        if linked != wanted {
+            continue;
+        }
+        let Some(work) = r.work(&key[SHARED.len()..])? else { continue };
+        out.push(LinkedWork {
+            prs: r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })?,
+            evidence: r.evidence(&work.id)?,
+            handoff: super::handoff::get(r, &work.id)?,
+            id: work.id,
+            title: work.title,
+            stage: work.stage,
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+/// `agent.order`: puts a local item in a plan lane, before `before` or at the lane's end, by giving it a rank
+/// between its new neighbours'. Lanes whose items have no rank yet are numbered first. Never touches a stage.
+pub fn order(tx: &mut dyn Tx, ctx: &Ctx, id: &str, before: Option<&str>, horizon: Horizon) -> Result<Work> {
+    need_work(tx, id)?;
+    if before == Some(id) {
+        return need_work(tx, id);
+    }
+    let mut lane: Vec<Work> = tx
+        .works(&WorkQuery { horizons: vec![horizon], ..Default::default() })?
+        .into_iter()
+        .filter(|work| work.id != id && !matches!(work.state, WorkState::Done | WorkState::Cancelled))
+        .collect();
+    lane.sort_by(|a, b| {
+        let rank = |w: &Work| w.plan_rank.unwrap_or(f64::INFINITY);
+        rank(a).total_cmp(&rank(b)).then(a.priority.cmp(&b.priority)).then(a.created_at.cmp(&b.created_at)).then(a.id.cmp(&b.id))
+    });
+    let index = match before {
+        Some(before) => lane.iter().position(|work| work.id == before)
+            .ok_or_else(|| Error::usage("drop next to an item in the same plan lane"))?,
+        None => lane.len(),
+    };
+    // Every item up to the drop point needs a rank for a midpoint to mean anything; give the unranked ones theirs.
+    let reach = (index + 1).min(lane.len());
+    if lane[..reach].iter().any(|work| work.plan_rank.is_none()) {
+        for (n, work) in lane.iter_mut().enumerate() {
+            let rank = n as f64 + 1.0;
+            if work.plan_rank != Some(rank) {
+                *work = super::plan::plan(tx, ctx, &work.id, horizon, Some(rank))?;
+            }
+        }
+    }
+    let prev = index.checked_sub(1).and_then(|n| lane[n].plan_rank);
+    let next = lane.get(index).and_then(|work| work.plan_rank);
+    let rank = match (prev, next) {
+        (Some(prev), Some(next)) => (prev + next) / 2.0,
+        (None, Some(next)) => next - 1.0,
+        (Some(prev), None) => prev + 1.0,
+        (None, None) => 1.0,
+    };
+    super::plan::plan(tx, ctx, id, horizon, Some(rank))
+}
+
 pub fn rollup(parts: &[AgentPart]) -> (Stage, BTreeMap<Stage, usize>) {
     let stages: Vec<_> = parts.iter().map(|part| part.stage).collect();
     let mut counts = BTreeMap::new();

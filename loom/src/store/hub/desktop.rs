@@ -45,14 +45,15 @@ fn item(db: &Connection, id: &str) -> Result<SharedItem> {
 /// Shared items by id, in that order, with one query per table whatever their number.
 fn load(db: &Connection, ids: &[String]) -> Result<Vec<SharedItem>> {
     let wanted = serde_json::to_string(ids)?;
-    type Row = (String, String, String, Option<String>, String, i64, String, Option<String>, Option<String>);
+    type Row = (String, String, String, Option<String>, String, i64, String, Option<String>, Option<String>, (Option<String>, Option<String>));
     let rows: Vec<Row> = db.prepare(
-        "SELECT d.id, o.id, o.title, o.assignee_id, d.horizon, d.rank, COALESCE(c.description,''), p.id, o.ended
+        "SELECT d.id, o.id, o.title, o.assignee_id, d.horizon, d.rank, COALESCE(c.description,''), p.id, o.ended, o.repo, a.at
          FROM json_each(?1) j JOIN desktop_item d ON d.id=j.value JOIN outcome o ON o.id=d.outcome_id
          LEFT JOIN card c ON c.id=o.id LEFT JOIN desktop_item p ON p.outcome_id=c.parent_id
+         LEFT JOIN desktop_archive a ON a.item_id=d.id
          ORDER BY j.key",
     )?.query_map([&wanted], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, (r.get(9)?, r.get(10)?)))
     })?.collect::<rusqlite::Result<_>>()?;
     let outcomes: Vec<&str> = rows.iter().map(|row| row.1.as_str()).collect();
     let cards = serde_json::to_string(&outcomes)?;
@@ -86,7 +87,7 @@ fn load(db: &Connection, ids: &[String]) -> Result<Vec<SharedItem>> {
         history.entry(item).or_default().push(entry);
     }
     let mut parts = read_parts(db, &wanted, &outcomes)?;
-    rows.into_iter().map(|(id, outcome, title, assignee, horizon, rank, body, parent, ended)| {
+    rows.into_iter().map(|(id, outcome, title, assignee, horizon, rank, body, parent, ended, (repo, archived_at))| {
         let shared_id: SharedId = id.parse()?;
         let mut own = parts.remove(&outcome).unwrap_or_default();
         own.sort();
@@ -100,6 +101,7 @@ fn load(db: &Connection, ids: &[String]) -> Result<Vec<SharedItem>> {
             comments: comments.remove(&outcome).unwrap_or_default(),
             history: history.remove(&id).unwrap_or_default(),
             link: format!("loom://item/{id}"), parts: own, ended,
+            repo, archived_at: archived_at.map(|at| at.parse()).transpose()?,
         })
     }).collect()
 }
@@ -266,6 +268,128 @@ pub(super) fn comment(db: &mut Connection, person: &str, id: SharedId, text: &st
     )? == 0 {
         return Err(Error::not_found("shared item", &id));
     }
+    changed(&tx, &id)?;
+    let result = item(&tx, &id)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+/// `shared.edit`: every field is checked before anything is written, then each change is recorded as old and new.
+pub(super) fn edit(db: &mut Connection, person: &str, input: SharedEdit, now: Ts) -> Result<SharedItem> {
+    let title = input.title.as_deref().map(str::trim);
+    if title == Some("") {
+        return Err(Error::usage("give the shared item a title"));
+    }
+    if let Some(title) = title {
+        safe_text(title, 300)?;
+    }
+    if let Some(body) = &input.body {
+        safe_text(body, 24_000)?;
+    }
+    let labels = input.labels.as_ref().map(|labels| {
+        if labels.len() > 40 {
+            return Err(Error::usage("at most 40 labels per shared item"));
+        }
+        let mut clean = BTreeSet::new();
+        for label in labels {
+            safe_text(label, 100)?;
+            let label = label.trim().to_lowercase();
+            if !label.is_empty() {
+                clean.insert(label);
+            }
+        }
+        Ok(clean.into_iter().collect::<Vec<_>>())
+    }).transpose()?;
+    let repo = input.repo.as_ref().map(|repo| {
+        let repo = repo.as_deref().map(str::trim).filter(|repo| !repo.is_empty());
+        let part = |p: &str| !p.is_empty() && !p.starts_with('.') && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        match repo {
+            Some(repo) if repo.len() > 100 || repo.split('/').count() > 2 || !repo.split('/').all(part) => {
+                Err(Error::usage("name a repo such as app or acme/app"))
+            }
+            repo => Ok(repo.map(str::to_owned)),
+        }
+    }).transpose()?;
+    let tx = db.transaction()?;
+    let id = input.id.to_string();
+    let old = item(&tx, &id)?;
+    let outcome: String = tx.query_row("SELECT outcome_id FROM desktop_item WHERE id=?1", [&id], |r| r.get(0))?;
+    if let Some(Some(person)) = &input.assignee
+        && !tx.query_row("SELECT EXISTS(SELECT 1 FROM person WHERE id=?1)", [person], |r| r.get::<_, bool>(0))?
+    {
+        return Err(Error::usage("the assignee must be a person on this hub"));
+    }
+    let parent = match &input.parent {
+        Some(Some(parent)) if *parent == input.id => return Err(Error::usage("an item can't be its own parent")),
+        Some(Some(parent)) => {
+            let parent_outcome: String = tx.query_row(
+                "SELECT outcome_id FROM desktop_item WHERE id=?1", [parent.to_string()], |r| r.get(0),
+            ).optional()?.ok_or_else(|| Error::not_found("shared parent", &parent.to_string()))?;
+            // A parent below this item would make a loop.
+            let mut above = Some(parent_outcome.clone());
+            while let Some(card) = above {
+                if card == outcome {
+                    return Err(Error::usage("that parent sits under this item"));
+                }
+                above = tx.query_row("SELECT parent_id FROM card WHERE id=?1", [&card], |r| r.get::<_, Option<String>>(0))
+                    .optional()?.flatten();
+            }
+            Some(Some(parent_outcome))
+        }
+        Some(None) => Some(None),
+        None => None,
+    };
+    tx.execute("INSERT OR IGNORE INTO card (id) VALUES (?1)", [&outcome])?;
+    if let Some(title) = title {
+        tx.execute("UPDATE outcome SET title=?2 WHERE id=?1", params![outcome, title])?;
+        history(&tx, &id, "title", &json!(old.title), &json!(title), person, now)?;
+    }
+    if let Some(body) = &input.body {
+        tx.execute("UPDATE card SET description=?2 WHERE id=?1", params![outcome, body])?;
+        history(&tx, &id, "body", &json!(old.body), &json!(body), person, now)?;
+    }
+    if let Some(assignee) = &input.assignee {
+        tx.execute(
+            "UPDATE outcome SET assignee_id=?2, assigned_at=CASE WHEN ?2 IS NULL THEN NULL ELSE ?3 END WHERE id=?1",
+            params![outcome, assignee, now.to_string()],
+        )?;
+        history(&tx, &id, "assignee", &json!(old.assignee), &json!(assignee), person, now)?;
+    }
+    if let Some(parent) = &parent {
+        tx.execute("UPDATE card SET parent_id=?2 WHERE id=?1", params![outcome, parent])?;
+        history(&tx, &id, "parent", &json!(old.parent), &json!(input.parent.flatten()), person, now)?;
+    }
+    if let Some(repo) = &repo {
+        tx.execute("UPDATE outcome SET repo=?2 WHERE id=?1", params![outcome, repo])?;
+        history(&tx, &id, "repo", &json!(old.repo), &json!(repo), person, now)?;
+    }
+    if let Some(labels) = &labels {
+        tx.execute("DELETE FROM card_label WHERE card_id=?1", [&outcome])?;
+        for label in labels {
+            tx.execute("INSERT INTO card_label (card_id,label) VALUES (?1,?2)", params![outcome, label])?;
+        }
+        history(&tx, &id, "labels", &json!(old.labels), &json!(labels), person, now)?;
+    }
+    changed(&tx, &id)?;
+    let result = item(&tx, &id)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+/// `shared.archive`: archives or restores an item. Its stage, plan and parts stay as they are.
+pub(super) fn archive(db: &mut Connection, person: &str, id: SharedId, archived: bool, now: Ts) -> Result<SharedItem> {
+    let tx = db.transaction()?;
+    let id = id.to_string();
+    let old = item(&tx, &id)?;
+    if archived == old.archived_at.is_some() {
+        return Ok(old);
+    }
+    if archived {
+        tx.execute("INSERT INTO desktop_archive (item_id, at, actor) VALUES (?1,?2,?3)", params![id, now.to_string(), person])?;
+    } else {
+        tx.execute("DELETE FROM desktop_archive WHERE item_id=?1", [&id])?;
+    }
+    history(&tx, &id, "archived", &json!(!archived), &json!(archived), person, now)?;
     changed(&tx, &id)?;
     let result = item(&tx, &id)?;
     tx.commit()?;
@@ -489,6 +613,65 @@ mod tests {
         let (frames, next) = h.desktop_frames(token, after, now()).unwrap();
         let items = frames.into_iter().filter_map(|f| match f { Frame::Change { item, .. } => Some(item), _ => None }).collect();
         (items, next)
+    }
+
+    /// CER-789: an edit renames, labels, assigns, regroups and moves an item to a repo, records each change as old and
+    /// new, reaches every laptop, and never touches the stage or plan.
+    #[test]
+    fn an_edit_records_each_change_and_never_the_stage() {
+        let h = hub("edit");
+        let token = laptop(&h, "alex");
+        laptop(&h, "sam");
+        let parent = h.shared_create("alex", draft("Release"), now()).unwrap();
+        let item = h.shared_create("alex", draft("Notes"), now()).unwrap();
+        let (_, cursor) = changes(&h, &token, 0);
+        let edited = h.shared_edit("sam", SharedEdit {
+            id: item.id,
+            title: Some("  Release notes ".into()),
+            labels: Some(vec!["Docs".into(), "docs".into(), "release".into()]),
+            assignee: Some(Some("sam".into())),
+            parent: Some(Some(parent.id)),
+            repo: Some(Some("acme/app".into())),
+            ..Default::default()
+        }, now()).unwrap();
+        assert_eq!(edited.title, "Release notes");
+        assert_eq!(edited.labels, ["docs", "release"]);
+        assert_eq!((edited.assignee.as_deref(), edited.parent, edited.repo.as_deref()), (Some("sam"), Some(parent.id), Some("acme/app")));
+        assert_eq!((edited.stage, edited.horizon, edited.rank), (item.stage, item.horizon, item.rank));
+        let fields: Vec<&str> = edited.history.iter().take(5).map(|entry| entry.field.as_str()).collect();
+        assert_eq!(fields, ["labels", "repo", "parent", "assignee", "title"], "newest first");
+        let title = edited.history.iter().find(|entry| entry.field == "title").unwrap();
+        assert_eq!((title.old.clone(), title.new.clone(), title.actor.as_str()), (json!("Notes"), json!("Release notes"), "sam"));
+        let (items, _) = changes(&h, &token, cursor);
+        assert_eq!(items.last().map(|item| item.title.as_str()), Some("Release notes"));
+
+        let cleared = h.shared_edit("alex", SharedEdit { id: item.id, assignee: Some(None), repo: Some(None), ..Default::default() }, now()).unwrap();
+        assert_eq!((cleared.assignee, cleared.repo, cleared.title.as_str()), (None, None, "Release notes"), "left out leaves");
+        let refused = |edit: SharedEdit| h.shared_edit("alex", edit, now()).unwrap_err().message;
+        assert!(refused(SharedEdit { id: item.id, title: Some(" ".into()), ..Default::default() }).contains("title"));
+        assert!(refused(SharedEdit { id: item.id, assignee: Some(Some("nobody".into())), ..Default::default() }).contains("person"));
+        assert!(refused(SharedEdit { id: parent.id, parent: Some(Some(item.id)), ..Default::default() }).contains("under"));
+        assert!(refused(SharedEdit { id: item.id, parent: Some(Some(item.id)), ..Default::default() }).contains("own parent"));
+        assert!(refused(SharedEdit { id: item.id, repo: Some(Some("a/b/c".into())), ..Default::default() }).contains("repo"));
+        assert_eq!(h.shared_items().unwrap().iter().find(|i| i.id == item.id).unwrap().title, "Release notes", "nothing written");
+    }
+
+    /// CER-789: archiving takes an item off the board until restored; the stage and plan stay, and both moves are in
+    /// its history.
+    #[test]
+    fn an_archived_item_comes_back_on_restore() {
+        let h = hub("archive");
+        laptop(&h, "alex");
+        let item = h.shared_create("alex", SharedDraft { horizon: Some(Horizon::Next), ..draft("Notes") }, now()).unwrap();
+        let archived = h.shared_archive("alex", item.id, true, now()).unwrap();
+        assert_eq!(archived.archived_at, Some(now()));
+        assert_eq!((archived.horizon, archived.stage), (Horizon::Next, item.stage));
+        assert_eq!(h.shared_archive("alex", item.id, true, now()).unwrap(), archived, "archiving twice changes nothing");
+        assert!(h.shared_items().unwrap().iter().any(|i| i.id == item.id && i.archived_at.is_some()), "the Archive page lists it");
+        let restored = h.shared_archive("alex", item.id, false, now()).unwrap();
+        assert_eq!(restored.archived_at, None);
+        let moves: Vec<_> = restored.history.iter().filter(|e| e.field == "archived").map(|e| e.new.clone()).collect();
+        assert_eq!(moves, [json!(false), json!(true)]);
     }
 
     /// CER-769 (UI round 1, finding 7): a new shared item lands on the plan its creator picked.

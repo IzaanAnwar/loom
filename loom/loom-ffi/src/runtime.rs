@@ -4,9 +4,11 @@ use loom::cli::app::{App, Caller};
 use loom::clock::SystemClock;
 use loom::config::Config;
 use loom::contract::{
-    AgentListArgs, ChangesArgs, ChangesPage, DecisionAnswerArgs, GithubPoll, GithubSignIn, HistoryEntry, ItemArgs,
-    Operation, RepoPickArgs, SettingArgs,
+    AgentEdit, AgentListArgs, AgentOrder, ChangesArgs, ChangesPage, DecisionAnswerArgs, GithubPoll, GithubSignIn,
+    HistoryEntry, ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit,
+    SharedId, SharedItem, Space,
 };
+use loom::domain::input::WorkEdit;
 use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
 use loom::gh::host as github;
 use loom::link::desktop;
@@ -173,9 +175,34 @@ impl Runtime {
                 self.app.read(|r, _| {
                     let detail = work::show(r, &args.id)?;
                     let shared_id = today_board::linked_id(r, &detail.work.id)?;
-                    let history = item_history(&detail.events);
-                    Ok(json!({"detail": detail, "shared_id": shared_id, "history": history}))
+                    // Every change the item ever had, not only the newest events `work show` keeps.
+                    let events = r.events(&EventQuery { work_id: Some(detail.work.id.clone()), ..Default::default() })?;
+                    let history = item_history(&events);
+                    let handoff = loom::domain::ops::handoff::get(r, &detail.work.id)?;
+                    Ok(json!({"detail": detail, "shared_id": shared_id, "history": history, "handoff": handoff}))
                 })
+            }
+            Operation::AgentOrder => {
+                let args: AgentOrder = arguments(args)?;
+                value(self.app.write(Source::Ui, |tx, ctx| {
+                    today_board::order(tx, ctx, &args.id, args.before.as_deref(), args.horizon)
+                })?)
+            }
+            Operation::AgentEdit => {
+                let args: AgentEdit = arguments(args)?;
+                if args.title.trim().is_empty() {
+                    return Err(Error::usage("give the item a title"));
+                }
+                let edit = WorkEdit { title: Some(args.title.trim().to_owned()), ..Default::default() };
+                value(self.app.write(Source::Ui, |tx, ctx| work::edit(tx, ctx, &args.id, &edit))?)
+            }
+            Operation::SharedLinks => {
+                let args: SharedLinksArgs = arguments(args)?;
+                value(self.app.read(|r, _| today_board::links(r, args.id))?)
+            }
+            Operation::SpacesList => {
+                empty(args)?;
+                value(spaces(&self.app.cfg))
             }
             Operation::DecisionAnswer => value(answer(&mut self.app, arguments(args)?)?),
             Operation::SettingsSet => value(set_setting(&mut self.app, arguments(args)?)?),
@@ -183,14 +210,26 @@ impl Runtime {
                 empty(args)?;
                 value(self.app.read(|r, _| desktop::cached(r))?)
             }
-            Operation::SharedCreate | Operation::SharedOrder | Operation::SharedJira => {
+            Operation::SharedCreate
+            | Operation::SharedOrder
+            | Operation::SharedJira
+            | Operation::SharedEdit
+            | Operation::SharedComment
+            | Operation::SharedArchive => {
                 self.app.read(|_, ctx| require_owner(ctx))?;
                 let hub = self.hub()?;
                 let item = match operation {
                     Operation::SharedCreate => hub.create_shared(arguments(args)?)?,
                     Operation::SharedOrder => hub.order_shared(arguments(args)?)?,
+                    Operation::SharedEdit => hub.edit_shared(arguments::<SharedEdit>(args)?)?,
+                    Operation::SharedComment => {
+                        let args: SharedCommentArgs = arguments(args)?;
+                        hub.comment_shared(args.id, &args.text)?
+                    }
+                    Operation::SharedArchive => hub.archive_shared(arguments::<SharedArchive>(args)?)?,
                     _ => hub.jira_shared(arguments(args)?)?,
                 };
+                self.keep(&hub, &item)?;
                 value(item)
             }
             Operation::ChangesPoll => value(self.poller.poll(arguments(args)?)?),
@@ -275,6 +314,27 @@ impl Runtime {
     fn hub(&mut self) -> Result<loom::link::HttpTransport> {
         desktop::transport(&mut self.app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))
     }
+
+    /// The hub's answer goes into this laptop's copy of the board at once, so the app shows the change before
+    /// the live feed brings it.
+    fn keep(&mut self, hub: &loom::link::HttpTransport, item: &SharedItem) -> Result<()> {
+        self.app.write(Source::Ui, |tx, _| desktop::remember(tx, hub, item))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedLinksArgs {
+    id: SharedId,
+}
+
+/// Each configured repo is a space, by its key.
+fn spaces(cfg: &Config) -> Vec<Space> {
+    cfg.gh.repos.iter().map(|(key, entry)| Space {
+        key: key.clone(),
+        repo: cfg.gh.repo_full(entry).unwrap_or_else(|_| entry.clone()),
+        name: loom::gh::GhConfig::repo_name(entry).to_owned(),
+    }).collect()
 }
 
 fn require_owner(ctx: &Ctx) -> Result<()> {
@@ -365,6 +425,11 @@ fn item_history(events: &[Event]) -> Vec<HistoryEntry> {
                     });
                 }
             }
+        } else if event.kind == ty::WORK_PLANNED && event.data["from"] != event.data["to"] {
+            history.push(HistoryEntry {
+                field: "plan".into(), old: event.data["from"].clone(), new: event.data["to"].clone(),
+                actor: event.actor_id.clone(), at: event.ts,
+            });
         } else if event.kind == ty::WORK_STAGE_CHANGED {
             history.push(HistoryEntry {
                 field: "stage".into(), old: event.data["from"].clone(), new: event.data["to"].clone(),
@@ -447,6 +512,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("loom-ffi-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// CER-789: each configured repo is a space, named by its key, its bare name and its owner/name slug.
+    #[test]
+    fn each_configured_repo_is_a_space() {
+        let cfg = Config::layered("[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"app\"\ntools = \"other/tools\"\n", "test").unwrap();
+        let shown: Vec<(String, String, String)> = spaces(&cfg).into_iter().map(|s| (s.key, s.repo, s.name)).collect();
+        let row = |k: &str, r: &str, n: &str| (k.to_string(), r.to_string(), n.to_string());
+        assert_eq!(shown, [row("app", "acme/app", "app"), row("tools", "other/tools", "tools")]);
     }
 
     /// CER-769 (UI round 1, finding 9): launch arguments name the only files the app opens.

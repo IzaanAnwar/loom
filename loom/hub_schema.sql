@@ -332,6 +332,13 @@ CREATE TABLE IF NOT EXISTS desktop_history (
 );
 CREATE INDEX IF NOT EXISTS desktop_history_item ON desktop_history (item_id, seq);
 
+-- A shared item someone archived: it leaves the board for the Archive page until restored.
+CREATE TABLE IF NOT EXISTS desktop_archive (
+  item_id     TEXT PRIMARY KEY REFERENCES desktop_item (id),
+  at          TEXT NOT NULL,
+  actor       TEXT NOT NULL
+);
+
 -- All recipients have their own cursor over one durable sequence. Sealed entries reference
 -- their existing expiry-controlled copy without keeping an additional copy of ciphertext.
 CREATE TABLE IF NOT EXISTS desktop_feed (

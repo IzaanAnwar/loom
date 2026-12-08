@@ -34,6 +34,15 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("shared-order", SharedOrder);
     let jira = fixture!("shared-jira", SharedJira);
     assert_eq!((jira.story, jira.key, jira.expect_key), (Some(true), Some(None), None), "null unlinks; left out leaves");
+    let edit = fixture!("shared-edit", SharedEdit);
+    assert_eq!((edit.assignee, edit.body.is_none()), (Some(None), true), "null clears; left out leaves");
+    assert_eq!(item.repo.as_deref(), Some("acme/app"));
+    assert!(item.archived_at.is_some());
+    fixture!("shared-comment", SharedCommentArgs);
+    fixture!("shared-archive", SharedArchive);
+    fixture!("agent-order", AgentOrder);
+    fixture!("agent-edit", AgentEdit);
+    fixture!("spaces", Vec<Space>);
     fixture!("repo-pick", RepoPickArgs);
     fixture!("github-status", GithubStatus);
     fixture!("github-repo", GithubRepo);
