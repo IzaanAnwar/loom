@@ -299,6 +299,10 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str)
             .filter(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some())
             .count() as u32;
         let (facts, mut v) = crate::server::machine::admit(&app.cfg, others);
+        if !v.ok && said != v.why {
+            eprintln!("{}", machine_wait_message(&v, limit));
+            said = v.why.clone();
+        }
         if !cleaned {
             cleaned = true;
             if super::clean::auto(app, facts.disk_free_bytes) {
@@ -311,14 +315,6 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str)
             }
             return Ok(());
         }
-        if said != v.why {
-            eprintln!(
-                "loom: waiting for the machine before this heavy run: {} (`loom health` shows it; up to {}s)",
-                v.why,
-                limit.as_secs()
-            );
-            said = v.why.clone();
-        }
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {
             return Err(Error::new(
@@ -328,6 +324,34 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str)
             .with_details(serde_json::json!({"limit": "machine", "verdict": v})));
         }
         std::thread::sleep(GUARD_POLL.min(left));
+    }
+}
+
+fn machine_wait_message(verdict: &crate::domain::health::Verdict, limit: Duration) -> String {
+    let cleanup = if verdict.checks.iter().any(|check| check.name == "disk" && !check.ok) {
+        "; preview reclaimable space with `loom clean`, then run `loom clean --apply`"
+    } else {
+        ""
+    };
+    format!(
+        "loom: waiting for the machine before this heavy run: {} (`loom health` shows it; up to {}s{cleanup})",
+        verdict.why, limit.as_secs()
+    )
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_low_disk_message_has_the_reason_and_cleanup_commands() {
+        let facts = crate::domain::health::Facts { disk_free_bytes: Some(8 * (1 << 30) + 300 * (1 << 20)), ..Default::default() };
+        let mut guard = crate::domain::health::GuardConfig::default();
+        guard.min_disk_gb = 10.0;
+        let verdict = crate::domain::health::verdict(&facts, &guard);
+        let message = machine_wait_message(&verdict, Duration::from_secs(60));
+        assert!(message.contains("free disk 8.3 GB (needs 10 GB)"), "{message}");
+        assert!(message.contains("`loom clean`") && message.contains("`loom clean --apply`"));
     }
 }
 
