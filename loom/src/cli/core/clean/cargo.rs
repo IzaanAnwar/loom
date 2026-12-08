@@ -148,11 +148,11 @@ mod tests {
         };
         let mut walked = None;
         prune_when_due(&mut app, |root, _| {
-            let other = rusqlite::Connection::open(&db_path).unwrap();
-            other.busy_timeout(Duration::ZERO).unwrap();
-            let write = other.execute_batch("BEGIN IMMEDIATE; COMMIT;");
-            let stamp: Option<String> =
-                other.query_row("SELECT value FROM meta WHERE key = ?1", [PRUNE_KEY], |row| row.get(0)).ok();
+            use crate::store::Store;
+            // A second connection, as another loom process would open it: it waits its busy timeout, then fails.
+            let mut other = crate::store::Db::open(&db_path).unwrap();
+            let write = other.write(|tx| tx.set_meta("test.probe", "1"));
+            let stamp = other.read(|r| r.meta(PRUNE_KEY)).unwrap();
             walked = Some((root.to_path_buf(), write.is_ok(), stamp));
             0
         })
