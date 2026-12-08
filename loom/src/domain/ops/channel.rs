@@ -401,7 +401,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
                 continue;
             }
             if in_spec(r, ctx, &mut works, &e, &m, &spec, desk.is_some())? {
-                if !notices && is_notice(&e) {
+                if !notices && (is_notice(&e) || (ctx.is_human() && super::team_chat::quiet_for_owner(&m))) {
                     notices_hidden += 1;
                     continue;
                 }

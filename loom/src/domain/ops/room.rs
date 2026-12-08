@@ -94,6 +94,8 @@ pub struct Room {
     /// The caller's handle, when it is in the room.
     pub me: Option<String>,
     pub members: Vec<RoomMember>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teammates: Vec<super::team_chat::TeammateSession>,
     /// Who takes the owner's questions while the owner is away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor: Option<Supervisor>,
@@ -368,7 +370,8 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
     } else {
         Vec::new()
     };
-    Ok(Room { me, members, supervisor: supervisor(r, ctx.now)?, messages })
+    let teammates = super::team_chat::teammates(r, ctx)?;
+    Ok(Room { me, members, teammates, supervisor: supervisor(r, ctx.now)?, messages })
 }
 
 /// What members wait on, read once for the whole room, every wait from a recorded fact: an owner decision it asked,

@@ -8,7 +8,7 @@ use crate::clock::{Ts, parse_duration};
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, run, team};
+use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, run, team, team_chat};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -43,6 +43,9 @@ pub enum RoomCmd {
         /// The work item it is about (its thread).
         #[arg(long)]
         work: Option<String>,
+        /// Confirm that a local message matched a credential heuristic by mistake.
+        #[arg(long)]
+        confirm_public: bool,
         /// A screenshot or text file to attach (kept by loom; see `room attach`).
         #[arg(long)]
         attach: Option<std::path::PathBuf>,
@@ -55,6 +58,9 @@ pub enum RoomCmd {
         text: Option<String>,
         #[arg(long)]
         work: Option<String>,
+        /// Confirm that a local message matched a credential heuristic by mistake.
+        #[arg(long)]
+        confirm_public: bool,
         /// When the reply is needed: a duration from now (30m) or an RFC 3339 time.
         #[arg(long)]
         by: Option<String>,
@@ -90,12 +96,16 @@ pub enum RoomCmd {
     /// What you have to read and answer, the requests you wait on with their status, and your questions to the
     /// owner that have waited too long. Marks nothing read.
     Inbox,
+    /// Summarize unread messages by thread without marking them read.
+    CatchUp,
     /// Answer a request (or any message): it goes to whoever sent M-n.
     Reply {
         /// The message answered (M-n).
         #[arg(long)]
         to: String,
         text: String,
+        #[arg(long)]
+        confirm_public: bool,
     },
     /// Hand a work item to a member; its ack moves the item's claims (item, PRs, branches) to it.
     Handoff {
@@ -582,6 +592,31 @@ fn sent_line(s: &Sent) -> String {
     }
 }
 
+fn confirm_public(app: &mut App, confirm: bool) -> Result<()> {
+    if !confirm { return Ok(()) }
+    app.read(|_, ctx| {
+        if !ctx.is_human() || !ctx.actor.is_self || !crate::owner::at_terminal() {
+            return Err(Error::refused("confirm a false positive from the owner's terminal"));
+        }
+        ctx.prove_owner()
+    })
+}
+
+fn sync_send(app: &mut App, message: &Sent) {
+    let queue = app.read(|r, ctx| team::queued_for(r, &message.id, ctx.now.minus(msg::WAITS_FOR)));
+    if matches!(queue, Ok(Some(_)))
+        && let Ok(Some(hub)) = crate::link::desktop::transport(app)
+    {
+        let _ = crate::link::desktop::flush_room(app, &hub);
+    }
+}
+
+fn catch_up_lines(summary: &team_chat::CatchUp) -> Vec<String> {
+    summary.threads.iter().map(|thread| {
+        format!("{} · {} unread · {} to {}", thread.title, thread.unread, thread.oldest, thread.latest)
+    }).collect()
+}
+
 fn post(app: &mut App, p: Post) -> Result<Sent> {
     app.write(Source::Cli, |tx, ctx| msg::post(tx, ctx, &p))
 }
@@ -715,7 +750,7 @@ fn inbox_text(i: &request::RoomInbox) -> String {
         }
         lines.extend(rows.into_iter().map(|r| format!("  {r}")));
     };
-    section(&mut lines, "Unread", i.unread.iter().map(msg::short_line).collect(), "nothing unread");
+    section(&mut lines, "Unread", catch_up_lines(&team_chat::summarize(&i.unread)), "nothing unread");
     section(
         &mut lines,
         "Requests to you (answer with `loom room reply --to M-n`, or accept, running, done)",
@@ -815,6 +850,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             let quiet: Vec<(String, String, usize)> =
                 hidden.iter().map(|m| (m.handle.clone(), cards::ago(now, m.last_seen_at), m.unread)).collect();
             lines.extend(quiet_lines(&owner, &quiet));
+            lines.extend(room.teammates.iter().map(|session| format!("{} · {}", session.address, session.status)));
             Out::new(&room, lines.join("\n"))
         }
         RoomCmd::Channels => {
@@ -830,7 +866,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&list, lines.join("\n"))
         }
         RoomCmd::Stream { channel: id, before } => {
-            let page = app.read(|r, ctx| channel::stream(r, ctx, &id, before, true))?;
+            let page = app.read(|r, ctx| channel::stream(r, ctx, &id, before, !ctx.is_human()))?;
             let mut lines: Vec<String> = page
                 .posts
                 .iter()
@@ -847,13 +883,14 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             }
             Out::new(&page, lines.join("\n"))
         }
-        RoomCmd::Say { to, text, work, attach } => {
+        RoomCmd::Say { to, text, work, attach, confirm_public: confirmed } => {
+            confirm_public(app, confirmed)?;
             let stored = match &attach {
                 Some(path) => Some(store_file(app, path)?),
                 None => None,
             };
             let (s, a) = app.write(Source::Cli, |tx, ctx| {
-                let s = msg::post(tx, ctx, &Post { to, text, work: work.clone(), ..Default::default() })?;
+                let s = msg::post(tx, ctx, &Post { to, text, work: work.clone(), confirm_public: confirmed, ..Default::default() })?;
                 let a = match (&stored, &attach) {
                     (Some(st), Some(path)) => {
                         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
@@ -870,19 +907,22 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 };
                 Ok((s, a))
             })?;
+            sync_send(app, &s);
             let line = sent_line(&s);
             match &a {
                 Some(a) => Out::new(&json!({"sent": s, "artefact": a}), format!("{line}\n{}", artefact_line(a))),
                 None => Out::new(&s, line),
             }
         }
-        RoomCmd::Ask { to, text, work, by: deadline, wait: wait_arg, timeout, covered_by } => {
+        RoomCmd::Ask { to, text, work, by: deadline, wait: wait_arg, timeout, covered_by, confirm_public: confirmed } => {
+            confirm_public(app, confirmed)?;
             let (text, block, timeout) = ask_wait(text, wait_arg, &timeout)?;
             let s = app.write(Source::Cli, |tx, ctx| {
                 let by = by(deadline.as_deref(), ctx.now)?;
-                let p = Post { kind: Kind::Request, to, text, work, by, covered_by, ..Default::default() };
+                let p = Post { kind: Kind::Request, to, text, work, by, covered_by, confirm_public: confirmed, ..Default::default() };
                 msg::post(tx, ctx, &p)
             })?;
+            sync_send(app, &s);
             if !block {
                 let line = format!("{}; `loom room wait {}` blocks for the reply", sent_line(&s), s.id);
                 return Out::new(&s, line);
@@ -913,8 +953,15 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             let text = inbox_text(&i);
             Out::new(&i, text)
         }
-        RoomCmd::Reply { to, text } => {
-            let s = post(app, Post { kind: Kind::Reply, reply_to: Some(to), text, ..Default::default() })?;
+        RoomCmd::CatchUp => {
+            let summary = app.read(team_chat::catch_up)?;
+            let text = if summary.messages == 0 { "No unread messages.".into() } else { catch_up_lines(&summary).join("\n") };
+            Out::new(&summary, text)
+        }
+        RoomCmd::Reply { to, text, confirm_public: confirmed } => {
+            confirm_public(app, confirmed)?;
+            let s = post(app, Post { kind: Kind::Reply, reply_to: Some(to), text, confirm_public: confirmed, ..Default::default() })?;
+            sync_send(app, &s);
             let line = sent_line(&s);
             Out::new(&s, line)
         }
@@ -1012,6 +1059,11 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             Out::new(&v, lines.join("\n"))
         }
         RoomCmd::Thread { work } => {
+            if let Ok(shared) = work.parse() {
+                let list = app.read(|r, ctx| team_chat::thread(r, ctx, shared))?;
+                let text = if list.is_empty() { format!("No messages about {work}.") } else { list.iter().map(message_line).collect::<Vec<_>>().join("\n") };
+                return Out::new(&list, text);
+            }
             let (list, pins, files) = app.read(|r, ctx| {
                 let id = crate::domain::ops::need_work(r, &work)?.id;
                 Ok((room::thread(r, ctx, &id)?, pin::list(r, Some(&id), false)?, artefact::list(r, Some(&id))?))

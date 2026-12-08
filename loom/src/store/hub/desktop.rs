@@ -263,12 +263,29 @@ pub(super) fn parts(db: &mut Connection, laptop: &LaptopToken, incoming: Vec<Age
 pub(super) fn presence(db: &mut Connection, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()> {
     let tx = db.transaction()?;
     let body = serde_json::to_string(sessions)?;
-    if tx.execute(
-        "INSERT INTO desktop_presence VALUES (?1,?2,?3)
-         ON CONFLICT(token) DO UPDATE SET sessions=excluded.sessions,at=excluded.at WHERE sessions!=excluded.sessions",
-        params![laptop.id, body, now.to_string()],
-    )? > 0 {
-        tx.execute("INSERT INTO desktop_feed (kind,ref,detail) VALUES ('presence',?1,?2)", params![laptop.person_id, body])?;
+    let before: Option<(String, Ts)> = tx.query_row(
+        "SELECT sessions,at FROM desktop_presence WHERE token=?1", [&laptop.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?;
+    if before.as_ref().is_none_or(|(old, at)| *old != body || now.secs_since(*at) >= 60) {
+        tx.execute(
+            "INSERT INTO desktop_presence VALUES (?1,?2,?3)
+             ON CONFLICT(token) DO UPDATE SET sessions=excluded.sessions,at=excluded.at",
+            params![laptop.id, body, now.to_string()],
+        )?;
+        let threshold = now.minus(std::time::Duration::from_secs(180));
+        let mut stmt = tx.prepare(
+            "SELECT p.sessions FROM desktop_presence p JOIN laptop_token l ON l.id=p.token
+             WHERE l.person_id=?1 AND l.revoked_at IS NULL AND p.at>=?2 ORDER BY p.at,l.id",
+        )?;
+        let mut sessions = BTreeMap::new();
+        for body in stmt.query_map(params![laptop.person_id, threshold], |r| r.get::<_, String>(0))? {
+            for row in serde_json::from_str::<Vec<PresenceRow>>(&body?)? {
+                sessions.insert(row.session.clone(), row);
+            }
+        }
+        let detail = json!({"at": now, "sessions": sessions.values().collect::<Vec<_>>()});
+        tx.execute("INSERT INTO desktop_feed (kind,ref,detail) VALUES ('presence',?1,?2)", params![laptop.person_id, detail.to_string()])?;
     }
     tx.commit()?;
     Ok(())
@@ -305,9 +322,12 @@ pub(super) fn frames(db: &Connection, laptop: &LaptopToken, after: i64, now: Ts)
                 let r: ReceiptData = serde_json::from_str(detail.as_deref().unwrap_or(""))?;
                 Frame::Receipt { seq, message_id: reference, person: r.person, status: r.status, at: r.at }
             }
-            "presence" => Frame::Presence {
-                seq, person: reference, sessions: serde_json::from_str(detail.as_deref().unwrap_or("[]"))?,
-            },
+            "presence" => {
+                #[derive(serde::Deserialize)]
+                struct PresenceData { at: Ts, sessions: Vec<PresenceRow> }
+                let p: PresenceData = serde_json::from_str(detail.as_deref().unwrap_or(""))?;
+                Frame::Presence { seq, person: reference, at: p.at, sessions: p.sessions }
+            }
             "sealed" => {
                 let row = db.query_row(
                     "SELECT from_key, nonce, ciphertext FROM sealed WHERE to_token=?1 AND send_id=?2 AND expires_at>?3",

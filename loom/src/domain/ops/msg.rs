@@ -412,6 +412,8 @@ pub struct HandoffDetail {
 #[derive(Clone, Debug, Default)]
 pub struct Post {
     pub kind: Kind,
+    /// Local terminal confirmation for a heuristic credential match.
+    pub confirm_public: bool,
     /// Who it is for; a `reply` or `ack` goes to the sender of `reply_to` instead.
     pub to: Option<String>,
     pub text: String,
@@ -494,16 +496,18 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             text.chars().count()
         )));
     }
-    if let Some(what) = credential_in(text) {
+    if let Some(rule) = credential_in(text)
+        && !super::team_chat::local_false_positive(ctx, p, rule)
+    {
         return Err(Error::refused(format!(
-            "this message looks like it carries a credential ({what}); loom never moves secrets between sessions. \
-             Ask the owner to paste it into the session that needs it: `loom room secret --for <session> \"<what \
-             it is>\"`"
+            "the room filter matched {rule}. Use `loom room secret` for credentials. For a false positive on a local \
+             message, its owner can retry with `--confirm-public` in their terminal"
         )));
     }
-    let work = match &p.work {
-        Some(w) => Some(need_work(&*tx, w)?.id),
-        None => None,
+    let mut shared_work = p.work.as_deref().and_then(|id| id.parse::<crate::contract::SharedId>().ok());
+    let mut work = match (&p.work, shared_work) {
+        (Some(w), None) => Some(need_work(&*tx, w)?.id),
+        _ => None,
     };
     let covered_by = match &p.covered_by {
         Some(d) => Some(super::need_decision(&*tx, d.trim())?.id),
@@ -520,6 +524,10 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         Some(id) => {
             // Only to a message the caller may read: never into another session's desk thread (CER-316 r4 audit).
             let orig = super::room::readable(&*tx, ctx, id, &mut super::desk::Memo::default())?;
+            if p.work.is_none() {
+                shared_work = orig.data["shared_work"].as_str().and_then(|value| value.parse().ok());
+                work.clone_from(&orig.work_id);
+            }
             let recipients_of = |e: &Event| -> Vec<Member> {
                 e.data
                     .get("recipients")
@@ -736,6 +744,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         ("for_agent", for_agent.as_ref().and_then(|m| m.agent.clone()).map(Value::from)),
         ("reply_to", reply_to.map(Value::from)),
         ("work", work.clone().map(Value::from)),
+        ("shared_work", shared_work.map(|id| Value::String(id.to_string()))),
         ("covered_by", covered_by.map(Value::from)),
         ("by", p.by.map(|t| Value::from(t.to_string()))),
         ("to_owner", for_owner.then_some(Value::Bool(true))),
@@ -779,7 +788,14 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         let out = super::team::Outgoing {
             kind,
             text: text.to_string(),
-            work: if team_reply.is_some() { team_work.clone() } else { work.clone() },
+            work: if team_reply.is_some() {
+                team_work.clone()
+            } else if kind == crate::domain::team::TeamKind::Handoff {
+                work.clone()
+            } else {
+                let linked = work.as_deref().map(|id| super::today_board::linked_id(tx, id)).transpose()?.flatten();
+                shared_work.or(linked).map(|id| id.to_string()).or_else(|| work.clone())
+            },
             covered_by: sent.data.get("covered_by").and_then(Value::as_str).map(str::to_string),
             reply_to: team_reply.clone(),
             detail,
@@ -820,7 +836,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         let out = super::team::Outgoing {
             kind: crate::domain::team::TeamKind::Reply,
             text: text.to_string(),
-            work: work.clone(),
+            work: shared_work.map(|id| id.to_string()).or_else(|| work.clone()),
             reply_to: Some(original.clone()),
             detail: team_detail(&Post { kind: Kind::Reply, ..p.clone() }),
             msg: Some(format!("M-{}", sent.seq)),
@@ -1148,7 +1164,7 @@ pub fn incoming(e: &Event) -> Message {
         to_agent: str_of(e, "to_agent"),
         text: str_of(e, "text").unwrap_or_default(),
         reply_to: str_of(e, "reply_to"),
-        work: str_of(e, "work"),
+        work: str_of(e, "shared_work").or_else(|| str_of(e, "work")),
         by: str_of(e, "by").and_then(|t| t.parse().ok()),
         detail: detail_of(e),
         recipients: vec![],
@@ -1192,7 +1208,7 @@ pub fn outgoing(e: &Event) -> Message {
         to_agent: str_of(e, "to_agent"),
         text: str_of(e, "text").unwrap_or_default(),
         reply_to: str_of(e, "reply_to"),
-        work: str_of(e, "work"),
+        work: str_of(e, "shared_work").or_else(|| str_of(e, "work")),
         by: str_of(e, "by").and_then(|t| t.parse().ok()),
         detail: detail_of(e),
         recipients: e

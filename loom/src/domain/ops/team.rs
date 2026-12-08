@@ -538,7 +538,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
     // Review of #113 (M2): each laptop numbers its own items, so a teammate's id names an item here only when it is a
     // team outcome (one id on every board), or when the envelope answers this laptop's own message about its item.
     let answers_ours = local.is_some() && !follow_up;
-    let mut work = None;
+    let mut work = env.work.as_ref().filter(|id| id.parse::<crate::contract::SharedId>().is_ok()).cloned();
     if let Some(w) = &env.work
         && tx.work(w)?.is_some()
         && (answers_ours || is_team_outcome(&*tx, w)?)

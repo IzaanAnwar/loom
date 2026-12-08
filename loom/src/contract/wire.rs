@@ -10,7 +10,7 @@ use super::SharedItem;
 pub enum Frame {
     Subscribe { after_seq: i64 },
     Change { seq: i64, item: SharedItem },
-    Presence { seq: i64, person: String, sessions: Vec<PresenceRow> },
+    Presence { seq: i64, person: String, at: Ts, sessions: Vec<PresenceRow> },
     Chat { seq: i64, envelope: Envelope },
     Receipt { seq: i64, message_id: String, person: String, status: ReceiptKind, at: Ts },
     Sealed { seq: i64, message_id: String, sender_laptop: String, payload: Boxed },

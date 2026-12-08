@@ -1056,3 +1056,44 @@ fn a_gated_item_stays_on_accept_and_the_owner_is_told_why() {
     let told = owner_notices(&mut a);
     assert!(told.iter().any(|t| t.contains(&format!("{wa} stays on this board")) && t.contains(url)), "{told:?}");
 }
+
+#[test]
+fn a_person_can_reach_a_named_session_and_keep_a_shared_item_thread() {
+    let (mut a, mut b, hub) = two_laptops("shared-chat");
+    let shared: loom::contract::SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let post = Post {
+        kind: Kind::Request,
+        to: Some("bo/Umi".into()),
+        text: "Can you verify the release notes?".into(),
+        work: Some(shared.to_string()),
+        ..Default::default()
+    };
+    let sent = a.as_(&human(), |tx, ctx| msg::post(tx, ctx, &post));
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+
+    let incoming = inbox(&mut b, "b2").pop().unwrap();
+    assert_eq!(incoming.work.as_deref(), Some(shared.to_string().as_str()));
+    assert!(inbox(&mut b, "b1").is_empty());
+    let summary = loom::domain::ops::team_chat::summarize(&[incoming.clone()]);
+    assert_eq!(summary.threads[0].latest, incoming.id);
+    let reply = Post {
+        kind: Kind::Reply,
+        text: "I verified them.".into(),
+        reply_to: Some(incoming.id),
+        ..Default::default()
+    };
+    b.as_(&session("b2"), |tx, ctx| msg::post(tx, ctx, &reply));
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+
+    let now = a.now();
+    a.db.read(|r| {
+        let ctx = human().resolve(r, &a.cfg, now, Source::Cli)?;
+        let show = room::show(r, &ctx, &sent.id)?;
+        assert_eq!(show.replies.len(), 1);
+        assert_eq!(show.replies[0].text, "I verified them.");
+        assert_eq!(loom::domain::ops::team_chat::thread(r, &ctx, shared)?.len(), 2);
+        Ok(())
+    }).unwrap();
+}

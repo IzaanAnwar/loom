@@ -156,7 +156,8 @@ impl Envelope {
                 })
             })
         };
-        if !shaped(&self.work, "") || !shaped(&self.covered_by, "D") {
+        let shared = self.work.as_deref().is_some_and(|id| id.parse::<crate::contract::SharedId>().is_ok());
+        if (!shared && !shaped(&self.work, "")) || !shaped(&self.covered_by, "D") {
             return Err(Error::usage("an envelope's work is an item id (CER-n) and covered_by a decision id (D-n)"));
         }
         if self.reply_to.as_deref().is_some_and(|r| r.trim().is_empty() || r.len() > 64) {

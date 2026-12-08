@@ -86,6 +86,7 @@ pub mod standing;
 pub mod status;
 pub mod supervise;
 pub mod team;
+pub mod team_chat;
 pub mod team_deps;
 pub mod team_handoff;
 pub mod team_reach;

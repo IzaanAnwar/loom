@@ -133,9 +133,9 @@ fn apply(app: &mut App, hub: &HttpTransport, frames: Vec<Frame>, next: i64) -> R
                     };
                     team_receipts::record(tx, ctx, &[Receipt { id: message_id, state, at, session: None }])?;
                 }
-                Frame::Presence { person, sessions, .. } => {
+                Frame::Presence { person, sessions, at, .. } => {
                     tx.set_meta(&format!("{}presence.{person}", hub.namespace()), &json!({
-                        "at": ctx.now, "sessions": sessions,
+                        "at": at, "sessions": sessions,
                     }).to_string())?;
                 }
                 Frame::Sealed { .. } | Frame::Subscribe { .. } => (),
@@ -158,7 +158,8 @@ pub fn pull(app: &mut App, hub: &HttpTransport) -> Result<()> {
 }
 
 pub fn publish(app: &mut App, hub: &HttpTransport) -> Result<()> {
-    let (parts, sessions, receipts, queued) = app.read(|r, ctx| {
+    flush_room(app, hub)?;
+    let (parts, sessions, receipts) = app.read(|r, ctx| {
         let share = crate::domain::team::rules::Share::from_config(&ctx.cfg.team.share)?;
         let parts = if share.items { today_board::linked_parts(r, ctx, "")? } else { vec![] };
         let sessions = if !share.presence {
@@ -173,22 +174,28 @@ pub fn publish(app: &mut App, hub: &HttpTransport) -> Result<()> {
                     Ok(PresenceRow { session: ops::msg::session_label(&session), status })
                 }).collect::<Result<Vec<_>>>()?
         };
-        let queued = if share.messages { ops::team::pending(r)? } else { vec![] };
-        Ok((parts, sessions, team_receipts::owed(r, ctx)?, queued))
+        Ok((parts, sessions, team_receipts::owed(r, ctx)?))
     })?;
     let parts = serde_json::to_value(parts)?;
     let presence = serde_json::to_value(sessions)?;
     publish_if_changed(app, hub, "parts", &parts)?;
-    publish_if_changed(app, hub, "presence", &presence)?;
+    hub.call("POST", "/hub/v1/presence", Some(&presence))?;
+    if !receipts.is_empty() {
+        hub.team(&TeamSync { receipts: receipts.clone(), claims: None, sent: vec![], deps: vec![] })?;
+        app.write(Source::Sync, |tx, ctx| team_receipts::mark_reported(tx, ctx.now, &receipts))?;
+    }
+    Ok(())
+}
+
+pub fn flush_room(app: &mut App, hub: &HttpTransport) -> Result<()> {
+    let queued = app.read(|r, ctx| {
+        if ctx.cfg.team.share.messages { ops::team::pending(r) } else { Ok(vec![]) }
+    })?;
     for chunk in queued.chunks(crate::hub::api::BATCH_MAX) {
         let mut transport = hub.clone();
         transport.send(chunk)?;
         let ids = chunk.iter().map(|env| env.id.clone()).collect::<Vec<_>>();
         app.write(Source::Sync, |tx, ctx| ops::team::mark_pushed(tx, ctx, &ids))?;
-    }
-    if !receipts.is_empty() {
-        hub.team(&TeamSync { receipts: receipts.clone(), claims: None, sent: vec![], deps: vec![] })?;
-        app.write(Source::Sync, |tx, ctx| team_receipts::mark_reported(tx, ctx.now, &receipts))?;
     }
     Ok(())
 }
