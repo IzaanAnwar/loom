@@ -81,7 +81,7 @@ pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: T
         }
         let age = (now.secs_since(at) as f64 / 86_400.0).max(0.0);
         let weight = 0.5f64.powf(age / HALF_LIFE_DAYS);
-        let repo = cfg.gh.resolve(p.repo.rsplit('/').next().unwrap_or(&p.repo)).map(|(k, _)| k).unwrap_or_default();
+        let repo = cfg.gh.resolve(&p.repo).map(|(k, _)| k).unwrap_or_default();
         let h = history.entry(person).or_default();
         if !repo.is_empty() {
             *h.entry(repo.to_lowercase()).or_default() += weight;

@@ -36,7 +36,7 @@ fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> 
 /// Whether a merged `pr` must reach QA before QA verified: its repo deploys to QA (`[deploy.repos]`) and it
 /// changes more than the repo's `[deploy.no_qa]` paths.
 pub fn needs_qa_deploy(cfg: &crate::config::Config, pr: &Pr) -> bool {
-    let key = cfg.gh.resolve(pr.repo.rsplit('/').next().unwrap_or(&pr.repo)).map(|(k, _)| k);
+    let key = cfg.gh.resolve(&pr.repo).map(|(k, _)| k);
     cfg.deploy.needs_qa(key.as_deref(), &pr.detail.files, pr.detail.changed_files)
 }
 

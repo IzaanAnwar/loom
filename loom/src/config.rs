@@ -726,6 +726,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn github_config_accepts_bare_and_qualified_repo_entries() {
+        let text = BUILT_IN
+            .replace("[gh]\nowner = \"\"", "[gh]\nowner = \"acme\"")
+            .replace("\n[gh.repos]\n", "\n[gh.repos]\napp = \"acme-app\"\nloom = \"otherowner/loom\"\n");
+        let cfg = Config::parse(&text, "test").unwrap();
+        assert_eq!(cfg.gh.owner, "acme");
+        assert_eq!(cfg.gh.repos["app"], "acme-app");
+        assert_eq!(cfg.gh.repos["loom"], "otherowner/loom");
+    }
+
+    #[test]
     fn built_in_config_has_the_owner_approved_limits() {
         let c = Config::parse(BUILT_IN, "test").unwrap();
         assert_eq!(c.capacity.builders, 4);

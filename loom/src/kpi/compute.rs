@@ -377,7 +377,16 @@ pub fn compute(d: &Dataset, cfg: &Config, now: Ts, window: &str, span: Duration,
         to_prod.collect(),
     );
     let release_repos = |rel: &Release| -> Vec<String> {
-        rel.tags.keys().map(|k| cfg.gh.repos.get(k).cloned().unwrap_or_else(|| k.clone())).collect()
+        rel.tags
+            .keys()
+            .map(|k| {
+                cfg.gh
+                    .repos
+                    .get(k)
+                    .map(|entry| crate::gh::GhConfig::repo_name(entry).to_string())
+                    .unwrap_or_else(|| k.clone())
+            })
+            .collect()
     };
     let release_dims =
         |rel: &Release| Dims { repos: release_repos(rel), areas: vec![NONE.into()], agents: vec![NONE.into()] };

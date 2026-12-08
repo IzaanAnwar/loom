@@ -122,7 +122,7 @@ fn e2e(app: &mut App, spec: &str) -> Result<Out> {
         )));
     }
     let (owner, name, _) = crate::gh::parse_pr_url(&url)?;
-    let key = app.cfg.gh.resolve(&name).map(|(k, _)| k);
+    let key = app.cfg.gh.repo_key_for_pr_url(&url);
     let flow = key.as_deref().and_then(|k| app.cfg.qa.e2e.get(k)).ok_or_else(|| {
         Error::usage(format!(
             "{name} has no dispatchable E2E workflow in loom.toml [qa.e2e]; run its E2E by hand while you hold QA"

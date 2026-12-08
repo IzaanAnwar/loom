@@ -131,7 +131,7 @@ pub struct Verdict {
 }
 
 fn repo_key(cfg: &Config, pr: &Pr) -> Option<String> {
-    cfg.gh.resolve(pr.repo.rsplit('/').next().unwrap_or(&pr.repo)).map(|(k, _)| k)
+    cfg.gh.resolve(&pr.repo).map(|(k, _)| k)
 }
 
 /// The files a check's paths and domains select, and whether the PR's list was cut short (then a path scope counts

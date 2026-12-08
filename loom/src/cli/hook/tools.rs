@@ -190,7 +190,11 @@ fn command_facts(
             return;
         }
         let dir = super::coord::git_dir(cmd, cwd).or_else(|| cwd.map(str::to_string));
-        let repo = dir.as_deref().and_then(|d| cfg.gh.repo_for_path(d)).map(|n| format!("{}/{n}", cfg.gh.owner));
+        let repo = dir
+            .as_deref()
+            .and_then(|d| cfg.gh.repo_for_path(d))
+            .and_then(|name| cfg.gh.resolve(&name))
+            .and_then(|(key, _)| cfg.gh.repo_full(&cfg.gh.repos[&key]).ok());
         match sub {
             "commit" => {
                 if let Some((branch, sha, subject)) = commit_line(output) {

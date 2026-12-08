@@ -507,7 +507,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
             key
         };
         let repo_name = |dir: &str| -> Option<String> {
-            repo_of(dir).and_then(|k| ctx.cfg.gh.repos.get(&k).map(|n| format!("{}/{n}", ctx.cfg.gh.owner)))
+            repo_of(dir).and_then(|k| ctx.cfg.gh.repo_full(&ctx.cfg.gh.repos[&k]).ok())
         };
         let mut pr_items = |url: &str| -> Vec<String> {
             if let Some(v) = pr_cache.get(url) {

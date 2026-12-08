@@ -318,8 +318,7 @@ fn ci(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<()> {
 fn deploy(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<()> {
     let d = &ev.data;
     let (Some(repo), Some(workflow)) = (str_of(d, "repo"), str_of(d, "workflow")) else { return Ok(()) };
-    let name = repo.rsplit('/').next().unwrap_or(repo);
-    let key = cfg.gh.resolve(name).map(|(k, _)| k);
+    let key = cfg.gh.resolve(repo).map(|(k, _)| k);
     let ran_on = str_of(d, "branch");
     let pr = match str_of(d, "pr") {
         Some(url) => tx.pr(url)?,
