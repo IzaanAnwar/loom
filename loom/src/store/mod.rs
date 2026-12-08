@@ -11,7 +11,6 @@ mod rollup;
 pub mod search;
 mod sqlite;
 
-
 pub use sqlite::{SqliteStore, Viewer};
 
 use crate::clock::Ts;
