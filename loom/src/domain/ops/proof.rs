@@ -50,7 +50,7 @@ pub struct Cell {
     pub links: Vec<Link>,
 }
 
-/// Something the item needs in prod before it ships: an item it is blocked by, or a PR or item its PRs' bodies name
+/// Something the item needs in prod before it ships: a PR or item its PRs' bodies name
 /// on a `Needs:` (or `Depends on:`, `Deploy after:`, `Requires:`) line.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Dep {
@@ -177,13 +177,10 @@ fn work_dep(r: &dyn Reader, cfg: &Config, id: &str) -> Result<Option<Dep>> {
     Ok(Some(Dep { label: w.id.clone(), url: format!("/work/{}", w.id), service, in_prod, state: w.stage.to_string() }))
 }
 
-/// The item's dependencies with whether each is in prod: its blocked-by items, then what its PRs' bodies and its
-/// own body name on `Needs:` lines.
+/// Explicit rollout dependencies from `Needs:` lines in the work and PR bodies. Build blockers only govern when
+/// work can start.
 pub fn deps(r: &dyn Reader, cfg: &Config, facts: &Facts, work: &Work) -> Result<Vec<Dep>> {
     let mut out: Vec<Dep> = Vec::new();
-    for id in r.deps(&work.id)? {
-        out.extend(work_dep(r, cfg, &id)?);
-    }
     let mut texts = vec![work.body_md.clone()];
     texts.extend(r.thread(&work.id)?.into_iter().filter(|t| t.kind == ThreadKind::PrBody).map(|t| t.body_md));
     let prefix = &cfg.work.prefix;
