@@ -103,8 +103,16 @@ pub fn plan(r: &dyn Reader, ctx: &Ctx) -> Result<Plan> {
         never_adopt: map::never_adopt(r)?,
         ignore_labels: cfg.jira.ignore_labels.clone(),
         comments_since_mins: since.min(FIRST_LOOKBACK_MINS),
-        deadline: crate::gh::cmd::timeout(r, cfg),
+        deadline: deadline(r, cfg)?,
     })
+}
+
+/// Jira reads can be slow (CER-752): at least `acli::MIN_DEADLINE`, unless the user chose a `sync.gh_timeout` of their
+/// own, which is kept even when shorter.
+fn deadline(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Duration> {
+    let t = crate::gh::cmd::timeout(r, cfg);
+    let chosen = !ops::settings::is_default(r, cfg, crate::gh::cmd::TIMEOUT_KEY)?;
+    Ok(if chosen { t } else { t.max(acli::MIN_DEADLINE) })
 }
 
 /// One live Jira sync at a time, from its plan to its record (review S7: two at once both made the same card). The
@@ -147,6 +155,8 @@ pub struct Fetched {
     /// This board's issues and the linked ones, with descriptions.
     pub ours: std::result::Result<Vec<Issue>, String>,
     pub comments: Vec<(String, std::result::Result<Vec<Comment>, String>)>,
+    /// Linked issues read one by one that could not be read, as (key, error).
+    pub linked: Vec<(String, String)>,
 }
 
 pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
@@ -159,7 +169,7 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         }
     });
     if let Err(e) = site {
-        return Fetched { at, all: Err(e.clone()), ours: Err(e), comments: Vec::new() };
+        return Fetched { at, all: Err(e.clone()), ours: Err(e), comments: Vec::new(), linked: Vec::new() };
     }
     let p = &plan.project;
     let all = acli::search(&format!("project = {p} ORDER BY key ASC"), acli::FIELDS_WITH_DESCRIPTION, t);
@@ -170,20 +180,21 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
     );
     // Linked issues without the board's label are read one by one: a deleted one is then missing, not an error
     // that stops every sync (`key in (…)` fails as a whole).
-    let mut comments = Vec::new();
+    let mut linked = Vec::new();
     let ours = acli::search(&ours_jql, acli::FIELDS_WITH_DESCRIPTION, t).map(|mut found| {
         let keys: Vec<&str> = plan.links.values().map(|l| l.key.as_str()).filter(|k| super::is_key(k)).collect();
         for k in keys {
             if !found.iter().any(|i| i.key == k) {
                 match acli::search(&format!("key = {k}"), acli::FIELDS_WITH_DESCRIPTION, t) {
                     Ok(one) => found.extend(one),
-                    Err(e) => comments.push((k.to_string(), Err(e))),
+                    Err(e) => linked.push((k.to_string(), e)),
                 }
             }
         }
         found.retain(|i| ours(plan, i) || plan.links.values().any(|l| l.key == i.key));
         found
     });
+    let mut comments = Vec::new();
     let recent = format!("project = {p} AND updated >= -{}m ORDER BY updated DESC", plan.comments_since_mins);
     match acli::search(&recent, "key", t) {
         Ok(issues) => {
@@ -198,7 +209,7 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         }
         Err(e) => comments.push((String::new(), Err(e))),
     }
-    Fetched { at, all, ours, comments }
+    Fetched { at, all, ours, comments, linked }
 }
 
 /// One write to Jira.
@@ -658,6 +669,9 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
             out.error = Some(e.clone());
         }
     }
+    for (key, e) in &f.linked {
+        health.warnings.push(format!("linked issue {key}: {e}"));
+    }
     for (key, c) in &f.comments {
         match c {
             Ok(comments) => out.mentions += mentions(tx, &ctx, key, comments)?,
@@ -768,6 +782,21 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    /// Review round 1 N2: the sync's Jira deadline is at least two minutes by default, and a shorter timeout the
+    /// user chose is kept.
+    #[test]
+    fn a_user_timeout_is_kept_even_when_shorter() {
+        let path = std::env::temp_dir().join(format!("loom-jira-deadline-{}.db", std::process::id()));
+        use crate::store::Store;
+        let mut db = crate::store::Db::open(&path).unwrap();
+        let mut cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
+        assert_eq!(db.read(|r| deadline(r, &cfg)).unwrap(), acli::MIN_DEADLINE);
+        cfg.settings.insert(crate::gh::cmd::TIMEOUT_KEY.into(), "30s".into());
+        assert_eq!(db.read(|r| deadline(r, &cfg)).unwrap(), Duration::from_secs(30));
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 
     fn plan(cards: Vec<Card>) -> Plan {
