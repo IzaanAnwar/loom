@@ -369,8 +369,9 @@ fn compare(c: &Card, i: &Issue, sides: &Sides) -> Vec<Action> {
     let mut notes = Vec::new();
     let mut judge = |field: Field, loom: &str, jira: &str| {
         let at = (i.key.clone(), field);
-        let v = respect::judge(field, loom, jira, sides.seen.get(&at), sides.drift.get(&at));
-        if matches!(v, Verdict::Agreed | Verdict::Respected | Verdict::Conflict) {
+        let linked = !c.owns_summary();
+        let v = respect::judge(field, loom, jira, sides.seen.get(&at), sides.drift.get(&at), linked);
+        if matches!(v, Verdict::Agreed | Verdict::Baseline | Verdict::Respected | Verdict::Conflict) {
             notes.push(Action::Note(Note {
                 work_id: c.work_id.clone(),
                 key: i.key.clone(),
@@ -378,6 +379,8 @@ fn compare(c: &Card, i: &Issue, sides: &Sides) -> Vec<Action> {
                 loom: loom.to_string(),
                 jira: jira.to_string(),
                 verdict: v,
+                stage: c.stage,
+                linked,
             }));
         }
         v == Verdict::Push
@@ -578,6 +581,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
     let was_failing = health.failing();
     health.attempt_at = Some(caller.now);
     health.warnings.clear();
+    let sides = map::sides(&*tx)?;
     if let Ok(ours) = &f.ours {
         health.warnings.extend(decide(plan, ours).1);
     }
@@ -587,7 +591,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: &Fetched, done: &[Do
         }
         let a = &d.action;
         if let Action::Note(n) = a {
-            out.actions.extend(respect::record(tx, &ctx, n)?);
+            out.actions.extend(respect::record(tx, &ctx, n, &sides)?);
             continue;
         }
         let key = match &d.result {
@@ -915,21 +919,47 @@ mod tests {
             at: "2026-11-24T10:00:00Z".parse().unwrap(),
             by: None,
             decision: None,
+            asked: None,
         };
         p.sides.drift.insert(("ENG-9".into(), Field::Status), drift);
         assert!(decide(&p, &[i]).0.is_empty(), "asked once: nothing until it is answered");
     }
 
-    /// CER-744: a card loom wrote before it recorded what it wrote: a difference keeps Jira's value.
+    /// Review M2: a card loom made with no record of what loom wrote (written before CER-744, when loom wrote both fields
+    /// every sync): a difference is loom's change not written yet, so it is pushed, never adopted into the item.
     #[test]
-    fn with_no_record_of_loom_s_write_jira_s_value_stays() {
+    fn with_no_record_a_card_loom_made_gets_its_unwritten_change() {
         let c = linked("ENG-1", "In Progress");
-        let mut i = as_jira(&c, "ENG-9", "Done");
-        i.fields.summary = "Their words".into();
-        let (actions, _) = decide(&plan(vec![c]), &[i]);
-        assert!(!actions.iter().any(Action::writes), "{actions:?}");
-        assert_eq!(note_of(&actions, Field::Status).unwrap().verdict, Verdict::Respected);
-        assert_eq!(note_of(&actions, Field::Summary).unwrap().verdict, Verdict::Respected);
+        let mut i = as_jira(&c, "ENG-9", "To Do");
+        i.fields.summary = "An older loom title".into();
+        let (actions, _) = decide(&plan(vec![c.clone()]), &[i]);
+        assert!(
+            actions.iter().any(|a| matches!(a, Action::Transition { to, .. } if to == "In Progress")),
+            "{actions:?}"
+        );
+        let Some(Action::Edit { edit, .. }) = actions.iter().find(|a| matches!(a, Action::Edit { .. })) else {
+            panic!("{actions:?}")
+        };
+        assert_eq!(edit.summary.as_deref(), Some(c.summary.as_str()));
+        assert!(!actions.iter().any(|a| matches!(a, Action::Note(_))), "nothing adopted: {actions:?}");
+    }
+
+    /// Review S3: a linked issue someone else made, with no record: its status is the baseline, never overwritten; loom
+    /// writes only its own later change.
+    #[test]
+    fn a_linked_issue_s_status_is_the_baseline() {
+        let mut c = card("ENG-1", Some("In Progress"));
+        c.link = Some(Link { work_id: "ENG-1".into(), key: "ENG-3".into(), how: "linked".into() });
+        let i = as_jira(&c, "ENG-3", "Done");
+        let mut p = plan(vec![c]);
+        let (actions, _) = decide(&p, std::slice::from_ref(&i));
+        assert!(!actions.iter().any(|a| matches!(a, Action::Transition { .. })), "{actions:?}");
+        assert_eq!(note_of(&actions, Field::Status).unwrap().verdict, Verdict::Baseline);
+        settled(&mut p, "ENG-3", Field::Status, "In Progress", "Done");
+        assert!(note_of(&decide(&p, std::slice::from_ref(&i)).0, Field::Status).is_none(), "quiet from then on");
+        p.cards[0].status = Some("In Review".into());
+        let (actions, _) = decide(&p, &[i]);
+        assert!(actions.iter().any(|a| matches!(a, Action::Transition { to, .. } if to == "In Review")), "{actions:?}");
     }
 
     /// CER-507: a card whose plan has a date is created with it as the due date; a card without one has none.

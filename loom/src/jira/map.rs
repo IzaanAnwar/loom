@@ -132,6 +132,8 @@ pub struct Drift {
     pub by: Option<String>,
     /// The owner's decision that asks about a conflict nobody holds.
     pub decision: Option<String>,
+    /// Who a conflict was asked of: a session id, a teammate, or `owner`.
+    pub asked: Option<String>,
 }
 
 impl Drift {
@@ -193,13 +195,15 @@ pub fn sides(r: &dyn Reader) -> Result<Sides> {
             at: e.ts,
             by: text(e.data.get("by")),
             decision: text(e.data.get("decision")),
+            asked: text(e.data.get("asked")),
         };
         if e.kind == ty::JIRA_CONFLICT {
             out.drift.insert((key.clone(), field), drift(true));
             continue;
         }
         let how = e.data.get("how").and_then(|h| h.as_str()).unwrap_or_default();
-        let kept = field == Field::Status && matches!(how, "respected" | "kept_jira");
+        // `agreed`, `baseline`, `adopted` (a summary that became the title) and `kept_loom` leave no difference.
+        let kept = matches!(how, "respected" | "kept_jira");
         out.seen.insert((key.clone(), field), Seen { loom: loom.clone(), jira: jira.clone() });
         if kept {
             out.drift.insert((key.clone(), field), drift(false));
@@ -306,7 +310,7 @@ pub fn link(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, key: &str) -> Result<Link
         .event(ty::JIRA_LINKED)
         .work(Some(work_id))
         .subject(key.clone())
-        .data(json!({"board": board, "how": "linked", "status": null}));
+        .data(json!({"board": board, "how": "linked"}));
     emit(tx, ctx, ev)?;
     Ok(Link { work_id: work_id.to_string(), key, how: "linked".into() })
 }

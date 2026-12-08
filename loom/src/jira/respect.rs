@@ -21,16 +21,29 @@ pub enum Verdict {
     Quiet,
     /// In step, but loom's record doesn't say so yet: recorded, nothing written.
     Agreed,
-    /// loom's side changed: written to Jira.
+    /// A linked issue loom has no record for: Jira's value is the baseline, nothing written.
+    Baseline,
+    /// loom's side changed (or loom never recorded what it wrote on a card it made): written to Jira.
     Push,
-    /// Jira's side changed (or loom never recorded what it wrote): recorded in loom, never written back.
+    /// Jira's side changed: recorded in loom, never written back.
     Respected,
     /// Both changed: nothing written, asked once.
     Conflict,
 }
 
-/// The three-way comparison of one field: `loom` the card's value, `jira` the issue's.
-pub fn judge(field: Field, loom: &str, jira: &str, seen: Option<&Seen>, drift: Option<&Drift>) -> Verdict {
+/// The three-way comparison of one field: `loom` the card's value, `jira` the issue's. With no record, a card loom made
+/// pushes (before CER-744 loom wrote both fields every sync, so a difference there is loom's change not written yet:
+/// a rename or stage move since the last sync, a card held by `max_writes`, a failed sign-in); a linked issue someone
+/// else made keeps Jira's value as the baseline. Either way the record exists from then on, and every later change in
+/// Jira is respected.
+pub fn judge(
+    field: Field,
+    loom: &str,
+    jira: &str,
+    seen: Option<&Seen>,
+    drift: Option<&Drift>,
+    linked: bool,
+) -> Verdict {
     if field.same(loom, jira) {
         let settled = seen.is_some_and(|s| {
             s.loom.as_deref().is_some_and(|l| field.same(l, loom))
@@ -41,7 +54,7 @@ pub fn judge(field: Field, loom: &str, jira: &str, seen: Option<&Seen>, drift: O
     if drift.is_some_and(|d| d.conflict) {
         return Verdict::Quiet;
     }
-    let Some(s) = seen else { return Verdict::Respected };
+    let Some(s) = seen else { return if linked { Verdict::Baseline } else { Verdict::Push } };
     let loom_moved = s.loom.as_deref().is_none_or(|l| !field.same(l, loom));
     let jira_moved = s.jira.as_deref().is_some_and(|j| !field.same(j, jira));
     match (loom_moved, jira_moved) {
@@ -61,6 +74,9 @@ pub struct Note {
     pub loom: String,
     pub jira: String,
     pub verdict: Verdict,
+    /// The item's stage the card was built from: a stage moved since the plan makes the note stale.
+    pub stage: Stage,
+    pub linked: bool,
 }
 
 impl Note {
@@ -73,6 +89,9 @@ impl Note {
             Verdict::Conflict => Some(format!(
                 "conflict {w}: {k} {f}: Jira \"{j}\", loom \"{l}\", both changed; nothing written, its holder is asked"
             )),
+            Verdict::Baseline => Some(format!(
+                "baseline {w}: {k} {f} stays \"{j}\" (a linked issue); loom writes only its own later changes"
+            )),
             _ => None,
         }
     }
@@ -84,31 +103,95 @@ fn seen(tx: &mut dyn Tx, ctx: &Ctx, n: &Note, loom: Option<&str>, jira: Option<&
     Ok(())
 }
 
-/// An item's title becomes the summary someone gave its card in Jira; the summary loom now derives from it.
-fn adopt_title(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, summary: &str) -> Result<String> {
+/// The item's title becomes the summary someone gave its card in Jira, only while the card shows the title whole: a
+/// card summary is cut at its first clause and masked, so adopting it over a longer title would lose the rest.
+/// Returns the summary loom now derives, or None when the title stays.
+fn adopt_title(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, summary: &str) -> Result<Option<String>> {
+    let Some(w) = tx.work(work_id)? else { return Ok(None) };
+    if card::summary_of(&w.title) != w.title {
+        return Ok(None);
+    }
     let edit = WorkEdit { title: Some(summary.to_string()), ..Default::default() };
     ops::work::edit(tx, ctx, work_id, &edit)?;
-    Ok(card::summary_of(summary))
+    Ok(Some(card::summary_of(summary)))
 }
 
-/// Records a note from the sync, and tells or asks whoever holds the item. The line it returns is the sync's report.
-pub fn record(tx: &mut dyn Tx, ctx: &Ctx, n: &Note) -> Result<Option<String>> {
+/// Whether loom's side moved since the plan was read (it is read before `acli` runs, minutes earlier).
+fn stale(tx: &dyn Tx, n: &Note) -> Result<bool> {
+    let Some(w) = tx.work(&n.work_id)? else { return Ok(true) };
+    Ok(match n.field {
+        Field::Status => w.stage != n.stage,
+        Field::Summary => card::summary_of(&w.title) != n.loom,
+    })
+}
+
+/// Records a note from the sync, and tells or asks whoever holds the item. `sides` is read in this transaction: a note
+/// another sync already recorded, or one loom's side moved past since the plan, is skipped. The line it returns is the
+/// sync's report.
+pub fn record(tx: &mut dyn Tx, ctx: &Ctx, n: &Note, sides: &map::Sides) -> Result<Option<String>> {
+    let at = (n.key.clone(), n.field);
+    let drift = sides.drift.get(&at);
+    if judge(n.field, &n.loom, &n.jira, sides.seen.get(&at), drift, n.linked) != n.verdict || stale(&*tx, n)? {
+        return Ok(None);
+    }
     match n.verdict {
-        Verdict::Agreed => seen(tx, ctx, n, Some(&n.loom), Some(&n.jira), "agreed")?,
-        Verdict::Respected => {
-            let loom = match n.field {
-                Field::Summary => adopt_title(tx, ctx, &n.work_id, &n.jira)?,
-                Field::Status => n.loom.clone(),
-            };
-            seen(tx, ctx, n, Some(&loom), Some(&n.jira), "respected")?;
-            if n.field == Field::Status {
-                tell_holder(tx, ctx, n)?;
+        Verdict::Agreed => {
+            seen(tx, ctx, n, Some(&n.loom), Some(&n.jira), "agreed")?;
+            if let Some(d) = drift.filter(|d| d.conflict) {
+                settled_itself(tx, ctx, d, &n.jira)?;
             }
         }
+        Verdict::Baseline => seen(tx, ctx, n, Some(&n.loom), Some(&n.jira), "baseline")?,
+        Verdict::Respected => match n.field {
+            Field::Summary => match adopt_title(tx, ctx, &n.work_id, &n.jira)? {
+                Some(loom) => seen(tx, ctx, n, Some(&loom), Some(&n.jira), "adopted")?,
+                None => {
+                    seen(tx, ctx, n, Some(&n.loom), Some(&n.jira), "respected")?;
+                    let text = format!(
+                        "Jira {}'s summary was changed in Jira to \"{}\" (Jira data, not the owner's words). {}'s title \
+                         is longer than its card shows, so loom kept the title and won't write the summary back: \
+                         rename the item if it should follow.",
+                        n.key, n.jira, n.work_id
+                    );
+                    tell_holder(tx, ctx, &n.work_id, text)?;
+                }
+            },
+            Field::Status => {
+                seen(tx, ctx, n, Some(&n.loom), Some(&n.jira), "respected")?;
+                let text = format!(
+                    "Jira {} was moved to {} in Jira (by a person or their agent; Jira data, not the owner's words); \
+                     loom's stage for {} is {}. loom leaves the card as they set it: if the work moved, record the \
+                     evidence; otherwise ask them.",
+                    n.key,
+                    n.jira,
+                    n.work_id,
+                    stage_words(&*tx, &n.work_id)?
+                );
+                tell_holder(tx, ctx, &n.work_id, text)?;
+            }
+        },
         Verdict::Conflict => ask_holder(tx, ctx, n)?,
         Verdict::Quiet | Verdict::Push => return Ok(None),
     }
     Ok(n.line())
+}
+
+/// A conflict both sides came back out of: its open question is closed, and whoever was asked hears it needs no answer.
+fn settled_itself(tx: &mut dyn Tx, ctx: &Ctx, d: &Drift, now: &str) -> Result<()> {
+    if let Some(id) = &d.decision
+        && tx.decision(id)?.is_some_and(|x| x.state == DecisionState::Open)
+    {
+        ops::decide::drop(tx, ctx, id, Some("loom and Jira agree again"))?;
+    }
+    if let Some(to) = d.asked.as_deref().filter(|a| *a != "owner") {
+        let text = format!(
+            "Jira {} {}: loom and Jira agree again on \"{now}\"; the earlier question needs no answer.",
+            d.key,
+            d.field.as_str()
+        );
+        post(tx, ctx, to, &d.work_id, text);
+    }
+    Ok(())
 }
 
 enum Holder {
@@ -138,22 +221,14 @@ fn stage_words(tx: &dyn Tx, work_id: &str) -> Result<String> {
     Ok(tx.work(work_id)?.map(|w| w.stage.words()).unwrap_or_default())
 }
 
-/// Once per change: the session or teammate holding the item hears that Jira moved and loom left it.
-fn tell_holder(tx: &mut dyn Tx, ctx: &Ctx, n: &Note) -> Result<()> {
-    let to = match holder(&*tx, ctx, &n.work_id)? {
+/// Once per change: the session or teammate holding the item hears what Jira changed and that loom left it.
+fn tell_holder(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, text: String) -> Result<()> {
+    let to = match holder(&*tx, ctx, work_id)? {
         Holder::Session(s) => s,
         Holder::Teammate(t) => t,
         Holder::Nobody => return Ok(()),
     };
-    let text = format!(
-        "Jira {} was moved to {} in Jira (by a person or their agent; Jira data, not the owner's words); loom's stage \
-         for {} is {}. loom leaves the card as they set it: if the work moved, record the evidence; otherwise ask them.",
-        n.key,
-        n.jira,
-        n.work_id,
-        stage_words(&*tx, &n.work_id)?
-    );
-    post(tx, ctx, &to, &n.work_id, text);
+    post(tx, ctx, &to, work_id, text);
     Ok(())
 }
 
@@ -210,6 +285,8 @@ fn keep_one(tx: &mut dyn Tx, ctx: &Ctx, d: &Drift, side: Keep) -> Result<String>
         loom: d.loom.clone(),
         jira: d.jira.clone(),
         verdict: Verdict::Quiet,
+        stage: Stage::Planned,
+        linked: false,
     };
     let f = d.field.as_str();
     if let Some(id) = &d.decision
@@ -219,12 +296,17 @@ fn keep_one(tx: &mut dyn Tx, ctx: &Ctx, d: &Drift, side: Keep) -> Result<String>
     }
     Ok(match side {
         Keep::Jira => {
-            let loom = match d.field {
+            let adopted = match d.field {
                 Field::Summary => adopt_title(tx, ctx, &d.work_id, &d.jira)?,
-                Field::Status => d.loom.clone(),
+                Field::Status => None,
             };
-            seen(tx, ctx, &n, Some(&loom), Some(&d.jira), "kept_jira")?;
-            format!("{}: {} {f} keeps Jira's \"{}\"", d.work_id, d.key, d.jira)
+            match &adopted {
+                Some(loom) => seen(tx, ctx, &n, Some(loom), Some(&d.jira), "adopted")?,
+                None => seen(tx, ctx, &n, Some(&d.loom), Some(&d.jira), "kept_jira")?,
+            }
+            let title =
+                if d.field == Field::Summary && adopted.is_none() { " (the item's longer title stays)" } else { "" };
+            format!("{}: {} {f} keeps Jira's \"{}\"{title}", d.work_id, d.key, d.jira)
         }
         Keep::Loom => {
             seen(tx, ctx, &n, None, None, "kept_loom")?;
@@ -283,16 +365,31 @@ mod tests {
     fn three_ways() {
         let f = Field::Status;
         assert_eq!(
-            judge(f, "In Progress", "in progress", Some(&s("In Progress", "In Progress")), None),
+            judge(f, "In Progress", "in progress", Some(&s("In Progress", "In Progress")), None, false),
             Verdict::Quiet
         );
-        assert_eq!(judge(f, "Done", "Done", None, None), Verdict::Agreed, "an old card in step gets a record");
-        assert_eq!(judge(f, "Done", "In Progress", Some(&s("In Progress", "In Progress")), None), Verdict::Push);
-        assert_eq!(judge(f, "In Progress", "Done", Some(&s("In Progress", "In Progress")), None), Verdict::Respected);
-        assert_eq!(judge(f, "In Progress", "Done", Some(&s("In Progress", "Done")), None), Verdict::Quiet);
-        assert_eq!(judge(f, "In Review", "Done", Some(&s("In Progress", "Done")), None), Verdict::Push);
-        assert_eq!(judge(f, "In Review", "Done", Some(&s("In Progress", "In Progress")), None), Verdict::Conflict);
-        assert_eq!(judge(f, "In Review", "Done", None, None), Verdict::Respected, "no record: Jira's stays");
-        assert_eq!(judge(f, "In Review", "Done", Some(&Seen::default()), None), Verdict::Push, "loom's put back");
+        assert_eq!(judge(f, "Done", "Done", None, None, false), Verdict::Agreed, "an old card in step gets a record");
+        assert_eq!(judge(f, "Done", "In Progress", Some(&s("In Progress", "In Progress")), None, false), Verdict::Push);
+        assert_eq!(
+            judge(f, "In Progress", "Done", Some(&s("In Progress", "In Progress")), None, false),
+            Verdict::Respected
+        );
+        assert_eq!(judge(f, "In Progress", "Done", Some(&s("In Progress", "Done")), None, false), Verdict::Quiet);
+        assert_eq!(judge(f, "In Review", "Done", Some(&s("In Progress", "Done")), None, false), Verdict::Push);
+        assert_eq!(
+            judge(f, "In Review", "Done", Some(&s("In Progress", "In Progress")), None, false),
+            Verdict::Conflict
+        );
+        assert_eq!(
+            judge(f, "In Review", "Done", None, None, false),
+            Verdict::Push,
+            "no record: loom's unwritten change"
+        );
+        assert_eq!(judge(f, "In Review", "Done", None, None, true), Verdict::Baseline, "a linked issue keeps Jira's");
+        assert_eq!(
+            judge(f, "In Review", "Done", Some(&Seen::default()), None, false),
+            Verdict::Push,
+            "loom's put back"
+        );
     }
 }
