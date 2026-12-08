@@ -544,7 +544,10 @@ pub const MORE_TAG_PAGES: usize = 4;
 
 /// The new prod tags whose deploy passed, with the range each ships (read from the clone). A prod tag ask whose
 /// page held fewer than `TAGS_PER_FAMILY` tags that could be new, and reached no recorded tag, reads its next page
-/// with `more` (a lineage call), so newer QA tags or pre-releases sharing the prefix cannot hide a prod tag.
+/// with `more` (a lineage call), so newer QA tags or pre-releases sharing the prefix cannot hide a prod tag. When a
+/// next page cannot be read, the watches that ask served record nothing this sync (an older prod tag may sit on it,
+/// and a range read without it would hide it for good): a warning, and the next sync asks again. Running out of
+/// pages before a recorded tag is a warning.
 pub fn prod_releases(
     plan: &Plan,
     resp: &lineage::Response,
@@ -556,6 +559,9 @@ pub fn prod_releases(
     let prod = prod_tag::asks(&plan.prod_tags);
     // (the ask, the next page's cursor, the tags seen so far that could be new)
     let mut open: Vec<(lineage::TagAsk, String, usize)> = Vec::new();
+    // The asks whose next page could not be read.
+    let mut failed: Vec<lineage::TagAsk> = Vec::new();
+    let label = |a: &lineage::TagAsk| format!("{} {}* past its first page", a.repo, a.family);
     let follow = |ask: &lineage::TagAsk, page: &lineage::TagPage, seen: usize, open: &mut Vec<_>| {
         let (new, reached) = prod_tag::page_seen(&plan.prod_tags, &ask.repo, &page.names, &plan.deploy);
         let seen = seen + new;
@@ -581,13 +587,14 @@ pub fn prod_releases(
         };
         let answer = match lineage::query(&plan.clones, &ask) {
             Ok(Some(q)) => more(&q),
-            Ok(None) => break,
+            Ok(None) => Err("no page of its tags could be asked for".to_string()),
             Err(e) => Err(e.message),
         };
         let resp = match answer {
             Ok(resp) => resp,
             Err(e) => {
-                out.extend(asking.iter().map(|(a, _, _)| (format!("{} {}* past its first page", a.repo, a.family), Err(e.clone()))));
+                out.extend(asking.iter().map(|(a, _, _)| (label(a), Err(format!("{e}; nothing recorded for it until a sync reads it")))));
+                failed.extend(asking.into_iter().map(|(a, _, _)| a));
                 break;
             }
         };
@@ -596,12 +603,27 @@ pub fn prod_releases(
                 tags.push(row);
             }
         }
-        for page in lineage::tag_pages(&resp, &ask) {
+        let pages = lineage::tag_pages(&resp, &ask);
+        for (i, (a, _, _)) in asking.iter().enumerate().filter(|(i, _)| !pages.iter().any(|p| p.ask == *i)) {
+            let why = resp.errors.first().map_or("no page of its tags came back", |e| e.message.as_str());
+            out.push((label(a), Err(format!("{why}; nothing recorded for it until a sync reads it"))));
+            failed.push(asking[i].0.clone());
+        }
+        for page in pages {
             let (a, _, seen) = &asking[page.ask];
             follow(a, &page, *seen, &mut open);
         }
     }
-    out.extend(plan.prod_tags.iter().flat_map(|w| prod_tag::ranges(w, &prod_tag::deployed(w, &tags, &plan.deploy))));
+    for (a, _, _) in &open {
+        let why = format!(
+            "read {MORE_TAG_PAGES} more pages of tags without reaching a recorded release's tag; older prod tags were \
+             not looked at (`release record` records one by hand)"
+        );
+        out.push((label(a), Err(why)));
+    }
+    let served = |w: &prod_tag::Watch| prod_tag::asks(std::slice::from_ref(w)).iter().any(|a| failed.contains(a));
+    let watches = plan.prod_tags.iter().filter(|w| !served(w));
+    out.extend(watches.flat_map(|w| prod_tag::ranges(w, &prod_tag::deployed(w, &tags, &plan.deploy))));
     out
 }
 

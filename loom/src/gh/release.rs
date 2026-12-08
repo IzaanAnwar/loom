@@ -126,12 +126,35 @@ pub(crate) fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
     Some((&tag[..start], parts?))
 }
 
-/// A pre-release or build tag (`rel-v1.0.0-rc1`, `v1.2.0+build5`): a version sits before its last number, so its
-/// prefix is never a release family of its own.
+/// Words that mark a pre-release after a version number (`1.0.0-rc1`, `v2-beta3`, `1.0rc1`, `1.0.0.dev2`).
+const PRE_RELEASE: &[&str] = &["alpha", "a", "beta", "b", "rc", "pre", "preview", "dev", "snapshot", "canary", "nightly"];
+
+/// A pre-release or build tag: a digit followed by a pre-release word (`PRE_RELEASE`), directly or after `-` or `.`
+/// (`rel-v1.0.0-rc1`, `v2-beta3`, `rel-v10-rc1`), or by `+` (build metadata, `v1.2.0+build5`). Its prefix is never a
+/// release family of its own. Any other suffix keeps the tag: `rel-v1.0.0-hotfix1`, `release-2026.12.01-1`.
 pub(crate) fn prerelease(tag: &str) -> bool {
-    version(tag).is_some_and(|(prefix, _)| {
-        prefix.as_bytes().windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit())
+    let b = tag.as_bytes();
+    (0..b.len()).filter(|i| b[*i].is_ascii_digit()).any(|i| {
+        let rest = &tag[i + 1..];
+        if rest.starts_with('+') {
+            return true;
+        }
+        let rest = rest.strip_prefix(['-', '.']).unwrap_or(rest);
+        let word: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
+        PRE_RELEASE.contains(&word.to_ascii_lowercase().as_str())
     })
+}
+
+/// Review round 3 N1: which suffixes make a pre-release.
+#[cfg(test)]
+#[test]
+fn pre_releases_are_told_by_the_word_after_a_number() {
+    for t in ["rel-v1.0.0-rc1", "v2-beta3", "rel-v10-rc1", "v1.2.0+build5", "core.v0.8.49-rc.2", "v1.0rc1", "v1.0.0.dev2"] {
+        assert!(prerelease(t), "{t}");
+    }
+    for t in ["rel-v1.0.0-hotfix1", "release-2026.12.01-1", "rel-v0.3.19", "obs.v0.9.66", "app2-v1.0.0", "pre.v0.8.47", "v1.0.0-build5"] {
+        assert!(!prerelease(t), "{t}");
+    }
 }
 
 /// The highest tag with the same prefix and a lower version, so `rel-v0.3.19` follows `rel-v0.3.18`

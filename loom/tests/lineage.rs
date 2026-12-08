@@ -897,6 +897,45 @@ fn a_prod_tag_behind_a_page_of_rejected_tags_is_recorded() {
     assert_eq!(rel.work_ids, vec![earlier, head]);
 }
 
+/// Review round 3 S1 (CER-748): a page past the first that cannot be read leaves the key unrecorded this sync, with
+/// a warning: the tags already read would start at the clone's rel-v1.0.0 and hide that first prod tag for good. A
+/// sync whose pages run out before a recorded tag says so.
+#[test]
+fn a_failed_tag_page_records_nothing_for_its_key_and_running_out_of_pages_warns() {
+    let mut env = Env::new("lineage-prod-tag-page-failed");
+    env.cfg.coord.prod_tags = vec!["rel-v*".into()];
+    let root = env.dir.join("clones");
+    let [(_, earlier_sha), (_, head_sha), _] = three_merges(&mut env, &root);
+    let clone = root.join("acme-app");
+    git(&clone, &["tag", "rel-v1.0.0", &earlier_sha]);
+    git(&clone, &["tag", "rel-v1.0.1", "HEAD"]);
+
+    let p = plan(&mut env);
+    let mut first: Vec<(String, &str, &str)> =
+        (1..=4).rev().map(|n| (format!("rel-v1.1.0-rc{n}"), head_sha.as_str(), "SUCCESS")).collect();
+    first.push(("rel-v1.0.1".into(), head_sha.as_str(), "SUCCESS"));
+    let first: Vec<(&str, &str, &str)> = first.iter().map(|(t, s, c)| (t.as_str(), *s, *c)).collect();
+    let first = tags_page(&first, Some("Y3Vyc29yOnY1"));
+    let fetched = sync_pages(&env, &p, &first, &|_| Err("gh api graphql failed: HTTP 502".into()));
+    let all = apply(&mut env, fetched);
+    assert!(all.releases.is_empty(), "rel-v1.0.1 is not recorded from rel-v1.0.0: {:?}", all.health.warnings);
+    let warned = all.health.warnings.iter().any(|w| w.contains("rel-v* past its first page") && w.contains("HTTP 502"));
+    assert!(warned, "{:?}", all.health.warnings);
+
+    let rcs: Vec<String> = (1..=5).map(|n| format!("rel-v2.0.0-rc{n}")).collect();
+    let page: Vec<(&str, &str, &str)> = rcs.iter().map(|t| (t.as_str(), head_sha.as_str(), "SUCCESS")).collect();
+    let page = tags_page(&page, Some("Y3Vyc29yOnY2"));
+    let calls = std::cell::Cell::new(0);
+    let more = |_: &str| {
+        calls.set(calls.get() + 1);
+        Ok(serde_json::from_str::<lineage::Response>(&page).unwrap())
+    };
+    let fetched = sync_pages(&env, &p, &page, &more);
+    assert_eq!(calls.get(), pipeline::MORE_TAG_PAGES);
+    let warned = fetched.0.releases.iter().any(|(t, r)| t.contains("rel-v*") && r.as_ref().is_err_and(|e| e.contains("without reaching")));
+    assert!(warned, "{:?}", fetched.0.releases);
+}
+
 /// Review round 2 S2 (CER-748): the sync read a fresh key's first tag with its whole history; a release recorded for
 /// the key by hand before the sync applies makes that range stale: it is not recorded, and the sync says why.
 #[test]
