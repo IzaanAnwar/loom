@@ -313,7 +313,11 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, session: &str, a: &Attempt) -> Result<
     };
     let owner =
         Ctx { actor: self_actor(ctx.cfg), on_behalf_of: None, grant: None, source: Source::Hook, ..ctx.clone() };
-    let how = decide::How { relayed: false, context: Some(format!("the owner's prompt in session {session}")) };
+    let how = decide::How {
+        relayed: false,
+        context: Some(format!("the owner's prompt in session {session}")),
+        head: None,
+    };
     if d.state != DecisionState::Open {
         let plan_waits = d.work_id.is_some() && proposal::is_relayed(&*tx, &owner, &d)?;
         if !(plan_waits && proposal::approves(&answer)) {

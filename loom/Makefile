@@ -22,6 +22,9 @@ install: build
 	  echo "make install: no loom config yet, but another loom database exists ($$p). Run \`$(TARGET_DIR)/release/loom config import <your config>\` first, or FORCE=1." >&2; exit 1; fi
 	install -d $(PREFIX)/bin
 	install -m 0755 $(TARGET_DIR)/release/loom $(PREFIX)/bin/loom
+	@# CER-745: on macOS the hardened runtime keeps another program of the same user from loading code into loom
+	@# (DYLD_INSERT_LIBRARIES) to answer the owner's Touch ID check for it.
+	@if command -v codesign >/dev/null 2>&1; then codesign -s - -f -o runtime $(PREFIX)/bin/loom || { echo "make install: codesign failed, so loom runs without the hardened runtime" >&2; exit 1; }; fi
 	@# Records the install: loom's own merged PRs it contains are in prod (repos without QA finish here).
 	@# CER-483: a failure is said, never swallowed: an unrecorded install left loom's own items short of Done.
 	-@$(PREFIX)/bin/loom release installed --rev HEAD --dir .. || echo "make install: the install was not recorded, so its items stay short of Done (see above)" >&2
