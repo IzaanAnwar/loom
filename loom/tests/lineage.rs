@@ -575,6 +575,20 @@ fn a_deploy_on_a_qa_tag_counts_and_one_on_a_prod_tag_does_not() {
 }
 
 #[test]
+fn a_preprod_tag_outside_branch_history_deploys_the_merge_it_contains() {
+    let mut env = Env::new("lineage-qa-tag-history");
+    let root = env.dir.join("clones");
+    env.cfg.deploy.qa_tags.insert("app".into(), vec!["pre.v*".into()]);
+    let [(earlier, merge), ..] = three_merges(&mut env, &root);
+    let later = commit(&root.join("acme-app"), "tagged outside the queried branch history");
+    let p = plan(&mut env);
+    let qa = tags_answer(&[("pre.v0.9.37", &later, "SUCCESS")]);
+    let synced = sync_answer(&mut env, &p, &qa);
+    assert!(!synced.qa_deploys.is_empty());
+    qa_on(&mut env, &earlier, &merge).unwrap();
+}
+
+#[test]
 fn a_merge_only_under_no_qa_paths_needs_no_qa_deploy() {
     let mut env = Env::new("lineage-no-qa");
     env.start_session("s1");

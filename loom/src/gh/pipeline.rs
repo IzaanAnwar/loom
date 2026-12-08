@@ -336,7 +336,18 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
     let since = if full { None } else { health.ok_at.map(|t| t.minus(OVERLAP)) };
     let jobs = cfg.deploy.jobs();
     let prod_tags = prod_tag::watches(r, cfg)?;
-    let tags_asked = prod_tag::asks(&prod_tags);
+    let mut tags_asked = prod_tag::asks(&prod_tags);
+    for repo in &undeployed {
+        if let Some(globs) = repo.key.as_ref().and_then(|key| cfg.deploy.qa_tags.get(key)) {
+            for glob in globs {
+                let family = glob.split('*').next().unwrap_or_default().to_string();
+                let ask = lineage::TagAsk { repo: repo.repo.clone(), family };
+                if !tags_asked.contains(&ask) {
+                    tags_asked.push(ask);
+                }
+            }
+        }
+    }
     let lineage = lineage::Ask { people, since, linked, commits, all_issues: true, branches, jobs, tags: tags_asked };
     let lineage_query = lineage::query(&cfg.gh, &lineage)?;
     let threads = thread_asks(r, now, full)?;
@@ -549,11 +560,20 @@ pub fn contained(
     let mut left: Vec<(&Undeployed, Vec<&Merge>)> =
         plan.undeployed.iter().map(|u| (u, u.merges.iter().collect())).collect();
     let mut out = Vec::new();
-    for ((repo, sha), runs) in rows.deploys.iter().chain(&rows.heads) {
+    let commits = rows.deploys.iter().chain(&rows.heads).map(|((repo, sha), runs)| (repo, sha, runs.as_slice()));
+    let is_asked_qa_tag = |repo: &str, name: &str| {
+        plan.undeployed.iter().find(|candidate| candidate.repo == repo)
+            .is_some_and(|candidate| qa_tag_matches(&plan.deploy, candidate.key.as_deref(), name))
+    };
+    for (repo, sha, runs, tag) in commits.map(|(repo, sha, runs)| (repo, sha, runs, None)).chain(
+        rows.tags.iter().filter(|tag| is_asked_qa_tag(&tag.repo, &tag.name))
+            .map(|tag| (&tag.repo, &tag.sha, tag.runs.as_slice(), Some(tag.name.as_str())))
+    ) {
         let Some((u, merges)) = left.iter_mut().find(|(u, _)| u.repo == *repo) else { continue };
         let deploys = |m: &Merge| {
             runs.iter().any(|d| {
                 d.passed()
+                    && tag.is_none_or(|name| d.branch.as_deref() == Some(name))
                     && plan.deploy.deploys_qa_for(u.key.as_deref(), &d.workflow, d.branch.as_deref(), m.base.as_deref())
             })
         };
@@ -568,6 +588,11 @@ pub fn contained(
         out.push((repo.clone(), sha.clone(), found));
     }
     out
+}
+
+fn qa_tag_matches(deploy: &crate::config::DeployConfig, key: Option<&str>, tag: &str) -> bool {
+    key.and_then(|key| deploy.qa_tags.get(key))
+        .is_some_and(|globs| globs.iter().any(|glob| super::gate::glob_match(glob, tag)))
 }
 
 /// `sync gh --json` for a whole sync.
@@ -634,10 +659,11 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
             let contained = |repo: &str, sha: &str| {
                 f.contained
                     .iter()
-                    .find(|(r, s, _)| r == repo && s == sha)
-                    .and_then(|(_, _, found)| found.as_ref().ok())
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
+                    .filter(|(r, s, _)| r == repo && s == sha)
+                    .filter_map(|(_, _, found)| found.as_ref().ok())
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
             };
             for ((repo, sha), runs) in rows.deploys {
                 for d in runs {
@@ -650,17 +676,29 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
                     }
                     if finished {
                         out.qa_deploys.extend(record_deploy(tx, &ctx, &repo, &sha, &d)?);
-                        out.qa_deploys.extend(record_contained(tx, &ctx, &repo, &sha, &d, contained(&repo, &sha))?);
+                        out.qa_deploys.extend(record_contained(tx, &ctx, &repo, &sha, &d, &contained(&repo, &sha))?);
                     }
                 }
             }
             for c in &rows.direct {
                 ops::emit(tx, &ctx, direct_commit(&ctx, c))?;
             }
+            // A QA tag can deploy a commit outside the histories of the base branches we queried.
+            for tag in rows.tags {
+                let key = ctx.cfg.gh.resolve(&tag.repo).map(|(k, _)| k);
+                let is_qa = qa_tag_matches(&ctx.cfg.deploy, key.as_deref(), &tag.name);
+                for d in tag.runs.iter().filter(|d| is_qa && d.passed() && d.branch.as_deref() == Some(tag.name.as_str())) {
+                    if !ctx.cfg.deploy.is_qa_deploy(key.as_deref(), &d.workflow) {
+                        continue;
+                    }
+                    out.qa_deploys.extend(record_deploy(tx, &ctx, &tag.repo, &tag.sha, d)?);
+                    out.qa_deploys.extend(record_contained(tx, &ctx, &tag.repo, &tag.sha, d, &contained(&tag.repo, &tag.sha))?);
+                }
+            }
             // Branch commits only credit the merges they contain; their runs aren't stored or announced.
             for ((repo, sha), runs) in rows.heads {
                 for d in runs.iter().filter(|d| d.passed()) {
-                    out.qa_deploys.extend(record_contained(tx, &ctx, &repo, &sha, d, contained(&repo, &sha))?);
+                    out.qa_deploys.extend(record_contained(tx, &ctx, &repo, &sha, d, &contained(&repo, &sha))?);
                 }
             }
         }
