@@ -414,6 +414,7 @@ fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in
         covered_by: None,
         reply_to: None,
         detail: None,
+        shared_work: None,
         sent_at: now,
     };
     let mut ta = HttpTransport::new(&h.url, &ana2);
@@ -1416,6 +1417,7 @@ fn the_team_room_crosses_the_hub_with_the_link() {
         covered_by: None,
         reply_to: None,
         detail: None,
+        shared_work: None,
         sent_at: now,
     };
     let mut ta = to_a.clone();
@@ -1625,6 +1627,7 @@ fn fyi(id: &str, text: &str) -> Envelope {
         covered_by: None,
         reply_to: None,
         detail: None,
+        shared_work: None,
         sent_at: T0.parse().unwrap(),
     }
 }

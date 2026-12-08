@@ -68,6 +68,7 @@ pub struct Outgoing {
     pub kind: TeamKind,
     pub text: String,
     pub work: Option<String>,
+    pub shared_work: Option<crate::contract::SharedId>,
     pub covered_by: Option<String>,
     pub reply_to: Option<String>,
     pub detail: Option<Value>,
@@ -104,6 +105,7 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
         covered_by: out.covered_by.clone(),
         reply_to: out.reply_to.clone(),
         detail,
+        shared_work: out.shared_work,
         sent_at: ctx.now,
     };
     env.check()?;
@@ -538,7 +540,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
     // Review of #113 (M2): each laptop numbers its own items, so a teammate's id names an item here only when it is a
     // team outcome (one id on every board), or when the envelope answers this laptop's own message about its item.
     let answers_ours = local.is_some() && !follow_up;
-    let mut work = env.work.as_ref().filter(|id| id.parse::<crate::contract::SharedId>().is_ok()).cloned();
+    let mut work = None;
     if let Some(w) = &env.work
         && tx.work(w)?.is_some()
         && (answers_ours || is_team_outcome(&*tx, w)?)
@@ -572,10 +574,12 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         to: if reply_to.is_some() { None } else { Some(target(&*tx, loom, env)?) },
         text,
         work,
+        shared_work: env.shared_work,
         follow_up: follow_up && reply_to.is_some(),
         reply_to,
         detail,
-        team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind, "work": env.work, "reply_to": env.reply_to})),
+        team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind, "work": env.work,
+            "shared_work": env.shared_work, "reply_to": env.reply_to})),
         ..Default::default()
     };
     msg::post(tx, loom, &p)
