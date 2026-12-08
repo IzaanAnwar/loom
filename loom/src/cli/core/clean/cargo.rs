@@ -1,0 +1,179 @@
+//! Prune stale artifacts in loom's shared Cargo targets while builds are idle.
+
+use std::fs::{self, File};
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::cli::app::App;
+use crate::domain::model::Source;
+use crate::domain::ops::{lock, settings};
+
+const PRUNE_KEY: &str = "clean.cargo_pruned_at";
+const PRUNE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const KEEP_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+
+pub(in crate::cli::core) fn before_heavy(app: &mut App) {
+    let result = app.write(Source::Cli, |tx, ctx| {
+        let last = tx.meta(PRUNE_KEY)?.and_then(|last| last.parse::<crate::clock::Ts>().ok());
+        if last.is_some_and(|last| last > ctx.now.minus(PRUNE_INTERVAL))
+            || !lock::held(tx, "heavy", ctx.now)?.is_empty()
+        {
+            return Ok(0);
+        }
+
+        let root = super::expand(&settings::get(tx, ctx.cfg, "scheduler.target_root")?);
+        let cutoff = UNIX_EPOCH + Duration::from_millis(ctx.now.minus(KEEP_AGE).unix_ms().max(0) as u64);
+        // The write transaction serializes against new heavy leases, including when several runs queue together.
+        let mut freed = 0;
+        for_each_dir(&root, |target| {
+            for_each_dir(target, |profile| {
+                freed += prune_profile(profile, cutoff);
+            });
+        });
+        tx.set_meta(PRUNE_KEY, &ctx.now.to_string())?;
+        Ok(freed)
+    });
+    match result {
+        Ok(freed) if freed > 0 => eprintln!("loom: pruned {} of stale Cargo artifacts", super::gb(freed)),
+        Err(error) => eprintln!("loom: could not prune stale Cargo artifacts: {error}"),
+        _ => {}
+    }
+}
+
+fn for_each_dir(root: &Path, mut visit: impl FnMut(&Path)) {
+    if !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            visit(&entry.path());
+        }
+    }
+}
+
+fn prune_profile(profile: &Path, cutoff: SystemTime) -> u64 {
+    let lock_path = profile.join(".cargo-lock");
+    if !fs::symlink_metadata(&lock_path).is_ok_and(|meta| meta.is_file()) {
+        return 0;
+    }
+    let mut locks = Vec::new();
+    for name in [".cargo-lock", ".cargo-artifact-lock", ".cargo-build-lock"] {
+        let path = profile.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                let Ok(lock) = File::options().read(true).write(true).open(path) else { return 0 };
+                if lock.try_lock().is_err() {
+                    return 0;
+                }
+                locks.push(lock);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && name != ".cargo-lock" => {}
+            _ => return 0,
+        }
+    }
+    prune_artifacts(profile, cutoff)
+}
+
+fn prune_artifacts(profile: &Path, cutoff: SystemTime) -> u64 {
+    let mut freed = 0;
+    for directory in ["deps", "incremental"] {
+        let root = profile.join(directory);
+        if !fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Some((bytes, is_dir)) = stale_artifact(&path, cutoff) else { continue };
+            let removed = match (directory, is_dir) {
+                ("incremental", true) => fs::remove_dir_all(path),
+                ("deps", false) => fs::remove_file(path),
+                _ => continue,
+            };
+            if removed.is_ok() {
+                freed += bytes;
+            }
+        }
+    }
+    freed
+}
+
+fn stale_artifact(path: &Path, cutoff: SystemTime) -> Option<(u64, bool)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.modified().ok()? >= cutoff || meta.accessed().is_ok_and(|access| access >= cutoff) {
+        return None;
+    }
+    if meta.is_file() {
+        return Some((meta.len(), false));
+    }
+    if !meta.is_dir() {
+        return None;
+    }
+    let mut size = 0;
+    for child in fs::read_dir(path).ok()? {
+        let (bytes, _) = stale_artifact(&child.ok()?.path(), cutoff)?;
+        size += bytes;
+    }
+    Some((size, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pruning_drops_only_stale_artifacts_and_keeps_each_target() {
+        let dir = std::env::temp_dir().join(format!("loom-cargo-prune-{}", std::process::id()));
+        let profile = dir.join("debug");
+        let old = UNIX_EPOCH + Duration::from_secs(10);
+        let fresh = UNIX_EPOCH + Duration::from_secs(30);
+        let write = |relative: &str, at| {
+            let path = profile.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "data").unwrap();
+            File::open(&path).unwrap().set_times(fs::FileTimes::new().set_modified(at).set_accessed(at)).unwrap();
+            path
+        };
+        let stale = write("deps/libold.rmeta", old);
+        let active = write("deps/libnew.rmeta", fresh);
+        let incremental = write("incremental/used/file", fresh);
+        let cutoff = UNIX_EPOCH + Duration::from_secs(20);
+        assert_eq!(prune_artifacts(&profile, cutoff), 4);
+        assert!(!stale.exists());
+        assert!(profile.exists() && active.is_file() && incremental.is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cargo_rebuilds_after_its_stale_metadata_is_pruned() {
+        let project = std::env::temp_dir().join(format!("loom-cargo-prune-build-{}", std::process::id()));
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::write(project.join("Cargo.toml"), "[package]\nname = \"prune-fixture\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(project.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }").unwrap();
+        let target = project.join("target");
+        let build = || {
+            let output = std::process::Command::new(env!("CARGO"))
+                .args(["check", "--offline", "--target-dir"])
+                .arg(&target)
+                .current_dir(&project)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        build();
+        let profile = target.join("debug");
+        let deps = profile.join("deps");
+        let old = UNIX_EPOCH + Duration::from_secs(10);
+        for entry in fs::read_dir(&deps).unwrap().map(Result::unwrap) {
+            File::open(entry.path())
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(old).set_accessed(old))
+                .unwrap();
+        }
+        let cutoff = UNIX_EPOCH + Duration::from_secs(20);
+        assert!(prune_profile(&profile, cutoff) > 0);
+        assert_eq!(fs::read_dir(&deps).unwrap().count(), 0);
+        build();
+        assert!(fs::read_dir(&deps).unwrap().count() > 0);
+        fs::remove_dir_all(project).unwrap();
+    }
+}

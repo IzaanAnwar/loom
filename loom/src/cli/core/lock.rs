@@ -305,9 +305,10 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str)
         }
         if !cleaned {
             cleaned = true;
-            if super::clean::auto(app, facts.disk_free_bytes) {
-                v = crate::server::machine::admit(&app.cfg, others).1;
-            }
+            super::clean::cargo::before_heavy(app);
+            let (cleaned_facts, _) = crate::server::machine::admit(&app.cfg, others);
+            super::clean::auto(app, cleaned_facts.disk_free_bytes.or(facts.disk_free_bytes));
+            v = crate::server::machine::admit(&app.cfg, others).1;
         }
         if v.ok {
             if !said.is_empty() {
