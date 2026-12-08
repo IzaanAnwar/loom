@@ -579,6 +579,7 @@ impl Config {
         cfg.sync_full_every()?;
         cfg.jira.interval()?;
         cfg.council.validate()?;
+        cfg.gh.validate()?;
         cfg.coord.port_range()?;
         cfg.coord.process_idle()?;
         cfg.coord.queue_ttl()?;

@@ -62,6 +62,32 @@ impl GhConfig {
         Ok(format!("{owner}/{name}"))
     }
 
+    /// The GitHub slug of the entry whose repo name is `name` (a clone directory's name, never a key).
+    pub fn full_for_name(&self, name: &str) -> Option<String> {
+        self.repos.values().find(|entry| Self::repo_name(entry) == name).and_then(|entry| self.repo_full(entry).ok())
+    }
+
+    /// Refuses two entries with the same repo name under different owners: clones, short ids and KPIs are keyed
+    /// by the bare name, so they would mix the two repos.
+    pub fn validate(&self) -> Result<()> {
+        let mut seen: BTreeMap<String, String> = BTreeMap::new();
+        for entry in self.repos.values() {
+            let Ok(full) = self.repo_full(entry) else { continue };
+            let name = Self::repo_name(entry).to_ascii_lowercase();
+            match seen.get(&name) {
+                Some(other) if !other.eq_ignore_ascii_case(&full) => {
+                    return Err(Error::usage(format!(
+                        "loom.toml [gh.repos] has two repos named {name:?} ({other} and {full}): give one a distinct name"
+                    )));
+                }
+                _ => {
+                    seen.insert(name, full);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The distinct GitHub repositories configured for sync.
     pub fn full_repos(&self) -> Result<Vec<String>> {
         let mut repos = self.repos.values().map(|entry| self.repo_full(entry)).collect::<Result<Vec<_>>>()?;
@@ -281,15 +307,34 @@ mod tests {
     #[test]
     fn pr_url_matches_only_its_configured_owner_and_repo() {
         let mut cfg = GhConfig { owner: "acme".into(), ..Default::default() };
-        cfg.repos.insert("app".into(), "loom".into());
+        cfg.repos.insert("app".into(), "acme-app".into());
         cfg.repos.insert("desktop".into(), "otherowner/loom".into());
         for (repo, expected) in
-            [("acme/loom", Some("app")), ("OtherOwner/LOOM", Some("desktop")), ("unknown/loom", None)]
+            [("acme/acme-app", Some("app")), ("OtherOwner/LOOM", Some("desktop")), ("unknown/loom", None)]
         {
             let url = format!("https://github.com/{repo}/pull/7");
             assert_eq!(cfg.repo_key_for_pr_url(&url).as_deref(), expected, "{url}");
         }
         assert_eq!(cfg.pr_url("desktop#7").unwrap(), "https://github.com/otherowner/loom/pull/7");
+    }
+
+    #[test]
+    fn the_same_repo_name_under_two_owners_is_refused() {
+        let mut cfg = GhConfig { owner: "acme".into(), ..Default::default() };
+        cfg.repos.insert("app".into(), "loom".into());
+        cfg.repos.insert("again".into(), "acme/loom".into());
+        assert!(cfg.validate().is_ok(), "the same repo twice is fine");
+        cfg.repos.insert("desktop".into(), "otherowner/loom".into());
+        assert!(cfg.validate().unwrap_err().to_string().contains("two repos named \"loom\""));
+    }
+
+    #[test]
+    fn a_path_name_is_never_read_as_a_key() {
+        let mut cfg = GhConfig { owner: "acme".into(), ..Default::default() };
+        cfg.repos.insert("app".into(), "backend".into());
+        cfg.repos.insert("backend".into(), "frontend".into());
+        assert_eq!(cfg.full_for_name("backend").as_deref(), Some("acme/backend"));
+        assert_eq!(cfg.full_for_name("nothing"), None);
     }
 
     #[test]
