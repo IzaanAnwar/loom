@@ -538,3 +538,23 @@ mod tests {
         assert_eq!(exe_name("loom"), if cfg!(windows) { "loom.exe" } else { "loom" });
     }
 }
+
+/// Minutes east of UTC at `unix_secs` in this computer's time zone (Today's day starts at local midnight, CER-769).
+/// Zero where loom can't read the zone yet (Windows).
+pub fn local_offset_minutes(unix_secs: i64) -> i16 {
+    #[cfg(unix)]
+    {
+        let at: libc::time_t = unix_secs;
+        // SAFETY: localtime_r is thread-safe and writes only into `tm`, which outlives the call.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
+            return 0;
+        }
+        i16::try_from(tm.tm_gmtoff / 60).unwrap_or(0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = unix_secs;
+        0
+    }
+}
