@@ -377,7 +377,7 @@ fn an_agent_under_full_access_says_why_and_never_passes_an_owner_only_gate_alone
     // agent can't switch that off under the grant.
     let relayed = ops::decide::How { relayed: true, context: Some("owner in chat: 'approve 610'".into()), head: None };
     let refused = answer(&mut env, relayed).unwrap_err();
-    assert!(refused.message.contains("owner's alone"), "{}", refused.message);
+    assert!(refused.message.contains("owner's own confirmation"), "{}", refused.message);
     let off = |tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx| {
         ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), Some("the flow before D-1023"))
     };
@@ -391,16 +391,67 @@ fn an_agent_under_full_access_says_why_and_never_passes_an_owner_only_gate_alone
         head: None,
     };
     let ruled = answer(&mut env, rule).unwrap_err();
-    assert!(ruled.message.contains("needs the owner"), "{}", ruled.message);
+    assert!(ruled.message.contains("owner's own confirmation"), "{}", ruled.message);
+    // CER-745 review M1 (D-1392): the owner's words relayed no longer pass even a gate with the setting off; an
+    // agent's yes takes the owner's own proof, grant or not.
     let owners = ops::decide::How {
         relayed: true,
         context: Some("owner in Hoshi's chat 20:24: 'approve 610'".into()),
         head: None,
     };
-    answer(&mut env, owners).unwrap().unwrap();
-    let passed = env.db.read(|r| r.decision(&d.id)).unwrap().unwrap();
-    let from = passed.answer_from.unwrap();
-    assert!(from.relayed && from.context.unwrap().contains("approve 610"), "the gate shows the owner's words");
+    assert!(answer(&mut env, owners).is_err(), "relayed words never pass a gate");
+    assert_eq!(env.db_decision(&d.id).state, DecisionState::Open);
+    let needed = env
+        .try_as(&session("s1"), Source::Cli, |_, ctx| {
+            Ok(ops::proven::needed(ctx, &d, "Approve", &ops::decide::How::default()))
+        })
+        .unwrap();
+    assert!(needed, "under the grant too, the agent's yes asks the owner's proof");
+}
+
+/// CER-745 review M1: under the grant, an agent's yes to a prod gate with a rule as its reason, a copied owner answer,
+/// a supersede and a drop are all refused without the owner's proof.
+#[test]
+fn every_agent_yes_to_a_gate_needs_the_owners_proof() {
+    let mut env = Env::new("gate-agent-yes-proof");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
+    let w = env.work("Prod release");
+    let ask = |env: &mut Env, what: &str| {
+        let input = DecisionAsk {
+            kind: DecisionKind::Approval,
+            what: what.into(),
+            ask: format!("{what}?"),
+            unblocks: "the prod release".into(),
+            options: vec!["Approve".into(), "Hold".into()],
+            gate_for: Some(GateFor::Prod),
+            work_id: Some(w.clone()),
+        };
+        env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id
+    };
+    let gate = ask(&mut env, "Ship the renewal fix to prod");
+    let rule = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()), head: None };
+    let ruled =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &gate, "Approve", &rule));
+    assert!(ruled.and_then(|r| r).is_err(), "a rule and the grant pass no gate");
+
+    let twin = ask(&mut env, "Ship the renewal fix to prod now");
+    env.as_(&human(), |tx, ctx| ops::decide::answer_with(tx, ctx, &twin, "Approve", &Default::default())).unwrap();
+    let copied = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+        ops::decide::answer_from_twin(tx, ctx, &gate, &twin, &Default::default())
+    });
+    assert!(copied.is_err(), "a copied yes isn't the owner's proof");
+    let superseded = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+        ops::decide::supersede(tx, ctx, &twin, "Approve now", "faster", &rule)
+    });
+    assert!(superseded.is_err(), "nor is a supersede");
+    let dropped =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::drop_with(tx, ctx, &gate, Some("moot"), &rule));
+    assert!(dropped.is_err(), "nor a drop, which lets it through");
+    assert_eq!(env.db_decision(&gate).state, DecisionState::Open);
+    let hold =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &gate, "Hold", &rule));
+    assert!(hold.and_then(|r| r).is_ok(), "an agent's Hold, saying why, still holds it");
 }
 
 /// CER-626: a merge gate passes only on the owner's yes. "Explain the changes and ask again" keeps it open and tells
@@ -498,8 +549,7 @@ fn merge_gates_are_the_owners_alone_and_show_what_their_pr_holds() {
     };
     // The flow before D-1023: an agent passes it under the grant, saying why.
     set(&mut env, "off");
-    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()), head: None };
-    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how)).unwrap();
+    agent_passed_before(&mut env, "s1", &d.id);
     assert!(check(&mut env), "passed by an agent while the setting is off");
     // Owner-only: that answer no longer lets the merge through, and the gate waits on the owner with its PR's facts.
     set(&mut env, "on");
@@ -561,6 +611,18 @@ fn on_needs_you(env: &mut Env, id: &str) -> bool {
 fn told(env: &mut Env, sid: &str) -> Vec<String> {
     let now = env.now();
     env.db.read(|r| ops::msg::list(r, now, sid, false)).unwrap().into_iter().map(|m| m.text).collect()
+}
+
+/// An agent's yes recorded before CER-745 (D-1392), when a grant and a rule could pass a gate: databases still hold
+/// such answers, and the owner-only rules keep holding the merge on them.
+fn agent_passed_before(env: &mut Env, sid: &str, id: &str) {
+    let (id, sid) = (id.to_string(), sid.to_string());
+    env.as_(&session(&sid), move |tx, ctx| {
+        let d = ops::need_decision(&*tx, &id)?;
+        let from = json!({"via": "session", "actor": ctx.actor.id, "session_id": sid, "context": "owner rule R-1"});
+        let ev = ctx.event(ty::DECISION_ANSWERED).decision(&id).work(d.work_id.as_deref()).outcome("ok");
+        ops::emit(tx, ctx, ev.data(json!({"answer": "Approve", "from": from}))).map(|_| ())
+    });
 }
 
 fn owner_answers(env: &mut Env, id: &str, answer: &str) -> std::result::Result<Decision, loom::error::Error> {
@@ -814,8 +876,7 @@ fn a_hold_is_told_only_to_a_live_session() {
     };
     let asked = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), None));
-    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()), head: None };
-    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &asked.id, "Approve", &how)).unwrap();
+    agent_passed_before(&mut env, "s1", &asked.id);
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("on"), None));
     sync(&mut env, &w, "1234567abcd", "SUCCESS");
     env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "exit", None));
@@ -866,8 +927,7 @@ fn a_session_whose_pr_waits_on_the_owners_gate_keeps_its_claims() {
     let d = gate(&mut env, &w);
     env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, PR, ClaimHow::Auto, None));
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), None));
-    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()), head: None };
-    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how)).unwrap();
+    agent_passed_before(&mut env, "s1", &d.id);
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("on"), None));
     assert!(on_needs_you(&mut env, &d.id));
     env.advance(49 * 60);
@@ -895,8 +955,7 @@ fn an_agent_asked_merge_gate_an_agent_passed_waits_on_the_owner() {
     };
     let asked = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), None));
-    let how = ops::decide::How { relayed: false, context: Some("owner rule R-1".into()), head: None };
-    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &asked.id, "Approve", &how)).unwrap();
+    agent_passed_before(&mut env, "s1", &asked.id);
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("on"), None));
     assert!(!on_needs_you(&mut env, &asked.id), "no PR open on its item yet");
     sync(&mut env, &w, "1234567abcd", "SUCCESS");
@@ -921,7 +980,7 @@ fn no_agent_supersedes_drops_or_copies_onto_a_merge_gate() {
     let id = d.id.clone();
     let drop =
         env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::drop_with(tx, ctx, &id, Some("moot"), &relayed));
-    assert!(drop.unwrap_err().message.contains("owner's alone"));
+    assert!(drop.unwrap_err().message.contains("owner's own confirmation"));
     let twin_ask = DecisionAsk {
         kind: DecisionKind::Approval,
         what: "Merge the invoices change".into(),
@@ -935,12 +994,12 @@ fn no_agent_supersedes_drops_or_copies_onto_a_merge_gate() {
     owner_answers(&mut env, &twin.id, "Approve").unwrap();
     let copied = env
         .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_from_twin(tx, ctx, &id, &twin.id, &relayed));
-    assert!(copied.unwrap_err().message.contains("owner's alone"));
+    assert!(copied.unwrap_err().message.contains("owner's own confirmation"));
     owner_answers(&mut env, &d.id, "Hold").unwrap();
     let superseded = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
         ops::decide::supersede(tx, ctx, &id, "Approve", "the owner said so", &relayed)
     });
-    assert!(superseded.unwrap_err().message.contains("owner's alone"));
+    assert!(superseded.unwrap_err().message.contains("owner's own confirmation"));
     assert!(!owner_only_check(&mut env, &w).ok);
 }
 
@@ -960,9 +1019,10 @@ fn a_config_file_never_turns_owner_only_gates_off() {
     env.start_session("s1");
     env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
     let d = gate(&mut env, &w);
+    // An agent's Hold, which no proof covers, still meets the owner-only rule the file can't turn off.
     let how = ops::decide::How { relayed: true, context: Some("owner in chat".into()), head: None };
     let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
-        ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how).map(|o| o.map(|_| ()))
+        ops::decide::answer_with(tx, ctx, &d.id, "Hold", &how).map(|o| o.map(|_| ()))
     });
     assert!(refused.unwrap_err().message.contains("owner's alone"));
 }
@@ -1595,9 +1655,7 @@ fn an_agents_gate_answer_passes_only_with_a_fresh_owner_proof_for_that_head() {
     });
     assert!(plain.and_then(|r| r).is_err(), "no proof: refused");
     let needed = env
-        .try_as(&session("s1"), Source::Cli, |tx, ctx| {
-            Ok(proven::needed(&*tx, ctx, &d, "Approve", &Default::default()))
-        })
+        .try_as(&session("s1"), Source::Cli, |_, ctx| Ok(proven::needed(ctx, &d, "Approve", &Default::default())))
         .unwrap();
     assert!(needed, "the agent's approve asks the owner's proof");
 
@@ -1661,6 +1719,14 @@ fn the_proof_text_never_carries_the_askers_words() {
     let (prompt, head) = env.db.read(|r| ops::proven::gate_prompt(r, &d)).unwrap();
     let risk = env.state(&w).risk;
     assert_eq!((prompt, head), (format!("approve the prod gate {} on {w} (risk {risk})", d.id), None));
+    let words = env.db.read(|r| ops::proven::gate_words(r, &d)).unwrap();
+    assert_eq!(words, format!("answer the prod gate {} on {w} (risk {risk})", d.id), "the owner's own answer too");
+
+    // CER-745 review S4: a merge gate with no PR head loom has seen can't be confirmed: it would pass every head.
+    let input = DecisionAsk { gate_for: Some(GateFor::Merge), what: "Merge it".into(), ..input };
+    let merge = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input));
+    let refused = env.db.read(|r| ops::proven::gate_prompt(r, &merge)).unwrap_err();
+    assert!(refused.message.contains("hasn't synced"), "{}", refused.message);
 }
 
 /// CER-745: an owner config change is shown whole as each exact `key = value`, and the proof closes only the config

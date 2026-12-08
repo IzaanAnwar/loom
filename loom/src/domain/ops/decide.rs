@@ -699,7 +699,7 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     let ctx = &guard_gate(ctx, &d, "answer")?;
     super::skip_ci::guard_answer(&*tx, ctx, &d)?;
     guard_relay(&*tx, ctx, &d, how)?;
-    guard_agent_gate(&*tx, ctx, &d, how)?;
+    guard_agent_gate(&*tx, ctx, &d, how, gate_approves(d.kind, &d.options, answer))?;
     if asks_more_on_gate(&d, answer) {
         let text = format!(
             "The owner didn't approve {} (\"{}\"): {}. It stays open: do what was asked, then ask again \
@@ -869,9 +869,19 @@ fn fold_twin(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, answer: &str, how: &How) 
 /// or where the owner said yes (`--context`). A gate whose PR's council needs the owner (money or pricing UI) passes
 /// only on the owner's own words relayed (`--relayed --context`), never on the grant alone: on 2026-11-23 three merge
 /// gates of a PR whose council said "money and pricing UI is the owner's call" read "Approve (agent:main in Hoshi)".
-fn guard_agent_gate(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()> {
+fn guard_agent_gate(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How, approves: bool) -> Result<()> {
     if d.gate_for.is_none() || ctx.actor.kind != ActorKind::Agent {
         return Ok(());
+    }
+    // CER-745 (D-1392): an agent's yes to any gate (an approving answer, a copied one, a supersede, a drop) is the
+    // owner's only with their own proof, given in `proven::answer`: never on a grant, a rule or relayed words.
+    if approves {
+        return Err(Error::refused(format!(
+            "{id} is a gate: an agent's yes passes it only with the owner's own confirmation, never on a grant or \
+             relayed words. Run `loom decide answer {id} Approve` (no --relayed): loom asks the owner's system check \
+             showing what it approves. Or the owner passes it on the board",
+            id = d.id
+        )));
     }
     // D-1023: every merge gate comes to the owner. With `gates.owner_only` on (the default) no agent passes one,
     // under full access or relaying: the owner approves it on the board's Needs you page or in a terminal.
@@ -901,11 +911,6 @@ fn guard_agent_gate(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Resul
         )));
     }
     Ok(())
-}
-
-/// Why loom refuses an agent's answer to gate `d` (`guard_gate`, `guard_agent_gate`), or None when it would take it.
-pub fn agent_gate_refusal(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Option<Error> {
-    guard_gate(ctx, d, "answer").and_then(|c| guard_agent_gate(r, &c, d, how)).err()
 }
 
 /// The gate's PR has a council check only the owner passes, at its current head.
@@ -960,10 +965,10 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
         context: how.context.clone().or_else(|| Some(format!("the owner's answer to {twin}"))),
         head: None,
     };
-    guard_agent_gate(&*tx, ctx, &d, &copied)?;
     let (Some(answer), Some(source)) = (t.answer.clone(), t.answer_from.clone()) else {
         return Err(Error::refused(format!("{twin} has no answer to copy")));
     };
+    guard_agent_gate(&*tx, ctx, &d, &copied, gate_approves(d.kind, &d.options, &answer))?;
     // Only the owner's word travels (review r1 S2): their own answer, or one relayed with where they said it.
     let owners = t.answered_by.as_deref() == Some(ctx.cfg.me.id.as_str())
         || (source.relayed && source.context.as_deref().is_some_and(|c| !c.trim().is_empty()));
@@ -1036,7 +1041,7 @@ pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &st
     let ctx = &guard_gate(ctx, &d, "supersede")?;
     super::skip_ci::guard_answer(&*tx, ctx, &d)?;
     guard_relay(&*tx, ctx, &d, how)?;
-    guard_agent_gate(&*tx, ctx, &d, how)?;
+    guard_agent_gate(&*tx, ctx, &d, how, gate_approves(d.kind, &d.options, answer))?;
     match d.state {
         DecisionState::Open => return Err(Error::usage(format!("{id} is open: answer it with `loom decide answer`"))),
         DecisionState::Dropped => return Err(Error::refused(format!("{id} was dropped; ask again instead"))),
@@ -1362,8 +1367,8 @@ pub fn drop_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>, how
              decide drop {id} --reason \"...\" --relayed --context \"<where they said it>\"`"
         )));
     }
-    // CER-626: dropping a gate lets its merge through, so an agent clears the same bar as answering it.
-    guard_agent_gate(&*tx, ctx, &d, how)?;
+    // CER-626: dropping a gate lets its merge through, so an agent clears the same bar as a yes.
+    guard_agent_gate(&*tx, ctx, &d, how, true)?;
     // D-1023: a merge gate's drop while its PR is open releases nothing; say what does instead of recording a no-op.
     if ctx.is_human()
         && d.gate_for == Some(GateFor::Merge)

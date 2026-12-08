@@ -28,32 +28,78 @@ impl Proven {
     }
 }
 
-/// loom's words for approving gate `d` now, and its PR's head: from the decision's own facts only.
+/// loom's words for approving gate `d` now, and its PR's head: from the decision's own facts only. A merge gate whose
+/// PR has no head loom has seen is refused: a proof for no head would pass every later one.
 pub fn gate_prompt(r: &dyn Reader, d: &Decision) -> Result<(String, Option<String>)> {
+    let (text, head) = gate_facts(r, d)?;
+    let text = format!("approve {text}");
+    if d.gate_for == Some(GateFor::Merge) && head.is_none() {
+        return Err(Error::refused(format!(
+            "{} gates a merge whose PR head loom hasn't synced, so a confirmation couldn't name the commit it \
+             approves: the owner passes it on the board, or run `loom sync` and ask again",
+            d.id
+        )));
+    }
+    Ok((text, head))
+}
+
+/// What the owner's own terminal answer to gate `d` shows: its facts, with or without a head.
+pub fn gate_words(r: &dyn Reader, d: &Decision) -> Result<String> {
+    Ok(format!("answer {}", gate_facts(r, d)?.0))
+}
+
+/// The gate as loom names it ("the merge gate D-12 for acme/app#5 at 1a2b3c4 on CER-12 (risk high)"), and its head.
+fn gate_facts(r: &dyn Reader, d: &Decision) -> Result<(String, Option<String>)> {
     let Some(gate) = d.gate_for else {
         return Err(Error::usage(format!("{} is not a gate", d.id)));
     };
     let pr = super::gate::pr_of(&d.unblocks).map(|u| r.pr(u)).transpose()?.flatten();
     let head = pr.as_ref().and_then(|p| p.head_sha.clone());
-    let mut text = format!("approve the {gate} gate {}", d.id);
+    let mut text = format!("the {gate} gate {}", d.id);
     if let Some(p) = &pr {
         let at = head.as_deref().map(|h| format!(" at {}", super::gate::short(h))).unwrap_or_default();
-        text.push_str(&format!(" for {}#{}{at}", p.repo, p.number));
+        text.push_str(&format!(" for {}#{}{at}", shown(&p.repo), p.number));
     }
     if let Some(w) = d.work_id.as_deref().map(|w| r.work(w)).transpose()?.flatten() {
-        text.push_str(&format!(" on {} (risk {})", w.id, w.risk.as_str()));
+        text.push_str(&format!(" on {} (risk {})", shown(&w.id), w.risk.as_str()));
     }
     Ok((text, head))
 }
 
-/// Whether an agent's approving answer to gate `d` needs the owner's proof: the answer passes it, and without the
-/// proof loom would refuse it (no grant, a merge gate that is the owner's alone, a gate whose council needs the owner).
-pub fn needed(r: &dyn Reader, ctx: &Ctx, d: &Decision, answer: &str, how: &decide::How) -> bool {
+/// Text as a dialog may show it: controls, bidi overrides and other invisible format characters written out as
+/// `\u{..}`, so what the owner reads is what loom means (CER-745 review S7).
+pub fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| match invisible(c) {
+            true => format!("\\u{{{:x}}}", c as u32),
+            false => c.to_string(),
+        })
+        .collect()
+}
+
+fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{061c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+}
+
+/// Whether an agent's answer to gate `d` takes the owner's proof: every agent's yes to a gate does, grant or not;
+/// a relayed one is refused instead (`decide::guard_agent_gate`).
+pub fn needed(ctx: &Ctx, d: &Decision, answer: &str, how: &decide::How) -> bool {
     ctx.actor.kind == ActorKind::Agent
         && !how.relayed
         && d.gate_for.is_some()
         && decide::gate_approves(d.kind, &d.options, answer)
-        && decide::agent_gate_refusal(r, ctx, d, how).is_some()
 }
 
 /// The owner's answer to gate `id`, given by the proof the agent's command asked for. Refused when the gate or its
@@ -104,6 +150,23 @@ pub fn head_moved(r: &dyn Reader, d: &Decision) -> Result<bool> {
     Ok(!now.as_deref().is_some_and(|h| super::gate::same_sha(h, proved)))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CER-745 review S7: bidi overrides and invisible characters are written out, never shown as they act.
+    #[test]
+    fn invisible_characters_are_written_out() {
+        assert_eq!(shown("main\u{202e}txt.exe"), "main\\u{202e}txt.exe");
+        let change = vec![("agent.ancestors".to_string(), "[\"claude\u{200b}\"]".to_string())];
+        assert_eq!(
+            config_prompt(&change).as_deref(),
+            Some("change loom's owner config: agent.ancestors = [\"claude\\u{200b}\"]")
+        );
+        assert_eq!(shown("acme/acme-app"), "acme/acme-app");
+    }
+}
+
 const CONFIG_KEYS_MAX: usize = 8;
 const CONFIG_VALUE_CHARS: usize = 120;
 
@@ -116,8 +179,16 @@ pub fn config_prompt(changes: &[(String, String)]) -> Option<String> {
     {
         return None;
     }
-    let shown: Vec<String> = changes.iter().map(|(k, v)| format!("{k} = {v}")).collect();
-    Some(format!("change loom's owner config: {}", shown.join(", ")))
+    let each: Vec<String> = changes.iter().map(|(k, v)| format!("{} = {}", shown(k), shown(v))).collect();
+    Some(format!("change loom's owner config: {}", each.join(", ")))
+}
+
+/// What the owner's own terminal change shows when it is too large for `config_prompt`: how many keys, and which.
+pub fn config_summary(changes: &[(String, String)]) -> String {
+    let keys: Vec<String> = changes.iter().take(CONFIG_KEYS_MAX).map(|(k, _)| shown(k)).collect();
+    let more = changes.len().saturating_sub(CONFIG_KEYS_MAX);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    format!("change {} owner config keys in loom: {}{more}", changes.len(), keys.join(", "))
 }
 
 /// After the owner's proof for an agent's config `command`: each open or answered config decision recorded for exactly
@@ -129,7 +200,7 @@ pub fn config_applied(tx: &mut dyn Tx, ctx: &Ctx, command: &str) -> Result<Vec<S
     };
     let owner = Ctx { actor: self_actor(ctx.cfg), source: Source::Cli, grant: None, on_behalf_of: None, ..ctx.clone() };
     let mut out = Vec::new();
-    for d in tx.decisions(&q)?.into_iter().filter(|d| d.kind == DecisionKind::Command) {
+    for d in tx.decisions(&q)?.into_iter().filter(|d| d.kind == DecisionKind::Command && d.gate_for.is_none()) {
         if recorded_command(&*tx, &d.id)?.as_deref() != Some(command) {
             continue;
         }

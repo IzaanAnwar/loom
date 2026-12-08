@@ -71,6 +71,30 @@ pub fn prove_fresh(reason: &str) -> Result<()> {
              on the board or in their own terminal",
         ));
     }
+    confirm(reason)
+}
+
+/// CER-745 review S6: an owner act from a terminal (a gate, an owner config key) asks with loom's words for that act,
+/// as an agent's command does, so a command another program typed into a terminal shows what it would do.
+pub fn prove_act(reason: &str) -> Result<()> {
+    if mode() == Mode::Off || FRESH.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
+    if !at_terminal() {
+        return Err(Error::refused(no_terminal(platform::check())));
+    }
+    confirm(reason)
+}
+
+/// The system's check showing `reason` as given; refused where it can't show it (CER-745 review M2, S3).
+fn confirm(reason: &str) -> Result<()> {
+    if !platform::shows_reason(reason) {
+        return Err(Error::refused(format!(
+            "{} here can't show loom's words for this act (\"{reason}\"), so it can't confirm it: the owner does it on \
+             the board",
+            platform::check()
+        )));
+    }
     platform::authenticate(reason)
         .map_err(|e| Error::refused(format!("{e}. The owner can also do it on the board, or in their own terminal")))?;
     FRESH.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -146,6 +170,11 @@ mod platform {
         "Touch ID or the Mac password"
     }
 
+    /// LocalAuthentication shows the reason as given.
+    pub fn shows_reason(_reason: &str) -> bool {
+        true
+    }
+
     fn sel(name: &str) -> Sel {
         let c = CString::new(name).expect("selector");
         unsafe { sel_registerName(c.as_ptr()) }
@@ -203,6 +232,10 @@ mod platform {
 mod platform {
     pub fn check() -> &'static str {
         owner_proof::check_name()
+    }
+
+    pub fn shows_reason(reason: &str) -> bool {
+        owner_proof::shows_reason(reason)
     }
 
     pub fn authenticate(reason: &str) -> Result<(), String> {

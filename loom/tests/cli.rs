@@ -493,21 +493,22 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     assert_eq!(as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]).0, 3, "the owner's alone");
     assert_eq!(as_agent(&cli, T0, &["setting", "set", "gates.owner_only", "off"]).0, 3, "not the agent's to change");
     cli.ok(T0, &["setting", "set", "gates.owner_only", "off", "--why", "the flow before D-1023"]);
+    // CER-745 (D-1392): with the setting off too, an agent's yes to a gate takes the owner's own proof, which a
+    // database without owner proof can't give: refused, never passed on the grant.
     let (code, d) = as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]);
-    assert_eq!(code, 0, "{d}");
-    assert_eq!(d["answer_from"]["context"].as_str(), Some(why), "the gate shows why it passed");
-    assert_eq!((d["answered_by"].as_str(), d["answered_grant"].as_str()), (Some("agent:main"), Some(id.as_str())));
+    assert_eq!(code, 3, "{d}");
+    cli.ok(T0, &["decide", "answer", &d1, "Approve"]);
     let (code, _) = as_agent(&cli, T0, &["decide", "done", &d1]);
-    assert_eq!(code, 0, "a gate closes under the grant");
+    assert_eq!(code, 0, "a gate the owner answered closes under the grant");
     assert_eq!(as_agent(&cli, T0, &["decide", "drop", &d2]).0, 3, "CER-626: a gate is dropped only saying why");
-    assert_eq!(as_agent(&cli, T0, &["decide", "drop", &d2, "--context", why]).0, 0);
+    assert_eq!(as_agent(&cli, T0, &["decide", "drop", &d2, "--context", why]).0, 3, "a drop lets it through: refused");
     assert_eq!(
         as_agent(&cli, T0, &["work", "move", &w, "done", "--accept", "--reason", "checked by hand"]).0,
         0,
         "an owner's move"
     );
     let detail = cli.ok(T0, &["work", "show", &w]);
-    for kind in ["decision.answered", "decision.done", "decision.dropped", "work.moved"] {
+    for kind in ["decision.done", "work.moved"] {
         let e = event(&detail, kind);
         assert_eq!(e["actor_id"], "agent:main", "{kind}: the real actor, never the owner");
         assert_eq!(
@@ -528,7 +529,10 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     assert!(cli.ok(later, &["status"])["full_access"].is_null());
 
     cli.ok(later, &["grant", "full-access"]);
-    assert_eq!(as_agent(&cli, later, &["decide", "answer", &d3, "Approve", "--context", why]).0, 0, "no expiry");
+    let (code, _) = as_agent(&cli, later, &["decide", "answer", &d3, "Approve", "--context", why]);
+    assert_eq!(code, 3, "a gate never on it");
+    cli.ok(later, &["decide", "answer", &d3, "Approve"]);
+    assert_eq!(as_agent(&cli, later, &["decide", "done", &d3]).0, 0, "no expiry");
     let revoked = cli.ok(later, &["grant", "revoke"]);
     assert_eq!((revoked["active"].as_bool(), revoked["revoked_by"].as_str()), (Some(false), Some("owner")));
     let d4 = gate("Fourth");
