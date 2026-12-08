@@ -52,6 +52,41 @@ pub fn check_name() -> &'static str {
     }
 }
 
+/// Whether this system's check shows `reason` to the person exactly as given: Windows Hello does; polkit shows its
+/// policy's fixed message instead, and Windows PowerShell under WSL keeps only plain characters (`wsl::plain`).
+pub fn shows_reason(reason: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = reason;
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        wsl::powershell().is_some() && wsl::shows(reason)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = reason;
+        false
+    }
+}
+
+/// Why `shows_reason` is false here, for the refusal: where the owner goes instead.
+pub fn unshown_why() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        if wsl::powershell().is_some() {
+            return "Windows Hello under WSL shows only letters, digits, spaces and .,:- so gate and config \
+                    confirmations always go to the board";
+        }
+        "polkit shows its own fixed message, not loom's"
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "this system can't show loom's words"
+    }
+}
+
 /// Asks this system's check once; Ok only when the person passed it.
 pub fn authenticate(reason: &str) -> Result<(), String> {
     #[cfg(windows)]
@@ -132,6 +167,20 @@ mod tests {
     #[test]
     fn the_terminal_is_the_platform_device() {
         assert_eq!(TERMINAL, if cfg!(windows) { "CONIN$" } else { "/dev/tty" });
+    }
+
+    /// CER-745 review M2: polkit shows its policy's fixed message, so a check that can't carry loom's words for the
+    /// act is never used to confirm one.
+    #[cfg(not(windows))]
+    #[test]
+    fn polkit_and_other_systems_cant_show_the_reason() {
+        #[cfg(target_os = "linux")]
+        let polkit = wsl::powershell().is_none();
+        #[cfg(not(target_os = "linux"))]
+        let polkit = true;
+        if polkit {
+            assert!(!shows_reason("approve the prod gate D-1"));
+        }
     }
 
     #[cfg(not(any(windows, target_os = "linux")))]

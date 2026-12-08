@@ -13,6 +13,7 @@ use crate::cli::app::{App, Out};
 use crate::config::{BUILT_IN, Config, merge};
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::{DecisionKind, Source};
+use crate::domain::ops::proven;
 use crate::error::{Error, Result};
 
 /// The only keys an agent may change on its own: what repos exist and where they are, and what search leaves out. Any
@@ -286,9 +287,18 @@ fn write_checked_with(
     next: toml::Table,
     command: &dyn Fn() -> Result<String>,
 ) -> Result<()> {
+    let before = std::fs::read(file).ok();
     let text = toml::to_string(&next).map_err(|e| Error::internal(e.to_string()))?;
     Config::layered(&text, &file.display().to_string())?;
     let touched = owner_changes(&next, file)?;
+    let mut applied: Option<(App, String)> = None;
+    if !touched.is_empty() && is_human(cfg) && cfg.store.db_path()?.is_file() {
+        // CER-745 review S6: the owner's own change asks their proof with loom's words for it, so a command another
+        // program typed into a terminal shows what it changes. (No database yet: nothing to prove against.)
+        let _mode = App::open(false)?;
+        let words = proven::config_prompt(&touched).unwrap_or_else(|| proven::config_summary(&touched));
+        crate::owner::prove_act(&words)?;
+    }
     if !touched.is_empty() && !is_human(cfg) {
         let command = command()?;
         let keys: Vec<&str> = touched.iter().map(|(k, _)| k.as_str()).collect();
@@ -326,13 +336,30 @@ fn write_checked_with(
                  agent's, so it would only ask you again. Run this in a separate terminal: `{command}`"
             )));
         }
-        let d = app.write(Source::Cli, |tx, ctx| crate::domain::ops::decide::ask(tx, ctx, &ask))?;
-        return Err(Error::refused(format!(
-            "{} {} the owner's to change; asked the owner as {} (they run `{command}`)",
-            keys.join(", "),
-            if keys.len() == 1 { "is" } else { "are" },
-            d.id
-        )));
+        // CER-745: the owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
+        let proof = match proven::config_prompt(&touched) {
+            Some(prompt) => crate::owner::prove_fresh(&prompt).map_err(|e| e.message),
+            None => Err("the change is too large to show whole in one owner dialog".to_string()),
+        };
+        if proof.is_ok() {
+            applied = Some((app, command));
+        } else {
+            let why = proof.err().unwrap_or_default();
+            let extra = json!({"command": command});
+            let d = app.write(Source::Cli, |tx, ctx| crate::domain::ops::decide::ask_with(tx, ctx, &ask, extra))?;
+            return Err(Error::refused(format!(
+                "{} {} the owner's to change, and the owner didn't confirm it ({why}); asked the owner as {} (they \
+                 run `{command}`, or confirm when you run it again)",
+                keys.join(", "),
+                if keys.len() == 1 { "is" } else { "are" },
+                d.id
+            )));
+        }
+    }
+    // CER-745 review S5: the owner confirmed this change to the file as it was; a change made meanwhile is never
+    // overwritten unseen.
+    if !touched.is_empty() {
+        still_as_read(file, &before)?;
     }
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;
@@ -340,6 +367,20 @@ fn write_checked_with(
     let tmp = file.with_extension("toml.new");
     std::fs::write(&tmp, text).map_err(|e| Error::internal(format!("cannot write {}: {e}", tmp.display())))?;
     std::fs::rename(&tmp, file).map_err(|e| Error::internal(format!("cannot write {}: {e}", file.display())))?;
+    if let Some((mut app, command)) = applied {
+        app.write(Source::Cli, |tx, ctx| proven::config_applied(tx, ctx, &command))?;
+    }
+    Ok(())
+}
+
+/// The file is as it was read before the owner's confirmation, or the change is refused.
+fn still_as_read(file: &Path, before: &Option<Vec<u8>>) -> Result<()> {
+    if std::fs::read(file).ok() != *before {
+        return Err(Error::refused(format!(
+            "{} changed while the owner confirmed: nothing was written; run the command again",
+            file.display()
+        )));
+    }
     Ok(())
 }
 
@@ -476,6 +517,20 @@ fn init(cfg: &Config, file: &Path, dry_run: bool, force: bool) -> Result<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CER-745 review S5: a change made to the file while the owner confirmed is never overwritten unseen.
+    #[test]
+    fn a_file_changed_during_the_confirmation_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("loom-config-still-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("loom.toml");
+        std::fs::write(&file, "[work]\nprefix = \"CER\"\n").unwrap();
+        let before = std::fs::read(&file).ok();
+        assert!(still_as_read(&file, &before).is_ok());
+        std::fs::write(&file, "[work]\nprefix = \"X\"\n").unwrap();
+        assert!(still_as_read(&file, &before).unwrap_err().message.contains("changed while the owner confirmed"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn keys_values_and_remotes() {

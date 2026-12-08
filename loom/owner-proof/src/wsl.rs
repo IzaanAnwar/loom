@@ -30,6 +30,11 @@ pub fn plain(reason: &str) -> String {
     reason.chars().filter(|c| c.is_ascii_alphanumeric() || " .,:-".contains(*c)).collect()
 }
 
+/// Whether Windows Hello under WSL shows `reason` as given: only when nothing in it is cut (CER-745 review S3).
+pub fn shows(reason: &str) -> bool {
+    plain(reason) == reason
+}
+
 const SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
@@ -89,6 +94,16 @@ pub fn authenticate(powershell: &std::path::Path, reason: &str) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gate and config confirmations always carry characters the cut removes ("#", "/", "(", "="), so under WSL they
+    /// always go to the board; only plain text would be shown.
+    #[test]
+    fn a_reason_with_cut_characters_is_not_shown_as_given() {
+        assert!(!shows("approve the merge gate D-12 for acme/acme-app#560 at 1234567 on CER-12 (risk high)"));
+        assert!(!shows("approve the prod gate D-12 on CER-12 (risk low)"));
+        assert!(!shows("change loom's owner config: agent.ancestors = []"));
+        assert!(shows("confirm an owner action in loom"));
+    }
 
     #[test]
     fn wsl_kernels_are_recognised() {

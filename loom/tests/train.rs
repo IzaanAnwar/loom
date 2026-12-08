@@ -530,7 +530,7 @@ fn answers_keep_their_provenance_and_conflicts_are_caught() {
     let from = on_board.answer_from.clone().unwrap();
     assert_eq!((from.via, from.actor.as_str()), (AnswerVia::Board, "owner"));
 
-    let how = decide::How { relayed: true, context: Some("M-123".into()) };
+    let how = decide::How { relayed: true, context: Some("M-123".into()), head: None };
     let relayed = env
         .try_as(&session("s2"), Source::Cli, |tx, ctx| decide::answer_with(tx, ctx, &d.id, "wait, hold it", &how))
         .unwrap();
@@ -567,7 +567,7 @@ fn answers_keep_their_provenance_and_conflicts_are_caught() {
     let a = ask(&mut env, "Tag landing v0.1.35", Some(&w), None);
     let b = ask(&mut env, "tag landing  v0.1.35.", Some(&w), None);
     env.as_(&human(), |tx, ctx| decide::answer(tx, ctx, &a.id, "Approve"));
-    let relayed = decide::How { relayed: true, context: Some("the owner, in s2".into()) };
+    let relayed = decide::How { relayed: true, context: Some("the owner, in s2".into()), head: None };
     env.as_(&session("s2"), |tx, ctx| decide::answer_with(tx, ctx, &b.id, "Wait", &relayed)).unwrap();
     let cs = env.db.read(|r| decide::conflicts(r, T0.parse().unwrap())).unwrap();
     assert_eq!(cs.len(), 1);
@@ -582,7 +582,7 @@ fn answers_keep_their_provenance_and_conflicts_are_caught() {
 
     let g = ask(&mut env, "Merge gate", Some(&w), Some(GateFor::Merge));
     env.as_(&human(), |tx, ctx| decide::answer(tx, ctx, &g.id, "Approve"));
-    let how = decide::How { relayed: true, context: Some("M-9".into()) };
+    let how = decide::How { relayed: true, context: Some("M-9".into()), head: None };
     let r = env.try_as(&session("s2"), Source::Cli, |tx, ctx| decide::supersede(tx, ctx, &g.id, "Hold", "x", &how));
     assert_eq!(r.unwrap_err().code, ErrorCode::Refused, "a gate is the owner's to supersede");
 

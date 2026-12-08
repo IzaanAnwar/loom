@@ -342,11 +342,11 @@ fn another_agents_answer_never_stands_in_for_the_owners() {
     env.start_session("s2");
     let q = question("Ship landing v0.1.36 to prod?", &["Ship it", "Hold"]);
     let Asked::Opened { decision } = ask(&mut env, "s1", &q, "tu-1") else { panic!() };
-    let how = ops::decide::How { relayed: false, context: None };
+    let how = ops::decide::How { relayed: false, context: None, head: None };
     let refused = env
         .try_as(&session("s2"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &decision, "Ship it", &how));
     assert!(refused.is_err(), "a session doesn't answer another session's question");
-    let how = ops::decide::How { relayed: true, context: Some("the owner said so in s2".into()) };
+    let how = ops::decide::How { relayed: true, context: Some("the owner said so in s2".into()), head: None };
     env.as_(&session("s2"), |tx, ctx| ops::decide::answer_with(tx, ctx, &decision, "Ship it", &how)).unwrap();
     let qs = vec![q.clone()];
     let opened = vec![Asked::Opened { decision: decision.clone() }];
@@ -1035,7 +1035,7 @@ fn another_session_cant_supersede_drop_or_reword_a_question_it_has_no_part_in() 
         }
     };
     assert!(!tried(&mut env, "s3", &sup(decision.clone(), How::default())), "nor replaces its answer");
-    let relayed = How { relayed: true, context: Some("the owner said so in M-12".into()) };
+    let relayed = How { relayed: true, context: Some("the owner said so in M-12".into()), head: None };
     assert!(tried(&mut env, "s3", &sup(decision.clone(), relayed.clone())), "unless relaying the owner");
 
     let q2 = question("Free disk is 8 GB. Clean the npm cache?", &["Clean it", "Leave it"]);
@@ -1329,7 +1329,7 @@ fn cer_561_one_approval_relayed_and_asked_makes_one_decision() {
     let Asked::Opened { decision: copy } = ask(&mut env, "s1", &other, "tu-2") else { panic!("opened") };
     let response = json!({"answers": {other.question.clone(): "Clean it"}});
     env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-2", &response));
-    let how = ops::decide::How { relayed: true, context: Some(format!("AskUserQuestion, {copy}")) };
+    let how = ops::decide::How { relayed: true, context: Some(format!("AskUserQuestion, {copy}")), head: None };
     env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &mine, "Clean it", &how)).unwrap();
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &copy)).state, DecisionState::Done, "carried over");
 }
@@ -1342,7 +1342,7 @@ fn cer_561_the_same_answer_with_a_typo_is_no_conflict() {
     env.start_session("s1");
     let d = ask_with(&mut env, "s1", DecisionKind::Decision, None, "acme drafts lost");
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "not sure scheck once"));
-    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()), head: None };
     for again in ["not sure, check once", "Not Sure scheck once"] {
         let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, again, &how));
         assert!(r.is_ok(), "{again:?} says the same: {r:?}");
@@ -1412,7 +1412,7 @@ fn an_answer_in_other_words_is_a_note_not_a_conflict() {
     })
     .id;
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "Approve (Recommended)"));
-    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()), head: None };
     for again in ["Approve, and ship it after the QA run", "yes, go ahead"] {
         let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, again, &how));
         assert!(r.is_ok(), "{again:?} agrees: {r:?}");
@@ -1476,7 +1476,7 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
         };
         env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id
     };
-    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()) };
+    let how = ops::decide::How { relayed: true, context: Some("the owner, in the pop-up".into()), head: None };
     let d = ask(&mut env, "Ship the reminder copy", "Which copy ships?", vec!["Approve (Recommended)".into(), "Rewrite it".into()]);
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d, "Rewrite it"));
     let r = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d, "Scrap the email entirely", &how));

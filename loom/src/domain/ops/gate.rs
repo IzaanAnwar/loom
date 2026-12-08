@@ -124,7 +124,7 @@ pub fn holding(r: &dyn Reader, ctx: &Ctx, work: Option<&str>, pr: Option<&str>, 
             DecisionState::Dropped => dropped_but_holding(r, ctx, &d)?,
             _ => {
                 let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
-                !approved || (owner_only && !answered_by_owner(&d))
+                !approved || (owner_only && !answered_by_owner(&d)) || super::proven::head_moved(r, &d)?
             }
         };
         if holds {
@@ -209,7 +209,8 @@ pub fn merge_gate_holds(r: &dyn Reader, d: &Decision) -> Result<bool> {
         _ => {
             let approved = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
             let owner_only = super::settings::owner_only_stored(r)?;
-            (!approved || (owner_only && !answered_by_owner(d))) && pr_open_for(r, d)?
+            (!approved || (owner_only && !answered_by_owner(d)) || super::proven::head_moved(r, d)?)
+                && pr_open_for(r, d)?
         }
     })
 }

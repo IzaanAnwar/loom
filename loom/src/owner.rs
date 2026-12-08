@@ -27,6 +27,8 @@ pub enum Mode {
 
 static MODE: OnceLock<Mode> = OnceLock::new();
 static PROVED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+/// Set by a fresh proof (`prove_fresh`): this process's one act is the owner's.
+static FRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TERMINAL: OnceLock<bool> = OnceLock::new();
 
 /// Set once per process from the database (`cli::app::App::open`); a library caller that never sets it, such as a
@@ -52,10 +54,52 @@ pub fn at_terminal() -> bool {
 
 /// Ok once the person has proven they are the owner in this process; refused otherwise.
 pub fn prove() -> Result<()> {
-    if mode() == Mode::Off {
+    if mode() == Mode::Off || FRESH.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(());
     }
     PROVED.get_or_init(ask).clone().map_err(Error::refused)
+}
+
+/// CER-745 (D-1392): one owner proof for the one act an agent's command asks for, the system's dialog showing
+/// `reason`, loom's own words for that act. Asked with or without a terminal (the dialog needs the person, and a
+/// program can't answer it), and never kept for another act: the command does that one act and ends.
+pub fn prove_fresh(reason: &str) -> Result<()> {
+    // A database that never asks has no proof to give, so an agent's act is never confirmed there.
+    if mode() == Mode::Off {
+        return Err(Error::refused(
+            "this database never asks for owner proof, so nothing can confirm an agent's command: the owner does it \
+             on the board or in their own terminal",
+        ));
+    }
+    confirm(reason)
+}
+
+/// CER-745 review S6: an owner act from a terminal (a gate, an owner config key) asks with loom's words for that act,
+/// as an agent's command does, so a command another program typed into a terminal shows what it would do.
+pub fn prove_act(reason: &str) -> Result<()> {
+    if mode() == Mode::Off || FRESH.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
+    if !at_terminal() {
+        return Err(Error::refused(no_terminal(platform::check())));
+    }
+    confirm(reason)
+}
+
+/// The system's check showing `reason` as given; refused where it can't show it (CER-745 review M2, S3).
+fn confirm(reason: &str) -> Result<()> {
+    if !platform::shows_reason(reason) {
+        return Err(Error::refused(format!(
+            "{} here can't show loom's words for this act (\"{reason}\"; {}), so it can't confirm it: the owner does \
+             it on the board",
+            platform::check(),
+            platform::unshown_why()
+        )));
+    }
+    platform::authenticate(reason)
+        .map_err(|e| Error::refused(format!("{e}. The owner can also do it on the board, or in their own terminal")))?;
+    FRESH.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
 }
 
 fn ask() -> std::result::Result<(), String> {
@@ -127,6 +171,15 @@ mod platform {
         "Touch ID or the Mac password"
     }
 
+    /// LocalAuthentication shows the reason as given.
+    pub fn shows_reason(_reason: &str) -> bool {
+        true
+    }
+
+    pub fn unshown_why() -> &'static str {
+        ""
+    }
+
     fn sel(name: &str) -> Sel {
         let c = CString::new(name).expect("selector");
         unsafe { sel_registerName(c.as_ptr()) }
@@ -184,6 +237,14 @@ mod platform {
 mod platform {
     pub fn check() -> &'static str {
         owner_proof::check_name()
+    }
+
+    pub fn shows_reason(reason: &str) -> bool {
+        owner_proof::shows_reason(reason)
+    }
+
+    pub fn unshown_why() -> &'static str {
+        owner_proof::unshown_why()
     }
 
     pub fn authenticate(reason: &str) -> Result<(), String> {

@@ -61,6 +61,7 @@ pub mod plan_facts;
 pub mod process;
 pub mod progress;
 pub mod prompt_answer;
+pub mod proven;
 pub mod proof;
 pub mod proposal;
 pub mod question;
