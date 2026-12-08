@@ -168,7 +168,7 @@ pub fn query(cfg: &GhConfig, ask: &Ask) -> Result<Option<String>> {
         }
         let filter = if t.family.is_empty() { String::new() } else { format!("query: \"{}\", ", t.family) };
         parts.push(format!(
-            "t{i}: repository(owner: \"{owner}\", name: \"{name}\") {{ refs(refPrefix: \"refs/tags/\", {filter} \
+            "t{i}: repository(owner: \"{owner}\", name: \"{name}\") {{ refs(refPrefix: \"refs/tags/\", {filter}\
              first: {TAGS_PER_FAMILY}, orderBy: {{field: TAG_COMMIT_DATE, direction: DESC}}) {{ nodes {{ name target {{ \
              ... on Commit {{ oid {suites} }} ... on Tag {{ target {{ ... on Commit {{ oid {suites} }} }} }} }} }} }} }}",
         ));
