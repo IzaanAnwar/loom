@@ -53,6 +53,13 @@ impl HttpTransport {
         Ok(serde_json::from_value(self.call("POST", "/hub/v1/items/jira", Some(&serde_json::to_value(request)?))?)?)
     }
 
+    /// CER-773: the hub's team insights over the last `days`, and its weekly charts over `weeks`, as the hub sends them.
+    pub fn team_insights(&self, days: u32, weeks: u32) -> Result<Value> {
+        let insights = self.call("GET", &format!("/hub/v1/insights?days={days}"), None)?;
+        let charts = self.call("GET", &format!("/hub/v1/charts?weeks={weeks}"), None)?;
+        Ok(serde_json::json!({"days": days, "weeks": weeks, "insights": insights, "charts": charts}))
+    }
+
     pub fn order_shared(&self, order: SharedOrder) -> Result<SharedItem> {
         Ok(serde_json::from_value(self.call("POST", "/hub/v1/items/order", Some(&serde_json::to_value(order)?))?)?)
     }
