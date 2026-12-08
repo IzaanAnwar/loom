@@ -53,18 +53,7 @@ fn is_branch(s: &str) -> bool {
 pub const NOT_SET_UP: &str = "no GitHub repos to sync yet: run `loom config init` in a clone (or `loom config set gh.owner <org>` and `loom config set gh.repos.<key> <repo>`)";
 
 pub fn repos_query(cfg: &GhConfig, trunks: &[String], done_since: Ts) -> Result<String> {
-    if cfg.owner.is_empty() || cfg.repos.is_empty() {
-        return Err(Error::usage(NOT_SET_UP));
-    }
-    if !is_slug(&cfg.owner) {
-        return Err(Error::usage("loom.toml [gh] owner is not a GitHub name"));
-    }
-    let names = cfg.repo_names();
-    if let Some(bad) = names.iter().find(|n| !is_slug(n)) {
-        return Err(Error::usage(format!("not a GitHub repo name in loom.toml: {bad:?}")));
-    }
-    let repos: Vec<String> = names.iter().map(|n| format!("repo:{}/{n}", cfg.owner)).collect();
-    let repos = repos.join(" ");
+    let repos = repo_qualifiers(cfg)?;
     let since = done_since.to_string();
     let since = since.split('.').next().unwrap_or(&since);
     Ok(format!(
@@ -72,6 +61,13 @@ pub fn repos_query(cfg: &GhConfig, trunks: &[String], done_since: Ts) -> Result<
          done: search(query: \"is:pr is:closed sort:updated-desc updated:>={since}Z {repos}\", type: ISSUE, first: {DONE_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner ...trunks }} ...pr }} }} }}\n}}\n{}",
         fragments(trunks)
     ))
+}
+
+pub(super) fn repo_qualifiers(cfg: &GhConfig) -> Result<String> {
+    if cfg.repos.is_empty() {
+        return Err(Error::usage(NOT_SET_UP));
+    }
+    Ok(cfg.full_repos()?.iter().map(|repo| format!("repo:{repo}")).collect::<Vec<_>>().join(" "))
 }
 
 pub fn pr_query(owner: &str, name: &str, number: i64, trunks: &[String]) -> String {
@@ -114,6 +110,9 @@ mod tests {
         assert!(q.contains("files(first: 100) { nodes { path changeType } }"));
         assert!(q.contains("\"is:pr is:open sort:updated-desc repo:acme/acme-app repo:acme/acme-cert-manager\""));
         assert!(q.contains("is:pr is:closed sort:updated-desc updated:>=2026-11-03T10:00:00Z repo:"));
+        c.repos.insert("loom".into(), "otherowner/loom".into());
+        let q = repos_query(&c, &trunks, since).unwrap();
+        assert_eq!(q.matches("repo:otherowner/loom").count(), 2);
         c.repos.insert("x".into(), "a\") { evil }".into());
         assert!(repos_query(&c, &trunks, since).is_err());
     }

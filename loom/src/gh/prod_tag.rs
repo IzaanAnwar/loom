@@ -42,7 +42,8 @@ fn qa_tag(deploy: &DeployConfig, key: &str, tag: &str) -> bool {
 pub fn watches(r: &dyn Reader, cfg: &Config) -> Result<Vec<Watch>> {
     let releases = r.releases()?;
     let mut out = Vec::new();
-    for (key, repo) in &cfg.gh.repos {
+    for (key, entry) in &cfg.gh.repos {
+        let repo = super::GhConfig::repo_name(entry);
         if !cfg.deploy.deploys(Some(key)) {
             continue;
         }
@@ -56,8 +57,8 @@ pub fn watches(r: &dyn Reader, cfg: &Config) -> Result<Vec<Watch>> {
         families.sort();
         families.dedup();
         if !families.is_empty() {
-            let full = format!("{}/{repo}", cfg.gh.owner);
-            out.push(Watch { key: key.clone(), repo: repo.clone(), full, dir, released, families });
+            let full = cfg.gh.repo_full(entry)?;
+            out.push(Watch { key: key.clone(), repo: repo.to_string(), full, dir, released, families });
         }
     }
     Ok(out)

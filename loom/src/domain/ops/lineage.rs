@@ -68,12 +68,11 @@ pub fn for_work(r: &dyn Reader, cfg: &Config, now: Ts, work: &Work) -> Result<Li
     let mut refs: Vec<String> = Vec::new();
     for pr in r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })? {
         refs.extend(pr.detail.issues.iter().cloned());
-        let name = pr.repo.rsplit('/').next().unwrap_or(&pr.repo).to_string();
         let (deploys, tags) = match &pr.merge_sha {
             Some(sha) => (r.deploys(&pr.repo, sha)?, r.commit_tags(&pr.repo, sha)?),
             None => (Vec::new(), None),
         };
-        let prod = cfg.gh.resolve(&name).map(|(key, _)| {
+        let prod = cfg.gh.resolve(&pr.repo).map(|(key, _)| {
             let tag = services.iter().find(|s| s.key == key).and_then(|s| s.tag.clone());
             let in_prod = pr.state == PrState::Merged
                 && (work.released_in.is_some() && tag.is_some()

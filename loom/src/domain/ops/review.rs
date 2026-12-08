@@ -562,8 +562,12 @@ pub(crate) fn named_sections(file: &str, text: &str, files: &[String]) -> Vec<Li
 /// database thread with the edits it read.
 pub fn profiles(cfg: &Config, mut edits: BTreeMap<String, Vec<Edit>>) -> Vec<Profile> {
     let head = ["origin/HEAD".to_string()];
-    let jobs: Vec<(&String, &String, Vec<Edit>)> =
-        cfg.gh.repos.iter().map(|(key, name)| (key, name, edits.remove(key).unwrap_or_default())).collect();
+    let jobs: Vec<_> = cfg
+        .gh
+        .repos
+        .iter()
+        .map(|(key, entry)| (key, crate::gh::GhConfig::repo_name(entry), edits.remove(key).unwrap_or_default()))
+        .collect();
     // Each repo is a handful of git calls; read them side by side so the page doesn't wait on them in a row.
     std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
@@ -596,7 +600,7 @@ pub fn brief(r: &dyn Reader, cfg: &Config, spec: &str) -> Result<Brief> {
         Error::new(ErrorCode::NotFound, format!("{url} is not synced; run `loom sync gh --pr {url}`"))
     })?;
     let name = pr.repo.rsplit('/').next().unwrap_or(&pr.repo).to_string();
-    let key = cfg.gh.resolve(&name).map(|(k, _)| k).unwrap_or_else(|| name.clone());
+    let key = cfg.gh.resolve(&pr.repo).map(|(k, _)| k).unwrap_or_else(|| name.clone());
     let revs: Vec<String> = pr.base.iter().map(|b| format!("origin/{b}")).chain(["origin/HEAD".to_string()]).collect();
     let tree = RepoTree::open(cfg, &name, &revs);
     Ok(brief_of(cfg, &pr, &key, &name, tree.as_ref(), edits(r, &key)?))

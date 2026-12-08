@@ -316,7 +316,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
             Some(u) => u.merges.push(merge),
             None => undeployed.push(Undeployed {
                 repo: p.repo.clone(),
-                key: cfg.gh.resolve(name).map(|(k, _)| k),
+                key: cfg.gh.resolve(&p.repo).map(|(k, _)| k),
                 dir,
                 merges: vec![merge],
             }),
@@ -782,7 +782,7 @@ fn record_deploy(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, sha: &str, d: &Deploy) 
         .dedupe(format!("{}:{}", ty::DEPLOY_FINISHED, d.id));
     ops::emit(tx, ctx, ev)?;
     let (Some(pr), Some(_)) = (pr, work) else { return Ok(None) };
-    let key = ctx.cfg.gh.resolve(repo.rsplit('/').next().unwrap_or(repo)).map(|(k, _)| k);
+    let key = ctx.cfg.gh.resolve(repo).map(|(k, _)| k);
     let qa = ctx.cfg.deploy.deploys_qa_for(key.as_deref(), &d.workflow, d.branch.as_deref(), pr.base.as_deref());
     if !d.passed() || !qa {
         return Ok(None);
@@ -812,7 +812,7 @@ fn record_contained(
     d: &Deploy,
     merges: &[String],
 ) -> Result<Vec<String>> {
-    let key = ctx.cfg.gh.resolve(repo.rsplit('/').next().unwrap_or(repo)).map(|(k, _)| k);
+    let key = ctx.cfg.gh.resolve(repo).map(|(k, _)| k);
     if merges.is_empty() || !d.passed() || !ctx.cfg.deploy.is_qa_deploy(key.as_deref(), &d.workflow) {
         return Ok(Vec::new());
     }

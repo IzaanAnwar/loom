@@ -106,11 +106,7 @@ pub fn query(cfg: &GhConfig, ask: &Ask) -> Result<Option<String>> {
     if ask.is_empty() {
         return Ok(None);
     }
-    if !is_slug(&cfg.owner) {
-        return Err(Error::usage("loom.toml [gh] owner is missing or not a GitHub name"));
-    }
-    let repos: Vec<String> = cfg.repo_names().iter().map(|n| format!("repo:{}/{n}", cfg.owner)).collect();
-    let repos = repos.join(" ");
+    let repos = super::client::repo_qualifiers(cfg)?;
     let mut parts = Vec::new();
     let state = match ask.since {
         Some(t) => {

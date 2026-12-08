@@ -223,17 +223,18 @@ pub fn run(app: &mut App, cmd: ReleaseCmd) -> Result<Out> {
         }
         ReleaseCmd::Installed { repo, rev, dir } => {
             let gh = &app.cfg.gh;
-            let name = match (&repo, &dir) {
-                (Some(r), _) => gh
-                    .resolve(r)
-                    .map(|(_, n)| n)
-                    .ok_or_else(|| Error::usage(format!("{r} is not a [gh.repos] key or repo")))?,
-                (None, Some(d)) => release::repo_of_checkout(gh, d).ok_or_else(|| {
-                    Error::usage(format!(
-                        "{} is not a clone of a [gh.repos] repo (its origin remote names none): pass --repo <key>",
-                        d.display()
-                    ))
-                })?,
+            let (key, name) = match (&repo, &dir) {
+                (Some(r), _) => {
+                    gh.resolve(r).ok_or_else(|| Error::usage(format!("{r} is not a [gh.repos] key or repo")))?
+                }
+                (None, Some(d)) => {
+                    release::repo_of_checkout(gh, d).and_then(|key| gh.resolve(&key)).ok_or_else(|| {
+                        Error::usage(format!(
+                            "{} is not a clone of a [gh.repos] repo (its origin remote names none): pass --repo <key>",
+                            d.display()
+                        ))
+                    })?
+                }
                 (None, None) => {
                     return Err(Error::usage("which repo was installed? `--dir <its checkout>` or `--repo <key>`"));
                 }
@@ -242,7 +243,7 @@ pub fn run(app: &mut App, cmd: ReleaseCmd) -> Result<Out> {
                 Some(d) => d,
                 None => gh.clone_dir(&name)?,
             };
-            let full = format!("{}/{name}", app.cfg.gh.owner);
+            let full = gh.repo_full(&gh.repos[&key])?;
             let sha = release::rev_parse(&dir, &rev)?;
             let candidates = app.read(|r, _| release::not_installed(r, &full))?;
             let contained: Vec<_> =

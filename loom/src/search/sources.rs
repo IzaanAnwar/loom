@@ -22,7 +22,7 @@ impl Repos {
     pub fn new(cfg: &Config) -> Repos {
         let mut by_alias = BTreeMap::new();
         for (key, name) in &cfg.gh.repos {
-            let name = name.to_ascii_lowercase();
+            let name = crate::gh::GhConfig::repo_name(name).to_ascii_lowercase();
             let short = cfg.gh.short_name(&name).to_string();
             for alias in [key.to_ascii_lowercase(), short, name.clone()] {
                 by_alias.entry(alias).or_insert_with(|| name.clone());

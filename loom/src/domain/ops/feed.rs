@@ -119,12 +119,12 @@ pub fn repo_full(ctx: &Ctx, s: &str) -> Result<String> {
     if s.contains('/') {
         return Ok(s.to_string());
     }
-    let (_, name) = ctx
+    let (key, _) = ctx
         .cfg
         .gh
         .resolve_service(s)
         .ok_or_else(|| Error::usage(format!("not a repo in loom.toml [gh.repos]: {s}")))?;
-    Ok(format!("{}/{name}", ctx.cfg.gh.owner))
+    ctx.cfg.gh.repo_full(&ctx.cfg.gh.repos[&key])
 }
 
 pub fn query(ctx: &Ctx, f: &FeedFilter) -> Result<FeedQuery> {
@@ -221,7 +221,7 @@ fn plural(n: u64, one: &str) -> String {
 impl Names<'_, '_> {
     fn repo_label(&self, full: &str) -> String {
         let name = full.rsplit('/').next().unwrap_or(full);
-        self.ctx.cfg.gh.resolve(name).map(|(k, _)| k).unwrap_or_else(|| name.to_string())
+        self.ctx.cfg.gh.resolve(full).map(|(k, _)| k).unwrap_or_else(|| name.to_string())
     }
 
     fn session_handle(&mut self, session: Option<&str>, run: Option<&str>) -> Result<Option<String>> {

@@ -229,7 +229,7 @@ pub fn park_issues(tx: &mut dyn Tx, ctx: &Ctx, refs: &[String]) -> Result<Vec<St
 /// Open issues in the configured repos that no item links to: no issue link, no imported item, no synced link.
 pub fn untriaged(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<GhIssue>> {
     let parked = parked(r)?;
-    let repos: BTreeSet<String> = ctx.cfg.gh.repo_names().iter().map(|n| format!("{}/{n}", ctx.cfg.gh.owner)).collect();
+    let repos: BTreeSet<String> = ctx.cfg.gh.full_repos()?.into_iter().collect();
     let mut linked: BTreeSet<String> = r.issue_links(None)?.into_iter().map(|l| l.reference).collect();
     linked.extend(
         r.works(&WorkQuery::default())?

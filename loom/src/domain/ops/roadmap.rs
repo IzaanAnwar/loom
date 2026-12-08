@@ -417,11 +417,11 @@ fn ships(r: &dyn Reader, ctx: &Ctx) -> Result<Ships> {
         let merged = merged.into_iter().map(|p| ship(r, p)).collect::<Result<_>>()?;
         services.push(ServiceShips { key: s.key, tag: s.tag, merged });
     }
-    let released_repos: BTreeSet<&str> = ctx.cfg.gh.repos.values().map(String::as_str).collect();
+    let released_repos = ctx.cfg.gh.repo_names();
     let mut unreleased: Vec<Work> = r
         .works(&WorkQuery { states: vec![WorkState::Done], ..Default::default() })?
         .into_iter()
-        .filter(|w| w.released_in.is_none() && w.repo.as_deref().is_some_and(|repo| released_repos.contains(repo)))
+        .filter(|w| w.released_in.is_none() && w.repo.as_deref().is_some_and(|repo| released_repos.contains(&repo)))
         .collect();
     unreleased.sort_by_key(|w| std::cmp::Reverse(w.state_since));
     let done_unreleased = unreleased.iter().take(SHIPS_MAX).map(work_ref).collect();
