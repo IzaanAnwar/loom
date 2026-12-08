@@ -139,12 +139,18 @@ foreach ($theme in @('light', 'dark')) {
     Step 'agent board lists the items by stage' {
         Keys 'ctrl+3'
         Wait 'agent-board'
-        Wait "row-$script:login"
+        Wait 'lane-now'
+        Wait "card-$script:login"
         Shot 'agent-board'
+        Invoke-Ui 'layout-list'
+        Wait 'board-list'
+        Shot 'agent-list'
+        Invoke-Ui 'layout-board'
+        Wait 'board'
     }
 
     Step 'item panel: details and history' {
-        Invoke-Ui "row-$script:notes"
+        Invoke-Ui "card-$script:notes"
         Wait 'item-panel'
         WaitText 'Write the release notes'
         Shot 'item-panel'
@@ -200,7 +206,19 @@ foreach ($theme in @('light', 'dark')) {
         Gone 'search-field'
     }
 
-    foreach ($page in 'overview', 'decisions', 'runs', 'roadmap', 'insights', 'releases', 'reviews', 'learning', 'docs', 'search', 'settings') {
+    Step 'menu bar and filters' {
+        Click 'menu-item'
+        Start-Sleep -Milliseconds 500
+        Shot 'menu-item'
+        Keys 'esc'
+        Keys 'ctrl+3'
+        Invoke-Ui 'filter-menu'
+        Start-Sleep -Milliseconds 500
+        Shot 'filter-menu'
+        Keys 'esc'
+    }
+
+    foreach ($page in 'overview', 'modules', 'labels', 'archive', 'decisions', 'runs', 'roadmap', 'insights', 'releases', 'reviews', 'learning', 'docs', 'search', 'settings') {
         Step "page $page" {
             Click "nav-$page"
             Wait "$page-page"

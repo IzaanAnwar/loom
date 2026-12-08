@@ -37,6 +37,14 @@ public sealed class AppModel
     public Selection? Selected { get; private set; }
     public AgentDetail? AgentDetail { get; private set; }
     public string? Error { get; set; }
+    public List<Space> Spaces { get; private set; } = [];
+    public BoardFilter Filter { get; } = new();
+    public List<LinkedWork> Links { get; private set; } = [];
+
+    /// <summary>Every card on both boards, in one shape for lanes, filters and progress.</summary>
+    public IEnumerable<BoardItem> SharedItems => Shared.Select(BoardItem.From);
+    public IEnumerable<BoardItem> AgentItems => Agents.Select(BoardItem.From);
+    public Space? CurrentSpace => Spaces.FirstOrDefault(s => s.Key == Filter.SpaceKey);
     public bool IsActing { get; private set; }
 
     /// <summary>The loom sequence the app has applied; pages that cache answers reload when it moves.</summary>
@@ -89,6 +97,7 @@ public sealed class AppModel
             Today = await core.CallAsync<TodaySnapshot>("today.get");
             Agents = await core.CallAsync<List<AgentCard>>("agent.list", new { done = AgentsShown == AgentFilter.Done });
             Error = null;
+            if (Spaces.Count == 0) await LoadSpacesAsync();
         }
         catch (LoomException error)
         {
@@ -138,8 +147,119 @@ public sealed class AppModel
     {
         Selected = selection;
         AgentDetail = null;
+        Links = [];
         Notify();
         if (selection is Selection.Agent agent) _ = LoadAgentAsync(agent);
+        if (selection is Selection.Shared shared) _ = LoadLinksAsync(shared);
+    }
+
+    private async Task LoadLinksAsync(Selection.Shared shared)
+    {
+        try
+        {
+            var links = await core.CallAsync<List<LinkedWork>>("shared.links", new { id = shared.Id });
+            if (Selected == shared) Links = links;
+        }
+        catch (LoomException)
+        {
+            // An item from before links were kept, or an older core: the panel shows its parts instead.
+        }
+        Notify();
+    }
+
+    public async Task LoadSpacesAsync()
+    {
+        try
+        {
+            Spaces = await core.CallAsync<List<Space>>("spaces.list");
+        }
+        catch (LoomException)
+        {
+            Spaces = [];
+        }
+    }
+
+    /// <summary>Shows one space (a repo), or every space with null.</summary>
+    public void ShowSpace(string? key)
+    {
+        Filter.SpaceKey = key;
+        Notify();
+    }
+
+    public void ShowAdjacentSpace(int offset) => ShowSpace(Filter.Adjacent(Spaces, offset));
+
+    /// <summary>A filter changed in place (the board's filter menu).</summary>
+    public void FiltersChanged() => Notify();
+
+    public void ClearFilters()
+    {
+        Filter.Clear();
+        Notify();
+    }
+
+    /// <summary>Edits a shared item's fields; a null value clears assignee, parent or repo. Each change joins its history.</summary>
+    public async Task<bool> EditSharedAsync(string id, IReadOnlyDictionary<string, object?> fields)
+    {
+        var args = new Dictionary<string, object?>(fields) { ["id"] = id };
+        return await ActAsync(async () =>
+        {
+            await core.CallAsync<SharedCard>("shared.edit", args);
+            await ReloadSharedAsync(notify: false);
+        });
+    }
+
+    public Task<bool> ArchiveAsync(string id, bool archived) => ActAsync(async () =>
+    {
+        await core.CallAsync<SharedCard>("shared.archive", new { id, archived });
+        await ReloadSharedAsync(notify: false);
+    });
+
+    public Task<bool> RenameAgentAsync(string id, string title) => ActAsync(async () =>
+    {
+        await core.CallAsync("agent.edit", new { id, title = title.Trim() });
+        await RefreshAsync();
+    });
+
+    /// <summary>Moves an agent item before another or to the end of a plan lane; never a stage.</summary>
+    public Task<bool> OrderAgentAsync(string id, string? before, string horizon) => ActAsync(async () =>
+    {
+        if (id == before) return;
+        await core.CallAsync("agent.order", new { id, before, horizon });
+        await RefreshAsync();
+    });
+
+    /// <summary>Moves the selected item one plan lane left or right.</summary>
+    public async Task MoveSelectedAsync(int offset)
+    {
+        var item = Selected switch
+        {
+            Selection.Shared shared => SharedItems.FirstOrDefault(i => i.Id == shared.Id),
+            Selection.Agent agent => AgentItems.FirstOrDefault(i => i.Id == agent.Id),
+            _ => null,
+        };
+        if (item is null || BoardItem.MovedLane(item.Lane, offset) is not { } lane) return;
+        await PlanAsync(item, lane);
+    }
+
+    public Task PlanAsync(BoardItem item, string lane) =>
+        item.Kind == BoardItem.Kinds.Shared ? OrderAsync(item.Id, null, lane) : OrderAgentAsync(item.Id, null, lane);
+
+    private async Task<bool> ActAsync(Func<Task> act)
+    {
+        try
+        {
+            await act();
+            return true;
+        }
+        catch (LoomException error)
+        {
+            Error = error.Message;
+            return false;
+        }
+        finally
+        {
+            Notify();
+        }
     }
 
     private async Task LoadAgentAsync(Selection.Agent agent)

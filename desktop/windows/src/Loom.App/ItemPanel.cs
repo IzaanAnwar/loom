@@ -102,8 +102,27 @@ public sealed class ItemPanel
             column.Children.Add(Ui.Row(6, Ui.Icon(Ui.GlyphAgent, 12, Ui.TextSecondary),
                 Ui.Caption($"{part.Link.LocalId} · {part.Link.Laptop} · {part.Stage.Words()}")));
         }
+        if (Model.Links.Count > 0) column.Children.Add(Ui.Heading("On this laptop", Model.Links.Count));
+        foreach (var linked in Model.Links)
+        {
+            var row = Ui.Column(2, Ui.Button($"{linked.Title} · {linked.Id}", () => shell.Open(new AppModel.Selection.Agent(linked.Id))),
+                Ui.Caption($"{linked.Stage.Words()} · {linked.Prs.Count} PRs · {linked.Evidence.Count} evidence"));
+            foreach (var pr in linked.Prs)
+            {
+                if (pr.Str("url") is not { } url) continue;
+                var link = new HyperlinkButton { Content = $"#{pr.Num("number")} {pr.Str("title")} ({pr.Str("ci")})" };
+                link.Click += (_, _) => Ui.Open(url);
+                row.Children.Add(link);
+            }
+            if (linked.Handoff is { } handoff && handoff.First("body_md", "text") is { } note) row.Children.Add(Ui.Prose(note, Ui.TextSecondary, 12));
+            column.Children.Add(row.Id($"linked-{linked.Id}"));
+        }
         foreach (var comment in item.Comments) column.Children.Add(Comment(comment.Author, comment.Body, comment.At));
-        column.Children.Add(Ui.Button("Copy link", () => SharedBoardPage.Copy(item.Link), glyph: Ui.GlyphLink).Id("panel-copy-link"));
+        var board = BoardItem.From(item);
+        column.Children.Add(Ui.Row(8,
+            Ui.Button("Edit…", () => _ = EditDialog.ShowAsync(shell, item)).Id("panel-edit"),
+            Ui.Button(board.IsArchived ? "Restore" : "Archive", () => _ = Model.ArchiveAsync(item.Id, !board.IsArchived)).Id("panel-archive"),
+            Ui.Button("Copy link", () => BoardPage.Copy(item.Link), glyph: Ui.GlyphLink).Id("panel-copy-link")));
         return Scrolled(column);
     }
 
@@ -123,6 +142,10 @@ public sealed class ItemPanel
             var link = new HyperlinkButton { Content = pr.Title ?? pr.Url };
             link.Click += (_, _) => Ui.Open(pr.Url);
             column.Children.Add(link);
+        }
+        if (Model.Agents.FirstOrDefault(a => a.Id == item.Detail.Work.Id) is { } card)
+        {
+            column.Children.Add(Ui.Button("Rename…", () => _ = ItemMenu.Rename(shell, BoardItem.From(card))).Id("panel-rename"));
         }
         return Scrolled(column);
     }

@@ -190,7 +190,7 @@ public sealed class GitHubSettings(MainWindow shell)
             shown.IsTextSelectionEnabled = true;
             root.Children.Add(shown);
             root.Children.Add(Ui.Row(8,
-                Ui.Button("Copy code", () => SharedBoardPage.Copy(code.UserCode)),
+                Ui.Button("Copy code", () => BoardPage.Copy(code.UserCode)),
                 Ui.Button("Open GitHub", () => Ui.Open(code.VerificationUri)),
                 new ProgressRing { IsActive = true, Width = 16, Height = 16 },
                 Ui.Button("Cancel", CancelSignIn).Id("github-cancel")));

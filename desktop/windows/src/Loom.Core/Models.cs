@@ -20,6 +20,13 @@ public sealed record AgentCard
     public string Stage { get; init; } = "";
     public RowPr? Pr { get; init; }
     public string? On { get; init; }
+    public string? State { get; init; }
+    public string? Horizon { get; init; }
+    public double? PlanRank { get; init; }
+    public string? Repo { get; init; }
+    public string? ParentId { get; init; }
+    public List<string>? Areas { get; init; }
+    public string? AccountableId { get; init; }
 }
 
 public sealed record RowPr
@@ -232,6 +239,17 @@ public sealed record GithubRepo
 }
 
 public sealed record RepoPick(List<string> Repos);
+
+/// <summary>This laptop's item linked to a shared item (shared.links).</summary>
+public sealed record LinkedWork
+{
+    public string Id { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Stage { get; init; } = "";
+    public List<JsonElement> Prs { get; init; } = [];
+    public List<JsonElement> Evidence { get; init; } = [];
+    public JsonElement? Handoff { get; init; }
+}
 
 public sealed record PickResult
 {

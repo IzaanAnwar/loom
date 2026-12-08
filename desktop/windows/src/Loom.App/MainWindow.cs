@@ -19,6 +19,8 @@ public sealed class MainWindow : Window
     private readonly Grid root = new();
     private readonly Grid titleBar = new() { Height = 48 };
     private readonly NavigationView navigation = new();
+    private readonly MenuBar menuBar = new();
+    private int menuSpaces = -1;
     private readonly Grid pageGrid = new();
     private readonly ContentControl pageHost = new()
     {
@@ -74,9 +76,12 @@ public sealed class MainWindow : Window
     private Page Create(Destination page) => page switch
     {
         Destination.Today => new TodayPage(this),
-        Destination.Shared => new SharedBoardPage(this),
-        Destination.Agent => new AgentBoardPage(this),
+        Destination.Shared => new BoardPage(this, BoardItem.Kinds.Shared),
+        Destination.Agent => new BoardPage(this, BoardItem.Kinds.Agent),
         Destination.Overview => new OverviewPage(this),
+        Destination.Modules => new GroupPage(this, modules: true),
+        Destination.Labels => new GroupPage(this, modules: false),
+        Destination.Archive => new ArchivePage(this),
         Destination.Decisions => new DecisionsPage(this),
         Destination.Room => new RoomPage(this),
         Destination.Runs => new RunsPage(this),
@@ -169,7 +174,11 @@ public sealed class MainWindow : Window
         navigation.Content = card;
         Grid.SetRow(navigation, 1);
         root.Children.Add(navigation);
-        RegisterShortcuts();
+        Commands.Register(root, this);
+        var refresh = new KeyboardAccelerator { Key = VirtualKey.F5 };
+        refresh.Invoked += (sender, e) => { e.Handled = true; _ = Model.RefreshAsync(); };
+        root.KeyboardAccelerators.Add(refresh);
+        root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
     }
 
     private void UpdateTitleBarRegions(FrameworkElement search, FrameworkElement newItem)
@@ -183,29 +192,22 @@ public sealed class MainWindow : Window
             return new Windows.Graphics.RectInt32((int)(at.X * scale), (int)(at.Y * scale),
                 (int)(element.ActualWidth * scale), (int)(element.ActualHeight * scale));
         }
-        source.SetRegionRects(NonClientRegionKind.Passthrough, [Rect(search), Rect(newItem)]);
+        source.SetRegionRects(NonClientRegionKind.Passthrough, [Rect(menuBar), Rect(search), Rect(newItem)]);
     }
 
-    private void RegisterShortcuts()
+    public void ShowPalette() => palette.Show();
+
+    public void ToggleSidebar() => navigation.IsPaneOpen = !navigation.IsPaneOpen;
+
+    /// <summary>Switches the board showing between lanes and a list.</summary>
+    public void SwitchLayout()
     {
-        void Add(VirtualKey key, VirtualKeyModifiers modifiers, Action run)
-        {
-            var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
-            accelerator.Invoked += (_, e) => { e.Handled = true; run(); };
-            root.KeyboardAccelerators.Add(accelerator);
-        }
-        foreach (var info in Destinations.All)
-        {
-            if (info.Key is { } key) Add(key, VirtualKeyModifiers.Control, () => Navigate(info.Page));
-        }
-        Add(VirtualKey.Number0, VirtualKeyModifiers.Control, () => Navigate(Destination.Today));
-        Add(VirtualKey.K, VirtualKeyModifiers.Control, palette.Show);
-        Add(VirtualKey.N, VirtualKeyModifiers.Control, () => _ = NewItemDialog.ShowAsync(this));
-        Add((VirtualKey)188, VirtualKeyModifiers.Control, () => Navigate(Destination.Settings));
-        Add(VirtualKey.F5, VirtualKeyModifiers.None, () => _ = Model.RefreshAsync());
-        Add(VirtualKey.Escape, VirtualKeyModifiers.None, () => { if (Model.Selected is not null) Model.Select(null); });
-        root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+        if (pages[Showing] is BoardPage board) board.SwitchLayout();
     }
+
+    /// <summary>A text box has the keyboard: plain keys such as Escape stay with it.</summary>
+    public bool TextHasFocus => root.XamlRoot is { } xamlRoot &&
+        FocusManager.GetFocusedElement(xamlRoot) is TextBox or PasswordBox or AutoSuggestBox or RichEditBox;
 
     public void Navigate(Destination page)
     {
@@ -238,6 +240,11 @@ public sealed class MainWindow : Window
 
     private void RenderNow()
     {
+        if (menuSpaces != Model.Spaces.Count)
+        {
+            menuSpaces = Model.Spaces.Count;
+            Commands.Fill(menuBar, this);
+        }
         pages[Showing].Render();
         panel.Render();
         panelColumn.Width = new GridLength(Model.Selected is null ? 0 : 340);

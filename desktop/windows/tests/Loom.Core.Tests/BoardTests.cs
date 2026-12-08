@@ -1,0 +1,111 @@
+using Loom.Core;
+using Xunit;
+
+namespace Loom.Core.Tests;
+
+public class BoardTests
+{
+    private static SharedCard Card(string id, string horizon = "now", string? repo = null, string? assignee = null, string[]? labels = null) => new()
+    {
+        Id = id, Title = id, Stage = "building", Horizon = horizon, Repo = repo, Assignee = assignee, Labels = [.. labels ?? []],
+    };
+
+    private static readonly List<Space> Spaces =
+    [
+        new() { Key = "app", Repo = "acme/app", Name = "app" },
+        new() { Key = "api", Repo = "acme/api", Name = "api" },
+    ];
+
+    [Fact]
+    public void Lanes_are_plans_and_moving_stops_at_either_end()
+    {
+        Assert.Equal("next", BoardItem.MovedLane("now", 1));
+        Assert.Equal("now", BoardItem.MovedLane("next", -1));
+        Assert.Null(BoardItem.MovedLane("later", 1));
+        Assert.Null(BoardItem.MovedLane("now", -1));
+        Assert.Equal("now", BoardItem.From(Card("shared:x", horizon: "someday")).Lane);
+    }
+
+    [Fact]
+    public void A_space_holds_its_key_name_or_slug()
+    {
+        Assert.True(Spaces[0].Holds("app"));
+        Assert.True(Spaces[0].Holds("ACME/app"));
+        Assert.False(Spaces[0].Holds("acme/api"));
+        Assert.False(Spaces[0].Holds(null));
+    }
+
+    [Fact]
+    public void Filters_combine_space_assignee_label_and_stage()
+    {
+        var filter = new BoardFilter { SpaceKey = "app" };
+        var inApp = BoardItem.From(Card("shared:a", repo: "acme/app", assignee: "alex", labels: ["release"]));
+        var inApi = BoardItem.From(Card("shared:b", repo: "api", assignee: "sam"));
+        Assert.True(filter.Matches(inApp, Spaces));
+        Assert.False(filter.Matches(inApi, Spaces));
+        filter.SpaceKey = null;
+        filter.Assignees.Add("sam");
+        Assert.False(filter.Matches(inApp, Spaces));
+        Assert.True(filter.Matches(inApi, Spaces));
+        filter.Clear();
+        filter.Labels.Add("release");
+        Assert.True(filter.Matches(inApp, Spaces));
+        Assert.False(filter.Matches(inApi, Spaces));
+        filter.Clear();
+        filter.Stages.Add("in_prod");
+        Assert.False(filter.Matches(inApp, Spaces));
+        Assert.True(filter.HasFilters);
+    }
+
+    [Fact]
+    public void Spaces_cycle_with_every_space_first()
+    {
+        var filter = new BoardFilter();
+        Assert.Equal("app", filter.Adjacent(Spaces, 1));
+        filter.SpaceKey = "api";
+        Assert.Equal("api", filter.Adjacent(Spaces, 1));
+        Assert.Equal("app", filter.Adjacent(Spaces, -1));
+        filter.SpaceKey = "app";
+        Assert.Null(filter.Adjacent(Spaces, -1));
+    }
+
+    [Fact]
+    public void Modules_and_labels_count_what_is_done()
+    {
+        var items = new[]
+        {
+            BoardItem.From(Card("shared:p") with { Title = "Parent" }),
+            BoardItem.From(Card("shared:c1", labels: ["release"]) with { Parent = "shared:p", Stage = "in_prod" }),
+            BoardItem.From(Card("shared:c2", labels: ["release"]) with { Parent = "shared:p" }),
+        };
+        var module = Assert.Single(GroupProgress.Modules(items, id => id == "shared:p" ? "Parent" : null));
+        Assert.Equal(("Parent", 1, 2), (module.Title, module.Done, module.Total));
+        var label = Assert.Single(GroupProgress.Labels(items));
+        Assert.Equal(("release", 1, 2), (label.Key, label.Done, label.Total));
+    }
+
+    [Fact]
+    public void Agent_rows_carry_plan_rank_repo_and_parent()
+    {
+        var item = BoardItem.From(new AgentCard
+        {
+            Id = "ACME-7", Title = "t", Stage = "in_pr", Horizon = "next", PlanRank = 2.5, Repo = "app", ParentId = "ACME-1",
+            State = "in_review", Areas = ["billing"],
+        });
+        Assert.Equal(("next", 2.5, "app", "ACME-1", "ACME-7"), (item.Lane, item.Rank, item.Repo, item.Module, item.ShortId));
+        Assert.Equal(["billing"], item.Labels);
+    }
+
+    [Fact]
+    public void An_edit_sends_only_what_changed_and_null_clears()
+    {
+        var item = Card("shared:e", assignee: "alex", labels: ["release"]) with { Body = "b", Parent = "shared:p" };
+        Assert.Empty(SharedEdit.Changes(item, "shared:e", "b", "alex", "shared:p", "release"));
+        var changes = SharedEdit.Changes(item, " New title ", "b", null, "shared:p", "release, docs, docs");
+        Assert.Equal("New title", changes["title"]);
+        Assert.True(changes.ContainsKey("assignee"));
+        Assert.Null(changes["assignee"]);
+        Assert.Equal(["release", "docs"], (List<string>)changes["labels"]!);
+        Assert.Equal("""{"title":"New title","assignee":null,"labels":["release","docs"]}""", Envelope.Encode(changes));
+    }
+}
