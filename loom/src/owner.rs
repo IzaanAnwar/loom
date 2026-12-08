@@ -93,6 +93,17 @@ fn confirm(reason: &str) -> Result<()> {
     Ok(())
 }
 
+/// CER-775: the desktop app's main window, which owns the system check's dialog (Windows Hello) in a process with no
+/// console. 0 clears it. Elsewhere the dialog needs no owner window, so the value is kept and unused.
+pub fn set_owner_window(window: isize) {
+    owner_proof::set_owner_window(window);
+}
+
+/// The window set with `set_owner_window`, if any.
+pub fn owner_window() -> Option<isize> {
+    owner_proof::owner_window()
+}
+
 /// Ask for one desktop action without setting the CLI's cached proof.
 pub fn confirm_action(reason: &str) -> Result<()> {
     if !platform::shows_reason(reason) {

@@ -52,6 +52,13 @@ persist `next_seq`, and keep polling while `has_more` is true. `changed` can
 also be true after a database commit that wrote no events. Fixtures under
 `fixtures/contract/` exercise the wire contract.
 
+The C ABI (`loom-ffi/src/c_abi.rs`, the Windows app's bridge) carries the same calls: `loom_desktop_open(options,
+&error)`, `loom_desktop_call(core, name, args)`, `loom_desktop_changes_poll(core, after_seq, limit)`,
+`loom_desktop_close` and `loom_desktop_string_free` for every returned string. `loom_desktop_paths(config, db)` gives
+the options from the app's `--config` and `--db` arguments (null when not given), as uniffi's `desktop_paths` does, and
+`loom_desktop_owner_window(hwnd)` names the window that owns the Windows Hello dialog for a gate or an owner setting
+(`loom-ffi/src/c_abi_launch.rs`).
+
 ## Files and ownership
 
 | Path | Owner |

@@ -1,0 +1,251 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Loom.Core;
+using Xunit;
+
+namespace Loom.Core.Tests;
+
+public class LaunchArgsTests
+{
+    [Fact]
+    public void Config_and_db_take_a_path_after_them_or_after_an_equals_sign()
+    {
+        var launch = LaunchArgs.Parse(["--config", "a/loom.toml", "--db=b/loom.db", "--other"]);
+        Assert.Equal(Path.GetFullPath("a/loom.toml"), launch.Config);
+        Assert.Equal(Path.GetFullPath("b/loom.db"), launch.Database);
+        Assert.True(launch.Pinned);
+    }
+
+    [Fact]
+    public void No_flags_open_the_users_setup()
+    {
+        var launch = LaunchArgs.Parse(["--verbose"]);
+        Assert.Null(launch.Config);
+        Assert.Null(launch.Database);
+        Assert.False(launch.Pinned);
+    }
+
+    [Theory]
+    [InlineData("--db")]
+    [InlineData("--db=")]
+    [InlineData("--config", "--db", "x.db")]
+    public void A_flag_without_a_path_stops_rather_than_fall_back_to_the_live_database(params string[] args)
+    {
+        var error = Assert.Throws<LoomException>(() => LaunchArgs.Parse(args));
+        Assert.Contains("needs a path", error.Message);
+    }
+
+    [Fact]
+    public void A_tilde_is_the_home_folder()
+    {
+        var launch = LaunchArgs.Parse(["--db", "~/scratch/loom.db"]);
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Assert.Equal(Path.GetFullPath(Path.Combine(home, "scratch/loom.db")), launch.Database);
+    }
+}
+
+public class EnvelopeTests
+{
+    [Fact]
+    public void Ok_answers_decode_and_errors_keep_looms_words()
+    {
+        Assert.Equal(3, Envelope.Decode<ChangePage>("""{"ok":{"events":[],"next_seq":3,"changed":true,"has_more":false}}""").NextSeq);
+        var error = Assert.Throws<LoomException>(() => Envelope.Ok("""{"error":{"code":"refused","exit":3,"message":"this action needs the desktop owner"}}"""));
+        Assert.Equal("this action needs the desktop owner", error.Message);
+        Assert.Equal("refused", error.Code);
+    }
+
+    [Fact]
+    public void Arguments_are_snake_case()
+    {
+        Assert.Equal("""{"id":"x","horizon":"now"}""", Envelope.Encode(new SharedOrder("x", null, "now")));
+        Assert.Equal("""{"after_seq":-1}""", Envelope.Encode(new { after_seq = -1 }));
+        Assert.Equal("{}", Envelope.Encode(null));
+    }
+}
+
+/// <summary>The models read every fixture of loom's desktop contract (loom/fixtures/contract).</summary>
+public class ContractFixtureTests
+{
+    private static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "contract", name));
+
+    private static T Read<T>(string name) =>
+        JsonSerializer.Deserialize<T>(Fixture(name), Envelope.Options) ?? throw new InvalidOperationException(name);
+
+    [Fact]
+    public void Shared_item()
+    {
+        var item = Read<SharedCard>("shared-item.json");
+        Assert.StartsWith("shared:", item.Id);
+        Assert.Equal("in_pr", item.Stage);
+        Assert.Single(item.Comments);
+        Assert.Equal("title", item.History[0].Field);
+        Assert.Equal("Draft notes", Json.Text(item.History[0].Old));
+        Assert.NotEmpty(item.Link);
+    }
+
+    [Fact]
+    public void Github_status_repo_and_teammates()
+    {
+        var status = Read<GithubStatus>("github-status.json");
+        Assert.True(status.Connected);
+        Assert.True(status.ClientIdSet);
+        var repo = Read<GithubRepo>("github-repo.json");
+        Assert.Equal("acme/app", repo.FullName);
+        Assert.Equal("app", repo.Key);
+        var people = Read<List<Teammate>>("teammates.json");
+        Assert.Equal(["Alex", "sam"], people.Select(p => p.Label));
+    }
+
+    [Fact]
+    public void Changes_page()
+    {
+        var page = Read<ChangePage>("changes-page.json");
+        Assert.Equal(13, page.NextSeq);
+        Assert.True(page.Changed);
+    }
+
+    [Fact]
+    public void Every_operation_the_app_calls_is_in_the_contract()
+    {
+        var operations = JsonSerializer.Deserialize<List<string>>(Fixture("operations.json"))!;
+        string[] called =
+        [
+            "today.get", "agent.list", "team.list", "agent.get", "shared.list", "shared.create", "shared.order",
+            "decision.answer", "settings.set", "changes.poll", "github.status", "github.connect.start",
+            "github.connect.poll", "github.disconnect", "github.repos", "github.repos.pick",
+        ];
+        Assert.Empty(called.Except(operations));
+    }
+}
+
+public class UpdaterTests
+{
+    [Theory]
+    [InlineData("windows-v1.2.3", "1.2.3.0")]
+    [InlineData("v0.4.0", "0.4.0.0")]
+    [InlineData("2.0", "2.0.0.0")]
+    [InlineData("v1.2.3-beta.1", "1.2.3.0")]
+    public void Tags_name_versions(string tag, string version) => Assert.Equal(Version.Parse(version), Updater.TagVersion(tag));
+
+    [Theory]
+    [InlineData("nightly")]
+    [InlineData("v1")]
+    [InlineData("")]
+    public void Other_tags_are_not_releases_of_the_app(string tag) => Assert.Null(Updater.TagVersion(tag));
+
+    private static JsonElement Releases(string json) => JsonDocument.Parse(json).RootElement;
+
+    private const string Listed = """
+        [
+          {"tag_name":"windows-v0.3.0","draft":false,"prerelease":false,"body":"three",
+           "assets":[{"name":"Loom-windows-x64.zip","browser_download_url":"https://example.com/0.3.0-x64.zip"}]},
+          {"tag_name":"windows-v0.5.0","draft":false,"prerelease":true,"body":"",
+           "assets":[{"name":"Loom-windows-x64.zip","browser_download_url":"https://example.com/0.5.0-x64.zip"}]},
+          {"tag_name":"windows-v0.4.0","draft":true,"prerelease":false,"body":"",
+           "assets":[{"name":"Loom-windows-x64.zip","browser_download_url":"https://example.com/0.4.0-x64.zip"}]},
+          {"tag_name":"windows-v0.2.0","draft":false,"prerelease":false,"body":"",
+           "assets":[{"name":"Loom-windows-arm64.zip","browser_download_url":"https://example.com/0.2.0-arm64.zip"}]}
+        ]
+        """;
+
+    [Fact]
+    public void The_newest_published_release_with_this_machines_zip_is_offered()
+    {
+        var offer = Updater.Pick(Releases(Listed), new Version(0, 1, 0), Architecture.X64);
+        Assert.NotNull(offer);
+        Assert.Equal(new Version(0, 3, 0, 0), offer.Version);
+        Assert.Equal("https://example.com/0.3.0-x64.zip", offer.AssetUrl);
+        Assert.Equal("three", offer.Notes);
+    }
+
+    [Fact]
+    public void Drafts_prereleases_and_older_builds_are_never_offered()
+    {
+        Assert.Null(Updater.Pick(Releases(Listed), new Version(0, 3, 0), Architecture.X64));
+        var arm = Updater.Pick(Releases(Listed), new Version(0, 1, 0), Architecture.Arm64);
+        Assert.Equal(new Version(0, 2, 0, 0), arm?.Version);
+    }
+
+    [Fact]
+    public async Task A_build_without_a_release_source_never_checks()
+    {
+        var updater = new Updater("  ", new Version(1, 0, 0));
+        Assert.False(updater.Enabled);
+        Assert.Null(await updater.CheckAsync());
+    }
+
+    [Fact]
+    public void The_apply_step_waits_copies_and_restarts()
+    {
+        var script = Updater.ApplyScript();
+        Assert.Contains("Wait-Process -Id $Wait", script);
+        Assert.Contains("Copy-Item", script);
+        Assert.Contains("Start-Process -FilePath $Exe", script);
+    }
+}
+
+/// <summary>The real loom_ffi library, on a scratch database (it runs in CI, where the library is built first; a
+/// machine without it skips these unless LOOM_FFI_REQUIRED=1).</summary>
+public class NativeTests
+{
+    private static bool Available()
+    {
+        var names = new[] { "loom_ffi.dll", "libloom_ffi.so", "libloom_ffi.dylib" };
+        var present = names.Any(name => File.Exists(Path.Combine(AppContext.BaseDirectory, name)));
+        if (!present && Environment.GetEnvironmentVariable("LOOM_FFI_REQUIRED") == "1")
+        {
+            throw new InvalidOperationException("LOOM_FFI_REQUIRED=1 but loom_ffi was not copied beside the tests");
+        }
+        return present;
+    }
+
+    private static (string Config, string Database) Scratch()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"loom-win-core-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        var config = Path.Combine(folder, "loom.toml");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "test-loom.toml"), config);
+        return (config, Path.Combine(folder, "loom.db"));
+    }
+
+    [Fact]
+    public void Launch_paths_pin_the_database_and_refuse_config_alone()
+    {
+        if (!Available()) return;
+        var (config, database) = Scratch();
+        var paths = Envelope.Ok(Native.Paths(config, database));
+        Assert.Equal(database, paths.Str("database"));
+        Assert.True(paths.Bool("pinned"));
+        var refused = Assert.Throws<LoomException>(() => Envelope.Ok(Native.Paths(config, null)));
+        Assert.Contains("--db", refused.Message);
+    }
+
+    [Fact]
+    public void A_scratch_database_opens_answers_today_and_polls_changes()
+    {
+        if (!Available()) return;
+        Environment.SetEnvironmentVariable("LOOM_OWNER_PROOF", "off");
+        var (config, database) = Scratch();
+        using var core = DesktopCore.Open(new LaunchArgs(config, database));
+        Assert.Equal(database, core.DatabasePath);
+        var today = core.Call<TodaySnapshot>("today.get");
+        Assert.False(string.IsNullOrEmpty(today.Date));
+        Assert.Empty(core.Call<List<AgentCard>>("agent.list", new { done = false }));
+        var start = core.Poll(-1);
+        Assert.True(start.NextSeq >= 0);
+        Assert.False(core.Poll(start.NextSeq).HasMore);
+        var unknown = Assert.Throws<LoomException>(() => core.Call("no.such.operation"));
+        Assert.Contains("unknown desktop operation", unknown.Message);
+        var status = core.Call<GithubStatus>("github.status");
+        Assert.False(string.IsNullOrEmpty(status.Host));
+    }
+
+    [Fact]
+    public void The_owner_window_can_be_set_and_cleared()
+    {
+        if (!Available()) return;
+        DesktopCore.SetOwnerWindow(42);
+        DesktopCore.SetOwnerWindow(0);
+    }
+}
