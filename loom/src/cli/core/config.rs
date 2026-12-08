@@ -468,13 +468,7 @@ fn carry_release_keys(before: &Option<Vec<u8>>, after: &Config, writer: &mut Wri
         return Ok(false);
     }
     with_app(writer, |app| {
-        app.write(Source::Cli, |tx, ctx| {
-            tx.set_meta(crate::gh::release::KEYS_MOVING, &ctx.now.to_string())?;
-            for (from, to) in &renames {
-                crate::gh::release::rename_key(tx, ctx, from, to)?;
-            }
-            Ok(true)
-        })
+        app.write(Source::Cli, |tx, ctx| crate::gh::release::begin_renames(tx, ctx, &renames).map(|_| true))
     })
 }
 

@@ -157,6 +157,34 @@ fn a_renamed_key_carries_its_releases() {
     assert!(again.is_empty(), "nothing left under the old key");
 }
 
+/// CER-784 review round 2, S5: key renames run one at a time, and a rename after one that stopped puts that exact
+/// move back first: `app` → `frontend` stopped after moving the releases, so `app` → `web` finds them under `app`.
+#[test]
+fn a_rename_after_a_stopped_one_puts_that_move_back_first() {
+    let mut env = Env::new("releases-rename-serial");
+    let key = env.cfg.gh.repos.keys().next().unwrap().clone();
+    let now = env.now();
+    let release = Release {
+        id: "REL-1".into(),
+        tags: [(key.clone(), "v1".to_string())].into(),
+        recorded_at: now,
+        verified_at: None,
+        work_ids: vec![],
+        merged_into: None,
+        rollback: Default::default(),
+    };
+    env.as_(&human(), |tx, _| tx.insert_release(&release, 1));
+    env.as_(&human(), |tx, ctx| release::begin_renames(tx, ctx, &[(key.clone(), "frontend".into())]));
+    let refused = env.try_as(&human(), Source::Cli, |tx, ctx| release::begin_renames(tx, ctx, &[(key.clone(), "web".into())]));
+    assert!(refused.is_err(), "one rename at a time");
+    env.advance(2);
+    let moved = env.as_(&human(), |tx, ctx| release::begin_renames(tx, ctx, &[(key.clone(), "web".into())]));
+    assert_eq!(moved, ["REL-1"]);
+    let rels = env.db_read(|r| r.releases());
+    assert_eq!(rels[0].tags.get("web").map(String::as_str), Some("v1"));
+    assert!(!rels[0].tags.contains_key("frontend"), "{:?}", rels[0].tags);
+}
+
 /// CER-784 review S5: a rename that moved the releases but never wrote the config is put back on load: a release
 /// key the config doesn't name goes back to the key it was renamed from; a fresh mark (a write in progress) waits.
 #[test]

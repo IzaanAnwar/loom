@@ -412,19 +412,69 @@ pub const KEYS_MOVING: &str = "release.keys_moving";
 /// A config write is quick: a mark this old is one whose write stopped.
 const MOVING_FOR: Duration = Duration::from_secs(60);
 
+/// The rename under way: when it started and its exact moves (`from` → `to`). A mark of only a time (written before
+/// the moves were kept) has none.
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct Moving {
+    at: Option<Ts>,
+    moves: Vec<(String, String)>,
+}
+
+fn moving(tx: &dyn Tx) -> Result<Option<Moving>> {
+    Ok(tx.meta(KEYS_MOVING)?.map(|mark| {
+        serde_json::from_str(&mark).unwrap_or_else(|_| Moving { at: mark.parse().ok(), moves: vec![] })
+    }))
+}
+
+fn fresh(m: &Moving, now: Ts) -> bool {
+    m.at.is_some_and(|at| now.secs_since(at) < MOVING_FOR.as_secs() as i64)
+}
+
+/// CER-784 review round 2, S5: renames one at a time. A rename still under way (a fresh mark) refuses another; one
+/// that stopped is put back exactly first; then this one's moves are kept in the mark and its releases move. The
+/// caller writes the config and clears the mark.
+pub fn begin_renames(tx: &mut dyn Tx, ctx: &Ctx, moves: &[(String, String)]) -> Result<Vec<String>> {
+    if let Some(m) = moving(&*tx)? {
+        if fresh(&m, ctx.now) {
+            return Err(Error::refused("another [gh.repos] key rename is under way: run this one again in a minute"));
+        }
+        put_back(tx, ctx, &m)?;
+    }
+    let mark = Moving { at: Some(ctx.now), moves: moves.to_vec() };
+    tx.set_meta(KEYS_MOVING, &serde_json::to_string(&mark)?)?;
+    let mut moved = Vec::new();
+    for (from, to) in moves {
+        moved.extend(rename_key(tx, ctx, from, to)?);
+    }
+    Ok(moved)
+}
+
 /// CER-784 review S5: a key rename that stopped after the releases moved and before the config was written leaves
-/// release keys the config doesn't name. Each goes back to the one configured key it maps to: the key it was renamed
-/// from, else the configured repo it names. Runs only while a stale mark says a rename stopped. The releases moved.
+/// release keys the config doesn't name. Runs only while a stale mark says a rename stopped. The releases moved.
 pub fn reconcile_keys(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<String>> {
-    let Some(mark) = tx.meta(KEYS_MOVING)? else { return Ok(vec![]) };
-    if mark.parse::<Ts>().is_ok_and(|at| ctx.now.secs_since(at) < MOVING_FOR.as_secs() as i64) {
+    let Some(m) = moving(&*tx)? else { return Ok(vec![]) };
+    if fresh(&m, ctx.now) {
         return Ok(vec![]);
     }
+    let moved = put_back(tx, ctx, &m)?;
+    tx.delete_meta(KEYS_MOVING)?;
+    Ok(moved)
+}
+
+/// The stopped rename's own moves go back first (the config still names `from`, not `to`); then each release key the
+/// config doesn't name goes back to the one configured key it maps to: the key it was renamed from, else the
+/// configured repo it names.
+fn put_back(tx: &mut dyn Tx, ctx: &Ctx, m: &Moving) -> Result<Vec<String>> {
     let gh = &ctx.cfg.gh;
+    let mut moved = Vec::new();
+    for (from, to) in &m.moves {
+        if gh.repos.contains_key(from) && !gh.repos.contains_key(to) {
+            moved.extend(rename_key(tx, ctx, to, from)?);
+        }
+    }
     let renames = tx.events(&EventQuery { kinds: vec![ty::RELEASE_KEY_RENAMED.into()], ..Default::default() })?;
     let missing: BTreeSet<String> =
         tx.releases()?.into_iter().flat_map(|r| r.tags.into_keys()).filter(|k| !gh.repos.contains_key(k)).collect();
-    let mut moved = Vec::new();
     for key in missing {
         let mut to: BTreeSet<String> = renames
             .iter()
@@ -440,7 +490,6 @@ pub fn reconcile_keys(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<String>> {
             moved.extend(rename_key(tx, ctx, &key, only)?);
         }
     }
-    tx.delete_meta(KEYS_MOVING)?;
     Ok(moved)
 }
 
