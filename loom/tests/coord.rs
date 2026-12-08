@@ -654,6 +654,28 @@ impl Bin {
     }
 }
 
+/// Review round 1 N4 (CER-761): `loom session name` from a subagent renames only that subagent's handle; it cannot
+/// rename its session with `--session`, an agent with no run is refused, and the session itself still renames.
+#[test]
+fn session_name_routes_to_the_calling_subagent_or_its_session() {
+    let b = Bin::new("session-name-routing", 2);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.subagent("ag-1", "general-purpose");
+    assert_eq!(b.json(&["session", "name", "Parent"], &[("LOOM_SESSION", "s1")]).0, 0);
+    let agent = [("LOOM_SESSION", "s1"), ("LOOM_AGENT", "ag-1")];
+    let (code, out, err) = b.json(&["session", "name", "History"], &agent);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out["handle"], "Parent/History", "{out}");
+    let (code, _, err) = b.json(&["session", "name", "Other", "--session", "s1"], &agent);
+    assert_ne!(code, 0, "a subagent cannot rename its session: {err}");
+    let (code, _, err) = b.json(&["session", "name", "Ghost"], &[("LOOM_SESSION", "s1"), ("LOOM_AGENT", "ag-none")]);
+    assert_ne!(code, 0, "an agent with no run renames nothing: {err}");
+    let who = b.json(&["room", "who"], &[("LOOM_SESSION", "s1")]).1;
+    let handles: Vec<&str> = who["members"].as_array().unwrap().iter().filter_map(|m| m["handle"].as_str()).collect();
+    assert!(handles.contains(&"Parent") && handles.contains(&"Parent/History"), "{who}");
+    assert!(!handles.iter().any(|h| h.starts_with("Other") || h.starts_with("Ghost")), "{who}");
+}
+
 #[test]
 fn review_scope_allows_only_review_writes_on_the_named_target_and_session() {
     let b = Bin::new("review-scope", 2);
