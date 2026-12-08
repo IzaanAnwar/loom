@@ -672,8 +672,9 @@ fn one(
     Out::new(&w, text::work_line(&w))
 }
 
+/// A list flag as an edit takes it: not given leaves the list, `--flag ""` clears it (CER-743), else the values given.
 fn some_if_given(v: Vec<String>) -> Option<Vec<String>> {
-    (!v.is_empty()).then_some(v)
+    (!v.is_empty()).then(|| v.into_iter().filter(|x| !x.trim().is_empty()).collect())
 }
 
 /// Settled decisions `work show` lists before folding the rest into a count.
@@ -984,4 +985,16 @@ pub fn digest_cmd(app: &mut App) -> Result<Out> {
         }
     }
     Out::new(&d, lines.join("\n"))
+}
+
+#[cfg(test)]
+mod some_if_given_tests {
+    use super::some_if_given;
+
+    #[test]
+    fn an_empty_value_clears_and_no_flag_leaves() {
+        assert_eq!(some_if_given(vec![]), None);
+        assert_eq!(some_if_given(vec![String::new()]), Some(vec![]));
+        assert_eq!(some_if_given(vec!["CER-12".into()]), Some(vec!["CER-12".to_string()]));
+    }
 }
