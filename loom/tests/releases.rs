@@ -91,6 +91,8 @@ fn an_observability_tag_line_does_not_claim_an_infra_item_and_unlink_takes_one_o
     assert_ne!(w.stage, Stage::InProd, "and its stage is derived without it: {:?}", w.stage);
     env.as_(&human(), |tx, ctx| release::verify(tx, ctx, &rid, "Prod checks passed"));
     assert_eq!(env.state(&fd).released_in, None);
+    let stored = env.db_read(|r| r.release(&rid)).unwrap();
+    assert!(!stored.work_ids.contains(&fd), "the unlink is stored, not only returned: {stored:?}");
     let rerecorded = env.as_(&human(), |tx, ctx| {
         release::record(tx, ctx, vec![shipped], &[Range { commits: 2, prs: vec![1, 2], ..Default::default() }])
     });
