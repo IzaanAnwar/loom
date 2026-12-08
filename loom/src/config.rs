@@ -519,11 +519,12 @@ fn default_call_alive() -> String {
     "2h".into()
 }
 
-/// Where Today's day starts. Its load warnings use `[capacity]`.
+/// Where Today's day starts: `utc_offset_minutes` when set, else this computer's local midnight. Its load warnings
+/// use `[capacity]`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct TodayConfig {
-    pub utc_offset_minutes: i16,
+    pub utc_offset_minutes: Option<i16>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

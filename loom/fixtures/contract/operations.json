@@ -1,10 +1,12 @@
 [
   "today.get",
   "agent.list",
+  "team.list",
   "agent.get",
   "shared.list",
   "shared.create",
   "shared.order",
+  "shared.jira",
   "decision.answer",
   "settings.set",
   "changes.poll",

@@ -3,8 +3,8 @@ mod common;
 use common::*;
 use loom::contract::{AgentItemLink, AgentPart, SharedId};
 use loom::domain::input::WorkCreate;
-use loom::domain::model::{Horizon, Source, Stage, WorkState};
-use loom::domain::ops::today_board;
+use loom::domain::model::{CiState, Horizon, Pr, PrAwaiting, PrDetail, PrReview, PrState, Source, Stage, WorkState};
+use loom::domain::ops::{self, today_board};
 use loom::store::Store;
 
 #[test]
@@ -32,9 +32,9 @@ fn today_obeys_the_local_schedule() {
             today_board::read(r, &ctx)
         }).unwrap()
     };
-    assert_eq!(read(&mut env).today.into_iter().map(|w| w.id).collect::<Vec<_>>(), [item.clone()]);
+    assert_eq!(read(&mut env).today.into_iter().map(|w| w.work.id).collect::<Vec<_>>(), [item.clone()]);
     env.advance(24 * 60);
-    assert_eq!(read(&mut env).today.into_iter().map(|w| w.id).collect::<Vec<_>>(), [item, hidden]);
+    assert_eq!(read(&mut env).today.into_iter().map(|w| w.work.id).collect::<Vec<_>>(), [item, hidden]);
 }
 
 #[test]
@@ -70,4 +70,74 @@ fn today_is_one_model_and_warns_at_the_builder_limit() {
     assert!(today.board.warnings.contains(&format!("{limit} builders running, limit {limit}")), "{:?}", today.board.warnings);
     let json = serde_json::to_value(&today).unwrap();
     assert!(json["answers"].is_array() && json["in_progress"].is_array() && json["warnings"].is_array(), "{json}");
+}
+
+/// CER-769 (UI round 1, findings 3 and 6): a Today row carries the item's PR, that PR's CI and who is on it; the
+/// agent board lists work still going, and finished work only when asked for it.
+#[test]
+fn rows_carry_the_pr_its_ci_and_who_is_on_it() {
+    let mut env = Env::new("today-rows");
+    env.start_session("s1");
+    let running = env.work("Build the export");
+    env.builder("s1", &running).unwrap();
+    let pr = Pr {
+        also_work: vec![],
+        url: "https://github.com/acme/app/pull/7".into(),
+        repo: "acme/app".into(),
+        number: 7,
+        author_id: None,
+        branch: Some("eng-1-export".into()),
+        base: Some("main".into()),
+        work_id: Some(running.clone()),
+        title: Some("Export".into()),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::Failure,
+        checks: serde_json::json!([]),
+        head_sha: None,
+        merge_sha: None,
+        opened_at: None,
+        merged_at: None,
+        synced_at: env.now(),
+        detail: PrDetail::default(),
+    };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+    let finished = env.work("Old fix");
+    env.as_(&human(), |tx, ctx| ops::work::move_to(tx, ctx, &finished, WorkState::Done));
+    let now = env.now();
+    let (board, active, done) = env.db.read(|r| {
+        let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
+        Ok((today_board::read(r, &ctx)?, today_board::agent_board(r, false)?, today_board::agent_board(r, true)?))
+    }).unwrap();
+    assert!(board.owner);
+    let row = board.in_progress.iter().find(|row| row.work.id == running).expect("the running item is in progress");
+    assert_eq!(row.pr.as_ref().map(|pr| (pr.number, pr.ci)), Some((7, CiState::Failure)));
+    assert_eq!(row.on.as_deref(), Some("s1"));
+    let json = serde_json::to_value(row).unwrap();
+    assert_eq!((json["id"].as_str(), json["stage"].is_string(), json["pr"]["number"].as_i64()), (Some(running.as_str()), true, Some(7)));
+    let ids = |rows: &[today_board::Row]| rows.iter().map(|row| row.work.id.clone()).collect::<Vec<_>>();
+    assert!(ids(&active).contains(&running) && !ids(&active).contains(&finished), "{:?}", ids(&active));
+    assert_eq!(ids(&done), [finished]);
+}
+
+/// Review round 2, S2: a linked item under a private repo (here through its parent) never publishes its part.
+#[test]
+fn a_private_linked_item_never_leaves_the_laptop() {
+    let mut env = Env::new("private-parts");
+    env.cfg.link.private.repos = vec!["acme/app".into()];
+    let open = env.work("Open item");
+    let parent = env.work_with(WorkCreate { title: "Private parent".into(), repo: Some("acme/app".into()), ..Default::default() });
+    let child = env.work_with(WorkCreate { title: "Child".into(), parent_id: Some(parent), ..Default::default() });
+    let shared: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    for id in [&open, &child] {
+        env.as_(&human(), |tx, ctx| today_board::link(tx, ctx, id, shared));
+    }
+    let now = env.now();
+    let parts = env.db.read(|r| {
+        let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
+        loom::link::desktop::outgoing_parts(r, &ctx)
+    }).unwrap();
+    assert_eq!(parts.into_iter().map(|part| part.link.local_id).collect::<Vec<_>>(), [open]);
 }

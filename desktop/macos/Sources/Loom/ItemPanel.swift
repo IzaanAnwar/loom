@@ -40,7 +40,11 @@ struct ItemPanel: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(item.body).textSelection(.enabled)
                 if let assignee = item.assignee { LabeledContent("Assignee", value: assignee) }
-                Text(item.stage.replacingOccurrences(of: "_", with: " ")).foregroundStyle(.secondary)
+                if let ended = item.ended {
+                    Text("\(ended.capitalized) · was \(item.stage.words)").foregroundStyle(.secondary)
+                } else {
+                    Text(item.stage.words).foregroundStyle(.secondary)
+                }
                 ForEach(item.labels, id: \.self) { Label($0, systemImage: "tag") }
                 if let parent = item.parent, let card = model.shared.first(where: { $0.id == parent }) {
                     Button(card.title) { model.select(.shared(card.id)) }
@@ -62,7 +66,7 @@ struct ItemPanel: View {
                 if let id = item.sharedID, let shared = model.shared.first(where: { $0.id == id }) {
                     Button(shared.title) { model.select(.shared(id)) }
                 }
-                ForEach(item.detail.prs) { pr in Link(pr.title, destination: pr.url) }
+                ForEach(item.detail.prs) { pr in Link(pr.title ?? pr.url.absoluteString, destination: pr.url) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

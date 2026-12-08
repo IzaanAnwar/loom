@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::clock::Ts;
 use crate::contract::*;
-use crate::domain::model::Stage;
+use crate::domain::model::{Horizon, Stage};
 use crate::domain::ops::today_board;
 use crate::domain::team::{rules::PresenceRow, sealed::Boxed};
 use crate::error::{Error, Result};
@@ -131,6 +131,15 @@ fn read_parts(db: &Connection, items: &str, outcomes: &[&str]) -> Result<BTreeMa
     Ok(parts)
 }
 
+pub(super) fn ids(db: &Connection) -> Result<BTreeMap<String, SharedId>> {
+    let mut stmt = db.prepare("SELECT outcome_id, id FROM desktop_item")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    rows.map(|row| {
+        let (outcome, id) = row?;
+        Ok((outcome, id.parse()?))
+    }).collect()
+}
+
 pub(super) fn stage(db: &Connection, outcome: &str) -> Result<Option<Stage>> {
     let id: Option<String> = db.query_row(
         "SELECT id FROM desktop_item WHERE outcome_id=?1", [outcome], |r| r.get(0)
@@ -184,8 +193,8 @@ pub(super) fn create(db: &mut Connection, person: &str, draft: SharedDraft, now:
     )?;
     tx.execute("INSERT INTO card (id, parent_id, description) VALUES (?1,?2,?3)", params![id, parent, draft.body])?;
     tx.execute(
-        "INSERT INTO desktop_item VALUES (?1, ?1, 'now', (SELECT COALESCE(MAX(rank),0)+1 FROM desktop_item WHERE horizon='now'))",
-        [&id],
+        "INSERT INTO desktop_item VALUES (?1, ?1, ?2, (SELECT COALESCE(MAX(rank),0)+1 FROM desktop_item WHERE horizon=?2))",
+        params![id, draft.horizon.unwrap_or(Horizon::Now).as_str()],
     )?;
     for label in draft.labels {
         safe_text(&label, 100)?;
@@ -439,7 +448,7 @@ mod tests {
     use super::super::{HubStore, SqliteHub};
     use crate::clock::Ts;
     use crate::contract::*;
-    use crate::domain::model::Stage;
+    use crate::domain::model::{Horizon, Stage};
     use crate::domain::team::rules::PresenceRow;
     use crate::hub::model::{Fact, LaptopToken, Person};
 
@@ -460,7 +469,7 @@ mod tests {
     }
 
     fn draft(title: &str) -> SharedDraft {
-        SharedDraft { title: title.into(), body: String::new(), parent: None, assignee: None, labels: vec![] }
+        SharedDraft { title: title.into(), body: String::new(), parent: None, assignee: None, labels: vec![], horizon: None }
     }
 
     fn stage_fact(id: &str, outcome: &str, work: &str, stage: &str) -> Fact {
@@ -480,6 +489,16 @@ mod tests {
         let (frames, next) = h.desktop_frames(token, after, now()).unwrap();
         let items = frames.into_iter().filter_map(|f| match f { Frame::Change { item, .. } => Some(item), _ => None }).collect();
         (items, next)
+    }
+
+    /// CER-769 (UI round 1, finding 7): a new shared item lands on the plan its creator picked.
+    #[test]
+    fn a_new_item_lands_on_its_plan() {
+        let h = hub("draft-plan");
+        laptop(&h, "alex");
+        let next = h.shared_create("alex", SharedDraft { horizon: Some(Horizon::Next), ..draft("Later work") }, now()).unwrap();
+        let now_item = h.shared_create("alex", draft("Today work"), now()).unwrap();
+        assert_eq!((next.horizon, now_item.horizon), (Horizon::Next, Horizon::Now));
     }
 
     /// S1: a legacy fact whose stage this binary can't read is skipped, as on the team board; the board and every

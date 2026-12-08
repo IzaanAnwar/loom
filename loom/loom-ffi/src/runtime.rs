@@ -4,8 +4,8 @@ use loom::cli::app::{App, Caller};
 use loom::clock::SystemClock;
 use loom::config::Config;
 use loom::contract::{
-    ChangesArgs, ChangesPage, DecisionAnswerArgs, GithubPoll, GithubSignIn, HistoryEntry, ItemArgs, Operation,
-    RepoPickArgs, SettingArgs,
+    AgentListArgs, ChangesArgs, ChangesPage, DecisionAnswerArgs, GithubPoll, GithubSignIn, HistoryEntry, ItemArgs,
+    Operation, RepoPickArgs, SettingArgs,
 };
 use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
 use loom::gh::host as github;
@@ -15,7 +15,7 @@ use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
 use loom::store::Reader;
 use loom::domain::ops::{today, today_board, work};
 use loom::error::{Error, Result};
-use loom::store::{Db, EventQuery, Store, WorkQuery};
+use loom::store::{Db, EventQuery, Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -39,7 +39,34 @@ enum Identity {
 }
 
 impl Paths {
-    pub(crate) fn discover() -> Result<Self> {
+    /// CER-769: with `--db` (and maybe `--config`) the app opens exactly those files and reads neither the user's
+    /// config nor `LOOM_DB`/`LOOM_CONFIG`, so a test run never reaches the live database. `--config` alone is
+    /// refused: its database would come from the user's setup.
+    pub(crate) fn launch(config: Option<String>, database: Option<String>) -> Result<Self> {
+        let given = |path: Option<String>| path.filter(|path| !path.trim().is_empty()).map(PathBuf::from);
+        match (given(config), given(database)) {
+            (None, None) => Self::discover(),
+            (Some(_), None) => Err(Error::usage("pass --db with --config, so a scratch config never opens the live database")),
+            (config, Some(database)) => {
+                if config.as_ref().is_some_and(|path| !path.is_file()) {
+                    return Err(Error::usage("the --config file does not exist"));
+                }
+                let paths = Self {
+                    config,
+                    database,
+                    repo: std::env::current_dir()?,
+                    gh: find_tool("gh"),
+                    git: find_tool("git"),
+                    acli: find_tool("acli"),
+                    caller: Identity::Owner,
+                };
+                paths.config()?;
+                Ok(paths)
+            }
+        }
+    }
+
+    fn discover() -> Result<Self> {
         let cfg = Config::load()?;
         let config = Config::user_file().filter(|path| path.is_file());
         Ok(Self {
@@ -123,8 +150,12 @@ impl Runtime {
                 value(self.app.read(today::today)?)
             }
             Operation::AgentList => {
+                let args: AgentListArgs = arguments(args)?;
+                value(self.app.read(|r, _| today_board::agent_board(r, args.done))?)
+            }
+            Operation::TeamList => {
                 empty(args)?;
-                value(self.app.read(|r, _| r.works(&WorkQuery::default()))?)
+                value(self.hub()?.teammates()?)
             }
             Operation::AgentGet => {
                 let args: ItemArgs = arguments(args)?;
@@ -141,13 +172,13 @@ impl Runtime {
                 empty(args)?;
                 value(self.app.read(|r, _| desktop::cached(r))?)
             }
-            Operation::SharedCreate | Operation::SharedOrder => {
+            Operation::SharedCreate | Operation::SharedOrder | Operation::SharedJira => {
                 self.app.read(|_, ctx| require_owner(ctx))?;
-                let hub = desktop::transport(&mut self.app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))?;
-                let item = if operation == Operation::SharedCreate {
-                    hub.create_shared(arguments(args)?)?
-                } else {
-                    hub.order_shared(arguments(args)?)?
+                let hub = self.hub()?;
+                let item = match operation {
+                    Operation::SharedCreate => hub.create_shared(arguments(args)?)?,
+                    Operation::SharedOrder => hub.order_shared(arguments(args)?)?,
+                    _ => hub.jira_shared(arguments(args)?)?,
                 };
                 value(item)
             }
@@ -226,6 +257,12 @@ impl Runtime {
                 value(json!({"added": added}))
             }
         }
+    }
+}
+
+impl Runtime {
+    fn hub(&mut self) -> Result<loom::link::HttpTransport> {
+        desktop::transport(&mut self.app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))
     }
 }
 
@@ -389,4 +426,36 @@ fn empty(args: Value) -> Result<()> {
 
 pub(crate) fn value(result: impl Serialize) -> Result<Value> {
     Ok(serde_json::to_value(result)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("loom-ffi-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// CER-769 (UI round 1, finding 9): launch arguments name the only files the app opens.
+    #[test]
+    fn launch_arguments_never_fall_back_to_the_live_database() {
+        let dir = scratch("launch");
+        let config = dir.join("loom.toml");
+        std::fs::write(&config, "").unwrap();
+        let database = dir.join("loom.db");
+        let text = |path: &Path| Some(path.display().to_string());
+
+        let paths = Paths::launch(text(&config), text(&database)).unwrap();
+        assert_eq!((paths.config.as_deref(), paths.database.as_path()), (Some(config.as_path()), database.as_path()));
+        let paths = Paths::launch(None, text(&database)).unwrap();
+        assert_eq!((paths.config, paths.database), (None, database.clone()));
+
+        let refused = |config: Option<String>, database: Option<String>| Paths::launch(config, database).unwrap_err().message;
+        assert!(refused(text(&config), None).contains("--db"));
+        assert!(refused(text(&dir.join("missing.toml")), text(&database)).contains("--config"));
+        assert!(refused(None, Some("relative/loom.db".into())).contains("absolute"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

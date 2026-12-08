@@ -10,7 +10,7 @@ use super::{HttpTransport, linked, read_token};
 use crate::cli::app::{App, Caller};
 use crate::clock::SystemClock;
 use crate::config::Config;
-use crate::contract::{Frame, SharedDraft, SharedItem, SharedOrder};
+use crate::contract::{AgentPart, Frame, SharedDraft, SharedItem, SharedJira, SharedOrder, Teammate};
 use crate::domain::model::Source;
 use crate::domain::ops::{self, today_board};
 use crate::domain::team::rules::PresenceRow;
@@ -41,6 +41,16 @@ impl HttpTransport {
 
     pub fn create_shared(&self, draft: SharedDraft) -> Result<SharedItem> {
         Ok(serde_json::from_value(self.call("POST", "/hub/v1/items", Some(&serde_json::to_value(draft)?))?)?)
+    }
+
+    /// The people on the hub, for a shared item's assignee.
+    pub fn teammates(&self) -> Result<Vec<Teammate>> {
+        Ok(serde_json::from_value(self.call("GET", "/hub/v1/people", None)?)?)
+    }
+
+    /// Asks for, takes back or links a shared item's Jira story.
+    pub fn jira_shared(&self, request: SharedJira) -> Result<SharedItem> {
+        Ok(serde_json::from_value(self.call("POST", "/hub/v1/items/jira", Some(&serde_json::to_value(request)?))?)?)
     }
 
     pub fn order_shared(&self, order: SharedOrder) -> Result<SharedItem> {
@@ -168,9 +178,9 @@ pub fn pull(app: &mut App, hub: &HttpTransport) -> Result<bool> {
 /// Sends this laptop's linked parts and its presence, each on its own: one failing never holds the other. Room
 /// messages and receipts go through the link pass only.
 pub fn publish(app: &mut App, hub: &HttpTransport) -> Result<()> {
-    let (parts, sessions, token) = app.read(|r, ctx| {
+    let (parts, sessions) = app.read(|r, ctx| {
         let share = crate::domain::team::rules::Share::from_config(&ctx.cfg.team.share)?;
-        let parts = if share.items { today_board::linked_parts(r, ctx, "")? } else { vec![] };
+        let parts = if share.items { outgoing_parts(r, ctx)? } else { vec![] };
         let sessions = if !share.presence {
             vec![]
         } else {
@@ -183,17 +193,36 @@ pub fn publish(app: &mut App, hub: &HttpTransport) -> Result<()> {
                     Ok(PresenceRow { session: ops::msg::session_label(&session), status })
                 }).collect::<Result<Vec<_>>>()?
         };
-        Ok((parts, sessions, r.meta(super::TOKEN_ID)?))
+        Ok((parts, sessions))
     })?;
     let parts = serde_json::to_value(parts)?;
-    let parts = publish_if_changed(app, hub, &sent_key(hub, token.as_deref(), "parts"), "parts", &parts);
+    let parts = publish_if_changed(app, hub, &sent_key(hub, "parts"), "parts", &parts);
     let presence = hub.call("POST", "/hub/v1/presence", Some(&serde_json::to_value(sessions)?)).map(|_| ());
     parts.and(presence)
 }
 
-/// Where this laptop remembers what it last sent under its current token: a new token (a re-join) sends again.
-fn sent_key(hub: &HttpTransport, token: Option<&str>, key: &str) -> String {
-    format!("{}sent.{}.{key}", hub.namespace(), token.unwrap_or("-"))
+/// The linked parts this laptop may publish: an item under a private repo, area or ancestor (`[link.private]`) never
+/// leaves, and the next replacement drops one that became private (review round 2, S2).
+pub fn outgoing_parts(r: &dyn Reader, ctx: &ops::Ctx) -> Result<Vec<AgentPart>> {
+    let private = super::rules::Private(&ctx.cfg.link.private);
+    let mut parts = Vec::new();
+    for part in today_board::linked_parts(r, ctx, "")? {
+        if !private.work(r, &part.link.local_id)? {
+            parts.push(part);
+        }
+    }
+    Ok(parts)
+}
+
+/// Where this laptop remembers what it last sent with the credential that sent it: a new token (a re-join) sends
+/// again, and a request still made with the old token never counts for the new one (review round 2, S2).
+fn sent_key(hub: &HttpTransport, key: &str) -> String {
+    format!("{}sent.{}.{key}", hub.namespace(), &http::sha256_hex(&hub.token)[..16])
+}
+
+/// The token on disk is no longer the one this connection uses (`link join` stored a new one): reconnect with it.
+fn credential_changed(app: &App, hub: &HttpTransport) -> bool {
+    read_token(app).map_or(true, |token| token != hub.token)
 }
 
 fn publish_if_changed(app: &mut App, hub: &HttpTransport, meta: &str, key: &str, data: &Value) -> Result<()> {
@@ -241,6 +270,8 @@ struct Live {
     exchange: Option<Instant>,
     fact_pass: Option<Instant>,
     wake: bool,
+    /// A room pass that could not finish runs again no sooner than this.
+    room_after: Option<Instant>,
 }
 
 impl Live {
@@ -250,21 +281,38 @@ impl Live {
             self.exchange = Some(Instant::now());
         }
         if self.fact_pass.is_none_or(|at| at.elapsed() >= super::EVERY) {
-            if super::pass(app, hub, &super::rules::AllowList).is_ok_and(|p| !p.joined_existing) {
+            let through = |p: &super::Pass| !p.joined_existing && p.room.as_ref().is_none_or(|room| room.offline.is_none());
+            if super::pass(app, hub, &super::rules::AllowList).is_ok_and(|p| through(&p)) {
                 self.wake = false;
             }
             self.fact_pass = Some(Instant::now());
         }
-        if self.wake && super::room_pass(app, hub).unwrap_or(false) {
-            self.wake = false;
+        if self.wake && self.room_after.is_none_or(|at| Instant::now() >= at) {
+            self.room(super::room_pass(app, hub), app.clock.now());
         }
+    }
+
+    /// The wake stays until a room pass runs through: a backoff or an outage retries at the hub's deadline, or after
+    /// a short pause (review round 2, S4).
+    fn room(&mut self, left: Result<super::RoomLeft>, now: crate::clock::Ts) {
+        let wait = match left {
+            Ok(super::RoomLeft::Done) => {
+                self.wake = false;
+                self.room_after = None;
+                return;
+            }
+            Ok(super::RoomLeft::Held) => PAUSE,
+            Ok(super::RoomLeft::Retry(Some(at))) => Duration::from_secs(at.secs_since(now) as u64),
+            Ok(super::RoomLeft::Retry(None)) | Err(_) => EXCHANGE,
+        };
+        self.room_after = Some(Instant::now() + wait);
     }
 }
 
 fn connected(app: &mut App, hub: &HttpTransport, rt: &tokio::runtime::Runtime, stop: &AtomicBool, live: &mut Live) -> Result<()> {
     let after = cursor(app, hub)?;
     let mut ws = rt.block_on(hub.websocket(after))?;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) && !credential_changed(app, hub) {
         live.tick(app, hub);
         let received = rt.block_on(async { tokio::time::timeout(PAUSE, ws.next()).await });
         if let Ok(frame) = received {
@@ -282,10 +330,44 @@ fn connected(app: &mut App, hub: &HttpTransport, rt: &tokio::runtime::Runtime, s
 mod tests {
     use super::*;
 
+    /// Review round 2, S4: a room backoff keeps the wake and retries at the hub's deadline; only a pass that ran
+    /// through clears it.
     #[test]
-    fn what_was_sent_is_remembered_per_token() {
-        let hub = HttpTransport::new("https://hub.example", "");
-        assert_ne!(sent_key(&hub, Some("LT-1"), "parts"), sent_key(&hub, Some("LT-2"), "parts"));
-        assert_ne!(sent_key(&hub, None, "parts"), sent_key(&hub, Some("LT-1"), "parts"));
+    fn a_room_backoff_keeps_the_wake_until_the_deadline() {
+        let now: crate::clock::Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+        let mut live = Live { wake: true, ..Default::default() };
+        let before = Instant::now();
+        live.room(Ok(super::super::RoomLeft::Retry(Some(now.plus(Duration::from_secs(120))))), now);
+        assert!(live.wake);
+        assert!(live.room_after.is_some_and(|at| at >= before + Duration::from_secs(119)), "{:?}", live.room_after);
+        live.room(Err(Error::internal("offline")), now);
+        assert!(live.wake && live.room_after.is_some());
+        live.room(Ok(super::super::RoomLeft::Done), now);
+        assert!(!live.wake && live.room_after.is_none());
+    }
+
+    /// Review round 2, S2: what was sent is keyed by the credential that sent it, and a new token on disk ends the
+    /// connection still using the old one.
+    #[test]
+    fn what_was_sent_is_remembered_per_credential() {
+        let (old, new) = (HttpTransport::new("https://hub.example", "old"), HttpTransport::new("https://hub.example", "new"));
+        assert_ne!(sent_key(&old, "parts"), sent_key(&new, "parts"));
+        assert_eq!(sent_key(&old, "parts"), sent_key(&HttpTransport::new("https://hub.example", "old"), "parts"));
+        assert!(!sent_key(&old, "parts").contains("old"), "the token itself is never stored");
+
+        let dir = std::env::temp_dir().join(format!("loom-link-credential-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = App {
+            db: crate::store::Db::open(&dir.join("loom.db")).unwrap(),
+            cfg: Config::layered("", "test").unwrap(),
+            clock: Box::new(crate::clock::FixedClock::new("2026-01-01T12:00:00Z".parse().unwrap())),
+            caller: Caller::default(),
+            json: false,
+        };
+        super::super::write_token(&dir.join(super::super::TOKEN_FILE), "old").unwrap();
+        assert!(!credential_changed(&app, &old));
+        super::super::write_token(&dir.join(super::super::TOKEN_FILE), "new").unwrap();
+        assert!(credential_changed(&app, &old));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

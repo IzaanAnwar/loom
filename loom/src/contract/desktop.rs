@@ -26,10 +26,12 @@ macro_rules! operations {
 operations! {
     Today => "today.get",
     AgentList => "agent.list",
+    TeamList => "team.list",
     AgentGet => "agent.get",
     SharedList => "shared.list",
     SharedCreate => "shared.create",
     SharedOrder => "shared.order",
+    SharedJira => "shared.jira",
     DecisionAnswer => "decision.answer",
     SettingsSet => "settings.set",
     ChangesPoll => "changes.poll",
@@ -39,6 +41,21 @@ operations! {
     GithubDisconnect => "github.disconnect",
     GithubRepos => "github.repos",
     GithubReposPick => "github.repos.pick",
+}
+
+/// The agent board: work still going, or with `done` the newest finished items.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentListArgs {
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// A person on the hub, as the new shared item dialog offers them for assignee.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Teammate {
+    pub id: String,
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

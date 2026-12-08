@@ -1122,6 +1122,13 @@ fn a_linked_item_travels_as_its_local_id_with_the_shared_id_beside_it() {
     };
     a.as_(&human(), |tx, ctx| msg::post(tx, ctx, &post));
     sync(&mut a, &hub);
+    // Review round 2, S5: the sender's own message is in its thread on the shared item too.
+    let now = a.now();
+    let mine = a.db.read(|r| {
+        let ctx = human().resolve(r, &a.cfg, now, Source::Cli)?;
+        loom::domain::ops::team_chat::thread(r, &ctx, shared)
+    }).unwrap();
+    assert_eq!(mine.len(), 1, "the sender's thread on the shared item has its message");
 
     let env = hub.all().pop().unwrap();
     assert_eq!(env.work.as_deref(), Some(local.as_str()), "the old shape: an item id like ENG-1");

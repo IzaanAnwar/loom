@@ -11,28 +11,51 @@ struct OwnerAsk: Decodable, Identifiable {
         let verify: String?
     }
 
+    struct WorkRef: Decodable {
+        let id: String
+        let title: String
+    }
+
     let id: String
     let what: String
     let ask: String
     let unblocks: String
     let options: [String]
     let context: Context
+    let gateFor: String?
+    let work: WorkRef?
+    let sessionName: String?
+    let openedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, what, ask, unblocks, options, context, work
+        case gateFor = "gate_for"
+        case sessionName = "session_name"
+        case openedAt = "opened_at"
+    }
 }
 
 struct RoomAsk: Decodable, Identifiable {
     let id: String
     let text: String
     let fromName: String?
+    let at: String
     enum CodingKeys: String, CodingKey {
-        case id, text
+        case id, text, at
         case fromName = "from_name"
     }
 }
 
 struct ReviewLink: Decodable, Identifiable {
-    let title: String
+    let title: String?
     let url: URL
     var id: URL { url }
+}
+
+struct Teammate: Decodable, Identifiable, Hashable {
+    let id: String
+    let name: String?
+    var label: String { name ?? id }
 }
 
 struct SharedCard: Decodable, Identifiable {
@@ -61,13 +84,35 @@ struct SharedCard: Decodable, Identifiable {
     let link: URL
     let parts: [Part]
     let history: [FieldChange]
+    /// "closed" once it ended without shipping: shown apart from its stage, which comes only from facts.
+    let ended: String?
+
+    var isOpen: Bool { ended == nil }
 }
 
 struct SharedDraft: Encodable {
     let title: String
     let body: String
     let assignee: String?
+    let parent: String?
+    let horizon: String
     let labels: [String] = []
+}
+
+struct AgentQuery: Encodable {
+    let done: Bool
+}
+
+extension String {
+    /// A stage or state as a reader says it: "in_pr" is "in pr".
+    var words: String { replacingOccurrences(of: "_", with: " ") }
+
+    /// loom's timestamps ("2026-12-08T08:15:44.830Z").
+    var loomDate: Date? {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return format.date(from: self) ?? ISO8601DateFormatter().date(from: self)
+    }
 }
 
 struct SharedOrder: Encodable {

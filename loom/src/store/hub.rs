@@ -31,6 +31,10 @@ pub trait HubStore: Send + Sync {
     fn shared_comment(&self, person: &str, id: SharedId, text: &str, now: Ts) -> Result<SharedItem>;
     fn shared_parts(&self, laptop: &LaptopToken, parts: Vec<AgentPart>, now: Ts) -> Result<()>;
     fn shared_stage(&self, outcome: &str) -> Result<Option<crate::domain::model::Stage>>;
+    /// The card behind a shared item.
+    fn shared_outcome(&self, id: SharedId) -> Result<Option<String>>;
+    /// Each card's shared id (outcome id to `shared:<ULID>`), for links that open the desktop app.
+    fn shared_ids(&self) -> Result<std::collections::BTreeMap<String, SharedId>>;
     fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts) -> Result<(Vec<Frame>, i64)>;
     fn desktop_presence(&self, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()>;
     /// Each person's live sessions now (presence frames, outside the feed's sequence).
@@ -493,6 +497,15 @@ impl HubStore for SqliteHub {
 
     fn shared_stage(&self, outcome: &str) -> Result<Option<crate::domain::model::Stage>> {
         desktop::stage(&*self.c.lock()?, outcome)
+    }
+
+    fn shared_outcome(&self, id: SharedId) -> Result<Option<String>> {
+        let db = self.c.lock()?;
+        Ok(db.query_row("SELECT outcome_id FROM desktop_item WHERE id=?1", [id.to_string()], |r| r.get(0)).optional()?)
+    }
+
+    fn shared_ids(&self) -> Result<std::collections::BTreeMap<String, SharedId>> {
+        desktop::ids(&*self.c.lock()?)
     }
 
     fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts) -> Result<(Vec<Frame>, i64)> {

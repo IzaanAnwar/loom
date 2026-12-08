@@ -55,9 +55,10 @@ impl DesktopCore {
     }
 }
 
+/// The paths the app opens: its `--config` and `--db` launch arguments when given, else the user's loom setup.
 #[uniffi::export]
-pub fn desktop_defaults() -> String {
-    json_answer(Paths::discover().and_then(runtime::value))
+pub fn desktop_paths(config: Option<String>, database: Option<String>) -> String {
+    json_answer(Paths::launch(config, database).and_then(runtime::value))
 }
 
 impl DesktopCore {

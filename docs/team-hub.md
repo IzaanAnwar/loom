@@ -80,7 +80,9 @@ areas = ["internal"]
    loom hub token new --db /data/hub.db --person ana --name "ana-laptop"
    ```
 
-   The admin hands the token over privately (for example `loom room secret send --to ana` from a linked laptop).
+   The admin hands the token over privately, through a channel the two of you already use for secrets (a password
+   manager's shared item, say, or an end-to-end encrypted chat). `loom room secret` can't carry it yet: it needs
+   the key pair Ana's laptop makes when it first links.
 3. **Link the laptop:**
 
    ```sh

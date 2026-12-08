@@ -173,6 +173,7 @@ pub const META_HUB_URL: &str = "hub.url";
 /// What one pass knows of every card, read once: each module's feature, each feature's modules, and the keys.
 pub struct Notes {
     url: Option<String>,
+    shared: BTreeMap<String, crate::contract::SharedId>,
     parent: BTreeMap<String, String>,
     modules: BTreeMap<String, Vec<String>>,
     keys: BTreeMap<String, Option<String>>,
@@ -189,7 +190,8 @@ impl Notes {
             }
         }
         let keys = outcomes.iter().map(|v| (v.outcome.id.clone(), v.outcome.jira_key.clone())).collect();
-        Ok(Notes { url: db.meta(META_HUB_URL)?.filter(|u| !u.is_empty()), parent, modules, keys })
+        let url = db.meta(META_HUB_URL)?.filter(|u| !u.is_empty());
+        Ok(Notes { url, shared: db.shared_ids()?, parent, modules, keys })
     }
 
     fn key(&mut self, db: &dyn HubStore, id: &str) -> Result<Option<String>> {
@@ -201,12 +203,13 @@ impl Notes {
         Ok(k)
     }
 
-    /// The card's cross-link: its id and link, its feature or its modules with their keys. Only parts that change
-    /// rarely, so a story is written rarely (the laptop items under a card are on the card, not in Jira).
+    /// The card's cross-link: its id and the desktop link of its shared id (the hub's browser pages are gone,
+    /// review round 2 S7), its feature or its modules with their keys. Only parts that change rarely, so a story is
+    /// written rarely (the laptop items under a card are on the card, not in Jira).
     pub fn note(&mut self, db: &dyn HubStore, id: &str) -> Result<String> {
-        let mut lines = vec![match &self.url {
-            Some(u) => format!("{id} on the team board: {}/hub/board/{id}", u.trim_end_matches('/')),
-            None => format!("{id} on the team board."),
+        let mut lines = vec![match self.shared.get(id) {
+            Some(shared) => format!("{id} on the shared board: loom://item/{shared}"),
+            None => format!("{id} on the shared board."),
         }];
         let (parent, mods) = (self.parent.get(id).cloned(), self.modules.get(id).cloned());
         let mut named = |n: &str| -> Result<String> {
@@ -537,9 +540,11 @@ impl Pass<'_> {
         let stage_was = db.meta(&format!("{baseline}.stage"))?;
         self.renew()?;
         if let Some(remote) = self.cards.status(key).map_err(Stop::Jira)? {
-            // With no baseline the hub's stage wins, as its title does.
+            // With no baseline the hub's stage wins, as its title does: the status a new story was created with is
+            // no edit in Jira (review round 2, S6).
             let local_changed = stage_was.as_deref().is_none_or(|prior| prior != desired);
-            let moved_in_jira = o.jira_status.as_deref().is_some_and(|prior| !prior.is_empty() && prior != remote);
+            let moved_in_jira = stage_was.is_some()
+                && o.jira_status.as_deref().is_some_and(|prior| !prior.is_empty() && prior != remote);
             if local_changed && moved_in_jira && remote != desired {
                 self.out.failed.push(format!("{} and {key} both changed status", o.id));
             } else {
@@ -638,12 +643,6 @@ fn sync_held(
             continue;
         }
         let text = notes.note(db, &o.id)?;
-        let text = if o.id.parse::<crate::contract::SharedId>().is_ok() {
-            match text.split_once('\n') {
-                Some((_, rest)) => format!("{} on the shared board: loom://item/{}\n{rest}", o.id, o.id),
-                None => format!("{} on the shared board: loom://item/{}", o.id, o.id),
-            }
-        } else { text };
         let done = p.create(&o.id, &o.title, &text, &mut notes);
         p.settle(&o.id, row.jira_tries, done)?;
     }
@@ -657,12 +656,6 @@ fn sync_held(
         }
         let row = db.card(&o.id)?.unwrap_or_default();
         let text = notes.note(db, &o.id)?;
-        let text = if o.id.parse::<crate::contract::SharedId>().is_ok() {
-            match text.split_once('\n') {
-                Some((_, rest)) => format!("{} on the shared board: loom://item/{}\n{rest}", o.id, o.id),
-                None => format!("{} on the shared board: loom://item/{}", o.id, o.id),
-            }
-        } else { text };
         // Stories this pass made or found are written by it, not seeded.
         if seed && row.jira_note.as_deref() != Some(text.as_str()) && !p.out.created.contains(&o.id) {
             db.jira_written(&o.id, &text, false)?;

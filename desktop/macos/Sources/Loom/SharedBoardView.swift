@@ -32,37 +32,37 @@ struct SharedBoardView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 145)
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             Divider()
             if let error = model.sharedError {
                 Text(error).foregroundStyle(.secondary).padding()
             }
             if visible.isEmpty {
-                ContentUnavailableView("No shared items", systemImage: "square.grid.2x2")
+                ContentUnavailableView {
+                    Label("No shared items", systemImage: "square.grid.2x2")
+                } description: {
+                    Text("Nothing is planned for \(horizon) yet.")
+                } actions: {
+                    Button("New shared item") { model.create = true }.buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if layout == .list {
                 List(visible) { item in row(item) }
             } else {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(stages, id: \.self) { stage in
-                            VStack(alignment: .leading, spacing: 9) {
-                                Text(stage.replacingOccurrences(of: "_", with: " ").capitalized)
-                                    .font(.subheadline.weight(.semibold))
-                                ScrollView {
-                                    LazyVStack(spacing: 6) {
-                                        ForEach(visible.filter { $0.stage == stage }) { card in row(card) }
-                                    }
-                                }
-                            }
-                            .padding(12)
-                            .frame(width: 210)
-                            .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+                            column(stage.words.capitalized, visible.filter { $0.isOpen && $0.stage == stage })
                         }
+                        let closed = visible.filter { !$0.isOpen }
+                        if !closed.isEmpty { column("Closed", closed) }
                     }
                     .padding(16)
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .navigationTitle("Shared board")
         .task {
             while !Task.isCancelled {
@@ -72,11 +72,32 @@ struct SharedBoardView: View {
         }
     }
 
+    private func column(_ title: String, _ cards: [SharedCard]) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title).font(.subheadline.weight(.semibold))
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(cards) { card in row(card) }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 210)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+    }
+
     private func row(_ item: SharedCard) -> some View {
         Button { model.select(.shared(item.id)) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title).font(.body.weight(.medium))
-                if let assignee = item.assignee { Text(assignee).font(.caption).foregroundStyle(.secondary) }
+                HStack(spacing: 6) {
+                    if let ended = item.ended {
+                        Text(ended.capitalized).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    } else if layout == .list {
+                        Text(item.stage.words).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let assignee = item.assignee { Text(assignee).font(.caption).foregroundStyle(.secondary) }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
