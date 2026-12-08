@@ -258,3 +258,27 @@ fn the_live_feed_keeps_the_board_and_only_wakes_the_room() {
     assert!(titles(&mut app).is_empty(), "an old frame never comes back");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// CER-773: the desktop's Insights page reads the hub's team insights and weekly charts, both from the hub's facts;
+/// an empty hub says so with zeroes, never invented numbers.
+#[test]
+fn the_desktop_reads_the_hub_team_insights() {
+    let dir = common::temp_dir("desktop-insights");
+    let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
+    let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+    let token = person(&db, "teammate-a", now);
+    let state = Arc::new(HubState { db, cfg: HubConfig { prefix: "TEAM".into() }, clock: Box::new(Frozen(now)) });
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().unwrap();
+    let socket = rt.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+    let address = format!("http://{}", socket.local_addr().unwrap());
+    let server = rt.spawn(async move { axum::serve(socket, hub::router(state)).await.unwrap() });
+    let hub = HttpTransport::new(&address, &token);
+    let answer = hub.team_insights(7, 4).unwrap();
+    assert_eq!((answer["days"].as_u64(), answer["weeks"].as_u64()), (Some(7), Some(4)));
+    assert_eq!(answer["insights"]["team"]["merged"], 0, "an empty hub counts nothing: {answer}");
+    assert!(answer["insights"]["people"].as_object().is_some_and(|p| p.is_empty()));
+    assert!(answer["charts"].is_object(), "the weekly charts come with the insights: {answer}");
+    server.abort();
+    drop(rt);
+    let _ = std::fs::remove_dir_all(dir);
+}

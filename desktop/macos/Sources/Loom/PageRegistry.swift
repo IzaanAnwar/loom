@@ -18,6 +18,18 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
     case labels
     case archive
     // Pages: loom's other screens. Add new cases below this line.
+    case needsYou
+    case room
+    case agents
+    case roadmap
+    case insights
+    case releases
+    case reviews
+    case learning
+    case docs
+    case searchPage
+    case feed
+    case loomSettings
 
     var id: String { rawValue }
 
@@ -39,6 +51,18 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .modules: "Modules"
         case .labels: "Labels"
         case .archive: "Archive"
+        case .needsYou: "Needs you"
+        case .room: "Room"
+        case .agents: "Agents"
+        case .roadmap: "Roadmap"
+        case .insights: "Insights"
+        case .releases: "Releases"
+        case .reviews: "Reviews"
+        case .learning: "Learning"
+        case .docs: "Docs"
+        case .searchPage: "Search"
+        case .feed: "Feed"
+        case .loomSettings: "Loom settings"
         }
     }
 
@@ -51,6 +75,18 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .modules: "shippingbox"
         case .labels: "tag"
         case .archive: "archivebox"
+        case .needsYou: "checkmark.bubble"
+        case .room: "bubble.left.and.bubble.right"
+        case .agents: "cpu"
+        case .roadmap: "map"
+        case .insights: "chart.xyaxis.line"
+        case .releases: "shippingbox.and.arrow.backward"
+        case .reviews: "eye"
+        case .learning: "graduationcap"
+        case .docs: "doc.text"
+        case .searchPage: "magnifyingglass"
+        case .feed: "list.bullet.rectangle"
+        case .loomSettings: "slider.horizontal.3"
         }
     }
 
@@ -58,6 +94,8 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         switch self {
         case .today, .shared, .agent: .boards
         case .overview, .modules, .labels, .archive: .workspace
+        case .needsYou, .room, .agents, .roadmap, .insights, .releases, .reviews, .learning, .docs, .searchPage, .feed,
+             .loomSettings: .pages
         }
     }
 
@@ -68,7 +106,12 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .shared: "2"
         case .agent: "3"
         case .overview: "4"
-        case .modules, .labels, .archive: nil
+        case .needsYou: "5"
+        case .room: "6"
+        case .agents: "7"
+        case .roadmap: "8"
+        case .insights: "9"
+        case .modules, .labels, .archive, .releases, .reviews, .learning, .docs, .searchPage, .feed, .loomSettings: nil
         }
     }
 
@@ -82,6 +125,18 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .modules: GroupProgressView(model: model, kind: .modules)
         case .labels: GroupProgressView(model: model, kind: .labels)
         case .archive: ArchiveView(model: model)
+        case .needsYou: NeedsYouPage(model: model)
+        case .room: RoomPage(model: model)
+        case .agents: AgentsPage(model: model)
+        case .roadmap: RoadmapPage(model: model)
+        case .insights: InsightsPage(model: model)
+        case .releases: ReleasesPage(model: model)
+        case .reviews: ReviewPage(model: model)
+        case .learning: LearningPage(model: model)
+        case .docs: DocsPage(model: model)
+        case .searchPage: SearchPage(model: model)
+        case .feed: FeedPage(model: model)
+        case .loomSettings: RuntimeSettingsPage(model: model)
         }
     }
 

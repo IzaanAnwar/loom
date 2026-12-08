@@ -575,9 +575,7 @@ fn team_insights(app: &mut App, a: TeamInsightsArgs) -> Result<Value> {
     let days = a.days.unwrap_or(30).clamp(1, 365);
     let weeks = a.weeks.unwrap_or(12).clamp(1, 52);
     let hub = desktop::transport(app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))?;
-    let insights = hub.call("GET", &format!("/hub/v1/insights?days={days}"), None)?;
-    let charts = hub.call("GET", &format!("/hub/v1/charts?weeks={weeks}"), None)?;
-    Ok(json!({"days": days, "weeks": weeks, "insights": insights, "charts": charts}))
+    hub.team_insights(days, weeks)
 }
 
 fn releases(r: &dyn Reader, ctx: &Ctx) -> Result<Value> {
