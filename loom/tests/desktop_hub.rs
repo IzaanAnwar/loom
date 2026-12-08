@@ -110,6 +110,7 @@ fn a_shared_item_asks_for_and_links_its_jira_story() {
     let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
     let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
     let token = person(&db, "alex", now);
+    db.set_meta(loom::hub::cards::META_JIRA_PROJECT, "ENG").unwrap();
     let state = Arc::new(HubState { db: db.clone(), cfg: HubConfig { prefix: "TEAM".into() }, clock: Box::new(Frozen(now)) });
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
