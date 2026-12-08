@@ -25,12 +25,20 @@ pub enum GithubCmd {
     Disconnect,
 }
 
+/// Whether this command may use the system's store, as `App::open` decides it but without opening the database for
+/// writing (review round 2, S3 and S4): a database not made yet follows the test switch it would be born with, one on
+/// any schema is read through `Db::peek_meta`, and one that can't be read safely denies.
+fn keychain_allowed(db: &std::path::Path, birth: Option<&str>) -> bool {
+    if !db.is_file() {
+        return birth != Some("off");
+    }
+    crate::store::Db::peek_meta(db, crate::owner::META_KEY).is_ok_and(|marker| marker.as_deref() != Some("off"))
+}
+
 pub fn run(cmd: GithubCmd) -> Result<Out> {
     let cfg = Config::load()?;
-    // As `App::open` decides it, without opening the database for writing: a test database keeps no sign-in.
-    let db = cfg.store.db_path()?;
-    let keychain = !db.is_file() || crate::cli::app::proves_owner(&mut crate::store::Db::open_reader(&db)?)?;
-    host::configure(&cfg.gh, keychain);
+    let birth = std::env::var(crate::owner::BIRTH_VAR).ok();
+    host::configure(&cfg.gh, keychain_allowed(&cfg.store.db_path()?, birth.as_deref()));
     match cmd {
         GithubCmd::Connect => {
             if !is_human(&cfg) {
@@ -98,5 +106,38 @@ pub fn run(cmd: GithubCmd) -> Result<Out> {
                 if removed { "Signed out; loom uses the gh CLI again." } else { "loom was not signed in to GitHub." },
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review round 2, S3 and S4: the store stays closed to a test database not made yet, to one marked off on an
+    /// older schema, and to a file that can't be read; a real one on an older schema awaiting migration may use it.
+    #[test]
+    fn github_status_decides_the_store_without_opening_the_database() {
+        let dir = std::env::temp_dir().join(format!("loom-github-keychain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing.db");
+        assert!(!keychain_allowed(&missing, Some("off")));
+        assert!(keychain_allowed(&missing, None));
+        assert!(!missing.exists(), "nothing is created");
+
+        let old = |name: &str, marker: Option<&str>| {
+            let path = dir.join(name);
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); PRAGMA user_version = 3;").unwrap();
+            if let Some(marker) = marker {
+                conn.execute("INSERT INTO meta VALUES (?1, ?2)", [crate::owner::META_KEY, marker]).unwrap();
+            }
+            path
+        };
+        assert!(!keychain_allowed(&old("test.db", Some("off")), None));
+        assert!(keychain_allowed(&old("real.db", None), None));
+        let garbage = dir.join("garbage.db");
+        std::fs::write(&garbage, b"not a database at all, just some bytes that are long enough").unwrap();
+        assert!(!keychain_allowed(&garbage, None));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -340,6 +340,14 @@ impl SqliteStore {
         Ok(store)
     }
 
+    /// One meta value, read-only and on any schema version (no migration, no write): what a command checks before it
+    /// decides to open the database at all (`loom github status` reads the owner-proof marker this way).
+    pub fn peek_meta(path: &Path, key: &str) -> Result<Option<String>> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
     /// CER-566: one of `loom serve`'s read connections. The writer (`open`) has already brought the schema up to
     /// date, so this one only reads: `query_only` refuses any write, and WAL lets it read beside the writer and the
     /// other readers. Its reads see every commit made before they begin.

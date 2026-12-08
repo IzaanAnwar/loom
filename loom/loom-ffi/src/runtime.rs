@@ -29,6 +29,9 @@ pub(crate) struct Paths {
     git: Option<PathBuf>,
     acli: Option<PathBuf>,
     caller: Identity,
+    /// Opened from `--db` (and `--config`): nothing falls back to the user's files, not even the repo picker's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -59,6 +62,7 @@ impl Paths {
                     git: find_tool("git"),
                     acli: find_tool("acli"),
                     caller: Identity::Owner,
+                    pinned: true,
                 };
                 paths.config()?;
                 Ok(paths)
@@ -77,7 +81,14 @@ impl Paths {
             git: find_tool("git"),
             acli: find_tool("acli"),
             caller: Identity::Owner,
+            pinned: false,
         })
+    }
+
+    /// The config file the repo picker writes: the one this instance runs on, else (a normal launch on loom's
+    /// built-in defaults) the user's file. A pinned instance never writes the user's file.
+    fn picker_file(&self) -> Option<PathBuf> {
+        if self.pinned { self.config.clone() } else { self.config.clone().or_else(Config::user_file) }
     }
 
     fn config(&self) -> Result<Config> {
@@ -120,7 +131,7 @@ pub(crate) struct Runtime {
 impl Runtime {
     pub(crate) fn open(paths: Paths) -> Result<Self> {
         let cfg = paths.config()?;
-        let config_file = paths.config.clone().or_else(Config::user_file);
+        let config_file = paths.picker_file();
         let mut caller = match paths.caller {
             Identity::Owner => Caller::default(),
             Identity::Session { id } if !id.trim().is_empty() => Caller { session_id: Some(id), ..Default::default() },
@@ -251,7 +262,7 @@ impl Runtime {
                     let writer = loom::cli::core::config::Writer::Desktop { app: &mut self.app, confirm: &confirm };
                     loom::cli::core::config::add_repos_with(&cfg, &file, &entries, writer)?;
                     self.app.cfg = Config::layered(&std::fs::read_to_string(&file)?, &file.display().to_string())?;
-                    github::configure(&self.app.cfg.gh, github::keychain_allowed());
+                    github::configure_thread(&self.app.cfg.gh, github::keychain_allowed());
                 }
                 let added: Vec<Value> = entries.iter().map(|(k, r)| json!({"key": k, "repo": r})).collect();
                 value(json!({"added": added}))
@@ -450,6 +461,7 @@ mod tests {
         let paths = Paths::launch(text(&config), text(&database)).unwrap();
         assert_eq!((paths.config.as_deref(), paths.database.as_path()), (Some(config.as_path()), database.as_path()));
         let paths = Paths::launch(None, text(&database)).unwrap();
+        assert_eq!(paths.picker_file(), None, "the repo picker never writes the user's config either");
         assert_eq!((paths.config, paths.database), (None, database.clone()));
 
         let refused = |config: Option<String>, database: Option<String>| Paths::launch(config, database).unwrap_err().message;

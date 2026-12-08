@@ -223,20 +223,36 @@ impl Api {
 
     /// Every item of a listed GET, page by page.
     pub fn pages(&self, path: &str, deadline: Duration) -> Result<Vec<Value>, String> {
+        self.pages_kept(path, deadline, usize::MAX, |_| true)
+    }
+
+    /// The items `keep` takes from every page, at most `limit`: a later page is asked for only while more are
+    /// needed, so one that fails after enough were read fails nothing (CER-783 review round 2, S2).
+    fn pages_kept(&self, path: &str, deadline: Duration, limit: usize, keep: impl Fn(&Value) -> bool) -> Result<Vec<Value>, String> {
         let at = Instant::now() + deadline;
         let what = format!("GitHub GET {}", path.split('?').next().unwrap_or(path));
         let mut url = format!("{}/{}", self.ep.api, path.trim_start_matches('/'));
         let mut out = Vec::new();
         for _ in 0..MAX_PAGES {
+            if out.len() >= limit {
+                break;
+            }
             let r = self.check(&what, self.send(&Method::GET, &url, None, at)?)?;
             let page: Vec<Value> = serde_json::from_slice(&r.body).map_err(|e| format!("{what}: not a list: {e}"))?;
-            out.extend(page);
+            out.extend(page.into_iter().filter(|v| keep(v)));
             match r.next {
                 Some(next) => url = next,
                 None => break,
             }
         }
+        out.truncate(limit);
         Ok(out)
+    }
+
+    /// A repo's open issues (pull requests left out), at most `limit`.
+    pub fn open_issues(&self, repo: &str, limit: usize, deadline: Duration) -> Result<Vec<Value>, String> {
+        let path = format!("repos/{repo}/issues?state=open&per_page=100");
+        self.pages_kept(&path, deadline, limit, |v| v.get("pull_request").is_none())
     }
 
     pub fn viewer(&self, deadline: Duration) -> Result<String, String> {
@@ -548,6 +564,27 @@ mod tests {
         let names: Vec<String> = api.repos(T).unwrap().into_iter().map(|r| r.full_name).collect();
         assert_eq!(names, ["acme/app", "acme/web", "acme/zeta", "Other/app"]);
         assert_eq!(s.seen.lock().unwrap().len(), 2);
+    }
+
+    /// Review round 2, S2: issues stop at the limit: a later page that fails is never asked for once enough
+    /// non-PR issues were read.
+    #[test]
+    fn open_issues_stop_at_the_limit() {
+        let s = serve(|req, _| {
+            if req.path.contains("page=2") {
+                return Answer { status: 502, headers: vec![], body: "{}".into() };
+            }
+            Answer {
+                status: 200,
+                headers: vec![("Link".into(), "<{base}/api/v3/repos/acme/app/issues?state=open&page=2>; rel=\"next\"".into())],
+                body: json!([{"number": 1}, {"number": 2, "pull_request": {}}, {"number": 3}]).to_string(),
+            }
+        });
+        let (api, _) = client(&s.base);
+        let issues = api.open_issues("acme/app", 2, T).unwrap();
+        assert_eq!(issues.iter().map(|v| v["number"].as_i64().unwrap()).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(s.seen.lock().unwrap().len(), 1);
+        assert!(api.open_issues("acme/app", 3, T).is_err(), "needing more still asks the next page");
     }
 
     #[test]

@@ -171,8 +171,7 @@ impl GitHost for GitHub {
     fn open_issues(&self, repo: &str, limit: usize, deadline: Duration) -> std::result::Result<Vec<Value>, String> {
         match self {
             GitHub::Api(a) => {
-                let all = a.pages(&format!("repos/{repo}/issues?state=open&per_page=100"), deadline)?;
-                Ok(all.iter().filter(|v| v.get("pull_request").is_none()).take(limit).map(issue_shape).collect())
+                Ok(a.open_issues(repo, limit, deadline)?.iter().map(issue_shape).collect())
             }
             GitHub::Cli(_) => {
                 let limit = limit.to_string();
@@ -295,8 +294,22 @@ pub fn configure(gh: &GhConfig, keychain: bool) {
     }
 }
 
+thread_local! {
+    /// A desktop instance's own setup (CER-783 review round 2, S4). Each instance runs its calls on its own thread,
+    /// so opening a second one (a test database, say) never changes what the first may read, nor the reverse.
+    static INSTANCE: std::cell::RefCell<Option<Setup>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `configure` for this thread only (a desktop instance's worker): it wins over the process's setup here.
+pub fn configure_thread(gh: &GhConfig, keychain: bool) {
+    INSTANCE.with(|i| *i.borrow_mut() = Some(Setup { host: gh.host.clone(), keychain }));
+}
+
 fn setup() -> Setup {
-    SETUP.lock().ok().and_then(|s| s.clone()).unwrap_or_default()
+    INSTANCE
+        .with(|i| i.borrow().clone())
+        .or_else(|| SETUP.lock().ok().and_then(|s| s.clone()))
+        .unwrap_or_default()
 }
 
 /// The one gate on the system's store: only a process `configure`d for a real database (never a test one) reads
@@ -543,5 +556,31 @@ mod tests {
         assert!(!keychain_allowed());
         assert!(signed_in("").unwrap().is_none());
         assert!(connect_finish(&Endpoints::for_host("").unwrap(), "gho_x".into()).is_err());
+    }
+
+    /// Review round 2, S4: each desktop instance keeps its own GitHub setup on its own thread: an instance on a real
+    /// database opened after a test one never lets the test one read the system's store, nor the reverse.
+    #[test]
+    fn each_instance_keeps_its_own_store_permission() {
+        let gh = GhConfig::default();
+        let (test_ready, test_wait) = std::sync::mpsc::channel();
+        let (real_done, real_wait) = std::sync::mpsc::channel::<()>();
+        let test = std::thread::spawn(move || {
+            configure_thread(&GhConfig::default(), false);
+            test_ready.send(()).unwrap();
+            real_wait.recv().unwrap();
+            keychain_allowed()
+        });
+        test_wait.recv().unwrap();
+        let real = std::thread::spawn(move || {
+            configure_thread(&gh, true);
+            keychain_allowed()
+        })
+        .join()
+        .unwrap();
+        real_done.send(()).unwrap();
+        assert!(real, "the real database's instance may read the store");
+        assert!(!test.join().unwrap(), "the test instance still may not");
+        assert!(!keychain_allowed(), "and a thread with no instance follows the process");
     }
 }

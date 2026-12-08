@@ -1700,6 +1700,54 @@ fn an_agents_gate_answer_passes_only_with_a_fresh_owner_proof_for_that_head() {
     assert!(owner_only_check(&mut env, &w).ok, "a new proof passes the new head");
 }
 
+/// CER-783 review round 2, S1: a merge gate on a GitHub Enterprise Server PR names that PR, and the owner's native
+/// approval binds to the head loom synced for it.
+#[test]
+fn an_enterprise_pr_gate_binds_the_approval_to_its_synced_head() {
+    let mut env = quiet_council("gate-ghes");
+    env.start_session("s1");
+    let w = env.work("Invoices on the enterprise host");
+    let url = "https://github.acme.example/acme/acme-app/pull/77";
+    let pr = Pr {
+        also_work: vec![],
+        url: url.into(),
+        repo: "acme/acme-app".into(),
+        number: 77,
+        author_id: None,
+        branch: Some("cer-1-invoices".into()),
+        base: Some("main".into()),
+        work_id: Some(w.clone()),
+        title: Some("Invoices".into()),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::Success,
+        checks: serde_json::json!([]),
+        head_sha: Some("abcdef1234567".into()),
+        merge_sha: None,
+        opened_at: None,
+        merged_at: None,
+        synced_at: env.now(),
+        detail: PrDetail::default(),
+    };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+    let input = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge the invoices PR".into(),
+        ask: "Merge it?".into(),
+        unblocks: format!("merging the PR ({url})"),
+        options: vec!["Approve".into(), "Reject".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w.clone()),
+    };
+    let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input));
+    assert_eq!(ops::gate::pr_of(&d.unblocks), Some(url));
+    let (prompt, head) = env.db.read(|r| ops::proven::gate_prompt(r, &d)).unwrap();
+    assert_eq!(head.as_deref(), Some("abcdef1234567"));
+    assert!(prompt.contains(&format!("the merge gate {} for acme/acme-app#77 at abcdef1", d.id)), "{prompt}");
+}
+
 /// CER-745: a gate an agent asked carries the agent's words; the proof shows only the gate, its id and its item.
 #[test]
 fn the_proof_text_never_carries_the_askers_words() {

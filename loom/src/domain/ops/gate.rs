@@ -7,12 +7,13 @@ use crate::store::{DecisionQuery, Reader, Tx};
 
 use super::{Ctx, emit, need_work};
 
-/// The PR URL a sync-opened merge gate names at the end of its `unblocks`.
+/// The PR URL a sync-opened merge gate names at the end of its `unblocks`: on github.com or a GitHub Enterprise
+/// Server, read by the shared PR URL parser (CER-783 review round 2, S1). Only a PR loom synced has a head to approve.
 pub fn pr_of(unblocks: &str) -> Option<&str> {
     let inner = unblocks.trim_end().strip_suffix(')')?;
     let start = inner.rfind('(')?;
     let url = &inner[start + 1..];
-    url.starts_with("https://github.com/").then_some(url)
+    crate::gh::parse_pr_url(url).is_ok().then_some(url)
 }
 
 /// Why a gate was dropped when its PR closed without merging. It releases the merge only while the PR stays closed:

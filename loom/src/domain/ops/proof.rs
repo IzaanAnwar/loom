@@ -131,7 +131,9 @@ pub fn needs(text: &str, prefix: &str) -> Vec<String> {
                 .strip_prefix(prefix)
                 .and_then(|r| r.strip_prefix('-'))
                 .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-            if (item || w.contains('#') || w.starts_with("https://github.com/")) && !out.iter().any(|o| o == w) {
+            // Any https URL is a candidate: `pr_url` keeps the ones on the configured GitHub host, a GitHub
+            // Enterprise Server's included (CER-783 review round 2, S3).
+            if (item || w.contains('#') || w.starts_with("https://")) && !out.iter().any(|o| o == w) {
                 out.push(w.to_string());
             }
         }
@@ -547,6 +549,17 @@ mod tests {
         let body = "Fixes the thing.\n\nNeeds: domains#813, CER-171\n- **Depends on:** https://github.com/o/r/pull/9/files\n\
                     Mentions app#1 in passing.\nDeploy after: `cm#12`.";
         assert_eq!(needs(body, "CER"), vec!["domains#813", "CER-171", "https://github.com/o/r/pull/9/files", "cm#12"]);
+    }
+
+    /// Review round 2, S3: a GitHub Enterprise Server PR URL on a `Needs:` line reaches the host-aware parser.
+    #[test]
+    fn needs_lines_keep_enterprise_pr_urls() {
+        let body = "Needs: https://github.acme.example/acme/acme-domains/pull/813";
+        let found = needs(body, "CER");
+        assert_eq!(found, vec!["https://github.acme.example/acme/acme-domains/pull/813"]);
+        let mut cfg = Config::parse(TEST_CONFIG, "test").unwrap();
+        cfg.gh.host = "github.acme.example".into();
+        assert_eq!(pr_url(&cfg, &found[0]).as_deref(), Some("https://github.acme.example/acme/acme-domains/pull/813"));
     }
 
     #[test]

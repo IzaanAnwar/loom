@@ -181,7 +181,8 @@ impl App {
         app.replay_if_pending()?;
         app.reconcile_release_keys()?;
         let proves = proves_owner(&mut app.db)?;
-        crate::gh::host::configure(&app.cfg.gh, proves);
+        // Review round 2, S4: an embedded instance (the desktop) binds GitHub on its own thread only.
+        crate::gh::host::configure_thread(&app.cfg.gh, proves);
         app.read_as_caller();
         Ok(app)
     }
