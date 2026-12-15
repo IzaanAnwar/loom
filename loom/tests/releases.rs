@@ -213,3 +213,36 @@ fn a_rename_that_stopped_before_the_config_is_put_back() {
     assert_eq!(rels[0].tags.get(&key).map(String::as_str), Some("v1"));
     assert!(env.db_read(|r| r.meta(release::KEYS_MOVING)).is_none());
 }
+
+/// Two keys of one repo renamed into one key, stopped before the config was written: each release goes back to the
+/// key it left, not every release to the first key.
+#[test]
+fn two_keys_renamed_into_one_each_get_their_releases_back() {
+    let mut env = Env::new("releases-rename-two");
+    let repo = env.cfg.gh.repos.values().next().unwrap().clone();
+    env.cfg.gh.repos = [("alpha".to_string(), repo.clone()), ("beta".to_string(), repo)].into();
+    let now = env.now();
+    let release = |id: &str, key: &str| Release {
+        id: id.into(),
+        tags: [(key.to_string(), format!("{key}-v1"))].into(),
+        recorded_at: now,
+        verified_at: None,
+        work_ids: vec![],
+        merged_into: None,
+        rollback: Default::default(),
+    };
+    env.as_(&human(), |tx, _| {
+        tx.insert_release(&release("REL-1", "alpha"), 1)?;
+        tx.insert_release(&release("REL-2", "beta"), 2)
+    });
+    let renames = [("alpha".to_string(), "gamma".to_string()), ("beta".to_string(), "gamma".to_string())];
+    let moved = env.as_(&human(), |tx, ctx| release::begin_renames(tx, ctx, &renames));
+    assert_eq!(moved, ["REL-1", "REL-2"]);
+    env.advance(5);
+    let back = env.as_(&human(), |tx, ctx| release::reconcile_keys(tx, ctx));
+    assert_eq!(back.len(), 2, "{back:?}");
+    let rels = env.db_read(|r| r.releases());
+    assert_eq!(rels[0].tags.get("alpha").map(String::as_str), Some("alpha-v1"), "{:?}", rels[0].tags);
+    assert_eq!(rels[1].tags.get("beta").map(String::as_str), Some("beta-v1"), "{:?}", rels[1].tags);
+    assert!(env.db_read(|r| r.meta(release::KEYS_MOVING)).is_none());
+}

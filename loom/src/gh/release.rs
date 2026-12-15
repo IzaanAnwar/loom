@@ -412,12 +412,21 @@ pub const KEYS_MOVING: &str = "release.keys_moving";
 /// A config write is quick: a mark this old is one whose write stopped.
 const MOVING_FOR: Duration = Duration::from_secs(60);
 
-/// The rename under way: when it started and its exact moves (`from` → `to`). A mark of only a time (written before
-/// the moves were kept) has none.
+/// The rename under way: when it started and its exact moves. A mark of only a time (written before the moves were
+/// kept) has none.
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct Moving {
     at: Option<Ts>,
-    moves: Vec<(String, String)>,
+    moves: Vec<Moved>,
+}
+
+/// One key pair of a rename (`from` → `to`) and the releases it moved, so a stopped rename puts back exactly those:
+/// two keys renamed into one each get their own releases back.
+#[derive(Debug, Deserialize, Serialize)]
+struct Moved {
+    from: String,
+    to: String,
+    releases: Vec<String>,
 }
 
 fn moving(tx: &dyn Tx) -> Result<Option<Moving>> {
@@ -440,13 +449,13 @@ pub fn begin_renames(tx: &mut dyn Tx, ctx: &Ctx, moves: &[(String, String)]) -> 
         }
         put_back(tx, ctx, &m)?;
     }
-    let mark = Moving { at: Some(ctx.now), moves: moves.to_vec() };
-    tx.set_meta(KEYS_MOVING, &serde_json::to_string(&mark)?)?;
-    let mut moved = Vec::new();
+    let mut mark = Moving { at: Some(ctx.now), moves: Vec::new() };
     for (from, to) in moves {
-        moved.extend(rename_key(tx, ctx, from, to)?);
+        let releases = rename_key(tx, ctx, from, to)?;
+        mark.moves.push(Moved { from: from.clone(), to: to.clone(), releases });
     }
-    Ok(moved)
+    tx.set_meta(KEYS_MOVING, &serde_json::to_string(&mark)?)?;
+    Ok(mark.moves.into_iter().flat_map(|m| m.releases).collect())
 }
 
 /// CER-784 review S5: a key rename that stopped after the releases moved and before the config was written leaves
@@ -461,15 +470,15 @@ pub fn reconcile_keys(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<String>> {
     Ok(moved)
 }
 
-/// The stopped rename's own moves go back first (the config still names `from`, not `to`); then each release key the
-/// config doesn't name goes back to the one configured key it maps to: the key it was renamed from, else the
-/// configured repo it names.
+/// The stopped rename's own moves go back first, each release to the key it left (the config still names `from`,
+/// not `to`); then each release key the config doesn't name goes back to the one configured key it maps to: the key
+/// it was renamed from, else the configured repo it names.
 fn put_back(tx: &mut dyn Tx, ctx: &Ctx, m: &Moving) -> Result<Vec<String>> {
     let gh = &ctx.cfg.gh;
     let mut moved = Vec::new();
-    for (from, to) in &m.moves {
-        if gh.repos.contains_key(from) && !gh.repos.contains_key(to) {
-            moved.extend(rename_key(tx, ctx, to, from)?);
+    for back in m.moves.iter().rev() {
+        if gh.repos.contains_key(&back.from) && !gh.repos.contains_key(&back.to) {
+            moved.extend(move_key(tx, ctx, &back.to, &back.from, Some(&back.releases))?);
         }
     }
     let renames = tx.events(&EventQuery { kinds: vec![ty::RELEASE_KEY_RENAMED.into()], ..Default::default() })?;
@@ -496,9 +505,14 @@ fn put_back(tx: &mut dyn Tx, ctx: &Ctx, m: &Moving) -> Result<Vec<String>> {
 /// CER-784: a `[gh.repos]` key renamed in the config takes its releases along: each release tagged under `from`
 /// (and not already under `to`) carries the tag and its rollback under `to`. The ids of the releases moved.
 pub fn rename_key(tx: &mut dyn Tx, ctx: &Ctx, from: &str, to: &str) -> Result<Vec<String>> {
+    move_key(tx, ctx, from, to, None)
+}
+
+/// `rename_key` for the releases in `only` when given.
+fn move_key(tx: &mut dyn Tx, ctx: &Ctx, from: &str, to: &str, only: Option<&[String]>) -> Result<Vec<String>> {
     let mut moved = Vec::new();
     for mut rel in tx.releases()? {
-        if rel.tags.contains_key(to) {
+        if rel.tags.contains_key(to) || only.is_some_and(|ids| !ids.contains(&rel.id)) {
             continue;
         }
         let Some(tag) = rel.tags.remove(from) else { continue };
