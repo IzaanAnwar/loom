@@ -6,7 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-use super::{HttpTransport, linked, read_token};
+use super::{HttpTransport, linked, linked_hub, read_token};
 use crate::cli::app::{App, Caller};
 use crate::clock::SystemClock;
 use crate::config::Config;
@@ -20,11 +20,6 @@ use crate::store::{Reader, Tx};
 
 const PAUSE: Duration = Duration::from_millis(500);
 const EXCHANGE: Duration = Duration::from_secs(2);
-
-pub fn transport(app: &mut App) -> Result<Option<HttpTransport>> {
-    let Some(link) = app.read(|r, _| linked(r))? else { return Ok(None) };
-    Ok(Some(HttpTransport::new(&link.url, &read_token(app)?)))
-}
 
 impl HttpTransport {
     fn namespace(&self) -> String {
@@ -240,9 +235,10 @@ fn sent_key(hub: &HttpTransport, key: &str) -> String {
     format!("{}sent.{}.{key}", hub.namespace(), &http::sha256_hex(&hub.token)[..16])
 }
 
-/// The token on disk is no longer the one this connection uses (`link join` stored a new one): reconnect with it.
+/// The token on disk is no longer the one this connection uses, or belongs to another hub (`link join` stored a new
+/// one): reconnect with it.
 fn credential_changed(app: &App, hub: &HttpTransport) -> bool {
-    read_token(app).map_or(true, |token| token != hub.token)
+    read_token(app, &hub.url).map_or(true, |token| token != hub.token)
 }
 
 fn publish_if_changed(app: &mut App, hub: &HttpTransport, meta: &str, key: &str, data: &Value) -> Result<()> {
@@ -270,7 +266,8 @@ pub fn spawn(database: PathBuf, cfg: Config) -> Result<LiveLink> {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         let mut live = Live::default();
         while !stop.load(Ordering::Relaxed) {
-            if let Ok(Some(hub)) = transport(&mut app) {
+            // An error while `link join` is between storing a new hub's token and committing its URL: wait, never connect.
+            if let Ok(Some(hub)) = linked_hub(&mut app) {
                 let _ = connected(&mut app, &hub, &runtime, &stop, &mut live);
                 if pull(&mut app, &hub).unwrap_or(false) {
                     live.wake = true;
@@ -384,10 +381,44 @@ mod tests {
             caller: Caller::default(),
             json: false,
         };
-        super::super::write_token(&dir.join(super::super::TOKEN_FILE), "old").unwrap();
+        let token_file = dir.join(super::super::TOKEN_FILE);
+        super::super::write_token(&token_file, "https://hub.example", "old").unwrap();
         assert!(!credential_changed(&app, &old));
-        super::super::write_token(&dir.join(super::super::TOKEN_FILE), "new").unwrap();
+        super::super::write_token(&token_file, "https://hub.example", "new").unwrap();
         assert!(credential_changed(&app, &old));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `link join` stores the new hub's token before it commits the new URL: in between, nothing connects, so the
+    /// new token never goes to the old hub.
+    #[test]
+    fn a_new_hubs_token_never_reaches_the_old_hub() {
+        let dir = std::env::temp_dir().join(format!("loom-link-rejoin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App {
+            db: crate::store::Db::open(&dir.join("loom.db")).unwrap(),
+            cfg: Config::layered("", "test").unwrap(),
+            clock: Box::new(crate::clock::FixedClock::new("2026-01-01T12:00:00Z".parse().unwrap())),
+            caller: Caller::default(),
+            json: false,
+        };
+        let link = |url: &str| super::super::Linked { url: url.into(), person: "teammate-a".into(), prefix: "TEAM".into() };
+        let token_file = dir.join(super::super::TOKEN_FILE);
+        app.write(Source::Sync, |tx, _| super::super::set_linked(tx, &link("https://old.example"))).unwrap();
+        super::super::write_token(&token_file, "https://old.example", "lhub_old").unwrap();
+        let old = linked_hub(&mut app).unwrap().unwrap();
+        assert_eq!((old.url.as_str(), old.token.as_str()), ("https://old.example", "lhub_old"));
+
+        super::super::write_token(&token_file, "https://new.example", "lhub_new").unwrap();
+        assert!(linked_hub(&mut app).is_err(), "the new token waits for its URL");
+        assert!(credential_changed(&app, &old), "the open connection ends");
+
+        app.write(Source::Sync, |tx, _| super::super::set_linked(tx, &link("https://new.example"))).unwrap();
+        let new = linked_hub(&mut app).unwrap().unwrap();
+        assert_eq!((new.url.as_str(), new.token.as_str()), ("https://new.example", "lhub_new"));
+
+        std::fs::write(&token_file, "lhub_kept").unwrap();
+        assert_eq!(linked_hub(&mut app).unwrap().unwrap().token, "lhub_kept", "a token stored before it named its hub");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

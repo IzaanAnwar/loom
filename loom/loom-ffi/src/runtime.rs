@@ -317,7 +317,7 @@ impl Runtime {
 
 impl Runtime {
     fn hub(&mut self) -> Result<loom::link::HttpTransport> {
-        desktop::transport(&mut self.app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))
+        loom::link::linked_hub(&mut self.app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))
     }
 
     /// The hub's answer goes into this laptop's copy of the board at once, so the app shows the change before

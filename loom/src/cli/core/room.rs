@@ -605,7 +605,7 @@ fn confirm_public(app: &mut App, confirm: bool) -> Result<()> {
 fn sync_send(app: &mut App, message: &Sent) {
     let queue = app.read(|r, ctx| team::queued_for(r, &message.id, ctx.now.minus(msg::WAITS_FOR)));
     if matches!(queue, Ok(Some(_)))
-        && let Ok(Some(hub)) = crate::link::desktop::transport(app)
+        && let Ok(Some(hub)) = crate::link::linked_hub(app)
     {
         let _ = crate::link::room_pass(app, &hub);
     }

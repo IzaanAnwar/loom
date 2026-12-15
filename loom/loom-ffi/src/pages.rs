@@ -13,7 +13,6 @@ use loom::domain::model::{
 };
 use loom::domain::ops::{self, Ctx, decide, need_decision};
 use loom::error::{Error, Result};
-use loom::link::desktop;
 use loom::store::{DecisionQuery, EventQuery, Reader, RunQuery, WorkQuery};
 use serde_json::{Value, json};
 
@@ -574,7 +573,7 @@ fn promote(app: &mut App, id: &str) -> Result<Value> {
 fn team_insights(app: &mut App, a: TeamInsightsArgs) -> Result<Value> {
     let days = a.days.unwrap_or(30).clamp(1, 365);
     let weeks = a.weeks.unwrap_or(12).clamp(1, 52);
-    let hub = desktop::transport(app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))?;
+    let hub = loom::link::linked_hub(app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))?;
     hub.team_insights(days, weeks)
 }
 

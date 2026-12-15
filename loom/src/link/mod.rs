@@ -94,17 +94,41 @@ fn token_path(app: &App) -> PathBuf {
     app.db.path().parent().map(|d| d.join(TOKEN_FILE)).unwrap_or_else(|| PathBuf::from(TOKEN_FILE))
 }
 
-fn read_token(app: &App) -> Result<String> {
-    let t = std::fs::read_to_string(token_path(app))
+/// The token `link join` stored for `url`. The token file names the hub it belongs to, so a reader that sees the new
+/// token before the new URL is committed (or the reverse) never sends one hub's token to another.
+fn read_token(app: &App, url: &str) -> Result<String> {
+    let record = std::fs::read_to_string(token_path(app))
         .map_err(|_| Error::usage("this laptop has no hub token: the owner runs `loom link join <hub url>`"))?;
-    Ok(t.trim().to_string())
+    match record.trim().split_once('\n') {
+        Some((bound, token)) if bound.trim() == url => Ok(token.trim().to_string()),
+        Some(_) => Err(Error::usage(
+            "this laptop's hub token belongs to another hub than its link: the owner runs `loom link join <hub url>`",
+        )),
+        None => Ok(record.trim().to_string()),
+    }
 }
 
-fn write_token(path: &std::path::Path, token: &str) -> Result<()> {
+/// Stores the token with the URL of the hub it is for, replacing the old record in one rename.
+fn write_token(path: &std::path::Path, url: &str, token: &str) -> Result<()> {
     use std::io::Write;
-    let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create(true).truncate(true), path)?;
-    f.write_all(token.as_bytes())?;
+    let fresh = path.with_file_name(format!("{TOKEN_FILE}.new"));
+    let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create(true).truncate(true), &fresh)?;
+    f.write_all(format!("{url}\n{token}").as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&fresh, path)?;
     Ok(())
+}
+
+/// The hub this laptop is linked to, with its token; None when it is not linked.
+pub fn linked_hub(app: &mut App) -> Result<Option<HttpTransport>> {
+    let Some(link) = app.read(|r, _| linked(r))? else { return Ok(None) };
+    Ok(Some(HttpTransport::new(&link.url, &read_token(app, &link.url)?)))
+}
+
+/// The linked hub, or the usage error that says how to link.
+pub(crate) fn need_hub(app: &mut App) -> Result<HttpTransport> {
+    linked_hub(app)?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))
 }
 
 /// The hub's client for one laptop: its envelopes, facts and outcomes over HTTPS.
@@ -427,8 +451,7 @@ fn lease_free(value: Option<&str>, now: crate::clock::Ts) -> bool {
 /// One link pass when this laptop is linked; None when it isn't. Waits on a teammate run it, since a session blocked
 /// in a wait makes no tool calls and so starts no sync of its own.
 pub fn pass_if_linked(app: &mut App) -> Result<Option<Pass>> {
-    let Some(link) = app.read(|r, _| linked(r))? else { return Ok(None) };
-    let hub = HttpTransport::new(&link.url, &read_token(app)?);
+    let Some(hub) = linked_hub(app)? else { return Ok(None) };
     pass(app, &hub, &rules::AllowList).map(Some)
 }
 
@@ -887,9 +910,8 @@ pub fn spawn_background(db: PathBuf, cfg: crate::config::Config) {
                     caller: crate::cli::app::Caller::default(),
                     json: false,
                 };
-                let Some(link) = app.read(|r, _| linked(r))? else { return Ok(None) };
-                let Ok(token) = read_token(&app) else { return Ok(None) };
-                pass(&mut app, &HttpTransport::new(&link.url, &token), &rules::AllowList).map(Some)
+                let Ok(Some(hub)) = linked_hub(&mut app) else { return Ok(None) };
+                pass(&mut app, &hub, &rules::AllowList).map(Some)
             };
             if let Err(e) = pass_once() {
                 eprintln!("loom serve: team link: {}", e.message);
@@ -945,8 +967,7 @@ fn module_arg(m: &str) -> Value {
 /// CER-746: `loom hub cards`: the team hub's cards still on the board (cancelled ones left out), optionally one
 /// column's or one person's, each with its link on the hub.
 pub fn cards(app: &mut App, column: Option<&str>, person: Option<&str>) -> Result<Out> {
-    let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
-    let hub = HttpTransport::new(&link.url, &read_token(app)?);
+    let hub = need_hub(app)?;
     let board = hub.shared_items()?;
     let column_for = |stage| match stage {
         Stage::Planned => "shaping",
@@ -985,7 +1006,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             }
             let hub = HttpTransport::new(&url, &token);
             let (person, prefix, token_id) = hub.whoami_token()?;
-            write_token(&token_path(app), &token)?;
+            write_token(&token_path(app), &hub.url, &token)?;
             let l = Linked { url: hub.url.clone(), person: person.clone(), prefix: prefix.clone() };
             app.write(Source::Cli, |tx, _| {
                 set_linked(tx, &l)?;
@@ -998,8 +1019,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             Out::new(&json!({"hub": hub.url, "person": person, "prefix": prefix}), format!("linked to {} as {person}", hub.url))
         }
         LinkCmd::Sync => {
-            let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
-            let hub = HttpTransport::new(&link.url, &read_token(app)?);
+            let hub = need_hub(app)?;
             let p = pass(app, &hub, &rules::AllowList)?;
             let _ = desktop::publish(app, &hub);
             if desktop::pull(app, &hub).unwrap_or(false) {
@@ -1054,15 +1074,13 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             Out::new(&s, text)
         }
         LinkCmd::Reserve { kind, repo, key, branch } => {
-            let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
-            let hub = HttpTransport::new(&link.url, &read_token(app)?);
+            let hub = need_hub(app)?;
             let v = hub.reserve(&kind, &repo, key.as_deref(), branch.as_deref())?;
             let k = v.pointer("/reservation/key").and_then(Value::as_str).unwrap_or("?").to_string();
             Out::new(&v, format!("{kind} {repo} {k} is yours team-wide"))
         }
         LinkCmd::Split { card, modules, jira } => {
-            let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
-            let hub = HttpTransport::new(&link.url, &read_token(app)?);
+            let hub = need_hub(app)?;
             let mods: Vec<Value> = modules.iter().map(|m| module_arg(m)).collect();
             let v = hub.split(&card, &mods, jira)?;
             let ids: Vec<String> =
