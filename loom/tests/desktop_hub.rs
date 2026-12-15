@@ -150,6 +150,11 @@ fn one_jira_story_links_one_open_shared_item() {
     let link = |id, key: &str| laptop.jira_shared(SharedJira { id, key: Some(Some(key.into())), ..Default::default() });
     let linked = link(first.id, "ENG-9").unwrap();
     assert_eq!(linked.id, first.id, "the answer is the item that was linked");
+    // The story's link opens the item in the desktop app through the hub.
+    let browser = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let opened = browser.get(format!("{url}/hub/open/{}", first.id)).send().unwrap();
+    assert_eq!(opened.status().as_u16(), 307);
+    assert_eq!(opened.headers()["location"].to_str().unwrap(), format!("loom://item/{}", first.id));
     let refused = link(second.id, "ENG-9").unwrap_err();
     assert!(refused.message.contains("one card per story"), "{}", refused.message);
     let second_outcome = db.shared_outcome(second.id).unwrap().unwrap();

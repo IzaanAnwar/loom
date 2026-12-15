@@ -41,6 +41,12 @@ macro_rules! laptop {
     };
 }
 
+/// A Jira story's link to its shared item: the browser goes on to the desktop app. It names nothing the link does
+/// not already carry, so it needs no token.
+pub async fn open(Path(id): Path<SharedId>) -> Response {
+    axum::response::Redirect::temporary(&format!("loom://item/{id}")).into_response()
+}
+
 pub async fn list(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
     laptop!(s, headers);
     Ok(Json(blocking(move || s.db.shared_items()).await?).into_response())

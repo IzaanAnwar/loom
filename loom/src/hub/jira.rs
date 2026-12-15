@@ -203,13 +203,16 @@ impl Notes {
         Ok(k)
     }
 
-    /// The card's cross-link: its id and the desktop link of its shared id (the hub's browser pages are gone,
-    /// review round 2 S7), its feature or its modules with their keys. Only parts that change rarely, so a story is
-    /// written rarely (the laptop items under a card are on the card, not in Jira).
+    /// The card's cross-link: its id and a link that opens its shared item in the desktop app, its feature or its
+    /// modules with their keys. Jira makes only web addresses clickable, so with a public URL the link goes through
+    /// the hub (`/hub/open/<id>` sends the browser on to `loom://item/<id>`); without one it is the app link as text.
+    /// Only parts that change rarely, so a story is written rarely (the laptop items under a card are on the card,
+    /// not in Jira).
     pub fn note(&mut self, db: &dyn HubStore, id: &str) -> Result<String> {
-        let mut lines = vec![match self.shared.get(id) {
-            Some(shared) => format!("{id} on the shared board: loom://item/{shared}"),
-            None => format!("{id} on the shared board."),
+        let mut lines = vec![match (self.shared.get(id), &self.url) {
+            (Some(shared), Some(url)) => format!("{id} on the shared board: {}/hub/open/{shared}", url.trim_end_matches('/')),
+            (Some(shared), None) => format!("{id} on the shared board: loom://item/{shared}"),
+            (None, _) => format!("{id} on the shared board."),
         }];
         let (parent, mods) = (self.parent.get(id).cloned(), self.modules.get(id).cloned());
         let mut named = |n: &str| -> Result<String> {
@@ -395,6 +398,11 @@ fn only_link_changed(old: &str, new: &str) -> bool {
     matches!((o, n), (Some((a, x)), Some((b, y))) if a != b && x == y)
 }
 
+/// Whether the note's first line carries a link to the card: a story is never rewritten only to lose its link.
+fn links(note: &str) -> bool {
+    note.lines().next().is_some_and(|line| line.contains("://"))
+}
+
 impl Pass<'_> {
     fn renew(&mut self) -> Result<()> {
         renew(self.db, self.clock, self.holder, &mut self.out)
@@ -452,13 +460,13 @@ impl Pass<'_> {
     }
 
     /// A card with a story: its hub section written if its text changed, its status moved if its stage did.
-    fn write(&mut self, o: &crate::hub::model::Outcome, stage: Stage, text: &str, url: bool) -> std::result::Result<(), Stop> {
+    fn write(&mut self, o: &crate::hub::model::Outcome, stage: Stage, text: &str) -> std::result::Result<(), Stop> {
         let db = self.db;
         let Some(key) = o.jira_key.clone() else { return Ok(()) };
         let written = db.card(&o.id)?.unwrap_or_default().jira_note;
         let link_only = written.as_deref().is_some_and(|w| only_link_changed(w, text));
-        // Only the hub's link changed: never to no link at all, and a few stories per pass.
-        let paced = link_only && (!url || self.url_writes == 0);
+        // Only the card's link changed: never to no link at all, and a few stories per pass.
+        let paced = link_only && (!links(text) || self.url_writes == 0);
         if written.as_deref() != Some(text) && !paced {
             if link_only {
                 self.url_writes -= 1;
@@ -627,7 +635,6 @@ fn sync_held(
     let projects = writable(db, project)?;
     let b = board::board(db, now)?;
     let mut notes = Notes::read(db, &b.outcomes)?;
-    let url = notes.url.is_some();
     // Stories first, features before their modules, so a split's feature names its modules' keys in one write.
     let mut asks: Vec<&board::OutcomeView> = b.outcomes.iter().filter(|v| v.outcome.jira_key.is_none()).collect();
     asks.sort_by_key(|v| notes.parent.contains_key(&v.outcome.id));
@@ -684,7 +691,7 @@ fn sync_held(
         } else {
             v.stage
         };
-        let done = p.write(&o, stage, &text, url);
+        let done = p.write(&o, stage, &text);
         p.settle(&o.id, db.card(&o.id)?.unwrap_or_default().jira_tries, done)?;
     }
     if seed {

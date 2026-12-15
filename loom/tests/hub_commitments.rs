@@ -1503,8 +1503,8 @@ fn planning_splits_into_modules_with_a_jira_story_each_and_all_reference_each_ot
     let k3 = card(&h, "TEAM-3").jira_key.expect("TEAM-3 has its story");
     let k4 = card(&h, "TEAM-4").jira_key.expect("TEAM-4 has its story");
     let d3 = loom::hub::jira::section(jira.descs.get(&k3)).expect("the story the hub made has its section");
-    // Review round 2, S7: the story links the desktop app's shared item, never a retired browser page.
-    let link = format!("TEAM-3 on the shared board: loom://item/{}", h.db.shared_ids().unwrap()["TEAM-3"]);
+    // The story links the desktop app's shared item through the hub's public URL, never a retired browser page.
+    let link = format!("TEAM-3 on the shared board: https://hub.acme.example/hub/open/{}", h.db.shared_ids().unwrap()["TEAM-3"]);
     for want in [link.as_str(), "Module of TEAM-1 (ACME-41)."] {
         assert!(d3.contains(want), "{want:?} not in {d3}");
     }
@@ -1731,7 +1731,8 @@ fn a_move_that_saved_before_a_timeout_settles_without_moving_again() {
 
 /// A hub that ran the unfenced note (it has the note column but not the tries) upgrades with no Jira write or
 /// read: its first pass records the new text over the old note. A key in a project the hub no longer links is
-/// left alone, and a new public URL rewrites a few stories per pass, none when the URL is taken away.
+/// left alone, and a new link rewrites a few stories per pass: a clickable one through the hub's public URL, the
+/// app link as text without one.
 #[test]
 fn an_upgrade_from_the_unfenced_note_writes_nothing_and_link_changes_are_paced() {
     let h = start_hub("story-paced");
@@ -1768,15 +1769,23 @@ fn an_upgrade_from_the_unfenced_note_writes_nothing_and_link_changes_are_paced()
     assert_eq!(jira.described.len(), 10, "a new link rewrites ten stories a pass");
     jira_pass(&h, &mut jira, at(4));
     assert_eq!(jira.described.len(), 12, "the rest on the next");
+    let first = loom::hub::jira::section(jira.descs.get("ACME-1")).unwrap();
+    assert!(first.lines().next().unwrap().contains("https://hub.acme.example/hub/open/shared:"), "{first}");
+    let link = &jira.descs["ACME-1"].to_string();
+    assert!(link.contains(r#""href":"https://hub.acme.example/hub/open/shared:"#), "Jira gets a clickable link: {link}");
     legacy(&h);
     h.db.set_meta(loom::hub::jira::META_HUB_URL, "").unwrap();
     jira_pass(&h, &mut jira, at(5));
-    assert_eq!(jira.described.len(), 12, "no rewrite for the link alone without a public URL");
+    assert_eq!(jira.described.len(), 22, "without a public URL the stale link still goes, paced");
+    let last = jira.described.last().unwrap().clone();
+    let first = loom::hub::jira::section(jira.descs.get(&last)).unwrap();
+    assert!(first.lines().next().unwrap().contains("loom://item/shared:"), "{first}");
+    let before = jira.described.len();
 
     // The host narrows the hub to another project: ACME keys are left alone.
     h.db.set_meta(cards::META_JIRA_PROJECT, "OPS").unwrap();
     cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("Module")], false, at(6)).unwrap();
     let s = loom::hub::jira::sync_with(&*h.db, "OPS", "Story", at(7), &mut jira).unwrap();
     assert!(s.skipped.contains(&"TEAM-1: ACME-1".to_string()), "{s:?}");
-    assert_eq!(jira.described.len(), 12, "nothing written outside the linked projects");
+    assert_eq!(jira.described.len(), before, "nothing written outside the linked projects");
 }

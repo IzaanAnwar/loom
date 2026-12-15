@@ -114,6 +114,7 @@ pub fn router(state: Arc<HubState>) -> Router {
         .route("/hub/v1/charts", get(api::charts))
         .route("/hub/v1/insights", get(api::team_insights))
         .route("/hub/v1/report", get(api::daily))
+        .route("/hub/open/{id}", get(desktop::open))
         .with_state(state)
 }
 
