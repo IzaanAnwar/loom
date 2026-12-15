@@ -1817,3 +1817,33 @@ fn an_owner_config_proof_shows_the_exact_change_and_closes_only_its_own_decision
     assert_eq!(env.db_decision(&mine).state, DecisionState::Done);
     assert_eq!(env.db_decision(&longer).state, DecisionState::Open);
 }
+
+/// A work-wide merge gate whose explanation ends with a link to a PR loom never synced (a partner's, on another
+/// host) still holds the item's own PR; only a gate naming another synced PR is that PR's alone.
+#[test]
+fn a_foreign_pr_link_never_releases_a_work_wide_merge_gate() {
+    let mut env = quiet_council("gate-foreign-pr");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let ask = |unblocks: &str| DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge only after the partner's change".into(),
+        ask: "Merge it?".into(),
+        unblocks: unblocks.into(),
+        options: vec!["Approve".into(), "Reject".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w.clone()),
+    };
+    let foreign = ask("merging once the partner's API is live (https://git.partner.example/partner/api/pull/5)");
+    let held = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &foreign));
+    let check = owner_only_check(&mut env, &w);
+    assert!(!check.ok && check.open.iter().any(|d| d.id == held.id), "the work-wide gate holds: {check:?}");
+
+    let synced = env.db.read(|r| r.pr(PR)).unwrap().unwrap();
+    let other = "https://github.com/acme/acme-app/pull/561";
+    env.as_(&human(), |tx, _| tx.upsert_pr(&Pr { url: other.into(), number: 561, ..synced.clone() }));
+    let theirs = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask(&format!("merging #561 ({other})"))));
+    let check = owner_only_check(&mut env, &w);
+    assert!(!check.open.iter().any(|d| d.id == theirs.id), "another synced PR's gate is that PR's: {check:?}");
+}

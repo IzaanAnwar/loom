@@ -132,13 +132,21 @@ pub fn holding(r: &dyn Reader, ctx: &Ctx, work: Option<&str>, pr: Option<&str>, 
             open.push(d);
         }
     }
-    // Sync opens a merge gate per PR (`unblocks` ends in "(<url>)"); another PR's gate on the same item is about
-    // that PR's changes, not this one's.
+    // Sync opens a merge gate per PR (`unblocks` ends in "(<url>)"); another synced PR's gate on the same item is
+    // about that PR's changes, not this one's. A link loom never synced (a partner's PR named in a work-wide gate's
+    // explanation) says nothing of which PR the gate is for, so that gate holds.
     if let (GateFor::Merge, Some(url)) = (before, pr) {
-        open.retain(|d| match pr_of(&d.unblocks) {
-            Some(other) => other == url,
-            None => true,
-        });
+        let mut mine = Vec::with_capacity(open.len());
+        for d in open {
+            let other_pr = match pr_of(&d.unblocks) {
+                Some(other) if other != url => r.pr(other)?.is_some(),
+                _ => false,
+            };
+            if !other_pr {
+                mine.push(d);
+            }
+        }
+        open = mine;
     }
     Ok(open)
 }
