@@ -63,6 +63,18 @@ url="https://github.com/$repo/pull/$pr"
 ignored_json="$(printf '%s\n' ${ignored[@]+"${ignored[@]}"} | jq -R . | jq -sc 'map(select(. != ""))')"
 
 # A failed delete only warns: the merge already happened, and a re-run tries again.
+# Some repos allow only squash or rebase, so a fixed --merge is refused there.
+merge_method() {
+  local allowed
+  allowed=$(gh api "repos/$repo" -q '[.allow_merge_commit, .allow_squash_merge, .allow_rebase_merge] | @tsv' 2>/dev/null) \
+    || { echo "--merge"; return; }
+  read -r merge squash rebase <<<"$allowed"
+  if [[ "$merge" == true ]]; then echo "--merge"
+  elif [[ "$squash" == true ]]; then echo "--squash"
+  elif [[ "$rebase" == true ]]; then echo "--rebase"
+  else echo "--merge"; fi
+}
+
 delete_branch() {
   local branch=$1 fork=$2 merged_head=$3 default path tip based
   $keep_branch && { echo "Keeping branch $branch (--keep-branch)."; return; }
@@ -269,7 +281,7 @@ while (( $(date +%s) < deadline )); do
   # pins only the PR's head, not its base; GitHub then merges the head into the newer base, unchecked against it.
   # Only branch protection's "Require branches to be up to date before merging" closes that window (GitHub refuses
   # the merge while the PR is behind); without it a base push in these few seconds lands untested beside this PR.
-  gh pr merge "$pr" -R "$repo" --merge --match-head-commit "$head" >/dev/null
+  gh pr merge "$pr" -R "$repo" "$(merge_method)" --match-head-commit "$head" >/dev/null
   if $skip_ok; then
     loom gate skip-ci --pr "$url" --head "$head" --merged >/dev/null \
       || echo "Could not record the early merge on the item; record it: loom gate skip-ci --pr $url --head $head --merged" >&2
