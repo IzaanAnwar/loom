@@ -43,7 +43,7 @@ struct BoardView: View {
             } else if showsDone {
                 FinishedList(model: model)
             } else if layout == .list {
-                BoardList(model: model)
+                BoardList(model: model, kind: kind)
             } else {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: Board.laneSpacing) {
@@ -613,35 +613,66 @@ struct ItemMenu: View {
 /// The list layout: one section per plan lane, one row per item.
 private struct BoardList: View {
     let model: TodayModel
+    let kind: BoardItem.Kind
+
+    private static let stages = ["planned", "building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod", "cancelled"]
+
+    /// Agent work by its stage (from facts), each stage in the order loom lists the items: newest first.
+    private var byStage: [(stage: String, items: [BoardItem])] {
+        let items = model.agentItems.filter(model.shell.matches)
+        let unknown = Set(items.map(\.stage)).subtracting(Self.stages).sorted()
+        return (Self.stages + unknown).compactMap { stage in
+            let inStage = items.filter { $0.stage == stage }
+            return inStage.isEmpty ? nil : (stage, inStage)
+        }
+    }
 
     var body: some View {
         List(selection: Binding(get: { model.selection }, set: { model.select($0) })) {
-            ForEach(Lane.allCases) { lane in
-                let items = model.items(in: lane)
-                Section {
-                    ForEach(items) { item in
-                        ItemRow(model: model, item: item)
-                            .tag(item.selection)
-                            .contextMenu { ItemMenu(model: model, item: item) }
-                            .draggable(item.id)
-                            .dropDestination(for: String.self) { ids, _ in
-                                guard let id = ids.first, id != item.id,
-                                      let moved = model.boardItems.first(where: { $0.id == id }) else { return false }
-                                Task { await model.move(moved, to: lane, before: item.id) }
-                                return true
-                            }
+            if kind == .agent {
+                ForEach(byStage, id: \.stage) { group in
+                    Section {
+                        ForEach(group.items) { item in
+                            ItemRow(model: model, item: item)
+                                .tag(item.selection)
+                                .contextMenu { ItemMenu(model: model, item: item) }
+                        }
+                    } header: {
+                        header(group.stage.words.capitalized, symbol: "circle.dashed", count: group.items.count)
                     }
-                } header: {
-                    HStack(spacing: 8) {
-                        Image(systemName: lane.symbol)
-                        Text(lane.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
-                        Text("\(items.count)").font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(Lane.allCases) { lane in
+                    let items = model.items(in: lane)
+                    Section {
+                        ForEach(items) { item in
+                            ItemRow(model: model, item: item)
+                                .tag(item.selection)
+                                .contextMenu { ItemMenu(model: model, item: item) }
+                                .draggable(item.id)
+                                .dropDestination(for: String.self) { ids, _ in
+                                    guard let id = ids.first, id != item.id,
+                                          let moved = model.boardItems.first(where: { $0.id == id }) else { return false }
+                                    Task { await model.move(moved, to: lane, before: item.id) }
+                                    return true
+                                }
+                        }
+                    } header: {
+                        header(lane.title, symbol: lane.symbol, count: items.count)
                     }
-                    .padding(.vertical, 4)
                 }
             }
         }
         .listStyle(.inset)
+    }
+
+    private func header(_ title: String, symbol: String, count: Int) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
+            Text("\(count)").font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
     }
 }
 
