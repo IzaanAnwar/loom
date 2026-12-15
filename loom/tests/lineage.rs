@@ -575,6 +575,20 @@ fn a_deploy_on_a_qa_tag_counts_and_one_on_a_prod_tag_does_not() {
 }
 
 #[test]
+fn a_preprod_tag_outside_branch_history_deploys_the_merge_it_contains() {
+    let mut env = Env::new("lineage-qa-tag-history");
+    let root = env.dir.join("clones");
+    env.cfg.deploy.qa_tags.insert("app".into(), vec!["pre.v*".into()]);
+    let [(earlier, merge), ..] = three_merges(&mut env, &root);
+    let later = commit(&root.join("acme-app"), "tagged outside the queried branch history");
+    let p = plan(&mut env);
+    let qa = tags_answer(&[("pre.v0.9.37", &later, "SUCCESS")]);
+    let synced = sync_answer(&mut env, &p, &qa);
+    assert!(!synced.qa_deploys.is_empty());
+    qa_on(&mut env, &earlier, &merge).unwrap();
+}
+
+#[test]
 fn a_merge_only_under_no_qa_paths_needs_no_qa_deploy() {
     let mut env = Env::new("lineage-no-qa");
     env.start_session("s1");
@@ -692,10 +706,27 @@ fn tags_answer(tags: &[(&str, &str, &str)]) -> String {
     serde_json::json!({"data": {"t0": {"refs": {"nodes": nodes}}}}).to_string()
 }
 
+/// `tags_answer` with the page info of a refs connection: `next` is the next page's cursor.
+fn tags_page(tags: &[(&str, &str, &str)], next: Option<&str>) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(&tags_answer(tags)).unwrap();
+    v["data"]["t0"]["refs"]["pageInfo"] = serde_json::json!({"hasNextPage": next.is_some(), "endCursor": next});
+    v.to_string()
+}
+
 /// The fetch and apply of one sync whose lineage call answered `resp`.
 fn sync_tags(env: &Env, p: &pipeline::Plan, resp: &str) -> (pipeline::Fetched, pipeline::Plan) {
+    sync_pages(env, p, resp, &|q| panic!("asked for another tag page: {q}"))
+}
+
+/// `sync_tags`, where `more` answers each call for a next page of tags.
+fn sync_pages(
+    env: &Env,
+    p: &pipeline::Plan,
+    resp: &str,
+    more: &dyn Fn(&str) -> Result<lineage::Response, String>,
+) -> (pipeline::Fetched, pipeline::Plan) {
     let resp: lineage::Response = serde_json::from_str(resp).unwrap();
-    let releases = pipeline::prod_releases(p, &resp, env.now());
+    let releases = pipeline::prod_releases(p, &resp, env.now(), more);
     let f = pipeline::Fetched {
         at: env.now(),
         prs: Err("not asked in this test".into()),
@@ -729,7 +760,7 @@ fn record_by_hand(env: &mut Env, tag: &str, prev: &str) -> loom::gh::release::Re
 }
 
 /// CER-506: the sync records a prod release once a new tag's deploy passed on it, with the work and PRs of its range,
-/// marked as the sync's. It never backfills a family nothing recorded, nor flags older tags, QA tags or a failed
+/// marked as the sync's. It never flags older tags in an established family, QA tags or a failed
 /// deploy; a tag recorded by hand before or after the sync sees it is recorded once.
 #[test]
 fn a_new_prod_tag_whose_deploy_passed_is_recorded_by_the_sync_once() {
@@ -745,10 +776,14 @@ fn a_new_prod_tag_whose_deploy_passed_is_recorded_by_the_sync_once() {
     git(&clone, &["tag", "rel-v0.3.11", &next]);
     git(&clone, &["tag", "pre.v0.3.12", &next]);
 
-    assert!(plan(&mut env).lineage.tags.is_empty(), "no family recorded yet: nothing is backfilled");
+    let unrecorded = plan(&mut env).lineage.tags;
+    assert!(
+        unrecorded.iter().any(|ask| ask.family == "rel-v") && !unrecorded.iter().any(|ask| ask.family.is_empty()),
+        "no family recorded: the [coord] prod_tags globs are asked for by name, never every tag: {unrecorded:?}"
+    );
     record_by_hand(&mut env, "rel-v0.3.9", "rel-v0.3.8");
     let p = plan(&mut env);
-    assert_eq!(p.lineage.tags, vec![lineage::TagAsk { repo: "acme/acme-app".into(), family: "rel-v".into() }]);
+    assert!(p.lineage.tags.iter().any(|ask| ask.repo == "acme/acme-app" && ask.family == "rel-v"));
 
     let answer = tags_answer(&[
         ("pre.v0.3.12", &next, "SUCCESS"),
@@ -789,6 +824,145 @@ fn a_new_prod_tag_whose_deploy_passed_is_recorded_by_the_sync_once() {
     assert!(apply(&mut env, fetched).releases.is_empty(), "the tag a person recorded meanwhile is not doubled");
     let ids: Vec<String> = env.db.read(|r| r.releases()).unwrap().into_iter().map(|r| r.id).collect();
     assert_eq!(ids, vec!["REL-1", "REL-2", "REL-3"]);
+}
+
+/// Review round 1 S1 (CER-748): a key with no release records its first prod tag matching `[coord] prod_tags`, with
+/// the tag's whole history; an rc tag never counts, also one of the same prefix (round 2). A new family on a key that
+/// has a release needs an earlier tag of its own to start from: it is never recorded with the whole history.
+#[test]
+fn a_first_prod_tag_matching_prod_tags_is_recorded_with_its_whole_history() {
+    let mut env = Env::new("lineage-first-prod-tag");
+    env.cfg.coord.prod_tags = vec!["rel-v*".into(), "edge.v*".into()];
+    let root = env.dir.join("clones");
+    let [(earlier, _), (head, head_sha), _] = three_merges(&mut env, &root);
+    let clone = root.join("acme-app");
+    git(&clone, &["tag", "rel-v1.0.0", "HEAD"]);
+    // It matches rel-v*, and its version (1, of a family `rel-v1.0.0-rc`) sorts before rel-v1.0.0, so it would be
+    // read first, while the key still has no release, and leave rel-v1.0.0 with no earlier tag of its family.
+    git(&clone, &["tag", "rel-v1.0.0-rc1", "HEAD"]);
+
+    let p = plan(&mut env);
+    let asked: Vec<&str> = p.lineage.tags.iter().map(|ask| ask.family.as_str()).collect();
+    assert_eq!(asked[..2], ["rel-v", "edge.v"], "the prod_tags globs are asked for by name");
+    let answer = tags_answer(&[("rel-v1.0.0-rc1", &head_sha, "SUCCESS"), ("rel-v1.0.0", &head_sha, "SUCCESS")]);
+    let fetched = sync_tags(&env, &p, &answer);
+    let all = apply(&mut env, fetched);
+    assert_eq!(all.releases, vec!["REL-1"], "the rc is no prod release: {:?}", all.health.warnings);
+    let rel = env.db.read(|r| r.release("REL-1")).unwrap().unwrap();
+    assert_eq!(rel.tags.get("app").map(String::as_str), Some("rel-v1.0.0"));
+    assert_eq!(rel.work_ids, vec![earlier, head], "the first tag ships its whole history");
+
+    let next = commit(&clone, "Merge pull request #12");
+    git(&clone, &["tag", "edge.v0.1.0", &next]);
+    let p = plan(&mut env);
+    let edge = tags_answer(&[("edge.v0.1.0", &next, "SUCCESS")]);
+    let fetched = sync_tags(&env, &p, &edge);
+    let all = apply(&mut env, fetched);
+    assert!(all.releases.is_empty(), "a new family of a released key has no range to read");
+    let warned = all.health.warnings.iter().any(|w| w.contains("app=edge.v0.1.0") && w.contains("no earlier tag"));
+    assert!(warned, "{:?}", all.health.warnings);
+}
+
+/// Review round 2, round 1 N5 (CER-748): newer tags sharing the `rel-v` prefix that are no prod release (rcs here)
+/// fill the first page of the ask; the sync reads the next page after its cursor and records the prod tag behind
+/// them.
+#[test]
+fn a_prod_tag_behind_a_page_of_rejected_tags_is_recorded() {
+    let mut env = Env::new("lineage-prod-tag-pages");
+    env.cfg.coord.prod_tags = vec!["rel-v*".into()];
+    let root = env.dir.join("clones");
+    let [(earlier, _), (head, head_sha), _] = three_merges(&mut env, &root);
+    let clone = root.join("acme-app");
+    git(&clone, &["tag", "rel-v1.0.0", "HEAD"]);
+
+    let p = plan(&mut env);
+    assert_eq!(p.lineage.tags[0].family, "rel-v");
+    let rcs: Vec<String> = (1..=5).rev().map(|n| format!("rel-v1.1.0-rc{n}")).collect();
+    let first: Vec<(&str, &str, &str)> = rcs.iter().map(|t| (t.as_str(), head_sha.as_str(), "SUCCESS")).collect();
+    let first = tags_page(&first, Some("Y3Vyc29yOnY1"));
+    let second = tags_page(&[("rel-v1.0.0", &head_sha, "SUCCESS")], None);
+    let asked = std::cell::RefCell::new(Vec::new());
+    let more = |q: &str| {
+        asked.borrow_mut().push(q.to_string());
+        Ok(serde_json::from_str::<lineage::Response>(&second).unwrap())
+    };
+    let fetched = sync_pages(&env, &p, &first, &more);
+    let asked = asked.into_inner();
+    assert_eq!(asked.len(), 1, "one more page, then it has no next: {asked:?}");
+    assert!(asked[0].contains("query: \"rel-v\", after: \"Y3Vyc29yOnY1\", first: 5"), "{}", asked[0]);
+    let all = apply(&mut env, fetched);
+    assert_eq!(all.releases, vec!["REL-1"], "{:?}", all.health.warnings);
+    let rel = env.db.read(|r| r.release("REL-1")).unwrap().unwrap();
+    assert_eq!(rel.tags.get("app").map(String::as_str), Some("rel-v1.0.0"));
+    assert_eq!(rel.work_ids, vec![earlier, head]);
+}
+
+/// Review round 3 S1 (CER-748): a page past the first that cannot be read leaves the key unrecorded this sync, with
+/// a warning: the tags already read would start at the clone's rel-v1.0.0 and hide that first prod tag for good. A
+/// sync whose pages run out before a recorded tag says so.
+#[test]
+fn a_failed_tag_page_records_nothing_for_its_key_and_running_out_of_pages_warns() {
+    let mut env = Env::new("lineage-prod-tag-page-failed");
+    env.cfg.coord.prod_tags = vec!["rel-v*".into()];
+    let root = env.dir.join("clones");
+    let [(_, earlier_sha), (_, head_sha), _] = three_merges(&mut env, &root);
+    let clone = root.join("acme-app");
+    git(&clone, &["tag", "rel-v1.0.0", &earlier_sha]);
+    git(&clone, &["tag", "rel-v1.0.1", "HEAD"]);
+
+    let p = plan(&mut env);
+    let mut first: Vec<(String, &str, &str)> =
+        (1..=4).rev().map(|n| (format!("rel-v1.1.0-rc{n}"), head_sha.as_str(), "SUCCESS")).collect();
+    first.push(("rel-v1.0.1".into(), head_sha.as_str(), "SUCCESS"));
+    let first: Vec<(&str, &str, &str)> = first.iter().map(|(t, s, c)| (t.as_str(), *s, *c)).collect();
+    let first = tags_page(&first, Some("Y3Vyc29yOnY1"));
+    let fetched = sync_pages(&env, &p, &first, &|_| Err("gh api graphql failed: HTTP 502".into()));
+    let all = apply(&mut env, fetched);
+    assert!(all.releases.is_empty(), "rel-v1.0.1 is not recorded from rel-v1.0.0: {:?}", all.health.warnings);
+    let warned = all.health.warnings.iter().any(|w| w.contains("rel-v* past its first page") && w.contains("HTTP 502"));
+    assert!(warned, "{:?}", all.health.warnings);
+
+    let rcs: Vec<String> = (1..=5).map(|n| format!("rel-v2.0.0-rc{n}")).collect();
+    let page: Vec<(&str, &str, &str)> = rcs.iter().map(|t| (t.as_str(), head_sha.as_str(), "SUCCESS")).collect();
+    let page = tags_page(&page, Some("Y3Vyc29yOnY2"));
+    let calls = std::cell::Cell::new(0);
+    let more = |_: &str| {
+        calls.set(calls.get() + 1);
+        Ok(serde_json::from_str::<lineage::Response>(&page).unwrap())
+    };
+    let fetched = sync_pages(&env, &p, &page, &more);
+    assert_eq!(calls.get(), pipeline::MORE_TAG_PAGES);
+    let warned = fetched.0.releases.iter().any(|(t, r)| t.contains("rel-v*") && r.as_ref().is_err_and(|e| e.contains("without reaching")));
+    assert!(warned, "{:?}", fetched.0.releases);
+}
+
+/// Review round 2 S2 (CER-748): the sync read a fresh key's first tag with its whole history; a release recorded for
+/// the key by hand before the sync applies makes that range stale: it is not recorded, and the sync says why.
+#[test]
+fn a_release_recorded_meanwhile_stops_a_whole_history_range() {
+    let mut env = Env::new("lineage-first-prod-tag-stale");
+    env.cfg.coord.prod_tags = vec!["rel-v*".into()];
+    let root = env.dir.join("clones");
+    let [_, (_, head_sha), _] = three_merges(&mut env, &root);
+    let clone = root.join("acme-app");
+    git(&clone, &["tag", "rel-v1.0.0", "HEAD"]);
+    git(&clone, &["tag", "edge.v0.1.0", "HEAD~2"]);
+    git(&clone, &["tag", "edge.v0.2.0", "HEAD~1"]);
+
+    let p = plan(&mut env);
+    let fetched = sync_tags(&env, &p, &tags_answer(&[("rel-v1.0.0", &head_sha, "SUCCESS")]));
+    assert!(
+        matches!(&fetched.0.releases[..], [(_, Ok(d))] if d.shipped.prev.is_empty()),
+        "read as the key's first release: {:?}",
+        fetched.0.releases
+    );
+    assert_eq!(record_by_hand(&mut env, "edge.v0.2.0", "edge.v0.1.0").release.id, "REL-1");
+    let all = apply(&mut env, fetched);
+    assert!(all.releases.is_empty(), "the stale whole-history range is not recorded");
+    let warned = all.health.warnings.iter().any(|w| w.contains("app=rel-v1.0.0") && w.contains("REL-1 was recorded for app"));
+    assert!(warned, "{:?}", all.health.warnings);
+    let ids: Vec<String> = env.db.read(|r| r.releases()).unwrap().into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, vec!["REL-1"]);
 }
 
 /// CER-584: a reviewed head carries over each later head that only merges the base in, also when the same process

@@ -2879,6 +2879,11 @@ impl Tx for SqliteTx<'_> {
             "UPDATE release SET tags = ?, verified_at = ?, merged_into = ? WHERE id = ?",
             params![json_text(&r.tags), r.verified_at, r.merged_into, r.id],
         )?;
+        // The release claims exactly `work_ids`: an item `release unlink` took off loses its row too.
+        self.c.execute(
+            "DELETE FROM release_work WHERE release_id = ? AND work_id NOT IN (SELECT value FROM json_each(?))",
+            params![r.id, json_text(&r.work_ids)],
+        )?;
         for w in &r.work_ids {
             self.c.execute("INSERT OR IGNORE INTO release_work (release_id, work_id) VALUES (?, ?)", [&r.id, w])?;
         }

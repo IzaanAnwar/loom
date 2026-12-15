@@ -19,6 +19,8 @@ pub enum EvidenceCmd {
         "\ndeploy_audit --file: templates/deploy-audit.md; pre_merge_e2e --file: templates/pre-merge-e2e.md."
     ))]
     Add(AddArgs),
+    /// Show an evidence record, including its author and revision.
+    Show { id: String },
     List {
         #[arg(long)]
         work: String,
@@ -121,6 +123,16 @@ pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
             let verdict = if e.ok { "passing" } else { "failing" };
             Out::new(&e, format!("Recorded {verdict} {} evidence {} on {}", e.kind, e.id, e.work_id))
         }
+        EvidenceCmd::Show { id } => {
+            let e = app.read(|r, _| r.evidence_item(&id)?.ok_or_else(|| Error::not_found("evidence", &id)))?;
+            let text = format!(
+                "{} {} on {} ({})\nRecorded by: {} at {}\nRevision: {}\nReference: {}\n\n{}",
+                e.id, e.kind, e.work_id, if e.ok { "passing" } else { "failing" },
+                e.created_by, e.created_at, e.revision.as_deref().unwrap_or("-"),
+                e.reference.as_deref().unwrap_or("-"), e.body_md
+            );
+            Out::new(&e, text)
+        }
         EvidenceCmd::List { work } => {
             let items = app.read(|r, _| {
                 crate::domain::ops::need_work(r, &work)?;
@@ -129,7 +141,7 @@ pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
             let text: Vec<String> = items
                 .iter()
                 .map(|e| {
-                    format!("{} {:<11} {} {}", e.created_at, e.kind.as_str(), if e.ok { "ok  " } else { "FAIL" }, e.id)
+                    format!("{} {:<11} {} {:<40} {}", e.created_at, e.kind.as_str(), if e.ok { "ok  " } else { "FAIL" }, e.revision.as_deref().unwrap_or("-"), e.id)
                 })
                 .collect();
             Out::new(&items, if text.is_empty() { "No evidence.".to_string() } else { text.join("\n") })

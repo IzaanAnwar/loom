@@ -1360,3 +1360,32 @@ fn r1_d_s1_no_table_leaks_another_sessions_desk_words_to_db_query() {
     );
     assert!(m.as_ref().map_or(true, |(rows, _)| rows.is_empty()), "{m:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_sweeper_closes_a_killed_agent_run_without_waiting_for_a_heartbeat() {
+    let mut env = two_sessions("room-agent-exited");
+    let work = env.work("Run a worker");
+    let run = env.subagent("s2", "ag-deadbeef", &work);
+    let mut process = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    env.as_(&agent("s2", "ag-deadbeef"), |tx, _| ops::run::track_agent_process(tx, &run, process.id()));
+    process.kill().unwrap();
+    process.wait().unwrap();
+    let lost = env.as_(&session("s2"), ops::run::sweep);
+    assert!(lost.iter().any(|lost| lost.id == run.id && lost.exec_state == ExecState::Lost));
+}
+
+#[test]
+fn naming_a_subagent_keeps_the_parent_session_handle() {
+    let mut env = two_sessions("room-agent-rename");
+    let work = env.work("Read local history");
+    let run = env.subagent("s2", "ag-77aa88bb", &work);
+    let caller = agent("s2", "ag-77aa88bb");
+    let name = env.as_(&caller, |tx, ctx| ops::names::name_agent(tx, ctx, &run, "History"));
+    assert_eq!(name, "acme-a0/History");
+    let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
+    assert!(who.members.iter().any(|member| member.handle == "acme-a0/History"));
+    assert!(who.members.iter().any(|member| member.handle == "acme-a0"));
+    let sent = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, &name, "Check the history"));
+    assert_eq!(sent.recipients, ["s2/ag-77aa88bb"]);
+}

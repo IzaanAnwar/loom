@@ -148,6 +148,13 @@ struct Preview {
     skip_repo: Vec<String>,
 }
 
+/// The site `acli` is signed in to, for a dry run with a project and no site: asked with the Jira sync's deadline
+/// (review round 2 S3), so a slow answer is not cut off at `gh`'s minute and a timeout the user chose is kept.
+fn preview_site(app: &mut App, lookup: impl FnOnce(std::time::Duration) -> std::result::Result<String, String>) -> Result<String> {
+    let t = app.read(|r, ctx| crate::jira::sync::deadline(r, ctx.cfg))?;
+    lookup(t).map_err(Error::internal)
+}
+
 fn jira(app: &mut App, dry_run: bool, preview: Preview) -> Result<Out> {
     use crate::jira::sync;
     let mut cfg = app.cfg.clone();
@@ -158,8 +165,7 @@ fn jira(app: &mut App, dry_run: bool, preview: Preview) -> Result<Out> {
     if let Some(p) = preview.project.clone() {
         cfg.jira.project = p.trim().to_ascii_uppercase();
         if cfg.jira.site.is_empty() {
-            let t = app.read(|r, ctx| Ok(crate::gh::cmd::timeout(r, ctx.cfg)))?;
-            cfg.jira.site = crate::jira::acli::signed_in_site(t).map_err(Error::internal)?;
+            cfg.jira.site = preview_site(app, crate::jira::acli::signed_in_site)?;
         }
     }
     if !cfg.jira.enabled() {
@@ -247,4 +253,40 @@ fn jira_locked(
         return Err(Error::internal(format!("Jira dry run: {e}")));
     }
     Out::new(&report, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review round 2 S3: a dry run's site lookup gets the Jira deadline, not `gh`'s minute; a user timeout is kept.
+    #[test]
+    fn a_dry_run_site_lookup_gets_the_jira_deadline() {
+        let dir = std::env::temp_dir().join(format!("loom-jira-preview-site-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now: crate::clock::Ts = "2026-11-25T10:00:00Z".parse().unwrap();
+        let mut app = App {
+            db: crate::store::Db::open(&dir.join("loom.db")).unwrap(),
+            cfg: crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap(),
+            clock: Box::new(crate::clock::FixedClock::new(now)),
+            caller: crate::cli::app::Caller { check_ancestors: false, ..Default::default() },
+            json: false,
+        };
+        let mut asked = Vec::new();
+        let site = preview_site(&mut app, |t| {
+            asked.push(t);
+            Ok("acme.atlassian.net".into())
+        });
+        assert_eq!(site.unwrap(), "acme.atlassian.net");
+        app.cfg.settings.insert(crate::gh::cmd::TIMEOUT_KEY.into(), "30s".into());
+        let err = preview_site(&mut app, |t| {
+            asked.push(t);
+            Err("timed out".into())
+        });
+        assert!(err.is_err());
+        assert_eq!(asked, [crate::jira::acli::MIN_DEADLINE, std::time::Duration::from_secs(30)]);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

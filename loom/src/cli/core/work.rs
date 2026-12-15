@@ -227,6 +227,9 @@ pub struct ListArgs {
     pub repo: Option<String>,
     #[arg(long)]
     pub area: Option<String>,
+    /// Only items assigned to this accountable person.
+    #[arg(long)]
+    pub accountable: Option<String>,
     #[arg(long)]
     pub parent: Option<String>,
     /// Include done and cancelled items.
@@ -468,6 +471,7 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                 horizons: a.horizons,
                 repo: a.repo,
                 area: a.area,
+                accountable_id: a.accountable,
                 parent_id: a.parent,
                 limit: a.limit,
                 ..Default::default()

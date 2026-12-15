@@ -88,7 +88,7 @@ pub fn parse_tag_arg(cfg: &GhConfig, arg: &str) -> Result<TagArg> {
     Ok(TagArg { key, repo, prev, tag })
 }
 
-fn is_tag_name(t: &str) -> bool {
+pub(super) fn is_tag_name(t: &str) -> bool {
     !t.is_empty()
         && !t.starts_with('-')
         && !t.contains("..")
@@ -126,6 +126,37 @@ pub(crate) fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
     Some((&tag[..start], parts?))
 }
 
+/// Words that mark a pre-release after a version number (`1.0.0-rc1`, `v2-beta3`, `1.0rc1`, `1.0.0.dev2`).
+const PRE_RELEASE: &[&str] = &["alpha", "a", "beta", "b", "rc", "pre", "preview", "dev", "snapshot", "canary", "nightly"];
+
+/// A pre-release or build tag: a digit followed by a pre-release word (`PRE_RELEASE`), directly or after `-` or `.`
+/// (`rel-v1.0.0-rc1`, `v2-beta3`, `rel-v10-rc1`), or by `+` (build metadata, `v1.2.0+build5`). Its prefix is never a
+/// release family of its own. Any other suffix keeps the tag: `rel-v1.0.0-hotfix1`, `release-2026.12.01-1`.
+pub(crate) fn prerelease(tag: &str) -> bool {
+    let b = tag.as_bytes();
+    (0..b.len()).filter(|i| b[*i].is_ascii_digit()).any(|i| {
+        let rest = &tag[i + 1..];
+        if rest.starts_with('+') {
+            return true;
+        }
+        let rest = rest.strip_prefix(['-', '.']).unwrap_or(rest);
+        let word: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
+        PRE_RELEASE.contains(&word.to_ascii_lowercase().as_str())
+    })
+}
+
+/// Review round 3 N1: which suffixes make a pre-release.
+#[cfg(test)]
+#[test]
+fn pre_releases_are_told_by_the_word_after_a_number() {
+    for t in ["rel-v1.0.0-rc1", "v2-beta3", "rel-v10-rc1", "v1.2.0+build5", "core.v0.8.49-rc.2", "v1.0rc1", "v1.0.0.dev2"] {
+        assert!(prerelease(t), "{t}");
+    }
+    for t in ["rel-v1.0.0-hotfix1", "release-2026.12.01-1", "rel-v0.3.19", "obs.v0.9.66", "app2-v1.0.0", "pre.v0.8.47", "v1.0.0-build5"] {
+        assert!(!prerelease(t), "{t}");
+    }
+}
+
 /// The highest tag with the same prefix and a lower version, so `rel-v0.3.19` follows `rel-v0.3.18`
 /// and pre-release tags (`v1.2.0-rc1`) never count. `read_range` asks it of the tags recorded as released
 /// first: a tag that failed and never deployed is not where the next release starts.
@@ -140,8 +171,15 @@ pub fn prev_tag(tags: &[&str], tag: &str) -> Option<String> {
 /// The range `prev..tag`: `prev` is the one given, else the newest lower tag recorded as released for this key
 /// (`released`), else the highest lower tag in the clone.
 pub fn read_range(dir: &Path, arg: &TagArg, released: &[&str]) -> Result<(String, Range)> {
+    read_tag_range(dir, arg, released, false)
+}
+
+pub(super) fn read_tag_range(dir: &Path, arg: &TagArg, released: &[&str], allow_first: bool) -> Result<(String, Range)> {
     if !dir.join(".git").exists() {
         return Err(Error::usage(format!("no git clone at {}", dir.display())));
+    }
+    if !is_tag_name(&arg.tag) {
+        return Err(Error::usage("invalid release tag"));
     }
     ensure_tag(dir, &arg.tag)?;
     let prev = match arg.prev.clone().or_else(|| prev_tag(released, &arg.tag)) {
@@ -152,15 +190,21 @@ pub fn read_range(dir: &Path, arg: &TagArg, released: &[&str]) -> Result<(String
         None => {
             let list = git(dir, &["tag", "--list"])?;
             let tags: Vec<&str> = list.lines().collect();
-            prev_tag(&tags, &arg.tag).ok_or_else(|| {
-                Error::usage(format!(
-                    "no earlier tag than {} in {}; pass {}=<prev>..{}",
-                    arg.tag, arg.repo, arg.key, arg.tag
-                ))
-            })?
+            match prev_tag(&tags, &arg.tag) {
+                Some(prev) => prev,
+                None if allow_first => String::new(),
+                None => {
+                    return Err(Error::usage(format!(
+                        "no earlier tag than {} in {}; pass {}=<prev>..{}",
+                        arg.tag, arg.repo, arg.key, arg.tag
+                    )));
+                }
+            }
         }
     };
-    let log = git(dir, &["log", "--format=%H%x1f%s%x1f%b%x1e", &format!("refs/tags/{prev}..refs/tags/{}", arg.tag)])?;
+    let tip = format!("refs/tags/{}", arg.tag);
+    let rev = if prev.is_empty() { tip } else { format!("refs/tags/{prev}..{tip}") };
+    let log = git(dir, &["log", "--format=%H%x1f%s%x1f%b%x1e", &rev])?;
     Ok((prev, parse_log(&log)))
 }
 
@@ -214,14 +258,21 @@ fn range_prs(r: &dyn Reader, repo: &str, range: &Range) -> Result<Vec<String>> {
 
 /// Work items the range links to that exist, in id order.
 pub fn shipped_work(r: &dyn Reader, prefix: &str, prs: &[String], range: &Range) -> Result<Vec<String>> {
-    let mut ids: Vec<String> = Vec::new();
+    let mut ids = Vec::new();
+    let mut rejected = BTreeSet::new();
     for url in prs {
-        if let Some(p) = r.pr(url)? {
-            ids.extend(p.work_id.into_iter().chain(p.also_work));
-        }
+        let Some(pr) = r.pr(url)? else { continue };
+        let linked: Vec<_> = pr.work_id.into_iter().chain(pr.also_work).collect();
+        let named = pr.detail.named.into_iter()
+            .chain(link::work_from_title(pr.title.as_deref().unwrap_or_default(), prefix))
+            .chain(pr.branch.as_deref().and_then(|branch| link::work_from_branch(branch, prefix)));
+        // A release must respect the PR sync's link decision, even when the merge copied the same foreign id.
+        rejected.extend(named.filter(|id| !linked.contains(id)));
+        ids.extend(linked);
     }
-    ids.extend(range.branches.iter().filter_map(|b| link::work_from_branch(b, prefix)));
-    ids.extend(link::work_from_text(&range.text, prefix, link::SHIPPED_KEYWORDS));
+    let inferred = range.branches.iter().filter_map(|branch| link::work_from_branch(branch, prefix))
+        .chain(link::work_from_text(&range.text, prefix, link::SHIPPED_KEYWORDS));
+    ids.extend(inferred.filter(|id| !rejected.contains(id)));
     let mut out = Vec::new();
     for id in ids {
         if !out.contains(&id) && r.work(&id)?.is_some() {
@@ -355,7 +406,10 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
         && held.iter().all(|(_, _, r)| r.is_some_and(|r| r.id == first.id))
     {
         let mut release = (*first).clone();
-        let added: Vec<String> = work_ids.into_iter().filter(|w| !release.work_ids.contains(w)).collect();
+        let unlinked = unlinked_from(&*tx, &release.id)?;
+        let added: Vec<String> = work_ids.into_iter()
+            .filter(|work| !release.work_ids.contains(work) && !unlinked.contains(work))
+            .collect();
         if !added.is_empty() {
             release.work_ids.extend(added.iter().cloned());
             release.work_ids.sort();
@@ -381,6 +435,9 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
     let rollback: BTreeMap<String, Rollback> = shipped
         .iter()
         .filter_map(|s| {
+            if s.prev.is_empty() {
+                return None;
+            }
             let steps = ctx.cfg.rollback_steps(&s.key, &s.prev, &s.tag)?;
             Some((s.key.clone(), Rollback { prev: s.prev.clone(), steps }))
         })
@@ -407,6 +464,12 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
     Ok(ReleaseRecorded { release, existing: false, shipped, added: Vec::new(), amended: Vec::new() })
 }
 
+/// The items `release unlink` took off release `id`.
+fn unlinked_from(r: &dyn Reader, id: &str) -> Result<BTreeSet<String>> {
+    let query = EventQuery { kinds: vec![ty::RELEASE_UNLINKED.to_string()], subject: Some(id.to_string()), ..Default::default() };
+    Ok(r.events(&query)?.into_iter().filter_map(|event| event.work_id).collect())
+}
+
 /// `release merge`: a release recorded twice over the same tags folds into the one that holds them all. Its work
 /// joins that release, and listings, KPIs and `release status` no longer see it.
 pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Release> {
@@ -420,7 +483,10 @@ pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Relea
             "{into} does not hold {k} {t}; a release merges only into one holding all its tags"
         )));
     }
-    for w in &dup.work_ids {
+    // An item unlinked from the survivor stays off it: the duplicate's claim does not bring it back.
+    let unlinked = unlinked_from(&*tx, &keep.id)?;
+    let moved: Vec<String> = dup.work_ids.iter().filter(|w| !unlinked.contains(*w)).cloned().collect();
+    for w in &moved {
         if !keep.work_ids.contains(w) {
             keep.work_ids.push(w.clone());
         }
@@ -434,7 +500,7 @@ pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Relea
         ctx,
         ctx.event(ty::RELEASE_MERGED)
             .subject(from)
-            .data(json!({"into": into, "work_ids": dup.work_ids}))
+            .data(json!({"into": into, "work_ids": moved}))
             .dedupe(format!("{}:{from}", ty::RELEASE_MERGED)),
     )?;
     Ok(keep)
@@ -581,9 +647,19 @@ pub fn status(r: &dyn Reader, cfg: &GhConfig) -> Result<Vec<ServiceStatus>> {
             let entry = cfg.repos.get(key);
             let repo = entry.map(|entry| GhConfig::repo_name(entry).to_string());
             let full = entry.and_then(|entry| cfg.repo_full(entry).ok());
-            let mut tagged = releases.iter().filter_map(|r| r.tags.get(key).map(|t| (r, t)));
-            let latest = tagged.next();
-            let before = tagged.map(|(_, t)| t).find(|t| Some(*t) != latest.map(|(_, l)| l)).cloned();
+            let tagged: Vec<_> = releases.iter().filter_map(|r| r.tags.get(key).map(|t| (r, t))).collect();
+            // Versions compete within a tag family. Independent families have no common version sequence.
+            let latest = tagged.iter().copied().find(|(_, tag)| {
+                version(tag).is_none_or(|(family, current)| !tagged.iter().any(|(_, other)| {
+                    version(other).is_some_and(|(other_family, other_version)| {
+                        family == other_family && current < other_version
+                    })
+                }))
+            });
+            let before = latest.and_then(|(_, tag)| {
+                let tags: Vec<_> = tagged.iter().map(|(_, tag)| tag.as_str()).collect();
+                prev_tag(&tags, tag)
+            });
             let since = latest.map(|(r, _)| r.recorded_at);
             let installed = match (latest, full.as_deref()) {
                 (None, Some(full)) => installs.get(full).cloned(),
@@ -703,6 +779,34 @@ mod tests {
         assert_eq!((a.prev.as_deref(), a.tag.as_str()), (Some("rel-v0.1.16"), "rel-v0.1.17"));
         assert!(parse_tag_arg(&c, "cm=--upload-pack=x").is_err());
         assert!(parse_tag_arg(&c, "zz=v1").is_err());
+    }
+
+    /// Review round 1 N4: with no earlier tag, a first tag reads its whole history only when allowed (a key that has no
+    /// release at all); otherwise it asks for the range.
+    #[test]
+    fn a_first_tag_reads_its_whole_history_only_when_allowed() {
+        let dir = std::env::temp_dir().join(format!("loom-first-tag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "feat: alerts (#12)"]);
+        git(&["tag", "rel-v0.1.0"]);
+        let arg = TagArg { key: "app".into(), repo: "acme-app".into(), prev: None, tag: "rel-v0.1.0".into() };
+        let (prev, range) = read_tag_range(&dir, &arg, &[], true).unwrap();
+        assert_eq!((prev.as_str(), range.commits, range.prs.as_slice()), ("", 2, &[12][..]));
+        let refused = read_tag_range(&dir, &arg, &["edge.v0.1.0"], false).unwrap_err();
+        assert!(refused.message.contains("no earlier tag than rel-v0.1.0"), "{}", refused.message);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

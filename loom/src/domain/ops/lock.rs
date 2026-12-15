@@ -360,18 +360,7 @@ pub fn acquire_in_turn(
     priority: i64,
     alive: &dyn Fn(&Lock) -> bool,
 ) -> Result<std::result::Result<Lock, (Lock, Place)>> {
-    let me = LockWait {
-        domain: claim.domain.to_string(),
-        pid: claim.pid,
-        host: claim.host.to_string(),
-        run_id: ctx.run_id.clone(),
-        session_id: ctx.session_id.clone(),
-        priority,
-        command: Some(mask_command(claim.command)),
-        queued_at: ctx.now,
-        seen_at: ctx.now,
-    };
-    tx.put_lock_wait(&me)?;
+    stay_queued(tx, ctx, claim, priority)?;
     for w in tx.lock_waits(claim.domain)? {
         let gone = w.seen_at < ctx.now.minus(WAIT_STALE)
             || (w.host == claim.host
@@ -425,6 +414,21 @@ pub fn acquire_in_turn(
 fn place(r: &dyn Reader, domain: &str, position: usize, of: usize, slots: usize, priority: i64) -> Result<Place> {
     let eta_secs = typical_hold(r, domain)?.map(|t| t * (position / slots.max(1) + 1) as u64);
     Ok(Place { position: position + 1, of, eta_secs, priority })
+}
+
+/// Joins the queue, or keeps a waiter's place in it (`seen_at`) while something else holds it back.
+pub fn stay_queued(tx: &mut dyn Tx, ctx: &Ctx, claim: &Claim, priority: i64) -> Result<()> {
+    tx.put_lock_wait(&LockWait {
+        domain: claim.domain.to_string(),
+        pid: claim.pid,
+        host: claim.host.to_string(),
+        run_id: ctx.run_id.clone(),
+        session_id: ctx.session_id.clone(),
+        priority,
+        command: Some(mask_command(claim.command)),
+        queued_at: ctx.now,
+        seen_at: ctx.now,
+    })
 }
 
 /// Leaves the queue (a waiter that gave up or was stopped).

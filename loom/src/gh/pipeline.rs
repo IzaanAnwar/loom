@@ -336,7 +336,18 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
     let since = if full { None } else { health.ok_at.map(|t| t.minus(OVERLAP)) };
     let jobs = cfg.deploy.jobs();
     let prod_tags = prod_tag::watches(r, cfg)?;
-    let tags_asked = prod_tag::asks(&prod_tags);
+    let mut tags_asked = prod_tag::asks(&prod_tags);
+    for repo in &undeployed {
+        if let Some(globs) = repo.key.as_ref().and_then(|key| cfg.deploy.qa_tags.get(key)) {
+            for glob in globs {
+                let family = glob.split('*').next().unwrap_or_default().to_string();
+                let ask = lineage::TagAsk { repo: repo.repo.clone(), family, after: None };
+                if !tags_asked.contains(&ask) {
+                    tags_asked.push(ask);
+                }
+            }
+        }
+    }
     let lineage = lineage::Ask { people, since, linked, commits, all_issues: true, branches, jobs, tags: tags_asked };
     let lineage_query = lineage::query(&cfg.gh, &lineage)?;
     let threads = thread_asks(r, now, full)?;
@@ -520,21 +531,100 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         .iter()
         .filter_map(|a| thread::query(a).map(|q| (a.clone(), thread::run(&q, t).map_err(|e| e.message))))
         .collect();
+    let more = |q: &str| lineage::run(q, t).map_err(|e| e.message);
     let (contained, releases) = match &lineage {
-        Some(Ok(resp)) => (contained(plan, resp, at), prod_releases(plan, resp, at)),
+        Some(Ok(resp)) => (contained(plan, resp, at), prod_releases(plan, resp, at, &more)),
         _ => (Vec::new(), Vec::new()),
     };
     Fetched { at, prs, lineage, tags, threads, contained, releases }
 }
 
-/// The new prod tags whose deploy passed, with the range each ships (read from the clone).
+/// Pages read past the first for one prod tag ask, at most.
+pub const MORE_TAG_PAGES: usize = 4;
+
+/// The new prod tags whose deploy passed, with the range each ships (read from the clone). A prod tag ask whose
+/// page held fewer than `TAGS_PER_FAMILY` tags that could be new, and reached no recorded tag, reads its next page
+/// with `more` (a lineage call), so newer QA tags or pre-releases sharing the prefix cannot hide a prod tag. When a
+/// next page cannot be read, the watches that ask served record nothing this sync (an older prod tag may sit on it,
+/// and a range read without it would hide it for good): a warning, and the next sync asks again. Running out of
+/// pages before a recorded tag is a warning.
 pub fn prod_releases(
     plan: &Plan,
     resp: &lineage::Response,
     at: Ts,
+    more: &dyn Fn(&str) -> std::result::Result<lineage::Response, String>,
 ) -> Vec<(String, std::result::Result<prod_tag::Detected, String>)> {
-    let rows = lineage::parse(resp, &plan.lineage, at);
-    plan.prod_tags.iter().flat_map(|w| prod_tag::ranges(w, &prod_tag::deployed(w, &rows.tags, &plan.deploy))).collect()
+    let mut tags = lineage::parse(resp, &plan.lineage, at).tags;
+    let mut out = Vec::new();
+    let prod = prod_tag::asks(&plan.prod_tags);
+    // (the ask, the next page's cursor, the tags seen so far that could be new)
+    let mut open: Vec<(lineage::TagAsk, String, usize)> = Vec::new();
+    // The asks whose next page could not be read.
+    let mut failed: Vec<lineage::TagAsk> = Vec::new();
+    let label = |a: &lineage::TagAsk| format!("{} {}* past its first page", a.repo, a.family);
+    let follow = |ask: &lineage::TagAsk, page: &lineage::TagPage, seen: usize, open: &mut Vec<_>| {
+        let (new, reached) = prod_tag::page_seen(&plan.prod_tags, &ask.repo, &page.names, &plan.deploy);
+        let seen = seen + new;
+        if let Some(next) = page.next.clone().filter(|_| !reached && seen < lineage::TAGS_PER_FAMILY as usize) {
+            open.push((lineage::TagAsk { after: None, ..ask.clone() }, next, seen));
+        }
+    };
+    for page in lineage::tag_pages(resp, &plan.lineage) {
+        let ask = &plan.lineage.tags[page.ask];
+        if prod.contains(ask) {
+            follow(ask, &page, 0, &mut open);
+        }
+    }
+    for _ in 0..MORE_TAG_PAGES {
+        if open.is_empty() {
+            break;
+        }
+        let asking = std::mem::take(&mut open);
+        let ask = lineage::Ask {
+            tags: asking.iter().map(|(a, c, _)| lineage::TagAsk { after: Some(c.clone()), ..a.clone() }).collect(),
+            jobs: plan.lineage.jobs.clone(),
+            ..Default::default()
+        };
+        let answer = match lineage::query(&plan.clones, &ask) {
+            Ok(Some(q)) => more(&q),
+            Ok(None) => Err("no page of its tags could be asked for".to_string()),
+            Err(e) => Err(e.message),
+        };
+        let resp = match answer {
+            Ok(resp) => resp,
+            Err(e) => {
+                out.extend(asking.iter().map(|(a, _, _)| (label(a), Err(format!("{e}; nothing recorded for it until a sync reads it")))));
+                failed.extend(asking.into_iter().map(|(a, _, _)| a));
+                break;
+            }
+        };
+        for row in lineage::parse(&resp, &ask, at).tags {
+            if !tags.iter().any(|t| t.repo == row.repo && t.name == row.name) {
+                tags.push(row);
+            }
+        }
+        let pages = lineage::tag_pages(&resp, &ask);
+        for (i, (a, _, _)) in asking.iter().enumerate().filter(|(i, _)| !pages.iter().any(|p| p.ask == *i)) {
+            let why = resp.errors.first().map_or("no page of its tags came back", |e| e.message.as_str());
+            out.push((label(a), Err(format!("{why}; nothing recorded for it until a sync reads it"))));
+            failed.push(asking[i].0.clone());
+        }
+        for page in pages {
+            let (a, _, seen) = &asking[page.ask];
+            follow(a, &page, *seen, &mut open);
+        }
+    }
+    for (a, _, _) in &open {
+        let why = format!(
+            "read {MORE_TAG_PAGES} more pages of tags without reaching a recorded release's tag; older prod tags were \
+             not looked at (`release record` records one by hand)"
+        );
+        out.push((label(a), Err(why)));
+    }
+    let served = |w: &prod_tag::Watch| prod_tag::asks(std::slice::from_ref(w)).iter().any(|a| failed.contains(a));
+    let watches = plan.prod_tags.iter().filter(|w| !served(w));
+    out.extend(watches.flat_map(|w| prod_tag::ranges(w, &prod_tag::deployed(w, &tags, &plan.deploy))));
+    out
 }
 
 /// For each commit read (merge commits, then branch commits newest first) with a passing run that deploys QA for
@@ -549,11 +639,20 @@ pub fn contained(
     let mut left: Vec<(&Undeployed, Vec<&Merge>)> =
         plan.undeployed.iter().map(|u| (u, u.merges.iter().collect())).collect();
     let mut out = Vec::new();
-    for ((repo, sha), runs) in rows.deploys.iter().chain(&rows.heads) {
+    let commits = rows.deploys.iter().chain(&rows.heads).map(|((repo, sha), runs)| (repo, sha, runs.as_slice()));
+    let is_asked_qa_tag = |repo: &str, name: &str| {
+        plan.undeployed.iter().find(|candidate| candidate.repo == repo)
+            .is_some_and(|candidate| qa_tag_matches(&plan.deploy, candidate.key.as_deref(), name))
+    };
+    for (repo, sha, runs, tag) in commits.map(|(repo, sha, runs)| (repo, sha, runs, None)).chain(
+        rows.tags.iter().filter(|tag| is_asked_qa_tag(&tag.repo, &tag.name))
+            .map(|tag| (&tag.repo, &tag.sha, tag.runs.as_slice(), Some(tag.name.as_str())))
+    ) {
         let Some((u, merges)) = left.iter_mut().find(|(u, _)| u.repo == *repo) else { continue };
         let deploys = |m: &Merge| {
             runs.iter().any(|d| {
                 d.passed()
+                    && tag.is_none_or(|name| d.branch.as_deref() == Some(name))
                     && plan.deploy.deploys_qa_for(u.key.as_deref(), &d.workflow, d.branch.as_deref(), m.base.as_deref())
             })
         };
@@ -568,6 +667,11 @@ pub fn contained(
         out.push((repo.clone(), sha.clone(), found));
     }
     out
+}
+
+fn qa_tag_matches(deploy: &crate::config::DeployConfig, key: Option<&str>, tag: &str) -> bool {
+    key.and_then(|key| deploy.qa_tags.get(key))
+        .is_some_and(|globs| globs.iter().any(|glob| super::gate::glob_match(glob, tag)))
 }
 
 /// `sync gh --json` for a whole sync.
@@ -634,10 +738,11 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
             let contained = |repo: &str, sha: &str| {
                 f.contained
                     .iter()
-                    .find(|(r, s, _)| r == repo && s == sha)
-                    .and_then(|(_, _, found)| found.as_ref().ok())
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
+                    .filter(|(r, s, _)| r == repo && s == sha)
+                    .filter_map(|(_, _, found)| found.as_ref().ok())
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
             };
             for ((repo, sha), runs) in rows.deploys {
                 for d in runs {
@@ -650,17 +755,29 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
                     }
                     if finished {
                         out.qa_deploys.extend(record_deploy(tx, &ctx, &repo, &sha, &d)?);
-                        out.qa_deploys.extend(record_contained(tx, &ctx, &repo, &sha, &d, contained(&repo, &sha))?);
+                        out.qa_deploys.extend(record_contained(tx, &ctx, &repo, &sha, &d, &contained(&repo, &sha))?);
                     }
                 }
             }
             for c in &rows.direct {
                 ops::emit(tx, &ctx, direct_commit(&ctx, c))?;
             }
+            // A QA tag can deploy a commit outside the histories of the base branches we queried.
+            for tag in rows.tags {
+                let key = ctx.cfg.gh.resolve(&tag.repo).map(|(k, _)| k);
+                let is_qa = qa_tag_matches(&ctx.cfg.deploy, key.as_deref(), &tag.name);
+                for d in tag.runs.iter().filter(|d| is_qa && d.passed() && d.branch.as_deref() == Some(tag.name.as_str())) {
+                    if !ctx.cfg.deploy.is_qa_deploy(key.as_deref(), &d.workflow) {
+                        continue;
+                    }
+                    out.qa_deploys.extend(record_deploy(tx, &ctx, &tag.repo, &tag.sha, d)?);
+                    out.qa_deploys.extend(record_contained(tx, &ctx, &tag.repo, &tag.sha, d, &contained(&tag.repo, &tag.sha))?);
+                }
+            }
             // Branch commits only credit the merges they contain; their runs aren't stored or announced.
             for ((repo, sha), runs) in rows.heads {
                 for d in runs.iter().filter(|d| d.passed()) {
-                    out.qa_deploys.extend(record_contained(tx, &ctx, &repo, &sha, d, contained(&repo, &sha))?);
+                    out.qa_deploys.extend(record_contained(tx, &ctx, &repo, &sha, d, &contained(&repo, &sha))?);
                 }
             }
         }

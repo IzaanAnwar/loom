@@ -20,7 +20,8 @@ use crate::error::{Error, Result};
 use crate::jira::{acli, adf};
 use crate::store::hub::{HubStore, META_JIRA_SEED};
 
-const DEADLINE: Duration = Duration::from_secs(60);
+/// Jira can take over a minute to answer (CER-752); the hub has no timeout setting of its own.
+const DEADLINE: Duration = acli::MIN_DEADLINE;
 pub const LABEL: &str = "loom-team";
 /// The markers around the hub's section of a story's description.
 pub const START: &str = "-- loom hub --";
@@ -588,6 +589,13 @@ fn sync_held(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review round 2 S3: the hub's Jira calls keep the longer Jira deadline, not `gh`'s minute.
+    #[test]
+    fn hub_jira_calls_get_the_jira_deadline() {
+        assert_eq!(DEADLINE, acli::MIN_DEADLINE);
+        assert!(DEADLINE > Duration::from_secs(90), "an 80-second answer is not cut off");
+    }
 
     #[test]
     fn the_hub_section_replaces_only_itself() {

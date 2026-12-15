@@ -1,6 +1,7 @@
 //! Every Jira call loom makes, through the Atlassian CLI (`acli`) as the user signed in to it (D-633: their own OAuth
 //! login, no token in loom). Arguments are passed as an argv, never through a shell; JQL holds only checked keys and
-//! names. Each call has the deadline of `sync.gh_timeout`.
+//! names. Each call has the deadline its caller gives (the Jira sync's is at least two minutes unless the user chose
+//! a timeout); a call marked a read is retried once after a timeout.
 
 use std::time::Duration;
 
@@ -104,15 +105,53 @@ struct Comments {
     comments: Vec<Comment>,
 }
 
-fn call(args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> Result<Vec<u8>, String> {
-    let what = format!("acli {}", args.iter().take(3).copied().collect::<Vec<_>>().join(" "));
-    match run_with(&ACLI, args, stdin, deadline) {
+/// A Jira call's deadline when the user chose no timeout of their own: the sync's, a dry run's site lookup and the
+/// hub's.
+pub(crate) const MIN_DEADLINE: Duration = Duration::from_secs(120);
+const READ_RETRY_BACKOFF: Duration = Duration::from_secs(2);
+
+/// Whether a call only reads, said by each caller: only a read is retried after a timeout.
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Read,
+    Write,
+}
+
+fn call(
+    access: Access,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    deadline: Duration,
+    subject: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let mut what = format!("acli {}", args.iter().take(3).copied().collect::<Vec<_>>().join(" "));
+    if let Some(subject) = subject {
+        what.push_str(&format!(" for {subject}"));
+    }
+    let read_only = access == Access::Read;
+    let result = retry_read_timeout(read_only, || run_with(&ACLI, args, stdin, deadline), std::thread::sleep);
+    match result {
         Ok(o) if o.success => Ok(o.stdout),
         Ok(o) => Err(format!("{what} failed: {}", first_line(&o.stderr, &o.stdout))),
         Err(f @ Failure::Spawn(_)) => {
             Err(format!("{} (is the Atlassian CLI installed and on PATH?)", f.text_for(&ACLI, &what)))
         }
         Err(f) => Err(f.text_for(&ACLI, &what)),
+    }
+}
+
+// A timed-out write may have reached Jira. The next sync reads Jira before planning writes again.
+fn retry_read_timeout<T>(
+    read_only: bool,
+    mut request: impl FnMut() -> Result<T, Failure>,
+    wait: impl FnOnce(Duration),
+) -> Result<T, Failure> {
+    match request() {
+        Err(Failure::Timeout(_)) if read_only => {
+            wait(READ_RETRY_BACKOFF);
+            request()
+        }
+        result => result,
     }
 }
 
@@ -124,7 +163,7 @@ fn first_line(stderr: &str, stdout: &[u8]) -> String {
 
 /// The site `acli` is signed in to, or why it isn't.
 pub fn signed_in_site(deadline: Duration) -> Result<String, String> {
-    let out = call(&["jira", "auth", "status"], None, deadline)?;
+    let out = call(Access::Read, &["jira", "auth", "status"], None, deadline, None)?;
     let text = String::from_utf8_lossy(&out);
     if !text.contains("Authenticated") || text.contains("✗") {
         return Err(format!("Jira: acli is not signed in ({}). {}", text.trim(), ACLI.sign_in));
@@ -137,9 +176,11 @@ pub fn signed_in_site(deadline: Duration) -> Result<String, String> {
 /// Every issue matching `jql`, all pages.
 pub fn search(jql: &str, fields: &str, deadline: Duration) -> Result<Vec<Issue>, String> {
     let out = call(
+        Access::Read,
         &["jira", "workitem", "search", "--jql", jql, "--fields", fields, "--paginate", "--json"],
         None,
         deadline,
+        Some(jql),
     )?;
     if out.iter().all(u8::is_ascii_whitespace) {
         return Ok(Vec::new());
@@ -207,7 +248,7 @@ pub fn create(c: &Create, deadline: Duration) -> Result<String, String> {
     let argv = c.argv();
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
     let body = c.due.is_some().then(|| c.body().to_string());
-    let out = call(&args, body.as_deref().map(str::as_bytes), deadline)?;
+    let out = call(Access::Write, &args, body.as_deref().map(str::as_bytes), deadline, None)?;
     let v: Value = serde_json::from_slice(&out).map_err(|e| format!("acli create: not the JSON loom reads ({e})"))?;
     let key = v
         .get("key")
@@ -271,9 +312,11 @@ impl Edit {
 pub fn edit(e: &Edit, deadline: Duration) -> Result<(), String> {
     let body = e.body().to_string();
     let out = call(
+        Access::Write,
         &["jira", "workitem", "edit", "--from-json", "/dev/stdin", "--yes", "--json"],
         Some(body.as_bytes()),
         deadline,
+        Some(&e.key),
     )?;
     let v: Value = serde_json::from_slice(&out).unwrap_or(Value::Null);
     match (v.get("totalCount").and_then(Value::as_u64), v.get("successCount").and_then(Value::as_u64)) {
@@ -283,12 +326,13 @@ pub fn edit(e: &Edit, deadline: Duration) -> Result<(), String> {
 }
 
 pub fn transition(key: &str, status: &str, deadline: Duration) -> Result<(), String> {
-    call(&["jira", "workitem", "transition", "--key", key, "--status", status, "--yes", "--json"], None, deadline)
-        .map(|_| ())
+    let args = ["jira", "workitem", "transition", "--key", key, "--status", status, "--yes", "--json"];
+    call(Access::Write, &args, None, deadline, Some(key)).map(|_| ())
 }
 
 pub fn comments(key: &str, deadline: Duration) -> Result<Vec<Comment>, String> {
-    let out = call(&["jira", "workitem", "comment", "list", "--key", key, "--json"], None, deadline)?;
+    let args = ["jira", "workitem", "comment", "list", "--key", key, "--json"];
+    let out = call(Access::Read, &args, None, deadline, Some(key))?;
     serde_json::from_slice::<Comments>(&out)
         .map(|c| c.comments)
         .map_err(|e| format!("acli comment list: not the JSON loom reads ({e})"))
@@ -316,4 +360,20 @@ mod tests {
         let e = Edit { key: "ENG-1".into(), labels_to_remove: vec!["at-risk".into()], ..Default::default() };
         assert_eq!(e.body(), json!({"issues": ["ENG-1"], "labelsToRemove": ["at-risk"]}));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_slow_read_retries_once_with_backoff() {
+    let mut calls = 0;
+    let result = retry_read_timeout(true, || {
+        calls += 1;
+        if calls == 1 { Err(Failure::Timeout(MIN_DEADLINE)) } else { Ok("ABC-42") }
+    }, |delay| assert_eq!(delay, READ_RETRY_BACKOFF));
+    assert_eq!(result, Ok("ABC-42"));
+    assert_eq!(calls, 2);
+    let result = retry_read_timeout::<()>(false, || Err(Failure::Timeout(MIN_DEADLINE)), |_| {
+        panic!("a timed-out write cannot be retried safely");
+    });
+    assert_eq!(result, Err(Failure::Timeout(MIN_DEADLINE)));
 }

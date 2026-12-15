@@ -337,6 +337,9 @@ pub fn bind(
 /// Liveness: updates `last_seen_at`, and revives a lost or stalled run.
 pub fn heartbeat(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
     let r = need_run(tx, id)?;
+    if r.exec_state == ExecState::Lost && dead_agent_process(tx, &r)?.is_some() {
+        return Ok(());
+    }
     tx.touch_run(id, ctx.now)?;
     if let Some(s) = &r.session_id {
         tx.touch_session(s, ctx.now)?;
@@ -398,12 +401,24 @@ pub fn check(tx: &mut dyn Tx, ctx: &Ctx, id: &str, started: bool, subject: &str)
     need_run(tx, id)
 }
 
+/// Track the agent process, or the runtime process that hosts the subagent.
+pub fn track_agent_process(tx: &mut dyn Tx, run: &Run, pid: u32) -> Result<()> {
+    if run.agent_id.is_none() || pid == 0 || pid > i32::MAX as u32 {
+        return Err(Error::usage("a tracked subagent needs a valid process id"));
+    }
+    tx.set_meta(&format!("run.agent_pid.{}", run.id), &pid.to_string())
+}
+
+fn dead_agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {
+    let pid = r.meta(&format!("run.agent_pid.{}", run.id))?.and_then(|value| value.parse().ok());
+    Ok(pid.filter(|pid| !crate::host::alive(*pid)))
+}
+
 /// Marks live runs with no heartbeat for `runs.lost_after` as lost. Session runs are exempt: an idle session sends
 /// no heartbeat; so is a run with a Bash call in flight (`runs.call_alive`, CER-308).
 pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     let after = ctx.cfg.lost_after()?;
-    let stale =
-        tx.runs(&RunQuery { states: live_states(), seen_before: Some(ctx.now.minus(after)), ..Default::default() })?;
+    let live = tx.runs(&RunQuery { states: live_states(), ..Default::default() })?;
     let alive_for = ctx.cfg.call_alive()?;
     let calls: Vec<super::call::Call> =
         super::call::in_flight(&*tx, None)?.into_iter().filter(|c| c.at > ctx.now.minus(alive_for)).collect();
@@ -414,8 +429,14 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
         })
     };
     let mut lost = Vec::new();
-    for r in stale.into_iter().filter(|r| r.kind != RunKind::Session && !calling(r)) {
-        let reason = format!("no heartbeat for {}", ctx.cfg.lost_after_label());
+    for r in live.into_iter().filter(|r| r.kind != RunKind::Session) {
+        let reason = match dead_agent_process(tx, &r)? {
+            Some(pid) => format!("agent process {pid} exited"),
+            None if r.last_seen_at < ctx.now.minus(after) && !calling(&r) => {
+                format!("no heartbeat for {}", ctx.cfg.lost_after_label())
+            }
+            None => continue,
+        };
         let ev = ctx.event(ty::RUN_LOST).session(r.session_id.as_deref()).run(Some(&r.id)).work(r.work_id.as_deref());
         emit(tx, ctx, ev.data(json!({"reason": reason, "last_seen_at": r.last_seen_at})))?;
         lost.push(need_run(tx, &r.id)?);
