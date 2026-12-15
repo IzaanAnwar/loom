@@ -76,7 +76,7 @@ fn draft(title: &str) -> SharedDraft {
     SharedDraft { title: title.into(), body: String::new(), assignee: None, parent: None, labels: vec![], horizon: None }
 }
 
-/// S6: laptops on the previous loom read `/hub/v1/cards` in its old shape; the shared board is at `/hub/v1/items`.
+/// Laptops on the previous loom read `/hub/v1/cards` in its old shape; the shared board is at `/hub/v1/items`.
 #[test]
 fn the_old_cards_endpoint_keeps_its_shape() {
     let dir = common::temp_dir("desktop-cards");
@@ -96,13 +96,13 @@ fn the_old_cards_endpoint_keeps_its_shape() {
     assert!(old["cards"].is_array(), "the commitment board's shape: {old}");
     let items = HttpTransport::new(&url, &token).shared_items().unwrap();
     assert_eq!(items.iter().map(|item| item.title.as_str()).collect::<Vec<_>>(), ["Release notes"]);
-    // CER-769 (UI round 1, finding 7): the new item dialog offers the hub's people as assignees.
+    // CER-769: the new item dialog offers the hub's people as assignees.
     let people = HttpTransport::new(&url, &token).teammates().unwrap();
     assert_eq!(people.iter().map(|person| person.id.as_str()).collect::<Vec<_>>(), ["alex"]);
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Review round 2, S3: a new shared item reaches the hub's Jira sync through its own authenticated entry point: the
+/// A new shared item reaches the hub's Jira sync through its own authenticated entry point: the
 /// ask for a story, then a story linked by key.
 #[test]
 fn a_shared_item_asks_for_and_links_its_jira_story() {
@@ -226,7 +226,7 @@ fn cards_sharing_a_story_are_named_and_left_alone() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// S10: on the first sync of a shared item with a story, the hub's title wins and Jira is renamed, never the reverse.
+/// On the first sync of a shared item with a story, the hub's title wins and Jira is renamed, never the reverse.
 #[test]
 fn the_first_jira_sync_keeps_the_hub_title() {
     struct Jira {
@@ -267,7 +267,7 @@ fn the_first_jira_sync_keeps_the_hub_title() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Review round 2, S6: a story created as "To Do" whose Jira status differs before the first stage sync is no
+/// A story created as "To Do" whose Jira status differs before the first stage sync is no
 /// two-sided edit: the hub's stage wins and no conflict is reported.
 #[test]
 fn the_first_status_sync_after_creation_is_no_conflict() {
@@ -299,7 +299,7 @@ fn the_first_status_sync_after_creation_is_no_conflict() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// S8: the live feed keeps the shared board (a snapshot replaces it, a cancelled item leaves it) and a room
+/// The live feed keeps the shared board (a snapshot replaces it, a cancelled item leaves it) and a room
 /// message in it only wakes the room pass: the frame itself delivers nothing.
 #[test]
 fn the_live_feed_keeps_the_board_and_only_wakes_the_room() {

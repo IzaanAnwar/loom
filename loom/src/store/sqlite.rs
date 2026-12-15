@@ -3409,7 +3409,7 @@ fn rebuild_rollups(c: &Connection) -> Result<u64> {
 mod tests {
     use super::*;
 
-    /// CER-783 review round 2, S3: a meta value reads on an older schema (one awaiting migration) without migrating
+    /// CER-783: a meta value reads on an older schema (one awaiting migration) without migrating
     /// or writing anything, and a file that isn't a database is an error.
     #[test]
     fn peek_meta_reads_any_schema_and_writes_nothing() {

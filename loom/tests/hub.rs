@@ -1641,7 +1641,7 @@ fn a_lost_lease_pass_never_moves_the_rooms_deadline() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Review round 2, S4: a room the hub asks to wait is not done: the pass says when to try again, and until then it
+/// A room the hub asks to wait is not done: the pass says when to try again, and until then it
 /// asks the hub nothing.
 #[test]
 fn a_room_backoff_is_owed_until_the_hubs_deadline() {

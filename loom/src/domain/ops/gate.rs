@@ -8,7 +8,7 @@ use crate::store::{DecisionQuery, Reader, Tx};
 use super::{Ctx, emit, need_work};
 
 /// The PR URL a sync-opened merge gate names at the end of its `unblocks`: on github.com or a GitHub Enterprise
-/// Server, read by the shared PR URL parser (CER-783 review round 2, S1). Only a PR loom synced has a head to approve.
+/// Server, read by the shared PR URL parser (CER-783). Only a PR loom synced has a head to approve.
 pub fn pr_of(unblocks: &str) -> Option<&str> {
     let inner = unblocks.trim_end().strip_suffix(')')?;
     let start = inner.rfind('(')?;

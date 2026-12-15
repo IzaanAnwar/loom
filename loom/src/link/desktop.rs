@@ -217,7 +217,7 @@ pub fn publish(app: &mut App, hub: &HttpTransport) -> Result<()> {
 }
 
 /// The linked parts this laptop may publish: an item under a private repo, area or ancestor (`[link.private]`) never
-/// leaves, and the next replacement drops one that became private (review round 2, S2).
+/// leaves, and the next replacement drops one that became private.
 pub fn outgoing_parts(r: &dyn Reader, ctx: &ops::Ctx) -> Result<Vec<AgentPart>> {
     let private = super::rules::Private(&ctx.cfg.link.private);
     let mut parts = Vec::new();
@@ -230,7 +230,7 @@ pub fn outgoing_parts(r: &dyn Reader, ctx: &ops::Ctx) -> Result<Vec<AgentPart>> 
 }
 
 /// Where this laptop remembers what it last sent with the credential that sent it: a new token (a re-join) sends
-/// again, and a request still made with the old token never counts for the new one (review round 2, S2).
+/// again, and a request still made with the old token never counts for the new one.
 fn sent_key(hub: &HttpTransport, key: &str) -> String {
     format!("{}sent.{}.{key}", hub.namespace(), &http::sha256_hex(&hub.token)[..16])
 }
@@ -309,7 +309,7 @@ impl Live {
     }
 
     /// The wake stays until a room pass runs through: a backoff or an outage retries at the hub's deadline, or after
-    /// a short pause (review round 2, S4).
+    /// a short pause.
     fn room(&mut self, left: Result<super::RoomLeft>, now: crate::clock::Ts) {
         let wait = match left {
             Ok(super::RoomLeft::Done) => {
@@ -346,7 +346,7 @@ fn connected(app: &mut App, hub: &HttpTransport, rt: &tokio::runtime::Runtime, s
 mod tests {
     use super::*;
 
-    /// Review round 2, S4: a room backoff keeps the wake and retries at the hub's deadline; only a pass that ran
+    /// A room backoff keeps the wake and retries at the hub's deadline; only a pass that ran
     /// through clears it.
     #[test]
     fn a_room_backoff_keeps_the_wake_until_the_deadline() {
@@ -362,7 +362,7 @@ mod tests {
         assert!(!live.wake && live.room_after.is_none());
     }
 
-    /// Review round 2, S2: what was sent is keyed by the credential that sent it, and a new token on disk ends the
+    /// What was sent is keyed by the credential that sent it, and a new token on disk ends the
     /// connection still using the old one.
     #[test]
     fn what_was_sent_is_remembered_per_credential() {

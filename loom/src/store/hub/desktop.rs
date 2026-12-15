@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(moves, [json!(false), json!(true)]);
     }
 
-    /// CER-769 (UI round 1, finding 7): a new shared item lands on the plan its creator picked.
+    /// CER-769: a new shared item lands on the plan its creator picked.
     #[test]
     fn a_new_item_lands_on_its_plan() {
         let h = hub("draft-plan");
@@ -684,7 +684,7 @@ mod tests {
         assert_eq!((next.horizon, now_item.horizon), (Horizon::Next, Horizon::Now));
     }
 
-    /// S1: a legacy fact whose stage this binary can't read is skipped, as on the team board; the board and every
+    /// A legacy fact whose stage this binary can't read is skipped, as on the team board; the board and every
     /// laptop's feed still read.
     #[test]
     fn an_unreadable_legacy_stage_is_skipped() {
@@ -698,7 +698,7 @@ mod tests {
         assert!(h.desktop_frames(&token, 0, now()).is_ok());
     }
 
-    /// S2: a revoked laptop's parts stop counting, and every laptop hears the item changed.
+    /// A revoked laptop's parts stop counting, and every laptop hears the item changed.
     #[test]
     fn a_revoked_laptops_parts_stop_counting() {
         let h = hub("revoked");
@@ -714,7 +714,7 @@ mod tests {
         assert!(!changed.is_empty() && changed.iter().all(|item| item.parts.is_empty()), "{changed:?}");
     }
 
-    /// S3: a fact that moves a legacy part, and an end, reach the feed; a cancelled item says so and leaves the list.
+    /// A fact that moves a legacy part, and an end, reach the feed; a cancelled item says so and leaves the list.
     #[test]
     fn facts_and_ends_reach_the_feed() {
         let h = hub("fact-feed");
@@ -730,7 +730,7 @@ mod tests {
         assert!(h.shared_items().unwrap().is_empty());
     }
 
-    /// S4: presence is a snapshot outside the feed, and a cursor older than the kept feed reads the board whole.
+    /// Presence is a snapshot outside the feed, and a cursor older than the kept feed reads the board whole.
     #[test]
     fn presence_stays_out_of_the_feed_and_an_old_cursor_gets_a_snapshot() {
         let h = hub("compact");
@@ -752,7 +752,7 @@ mod tests {
         assert_eq!(changes(&h, &token, last - 1).0.len(), 1, "a cursor at the floor reads the feed");
     }
 
-    /// S11: the feed is read by its sequence; no index sits unused beside it.
+    /// The feed is read by its sequence; no index sits unused beside it.
     #[test]
     fn the_feed_is_read_by_its_sequence() {
         let h = hub("feed-plan");

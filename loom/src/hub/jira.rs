@@ -549,7 +549,7 @@ impl Pass<'_> {
         self.renew()?;
         if let Some(remote) = self.cards.status(key).map_err(Stop::Jira)? {
             // With no baseline the hub's stage wins, as its title does: the status a new story was created with is
-            // no edit in Jira (review round 2, S6).
+            // no edit in Jira.
             let local_changed = stage_was.as_deref().is_none_or(|prior| prior != desired);
             let moved_in_jira = stage_was.is_some()
                 && o.jira_status.as_deref().is_some_and(|prior| !prior.is_empty() && prior != remote);

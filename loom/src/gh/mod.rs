@@ -443,7 +443,7 @@ mod tests {
         assert!(parse_pr_url("https://github.com/a/b\"){x}/pull/1").is_err());
     }
 
-    /// CER-783 review S3: PR URLs are built and read from the configured host's web base, so a GitHub Enterprise
+    /// CER-783: PR URLs are built and read from the configured host's web base, so a GitHub Enterprise
     /// Server config takes its own PR URLs and refuses another host's.
     #[test]
     fn pr_urls_follow_the_configured_host() {

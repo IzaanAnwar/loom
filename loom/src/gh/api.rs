@@ -227,7 +227,7 @@ impl Api {
     }
 
     /// The items `keep` takes from every page, at most `limit`: a later page is asked for only while more are
-    /// needed, so one that fails after enough were read fails nothing (CER-783 review round 2, S2).
+    /// needed, so one that fails after enough were read fails nothing (CER-783).
     fn pages_kept(&self, path: &str, deadline: Duration, limit: usize, keep: impl Fn(&Value) -> bool) -> Result<Vec<Value>, String> {
         let at = Instant::now() + deadline;
         let what = format!("GitHub GET {}", path.split('?').next().unwrap_or(path));
@@ -566,7 +566,7 @@ mod tests {
         assert_eq!(s.seen.lock().unwrap().len(), 2);
     }
 
-    /// Review round 2, S2: issues stop at the limit: a later page that fails is never asked for once enough
+    /// Issues stop at the limit: a later page that fails is never asked for once enough
     /// non-PR issues were read.
     #[test]
     fn open_issues_stop_at_the_limit() {

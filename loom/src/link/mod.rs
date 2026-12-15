@@ -472,7 +472,7 @@ pub enum RoomLeft {
     /// Another pass holds the lease and does it.
     Held,
     /// The room is offline or the hub asked it to wait: what woke it is still owed, at the hub's deadline when it
-    /// gave one (review round 2, S4).
+    /// gave one.
     Retry(Option<crate::clock::Ts>),
 }
 

@@ -1267,7 +1267,7 @@ fn browser(h: &Hub, method: &str, path: &str, cookie: Option<&str>, origin: Opti
     (status, json.unwrap_or(Value::Null))
 }
 
-/// S7: the hub has no browser sign-in or browser routes left, whatever cookie a request carries.
+/// The hub has no browser sign-in or browser routes left, whatever cookie a request carries.
 #[test]
 fn browser_writes_are_retired() {
     let h = start_hub("native-hub-no-browser-writes");

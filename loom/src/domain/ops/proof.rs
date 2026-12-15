@@ -132,7 +132,7 @@ pub fn needs(text: &str, prefix: &str) -> Vec<String> {
                 .and_then(|r| r.strip_prefix('-'))
                 .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
             // Any https URL is a candidate: `pr_url` keeps the ones on the configured GitHub host, a GitHub
-            // Enterprise Server's included (CER-783 review round 2, S3).
+            // Enterprise Server's included (CER-783).
             if (item || w.contains('#') || w.starts_with("https://")) && !out.iter().any(|o| o == w) {
                 out.push(w.to_string());
             }
@@ -551,7 +551,7 @@ mod tests {
         assert_eq!(needs(body, "CER"), vec!["domains#813", "CER-171", "https://github.com/o/r/pull/9/files", "cm#12"]);
     }
 
-    /// Review round 2, S3: a GitHub Enterprise Server PR URL on a `Needs:` line reaches the host-aware parser.
+    /// A GitHub Enterprise Server PR URL on a `Needs:` line reaches the host-aware parser.
     #[test]
     fn needs_lines_keep_enterprise_pr_urls() {
         let body = "Needs: https://github.acme.example/acme/acme-domains/pull/813";

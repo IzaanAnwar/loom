@@ -51,7 +51,7 @@ fn the_least_advanced_part_holds_the_shared_stage() {
     assert_eq!(today_board::rollup(&[part("left", Stage::QaVerified), part("right", Stage::Planned)]).0, Stage::Building);
 }
 
-/// Review round 1 (S12): `loom today`, `/api/today` and the desktop read one model, and its load warning is the
+/// `loom today`, `/api/today` and the desktop read one model, and its load warning is the
 /// builder limit `loom capacity` enforces.
 #[test]
 fn today_is_one_model_and_warns_at_the_builder_limit() {
@@ -72,7 +72,7 @@ fn today_is_one_model_and_warns_at_the_builder_limit() {
     assert!(json["answers"].is_array() && json["in_progress"].is_array() && json["warnings"].is_array(), "{json}");
 }
 
-/// CER-769 (UI round 1, findings 3 and 6): a Today row carries the item's PR, that PR's CI and who is on it; the
+/// CER-769: a Today row carries the item's PR, that PR's CI and who is on it; the
 /// agent board lists work still going, and finished work only when asked for it.
 #[test]
 fn rows_carry_the_pr_its_ci_and_who_is_on_it() {
@@ -122,7 +122,7 @@ fn rows_carry_the_pr_its_ci_and_who_is_on_it() {
     assert_eq!(ids(&done), [finished]);
 }
 
-/// Review round 2, S2: a linked item under a private repo (here through its parent) never publishes its part.
+/// A linked item under a private repo (here through its parent) never publishes its part.
 #[test]
 fn a_private_linked_item_never_leaves_the_laptop() {
     let mut env = Env::new("private-parts");

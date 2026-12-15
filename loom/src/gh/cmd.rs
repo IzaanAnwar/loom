@@ -189,7 +189,7 @@ mod tests {
         assert!(Failure::Timeout(Duration::from_secs(60)).text("x").contains("within 60s"));
     }
 
-    /// CER-783 review S2: a call for one host names it to the tool (`GH_HOST` for `gh`).
+    /// CER-783: a call for one host names it to the tool (`GH_HOST` for `gh`).
     #[cfg(unix)]
     #[test]
     fn a_host_call_names_its_host() {

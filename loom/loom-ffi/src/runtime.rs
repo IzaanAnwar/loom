@@ -298,7 +298,7 @@ impl Runtime {
                 let listed = github::repos(&self.app.cfg.gh)?;
                 let entries = github::pick_entries(&self.app.cfg.gh, &listed, &args.repos)?;
                 if !entries.is_empty() {
-                    // CER-783 review S1: a repo under a new owner is the owner's to add: this app's own system check
+                    // CER-783: a repo under a new owner is the owner's to add: this app's own system check
                     // with loom's words, on this instance's config and database; never `App::open`.
                     let cfg = self.app.cfg.clone();
                     let confirm = |words: &str| if ask { loom::owner::confirm_action(words) } else { Ok(()) };
@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(shown, [row("app", "acme/app", "app"), row("tools", "other/tools", "tools")]);
     }
 
-    /// CER-769 (UI round 1, finding 9): launch arguments name the only files the app opens.
+    /// CER-769: launch arguments name the only files the app opens.
     #[test]
     fn launch_arguments_never_fall_back_to_the_live_database() {
         let dir = scratch("launch");

@@ -1700,7 +1700,7 @@ fn an_agents_gate_answer_passes_only_with_a_fresh_owner_proof_for_that_head() {
     assert!(owner_only_check(&mut env, &w).ok, "a new proof passes the new head");
 }
 
-/// CER-783 review round 2, S1: a merge gate on a GitHub Enterprise Server PR names that PR, and the owner's native
+/// CER-783: a merge gate on a GitHub Enterprise Server PR names that PR, and the owner's native
 /// approval binds to the head loom synced for it.
 #[test]
 fn an_enterprise_pr_gate_binds_the_approval_to_its_synced_head() {

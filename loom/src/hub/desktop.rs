@@ -199,8 +199,7 @@ async fn serve(mut ws: WebSocket, s: Arc<HubState>, token: super::model::LaptopT
 }
 
 /// The presence frames a subscriber hasn't seen: everyone on the first call, then each person whose sessions
-/// changed or whose heartbeat advanced (a client counts presence for three minutes after its `at`, review round 2
-/// S1), and an empty list for a person whose laptops went quiet.
+/// changed or whose heartbeat advanced (a client counts presence for three minutes after its `at`), and an empty list for a person whose laptops went quiet.
 fn presence_changes(seen: &mut BTreeMap<String, (Vec<PresenceRow>, Ts)>, now: Vec<Frame>, at: Ts) -> Vec<Frame> {
     let mut out = Vec::new();
     let mut current = BTreeMap::new();
@@ -243,7 +242,7 @@ mod tests {
         assert_eq!(presence_changes(&mut seen, vec![], at), vec![frame("alex", vec![])]);
     }
 
-    /// Review round 2, S1: the same sessions with a newer heartbeat reach the subscriber, so a client that expires
+    /// The same sessions with a newer heartbeat reach the subscriber, so a client that expires
     /// presence three minutes after its `at` keeps an active teammate.
     #[test]
     fn a_newer_heartbeat_reaches_the_subscriber() {

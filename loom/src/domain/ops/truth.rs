@@ -83,7 +83,7 @@ impl Truth {
 
 /// Whether an event is a fact about the work or someone's act on it: runs, git, PRs, evidence, releases, deploys,
 /// decisions, handoffs and moves. Room messages (loom's own stale nudge included), loom's checks and marks, sync
-/// bookkeeping, usage samples, claims and overlaps are not (review B1: they made a stale mark flap off), nor (CER-784)
+/// bookkeeping, usage samples, claims and overlaps are not (they made a stale mark flap off), nor (CER-784)
 /// a release carried to a renamed `[gh.repos]` key: config bookkeeping, not news about any item.
 pub fn is_fact(kind: &str) -> bool {
     const FACT_PREFIXES: &[&str] =

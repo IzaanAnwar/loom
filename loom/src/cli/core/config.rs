@@ -433,7 +433,7 @@ fn write_checked_by(
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;
     }
-    // CER-784 review S5: the releases move first (idempotent), then the file; a write that fails between the two
+    // CER-784: the releases move first (idempotent), then the file; a write that fails between the two
     // is put right on the next load (`release::reconcile_keys`).
     let moved = carry_release_keys(&before, &after, &mut writer)?;
     let tmp = file.with_extension("toml.new");
@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(owner_repo("https://gitlab.com/acme/widgets"), None);
     }
 
-    /// CER-783 review S1: the desktop's repo picker asks its own system check with loom's words for a repo under a new
+    /// CER-783: the desktop's repo picker asks its own system check with loom's words for a repo under a new
     /// owner, writes the file the app runs on, and never opens the default database (`App::open`).
     #[test]
     fn the_desktop_confirms_a_new_owner_with_its_own_check() {

@@ -1105,7 +1105,7 @@ fn a_person_can_reach_a_named_session_and_keep_a_shared_item_thread() {
     }).unwrap();
 }
 
-/// Review round 1 (S5): a message about a local item linked to the shared board keeps `work` in the shape every
+/// A message about a local item linked to the shared board keeps `work` in the shape every
 /// laptop reads (the local id) and carries the shared id in its own field; the receiver threads it on the shared item.
 #[test]
 fn a_linked_item_travels_as_its_local_id_with_the_shared_id_beside_it() {
@@ -1122,7 +1122,7 @@ fn a_linked_item_travels_as_its_local_id_with_the_shared_id_beside_it() {
     };
     a.as_(&human(), |tx, ctx| msg::post(tx, ctx, &post));
     sync(&mut a, &hub);
-    // Review round 2, S5: the sender's own message is in its thread on the shared item too.
+    // The sender's own message is in its thread on the shared item too.
     let now = a.now();
     let mine = a.db.read(|r| {
         let ctx = human().resolve(r, &a.cfg, now, Source::Cli)?;

@@ -137,7 +137,7 @@ pub fn proves_owner(db: &mut Db) -> Result<bool> {
 }
 
 impl App {
-    /// CER-784 review S5: a key rename that stopped half way is put right on load (`release::reconcile_keys`).
+    /// CER-784: a key rename that stopped half way is put right on load (`release::reconcile_keys`).
     fn reconcile_release_keys(&mut self) -> Result<()> {
         if self.read(|r, _| r.meta(crate::gh::release::KEYS_MOVING))?.is_some() {
             self.write(Source::Sync, |tx, ctx| crate::gh::release::reconcile_keys(tx, ctx))?;
@@ -181,7 +181,7 @@ impl App {
         app.replay_if_pending()?;
         app.reconcile_release_keys()?;
         let proves = proves_owner(&mut app.db)?;
-        // Review round 2, S4: an embedded instance (the desktop) binds GitHub on its own thread only.
+        // An embedded instance (the desktop) binds GitHub on its own thread only.
         crate::gh::host::configure_thread(&app.cfg.gh, proves);
         app.read_as_caller();
         Ok(app)

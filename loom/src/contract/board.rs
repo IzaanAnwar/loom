@@ -127,7 +127,7 @@ pub struct SharedDraft {
     pub horizon: Option<Horizon>,
 }
 
-/// A shared item's Jira story (review round 2, S3): ask the hub's Jira sync for one (`story: true`) or take the ask
+/// A shared item's Jira story: ask the hub's Jira sync for one (`story: true`) or take the ask
 /// back (`false`), or link a story by its key (`key`; null unlinks). `expect_key` is the key the person saw.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

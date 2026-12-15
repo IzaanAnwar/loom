@@ -439,7 +439,7 @@ fn fresh(m: &Moving, now: Ts) -> bool {
     m.at.is_some_and(|at| now.secs_since(at) < MOVING_FOR.as_secs() as i64)
 }
 
-/// CER-784 review round 2, S5: renames one at a time. A rename still under way (a fresh mark) refuses another; one
+/// CER-784: renames one at a time. A rename still under way (a fresh mark) refuses another; one
 /// that stopped is put back exactly first; then this one's moves are kept in the mark and its releases move. The
 /// caller writes the config and clears the mark.
 pub fn begin_renames(tx: &mut dyn Tx, ctx: &Ctx, moves: &[(String, String)]) -> Result<Vec<String>> {
@@ -458,7 +458,7 @@ pub fn begin_renames(tx: &mut dyn Tx, ctx: &Ctx, moves: &[(String, String)]) -> 
     Ok(mark.moves.into_iter().flat_map(|m| m.releases).collect())
 }
 
-/// CER-784 review S5: a key rename that stopped after the releases moved and before the config was written leaves
+/// CER-784: a key rename that stopped after the releases moved and before the config was written leaves
 /// release keys the config doesn't name. Runs only while a stale mark says a rename stopped. The releases moved.
 pub fn reconcile_keys(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<String>> {
     let Some(m) = moving(&*tx)? else { return Ok(vec![]) };

@@ -295,7 +295,7 @@ pub fn configure(gh: &GhConfig, keychain: bool) {
 }
 
 thread_local! {
-    /// A desktop instance's own setup (CER-783 review round 2, S4). Each instance runs its calls on its own thread,
+    /// A desktop instance's own setup (CER-783). Each instance runs its calls on its own thread,
     /// so opening a second one (a test database, say) never changes what the first may read, nor the reverse.
     static INSTANCE: std::cell::RefCell<Option<Setup>> = const { std::cell::RefCell::new(None) };
 }
@@ -522,7 +522,7 @@ mod tests {
         assert!(pick_entries(&gh, &list, &["stranger/repo".to_string()]).is_err(), "only repos the sign-in sees");
     }
 
-    /// CER-783 review S6: `import gh-issues` reads through the host; the API's issues come in the shape `gh` gives,
+    /// CER-783: `import gh-issues` reads through the host; the API's issues come in the shape `gh` gives,
     /// without the PRs GitHub lists among them.
     #[test]
     fn open_issues_through_the_api_read_as_gh_gives_them() {
@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(ep.host, "github.com");
     }
 
-    /// S4: without `configure` for a real database, nothing reads or writes the system's store.
+    /// Without `configure` for a real database, nothing reads or writes the system's store.
     #[test]
     fn without_setup_the_store_is_never_read() {
         assert!(!keychain_allowed());
@@ -558,7 +558,7 @@ mod tests {
         assert!(connect_finish(&Endpoints::for_host("").unwrap(), "gho_x".into()).is_err());
     }
 
-    /// Review round 2, S4: each desktop instance keeps its own GitHub setup on its own thread: an instance on a real
+    /// Each desktop instance keeps its own GitHub setup on its own thread: an instance on a real
     /// database opened after a test one never lets the test one read the system's store, nor the reverse.
     #[test]
     fn each_instance_keeps_its_own_store_permission() {
