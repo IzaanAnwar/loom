@@ -420,4 +420,25 @@ mod tests {
         assert_eq!(linked_hub(&mut app).unwrap().unwrap().token, "lhub_kept", "a token stored before it named its hub");
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// Each token write goes through a temp file of its own and leaves none behind; one a crash left is removed on
+    /// `link leave`.
+    #[test]
+    fn token_writes_leave_no_bearer_token_behind() {
+        let dir = std::env::temp_dir().join(format!("loom-link-token-temp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let token_file = dir.join(super::super::TOKEN_FILE);
+        let temps = || {
+            std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".new")).count()
+        };
+        super::super::write_token(&token_file, "https://hub.example", "lhub_one").unwrap();
+        super::super::write_token(&token_file, "https://hub.example", "lhub_two").unwrap();
+        assert_eq!(temps(), 0);
+        std::fs::write(dir.join(format!("{}.new.1.ab", super::super::TOKEN_FILE)), "https://hub.example\nlhub_lost").unwrap();
+        super::super::remove_unfinished_tokens(&token_file);
+        assert_eq!(temps(), 0, "a write a crash left is gone");
+        assert!(token_file.exists(), "the token itself is `link leave`'s to remove");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

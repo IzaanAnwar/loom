@@ -111,13 +111,28 @@ fn read_token(app: &App, url: &str) -> Result<String> {
 /// Stores the token with the URL of the hub it is for, replacing the old record in one rename.
 fn write_token(path: &std::path::Path, url: &str, token: &str) -> Result<()> {
     use std::io::Write;
-    let fresh = path.with_file_name(format!("{TOKEN_FILE}.new"));
-    let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create(true).truncate(true), &fresh)?;
-    f.write_all(format!("{url}\n{token}").as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&fresh, path)?;
-    Ok(())
+    let fresh = path.with_file_name(format!("{TOKEN_FILE}.new.{}.{}", std::process::id(), crate::server::random_hex(4)?));
+    let written = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &fresh)
+        .and_then(|mut f| {
+            f.write_all(format!("{url}\n{token}").as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&fresh, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&fresh);
+    }
+    Ok(written?)
+}
+
+/// Removes token writes a crash left before their rename (`hub.token.new.*`): each holds a bearer token.
+fn remove_unfinished_tokens(token: &std::path::Path) {
+    let Some(dir) = token.parent() else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&format!("{TOKEN_FILE}.new.")) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The hub this laptop is linked to, with its token; None when it is not linked.
@@ -1098,7 +1113,9 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
         }
         LinkCmd::Leave => {
             app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner unlinks this laptop").map(|_| ()))?;
-            let _ = std::fs::remove_file(token_path(app));
+            let token = token_path(app);
+            let _ = std::fs::remove_file(&token);
+            remove_unfinished_tokens(&token);
             app.write(Source::Cli, |tx, _| {
                 for k in [URL, PERSON, PREFIX, TOKEN_ID] {
                     tx.delete_meta(k)?;
