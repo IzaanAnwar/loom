@@ -1139,3 +1139,31 @@ fn a_linked_item_travels_as_its_local_id_with_the_shared_id_beside_it() {
     let incoming = inbox(&mut b, "b2").pop().unwrap();
     assert_eq!(incoming.work.as_deref(), Some(shared.to_string().as_str()));
 }
+
+/// A message about a linked item under private work (`[link.private]`) never tells teammates which shared item it
+/// carries; the sender's own event keeps the link.
+#[test]
+fn a_private_items_shared_link_stays_on_the_laptop() {
+    let (mut a, _b, hub) = two_laptops("shared-private");
+    a.cfg.link.private.repos = vec!["acme-app".into()];
+    let shared: loom::contract::SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let local = a.work("Release notes");
+    a.as_(&human(), |tx, ctx| ops::today_board::link(tx, ctx, &local, shared));
+    let post = Post {
+        kind: Kind::Fyi,
+        to: Some("bo/Umi".into()),
+        text: "The notes are drafted.".into(),
+        work: Some(local.clone()),
+        ..Default::default()
+    };
+    a.as_(&human(), |tx, ctx| msg::post(tx, ctx, &post));
+    sync(&mut a, &hub);
+    let env = hub.all().pop().unwrap();
+    assert_eq!(env.shared_work, None, "the shared item a private item carries is not named");
+    let now = a.now();
+    let mine = a.db.read(|r| {
+        let ctx = human().resolve(r, &a.cfg, now, Source::Cli)?;
+        loom::domain::ops::team_chat::thread(r, &ctx, shared)
+    }).unwrap();
+    assert_eq!(mine.len(), 1, "the sender's own thread on the shared item still has it");
+}

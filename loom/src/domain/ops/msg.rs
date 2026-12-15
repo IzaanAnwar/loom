@@ -735,12 +735,17 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         (None, Some(To::Agent(m))) if ctx.is_human() => Some(m.session.clone()),
         _ => None,
     };
-    // Review round 2, S5: a local item linked to the shared board gives the sender's own event its shared id, so
-    // the message is in the sender's thread on the shared item as well as the teammate's.
+    // A local item linked to the shared board gives the sender's own event its shared id, so the message is in the
+    // sender's thread on the shared item as well as the teammate's. An item under private work (`[link.private]`)
+    // keeps that link on this laptop: what goes to teammates never names it.
+    let mut outbound_shared = shared_work;
     if shared_work.is_none()
         && let Some(local) = work.as_deref()
     {
         shared_work = super::today_board::linked_id(&*tx, local)?;
+        if !crate::link::rules::Private(&ctx.cfg.link.private).work(&*tx, local)? {
+            outbound_shared = shared_work;
+        }
     }
     let mut data = json!({
         "to": to_label,
@@ -801,7 +806,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             kind,
             text: text.to_string(),
             work: if team_reply.is_some() { team_work.clone() } else { work.clone() },
-            shared_work: if team_reply.is_some() { team_shared } else { shared_work },
+            shared_work: if team_reply.is_some() { team_shared } else { outbound_shared },
             covered_by: sent.data.get("covered_by").and_then(Value::as_str).map(str::to_string),
             reply_to: team_reply.clone(),
             detail,
@@ -825,7 +830,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 kind,
                 text: text.to_string(),
                 work: work.clone(),
-                shared_work,
+                shared_work: outbound_shared,
                 msg: Some(format!("M-{}", sent.seq)),
                 ..Default::default()
             };
@@ -844,7 +849,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             kind: crate::domain::team::TeamKind::Reply,
             text: text.to_string(),
             work: work.clone(),
-            shared_work,
+            shared_work: outbound_shared,
             reply_to: Some(original.clone()),
             detail: team_detail(&Post { kind: Kind::Reply, ..p.clone() }),
             msg: Some(format!("M-{}", sent.seq)),
