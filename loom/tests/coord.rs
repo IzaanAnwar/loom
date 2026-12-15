@@ -654,7 +654,7 @@ impl Bin {
     }
 }
 
-/// Review round 1 N4 (CER-761): `loom session name` from a subagent renames only that subagent's handle; it cannot
+/// `loom session name` from a subagent renames only that subagent's handle; it cannot
 /// rename its session with `--session`, an agent with no run is refused, and the session itself still renames.
 #[test]
 fn session_name_routes_to_the_calling_subagent_or_its_session() {
