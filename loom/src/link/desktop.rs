@@ -298,8 +298,7 @@ impl Live {
             self.exchange = Some(Instant::now());
         }
         if self.fact_pass.is_none_or(|at| at.elapsed() >= super::EVERY) {
-            let through = |p: &super::Pass| !p.joined_existing && p.room.as_ref().is_none_or(|room| room.offline.is_none());
-            if super::pass(app, hub, &super::rules::AllowList).is_ok_and(|p| through(&p)) {
+            if super::pass(app, hub, &super::rules::AllowList).is_ok_and(|p| !p.joined_existing && !p.room_owed) {
                 self.wake = false;
             }
             self.fact_pass = Some(Instant::now());

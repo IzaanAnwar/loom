@@ -304,6 +304,10 @@ pub struct Pass {
     /// CER-632: teammates' attachments handed to sessions here in this pass.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub attachments: usize,
+    /// A room step (envelopes, sealed sends, attachments, the team exchange with its receipts) did not run through:
+    /// whatever woke the room is still owed to a room pass.
+    #[serde(skip)]
+    pub room_owed: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -570,6 +574,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
     facts_step(app, hub, rules, holder, &link, &mut out)?;
     if let Some(mut t) = hub.room() {
         let room = room_step(app, &mut *t, holder)?;
+        out.room_owed |= room.offline.is_some();
         if out.offline.is_none() {
             out.offline = room.offline.clone();
         }
@@ -580,6 +585,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
             Ok(n) => out.sealed = n,
             Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
             Err(e) => {
+                out.room_owed = true;
                 out.offline.get_or_insert(e.message);
             }
         }
@@ -589,6 +595,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
             Ok(n) => out.attachments = n,
             Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
             Err(e) => {
+                out.room_owed = true;
                 out.offline.get_or_insert(e.message);
             }
         }
@@ -599,6 +606,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
         // A hub without the exchange (older than this laptop) answers 404: the rest of the pass stands.
         Err(e) if e.details.get("status").and_then(Value::as_u64) == Some(404) => {}
         Err(e) => {
+            out.room_owed = true;
             out.offline.get_or_insert(e.message);
         }
     }

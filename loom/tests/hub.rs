@@ -1677,6 +1677,44 @@ fn a_room_backoff_is_owed_until_the_hubs_deadline() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A full pass whose envelopes went through but whose team exchange (receipts) failed still owes the room pass a
+/// wake: the room step alone ran through, so its own offline says nothing.
+#[test]
+fn a_failed_receipt_exchange_keeps_the_room_owed() {
+    struct Quiet;
+    impl TeamTransport for &Quiet {
+        fn send(&mut self, _envs: &[Envelope]) -> loom::error::Result<()> {
+            Ok(())
+        }
+        fn pull(&mut self, _person: &str, _cursor: Option<&str>) -> loom::error::Result<loom::domain::team::Pulled> {
+            Ok(loom::domain::team::Pulled { envelopes: vec![], cursor: None })
+        }
+    }
+    struct Exchange(bool);
+    impl link::HubLink for Exchange {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            Ok(vec![])
+        }
+        fn push_facts(&self, _facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            Ok(())
+        }
+        fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
+            Some(Box::new(&Quiet))
+        }
+        fn team(&self, _req: &loom::domain::team::shared::TeamSync) -> Option<loom::error::Result<loom::domain::team::shared::TeamState>> {
+            (!self.0).then(|| Err(loom::error::Error::internal("the hub is unreachable")))
+        }
+    }
+    let dir = temp_dir("hub-room-owed");
+    let mut a = bo_laptop(&dir, "bo", "http://127.0.0.1:9");
+    let p = link::pass(&mut a, &Exchange(false), &link::rules::AllowList).unwrap();
+    assert!(p.room.as_ref().is_some_and(|room| room.offline.is_none()), "the envelopes went through: {p:?}");
+    assert!(p.room_owed, "the receipts did not: {p:?}");
+    let p = link::pass(&mut a, &Exchange(true), &link::rules::AllowList).unwrap();
+    assert!(!p.room_owed, "{p:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Round 8: a status answer the hub can't take now (429) keeps its Retry-After and the room's deadline; nothing is
 /// cleared and the next pass waits.
 #[test]
