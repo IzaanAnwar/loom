@@ -646,12 +646,25 @@ fn sync_held(
         let done = p.create(&o.id, &o.title, &text, &mut notes);
         p.settle(&o.id, row.jira_tries, done)?;
     }
+    let mut holders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for v in &b.outcomes {
+        if let Some(key) = v.outcome.jira_key.as_deref() {
+            holders.entry(key).or_default().push(&v.outcome.id);
+        }
+    }
     for v in &b.outcomes {
         let Some(o) = db.outcome(&v.outcome.id)? else { continue };
         let Some(key) = o.jira_key.as_deref() else { continue };
         // A key in a project the hub doesn't write to (linked before the host narrowed its projects) is left alone.
         if !projects.iter().any(|p| Some(p.as_str()) == key.split_once('-').map(|(p, _)| p)) {
             p.out.skipped.push(format!("{}: {key}", o.id));
+            continue;
+        }
+        // Cards linked to one story before the hub kept one card per story: each would take the other's title as a
+        // Jira edit, so neither is synced until a person unlinks one.
+        if let Some(cards) = holders.get(key).filter(|cards| cards.len() > 1) {
+            let others: Vec<&str> = cards.iter().copied().filter(|c| *c != o.id).collect();
+            p.out.skipped.push(format!("{}: {key} is linked to {} as well; unlink all but one", o.id, others.join(", ")));
             continue;
         }
         let row = db.card(&o.id)?.unwrap_or_default();

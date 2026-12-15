@@ -38,7 +38,7 @@ fn changed(db: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn item(db: &Connection, id: &str) -> Result<SharedItem> {
+pub(super) fn item(db: &Connection, id: &str) -> Result<SharedItem> {
     load(db, &[id.to_string()])?.pop().ok_or_else(|| Error::not_found("shared item", id))
 }
 

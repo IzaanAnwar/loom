@@ -1246,7 +1246,12 @@ pub fn linked_projects(db: &dyn HubStore) -> Result<Vec<String>> {
 
 /// CER-646: a key people link by hand belongs to the hub's Jira project or one it allows: the hub writes its
 /// section into that story, so only projects its host chose.
+/// Whether `key` may be linked to a card: in a project the hub links, and no other card's story (two cards on one
+/// story would each write their own title to it).
 fn linkable(db: &dyn HubStore, key: &str) -> Result<()> {
+    if let Some(holder) = db.jira_holder(key)? {
+        return Err(Error::refused(format!("Jira story {key} is linked to {holder} already: one card per story")));
+    }
     let allowed = linked_projects(db)?;
     let project = key.split_once('-').map(|(p, _)| p).unwrap_or_default();
     if allowed.iter().any(|a| a == project) {
@@ -1367,8 +1372,10 @@ fn check_card(db: &dyn HubStore, input: CardInput) -> Result<NewCard> {
 /// Writes a checked card: its outcome (which lands on its assignee's laptop as an item), its fields, its history.
 fn insert_card(db: &dyn HubStore, prefix: &str, by: &str, c: NewCard, now: Ts) -> Result<String> {
     let o = super::create_outcome(db, prefix, by, &c.title, c.repo, c.assignee, now)?;
-    if let Some(k) = &c.jira {
-        db.set_jira(&o.id, k, "")?;
+    if let Some(k) = &c.jira
+        && !db.set_jira(&o.id, k, "")?
+    {
+        return Err(Error::refused(format!("Jira story {k} was linked to another card meanwhile; {} has none", o.id)));
     }
     let want = c.row.jira_want;
     db.put_card(&CardRow { id: o.id.clone(), ..c.row })?;
@@ -1536,6 +1543,12 @@ pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Resu
         None => None,
     };
 
+    // The key is written first: it is the one write the database can still refuse (another card took the story).
+    let new_key = key.filter(|k| *k != o.jira_key);
+    if let Some(k) = &new_key {
+        db.set_jira_key(id, k.as_deref())?;
+    }
+
     let mut lines: Vec<(&str, String)> = Vec::new();
     let new_title = title.filter(|t| *t != o.title);
     let new_repo = repo.filter(|r| *r != o.repo);
@@ -1584,10 +1597,7 @@ pub fn edit(db: &dyn HubStore, by: &str, id: &str, e: CardEdit, now: Ts) -> Resu
     }
     // Jira: a key by hand replaces any ask; a changed or cleared key forgets what the hub wrote to the old story.
     let (mut want, mut made, mut note) = (before.jira_want, before.jira_made, before.jira_note.clone());
-    if let Some(k) = key
-        && k != o.jira_key
-    {
-        db.set_jira_key(id, k.as_deref())?;
+    if let Some(k) = new_key {
         (want, made, note) = (false, false, None);
         lines.push((
             "jira",

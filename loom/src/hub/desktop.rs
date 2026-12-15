@@ -58,13 +58,15 @@ pub async fn order(State(s): State<Arc<HubState>>, headers: HeaderMap, Json(orde
     Ok(Json(blocking(move || s.db.shared_order(&token.person_id, order, s.now())).await?).into_response())
 }
 
-/// Asks for, takes back or links a shared item's Jira story through the card's own edit (review round 2, S3): the
-/// hub's Jira sync then makes or follows the story.
+/// Asks for, takes back or links a shared item's Jira story through the card's own edit: the hub's Jira sync then
+/// makes or follows the story. A cancelled item takes none; the answer is that item as the edit left it.
 pub async fn jira(State(s): State<Arc<HubState>>, headers: HeaderMap, Json(input): Json<SharedJira>) -> ApiResult<Response> {
     let token = laptop!(s, headers);
     let item = blocking(move || {
-        let missing = || Error::not_found("shared item", &input.id.to_string());
-        let outcome = s.db.shared_outcome(input.id)?.ok_or_else(missing)?;
+        if s.db.shared_item(input.id)?.cancelled() {
+            return Err(Error::refused("a cancelled shared item takes no Jira story"));
+        }
+        let outcome = s.db.shared_outcome(input.id)?.ok_or_else(|| Error::not_found("shared item", &input.id.to_string()))?;
         let edit = super::cards::CardEdit {
             jira_story: input.story,
             jira_key: input.key,
@@ -72,7 +74,7 @@ pub async fn jira(State(s): State<Arc<HubState>>, headers: HeaderMap, Json(input
             ..Default::default()
         };
         super::cards::edit(&*s.db, &token.person_id, &outcome, edit, s.now())?;
-        s.db.shared_items()?.into_iter().find(|item| item.id == input.id).ok_or_else(missing)
+        s.db.shared_item(input.id)
     }).await?;
     super::jira::wake();
     Ok(Json(item).into_response())

@@ -35,6 +35,8 @@ pub trait HubStore: Send + Sync {
     fn shared_stage(&self, outcome: &str) -> Result<Option<crate::domain::model::Stage>>;
     /// The card behind a shared item.
     fn shared_outcome(&self, id: SharedId) -> Result<Option<String>>;
+    /// One shared item, cancelled ones included.
+    fn shared_item(&self, id: SharedId) -> Result<SharedItem>;
     /// Each card's shared id (outcome id to `shared:<ULID>`), for links that open the desktop app.
     fn shared_ids(&self) -> Result<std::collections::BTreeMap<String, SharedId>>;
     fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts) -> Result<(Vec<Frame>, i64)>;
@@ -76,9 +78,12 @@ pub trait HubStore: Send + Sync {
     fn insert_outcome(&self, o: &Outcome) -> Result<()>;
     /// Each writer changes only its own columns, so none undoes another's write from a stale read (the Jira sync
     /// waits on Jira between its read and its write). Only a person changes a key once set (`set_jira_key`).
-    /// Sets the outcome's card: claims `key` when it has none, else records `status` only when `key` is its card.
-    /// Whether it applied (false: the outcome holds another card).
+    /// Sets the outcome's card: claims `key` when it has none and no other outcome holds it, else records `status`
+    /// only when `key` is its card. Whether it applied (false: the outcome holds another card, or another outcome
+    /// holds this one).
     fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool>;
+    /// The outcome that holds Jira story `key`, if one does.
+    fn jira_holder(&self, key: &str) -> Result<Option<String>>;
     /// Takes the named lease for `holder` until `until` when it is free or expired; whether it was taken.
     fn take_lease(&self, name: &str, holder: &str, until: Ts, now: Ts) -> Result<bool>;
     fn drop_lease(&self, name: &str, holder: &str) -> Result<()>;
@@ -158,7 +163,8 @@ pub trait HubStore: Send + Sync {
     fn jira_written(&self, id: &str, note: &str, made: bool) -> Result<()>;
     /// CER-646: the card's Jira back-off: `tries` failures in a row, the next try not before `retry_at`.
     fn set_jira_retry(&self, id: &str, tries: i64, retry_at: Option<Ts>) -> Result<()>;
-    /// CER-646: sets, changes or clears a card's Jira key by hand (its status goes until the next sync).
+    /// CER-646: sets, changes or clears a card's Jira key by hand (its status goes until the next sync). A key
+    /// another outcome holds, or one for a cancelled card, is refused in the same statement that would write it.
     fn set_jira_key(&self, id: &str, key: Option<&str>) -> Result<()>;
     /// A card's labels, sorted.
     fn card_labels(&self, card: &str) -> Result<Vec<String>>;
@@ -217,6 +223,7 @@ impl SqliteHub {
         c.pragma_update(None, "secure_delete", "ON")?;
         c.execute_batch(HUB_SCHEMA)?;
         add_columns(&c)?;
+        one_card_per_story(&c)?;
         desktop::migrate(&c)?;
         let hub = SqliteHub { c: Mutex::new(c) };
         // F-74: a hub whose projection is older than this binary's (or missing) rebuilds it from its facts.
@@ -260,6 +267,21 @@ fn add_columns(c: &Connection) -> Result<()> {
                 c.execute("INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, '1')", [META_JIRA_SEED])?;
             }
         }
+    }
+    Ok(())
+}
+
+/// One outcome per Jira story, kept by the database. A hub whose cards already share a story keeps running without
+/// the index: its Jira sync leaves those cards alone and names them (`Synced::skipped`) until one is unlinked, and
+/// the next start adds the index.
+fn one_card_per_story(c: &Connection) -> Result<()> {
+    let shared: bool = c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM outcome WHERE jira_key IS NOT NULL GROUP BY jira_key HAVING count(*) > 1)",
+        [],
+        |r| r.get(0),
+    )?;
+    if !shared {
+        c.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS outcome_jira_key ON outcome (jira_key) WHERE jira_key IS NOT NULL")?;
     }
     Ok(())
 }
@@ -514,6 +536,10 @@ impl HubStore for SqliteHub {
         Ok(db.query_row("SELECT outcome_id FROM desktop_item WHERE id=?1", [id.to_string()], |r| r.get(0)).optional()?)
     }
 
+    fn shared_item(&self, id: SharedId) -> Result<SharedItem> {
+        desktop::item(&*self.c.lock()?, &id.to_string())
+    }
+
     fn shared_ids(&self) -> Result<std::collections::BTreeMap<String, SharedId>> {
         desktop::ids(&*self.c.lock()?)
     }
@@ -755,7 +781,8 @@ impl HubStore for SqliteHub {
     fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool> {
         let c = self.c.lock()?;
         let claimed = c.execute(
-            "UPDATE outcome SET jira_key = ?, jira_status = ? WHERE id = ? AND jira_key IS NULL",
+            "UPDATE outcome SET jira_key = ?1, jira_status = ?2 WHERE id = ?3 AND jira_key IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM outcome other WHERE other.jira_key = ?1 AND other.id <> ?3)",
             params![key, status, id],
         )?;
         if claimed > 0 {
@@ -1273,9 +1300,26 @@ impl HubStore for SqliteHub {
         Ok(())
     }
 
+    fn jira_holder(&self, key: &str) -> Result<Option<String>> {
+        let c = self.c.lock()?;
+        Ok(c.query_row("SELECT id FROM outcome WHERE jira_key = ? ORDER BY num LIMIT 1", [key], |r| r.get(0)).optional()?)
+    }
+
     fn set_jira_key(&self, id: &str, key: Option<&str>) -> Result<()> {
-        self.c.lock()?.execute("UPDATE outcome SET jira_key = ?, jira_status = NULL WHERE id = ?", params![key, id])?;
-        Ok(())
+        let c = self.c.lock()?;
+        let set = c.execute(
+            "UPDATE outcome SET jira_key = ?1, jira_status = NULL WHERE id = ?2 AND (?1 IS NULL OR (ended IS NOT 'cancelled' \
+             AND NOT EXISTS (SELECT 1 FROM outcome other WHERE other.jira_key = ?1 AND other.id <> ?2)))",
+            params![key, id],
+        )?;
+        let Some(key) = key.filter(|_| set == 0) else { return Ok(()) };
+        let holder: Option<String> = c
+            .query_row("SELECT id FROM outcome WHERE jira_key = ?1 AND id <> ?2 LIMIT 1", params![key, id], |r| r.get(0))
+            .optional()?;
+        Err(match holder {
+            Some(holder) => Error::refused(format!("Jira story {key} is linked to {holder} already: one card per story")),
+            None => Error::refused(format!("{id} is cancelled or gone: it takes no Jira story")),
+        })
     }
 
     fn card_labels(&self, card: &str) -> Result<Vec<String>> {
