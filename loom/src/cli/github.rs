@@ -26,13 +26,29 @@ pub enum GithubCmd {
 }
 
 /// Whether this command may use the system's store, as `App::open` decides it but without opening the database for
-/// writing (review round 2, S3 and S4): a database not made yet follows the test switch it would be born with, one on
-/// any schema is read through `Db::peek_meta`, and one that can't be read safely denies.
+/// writing: a database not made yet follows the test switch it would be born with, one on any schema is read through
+/// `Db::peek_meta`, and anything else (a path that can't be looked up, a folder in its place) denies.
 fn keychain_allowed(db: &std::path::Path, birth: Option<&str>) -> bool {
-    if !db.is_file() {
-        return birth != Some("off");
+    match std::fs::metadata(db) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && under_a_folder(db) => birth != Some("off"),
+        Ok(meta) if meta.is_file() => {
+            crate::store::Db::peek_meta(db, crate::owner::META_KEY).is_ok_and(|marker| marker.as_deref() != Some("off"))
+        }
+        _ => false,
     }
-    crate::store::Db::peek_meta(db, crate::owner::META_KEY).is_ok_and(|marker| marker.as_deref() != Some("off"))
+}
+
+/// Whether the nearest existing thing above `path` is a folder (Windows reports a file in the way as not found).
+fn under_a_folder(path: &std::path::Path) -> bool {
+    path.ancestors()
+        .skip(1)
+        .filter(|a| !a.as_os_str().is_empty())
+        .find_map(|a| match std::fs::metadata(a) {
+            Ok(meta) => Some(meta.is_dir()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(false),
+        })
+        .unwrap_or(true)
 }
 
 pub fn run(cmd: GithubCmd) -> Result<Out> {
@@ -113,8 +129,9 @@ pub fn run(cmd: GithubCmd) -> Result<Out> {
 mod tests {
     use super::*;
 
-    /// Review round 2, S3 and S4: the store stays closed to a test database not made yet and to a file that can't be
-    /// read, and nothing is created to decide it (an older schema's marker: `peek_meta`'s own test).
+    /// The store stays closed to a test database not made yet, to a file that can't be read and to a path that can't
+    /// be looked up (a file where a folder should be) or isn't a file, and nothing is created to decide it (an older
+    /// schema's marker: `peek_meta`'s own test).
     #[test]
     fn github_status_decides_the_store_without_opening_the_database() {
         let dir = std::env::temp_dir().join(format!("loom-github-keychain-{}", std::process::id()));
@@ -126,6 +143,8 @@ mod tests {
         let garbage = dir.join("garbage.db");
         std::fs::write(&garbage, b"not a database at all, just some bytes that are long enough").unwrap();
         assert!(!keychain_allowed(&garbage, None));
+        assert!(!keychain_allowed(&garbage.join("loom.db"), None), "a lookup error is no fresh database");
+        assert!(!keychain_allowed(&dir, None), "nor is a folder");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
