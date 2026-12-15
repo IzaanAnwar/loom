@@ -1638,6 +1638,69 @@ mod tests {
         (SqliteHub::open(&path).unwrap(), path)
     }
 
+    /// Cards that shared a story before the hub kept one card per story are left out of the Jira sync and named, so
+    /// neither takes the other's title as a Jira edit; the next start after one is unlinked adds the index.
+    #[test]
+    fn cards_sharing_a_story_are_named_and_left_alone() {
+        struct Jira {
+            renamed: Vec<String>,
+        }
+        impl crate::hub::jira::Cards for Jira {
+            fn create(&mut self, _: &crate::jira::acli::Create) -> std::result::Result<String, String> {
+                Err("no new stories here".into())
+            }
+            fn transition(&mut self, _: &str, _: &str) -> std::result::Result<(), String> {
+                Ok(())
+            }
+            fn summary(&mut self, _: &str) -> std::result::Result<Option<String>, String> {
+                Ok(Some("someone else's title".into()))
+            }
+            fn rename(&mut self, key: &str, _: &str) -> std::result::Result<(), String> {
+                self.renamed.push(key.into());
+                Ok(())
+            }
+        }
+        let draft = |title: &str| crate::contract::SharedDraft {
+            title: title.into(),
+            body: String::new(),
+            assignee: None,
+            parent: None,
+            labels: vec![],
+            horizon: None,
+        };
+        let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+        let (db, path) = hub("shared-story");
+        db.upsert_person(&Person { id: "alex".into(), name: None, email: None, issuer: None, subject: None, created_at: now })
+            .unwrap();
+        let first = db.shared_create("alex", draft("Release notes"), now).unwrap();
+        let second = db.shared_create("alex", draft("Changelog"), now).unwrap();
+        let (first, second) = (db.shared_outcome(first.id).unwrap().unwrap(), db.shared_outcome(second.id).unwrap().unwrap());
+        {
+            let c = db.c.lock().unwrap();
+            c.execute_batch("DROP INDEX outcome_jira_key").unwrap();
+            c.execute("UPDATE outcome SET jira_key = 'ENG-7' WHERE id IN (?1, ?2)", [&first, &second]).unwrap();
+        }
+        drop(db);
+        let db = SqliteHub::open(&path).unwrap();
+        let mut jira = Jira { renamed: vec![] };
+        let out = crate::hub::jira::sync_with(&db, "ENG", "Story", now, &mut jira).unwrap();
+        assert!(jira.renamed.is_empty(), "neither card writes its title to the shared story");
+        assert_eq!(out.skipped.len(), 2, "{:?}", out.skipped);
+        assert!(out.skipped[0].contains("ENG-7 is linked to"), "{:?}", out.skipped);
+        let titles: Vec<String> = db.shared_items().unwrap().into_iter().map(|item| item.title).collect();
+        assert_eq!(titles, ["Release notes", "Changelog"]);
+        db.set_jira_key(&second, None).unwrap();
+        drop(db);
+        let db = SqliteHub::open(&path).unwrap();
+        let indexed: bool = db
+            .c
+            .lock()
+            .unwrap()
+            .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'outcome_jira_key')", [], |r| r.get(0))
+            .unwrap();
+        assert!(indexed, "the index is back once the story has one card");
+    }
+
     fn fact(id: &str, kind: &str, outcome: &str, work: Option<&str>, at: &str, data: Value) -> Fact {
         Fact {
             id: id.into(),

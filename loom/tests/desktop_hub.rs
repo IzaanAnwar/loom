@@ -172,60 +172,6 @@ fn one_jira_story_links_one_open_shared_item() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Cards that shared a story before the hub kept one card per story are left out of the Jira sync and named, so
-/// neither takes the other's title as a Jira edit; the next start after one is unlinked keeps it that way.
-#[test]
-fn cards_sharing_a_story_are_named_and_left_alone() {
-    struct Jira {
-        renamed: Vec<String>,
-    }
-    impl loom::hub::jira::Cards for Jira {
-        fn create(&mut self, _: &loom::jira::acli::Create) -> Result<String, String> {
-            Err("no new stories here".into())
-        }
-        fn transition(&mut self, _: &str, _: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn summary(&mut self, _: &str) -> Result<Option<String>, String> {
-            Ok(Some("someone else's title".into()))
-        }
-        fn rename(&mut self, key: &str, _: &str) -> Result<(), String> {
-            self.renamed.push(key.into());
-            Ok(())
-        }
-    }
-    let dir = common::temp_dir("desktop-jira-shared-story");
-    let path = dir.join("hub.db");
-    let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
-    let (first, second) = {
-        let db = SqliteHub::open(&path).unwrap();
-        person(&db, "alex", now);
-        let first = db.shared_create("alex", draft("Release notes"), now).unwrap();
-        let second = db.shared_create("alex", draft("Changelog"), now).unwrap();
-        (db.shared_outcome(first.id).unwrap().unwrap(), db.shared_outcome(second.id).unwrap().unwrap())
-    };
-    {
-        let raw = rusqlite::Connection::open(&path).unwrap();
-        raw.execute_batch("DROP INDEX outcome_jira_key").unwrap();
-        raw.execute("UPDATE outcome SET jira_key = 'ENG-7' WHERE id IN (?1, ?2)", [&first, &second]).unwrap();
-    }
-    let db = SqliteHub::open(&path).unwrap();
-    let mut jira = Jira { renamed: vec![] };
-    let out = loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut jira).unwrap();
-    assert!(jira.renamed.is_empty(), "neither card writes its title to the shared story");
-    assert_eq!(out.skipped.len(), 2, "{:?}", out.skipped);
-    assert!(out.skipped[0].contains("ENG-7 is linked to"), "{:?}", out.skipped);
-    assert_eq!(db.shared_items().unwrap().iter().map(|item| item.title.as_str()).collect::<Vec<_>>(), ["Release notes", "Changelog"]);
-    db.set_jira_key(&second, None).unwrap();
-    drop(db);
-    SqliteHub::open(&path).unwrap();
-    let raw = rusqlite::Connection::open(&path).unwrap();
-    let indexed: bool =
-        raw.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'outcome_jira_key')", [], |r| r.get(0)).unwrap();
-    assert!(indexed, "the index is back once the story has one card");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
 /// On the first sync of a shared item with a story, the hub's title wins and Jira is renamed, never the reverse.
 #[test]
 fn the_first_jira_sync_keeps_the_hub_title() {
