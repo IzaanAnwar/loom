@@ -50,6 +50,7 @@ public sealed class MainWindow : Window
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         SystemBackdrop = new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.Base };
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1280, 820));
+        AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "loom.ico"));
 
         panel = new ItemPanel(this);
         palette = new SearchPalette(this);
@@ -134,7 +135,13 @@ public sealed class MainWindow : Window
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
-        titleBar.Children.Add(Ui.Row(10, Ui.Icon("", 14, Ui.Accent), Ui.Caption("Loom")).Margin(16, 0, 0, 0));
+        var mark = new Image
+        {
+            Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "loom-mark.png"))),
+            Width = 16,
+            Height = 16,
+        };
+        titleBar.Children.Add(Ui.Row(10, mark, Ui.Caption("Loom")).Margin(16, 0, 0, 0));
         Grid.SetColumn(search, 1);
         titleBar.Children.Add(search);
         Grid.SetColumn(newItem, 2);

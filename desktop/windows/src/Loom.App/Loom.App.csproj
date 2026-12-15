@@ -8,6 +8,7 @@
     <RootNamespace>Loom.App</RootNamespace>
     <AssemblyName>Loom</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>loom.ico</ApplicationIcon>
     <Platforms>x64;ARM64</Platforms>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
     <UseWinUI>true</UseWinUI>
@@ -30,6 +31,8 @@
     <ProjectReference Include="../Loom.Core/Loom.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="loom.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="../../../brand/loom-mark-512.png" Link="loom-mark.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
     <None Include="../../../../THIRD_PARTY_NOTICES.md" Link="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
     <None Include="$(PkgMicrosoft_WindowsAppSDK)/license.txt" Condition="Exists('$(PkgMicrosoft_WindowsAppSDK)/license.txt')" Link="licenses/WindowsAppSDK-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" Visible="false" />
     <None Include="$(CoreLibraryDir)loom_ffi.dll" Condition="Exists('$(CoreLibraryDir)loom_ffi.dll')" Link="loom_ffi.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
