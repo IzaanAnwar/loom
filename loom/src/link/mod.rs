@@ -124,12 +124,12 @@ fn write_token(path: &std::path::Path, url: &str, token: &str) -> Result<()> {
     Ok(written?)
 }
 
-/// Removes token writes a crash left before their rename (`hub.token.new.*`): each holds a bearer token.
+/// Removes token writes a crash left before their rename (`hub.token.new*`): each holds a bearer token.
 fn remove_unfinished_tokens(token: &std::path::Path) {
     let Some(dir) = token.parent() else { return };
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&format!("{TOKEN_FILE}.new.")) {
+        if entry.file_name().to_string_lossy().starts_with(&format!("{TOKEN_FILE}.new")) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
