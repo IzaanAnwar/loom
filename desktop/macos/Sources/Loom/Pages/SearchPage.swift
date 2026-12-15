@@ -35,7 +35,7 @@ struct SearchPage: View {
                                 HStack {
                                     Text("\(plural(results["total"].int ?? 0, "result")) for “\(results["query"].text)”").foregroundStyle(.secondary)
                                     ForEach(Array(results["parsed"]["chips"].array.enumerated()), id: \.offset) { _, chip in
-                                        Chip("\(chip["kind"].text): \(chip["label"].text)")
+                                        StateChip("\(chip["kind"].text): \(chip["label"].text)")
                                     }
                                     Spacer()
                                     if results["index"]["waiting"].int ?? 0 > 0 {
@@ -89,7 +89,7 @@ private struct SearchRow: View {
                 } else {
                     Text(row["title"].text).lineLimit(1)
                 }
-                if let state = row["state"].string { Chip.stage(state) }
+                if let state = row["state"].string { StateChip.stage(state) }
                 Spacer()
                 Text(row["where"].text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if let work = row["work_id"].string, row["kind"].string != "item" { ItemLink(id: work) }

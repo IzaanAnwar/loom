@@ -140,11 +140,11 @@ private struct InsightsTeam: View {
                 }
                 let team = insights["team"]
                 HStack(spacing: 10) {
-                    StatTile(label: "merged", value: team["merged"].text)
-                    StatTile(label: "released", value: team["released"].text)
-                    StatTile(label: "assigned to released", value: hours(team["assigned_to_released_h"].double), note: "median")
-                    StatTile(label: "waiting on people", value: hours(team["waiting_on_people_h"].double))
-                    StatTile(label: "tokens per merge", value: tokens(team["tokens_per_merge"].double))
+                    PageStat(label: "merged", value: team["merged"].text)
+                    PageStat(label: "released", value: team["released"].text)
+                    PageStat(label: "assigned to released", value: hours(team["assigned_to_released_h"].double), note: "median")
+                    PageStat(label: "waiting on people", value: hours(team["waiting_on_people_h"].double))
+                    PageStat(label: "tokens per merge", value: tokens(team["tokens_per_merge"].double))
                 }
                 PageHeading(title: "Each member", count: insights["people"].count)
                 if insights["people"].object.isEmpty {

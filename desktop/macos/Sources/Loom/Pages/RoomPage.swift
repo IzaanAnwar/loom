@@ -171,10 +171,10 @@ private struct RoomCatchUp: View {
                         .fixedSize()
                     }
                     HStack(spacing: 10) {
-                        StatTile(label: "messages", value: digest["messages"].text)
-                        StatTile(label: "decisions asked", value: digest["decisions_asked"].text)
-                        StatTile(label: "answered", value: digest["decisions_answered"].text)
-                        StatTile(label: "unanswered asks", value: "\(digest["unanswered"].count)")
+                        PageStat(label: "messages", value: digest["messages"].text)
+                        PageStat(label: "decisions asked", value: digest["decisions_asked"].text)
+                        PageStat(label: "answered", value: digest["decisions_answered"].text)
+                        PageStat(label: "unanswered asks", value: "\(digest["unanswered"].count)")
                     }
                     if let supervisor = digest["supervisor"]["handle"].string {
                         Label("\(supervisor) takes your questions while you are away", systemImage: "person.badge.shield.checkmark")
@@ -191,7 +191,7 @@ private struct RoomCatchUp: View {
                             HStack {
                                 ItemLink(id: thread["work"].text, title: thread["title"].string)
                                 Spacer()
-                                if let open = thread["open_requests"].int, open > 0 { Chip("\(open) open", tint: .orange) }
+                                if let open = thread["open_requests"].int, open > 0 { StateChip("\(open) open", tint: .orange) }
                                 Ago(value: thread["last_at"])
                             }
                             Text("\(thread["last_from"].text): \(thread["last_text"].text)").lineLimit(2).foregroundStyle(.secondary)
@@ -367,7 +367,7 @@ private struct RoomBubble: View {
                 HStack(spacing: 6) {
                     Text(post["who"].string ?? post["from_name"].string ?? post["from_actor"].text).font(.caption.weight(.semibold))
                     if let to = post["to"].string, !to.isEmpty, to != "all" { Text("→ \(to)").font(.caption).foregroundStyle(.secondary) }
-                    if let kind = post["kind"].string, kind != "fyi" { Chip(kind) }
+                    if let kind = post["kind"].string, kind != "fyi" { StateChip(kind) }
                     Spacer(minLength: 4)
                     Ago(value: post["at"])
                 }
@@ -375,7 +375,7 @@ private struct RoomBubble: View {
                 HStack(spacing: 8) {
                     if let work = post["work"].string { ItemLink(id: work) }
                     if let replies = post["replies"].int, replies > 0 { Text(plural(replies, "reply")).font(.caption).foregroundStyle(.secondary) }
-                    if post["open"].bool { Chip("waiting for an answer", tint: .orange) }
+                    if post["open"].bool { StateChip("waiting for an answer", tint: .orange) }
                     if mine { Image(systemName: post["acked_at"].isNull ? "checkmark" : "checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)
                         .help(post["acked_at"].isNull ? "Sent" : "Read") }
                 }
@@ -476,7 +476,7 @@ private struct RoomSessionChat: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(label).font(.headline)
-                            if let status = view["lane"]["status"].string { Chip.stage(status) }
+                            if let status = view["lane"]["status"].string { StateChip.stage(status) }
                             Spacer()
                             if let work = view["lane"]["now"]["work"]["id"].string { ItemLink(id: work, title: view["lane"]["now"]["work"]["title"].string) }
                         }

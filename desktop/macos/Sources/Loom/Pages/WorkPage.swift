@@ -86,9 +86,9 @@ private struct WorkHeader: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(work["id"].text).font(.callout.monospaced()).foregroundStyle(.secondary)
-                Chip.stage(view["standing"]["stage"].string ?? work["stage"].string)
-                if work["blocked"].bool { Chip("blocked", tint: .red) }
-                if let repo = work["repo"].string { Chip(repo) }
+                StateChip.stage(view["standing"]["stage"].string ?? work["stage"].string)
+                if work["blocked"].bool { StateChip("blocked", tint: .red) }
+                if let repo = work["repo"].string { StateChip(repo) }
                 Spacer()
                 Picker("Plan", selection: horizon) {
                     Text("Now").tag("now")
@@ -156,7 +156,7 @@ private struct WorkOverview: View {
                 HStack {
                     Text("Council (\(verdict["when"].text)) \(verdict["label"].text)").font(.headline)
                     Spacer()
-                    Chip(verdict["passed"].bool ? "passed" : verdict["needs_owner"].bool ? "needs you" : "not yet",
+                    StateChip(verdict["passed"].bool ? "passed" : verdict["needs_owner"].bool ? "needs you" : "not yet",
                          tint: verdict["passed"].bool ? .green : .orange)
                 }
                 ForEach(Array(verdict["checks"].array.enumerated()), id: \.offset) { _, check in
@@ -194,7 +194,7 @@ private struct WorkOverview: View {
             ForEach(Array(decisions.enumerated()), id: \.offset) { _, decision in
                 FactRow(title: decision["what"].text, subtitle: decision["answer"].string.map { "Answer: \($0)" }) {
                     Text(decision["id"].text).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    Chip.stage(decision["state"].string)
+                    StateChip.stage(decision["state"].string)
                 }
             }
         }
@@ -208,7 +208,7 @@ private struct WorkOverview: View {
                 HStack {
                     ItemLink(id: ref["id"].text, title: ref["title"].string)
                     Spacer()
-                    Chip.stage(ref["stage"].string ?? ref["state"].string)
+                    StateChip.stage(ref["stage"].string ?? ref["state"].string)
                 }
             }
         }
@@ -241,9 +241,9 @@ private struct WorkPrs: View {
                     }
                     Text(pr["title"].string ?? "").lineLimit(1)
                     Spacer()
-                    Chip.stage(pr["state"].string)
-                    Chip("CI \(pr["ci"].text)", tint: ciTint(pr["ci"].string))
-                    Chip("review \(pr["review"].text)")
+                    StateChip.stage(pr["state"].string)
+                    StateChip("CI \(pr["ci"].text)", tint: ciTint(pr["ci"].string))
+                    StateChip("review \(pr["review"].text)")
                 }
                 HStack(spacing: 14) {
                     Text("\(pr["review_rounds"].int ?? 0) review rounds")
@@ -349,7 +349,7 @@ private struct RunTreeRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: depth == 0 ? "cpu" : "arrow.turn.down.right").foregroundStyle(.secondary)
                 Text(run["kind"].text)
-                Chip.stage(run["exec_state"].string)
+                StateChip.stage(run["exec_state"].string)
                 if let model = run["model"].string { Text(model).font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 Text("\(tokens) tokens").font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -494,7 +494,7 @@ private struct WorkPlan: View {
                         if let child = item["child"].string { ItemLink(id: child, title: item["title"].string) } else { Text(item["title"].text) }
                         Spacer()
                         if let who = item["accountable"].string { Text(who).foregroundStyle(.secondary) }
-                        Chip.stage(item["stage"].string ?? "planned")
+                        StateChip.stage(item["stage"].string ?? "planned")
                     }
                 }
                 HStack {
@@ -525,7 +525,7 @@ private struct WorkFacts: View {
         list("CI on head", facts["ci"]) { row in
             FactRow(title: row["pr"].text, subtitle: row["failed"].array.compactMap(\.string).joined(separator: ", ")) {
                 Text("\(row["passed"].text)/\(row["total"].text)").monospacedDigit()
-                Chip.stage(row["state"].string)
+                StateChip.stage(row["state"].string)
             }
         }
         list("Commits", facts["commits"]) { row in
@@ -534,18 +534,18 @@ private struct WorkFacts: View {
             }
         }
         list("Deploys", facts["deploys"]) { row in
-            FactRow(title: row["reference"].string ?? row["revision"].text) { Chip(row["ok"].bool ? "ok" : "failed", tint: row["ok"].bool ? .green : .red); Ago(value: row["at"]) }
+            FactRow(title: row["reference"].string ?? row["revision"].text) { StateChip(row["ok"].bool ? "ok" : "failed", tint: row["ok"].bool ? .green : .red); Ago(value: row["at"]) }
         }
         list("Releases", facts["releases"]) { row in
             FactRow(title: row["id"].text, subtitle: row["tags"].entries.map { "\($0.key) \($0.value.text)" }.joined(separator: ", ")) {
-                Chip(row["checked"].bool ? "checked" : "not checked", tint: row["checked"].bool ? .green : .orange)
+                StateChip(row["checked"].bool ? "checked" : "not checked", tint: row["checked"].bool ? .green : .orange)
             }
         }
         list("Mistakes", facts["mistakes"]) { row in
             FactRow(title: row["kind"].text, subtitle: row["outcome"].string) { Ago(value: row["at"]) }
         }
         list("Waits on", facts["prereqs"]) { row in
-            HStack { ItemLink(id: row["work"]["id"].text, title: row["work"]["title"].string); Spacer(); Chip.stage(row["stage"].string) }
+            HStack { ItemLink(id: row["work"]["id"].text, title: row["work"]["title"].string); Spacer(); StateChip.stage(row["stage"].string) }
         }
         if !facts["files"].array.isEmpty {
             PageHeading(title: "Files", count: facts["files"].count)

@@ -52,8 +52,8 @@ private struct LearningRules: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(alignment: .firstTextBaseline) {
                                     Text(rule["id"].text).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                    if !rule["scope"].text.isEmpty, rule["scope"].string != nil { Chip(rule["scope"].text) }
-                                    if let gate = rule["gate"].string { Chip("\(gate) gate", tint: .orange) }
+                                    if !rule["scope"].text.isEmpty, rule["scope"].string != nil { StateChip(rule["scope"].text) }
+                                    if let gate = rule["gate"].string { StateChip("\(gate) gate", tint: .orange) }
                                     Spacer()
                                     Text("by \(rule["added_by"].text)").font(.caption).foregroundStyle(.secondary)
                                     Ago(value: rule["added_at"])
@@ -132,10 +132,10 @@ private struct LearningMistakes: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
-                        StatTile(label: "escaped", value: stats["escaped"].text)
-                        StatTile(label: "caught before merge", value: stats["caught_before_merge"].text)
-                        StatTile(label: "prevented by guards", value: stats["prevented"].text)
-                        StatTile(label: "recorded", value: stats["total"].text)
+                        PageStat(label: "escaped", value: stats["escaped"].text)
+                        PageStat(label: "caught before merge", value: stats["caught_before_merge"].text)
+                        PageStat(label: "prevented by guards", value: stats["prevented"].text)
+                        PageStat(label: "recorded", value: stats["total"].text)
                     }
                     if let left = stats["claims_left_out"].int, left > 0 {
                         Text("\(plural(left, "agent claim")) left out: only observed and owner-recorded mistakes count.").font(.caption).foregroundStyle(.secondary)
@@ -148,24 +148,7 @@ private struct LearningMistakes: View {
                     PageHeading(title: "Records", count: page["mistakes"].count)
                     if page["mistakes"].array.isEmpty { EmptyLine("No mistakes recorded.") }
                     ForEach(Array(page["mistakes"].array.enumerated()), id: \.offset) { _, mistake in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(mistake["id"].text).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                Chip(mistake["kind"].text)
-                                Chip.stage(mistake["outcome"].string)
-                                if let repo = mistake["repo"].string { Text(repo).foregroundStyle(.secondary) }
-                                Spacer()
-                                if let work = mistake["work_id"].string { ItemLink(id: work) }
-                                Ago(value: mistake["at"])
-                                Button("Note…") { note = ""; fix = ""; detectedBy = mistake["detected_by"].string ?? ""; noting = mistake }
-                            }
-                            if let text = mistake["error_text"].string ?? mistake["signal"].string { Text(text).lineLimit(3).font(.callout).textSelection(.enabled) }
-                            if let cls = mistake["class_id"].string { Text("Class \(cls)").font(.caption).foregroundStyle(.secondary) }
-                            ForEach(Array(mistake["notes"].array.enumerated()), id: \.offset) { _, note in
-                                Text("Note: \(note["text"].string ?? note.string ?? "")").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .pagePanel()
+                        record(mistake)
                     }
                 }
                 .padding(20)
@@ -198,6 +181,29 @@ private struct LearningMistakes: View {
             .frame(width: 440)
         }
         .keepsFresh(data, model, every: 30)
+    }
+
+    private func record(_ mistake: JSON) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(mistake["id"].text).font(.caption.monospaced()).foregroundStyle(.secondary)
+                StateChip(mistake["kind"].text)
+                StateChip.stage(mistake["outcome"].string)
+                if let repo = mistake["repo"].string { Text(repo).foregroundStyle(.secondary) }
+                Spacer()
+                if let work = mistake["work_id"].string { ItemLink(id: work) }
+                Ago(value: mistake["at"])
+                Button("Note…") { note = ""; fix = ""; detectedBy = mistake["detected_by"].string ?? ""; noting = mistake }
+            }
+            if let text = mistake["error_text"].string ?? mistake["signal"].string {
+                Text(text).lineLimit(3).font(.callout).textSelection(.enabled)
+            }
+            if let cls = mistake["class_id"].string { Text("Class \(cls)").font(.caption).foregroundStyle(.secondary) }
+            ForEach(Array(mistake["notes"].array.enumerated()), id: \.offset) { _, entry in
+                Text("Note: " + (entry["text"].string ?? entry.string ?? "")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .pagePanel()
     }
 
     private func counts(_ title: String, _ rows: JSON) -> some View {
@@ -272,22 +278,22 @@ private struct LearningLoop: View {
                     ForEach(Array(learning["classes"].array.enumerated()), id: \.offset) { _, row in
                         FactRow(title: row["title"].text, subtitle: [row["rule"].string, row["repo"].string].compactMap { $0 }.joined(separator: " · ")) {
                             Text("\(row["count"].text) seen · \(row["escaped"].text) escaped").monospacedDigit().foregroundStyle(.secondary)
-                            Chip(row["level"].text)
-                            Chip.stage(row["status"].string == "enforced" ? "done" : row["status"].string)
+                            StateChip(row["level"].text)
+                            StateChip.stage(row["status"].string == "enforced" ? "done" : row["status"].string)
                         }
                     }
                     PageHeading(title: "Guards", count: learning["guards"].count)
                     ForEach(Array(learning["guards"].array.enumerated()), id: \.offset) { _, guardRow in
                         FactRow(title: guardRow["signal"].text, subtitle: guardRow["example"].string) {
                             Text("\(guardRow["hits"].text) hits · \(guardRow["recent"].text) recent").monospacedDigit()
-                            if guardRow["missing_lever"].bool { Chip("no supported path", tint: .orange) }
+                            if guardRow["missing_lever"].bool { StateChip("no supported path", tint: .orange) }
                         }
                     }
                     PageHeading(title: "Flaky tests", count: learning["flakes"].count)
                     ForEach(Array(learning["flakes"].array.enumerated()), id: \.offset) { _, flake in
                         FactRow(title: flake["test"].text, subtitle: flake["repo"].string) {
                             Text(plural(flake["hits"].count, "hit")).monospacedDigit()
-                            Chip.stage(flake["status"].string == "fixed" ? "done" : flake["status"].string)
+                            StateChip.stage(flake["status"].string == "fixed" ? "done" : flake["status"].string)
                         }
                     }
                     let layers = learning["layers"].array

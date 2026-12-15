@@ -229,7 +229,7 @@ struct EmptyLine: View {
 }
 
 /// A small coloured label: a stage, a state, a gate.
-struct Chip: View {
+struct StateChip: View {
     let text: String
     var tint: Color = .secondary
 
@@ -249,7 +249,7 @@ struct Chip: View {
     }
 
     /// A stage's colour: shipped green, in review blue, waiting orange, stopped red.
-    static func stage(_ stage: String?) -> Chip {
+    static func stage(_ stage: String?) -> StateChip {
         let stage = stage ?? "unknown"
         let tint: Color = switch stage {
         case "in_prod", "qa_verified", "done", "merged", "success", "passed", "green", "answered": .green
@@ -258,7 +258,7 @@ struct Chip: View {
         case "open", "waiting", "queued", "todo", "planned": .orange
         default: .secondary
         }
-        return Chip(stage, tint: tint)
+        return StateChip(stage, tint: tint)
     }
 }
 
@@ -273,7 +273,7 @@ struct Ago: View {
 }
 
 /// A number with what it counts, for a row of tiles.
-struct StatTile: View {
+struct PageStat: View {
     let label: String
     let value: String
     var note: String? = nil

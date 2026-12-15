@@ -54,8 +54,8 @@ private struct ReviewQueue: View {
                                     Spacer()
                                     if let work = pr["work_id"].string { ItemLink(id: work) }
                                     Text(plural(pr["review_rounds"].int ?? 0, "round")).foregroundStyle(.secondary)
-                                    Chip("review \(pr["review"].text)")
-                                    Chip("CI \(pr["ci"].text)")
+                                    StateChip("review \(pr["review"].text)")
+                                    StateChip("CI \(pr["ci"].text)")
                                     Ago(value: pr["opened_at"])
                                 }
                             }
@@ -163,8 +163,8 @@ private struct ReviewProfiles: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(profile["name"].text).font(.headline)
-                                if let layer = profile["layer"].string { Chip(layer) }
-                                if profile["no_clone"].bool { Chip("no local clone", tint: .orange) }
+                                if let layer = profile["layer"].string { StateChip(layer) }
+                                if profile["no_clone"].bool { StateChip("no local clone", tint: .orange) }
                                 Spacer()
                                 if profile["editable"].bool {
                                     Button(editing == profile["repo"].string ? "Cancel" : "Edit your layer") {
@@ -203,7 +203,7 @@ private struct ReviewProfiles: View {
                                             Text("•")
                                             Text(line["text"].text).fixedSize(horizontal: false, vertical: true)
                                             Spacer()
-                                            if let tier = line["tier"].string { Chip(tier) }
+                                            if let tier = line["tier"].string { StateChip(tier) }
                                         }
                                         .font(.callout)
                                     }

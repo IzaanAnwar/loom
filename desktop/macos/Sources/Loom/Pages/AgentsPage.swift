@@ -95,7 +95,7 @@ private struct AgentTree: View {
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Chip.stage(run["exec_state"].string)
+                StateChip.stage(run["exec_state"].string)
                 AgentsHeartbeat(at: run["last_seen_at"])
             }
             .padding(.leading, CGFloat(depth) * 14)
@@ -136,7 +136,7 @@ private struct AgentsRunDetail: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text(view["names"][id].string ?? run["kind"].text).font(.title3.weight(.semibold))
-                        Chip.stage(run["exec_state"].string)
+                        StateChip.stage(run["exec_state"].string)
                         Spacer()
                         AgentsHeartbeat(at: run["last_seen_at"])
                     }
@@ -160,7 +160,7 @@ private struct AgentsRunDetail: View {
                         PageHeading(title: "Subagents", count: view["children"].count)
                         ForEach(view["children"].array, id: \.self) { child in
                             FactRow(title: view["names"][child["id"].text].string ?? child["kind"].text, subtitle: child["summary"].string) {
-                                Chip.stage(child["exec_state"].string)
+                                StateChip.stage(child["exec_state"].string)
                             }
                         }
                     }
@@ -206,7 +206,7 @@ private struct AgentsSessionDetail: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text(session["name"].string ?? String(id.prefix(8))).font(.title3.weight(.semibold))
-                        if let status = view["lane"]["status"].string { Chip.stage(status) }
+                        if let status = view["lane"]["status"].string { StateChip.stage(status) }
                         Spacer()
                         AgentsHeartbeat(at: session["last_seen_at"])
                     }
@@ -268,10 +268,10 @@ private struct AgentsCoord: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
-                        StatTile(label: "builders", value: "\(coord["builders"].text) of \(coord["builders_limit"].text)")
-                        StatTile(label: "queued", value: "\(coord["queue"].count)")
-                        StatTile(label: "processes", value: "\(coord["processes"].count)")
-                        StatTile(label: "typical build", value: hours(coord["typical_builder_secs"].double.map { $0 / 3600 }))
+                        PageStat(label: "builders", value: "\(coord["builders"].text) of \(coord["builders_limit"].text)")
+                        PageStat(label: "queued", value: "\(coord["queue"].count)")
+                        PageStat(label: "processes", value: "\(coord["processes"].count)")
+                        PageStat(label: "typical build", value: hours(coord["typical_builder_secs"].double.map { $0 / 3600 }))
                     }
                     PageHeading(title: "Machine")
                     Text(coord["health"].entries.map { "\($0.key.words): \($0.value.string ?? "")" }.joined(separator: " · "))
@@ -336,7 +336,7 @@ private struct AgentsCapacity: View {
                                 Text(limit["name"].text.words.capitalized)
                                 Spacer()
                                 Text("\(limit["load"].text) of \(limit["limit"].string ?? "no limit")").monospacedDigit()
-                                Chip.stage(limit["status"].string)
+                                StateChip.stage(limit["status"].string)
                             }
                             if let total = limit["limit"].double, total > 0 {
                                 ProgressView(value: min(limit["load"].double ?? 0, total), total: total)
@@ -348,7 +348,7 @@ private struct AgentsCapacity: View {
                     ForEach(capacity["domains"].array, id: \.self) { domain in
                         FactRow(title: domain["name"].text, subtitle: domain["lock"].isNull ? "free" : "held by pid \(domain["lock"]["pid"].text) on \(domain["lock"]["host"].text)") {
                             Text(domain["mode"].text).foregroundStyle(.secondary)
-                            if domain["conflict"].bool { Chip("conflict", tint: .red) }
+                            if domain["conflict"].bool { StateChip("conflict", tint: .red) }
                         }
                     }
                     PageHeading(title: "Queued", count: capacity["queued"].count)

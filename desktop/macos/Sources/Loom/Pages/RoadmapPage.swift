@@ -96,7 +96,7 @@ private struct RoadmapEpicRow: View {
                 ItemLink(id: card["id"].text, title: card["title"].string)
                 Spacer()
                 if let words = epic["progress"]["parts"]["words"].string { Text(words).foregroundStyle(.secondary) }
-                Chip.stage(epic["progress"]["stage"].string ?? card["stage"].string)
+                StateChip.stage(epic["progress"]["stage"].string ?? card["stage"].string)
                 if card["horizon"].string != "now" || !waiting.isEmpty {
                     Button("Put on now") {
                         Task { await data.act(model, "roadmap.promote", ["id": card["id"]], done: "\(card["id"].text) is on now") }
@@ -114,7 +114,7 @@ private struct RoadmapEpicRow: View {
                         ItemLink(id: child["id"].text, title: child["title"].string)
                         Spacer()
                         Text(child["horizon"].text).foregroundStyle(.secondary)
-                        Chip.stage(child["stage"].string)
+                        StateChip.stage(child["stage"].string)
                     }
                     .padding(.leading, 22)
                 }
@@ -208,8 +208,8 @@ private struct RoadmapPlanned: View {
                 VStack(alignment: .leading, spacing: 3) {
                     ItemLink(id: card["id"].text, title: card["title"].string)
                     HStack {
-                        Chip.stage(card["stage"].string)
-                        if !fits[card["id"].text].isNull { Chip(fits[card["id"].text]["fits"].bool ? "fits now" : "waits on slots") }
+                        StateChip.stage(card["stage"].string)
+                        if !fits[card["id"].text].isNull { StateChip(fits[card["id"].text]["fits"].bool ? "fits now" : "waits on slots") }
                         Spacer()
                         Menu("Move") {
                             ForEach(["now", "next", "later"].filter { $0 != horizon }, id: \.self) { target in
@@ -271,10 +271,10 @@ private struct RoadmapProgress: View {
                     if let f = flow.value {
                         PageHeading(title: "Flow")
                         HStack(spacing: 10) {
-                            StatTile(label: "cycle time, median", value: hours(f["cycle_p50_hours"].double))
-                            StatTile(label: "cycle time, 85%", value: hours(f["cycle_p85_hours"].double))
-                            StatTile(label: "deploys a week", value: f["dora"]["deploys_per_week"].text)
-                            StatTile(label: "change failure rate", value: f["dora"]["change_failure_rate"].double.map { String(format: "%.0f%%", $0 * 100) } ?? "—")
+                            PageStat(label: "cycle time, median", value: hours(f["cycle_p50_hours"].double))
+                            PageStat(label: "cycle time, 85%", value: hours(f["cycle_p85_hours"].double))
+                            PageStat(label: "deploys a week", value: f["dora"]["deploys_per_week"].text)
+                            PageStat(label: "change failure rate", value: f["dora"]["change_failure_rate"].double.map { String(format: "%.0f%%", $0 * 100) } ?? "—")
                         }
                         if let p50 = f["forecast"]["p50_date"].string {
                             Text("\(plural(f["forecast"]["remaining"].int ?? 0, "item")) left: likely by \(p50.prefix(10)), 85% sure by \((f["forecast"]["p85_date"].string ?? "—").prefix(10)).")
@@ -318,7 +318,7 @@ private struct RoadmapOverview: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
                         ForEach(["started", "merged", "verified", "shipped", "released"], id: \.self) { key in
-                            StatTile(label: key, value: overview["counts"][key].text)
+                            PageStat(label: key, value: overview["counts"][key].text)
                         }
                     }
                     Text("The last 7 days, from recorded facts.").font(.caption).foregroundStyle(.secondary)

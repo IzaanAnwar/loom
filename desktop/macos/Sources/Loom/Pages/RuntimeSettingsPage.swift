@@ -78,7 +78,7 @@ private struct SettingRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text(setting["key"].text).font(.callout.monospaced())
-                if setting["from"].string == "set" { Chip("set", tint: .blue) }
+                if setting["from"].string == "set" { StateChip("set", tint: .blue) }
                 Spacer()
                 if setting["kind"].string == "flag" {
                     Toggle("", isOn: Binding(get: { setting["value"].string == "true" || setting["value"].string == "on" }, set: { on in

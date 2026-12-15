@@ -62,8 +62,8 @@ private struct ReleasesStatus: View {
                                 if let repo = service["repo"].string { Text(repo).foregroundStyle(.secondary) }
                                 Spacer()
                                 Text(service["tag"].string ?? "never released").monospaced()
-                                if !service["verified_at"].isNull { Chip("prod checked", tint: .green) }
-                                else if !service["tag"].isNull { Chip("prod check missing", tint: .orange) }
+                                if !service["verified_at"].isNull { StateChip("prod checked", tint: .green) }
+                                else if !service["tag"].isNull { StateChip("prod check missing", tint: .orange) }
                             }
                             if let installed = service["installed"]["sha"].string {
                                 Text("Installed \(String(installed.prefix(8)))").font(.caption).foregroundStyle(.secondary)
@@ -94,11 +94,11 @@ private struct ReleasesStatus: View {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text(release["id"].text).font(.headline.monospaced())
-                                if release["detected"].bool { Chip("found from its deploy") }
+                                if release["detected"].bool { StateChip("found from its deploy") }
                                 Spacer()
-                                if release["checked"].bool { Chip("checked in prod", tint: .green) }
-                                else if release["checks_missing"].bool { Chip("prod checks missing", tint: .red) }
-                                else { Chip("checks due", tint: .orange) }
+                                if release["checked"].bool { StateChip("checked in prod", tint: .green) }
+                                else if release["checks_missing"].bool { StateChip("prod checks missing", tint: .red) }
+                                else { StateChip("checks due", tint: .orange) }
                                 Ago(value: release["recorded_at"])
                             }
                             Text(release["tags"].entries.map { "\($0.key) \($0.value.text)" }.joined(separator: " · ")).font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -138,7 +138,7 @@ private struct ReleasesTrain: View {
                                 Text(service["key"].text).font(.headline)
                                 Text("from \(service["tag"].string ?? "no tag yet")").foregroundStyle(.secondary).monospaced()
                                 Spacer()
-                                Chip(trainState(service["state"].string), tint: service["state"].string == "ready" ? .green : service["state"].string == "blocked" ? .red : .orange)
+                                StateChip(trainState(service["state"].string), tint: service["state"].string == "ready" ? .green : service["state"].string == "blocked" ? .red : .orange)
                             }
                             ForEach(service["reasons"].array.compactMap(\.string), id: \.self) { reason in
                                 Label(reason, systemImage: "exclamationmark.circle").foregroundStyle(.orange).font(.callout)
@@ -151,7 +151,7 @@ private struct ReleasesTrain: View {
                                     HStack {
                                         ItemLink(id: item["id"].text, title: item["title"].string)
                                         Spacer()
-                                        Chip.stage(item["stage"].string)
+                                        StateChip.stage(item["stage"].string)
                                     }
                                     HStack(spacing: 10) {
                                         ForEach(Array(item["matrix"]["cells"].array.enumerated()), id: \.offset) { _, cell in

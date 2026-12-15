@@ -119,7 +119,7 @@ private struct AskCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let gate = card["gate_for"].string { Chip("\(gate) gate", tint: .orange) }
+                if let gate = card["gate_for"].string { StateChip("\(gate) gate", tint: .orange) }
                 Text(card["headline"].string ?? card["what"].text).font(.headline)
                 Spacer()
                 Text(id).font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -208,8 +208,8 @@ private struct NeedsYouGate: View {
                 if let url = URL(string: gate["pr_url"].string ?? "") { Link(gate["pr_label"].text, destination: url) }
                 Text(gate["pr_title"].string ?? "").lineLimit(1)
                 Spacer()
-                Chip("CI \(gate["ci"].text)", tint: gate["ci"].string == "green" ? .green : gate["ci"].string == "red" ? .red : .blue)
-                Chip(gate["review"].text, tint: gate["review_ok"].bool ? .green : .orange)
+                StateChip("CI \(gate["ci"].text)", tint: gate["ci"].string == "green" ? .green : gate["ci"].string == "red" ? .red : .blue)
+                StateChip(gate["review"].text, tint: gate["review_ok"].bool ? .green : .orange)
             }
             Text(gate["reason"].text).foregroundStyle(.secondary)
             HStack(spacing: 12) {
@@ -250,7 +250,7 @@ private struct DecisionsList: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
                                     Text(decision["id"].text).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                    if let gate = decision["gate_for"].string { Chip("\(gate) gate", tint: .orange) }
+                                    if let gate = decision["gate_for"].string { StateChip("\(gate) gate", tint: .orange) }
                                     Spacer()
                                     Ago(value: decision["opened_at"])
                                 }
@@ -301,8 +301,8 @@ private struct DecisionDetail: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text(id).font(.callout.monospaced()).foregroundStyle(.secondary)
-                        Chip.stage(decision["state"].string)
-                        if let gate = decision["gate_for"].string { Chip("\(gate) gate", tint: .orange) }
+                        StateChip.stage(decision["state"].string)
+                        if let gate = decision["gate_for"].string { StateChip("\(gate) gate", tint: .orange) }
                         Text(decision["kind"].text).foregroundStyle(.secondary)
                     }
                     Text(decision["what"].text).font(.title3.weight(.semibold))
@@ -376,14 +376,7 @@ private struct NeedsYouMine: View {
                         if !rows.isEmpty {
                             PageHeading(title: (column["state"].string ?? "").words.capitalized, count: rows.count)
                             ForEach(Array(rows.enumerated()), id: \.offset) { _, card in
-                                HStack {
-                                    ItemLink(id: card["id"].text, title: card["title"].string)
-                                    Spacer()
-                                    ForEach(Array(card["prs"].array.enumerated()), id: \.offset) { _, pr in
-                                        Chip("#\(pr["number"].text) CI \(pr["ci"].text)")
-                                    }
-                                    Chip.stage(card["stage"].string)
-                                }
+                                row(card)
                             }
                         }
                     }
@@ -403,6 +396,17 @@ private struct NeedsYouMine: View {
     }
 
     /// The board's most common accountable person stands for the owner, as the web page did without a directory.
+    private func row(_ card: JSON) -> some View {
+        HStack {
+            ItemLink(id: card["id"].text, title: card["title"].string)
+            Spacer()
+            ForEach(Array(card["prs"].array.enumerated()), id: \.offset) { _, pr in
+                StateChip("#" + pr["number"].text + " CI " + pr["ci"].text)
+            }
+            StateChip.stage(card["stage"].string)
+        }
+    }
+
     private func owner(of cards: [JSON]) -> String? {
         var counts: [String: Int] = [:]
         for card in cards { if let id = card["accountable_id"].string { counts[id, default: 0] += 1 } }
@@ -421,10 +425,10 @@ private struct NeedsYouHome: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 10) {
-                        StatTile(label: "need you", value: home["needs_me"]["count"].text)
-                        StatTile(label: "live sessions", value: "\(home["live"]["sessions"].count)")
-                        StatTile(label: "free builder slots", value: home["up_next"]["free_slots"].text)
-                        StatTile(label: "reviews waiting", value: home["needs_me"]["waiting_on_review"].text)
+                        PageStat(label: "need you", value: home["needs_me"]["count"].text)
+                        PageStat(label: "live sessions", value: "\(home["live"]["sessions"].count)")
+                        PageStat(label: "free builder slots", value: home["up_next"]["free_slots"].text)
+                        PageStat(label: "reviews waiting", value: home["needs_me"]["waiting_on_review"].text)
                     }
                     if let stalled = home["sync_stalled"].string { Label(stalled, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                     if let truth = home["truth"].string { Text(truth).foregroundStyle(.secondary) }
@@ -433,7 +437,7 @@ private struct NeedsYouHome: View {
                         FactRow(title: lane["session"]["name"].string ?? lane["session"]["id"].text,
                                 subtitle: lane["now"]["summary"].string ?? lane["now"]["work"]["title"].string) {
                             if let work = lane["now"]["work"]["id"].string { ItemLink(id: work) }
-                            Chip.stage(lane["status"].string)
+                            StateChip.stage(lane["status"].string)
                         }
                     }
                     PageHeading(title: "Up next", count: home["up_next"]["items"].count)
@@ -442,7 +446,7 @@ private struct NeedsYouHome: View {
                             ItemLink(id: row["work_id"].text, title: row["title"].string)
                             Text(row["why"].text).foregroundStyle(.secondary).lineLimit(1)
                             Spacer()
-                            Chip.stage(row["status"].string)
+                            StateChip.stage(row["status"].string)
                         }
                     }
                     let epics = home["epics"].array
@@ -453,7 +457,7 @@ private struct NeedsYouHome: View {
                                 ItemLink(id: epic["work"]["id"].text, title: epic["title"].string)
                                 Spacer()
                                 Text(epic["parts"]["words"].text).foregroundStyle(.secondary)
-                                Chip(epic["status"].text, tint: epic["status"].string == "at_risk" ? .red : .secondary)
+                                StateChip(epic["status"].text, tint: epic["status"].string == "at_risk" ? .red : .secondary)
                             }
                         }
                     }
@@ -469,7 +473,7 @@ private struct NeedsYouHome: View {
                         PageHeading(title: "Who carries what")
                         ForEach(Array(people.enumerated()), id: \.offset) { _, load in
                             FactRow(title: load["name"].text, subtitle: "\(load["open"].count) open · \(load["shipped_week"].count) shipped this week") {
-                                if load["over"].bool { Chip("over limit", tint: .orange) }
+                                if load["over"].bool { StateChip("over limit", tint: .orange) }
                             }
                         }
                     }
