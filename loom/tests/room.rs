@@ -466,9 +466,10 @@ fn channels_count_the_owners_unread_per_item_repo_and_owner_and_esc_marks_them_r
     let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids[..2], ["all", "owner"], "{ids:?}");
     let get = |id: &str| list.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id} in {ids:?}")).clone();
-    // CER-316: the owner's words and a session's words to the owner are the owner's desk: private, so not in All or
-    // a repo channel, but still in their item's channel and in Needs you.
-    assert_eq!((get("all").messages, get("all").unread), (1, 2), "the reply is unread; the desk isn't agents' talk");
+    // CER-316: the owner's words and a session's words to the owner are the owner's desk: private, so not in a repo
+    // channel, but still in their item's channel and in Needs you. The owner's word to everyone is in All as well
+    // (the owner sees their post where they sent it); a session's words to the owner are not.
+    assert_eq!((get("all").messages, get("all").unread), (2, 2), "the owner's own post is in All, never unread");
     assert_eq!((get(&w).messages, get(&w).unread), (2, 2), "the reply counts in its root's channel");
     assert_eq!(get(&w).label, "Slack-grade room");
     assert_eq!(get("repo:app").messages, 1, "a repo's channel is its configured short name");

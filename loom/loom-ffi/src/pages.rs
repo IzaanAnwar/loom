@@ -885,7 +885,7 @@ mod tests {
     }
 
     /// CER-772: the owner posts in an item's channel, reads the message with its receipts, and marks the channel
-    /// read; every post names its audience.
+    /// read; a post to everyone shows in All; every post names its audience.
     #[test]
     fn room_post_reaches_the_stream() {
         let mut app = scratch("room");
@@ -909,6 +909,9 @@ mod tests {
         let page = call(&mut app, Operation::RoomStream, json!({"channel": item}));
         assert!(page.to_string().contains("standup at ten"), "{page}");
         call(&mut app, Operation::RoomRead, json!({"channel": item}));
+        call(&mut app, Operation::RoomPost, json!({"to": "all", "text": "release at noon"}));
+        let all = call(&mut app, Operation::RoomStream, json!({"channel": "all"}));
+        assert!(all.to_string().contains("release at noon"), "the owner's post to everyone is in All: {all}");
         let unaddressed = dispatch(&mut app, Operation::RoomPost, json!({"text": "x"})).unwrap();
         assert!(unaddressed.is_err(), "a post names who it is for");
         let refused = dispatch(&mut app, Operation::RoomPost, json!({"to": "all", "text": "x", "kind": "handoff"})).unwrap();

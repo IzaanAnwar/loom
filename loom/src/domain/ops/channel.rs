@@ -131,18 +131,19 @@ pub fn is_notice(e: &Event) -> bool {
 }
 
 /// The channels a top-level message is in. A message on the owner's desk is private: besides its desk thread it is
-/// only in its item's channel.
+/// only in its item's channel, and the owner's word to everyone is in All as well.
 fn channels_of(
     r: &dyn Reader,
     ctx: &Ctx,
     works: &mut Works,
     e: &Event,
     m: &Message,
-    private: bool,
+    desk: Option<&str>,
 ) -> Result<Vec<String>> {
-    if private {
+    if desk.is_some() {
+        let all = (desk == Some(super::desk::EVERYONE)).then(|| ALL.to_string());
         let owner = to_owner(e).then(|| OWNER.to_string());
-        return Ok(owner.into_iter().chain(m.work.iter().cloned()).collect());
+        return Ok(all.into_iter().chain(owner).chain(m.work.iter().cloned()).collect());
     }
     let mut out = vec![ALL.to_string()];
     if to_owner(e) {
@@ -169,9 +170,10 @@ fn in_spec(
     e: &Event,
     m: &Message,
     spec: &Spec,
-    private: bool,
+    desk: Option<&str>,
 ) -> Result<bool> {
-    if private && !matches!(spec, Spec::Item(_) | Spec::Owner) {
+    let everyone = desk == Some(super::desk::EVERYONE);
+    if desk.is_some() && !(matches!(spec, Spec::Item(_) | Spec::Owner) || everyone && matches!(spec, Spec::All)) {
         return Ok(false);
     }
     Ok(match spec {
@@ -239,12 +241,12 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
     for e in &sent {
         let m = msg::outgoing(e);
         let waits = open.contains(&m.id) && asker_live(r, ctx, &m)?;
-        let private = super::desk::classify(r, ctx.cfg, e, &mut desks)?.is_some();
+        let desk = super::desk::classify(r, ctx.cfg, e, &mut desks)?;
         let (chans, top) = match (reply_to(e), root_of.get(reply_to(e).unwrap_or_default())) {
             (Some(_), Some(root)) => (root.clone(), false),
-            (Some(_), None) if private => (channels_of(r, ctx, &mut works, e, &m, true)?, false),
+            (Some(_), None) if desk.is_some() => (channels_of(r, ctx, &mut works, e, &m, desk.as_deref())?, false),
             (Some(_), None) => (vec![ALL.to_string()], false),
-            (None, _) => (channels_of(r, ctx, &mut works, e, &m, private)?, true),
+            (None, _) => (channels_of(r, ctx, &mut works, e, &m, desk.as_deref())?, true),
         };
         root_of.insert(m.id.clone(), chans.clone());
         for c in &chans {
@@ -400,7 +402,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
             if !super::desk::visible(ctx, desk.as_deref()) {
                 continue;
             }
-            if in_spec(r, ctx, &mut works, &e, &m, &spec, desk.is_some())? {
+            if in_spec(r, ctx, &mut works, &e, &m, &spec, desk.as_deref())? {
                 // CER-771: an agent's chatter is muted for the owner, but not a message that names them: the
                 // channel counts it as a mention, so the owner must find it here.
                 let muted = ctx.is_human() && super::team_chat::quiet_for_owner(&m) && !names_owner(ctx, &m);
@@ -426,11 +428,10 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
     for e in sent.iter().filter(|e| reply_to(e).is_none()) {
         let m = msg::outgoing(e);
         let desk = super::desk::classify(r, ctx.cfg, e, &mut desks)?;
-        let private = desk.is_some();
         if super::desk::visible(ctx, desk.as_deref())
             && open.contains(&m.id)
             && asker_live(r, ctx, &m)?
-            && in_spec(r, ctx, &mut works, e, &m, &spec, private)?
+            && in_spec(r, ctx, &mut works, e, &m, &spec, desk.as_deref())?
         {
             waiting.push((e.clone(), m));
         }
