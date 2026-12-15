@@ -188,3 +188,44 @@ fn merging_a_duplicate_keeps_the_survivors_unlink() {
     assert_ne!(env.state(&wrong).released_in.as_deref(), Some("REL-1"), "the merge does not move it there");
     assert_eq!(env.state(&carried).released_in.as_deref(), Some("REL-1"));
 }
+
+/// CER-790: each unlink sticks: a second one reports only what the release still claims, the stored release and its
+/// listing agree, and unlinking the first item again is refused as nothing to unlink.
+#[test]
+fn unlinks_one_after_another_each_stay_off_the_release() {
+    let mut env = Env::new("releases-unlink-twice");
+    env.cfg.gh.repos.insert("infra".into(), "acme-infra".into());
+    let registry = env.work("Delete the unused registry");
+    let first = env.work("Unrelated dashboards");
+    let second = env.work("Unrelated rules");
+    let now = env.now();
+    env.as_(&human(), |tx, _| {
+        tx.upsert_pr(&pr(&registry, 1, "aaaa1111", &["ent-prod/registry.tf"], now))?;
+        tx.upsert_pr(&pr(&first, 2, "bbbb2222", &["observability/x.json"], now))?;
+        tx.upsert_pr(&pr(&second, 3, "cccc3333", &["frontdoor/rules.tf"], now))
+    });
+    let shipped = Shipped {
+        key: "infra".into(),
+        repo: "acme-infra".into(),
+        tag: "ent.v0.2.18".into(),
+        prev: "ent.v0.2.17".into(),
+        commits: 3,
+        prs: vec![1, 2, 3],
+        work_ids: vec![],
+    };
+    let rec = env.as_(&human(), |tx, ctx| {
+        release::record(tx, ctx, vec![shipped], &[Range { commits: 3, prs: vec![1, 2, 3], ..Default::default() }])
+    });
+    let rid = rec.release.id.clone();
+    assert_eq!(rec.release.work_ids.len(), 3);
+    let (r, f, s) = (rid.clone(), first.clone(), second.clone());
+    env.as_(&human(), |tx, ctx| release::unlink(tx, ctx, &r, &f, "it ships nothing here"));
+    let after = env.as_(&human(), |tx, ctx| release::unlink(tx, ctx, &r, &s, "it ships nothing here"));
+    assert_eq!(after.work_ids, vec![registry.clone()], "the second unlink sees the first one");
+    let stored = env.db_read(|rd| rd.release(&rid)).unwrap();
+    assert_eq!(stored.work_ids, vec![registry.clone()]);
+    let listed = env.db_read(|rd| rd.releases()).into_iter().find(|x| x.id == rid).unwrap();
+    assert_eq!(listed.work_ids, vec![registry.clone()]);
+    let again = env.try_as(&human(), Source::Cli, |tx, ctx| release::unlink(tx, ctx, &r, &f, "again")).unwrap_err();
+    assert_eq!(again.exit, 3, "{}", again.message);
+}
