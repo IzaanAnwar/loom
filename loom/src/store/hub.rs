@@ -75,8 +75,8 @@ pub trait HubStore: Send + Sync {
     /// Every fact of these kinds at or after `since`, oldest first (read in pages, never cut short).
     fn facts_since(&self, kinds: &[&str], since: Ts) -> Result<Vec<Fact>>;
 
-    /// A new outcome; refused, with nothing written, when its Jira key is another outcome's.
-    fn insert_outcome(&self, o: &Outcome) -> Result<()>;
+    /// New outcomes in one transaction: all of them, or none when one's Jira key is another outcome's.
+    fn insert_outcomes(&self, outcomes: &[Outcome]) -> Result<()>;
     /// Each writer changes only its own columns, so none undoes another's write from a stale read (the Jira sync
     /// waits on Jira between its read and its write). Only a person changes a key once set (`set_jira_key`).
     /// Sets the outcome's card: claims `key` when it has none and no other outcome holds it, else records `status`
@@ -763,39 +763,41 @@ impl HubStore for SqliteHub {
         Ok(out)
     }
 
-    fn insert_outcome(&self, o: &Outcome) -> Result<()> {
+    fn insert_outcomes(&self, outcomes: &[Outcome]) -> Result<()> {
         let mut c = self.c.lock()?;
         let tx = c.transaction()?;
-        // A Jira key goes in with the outcome only when no other outcome holds it, in the same statement.
-        let inserted = tx.execute(
-            &format!(
-                "INSERT INTO outcome ({OUTCOME}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14 \
-                 WHERE ?9 IS NULL OR NOT EXISTS (SELECT 1 FROM outcome WHERE jira_key = ?9)"
-            ),
-            params![
-                o.id,
-                o.num,
-                o.title,
-                o.repo,
-                o.assignee_id,
-                o.created_by,
-                o.created_at,
-                o.assigned_at,
-                o.jira_key,
-                o.jira_status,
-                o.closed_at,
-                o.ended,
-                o.end_reason,
-                o.ended_by
-            ],
-        )?;
-        if inserted == 0 {
-            let key = o.jira_key.as_deref().unwrap_or_default();
-            return Err(Error::refused(format!(
-                "Jira story {key} is linked to another card: unlink it there first (one card per story)"
-            )));
+        for o in outcomes {
+            // A Jira key goes in with the outcome only when no other outcome holds it, in the same statement.
+            let inserted = tx.execute(
+                &format!(
+                    "INSERT INTO outcome ({OUTCOME}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14 \
+                     WHERE ?9 IS NULL OR NOT EXISTS (SELECT 1 FROM outcome WHERE jira_key = ?9)"
+                ),
+                params![
+                    o.id,
+                    o.num,
+                    o.title,
+                    o.repo,
+                    o.assignee_id,
+                    o.created_by,
+                    o.created_at,
+                    o.assigned_at,
+                    o.jira_key,
+                    o.jira_status,
+                    o.closed_at,
+                    o.ended,
+                    o.end_reason,
+                    o.ended_by
+                ],
+            )?;
+            if inserted == 0 {
+                let key = o.jira_key.as_deref().unwrap_or_default();
+                return Err(Error::refused(format!(
+                    "Jira story {key} is linked to another card: unlink it there first (one card per story)"
+                )));
+            }
+            desktop::identity(&tx, &o.id, o.num)?;
         }
-        desktop::identity(&tx, &o.id, o.num)?;
         tx.commit()?;
         Ok(())
     }
@@ -1732,15 +1734,23 @@ mod tests {
         assert!(indexed, "the index is back once the story has one card");
     }
 
-    /// An outcome that starts linked to a story another outcome holds is refused whole: nothing of it is written.
+    /// Outcomes made together, as a split's modules are, are written all or none: one whose story another outcome
+    /// took after the split was checked refuses them all, so nothing is half made and a retry duplicates nothing.
     #[test]
-    fn a_new_outcome_on_a_taken_story_is_not_written() {
+    fn outcomes_made_together_are_written_all_or_none() {
         let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
         let (db, _) = hub("taken-story");
-        crate::hub::new_outcome(&db, "TEAM", "lead", "First", None, None, Some("ENG-9".into()), now).unwrap();
-        let refused = crate::hub::new_outcome(&db, "TEAM", "lead", "Second", None, None, Some("ENG-9".into()), now);
+        let new = |title: &str, key: &str| crate::hub::NewOutcome {
+            title: title.into(),
+            repo: None,
+            assignee: None,
+            jira_key: Some(key.into()),
+        };
+        crate::hub::new_outcomes(&db, "TEAM", "lead", vec![new("Elsewhere", "ENG-12")], now).unwrap();
+        let refused = crate::hub::new_outcomes(&db, "TEAM", "lead", vec![new("A", "ENG-9"), new("B", "ENG-12")], now);
         assert!(refused.unwrap_err().message.contains("one card per story"));
-        assert!(db.outcome("TEAM-2").unwrap().is_none(), "no half-made card");
+        assert!(db.outcome("TEAM-2").unwrap().is_none() && db.outcome("TEAM-3").unwrap().is_none(), "no module was made");
+        assert!(db.jira_holder("ENG-9").unwrap().is_none());
         assert_eq!(db.shared_items().unwrap().len(), 1);
     }
 

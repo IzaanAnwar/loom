@@ -1371,29 +1371,41 @@ fn check_card(db: &dyn HubStore, input: CardInput) -> Result<NewCard> {
     })
 }
 
-/// Writes a checked card: its outcome (which lands on its assignee's laptop as an item), its fields, its history.
-fn insert_card(db: &dyn HubStore, prefix: &str, by: &str, c: NewCard, now: Ts) -> Result<String> {
-    let o = super::new_outcome(db, prefix, by, &c.title, c.repo, c.assignee, c.jira.clone(), now)?;
-    let want = c.row.jira_want;
-    db.put_card(&CardRow { id: o.id.clone(), ..c.row })?;
-    if !c.labels.is_empty() {
-        db.set_card_labels(&o.id, &c.labels)?;
+/// Writes checked cards: their outcomes (each lands on its assignee's laptop as an item) all at once or none, then
+/// each one's fields and history.
+fn insert_cards(db: &dyn HubStore, prefix: &str, by: &str, cards: Vec<NewCard>, now: Ts) -> Result<Vec<String>> {
+    let new = cards
+        .iter()
+        .map(|c| super::NewOutcome {
+            title: c.title.clone(),
+            repo: c.repo.clone(),
+            assignee: c.assignee.clone(),
+            jira_key: c.jira.clone(),
+        })
+        .collect();
+    let outcomes = super::new_outcomes(db, prefix, by, new, now)?;
+    for (o, c) in outcomes.iter().zip(cards) {
+        let want = c.row.jira_want;
+        db.put_card(&CardRow { id: o.id.clone(), ..c.row })?;
+        if !c.labels.is_empty() {
+            db.set_card_labels(&o.id, &c.labels)?;
+        }
+        let to = o.assignee_id.as_deref().map(|a| format!(" and assigned it to {a}")).unwrap_or_default();
+        event(db, &o.id, now, by, "created", format!("created this card{to}"))?;
+        if let Some(k) = &c.jira {
+            event(db, &o.id, now, by, "jira", format!("linked Jira story {k}"))?;
+        }
+        if want {
+            event(db, &o.id, now, by, "jira", "asked for a Jira story".into())?;
+        }
     }
-    let to = o.assignee_id.as_deref().map(|a| format!(" and assigned it to {a}")).unwrap_or_default();
-    event(db, &o.id, now, by, "created", format!("created this card{to}"))?;
-    if let Some(k) = &c.jira {
-        event(db, &o.id, now, by, "jira", format!("linked Jira story {k}"))?;
-    }
-    if want {
-        event(db, &o.id, now, by, "jira", "asked for a Jira story".into())?;
-    }
-    Ok(o.id)
+    Ok(outcomes.into_iter().map(|o| o.id).collect())
 }
 
 /// A new card: an outcome (which lands on its assignee's laptop as an item) with the hub's fields.
 pub fn create(db: &dyn HubStore, prefix: &str, by: &str, input: CardInput, now: Ts) -> Result<Card> {
     let c = check_card(db, input)?;
-    let id = insert_card(db, prefix, by, c, now)?;
+    let id = insert_cards(db, prefix, by, vec![c], now)?.remove(0);
     card(db, &id, now)
 }
 
@@ -1438,10 +1450,7 @@ pub fn split(
         let c = check_card(db, m).map_err(|e| Error { message: format!("module {}: {}", n + 1, e.message), ..e })?;
         checked.push(c);
     }
-    let mut ids = Vec::new();
-    for c in checked {
-        ids.push(insert_card(db, prefix, by, c, now)?);
-    }
+    let ids = insert_cards(db, prefix, by, checked, now)?;
     let jira = match (jira_stories, ids.len()) {
         (false, _) => "",
         (true, 1) => ", with a Jira story",

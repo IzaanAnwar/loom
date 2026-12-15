@@ -159,51 +159,54 @@ pub fn create_outcome(
     assignee: Option<String>,
     now: Ts,
 ) -> Result<Outcome> {
-    new_outcome(db, prefix, by, title, repo, assignee, None, now)
+    let mut made = new_outcomes(db, prefix, by, vec![NewOutcome { title: title.into(), repo, assignee, jira_key: None }], now)?;
+    Ok(made.remove(0))
 }
 
-/// `create_outcome` with the Jira story it starts linked to: refused, with nothing written, when another outcome
-/// holds that story.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn new_outcome(
-    db: &dyn HubStore,
-    prefix: &str,
-    by: &str,
-    title: &str,
-    repo: Option<String>,
-    assignee: Option<String>,
-    jira_key: Option<String>,
-    now: Ts,
-) -> Result<Outcome> {
-    let title = title.trim();
-    if title.is_empty() || title.chars().count() > 300 {
-        return Err(Error::usage("an outcome needs a title of up to 300 characters"));
+/// What a new outcome starts with.
+pub(crate) struct NewOutcome {
+    pub title: String,
+    pub repo: Option<String>,
+    pub assignee: Option<String>,
+    /// The Jira story it starts linked to.
+    pub jira_key: Option<String>,
+}
+
+/// New outcomes, numbered in order and written in one transaction: all of them, or none when one's Jira story is
+/// another outcome's (a split never stops half way).
+pub(crate) fn new_outcomes(db: &dyn HubStore, prefix: &str, by: &str, new: Vec<NewOutcome>, now: Ts) -> Result<Vec<Outcome>> {
+    let first = db.max_outcome_num()? + 1;
+    let mut outcomes = Vec::with_capacity(new.len());
+    for (num, n) in (first..).zip(new) {
+        let title = n.title.trim();
+        if title.is_empty() || title.chars().count() > 300 {
+            return Err(Error::usage("an outcome needs a title of up to 300 characters"));
+        }
+        if let Some(a) = &n.assignee
+            && db.person(a)?.is_none()
+        {
+            return Err(Error::usage(format!("no person {a} on this hub")));
+        }
+        outcomes.push(Outcome {
+            id: format!("{prefix}-{num}"),
+            num,
+            title: title.to_string(),
+            repo: n.repo.filter(|r| !r.trim().is_empty()),
+            assigned_at: n.assignee.as_ref().map(|_| now),
+            assignee_id: n.assignee,
+            created_by: by.to_string(),
+            created_at: now,
+            jira_status: n.jira_key.as_ref().map(|_| String::new()),
+            jira_key: n.jira_key,
+            closed_at: None,
+            ended: None,
+            end_reason: None,
+            ended_by: None,
+            card: None,
+        });
     }
-    if let Some(a) = &assignee
-        && db.person(a)?.is_none()
-    {
-        return Err(Error::usage(format!("no person {a} on this hub")));
-    }
-    let num = db.max_outcome_num()? + 1;
-    let o = Outcome {
-        id: format!("{prefix}-{num}"),
-        num,
-        title: title.to_string(),
-        repo: repo.filter(|r| !r.trim().is_empty()),
-        assigned_at: assignee.as_ref().map(|_| now),
-        assignee_id: assignee,
-        created_by: by.to_string(),
-        created_at: now,
-        jira_status: jira_key.as_ref().map(|_| String::new()),
-        jira_key,
-        closed_at: None,
-        ended: None,
-        end_reason: None,
-        ended_by: None,
-        card: None,
-    };
-    db.insert_outcome(&o)?;
-    Ok(o)
+    db.insert_outcomes(&outcomes)?;
+    Ok(outcomes)
 }
 
 pub fn assign_outcome(db: &dyn HubStore, id: &str, assignee: Option<String>, now: Ts) -> Result<Outcome> {
