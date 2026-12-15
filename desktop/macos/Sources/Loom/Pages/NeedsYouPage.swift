@@ -395,7 +395,7 @@ private struct NeedsYouMine: View {
         .keepsFresh(data, model, every: 10)
     }
 
-    /// The board's most common accountable person stands for the owner, as the web page did without a directory.
+    /// One item the owner is accountable for: its title, its PRs with their CI, and its stage.
     private func row(_ card: JSON) -> some View {
         HStack {
             ItemLink(id: card["id"].text, title: card["title"].string)
@@ -407,6 +407,7 @@ private struct NeedsYouMine: View {
         }
     }
 
+    /// The board's most common accountable person stands for the owner, as the web page did without a directory.
     private func owner(of cards: [JSON]) -> String? {
         var counts: [String: Int] = [:]
         for card in cards { if let id = card["accountable_id"].string { counts[id, default: 0] += 1 } }
