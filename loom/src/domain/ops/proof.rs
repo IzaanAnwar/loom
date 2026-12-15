@@ -373,12 +373,15 @@ fn scoped(r: &dyn Reader, cfg: &Config, facts: &Facts, work: &Work, service: Opt
         (false, false) => cell(CellKey::Ci, "CI green on head", Mark::No, failing.join("; "), ci_links),
     });
 
-    let qa: Vec<&&Pr> = merged.iter().filter(|p| needs_qa_deploy(cfg, p)).collect();
-    let undeployed: Vec<String> = qa
-        .iter()
-        .filter(|p| !p.merge_sha.as_deref().is_some_and(|s| has_qa_deploy(&evidence, s)))
-        .map(|p| label(cfg, p))
-        .collect();
+    let on_qa = |p: &Pr| p.merge_sha.as_deref().is_some_and(|s| has_qa_deploy(&evidence, s));
+    let needs: Vec<&&Pr> = merged.iter().filter(|p| needs_qa_deploy(cfg, p)).collect();
+    // CER-742: a merge a release took to prod, whose prod checks passed, is past QA.
+    let past = match needs.iter().any(|p| !on_qa(p)) {
+        true => crate::domain::project::past_qa(r, cfg, work)?,
+        false => Default::default(),
+    };
+    let (qa, past): (Vec<&&Pr>, Vec<&&Pr>) = needs.into_iter().partition(|p| !past.contains(&p.url));
+    let undeployed: Vec<String> = qa.iter().filter(|p| !on_qa(p)).map(|p| label(cfg, p)).collect();
     let deploy_links: Vec<Link> = evidence
         .iter()
         .filter(|e| e.kind == EvidenceKind::QaDeploy && e.ok)
@@ -399,6 +402,10 @@ fn scoped(r: &dyn Reader, cfg: &Config, facts: &Facts, work: &Work, service: Opt
         cell(CellKey::QaDeploy, "QA deploy contains the merge", Mark::Na, "no QA environment for these changes", vec![])
     } else if merged.is_empty() {
         cell(CellKey::QaDeploy, "QA deploy contains the merge", Mark::No, "not merged yet", vec![])
+    } else if qa.is_empty() && !past.is_empty() {
+        let labels: Vec<String> = past.iter().map(|p| label(cfg, p)).collect();
+        let text = format!("in prod, its prod checks passed: {}", labels.join(", "));
+        cell(CellKey::QaDeploy, "QA deploy contains the merge", Mark::Na, text, vec![])
     } else if qa.is_empty() {
         cell(CellKey::QaDeploy, "QA deploy contains the merge", Mark::Na, "no QA environment for these changes", vec![])
     } else if !undeployed.is_empty() {

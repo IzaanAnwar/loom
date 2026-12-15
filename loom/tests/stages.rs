@@ -239,6 +239,55 @@ fn workflow_only_merges_can_be_verified_without_a_qa_deploy() {
     }
 }
 
+/// CER-742: an item with an app PR and a prod-only infra PR (infra has a QA environment, but this change only goes
+/// to prod). The infra merge never reaches QA; once the release that took it to prod passed its prod checks it no
+/// longer blocks QA verification, and the matrix says where it is.
+#[test]
+fn a_prod_only_merge_past_its_prod_checks_lets_qa_be_verified() {
+    use ops::proof::{CellKey, Mark};
+
+    const INFRA: &str = "acme/acme-infra";
+    let mut env = Env::new("stages-prod-only");
+    let w = env.work("Registry cleanup");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "Registry cleanup in the app");
+    pr(&mut env, INFRA, 2, &[&w], PrState::Merged, "Delete the prod registry");
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    env.advance(1);
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED)
+            .subject("REL-1")
+            .data(json!({"tags": {"infra": "ent.v0.2.18"}, "work_ids": [&w], "prs": [url(INFRA, 2)]}))
+    });
+    let verify = EvidenceAdd {
+        work_id: w.clone(),
+        kind: EvidenceKind::QaVerified,
+        proof_n: None,
+        revision: Some(sha(1)),
+        reference: None,
+        body_md: qa_body(&sha(1)),
+        ok: true,
+        flags: vec![],
+    };
+    let refused = env.try_as(&sync(), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &verify)).unwrap_err();
+    assert!(refused.message.contains("acme-infra#2"), "unchecked in prod, it still waits: {}", refused.message);
+    assert_eq!(stage(&mut env, &w).0, Stage::Merged);
+
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-1"));
+    assert_eq!(stage(&mut env, &w).0, Stage::OnQa, "only the app merge on QA waits now");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let cell = env
+        .db
+        .read(|r| {
+            let mut detail = ops::work::show(r, &w)?;
+            ops::proof::fill(r, &cfg, now, &mut detail)?;
+            Ok(detail.matrix.unwrap().cells.into_iter().find(|c| c.key == CellKey::QaDeploy).unwrap())
+        })
+        .unwrap();
+    assert_eq!(cell.mark, Mark::Yes, "{}", cell.text);
+    assert!(env.try_as(&sync(), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &verify)).unwrap().ok);
+    assert_eq!(stage(&mut env, &w), (Stage::QaVerified, WorkState::Done));
+}
+
 #[test]
 fn stages_move_back_when_reality_does() {
     let mut env = Env::new("stages-back");

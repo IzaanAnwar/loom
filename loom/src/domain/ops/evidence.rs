@@ -15,7 +15,8 @@ const E2E_FIELDS: [&str; 6] = ["Revision", "PR", "Image", "Specs", "Result", "Ru
 /// A qa_verified body must be a filled-in templates/verification.md (exit 3 with the reasons);
 /// `ok: false` records verified QA that failed, which sends the item back to in_progress.
 /// The merged PRs on `work_id` that must reach QA (`needs_qa_deploy`) and whose merge commit has no passing
-/// qa_deploy evidence: QA can't be verified on a revision that never reached QA.
+/// qa_deploy evidence: QA can't be verified on a revision that never reached QA. A PR a release took to prod, whose
+/// prod checks passed, is past QA (CER-742).
 fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<String>> {
     let evidence = r.evidence(work_id)?;
     let mut out = Vec::new();
@@ -27,10 +28,14 @@ fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> 
     for pr in r.prs(&q)? {
         let Some(sha) = pr.merge_sha.as_deref() else { continue };
         if needs_qa_deploy(ctx.cfg, &pr) && !has_qa_deploy(&evidence, sha) && !super::proof::carrier(r, ctx.cfg, &pr)? {
-            out.push(format!("{}#{}", pr.repo.rsplit('/').next().unwrap_or(&pr.repo), pr.number));
+            out.push(pr);
         }
     }
-    Ok(out)
+    if !out.is_empty() {
+        let past = crate::domain::project::past_qa(r, ctx.cfg, &need_work(r, work_id)?)?;
+        out.retain(|pr| !past.contains(&pr.url));
+    }
+    Ok(out.iter().map(|pr| format!("{}#{}", pr.repo.rsplit('/').next().unwrap_or(&pr.repo), pr.number)).collect())
 }
 
 /// Whether a merged `pr` must reach QA before QA verified: its repo deploys to QA (`[deploy.repos]`) and it
