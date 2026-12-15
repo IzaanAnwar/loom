@@ -1858,10 +1858,10 @@ fn qa_revision_ignores_a_hex_scratchpad_path() {
     let body = qa_body("3f9a2c1 (/0123456789abcdef0123456789abcdef01234567)");
     assert!(ops::evidence::verification_problems(&body).is_empty());
     assert_eq!(ops::evidence::revision_of(&body).as_deref(), Some("3f9a2c1"));
-    // Review round 1 N1: markdown around the SHA still trims away; a path word is skipped whole.
+    // Markdown around the SHA still trims away; a path word is skipped whole.
     assert_eq!(ops::evidence::revision_of(&qa_body("**3f9a2c1**")).as_deref(), Some("3f9a2c1"));
     assert_eq!(ops::evidence::revision_of(&qa_body("3f9a2c1 scratch/0123456789abcdef")).as_deref(), Some("3f9a2c1"));
-    // Review round 2 (round 1 N1): a path is dropped before `=` splits a word, so it never supplies a revision.
+    // A path is dropped before `=` splits a word, so it never supplies a revision.
     assert_eq!(ops::evidence::revision_of(&qa_body("/tmp/run=3f9a2c1")), None);
     assert_eq!(ops::evidence::revision_of(&qa_body("sha=3f9a2c1 /tmp/run=0123456789ab")).as_deref(), Some("3f9a2c1"));
 }
