@@ -150,21 +150,25 @@ impl TodayBoard {
     }
 }
 
-/// Today's day starts at `[today] utc_offset_minutes` when set, else at this computer's local midnight.
-fn offset_minutes(configured: Option<i16>, at: Ts, local: impl Fn(i64) -> i16) -> i16 {
-    configured.unwrap_or_else(|| local(at.unix_ms().div_euclid(1000)))
+const DAY_MS: i64 = 86_400_000;
+
+/// The local calendar day `at` falls in, and the instant it began. `offset_at` gives minutes east of UTC at an
+/// instant; it is read again at the day's start, so a daylight-saving change since midnight moves the start with it.
+fn day_start(at: Ts, offset_at: impl Fn(Ts) -> i16) -> (Date, Ts) {
+    let east = |t: Ts| i64::from(offset_at(t)) * 60_000;
+    let midnight = (at.unix_ms() + east(at)).div_euclid(DAY_MS) * DAY_MS;
+    let day = OffsetDateTime::from_unix_timestamp(midnight / 1000).expect("date in range").date();
+    let guess = Ts::from_unix_ms(midnight - east(at));
+    (day, Ts::from_unix_ms(midnight - east(guess)))
 }
 
-fn day_start(at: Ts, offset_minutes: i16) -> (Date, Ts) {
-    let offset = i64::from(offset_minutes) * 60_000;
-    let midnight = (at.unix_ms() + offset).div_euclid(86_400_000) * 86_400_000;
-    let day = OffsetDateTime::from_unix_timestamp(midnight / 1000).expect("date in range").date();
-    (day, Ts::from_unix_ms(midnight - offset))
+/// Today's day starts at `[today] utc_offset_minutes` when set, else at this computer's local midnight.
+fn offset_at(configured: Option<i16>) -> impl Fn(Ts) -> i16 {
+    move |t: Ts| configured.unwrap_or_else(|| crate::sys::local_offset_minutes(t.unix_ms().div_euclid(1000)))
 }
 
 pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
-    let offset = offset_minutes(ctx.cfg.today.utc_offset_minutes, ctx.now, crate::sys::local_offset_minutes);
-    let (day, start) = day_start(ctx.now, offset);
+    let (day, start) = day_start(ctx.now, offset_at(ctx.cfg.today.utc_offset_minutes));
     let mut board = TodayBoard::new(day);
     board.owner = ctx.is_human() && ctx.actor.id == ctx.cfg.me.id;
     if board.owner {
@@ -352,18 +356,32 @@ pub fn rollup(parts: &[AgentPart]) -> (Stage, BTreeMap<Stage, usize>) {
 mod tests {
     use super::*;
 
-    /// CER-769 (UI round 1, finding 4): with no `[today]` offset set, the day starts at this computer's midnight.
-    /// At 01:30 on 8 Dec in UTC+5:30, an item done at 15:30 on 7 Dec is not done today (UTC midnight said it was).
+    /// With no `[today]` offset set, the day starts at this computer's midnight. At 01:30 on 8 Dec in UTC+5:30, an
+    /// item done at 15:30 on 7 Dec is not done today (UTC midnight said it was).
     #[test]
     fn the_day_starts_at_local_midnight_unless_configured() {
         let now: Ts = "2026-12-07T20:00:00Z".parse().unwrap();
         let done: Ts = "2026-12-07T10:00:00Z".parse().unwrap();
-        let india = |_: i64| 330;
-        assert_eq!(offset_minutes(Some(0), now, india), 0);
-        let (day, start) = day_start(now, offset_minutes(None, now, india));
+        let (day, start) = day_start(now, |_| 330);
         assert_eq!((day.to_string().as_str(), start), ("2026-12-08", "2026-12-07T18:30:00Z".parse().unwrap()));
         assert!(!(start..=now).contains(&done));
+        assert_eq!(offset_at(Some(0))(now), 0, "a configured offset wins");
         let sane = crate::sys::local_offset_minutes(now.unix_ms() / 1000);
         assert!((-12 * 60..=14 * 60).contains(&sane), "{sane}");
+    }
+
+    /// On the day clocks move, the day starts at the midnight before the change: New York went from UTC-5 to UTC-4
+    /// at 07:00Z on 8 March 2026, so at noon its day began at 05:00Z, not 04:00Z.
+    #[test]
+    fn the_day_start_follows_daylight_saving() {
+        let change: Ts = "2026-03-08T07:00:00Z".parse().unwrap();
+        let new_york = |t: Ts| if t < change { -300 } else { -240 };
+        let noon: Ts = "2026-03-08T16:00:00Z".parse().unwrap();
+        let (day, start) = day_start(noon, new_york);
+        assert_eq!((day.to_string().as_str(), start), ("2026-03-08", "2026-03-08T05:00:00Z".parse().unwrap()));
+        let back: Ts = "2026-11-01T06:00:00Z".parse().unwrap();
+        let fall = |t: Ts| if t < back { -240 } else { -300 };
+        let (day, start) = day_start("2026-11-01T17:00:00Z".parse().unwrap(), fall);
+        assert_eq!((day.to_string().as_str(), start), ("2026-11-01", "2026-11-01T04:00:00Z".parse().unwrap()));
     }
 }
