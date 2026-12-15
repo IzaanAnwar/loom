@@ -75,6 +75,7 @@ pub trait HubStore: Send + Sync {
     /// Every fact of these kinds at or after `since`, oldest first (read in pages, never cut short).
     fn facts_since(&self, kinds: &[&str], since: Ts) -> Result<Vec<Fact>>;
 
+    /// A new outcome; refused, with nothing written, when its Jira key is another outcome's.
     fn insert_outcome(&self, o: &Outcome) -> Result<()>;
     /// Each writer changes only its own columns, so none undoes another's write from a stale read (the Jira sync
     /// waits on Jira between its read and its write). Only a person changes a key once set (`set_jira_key`).
@@ -84,6 +85,9 @@ pub trait HubStore: Send + Sync {
     fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool>;
     /// The outcome that holds Jira story `key`, if one does.
     fn jira_holder(&self, key: &str) -> Result<Option<String>>;
+    /// Jira stories more than one outcome holds (ended ones too), each with its outcomes in number order: hubs from
+    /// before one card per story was kept.
+    fn jira_shared(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>>;
     /// Takes the named lease for `holder` until `until` when it is free or expired; whether it was taken.
     fn take_lease(&self, name: &str, holder: &str, until: Ts, now: Ts) -> Result<bool>;
     fn drop_lease(&self, name: &str, holder: &str) -> Result<()>;
@@ -271,19 +275,27 @@ fn add_columns(c: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// One outcome per Jira story, kept by the database. A hub whose cards already share a story keeps running without
-/// the index: its Jira sync leaves those cards alone and names them (`Synced::skipped`) until one is unlinked, and
-/// the next start adds the index.
+/// One outcome per Jira story, kept by the database. A hub whose cards already share a story (ended cards count, as
+/// they do for a new link) keeps running without the index: its Jira sync leaves those cards alone and names them
+/// (`Synced::skipped`) until all but one are unlinked, and the next start adds the index.
 fn one_card_per_story(c: &Connection) -> Result<()> {
-    let shared: bool = c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM outcome WHERE jira_key IS NOT NULL GROUP BY jira_key HAVING count(*) > 1)",
-        [],
-        |r| r.get(0),
-    )?;
-    if !shared {
+    if jira_shared(c)?.is_empty() {
         c.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS outcome_jira_key ON outcome (jira_key) WHERE jira_key IS NOT NULL")?;
     }
     Ok(())
+}
+
+fn jira_shared(c: &Connection) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let mut shared: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut st = c.prepare(
+        "SELECT jira_key, id FROM outcome WHERE jira_key IN \
+         (SELECT jira_key FROM outcome WHERE jira_key IS NOT NULL GROUP BY jira_key HAVING count(*) > 1) ORDER BY num",
+    )?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (key, id) = row?;
+        shared.entry(key).or_default().push(id);
+    }
+    Ok(shared)
 }
 
 const PROJECTION_KEY: &str = "projection.version";
@@ -754,8 +766,12 @@ impl HubStore for SqliteHub {
     fn insert_outcome(&self, o: &Outcome) -> Result<()> {
         let mut c = self.c.lock()?;
         let tx = c.transaction()?;
-        tx.execute(
-            &format!("INSERT INTO outcome ({OUTCOME}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+        // A Jira key goes in with the outcome only when no other outcome holds it, in the same statement.
+        let inserted = tx.execute(
+            &format!(
+                "INSERT INTO outcome ({OUTCOME}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14 \
+                 WHERE ?9 IS NULL OR NOT EXISTS (SELECT 1 FROM outcome WHERE jira_key = ?9)"
+            ),
             params![
                 o.id,
                 o.num,
@@ -773,6 +789,12 @@ impl HubStore for SqliteHub {
                 o.ended_by
             ],
         )?;
+        if inserted == 0 {
+            let key = o.jira_key.as_deref().unwrap_or_default();
+            return Err(Error::refused(format!(
+                "Jira story {key} is linked to another card: unlink it there first (one card per story)"
+            )));
+        }
         desktop::identity(&tx, &o.id, o.num)?;
         tx.commit()?;
         Ok(())
@@ -1300,6 +1322,10 @@ impl HubStore for SqliteHub {
         Ok(())
     }
 
+    fn jira_shared(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        jira_shared(&*self.c.lock()?)
+    }
+
     fn jira_holder(&self, key: &str) -> Result<Option<String>> {
         let c = self.c.lock()?;
         Ok(c.query_row("SELECT id FROM outcome WHERE jira_key = ? ORDER BY num LIMIT 1", [key], |r| r.get(0)).optional()?)
@@ -1317,7 +1343,9 @@ impl HubStore for SqliteHub {
             .query_row("SELECT id FROM outcome WHERE jira_key = ?1 AND id <> ?2 LIMIT 1", params![key, id], |r| r.get(0))
             .optional()?;
         Err(match holder {
-            Some(holder) => Error::refused(format!("Jira story {key} is linked to {holder} already: one card per story")),
+            Some(holder) => {
+                Error::refused(format!("Jira story {key} is linked to {holder}: unlink it from {holder} first (one card per story)"))
+            }
             None => Error::refused(format!("{id} is cancelled or gone: it takes no Jira story")),
         })
     }
@@ -1638,8 +1666,9 @@ mod tests {
         (SqliteHub::open(&path).unwrap(), path)
     }
 
-    /// Cards that shared a story before the hub kept one card per story are left out of the Jira sync and named, so
-    /// neither takes the other's title as a Jira edit; the next start after one is unlinked adds the index.
+    /// Cards that shared a story before the hub kept one card per story (a cancelled one too) are left out of the Jira
+    /// sync and named, so neither takes the other's title as a Jira edit; the next start after one is unlinked adds
+    /// the index.
     #[test]
     fn cards_sharing_a_story_are_named_and_left_alone() {
         struct Jira {
@@ -1680,15 +1709,17 @@ mod tests {
             c.execute_batch("DROP INDEX outcome_jira_key").unwrap();
             c.execute("UPDATE outcome SET jira_key = 'ENG-7' WHERE id IN (?1, ?2)", [&first, &second]).unwrap();
         }
+        db.end_outcome(&first, "cancelled", "not needed", "alex", now).unwrap();
         drop(db);
         let db = SqliteHub::open(&path).unwrap();
+        assert_eq!(db.jira_shared().unwrap()["ENG-7"], [first.clone(), second.clone()], "a cancelled card still holds it");
         let mut jira = Jira { renamed: vec![] };
         let out = crate::hub::jira::sync_with(&db, "ENG", "Story", now, &mut jira).unwrap();
         assert!(jira.renamed.is_empty(), "neither card writes its title to the shared story");
-        assert_eq!(out.skipped.len(), 2, "{:?}", out.skipped);
-        assert!(out.skipped[0].contains("ENG-7 is linked to"), "{:?}", out.skipped);
+        let named = format!("{second}: ENG-7 is linked to {first} as well; unlink all but one");
+        assert!(out.skipped.contains(&named), "the open card is named with the cancelled one: {:?}", out.skipped);
         let titles: Vec<String> = db.shared_items().unwrap().into_iter().map(|item| item.title).collect();
-        assert_eq!(titles, ["Release notes", "Changelog"]);
+        assert_eq!(titles, ["Changelog"], "the open card keeps its title");
         db.set_jira_key(&second, None).unwrap();
         drop(db);
         let db = SqliteHub::open(&path).unwrap();
@@ -1699,6 +1730,18 @@ mod tests {
             .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'outcome_jira_key')", [], |r| r.get(0))
             .unwrap();
         assert!(indexed, "the index is back once the story has one card");
+    }
+
+    /// An outcome that starts linked to a story another outcome holds is refused whole: nothing of it is written.
+    #[test]
+    fn a_new_outcome_on_a_taken_story_is_not_written() {
+        let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+        let (db, _) = hub("taken-story");
+        crate::hub::new_outcome(&db, "TEAM", "lead", "First", None, None, Some("ENG-9".into()), now).unwrap();
+        let refused = crate::hub::new_outcome(&db, "TEAM", "lead", "Second", None, None, Some("ENG-9".into()), now);
+        assert!(refused.unwrap_err().message.contains("one card per story"));
+        assert!(db.outcome("TEAM-2").unwrap().is_none(), "no half-made card");
+        assert_eq!(db.shared_items().unwrap().len(), 1);
     }
 
     fn fact(id: &str, kind: &str, outcome: &str, work: Option<&str>, at: &str, data: Value) -> Fact {

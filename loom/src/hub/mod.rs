@@ -159,6 +159,22 @@ pub fn create_outcome(
     assignee: Option<String>,
     now: Ts,
 ) -> Result<Outcome> {
+    new_outcome(db, prefix, by, title, repo, assignee, None, now)
+}
+
+/// `create_outcome` with the Jira story it starts linked to: refused, with nothing written, when another outcome
+/// holds that story.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn new_outcome(
+    db: &dyn HubStore,
+    prefix: &str,
+    by: &str,
+    title: &str,
+    repo: Option<String>,
+    assignee: Option<String>,
+    jira_key: Option<String>,
+    now: Ts,
+) -> Result<Outcome> {
     let title = title.trim();
     if title.is_empty() || title.chars().count() > 300 {
         return Err(Error::usage("an outcome needs a title of up to 300 characters"));
@@ -178,8 +194,8 @@ pub fn create_outcome(
         assignee_id: assignee,
         created_by: by.to_string(),
         created_at: now,
-        jira_key: None,
-        jira_status: None,
+        jira_status: jira_key.as_ref().map(|_| String::new()),
+        jira_key,
         closed_at: None,
         ended: None,
         end_reason: None,

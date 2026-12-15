@@ -169,6 +169,17 @@ fn one_jira_story_links_one_open_shared_item() {
     assert!(refused.message.contains("cancelled"), "{}", refused.message);
     assert_eq!(db.outcome(&outcome).unwrap().unwrap().jira_key, None, "nothing was written before the refusal");
     assert!(db.set_jira_key(&outcome, Some("ENG-10")).is_err(), "the write itself refuses a cancelled card");
+
+    // A cancelled item's story is let go there, so another item can take it.
+    let held = laptop.create_shared(draft("Old plan")).unwrap();
+    link(held.id, "ENG-11").unwrap();
+    let held_outcome = db.shared_outcome(held.id).unwrap().unwrap();
+    loom::hub::cards::end(&*db, "alex", &held_outcome, loom::hub::cards::CANCELLED, "replaced", now).unwrap();
+    let refused = link(second.id, "ENG-11").unwrap_err();
+    assert!(refused.message.contains(&format!("unlink it from {held_outcome} first")), "{}", refused.message);
+    assert!(refused.message.contains("cancelled"), "{}", refused.message);
+    laptop.jira_shared(SharedJira { id: held.id, key: Some(None), ..Default::default() }).unwrap();
+    assert_eq!(link(second.id, "ENG-11").unwrap().id, second.id, "the story moves to the new item");
     let _ = std::fs::remove_dir_all(dir);
 }
 

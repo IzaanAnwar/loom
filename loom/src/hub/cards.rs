@@ -1249,7 +1249,10 @@ pub fn linked_projects(db: &dyn HubStore) -> Result<Vec<String>> {
 /// story would each write their own title to it.
 fn linkable(db: &dyn HubStore, key: &str) -> Result<()> {
     if let Some(holder) = db.jira_holder(key)? {
-        return Err(Error::refused(format!("Jira story {key} is linked to {holder} already: one card per story")));
+        let ended = db.outcome(&holder)?.and_then(|o| o.ended).map(|e| format!(", which is {e}")).unwrap_or_default();
+        return Err(Error::refused(format!(
+            "Jira story {key} is linked to {holder}{ended}: unlink it from {holder} first (one card per story)"
+        )));
     }
     let allowed = linked_projects(db)?;
     let project = key.split_once('-').map(|(p, _)| p).unwrap_or_default();
@@ -1370,12 +1373,7 @@ fn check_card(db: &dyn HubStore, input: CardInput) -> Result<NewCard> {
 
 /// Writes a checked card: its outcome (which lands on its assignee's laptop as an item), its fields, its history.
 fn insert_card(db: &dyn HubStore, prefix: &str, by: &str, c: NewCard, now: Ts) -> Result<String> {
-    let o = super::create_outcome(db, prefix, by, &c.title, c.repo, c.assignee, now)?;
-    if let Some(k) = &c.jira
-        && !db.set_jira(&o.id, k, "")?
-    {
-        return Err(Error::refused(format!("Jira story {k} was linked to another card meanwhile; {} has none", o.id)));
-    }
+    let o = super::new_outcome(db, prefix, by, &c.title, c.repo, c.assignee, c.jira.clone(), now)?;
     let want = c.row.jira_want;
     db.put_card(&CardRow { id: o.id.clone(), ..c.row })?;
     if !c.labels.is_empty() {
@@ -1418,6 +1416,14 @@ pub fn split(
     }
     if modules.is_empty() || modules.len() > 50 {
         return Err(Error::usage("a split names 1 to 50 modules"));
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    for (n, m) in modules.iter().enumerate() {
+        if let Some(k) = m.jira_key.as_deref().filter(|k| !k.is_empty())
+            && !keys.insert(k)
+        {
+            return Err(Error::usage(format!("module {}: Jira story {k} is named by another module; one card per story", n + 1)));
+        }
     }
     let mut checked = Vec::new();
     for (n, mut m) in modules.into_iter().enumerate() {

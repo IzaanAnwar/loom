@@ -1789,3 +1789,23 @@ fn an_upgrade_from_the_unfenced_note_writes_nothing_and_link_changes_are_paced()
     assert!(s.skipped.contains(&"TEAM-1: ACME-1".to_string()), "{s:?}");
     assert_eq!(jira.described.len(), before, "nothing written outside the linked projects");
 }
+
+/// A split whose modules name one Jira story twice is refused before any module is written: no half-made cards,
+/// and a retry makes no duplicates.
+#[test]
+fn a_split_naming_one_story_twice_makes_no_card() {
+    let h = start_hub("split-same-story");
+    h.db.set_meta(cards::META_JIRA_PROJECT, "ENG").unwrap();
+    cards::create(&*h.db, "TEAM", "lead", input("Renewal reminders"), now()).unwrap();
+    let before = cards::board(&*h.db, now()).unwrap().cards.len();
+    let modules = || {
+        vec![
+            CardInput { jira_key: Some("ENG-9".into()), ..input("Send job") },
+            CardInput { jira_key: Some("ENG-9".into()), ..input("Templates") },
+        ]
+    };
+    let refused = cards::split(&*h.db, "TEAM", "lead", "TEAM-1", modules(), false, now()).unwrap_err();
+    assert!(refused.message.contains("named by another module"), "{}", refused.message);
+    assert_eq!(cards::board(&*h.db, now()).unwrap().cards.len(), before, "no module was written");
+    assert!(h.db.jira_holder("ENG-9").unwrap().is_none());
+}
