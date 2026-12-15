@@ -1,7 +1,7 @@
 //! Prune stale artifacts in loom's shared Cargo targets while builds are idle.
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::cli::app::App;
@@ -122,54 +122,74 @@ fn prune_profile(profile: &Path, cutoff: SystemTime) -> u64 {
     prune_artifacts(profile, cutoff)
 }
 
+/// The stale compiler output of one profile: files in `deps` and sessions in `incremental`, and Cargo 1.100's units
+/// (`build/<package>/<hash>`, each unit's outputs beside its fingerprint), removed whole so Cargo rebuilds them.
 fn prune_artifacts(profile: &Path, cutoff: SystemTime) -> u64 {
     let mut freed = 0;
-    for directory in ["deps", "incremental"] {
-        let root = profile.join(directory);
-        if !fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir()) {
+    let mut prune = |path: PathBuf, is_dir: bool| {
+        let Some(bytes) = stale_artifact(&path, cutoff) else { return };
+        let removed = if is_dir { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+        if removed.is_ok() {
+            freed += bytes;
+        }
+    };
+    for (path, is_dir) in entries(&profile.join("deps")) {
+        if !is_dir {
+            prune(path, false);
+        }
+    }
+    for (path, is_dir) in entries(&profile.join("incremental")) {
+        if is_dir {
+            prune(path, true);
+        }
+    }
+    for (package, is_dir) in entries(&profile.join("build")) {
+        if !is_dir {
             continue;
         }
-        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let Some((bytes, is_dir)) = stale_artifact(&path, cutoff) else { continue };
-            let removed = match (directory, is_dir) {
-                ("incremental", true) => fs::remove_dir_all(path),
-                ("deps", false) => fs::remove_file(path),
-                _ => continue,
-            };
-            if removed.is_ok() {
-                freed += bytes;
+        for (unit, is_dir) in entries(&package) {
+            if is_dir && fs::symlink_metadata(unit.join("fingerprint")).is_ok_and(|meta| meta.is_dir()) {
+                prune(unit, true);
             }
         }
+        // Only a package folder its pruned units left empty goes.
+        let _ = fs::remove_dir(&package);
     }
     freed
 }
 
-fn stale_artifact(path: &Path, cutoff: SystemTime) -> Option<(u64, bool)> {
+/// The entries of `dir` that are no symlink, each with whether it is a directory; none when `dir` is no directory.
+fn entries(dir: &Path) -> Vec<(PathBuf, bool)> {
+    if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return Vec::new();
+    }
+    let kinds = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some((e.path(), e.file_type().ok()?)));
+    kinds.filter(|(_, kind)| !kind.is_symlink()).map(|(path, kind)| (path, kind.is_dir())).collect()
+}
+
+/// The bytes of a file, or of a folder every file of which (at any depth) was neither written nor read since
+/// `cutoff`; none when one was. A folder's own times don't count: they move whenever an entry is added or removed.
+fn stale_artifact(path: &Path, cutoff: SystemTime) -> Option<u64> {
     let meta = fs::symlink_metadata(path).ok()?;
+    if meta.is_dir() {
+        let mut size = 0;
+        for child in fs::read_dir(path).ok()? {
+            size += stale_artifact(&child.ok()?.path(), cutoff)?;
+        }
+        return Some(size);
+    }
     if meta.modified().ok()? >= cutoff || meta.accessed().is_ok_and(|access| access >= cutoff) {
         return None;
     }
-    if meta.is_file() {
-        return Some((meta.len(), false));
-    }
-    if !meta.is_dir() {
-        return None;
-    }
-    let mut size = 0;
-    for child in fs::read_dir(path).ok()? {
-        let (bytes, _) = stale_artifact(&child.ok()?.path(), cutoff)?;
-        size += bytes;
-    }
-    Some((size, true))
+    meta.is_file().then_some(meta.len())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Review round 1 S2: the walk runs after the throttle's transaction commits, so another writer is not locked out
-    /// while it reads the disk, and the stamp is already visible to it; a second call inside the interval walks nothing.
+    /// The walk runs after the throttle's transaction commits, so another writer is not locked out while it reads the
+    /// disk, and the stamp is already visible to it; a second call inside the interval walks nothing.
     #[test]
     fn the_prune_walk_runs_outside_the_write_transaction() {
         let dir = std::env::temp_dir().join(format!("loom-cargo-prune-tx-{}", std::process::id()));
@@ -206,9 +226,9 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Review round 2 S1: while the walk runs, another `lock run heavy` is not admitted (the pruner's cleanup
-    /// lease), though it skips pruning on the stamp; once the walk ends it takes its slot. Round 3 N2: meanwhile it
-    /// keeps its place in the queue, and one whose wait runs out leaves the queue.
+    /// While the walk runs, another `lock run heavy` is not admitted (the pruner's cleanup lease), though it skips
+    /// pruning on the stamp; once the walk ends it takes its slot. Meanwhile it keeps its place in the queue, and one
+    /// whose wait runs out leaves the queue.
     #[cfg(unix)]
     #[test]
     fn no_heavy_run_starts_while_the_prune_walks() {
@@ -273,6 +293,17 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Sets a file's write and read times; a file opened only for reading can't take them on Windows.
+    fn age(path: &Path, at: SystemTime) {
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(at).set_accessed(at)).unwrap();
+    }
+
+    /// Every file under `dir`, at any depth.
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        entries(dir).into_iter().flat_map(|(path, is_dir)| if is_dir { files(&path) } else { vec![path] }).collect()
+    }
+
     #[test]
     fn pruning_drops_only_stale_artifacts_and_keeps_each_target() {
         let dir = std::env::temp_dir().join(format!("loom-cargo-prune-{}", std::process::id()));
@@ -283,7 +314,7 @@ mod tests {
             let path = profile.join(relative);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, "data").unwrap();
-            File::open(&path).unwrap().set_times(fs::FileTimes::new().set_modified(at).set_accessed(at)).unwrap();
+            age(&path, at);
             path
         };
         let stale = write("deps/libold.rmeta", old);
@@ -296,9 +327,42 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Cargo 1.100 keeps each unit in `build/<package>/<hash>` with its fingerprint and no `deps` folder: a stale
+    /// unit goes whole, a unit with one fresh file stays, and folders that hold no unit are left alone.
+    #[test]
+    fn pruning_takes_whole_stale_units_from_the_build_dir() {
+        let dir = std::env::temp_dir().join(format!("loom-cargo-prune-units-{}", std::process::id()));
+        let profile = dir.join("debug");
+        let old = UNIX_EPOCH + Duration::from_secs(10);
+        let fresh = UNIX_EPOCH + Duration::from_secs(30);
+        let write = |relative: &str, at| {
+            let path = profile.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "data").unwrap();
+            age(&path, at);
+            path
+        };
+        write("build/app/1111/fingerprint/lib-app", old);
+        write("build/app/1111/out/libapp-1111.rmeta", old);
+        let kept = write("build/app/2222/out/libapp-2222.rlib", fresh);
+        write("build/app/2222/fingerprint/lib-app", old);
+        write("build/gone/3333/fingerprint/lib-gone", old);
+        let script = write("build/legacy-4444/out/generated.rs", old);
+        let uplifted = write("libapp.rlib", old);
+        let cutoff = UNIX_EPOCH + Duration::from_secs(20);
+        assert_eq!(prune_artifacts(&profile, cutoff), 12);
+        assert!(!profile.join("build/app/1111").exists() && !profile.join("build/gone").exists());
+        assert!(kept.is_file() && profile.join("build/app/2222/fingerprint/lib-app").is_file());
+        assert!(script.is_file() && uplifted.is_file(), "only units go");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The real Cargo, whichever layout it builds: every artifact of a stale build is pruned, and the next build
+    /// makes them again.
     #[test]
     fn cargo_rebuilds_after_its_stale_metadata_is_pruned() {
         let project = std::env::temp_dir().join(format!("loom-cargo-prune-build-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&project);
         fs::create_dir_all(project.join("src")).unwrap();
         fs::write(project.join("Cargo.toml"), "[package]\nname = \"prune-fixture\"\nversion = \"0.1.0\"\n").unwrap();
         fs::write(project.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }").unwrap();
@@ -308,25 +372,24 @@ mod tests {
                 .args(["check", "--offline", "--target-dir"])
                 .arg(&target)
                 .current_dir(&project)
+                .env_remove("CARGO_BUILD_BUILD_DIR")
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         };
-        build();
         let profile = target.join("debug");
-        let deps = profile.join("deps");
+        let artifacts = || [profile.join("deps"), profile.join("build")].iter().flat_map(|d| files(d)).count();
+        build();
+        assert!(artifacts() > 0, "the check wrote its metadata");
         let old = UNIX_EPOCH + Duration::from_secs(10);
-        for entry in fs::read_dir(&deps).unwrap().map(Result::unwrap) {
-            File::open(entry.path())
-                .unwrap()
-                .set_times(fs::FileTimes::new().set_modified(old).set_accessed(old))
-                .unwrap();
+        for file in ["deps", "build", "incremental"].iter().flat_map(|d| files(&profile.join(d))) {
+            age(&file, old);
         }
         let cutoff = UNIX_EPOCH + Duration::from_secs(20);
         assert!(prune_profile(&profile, cutoff) > 0);
-        assert_eq!(fs::read_dir(&deps).unwrap().count(), 0);
+        assert_eq!(artifacts(), 0);
         build();
-        assert!(fs::read_dir(&deps).unwrap().count() > 0);
+        assert!(artifacts() > 0, "rebuilt");
         fs::remove_dir_all(project).unwrap();
     }
 }
