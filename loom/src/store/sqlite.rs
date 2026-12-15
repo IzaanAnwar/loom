@@ -3409,6 +3409,27 @@ fn rebuild_rollups(c: &Connection) -> Result<u64> {
 mod tests {
     use super::*;
 
+    /// CER-783 review round 2, S3: a meta value reads on an older schema (one awaiting migration) without migrating
+    /// or writing anything, and a file that isn't a database is an error.
+    #[test]
+    fn peek_meta_reads_any_schema_and_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("loom-peek-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); PRAGMA user_version = 3;").unwrap();
+        conn.execute("INSERT INTO meta VALUES (?1, 'off')", [crate::owner::META_KEY]).unwrap();
+        drop(conn);
+        assert_eq!(SqliteStore::peek_meta(&path, crate::owner::META_KEY).unwrap().as_deref(), Some("off"));
+        assert_eq!(SqliteStore::peek_meta(&path, "other").unwrap(), None);
+        let version: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 3, "no migration ran");
+        let garbage = dir.join("garbage.db");
+        std::fs::write(&garbage, b"not a database at all, just some bytes that are long enough").unwrap();
+        assert!(SqliteStore::peek_meta(&garbage, crate::owner::META_KEY).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn cols(store: &SqliteStore, table: &str) -> Vec<String> {
         store
             .conn
