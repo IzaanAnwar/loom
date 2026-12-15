@@ -1245,9 +1245,8 @@ pub fn linked_projects(db: &dyn HubStore) -> Result<Vec<String>> {
 }
 
 /// CER-646: a key people link by hand belongs to the hub's Jira project or one it allows: the hub writes its
-/// section into that story, so only projects its host chose.
-/// Whether `key` may be linked to a card: in a project the hub links, and no other card's story (two cards on one
-/// story would each write their own title to it).
+/// section into that story, so only projects its host chose. It is no other card's story either: two cards on one
+/// story would each write their own title to it.
 fn linkable(db: &dyn HubStore, key: &str) -> Result<()> {
     if let Some(holder) = db.jira_holder(key)? {
         return Err(Error::refused(format!("Jira story {key} is linked to {holder} already: one card per story")));
