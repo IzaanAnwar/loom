@@ -1753,10 +1753,14 @@ fn an_upgrade_from_the_unfenced_note_writes_nothing_and_link_changes_are_paced()
 
     // Stories still carrying a retired browser link (a hub that wrote them before the desktop link) move over a
     // few per pass; with no public URL nothing is rewritten for the link alone.
+    // Only the link line differs from what the hub writes now: the rest of each recorded note is kept.
     let legacy = |h: &Hub| {
         for n in 1..=12 {
-            let old = format!("TEAM-{n} on the team board: https://hub.acme.example/hub/board/TEAM-{n}\nWritten by loom: the status follows the card's facts.");
-            h.db.jira_written(&format!("TEAM-{n}"), &old, false).unwrap();
+            let id = format!("TEAM-{n}");
+            let note = h.db.card(&id).unwrap().unwrap().jira_note.unwrap();
+            let rest = note.split_once('\n').map_or("", |(_, rest)| rest);
+            let old = format!("{id} on the team board: https://hub.acme.example/hub/board/{id}\n{rest}");
+            h.db.jira_written(&id, &old, false).unwrap();
         }
     };
     legacy(&h);
