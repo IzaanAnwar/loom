@@ -63,7 +63,7 @@ url="https://github.com/$repo/pull/$pr"
 ignored_json="$(printf '%s\n' ${ignored[@]+"${ignored[@]}"} | jq -R . | jq -sc 'map(select(. != ""))')"
 
 # A failed delete only warns: the merge already happened, and a re-run tries again.
-# CER-842: some repos (certping-labs) allow only squash, so a fixed --merge is refused there.
+# Some repos allow only squash or rebase, so a fixed --merge is refused there.
 merge_method() {
   local allowed
   allowed=$(gh api "repos/$repo" -q '[.allow_merge_commit, .allow_squash_merge, .allow_rebase_merge] | @tsv' 2>/dev/null) \
