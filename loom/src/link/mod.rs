@@ -424,18 +424,55 @@ pub fn pass_if_linked(app: &mut App) -> Result<Option<Pass>> {
 
 pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Result<Pass> {
     let holder = crate::server::random_hex(8)?;
+    if !take_lease(app, &holder)? {
+        return Ok(Pass { offline: Some("another link pass is running; this one waits its turn".into()), ..Default::default() });
+    }
+    pass_holding(app, hub, rules, &holder)
+}
+
+/// How long `loom link sync` waits for another pass to end, and how often it looks.
+const SYNC_WAITS: std::time::Duration = std::time::Duration::from_secs(120);
+const SYNC_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// CER-849: `loom link sync`'s pass waits its turn: while another pass holds the link lease, `wait` says whether to
+/// keep waiting (it sleeps between looks), and this pass runs once that one ended. Exit 3 when `wait` gives up.
+pub fn pass_in_turn(
+    app: &mut App,
+    hub: &dyn HubLink,
+    rules: &dyn rules::Outbound,
+    wait: &mut dyn FnMut() -> bool,
+) -> Result<Pass> {
+    let holder = crate::server::random_hex(8)?;
+    while !take_lease(app, &holder)? {
+        if !wait() {
+            return Err(Error::new(
+                crate::error::ErrorCode::Timeout,
+                format!(
+                    "another link pass has run for over {}s and still holds the link; nothing was sent this time, \
+                     the queue stays (`loom link sync` again once it ends)",
+                    SYNC_WAITS.as_secs()
+                ),
+            ));
+        }
+    }
+    pass_holding(app, hub, rules, &holder)
+}
+
+/// Takes the link lease for `holder` when no live pass holds it.
+fn take_lease(app: &mut App, holder: &str) -> Result<bool> {
     let now = app.clock.now();
-    let taken = app.write(Source::Sync, |tx, _| {
+    app.write(Source::Sync, |tx, _| {
         if !lease_free(tx.meta(LEASE)?.as_deref(), now) {
             return Ok(false);
         }
         tx.set_meta(LEASE, &format!("{holder}|{}", now.plus(LEASE_FOR)))?;
         Ok(true)
-    })?;
-    if !taken {
-        return Ok(Pass { offline: Some("another link pass is running; this one waits its turn".into()), ..Default::default() });
-    }
-    let done = pass_held(app, hub, rules, &holder);
+    })
+}
+
+/// The pass `holder` runs under the lease it took, which it gives back at the end.
+fn pass_holding(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, holder: &str) -> Result<Pass> {
+    let done = pass_held(app, hub, rules, holder);
     let _ = app.write(Source::Sync, |tx, _| {
         if tx.meta(LEASE)?.is_some_and(|v| v.starts_with(&format!("{holder}|"))) {
             tx.delete_meta(LEASE)?;
@@ -942,7 +979,17 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
         LinkCmd::Sync => {
             let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
             let hub = HttpTransport::new(&link.url, &read_token(app)?);
-            let p = pass(app, &hub, &rules::AllowList)?;
+            let started = std::time::Instant::now();
+            let mut said = false;
+            let mut wait = || {
+                if !said {
+                    eprintln!("loom: another link pass is running; this one waits for it to end");
+                    said = true;
+                }
+                std::thread::sleep(SYNC_POLL);
+                started.elapsed() < SYNC_WAITS
+            };
+            let p = pass_in_turn(app, &hub, &rules::AllowList, &mut wait)?;
             let mut text = match &p.offline {
                 Some(why) => format!("the hub is out of reach ({why}); facts stay queued"),
                 None => format!("{} outcomes ({} new here), {} facts sent", p.outcomes.len(), p.adopted.len(), p.facts),

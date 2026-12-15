@@ -1334,6 +1334,41 @@ fn link_passes_take_turns() {
     assert_eq!((ids("TEAM-1"), ids("TEAM-2"), ids("TEAM-3")), (vec![], vec![], vec![c.clone()]));
 }
 
+/// CER-849: `loom link sync` while another pass holds the link waits for it to end and then runs its own pass, never
+/// reporting the hub out of reach; one that waited too long says another pass still runs.
+#[test]
+fn link_sync_waits_for_a_running_pass() {
+    let h = start_hub("hub-sync-waits");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Export", None, Some("acme-ana".into()), now).unwrap();
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    let held = |a: &mut App| {
+        let until = a.clock.now().plus(std::time::Duration::from_secs(300));
+        a.write(Source::Sync, |tx, _| tx.set_meta("link.lease", &format!("another|{until}"))).unwrap();
+    };
+    held(&mut a);
+    let mut other = laptop(&h.dir, "a");
+    let mut looks = 0;
+    let mut wait = || {
+        looks += 1;
+        // The running pass ends.
+        other.write(Source::Sync, |tx, _| tx.delete_meta("link.lease")).unwrap();
+        true
+    };
+    let p = link::pass_in_turn(&mut a, &to_a, &link::rules::AllowList, &mut wait).unwrap();
+    assert_eq!(looks, 1);
+    assert!(p.offline.is_none(), "{p:?}");
+    assert_eq!(p.outcomes, vec!["TEAM-1".to_string()], "the pass itself ran");
+
+    held(&mut a);
+    let err = link::pass_in_turn(&mut a, &to_a, &link::rules::AllowList, &mut || false).unwrap_err();
+    assert_eq!(err.code, loom::error::ErrorCode::Timeout);
+    assert!(err.message.contains("another link pass") && !err.message.contains("out of reach"), "{}", err.message);
+}
+
 /// Round 6: a long Jira sync renews its lease before each Jira call, so no second sync starts behind it; and a sync
 /// whose lease was lost stops.
 #[test]
