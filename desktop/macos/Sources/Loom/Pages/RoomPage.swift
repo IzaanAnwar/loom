@@ -254,6 +254,10 @@ private struct RoomConversation: View {
         }
     }
 
+    private var placeholder: String {
+        to == "all" ? "Message the room" : "Message " + to
+    }
+
     /// The item an item channel's messages are about.
     private var work: String? {
         if case .channel(let id, _) = target, !["all", "owner"].contains(id), !id.hasPrefix("repo:") { return id }
@@ -293,7 +297,7 @@ private struct RoomConversation: View {
                 }
                 Divider()
                 HStack(alignment: .bottom) {
-                    TextField(to.map { "Message \($0)" } ?? "Message the room", text: $draft, axis: .vertical)
+                    TextField(placeholder, text: $draft, axis: .vertical)
                         .lineLimit(1...6)
                         .onSubmit(send)
                     Toggle("Ask", isOn: $asRequest).toggleStyle(.checkbox).help("Send as a request that waits for an answer")
