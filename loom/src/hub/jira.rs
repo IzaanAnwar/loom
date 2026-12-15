@@ -590,7 +590,7 @@ fn sync_held(
 mod tests {
     use super::*;
 
-    /// Review round 2 S3: the hub's Jira calls keep the longer Jira deadline, not `gh`'s minute.
+    /// The hub's Jira calls keep the longer Jira deadline, not `gh`'s minute.
     #[test]
     fn hub_jira_calls_get_the_jira_deadline() {
         assert_eq!(DEADLINE, acli::MIN_DEADLINE);

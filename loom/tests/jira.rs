@@ -622,7 +622,7 @@ fn ignored_labels_deleted_keys_and_cancelled_cards() {
     let out = j.ok(&["sync", "jira"]);
     let warned = out["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("ENG-77"));
     assert!(warned && out["error"].is_null(), "a deleted linked issue is skipped, not fatal: {out}");
-    // Review round 1 N2: the warning names the read that failed, not the issue's comments.
+    // The warning names the read that failed, not the issue's comments.
     let named = out["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).any(|w| {
         w.starts_with("linked issue ENG-77: ") && w.contains("acli jira workitem search for key = ENG-77")
     });

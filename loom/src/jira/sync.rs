@@ -784,7 +784,7 @@ mod tests {
         .unwrap();
     }
 
-    /// Review round 1 N2: the sync's Jira deadline is at least two minutes by default, and a shorter timeout the
+    /// The sync's Jira deadline is at least two minutes by default, and a shorter timeout the
     /// user chose is kept.
     #[test]
     fn a_user_timeout_is_kept_even_when_shorter() {
@@ -795,7 +795,7 @@ mod tests {
         assert_eq!(db.read(|r| deadline(r, &cfg)).unwrap(), acli::MIN_DEADLINE);
         cfg.settings.insert(crate::gh::cmd::TIMEOUT_KEY.into(), "30s".into());
         assert_eq!(db.read(|r| deadline(r, &cfg)).unwrap(), Duration::from_secs(30));
-        // Review round 2 (round 1 N2): the user's file setting the built-in value is still the user's choice.
+        // The user's file setting the built-in value is still the user's choice.
         let user = crate::config::Config::layered("[settings]\n\"sync.gh_timeout\" = \"60s\"\n", "user").unwrap();
         assert_eq!(db.read(|r| deadline(r, &user)).unwrap(), Duration::from_secs(60));
         let other = crate::config::Config::layered("[settings]\n\"room.page\" = \"20\"\n", "user").unwrap();

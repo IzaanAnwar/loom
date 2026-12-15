@@ -148,8 +148,8 @@ struct Preview {
     skip_repo: Vec<String>,
 }
 
-/// The site `acli` is signed in to, for a dry run with a project and no site: asked with the Jira sync's deadline
-/// (review round 2 S3), so a slow answer is not cut off at `gh`'s minute and a timeout the user chose is kept.
+/// The site `acli` is signed in to, for a dry run with a project and no site: asked with the Jira sync's deadline,
+/// so a slow answer is not cut off at `gh`'s minute and a timeout the user chose is kept.
 fn preview_site(app: &mut App, lookup: impl FnOnce(std::time::Duration) -> std::result::Result<String, String>) -> Result<String> {
     let t = app.read(|r, ctx| crate::jira::sync::deadline(r, ctx.cfg))?;
     lookup(t).map_err(Error::internal)
@@ -259,7 +259,7 @@ fn jira_locked(
 mod tests {
     use super::*;
 
-    /// Review round 2 S3: a dry run's site lookup gets the Jira deadline, not `gh`'s minute; a user timeout is kept.
+    /// A dry run's site lookup gets the Jira deadline, not `gh`'s minute; a user timeout is kept.
     #[test]
     fn a_dry_run_site_lookup_gets_the_jira_deadline() {
         let dir = std::env::temp_dir().join(format!("loom-jira-preview-site-{}", std::process::id()));
