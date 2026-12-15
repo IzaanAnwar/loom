@@ -153,7 +153,7 @@ fn a_foreign_prs_copied_work_id_does_not_attach_its_release_to_local_work() {
     assert!(shipped.is_empty());
 }
 
-/// Review round 2 S4: folding a duplicate release into the one holding its tags never brings back an item unlinked
+/// Folding a duplicate release into the one holding its tags never brings back an item unlinked
 /// from the survivor: neither onto its work list nor as the item's release.
 #[test]
 fn merging_a_duplicate_keeps_the_survivors_unlink() {

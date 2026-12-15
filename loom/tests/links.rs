@@ -268,7 +268,7 @@ fn a_teammates_pr_naming_an_item_by_number_is_proposed_not_linked() {
     let foreign = n(31, "mailbox-settings".into(), foreign_body);
     sync_by(&mut env, ana, &[&foreign]);
     assert!(links(&mut env, &url(ENG, 31)).is_empty(), "foreign work ids in the PR body are proposals");
-    // Review round 1 N4 (CER-757): a release of that merge respects the sync's decision, even when the merge commit
+    // A release of that merge respects the sync's decision, even when the merge commit
     // copied the same `Work:` line.
     let range = loom::gh::release::Range {
         branches: vec!["mailbox-settings".into()],
