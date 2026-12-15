@@ -126,33 +126,42 @@ pub(crate) fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
     Some((&tag[..start], parts?))
 }
 
-/// Words that mark a pre-release after a version number (`1.0.0-rc1`, `v2-beta3`, `1.0rc1`, `1.0.0.dev2`).
-const PRE_RELEASE: &[&str] = &["alpha", "a", "beta", "b", "rc", "pre", "preview", "dev", "snapshot", "canary", "nightly"];
-
-/// A pre-release or build tag: a digit followed by a pre-release word (`PRE_RELEASE`), directly or after `-` or `.`
-/// (`rel-v1.0.0-rc1`, `v2-beta3`, `rel-v10-rc1`), or by `+` (build metadata, `v1.2.0+build5`). Its prefix is never a
-/// release family of its own. Any other suffix keeps the tag: `rel-v1.0.0-hotfix1`, `release-2026.12.01-1`.
+/// A pre-release or build tag: a version sits before its last number, followed by a suffix. The version is a run of
+/// digits and dots that starts the tag, follows a character that is no letter or digit, or follows a `v` that does;
+/// the suffix is letters right after its last digit (`v1.0rc1`) or a `-`, `+`, `.` or `_` and more (`rel-v1.0.0-rc1`,
+/// `v2-beta3`, `v1.2.0+build5`, `rel-v1.0.0-hotfix1`, `release-2026.12.01-1`). Its prefix is never a release family of
+/// its own: a name that merely ends in a digit (`app2-v1.0.0`, `x86-v3`) is no version.
 pub(crate) fn prerelease(tag: &str) -> bool {
-    let b = tag.as_bytes();
-    (0..b.len()).filter(|i| b[*i].is_ascii_digit()).any(|i| {
-        let rest = &tag[i + 1..];
-        if rest.starts_with('+') {
-            return true;
-        }
-        let rest = rest.strip_prefix(['-', '.']).unwrap_or(rest);
-        let word: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
-        PRE_RELEASE.contains(&word.to_ascii_lowercase().as_str())
-    })
+    let Some((prefix, _)) = version(tag) else { return false };
+    let head = prefix.trim_end_matches(|c: char| c.is_ascii_alphabetic() || matches!(c, '-' | '+' | '.' | '_'));
+    if head.len() == prefix.len() || !head.ends_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let before = head.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let starts = |s: &str| s.chars().last().is_none_or(|c| !c.is_ascii_alphanumeric());
+    starts(before) || before.strip_suffix(['v', 'V']).is_some_and(starts)
 }
 
-/// Review round 3 N1: which suffixes make a pre-release.
 #[cfg(test)]
 #[test]
-fn pre_releases_are_told_by_the_word_after_a_number() {
-    for t in ["rel-v1.0.0-rc1", "v2-beta3", "rel-v10-rc1", "v1.2.0+build5", "core.v0.8.49-rc.2", "v1.0rc1", "v1.0.0.dev2"] {
+fn a_pre_release_is_a_version_with_a_suffix_before_its_last_number() {
+    let pre = [
+        "rel-v1.0.0-rc1",
+        "v2-beta3",
+        "rel-v10-rc1",
+        "v1.2.0+build5",
+        "core.v0.8.49-rc.2",
+        "v1.0rc1",
+        "v1.0.0.dev2",
+        "rel-v1.0.0-hotfix1",
+        "release-2026.12.01-1",
+        "v1.0.0-build5",
+        "1.0.0-m1",
+    ];
+    for t in pre {
         assert!(prerelease(t), "{t}");
     }
-    for t in ["rel-v1.0.0-hotfix1", "release-2026.12.01-1", "rel-v0.3.19", "obs.v0.9.66", "app2-v1.0.0", "pre.v0.8.47", "v1.0.0-build5"] {
+    for t in ["rel-v0.3.19", "obs.v0.9.66", "app2-v1.0.0", "x86-v3", "pre.v0.8.47", "v1", "2026.12.01", "build"] {
         assert!(!prerelease(t), "{t}");
     }
 }
@@ -781,7 +790,7 @@ mod tests {
         assert!(parse_tag_arg(&c, "zz=v1").is_err());
     }
 
-    /// Review round 1 N4: with no earlier tag, a first tag reads its whole history only when allowed (a key that has no
+    /// With no earlier tag, a first tag reads its whole history only when allowed (a key that has no
     /// release at all); otherwise it asks for the range.
     #[test]
     fn a_first_tag_reads_its_whole_history_only_when_allowed() {

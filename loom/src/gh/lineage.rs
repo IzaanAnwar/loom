@@ -562,7 +562,7 @@ mod tests {
         let q = query(&cfg(), &ask).unwrap().unwrap();
         assert!(q.contains("t0: repository(owner: \"acme\", name: \"acme-app\") { refs(refPrefix: \"refs/tags/\", query: \"rel-v\", first: 5, orderBy: {field: TAG_COMMIT_DATE, direction: DESC})"));
         assert!(!q.contains("t1:"));
-        // Review round 2 S5 and round 1 N5: a `+` tag prefix is asked for, and a next page after its cursor.
+        // A `+` tag prefix is asked for, and a next page after its cursor.
         assert!(q.contains("t2: repository(owner: \"acme\", name: \"acme-app\") { refs(refPrefix: \"refs/tags/\", query: \"app+v\", after: \"Y3Vyc29yOnYyOpHOAA==\", first: 5,"), "{q}");
         assert!(q.contains("pageInfo { hasNextPage endCursor }"));
         assert!(!q.contains("t3:"), "a cursor is checked like any other value");

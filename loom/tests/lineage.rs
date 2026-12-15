@@ -826,8 +826,8 @@ fn a_new_prod_tag_whose_deploy_passed_is_recorded_by_the_sync_once() {
     assert_eq!(ids, vec!["REL-1", "REL-2", "REL-3"]);
 }
 
-/// Review round 1 S1 (CER-748): a key with no release records its first prod tag matching `[coord] prod_tags`, with
-/// the tag's whole history; an rc tag never counts, also one of the same prefix (round 2). A new family on a key that
+/// A key with no release records its first prod tag matching `[coord] prod_tags`, with
+/// the tag's whole history; an rc tag never counts, also one of the same prefix. A new family on a key that
 /// has a release needs an earlier tag of its own to start from: it is never recorded with the whole history.
 #[test]
 fn a_first_prod_tag_matching_prod_tags_is_recorded_with_its_whole_history() {
@@ -863,7 +863,7 @@ fn a_first_prod_tag_matching_prod_tags_is_recorded_with_its_whole_history() {
     assert!(warned, "{:?}", all.health.warnings);
 }
 
-/// Review round 2, round 1 N5 (CER-748): newer tags sharing the `rel-v` prefix that are no prod release (rcs here)
+/// Newer tags sharing the `rel-v` prefix that are no prod release (rcs here)
 /// fill the first page of the ask; the sync reads the next page after its cursor and records the prod tag behind
 /// them.
 #[test]
@@ -897,7 +897,7 @@ fn a_prod_tag_behind_a_page_of_rejected_tags_is_recorded() {
     assert_eq!(rel.work_ids, vec![earlier, head]);
 }
 
-/// Review round 3 S1 (CER-748): a page past the first that cannot be read leaves the key unrecorded this sync, with
+/// A page past the first that cannot be read leaves the key unrecorded this sync, with
 /// a warning: the tags already read would start at the clone's rel-v1.0.0 and hide that first prod tag for good. A
 /// sync whose pages run out before a recorded tag says so.
 #[test]
@@ -936,7 +936,7 @@ fn a_failed_tag_page_records_nothing_for_its_key_and_running_out_of_pages_warns(
     assert!(warned, "{:?}", fetched.0.releases);
 }
 
-/// Review round 2 S2 (CER-748): the sync read a fresh key's first tag with its whole history; a release recorded for
+/// The sync read a fresh key's first tag with its whole history; a release recorded for
 /// the key by hand before the sync applies makes that range stale: it is not recorded, and the sync says why.
 #[test]
 fn a_release_recorded_meanwhile_stops_a_whole_history_range() {

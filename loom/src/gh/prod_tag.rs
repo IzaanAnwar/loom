@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(deployed(&watch(), &tags, &deploy()), vec!["core.v0.8.45", "core.v0.8.46"], "oldest first");
     }
 
-    /// Review round 1 S1: a family nothing recorded (an rc line, a new preprod line) is a prod release only when its
+    /// A family nothing recorded (an rc line, a new preprod line) is a prod release only when its
     /// tag matches `[coord] prod_tags`, and those globs are what the sync asks for.
     #[test]
     fn only_successful_prod_tag_runs_count_and_a_new_family_needs_prod_tags() {
@@ -288,7 +288,7 @@ mod tests {
         assert!(deployed(&w, &qa, &deploy()).is_empty(), "a QA tag is never a prod release");
     }
 
-    /// Review round 2 (round 1 S1): an rc of the same prefix parses as family `rel-v1.0.0-rc`, which `rel-v*`
+    /// An rc of the same prefix parses as family `rel-v1.0.0-rc`, which `rel-v*`
     /// matches; it is dropped before a family is chosen, so only the stable tag counts.
     #[test]
     fn a_same_prefix_rc_is_no_prod_release() {
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(deployed(&w, &tags, &deploy()), ["rel-v1.0.0"], "a recorded rc is no family either");
     }
 
-    /// Review round 2 (round 1 N5): a page of QA tags, rcs and tags no prod glob admits holds nothing new, so the
+    /// A page of QA tags, rcs and tags no prod glob admits holds nothing new, so the
     /// sync reads the next page; a page that reaches a recorded tag stops it.
     #[test]
     fn a_page_of_rejected_tags_asks_for_the_next() {
