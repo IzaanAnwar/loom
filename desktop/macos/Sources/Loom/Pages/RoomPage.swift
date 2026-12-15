@@ -244,17 +244,19 @@ private struct RoomConversation: View {
         }
     }
 
-    /// Who a message goes to, and the item it is about.
-    private var to: String? {
+    /// Who a message goes to: a person, a teammate's session, a repo's channel, or everyone.
+    private var to: String {
         switch target {
         case .person(let id): id
         case .teammateSession(let address): address
-        default: nil
+        case .channel(let id, _) where id.hasPrefix("repo:"): id
+        default: "all"
         }
     }
 
+    /// The item an item channel's messages are about.
     private var work: String? {
-        if case .channel(let id, _) = target, id.contains("-"), !id.hasPrefix("repo:") { return id }
+        if case .channel(let id, _) = target, !["all", "owner"].contains(id), !id.hasPrefix("repo:") { return id }
         return nil
     }
 
@@ -341,7 +343,7 @@ private struct RoomConversation: View {
         guard !text.isEmpty else { return }
         let args = JSON.args([
             "text": .string(text),
-            "to": to.map(JSON.string),
+            "to": .string(to),
             "work": work.map(JSON.string),
             "kind": asRequest ? "request" : nil,
             "by": asRequest ? "1h" : nil,

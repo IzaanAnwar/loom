@@ -857,7 +857,11 @@ mod tests {
         let mut app = scratch("item");
         let created = app
             .write(Source::Ui, |tx, ctx| {
-                let input = loom::domain::input::WorkCreate { title: "Example item".into(), ..Default::default() };
+                let input = loom::domain::input::WorkCreate {
+                    title: "Example item".into(),
+                    kind: Some(loom::domain::model::WorkType::Feature),
+                    ..Default::default()
+                };
                 ops::work::create(tx, ctx, &input)
             })
             .unwrap();
@@ -881,19 +885,34 @@ mod tests {
         assert_eq!(promoted["planned"], json!([id]), "promote puts the epic on now");
     }
 
-    /// CER-772: the owner posts in the room, reads the message with its receipts, and marks the channel read.
+    /// CER-772: the owner posts in an item's channel, reads the message with its receipts, and marks the channel
+    /// read; every post names its audience.
     #[test]
     fn room_post_reaches_the_stream() {
         let mut app = scratch("room");
+        let item = app
+            .write(Source::Ui, |tx, ctx| {
+                let input = loom::domain::input::WorkCreate {
+                    title: "Release notes".into(),
+                    kind: Some(loom::domain::model::WorkType::Docs),
+                    ..Default::default()
+                };
+                ops::work::create(tx, ctx, &input)
+            })
+            .unwrap()
+            .work
+            .id;
         let call = |app: &mut App, op: Operation, args: Value| dispatch(app, op, args).unwrap().unwrap();
-        let sent = call(&mut app, Operation::RoomPost, json!({"text": "standup at ten"}));
+        let sent = call(&mut app, Operation::RoomPost, json!({"to": "all", "text": "standup at ten", "work": item}));
         let id = sent["id"].as_str().expect("a sent message has an id").to_string();
         let shown = call(&mut app, Operation::RoomMessage, json!({"id": id}));
         assert!(shown.to_string().contains("standup at ten"));
-        let page = call(&mut app, Operation::RoomStream, json!({}));
+        let page = call(&mut app, Operation::RoomStream, json!({"channel": item}));
         assert!(page.to_string().contains("standup at ten"), "{page}");
-        call(&mut app, Operation::RoomRead, json!({"channel": "all"}));
-        let refused = dispatch(&mut app, Operation::RoomPost, json!({"text": "x", "kind": "handoff"})).unwrap();
+        call(&mut app, Operation::RoomRead, json!({"channel": item}));
+        let unaddressed = dispatch(&mut app, Operation::RoomPost, json!({"text": "x"})).unwrap();
+        assert!(unaddressed.is_err(), "a post names who it is for");
+        let refused = dispatch(&mut app, Operation::RoomPost, json!({"to": "all", "text": "x", "kind": "handoff"})).unwrap();
         assert!(refused.unwrap_err().message.contains("handoff names its item"));
     }
 

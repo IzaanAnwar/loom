@@ -12,7 +12,7 @@ use loom::domain::team::{Address, Envelope, TeamKind};
 use loom::hub::{self, HubConfig, HubState, model::Person};
 use loom::link::{self, HttpTransport, Linked};
 use loom::store::hub::{HubStore, SqliteHub};
-use loom::store::{Db, Reader};
+use loom::store::Db;
 
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 
