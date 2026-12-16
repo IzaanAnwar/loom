@@ -8,7 +8,8 @@
 //!
 //! The account is the database path for the board token and `<database path>#<file name>` for the other secrets, so
 //! every database keeps its own. A secret's old file next to the database is moved into the store the first time it
-//! is read, then deleted.
+//! is read, then deleted. A file whose value differs from the store's is never deleted: it moves in when it is the
+//! newer one (the hub token's, written only while the store can't be used), and otherwise stays as it is.
 //!
 //! Only the Keychain asks before another program reads an item. Any program running as the user reads the
 //! Credential Manager entry or the Secret Service item without a prompt: no weaker than a 0600 file, but no barrier
@@ -84,13 +85,22 @@ pub struct Secret {
     /// What the value is read under (the hub token: the link it belongs to). This process's copy read under
     /// anything else is stale, so the store is read again.
     under: String,
+    /// The file is written only while the store can't be used, so a file whose value differs from the store's is
+    /// the newer one and moves in. Otherwise the store's value wins and a differing file stays where it is.
+    newer_in_file: bool,
 }
 
 impl Secret {
     /// A secret whose account is `<database path>#<file>`.
     pub fn new(db: &Path, file: &str, what: &'static str, valid: fn(&str) -> bool) -> Secret {
         let file_path = db.parent().map(|d| d.join(file)).unwrap_or_else(|| PathBuf::from(file));
-        Secret { what, file: file_path, account: format!("{}#{file}", db_account(db)), valid, under: String::new() }
+        let account = format!("{}#{file}", db_account(db));
+        Secret { what, file: file_path, account, valid, under: String::new(), newer_in_file: false }
+    }
+
+    /// A secret whose file, when it differs from the store, is the newer value (`newer_in_file`).
+    pub fn newer_in_file(self) -> Secret {
+        Secret { newer_in_file: true, ..self }
     }
 
     /// The secret read under `under`: a copy this process read under another value is read again.
@@ -170,11 +180,12 @@ fn remembered(s: &Secret) -> Option<String> {
     values.get(&s.account).filter(|(under, _)| *under == s.under).map(|(_, value)| value.clone())
 }
 
-/// The secret in `store`; when the store has none, its old file's value moved in and the file deleted.
+/// The secret in `store`; when the store has none, its old file's value moved in and the file deleted. A file whose
+/// value differs from the store's is never deleted: it moves in when it is the newer one (`newer_in_file`).
 pub fn load(store: &dyn Store, s: &Secret) -> Result<Held> {
-    if let Some(v) = remembered(s) {
-        // The store holds it: a file that came back since is never read, only deleted.
-        remove(&s.file)?;
+    if let Some(v) = remembered(s)
+        && newer_file(s, &v)?.is_none()
+    {
         return Ok(Held::Value(v));
     }
     let held = locked(s, || load_unlocked(store, s))?;
@@ -186,8 +197,9 @@ pub fn load(store: &dyn Store, s: &Secret) -> Result<Held> {
 
 /// The secret, or a new one from `make` put in the store; `None` when the store can't be used.
 pub fn load_or_create(store: &dyn Store, s: &Secret, make: impl FnOnce() -> Result<String>) -> Result<Option<String>> {
-    if let Some(v) = remembered(s) {
-        remove(&s.file)?;
+    if let Some(v) = remembered(s)
+        && newer_file(s, &v)?.is_none()
+    {
         return Ok(Some(v));
     }
     let value = locked(s, || match load_unlocked(store, s)? {
@@ -204,7 +216,7 @@ pub fn load_or_create(store: &dyn Store, s: &Secret, make: impl FnOnce() -> Resu
     Ok(value)
 }
 
-/// Puts `value` in the store and deletes the old file; false when the store can't be used.
+/// Puts `value` in the store and deletes the old file, which it replaces; false when the store can't be used.
 pub fn keep(store: &dyn Store, s: &Secret, value: &str) -> Result<bool> {
     let kept = locked(s, || Ok(matches!(put(store, s, value)?, Held::Value(_))))?;
     if kept {
@@ -240,8 +252,10 @@ pub fn warn_file(s: &Secret) {
 fn load_unlocked(store: &dyn Store, s: &Secret) -> Result<Held> {
     match store.read(&s.account) {
         Ok(Some(v)) if (s.valid)(&v) => {
-            remove(&s.file)?;
-            return Ok(Held::Value(v));
+            return match newer_file(s, &v)? {
+                Some(newer) => put(store, s, &newer),
+                None => Ok(Held::Value(v)),
+            };
         }
         Ok(_) => {}
         Err(None) => return Ok(Held::NoStore),
@@ -250,6 +264,16 @@ fn load_unlocked(store: &dyn Store, s: &Secret) -> Result<Held> {
     match s.read_file()? {
         Some(v) => put(store, s, &v),
         None => Ok(Held::Missing),
+    }
+}
+
+/// The file's value when it is newer than the store's `held` (`newer_in_file`). A file holding `held` is a leftover
+/// copy and is deleted; any other file is left as it is.
+fn newer_file(s: &Secret, held: &str) -> Result<Option<String>> {
+    match s.read_file()? {
+        Some(f) if f == held => remove(&s.file).map(|()| None),
+        Some(f) if s.newer_in_file => Ok(Some(f)),
+        _ => Ok(None),
     }
 }
 
@@ -544,7 +568,7 @@ mod none {
 /// A store in memory for tests: `usable` false answers as a system with no store does.
 #[cfg(test)]
 pub(crate) mod fake {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
     use super::{Reply, Store};
@@ -552,9 +576,9 @@ pub(crate) mod fake {
     #[derive(Default)]
     pub struct Fake {
         pub items: RefCell<BTreeMap<String, String>>,
-        pub unusable: bool,
+        pub unusable: Cell<bool>,
         /// How many reads reached it.
-        pub reads: std::cell::Cell<usize>,
+        pub reads: Cell<usize>,
     }
 
     thread_local! {
@@ -568,7 +592,12 @@ pub(crate) mod fake {
 
     impl Fake {
         pub fn unusable() -> Fake {
-            Fake { unusable: true, ..Fake::default() }
+            Fake { unusable: Cell::new(true), ..Fake::default() }
+        }
+
+        /// The store becomes usable or not, as a keychain that locks and unlocks again.
+        pub fn set_usable(&self, usable: bool) {
+            self.unusable.set(!usable);
         }
 
         /// What another process keeps: the store changes, this process's copy doesn't.
@@ -587,14 +616,14 @@ pub(crate) mod fake {
     impl Store for Fake {
         fn read(&self, account: &str) -> Reply<Option<String>> {
             self.reads.set(self.reads.get() + 1);
-            if self.unusable {
+            if self.unusable.get() {
                 return Err(None);
             }
             Ok(self.items.borrow().get(account).cloned())
         }
 
         fn write(&self, account: &str, _label: &str, value: &str) -> Reply<()> {
-            if self.unusable {
+            if self.unusable.get() {
                 return Err(None);
             }
             self.items.borrow_mut().insert(account.to_string(), value.to_string());
@@ -669,8 +698,42 @@ mod tests {
         assert_eq!(store.only().as_deref(), Some(old.as_str()));
         assert_eq!(load(&store, &s).unwrap(), Held::Value(old.clone()), "later: read from the store");
         fs::write(&s.file, "cd".repeat(32)).unwrap();
-        assert_eq!(load(&store, &s).unwrap(), Held::Value(old), "the store wins over a file that came back");
-        assert!(!s.file.exists(), "and that file goes too");
+        assert_eq!(load(&store, &s).unwrap(), Held::Value(old.clone()), "the store wins over a file that came back");
+        assert!(s.file.exists(), "a file that differs is never deleted");
+        fs::write(&s.file, &old).unwrap();
+        assert_eq!(load(&store, &s).unwrap(), Held::Value(old), "a copy of the store's value");
+        assert!(!s.file.exists(), "is a leftover and goes");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A store that was unusable for a while never costs a value written meanwhile: the hub token's file, written
+    /// only then, is the newer one and moves in; any other secret keeps the store's value and the file stays.
+    #[test]
+    fn a_file_written_while_the_store_was_away_is_never_lost() {
+        let dir = scratch("away");
+        let db = dir.join("loom.db");
+        let (old, new) = ("ab".repeat(32), "cd".repeat(32));
+        let store = Fake::default();
+        let token = Secret::new(&db, "hub.token", "the hub token", hex).newer_in_file();
+        assert!(keep(&store, &token, &old).unwrap());
+        store.set_usable(false);
+        assert!(!keep(&store, &token, &new).unwrap());
+        token.write_file(&new).unwrap();
+        assert_eq!(load(&store, &token).unwrap(), Held::NoStore);
+        store.set_usable(true);
+        assert_eq!(load(&store, &token).unwrap(), Held::Value(new.clone()), "the newer file moves in");
+        assert_eq!((store.only(), token.file.exists()), (Some(new.clone()), false));
+        forget(&token);
+        assert_eq!(load(&store, &token).unwrap(), Held::Value(new.clone()), "and stays");
+
+        let store = Fake::default();
+        let key = Secret::new(&db, "team.key", "the team key", hex);
+        assert_eq!(load_or_create(&store, &key, || Ok(old.clone())).unwrap(), Some(old.clone()));
+        key.write_file(&new).unwrap();
+        assert_eq!(load_or_create(&store, &key, || panic!("a second key")).unwrap(), Some(old.clone()));
+        forget(&key);
+        assert_eq!(load(&store, &key).unwrap(), Held::Value(old), "the store's key wins");
+        assert_eq!(fs::read_to_string(&key.file).unwrap(), new, "and the file is never deleted");
         let _ = fs::remove_dir_all(&dir);
     }
 

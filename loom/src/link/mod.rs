@@ -103,6 +103,8 @@ fn token_secret(db: &std::path::Path) -> Secret {
         let token = t.trim().rsplit('\n').next().unwrap_or_default().trim();
         !token.is_empty() && !token.contains(char::is_whitespace)
     })
+    // Only a `link join` while the store can't be used writes the file.
+    .newer_in_file()
 }
 
 /// The record `link join` kept: the hub's URL, then its token, so a reader that sees the new token before the new
@@ -1398,7 +1400,7 @@ mod token_tests {
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
         let cli = system_store::for_db(true);
         write_token_in(cli, &token_secret(&db), "https://hub.example", "lhub_cli").unwrap();
-        let key = LaptopKey::load_or_create(cli, &db).unwrap();
+        let key = LaptopKey::load_or_create(cli, &db, false).unwrap().0;
 
         let embedded = |db: &std::path::Path| {
             let cfg = crate::config::Config::layered("", "test").unwrap();
@@ -1463,6 +1465,48 @@ mod token_tests {
         assert_eq!(hub(&mut serve).unwrap(), Some(("https://b.example".into(), "lhub_b2".into())), "a new token");
         joined_elsewhere("https://c.example", "lhub_c", None);
         assert_eq!(hub(&mut serve).unwrap(), Some(("https://c.example".into(), "lhub_c".into())), "no TOKEN_GEN");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A store that is unusable for a while (a locked keychain over ssh, no session bus) costs nothing: once the
+    /// team key has been in the store, a process that finds the store unusable refuses instead of making a second
+    /// key, and a hub token `link join` kept in a file meanwhile moves into the store when it is back.
+    #[test]
+    fn a_store_that_comes_back_keeps_one_team_key_and_the_newer_hub_token() {
+        let dir = secret("comes-back").file.parent().unwrap().to_path_buf();
+        let db = dir.join("loom.db");
+        crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
+        let mut app = App {
+            db: crate::store::Db::open(&db).unwrap(),
+            cfg: crate::config::Config::layered("", "test").unwrap(),
+            clock: Box::new(crate::clock::FixedClock::new("2026-12-01T10:00:00Z".parse().unwrap())),
+            caller: crate::cli::app::Caller::default(),
+            json: false,
+        };
+        let store = system_store::fake::this_thread();
+        // Another process: it has no copy of its own yet.
+        let team_key = Secret::new(&db, "team.key", "the team key", |_| true);
+        let another_process = || system_store::forget(&team_key);
+
+        let key = sealed::key(&mut app).unwrap().public_hex();
+        store.set_usable(false);
+        another_process();
+        let refused = sealed::key(&mut app).err().expect("no second key while the store is away");
+        assert_eq!(refused.code, crate::error::ErrorCode::Refused, "{}", refused.message);
+        assert!(!dir.join("team.key").exists(), "no key file was made");
+        store.set_usable(true);
+        another_process();
+        assert_eq!(sealed::key(&mut app).unwrap().public_hex(), key, "the one key, back from the store");
+
+        let link = Linked { url: "https://hub.example".into(), person: "acme-ana".into(), prefix: "TEAM".into() };
+        keep_link(&mut app, &link, "lhub_first", None).unwrap();
+        store.set_usable(false);
+        keep_link(&mut app, &link, "lhub_newer", None).unwrap();
+        assert!(dir.join(TOKEN_FILE).exists(), "kept in its file while the store is away");
+        store.set_usable(true);
+        assert_eq!(linked_hub(&mut app).unwrap().unwrap().token, "lhub_newer", "the newer token wins");
+        assert!(!dir.join(TOKEN_FILE).exists(), "moved into the store");
+        assert_eq!(read_token_in(Some(store), &token_secret(&db)).unwrap(), "https://hub.example\nlhub_newer");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -16,7 +16,7 @@ use crate::domain::ops::{self, Ctx, emit};
 use crate::domain::team::sealed::{self as e2e, Boxed, LaptopKey, Payload, SealedKind};
 use crate::error::{Error, Result};
 use crate::hub::model::{LaptopKey as HubKey, SealedCopy, SealedWaiting};
-use crate::store::{EventQuery, Reader, Tx};
+use crate::store::{EventQuery, Reader, Store as _, Tx};
 
 pub const SENT: &str = "team.sealed.sent";
 pub const ARRIVED: &str = "team.sealed.arrived";
@@ -57,8 +57,17 @@ impl HttpTransport {
     }
 }
 
-pub(crate) fn key(app: &App) -> Result<LaptopKey> {
-    LaptopKey::load_or_create(app.secret_store()?, app.db.path())
+/// Set once this database's team key is in the system's store: from then on a store that can't be used is an error
+/// to fix, never a reason to make a second key in a file.
+const KEY_IN_STORE: &str = "team.key_in_store";
+
+pub(crate) fn key(app: &mut App) -> Result<LaptopKey> {
+    let before = app.db.read(|r| r.meta(KEY_IN_STORE))?.is_some();
+    let (key, in_store) = LaptopKey::load_or_create(app.secret_store()?, app.db.path(), before)?;
+    if in_store && !before {
+        app.db.write(|tx| tx.set_meta(KEY_IN_STORE, "1"))?;
+    }
+    Ok(key)
 }
 
 /// What this laptop takes now, by its owner's switches.

@@ -158,19 +158,27 @@ impl LaptopKey {
         LaptopKey { secret: SecretKey::generate(&mut OsRng) }
     }
 
-    /// This laptop's key for the database `db`: in `store` (`App::secret_store`), made there the first time. Without
-    /// a store (a test database) it is in `team.key` next to `db`, and so it is, with a warning, where the store can't
-    /// be used.
-    pub fn load_or_create(store: Option<&dyn Store>, db: &Path) -> Result<LaptopKey> {
+    /// This laptop's key for the database `db`, and whether it is in `store` (`App::secret_store`): made there the
+    /// first time. Without a store (a test database) it is in `team.key` next to `db`, and so it is, with a warning,
+    /// where the store can't be used, until it has been in the store (`in_store_before`): from then on a store that
+    /// can't be used is refused, so this laptop never makes a second key.
+    pub fn load_or_create(store: Option<&dyn Store>, db: &Path, in_store_before: bool) -> Result<(LaptopKey, bool)> {
         let secret = Secret::new(db, KEY_FILE, "the team key", |k| from_hex32(k).is_some());
         if let Some(store) = store {
             let made = || Ok(to_hex(&LaptopKey::generate().secret.to_bytes()));
             match system_store::load_or_create(store, &secret, made)? {
-                Some(hex) => return LaptopKey::from_hex(&hex, "the system's store"),
+                Some(hex) => return Ok((LaptopKey::from_hex(&hex, "the system's store")?, true)),
+                None if in_store_before => {
+                    return Err(Error::refused(format!(
+                        "this laptop's team key is in the system's credential store, which can't be used now, so \
+                         nothing was sealed or opened: {}",
+                        system_store::UNAVAILABLE
+                    )));
+                }
                 None => system_store::warn_file(&secret),
             }
         }
-        LaptopKey::load_or_create_file(&secret.file)
+        Ok((LaptopKey::load_or_create_file(&secret.file)?, false))
     }
 
     fn from_hex(hex: &str, place: &str) -> Result<LaptopKey> {
@@ -325,14 +333,14 @@ mod tests {
             .join(format!("loom-key-{}", crate::domain::ops::new_id("2026-11-30T10:00:00Z".parse().unwrap())));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("loom.db");
-        let a = LaptopKey::load_or_create(None, &db).unwrap();
-        let b = LaptopKey::load_or_create(None, &db).unwrap();
+        let a = LaptopKey::load_or_create(None, &db, false).unwrap().0;
+        let b = LaptopKey::load_or_create(None, &db, false).unwrap().0;
         assert_eq!(a.public_hex(), b.public_hex());
         let mode = std::fs::metadata(dir.join(KEY_FILE)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         std::fs::set_permissions(dir.join(KEY_FILE), std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(
-            LaptopKey::load_or_create(None, &db).err().is_some_and(|e| e.message.contains("chmod 600")),
+            LaptopKey::load_or_create(None, &db, false).err().is_some_and(|e| e.message.contains("chmod 600")),
             "a readable key is refused"
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -355,16 +363,16 @@ mod tests {
         let old = LaptopKey::generate();
         std::fs::write(dir.join(KEY_FILE), to_hex(&old.secret.to_bytes())).unwrap();
         let store = Fake::default();
-        let moved = LaptopKey::load_or_create(Some(&store), &db).unwrap();
+        let moved = LaptopKey::load_or_create(Some(&store), &db, false).unwrap().0;
         assert_eq!(moved.public_hex(), old.public_hex(), "the file's key moved in");
         assert!(!dir.join(KEY_FILE).exists(), "the old file is gone");
-        assert_eq!(LaptopKey::load_or_create(Some(&store), &db).unwrap().public_hex(), old.public_hex());
+        assert_eq!(LaptopKey::load_or_create(Some(&store), &db, false).unwrap().0.public_hex(), old.public_hex());
 
         let fresh = Fake::default();
         let other = dir.join("other").join("loom.db");
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
-        let made = LaptopKey::load_or_create(Some(&fresh), &other).unwrap();
-        assert_eq!(LaptopKey::load_or_create(Some(&fresh), &other).unwrap().public_hex(), made.public_hex());
+        let made = LaptopKey::load_or_create(Some(&fresh), &other, false).unwrap().0;
+        assert_eq!(LaptopKey::load_or_create(Some(&fresh), &other, false).unwrap().0.public_hex(), made.public_hex());
         assert!(fresh.only().is_some() && !other.with_file_name(KEY_FILE).exists(), "made in the store only");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -375,13 +383,13 @@ mod tests {
         use crate::system_store::fake::Fake;
         let dir = scratch("file");
         let db = dir.join("loom.db");
-        let a = LaptopKey::load_or_create(Some(&Fake::unusable()), &db).unwrap();
+        let a = LaptopKey::load_or_create(Some(&Fake::unusable()), &db, false).unwrap().0;
         assert!(dir.join(KEY_FILE).exists());
         if cfg!(unix) {
             assert_eq!(crate::sys::mode(&std::fs::metadata(dir.join(KEY_FILE)).unwrap()), Some(0o600));
         }
-        assert_eq!(LaptopKey::load_or_create(Some(&Fake::unusable()), &db).unwrap().public_hex(), a.public_hex());
-        assert_eq!(LaptopKey::load_or_create(None, &db).unwrap().public_hex(), a.public_hex());
+        assert_eq!(LaptopKey::load_or_create(Some(&Fake::unusable()), &db, false).unwrap().0.public_hex(), a.public_hex());
+        assert_eq!(LaptopKey::load_or_create(None, &db, false).unwrap().0.public_hex(), a.public_hex());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
