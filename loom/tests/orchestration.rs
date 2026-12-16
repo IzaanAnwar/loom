@@ -512,6 +512,57 @@ fn the_start_brief_puts_the_owners_rules_first_and_counts_broadcasts() {
     assert!(unread.to_string().contains("broadcast 3:"), "the broadcasts stay unread: {unread}");
 }
 
+/// D-1647: the "Needs you" list is given when it changes: the prompt context repeats nothing while the owner items
+/// are what the session was last shown, other sessions' items are counted at start only, and Stop asks for the block
+/// only when the list changed since the session's last reply.
+#[test]
+fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
+    let b = Bin::new("orch-needs-you");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    let ask = |sid: &str, what: &str, question: &str| {
+        let d = b.json(
+            &["decide", "ask", what, question, "the merge", "--situation", "CI is green", "--option", "Yes", "--does",
+              "merges it now", "--option", "No", "--does", "it waits"],
+            &[("CLAUDE_CODE_SESSION_ID", sid)],
+        );
+        d["id"].as_str().unwrap().to_string()
+    };
+    ask("s2", "From s2, CER-8: approve the landing copy", "Is the landing copy right?");
+    let first = ask("s1", "From s1, CER-7: approve the pricing table", "Is the pricing table right?");
+    let prompt = || {
+        context_of(&b.hook(
+            "context",
+            json!({"session_id": "s1", "cwd": landing, "prompt": "go on", "hook_event_name": "UserPromptSubmit"}),
+        ))
+    };
+    let stop = |reply: &str| {
+        b.hook(
+            "stop",
+            json!({"session_id": "s1", "hook_event_name": "Stop", "stop_hook_active": false,
+                   "last_assistant_message": reply}),
+        )
+    };
+    let listed = prompt();
+    assert!(listed.contains("These items need the owner (1 open)"), "{listed}");
+    assert!(!listed.contains("belong to other sessions"), "counted at start only: {listed}");
+    let again = prompt();
+    assert!(!again.contains("These items need the owner") && !again.contains("unchanged"), "{again}");
+    assert_eq!(stop("done")["decision"], "block", "the first reply presents the list");
+    assert_eq!(stop("Needs you:\n1. approve the pricing table"), Value::Null);
+    assert_eq!(stop("done"), Value::Null, "the same list again needs no block");
+    b.json(&["decide", "answer", &first, "Yes"], &[]);
+    assert_eq!(stop("done"), Value::Null, "nothing left to present");
+    ask("s1", "From s1, CER-9: choose the footer links", "Should the footer link the status page?");
+    assert_eq!(stop("done")["decision"], "block", "a new item changes the list");
+    let start = context_of(&b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": landing, "source": "resume", "hook_event_name": "SessionStart"}),
+    ));
+    assert!(start.contains("1 more owner item belongs to other sessions"), "{start}");
+}
+
 #[test]
 fn hooks_brief_at_start_deliver_messages_once_and_warn_in_claimed_areas() {
     let b = Bin::new("orch-hooks");

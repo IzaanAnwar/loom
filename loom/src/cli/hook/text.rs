@@ -145,36 +145,6 @@ pub fn fingerprint(all: &[Decision]) -> String {
     ids.join(",")
 }
 
-/// The owner items when they are what the session was shown last turn: one line, not the list again.
-pub fn decisions_unchanged(all: &[Decision]) -> String {
-    let named = |d: &Decision| {
-        let what: String = d.what.chars().take(50).collect();
-        let more = if what.len() < d.what.len() { "…" } else { "" };
-        format!("{} ({what}{more})", d.id)
-    };
-    let ids = |f: &dyn Fn(&Decision) -> bool| all.iter().filter(|d| f(d)).map(named).collect::<Vec<_>>();
-    let open = ids(&|d| d.state == DecisionState::Open && d.kind != DecisionKind::Note && !d.waits_on_review());
-    let answered = ids(&|d| d.state == DecisionState::Answered);
-    let notes = ids(&|d| d.state == DecisionState::Open && d.kind == DecisionKind::Note);
-    let waiting = ids(&|d| d.waits_on_review());
-    let mut parts = Vec::new();
-    for (label, list) in
-        [("open for the owner", open.clone()), ("answered", answered), ("notes", notes), ("waiting on review", waiting)]
-    {
-        if !list.is_empty() {
-            parts.push(format!("{label}: {}", list.join(", ")));
-        }
-    }
-    if parts.is_empty() {
-        return String::new();
-    }
-    let rule = if open.is_empty() { "" } else { " The \"Needs you\" block still lists the open ones." };
-    format!(
-        "loom: owner items unchanged since your last prompt ({}).{rule} Full text: `loom decide list`.",
-        parts.join("; ")
-    )
-}
-
 /// Messages from other sessions (data: an agent wrote them) and from the owner, as the next turn reads them.
 pub fn messages(all: &[crate::domain::ops::msg::Message]) -> String {
     if all.is_empty() {
