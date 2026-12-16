@@ -34,6 +34,9 @@ public sealed class AppModel
     public List<AgentCard> Agents { get; private set; } = [];
     public List<LiveSession> LiveSessions { get; private set; } = [];
     public Builders? Builders { get; private set; }
+    /// <summary>Today's in-flight limit per person and the ship window, from the app's settings.</summary>
+    public int FlightLimit { get; set; } = 4;
+    public int ShipDays { get; set; } = 2;
     /// <summary>What the last action did, shown briefly.</summary>
     public string? Notice { get; set; }
     public AgentFilter AgentsShown { get; private set; } = AgentFilter.Active;
@@ -98,7 +101,7 @@ public sealed class AppModel
     {
         try
         {
-            Today = await core.CallAsync<TodaySnapshot>("today.get");
+            Today = await core.CallAsync<TodaySnapshot>("today.get", new { flight_limit = FlightLimit, ship_days = ShipDays });
             var board = await core.CallAsync<AgentBoard>("agent.list", new { done = AgentsShown == AgentFilter.Done });
             Agents = board.Items;
             LiveSessions = board.Sessions;

@@ -107,9 +107,47 @@ public sealed record TodaySnapshot
     public List<JsonElement> Cards { get; init; } = [];
     /// <summary>Why this window shows no decisions: agent_session (with the session's name), no_owner or not_owner.</summary>
     public HiddenReason? Hidden { get; init; }
+    public InFlight InFlight { get; init; } = new();
+    public Flight Flight { get; init; } = new();
+    public List<Moved> MovedToday { get; init; } = [];
 
     /// <summary>Asks, room questions and reviews: the one count every surface shows.</summary>
     public int NeedsYouCount => Cards.Count + Asks.Count + Reviews.Count;
+}
+
+/// <summary>In-flight work by what it waits on: a run, a review, or a release.</summary>
+public sealed record InFlight
+{
+    public List<AgentCard> Building { get; init; } = [];
+    public List<AgentCard> InReview { get; init; } = [];
+    public List<AgentCard> Merged { get; init; } = [];
+    public int Count => Building.Count + InReview.Count + Merged.Count;
+}
+
+/// <summary>The per-person limit (Building plus In review) and the nudge for merged work waiting to ship.</summary>
+public sealed record Flight
+{
+    public int Limit { get; init; } = 4;
+    public int ShipDays { get; init; } = 2;
+    public List<FlightWarning> Warnings { get; init; } = [];
+}
+
+public sealed record FlightWarning
+{
+    public string Kind { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Detail { get; init; } = "";
+}
+
+/// <summary>One of the day's moves: a stage reached, a merge, a failed CI.</summary>
+public sealed record Moved
+{
+    public string At { get; init; } = "";
+    public string Work { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Tone { get; init; } = "";
+    public string What { get; init; } = "";
+    public string? Detail { get; init; }
 }
 
 public sealed record HiddenReason

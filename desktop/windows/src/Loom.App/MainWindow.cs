@@ -53,6 +53,8 @@ public sealed class MainWindow : Window
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1280, 820));
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "loom.ico"));
 
+        model.FlightLimit = Settings.Current.FlightLimit;
+        model.ShipDays = Settings.Current.ShipDays;
         panel = new ItemPanel(this);
         palette = new SearchPalette(this);
         foreach (var info in Destinations.All) pages[info.Page] = Create(info.Page);

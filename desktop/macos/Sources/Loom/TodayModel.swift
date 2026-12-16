@@ -106,11 +106,58 @@ struct TodaySnapshot: Decodable {
     let cards: [JSON]
     /// Why this window shows no decisions (`agent_session`, `no_owner`, `not_owner`); nil in the owner's own window.
     let hidden: JSON?
+    /// In-flight work by what it waits on.
+    let inFlight: InFlight
+    /// The per-person limit and the ship nudge, each with its cause and way out.
+    let flight: Flight
+    /// The day's moves: stages reached and CI that failed, newest first.
+    let movedToday: [Moved]
 
     enum CodingKeys: String, CodingKey {
-        case date, owner, decisions, asks, reviews, blocked, today, warnings, cards, hidden
+        case date, owner, decisions, asks, reviews, blocked, today, warnings, cards, hidden, flight
         case inProgress = "in_progress"
         case doneToday = "done_today"
+        case inFlight = "in_flight"
+        case movedToday = "moved_today"
+    }
+
+    struct InFlight: Decodable {
+        let building: [AgentCard]
+        let inReview: [AgentCard]
+        let merged: [AgentCard]
+
+        var count: Int { building.count + inReview.count + merged.count }
+
+        enum CodingKeys: String, CodingKey {
+            case building, merged
+            case inReview = "in_review"
+        }
+    }
+
+    struct Flight: Decodable {
+        struct Warning: Decodable, Hashable {
+            let kind: String
+            let title: String
+            let detail: String
+        }
+        let limit: Int
+        let shipDays: Int
+        let warnings: [Warning]
+
+        enum CodingKeys: String, CodingKey {
+            case limit, warnings
+            case shipDays = "ship_days"
+        }
+    }
+
+    struct Moved: Decodable, Identifiable, Hashable {
+        let at: String
+        let work: String
+        let title: String
+        let tone: String
+        let what: String
+        let detail: String?
+        var id: String { "\(at)|\(work)|\(what)" }
     }
 
     /// Asks, room questions and reviews: the one count every surface shows.
@@ -187,7 +234,12 @@ final class TodayModel {
     func refresh() async {
         guard let client else { return }
         do {
-            snapshot = try await client.call("today.get")
+            let defaults = UserDefaults.standard
+            let limits = TodayArgs(
+                flightLimit: (defaults.object(forKey: SettingKey.flightLimit) as? Int) ?? 4,
+                shipDays: (defaults.object(forKey: SettingKey.shipDays) as? Int) ?? 2
+            )
+            snapshot = try await client.call("today.get", arguments: limits)
             let board: AgentBoard = try await client.call("agent.list", arguments: AgentQuery(done: agentFilter == .done))
             agents = board.items
             liveSessions = board.sessions
@@ -328,6 +380,16 @@ final class TodayModel {
         } catch {
             sharedError = error.localizedDescription
         }
+    }
+}
+
+private struct TodayArgs: Encodable {
+    let flightLimit: Int
+    let shipDays: Int
+
+    enum CodingKeys: String, CodingKey {
+        case flightLimit = "flight_limit"
+        case shipDays = "ship_days"
     }
 }
 

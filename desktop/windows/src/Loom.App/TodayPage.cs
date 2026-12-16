@@ -65,7 +65,10 @@ public sealed class TodayPage(MainWindow shell) : Page(shell)
             if (board.Reviews.Count > 0) parts.Add(Plural(board.Reviews.Count, "review"));
         }
         var line = parts.Count == 0 ? "" : string.Join(" and ", parts) + ". ";
-        return line + $"{Plural(board.DoneToday.Count, "item")} finished today, and {board.InProgress.Count} in flight.";
+        line += board.MovedToday.Count == 0 ? "Nothing moved yet today" : $"{Plural(board.MovedToday.Count, "item")} moved today";
+        line += $", and {board.InFlight.Count} {(board.InFlight.Count == 1 ? "is" : "are")} in flight";
+        if (board.Flight.Warnings.Any(w => w.Kind == "over_limit")) line += $", over your limit of {board.Flight.Limit} building and in review";
+        return line + ".";
     }
 
     internal static string Plural(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";
@@ -116,14 +119,97 @@ public sealed class TodayPage(MainWindow shell) : Page(shell)
         return Ui.Group(group);
     }
 
-    /// <summary>The right column: today's items and what is in progress.</summary>
+    /// <summary>The right column: the day's moves, then in-flight work grouped by what it waits on, the limit on top.</summary>
     private FrameworkElement Side(TodaySnapshot board)
     {
-        var column = Ui.Column(24,
-            Rows.Section("Today’s items", board.Today, Shell, "today-items"),
-            Rows.Section("In flight", board.InProgress, Shell, "in-progress"),
-            Rows.Section("Done today", board.DoneToday, Shell, "done-today"));
-        foreach (var warning in board.Warnings) column.Children.Add(Ui.Banner(warning, null));
+        var column = Ui.Column(24, Moved(board.MovedToday), InFlight(board));
+        if (board.Today.Count > 0) column.Children.Add(Rows.Section("Planned today", board.Today, Shell, "planned-today"));
+        return column;
+    }
+
+    private FrameworkElement Moved(IReadOnlyList<Moved> moves)
+    {
+        var column = Ui.Column(8, Ui.Heading("Moved today", moves.Count)).Id("moved-today");
+        if (moves.Count == 0)
+        {
+            column.Children.Add(Ui.Prose("Nothing moved yet. Merges, QA deploys, releases and failed CI show here as they happen.", Ui.TextTertiary, 12));
+        }
+        foreach (var move in moves)
+        {
+            var time = DateTimeOffset.TryParse(move.At, out var at) ? at.ToLocalTime().ToString("HH:mm") : "";
+            var detail = move.Detail is null ? move.What : $"{move.What} · {move.Detail}";
+            var line = Ui.Columns("44, 18, *",
+                Ui.Caption(time, Ui.TextTertiary),
+                Mark(move.Tone),
+                Ui.Column(1, Ui.Text(move.Title), Ui.Caption(detail, Ui.TextTertiary)));
+            var work = move.Work;
+            column.Children.Add(Ui.Subtle(line, () => Shell.Open(new AppModel.Selection.Agent(work))).Tip($"{move.Work} · {move.Title}"));
+        }
+        return column;
+    }
+
+    /// <summary>A timeline's mark: its icon and colour say what kind of fact it was.</summary>
+    internal static FrameworkElement Mark(string tone)
+    {
+        var (glyph, fg, bg) = tone switch
+        {
+            "ok" => ("\uE73E", Ui.Success, Ui.SuccessSoft),
+            "bad" => ("\uE711", Ui.Critical, Ui.CriticalSoft),
+            "merged" => ("\uE8AB", Ui.Merged, Ui.MergedSoft),
+            "ask" => ("\uE783", Ui.Caution, Ui.CautionSoft),
+            "stage" => ("\uE72A", Ui.Accent, Ui.AccentSoft),
+            _ => ("\uE915", Ui.TextSecondary, Ui.Fill),
+        };
+        return new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = bg, Child = Ui.Icon(glyph, 9, fg).Center(), VerticalAlignment = VerticalAlignment.Top };
+    }
+
+    private FrameworkElement InFlight(TodaySnapshot board)
+    {
+        var flight = board.InFlight;
+        var column = Ui.Column(10, Ui.Heading("In flight", flight.Count)).Id("in-flight");
+        foreach (var warning in board.Flight.Warnings)
+        {
+            var open = warning.Kind == "over_limit" ? AskCard.Plain("Open Agents", () => Shell.Navigate(Destination.Agent)) : null;
+            column.Children.Add(open is null ? Ui.Banner(warning.Title, warning.Detail) : Ui.Banner(warning.Title, warning.Detail, open));
+        }
+        foreach (var warning in board.Warnings) column.Children.Add(Ui.Caption(warning));
+        if (flight.Count == 0)
+        {
+            column.Children.Add(Ui.Prose("Nothing is building or in review.", Ui.TextTertiary, 12));
+            return column;
+        }
+        const int shown = 8;
+        var group = Ui.Column(0);
+        var building = flight.Building.Take(shown).ToList();
+        var review = flight.InReview.Take(Math.Max(0, shown - building.Count)).ToList();
+        if (flight.Building.Count > 0)
+        {
+            group.Children.Add(Ui.MiniHead("Building", flight.Building.Count));
+            foreach (var card in building) group.Children.Add(Rows.Agent(card, Shell));
+        }
+        if (flight.InReview.Count > 0)
+        {
+            group.Children.Add(Ui.MiniHead("In review", flight.InReview.Count));
+            foreach (var card in review) group.Children.Add(Rows.Agent(card, Shell));
+        }
+        var hidden = flight.Building.Count - building.Count + flight.InReview.Count - review.Count;
+        if (hidden > 0) group.Children.Add(Ui.Subtle(Ui.Caption($"{hidden} more building or in review"), () => Shell.Navigate(Destination.Agent)));
+        if (flight.Merged.Count > 0)
+        {
+            group.Children.Add(Ui.MiniHead("Merged, waiting to ship", flight.Merged.Count));
+            var names = flight.Merged.Take(2).Select(c => c.Title).ToList();
+            var rest = flight.Merged.Count - names.Count;
+            var rows = Ui.Column(0);
+            foreach (var card in flight.Merged.Take(12)) rows.Children.Add(Rows.Agent(card, Shell));
+            group.Children.Add(new Expander
+            {
+                Header = Ui.Caption(rest > 0 ? $"{string.Join(", ", names)} and {rest} more" : string.Join(" and ", names)),
+                Content = rows,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            }.Id("merged-waiting"));
+        }
+        column.Children.Add(Ui.Group(group));
         return column;
     }
 }
