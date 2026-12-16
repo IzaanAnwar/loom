@@ -247,11 +247,12 @@ pub fn same_question(a_text: &str, a_options: &[String], b_text: &str, b_options
 pub enum How {
     /// The same words and options.
     Same,
-    /// It names the decision's id: always refused, pointing at it, never joined or answered from it.
+    /// It names the decision's id: linked to it (CER-851), or this session's own open question shown again; never
+    /// answered from it.
     Named,
     /// The same item and the same options.
     SameItem,
-    /// Alike at `cockpit.similar_pct` or more.
+    /// Alike at `cockpit.similar_pct` or more: linked to it, never refused (CER-851).
     Alike,
 }
 
@@ -386,8 +387,7 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         };
         let (sa, sb) = (scope(prefix, &distinct, me), scope(prefix, &distinct, other));
         // Scopes that conflict always win, checked before anything is picked, even when the ask names the decision
-        // (review r2 S1: a prod question citing the QA decision is not the QA decision). Naming comes before the same
-        // words, so a named reference is always `Named`, which only ever refuses.
+        // (review r2 S1: a prod question citing the QA decision is not the QA decision).
         // CER-561: naming the decision with its own options is a reference to it, even when the two texts name
         // different items (a plan's table names its children, the pop-up its parent); other environments, PRs or
         // versions still make it another question.
@@ -403,12 +403,13 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         if follow_up(&ask.text, &d.id, d.state == DecisionState::Open, unchanged) {
             continue;
         }
-        let found = if names_decision(&ask.text, &d.id) {
-            Some((How::Named, 100))
-        } else if same_question(&ask.question, &ask.options, &d.ask, &d.options) {
+        // CER-851: a true repeat (the same words, or the same item and options) is one whatever it names.
+        let found = if same_question(&ask.question, &ask.options, &d.ask, &d.options) {
             Some((How::Same, 100))
         } else if same_item_and_labels(me, other, &sa, &sb) {
             Some((How::SameItem, 100))
+        } else if names_decision(&ask.text, &d.id) {
+            Some((How::Named, 100))
         } else {
             let score = likeness(prefix, &distinct, me, other);
             (score >= min && options_agree(&ask.options, &d.options)).then_some((How::Alike, score))
@@ -419,9 +420,10 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         }
         let better = match &best {
             None => true,
-            // An open decision beats an answered one; then the stronger kind of match, then the higher score.
+            // The stronger kind of match wins (a true repeat over a link, CER-851); then an open decision over an
+            // answered one, then the higher score.
             Some(b) => {
-                let key = |m: &Match, open: bool| (open, std::cmp::Reverse(m.how), m.score);
+                let key = |m: &Match, open: bool| (std::cmp::Reverse(m.how), open, m.score);
                 let m = Match {
                     decision: d.clone(),
                     how,
@@ -471,23 +473,68 @@ pub fn follow_up(text: &str, id: &str, open: bool, unchanged: bool) -> bool {
         || t.contains(&format!("{i} was answered"))
 }
 
-/// "distinct from D-12" (or "distinct from D-12/D-13") in a pop-up's text: the asker's word that it is another
-/// question, as `--distinct-from` says it on the command line.
+/// "distinct from D-12" (or "distinct from D-12/D-13", "distinct from D-360 to D-375") in a pop-up's text: the asker's
+/// word that it is another question, as `--distinct-from` says it on the command line.
 pub fn distinct_from_text(text: &str) -> Vec<String> {
+    ids_after(text, &["distinct from "])
+}
+
+/// CER-851: the decisions a question says it follows ("follow-up to D-12", "follows D-12"), as `--follows` says it.
+pub fn follows_text(text: &str) -> Vec<String> {
+    ids_after(text, &["follow-up to ", "follow up to ", "follows "])
+}
+
+/// The longest range "D-a to D-b" is read as: a wider one names its two ends only.
+const RANGE_MAX: u64 = 200;
+
+/// The decision ids listed right after any of `leads` ("D-12/D-13", "D-12, D-14", "D-360 to D-375").
+fn ids_after(text: &str, leads: &[&str]) -> Vec<String> {
     let lower = text.to_lowercase();
-    let mut out = Vec::new();
-    let mut rest = lower.as_str();
-    while let Some(at) = rest.find("distinct from ") {
-        rest = &rest[at + "distinct from ".len()..];
-        let list = rest.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '/' || c == ',' || c == ' ')).next();
-        for id in list.unwrap_or("").split(['/', ',', ' ']).map(str::trim) {
-            let id = id.trim_start_matches("d-");
-            if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
-                out.push(format!("D-{id}"));
+    let mut out: Vec<String> = Vec::new();
+    for lead in leads {
+        let mut rest = lower.as_str();
+        while let Some(at) = rest.find(lead) {
+            rest = &rest[at + lead.len()..];
+            let list = rest.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '/' | ',' | ' '))).next();
+            let words: Vec<&str> = list.unwrap_or("").split(['/', ',', ' ']).map(str::trim).filter(|w| !w.is_empty()).collect();
+            let num = |w: &str| w.trim_start_matches("d-").parse::<u64>().ok().filter(|_| w.starts_with("d-") || w.chars().all(|c| c.is_ascii_digit()));
+            let mut i = 0;
+            while i < words.len() {
+                let Some(n) = num(words[i]) else { break };
+                match (words.get(i + 1), words.get(i + 2).and_then(|w| num(w))) {
+                    (Some(&"to"), Some(end)) if end > n && end - n <= RANGE_MAX => {
+                        out.extend((n..=end).map(|k| format!("D-{k}")));
+                        i += 3;
+                    }
+                    (Some(&"to"), Some(end)) => {
+                        out.extend([format!("D-{n}"), format!("D-{end}")]);
+                        i += 3;
+                    }
+                    _ => {
+                        out.push(format!("D-{n}"));
+                        i += 1;
+                    }
+                }
             }
         }
     }
+    out.dedup();
     out
+}
+
+/// CER-851: a note for an ask that names an earlier decision or looks like one: it is linked to it, never refused.
+pub fn link_note(m: &Match) -> String {
+    let d = &m.decision;
+    let how = match m.how {
+        How::Named => "names",
+        _ => "looks like",
+    };
+    let state = match (&d.state, d.answer.as_deref()) {
+        (DecisionState::Open, _) => "open".to_string(),
+        (_, Some(a)) => format!("answered \"{a}\""),
+        _ => d.state.as_str().to_string(),
+    };
+    format!("it {how} {} ({state}): \"{}\"; linked to it (`loom decide show {}`)", d.id, d.what, d.id)
 }
 
 /// The text a refused ask gets: which decision it repeats, its state or answer, and the commands for the next step.
@@ -566,6 +613,17 @@ mod tests {
         assert!(!follow_up("D-861 again: which digest?", "D-861", false, false), "no follow-up words");
         assert!(!follow_up("Follow-up to D-861: which day?", "D-861", true, false), "an open one is still a re-ask");
         assert!(distinct_from_text("Ship it?").is_empty());
+    }
+
+    /// CER-851: a range of decisions, and the decisions a question follows.
+    #[test]
+    fn ranges_and_follow_ups_name_each_decision() {
+        assert_eq!(distinct_from_text("distinct from D-360 to D-363"), vec!["D-360", "D-361", "D-362", "D-363"]);
+        assert_eq!(distinct_from_text("distinct from D-12, D-14 and more"), vec!["D-12", "D-14"]);
+        assert_eq!(distinct_from_text("distinct from D-1 to D-9000"), vec!["D-1", "D-9000"], "too wide: its ends");
+        assert_eq!(follows_text("Follow-up to D-861: which day?"), vec!["D-861"]);
+        assert_eq!(follows_text("This follows D-3/D-4."), vec!["D-3", "D-4"]);
+        assert!(follows_text("D-861 picked the digest").is_empty());
     }
 
     #[test]

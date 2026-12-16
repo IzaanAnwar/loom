@@ -92,7 +92,7 @@ fn r1_a_s3_a_scoped_answer_is_not_copied_to_a_session_it_does_not_cover() {
     // A pop-up from Hoshi asking the same is not answered from Nami's grant.
     let pop = ops::cockpit::Question { question: q.into(), header: None, options: vec![], multi: false };
     let asked = env.as_(&session("s2"), |tx, ctx| ops::cockpit::ask(tx, ctx, std::slice::from_ref(&pop), Some("toolu_x")));
-    let Some(ops::cockpit::Asked::Opened { decision: twin }) = asked.first().cloned() else {
+    let Some(ops::cockpit::Asked::Opened { decision: twin, .. }) = asked.first().cloned() else {
         panic!("Hoshi's pop-up is a new question for the owner, not Nami's scoped answer: {asked:?}")
     };
 
@@ -120,7 +120,7 @@ fn r2_s1_the_incoming_header_is_checked_against_the_scope() {
         multi: false,
     };
     let first = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[pop("Read-only kubectl on QA")], Some("t1")));
-    let Some(ops::cockpit::Asked::Opened { decision }) = first.first().cloned() else { panic!("{first:?}") };
+    let Some(ops::cockpit::Asked::Opened { decision, .. }) = first.first().cloned() else { panic!("{first:?}") };
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Yes"));
     env.as_(&human(), |tx, ctx| grant_scope::set(tx, ctx, &decision, &["Nami".into()], "read-only kubectl on QA"));
     let same = env.as_(&session("s1"), |tx, ctx| ops::cockpit::ask(tx, ctx, &[pop("Read-only kubectl on QA")], Some("t3")));
@@ -155,7 +155,7 @@ fn r5_a_s4_a_scoped_answer_carries_only_to_the_same_request() {
     let answered = |a: &[ops::cockpit::Asked]| matches!(a.first(), Some(ops::cockpit::Asked::Answered { .. }));
     let grant = |env: &mut Env, request: &str, may: &str| {
         let out = ask(env, "s1", pop(request, &format!("{request}?")), "grant");
-        let Some(ops::cockpit::Asked::Opened { decision }) = out.first().cloned() else { panic!("{out:?}") };
+        let Some(ops::cockpit::Asked::Opened { decision, .. }) = out.first().cloned() else { panic!("{out:?}") };
         env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &decision, "Yes"));
         env.as_(&human(), |tx, ctx| grant_scope::set(tx, ctx, &decision, &["Nami".into()], may));
     };

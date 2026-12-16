@@ -766,37 +766,57 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
     if questions.is_empty() || input.session_id.is_none() {
         return Ok(silent());
     }
-    // CER-306: a question without its context is sent back before anything is recorded.
+    // CER-306: a question without its context is sent back before anything is recorded. CER-851: only that
+    // question; the call's others go on.
     let min = app.read(|r, ctx| ops::question::min_words(r, ctx.cfg))?;
-    let on_item = app.read(|r, ctx| ops::cockpit::session_work(r, ctx))?.is_some();
-    let prefix = app.cfg.work.prefix.clone();
-    let gaps: Vec<String> = questions
-        .iter()
-        .flat_map(|q| {
-            ops::question::pop_up_gaps(&prefix, min, q, on_item)
-                .into_iter()
-                .map(|g| format!("\"{}\": {g}", clip(&q.question, 60)))
-        })
-        .collect();
-    if !gaps.is_empty() {
-        return Ok(guard_block(app, input, ops::question::pop_up_refusal(&gaps)));
+    let mut notes: Vec<String> = Vec::new();
+    let mut kept = Vec::new();
+    for q in questions {
+        let gaps = ops::question::pop_up_gaps(&q);
+        if gaps.is_empty() {
+            notes.extend(ops::question::pop_up_warning(min, &q));
+            kept.push(q);
+        } else {
+            let gaps: Vec<String> = gaps.into_iter().map(|g| format!("\"{}\": {g}", clip(&q.question, 60))).collect();
+            notes.push(ops::question::pop_up_refusal(&gaps));
+        }
+    }
+    if kept.is_empty() {
+        return Ok(guard_block(app, input, notes.join("\n")));
     }
     let tool_use = input.tool_use_id.clone();
     let (asked, away, hold) = app.write(Source::Hook, |tx, ctx| {
-        let asked = ops::cockpit::ask(tx, ctx, &questions, tool_use.as_deref())?;
+        let asked = ops::cockpit::ask(tx, ctx, &kept, tool_use.as_deref())?;
         let away = ops::cockpit::owner_away(&*tx, ctx)?;
         Ok((asked, away, ops::settings::duration(&*tx, ctx.cfg, "cockpit.hold")?.min(Duration::from_secs(1800))))
     })?;
-    let refused: Vec<&str> = asked
-        .iter()
-        .filter_map(|a| match a {
-            ops::cockpit::Asked::Refused { reason, .. } => Some(reason.as_str()),
-            _ => None,
-        })
-        .collect();
-    if !refused.is_empty() {
-        return Ok(guard_block(app, input, format!("loom: {}", refused.join("\n"))));
+    let mut questions = Vec::new();
+    let mut live = Vec::new();
+    for (q, a) in kept.into_iter().zip(asked) {
+        match a {
+            ops::cockpit::Asked::Refused { reason, .. } => notes.push(format!("loom: {reason}")),
+            a => {
+                if let ops::cockpit::Asked::Opened { note: Some(n), decision } = &a {
+                    notes.push(format!("{decision}: {n}"));
+                }
+                questions.push(q);
+                live.push(a);
+            }
+        }
     }
+    if questions.is_empty() {
+        return Ok(guard_block(app, input, notes.join("\n")));
+    }
+    let asked = live;
+    // The questions the owner sees: those not refused, as the call gave them.
+    let shown = |input: &Input| {
+        let mut updated = input.tool_input.clone();
+        let keep: Vec<&str> = questions.iter().map(|q| q.question.as_str()).collect();
+        if let Some(list) = updated.get_mut("questions").and_then(Value::as_array_mut) {
+            list.retain(|q| q.get("question").and_then(Value::as_str).is_some_and(|t| keep.contains(&t)));
+        }
+        updated
+    };
     let ids: Vec<&str> = asked.iter().map(|a| a.decision()).collect();
     let started = std::time::Instant::now();
     loop {
@@ -808,7 +828,7 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
                     other => format!("{} (the owner in loom)", other.decision()),
                 })
                 .collect();
-            let mut updated = input.tool_input.clone();
+            let mut updated = shown(input);
             updated["answers"] = Value::Object(answers);
             return Ok(reply(json!({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
@@ -822,9 +842,21 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    let note =
-        format!("loom recorded this as {}; the owner can also answer it on the board's Now page.", ids.join(", "));
-    Ok(reply(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}})))
+    notes.insert(
+        0,
+        format!("loom recorded this as {}; the owner can also answer it on the board's Now page.", ids.join(", ")),
+    );
+    let note = notes.join("\n");
+    if questions.len() == input.tool_input.get("questions").and_then(Value::as_array).map_or(0, Vec::len) {
+        return Ok(reply(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}})));
+    }
+    Ok(reply(json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "allow",
+        "permissionDecisionReason": "loom left out the questions it refused",
+        "updatedInput": shown(input),
+        "additionalContext": note,
+    }})))
 }
 
 fn topic_text(work: Option<&str>, headline: &str) -> String {

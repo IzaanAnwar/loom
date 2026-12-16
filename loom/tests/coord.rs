@@ -1989,3 +1989,42 @@ fn r5_fetched_upstream_commits_are_not_attributed() {
     let (_, v, _) = b.json(&["db", "query", "SELECT count(*) AS n FROM event WHERE type = 'tests.weakened'"], &[]);
     assert_eq!(v[0]["n"].as_i64(), Some(0), "the upstream weakening isn't this item's: {v}");
 }
+
+/// CER-851 (D-1644): in a batch of pop-up questions, only the one that lacks context or repeats an earlier question
+/// is refused; the others are asked, the refused one is left out of what the owner sees, and the reason comes back.
+/// A question that only names an earlier decision is asked, linked to it, and its origin is loom's to record.
+#[test]
+fn a_question_box_batch_refuses_only_its_bad_question() {
+    let b = Bin::new("coord-ask-batch", 1);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let opts = json!([{"label": "Clean", "description": "frees 9 GB; the next build takes 4 minutes longer"},
+                      {"label": "Leave", "description": "nothing changes; the disk stays at 9 GB free"}]);
+    let long = "The build cache on this laptop holds 9 GB and the disk has 9 GB free, so the next large build may \
+                fail before it ends. Should the cache be cleaned now, before the release build starts this afternoon?";
+    let ask = |id: &str, questions: Value| {
+        b.hook("pre-ask", json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "PreToolUse",
+            "tool_name": "AskUserQuestion", "tool_use_id": id, "tool_input": {"questions": questions}}))
+    };
+    let first = ask("t1", json!([{"question": long, "header": "Disk", "options": opts}]));
+    let note = first["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_string();
+    assert!(note.contains("recorded this as D-1"), "no origin needed, loom records it: {first}");
+    let (code, _, out) = b.json(&["decide", "answer", "D-1", "Clean"], &[]);
+    assert_eq!(code, 0, "{out}");
+    let other = "Unlike D-1 about the cache, the release notes for the landing site still mention the old price. \
+                 Should they be updated to the new price before the tag goes out this afternoon?";
+    let batch = json!([
+        {"question": "Clean it?", "header": "Disk", "options": opts},
+        {"question": other, "header": "Notes", "options": [
+            {"label": "Update", "description": "the notes show the new price"},
+            {"label": "Keep", "description": "the notes keep the old price"}]},
+    ]);
+    let out = ask("t2", batch);
+    let h = &out["hookSpecificOutput"];
+    assert_eq!(h["permissionDecision"], "allow", "{out}");
+    let shown: Vec<&str> =
+        h["updatedInput"]["questions"].as_array().unwrap().iter().filter_map(|q| q["question"].as_str()).collect();
+    assert_eq!(shown, vec![other], "only the good question is shown: {out}");
+    let note = h["additionalContext"].as_str().unwrap();
+    assert!(note.contains("\"Clean it?\": context") && note.contains("D-2"), "{note}");
+    assert!(note.contains("names D-1") && note.contains("linked"), "a named decision is a link: {note}");
+}

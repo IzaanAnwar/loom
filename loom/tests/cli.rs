@@ -1025,28 +1025,9 @@ fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
     assert_eq!(code, 0, "{out}");
     let id = d["id"].as_str().unwrap().to_string();
 
-    // 3. Another session's copy is refused, naming the open decision and the commands to use instead.
-    let copy = format!("{id} (from Hikari): HSTS makes browsers always use HTTPS. Cover just the two names?");
-    let (code, _, out) = as_session(
-        "s-sora",
-        &[
-            "decide",
-            "ask",
-            "HSTS scope",
-            &copy,
-            "Sora's report waits on it",
-            "--situation",
-            "the same as Hikari's",
-            "--option",
-            "Just those two",
-            "--does",
-            "the header on two names",
-            "--option",
-            "All",
-            "--does",
-            "every name",
-        ],
-    );
+    // 3. Another session's copy (the same question and options) is refused, naming the open decision and the
+    // commands to use instead.
+    let (code, _, out) = as_session("s-sora", &full);
     assert_eq!(code, 3, "{out}");
     for cmd in [format!("loom decide show {id}"), format!("loom decide wait {id}"), format!("loom decide reword {id}")]
     {

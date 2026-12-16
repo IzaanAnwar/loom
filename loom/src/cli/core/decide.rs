@@ -62,6 +62,9 @@ pub enum DecideCmd {
         /// This is another question than D-n, though it looks alike (recorded).
         #[arg(long = "distinct-from", value_delimiter = ',')]
         distinct_from: Vec<String>,
+        /// The earlier decision this one follows, such as a clarification after its answer (D-n; recorded and shown).
+        #[arg(long, value_delimiter = ',')]
+        follows: Vec<String>,
         #[arg(long)]
         gate: Option<GateFor>,
         #[arg(long, default_value = "decision")]
@@ -252,6 +255,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             situation,
             why,
             distinct_from,
+            follows,
             gate,
             kind,
             work,
@@ -312,6 +316,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 situation: parts.situation.clone(),
                 does: parts.does.clone(),
                 distinct_from: distinct_from.iter().map(|d| d.trim().to_uppercase()).collect(),
+                follows,
                 fields: decide::parse_fields(&fields)?,
                 verify,
                 diff,
@@ -531,6 +536,12 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             if let Some(c) = &brief.check {
                 let verdict = if c.passed { "passed" } else { "failed" };
                 t.push(format!("  checked by {} at {}: {verdict}: {}", c.by, c.at, c.note));
+            }
+            if !brief.follows.is_empty() {
+                t.push(format!("  follows {}", brief.follows.join(", ")));
+            }
+            if !brief.links.is_empty() {
+                t.push(format!("  linked to {} (named or alike when asked)", brief.links.join(", ")));
             }
             for w in &brief.rewordings {
                 let was = w.before.get("ask").and_then(|v| v.as_str()).unwrap_or_default();

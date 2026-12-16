@@ -77,22 +77,21 @@ impl Question {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "as", rename_all = "snake_case")]
 pub enum Asked {
-    /// A new decision.
-    Opened { decision: String },
+    /// A new decision; `note` says which earlier one it is linked to.
+    Opened { decision: String, note: Option<String> },
     /// This session's own open decision, shown again in the pop-up (it asked it with `decide ask`, or before).
     Joined { decision: String },
     /// Already answered by the owner or a rule, to the same question: the pop-up isn't needed.
     Answered { decision: String, answer: String, by: String },
     /// Not asked: it repeats another session's open decision, a gate, or one answered recently. Nothing was
-    /// created; `reason` names the decision and the next step. When one question of a call is refused, only the
-    /// refusals are returned.
+    /// created for it; `reason` names the decision and the next step. The call's other questions go on (CER-851).
     Refused { decision: String, reason: String },
 }
 
 impl Asked {
     pub fn decision(&self) -> &str {
         match self {
-            Asked::Opened { decision }
+            Asked::Opened { decision, .. }
             | Asked::Joined { decision }
             | Asked::Answered { decision, .. }
             | Asked::Refused { decision, .. } => decision,
@@ -163,6 +162,8 @@ pub enum Verdict {
     Reuse(String),
     /// A new question for the owner: the earlier answer's scope doesn't cover this session.
     Open,
+    /// CER-851: a new question linked to the decision it names or looks like, with a note for the asker.
+    Link(String),
     Join,
     Refuse(String),
 }
@@ -186,6 +187,10 @@ pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool, incoming: (&s
     let scoped = (m.same_scope && m.how != reask::How::Named) || m.how == reask::How::Named;
     if d.state == DecisionState::Open && own && d.gate_for.is_none() && scoped {
         return Ok(Verdict::Join);
+    }
+    // CER-851 (D-1644): only a true repeat is refused; naming a decision or looking like one links to it.
+    if matches!(m.how, reask::How::Named | reask::How::Alike) {
+        return Ok(Verdict::Link(reask::link_note(m)));
     }
     let handle = reask::handle_of(r, d.asked_by_session.as_deref())?;
     Ok(Verdict::Refuse(reask::refusal(m, handle.as_deref(), ctx.now, pop_up, own)))
@@ -231,23 +236,21 @@ pub fn ask(tx: &mut dyn Tx, ctx: &Ctx, questions: &[Question], tool_use_id: Opti
         };
         found.push((q, new.distinct_from, m, v));
     }
-    let refused: Vec<(Decision, String)> = found
-        .iter()
-        .filter_map(|(_, _, m, v)| match (m, v) {
-            (Some(m), Some(Verdict::Refuse(why))) => Some((m.decision.clone(), why.clone())),
-            _ => None,
-        })
-        .collect();
-    if !refused.is_empty() {
-        for (d, _) in &refused {
-            wait_on(tx, ctx, d)?;
-        }
-        return Ok(refused.into_iter().map(|(d, reason)| Asked::Refused { decision: d.id, reason }).collect());
-    }
     let mut out = Vec::new();
     for (q, distinct, m, v) in found {
         let key = q.key();
+        let mut links = Vec::new();
+        let mut note = None;
         match (m, v) {
+            (Some(m), Some(Verdict::Refuse(reason))) => {
+                wait_on(tx, ctx, &m.decision)?;
+                out.push(Asked::Refused { decision: m.decision.id, reason });
+                continue;
+            }
+            (Some(m), Some(Verdict::Link(n))) => {
+                links.push(m.decision.id.clone());
+                note = Some(n);
+            }
             (Some(m), Some(Verdict::Reuse(answer))) => {
                 let by = m.decision.answer_from.as_ref().map(super::decide::describe).unwrap_or_default();
                 join(tx, ctx, &m.decision, tool_use_id, &key, &q.question)?;
@@ -261,14 +264,15 @@ pub fn ask(tx: &mut dyn Tx, ctx: &Ctx, questions: &[Question], tool_use_id: Opti
             }
             _ => {}
         }
-        let d = open(tx, ctx, q, &key, tool_use_id, work.as_deref(), &handle)?;
+        let follows = super::decide::existing(&*tx, &reask::follows_text(&q.question))?;
+        let d = open(tx, ctx, q, &key, tool_use_id, work.as_deref(), &handle, (&links, &follows))?;
         super::decide::record_distinct(tx, ctx, &d, &distinct)?;
         if let Some((rule, answer)) = super::rule::answering(&*tx, ctx, q, work.as_deref())? {
             let d = super::rule::answer_by(tx, ctx, &d, &rule, &answer)?;
             out.push(Asked::Answered { decision: d.id, answer, by: format!("rule {}", rule.id) });
             continue;
         }
-        out.push(Asked::Opened { decision: d.id });
+        out.push(Asked::Opened { decision: d.id, note });
     }
     Ok(out)
 }
@@ -349,6 +353,7 @@ fn open(
     tool_use_id: Option<&str>,
     work: Option<&str>,
     handle: &str,
+    (links, follows): (&[String], &[String]),
 ) -> Result<Decision> {
     let what = popup_what(q);
     let input = DecisionAsk {
@@ -370,6 +375,13 @@ fn open(
         "via": "ask_tool", "ask_key": key, "tool_use_id": tool_use_id, "descriptions": descriptions,
         "multi": q.multi, "handle": handle, "question": q.question,
     });
+    let mut extra = extra;
+    if !links.is_empty() {
+        extra["links"] = json!(links);
+    }
+    if !follows.is_empty() {
+        extra["follows"] = json!(follows);
+    }
     super::decide::ask_with(tx, ctx, &input, extra)
 }
 
