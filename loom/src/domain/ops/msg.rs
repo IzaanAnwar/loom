@@ -335,9 +335,13 @@ pub struct Message {
     /// The message this one answers (`reply`, `ack`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
-    /// The work item it is about: the thread it belongs to.
+    /// The local work item it is about: the thread it belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<String>,
+    /// The shared item it is about (`shared:<ULID>`), its thread across laptops: a teammate's message names it, and
+    /// a message about a local item linked to the shared board carries it beside the local id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_work: Option<String>,
     /// A request's deadline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Ts>,
@@ -738,15 +742,16 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     // A local item linked to the shared board gives the sender's own event its shared id, so the message is in the
     // sender's thread on the shared item as well as the teammate's. An item under private work (`[link.private]`)
     // keeps that link on this laptop: what goes to teammates never names it.
-    let mut outbound_shared = shared_work;
     if shared_work.is_none()
         && let Some(local) = work.as_deref()
     {
         shared_work = super::today_board::linked_id(&*tx, local)?;
-        if !crate::link::rules::Private(&ctx.cfg.link.private).work(&*tx, local)? {
-            outbound_shared = shared_work;
-        }
     }
+    // Checked on the final item, whether named, inferred or taken over from the message replied to.
+    let outbound_shared = match work.as_deref() {
+        Some(local) if crate::link::rules::Private(&ctx.cfg.link.private).work(&*tx, local)? => None,
+        _ => shared_work,
+    };
     let mut data = json!({
         "to": to_label,
         "text": text,
@@ -1178,7 +1183,8 @@ pub fn incoming(e: &Event) -> Message {
         to_agent: str_of(e, "to_agent"),
         text: str_of(e, "text").unwrap_or_default(),
         reply_to: str_of(e, "reply_to"),
-        work: str_of(e, "shared_work").or_else(|| str_of(e, "work")),
+        work: str_of(e, "work"),
+        shared_work: str_of(e, "shared_work"),
         by: str_of(e, "by").and_then(|t| t.parse().ok()),
         detail: detail_of(e),
         recipients: vec![],
@@ -1222,7 +1228,8 @@ pub fn outgoing(e: &Event) -> Message {
         to_agent: str_of(e, "to_agent"),
         text: str_of(e, "text").unwrap_or_default(),
         reply_to: str_of(e, "reply_to"),
-        work: str_of(e, "shared_work").or_else(|| str_of(e, "work")),
+        work: str_of(e, "work"),
+        shared_work: str_of(e, "shared_work"),
         by: str_of(e, "by").and_then(|t| t.parse().ok()),
         detail: detail_of(e),
         recipients: e

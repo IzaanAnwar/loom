@@ -1080,7 +1080,7 @@ fn a_person_can_reach_a_named_session_and_keep_a_shared_item_thread() {
     sync(&mut b, &hub);
 
     let incoming = inbox(&mut b, "b2").pop().unwrap();
-    assert_eq!(incoming.work.as_deref(), Some(shared.to_string().as_str()));
+    assert_eq!(incoming.shared_work.as_deref(), Some(shared.to_string().as_str()));
     assert!(inbox(&mut b, "b1").is_empty());
     let summary = loom::domain::ops::team_chat::summarize(&[incoming.clone()]);
     assert_eq!(summary.threads[0].latest, incoming.id);
@@ -1137,7 +1137,8 @@ fn a_linked_item_travels_as_its_local_id_with_the_shared_id_beside_it() {
     assert_eq!(raw["shared_work"], serde_json::json!(shared.to_string()));
     sync(&mut b, &hub);
     let incoming = inbox(&mut b, "b2").pop().unwrap();
-    assert_eq!(incoming.work.as_deref(), Some(shared.to_string().as_str()));
+    assert_eq!(incoming.shared_work.as_deref(), Some(shared.to_string().as_str()));
+    assert_eq!(incoming.work, None, "the teammate's local id names nothing here");
 }
 
 /// A message about a linked item under private work (`[link.private]`) never tells teammates which shared item it
@@ -1160,10 +1161,76 @@ fn a_private_items_shared_link_stays_on_the_laptop() {
     sync(&mut a, &hub);
     let env = hub.all().pop().unwrap();
     assert_eq!(env.shared_work, None, "the shared item a private item carries is not named");
+    // A session's message, then its own follow-up, which takes the item over from that message: never named.
+    let sent = a.as_(&session("a1"), |tx, ctx| msg::post(tx, ctx, &post));
+    sync(&mut a, &hub);
+    assert_eq!(hub.all().pop().unwrap().shared_work, None);
+    let follow = Post { kind: Kind::Reply, reply_to: Some(sent.id), text: "Sent for review.".into(), ..Default::default() };
+    a.as_(&session("a1"), |tx, ctx| msg::post(tx, ctx, &follow));
+    sync(&mut a, &hub);
+    let env = hub.all().pop().unwrap();
+    assert_eq!(env.text, "Sent for review.");
+    assert_eq!(env.shared_work, None, "nor in a reply that takes the item over");
     let now = a.now();
     let mine = a.db.read(|r| {
         let ctx = human().resolve(r, &a.cfg, now, Source::Cli)?;
         loom::domain::ops::team_chat::thread(r, &ctx, shared)
     }).unwrap();
-    assert_eq!(mine.len(), 1, "the sender's own thread on the shared item still has it");
+    assert!(!mine.is_empty(), "the sender's own thread on the shared item still has it");
+}
+
+/// A teammate's message loom delivered shows in the room's channels and counts as unread, like any message: it is
+/// no loom notice, which stay hidden unless asked for.
+#[test]
+fn a_teammates_message_is_no_notice() {
+    use loom::domain::ops::channel;
+    let (mut a, mut b, hub) = two_laptops("team-no-notice");
+    send(&mut a, "a1", "bo/Umi", Kind::Fyi, "The notes are drafted.");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let now = b.now();
+    let (page, all) = b
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &b.cfg, now, Source::Cli)?;
+            Ok((channel::stream(r, &ctx, channel::ALL, None, false)?, channel::channels(r, &ctx)?))
+        })
+        .unwrap();
+    assert!(page.posts.iter().any(|p| p.message.text == "The notes are drafted."), "{:?}", page.posts);
+    assert_eq!(all.iter().find(|c| c.id == channel::ALL).unwrap().unread, 1);
+}
+
+/// A message about a linked item stays in its local item's channel on the sender's laptop, and the teammate, who has
+/// no local item for it, reads it in the shared item's own channel.
+#[test]
+fn a_shared_items_thread_has_a_channel_on_both_laptops() {
+    use loom::domain::ops::channel;
+    let (mut a, mut b, hub) = two_laptops("team-shared-channel");
+    let shared: loom::contract::SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let local = a.work("Release notes");
+    a.as_(&human(), |tx, ctx| ops::today_board::link(tx, ctx, &local, shared));
+    let post = Post {
+        kind: Kind::Fyi,
+        to: Some("bo/Umi".into()),
+        text: "The notes are drafted.".into(),
+        work: Some(local.clone()),
+        ..Default::default()
+    };
+    a.as_(&human(), |tx, ctx| msg::post(tx, ctx, &post));
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let in_channel = |env: &mut Env, id: &str| {
+        let now = env.now();
+        let cfg = env.cfg.clone();
+        env.db
+            .read(|r| {
+                let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+                let listed = channel::channels(r, &ctx)?.iter().any(|c| c.id == id);
+                let page = channel::stream(r, &ctx, id, None, false)?;
+                Ok(listed && page.posts.iter().any(|p| p.message.text == "The notes are drafted."))
+            })
+            .unwrap()
+    };
+    assert!(in_channel(&mut a, &local), "the sender's item channel keeps it");
+    assert!(in_channel(&mut b, &shared.to_string()), "the teammate reads it in the shared item's channel");
 }

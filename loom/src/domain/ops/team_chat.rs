@@ -28,7 +28,7 @@ pub struct CatchUpThread {
 pub fn summarize(messages: &[msg::Message]) -> CatchUp {
     let mut counts = BTreeMap::new();
     for mail in messages {
-        let thread = mail.work.as_deref().or(mail.from_name.as_deref()).unwrap_or(&mail.from_actor);
+        let thread = mail.shared_work.as_deref().or(mail.work.as_deref()).or(mail.from_name.as_deref()).unwrap_or(&mail.from_actor);
         let row = counts.entry(thread).or_insert_with(|| CatchUpThread {
             title: thread.into(), unread: 0, oldest: mail.id.clone(), latest: mail.id.clone(),
         });
