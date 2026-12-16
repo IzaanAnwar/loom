@@ -1122,6 +1122,12 @@ fn a_set_aside_fact_is_sent_again_once_the_hub_takes_it() {
     assert_eq!(rows[0].1["reason"], "still refused", "the hub's new reason is kept");
 
     hub.refuse.set(None);
+    // The item went private since: it is not sent, and stays set aside.
+    a.cfg.link.private.repos = vec!["acme-app".into()];
+    let private = link::retry(&mut a, &hub, &[], &mut || false).unwrap();
+    assert_eq!((private.sent.len(), private.private.clone()), (0, p.set_aside.clone()));
+    assert!(!on_hub(&h).contains(&bad), "nothing private left the laptop");
+    a.cfg.link.private.repos.clear();
     let unknown = link::retry(&mut a, &hub, &["F-none".into()], &mut || false).unwrap_err();
     assert_eq!(unknown.code, loom::error::ErrorCode::NotFound);
     let fixed = link::retry(&mut a, &hub, &p.set_aside, &mut || false).unwrap();

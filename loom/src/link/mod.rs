@@ -515,6 +515,9 @@ pub struct Retried {
     pub refused: Vec<String>,
     /// Set aside without a copy of the fact, so there is nothing to send.
     pub no_copy: Vec<String>,
+    /// Its item (or a parent) is private now: not sent, still set aside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private: Vec<String>,
     /// The hub was out of reach: the rest stay set aside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline: Option<String>,
@@ -536,6 +539,13 @@ pub fn retry(app: &mut App, hub: &dyn HubLink, only: &[String], wait: &mut dyn F
                 out.no_copy.push(id);
                 continue;
             };
+            // As a pass does: what is private now never leaves, apart from a leave (ids only).
+            let hidden = fact.kind != crate::hub::board::ITEM_LEFT
+                && app.read(|r, ctx| rules::Private(&ctx.cfg.link.private).hides(r, &fact))?;
+            if hidden {
+                out.private.push(id);
+                continue;
+            }
             let answer = hub.push_facts(std::slice::from_ref(&fact));
             let key = format!("{QUARANTINE}{id}");
             let kept = match &answer {
@@ -1129,6 +1139,9 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             let mut text = format!("{} sent again and off the set-aside list", r.sent.len());
             if !r.refused.is_empty() {
                 text.push_str(&format!("; the hub refused {} again: {} (`loom link status`)", r.refused.len(), r.refused.join(", ")));
+            }
+            if !r.private.is_empty() {
+                text.push_str(&format!("; {} private now, not sent: {}", r.private.len(), r.private.join(", ")));
             }
             if !r.no_copy.is_empty() {
                 text.push_str(&format!("; no copy kept to send for {}", r.no_copy.join(", ")));
