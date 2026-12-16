@@ -14,12 +14,14 @@ public static class Program
     /// <summary><c>--theme light|dark</c> forces the look (screenshots in both); otherwise Windows' setting.</summary>
     public static Microsoft.UI.Xaml.ElementTheme Theme { get; private set; } = Microsoft.UI.Xaml.ElementTheme.Default;
 
+    /// <summary>The install this app runs from (a version folder beside the launcher), or null for a build run on
+    /// its own, which never updates itself.</summary>
+    public static Installation? Installed { get; } = Installation.Of(AppContext.BaseDirectory);
+    private static FileStream? instance;
+
     [STAThread]
     public static int Main(string[] args)
     {
-        var (after, rest) = Updater.AfterPid(args);
-        if (after is { } pid) Updater.WaitFor(pid);
-        args = rest;
         Arguments = args;
         var theme = Array.IndexOf(args, "--theme");
         if (theme >= 0 && theme + 1 < args.Length)
@@ -39,13 +41,17 @@ public static class Program
         {
             LaunchError = error.Message;
         }
-        if (!Launch.Pinned && Updater.Recover(AppContext.BaseDirectory) && Environment.ProcessPath is { } exe)
+        if (!Launch.Pinned && Installed is { } installed)
         {
-            // An update stopped part way was put back: start again on the files as they were.
-            var again = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false };
-            foreach (var argument in args) again.ArgumentList.Add(argument);
-            System.Diagnostics.Process.Start(again);
-            return 0;
+            // One app per install. A version on trial waits for the one it replaces to end; any other second start
+            // leaves the running one alone.
+            var wait = installed.Read() is { Trial: true } ? TimeSpan.FromMinutes(1) : TimeSpan.Zero;
+            instance = installed.TryHoldInstance(wait);
+            if (instance is null)
+            {
+                Log("another Loom of this install is running");
+                return 0;
+            }
         }
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log($"fatal: {e.ExceptionObject}");
         Log("starting");

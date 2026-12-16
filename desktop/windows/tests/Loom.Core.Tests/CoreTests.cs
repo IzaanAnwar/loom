@@ -236,77 +236,13 @@ public class UpdaterTests
     }
 
     [Fact]
-    public void An_install_writes_the_verified_bytes_or_nothing()
-    {
-        var folder = Path.Combine(Path.GetTempPath(), $"loom-update-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(folder, "Loom.exe"), "old");
-        var zip = Zip(("Loom.exe", "new"), ("lib/core.dll", "core"));
-        var digest = SHA256.HashData(zip);
-
-        Assert.Throws<LoomException>(() => Updater.Install(Zip(("Loom.exe", "evil")), digest, folder, "Loom.exe"));
-        Assert.Equal("old", File.ReadAllText(Path.Combine(folder, "Loom.exe")));
-        var escaping = Zip(("Loom.exe", "new"), ("../outside.txt", "x"));
-        Assert.Throws<LoomException>(() => Updater.Install(escaping, SHA256.HashData(escaping), folder, "Loom.exe"));
-        Assert.Equal("old", File.ReadAllText(Path.Combine(folder, "Loom.exe")));
-
-        Updater.Install(zip, digest, folder, "Loom.exe");
-        Assert.Equal("new", File.ReadAllText(Path.Combine(folder, "Loom.exe")));
-        Assert.Equal("core", File.ReadAllText(Path.Combine(folder, "lib", "core.dll")));
-        Assert.Equal("old", File.ReadAllText(Path.Combine(folder, "Loom.exe" + Updater.Aside)));
-        Assert.False(File.Exists(Path.Combine(folder, Updater.Journal)), "a finished install leaves no journal");
-        Updater.RemoveReplaced(folder);
-        Assert.False(File.Exists(Path.Combine(folder, "Loom.exe" + Updater.Aside)));
-        Directory.Delete(folder, recursive: true);
-    }
-
-    [Fact]
-    public void An_install_cut_off_part_way_is_put_back_at_the_next_start()
-    {
-        var folder = Path.Combine(Path.GetTempPath(), $"loom-update-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(folder);
-        string At(string name) => Path.Combine(folder, name);
-        // As a crash leaves it: the journal, Loom.exe replaced, core.dll aside but its new copy half written, a new
-        // file added, and help.txt not reached yet.
-        File.WriteAllLines(At(Updater.Journal), [$"replace\t{At("Loom.exe")}", $"replace\t{At("core.dll")}", $"add\t{At("new.dll")}", $"replace\t{At("help.txt")}"]);
-        File.WriteAllText(At("Loom.exe"), "new");
-        File.WriteAllText(At("Loom.exe" + Updater.Aside), "old exe");
-        File.WriteAllText(At("core.dll"), "ne");
-        File.WriteAllText(At("core.dll" + Updater.Aside), "old core");
-        File.WriteAllText(At("new.dll"), "added");
-        File.WriteAllText(At("help.txt"), "old help");
-        Updater.RemoveReplaced(folder);
-        Assert.True(File.Exists(At("Loom.exe" + Updater.Aside)), "the originals are kept while the journal is there");
-
-        Assert.True(Updater.Recover(folder));
-        Assert.Equal("old exe", File.ReadAllText(At("Loom.exe")));
-        Assert.Equal("old core", File.ReadAllText(At("core.dll")));
-        Assert.Equal("old help", File.ReadAllText(At("help.txt")));
-        Assert.False(File.Exists(At("new.dll")));
-        Assert.False(File.Exists(At(Updater.Journal)));
-        Assert.False(Updater.Recover(folder), "nothing left to put back");
-        Updater.RemoveReplaced(folder);
-        Assert.Empty(Directory.EnumerateFiles(folder, "*" + Updater.Discarded));
-        Directory.Delete(folder, recursive: true);
-    }
-
-    [Fact]
-    public void A_restarted_app_waits_for_the_one_that_updated_it()
-    {
-        var (pid, rest) = Updater.AfterPid(["--db", "x.db", Updater.AfterPidFlag, "4242", "--theme", "dark"]);
-        Assert.Equal(4242, pid);
-        Assert.Equal(["--db", "x.db", "--theme", "dark"], rest);
-        Assert.Null(Updater.AfterPid(["--db", "x.db"]).Pid);
-    }
-
-    [Fact]
     public async Task A_build_without_a_release_key_never_updates()
     {
         var updater = new Updater("acme/loom", new Version(1, 0, 0), releaseKey: " ");
         Assert.False(updater.Enabled);
         Assert.Null(await updater.CheckAsync());
         var offer = new Updater.Offer(new Version(2, 0, 0), "windows-v2.0.0", "https://example.com/a.zip", "https://example.com/m.json", "https://example.com/m.json.sig", "");
-        await Assert.ThrowsAsync<LoomException>(() => updater.InstallAsync(offer, Path.GetTempPath(), "Loom.exe", []));
+        await Assert.ThrowsAsync<LoomException>(() => updater.InstallAsync(offer, new Installation(Path.GetTempPath()), []));
     }
 
     [Fact]
@@ -399,4 +335,177 @@ public class ItemLinkTests
     [InlineData("https://hub.example/hub/open/shared:01ARZ3NDEKTSV4RRFFQ69G5FAV")]
     [InlineData("loom://item/TEAM-1")]
     public void Anything_else_opens_nothing(string link) => Assert.Null(ItemLink.SharedId(link));
+}
+
+public class InstallationTests
+{
+    private static Installation Installed(string version = "1.0.0")
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"loom-install-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "app-" + version));
+        File.WriteAllText(Path.Combine(root, "app-" + version, Installation.Exe), "running " + version);
+        var installation = new Installation(root);
+        installation.Write(new Installation.State("app-" + version, null, Trial: false));
+        return installation;
+    }
+
+    private static byte[] Zip(params (string Name, string Text)[] files)
+    {
+        using var memory = new MemoryStream();
+        using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (name, text) in files)
+            {
+                using var entry = archive.CreateEntry(name).Open();
+                entry.Write(Encoding.UTF8.GetBytes(text));
+            }
+        }
+        return memory.ToArray();
+    }
+
+    private static string[] Folders(Installation installation) =>
+        Directory.EnumerateDirectories(installation.Root).Select(Path.GetFileName).Order().ToArray()!;
+
+    [Fact]
+    public void An_update_unpacks_beside_the_running_version_and_never_into_it()
+    {
+        var installation = Installed();
+        var zip = Zip(("Loom.exe", "launcher"), ("app-2.0.0/Loom.exe", "new"), ("app-2.0.0/lib/core.dll", "core"));
+        Updater.Apply(installation, zip, SHA256.HashData(zip), new Version(2, 0, 0));
+        Assert.Equal(new Installation.State("app-2.0.0", "app-1.0.0", Trial: true), installation.Read());
+        Assert.Equal("new", File.ReadAllText(Path.Combine(installation.Folder("app-2.0.0"), "Loom.exe")));
+        Assert.Equal("core", File.ReadAllText(Path.Combine(installation.Folder("app-2.0.0"), "lib", "core.dll")));
+        Assert.Equal("running 1.0.0", File.ReadAllText(Path.Combine(installation.Folder("app-1.0.0"), "Loom.exe")));
+        Directory.Delete(installation.Root, recursive: true);
+    }
+
+    [Fact]
+    public void An_unpacking_cut_off_part_way_leaves_the_current_version_as_it_was()
+    {
+        var installation = Installed();
+        var zip = Zip(("app-2.0.0/Loom.exe", "new"), ("app-2.0.0/../../outside.txt", "x"));
+        Assert.Throws<LoomException>(() => Updater.Apply(installation, zip, SHA256.HashData(zip), new Version(2, 0, 0)));
+        Assert.Equal(new Installation.State("app-1.0.0", null, Trial: false), installation.Read());
+        Assert.Equal(["app-1.0.0"], Folders(installation));
+        // A crash leaves a half-unpacked folder: it runs nothing, and the next good start removes it.
+        Directory.CreateDirectory(installation.Folder("app-2.0.0.partial-0123"));
+        installation.Confirm();
+        Assert.Equal(["app-1.0.0"], Folders(installation));
+        Assert.Equal("running 1.0.0", File.ReadAllText(Path.Combine(installation.Folder("app-1.0.0"), "Loom.exe")));
+        Directory.Delete(installation.Root, recursive: true);
+    }
+
+    [Fact]
+    public void A_signature_or_digest_that_differs_is_refused_before_anything_is_unpacked()
+    {
+        var installation = Installed();
+        var zip = Zip(("app-2.0.0/Loom.exe", "new"));
+        Assert.Throws<LoomException>(() => Updater.Apply(installation, zip, SHA256.HashData(Zip(("app-2.0.0/Loom.exe", "other"))), new Version(2, 0, 0)));
+        Assert.Equal(["app-1.0.0"], Folders(installation));
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var manifest = Encoding.UTF8.GetBytes("{}");
+        var signature = other.SignData(manifest, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        Assert.Throws<LoomException>(() => Updater.Trusted(manifest, signature, Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
+            new Version(1, 0, 0), new Version(2, 0, 0), Architecture.X64));
+        Assert.Equal(new Installation.State("app-1.0.0", null, Trial: false), installation.Read());
+        Directory.Delete(installation.Root, recursive: true);
+    }
+
+    [Fact]
+    public void The_pointer_switches_in_one_rename()
+    {
+        var installation = Installed();
+        Directory.CreateDirectory(installation.Folder("app-2.0.0"));
+        // A switch cut off before its rename leaves only its temporary file: the pointer is the old one, whole.
+        File.WriteAllText(Path.Combine(installation.Root, Installation.Pointer + ".tmp"), "app-2.0");
+        Assert.Equal(new Installation.State("app-1.0.0", null, Trial: false), installation.Read());
+        installation.Switch("app-2.0.0");
+        Assert.Equal(new Installation.State("app-2.0.0", "app-1.0.0", Trial: true), installation.Read());
+        Assert.False(File.Exists(Path.Combine(installation.Root, Installation.Pointer + ".tmp")));
+        Directory.Delete(installation.Root, recursive: true);
+    }
+
+    private sealed class Fake(Action? onStart = null, bool exits = false) : Installation.IRunning
+    {
+        public bool Killed { get; private set; }
+        public bool HasExited => exits || Killed;
+        public void Kill() => Killed = true;
+        public Fake Started() { onStart?.Invoke(); return this; }
+    }
+
+    private static Installation OnTrial()
+    {
+        var installation = Installed();
+        Directory.CreateDirectory(installation.Folder("app-2.0.0"));
+        installation.Switch("app-2.0.0");
+        return installation;
+    }
+
+    [Fact]
+    public void A_new_version_that_exits_before_a_good_start_is_switched_back()
+    {
+        var installation = OnTrial();
+        var started = new List<string>();
+        var left = installation.Launch(exe => { started.Add(Path.GetFileName(Path.GetDirectoryName(exe))!); return new Fake(exits: true); },
+            TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(10));
+        Assert.Equal("app-1.0.0", left);
+        Assert.Equal(["app-2.0.0", "app-1.0.0"], started);
+        Assert.Equal(new Installation.State("app-1.0.0", null, Trial: false), installation.Read());
+        Directory.Delete(installation.Root, recursive: true);
+    }
+
+    [Fact]
+    public void A_new_version_that_never_reports_in_is_stopped_and_switched_back()
+    {
+        var installation = OnTrial();
+        var hung = new Fake();
+        var left = installation.Launch(exe => exe.Contains("app-2.0.0") ? hung : new Fake(), TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(10));
+        Assert.True(hung.Killed);
+        Assert.Equal("app-1.0.0", left);
+        Directory.Delete(installation.Root, recursive: true);
+    }
+
+    [Fact]
+    public void A_new_version_that_starts_well_stays_and_old_versions_go()
+    {
+        var installation = OnTrial();
+        Directory.CreateDirectory(installation.Folder("app-0.9.0"));
+        var left = installation.Launch(_ => new Fake(onStart: installation.Confirm).Started(), TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(10));
+        Assert.Equal("app-2.0.0", left);
+        Assert.Equal(new Installation.State("app-2.0.0", "app-1.0.0", Trial: false), installation.Read());
+        Assert.Equal(["app-1.0.0", "app-2.0.0"], Folders(installation));
+        Directory.Delete(installation.Root, recursive: true);
+    }
+
+    [Fact]
+    public async Task A_second_app_and_a_second_update_are_refused()
+    {
+        var installation = Installed();
+        using (var first = installation.TryHoldInstance(TimeSpan.Zero))
+        {
+            Assert.NotNull(first);
+            Assert.Null(installation.TryHoldInstance(TimeSpan.FromMilliseconds(300)));
+        }
+        Assert.NotNull(installation.TryHoldInstance(TimeSpan.Zero));
+        using var update = installation.TryHoldUpdate();
+        Assert.NotNull(update);
+        Assert.Null(installation.TryHoldUpdate());
+        using var release = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var updater = new Updater("acme/loom", new Version(1, 0, 0), Convert.ToBase64String(release.ExportSubjectPublicKeyInfo()));
+        var offer = new Updater.Offer(new Version(2, 0, 0), "windows-v2.0.0", "https://example.invalid/a.zip", "https://example.invalid/m.json", "https://example.invalid/m.json.sig", "");
+        var refused = await Assert.ThrowsAsync<LoomException>(() => updater.InstallAsync(offer, installation, []));
+        Assert.Contains("Another update", refused.Message);
+        Directory.Delete(installation.Root, recursive: true);
+    }
+
+    [Fact]
+    public void Only_a_version_folder_beside_a_pointer_is_an_installed_app()
+    {
+        var installation = Installed();
+        Assert.Equal(installation.Root, Installation.Of(installation.Folder("app-1.0.0"))?.Root);
+        Assert.Null(Installation.Of(installation.Root));
+        Assert.Null(Installation.Of(Path.GetTempPath()));
+        Directory.Delete(installation.Root, recursive: true);
+    }
 }

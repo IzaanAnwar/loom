@@ -82,17 +82,25 @@ jobs:
           LOOM_OWNER_PROOF: "off"
         run: dotnet test desktop/windows/tests/Loom.Core.Tests -c Release -p:CoreLibraryDir="${{ github.workspace }}/loom/target/release/" --logger "console;verbosity=normal"
 
-      - name: Publish the app (x64)
+      # The install: the launcher (Loom.exe), `current` naming the version folder, and the app in app-<version>.
+      - name: Publish the app and its launcher (x64)
         shell: pwsh
         run: |
           dotnet publish desktop/windows/src/Loom.App -c Release -r win-x64 -p:Platform=x64 `
             -p:Version=$env:VERSION -p:UpdateRepo=${{ github.repository }} -p:UpdateKey="${{ vars.LOOM_UPDATE_PUBLIC_KEY }}" `
-            -p:CoreLibraryDir="$PWD/loom/target/release/" -o "$PWD/dist/Loom-windows-x64"
+            -p:CoreLibraryDir="$PWD/loom/target/release/" -o "$PWD/dist/Loom-windows-x64/app-$env:VERSION"
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          dotnet publish desktop/windows/src/Loom.Launcher -c Release -r win-x64 --self-contained `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Version=$env:VERSION `
+            -o "$PWD/dist/Loom-windows-x64"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          [IO.File]::WriteAllText("$PWD/dist/Loom-windows-x64/current", "app-$env:VERSION`n`n`n")
       - name: Check the published files
         shell: pwsh
         run: |
-          foreach ($file in 'Loom.exe', 'loom_ffi.dll', 'Microsoft.UI.Xaml.dll', 'resources.pri', 'THIRD_PARTY_NOTICES.md') {
+          foreach ($file in 'Loom.exe', 'current', "app-$env:VERSION/Loom.exe", "app-$env:VERSION/loom_ffi.dll",
+                            "app-$env:VERSION/Microsoft.UI.Xaml.dll", "app-$env:VERSION/resources.pri",
+                            "app-$env:VERSION/THIRD_PARTY_NOTICES.md", "app-$env:VERSION/release-key.txt") {
             $path = "dist/Loom-windows-x64/$file"
             if (-not (Test-Path $path)) { Write-Host "missing $path"; exit 1 }
           }
@@ -110,7 +118,7 @@ jobs:
         shell: pwsh
         run: |
           $winapp = "$env:RUNNER_TEMP/loom-winapp/node_modules/@microsoft/winappcli/bin/win-x64/winapp.exe"
-          ./desktop/windows/tests/ui/run.ps1 -App "$PWD/dist/Loom-windows-x64" -Out "$PWD/artifacts/screenshots" `
+          ./desktop/windows/tests/ui/run.ps1 -App "$PWD/dist/Loom-windows-x64/app-$env:VERSION" -Out "$PWD/artifacts/screenshots" `
             -Loom "$PWD/loom/target/release/loom.exe" -Config "$PWD/loom/fixtures/test-loom.toml" -WinApp $winapp
       - name: Upload screenshots
         if: always()
@@ -168,17 +176,17 @@ jobs:
             exit 1
           fi
           # The public key the app was built with, as the build wrote it beside the exe.
-          PUBLIC_KEY="$(unzip -p Loom-windows-x64.zip release-key.txt | tr -d '\r\n')"
-          echo "PUBLIC_KEY=$PUBLIC_KEY" >> "$GITHUB_ENV"
+          built="$(unzip -p Loom-windows-x64.zip "app-${GITHUB_REF_NAME#windows-v}/release-key.txt" | tr -d '\r\n')"
           if ! openssl pkey -in <(printf '%s\n' "$SIGNING_KEY") -noout -text | grep -q 'ASN1 OID: prime256v1'; then
             echo "LOOM_UPDATE_SIGNING_KEY is not an ECDSA P-256 key, the only kind the app verifies" >&2
             exit 1
           fi
           derived="$(openssl pkey -in <(printf '%s\n' "$SIGNING_KEY") -pubout -outform DER | base64 -w0)"
-          if [ "$derived" != "$PUBLIC_KEY" ]; then
+          if [ "$derived" != "$built" ]; then
             echo "the app in this build carries another public key than LOOM_UPDATE_SIGNING_KEY's, or none" >&2
             exit 1
           fi
+          echo "PUBLIC_KEY=$derived" >> "$GITHUB_ENV"
       - name: Sign the release manifest
         env:
           SIGNING_KEY: ${{ secrets.LOOM_UPDATE_SIGNING_KEY }}

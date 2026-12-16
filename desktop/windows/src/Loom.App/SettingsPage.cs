@@ -334,6 +334,7 @@ public sealed class Updates
     private readonly Updater updater = Updater.ForThisBuild();
     private readonly StackPanel root = new() { Spacing = 12, Padding = new Thickness(24, 0, 24, 24) };
     private Updater.Offer? offer;
+    private bool installing;
     private string? note;
 
     public Updates(MainWindow shell)
@@ -360,6 +361,16 @@ public sealed class Updates
         if (Program.Launch.Pinned)
         {
             root.Children.Add(Ui.Prose("Opened with --db, so updates are off for this run.", Ui.TextSecondary));
+            return;
+        }
+        if (Program.Installed is null)
+        {
+            root.Children.Add(Ui.Prose("This copy of Loom runs on its own, not from its installed folder, so it does not update itself.", Ui.TextSecondary));
+            return;
+        }
+        if (installing)
+        {
+            if (note is { } progress) root.Children.Add(Ui.Prose(progress, Ui.TextSecondary).Id("update-note"));
             return;
         }
         root.Children.Add(Ui.Button("Check for updates", () => _ = CheckAsync()).Id("update-check"));
@@ -389,17 +400,19 @@ public sealed class Updates
 
     private async Task InstallAsync(Updater.Offer found)
     {
-        note = "Downloading…";
+        if (installing || Program.Installed is not { } installed) return;
+        installing = true;
+        note = "Downloading and checking the update…";
         Draw();
         try
         {
-            var exe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Loom.exe");
-            await updater.InstallAsync(found, AppContext.BaseDirectory, exe, Program.Arguments);
+            await updater.InstallAsync(found, installed, Program.Arguments);
             shell.Close();
         }
         catch (Exception error) when (error is HttpRequestException or IOException or LoomException or UnauthorizedAccessException
                                          or InvalidDataException or TaskCanceledException or System.ComponentModel.Win32Exception)
         {
+            installing = false;
             note = error.Message;
             Draw();
         }

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The installed Loom.exe: starts the current version folder's app and switches back when a new one fails to
+       start. It never updates itself, so an update can't break the way the app starts. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Loom</AssemblyName>
+    <RootNamespace>Loom.Launcher</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Loom.Core/Loom.Core.csproj" />
+  </ItemGroup>
+</Project>

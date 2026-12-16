@@ -55,8 +55,9 @@ public sealed class App : Application, IXamlMetadataProvider
         Program.Log("window shown");
         if (!Program.Launch.Pinned)
         {
-            ProtocolRegistration.Ensure(Environment.ProcessPath);
-            Updater.RemoveReplaced(AppContext.BaseDirectory);
+            // The window is up: this version started well, so its trial ends and older versions go.
+            Program.Installed?.Confirm();
+            ProtocolRegistration.Ensure(Program.Installed?.Launcher ?? Environment.ProcessPath);
         }
         if (ItemLink.FromArguments(Program.Arguments) is { } shared)
         {

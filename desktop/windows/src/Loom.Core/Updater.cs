@@ -8,20 +8,17 @@ using System.Text.Json;
 namespace Loom.Core;
 
 /// <summary>
-/// The app updates itself from GitHub releases. A release tagged <c>windows-v1.2.3</c> carries the zipped app for each
-/// machine (<c>Loom-windows-x64.zip</c>, <c>-arm64</c>) and a manifest (<c>Loom-windows-release.json</c>) naming its
-/// version and each zip's SHA-256, signed with loom's release key (<c>.sig</c>, ECDSA P-256 over SHA-256). The app
-/// trusts only what the signed manifest says: a version that is no newer than this build, a machine it names no zip
-/// for, or a zip whose digest differs changes nothing. The verified zip is installed from memory into the app's
-/// folder (the running files are renamed aside, as Windows allows, and put back if anything fails); nothing is read
-/// again from a folder another program could write between the check and the install. A build with no release key
-/// never updates.
+/// The app updates itself from GitHub releases. A release tagged <c>windows-v1.2.3</c> carries the zipped install for
+/// each machine (<c>Loom-windows-x64.zip</c>, <c>-arm64</c>: the launcher, <c>current</c> and <c>app-1.2.3\</c>) and a
+/// manifest (<c>Loom-windows-release.json</c>) naming its version and each zip's SHA-256, signed with loom's release
+/// key (<c>.sig</c>, ECDSA P-256 over SHA-256). The app trusts only what the signed manifest says: a version that is not
+/// the one offered or no newer than this build, a machine it names no zip for, or a zip whose digest differs changes
+/// nothing. A checked update unpacks into its own version folder (<see cref="Installation"/>) while this version keeps
+/// running; no file of a running version is ever written. A build with no release key never updates.
 /// </summary>
 public sealed class Updater(string? repo, Version current, string? releaseKey = null, HttpClient? http = null)
 {
     public const string ManifestName = "Loom-windows-release.json";
-    /// <summary>What a replaced file is renamed to until the next start removes it.</summary>
-    public const string Aside = ".replaced";
 
     /// <summary>A release that looks newer; only its signed manifest is trusted when it is installed.</summary>
     public sealed record Offer(Version Version, string Tag, string AssetUrl, string ManifestUrl, string SignatureUrl, string Notes);
@@ -147,198 +144,34 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
         return Pick(document.RootElement, current, RuntimeInformation.ProcessArchitecture);
     }
 
-    /// <summary>Downloads the offer, checks it against its signed manifest, installs it into
-    /// <paramref name="appFolder"/> off the UI thread and starts <paramref name="exe"/> again, which waits for this
-    /// process to end (<c>--after-pid</c>) before it opens anything. The caller quits the app next. Anything that
-    /// doesn't check out changes nothing.</summary>
-    public async Task InstallAsync(Offer offer, string appFolder, string exe, IEnumerable<string> arguments, CancellationToken cancel = default)
+    /// <summary>Downloads the offer, checks it against its signed manifest, unpacks it beside the running version and
+    /// switches the install to it on trial, then starts the launcher; the caller quits the app next. One update runs
+    /// at a time. Anything that doesn't check out changes nothing.</summary>
+    public async Task InstallAsync(Offer offer, Installation installation, IEnumerable<string> arguments, CancellationToken cancel = default)
     {
         if (ReleaseKey is not { } releaseKey) throw new LoomException("This build carries no release key, so it never updates itself.");
+        using var update = installation.TryHoldUpdate() ?? throw new LoomException("Another update of Loom is running.");
         var manifest = await http.GetByteArrayAsync(offer.ManifestUrl, cancel);
         var signature = await http.GetByteArrayAsync(offer.SignatureUrl, cancel);
-        var (_, digest) = Trusted(manifest, signature, releaseKey, current, offer.Version, RuntimeInformation.ProcessArchitecture);
+        var (version, digest) = Trusted(manifest, signature, releaseKey, current, offer.Version, RuntimeInformation.ProcessArchitecture);
         var zip = await http.GetByteArrayAsync(offer.AssetUrl, cancel);
-        await Task.Run(() => Install(zip, digest, appFolder, Path.GetFileName(exe)), cancel);
-        var start = new ProcessStartInfo(exe) { UseShellExecute = false };
-        start.ArgumentList.Add(AfterPidFlag);
-        start.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        await Task.Run(() => Apply(installation, zip, digest, version), cancel);
+        var start = new ProcessStartInfo(installation.Launcher) { UseShellExecute = false };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         Process.Start(start);
     }
 
-    public const string AfterPidFlag = "--after-pid";
-
-    /// <summary>The process a restarted app waits for (<c>--after-pid N</c>), and the arguments without it.</summary>
-    public static (int? Pid, string[] Remaining) AfterPid(IReadOnlyList<string> arguments)
-    {
-        int? pid = null;
-        var rest = new List<string>();
-        for (var index = 0; index < arguments.Count; index++)
-        {
-            if (arguments[index] == AfterPidFlag && index + 1 < arguments.Count)
-            {
-                if (int.TryParse(arguments[index + 1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
-                {
-                    pid = parsed;
-                }
-                index++;
-                continue;
-            }
-            rest.Add(arguments[index]);
-        }
-        return (pid, rest.ToArray());
-    }
-
-    /// <summary>Waits up to a minute for the process that started this one to end.</summary>
-    public static void WaitFor(int pid)
-    {
-        try
-        {
-            using var previous = Process.GetProcessById(pid);
-            previous.WaitForExit(TimeSpan.FromMinutes(1));
-        }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException)
-        {
-        }
-    }
-
-    /// <summary>The journal an install keeps in the app's folder while it runs: what it replaces and what it adds. If it
-    /// is there at start, the install didn't finish.</summary>
-    public const string Journal = ".update-pending";
-
-    /// <summary>Writes the zip's files into <paramref name="appFolder"/> from memory, once its SHA-256 is
-    /// <paramref name="digest"/>. A file already there is renamed aside first (a running exe or a loaded library can
-    /// be renamed, not overwritten). The journal names every file before the first change, so a failure, or a crash
-    /// the next start finds (<see cref="Recover"/>), puts every file back as it was.</summary>
-    public static void Install(byte[] zip, byte[] digest, string appFolder, string exeName)
+    /// <summary>Unpacks a zip whose SHA-256 is <paramref name="digest"/> into the folder of <paramref name="version"/>
+    /// and switches the install to it on trial. A zip that differs is refused before anything is written.</summary>
+    public static void Apply(Installation installation, byte[] zip, byte[] digest, Version version)
     {
         if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(zip), digest))
         {
             throw new LoomException("The downloaded update doesn't match its signed manifest; nothing was changed.");
         }
-        var root = Path.GetFullPath(appFolder);
-        var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
-        using var archive = new ZipArchive(new MemoryStream(zip, writable: false), ZipArchiveMode.Read);
-        var files = archive.Entries.Where(entry => entry.Name.Length > 0).ToList();
-        var targets = new List<(ZipArchiveEntry Entry, string Target, bool Existed)>();
-        foreach (var entry in files)
-        {
-            var target = Path.GetFullPath(Path.Combine(root, entry.FullName));
-            if (!target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new LoomException($"The update names a file outside the app ({entry.FullName}); nothing was changed.");
-            }
-            targets.Add((entry, target, File.Exists(target)));
-        }
-        if (!files.Any(entry => string.Equals(entry.FullName, exeName, StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new LoomException($"The update has no {exeName}; nothing was changed.");
-        }
-        // An aside left by an earlier update would read as this one's original: none may remain before the journal.
-        foreach (var (_, target, existed) in targets)
-        {
-            if (existed && File.Exists(target + Aside)) File.Delete(target + Aside);
-        }
-        var journal = Path.Combine(root, Journal);
-        File.WriteAllLines(journal, targets.Select(t => (t.Existed ? "replace\t" : "add\t") + t.Target));
-        try
-        {
-            foreach (var (entry, target, existed) in targets)
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                if (existed)
-                {
-                    var aside = target + Aside;
-                    if (File.Exists(aside)) File.Delete(aside);
-                    File.Move(target, aside);
-                }
-                using var input = entry.Open();
-                using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                input.CopyTo(output);
-            }
-        }
-        catch
-        {
-            Recover(root);
-            throw;
-        }
-        File.Delete(journal);
-    }
-
-    /// <summary>Puts back an install the journal says didn't finish: each replaced file returns from aside and each
-    /// added file goes. It carries on past a file it can't put back and keeps the journal until all are, so the next
-    /// start tries again. True when it put an unfinished install back whole (the app should start again on the old
-    /// files).</summary>
-    public static bool Recover(string appFolder)
-    {
-        var journal = Path.Combine(appFolder, Journal);
-        string[] lines;
-        try
-        {
-            lines = File.ReadAllLines(journal);
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return false;
-        }
-        var whole = true;
-        foreach (var line in lines)
-        {
-            var parts = line.Split('\t', 2);
-            if (parts.Length != 2) continue;
-            var (kind, target) = (parts[0], parts[1]);
-            try
-            {
-                var aside = target + Aside;
-                if (kind == "replace" && !File.Exists(aside)) continue;
-                if (File.Exists(target))
-                {
-                    // A file in use (the new exe that is running now) can be renamed away, not deleted.
-                    var discard = target + Discarded;
-                    if (File.Exists(discard)) File.Delete(discard);
-                    File.Move(target, discard);
-                }
-                if (kind == "replace") File.Move(aside, target);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                whole = false;
-            }
-        }
-        if (!whole) return false;
-        File.Delete(journal);
-        return true;
-    }
-
-    /// <summary>What an unfinished install's file is renamed to as it is put back, until the next start removes it.</summary>
-    public const string Discarded = ".discarded";
-
-    /// <summary>Removes what the last update renamed aside; run at start, once those files are no longer in use, and
-    /// never while an install's journal is there (<see cref="Recover"/> needs them).</summary>
-    public static void RemoveReplaced(string appFolder)
-    {
-        if (File.Exists(Path.Combine(appFolder, Journal))) return;
-        try
-        {
-            foreach (var pattern in new[] { "*" + Aside, "*" + Discarded })
-            {
-                foreach (var file in Directory.EnumerateFiles(appFolder, pattern, SearchOption.AllDirectories)) TryDelete(file);
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
-
-    private static void TryDelete(string file)
-    {
-        try
-        {
-            File.Delete(file);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-        }
+        var folder = Installation.FolderPrefix + version.ToString(3);
+        installation.Extract(zip, folder);
+        installation.Switch(folder);
     }
 
     private static Version Normalized(Version version) =>
