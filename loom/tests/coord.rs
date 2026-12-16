@@ -1738,7 +1738,7 @@ fn r3_s1_quiet_commits_are_seen_by_head_moving() {
     };
     let weakened = || {
         let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened' ORDER BY seq"], &[]);
-        v.as_array().cloned().unwrap_or_default().iter().map(|r| r["c"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>()
+        v["rows"].as_array().cloned().unwrap_or_default().iter().map(|r| r["c"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>()
     };
     let drop_assert = |f: &str| {
         std::fs::write(repo.join(format!("tests/{f}.rs")), "#[test]\nfn t() {\n}\n").unwrap();
@@ -1815,7 +1815,8 @@ fn a_background_commit_is_scanned_when_its_job_ends() {
             &["db", "query", "SELECT json_extract(data, '$.commit') AS sha FROM event WHERE type = 'tests.weakened'"],
             &[],
         )
-        .1
+        .1["rows"]
+            .clone()
     };
 
     b.hook("pre-bash", launch("PreToolUse"));
@@ -1884,9 +1885,9 @@ fn an_unpolled_background_commit_is_scanned_at_session_end_on_its_own_branch() {
         &["db", "query", "SELECT json_extract(data, '$.commit') AS sha FROM event WHERE type = 'tests.weakened'"],
         &[],
     );
-    assert_eq!(rows, json!([{"sha": background}]), "the job's commit is flagged though its end was never polled");
+    assert_eq!(rows["rows"], json!([{"sha": background}]), "the job's commit is flagged though its end was never polled");
     let (_, left, _) = b.json(&["db", "query", "SELECT key FROM meta WHERE key LIKE 'hook.background_head.%'"], &[]);
-    assert_eq!(left, json!([]));
+    assert_eq!(left["rows"], json!([]));
 }
 
 /// Review PR #106 r4 S1: committing and pushing in one call still shows the weakening: commits already on a remote
@@ -1928,7 +1929,7 @@ fn r4_s1_commit_and_push_in_one_call_is_still_scanned() {
     b.hook("post-tool", input("PostToolUse"));
     let sha = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
     let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened'"], &[]);
-    let rows = v.as_array().cloned().unwrap_or_default();
+    let rows = v["rows"].as_array().cloned().unwrap_or_default();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(sha.starts_with(rows[0]["c"].as_str().unwrap_or("-")), "{rows:?} names {sha}");
 }
@@ -1987,7 +1988,7 @@ fn r5_fetched_upstream_commits_are_not_attributed() {
     b.hook("post-tool", input("PostToolUse"));
     assert_ne!(git(&repo, &["rev-list", "--count", "HEAD"], &[]).trim(), "2", "the merge brought the upstream commit");
     let (_, v, _) = b.json(&["db", "query", "SELECT count(*) AS n FROM event WHERE type = 'tests.weakened'"], &[]);
-    assert_eq!(v[0]["n"].as_i64(), Some(0), "the upstream weakening isn't this item's: {v}");
+    assert_eq!(v["rows"][0]["n"].as_i64(), Some(0), "the upstream weakening isn't this item's: {v}");
 }
 
 /// CER-851 (D-1644): in a batch of pop-up questions, only the one that lacks context or repeats an earlier question

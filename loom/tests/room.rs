@@ -1465,25 +1465,26 @@ fn r1_d_s1_no_table_leaks_another_sessions_desk_words_to_db_query() {
     env.db.set_viewer(None);
     let hidden = readonly::hidden(&path, &kinds, &seen, upto).unwrap();
     assert!(!hidden.seqs.is_empty(), "the desk message is hidden from s2");
-    let (tables, _) = readonly::query(
+    let tables = readonly::query(
         &path,
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
         &[],
         usize::MAX,
     )
-    .unwrap();
+    .unwrap()
+    .rows;
     let mut checked = 0;
     for t in tables.iter().filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_string)) {
-        let (cols, _) =
-            readonly::query(&path, &format!("SELECT name FROM pragma_table_info('{t}')"), &[], usize::MAX).unwrap();
+        let cols =
+            readonly::query(&path, &format!("SELECT name FROM pragma_table_info('{t}')"), &[], usize::MAX).unwrap().rows;
         for c in cols.iter().filter_map(|r| r.get("name").and_then(|v| v.as_str())) {
             let sql = format!(
                 // The word's tail: FTS5 stores a term after the prefix it shares with the term before it.
                 "SELECT count(*) AS n FROM \"{t}\" WHERE instr(CAST(\"{c}\" AS BLOB), CAST('cobaltlaunch' AS BLOB)) > 0"
             );
             let got = readonly::query_as_agent(&path, &sql, &hidden, 10);
-            if let Ok((rows, _)) = got {
-                let n = rows[0].get("n").and_then(|v| v.as_i64()).unwrap_or(0);
+            if let Ok(got) = got {
+                let n = got.rows[0].get("n").and_then(|v| v.as_i64()).unwrap_or(0);
                 assert_eq!(n, 0, "{t}.{c} gives an agent another session's desk words");
             }
             checked += 1;
@@ -1497,7 +1498,7 @@ fn r1_d_s1_no_table_leaks_another_sessions_desk_words_to_db_query() {
         &hidden,
         10,
     );
-    assert!(m.as_ref().map_or(true, |(rows, _)| rows.is_empty()), "{m:?}");
+    assert!(m.as_ref().map_or(true, |t| t.rows.is_empty()), "{m:?}");
 }
 
 #[cfg(unix)]

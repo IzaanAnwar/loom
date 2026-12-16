@@ -15,13 +15,16 @@ use crate::store::readonly;
 pub enum DbCmd {
     /// Copy the database, consistent while loom runs, to a new file (`VACUUM INTO`).
     Backup { file: PathBuf },
-    /// Run one read-only SQL statement and print its rows (JSON with --json).
+    /// Run one read-only SQL statement and print its rows (JSON with --json: {rows, truncated, total}). When it
+    /// has more rows than --limit, stderr says how many.
     Query {
         sql: String,
         /// At most this many rows.
         #[arg(long, default_value_t = 200)]
         limit: usize,
     },
+    /// The CREATE statements of loom's tables, views and indexes, or of one table and its indexes.
+    Schema { table: Option<String> },
 }
 
 fn cell(v: &Value) -> String {
@@ -48,17 +51,36 @@ pub fn run(app: &mut App, cmd: DbCmd) -> Result<Out> {
             Out::new(&v, format!("backed up loom's database to {} ({bytes} bytes)", file.display()))
         }
         DbCmd::Query { sql, limit } => {
-            let (rows, columns) = if app.db.filtered_for_agent() {
+            let t = if app.db.filtered_for_agent() {
                 let hidden = desk_hidden(app)?;
                 readonly::query_as_agent(&path, &sql, &hidden, limit)?
             } else {
                 readonly::query(&path, &sql, &[], limit)?
             };
-            let text = std::iter::once(columns.join("\t"))
-                .chain(rows.iter().map(|r| columns.iter().map(|c| cell(&r[c])).collect::<Vec<_>>().join("\t")))
+            let truncated = t.total > t.rows.len();
+            if truncated {
+                eprintln!("loom: first {} of {} rows; use --limit", t.rows.len(), t.total);
+            }
+            let text = std::iter::once(t.columns.join("\t"))
+                .chain(t.rows.iter().map(|r| t.columns.iter().map(|c| cell(&r[c])).collect::<Vec<_>>().join("\t")))
                 .collect::<Vec<_>>()
                 .join("\n");
-            Out::new(&rows, text)
+            Out::new(&serde_json::json!({"rows": t.rows, "truncated": truncated, "total": t.total}), text)
+        }
+        DbCmd::Schema { table } => {
+            let name = table.unwrap_or_default();
+            let t = readonly::query(
+                &path,
+                "SELECT type, name, tbl_name AS \"table\", sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT \
+                 LIKE 'sqlite_%' AND (?1 = '' OR tbl_name = ?1) ORDER BY tbl_name, type = 'index', name",
+                std::slice::from_ref(&name),
+                usize::MAX,
+            )?;
+            if t.rows.is_empty() && !name.is_empty() {
+                return Err(crate::error::Error::usage(format!("no table {name:?}: `loom db schema` lists them all")));
+            }
+            let text = t.rows.iter().map(|r| format!("{};", cell(&r["sql"]))).collect::<Vec<_>>().join("\n\n");
+            Out::new(&t.rows, text)
         }
     }
 }
