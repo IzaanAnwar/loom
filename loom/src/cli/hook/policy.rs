@@ -199,9 +199,9 @@ fn granted_review_form(what: &str, pr: &PrRef) -> String {
 pub fn jira_by_hand(project: &str) -> String {
     format!(
         "Cards in the Jira project {project} come from loom, so they carry its labels, dates, people, epic and status; \
-         a card made by hand is bare and nothing keeps it current. Find or create the loom item (`loom work find \
-         \"...\"`, `loom work new`), send it with `loom work jira mark <ID> [--parent <EPIC-KEY>]`, then `loom sync \
-         jira`."
+         a card made by hand is bare and nothing keeps it current. A new item gets its card in one step: `loom work \
+         new \"...\" --repo R --type T --jira [--jira-parent <EPIC-KEY>]`; an existing one (`loom work find \"...\"`) \
+         with `loom work jira mark <ID> [--parent <EPIC-KEY>]`, then `loom sync jira`."
     )
 }
 

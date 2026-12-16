@@ -250,6 +250,13 @@ pub struct NewArgs {
     /// now, next (the default) or later.
     #[arg(long)]
     pub horizon: Option<Horizon>,
+    /// Also give it a Jira card in one step: `work jira mark` then `sync jira` (the card is written by the owner's
+    /// sync or `loom serve`'s next one). Not for a bug.
+    #[arg(long)]
+    pub jira: bool,
+    /// With --jira: the Jira epic it goes under (its key, ENG-12).
+    #[arg(long, requires = "jira", value_name = "EPIC-KEY")]
+    pub jira_parent: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -421,6 +428,13 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             Out::new(&serde_json::json!({"id": id, "shared": shared}), format!("{id} linked to {shared}"))
         }
         WorkCmd::New(a) => {
+            if a.jira && !app.cfg.jira.enabled() {
+                return Err(crate::error::Error::usage(crate::jira::NOT_SET_UP));
+            }
+            if a.jira && a.kind == WorkType::Bug {
+                return Err(crate::error::Error::usage("--jira is not for a bug: Jira carries the team's high-level work"));
+            }
+            let (jira, jira_parent) = (a.jira, a.jira_parent.clone());
             let input = WorkCreate {
                 title: a.title,
                 body_md: a.body_file.as_deref().map(read_text).transpose()?.unwrap_or_default(),
@@ -457,7 +471,25 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                     }
                 }
             }
-            let text = format!("{} created ({}, {})", created.work.id, created.work.state, created.work.horizon);
+            let mut text = format!("{} created ({}, {})", created.work.id, created.work.state, created.work.horizon);
+            if jira {
+                let id = created.work.id.clone();
+                app.write(Source::Cli, |tx, ctx| crate::jira::map::mark(tx, ctx, &id, jira_parent.as_deref()))?;
+                let sync = crate::cli::sync::SyncCmd::Jira {
+                    dry_run: false,
+                    project: None,
+                    issue_type: None,
+                    link: Vec::new(),
+                    skip_repo: Vec::new(),
+                };
+                match crate::cli::sync::run(app, sync) {
+                    Ok(out) => text.push_str(&format!("; marked for Jira; {}", out.text.lines().next().unwrap_or(""))),
+                    Err(e) => {
+                        text.push_str("; marked for Jira");
+                        eprintln!("loom: the Jira sync failed ({}); `loom sync jira` tries again", e.message);
+                    }
+                }
+            }
             let mut json = serde_json::to_value(&created)?;
             if let (Some(found), Some(o)) = (dups, json.as_object_mut()) {
                 o.insert("duplicates".into(), serde_json::to_value(found)?);
