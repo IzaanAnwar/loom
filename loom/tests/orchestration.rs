@@ -482,6 +482,36 @@ fn context_of(v: &Value) -> String {
     v.pointer("/hookSpecificOutput/additionalContext").and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// The start brief leads with the owner's rules, then what the session owns, then the messages to it by name;
+/// broadcasts are a count left unread for `loom room read`.
+#[test]
+fn the_start_brief_puts_the_owners_rules_first_and_counts_broadcasts() {
+    let b = Bin::new("orch-brief-order");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    let list = b.json(&["session", "list"], &[]);
+    let s1 = list.as_array().unwrap().iter().find(|x| x["id"] == "s1").unwrap()["name"].as_str().unwrap().to_string();
+    b.json(&["rule", "add", "Never merge on a Friday", "--source", "owner chat"], &[]);
+    let s2 = [("CLAUDE_CODE_SESSION_ID", "s2")];
+    for i in 0..40 {
+        b.json(&["room", "say", "--to", "all", &format!("broadcast {i}: {}", "word ".repeat(50))], &s2);
+    }
+    b.json(&["room", "say", "--to", &s1, "a direct hello"], &s2);
+    let text = context_of(&b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": landing, "source": "resume", "hook_event_name": "SessionStart"}),
+    ));
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("no {s:?} in {text}"));
+    assert!(at("The owner's rules") < at("You own"), "{text}");
+    assert!(at("You own") < at("a direct hello"), "{text}");
+    assert!(text.contains("40 message(s) to all or to a repo: `loom room read`"), "{text}");
+    assert!(!text.contains("broadcast 3:"), "{text}");
+    assert!(text.len() <= 8 * 1024, "{} bytes", text.len());
+    let unread = b.json(&["room", "read"], &[("CLAUDE_CODE_SESSION_ID", "s1")]);
+    assert!(unread.to_string().contains("broadcast 3:"), "the broadcasts stay unread: {unread}");
+}
+
 #[test]
 fn hooks_brief_at_start_deliver_messages_once_and_warn_in_claimed_areas() {
     let b = Bin::new("orch-hooks");
