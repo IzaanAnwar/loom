@@ -823,6 +823,16 @@ mod tests {
             assert_eq!(repo_of_checkout(&gh, &dir).as_deref(), Some("desktop"), "{remote}");
             assert!(check_origin(&gh, &dir, "otherowner/loom").is_ok(), "{remote}");
         }
+        // A remote git connects to elsewhere is not the configured repo, however it ends.
+        for remote in ["https://evil.example?@github.com/otherowner/loom", "https://evil.example#@github.com/otherowner/loom"] {
+            run(&["remote", "set-url", "origin", remote]);
+            assert_eq!(repo_of_checkout(&gh, &dir), None, "{remote}");
+            assert!(check_origin(&gh, &dir, "otherowner/loom").is_err(), "{remote}");
+        }
+        // An Enterprise host with a port is the configured host.
+        let ported = crate::gh::GhConfig { host: "ghe.example:8443".into(), ..gh.clone() };
+        run(&["remote", "set-url", "origin", "https://ghe.example:8443/otherowner/loom.git"]);
+        assert_eq!(repo_of_checkout(&ported, &dir).as_deref(), Some("desktop"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -935,7 +945,17 @@ fn origin(gh: &super::GhConfig, dir: &Path) -> Origin {
 fn remote_parts(url: &str) -> Option<(&str, &str)> {
     let (authority, path) = match url.split_once("://") {
         Some((scheme, _)) if scheme.eq_ignore_ascii_case("file") => return None,
-        Some((_, rest)) => rest.split_once('/')?,
+        Some((_, rest)) => {
+            // The authority ends where a client ends it, at the first `/`, `?` or `#`; a backslash is no remote.
+            if rest.contains('\\') {
+                return None;
+            }
+            match rest.find(['/', '?', '#']) {
+                Some(end) if rest[end..].starts_with('/') => (&rest[..end], &rest[end + 1..]),
+                Some(end) => (&rest[..end], ""),
+                None => (rest, ""),
+            }
+        }
         None => {
             let (before, after) = url.split_once(':')?;
             // A drive letter (`C:\x`) or a path with a colon later on is no scp-style remote.
@@ -970,6 +990,7 @@ pub fn check_origin(gh: &super::GhConfig, dir: &Path, full: &str) -> Result<()> 
 pub fn remote_slug(gh: &super::GhConfig, url: &str) -> Option<String> {
     let ep = super::api::Endpoints::for_host(&gh.host).ok()?;
     let ours = ep.web.split_once("://").map_or(ep.web.as_str(), |(_, h)| h);
+    let ours = ours.split(':').next().unwrap_or(ours);
     let (host, path) = remote_parts(url)?;
     let (owner, name) = path.split_once('/')?;
     (host.eq_ignore_ascii_case(ours) && super::is_slug(owner) && super::is_slug(name)).then(|| path.to_string())
