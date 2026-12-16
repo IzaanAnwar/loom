@@ -533,8 +533,8 @@ mod tests {
         assert_eq!(shown, [row("app", "acme/app", "app"), row("tools", "other/tools", "tools")]);
     }
 
-    /// A launch pinned to its own database never reads or deletes the user's GitHub sign-in, whatever that
-    /// database's owner-proof setting says.
+    /// A launch pinned to its own database never reaches the user's GitHub sign-in, loom's stored token or the gh
+    /// CLI's, whatever that database's owner-proof setting says.
     #[test]
     fn a_pinned_launch_keeps_the_keychain_closed() {
         let dir = scratch("pinned-keychain");
@@ -545,6 +545,9 @@ mod tests {
         let paths = Paths::launch(None, Some(database.display().to_string())).unwrap();
         let runtime = Runtime::open(paths).unwrap();
         assert!(!github::keychain_allowed(), "a scratch launch never touches the user's GitHub token");
+        let gh = loom::gh::GhConfig::default();
+        assert!(github::repos(&gh).unwrap_err().message.contains("scratch files"), "nor the gh CLI's sign-in");
+        assert_eq!(github::status(&gh).via, "none");
         drop(runtime);
         let _ = std::fs::remove_dir_all(dir);
     }

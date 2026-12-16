@@ -280,6 +280,49 @@ impl GitHost for GitHub {
 struct Setup {
     host: String,
     keychain: bool,
+    /// No signed-in GitHub at all, not even the `gh` CLI's own sign-in (a desktop instance pinned to scratch files).
+    isolated: bool,
+}
+
+/// What an isolated instance gets for every GitHub call: a refusal, never the user's sign-in.
+struct Isolated;
+
+const ISOLATED: &str = "this instance runs on scratch files (--db) and never uses your GitHub sign-in";
+
+impl GitHost for Isolated {
+    fn graphql(&self, _: &str, _: Duration) -> std::result::Result<Vec<u8>, String> {
+        Err(ISOLATED.into())
+    }
+    fn viewer(&self, _: Duration) -> std::result::Result<String, String> {
+        Err(ISOLATED.into())
+    }
+    fn repos(&self, _: Duration) -> std::result::Result<Vec<HostRepo>, String> {
+        Err(ISOLATED.into())
+    }
+    fn open_issues(&self, _: &str, _: usize, _: Duration) -> std::result::Result<Vec<Value>, String> {
+        Err(ISOLATED.into())
+    }
+    fn issue(&self, _: &str, _: i64, _: Duration) -> std::result::Result<Value, String> {
+        Err(ISOLATED.into())
+    }
+    fn comment(&self, _: &Target, _: &str, _: Duration) -> std::result::Result<String, String> {
+        Err(ISOLATED.into())
+    }
+    fn issue_open(&self, _: &Target, _: Duration) -> std::result::Result<bool, String> {
+        Err(ISOLATED.into())
+    }
+    fn close_issue(&self, _: &Target, _: &str, _: Duration) -> std::result::Result<(), String> {
+        Err(ISOLATED.into())
+    }
+    fn pr_body(&self, _: &Target, _: Duration) -> std::result::Result<String, String> {
+        Err(ISOLATED.into())
+    }
+    fn set_pr_body(&self, _: &Target, _: &str, _: Duration) -> std::result::Result<(), String> {
+        Err(ISOLATED.into())
+    }
+    fn dispatch(&self, _: &str, _: &str, _: &str, _: &BTreeMap<String, String>, _: Duration) -> std::result::Result<(), String> {
+        Err(ISOLATED.into())
+    }
 }
 
 static SETUP: Mutex<Option<Setup>> = Mutex::new(None);
@@ -288,7 +331,7 @@ static CURRENT: Mutex<Option<(Setup, Arc<dyn GitHost>)>> = Mutex::new(None);
 /// Which GitHub this process talks to, and whether it may read the token from the system's store (never for a test
 /// database, so a suite can't reach the real GitHub with the owner's sign-in). Until it is called: the `gh` CLI.
 pub fn configure(gh: &GhConfig, keychain: bool) {
-    let next = Setup { host: gh.host.clone(), keychain };
+    let next = Setup { host: gh.host.clone(), keychain, isolated: false };
     if let Ok(mut s) = SETUP.lock() {
         *s = Some(next);
     }
@@ -302,7 +345,12 @@ thread_local! {
 
 /// `configure` for this thread only (a desktop instance's worker): it wins over the process's setup here.
 pub fn configure_thread(gh: &GhConfig, keychain: bool) {
-    INSTANCE.with(|i| *i.borrow_mut() = Some(Setup { host: gh.host.clone(), keychain }));
+    INSTANCE.with(|i| *i.borrow_mut() = Some(Setup { host: gh.host.clone(), keychain, isolated: false }));
+}
+
+/// This thread reaches no signed-in GitHub at all: neither loom's stored token nor the `gh` CLI's sign-in.
+pub fn isolate_thread(gh: &GhConfig) {
+    INSTANCE.with(|i| *i.borrow_mut() = Some(Setup { host: gh.host.clone(), keychain: false, isolated: true }));
 }
 
 fn setup() -> Setup {
@@ -338,6 +386,7 @@ pub fn current() -> Arc<dyn GitHost> {
         return h.clone();
     }
     let host: Arc<dyn GitHost> = match signed_in(&setup.host) {
+        _ if setup.isolated => Arc::new(Isolated),
         Ok(Some(api)) => Arc::new(GitHub::Api(api)),
         _ => Arc::new(cli(&setup.host)),
     };
@@ -417,6 +466,7 @@ pub fn status(gh: &GhConfig) -> GithubStatus {
         repos: gh.full_repos().unwrap_or_default(),
     };
     let (via, login) = match signed_in(&gh.host) {
+        _ if setup().isolated => ("none", Err(ISOLATED.to_string())),
         Ok(Some(api)) => ("api", api.viewer(ASK_DEADLINE)),
         Ok(None) => ("gh", cli(&gh.host).viewer(ASK_DEADLINE)),
         Err(e) => ("none", Err(e)),
