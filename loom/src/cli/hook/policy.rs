@@ -148,13 +148,38 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
             if matches!(what.as_str(), "gh pr review" | "gh pr comment") && authors.has_review_grant(&pr) {
                 return Some(granted_review_form(&what, &pr));
             }
-            return Some(format!(
-                "That PR is {who}'s, not yours: loom refuses `{what}` on other authors' PRs. Ask the owner with \
-                 `loom decide ask`; only the owner can set this session to work as {who}."
-            ));
+            return Some(teammates_pr(&what, &pr, &who));
         }
     }
     None
+}
+
+/// Why a write to a teammate's PR is refused, and the exact request that would allow it: for a review or comment,
+/// the owner's review grant; for anything else, working as that teammate.
+fn teammates_pr(what: &str, pr: &PrRef, who: &str) -> String {
+    let target = format!(
+        "{}#{}",
+        pr.repo.as_deref().unwrap_or("owner/repo"),
+        pr.number.map_or_else(|| "N".to_string(), |n| n.to_string())
+    );
+    if matches!(what, "gh pr review" | "gh pr comment") {
+        return format!(
+            "That PR is {who}'s, not yours: loom refuses `{what}` on other authors' PRs without the owner's review \
+             grant. Ask for it: `loom decide ask \"Review grant for {target}, {who}'s PR\" \"May this session review \
+             and comment on {target}?\" \"the review of {target}\" --situation \"<why this session reviews it>\" \
+             --option Approve --does \"this session may post reviews and comments on {target}\" --option No --does \
+             \"the PR stays {who}'s alone\"`; once it is approved the owner runs `loom decide scope D-n --who <this \
+             session's name> --pr-review {target}`. A `Kind: reviewer` subagent started for the item this PR delivers \
+             needs no grant."
+        );
+    }
+    format!(
+        "That PR is {who}'s, not yours: loom refuses `{what}` on other authors' PRs. Only the owner can let this \
+         session work as {who}: ask with `loom decide ask \"Work as {who} on {target}\" \"May this session act as \
+         {who} on their PRs?\" \"<what it unblocks>\" --situation \"<the situation now>\" --option Approve --does \
+         \"the owner runs loom session work-as <this session's name> {who}\" --option No --does \"the PR stays \
+         {who}'s\"`."
+    )
 }
 
 /// CER-599 review N4: the session may review this PR, but the command's form is not one loom can trust.
@@ -568,8 +593,8 @@ fn deny_simple(cfg: &Config, simple: &Simple, line: &str) -> Option<String> {
         shell::gh_api(cmd).is_some_and(|a| a.writes && a.path.split('?').next().is_some_and(|p| p.ends_with("/merge")));
     if api_merge || shell::gh_pr_sub(cmd).is_some_and(|(sub, _)| sub == "merge") {
         return Some(
-            "Raw `gh pr merge` is not allowed: merge with `scripts/merge-when-green.sh <owner/repo> <number>`, which \
-             waits for green CI on the current base and checks the gates."
+            "Raw `gh pr merge` is not allowed: merge with `loom pr merge <owner/repo>#<number>` (loom's \
+             merge-when-green.sh, from any folder), which waits for green CI on the current base and checks the gates."
                 .to_string(),
         );
     }
@@ -979,6 +1004,19 @@ mod tests {
         assert!(deny(&c, other, &Fixed(Some(true))).is_none());
         assert!(deny(&c, other, &Fixed(None)).is_none());
         assert!(deny(&c, "gh pr view 7 -R acme/w", &Fixed(Some(false))).is_none());
+    }
+
+    /// The refusal names the exact request that allows the write: a review grant for a review or a comment, working
+    /// as the teammate for anything else.
+    #[test]
+    fn a_teammates_pr_refusal_names_the_grant_to_ask_for() {
+        let c = cfg();
+        let review = deny(&c, "gh pr review 7 -R acme/w --approve", &Fixed(Some(false))).unwrap();
+        assert!(review.contains("loom decide ask \"Review grant for acme/w#7"), "{review}");
+        assert!(review.contains("--pr-review acme/w#7`") && review.contains("Kind: reviewer"), "{review}");
+        let edit = deny(&c, "gh pr edit 7 -R acme/w --title x", &Fixed(Some(false))).unwrap();
+        assert!(edit.contains("loom session work-as <this session's name> CyOtherLogin"), "{edit}");
+        assert!(!edit.contains("--pr-review"), "{edit}");
     }
 
     #[test]

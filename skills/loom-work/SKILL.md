@@ -132,7 +132,7 @@ loom keeps a history of what went wrong, so repos, instructions, skills and tool
 - **Branch:** `<prefix>-123-short-outcome`, lowercase, the id first, from the item the PR delivers (never its parent). Example: `git switch -c cer-123-renewal-email origin/release`.
 - **PR body:** `../../templates/pr.md` with `Work: <PREFIX>-123` under "Linked work". A PR that delivers only part of an item says `Part of <PREFIX>-123` instead and uses a branch without the id.
 - **PR state** comes from the gh sync (`loom serve` runs it every 2 minutes and right after a push, a PR create or a merge; `loom sync gh` refreshes every open PR by hand, `--if-stale 60s` only when it is older, `--pr app#522` (or `owner/repo#N`, or the URL) one PR). A failing sync shows on the board with its error, and a stalled one (serve stuck or not running) in `loom status`, `loom brief` and on Home; don't trust GitHub data the board marks stale: CI, review state and rounds, merge. Others' PRs show read-only; never comment on, review, merge or close a PR you didn't open.
-- **Merge:** `../../scripts/merge-when-green.sh OWNER/REPO PR`: merges on green against the current base after `loom gate check`, and records the merge. Never `gh pr merge` directly.
+- **Merge:** `loom pr merge OWNER/REPO#PR` (from any folder; it runs loom's `merge-when-green.sh`, whose flags go after `--`): merges on green against the current base after `loom gate check`, and records the merge. Never `gh pr merge` directly.
 
 ## Done (deployed to QA)
 1. Copy `../../templates/verification.md` and fill every field with real values: the deployed commit SHA, the QA environment, which checks ran and how, what was observed, evidence links, and who ran or accepted them. Name any proof not yet shown.
