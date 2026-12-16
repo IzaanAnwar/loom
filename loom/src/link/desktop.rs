@@ -405,10 +405,10 @@ mod tests {
     /// connection still using the old one.
     #[test]
     fn what_was_sent_is_remembered_per_credential() {
-        let (old, new) = (HttpTransport::new("https://hub.example", "old"), HttpTransport::new("https://hub.example", "new"));
+        let (old, new) = (HttpTransport::new("https://hub.example", "lhub_old"), HttpTransport::new("https://hub.example", "lhub_new"));
         assert_ne!(sent_key(&old, "parts"), sent_key(&new, "parts"));
-        assert_eq!(sent_key(&old, "parts"), sent_key(&HttpTransport::new("https://hub.example", "old"), "parts"));
-        assert!(!sent_key(&old, "parts").contains("old"), "the token itself is never stored");
+        assert_eq!(sent_key(&old, "parts"), sent_key(&HttpTransport::new("https://hub.example", "lhub_old"), "parts"));
+        assert!(!sent_key(&old, "parts").contains("lhub_old"), "the token itself is never stored");
 
         let dir = std::env::temp_dir().join(format!("loom-link-credential-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -420,9 +420,9 @@ mod tests {
             json: false,
         };
         let token_file = dir.join(super::super::TOKEN_FILE);
-        super::super::write_token(&token_file, "https://hub.example", "old").unwrap();
+        super::super::write_token(&token_file, "https://hub.example", "lhub_old").unwrap();
         assert!(!credential_changed(&mut app, &old));
-        super::super::write_token(&token_file, "https://hub.example", "new").unwrap();
+        super::super::write_token(&token_file, "https://hub.example", "lhub_new").unwrap();
         assert!(credential_changed(&mut app, &old));
         let _ = std::fs::remove_dir_all(dir);
     }

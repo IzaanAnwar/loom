@@ -133,11 +133,30 @@ pub mod secret {
         answer(System.write(account, label, value))
     }
 
-    /// Whether there was one to delete.
+    /// Whether there was one to delete; the item is never read first.
     pub fn delete(account: &str) -> Result<bool> {
-        let had = answer(System.read(account))?.is_some();
-        answer(System.delete(account))?;
-        Ok(had)
+        delete_from(&System, account)
+    }
+
+    fn delete_from(store: &dyn Store, account: &str) -> Result<bool> {
+        answer(store.delete(account))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use crate::system_store::Store;
+        use crate::system_store::fake::Fake;
+
+        /// Deleting a sign-in says whether there was one without reading it first: a read can show the Keychain's
+        /// prompt for an item another loom binary made.
+        #[test]
+        fn a_delete_never_reads_the_item() {
+            let store = Fake::default();
+            store.write("github:github.com", "loom GitHub sign-in", "gho_x").unwrap();
+            assert!(super::delete_from(&store, "github:github.com").unwrap());
+            assert!(!super::delete_from(&store, "github:github.com").unwrap(), "nothing left");
+            assert_eq!(store.reads.get(), 0, "no read");
+        }
     }
 }
 #[cfg(test)]

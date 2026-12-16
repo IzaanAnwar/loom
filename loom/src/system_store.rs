@@ -36,8 +36,8 @@ pub trait Store {
     fn read(&self, account: &str) -> Reply<Option<String>>;
     /// Adds or replaces the account's value; `label` is what the store shows for it.
     fn write(&self, account: &str, label: &str, value: &str) -> Reply<()>;
-    /// Removes the account's value; nothing there is fine.
-    fn delete(&self, account: &str) -> Reply<()>;
+    /// Removes the account's value: whether there was one.
+    fn delete(&self, account: &str) -> Reply<bool>;
 }
 
 /// This system's store.
@@ -52,7 +52,7 @@ impl Store for System {
         system::write(account, label, value)
     }
 
-    fn delete(&self, account: &str) -> Reply<()> {
+    fn delete(&self, account: &str) -> Reply<bool> {
         system::delete(account)
     }
 }
@@ -225,16 +225,17 @@ pub fn keep(store: &dyn Store, s: &Secret, value: &str) -> Result<bool> {
     Ok(kept)
 }
 
-/// Removes the secret from the store (when one is used) and its file.
-pub fn delete(store: Option<&dyn Store>, s: &Secret) -> Result<()> {
+/// Removes the secret from the store (when one is used) and its file; false when the store can't be used, so its
+/// item may still be there.
+pub fn delete(store: Option<&dyn Store>, s: &Secret) -> Result<bool> {
     forget(s);
-    if let Some(store) = store {
-        match store.delete(&s.account) {
-            Ok(()) | Err(None) => {}
-            Err(Some(e)) => return Err(e),
-        }
-    }
-    remove(&s.file)
+    let cleared = match store.map(|store| store.delete(&s.account)) {
+        None | Some(Ok(_)) => true,
+        Some(Err(None)) => false,
+        Some(Err(Some(e))) => return Err(e),
+    };
+    remove(&s.file)?;
+    Ok(cleared)
 }
 
 /// Says once per process and secret that the secret stays in its file because the store can't be used.
@@ -363,10 +364,11 @@ mod keychain {
         set_generic_password(SERVICE, account, value.as_bytes()).map_err(|e| failed("store", e))
     }
 
-    pub fn delete(account: &str) -> Reply<()> {
+    pub fn delete(account: &str) -> Reply<bool> {
         match delete_generic_password(SERVICE, account) {
-            Err(e) if e.code() != NOT_FOUND => Err(failed("delete", e)),
-            _ => Ok(()),
+            Ok(()) => Ok(true),
+            Err(e) if e.code() == NOT_FOUND => Ok(false),
+            Err(e) => Err(failed("delete", e)),
         }
     }
 
@@ -487,8 +489,8 @@ mod secret_service {
         if ok && matches!(wrote, Some(Ok(()))) { Ok(()) } else { Err(None) }
     }
 
-    pub fn delete(account: &str) -> Reply<()> {
-        quiet(&["clear", "service", SERVICE, "account", account]).map(|_| ())
+    pub fn delete(account: &str) -> Reply<bool> {
+        quiet(&["clear", "service", SERVICE, "account", account]).map(|cleared| cleared.is_some())
     }
 }
 
@@ -553,11 +555,11 @@ mod credentials {
         unsafe { CredWriteW(&cred, 0) }.map_err(|_| None)
     }
 
-    pub fn delete(account: &str) -> Reply<()> {
+    pub fn delete(account: &str) -> Reply<bool> {
         let name = HSTRING::from(target(account));
         match unsafe { CredDeleteW(&name, CRED_TYPE_GENERIC, None) } {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(()),
+            Ok(()) => Ok(true),
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(false),
             Err(_) => Err(None),
         }
     }
@@ -578,8 +580,8 @@ mod none {
         Err(None)
     }
 
-    pub fn delete(_account: &str) -> Reply<()> {
-        Ok(())
+    pub fn delete(_account: &str) -> Reply<bool> {
+        Ok(false)
     }
 }
 
@@ -648,9 +650,11 @@ pub(crate) mod fake {
             Ok(())
         }
 
-        fn delete(&self, account: &str) -> Reply<()> {
-            self.items.borrow_mut().remove(account);
-            Ok(())
+        fn delete(&self, account: &str) -> Reply<bool> {
+            if self.unusable.get() {
+                return Err(None);
+            }
+            Ok(self.items.borrow_mut().remove(account).is_some())
         }
     }
 }

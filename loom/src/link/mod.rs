@@ -98,13 +98,20 @@ pub fn set_linked(tx: &mut dyn Tx, l: &Linked) -> Result<()> {
 }
 
 fn token_secret(db: &std::path::Path) -> Secret {
-    // The record is the hub's URL and the token on two lines; an older one is the token alone.
-    Secret::new(db, TOKEN_FILE, "the hub token", |t| {
-        let token = t.trim().rsplit('\n').next().unwrap_or_default().trim();
-        !token.is_empty() && !token.contains(char::is_whitespace)
-    })
+    Secret::new(db, TOKEN_FILE, "the hub token", |t| token_record(t).is_some())
     // Only a `link join` while the store can't be used writes the file.
     .newer_in_file()
+}
+
+/// A hub token record's hub URL and token, as `link join` keeps it: `<url>\n<token>`, or an older record's token
+/// alone. The token is `lhub_` and no whitespace; anything else is no record.
+fn token_record(record: &str) -> Option<(Option<&str>, &str)> {
+    let (url, token) = match record.trim().split_once('\n') {
+        Some((url, token)) => (Some(url.trim()), token.trim()),
+        None => (None, record.trim()),
+    };
+    let one_word = |s: &str| !s.is_empty() && !s.contains(char::is_whitespace);
+    (token.starts_with(crate::hub::TOKEN_PREFIX) && one_word(token) && url.is_none_or(one_word)).then_some((url, token))
 }
 
 /// The record `link join` kept: the hub's URL, then its token, so a reader that sees the new token before the new
@@ -114,32 +121,35 @@ fn read_token(app: &mut App, url: &str) -> Result<String> {
     let generation = app.db.read(|r| r.meta(TOKEN_GEN))?.unwrap_or_default();
     let secret = token_secret(app.db.path()).under(generation);
     let mut record = read_token_in(store, &secret)?;
-    if matches!(record.trim().split_once('\n'), Some((bound, _)) if bound.trim() != url) {
+    if matches!(token_record(&record), Some((Some(bound), _)) if bound != url) {
         // A copy read before a `link join` (one that kept no TOKEN_GEN, say) named another hub: read the store again.
         system_store::forget(&secret);
         record = read_token_in(store, &secret)?;
     }
-    match record.trim().split_once('\n') {
-        Some((bound, token)) if bound.trim() == url => Ok(token.trim().to_string()),
-        Some(_) => Err(Error::usage(
+    match token_record(&record) {
+        Some((Some(bound), _)) if bound != url => Err(Error::usage(
             "this laptop's hub token belongs to another hub than its link: the owner runs `loom link join <hub url>`",
         )),
-        None => Ok(record.trim().to_string()),
+        Some((_, token)) => Ok(token.to_string()),
+        None => Err(no_token()),
     }
 }
 
 /// The hub token's record from `store`, or from its file without a store (a test database) or, with a warning,
 /// where the store can't be used.
 fn read_token_in(store: Option<&dyn Store>, secret: &Secret) -> Result<String> {
-    let none = || Error::usage("this laptop has no hub token: the owner runs `loom link join <hub url>`");
     if let Some(store) = store {
         match system_store::load(store, secret)? {
             Held::Value(t) => return Ok(t),
-            Held::Missing => return Err(none()),
+            Held::Missing => return Err(no_token()),
             Held::NoStore => system_store::warn_file(secret),
         }
     }
-    secret.read_file()?.ok_or_else(none)
+    secret.read_file()?.ok_or_else(no_token)
+}
+
+fn no_token() -> Error {
+    Error::usage("this laptop has no hub token: the owner runs `loom link join <hub url>`")
 }
 
 /// Keeps the token with the URL of the hub it is for: in `store`, else in its file.
@@ -1342,7 +1352,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
         LinkCmd::Leave => {
             app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner unlinks this laptop").map(|_| ()))?;
             let token = token_secret(app.db.path());
-            system_store::delete(app.secret_store()?, &token)?;
+            let cleared = system_store::delete(app.secret_store()?, &token)?;
             remove_unfinished_tokens(&token.file);
             app.write(Source::Cli, |tx, _| {
                 if let Some(left) = linked(&*tx)? {
@@ -1353,7 +1363,16 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
                 }
                 Ok(())
             })?;
-            Out::new(&json!({"linked": false}), "unlinked")
+            let text = if cleared {
+                "unlinked".to_string()
+            } else {
+                format!(
+                    "unlinked, but the hub token is still in the system's credential store, which can't be used here \
+                     ({}): run `loom link leave` again where it can, or revoke the token on the hub",
+                    system_store::UNAVAILABLE
+                )
+            };
+            Out::new(&json!({"linked": false, "token_in_store": !cleared}), text)
         }
     }
 }
@@ -1507,6 +1526,53 @@ mod token_tests {
         assert_eq!(linked_hub(&mut app).unwrap().unwrap().token, "lhub_newer", "the newer token wins");
         assert!(!dir.join(TOKEN_FILE).exists(), "moved into the store");
         assert_eq!(read_token_in(Some(store), &token_secret(&db)).unwrap(), "https://hub.example\nlhub_newer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The record check takes exactly what `read_token` reads: `lhub_…` alone, or `<url>\nlhub_…`, one word each.
+    #[test]
+    fn the_record_check_is_the_parser() {
+        let s = secret("record");
+        assert_eq!(token_record("lhub_a"), Some((None, "lhub_a")));
+        assert_eq!(token_record("https://hub.example\nlhub_a\n"), Some((Some("https://hub.example"), "lhub_a")));
+        for good in ["lhub_a", "https://hub.example\nlhub_a\n"] {
+            std::fs::write(&s.file, good).unwrap();
+            assert!(s.read_file().unwrap().is_some(), "{good:?}");
+        }
+        for bad in ["https://hub.example\nlhub_a\nlhub_b", "https://hub.example\nnot-a-token", "lhub_a b", "https://a b\nlhub_a", ""] {
+            assert_eq!(token_record(bad), None, "{bad:?}");
+            std::fs::write(&s.file, bad).unwrap();
+            assert_eq!(s.read_file().unwrap(), None, "{bad:?}");
+        }
+        let _ = std::fs::remove_dir_all(s.file.parent().unwrap());
+    }
+
+    /// `link leave` where the store can't be used says the token is still in it: the hub still takes it.
+    #[test]
+    fn leaving_with_a_store_that_cant_be_used_says_the_token_is_still_there() {
+        let dir = secret("leave").file.parent().unwrap().to_path_buf();
+        let db = dir.join("loom.db");
+        crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
+        let mut app = App {
+            db: crate::store::Db::open(&db).unwrap(),
+            cfg: crate::config::Config::layered("", "test").unwrap(),
+            clock: Box::new(crate::clock::FixedClock::new("2026-12-01T10:00:00Z".parse().unwrap())),
+            caller: crate::cli::app::Caller::default(),
+            json: false,
+        };
+        let store = system_store::fake::this_thread();
+        let link = Linked { url: "https://hub.example".into(), person: "acme-ana".into(), prefix: "TEAM".into() };
+        keep_link(&mut app, &link, "lhub_a", None).unwrap();
+        store.set_usable(false);
+        let out = run(&mut app, LinkCmd::Leave).unwrap();
+        assert_eq!(out.json["token_in_store"], json!(true));
+        assert!(out.text.contains("still in the system's credential store"), "{}", out.text);
+        store.set_usable(true);
+        assert!(store.only().is_some(), "the item is still there");
+        keep_link(&mut app, &link, "lhub_a", None).unwrap();
+        let out = run(&mut app, LinkCmd::Leave).unwrap();
+        assert_eq!((out.json["token_in_store"].clone(), out.text.as_str()), (json!(false), "unlinked"));
+        assert_eq!(store.only(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
