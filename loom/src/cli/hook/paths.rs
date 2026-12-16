@@ -8,34 +8,42 @@ pub struct Paths {
     pub db_file: String,
     config_dir: Option<Vec<String>>,
     home: String,
+    /// Windows path rules (`windows_form`): every spelling of a path reads the same, letter case aside.
+    windows: bool,
 }
 
 impl Paths {
     /// `data_dir` is the directory of the database loom opens (`LOOM_DB`, else `[store] path`).
     pub fn new(data_dir: &str, home: &str) -> Paths {
+        Paths::for_system(data_dir, home, cfg!(windows))
+    }
+
+    /// `new` with Windows path rules or Unix ones, whatever this system is.
+    pub fn for_system(data_dir: &str, home: &str, windows: bool) -> Paths {
         Paths {
-            data_dir: components(&normalize(data_dir)),
+            data_dir: components(&normalize(data_dir, windows)),
             db_file: "loom.db".into(),
             config_dir: None,
-            home: normalize(home).trim_end_matches('/').to_string(),
+            home: normalize(home, windows).trim_end_matches('/').to_string(),
+            windows,
         }
     }
 
     pub fn with_db_file(mut self, name: &str) -> Paths {
         if !name.is_empty() {
-            self.db_file = name.to_string();
+            self.db_file = if self.windows { name.to_lowercase() } else { name.to_string() };
         }
         self
     }
 
     pub fn with_config_dir(mut self, dir: &str) -> Paths {
-        self.config_dir = Some(components(&normalize(dir)));
+        self.config_dir = Some(components(&normalize(dir, self.windows)));
         self
     }
 
     /// `word` as an absolute path: `~` and `$HOME` expanded, a relative one taken from `cwd`, `.` and `..` folded.
     pub fn resolve(&self, cwd: &str, word: &str) -> String {
-        let word = &slashes(word);
+        let word = &if self.windows { windows_form(word) } else { word.to_string() };
         let home = self.home.as_str();
         let expanded = if let Some(rest) = word.strip_prefix("~/") {
             format!("{home}/{rest}")
@@ -43,20 +51,20 @@ impl Paths {
             home.to_string()
         } else if let Some(rest) = word.strip_prefix("$HOME").or_else(|| word.strip_prefix("${HOME}")) {
             format!("{home}{rest}")
-        } else if word.starts_with('/') || drive(word) {
+        } else if word.starts_with('/') || (self.windows && drive(word)) {
             word.to_string()
         } else {
-            format!("{}/{word}", normalize(cwd).trim_end_matches('/'))
+            format!("{}/{word}", normalize(cwd, self.windows).trim_end_matches('/'))
         };
-        normalize(&expanded)
+        normalize(&expanded, self.windows)
     }
 
     /// The data directory itself, or anything in it or below that is not the database. Glob characters in any
-    /// component count as matching whatever they could match.
+    /// component count as matching whatever they could match, and on Windows so does a short (8.3) name.
     pub fn is_guarded(&self, path: &str) -> bool {
         let parts = components(path);
-        within(&parts, &self.data_dir, Some(&self.db_file))
-            || self.config_dir.as_ref().is_some_and(|d| within(&parts, d, None))
+        within(&parts, &self.data_dir, Some(&self.db_file), self.windows)
+            || self.config_dir.as_ref().is_some_and(|d| within(&parts, d, None, self.windows))
     }
 
     /// A file loom keeps for a message or a task (`<data dir>/artefacts/<sha256>.<ext>`, CER-316): the receiving
@@ -73,7 +81,7 @@ impl Paths {
         if !shaped {
             return false;
         }
-        let dir = std::path::PathBuf::from(format!("{}/artefacts", on_disk(&self.data_dir)));
+        let dir = std::path::PathBuf::from(format!("{}/artefacts", on_disk(&self.data_dir, self.windows)));
         let file = dir.join(&parts[n + 1]);
         let plain = |p: &std::path::Path, want_dir: bool| {
             std::fs::symlink_metadata(p)
@@ -107,8 +115,8 @@ impl Paths {
 }
 
 /// `parts` is `dir` or below it, but not the database file `db_exempt` names. Glob characters match what they could
-/// match.
-fn within(parts: &[String], dir: &[String], db_exempt: Option<&str>) -> bool {
+/// match; on Windows a short name (`PROGRA~1`) matches every name it could stand for.
+fn within(parts: &[String], dir: &[String], db_exempt: Option<&str>, windows: bool) -> bool {
     let n = dir.len();
     for (i, part) in parts.iter().enumerate() {
         if part == "**" {
@@ -117,7 +125,7 @@ fn within(parts: &[String], dir: &[String], db_exempt: Option<&str>) -> bool {
         if i == n {
             return !db_exempt.is_some_and(|db| part.starts_with(db));
         }
-        if !glob_match(part, &dir[i]) {
+        if !glob_match(part, &dir[i]) && !(windows && short_name_of(part, &dir[i])) {
             return false;
         }
     }
@@ -128,28 +136,68 @@ fn components(path: &str) -> Vec<String> {
     path.split('/').filter(|c| !c.is_empty()).map(str::to_string).collect()
 }
 
-/// CER-652: on Windows a path may use `\\` and start with a drive (`C:\\Users`): both read as `/C:/Users` here, so the
-/// same checks hold. Unix paths are left as they are.
-fn slashes(path: &str) -> String {
-    if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() }
+/// CER-659: one spelling for every way Windows names a path, so the same checks hold: `\\` as `/`; the device and
+/// long-path prefixes (`\\?\C:\…`, `\\.\C:\…`, `\\?\UNC\host\share`) dropped; a drive's admin share on any host
+/// (`\\host\C$\…`) as that drive; Git Bash's and Cygwin's drives (`/c/…`, `/cygdrive/c/…`) as `C:/…`; all of it in lower
+/// case, as Windows compares names.
+fn windows_form(path: &str) -> String {
+    let mut p = path.replace('\\', "/");
+    for device in ["//?/", "//./"] {
+        if let Some(rest) = p.strip_prefix(device) {
+            p = match rest.strip_prefix("UNC/").or_else(|| rest.strip_prefix("unc/")) {
+                Some(share) => format!("//{share}"),
+                None => rest.to_string(),
+            };
+        }
+    }
+    if let Some(unc) = p.strip_prefix("//") {
+        let mut parts = unc.splitn(3, '/');
+        let (_host, share, rest) = (parts.next(), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        let b = share.as_bytes();
+        if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b'$' {
+            p = format!("{}:/{rest}", b[0] as char);
+        }
+    }
+    let unix_drive = p.strip_prefix("/cygdrive/").or_else(|| p.strip_prefix("/"));
+    if let Some(rest) = unix_drive {
+        let b = rest.as_bytes();
+        if !b.is_empty() && b[0].is_ascii_alphabetic() && (b.len() == 1 || b[1] == b'/') {
+            p = format!("{}:/{}", b[0] as char, rest.get(2..).unwrap_or(""));
+        }
+    }
+    p.to_lowercase()
 }
 
-/// A Windows path from a drive's root (`C:/…`).
+/// A short (8.3) name such as `progra~1` or `appdat~2.tmp` that `name` could have: Windows makes one from the first
+/// letters of the long name, spaces and dots taken out, then `~` and a number.
+fn short_name_of(short: &str, name: &str) -> bool {
+    let (stem, ext) = short.split_once('.').unwrap_or((short, ""));
+    let Some((head, num)) = stem.split_once('~') else { return false };
+    if head.is_empty() || head.len() > 6 || num.is_empty() || !num.chars().all(|c| c.is_ascii_digit()) || ext.len() > 3
+    {
+        return false;
+    }
+    let long: String = name.chars().filter(|c| !matches!(c, ' ' | '.')).collect::<String>().to_lowercase();
+    let long_ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+    long.starts_with(&head.to_lowercase()) && (ext.is_empty() || long_ext.starts_with(&ext.to_lowercase()))
+}
+
+/// A Windows path from a drive's root (`c:/…`).
 fn drive(path: &str) -> bool {
     let b = path.as_bytes();
-    cfg!(windows) && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/')
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/')
 }
 
-/// The components back as a path the system opens: `/a/b`, or `C:/a/b` on Windows.
-fn on_disk(parts: &[String]) -> String {
+/// The components back as a path the system opens: `/a/b`, or `c:/a/b` on Windows.
+fn on_disk(parts: &[String], windows: bool) -> String {
     match parts.first() {
-        Some(first) if drive(first) => parts.join("/"),
+        Some(first) if windows && drive(first) => parts.join("/"),
         _ => format!("/{}", parts.join("/")),
     }
 }
 
-fn normalize(path: &str) -> String {
-    let path = slashes(path);
+fn normalize(path: &str, windows: bool) -> String {
+    let path = if windows { windows_form(path) } else { path.to_string() };
     let mut out: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -266,18 +314,62 @@ mod tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod windows_tests {
     use super::Paths;
+
+    fn paths() -> Paths {
+        Paths::for_system(r"C:\Users\me\AppData\Local\loom", r"C:\Users\me", true)
+    }
 
     /// CER-652: a Windows path, with backslashes or a drive, reaches the data directory as a Unix one does.
     #[test]
     fn windows_paths_are_guarded_like_unix_ones() {
-        let p = Paths::new(r"C:\Users\me\AppData\loom", r"C:\Users\me");
-        assert!(p.is_guarded(&p.resolve(r"C:\work", r"C:\Users\me\AppData\loom\serve.token")));
-        assert!(p.is_guarded(&p.resolve(r"C:\Users\me\AppData", r"loom\x")));
-        assert!(p.is_guarded(&p.resolve(r"C:\work", "~/AppData/loom/serve.token")));
-        assert!(!p.is_guarded(&p.resolve(r"C:\work", r"C:\Users\me\AppData\loom\loom.db")), "the database may be read");
+        let p = paths();
+        assert!(p.is_guarded(&p.resolve(r"C:\work", r"C:\Users\me\AppData\Local\loom\serve.token")));
+        assert!(p.is_guarded(&p.resolve(r"C:\Users\me\AppData\Local", r"loom\x")));
+        assert!(p.is_guarded(&p.resolve(r"C:\work", "~/AppData/Local/loom/serve.token")));
+        assert!(!p.is_guarded(&p.resolve(r"C:\work", r"C:\Users\me\AppData\Local\loom\loom.db")), "the database");
         assert!(!p.is_guarded(&p.resolve(r"C:\work", r"C:\work\README.md")));
+    }
+
+    /// CER-659: every spelling Windows accepts for the token reaches the guard.
+    #[test]
+    fn every_windows_spelling_of_a_guarded_path_is_guarded() {
+        let p = paths();
+        for word in [
+            "/c/Users/me/AppData/Local/loom/serve.token",
+            "/cygdrive/c/Users/me/AppData/Local/loom/serve.token",
+            r"c:\users\ME\appdata\local\LOOM\serve.token",
+            r"\\?\C:\Users\me\AppData\Local\loom\serve.token",
+            r"\\.\C:\Users\me\AppData\Local\loom\serve.token",
+            r"\\localhost\C$\Users\me\AppData\Local\loom\serve.token",
+            r"\\?\UNC\127.0.0.1\c$\Users\me\AppData\Local\loom\serve.token",
+            r"C:\Users\me\APPDAT~1\Local\loom\serve.token",
+            r"C:\PROGRA~1\..\Users\me\AppData\Local\loom\serve.token",
+            r"C:\Users\me\AppData\Local\loom\SERVE~1.TOK",
+            "~/AppData/Local/loom/serve.token",
+        ] {
+            assert!(p.guarded_word(r"C:\work", word), "{word}");
+        }
+        let git_bash_home = Paths::for_system("/c/Users/me/AppData/Local/loom", "/c/Users/me", true);
+        assert!(git_bash_home.guarded_word("/c/work", "~/AppData/Local/loom/serve.token"));
+        assert!(git_bash_home.guarded_word("/c/work", r"C:\Users\me\AppData\Local\loom\serve.token"));
+        for word in [
+            r"\\?\C:\Users\me\AppData\Local\loom\LOOM.DB",
+            r"C:\Users\me\AppData\Local\other\serve.token",
+            r"\\fileserver\share\Users\me\AppData\Local\loom\serve.token",
+            r"C:\Users\me\OTHERD~1\Local\loom\serve.token",
+        ] {
+            assert!(!p.guarded_word(r"C:\work", word), "{word}");
+        }
+    }
+
+    /// Unix rules on Windows-looking words: nothing is rewritten.
+    #[test]
+    fn unix_rules_leave_windows_spellings_alone() {
+        let p = Paths::for_system("/home/me/.local/share/loom", "/home/me", false);
+        assert!(!p.guarded_word("/x", "/c/home/me/.local/share/loom/serve.token"));
+        assert!(p.guarded_word("/x", "/home/me/.local/share/loom/serve.token"));
     }
 }
