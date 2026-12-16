@@ -116,10 +116,21 @@ pub fn answer(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, proven: &Prove
 }
 
 /// An owner's later approval replacing a gate's standing answer (a Reject turned to Approve): bound to the PR head the
-/// owner confirmed, like a first approval, and refused when the gate or its head changed since.
-pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &str, proven: &Proven) -> Result<Decision> {
-    let (_, owner, how) = checked(tx, ctx, id, answer, proven)?;
-    decide::supersede(tx, &owner, id, answer, reason, &how)
+/// owner confirmed, like a first approval, and refused when the gate, its head or its standing answer (`seen`, as the
+/// owner was shown it) changed since.
+pub fn supersede(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    seen: &Decision,
+    answer: &str,
+    reason: &str,
+    proven: &Proven,
+) -> Result<Decision> {
+    if need_decision(&*tx, &seen.id)? != *seen {
+        return Err(Error::refused(format!("{} changed while the owner confirmed: nothing was recorded", seen.id)));
+    }
+    let (_, owner, how) = checked(tx, ctx, &seen.id, answer, proven)?;
+    decide::supersede(tx, &owner, &seen.id, answer, reason, &how)
 }
 
 /// The gate an owner proof approves, checked in the write against what the owner confirmed: its words and its head.

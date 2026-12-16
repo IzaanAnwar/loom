@@ -379,7 +379,7 @@ fn supersede(app: &mut App, a: SupersedeArgs) -> Result<Value> {
     if let Some((words, head)) = approval {
         let ask = app.read(|r, _| ask_native(r))?;
         let proof = proven::Proven::by(words, head, &|text| if ask { loom::owner::confirm_action(text) } else { Ok(()) })?;
-        return owner_write(app, |tx, ctx| value(proven::supersede(tx, ctx, &a.id, &a.answer, &a.reason, &proof)?));
+        return owner_write(app, |tx, ctx| value(proven::supersede(tx, ctx, &decision, &a.answer, &a.reason, &proof)?));
     }
     if decision.gate_for.is_some() {
         confirm(app, &format!("Change the answer to gate {} to \"{}\"", decision.id, line(&a.answer)))?;
@@ -423,14 +423,6 @@ fn room_post(app: &mut App, a: PostArgs) -> Result<Value> {
         return Err(Error::usage("a handoff names its item"));
     }
     let by = a.by.as_deref().map(loom::clock::parse_duration).transpose()?;
-    if a.teammate {
-        let to = a.to.clone().unwrap_or_default();
-        app.read(|_, ctx| {
-            ops::team::teammate(ctx.cfg, &to).map(|_| ()).ok_or_else(|| {
-                Error::refused(format!("{to} is not on this laptop's team: add them under [team] members before writing to them"))
-            })
-        })?;
-    }
     owner_write(app, |tx, ctx| {
         let work = match a.work.as_deref() {
             // A shared item's thread is posted to by its shared id; `msg::post` keeps it apart from local items.
@@ -441,6 +433,7 @@ fn room_post(app: &mut App, a: PostArgs) -> Result<Value> {
         let post = ops::msg::Post {
             kind,
             to: a.to,
+            to_teammate: a.teammate,
             text: a.text,
             work,
             reply_to: a.reply_to,
@@ -993,6 +986,13 @@ mod tests {
             })
             .unwrap();
         let (id, work) = gate;
+        // An approval confirmed against an answer that changed meanwhile (another window) records nothing.
+        let seen = app.read(|r, _| need_decision(r, &id)).unwrap();
+        let (words, head) = app.read(|r, _| proven::gate_prompt(r, &seen)).unwrap();
+        let proof = proven::Proven::by(words, head, &|_| Ok(())).unwrap();
+        app.write(Source::Ui, |tx, ctx| decide::supersede(tx, ctx, &id, "Reject", "still failing", &decide::How::default())).unwrap();
+        let stale = app.write(Source::Ui, |tx, ctx| proven::supersede(tx, ctx, &seen, "Approve", "the fix landed", &proof));
+        assert!(stale.unwrap_err().message.contains("changed while the owner confirmed"));
         let args = json!({"id": id, "answer": "Approve", "reason": "the fix landed"});
         dispatch(&mut app, Operation::DecisionSupersede, args).unwrap().unwrap();
         let held = |app: &mut App| app.read(|r, _| proven::head_moved(r, &need_decision(r, &id)?)).unwrap();
@@ -1021,6 +1021,14 @@ mod tests {
             .unwrap();
         assert_eq!(sent["to"], "teammate-a", "{sent}");
         assert!(sent["recipients"].as_array().is_some_and(Vec::is_empty), "no local session took it: {sent}");
+
+        // A teammate whose name the room also reads as everyone is still that teammate, never a broadcast.
+        let mut app = scratch_with("teammate-post-all", "[[team.members]]\nid = \"all\"\n");
+        let sent = dispatch(&mut app, Operation::RoomPost, json!({"to": "all", "teammate": true, "text": "hi"}))
+            .unwrap()
+            .unwrap();
+        let queued = app.read(|r, ctx| ops::team::queued_for(r, sent["id"].as_str().unwrap(), ctx.now.minus(Duration::from_secs(60)))).unwrap();
+        assert!(queued.is_some(), "it went as a team envelope: {sent}");
     }
 
     /// CER-772: sending a secret needs a teammate on a linked hub; the refusal never repeats the value.

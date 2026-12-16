@@ -422,6 +422,9 @@ pub struct Post {
     pub shared_work: Option<crate::contract::SharedId>,
     /// Who it is for; a `reply` or `ack` goes to the sender of `reply_to` instead.
     pub to: Option<String>,
+    /// `to` is a teammate on another laptop (`person` or `person/session`), as the hub lists them: it goes to them
+    /// as a team envelope or not at all, never to a local session, mailbox or broadcast of the same name.
+    pub to_teammate: bool,
     pub text: String,
     pub work: Option<String>,
     pub by: Option<Ts>,
@@ -601,6 +604,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         None => {
             let parent = from.as_ref().filter(|m| m.agent.is_some()).map(|m| m.session.clone());
             let to = match (p.to.as_deref(), parent) {
+                (Some(spec), _) if p.to_teammate => To::Team(super::team::teammate(ctx.cfg, spec).ok_or_else(|| {
+                    Error::refused(format!("{spec} is not on this laptop's team: add them under [team] members before writing to them"))
+                })?),
                 (Some(spec), _) => To::parse(&*tx, ctx, spec)?,
                 (None, Some(session)) => To::Session(session),
                 (None, None) => return Err(Error::usage(NO_TO)),
