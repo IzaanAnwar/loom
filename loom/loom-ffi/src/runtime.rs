@@ -15,7 +15,7 @@ use loom::link::desktop;
 use loom::domain::model::{Event, Source};
 use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
 use loom::store::Reader;
-use loom::domain::ops::{today, today_board, work};
+use loom::domain::ops::{today_board, work};
 use loom::error::{Error, Result};
 use loom::store::{Db, EventQuery, Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -167,28 +167,29 @@ impl Runtime {
                 .unwrap_or_else(|| Err(Error::internal("a page operation was not dispatched")));
         }
         match operation {
-            Operation::Today => {
-                empty(args)?;
-                value(self.app.read(today::today)?)
-            }
+            Operation::Today => crate::views::today(&mut self.app, arguments(args)?),
             Operation::AgentList => {
                 let args: AgentListArgs = arguments(args)?;
-                value(self.app.read(|r, _| today_board::agent_board(r, args.done))?)
+                crate::views::agent_board(&mut self.app, args.done)
             }
+            Operation::AgentLink => crate::views::link(&mut self.app, arguments(args)?),
             Operation::TeamList => {
                 empty(args)?;
                 value(self.hub()?.teammates()?)
             }
             Operation::AgentGet => {
                 let args: ItemArgs = arguments(args)?;
-                self.app.read(|r, _| {
+                self.app.read(|r, ctx| {
                     let detail = work::show(r, &args.id)?;
                     let shared_id = today_board::linked_id(r, &detail.work.id)?;
                     // Every change the item ever had, not only the newest events `work show` keeps.
                     let events = r.events(&EventQuery { work_id: Some(detail.work.id.clone()), ..Default::default() })?;
                     let history = item_history(&events);
+                    let timeline = crate::views::timeline(r, ctx, &detail.work.id, &events, &history)?;
                     let handoff = loom::domain::ops::handoff::get(r, &detail.work.id)?;
-                    Ok(json!({"detail": detail, "shared_id": shared_id, "history": history, "handoff": handoff}))
+                    Ok(json!({
+                        "detail": detail, "shared_id": shared_id, "history": history, "timeline": timeline, "handoff": handoff,
+                    }))
                 })
             }
             Operation::AgentOrder => {
@@ -217,7 +218,7 @@ impl Runtime {
             Operation::SettingsSet => value(set_setting(&mut self.app, arguments(args)?)?),
             Operation::SharedList => {
                 empty(args)?;
-                value(self.app.read(|r, _| desktop::cached(r))?)
+                self.app.read(|r, ctx| crate::views::mark_shared(r, ctx, value(desktop::cached(r)?)?))
             }
             Operation::SharedCreate
             | Operation::SharedOrder

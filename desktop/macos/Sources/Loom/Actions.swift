@@ -52,6 +52,9 @@ extension TodayModel {
             },
             AppAction(id: "sidebar", menu: .view, title: shell.isSidebarVisible ? "Hide Sidebar" : "Show Sidebar",
                       symbol: "sidebar.left", key: "s", modifiers: [.command, .control]) { [self] in toggleSidebar() },
+            AppAction(id: "panel", menu: .view, title: selection == nil ? "Show Item Panel" : "Hide Item Panel",
+                      symbol: "sidebar.right", key: "i", modifiers: [.command, .option],
+                      isEnabled: selection != nil || lastSelection != nil) { [self] in togglePanel() },
             AppAction(id: "layout", menu: .view, title: "Switch Board and List", symbol: "rectangle.split.3x1", key: "l",
                       modifiers: [.command, .shift]) {
                 let current = defaults.choice(SettingKey.workLayout, default: WorkLayout.kanban)

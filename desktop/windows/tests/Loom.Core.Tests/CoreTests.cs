@@ -114,7 +114,7 @@ public class ContractFixtureTests
         var operations = JsonSerializer.Deserialize<List<string>>(Fixture("operations.json"))!;
         string[] called =
         [
-            "today.get", "agent.list", "team.list", "agent.get", "shared.list", "shared.create", "shared.order",
+            "today.get", "agent.list", "agent.link", "team.list", "agent.get", "shared.list", "shared.create", "shared.order",
             "decision.answer", "settings.set", "changes.poll", "github.status", "github.connect.start",
             "github.connect.poll", "github.disconnect", "github.repos", "github.repos.pick",
         ];
@@ -359,7 +359,8 @@ public class NativeTests
         Assert.Equal(database, core.DatabasePath);
         var today = core.Call<TodaySnapshot>("today.get");
         Assert.False(string.IsNullOrEmpty(today.Date));
-        Assert.Empty(core.Call<List<AgentCard>>("agent.list", new { done = false }));
+        Assert.Empty(core.Call<AgentBoard>("agent.list", new { done = false }).Items);
+        Assert.Empty(today.Cards);
         var start = core.Poll(-1);
         Assert.True(start.NextSeq >= 0);
         Assert.False(core.Poll(start.NextSeq).HasMore);

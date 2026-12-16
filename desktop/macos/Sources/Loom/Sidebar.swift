@@ -77,7 +77,7 @@ struct SidebarView: View {
     private func detail(for page: Destination) -> String? {
         switch page {
         case .today:
-            guard let count = model.snapshot.map({ $0.decisions.count + $0.asks.count }), count > 0 else { return nil }
+            guard let count = model.snapshot.map(\.needsYouCount), count > 0 else { return nil }
             return "\(count)"
         case .shared:
             let count = model.sharedItems.filter { !$0.isArchived && $0.ended == nil && model.shell.inSpace($0) }.count

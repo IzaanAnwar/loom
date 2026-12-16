@@ -87,7 +87,6 @@ public sealed class MainWindow : Window
         Destination.Modules => new GroupPage(this, modules: true),
         Destination.Labels => new GroupPage(this, modules: false),
         Destination.Archive => new ArchivePage(this),
-        Destination.Decisions => new DecisionsPage(this),
         Destination.Room => new RoomPage(this),
         Destination.Runs => new RunsPage(this),
         Destination.Roadmap => new RoadmapPage(this),

@@ -1,0 +1,462 @@
+// CER-850: the one ask card. Everything the owner needs to answer is on it: what it is, who asked and when, the
+// full ask, why it matters, the facts the asker gathered, the options with what each does, and the answer itself.
+// Approving a gate asks for Touch ID in loom's core, with loom's own words.
+import AppKit
+import SwiftUI
+
+/// One open ask as `today.get`'s `cards` carry it (the core's ask card).
+struct Ask: Identifiable {
+    let card: JSON
+
+    var id: String { card["id"].text }
+    var gate: String? { card["gate_for"].string }
+    var headline: String { card["headline"].string ?? card["what"].text }
+    var ask: String { card["ask_plain"].string ?? card["ask"].text }
+    var situation: String? { card["situation"].string?.nilIfEmpty }
+    var why: String? { card["why_given"].bool ? card["why"].string?.nilIfEmpty : nil }
+    var workID: String? { card["work"]["id"].string ?? card["work_id"].string }
+    var asker: String? { card["session_name"].string ?? card["asker"].string?.nilIfEmpty }
+    var openedAt: Date? { card["opened_at"].date }
+    var options: [String] { card["options"].array.compactMap(\.string) }
+    var descriptions: [String] { card["descriptions"].array.compactMap(\.string) }
+    var prURL: URL? { card["gate"]["pr_url"].string.flatMap(URL.init(string:)) }
+
+    /// What kind of ask it is, as its label says it.
+    var kind: String {
+        if let gate { return "\(gate.capitalized) gate" }
+        switch card["kind"].string {
+        case "approval": return "Approval"
+        case "review": return "Review"
+        case "command": return "Command to run"
+        default: return "Decision"
+        }
+    }
+
+    var symbol: String {
+        if gate != nil { return "lock.shield" }
+        switch card["kind"].string {
+        case "review": return "eye"
+        case "command": return "terminal"
+        default: return "questionmark.bubble"
+        }
+    }
+
+    /// A gate's approve button names what it lets through.
+    var approveTitle: String {
+        switch gate {
+        case "merge": "Approve merge"
+        case "release": "Approve release"
+        case "prod": "Approve prod deploy"
+        default: "Approve"
+        }
+    }
+
+    /// Gates first, then the oldest: the order Today lists them.
+    static func ordered(_ cards: [JSON]) -> [Ask] {
+        let asks = cards.map(Ask.init)
+        return asks.filter { $0.gate != nil } + asks.filter { $0.gate == nil }
+    }
+}
+
+struct AskCard: View {
+    let ask: Ask
+    let model: TodayModel
+    @State private var picked: Int?
+    @State private var replying = false
+    @State private var reply = ""
+    @State private var rejecting = false
+    @State private var reason = ""
+    @FocusState private var replyFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            Text(ask.headline)
+                .font(TextStyle.title)
+                .foregroundStyle(Ink.label)
+                .fixedSize(horizontal: false, vertical: true)
+            if let situation = ask.situation {
+                Text(situation).font(TextStyle.body).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if ask.ask != ask.headline {
+                Text(ask.ask).font(TextStyle.body).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
+            }
+            if let why = ask.why {
+                Text("Why it matters: \(why)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            AskFacts(card: ask.card)
+            if ask.gate == nil && ask.options.count > 1 { options }
+            if replying { replyField }
+            actions
+        }
+        .textSelection(.enabled)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(Radius.group)
+        .disabled(model.isActing)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(ask.kind): \(ask.headline)")
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Label(ask.kind, systemImage: ask.symbol)
+                .labelStyle(.titleAndIcon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Ink.ask)
+            if let work = ask.workID {
+                Text(work).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+            }
+            Spacer(minLength: 8)
+            Group {
+                if let at = ask.openedAt {
+                    Text("\(ask.asker.map { "\($0) asked" } ?? "Asked") \(at, format: .relative(presentation: .named))")
+                } else if let asker = ask.asker {
+                    Text("\(asker) asked")
+                }
+            }
+            .font(TextStyle.caption)
+            .foregroundStyle(Ink.tertiary)
+        }
+    }
+
+    /// The options as radio rows, the recommended one first and marked.
+    private var options: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(ask.options.enumerated()), id: \.offset) { index, option in
+                let isOn = (picked ?? 0) == index
+                Button {
+                    picked = index
+                } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        Circle()
+                            .strokeBorder(isOn ? Ink.accent : Ink.tertiary, lineWidth: isOn ? 5 : 1.5)
+                            .frame(width: 16, height: 16)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(option).font(TextStyle.headline).foregroundStyle(Ink.label)
+                                if index == 0 { ToneChip("Recommended", tone: .accent) }
+                            }
+                            if ask.descriptions.indices.contains(index), !ask.descriptions[index].isEmpty {
+                                Text(ask.descriptions[index]).font(TextStyle.callout).foregroundStyle(Ink.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isOn ? Ink.accentFill : .clear))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(isOn ? Ink.accent : Ink.strongLine, lineWidth: isOn ? 1.5 : 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle())
+                .accessibilityAddTraits(isOn ? [.isSelected] : [])
+                .accessibilityHint(index == 0 ? "Recommended" : "")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Options")
+    }
+
+    private var replyField: some View {
+        HStack(spacing: 8) {
+            TextField("Answer in your own words", text: $reply, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...5)
+                .focused($replyFocused)
+                .onSubmit { answer(reply) }
+            SendButton(help: "Send this answer (↩)", isEnabled: !reply.trimmed.isEmpty) { answer(reply) }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
+        .onAppear { replyFocused = true }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            if ask.gate != nil || ask.options.count <= 1 {
+                let approve = ask.gate != nil ? ask.approveTitle : (ask.options.first ?? "Approve")
+                Button {
+                    answer(ask.gate != nil ? "Approve" : approve)
+                } label: {
+                    Label(approve, systemImage: ask.gate != nil ? "touchid" : "checkmark")
+                }
+                .buttonStyle(.loomPrimary)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help(ask.gate != nil
+                      ? "Asks for Touch ID. Same as: loom decide answer \(ask.id) Approve"
+                      : "Same as: loom decide answer \(ask.id) \(approve)")
+                Button("Reject…") { rejecting = true }
+                    .buttonStyle(.loomSecondary)
+                    .help("Same as: loom decide answer \(ask.id) Reject")
+                    .popover(isPresented: $rejecting, arrowEdge: .bottom) { rejectForm }
+            } else {
+                Button("Answer") { answer(ask.options[picked ?? 0]) }
+                    .buttonStyle(.loomPrimary)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Same as: loom decide answer \(ask.id) \"\(ask.options[picked ?? 0])\"")
+            }
+            Spacer(minLength: 8)
+            if ask.card["explain_asked"].isNull {
+                Button("Explain more") {
+                    Task { await model.act("decision.explain", ["id": .string(ask.id)], done: "Asked for a plainer explanation") }
+                }
+                .buttonStyle(.loomPlain)
+                .help("Ask the session to explain this in plainer words. Same as: loom decide explain \(ask.id)")
+            }
+            Button(replying ? "Cancel" : "Reply") {
+                withAnimation(.easeOut(duration: 0.16)) { replying.toggle() }
+            }
+            .buttonStyle(.loomPlain)
+            .help("Answer in your own words")
+            if let url = ask.prURL {
+                Link(destination: url) { Label("Open PR", systemImage: "arrow.up.right") }
+                    .buttonStyle(.loomPlain)
+                    .help(url.absoluteString)
+            }
+            Menu {
+                Button("Done, nothing to answer") {
+                    Task { await model.act("decision.done", ["id": .string(ask.id)], done: "\(ask.id) done") }
+                }
+                Button("Drop this ask", role: .destructive) {
+                    Task { await model.act("decision.drop", ["id": .string(ask.id)], done: "\(ask.id) dropped") }
+                }
+                Divider()
+                Button("Copy ID") { copy(ask.id) }
+                let commands = ask.card["for_agents"].array.compactMap(\.string)
+                if !commands.isEmpty { Button("Copy commands for an agent") { copy(commands.joined(separator: "\n")) } }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Done, drop and copy")
+            .accessibilityLabel("More actions for \(ask.id)")
+        }
+    }
+
+    private var rejectForm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Reject \(ask.id)").font(TextStyle.headline)
+            TextField("Why (the session reads it)", text: $reason, axis: .vertical)
+                .lineLimit(2...5)
+                .frame(width: 280)
+            HStack {
+                Spacer()
+                Button("Cancel") { rejecting = false }.buttonStyle(.loomSecondary).keyboardShortcut(.cancelAction)
+                Button("Reject") {
+                    rejecting = false
+                    answer(reason.trimmed.isEmpty ? "Reject" : "Reject: \(reason.trimmed)")
+                }
+                .buttonStyle(.loomPrimary)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(14)
+    }
+
+    private func answer(_ text: String) {
+        let text = text.trimmed
+        guard !text.isEmpty else { return }
+        Task {
+            await model.answer(ask.id, text)
+            reply = ""
+            replying = false
+        }
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+/// The facts behind an ask, in one quiet box: a gate's CI, review and reason, the asker's fields with copy buttons,
+/// a before and after, and how it will be checked.
+struct AskFacts: View {
+    let card: JSON
+
+    private var gate: JSON { card["gate"] }
+    private var fields: [JSON] { card["fields"].array }
+
+    var body: some View {
+        let hasGate = !gate.isNull
+        let hasDiff = !card["diff"].isNull
+        if hasGate || !fields.isEmpty || hasDiff || card["verify"].string != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                if hasGate { gateFacts }
+                ForEach(Array(fields.enumerated()), id: \.offset) { _, field in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(field["name"].text).foregroundStyle(Ink.tertiary).frame(minWidth: 72, alignment: .leading)
+                        Text(field["value"].text).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        CopyButton(help: "Copy \(field["name"].text)", size: 20) { field["value"].text }
+                    }
+                }
+                if hasDiff {
+                    fact("minus.circle", tone: Ink.tertiary, "Before: \(card["diff"]["before"].text)")
+                    fact("plus.circle", tone: Ink.tertiary, "After: \(card["diff"]["after"].text)")
+                }
+                if let verify = card["verify"].string { fact("checklist", tone: Ink.tertiary, "Checked by: \(verify)") }
+            }
+            .font(TextStyle.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.grouped))
+        }
+    }
+
+    @ViewBuilder
+    private var gateFacts: some View {
+        let ci = gate["ci"].string ?? "unknown"
+        let ciOK = ci == "green" || ci == "success" || ci == "passed"
+        let ciBad = ci == "red" || ci == "failure" || ci == "failed"
+        HStack(spacing: 6) {
+            fact(ciOK ? "checkmark.circle.fill" : ciBad ? "xmark.circle.fill" : "clock",
+                 tone: ciOK ? Ink.ok : ciBad ? Ink.bad : Ink.tertiary,
+                 ciOK ? "CI passed" : ciBad ? "CI failed" : "CI \(ci.words)")
+            if let url = gate["pr_url"].string.flatMap(URL.init(string:)) {
+                Link(gate["pr_label"].string ?? "the PR", destination: url).font(TextStyle.callout)
+            }
+            if let title = gate["pr_title"].string { Text(title).foregroundStyle(Ink.secondary).lineLimit(1) }
+        }
+        fact(gate["review_ok"].bool ? "checkmark.circle.fill" : "circle.dashed",
+             tone: gate["review_ok"].bool ? Ink.ok : Ink.tertiary,
+             "Review: \(gate["review"].text)" + ((gate["rounds"].int ?? 0) > 0 ? " · \(plural(gate["rounds"].int ?? 0, "round"))" : ""))
+        if let reason = gate["reason"].string?.nilIfEmpty { fact("info.circle", tone: Ink.tertiary, reason) }
+        if let files = gate["files_changed"].int {
+            fact("doc.text", tone: Ink.tertiary, plural(files, "file") + " changed" + (gate["domain"].string.map { " · \($0)" } ?? ""))
+        }
+        ForEach(gate["summary"].array.compactMap(\.string), id: \.self) { line in fact("smallcircle.filled.circle", tone: Ink.tertiary, line) }
+    }
+
+    private func fact(_ symbol: String, tone: Color, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(tone).frame(width: 14)
+            Text(text).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// A question a session asked in the room: the full text and a reply field right under it.
+struct QuestionCard: View {
+    let message: RoomAsk
+    let model: TodayModel
+    @State private var reply = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Question", systemImage: "bubble.left").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.ask)
+                if let work = message.work { Text(work).font(TextStyle.mono).foregroundStyle(Ink.tertiary) }
+                Spacer(minLength: 8)
+                if let at = message.at.loomDate {
+                    Text("\(message.fromName ?? "A session") asked \(at, format: .relative(presentation: .named))")
+                        .font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                }
+            }
+            Text(message.text).font(TextStyle.body).foregroundStyle(Ink.label).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Text("Reply").font(TextStyle.body).foregroundStyle(Ink.tertiary)
+                TextField("", text: $reply, prompt: Text("Your answer"), axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...5)
+                    .onSubmit(send)
+                    .accessibilityLabel("Reply to \(message.fromName ?? "the session")")
+                SendButton(help: "Send reply to \(message.fromName ?? "the session") (↩)", isEnabled: !reply.trimmed.isEmpty, action: send)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 34)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(Radius.group)
+        .disabled(model.isActing)
+    }
+
+    private func send() {
+        let text = reply.trimmed
+        guard !text.isEmpty else { return }
+        Task {
+            if await model.act("room.post", ["text": .string(text), "reply_to": .string(message.id)], done: "Reply sent") {
+                reply = ""
+            }
+        }
+    }
+}
+
+/// A round accent send button.
+struct SendButton: View {
+    let help: String
+    var isEnabled = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(isEnabled ? Ink.accent : Ink.tertiary.opacity(0.5)))
+        }
+        .buttonStyle(PressStyle())
+        .disabled(!isEnabled)
+        .help(help)
+        .accessibilityLabel(help.components(separatedBy: " (").first ?? help)
+    }
+}
+
+/// Reviews other people asked of the owner, as one compact group.
+struct ReviewsGroup: View {
+    let reviews: [ReviewLink]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MiniHead(title: "Reviews waiting on you", count: reviews.count)
+            ForEach(reviews) { review in
+                Link(destination: review.url) {
+                    HStack(spacing: 10) {
+                        if let number = review.number { Text("#\(number)").font(TextStyle.mono).foregroundStyle(Ink.tertiary) }
+                        Text(review.title ?? review.url.lastPathComponent).foregroundStyle(Ink.label).lineLimit(1)
+                        Spacer(minLength: 8)
+                        if let ci = review.ci, ci != "none" {
+                            ToneChip(ci == "success" ? "CI passed" : ci == "failure" ? "CI failed" : "CI \(ci.words)",
+                                     tone: ci == "success" ? .ok : ci == "failure" ? .bad : .neutral)
+                        }
+                        if let at = review.openedAt?.loomDate {
+                            Text(at, format: .relative(presentation: .numeric, unitsStyle: .narrow)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                        }
+                    }
+                    .font(TextStyle.body)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open \(review.url.absoluteString)")
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.bottom, 4)
+        .surface(Radius.group)
+    }
+}
+
+extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}

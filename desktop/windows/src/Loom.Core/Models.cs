@@ -27,6 +27,59 @@ public sealed record AgentCard
     public string? ParentId { get; init; }
     public List<string>? Areas { get; init; }
     public string? AccountableId { get; init; }
+    /// <summary>When it reached its stage.</summary>
+    public string? StageSince { get; init; }
+    public StageCause? StageCause { get; init; }
+    /// <summary>The open ask waiting on it (merge_gate, gate, review, approval, decision): the owner's window only.</summary>
+    public string? Ask { get; init; }
+    public SessionHealth? Health { get; init; }
+    /// <summary>The shared item it carries out.</summary>
+    public string? SharedId { get; init; }
+}
+
+public sealed record StageCause
+{
+    public string Kind { get; init; } = "";
+    public string Actor { get; init; } = "";
+}
+
+/// <summary>The live session on an item: working, quiet for <see cref="Minutes"/>, or waiting on the owner.</summary>
+public sealed record SessionHealth
+{
+    public string Session { get; init; } = "";
+    public string State { get; init; } = "";
+    public int Minutes { get; init; }
+
+    public string Words => State switch
+    {
+        "quiet" => $"{Session} quiet {Minutes} min",
+        "waits" => $"{Session} waits on you",
+        _ => $"{Session} working",
+    };
+}
+
+/// <summary>agent.list: the agent board's items, the live sessions and the builder slots in use.</summary>
+public sealed record AgentBoard
+{
+    public List<AgentCard> Items { get; init; } = [];
+    public List<LiveSession> Sessions { get; init; } = [];
+    public Builders? Builders { get; init; }
+}
+
+public sealed record LiveSession
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string State { get; init; } = "";
+    public int Minutes { get; init; }
+    public WorkRef? Work { get; init; }
+}
+
+public sealed record Builders
+{
+    public int Load { get; init; }
+    public int? Limit { get; init; }
+    public bool Full { get; init; }
 }
 
 public sealed record RowPr
@@ -50,8 +103,20 @@ public sealed record TodaySnapshot
     public List<AgentCard> DoneToday { get; init; } = [];
     public List<string> Warnings { get; init; } = [];
     public List<TodayAnswer> Answers { get; init; } = [];
+    /// <summary>The owner's open asks as full cards (the core's ask card), answerable where they are shown.</summary>
+    public List<JsonElement> Cards { get; init; } = [];
+    /// <summary>Why this window shows no decisions: agent_session (with the session's name), no_owner or not_owner.</summary>
+    public HiddenReason? Hidden { get; init; }
 
-    public int NeedsYouCount => Decisions.Count + Asks.Count + Reviews.Count + Blocked.Count;
+    /// <summary>Asks, room questions and reviews: the one count every surface shows.</summary>
+    public int NeedsYouCount => Cards.Count + Asks.Count + Reviews.Count;
+}
+
+public sealed record HiddenReason
+{
+    public string Reason { get; init; } = "";
+    public string? Session { get; init; }
+    public string? Me { get; init; }
 }
 
 public sealed record TodayAnswer
@@ -111,12 +176,16 @@ public sealed record RoomAsk
     public string Text { get; init; } = "";
     public string? FromName { get; init; }
     public string At { get; init; } = "";
+    public string? Work { get; init; }
 }
 
 public sealed record ReviewLink
 {
     public string? Title { get; init; }
     public string Url { get; init; } = "";
+    public long? Number { get; init; }
+    public string? Ci { get; init; }
+    public string? OpenedAt { get; init; }
 }
 
 public sealed record Teammate

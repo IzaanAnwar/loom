@@ -1,240 +1,215 @@
 import SwiftUI
 
+/// Today: what needs the owner first, complete and answerable; then what moved and what is in flight.
 struct TodayView: View {
     let model: TodayModel
 
     var body: some View {
-        Group {
-            if let board = model.snapshot {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        NeedsYou(board: board, model: model)
-                        rows("Today’s items", board.today)
-                        rows("In progress", board.inProgress)
-                        rows("Done today", board.doneToday)
-                        ForEach(board.warnings, id: \.self) { warning in
-                            Label(warning, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
-                        }
-                    }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else if let error = model.error {
-                ContentUnavailableView("Can’t open Loom", systemImage: "exclamationmark.triangle", description: Text(error))
-            } else {
-                ProgressView("Opening Loom")
+        VStack(spacing: 0) {
+            PageToolbar(model: model, title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) {
+                Spacer()
+                PanelToggle(model: model)
             }
-        }
-        .navigationTitle("Today")
-    }
-
-    private func rows(_ heading: String, _ cards: [AgentCard]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            SectionHeading(title: heading, count: cards.count)
-            if cards.isEmpty { Text("No items").foregroundStyle(.secondary).padding(.horizontal, 8) }
-            ForEach(cards) { card in AgentRow(card: card, model: model) }
+            Group {
+                if let board = model.snapshot {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            TodayHeader(board: board)
+                                .padding(.horizontal, Gap.page)
+                                .padding(.top, 22)
+                                .padding(.bottom, 8)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .top, spacing: 28) {
+                                    NeedsYouColumn(board: board, model: model).frame(minWidth: 480, maxWidth: .infinity)
+                                    TodaySide(board: board, model: model).frame(minWidth: 320, maxWidth: 400)
+                                }
+                                VStack(alignment: .leading, spacing: 28) {
+                                    NeedsYouColumn(board: board, model: model)
+                                    TodaySide(board: board, model: model)
+                                }
+                            }
+                            .padding(.horizontal, Gap.page)
+                            .padding(.top, 16)
+                            .padding(.bottom, Gap.page)
+                        }
+                        .frame(maxWidth: 1240, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else if let error = model.error {
+                    ContentUnavailableView("Can’t open Loom", systemImage: "exclamationmark.triangle", description: Text(error))
+                } else {
+                    ProgressView("Opening Loom").frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
 
-/// What waits on the owner, first and in full: decisions (gates before the rest), asks, reviews and blocked items.
-private struct NeedsYou: View {
+/// The page title says the count; one line under it says what makes it up.
+private struct TodayHeader: View {
+    let board: TodaySnapshot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).largeTitleStyle().foregroundStyle(Ink.label)
+            Text(summary).font(TextStyle.body).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var title: String {
+        guard board.owner else { return "Today" }
+        switch board.needsYouCount {
+        case 0: return "Nothing needs you"
+        case 1: return "1 thing needs you"
+        case let n: return "\(n) things need you"
+        }
+    }
+
+    private var summary: String {
+        var parts: [String] = []
+        if board.owner {
+            let asks = board.cards.count + board.asks.count
+            if asks > 0 { parts.append(plural(asks, "ask") + " from your sessions") }
+            if !board.reviews.isEmpty { parts.append(plural(board.reviews.count, "review")) }
+        }
+        var line = parts.isEmpty ? "" : parts.joined(separator: " and ") + ". "
+        line += "\(plural(board.doneToday.count, "item")) finished today, and \(board.inProgress.count) in flight."
+        return line
+    }
+}
+
+/// Needs you: gates first, then the oldest asks, each in full with its answer; then the session questions, the
+/// reviews and anything blocked.
+private struct NeedsYouColumn: View {
     let board: TodaySnapshot
     let model: TodayModel
 
-    private var decisions: [OwnerAsk] {
-        board.decisions.filter { $0.gateFor != nil } + board.decisions.filter { $0.gateFor == nil }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHead(title: "Needs you", count: board.owner ? board.needsYouCount : nil) {
+                if board.owner && board.needsYouCount > 1 {
+                    Text("Gates first, then oldest").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                }
+            }
+            if board.owner {
+                if board.needsYouCount == 0 && board.blocked.isEmpty {
+                    Text("Nothing waits on you. New asks from your sessions show here first.")
+                        .font(TextStyle.body).foregroundStyle(Ink.secondary)
+                        .padding(.vertical, 6)
+                }
+                ForEach(Ask.ordered(board.cards)) { ask in
+                    AskCard(ask: ask, model: model)
+                        .transition(.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .scale(scale: 0.98, anchor: .top))))
+                }
+                ForEach(board.asks) { message in QuestionCard(message: message, model: model) }
+                if !board.reviews.isEmpty { ReviewsGroup(reviews: board.reviews) }
+            } else {
+                Label("Your decisions are hidden in this window.", systemImage: "lock")
+                    .font(TextStyle.body).foregroundStyle(Ink.secondary)
+            }
+            if !board.blocked.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    MiniHead(title: "Blocked", count: board.blocked.count)
+                    ForEach(board.blocked) { card in TodayRow(card: card, model: model) }
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 4)
+                .surface(Radius.group)
+            }
+        }
+        .animation(.easeOut(duration: 0.24), value: board.cards.map { $0["id"].text })
     }
+}
 
-    private var count: Int {
-        board.decisions.count + board.asks.count + board.reviews.count + board.blocked.count
-    }
+/// The right column: today's items and what is in progress.
+private struct TodaySide: View {
+    let board: TodaySnapshot
+    let model: TodayModel
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            list("Today’s items", board.today)
+            list("In flight", board.inProgress)
+            list("Done today", board.doneToday)
+            ForEach(board.warnings, id: \.self) { warning in Banner(title: warning, detail: nil) }
+        }
+    }
+
+    private func list(_ title: String, _ cards: [AgentCard]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeading(title: "Needs you", count: count)
-            if !board.owner {
-                Label("Your decisions are hidden: Loom was opened from an agent session.", systemImage: "lock")
-                    .foregroundStyle(.secondary)
-            } else if count == 0 {
-                Text("Nothing needs you.").foregroundStyle(.secondary)
-            }
-            ForEach(decisions) { decision in
-                DecisionCard(decision: decision, disabled: model.isActing) { answer in
-                    Task { await model.answer(decision.id, answer) }
+            SectionHead(title: title, count: cards.count)
+            if !cards.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(cards.prefix(8)) { card in TodayRow(card: card, model: model) }
                 }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .surface(Radius.group)
             }
-            ForEach(board.asks) { message in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(message.fromName ?? message.id).font(.headline)
-                        Spacer()
-                        Since(text: message.at)
-                    }
-                    Text(message.text).fixedSize(horizontal: false, vertical: true)
-                }
-                .textSelection(.enabled)
-                .card()
-            }
-            ForEach(board.reviews) { review in
-                Link(destination: review.url) {
-                    Label(review.title ?? review.url.absoluteString, systemImage: "arrow.up.right.square")
-                }
-                .card()
-            }
-            ForEach(board.blocked) { item in AgentRow(card: item, model: model) }
         }
     }
 }
 
-struct SectionHeading: View {
-    let title: String
-    let count: Int
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title).font(.title3.weight(.semibold))
-            if count > 0 { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
-        }
-        .padding(.bottom, 4)
-    }
-}
-
-/// One item, compactly: title, stage (from facts), PR with its CI, who is on it, and its id.
-struct AgentRow: View {
+/// One item on Today: its health dot, its title and one trailing fact.
+struct TodayRow: View {
     let card: AgentCard
     let model: TodayModel
 
-    private var selected: Bool { model.selection == .agent(card.id) }
-
     var body: some View {
-        Button { model.select(.agent(card.id)) } label: {
-            HStack(spacing: 10) {
-                Text(card.title).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 8)
-                Text(card.stage.words).foregroundStyle(.secondary)
-                if let pr = card.pr {
-                    Label("#\(pr.number)", systemImage: pr.symbol)
-                        .foregroundStyle(pr.tint)
-                        .help("PR #\(pr.number): \(pr.state), CI \(pr.ci)")
-                }
-                if let on = card.on {
-                    Label(on, systemImage: "person").lineLimit(1).foregroundStyle(.secondary)
-                }
-                Text(card.id).foregroundStyle(.secondary).monospaced()
-            }
-            .font(.callout)
-            .padding(.vertical, 5)
-            .padding(.horizontal, 8)
-            .background(selected ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
+        ListRow(isSelected: model.selection == .agent(card.id), action: { model.select(.agent(card.id)) }) {
+            HealthDot(word: card.health?.state)
+            Text(card.title).foregroundStyle(Ink.label).lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            trailing
         }
-        .buttonStyle(.plain)
+        .help("\(card.id) · \(card.title)")
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        if card.ask != nil {
+            ToneChip("Waits on you", tone: .ask)
+        } else if let health = card.health {
+            Text(health.words).font(TextStyle.caption).foregroundStyle(health.state == "working" ? Ink.tertiary : Ink.ask).lineLimit(1)
+        } else if let pr = card.pr {
+            Text(pr.words).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
+        } else {
+            Text(StageTrack.name(card.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+        }
     }
 }
 
 extension AgentCard.PullRequest {
-    var symbol: String {
-        if state == "merged" { return "arrow.triangle.merge" }
+    /// "#418 CI passed", "#415 merged".
+    var words: String {
+        if state == "merged" { return "#\(number) merged" }
         switch ci {
-        case "success": return "checkmark.circle"
-        case "failure": return "xmark.circle"
-        case "pending": return "clock"
-        default: return "circle.dashed"
+        case "success": return "#\(number) CI passed"
+        case "failure": return "#\(number) CI failed"
+        case "pending": return "#\(number) CI running"
+        default: return "#\(number)"
         }
     }
 
-    var tint: Color {
-        if state == "merged" { return .purple }
+    var tone: Tone {
+        if state == "merged" { return .merged }
         switch ci {
-        case "success": return .green
-        case "failure": return .red
-        case "pending": return .orange
-        default: return .secondary
+        case "success": return .ok
+        case "failure": return .bad
+        default: return .neutral
         }
     }
 }
 
-private struct Since: View {
-    let text: String
+/// Shows or hides the item panel (⌥⌘I).
+struct PanelToggle: View {
+    let model: TodayModel
 
     var body: some View {
-        if let date = text.loomDate {
-            Text(date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
+        IconButton("sidebar.right", help: model.selection == nil ? "Show item panel (⌥⌘I)" : "Hide item panel (⌥⌘I)") {
+            model.togglePanel()
         }
-    }
-}
-
-private struct DecisionCard: View {
-    let decision: OwnerAsk
-    let disabled: Bool
-    let answer: (String) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                if let gate = decision.gateFor {
-                    Text("\(gate.capitalized) gate")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.18), in: Capsule())
-                }
-                Text(decision.what).font(.headline)
-                Spacer()
-                Since(text: decision.openedAt)
-            }
-            Text(decision.ask)
-            if let situation = decision.context.situation { Text(situation).foregroundStyle(.secondary) }
-            Text(decision.unblocks).foregroundStyle(.secondary)
-            if let work = decision.work {
-                Label("\(work.title) · \(work.id)", systemImage: "cpu").foregroundStyle(.secondary)
-            }
-            if let session = decision.sessionName {
-                Label("Asked by \(session)", systemImage: "person").foregroundStyle(.secondary)
-            }
-            ForEach(Array((decision.context.fields ?? []).enumerated()), id: \.offset) { entry in
-                LabeledContent(entry.element.name, value: entry.element.value)
-            }
-            if let diff = decision.context.diff {
-                LabeledContent("Before", value: diff.before)
-                LabeledContent("After", value: diff.after)
-            }
-            if let verify = decision.context.verify { Text(verify).foregroundStyle(.secondary) }
-            if decision.options.isEmpty {
-                HStack {
-                    Button("Approve") { answer("Approve") }.buttonStyle(.borderedProminent)
-                    Button("Reject", role: .destructive) { answer("Reject") }
-                }
-                .disabled(disabled)
-            } else {
-                ForEach(decision.options.indices, id: \.self) { index in
-                    HStack(alignment: .firstTextBaseline) {
-                        if index == 0 {
-                            Button(decision.options[index]) { answer(decision.options[index]) }
-                                .buttonStyle(.borderedProminent)
-                        } else {
-                            Button(decision.options[index]) { answer(decision.options[index]) }
-                        }
-                        if decision.context.descriptions.indices.contains(index) {
-                            Text(decision.context.descriptions[index]).foregroundStyle(.secondary)
-                        }
-                    }
-                    .disabled(disabled)
-                }
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .textSelection(.enabled)
-        .card()
-    }
-}
-
-extension View {
-    /// A quiet panel for one thing that needs the owner, in light and dark mode.
-    func card() -> some View {
-        padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .disabled(model.selection == nil && model.lastSelection == nil)
     }
 }

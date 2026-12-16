@@ -32,6 +32,10 @@ public sealed class AppModel
     public List<SharedCard> Shared { get; private set; } = [];
     public string? SharedError { get; private set; }
     public List<AgentCard> Agents { get; private set; } = [];
+    public List<LiveSession> LiveSessions { get; private set; } = [];
+    public Builders? Builders { get; private set; }
+    /// <summary>What the last action did, shown briefly.</summary>
+    public string? Notice { get; set; }
     public AgentFilter AgentsShown { get; private set; } = AgentFilter.Active;
     public List<Teammate> Teammates { get; private set; } = [];
     public Selection? Selected { get; private set; }
@@ -95,7 +99,10 @@ public sealed class AppModel
         try
         {
             Today = await core.CallAsync<TodaySnapshot>("today.get");
-            Agents = await core.CallAsync<List<AgentCard>>("agent.list", new { done = AgentsShown == AgentFilter.Done });
+            var board = await core.CallAsync<AgentBoard>("agent.list", new { done = AgentsShown == AgentFilter.Done });
+            Agents = board.Items;
+            LiveSessions = board.Sessions;
+            Builders = board.Builders;
             Error = null;
             if (Spaces.Count == 0) await LoadSpacesAsync();
         }
@@ -274,6 +281,30 @@ public sealed class AppModel
             Error = error.Message;
         }
         Notify();
+    }
+
+    /// <summary>Runs a page operation (explain, done, drop, a room reply) and refreshes; true when it went through.</summary>
+    public async Task<bool> ActAsync(string operation, object args, string? done = null)
+    {
+        if (IsActing) return false;
+        IsActing = true;
+        Notify();
+        try
+        {
+            await core.CallAsync(operation, args);
+            Notice = done;
+            return true;
+        }
+        catch (LoomException error)
+        {
+            Error = error.Message;
+            return false;
+        }
+        finally
+        {
+            IsActing = false;
+            await RefreshAsync();
+        }
     }
 
     /// <summary>Answers a decision. A gate or an owner setting shows Windows Hello with loom's own words first; loom

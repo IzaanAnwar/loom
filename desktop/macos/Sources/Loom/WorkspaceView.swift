@@ -70,13 +70,13 @@ struct WorkspaceView: View {
         .sheet(isPresented: $model.create) { NewItemView(model: model) }
         .safeAreaInset(edge: .bottom) {
             if let error = model.error, model.snapshot != nil {
-                HStack {
-                    Label(error, systemImage: "exclamationmark.circle")
-                    Spacer()
-                    Button("Dismiss") { model.error = nil }
-                }
-                .padding(10)
-                .background(.bar)
+                StatusLine(text: error, isError: true) { model.error = nil }
+            } else if let notice = model.notice {
+                StatusLine(text: notice, isError: false) { model.notice = nil }
+                    .task(id: notice) {
+                        try? await Task.sleep(for: .seconds(3))
+                        if model.notice == notice { model.notice = nil }
+                    }
             }
         }
         .onOpenURL { url in
@@ -171,6 +171,29 @@ private struct PageCard: View {
         }
         .shadow(color: .black.opacity(inset > 0 ? 0.12 : 0), radius: 2, y: 1)
         .padding(inset)
+    }
+}
+
+/// One line at the window's foot: what an action did, or why it failed.
+private struct StatusLine: View {
+    let text: String
+    let isError: Bool
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: isError ? "exclamationmark.circle" : "checkmark.circle")
+                .foregroundStyle(isError ? Ink.bad : Ink.ok)
+            Text(text).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(2).textSelection(.enabled)
+            Spacer(minLength: 8)
+            IconButton("xmark", help: "Dismiss", size: 22, action: dismiss)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }
 

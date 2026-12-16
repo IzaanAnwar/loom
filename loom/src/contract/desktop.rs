@@ -38,6 +38,7 @@ operations! {
     SharedLinks => "shared.links",
     AgentOrder => "agent.order",
     AgentEdit => "agent.edit",
+    AgentLink => "agent.link",
     SpacesList => "spaces.list",
     DecisionAnswer => "decision.answer",
     SettingsSet => "settings.set",

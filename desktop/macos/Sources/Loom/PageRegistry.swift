@@ -18,7 +18,6 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
     case labels
     case archive
     // Pages: loom's other screens. Add new cases below this line.
-    case needsYou
     case room
     case agents
     case roadmap
@@ -51,7 +50,6 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .modules: "Modules"
         case .labels: "Labels"
         case .archive: "Archive"
-        case .needsYou: "Needs you"
         case .room: "Room"
         case .agents: "Agents"
         case .roadmap: "Roadmap"
@@ -75,7 +73,6 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .modules: "shippingbox"
         case .labels: "tag"
         case .archive: "archivebox"
-        case .needsYou: "checkmark.bubble"
         case .room: "bubble.left.and.bubble.right"
         case .agents: "cpu"
         case .roadmap: "map"
@@ -94,7 +91,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         switch self {
         case .today, .shared, .agent: .boards
         case .overview, .modules, .labels, .archive: .workspace
-        case .needsYou, .room, .agents, .roadmap, .insights, .releases, .reviews, .learning, .docs, .searchPage, .feed,
+        case .room, .agents, .roadmap, .insights, .releases, .reviews, .learning, .docs, .searchPage, .feed,
              .loomSettings: .pages
         }
     }
@@ -106,8 +103,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .shared: "2"
         case .agent: "3"
         case .overview: "4"
-        case .needsYou: "5"
-        case .room: "6"
+        case .room: "5"
         case .agents: "7"
         case .roadmap: "8"
         case .insights: "9"
@@ -125,7 +121,6 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .modules: GroupProgressView(model: model, kind: .modules)
         case .labels: GroupProgressView(model: model, kind: .labels)
         case .archive: ArchiveView(model: model)
-        case .needsYou: NeedsYouPage(model: model)
         case .room: RoomPage(model: model)
         case .agents: AgentsPage(model: model)
         case .roadmap: RoadmapPage(model: model)

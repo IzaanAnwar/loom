@@ -40,16 +40,26 @@ struct RoomAsk: Decodable, Identifiable {
     let text: String
     let fromName: String?
     let at: String
+    /// The item it is about.
+    let work: String?
     enum CodingKeys: String, CodingKey {
-        case id, text, at
+        case id, text, at, work
         case fromName = "from_name"
     }
 }
 
+/// A PR someone asked the owner to review.
 struct ReviewLink: Decodable, Identifiable {
     let title: String?
     let url: URL
+    let number: Int?
+    let ci: String?
+    let openedAt: String?
     var id: URL { url }
+    enum CodingKeys: String, CodingKey {
+        case title, url, number, ci
+        case openedAt = "opened_at"
+    }
 }
 
 struct Teammate: Decodable, Identifiable, Hashable {

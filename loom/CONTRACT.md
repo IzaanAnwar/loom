@@ -32,11 +32,11 @@ structured error. These are the named operations for the first desktop app.
 
 | Name | Args | Result |
 |---|---|---|
-| `today.get` | `{}` | Today sections and workload warnings |
-| `agent.list` | `{done?}` | Local agent cards still going, or with `done` the newest finished |
+| `today.get` | `{flight_limit?, ship_days?}` | Today sections, the owner's ask cards in full (`cards`), why decisions are hidden (`hidden`), in-flight work by what it waits on (`in_flight`), the per-person limit and ship nudge (`flight`), the day's moves (`moved_today`) and workload warnings |
+| `agent.list` | `{done?}` | `{items, sessions, builders}`: local agent cards still going (or with `done` the newest finished), each with its open `ask` and session `health`; the live sessions; builder slots in use |
 | `team.list` | `{}` | The hub's people `{id, name}` |
-| `agent.get` | `{id}` | Local item, its whole history, handoff note and links |
-| `shared.list` | `{}` | Shared cards |
+| `agent.get` | `{id}` | Local item, its whole history, its `timeline` (facts, edits and stage changes with their causes), handoff note and links |
+| `shared.list` | `{}` | Shared cards, each with the `ask` and session `health` of this laptop's items that carry it out |
 | `shared.create` | `{title, body, parent, assignee, labels, horizon?}` | Created shared card |
 | `shared.order` | `{id, before, horizon}` | Updated shared card |
 | `shared.jira` | `{id, story?, key?, expect_key?}` | Shared card after asking for, taking back or linking its Jira story |
@@ -46,6 +46,7 @@ structured error. These are the named operations for the first desktop app.
 | `shared.links` | `{id}` | This laptop's items linked to it: `[{id, title, stage, prs, evidence, handoff}]` |
 | `agent.order` | `{id, before, horizon}` | Local item in its new plan lane and place; never a stage |
 | `agent.edit` | `{id, title}` | Renamed local item |
+| `agent.link` | `{id, shared}` | `{id, shared_id}`: the local item now carries out that shared item (owner only) |
 | `spaces.list` | `{}` | `[{key, repo, name}]`: each configured repo, a space in the app |
 | `decision.answer` | `{id, answer}` | Decision |
 | `settings.set` | `{key, value}` | Updated setting |
