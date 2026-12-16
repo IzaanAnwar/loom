@@ -142,6 +142,7 @@ pub(crate) fn today(app: &mut App, args: TodayArgs) -> Result<Value> {
         view["flight"] = flight(&groups, ctx.cfg.me.id.trim(), ctx.now.unix_ms(), limit, ship_days);
         view["in_flight"] = json!(groups);
         view["moved_today"] = json!(moved_today(r, ctx)?);
+        view["me"] = json!({"id": ctx.cfg.me.id, "name": ctx.cfg.me.name.clone().unwrap_or_else(|| ctx.cfg.me.id.clone())});
         Ok(view)
     })
 }
@@ -605,6 +606,7 @@ mod tests {
         let mut app = App::open_embedded(cfg, &dir.join("loom.db"), loom::cli::app::Caller::default(),
             Box::new(loom::clock::SystemClock)).unwrap();
         let today = today(&mut app, TodayArgs::default()).unwrap();
+        assert_eq!(today["me"]["id"], "sam");
         for key in ["cards", "moved_today", "in_flight", "flight"] {
             assert!(!today[key].is_null(), "{key} missing: {today}");
         }

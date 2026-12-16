@@ -16,6 +16,13 @@ struct LoomApp: App {
         .restorationBehavior(.disabled)
         .commands { LoomCommands(model: model) }
 
+        Window("Docs", id: "docs") {
+            ItemHost(model: model) { DocsPage(model: model) }
+                .frame(minWidth: 720, minHeight: 480)
+                .modifier(Themed())
+        }
+        .defaultSize(width: 900, height: 640)
+
         Settings {
             SettingsView(model: model).modifier(Themed())
         }

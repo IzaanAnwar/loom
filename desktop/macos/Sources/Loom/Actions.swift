@@ -5,7 +5,7 @@ import SwiftUI
 /// One thing the app can do, with its menu, its shortcut and its line in ⌘K. The menus and the search palette read
 /// the same list, so every action has both.
 struct AppAction: Identifiable {
-    enum Menu: String, CaseIterable { case file = "File", view = "View", navigate = "Navigate", space = "Space", item = "Item" }
+    enum Menu: String, CaseIterable { case file = "File", view = "View", navigate = "Navigate", space = "Repo", item = "Item" }
 
     let id: String
     let menu: Menu
@@ -64,35 +64,19 @@ extension TodayModel {
                       modifiers: [.command, .shift], isEnabled: shell.hasFilters) { [self] in shell.clearFilters() },
         ]
 
-        // Pages without their own ⌘ key take ⌥⌘1 to ⌥⌘9 in sidebar order.
-        var spare = 0
         for page in Destination.allCases {
-            var key = page.shortcut
-            var modifiers: EventModifiers = .command
-            if key == nil, spare < 9 {
-                spare += 1
-                key = KeyEquivalent(Character("\(spare)"))
-                modifiers = [.command, .option]
-            }
-            list.append(AppAction(
-                id: "page.\(page.rawValue)", menu: .navigate, title: page.title, symbol: page.symbol,
-                key: key ?? " ", modifiers: key == nil ? [] : modifiers
-            ) { [self] in self.page = page })
+            list.append(AppAction(id: "page.\(page.rawValue)", menu: .navigate, title: page.title, symbol: page.symbol,
+                                  key: page.shortcut) { [self] in self.page = page })
         }
 
         list += [
-            AppAction(id: "space.all", menu: .space, title: "Every Space", symbol: "square.grid.2x2", key: "0") { [self] in
+            AppAction(id: "space.all", menu: .space, title: "All Repos", symbol: "square.grid.2x2", key: "0") { [self] in
                 shell.spaceKey = nil
             },
-            AppAction(id: "space.next", menu: .space, title: "Next Space", symbol: "chevron.right", key: .rightArrow,
+            AppAction(id: "space.next", menu: .space, title: "Next Repo", symbol: "chevron.right", key: .rightArrow,
                       modifiers: [.command, .option]) { [self] in showAdjacentSpace(1) },
-            AppAction(id: "space.previous", menu: .space, title: "Previous Space", symbol: "chevron.left", key: .leftArrow,
+            AppAction(id: "space.previous", menu: .space, title: "Previous Repo", symbol: "chevron.left", key: .leftArrow,
                       modifiers: [.command, .option]) { [self] in showAdjacentSpace(-1) },
-            AppAction(id: "space.theme", menu: .space, title: "Edit Space Theme…", symbol: "paintpalette", key: "t",
-                      modifiers: [.command, .shift], isEnabled: shell.spaceKey != nil) { [self] in
-                shell.isSidebarVisible = true
-                shell.editingThemeKey = shell.spaceKey
-            },
 
             AppAction(id: "item.rename", menu: .item, title: "Rename", symbol: "pencil", key: "r", modifiers: [.command, .shift],
                       isEnabled: item != nil) { [self] in shell.renaming = selection },
@@ -116,7 +100,7 @@ extension TodayModel {
                 guard let item else { return }
                 shell.clearFilters()
                 shell.moduleFilter = item.id
-                page = .shared
+                page = .board
             },
             AppAction(id: "item.copy", menu: .item, title: shared ? "Copy Link" : "Copy ID", symbol: "link", key: "c",
                       modifiers: [.command, .shift], isEnabled: item != nil) {
@@ -136,7 +120,7 @@ extension TodayModel {
     }
 }
 
-/// The menu bar: File, View, Navigate, Space and Item, from the same actions ⌘K runs.
+/// The menu bar: File, View, Navigate, Repo and Item, from the same actions ⌘K runs.
 struct LoomCommands: Commands {
     let model: TodayModel
 
@@ -144,7 +128,7 @@ struct LoomCommands: Commands {
         CommandGroup(replacing: .newItem) { items(.file) }
         CommandGroup(replacing: .sidebar) { items(.view) }
         CommandMenu("Navigate") { items(.navigate) }
-        CommandMenu("Space") { items(.space) }
+        CommandMenu("Repo") { items(.space) }
         CommandMenu("Item") { items(.item) }
     }
 

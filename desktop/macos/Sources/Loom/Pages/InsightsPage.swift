@@ -19,10 +19,7 @@ struct InsightsPage: View {
     var body: some View {
         ItemHost(model: model) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack { PageTabs(tab: $tab); Spacer() }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                Divider()
+                PageToolbar(model: model, title: "Insights") { PageTabs(tab: $tab); Spacer() }
                 switch tab {
                 case .team: InsightsTeam(model: model, fallback: { tab = .laptop })
                 case .laptop: InsightsLocal(model: model)

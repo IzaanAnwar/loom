@@ -112,13 +112,20 @@ struct TodaySnapshot: Decodable {
     let flight: Flight
     /// The day's moves: stages reached and CI that failed, newest first.
     let movedToday: [Moved]
+    /// Who this laptop's loom belongs to.
+    let me: Person
 
     enum CodingKeys: String, CodingKey {
-        case date, owner, decisions, asks, reviews, blocked, today, warnings, cards, hidden, flight
+        case date, owner, decisions, asks, reviews, blocked, today, warnings, cards, hidden, flight, me
         case inProgress = "in_progress"
         case doneToday = "done_today"
         case inFlight = "in_flight"
         case movedToday = "moved_today"
+    }
+
+    struct Person: Decodable, Hashable {
+        let id: String
+        let name: String
     }
 
     struct InFlight: Decodable {
@@ -179,7 +186,15 @@ final class TodayModel {
     var agentFilter = AgentFilter.active
     var teammates: [Teammate] = []
     var isActing = false
-    var page: Destination = .today
+    /// The place showing. Moving to another one closes the item panel: an item has no context on another page.
+    var page: Destination = .today {
+        didSet { if oldValue != page { select(nil) } }
+    }
+    /// Unread room messages, for the sidebar.
+    var roomUnread = 0
+
+    /// Who this laptop's loom belongs to.
+    var me: TodaySnapshot.Person { snapshot?.me ?? TodaySnapshot.Person(id: "", name: "You") }
     var selection: Selection?
     /// The item the panel showed last, so ⌥⌘I can bring it back.
     private(set) var lastSelection: Selection?
@@ -245,6 +260,9 @@ final class TodayModel {
             liveSessions = board.sessions
             builders = board.builders
             error = nil
+            if let channels: JSON = try? await client.call("room.channels") {
+                roomUnread = channels.array.reduce(0) { $0 + ($1["unread"].int ?? 0) }
+            }
             await reloadShared()
         } catch {
             self.error = error.localizedDescription
@@ -350,7 +368,7 @@ final class TodayModel {
             }
             await reloadShared()
             select(.shared(item.id))
-            page = .shared
+            page = .board
             return true
         } catch {
             self.error = error.localizedDescription

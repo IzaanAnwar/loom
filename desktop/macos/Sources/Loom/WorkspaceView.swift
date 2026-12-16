@@ -84,7 +84,7 @@ struct WorkspaceView: View {
                   let id = url.pathComponents.last, id.hasPrefix("shared:") else { return }
             Task {
                 await model.reloadShared()
-                model.page = .shared
+                model.page = .board
                 model.select(.shared(id))
             }
         }
@@ -154,7 +154,6 @@ private struct PageCard: View {
     var body: some View {
         let card = RoundedRectangle(cornerRadius: inset > 0 ? cornerRadius.clamped(to: PageFrame.cornerRadii) : 0, style: .continuous)
         VStack(spacing: 0) {
-            PageToolbar(model: model, title: model.page.title) { Spacer() }
             model.page.view(model: model)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -250,8 +249,8 @@ private struct WindowControls: NSViewRepresentable {
     }
 }
 
-/// The agent board: this laptop's agent items, in plan lanes like the shared board, or the finished ones.
-struct AgentBoardView: View {
+/// Agents: this laptop's agent work and its sessions.
+struct AgentsView: View {
     let model: TodayModel
 
     var body: some View {

@@ -6,61 +6,76 @@ struct SettingsView: View {
 
     var body: some View {
         TabView {
-            AppearanceSettings()
-                .tabItem { Label("Appearance", systemImage: "paintpalette") }
-            BoardSettings()
-                .tabItem { Label("Board", systemImage: "rectangle.split.3x1") }
             GeneralSettingsView(model: model)
                 .tabItem { Label("General", systemImage: "gearshape") }
+            RuntimeSettingsPage(model: model)
+                .frame(minHeight: 420)
+                .tabItem { Label("Loom", systemImage: "slider.horizontal.3") }
             GitHubSettingsView(model: model)
                 .tabItem { Label("GitHub", systemImage: "arrow.triangle.pull") }
+            AdvancedSettings(model: model)
+                .tabItem { Label("Advanced", systemImage: "paintpalette") }
         }
-        .frame(width: 480)
+        .frame(width: 560)
     }
 }
 
-/// Light or dark, the accent, the space theme's reach and the page frame.
-private struct AppearanceSettings: View {
-    @AppStorage(SettingKey.appearance) private var appearance: AppAppearance = .system
+/// openboard's customisation, kept for those who want it and off by default: the accent picker, space themes, the
+/// page frame and the card look.
+private struct AdvancedSettings: View {
+    let model: TodayModel
     @AppStorage(SettingKey.accent) private var accent: AccentChoice = .system
     @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .off
     @AppStorage(SettingKey.pageFrame) private var showsFrame = false
     @AppStorage(SettingKey.pageFrameWidth) private var frameWidth = PageFrame.defaultWidth
     @AppStorage(SettingKey.pageCornerRadius) private var cornerRadius = PageFrame.defaultCornerRadius
-    @AppStorage(SettingKey.sidebarAutoHides) private var autoHides = true
+    @AppStorage(SettingKey.density) private var density: CardDensity = .comfortable
+    @AppStorage(SettingKey.cardStyle) private var style: CardStyle = .solid
+    @State private var editing: String?
 
     var body: some View {
         Form {
-            Picker("Theme", selection: $appearance) {
-                ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            LabeledContent("Accent color") {
-                HStack(spacing: 8) {
-                    ForEach(AccentChoice.allCases) { choice in
-                        Button {
-                            accent = choice
-                        } label: {
-                            Circle()
-                                .fill(choice.color.map { AnyShapeStyle($0.gradient) } ?? AnyShapeStyle(.tint))
-                                .frame(width: 18, height: 18)
-                                .overlay {
-                                    if accent == choice {
-                                        Circle().strokeBorder(.primary.opacity(0.8), lineWidth: 2).padding(-3)
+            Section {
+                LabeledContent("Accent colour") {
+                    HStack(spacing: 8) {
+                        ForEach(AccentChoice.allCases) { choice in
+                            Button {
+                                accent = choice
+                            } label: {
+                                Circle()
+                                    .fill(choice.color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tint))
+                                    .frame(width: 18, height: 18)
+                                    .overlay {
+                                        if accent == choice {
+                                            Circle().strokeBorder(.primary.opacity(0.8), lineWidth: 2).padding(-3)
+                                        }
                                     }
-                                }
+                            }
+                            .buttonStyle(.plain)
+                            .help(choice == .system ? "Follow the system accent colour" : choice.title)
+                            .accessibilityLabel(choice == .system ? "System accent" : choice.title)
                         }
-                        .buttonStyle(.plain)
-                        .help(choice == .system ? "Use the system accent color" : choice.title)
+                    }
+                }
+            } footer: {
+                Text("Loom follows the accent colour in System Settings unless you pick one here.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Repo themes") {
+                Picker("Tint the window with the repo’s theme", selection: $tint) {
+                    ForEach(ThemeTint.allCases) { Text($0.title).tag($0) }
+                }
+                ForEach(model.shell.spaces) { space in
+                    LabeledContent(space.name) {
+                        Button("Edit theme…") { editing = space.key }
+                            .disabled(tint == .off)
+                            .popover(isPresented: Binding(get: { editing == space.key }, set: { if !$0 { editing = nil } })) {
+                                ThemeEditor(model: model, key: space.key)
+                            }
                     }
                 }
             }
-            Picker("Space theme", selection: $tint) {
-                ForEach(ThemeTint.allCases) { Text($0.title).tag($0) }
-            }
-            Toggle("Show the hidden sidebar when pointing at the left edge", isOn: $autoHides)
-            Section {
-                Toggle("Frame around the page", isOn: $showsFrame)
+            Section("Page frame") {
+                Toggle("Frame the page on a rounded card", isOn: $showsFrame)
                 LabeledContent("Frame width") {
                     Slider(value: $frameWidth, in: PageFrame.widths, step: 1).frame(width: 160)
                 }
@@ -69,39 +84,17 @@ private struct AppearanceSettings: View {
                     Slider(value: $cornerRadius, in: PageFrame.cornerRadii, step: 1).frame(width: 160)
                 }
                 .disabled(!showsFrame)
-            } header: {
-                Text("Page frame")
-            } footer: {
-                Text("Each space's colors, light or dark sidebar, transparency and grain: right-click its icon at the bottom of the sidebar, or ⇧⌘T.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-        }
-        .formStyle(.grouped)
-    }
-}
-
-/// Card density, style and the fields cards show.
-private struct BoardSettings: View {
-    @AppStorage(SettingKey.density) private var density: CardDensity = .comfortable
-    @AppStorage(SettingKey.cardStyle) private var style: CardStyle = .solid
-    @AppStorage(SettingKey.workLayout) private var layout: WorkLayout = .kanban
-
-    var body: some View {
-        Form {
-            Picker("Layout", selection: $layout) {
-                ForEach(WorkLayout.allCases) { Text($0.title).tag($0) }
+            Section("Cards") {
+                Picker("Cards", selection: $style) {
+                    ForEach(CardStyle.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Picker("Density", selection: $density) {
+                    ForEach(CardDensity.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
-            Picker("Cards", selection: $style) {
-                ForEach(CardStyle.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            Picker("Card density", selection: $density) {
-                ForEach(CardDensity.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            Section("Show on cards") { CardFieldToggles() }
         }
         .formStyle(.grouped)
     }
@@ -109,12 +102,33 @@ private struct BoardSettings: View {
 
 struct GeneralSettingsView: View {
     let model: TodayModel
+    @AppStorage(SettingKey.appearance) private var appearance: AppAppearance = .system
+    @AppStorage(SettingKey.sidebarAutoHides) private var autoHides = true
+    @AppStorage(SettingKey.flightLimit) private var flightLimit = 4
+    @AppStorage(SettingKey.shipDays) private var shipDays = 2
     @State private var key = ""
     @State private var value = ""
     @State private var feedback: String?
 
     var body: some View {
         Form {
+            Section {
+                Picker("Appearance", selection: $appearance) {
+                    ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Toggle("Show the hidden sidebar when pointing at the left edge", isOn: $autoHides)
+            }
+            Section {
+                Stepper("Warn past \(flightLimit) building and in review per person", value: $flightLimit, in: 1...20)
+                Stepper("Nudge when merged work waits more than \(plural(shipDays, "day"))", value: $shipDays, in: 1...30)
+            } header: {
+                Text("Today")
+            } footer: {
+                Text("Merged work never counts against the limit; it gets its own nudge.").font(.caption).foregroundStyle(.secondary)
+            }
+            .onChange(of: flightLimit) { _, _ in Task { await model.refresh() } }
+            .onChange(of: shipDays) { _, _ in Task { await model.refresh() } }
             Section {
                 TextField("Setting", text: $key, prompt: Text("room.window"))
                 TextField("Value", text: $value, prompt: Text("24h"))

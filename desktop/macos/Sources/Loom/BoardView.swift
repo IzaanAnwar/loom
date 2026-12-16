@@ -31,7 +31,6 @@ struct BoardView: View {
     var body: some View {
         VStack(spacing: 0) {
             BoardToolbar(model: model, kind: kind, layout: $layout)
-            Divider()
             if kind == .shared, let error = model.sharedError {
                 Label(error, systemImage: "wifi.exclamationmark")
                     .font(.callout)
@@ -91,7 +90,7 @@ private struct BoardToolbar: View {
     @Binding var layout: WorkLayout
 
     var body: some View {
-        HStack(spacing: 10) {
+        PageToolbar(model: model, title: kind == .shared ? "Board" : "Agents") {
             if kind == .agent {
                 Segments(
                     selection: Binding(get: { model.agentFilter }, set: { model.showAgents($0) }),
@@ -123,8 +122,6 @@ private struct BoardToolbar: View {
             }
         }
         .controlSize(.regular)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
     }
 }
 

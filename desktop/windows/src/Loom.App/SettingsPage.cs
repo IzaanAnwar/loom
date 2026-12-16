@@ -77,7 +77,8 @@ public sealed class SettingsPage : Page
     {
         foreach (var box in new FrameworkElement[] { key, value, feedback }) if (box.Parent is Panel panel) panel.Children.Remove(box);
         var apply = Ui.Button("Apply", () => _ = ApplyAsync(), accent: true).Id("setting-apply");
-        var column = Ui.Column(12, Ui.Caption("Owner settings ask Windows Hello first, showing loom's words for the exact change."),
+        var column = Ui.Column(12, Today(), Advanced(), Ui.Heading("Loom settings"),
+            Ui.Caption("Owner settings ask Windows Hello first, showing loom's words for the exact change."),
             Ui.Columns("*, *, auto", key, value, apply.Align(HorizontalAlignment.Left, VerticalAlignment.Bottom)), feedback);
         column.Children.Add(Ui.Heading("Runtime settings", settings.Count));
         foreach (var setting in settings)
@@ -92,6 +93,44 @@ public sealed class SettingsPage : Page
         }
         column.Padding = new Thickness(24, 0, 24, 24);
         body.Content = column;
+    }
+
+    /// <summary>Today's limit: Building plus In review per person, and how long merged work may wait to ship.</summary>
+    private FrameworkElement Today()
+    {
+        var view = Shell.Settings.Current;
+        var limit = new NumberBox { Header = "Warn past this many building and in review per person", Value = view.FlightLimit, Minimum = 1, Maximum = 20, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline }.Id("setting-flight-limit");
+        var days = new NumberBox { Header = "Nudge when merged work waits more than this many days", Value = view.ShipDays, Minimum = 1, Maximum = 30, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline }.Id("setting-ship-days");
+        void Save()
+        {
+            var flight = (int)Math.Clamp(double.IsNaN(limit.Value) ? 4 : limit.Value, 1, 20);
+            var ship = (int)Math.Clamp(double.IsNaN(days.Value) ? 2 : days.Value, 1, 30);
+            Shell.Settings.Save(v => v with { FlightLimit = flight, ShipDays = ship });
+            Model.FlightLimit = flight;
+            Model.ShipDays = ship;
+            _ = Model.RefreshAsync();
+        }
+        limit.ValueChanged += (_, _) => Save();
+        days.ValueChanged += (_, _) => Save();
+        return Ui.Column(8, Ui.Heading("Today"), limit, days, Ui.Caption("Merged work never counts against the limit; it gets its own nudge."));
+    }
+
+    /// <summary>openboard's customisation, off by default: repo themes over Mica, and the card look.</summary>
+    private FrameworkElement Advanced()
+    {
+        var view = Shell.Settings.Current;
+        var themes = new ToggleSwitch { Header = "Tint the window with the repo’s theme", IsOn = view.SpaceThemes }.Id("setting-space-themes");
+        themes.Toggled += (_, _) =>
+        {
+            Shell.Settings.Save(v => v with { SpaceThemes = themes.IsOn });
+            Shell.ApplySpaceTheme();
+        };
+        var edit = Ui.Button("Edit the repo’s theme…", Shell.EditSpaceTheme).Id("setting-edit-theme");
+        var solid = new ToggleSwitch { Header = "Solid cards", IsOn = view.SolidCards }.Id("setting-solid-cards");
+        solid.Toggled += (_, _) => Shell.ToggleView(compact: false);
+        var compact = new ToggleSwitch { Header = "Compact cards", IsOn = view.Compact }.Id("setting-compact");
+        compact.Toggled += (_, _) => Shell.ToggleView(compact: true);
+        return Ui.Column(8, Ui.Heading("Advanced"), themes, edit, solid, compact);
     }
 
     private async Task ApplyAsync()

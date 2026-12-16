@@ -7,9 +7,10 @@ struct SearchPalette: View {
     @State private var query = ""
     @State private var highlighted = 0
     @FocusState private var focused: Bool
+    @Environment(\.openWindow) private var openWindow
 
     private struct Entry {
-        enum Kind: String { case command = "Commands", item = "Items", space = "Spaces" }
+        enum Kind: String { case place = "Places", command = "Commands", item = "Items", space = "Repos" }
         let kind: Kind
         let title: String
         let detail: String
@@ -18,26 +19,36 @@ struct SearchPalette: View {
     }
 
     private var results: [Entry] {
-        let commands = model.actions.filter(\.isEnabled).map { action in
+        let commands = model.actions.filter { $0.isEnabled && $0.menu != .navigate }.map { action in
             Entry(kind: .command, title: action.title, detail: action.shortcutText, symbol: action.symbol, run: action.run)
         }
+        let places = Destination.allCases.flatMap { page in
+            ([page.title] + page.aliases).map { name in
+                Entry(kind: .place, title: name, detail: name == page.title ? "⌘\(String(page.shortcut.character))" : "in \(page.title)",
+                      symbol: page.symbol) { model.page = page }
+            }
+        } + [
+            Entry(kind: .place, title: "Settings", detail: "⌘,", symbol: "gearshape") { SettingsLink.open() },
+            Entry(kind: .place, title: "Docs", detail: "in its own window", symbol: "doc.text") { openWindow(id: "docs") },
+        ]
         let spaces = model.shell.spaces.map { space in
             Entry(kind: .space, title: space.name, detail: space.repo, symbol: "folder") { model.shell.spaceKey = space.key }
         }
         let shared = model.sharedItems.map { item in
             Entry(kind: .item, title: item.title, detail: item.stage.words, symbol: item.isArchived ? "archivebox" : "square.grid.2x2") {
-                model.page = item.isArchived ? .archive : .shared
+                model.page = .board
                 model.select(item.selection)
             }
         }
         let agents = model.agentItems.map { item in
             Entry(kind: .item, title: "\(item.id) · \(item.title)", detail: item.stage.words, symbol: "cpu") {
-                model.page = .agent
+                model.page = .agents
                 model.select(item.selection)
             }
         }
         let terms = query.split(separator: " ").map(String.init)
-        let matching = (query.isEmpty ? commands : shared + agents + commands + spaces).filter { entry in
+        let matching = (query.isEmpty ? places.filter { $0.detail.hasPrefix("⌘") } + commands
+                        : places + shared + agents + commands + spaces).filter { entry in
             terms.allSatisfy { entry.title.localizedCaseInsensitiveContains($0) || entry.detail.localizedCaseInsensitiveContains($0) }
         }
         return Array(matching.prefix(40))
@@ -51,7 +62,7 @@ struct SearchPalette: View {
             VStack(spacing: 0) {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search items or run a command", text: $query)
+                    TextField("Search items, places and commands", text: $query)
                         .textFieldStyle(.plain)
                         .font(.title3)
                         .focused($focused)

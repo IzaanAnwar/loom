@@ -16,6 +16,8 @@ struct RoomPage: View {
 
     var body: some View {
         ItemHost(model: model) {
+            VStack(spacing: 0) {
+            PageToolbar(model: model, title: "Room") { Spacer() }
             HSplitView {
                 RoomSidebar(who: who, channels: channels, people: people, waiting: waiting, target: $target)
                     .frame(minWidth: 220, idealWidth: 260, maxWidth: 340)
@@ -39,7 +41,7 @@ struct RoomPage: View {
                 }
             }
             .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model, people: people.value?.array ?? []) }
-            .navigationTitle("Room")
+            }
         }
         .keepsFresh(who, model, every: 5)
         .keepsFresh(channels, model, every: 5)

@@ -1,65 +1,24 @@
-// Sidebar adapted from OpenBoard's SidebarView.swift and SpaceBar.swift (MIT). See THIRD_PARTY_NOTICES.md.
+// Sidebar adapted from OpenBoard's SidebarView.swift (MIT). See THIRD_PARTY_NOTICES.md.
+import AppKit
 import SwiftUI
 
 enum Sidebar {
-    static let defaultWidth = 230.0
-    static let widths = 190.0...320.0
+    static let defaultWidth = 232.0
+    static let widths = 200.0...320.0
     /// Room for the window's close, minimize and zoom buttons at the top left.
     static let trafficLightsWidth = 78.0
     static let titleBarRowHeight = 38.0
 }
 
-/// The sidebar: search, then the pages by section (boards, workspace, the team's pages), the labels of the board,
-/// and along the bottom the spaces. A space narrows every board and page to its repo and gives the window its theme.
+/// The sidebar on the system's sidebar material: the repo menu, search (⌘K), the five places, and who this is with
+/// the hub's state and Settings at the foot.
 struct SidebarView: View {
     let model: TodayModel
     @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .off
     @Environment(\.colorScheme) private var systemScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            ScrollView {
-                VStack(alignment: .leading, spacing: 1) {
-                    ForEach(Destination.Section.allCases) { section in
-                        let pages = Destination.pages(in: section)
-                        if !pages.isEmpty {
-                            SectionTitle(title: section.rawValue)
-                            ForEach(pages) { page in
-                                SidebarRow(
-                                    title: page.title, symbol: page.symbol, detail: detail(for: page),
-                                    isLocked: page == .today && model.snapshot?.hidden != nil,
-                                    isSelected: model.page == page
-                                ) { model.page = page }
-                            }
-                        }
-                    }
-                    let labels = model.allLabels
-                    if !labels.isEmpty {
-                        SectionTitle(title: "Labels")
-                        ForEach(labels.prefix(12), id: \.self) { label in
-                            SidebarRow(
-                                title: label, symbol: "circle.fill", tint: Palette.color(named: label),
-                                isSelected: model.shell.labelFilter == [label] && model.page == .shared
-                            ) {
-                                model.shell.clearFilters()
-                                model.shell.labelFilter = [label]
-                                model.page = .shared
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 12)
-            }
-            .scrollIndicators(.never)
-            SpaceBar(model: model)
-        }
-        .environment(\.colorScheme, model.spaceScheme(tint: tint) ?? systemScheme)
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 Color.clear.frame(width: Sidebar.trafficLightsWidth - 16)
                 SidebarToggle(model: model)
@@ -68,11 +27,26 @@ struct SidebarView: View {
             .frame(height: Sidebar.titleBarRowHeight)
             .contentShape(Rectangle())
             .gesture(WindowDragGesture())
-            SearchButton { model.search = true }
-                .padding(.horizontal, -6)
+            VStack(alignment: .leading, spacing: 8) {
+                RepoMenu(model: model)
+                SearchButton { model.search = true }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Destination.allCases) { page in
+                    SidebarRow(
+                        title: page.title, symbol: page.symbol, detail: detail(for: page),
+                        isBadge: page == .today, isLocked: page == .today && model.snapshot?.hidden != nil,
+                        isSelected: model.page == page
+                    ) { model.page = page }
+                    .help("\(page.title) (⌘\(String(page.shortcut.character)))")
+                }
+            }
+            Spacer(minLength: 0)
+            SidebarFoot(model: model)
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 10)
+        .environment(\.colorScheme, model.spaceScheme(tint: tint) ?? systemScheme)
     }
 
     private func detail(for page: Destination) -> String? {
@@ -80,28 +54,80 @@ struct SidebarView: View {
         case .today:
             guard let count = model.snapshot.map(\.needsYouCount), count > 0 else { return nil }
             return "\(count)"
-        case .shared:
-            let count = model.sharedItems.filter { !$0.isArchived && $0.ended == nil && model.shell.inSpace($0) }.count
-            return count > 0 ? "\(count)" : nil
-        case .archive:
-            let count = model.sharedItems.filter(\.isArchived).count
-            return count > 0 ? "\(count)" : nil
+        case .agents:
+            return model.liveSessions.isEmpty ? nil : "\(model.liveSessions.count) live"
+        case .room:
+            return model.roomUnread > 0 ? "\(model.roomUnread)" : nil
         default:
             return nil
         }
     }
 }
 
-private struct SectionTitle: View {
-    let title: String
+/// Which repo every page shows: all of them, or one. It replaces the old space bar.
+private struct RepoMenu: View {
+    let model: TodayModel
 
     var body: some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
+        Menu {
+            Button("All repos") { model.shell.spaceKey = nil }
+            if !model.shell.spaces.isEmpty { Divider() }
+            ForEach(model.shell.spaces) { space in
+                Button(space.name) { model.shell.spaceKey = space.key }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                let name = model.shell.space?.name ?? "All repos"
+                Text(String((model.shell.space?.name ?? "L").prefix(1)).uppercased())
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Ink.window)
+                    .frame(width: 20, height: 20)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Ink.label))
+                Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label).lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Ink.tertiary)
+            }
             .padding(.horizontal, 8)
-            .padding(.top, 12)
-            .padding(.bottom, 4)
+            .frame(height: 30)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .help("Show one repo or all of them")
+        .accessibilityLabel("Repo: \(model.shell.space?.name ?? "All repos")")
+    }
+}
+
+/// Who this is, whether the hub is reachable, and Settings.
+private struct SidebarFoot: View {
+    let model: TodayModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Avatar(name: model.me.name.isEmpty ? "You" : model.me.name, size: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(model.me.name).font(TextStyle.headline).foregroundStyle(Ink.label).lineLimit(1)
+                HStack(spacing: 4) {
+                    Circle().fill(model.sharedError == nil ? Ink.live : Ink.tertiary).frame(width: 6, height: 6)
+                    Text(model.sharedError == nil ? "Hub connected" : "No hub linked").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                }
+                .help(model.sharedError ?? "The shared board is up to date with the hub")
+            }
+            Spacer(minLength: 4)
+            IconButton("gearshape", help: "Settings (⌘,)") { SettingsLink.open() }
+        }
+        .padding(8)
+        .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
+    }
+}
+
+/// Opens the Settings window, as ⌘, does.
+enum SettingsLink {
+    @MainActor
+    static func open() {
+        NSApp.activate()
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 }
 
@@ -111,6 +137,8 @@ struct SidebarRow: View {
     let title: String
     let symbol: String
     var detail: String?
+    /// The count is the needs-you badge, not a plain number.
+    var isBadge = false
     /// A lock instead of the count: this window hides the owner's decisions.
     var isLocked = false
     /// Colors the icon, for labels.
@@ -130,8 +158,16 @@ struct SidebarRow: View {
             if isLocked {
                 Image(systemName: "lock.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
                     .help("Your decisions are hidden in this window")
+            } else if let detail, isBadge {
+                Text(detail)
+                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                    .foregroundStyle(Ink.onBadge)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 20, minHeight: 18)
+                    .background(Capsule().fill(Ink.badge))
+                    .accessibilityLabel("\(detail) need you")
             } else if let detail {
-                Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(detail).font(.system(size: 12, weight: .medium).monospacedDigit()).foregroundStyle(Ink.tertiary)
             }
         }
         .padding(.horizontal, 8)
@@ -198,75 +234,3 @@ extension TodayModel {
     }
 }
 
-/// The bar along the bottom: every space at once, then one icon per space. A click switches the space; a
-/// right-click edits its theme.
-private struct SpaceBar: View {
-    let model: TodayModel
-
-    var body: some View {
-        HStack(spacing: 2) {
-            SpaceIcon(model: model, space: nil)
-            ForEach(model.shell.spaces) { space in
-                SpaceIcon(model: model, space: space)
-            }
-        }
-        .padding(3)
-        .liquidGlass(in: Capsule())
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-    }
-}
-
-private struct SpaceIcon: View {
-    let model: TodayModel
-    let space: Space?
-    @State private var isHovered = false
-
-    private var isCurrent: Bool { model.shell.spaceKey == space?.key }
-
-    private var isEditing: Binding<Bool> {
-        Binding(
-            get: { space != nil && model.shell.editingThemeKey == space?.key },
-            set: { if !$0 { model.shell.editingThemeKey = nil } }
-        )
-    }
-
-    var body: some View {
-        let style = model.shell.style(of: space?.key)
-        let color = style.flatMap { $0.colors.first }.flatMap(HSB.init(hex:))?.color ?? .secondary
-        Button {
-            withAnimation(.snappy) { model.shell.spaceKey = space?.key }
-        } label: {
-            Group {
-                if let space {
-                    if let icon = style?.icon, !icon.isEmpty, isCurrent || isHovered {
-                        Image(systemName: icon).font(.system(size: 11, weight: .semibold)).foregroundStyle(color)
-                    } else if isCurrent || isHovered {
-                        Text(String(space.name.prefix(1)).uppercased()).font(.system(size: 12, weight: .bold)).foregroundStyle(color)
-                    } else {
-                        Circle().fill(color.opacity(0.8)).frame(width: 7, height: 7)
-                    }
-                } else {
-                    Image(systemName: "square.grid.2x2").font(.system(size: 11, weight: .semibold))
-                }
-            }
-            .frame(width: 26, height: 26)
-            .background(Circle().fill(isCurrent ? Color.primary.opacity(0.12) : .clear))
-            .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .onHover { isHovered = $0 }
-        .help(space.map { "\($0.name) (\($0.repo))" } ?? "Every space")
-        .contextMenu {
-            if let space {
-                Button("Edit Theme…") { model.shell.editingThemeKey = space.key }
-                Button("Reset Theme") { model.shell.saveStyle(.standard(for: space.key), for: space.key) }
-            }
-        }
-        .popover(isPresented: isEditing, arrowEdge: .top) {
-            if let space { ThemeEditor(model: model, key: space.key) }
-        }
-    }
-}

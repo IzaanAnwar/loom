@@ -156,27 +156,28 @@ public sealed class MainWindow : Window
 
         navigation.PaneDisplayMode = NavigationViewPaneDisplayMode.Left;
         navigation.IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed;
-        navigation.IsSettingsVisible = false;
         navigation.IsPaneToggleButtonVisible = true;
-        navigation.OpenPaneLength = 220;
+        navigation.OpenPaneLength = 232;
         navigation.Id("sidebar");
-        foreach (var section in Enum.GetValues<Section>())
+        navigation.IsSettingsVisible = true;
+        foreach (var info in Destinations.Places)
         {
-            navigation.MenuItems.Add(new NavigationViewItemHeader { Content = Destinations.Title(section) });
-            foreach (var info in Destinations.All.Where(info => info.Section == section))
+            var item = new NavigationViewItem
             {
-                var item = new NavigationViewItem
-                {
-                    Content = info.Title,
-                    Icon = new FontIcon { Glyph = info.Glyph, FontFamily = Ui.Icons },
-                    Tag = info.Page,
-                }.Id($"nav-{info.Slug}", info.Title);
-                items[info.Page] = item;
-                navigation.MenuItems.Add(item);
-            }
+                Content = info.Title,
+                Icon = new FontIcon { Glyph = info.Glyph, FontFamily = Ui.Icons },
+                Tag = info.Page,
+            }.Id($"nav-{info.Slug}", info.Title).Tip($"{info.Title} (Ctrl+{Destinations.Places.ToList().IndexOf(info) + 1})");
+            items[info.Page] = item;
+            navigation.MenuItems.Add(item);
         }
         navigation.SelectionChanged += (_, e) =>
         {
+            if (e.IsSettingsSelected)
+            {
+                if (Showing != Destination.Settings) Navigate(Destination.Settings);
+                return;
+            }
             if (e.SelectedItem is NavigationViewItem { Tag: Destination page } && page != Showing) Navigate(page);
         };
 
@@ -248,6 +249,8 @@ public sealed class MainWindow : Window
 
     public void Navigate(Destination page)
     {
+        // An item has no context on another page: moving on closes the panel.
+        if (page != Showing) Model.Select(null);
         showingWork = false;
         Showing = page;
         if (items.TryGetValue(page, out var item) && !ReferenceEquals(navigation.SelectedItem, item)) navigation.SelectedItem = item;

@@ -41,20 +41,17 @@ public static class Commands
             new("File", "refresh", "Refresh", VirtualKey.R, Ctrl, () => _ = model.RefreshAsync()),
             new("File", "settings", "Settings", Comma, Ctrl, () => shell.Navigate(Destination.Settings)),
             new("View", "search", "Search or run a command…", VirtualKey.K, Ctrl, shell.ShowPalette),
-            new("View", "sidebar", "Show or hide the sidebar", VirtualKey.S, Ctrl, shell.ToggleSidebar),
+            new("View", "sidebar", "Show or hide the sidebar", VirtualKey.S, CtrlShift, shell.ToggleSidebar),
             new("View", "layout", "Switch board and list", VirtualKey.L, Ctrl, shell.SwitchLayout),
             new("View", "filters", "Clear filters", VirtualKey.F, CtrlShift, model.ClearFilters),
-            new("View", "density", "Compact or comfortable cards", VirtualKey.D, CtrlAlt, () => shell.ToggleView(compact: true)),
-            new("View", "cards", "Solid or glass cards", VirtualKey.G, Ctrl, () => shell.ToggleView(compact: false)),
         };
-        foreach (var info in Destinations.All)
+        foreach (var info in Destinations.Places)
         {
-            list.Add(new("Navigate", $"page-{info.Slug}", info.Title, info.Key, info.Key is null ? VirtualKeyModifiers.None : Ctrl, () => shell.Navigate(info.Page)));
+            list.Add(new("Navigate", $"page-{info.Slug}", info.Title, info.Key, Ctrl, () => shell.Navigate(info.Page)));
         }
-        list.Add(new("Space", "space-all", "Every space", VirtualKey.Number0, CtrlAlt, () => model.ShowSpace(null)));
-        list.Add(new("Space", "space-next", "Next space", VirtualKey.Right, CtrlAlt, () => model.ShowAdjacentSpace(1)));
-        list.Add(new("Space", "space-previous", "Previous space", VirtualKey.Left, CtrlAlt, () => model.ShowAdjacentSpace(-1)));
-        list.Add(new("Space", "space-theme", "Edit space theme…", VirtualKey.T, CtrlAlt, shell.EditSpaceTheme));
+        list.Add(new("Space", "space-all", "All repos", VirtualKey.Number0, CtrlAlt, () => model.ShowSpace(null)));
+        list.Add(new("Space", "space-next", "Next repo", VirtualKey.Right, CtrlAlt, () => model.ShowAdjacentSpace(1)));
+        list.Add(new("Space", "space-previous", "Previous repo", VirtualKey.Left, CtrlAlt, () => model.ShowAdjacentSpace(-1)));
         foreach (var space in model.Spaces)
         {
             list.Add(new("Space", $"space-{space.Key}", space.Name, null, VirtualKeyModifiers.None, () => model.ShowSpace(space.Key)));

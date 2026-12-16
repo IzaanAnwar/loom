@@ -282,7 +282,7 @@ private struct LinkedWorkView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             LinkRow(symbol: "cpu", title: "\(link.id) · \(link.title)", detail: link.stage.words) {
-                model.page = .agent
+                model.page = .agents
                 model.select(.agent(link.id))
             }
             Facts(prs: link.prs, evidence: link.evidence, handoff: link.handoff)
@@ -395,7 +395,7 @@ private struct AgentDetails: View {
                 PropertyRow("Shared item", symbol: "square.grid.2x2", isLast: true) {
                     if let id = detail.sharedID, let title = model.title(ofShared: id) {
                         Button(title) {
-                            model.page = .shared
+                            model.page = .board
                             model.select(.shared(id))
                         }
                         .buttonStyle(.link)

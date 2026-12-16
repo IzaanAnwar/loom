@@ -213,7 +213,7 @@ extension TodayModel {
 
     /// The board the current page shows.
     var boardItems: [BoardItem] {
-        page == .agent ? agentItems : sharedItems.filter { !$0.isArchived }
+        page == .agents ? agentItems : sharedItems.filter { !$0.isArchived }
     }
 
     func items(in lane: Lane) -> [BoardItem] {

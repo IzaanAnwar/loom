@@ -60,7 +60,7 @@ private struct SpaceProgress: View {
         let tint = style.flatMap { $0.colors.first }.flatMap(HSB.init(hex:))?.color ?? .accentColor
         ProgressLine(title: space.name, symbol: style?.icon.nilIfEmpty ?? "folder", count: DoneCount(items), tint: tint) {
             model.shell.spaceKey = space.key
-            model.page = .shared
+            model.page = .board
         }
     }
 }
@@ -185,7 +185,7 @@ struct GroupProgressView: View {
     static func open(_ group: Bucket, kind: Kind, model: TodayModel) {
         model.shell.clearFilters()
         if kind == .modules { model.shell.moduleFilter = group.id } else { model.shell.labelFilter = [group.id] }
-        model.page = .shared
+        model.page = .board
     }
 
     var body: some View {
@@ -239,7 +239,7 @@ private struct GroupCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(group.items.prefix(5)) { item in
                     Button {
-                        model.page = .shared
+                        model.page = .board
                         model.select(item.selection)
                     } label: {
                         HStack(spacing: 6) {
