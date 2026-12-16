@@ -10,5 +10,8 @@
     <!-- owner/name of the GitHub repository whose releases the app checks for updates; CI passes it, so no name is
          written here. Empty turns the update check off. -->
     <UpdateRepo Condition="'$(UpdateRepo)' == ''"></UpdateRepo>
+    <!-- The release signing key's public half (base64 DER SubjectPublicKeyInfo, ECDSA P-256); CI passes it. Empty
+         turns updating off: the app never installs a zip it can't check. -->
+    <UpdateKey Condition="'$(UpdateKey)' == ''"></UpdateKey>
   </PropertyGroup>
 </Project>

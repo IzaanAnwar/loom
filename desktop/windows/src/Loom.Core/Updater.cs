@@ -2,34 +2,55 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Loom.Core;
 
 /// <summary>
 /// The app updates itself from GitHub releases: a release tagged <c>windows-v1.2.3</c> (or <c>v1.2.3</c>) with an asset
-/// <c>Loom-windows-x64.zip</c> (or <c>-arm64</c>) newer than this build is downloaded, unpacked beside the app, and
-/// copied over it once the app has quit; then the app starts again with the same arguments. The build is unsigned
-/// until code signing comes, so Windows may ask once before it runs.
+/// <c>Loom-windows-x64.zip</c> (or <c>-arm64</c>) newer than this build, and that zip's signature beside it
+/// (<c>.sig</c>), is downloaded, checked against the release key this build carries, unpacked beside the app, and copied
+/// over it once the app has quit; then the app starts again with the same arguments. A zip whose signature doesn't
+/// verify changes nothing, and a build with no release key never updates.
 /// </summary>
-public sealed class Updater(string? repo, Version current, HttpClient? http = null)
+public sealed class Updater(string? repo, Version current, string? releaseKey = null, HttpClient? http = null)
 {
-    public sealed record Offer(Version Version, string Tag, string AssetUrl, string Notes);
+    public sealed record Offer(Version Version, string Tag, string AssetUrl, string SignatureUrl, string Notes);
 
     private readonly HttpClient http = http ?? Default();
 
-    /// <summary>The repository and version this build was made with (UpdateRepo and Version in the build).</summary>
+    /// <summary>The repository, release key and version this build was made with (UpdateRepo, UpdateKey and Version
+    /// in the build).</summary>
     public static Updater ForThisBuild()
     {
         var assembly = typeof(Updater).Assembly;
-        var repo = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .FirstOrDefault(attribute => attribute.Key == "UpdateRepo")?.Value;
-        return new Updater(repo, assembly.GetName().Version ?? new Version(0, 0, 0));
+        string? Metadata(string key) => assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(attribute => attribute.Key == key)?.Value;
+        return new Updater(Metadata("UpdateRepo"), assembly.GetName().Version ?? new Version(0, 0, 0), Metadata("UpdateKey"));
     }
 
     public string? Repo => string.IsNullOrWhiteSpace(repo) ? null : repo.Trim();
+    /// <summary>The release signing key's public half: base64 of its DER SubjectPublicKeyInfo (ECDSA P-256).</summary>
+    public string? ReleaseKey => string.IsNullOrWhiteSpace(releaseKey) ? null : releaseKey.Trim();
     public Version Current => current;
-    public bool Enabled => Repo is not null;
+    public bool Enabled => Repo is not null && ReleaseKey is not null;
+
+    /// <summary>Whether <paramref name="signature"/> (DER ECDSA over SHA-256) signs <paramref name="zip"/> with the
+    /// release key <paramref name="releaseKey"/>. A malformed key or signature never verifies.</summary>
+    public static bool Verify(byte[] zip, byte[] signature, string releaseKey)
+    {
+        try
+        {
+            using var key = ECDsa.Create();
+            key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(releaseKey), out _);
+            return key.VerifyData(zip, signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        }
+        catch (Exception error) when (error is FormatException or CryptographicException)
+        {
+            return false;
+        }
+    }
 
     public static string AssetName(Architecture architecture) =>
         architecture == Architecture.Arm64 ? "Loom-windows-arm64.zip" : "Loom-windows-x64.zip";
@@ -46,7 +67,7 @@ public sealed class Updater(string? repo, Version current, HttpClient? http = nu
     }
 
     /// <summary>The newest published, non-prerelease release newer than <paramref name="current"/> that carries this
-    /// machine's zip; null when this build is current.</summary>
+    /// machine's zip and its signature; null when this build is current.</summary>
     public static Offer? Pick(JsonElement releases, Version current, Architecture architecture)
     {
         var asset = AssetName(architecture);
@@ -57,35 +78,40 @@ public sealed class Updater(string? repo, Version current, HttpClient? http = nu
             var tag = release.Str("tag_name");
             if (tag is null || TagVersion(tag) is not { } version) continue;
             if (version <= Normalized(current) || (best is not null && version <= best.Version)) continue;
-            var url = release.List("assets").Where(a => a.Str("name") == asset)
+            string? Url(string name) => release.List("assets").Where(a => a.Str("name") == name)
                 .Select(a => a.Str("browser_download_url")).FirstOrDefault();
-            if (url is null) continue;
-            best = new Offer(version, tag, url, release.Str("body") ?? "");
+            if (Url(asset) is not { } url || Url(asset + ".sig") is not { } signature) continue;
+            best = new Offer(version, tag, url, signature, release.Str("body") ?? "");
         }
         return best;
     }
 
     public async Task<Offer?> CheckAsync(CancellationToken cancel = default)
     {
-        if (Repo is null) return null;
+        if (!Enabled) return null;
         var answer = await http.GetStringAsync($"https://api.github.com/repos/{Repo}/releases?per_page=30", cancel);
         using var document = JsonDocument.Parse(answer);
         return Pick(document.RootElement, current, RuntimeInformation.ProcessArchitecture);
     }
 
-    /// <summary>Downloads and unpacks the offer, then starts the step that copies it over <paramref name="appFolder"/>
-    /// after this process exits and starts <paramref name="exe"/> again. The caller quits the app next.</summary>
+    /// <summary>Downloads the offer and checks its signature, unpacks it, then starts the step that copies it over
+    /// <paramref name="appFolder"/> after this process exits and starts <paramref name="exe"/> again. The caller quits
+    /// the app next. A zip whose signature doesn't verify is deleted and nothing changes.</summary>
     public async Task StageAsync(Offer offer, string appFolder, string exe, IEnumerable<string> arguments, CancellationToken cancel = default)
     {
+        if (ReleaseKey is not { } releaseKey) throw new LoomException("This build carries no release key, so it never updates itself.");
         var stage = Path.Combine(Path.GetTempPath(), "loom-update", offer.Version.ToString());
         if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true);
         Directory.CreateDirectory(stage);
         var zip = Path.Combine(stage, AssetName(RuntimeInformation.ProcessArchitecture));
-        await using (var download = await http.GetStreamAsync(offer.AssetUrl, cancel))
-        await using (var file = File.Create(zip))
+        var bytes = await http.GetByteArrayAsync(offer.AssetUrl, cancel);
+        var signature = await http.GetByteArrayAsync(offer.SignatureUrl, cancel);
+        if (!Verify(bytes, signature, releaseKey))
         {
-            await download.CopyToAsync(file, cancel);
+            Directory.Delete(stage, recursive: true);
+            throw new LoomException($"The update {offer.Tag} is not signed with loom's release key; nothing was changed.");
         }
+        await File.WriteAllBytesAsync(zip, bytes, cancel);
         var unpacked = Path.Combine(stage, "app");
         ZipFile.ExtractToDirectory(zip, unpacked);
         if (!File.Exists(Path.Combine(unpacked, Path.GetFileName(exe))))

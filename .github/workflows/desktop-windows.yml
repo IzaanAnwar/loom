@@ -1,7 +1,10 @@
 # CER-775: builds the Windows desktop app (WinUI 3 over loom's Rust core through loom-ffi's C ABI) on windows-latest,
 # tests the C# core against the real loom_ffi.dll, drives the published app with Windows UI tests (Today, the boards, an
 # item thread and the room), and uploads the zipped app with its screenshots. Run by hand with "release" to publish
-# the zip as a GitHub release the app's updater offers. Builds are not code-signed yet.
+# the zip as a GitHub release the app's updater offers, with the zip's signature: the release job signs it with the
+# LOOM_UPDATE_SIGNING_KEY secret (an ECDSA P-256 private key in PEM) and the build carries its public half from the
+# LOOM_UPDATE_PUBLIC_KEY variable (base64 DER SubjectPublicKeyInfo); the app installs only a zip that verifies.
+# Builds are not code-signed yet.
 # Adapted from OpenBoard's .github/workflows/windows.yml (MIT). See THIRD_PARTY_NOTICES.md.
 name: desktop-windows
 
@@ -68,7 +71,7 @@ jobs:
         shell: pwsh
         run: |
           dotnet publish desktop/windows/src/Loom.App -c Release -r win-x64 -p:Platform=x64 `
-            -p:Version=$env:VERSION -p:UpdateRepo=${{ github.repository }} `
+            -p:Version=$env:VERSION -p:UpdateRepo=${{ github.repository }} -p:UpdateKey="${{ vars.LOOM_UPDATE_PUBLIC_KEY }}" `
             -p:CoreLibraryDir="$PWD/loom/target/release/" -o "$PWD/dist/Loom-windows-x64"
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Check the published files
@@ -125,10 +128,22 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Loom-windows-x64
+      - name: Sign the zip with the release key
+        env:
+          SIGNING_KEY: ${{ secrets.LOOM_UPDATE_SIGNING_KEY }}
+          PUBLIC_KEY: ${{ vars.LOOM_UPDATE_PUBLIC_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ] || [ -z "$PUBLIC_KEY" ]; then
+            echo "LOOM_UPDATE_SIGNING_KEY or LOOM_UPDATE_PUBLIC_KEY is not set: no unsigned release is published" >&2
+            exit 1
+          fi
+          openssl dgst -sha256 -sign <(printf '%s\n' "$SIGNING_KEY") -out Loom-windows-x64.zip.sig Loom-windows-x64.zip
+          openssl dgst -sha256 -verify <(printf '%s' "$PUBLIC_KEY" | base64 -d | openssl pkey -pubin -inform DER) \
+            -signature Loom-windows-x64.zip.sig Loom-windows-x64.zip
       - name: Create release windows-v${{ env.VERSION }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "windows-v$VERSION" Loom-windows-x64.zip -R "${{ github.repository }}" \
+          gh release create "windows-v$VERSION" Loom-windows-x64.zip Loom-windows-x64.zip.sig -R "${{ github.repository }}" \
             --target "${{ github.sha }}" --title "Loom for Windows $VERSION" \
             --notes "Unsigned build: Windows may ask once (More info, Run anyway). The app offers this update by itself."

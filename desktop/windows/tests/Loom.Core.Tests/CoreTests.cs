@@ -138,14 +138,18 @@ public class UpdaterTests
 
     private const string Listed = """
         [
+          {"tag_name":"windows-v0.3.5","draft":false,"prerelease":false,"body":"unsigned",
+           "assets":[{"name":"Loom-windows-x64.zip","browser_download_url":"https://example.com/0.3.5-x64.zip"}]},
           {"tag_name":"windows-v0.3.0","draft":false,"prerelease":false,"body":"three",
-           "assets":[{"name":"Loom-windows-x64.zip","browser_download_url":"https://example.com/0.3.0-x64.zip"}]},
+           "assets":[{"name":"Loom-windows-x64.zip","browser_download_url":"https://example.com/0.3.0-x64.zip"},
+                     {"name":"Loom-windows-x64.zip.sig","browser_download_url":"https://example.com/0.3.0-x64.zip.sig"}]},
           {"tag_name":"windows-v0.5.0","draft":false,"prerelease":true,"body":"",
            "assets":[{"name":"Loom-windows-x64.zip","browser_download_url":"https://example.com/0.5.0-x64.zip"}]},
           {"tag_name":"windows-v0.4.0","draft":true,"prerelease":false,"body":"",
            "assets":[{"name":"Loom-windows-x64.zip","browser_download_url":"https://example.com/0.4.0-x64.zip"}]},
           {"tag_name":"windows-v0.2.0","draft":false,"prerelease":false,"body":"",
-           "assets":[{"name":"Loom-windows-arm64.zip","browser_download_url":"https://example.com/0.2.0-arm64.zip"}]}
+           "assets":[{"name":"Loom-windows-arm64.zip","browser_download_url":"https://example.com/0.2.0-arm64.zip"},
+                     {"name":"Loom-windows-arm64.zip.sig","browser_download_url":"https://example.com/0.2.0-arm64.zip.sig"}]}
         ]
         """;
 
@@ -156,7 +160,34 @@ public class UpdaterTests
         Assert.NotNull(offer);
         Assert.Equal(new Version(0, 3, 0, 0), offer.Version);
         Assert.Equal("https://example.com/0.3.0-x64.zip", offer.AssetUrl);
+        Assert.Equal("https://example.com/0.3.0-x64.zip.sig", offer.SignatureUrl);
         Assert.Equal("three", offer.Notes);
+    }
+
+    [Fact]
+    public void Only_a_zip_signed_with_the_release_key_verifies()
+    {
+        using var release = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        using var other = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var key = Convert.ToBase64String(release.ExportSubjectPublicKeyInfo());
+        var zip = System.Text.Encoding.UTF8.GetBytes("the app");
+        byte[] Sign(System.Security.Cryptography.ECDsa by, byte[] data) => by.SignData(
+            data, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.DSASignatureFormat.Rfc3279DerSequence);
+        Assert.True(Updater.Verify(zip, Sign(release, zip), key));
+        Assert.False(Updater.Verify(System.Text.Encoding.UTF8.GetBytes("the app, changed"), Sign(release, zip), key));
+        Assert.False(Updater.Verify(zip, Sign(other, zip), key), "another key's signature");
+        Assert.False(Updater.Verify(zip, [1, 2, 3], key), "a malformed signature");
+        Assert.False(Updater.Verify(zip, Sign(release, zip), "not a key"));
+    }
+
+    [Fact]
+    public async Task A_build_without_a_release_key_never_updates()
+    {
+        var updater = new Updater("acme/loom", new Version(1, 0, 0), releaseKey: " ");
+        Assert.False(updater.Enabled);
+        Assert.Null(await updater.CheckAsync());
+        var offer = new Updater.Offer(new Version(2, 0, 0), "windows-v2.0.0", "https://example.com/a.zip", "https://example.com/a.zip.sig", "");
+        await Assert.ThrowsAsync<LoomException>(() => updater.StageAsync(offer, Path.GetTempPath(), "Loom.exe", []));
     }
 
     [Fact]
