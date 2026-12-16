@@ -796,6 +796,13 @@ mod tests {
         run(&["remote", "set-url", "origin", "https://github.com/OtherOwner/loom.git"]);
         assert_eq!(repo_of_checkout(&gh, &dir).as_deref(), Some("desktop"));
         assert!(check_origin(&gh, &dir, "otherowner/loom").is_ok());
+        // With an Enterprise Server configured, a github.com origin is another host's repo, not a missing origin:
+        // the clone's place never names it.
+        let ghes = crate::gh::GhConfig { host: "github.acme.example".into(), ..gh.clone() };
+        assert_eq!(repo_of_checkout(&ghes, &dir), None, "a github.com clone is not the Enterprise repo");
+        assert!(check_origin(&ghes, &dir, "otherowner/loom").is_err());
+        run(&["remote", "set-url", "origin", "/srv/mirrors/loom.git"]);
+        assert_eq!(repo_of_checkout(&ghes, &dir).as_deref(), Some("desktop"), "a local path is no remote host");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -869,31 +876,58 @@ pub struct Installed {
 }
 
 /// The `[gh.repos]` key of a checkout, identified by its GitHub origin, or by its location under the clones
-/// directory when it has no GitHub origin. CER-784: a GitHub origin no entry names is no configured repo, wherever
-/// the clone sits (a same-named repo of another owner would be counted as the configured one).
+/// directory when it has no remote origin. CER-784: a GitHub origin no entry names is no configured repo, wherever
+/// the clone sits (a same-named repo of another owner would be counted as the configured one), and neither is an
+/// origin on another host (github.com while `[gh] host` is an Enterprise Server).
 pub fn repo_of_checkout(gh: &super::GhConfig, dir: &Path) -> Option<String> {
-    if let Some(slug) = origin_slug(gh, dir) {
-        return gh.resolve(&slug).map(|(key, _)| key);
+    match origin(gh, dir) {
+        Origin::Ours(slug) => gh.resolve(&slug).map(|(key, _)| key),
+        Origin::Elsewhere(_) => None,
+        Origin::Absent => {
+            let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+            gh.repo_for_path(&abs.to_string_lossy()).and_then(|name| gh.resolve(&name).map(|(key, _)| key))
+        }
     }
-    let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    gh.repo_for_path(&abs.to_string_lossy()).and_then(|name| gh.resolve(&name).map(|(key, _)| key))
 }
 
-/// The `owner/name` a checkout's `origin` names on GitHub (github.com or `[gh] host`), if it is a GitHub remote.
-fn origin_slug(gh: &super::GhConfig, dir: &Path) -> Option<String> {
-    git(dir, &["remote", "get-url", "origin"]).ok().and_then(|url| remote_slug(gh, url.trim()))
+/// A checkout's `origin`: on this GitHub (`owner/name`), a remote somewhere else, or none (no origin, or a local path).
+enum Origin {
+    Ours(String),
+    Elsewhere(String),
+    Absent,
 }
 
-/// CER-784: refuses a checkout whose GitHub origin is another repo than `full` (`owner/name`); one with no GitHub
-/// origin passes.
+fn origin(gh: &super::GhConfig, dir: &Path) -> Origin {
+    let Ok(url) = git(dir, &["remote", "get-url", "origin"]) else { return Origin::Absent };
+    let url = url.trim();
+    if let Some(slug) = remote_slug(gh, url) {
+        return Origin::Ours(slug);
+    }
+    if remote_host(url).is_some() { Origin::Elsewhere(url.to_string()) } else { Origin::Absent }
+}
+
+/// The host of a network remote (`https://host/…`, `ssh://git@host/…`, `git@host:…`); None for a local path.
+fn remote_host(url: &str) -> Option<&str> {
+    let rest = ["https://", "http://", "ssh://", "git://"].iter().find_map(|p| url.strip_prefix(p)).or_else(|| {
+        url.split_once(':').filter(|(h, _)| h.contains('@') && !h.contains('/')).map(|_| url)
+    })?;
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
+    let host = rest.split(['/', ':']).next()?;
+    host.contains('.').then_some(host)
+}
+
+/// CER-784: refuses a checkout whose origin is another repo than `full` (`owner/name`), on this GitHub or anywhere
+/// else; one with no remote origin passes.
 pub fn check_origin(gh: &super::GhConfig, dir: &Path, full: &str) -> Result<()> {
-    match origin_slug(gh, dir) {
-        Some(slug) if !slug.eq_ignore_ascii_case(full) => Err(Error::refused(format!(
-            "{} is a clone of {slug}, not of {full} as [gh.repos] names it: point it at {full} or fix the entry",
-            dir.display()
-        ))),
-        _ => Ok(()),
-    }
+    let other = match origin(gh, dir) {
+        Origin::Ours(slug) if !slug.eq_ignore_ascii_case(full) => slug,
+        Origin::Elsewhere(url) => url,
+        _ => return Ok(()),
+    };
+    Err(Error::refused(format!(
+        "{} is a clone of {other}, not of {full} as [gh.repos] names it: point it at {full} or fix the entry",
+        dir.display()
+    )))
 }
 
 /// The `owner/name` of a GitHub remote URL (https, ssh or scp form) on github.com or `[gh] host`.
