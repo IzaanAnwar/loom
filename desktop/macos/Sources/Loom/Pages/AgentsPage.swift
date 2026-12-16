@@ -19,9 +19,8 @@ struct AgentsPage: View {
         ItemHost(model: model) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack { PageTabs(tab: $tab); Spacer() }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, Gap.xl)
                     .padding(.vertical, 10)
-                Divider()
                 switch tab {
                 case .live: AgentTree(model: model)
                 case .coord: AgentsCoord(model: model)
@@ -29,7 +28,6 @@ struct AgentsPage: View {
                 case .team: AgentsTeam(model: model)
                 }
             }
-            .navigationTitle("Agents")
         }
     }
 }

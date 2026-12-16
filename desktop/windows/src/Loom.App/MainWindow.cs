@@ -85,7 +85,7 @@ public sealed class MainWindow : Window
     {
         Destination.Today => new TodayPage(this),
         Destination.Shared => new BoardPage(this, BoardItem.Kinds.Shared),
-        Destination.Agent => new BoardPage(this, BoardItem.Kinds.Agent),
+        Destination.Agent => new AgentsPage(this),
         Destination.Overview => new OverviewPage(this),
         Destination.Modules => new GroupPage(this, modules: true),
         Destination.Labels => new GroupPage(this, modules: false),

@@ -270,15 +270,6 @@ private struct WindowControls: NSViewRepresentable {
     }
 }
 
-/// Agents: this laptop's agent work and its sessions.
-struct AgentsView: View {
-    let model: TodayModel
-
-    var body: some View {
-        BoardView(model: model, kind: .agent)
-    }
-}
-
 /// The shared board: the team's items on the hub, in plan lanes.
 struct SharedBoardView: View {
     let model: TodayModel
