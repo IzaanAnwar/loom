@@ -102,7 +102,10 @@ fn motion(r: &dyn Reader, ctx: &Ctx, work: &Work) -> Result<Motion> {
     // run that still names an item another session claims (the sender of a handoff) does not.
     let claimed_by = r.claim(ClaimKind::Work, &work.id)?.map(|c| c.session_id);
     let mut working = Vec::new();
-    if let Some(owner) = super::claim::owner(r, ctx.now, ClaimKind::Work, &work.id)? {
+    // A finished item is on nobody, though a run or a claim that still names it lives on.
+    let finished = matches!(work.state, WorkState::Done | WorkState::Cancelled);
+    let runs = if finished { Vec::new() } else { runs };
+    if let Some(owner) = super::claim::owner(r, ctx.now, ClaimKind::Work, &work.id)?.filter(|_| !finished) {
         working.push(super::msg::handle(r, &super::msg::Member::main(&owner.claim.session_id))?);
     }
     for run in runs {

@@ -182,6 +182,15 @@ pub fn transfer(
         {
             continue;
         }
+        // A PR is also held through its branch: a third live session's branch claim keeps it there.
+        if *kind == ClaimKind::Pr
+            && let Some(o) = owner(&*tx, ctx.now, ClaimKind::Pr, target)?
+            && o.claim.session_id != to
+            && Some(o.claim.session_id.as_str()) != from
+        {
+            out.kept.push(o);
+            continue;
+        }
         let held = tx.claim(*kind, target)?;
         if let Some(h) = &held {
             if h.session_id == to {

@@ -422,6 +422,62 @@ fn who_and_the_items_owner_follow_a_handoff_and_drop_finished_items() {
     let req = loom::domain::input::MoveRequest { to: WorkState::Done, reason: Some("shipped".into()), accept: true };
     env.as_(&human(), |tx, ctx| ops::work::move_with(tx, ctx, &w, &req));
     assert!(on(&mut env, "acme-a0").is_empty(), "a finished item drops off");
+    assert!(on(&mut env, "acme-12").is_empty());
+    env.as_(&session("s2"), |tx, ctx| ops::claim::release(tx, ctx, ClaimKind::Work, &w));
+    assert!(working(&mut env, &w).is_empty(), "the sender's run doesn't come back on a finished item's card");
+}
+
+/// A PR held through its branch by a third live session stays with it when a handoff names the PR: the claim on the
+/// branch counts as the PR's, as everywhere else.
+#[test]
+fn a_handoff_leaves_a_pr_another_session_holds_through_its_branch() {
+    let mut env = two_sessions("room-handoff-branch");
+    env.start_session("s3");
+    let w = env.work("handed over");
+    let url = "https://github.com/acme/acme-app/pull/9".to_string();
+    let now = env.now();
+    let pr = Pr {
+        also_work: vec![],
+        url: url.clone(),
+        repo: "acme/acme-app".into(),
+        number: 9,
+        author_id: None,
+        branch: Some("cer-1-third".into()),
+        base: Some("main".into()),
+        work_id: None,
+        title: Some("Third".into()),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::None,
+        checks: serde_json::json!([]),
+        head_sha: None,
+        merge_sha: None,
+        opened_at: Some(now),
+        merged_at: None,
+        synced_at: now,
+        detail: Default::default(),
+    };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+    env.as_(&session("s3"), |tx, ctx| {
+        ops::claim::claim(tx, ctx, ClaimKind::Branch, "cer-1-third", ClaimHow::Auto, None)
+    });
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Auto, None));
+    let detail = HandoffDetail { prs: vec![url.clone()], ..Default::default() };
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("acme-a0".into()),
+        text: "yours from here".into(),
+        work: Some(w.clone()),
+        detail: Some(serde_json::to_value(detail).unwrap()),
+        ..Default::default()
+    };
+    let id = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &p)).id;
+    let acked = env.as_(&session("s2"), |tx, ctx| room::ack(tx, ctx, &id, None));
+    let t = acked.transfer.unwrap();
+    assert!(t.kept.iter().any(|o| o.claim.session_id == "s3"), "{t:?}");
+    assert!(!t.moved.iter().any(|c| c.target == url), "{t:?}");
 }
 
 /// CER-847: a refusal says what matched and how long it is, never any of it; a guess can be overruled with `--not-secret`, a known
