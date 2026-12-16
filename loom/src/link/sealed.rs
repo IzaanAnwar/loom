@@ -58,7 +58,7 @@ impl HttpTransport {
 }
 
 pub(crate) fn key(app: &App) -> Result<LaptopKey> {
-    LaptopKey::load_or_create(app.db.path())
+    LaptopKey::load_or_create(app.secret_store()?, app.db.path())
 }
 
 /// What this laptop takes now, by its owner's switches.

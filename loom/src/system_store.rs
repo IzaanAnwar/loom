@@ -56,10 +56,21 @@ impl Store for System {
     }
 }
 
-/// The system's store for a real database; none for a test database (born with `LOOM_OWNER_PROOF=off`, D-648),
-/// which keeps its secrets in files, so the test suites never touch the user's store.
-pub fn for_this_db() -> Option<&'static dyn Store> {
-    (crate::owner::mode() == crate::owner::Mode::Required).then_some(&System)
+/// The system's store for a database that proves its owner (`Db::proves_owner`); none for a test database, which
+/// keeps its secrets in files, so the test suites never touch the user's store.
+pub fn for_db(proves_owner: bool) -> Option<&'static dyn Store> {
+    proves_owner.then(system)
+}
+
+#[cfg(not(test))]
+fn system() -> &'static dyn Store {
+    &System
+}
+
+/// Unit tests never reach the user's store: a database that proves its owner gets this thread's `Fake`.
+#[cfg(test)]
+fn system() -> &'static dyn Store {
+    fake::this_thread()
 }
 
 /// One secret of one database: its item in the store, and its file next to the database, which held it before and
@@ -535,6 +546,15 @@ pub(crate) mod fake {
         pub unusable: bool,
         /// How many reads reached it.
         pub reads: std::cell::Cell<usize>,
+    }
+
+    thread_local! {
+        static THIS_THREAD: &'static Fake = Box::leak(Box::default());
+    }
+
+    /// The store `for_db` gives this thread's tests.
+    pub fn this_thread() -> &'static Fake {
+        THIS_THREAD.with(|f| *f)
     }
 
     impl Fake {

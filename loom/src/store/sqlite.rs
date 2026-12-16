@@ -539,6 +539,16 @@ impl SqliteStore {
     pub fn filtered_for_agent(&self) -> bool {
         self.viewer.is_some()
     }
+
+    /// Whether this database proves its owner: every database but a test one, born with `LOOM_OWNER_PROOF=off`
+    /// (D-648). Read from the database, so every process on it, the CLI's and the desktop's alike, decides the same.
+    pub fn proves_owner(&self) -> Result<bool> {
+        let marker: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?", [crate::owner::META_KEY], |r| r.get(0))
+            .optional()?;
+        Ok(marker.as_deref() != Some("off"))
+    }
 }
 
 /// CER-566: one read's answers by query. A read transaction sees one snapshot, so a query asked twice in it (the

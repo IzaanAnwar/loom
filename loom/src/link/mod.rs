@@ -106,7 +106,7 @@ fn token_secret(db: &std::path::Path) -> Secret {
 /// The record `link join` kept: the hub's URL, then its token, so a reader that sees the new token before the new
 /// URL is committed (or the reverse) never sends one hub's token to another.
 fn read_token(app: &App, url: &str) -> Result<String> {
-    let record = read_token_in(system_store::for_this_db(), &token_secret(app.db.path()))?;
+    let record = read_token_in(app.secret_store()?, &token_secret(app.db.path()))?;
     match record.trim().split_once('\n') {
         Some((bound, token)) if bound.trim() == url => Ok(token.trim().to_string()),
         Some(_) => Err(Error::usage(
@@ -1095,7 +1095,7 @@ pub fn read_secrets_once(app: &mut App) {
         Ok(Some(_)) => {}
         Err(e) => eprintln!("loom serve: team link: {}", e.message),
     }
-    if let Err(e) = crate::domain::team::sealed::LaptopKey::load_or_create(app.db.path()) {
+    if let Err(e) = sealed::key(app) {
         eprintln!("loom serve: team key: {}", e.message);
     }
 }
@@ -1219,7 +1219,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             }
             let hub = HttpTransport::new(&url, &token);
             let (person, prefix, token_id) = hub.whoami_token()?;
-            write_token_in(system_store::for_this_db(), &token_secret(app.db.path()), &hub.url, &token)?;
+            write_token_in(app.secret_store()?, &token_secret(app.db.path()), &hub.url, &token)?;
             let l = Linked { url: hub.url.clone(), person: person.clone(), prefix: prefix.clone() };
             app.write(Source::Cli, |tx, _| {
                 set_linked(tx, &l)?;
@@ -1322,7 +1322,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
         LinkCmd::Leave => {
             app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner unlinks this laptop").map(|_| ()))?;
             let token = token_secret(app.db.path());
-            system_store::delete(system_store::for_this_db(), &token)?;
+            system_store::delete(app.secret_store()?, &token)?;
             remove_unfinished_tokens(&token.file);
             app.write(Source::Cli, |tx, _| {
                 if let Some(left) = linked(&*tx)? {
@@ -1366,6 +1366,42 @@ mod token_tests {
         system_store::delete(Some(&store), &s).unwrap();
         assert!(read_token_in(Some(&store), &s).is_err(), "`link leave` removes it");
         let _ = std::fs::remove_dir_all(s.file.parent().unwrap());
+    }
+
+    /// A database that proves its owner keeps its hub token and team key in the system's store whichever process
+    /// opened it: the desktop's embedded instance reads what the CLI's `link join` and sealed commands kept there,
+    /// and makes no file of its own. A test database keeps both in files.
+    #[test]
+    fn an_embedded_instance_reads_the_secrets_the_cli_kept_in_the_store() {
+        use crate::cli::app::Caller;
+        use crate::domain::team::sealed::LaptopKey;
+        use crate::store::Store as _;
+        let dir = secret("embedded").file.parent().unwrap().to_path_buf();
+        let db = dir.join("loom.db");
+        crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
+        let cli = system_store::for_db(true);
+        write_token_in(cli, &token_secret(&db), "https://hub.example", "lhub_cli").unwrap();
+        let key = LaptopKey::load_or_create(cli, &db).unwrap();
+
+        let embedded = |db: &std::path::Path| {
+            let cfg = crate::config::Config::layered("", "test").unwrap();
+            let clock = Box::new(crate::clock::FixedClock::new("2026-12-01T10:00:00Z".parse().unwrap()));
+            let mut app = App::open_embedded(cfg, db, Caller::default(), clock).unwrap();
+            let link = Linked { url: "https://hub.example".into(), person: "acme-ana".into(), prefix: "TEAM".into() };
+            app.write(Source::Sync, |tx, _| set_linked(tx, &link)).unwrap();
+            app
+        };
+        let mut app = embedded(&db);
+        assert_eq!(linked_hub(&mut app).unwrap().unwrap().token, "lhub_cli", "the CLI's token, from the store");
+        assert_eq!(sealed::key(&mut app).unwrap().public_hex(), key.public_hex(), "the CLI's team key");
+        assert!(!dir.join(TOKEN_FILE).exists() && !dir.join("team.key").exists(), "no file beside the database");
+
+        let test_db = dir.join("test").join("loom.db");
+        std::fs::create_dir_all(test_db.parent().unwrap()).unwrap();
+        let mut test_app = embedded(&test_db);
+        assert!(test_app.secret_store().unwrap().is_none(), "a test database uses no store");
+        assert!(linked_hub(&mut test_app).is_err(), "and the store's token is not its own");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// CER-748: with no usable store the token stays in its 0600 file; a test database uses the file and no store.

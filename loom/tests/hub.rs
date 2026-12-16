@@ -2063,7 +2063,7 @@ fn cer632_a_handed_over_outcome_moves_on_the_hub_and_assignments_follow_the_swit
 /// A sealed copy made by hand, as a teammate's modified client could: `box_name` inside, `hub_name` on the hub.
 fn hand_sealed(h: &Hub, from: &str, token: &str, to: &str, box_name: &str, hub_name: &str) -> String {
     use loom::domain::team::sealed::{LaptopKey, Payload, SealedKind};
-    let k = LaptopKey::load_or_create(&h.dir.join(from).join("loom.db")).unwrap();
+    let k = LaptopKey::load_or_create(None, &h.dir.join(from).join("loom.db")).unwrap();
     let dest = h.db.keys_of(to).unwrap().remove(0);
     let p = Payload { kind: SealedKind::File, label: "logs".into(), name: Some(box_name.into()), session: None, bytes: b"x".to_vec() };
     let b = k.seal(&dest.public_key, &p).unwrap();
