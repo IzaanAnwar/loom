@@ -901,18 +901,18 @@ impl Gathered {
         }
         for p in f.prs.iter_mut().filter(|p| p.state == PrState::Merged) {
             let merged_at = self.prs.iter().find(|r| r.url == p.url).and_then(|r| r.merged_at);
-            let carriers: Vec<&str> = naming
-                .iter()
-                .filter(|e| {
-                    let id = e.subject.as_deref().unwrap_or_default();
-                    let in_list = listed.get(id).is_some_and(|urls| urls.contains(p.url.as_str()));
-                    let before = p.merged_seq.is_some_and(|m| m < e.seq) || merged_at.is_some_and(|m| m < e.ts);
-                    in_list || (!decided.contains(id) && before)
-                })
-                .filter_map(|e| e.subject.as_deref())
-                .collect();
-            p.released = !carriers.is_empty();
-            p.prod_checked = carriers.iter().any(|id| verified.contains(*id));
+            let ids = naming.iter().filter_map(|e| e.subject.as_deref().map(|id| (id, e)));
+            let (mut released, mut checked) = (false, false);
+            for (id, e) in ids {
+                let in_list = listed.get(id).is_some_and(|urls| urls.contains(p.url.as_str()));
+                let before = p.merged_seq.is_some_and(|m| m < e.seq) || merged_at.is_some_and(|m| m < e.ts);
+                released |= in_list || (!decided.contains(id) && before);
+                // CER-742: past QA only by a checked release whose own range lists the PR; a release with no list
+                // may say what shipped, but never exempts a merge from its QA deploy.
+                checked |= in_list && verified.contains(id);
+            }
+            p.released = released;
+            p.prod_checked = checked;
         }
     }
 }
@@ -925,8 +925,8 @@ pub fn revert_of(title: &str) -> Option<&str> {
     title.strip_prefix("Revert \"").map(|t| t.strip_suffix('"').unwrap_or(t))
 }
 
-/// CER-742: the merged PRs of an item that a release whose prod checks passed carries: past QA, so none of them waits
-/// on a QA deploy.
+/// CER-742: the merged PRs of an item that a release whose prod checks passed lists in its range: past QA, so none of
+/// them waits on a QA deploy.
 pub fn past_qa(r: &dyn Reader, cfg: &Config, work: &Work) -> Result<BTreeSet<String>> {
     // Its children's stages don't matter here, so none are read in.
     let g = gather(r, &work.id, i64::MAX - 1, work.created_at)?;

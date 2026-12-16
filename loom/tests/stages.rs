@@ -288,6 +288,35 @@ fn a_prod_only_merge_past_its_prod_checks_lets_qa_be_verified() {
     assert_eq!(stage(&mut env, &w), (Stage::QaVerified, WorkState::Done));
 }
 
+/// CER-742: a checked release that lists no PRs (recorded before ranges did) may still say what shipped, but it
+/// never takes a merge past QA: only a release whose range lists the PR does.
+#[test]
+fn a_checked_release_without_a_pr_list_takes_no_merge_past_qa() {
+    const INFRA: &str = "acme/acme-infra";
+    let mut env = Env::new("stages-legacy-release");
+    let w = env.work("Registry cleanup");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "Registry cleanup in the app");
+    pr(&mut env, INFRA, 2, &[&w], PrState::Merged, "Delete the prod registry");
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    env.advance(1);
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-1").data(json!({"tags": {"app": "v9"}, "work_ids": [&w]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-1"));
+    let verify = EvidenceAdd {
+        work_id: w.clone(),
+        kind: EvidenceKind::QaVerified,
+        proof_n: None,
+        revision: Some(sha(1)),
+        reference: None,
+        body_md: qa_body(&sha(1)),
+        ok: true,
+        flags: vec![],
+    };
+    let refused = env.try_as(&sync(), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &verify)).unwrap_err();
+    assert!(refused.message.contains("acme-infra#2"), "{}", refused.message);
+}
+
 #[test]
 fn stages_move_back_when_reality_does() {
     let mut env = Env::new("stages-back");
