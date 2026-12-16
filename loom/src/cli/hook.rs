@@ -623,6 +623,11 @@ impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
         self.borrow_mut()
             .app
             .read(|r, ctx| {
+                if let Some(run) = ctx.run_id.as_deref()
+                    && ops::grant_scope::reviewer_run_covers(r, run, repo, number)?
+                {
+                    return Ok(true);
+                }
                 let Some(session) = ctx.session_id.as_deref() else { return Ok(false) };
                 ops::grant_scope::permits_pr_review(r, session, repo, number)
             })
@@ -1177,7 +1182,9 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         .collect();
     let command = input.tool_input.get("command").and_then(Value::as_str).unwrap_or_default();
     let touches_github = facts.iter().any(|f| f.kind == ty::GIT_PUSH || f.kind == ty::PR_LINKED)
-        || ["merge-when-green.sh", "gh pr merge", "gh pr ready", "gh pr create"].iter().any(|w| command.contains(w));
+        || ["merge-when-green.sh", "loom pr merge", "gh pr merge", "gh pr ready", "gh pr create"]
+            .iter()
+            .any(|w| command.contains(w));
     let claims: Vec<(ClaimKind, String)> = facts
         .iter()
         .filter(|f| f.outcome != Some("fail"))

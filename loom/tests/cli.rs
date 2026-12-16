@@ -1312,6 +1312,22 @@ fn an_agent_reads_the_database_with_db_query() {
     assert!(v.to_string().contains("\"n\""), "{v}");
 }
 
+/// `loom pr merge` runs the built-in merge-when-green.sh with the PR's repo and number, its flags after `--`; a
+/// spec that names no PR is refused before it runs.
+#[cfg(unix)]
+#[test]
+fn pr_merge_runs_merge_when_green_on_the_named_pr() {
+    let cli = Cli::new("pr-merge");
+    let bad = cli.run(T0, &["pr", "merge", "not-a-pr"]);
+    assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+    let help = cli.run(T0, &["pr", "merge", "acme/acme-app#7", "--", "--help"]);
+    assert_eq!(help.status.code(), Some(0), "{help:?}");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("merge-when-green.sh OWNER/REPO PR"), "{help:?}");
+    let flag = cli.run(T0, &["pr", "merge", "acme/acme-app#7", "--", "--bogus"]);
+    assert_eq!(flag.status.code(), Some(2), "the script's own usage error: {flag:?}");
+    assert!(String::from_utf8_lossy(&flag.stderr).contains("Unknown option: --bogus"), "{flag:?}");
+}
+
 /// A query cut at its limit says so, on stderr and in JSON; `db schema` prints the tables, and an agent may run the
 /// schema pragmas.
 #[test]
