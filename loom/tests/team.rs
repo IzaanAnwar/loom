@@ -1112,6 +1112,7 @@ fn a_linked_item_travels_as_its_local_id_with_the_shared_id_beside_it() {
     let (mut a, mut b, hub) = two_laptops("shared-envelope");
     let shared: loom::contract::SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
     let local = a.work("Release notes");
+    a.link_hub("https://hub.example");
     a.as_(&human(), |tx, ctx| ops::today_board::link(tx, ctx, &local, shared));
     let post = Post {
         kind: Kind::Fyi,
@@ -1149,6 +1150,7 @@ fn a_private_items_shared_link_stays_on_the_laptop() {
     a.cfg.link.private.repos = vec!["acme-app".into()];
     let shared: loom::contract::SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
     let local = a.work("Release notes");
+    a.link_hub("https://hub.example");
     a.as_(&human(), |tx, ctx| ops::today_board::link(tx, ctx, &local, shared));
     let post = Post {
         kind: Kind::Fyi,
@@ -1208,6 +1210,7 @@ fn a_shared_items_thread_has_a_channel_on_both_laptops() {
     let (mut a, mut b, hub) = two_laptops("team-shared-channel");
     let shared: loom::contract::SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
     let local = a.work("Release notes");
+    a.link_hub("https://hub.example");
     a.as_(&human(), |tx, ctx| ops::today_board::link(tx, ctx, &local, shared));
     let post = Post {
         kind: Kind::Fyi,

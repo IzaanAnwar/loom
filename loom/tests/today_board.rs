@@ -131,6 +131,7 @@ fn a_private_linked_item_never_leaves_the_laptop() {
     let parent = env.work_with(WorkCreate { title: "Private parent".into(), repo: Some("acme/app".into()), ..Default::default() });
     let child = env.work_with(WorkCreate { title: "Child".into(), parent_id: Some(parent), ..Default::default() });
     let shared: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    env.link_hub("https://hub.example");
     for id in [&open, &child] {
         env.as_(&human(), |tx, ctx| today_board::link(tx, ctx, id, shared));
     }
@@ -176,6 +177,7 @@ fn a_shared_item_lists_its_linked_local_items() {
     let shared: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
     let linked = env.work("Linked item");
     let other = env.work("Other item");
+    env.link_hub("https://hub.example");
     env.as_(&human(), |tx, ctx| today_board::link(tx, ctx, &linked, shared));
     env.as_(&human(), |tx, ctx| ops::handoff::write(tx, ctx, &linked, "Tests pass; docs left.", false));
     let links = env.db_read(|r| today_board::links(r, shared));

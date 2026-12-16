@@ -479,6 +479,8 @@ mod tests {
         };
         let shared: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         app.write(Source::Ui, |tx, ctx| {
+            let hub = super::super::Linked { url: "https://hub.example".into(), person: "teammate-a".into(), prefix: "TEAM".into() };
+            super::super::set_linked(tx, &hub)?;
             let input = crate::domain::input::WorkCreate {
                 title: "Release notes".into(),
                 kind: Some(crate::domain::model::WorkType::Docs),
@@ -551,6 +553,19 @@ mod tests {
         app.write(Source::Sync, |tx, _| super::super::set_linked(tx, &hub("https://new.example"))).unwrap();
         assert_eq!(parts(&mut app), 0, "the old hub's link stays off the new hub");
         assert_eq!(app.read(|r, _| today_board::linked_id(r, &local)).unwrap(), None);
+
+        // A link from before hubs were kept: withheld while its hub can't be told, and given the hub the laptop
+        // was linked to when it relinks, so it never reaches the next one.
+        app.write(Source::Sync, |tx, _| {
+            super::super::set_linked(tx, &hub("https://old.example"))?;
+            tx.delete_meta(&format!("board.link_hub.{local}"))
+        })
+        .unwrap();
+        assert_eq!(parts(&mut app), 0, "a link whose hub can't be told goes nowhere");
+        app.write(Source::Sync, |tx, _| super::super::set_linked(tx, &hub("https://new.example"))).unwrap();
+        assert_eq!(parts(&mut app), 0);
+        app.write(Source::Sync, |tx, _| super::super::set_linked(tx, &hub("https://old.example"))).unwrap();
+        assert_eq!(parts(&mut app), 1, "the relink kept it with the hub it was on");
         let _ = std::fs::remove_dir_all(dir);
     }
 

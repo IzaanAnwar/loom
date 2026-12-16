@@ -248,17 +248,28 @@ pub fn snooze(tx: &mut dyn Tx, ctx: &Ctx, id: &str, until: &str) -> Result<Date>
 pub fn link(tx: &mut dyn Tx, ctx: &Ctx, id: &str, shared: SharedId) -> Result<()> {
     ctx.as_owner("only the owner can link a local item to the shared board")?;
     let work = need_work(tx, id)?;
+    let hub = crate::link::linked(&*tx)?
+        .ok_or_else(|| Error::usage("a shared item is a hub's: link this laptop with `loom link join <hub url>` first"))?;
     tx.set_meta(&format!("{SHARED}{}", work.id), &shared.to_string())?;
-    match crate::link::linked(&*tx)? {
-        Some(hub) => tx.set_meta(&format!("{SHARED_HUB}{}", work.id), &hub.url),
-        None => tx.delete_meta(&format!("{SHARED_HUB}{}", work.id)),
+    tx.set_meta(&format!("{SHARED_HUB}{}", work.id), &hub.url)
+}
+
+/// Gives every link that names no hub the hub `url`, the one the laptop is linked to while it is still linked
+/// there: called as the laptop relinks or leaves, so a link from before hubs were kept stays that hub's.
+pub fn scope_links(tx: &mut dyn Tx, url: &str) -> Result<()> {
+    for (key, _) in tx.meta_prefix(SHARED)? {
+        let local = &key[SHARED.len()..];
+        if tx.meta(&format!("{SHARED_HUB}{local}"))?.is_none() {
+            tx.set_meta(&format!("{SHARED_HUB}{local}"), url)?;
+        }
     }
+    Ok(())
 }
 
 /// Whether `local`'s link is to the hub this laptop is linked to now: a shared id is one hub's, so a laptop linked
-/// to another hub later never sends it there. A link from before its hub was kept counts as this hub's.
+/// to another hub later never sends it there. A link whose hub can't be told goes nowhere.
 fn on_this_hub(r: &dyn Reader, local: &str) -> Result<bool> {
-    let Some(made) = r.meta(&format!("{SHARED_HUB}{local}"))? else { return Ok(true) };
+    let Some(made) = r.meta(&format!("{SHARED_HUB}{local}"))? else { return Ok(false) };
     Ok(crate::link::linked(r)?.is_some_and(|hub| hub.url == made))
 }
 

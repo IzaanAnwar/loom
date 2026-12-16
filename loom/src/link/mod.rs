@@ -85,6 +85,9 @@ pub fn linked(r: &dyn Reader) -> Result<Option<Linked>> {
 
 /// Records where the link points (`link join` does, after the hub confirmed the token).
 pub fn set_linked(tx: &mut dyn Tx, l: &Linked) -> Result<()> {
+    if let Some(before) = linked(&*tx)? {
+        crate::domain::ops::today_board::scope_links(tx, &before.url)?;
+    }
     tx.set_meta(URL, &l.url)?;
     tx.set_meta(PERSON, &l.person)?;
     tx.set_meta(PREFIX, &l.prefix)
@@ -1119,6 +1122,9 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             let _ = std::fs::remove_file(&token);
             remove_unfinished_tokens(&token);
             app.write(Source::Cli, |tx, _| {
+                if let Some(left) = linked(&*tx)? {
+                    crate::domain::ops::today_board::scope_links(tx, &left.url)?;
+                }
                 for k in [URL, PERSON, PREFIX, TOKEN_ID] {
                     tx.delete_meta(k)?;
                 }
