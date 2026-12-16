@@ -45,7 +45,7 @@ jobs:
           PUBLIC_KEY: ${{ vars.LOOM_UPDATE_PUBLIC_KEY }}
         run: |
           version="${GITHUB_REF_NAME#windows-v}"
-          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "$GITHUB_REF_NAME is no release tag: windows-v and a version such as 1.2.3" >&2
             exit 1
           fi
@@ -90,11 +90,12 @@ jobs:
             -p:Version=$env:VERSION -p:UpdateRepo=${{ github.repository }} -p:UpdateKey="${{ vars.LOOM_UPDATE_PUBLIC_KEY }}" `
             -p:CoreLibraryDir="$PWD/loom/target/release/" -o "$PWD/dist/Loom-windows-x64/app-$env:VERSION"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          dotnet publish desktop/windows/src/Loom.Launcher -c Release -r win-x64 --self-contained `
-            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Version=$env:VERSION `
-            -o "$PWD/dist/Loom-windows-x64"
+          dotnet publish desktop/windows/src/Loom.Launcher -c Release -r win-x64 -p:Version=$env:VERSION `
+            -o "$PWD/artifacts/launcher"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          [IO.File]::WriteAllText("$PWD/dist/Loom-windows-x64/current", "app-$env:VERSION`n`n`n")
+          Copy-Item artifacts/launcher/Loom.exe dist/Loom-windows-x64/Loom.exe
+          # The format Installation documents: format line, active version folder, previous one, trial mark.
+          [IO.File]::WriteAllText("$PWD/dist/Loom-windows-x64/current", "loom-current 1`napp-$env:VERSION`n`n`n")
       - name: Check the published files
         shell: pwsh
         run: |
@@ -105,7 +106,8 @@ jobs:
             if (-not (Test-Path $path)) { Write-Host "missing $path"; exit 1 }
           }
           $size = (Get-ChildItem -Recurse dist/Loom-windows-x64 | Measure-Object Length -Sum).Sum / 1MB
-          Write-Host ("x64: {0:N1} MB" -f $size)
+          $launcher = (Get-Item dist/Loom-windows-x64/Loom.exe).Length / 1MB
+          Write-Host ("x64: {0:N1} MB, launcher {1:N1} MB" -f $size, $launcher)
 
       - uses: actions/setup-node@v4
         with:
@@ -133,7 +135,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force artifacts | Out-Null
-          Compress-Archive -Path dist/Loom-windows-x64/* -DestinationPath artifacts/Loom-windows-x64.zip
+          # Entry names with forward slashes, as the release check and the app read them.
+          [IO.Compression.ZipFile]::CreateFromDirectory("$PWD/dist/Loom-windows-x64", "$PWD/artifacts/Loom-windows-x64.zip")
       - uses: actions/upload-artifact@v4
         with:
           name: Loom-windows-x64
@@ -167,12 +170,18 @@ jobs:
         env:
           SIGNING_KEY: ${{ secrets.LOOM_UPDATE_SIGNING_KEY }}
         run: |
-          if ! [[ "${GITHUB_REF_NAME#windows-v}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+          if ! [[ "${GITHUB_REF_NAME#windows-v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "$GITHUB_REF_NAME is no release tag: windows-v and a version such as 1.2.3" >&2
             exit 1
           fi
           if [ -z "$SIGNING_KEY" ]; then
             echo "LOOM_UPDATE_SIGNING_KEY is not set: no unsigned release is published" >&2
+            exit 1
+          fi
+          # The zip holds the launcher, `current` and exactly one version folder, named as the manifest names it.
+          strays="$(unzip -Z1 Loom-windows-x64.zip | grep -v -x -e 'Loom.exe' -e 'current' -e "app-${GITHUB_REF_NAME#windows-v}/.*" || true)"
+          if [ -n "$strays" ] || ! unzip -Z1 Loom-windows-x64.zip | grep -q -x "app-${GITHUB_REF_NAME#windows-v}/Loom.exe"; then
+            echo "the zip holds other files than Loom.exe, current and app-${GITHUB_REF_NAME#windows-v}/: $strays" >&2
             exit 1
           fi
           # The public key the app was built with, as the build wrote it beside the exe.

@@ -7,6 +7,9 @@
     <AssemblyName>Loom</AssemblyName>
     <RootNamespace>Loom.Launcher</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <ApplicationIcon>../Loom.App/loom.ico</ApplicationIcon>
+    <!-- A native exe of a few MB with no .NET runtime of its own to keep patched: published for Windows only. -->
+    <PublishAot Condition="'$(RuntimeIdentifier)' != ''">true</PublishAot>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Loom.Core/Loom.Core.csproj" />

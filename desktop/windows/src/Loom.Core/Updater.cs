@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -18,6 +16,9 @@ namespace Loom.Core;
 /// </summary>
 public sealed class Updater(string? repo, Version current, string? releaseKey = null, HttpClient? http = null)
 {
+    /// <summary>How long a download may go without receiving a byte; a slow but steady one never times out.</summary>
+    private static readonly TimeSpan Stall = TimeSpan.FromSeconds(60);
+
     public const string ManifestName = "Loom-windows-release.json";
 
     /// <summary>A release that looks newer; only its signed manifest is trusted when it is installed.</summary>
@@ -60,10 +61,11 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
         }
     }
 
-    /// <summary>What a signed manifest allows: the version it names and the SHA-256 of this machine's zip. Refused when
+    /// <summary>What a signed manifest allows: the version it names (parsed, and as spelled) and the SHA-256 of this
+    /// machine's zip. Refused when
     /// the signature doesn't verify, the version is no newer than <paramref name="current"/> or isn't the
     /// <paramref name="offered"/> one, or it names no zip for this machine.</summary>
-    public static (Version Version, byte[] Digest) Trusted(
+    public static (Version Version, string Name, byte[] Digest) Trusted(
         byte[] manifest, byte[] signature, string releaseKey, Version current, Version offered, Architecture architecture)
     {
         if (!Verify(manifest, signature, releaseKey))
@@ -71,12 +73,18 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
             throw new LoomException("The update's manifest is not signed with loom's release key; nothing was changed.");
         }
         Version? version;
+        string? name;
         string? digest;
         try
         {
             using var document = JsonDocument.Parse(manifest);
             var root = document.RootElement;
-            version = root.Str("version") is { } text && Version.TryParse(text, out var parsed) ? Normalized(parsed) : null;
+            // Exactly MAJOR.MINOR.PATCH, as release tags are, since the version folder is named after this string.
+            name = root.Str("version");
+            version = name is { } text && text.Split('.') is { Length: 3 } parts && parts.All(p => p.Length > 0 && p.All(char.IsAsciiDigit))
+                && Version.TryParse(text, out var parsed)
+                ? Normalized(parsed)
+                : null;
             digest = root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Object
                 ? assets.Str(AssetName(architecture))
                 : null;
@@ -85,7 +93,7 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
         {
             throw new LoomException("The update's manifest can't be read; nothing was changed.");
         }
-        if (version is null) throw new LoomException("The update's manifest names no version; nothing was changed.");
+        if (version is null) throw new LoomException("The update's manifest names no MAJOR.MINOR.PATCH version; nothing was changed.");
         if (version <= Normalized(current))
         {
             throw new LoomException($"The update is version {version.ToString(3)}, no newer than this build; nothing was changed.");
@@ -98,7 +106,7 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
         {
             throw new LoomException("The update has no build for this machine; nothing was changed.");
         }
-        return (version, Convert.FromHexString(digest));
+        return (version, name!, Convert.FromHexString(digest));
     }
 
     /// <summary>The version a release tag names: <c>windows-v1.2.3</c>, <c>v1.2.3</c> or <c>1.2.3</c>; null otherwise.</summary>
@@ -139,37 +147,59 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
     public async Task<Offer?> CheckAsync(CancellationToken cancel = default)
     {
         if (!Enabled) return null;
-        var answer = await http.GetStringAsync($"https://api.github.com/repos/{Repo}/releases?per_page=30", cancel);
+        var answer = System.Text.Encoding.UTF8.GetString(await Download(http, $"https://api.github.com/repos/{Repo}/releases?per_page=30", Stall, cancel));
         using var document = JsonDocument.Parse(answer);
         return Pick(document.RootElement, current, RuntimeInformation.ProcessArchitecture);
     }
 
     /// <summary>Downloads the offer, checks it against its signed manifest, unpacks it beside the running version and
-    /// switches the install to it on trial, then starts the launcher; the caller quits the app next. One update runs
-    /// at a time. Anything that doesn't check out changes nothing.</summary>
-    public async Task InstallAsync(Offer offer, Installation installation, IEnumerable<string> arguments, CancellationToken cancel = default)
+    /// switches the install to it on trial; the caller then restarts through the launcher. One update runs at a time.
+    /// Anything that doesn't check out changes nothing.</summary>
+    public async Task InstallAsync(Offer offer, Installation installation, CancellationToken cancel = default)
     {
         if (ReleaseKey is not { } releaseKey) throw new LoomException("This build carries no release key, so it never updates itself.");
         using var update = installation.TryHoldUpdate() ?? throw new LoomException("Another update of Loom is running.");
-        var manifest = await http.GetByteArrayAsync(offer.ManifestUrl, cancel);
-        var signature = await http.GetByteArrayAsync(offer.SignatureUrl, cancel);
-        var (version, digest) = Trusted(manifest, signature, releaseKey, current, offer.Version, RuntimeInformation.ProcessArchitecture);
-        var zip = await http.GetByteArrayAsync(offer.AssetUrl, cancel);
-        await Task.Run(() => Apply(installation, zip, digest, version), cancel);
-        var start = new ProcessStartInfo(installation.Launcher) { UseShellExecute = false };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        Process.Start(start);
+        var manifest = await Download(http, offer.ManifestUrl, Stall, cancel);
+        var signature = await Download(http, offer.SignatureUrl, Stall, cancel);
+        var (_, name, digest) = Trusted(manifest, signature, releaseKey, current, offer.Version, RuntimeInformation.ProcessArchitecture);
+        var zip = await Download(http, offer.AssetUrl, Stall, cancel);
+        await Task.Run(() => Apply(installation, zip, digest, name), cancel);
     }
 
-    /// <summary>Unpacks a zip whose SHA-256 is <paramref name="digest"/> into the folder of <paramref name="version"/>
-    /// and switches the install to it on trial. A zip that differs is refused before anything is written.</summary>
-    public static void Apply(Installation installation, byte[] zip, byte[] digest, Version version)
+    /// <summary>A whole download, given up only when <paramref name="stall"/> passes without a byte.</summary>
+    internal static async Task<byte[]> Download(HttpClient http, string url, TimeSpan stall, CancellationToken cancel)
+    {
+        HttpResponseMessage response;
+        using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+        {
+            waiting.CancelAfter(stall);
+            response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, waiting.Token);
+        }
+        using var answer = response;
+        answer.EnsureSuccessStatusCode();
+        await using var body = await answer.Content.ReadAsStreamAsync(cancel);
+        using var memory = new MemoryStream();
+        var buffer = new byte[81920];
+        while (true)
+        {
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            idle.CancelAfter(stall);
+            var read = await body.ReadAsync(buffer, idle.Token);
+            if (read == 0) return memory.ToArray();
+            memory.Write(buffer, 0, read);
+        }
+    }
+
+    /// <summary>Unpacks a zip whose SHA-256 is <paramref name="digest"/> into the folder of version
+    /// <paramref name="name"/>, spelled as the signed manifest spells it, and switches the install to it on trial. A zip
+    /// that differs is refused before anything is written.</summary>
+    public static void Apply(Installation installation, byte[] zip, byte[] digest, string name)
     {
         if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(zip), digest))
         {
             throw new LoomException("The downloaded update doesn't match its signed manifest; nothing was changed.");
         }
-        var folder = Installation.FolderPrefix + version.ToString(3);
+        var folder = Installation.FolderPrefix + name;
         installation.Extract(zip, folder);
         installation.Switch(folder);
     }
@@ -179,7 +209,8 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
 
     private static HttpClient Default()
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        // Each download sets its own stall limit; a whole slow download is no failure.
+        var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("loom-desktop-windows");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;

@@ -48,6 +48,7 @@ public sealed class App : Application, IXamlMetadataProvider
                 Children = { Ui.Unavailable(Ui.GlyphWarning, "Can’t open Loom", error.Message).Id("open-failed") },
             };
             failed.Activate();
+            if (!Program.Launch.Pinned && Program.Installed is { } stillInstalled) Listen(failed, stillInstalled);
             return;
         }
         window = new MainWindow(new AppModel(core));
@@ -55,14 +56,55 @@ public sealed class App : Application, IXamlMetadataProvider
         Program.Log("window shown");
         if (!Program.Launch.Pinned)
         {
-            // The window is up: this version started well, so its trial ends and older versions go.
-            Program.Installed?.Confirm();
+            if (Program.Installed is { } installed)
+            {
+                Confirm(installed);
+                var hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(window.AppWindow.Id);
+                TaskbarIdentity.ForWindow(hwnd, installed);
+                window.Closed += (_, _) => TaskbarIdentity.Clear(hwnd);
+                Listen(window, installed);
+            }
             ProtocolRegistration.Ensure(Program.Installed?.Launcher ?? Environment.ProcessPath);
         }
-        if (ItemLink.FromArguments(Program.Arguments) is { } shared)
+        OpenLink(Program.Arguments);
+    }
+
+    /// <summary>The window is up: this version started well, so its trial ends; versions it no longer needs are
+    /// removed in the background. A trial that can't be ended is left to the launcher, which switches back.</summary>
+    private static void Confirm(Installation installed)
+    {
+        try
         {
-            window.Navigate(Destination.Shared);
-            window.Open(new AppModel.Selection.Shared(shared));
+            if (installed.Confirm(Program.Self)) _ = Task.Run(installed.CleanUp);
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Program.Log($"confirm failed: {error.Message}");
+        }
+    }
+
+    /// <summary>A second start brings <paramref name="shown"/> forward and opens a link it carries.</summary>
+    private void Listen(Window shown, Installation installed)
+    {
+        var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        Program.Listen(installed, args => queue.TryEnqueue(() =>
+        {
+            if (shown.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter
+                {
+                    State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized,
+                } presenter)
+            {
+                presenter.Restore();
+            }
+            shown.Activate();
+            OpenLink(args);
+        }));
+    }
+
+    private void OpenLink(IReadOnlyList<string> args)
+    {
+        if (window is null || ItemLink.FromArguments(args) is not { } shared) return;
+        window.Navigate(Destination.Shared);
+        window.Open(new AppModel.Selection.Shared(shared));
     }
 }

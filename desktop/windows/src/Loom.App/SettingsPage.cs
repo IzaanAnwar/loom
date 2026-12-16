@@ -368,6 +368,11 @@ public sealed class Updates
             root.Children.Add(Ui.Prose("This copy of Loom runs on its own, not from its installed folder, so it does not update itself.", Ui.TextSecondary));
             return;
         }
+        if (!Program.Updatable)
+        {
+            root.Children.Add(Ui.Prose("Loom is installed in a folder it can’t write, so it does not update itself.", Ui.TextSecondary));
+            return;
+        }
         if (installing)
         {
             if (note is { } progress) root.Children.Add(Ui.Prose(progress, Ui.TextSecondary).Id("update-note"));
@@ -406,7 +411,8 @@ public sealed class Updates
         Draw();
         try
         {
-            await updater.InstallAsync(found, installed, Program.Arguments);
+            await updater.InstallAsync(found, installed);
+            Program.Restart(installed);
             shell.Close();
         }
         catch (Exception error) when (error is HttpRequestException or IOException or LoomException or UnauthorizedAccessException
