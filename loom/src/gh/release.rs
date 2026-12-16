@@ -126,25 +126,22 @@ pub(crate) fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
     Some((&tag[..start], parts?))
 }
 
-/// A pre-release or build tag: its version is followed by a suffix (`rel-v1.0.0-rc1`, `v1.0rc1`, `v2-beta3`,
-/// `v1.2.0+build5`, `rel-v1.2.3-rc1+build5`, `rel-v1.0.0-hotfix1`, `release-2026.12.01-1`). Its version is the first
-/// dotted run of digits that starts the tag, follows a character that is no letter or digit, or follows a `v` that
-/// does (else the first such run without dots); the suffix is everything after it, letters, digits and `.`, `-`, `+`,
-/// `_`. A name that merely holds a digit (`app2-v1.0.0`, `x86-v3`, `app-2-v1.0.0`) is no version. Its prefix is never
-/// a release family of its own.
+/// A pre-release or build tag: its base version is followed by a suffix (`rel-v1.0.0-rc1`, `v1.0rc1`, `v2-beta3`,
+/// `v1.2.0+build5`, `rel-v1.2.3-rc1+build5`, `rel-v2-rc.1.2`, `rel-v1.0.0-hotfix1`, `release-2026.12.01-1`). The base
+/// version is a run of digits and dots: the first one after a `v` that starts the tag or follows a character that is
+/// no letter or digit, else the first one that starts the tag or follows such a character. Everything after it is the
+/// suffix: letters, digits and `.`, `-`, `+`, `_`. A name that merely holds a digit (`app2-v1.0.0`, `x86-v3`,
+/// `app-2-v1.0.0`) is no version. Its prefix is never a release family of its own.
 pub(crate) fn prerelease(tag: &str) -> bool {
     let b = tag.as_bytes();
-    let starts = |i: usize| {
-        let free = |j: usize| j == 0 || !b[j - 1].is_ascii_alphanumeric();
-        b[i].is_ascii_digit() && (free(i) || (matches!(b[i - 1], b'v' | b'V') && free(i - 1)))
+    let free = |j: usize| j == 0 || !b[j - 1].is_ascii_alphanumeric();
+    let after_v = |i: usize| i > 0 && matches!(b[i - 1], b'v' | b'V') && free(i - 1);
+    let base = |marked: bool| {
+        (0..b.len()).find(|&i| b[i].is_ascii_digit() && if marked { after_v(i) } else { free(i) || after_v(i) })
     };
-    let runs: Vec<(usize, usize)> = (0..b.len())
-        .filter(|&i| starts(i))
-        .map(|i| (i, i + b[i..].iter().take_while(|c| c.is_ascii_digit() || **c == b'.').count()))
-        .collect();
-    let dotted = runs.iter().find(|(s, e)| tag[*s..*e].trim_end_matches('.').contains('.'));
-    let Some(&(_, end)) = dotted.or(runs.first()) else { return false };
-    let end = if tag[..end].ends_with('.') { end - 1 } else { end };
+    let Some(start) = base(true).or_else(|| base(false)) else { return false };
+    let run = b[start..].iter().take_while(|c| c.is_ascii_digit() || **c == b'.').count();
+    let end = start + tag[start..start + run].trim_end_matches('.').len();
     let suffix = &tag[end..];
     !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
 }
@@ -166,6 +163,7 @@ fn a_pre_release_is_a_version_with_a_suffix() {
         "1.0.0-m1",
         "rel-v1.2.3-rc1+build5",
         "release-2026.12.01-1+b2",
+        "rel-v2-rc.1.2",
     ];
     for t in pre {
         assert!(prerelease(t), "{t}");

@@ -300,6 +300,8 @@ mod tests {
             tag("rel-v1.0.0", vec![run("rel-v1.0.0", "Terraform Deploy", "success")]),
             tag("rel-v1.0.0-rc1", vec![run("rel-v1.0.0-rc1", "Terraform Deploy", "success")]),
             tag("rel-v1.0.1+build5", vec![run("rel-v1.0.1+build5", "Terraform Deploy", "success")]),
+            tag("rel-v2-rc.1.2", vec![run("rel-v2-rc.1.2", "Terraform Deploy", "success")]),
+            tag("rel-v1.2.3-rc1+build5", vec![run("rel-v1.2.3-rc1+build5", "Terraform Deploy", "success")]),
         ];
         assert_eq!(deployed(&w, &tags, &deploy()), ["rel-v1.0.0"]);
         w.released.push("rel-v1.0.0-rc1".into());
