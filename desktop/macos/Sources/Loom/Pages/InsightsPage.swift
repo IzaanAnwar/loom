@@ -8,26 +8,69 @@ import SwiftUI
 /// since when, and a thin sample says so instead of guessing.
 struct InsightsPage: View {
     let model: TodayModel
-    @State private var tab = Tab.team
 
     enum Tab: String, CaseIterable {
+        case team = "Team"
+        case releases = "Releases"
+        case quality = "Quality"
+    }
+
+    enum TeamView: String, CaseIterable {
         case team = "Team"
         case laptop = "This Mac"
         case kpi = "KPIs"
     }
 
+    enum QualityView: String, CaseIterable {
+        case findings = "Review findings"
+        case rules = "Rules"
+        case mistakes = "Mistakes"
+        case learning = "Learning"
+        case profiles = "Review profiles"
+    }
+
+    @State private var tab = Tab.team
+    @State private var team = TeamView.team
+    @State private var quality = QualityView.findings
+
     var body: some View {
         ItemHost(model: model) {
             VStack(alignment: .leading, spacing: 0) {
-                PageToolbar(model: model, title: "Insights") { PageTabs(tab: $tab); Spacer() }
+                PageToolbar(model: model, title: "Insights") {
+                    Segments(selection: $tab, options: Tab.allCases.map { ($0, $0.rawValue) })
+                    Spacer()
+                }
                 switch tab {
-                case .team: InsightsTeam(model: model, fallback: { tab = .laptop })
-                case .laptop: InsightsLocal(model: model)
-                case .kpi: InsightsKpi(model: model)
+                case .team:
+                    sub(PageTabs(tab: $team))
+                    switch team {
+                    case .team: InsightsTeam(model: model, fallback: { team = .laptop })
+                    case .laptop: InsightsLocal(model: model)
+                    case .kpi: InsightsKpi(model: model)
+                    }
+                case .releases:
+                    ReleasesPage(model: model)
+                case .quality:
+                    sub(PageTabs(tab: $quality))
+                    switch quality {
+                    case .findings: ReviewFindings(model: model)
+                    case .rules: LearningRules(model: model)
+                    case .mistakes: LearningMistakes(model: model)
+                    case .learning: LearningLoop(model: model)
+                    case .profiles: ReviewProfiles(model: model)
+                    }
                 }
             }
-            .navigationTitle("Insights")
+            .background(Ink.window)
         }
+        .onChange(of: model.insightsTab, initial: true) { _, wanted in if let wanted { tab = wanted; model.insightsTab = nil } }
+    }
+
+    private func sub(_ tabs: some View) -> some View {
+        HStack { tabs; Spacer() }
+            .controlSize(.small)
+            .padding(.horizontal, Gap.xl)
+            .padding(.vertical, 10)
     }
 }
 

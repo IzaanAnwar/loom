@@ -190,6 +190,8 @@ final class TodayModel {
     var page: Destination = .today {
         didSet { if oldValue != page { select(nil) } }
     }
+    /// The Insights tab ⌘K asked for by an old page's name (Releases, Reviews, Learning).
+    var insightsTab: InsightsPage.Tab?
     /// Unread room messages, for the sidebar.
     var roomUnread = 0
 

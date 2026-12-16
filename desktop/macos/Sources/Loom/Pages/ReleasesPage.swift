@@ -17,15 +17,13 @@ struct ReleasesPage: View {
         ItemHost(model: model) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack { PageTabs(tab: $tab); Spacer() }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, Gap.xl)
                     .padding(.vertical, 10)
-                Divider()
                 switch tab {
                 case .releases: ReleasesStatus(model: model)
                 case .train: ReleasesTrain(model: model)
                 }
             }
-            .navigationTitle("Releases")
         }
     }
 }

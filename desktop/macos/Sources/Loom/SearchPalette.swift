@@ -25,7 +25,13 @@ struct SearchPalette: View {
         let places = Destination.allCases.flatMap { page in
             ([page.title] + page.aliases).map { name in
                 Entry(kind: .place, title: name, detail: name == page.title ? "⌘\(String(page.shortcut.character))" : "in \(page.title)",
-                      symbol: page.symbol) { model.page = page }
+                      symbol: page.symbol) {
+                    model.page = page
+                    if page == .insights {
+                        model.insightsTab = ["Releases"].contains(name) ? .releases
+                            : ["Reviews", "Learning", "Rules", "Mistakes", "Quality"].contains(name) ? .quality : .team
+                    }
+                }
             }
         } + [
             Entry(kind: .place, title: "Settings", detail: "⌘,", symbol: "gearshape") { SettingsLink.open() },

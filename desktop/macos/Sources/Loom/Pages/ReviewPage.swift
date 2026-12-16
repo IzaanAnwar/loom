@@ -2,84 +2,9 @@
 // (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
-/// Reviews: the PRs waiting for a review, what independent reviews found and how often a reviewer blocked clean
-/// work, and each repo's review profile, line by line with where it came from. A repo with no REVIEW.md takes the
-/// owner's own layer, edited here.
-struct ReviewPage: View {
-    let model: TodayModel
-    @State private var tab = Tab.queue
 
-    enum Tab: String, CaseIterable {
-        case queue = "Queue"
-        case findings = "Findings"
-        case profiles = "Profiles"
-    }
 
-    var body: some View {
-        ItemHost(model: model) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack { PageTabs(tab: $tab); Spacer() }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                Divider()
-                switch tab {
-                case .queue: ReviewQueue(model: model)
-                case .findings: ReviewFindings(model: model)
-                case .profiles: ReviewProfiles(model: model)
-                }
-            }
-            .navigationTitle("Reviews")
-        }
-    }
-}
-
-private struct ReviewQueue: View {
-    let model: TodayModel
-    @State private var data = PageData("board.get")
-
-    var body: some View {
-        PageBody(data: data, title: "Reviews") { board in
-            let prs = board["team_prs"].array.filter { ["open", "draft"].contains($0["state"].string ?? "") }
-            let groups = ["owner", "team", "stale", "none"].map { key in (key, prs.filter { ($0["awaiting"].string ?? "none") == key }) }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("\(plural(board["waiting_on_review"].int ?? 0, "PR")) waiting on a review.").foregroundStyle(.secondary)
-                    ForEach(groups, id: \.0) { group in
-                        if !group.1.isEmpty {
-                            PageHeading(title: title(group.0), count: group.1.count)
-                            ForEach(Array(group.1.enumerated()), id: \.offset) { _, pr in
-                                HStack {
-                                    if let url = URL(string: pr["url"].string ?? "") { Link("\(pr["repo"].text)#\(pr["number"].text)", destination: url) }
-                                    Text(pr["title"].text).lineLimit(1)
-                                    Spacer()
-                                    if let work = pr["work_id"].string { ItemLink(id: work) }
-                                    Text(plural(pr["review_rounds"].int ?? 0, "round")).foregroundStyle(.secondary)
-                                    StateChip("review \(pr["review"].text)")
-                                    StateChip("CI \(pr["ci"].text)")
-                                    Ago(value: pr["opened_at"])
-                                }
-                            }
-                        }
-                    }
-                    if prs.isEmpty { EmptyLine("No open PRs.") }
-                }
-                .padding(20)
-            }
-        }
-        .keepsFresh(data, model, every: 15)
-    }
-
-    private func title(_ awaiting: String) -> String {
-        switch awaiting {
-        case "owner": "Waiting on you"
-        case "team": "Waiting on the team"
-        case "stale": "Review out of date"
-        default: "Reviewed or not asked"
-        }
-    }
-}
-
-private struct ReviewFindings: View {
+struct ReviewFindings: View {
     let model: TodayModel
     @State private var data = PageData("progress.get", args: ["weeks": 8])
 
@@ -147,7 +72,7 @@ private struct ReviewFindings: View {
     }
 }
 
-private struct ReviewProfiles: View {
+struct ReviewProfiles: View {
     let model: TodayModel
     @State private var data = PageData("review.list")
     @State private var editing: String?

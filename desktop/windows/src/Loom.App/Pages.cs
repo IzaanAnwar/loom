@@ -355,3 +355,64 @@ public static class JsonView
         }
     }
 }
+
+/// <summary>Insights, as the Mac app's: Team (the hub's and this PC's insights), Releases, and Quality (review
+/// findings, rules, mistakes and learning). The old Releases, Reviews and Learning pages live here.</summary>
+public sealed class InsightsHub : Page
+{
+    private readonly Grid root = new();
+    private readonly ContentControl body = new()
+    {
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        VerticalContentAlignment = VerticalAlignment.Stretch,
+    };
+    private readonly Segmented tab = new("insights-tab", ["Team", "Releases", "Quality"]);
+    private readonly Segmented quality = new("quality-tab", ["Review findings", "Rules and learning"]);
+    private readonly InsightsPage team;
+    private readonly ReleasesPage releases;
+    private readonly ReviewsPage reviews;
+    private readonly LearningPage learning;
+
+    public InsightsHub(MainWindow shell) : base(shell)
+    {
+        team = new InsightsPage(shell);
+        releases = new ReleasesPage(shell);
+        reviews = new ReviewsPage(shell);
+        learning = new LearningPage(shell);
+        tab.Changed += Shown;
+        quality.Changed += Shown;
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var bar = Ui.Row(12, Ui.Text("Insights", 18, FontWeights.SemiBold), tab.Element, quality.Element);
+        root.Children.Add(bar.Margin(20, 12, 20, 8));
+        Grid.SetRow(body, 1);
+        root.Children.Add(body);
+        root.Id("insights-hub");
+    }
+
+    public override FrameworkElement Element => root;
+
+    /// <summary>Opens one tab: Ctrl+K reaches Releases, Reviews and Learning by their old names.</summary>
+    public void Show(string name)
+    {
+        tab.Pick(name is "Releases" ? "Releases" : name is "Team" ? "Team" : "Quality");
+        if (name is "Learning" or "Rules" or "Mistakes") quality.Pick("Rules and learning");
+        else if (name is "Reviews") quality.Pick("Review findings");
+    }
+
+    private Page Current => tab.Value switch
+    {
+        "Releases" => releases,
+        "Quality" => quality.Value == "Rules and learning" ? learning : reviews,
+        _ => team,
+    };
+
+    public override void Shown()
+    {
+        quality.Element.Visibility = tab.Value == "Quality" ? Visibility.Visible : Visibility.Collapsed;
+        body.Content = Current.Element;
+        Current.Shown();
+    }
+
+    public override void Render() => Current.Render();
+}

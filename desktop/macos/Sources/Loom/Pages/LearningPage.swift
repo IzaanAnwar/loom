@@ -3,38 +3,8 @@
 import Charts
 import SwiftUI
 
-/// What loom learns: rules agents proposed, for the owner to accept or reject (Touch ID), the mistakes recorded and
-/// their classes, and the learning loop: escaped against caught per week, the guards, flaky tests and how often
-/// each reviewer blocked work that was fine.
-struct LearningPage: View {
-    let model: TodayModel
-    @State private var tab = Tab.rules
 
-    enum Tab: String, CaseIterable {
-        case rules = "Rules"
-        case mistakes = "Mistakes"
-        case learning = "Learning"
-    }
-
-    var body: some View {
-        ItemHost(model: model) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack { PageTabs(tab: $tab); Spacer() }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                Divider()
-                switch tab {
-                case .rules: LearningRules(model: model)
-                case .mistakes: LearningMistakes(model: model)
-                case .learning: LearningLoop(model: model)
-                }
-            }
-            .navigationTitle("Learning")
-        }
-    }
-}
-
-private struct LearningRules: View {
+struct LearningRules: View {
     let model: TodayModel
     @State private var data = PageData("rules.list")
     @State private var retiring: JSON?
@@ -118,7 +88,7 @@ private struct LearningPick: Identifiable {
     var id: String { value["id"].text }
 }
 
-private struct LearningMistakes: View {
+struct LearningMistakes: View {
     let model: TodayModel
     @State private var data = PageData("mistakes.list")
     @State private var noting: JSON?
@@ -226,7 +196,7 @@ private struct LearningWeek: Identifiable {
     var id: String { "\(start)\(kind)" }
 }
 
-private struct LearningLoop: View {
+struct LearningLoop: View {
     let model: TodayModel
     @State private var data = PageData("learning.get")
 

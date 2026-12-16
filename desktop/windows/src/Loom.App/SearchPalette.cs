@@ -63,7 +63,11 @@ public sealed class SearchPalette
             yield return new Entry(info.Title, info.Glyph, $"go-{info.Slug}", () => shell.Navigate(info.Page));
             foreach (var alias in info.Aliases ?? [])
             {
-                yield return new Entry($"{alias} (in {info.Title})", info.Glyph, $"go-{info.Slug}-{alias.ToLowerInvariant().Replace(' ', '-')}", () => shell.Navigate(info.Page));
+                yield return new Entry($"{alias} (in {info.Title})", info.Glyph, $"go-{info.Slug}-{alias.ToLowerInvariant().Replace(' ', '-')}", () =>
+                {
+                    shell.Navigate(info.Page);
+                    if (info.Page == Destination.Insights) shell.PageOf<InsightsHub>(Destination.Insights).Show(alias);
+                });
             }
         }
         yield return new Entry("New shared item", Ui.GlyphAdd, "new-item", () => _ = NewItemDialog.ShowAsync(shell));
