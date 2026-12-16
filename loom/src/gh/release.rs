@@ -159,10 +159,30 @@ pub(crate) fn prod_version(tag: &str, prefixes: &[String]) -> Option<(String, Ve
 /// the prefix with its `v` (`rel-v0.3.19` is of `rel-v`, `obs.v0.9.66` of `obs.v`, `2026.12.01` of ``). A tag of no
 /// such shape starts no family.
 pub(crate) fn recorded_family(tag: &str) -> Option<String> {
-    (0..=tag.len()).filter(|&i| tag.is_char_boundary(i)).find_map(|i| {
+    let family = (0..=tag.len()).filter(|&i| tag.is_char_boundary(i)).find_map(|i| {
         let prefix = &tag[..i];
         let free = prefix.is_empty() || prefix.ends_with(|c: char| !c.is_ascii_alphanumeric());
         free.then(|| prod_version(tag, &[prefix.to_string()]).map(|(family, _)| family)).flatten()
+    })?;
+    // A family holds no version of its own: `rel-v1.0.0-rc.1` would make `rel-v1.0.0-rc.` one, and its next rc a
+    // release.
+    let stem = family.strip_suffix(['v', 'V']);
+    (!holds_version(stem.unwrap_or(&family), stem.is_none())).then_some(family)
+}
+
+/// Whether a family's stem `s` holds a version: a number that starts `s`, follows a character that is no letter or
+/// digit, or follows such a `v`, and is `v`-marked (`v1`), dotted (`1.0.0`, `2026.12.01`), followed by a word
+/// (`23-rc.`), or any such number when the family has no `v` of its own (`release-5-`, so `release-5-1` is no
+/// release). `app-2-` (of `app-2-v`), `app2-` and `x86-` hold none.
+fn holds_version(s: &str, bare: bool) -> bool {
+    let b = s.as_bytes();
+    let free = |j: usize| j == 0 || !b[j - 1].is_ascii_alphanumeric();
+    (0..b.len()).filter(|&i| b[i].is_ascii_digit()).any(|i| {
+        let marked = i > 0 && matches!(b[i - 1], b'v' | b'V') && free(i - 1);
+        let len = b[i..].iter().take_while(|c| c.is_ascii_digit() || **c == b'.').count();
+        let dotted = s[i..i + len].trim_end_matches('.').contains('.');
+        let worded = s[i + len..].bytes().any(|c| c.is_ascii_alphabetic());
+        marked || (free(i) && (dotted || worded || bare))
     })
 }
 
@@ -235,9 +255,25 @@ mod prod_version_tests {
     /// A recorded release's family by the strict grammar, for keys no glob names.
     #[test]
     fn a_recorded_family_is_its_prefix_and_v() {
-        for (tag, family) in [("rel-v0.3.19", Some("rel-v")), ("obs.v0.9.66", Some("obs.v")), ("2026.12.01", Some("")),
-            ("app2-v1.0.0", Some("app2-v")), ("rel-v1.0.0-rc1", None), ("rel-v1.0.0/rc1", None), ("hotfix", None)]
-        {
+        for (tag, family) in [
+            ("rel-v0.3.19", Some("rel-v")),
+            ("obs.v0.9.66", Some("obs.v")),
+            ("2026.12.01", Some("")),
+            ("app2-v1.0.0", Some("app2-v")),
+            ("app-2-v1.0.0", Some("app-2-v")),
+            ("x86-v3", Some("x86-v")),
+            ("rel-v1.0.0-rc1", None),
+            ("rel-v1.0.0/rc1", None),
+            ("hotfix", None),
+            ("rel-v1.0.0-rc.1", None),
+            ("core.v0.8.49-rc.2", None),
+            ("v2-beta.1", None),
+            ("release-2026.12.01-1", None),
+            ("app-v1.0.0-beta.1", None),
+            ("v1.2.0+build.5", None),
+            ("release-23-rc.2", None),
+            ("release-5-1", None),
+        ] {
             assert_eq!(recorded_family(tag).as_deref(), family, "{tag}");
         }
     }

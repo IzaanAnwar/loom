@@ -79,9 +79,12 @@ pub fn asks(watches: &[Watch]) -> Vec<TagAsk> {
     out
 }
 
-/// The literal prefix of a `[coord] prod_tags` glob: the part before its first `*`, `?` or `[`.
+/// The prefix a `[coord] prod_tags` glob gives: the part before its first `*`, `?` or `[`, without the digits and
+/// dots at its end, which belong to the version (`release-2026*` is `release-`, `rel-v1.*` is `rel-v`, `v1*` is ``).
+/// The glob itself still decides which tags of a family nothing recorded count.
 fn literal(glob: &str) -> String {
-    glob.split(['*', '?', '[']).next().unwrap_or_default().to_string()
+    let head = glob.split(['*', '?', '[']).next().unwrap_or_default();
+    head.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').to_string()
 }
 
 fn prod_tag(w: &Watch, tag: &str) -> bool {
@@ -327,6 +330,70 @@ mod tests {
         let ok = |t: &str| tag(t, vec![run(t, "Terraform Deploy", "success")]);
         let tags = ["release-1.0.0", "release-1.0.0-rc.v2", "release-2026.12.01-hotfix.v2", "release-1-rc-v2"].map(ok);
         assert_eq!(deployed(&r, &tags, &deploy()), ["release-1.0.0"]);
+        // A recorded dotted rc starts no family: its next rc is no release.
+        let mut rc = watch();
+        rc.prod_tags.clear();
+        rc.released = vec!["rel-v0.9.0".into(), "rel-v1.0.0-rc.1".into()];
+        rc.families = rc.released.iter().filter_map(|t| release::recorded_family(t)).collect();
+        assert_eq!(rc.families, ["rel-v"]);
+        assert!(deployed(&rc, &[ok("rel-v1.0.0-rc.2")], &deploy()).is_empty());
+        // A glob's literal that ends inside a version names the family before it.
+        let mut pinned = watch();
+        pinned.released.clear();
+        pinned.families.clear();
+        pinned.prod_tags = vec!["release-2026*".into(), "v1*".into(), "rel-v1.*".into()];
+        let tags = ["release-2026.12.01", "v1.2.3", "v12.0", "rel-v1.4.0", "rel-v10.0"].map(ok);
+        assert_eq!(deployed(&pinned, &tags, &deploy()), ["v1.2.3", "rel-v1.4.0", "v12.0", "release-2026.12.01"]);
+    }
+
+    /// Seeded: random recorded tags (stable and pre-release, families taken as `watches` takes them), random globs and
+    /// random pre-release candidates. No candidate with anything after its version is ever a new prod release.
+    #[test]
+    fn no_pre_release_is_ever_new_whatever_was_recorded() {
+        let mut seed: u64 = 0x0dd_ba11_cafe_f00d;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let stems = ["rel-v", "release-", "app-", "obs.v", "v", "app-2-v", "core.v"];
+        let suffixes = ["-rc.1", "-rc.2", "-rc1", "+build.5", ".dev2", "-beta.1", "-1", "-hotfix.v2", "/rc1", "@x", "rc1"];
+        let globs = ["rel-v*", "release-*", "release-2026*", "v1*", "app-*", "rel-v1.*", "obs.v0*"];
+        let version = |next: &mut dyn FnMut(u64) -> u64| {
+            let parts = 1 + next(3);
+            (0..parts).map(|_| next(30).to_string()).collect::<Vec<_>>().join(".")
+        };
+        for _ in 0..3_000 {
+            let mut w = watch();
+            w.released = (0..1 + next(4))
+                .map(|_| {
+                    let stem = stems[next(stems.len() as u64) as usize];
+                    let v = version(&mut next);
+                    match next(2) {
+                        0 => format!("{stem}{v}"),
+                        _ => format!("{stem}{v}{}", suffixes[next(suffixes.len() as u64) as usize]),
+                    }
+                })
+                .collect();
+            w.families = w.released.iter().filter_map(|t| release::recorded_family(t)).collect();
+            w.prod_tags = (0..next(3)).map(|_| globs[next(globs.len() as u64) as usize].to_string()).collect();
+            let stem = stems[next(stems.len() as u64) as usize];
+            let fresh = format!("{stem}{}{}", version(&mut next), suffixes[next(suffixes.len() as u64) as usize]);
+            // Half the time the next one of a recorded pre-release (`…-rc.1` then `…-rc.2`).
+            let recorded_pre = w.released.iter().find(|t| suffixes.iter().any(|x| t.ends_with(x)));
+            let candidate = match recorded_pre.filter(|_| next(2) == 0) {
+                Some(t) => {
+                    let head = t.trim_end_matches(|c: char| c.is_ascii_digit());
+                    match t[head.len()..].parse::<u64>() {
+                        Ok(n) => format!("{head}{}", n + 1),
+                        Err(_) => fresh,
+                    }
+                }
+                None => fresh,
+            };
+            assert_ne!(seen(&w, &candidate, &deploy()).0, Seen::New, "{candidate} after {:?} with {:?}", w.released, w.prod_tags);
+        }
     }
 
     /// A page of QA tags, rcs and tags no prod glob admits holds nothing new, so the
