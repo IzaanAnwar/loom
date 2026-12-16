@@ -117,6 +117,17 @@ public class BoardTests
     }
 
     [Fact]
+    public void The_stage_block_says_what_moved_it_and_what_it_waits_on()
+    {
+        Assert.Equal("when PR #418 opened", StageWords.Cause(new StageCause { Kind = "pr.opened" }, 418));
+        Assert.Equal("when a PR merged", StageWords.Cause(new StageCause { Kind = "pr.merged" }, null));
+        Assert.Equal("when a release took it", StageWords.Cause(new StageCause { Kind = "release.recorded" }, 1));
+        Assert.Null(StageWords.Cause(new StageCause { Kind = "work.edited" }, 1));
+        Assert.Equal("Next: CI and review pass, then a merge.", StageWords.WaitsFor("in_pr"));
+        Assert.Equal("Shipped.", StageWords.WaitsFor("in_prod"));
+    }
+
+    [Fact]
     public void An_edit_sends_only_what_changed_and_null_clears()
     {
         var item = Card("shared:e", assignee: "alex", labels: ["release"]) with { Body = "b", Parent = "shared:p" };

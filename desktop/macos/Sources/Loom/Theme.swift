@@ -23,6 +23,8 @@ enum SettingKey {
     static let sidebarAutoHides = "sidebarAutoHides"
     static let spaceStyles = "spaceStyles"
     static let lastSpace = "lastSpace"
+    /// The item panel's width, 360 to 480.
+    static let panelWidth = "itemPanelWidth"
     /// Building plus In review per person before Today warns (4).
     static let flightLimit = "flightLimit"
     /// Days merged work may wait for a release before Today nudges (2).

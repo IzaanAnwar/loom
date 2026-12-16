@@ -110,10 +110,9 @@ struct ItemWindow: View {
     let id: String
 
     var body: some View {
-        ItemHost(model: model) {
-            WorkPage(model: model, id: id)
-        }
-        .navigationTitle(id)
+        ItemDetail(model: model, selection: id.hasPrefix("shared:") ? .shared(id) : .agent(id))
+            .background(Ink.window)
+            .navigationTitle(id)
     }
 }
 

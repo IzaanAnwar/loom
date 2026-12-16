@@ -146,7 +146,6 @@ final class Shell {
     var editingThemeKey: String?
     /// The item whose title is being edited in place.
     var renaming: TodayModel.Selection?
-    var links: [LinkedWork] = []
 
     var assigneeFilter: Set<String> = []
     var labelFilter: Set<String> = []
@@ -319,16 +318,6 @@ extension TodayModel {
             if let key = shell.spaceKey, !shell.spaces.contains(where: { $0.key == key }) { shell.spaceKey = nil }
         } catch {
             self.error = error.localizedDescription
-        }
-    }
-
-    func loadLinks(_ id: String) async {
-        guard let client else { return }
-        do {
-            let links: [LinkedWork] = try await client.call("shared.links", args: ["id": id])
-            if case .shared(id) = selection { shell.links = links }
-        } catch {
-            shell.links = []
         }
     }
 

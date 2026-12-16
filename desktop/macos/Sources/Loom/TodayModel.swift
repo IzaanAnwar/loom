@@ -196,9 +196,10 @@ final class TodayModel {
     /// Who this laptop's loom belongs to.
     var me: TodaySnapshot.Person { snapshot?.me ?? TodaySnapshot.Person(id: "", name: "You") }
     var selection: Selection?
+    /// Counts refreshes, so open details reload when loom's record moves.
+    private(set) var refreshCount = 0
     /// The item the panel showed last, so ⌥⌘I can bring it back.
     private(set) var lastSelection: Selection?
-    var agentDetail: AgentDetail?
     var search = false
     /// An item to open in its own window; the window shell picks it up.
     var windowRequest: Selection?
@@ -262,6 +263,7 @@ final class TodayModel {
             liveSessions = board.sessions
             builders = board.builders
             error = nil
+            refreshCount += 1
             if let channels: JSON = try? await client.call("room.channels") {
                 roomUnread = channels.array.reduce(0) { $0 + ($1["unread"].int ?? 0) }
             }
@@ -301,20 +303,6 @@ final class TodayModel {
         if self.selection != selection { shell.renaming = nil }
         if let selection { lastSelection = selection }
         self.selection = selection
-        agentDetail = nil
-        shell.links = []
-        if case .shared(let id) = selection {
-            Task { await loadLinks(id) }
-        }
-        guard case .agent(let id) = selection, let client else { return }
-        Task {
-            do {
-                let detail: AgentDetail = try await client.call("agent.get", args: ["id": id])
-                if self.selection == selection { agentDetail = detail }
-            } catch {
-                self.error = error.localizedDescription
-            }
-        }
     }
 
     /// ⌥⌘I: hides the item panel, or shows the item it showed last.

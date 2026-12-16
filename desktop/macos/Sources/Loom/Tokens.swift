@@ -307,16 +307,18 @@ struct CopyButton: View {
     let text: () -> String
     let help: String
     var size: CGFloat = 24
+    var symbol = "doc.on.doc"
     @State private var copied = false
 
-    init(help: String, size: CGFloat = 24, text: @escaping () -> String) {
+    init(help: String, size: CGFloat = 24, symbol: String = "doc.on.doc", text: @escaping () -> String) {
         self.help = help
         self.size = size
+        self.symbol = symbol
         self.text = text
     }
 
     var body: some View {
-        IconButton(copied ? "checkmark" : "doc.on.doc", help: copied ? "Copied" : help, size: size) {
+        IconButton(copied ? "checkmark" : symbol, help: copied ? "Copied" : help, size: size) {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text(), forType: .string)
             copied = true

@@ -298,6 +298,20 @@ public sealed record AgentDetail
     public AgentDetailBody Detail { get; init; } = new();
     public string? SharedId { get; init; }
     public List<FieldChange> History { get; init; } = [];
+    /// <summary>Facts, edits and stage changes with their causes, newest first.</summary>
+    public List<TimelineEntry> Timeline { get; init; } = [];
+}
+
+/// <summary>One line of an item's Activity: a fact, an edit, a stage change with its cause, or a message.</summary>
+public sealed record TimelineEntry
+{
+    public string At { get; init; } = "";
+    /// <summary>fact, edit, stage or message.</summary>
+    public string Kind { get; init; } = "";
+    /// <summary>ok, bad, merged, ask, stage or plain.</summary>
+    public string Tone { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string? Detail { get; init; }
 }
 
 public sealed record AgentDetailBody
@@ -312,6 +326,44 @@ public sealed record AgentWork
     public string Title { get; init; } = "";
     public string Stage { get; init; } = "";
     public string? BodyMd { get; init; }
+    public string? Repo { get; init; }
+    public string? Horizon { get; init; }
+    public List<string>? Areas { get; init; }
+    public string? StageSince { get; init; }
+    public StageCause? StageCause { get; init; }
+}
+
+/// <summary>What a stage waits on to move, and the fact that moved it, in words.</summary>
+public static class StageWords
+{
+    public static string WaitsFor(string stage) => stage switch
+    {
+        "planned" => "Next: a run starts on it.",
+        "building" => "Next: a PR opens.",
+        "in_pr" => "Next: CI and review pass, then a merge.",
+        "merged" => "Next: a QA deploy or a release takes it.",
+        "on_qa" => "Next: QA evidence is recorded.",
+        "qa_verified" => "Next: a prod release takes it.",
+        "in_prod" => "Shipped.",
+        _ => "Its stage moves as facts arrive.",
+    };
+
+    /// <summary>"when PR #418 opened", from the fact that last moved the stage.</summary>
+    public static string? Cause(StageCause? cause, long? pr)
+    {
+        var name = pr is { } n ? $"PR #{n}" : "a PR";
+        return cause?.Kind switch
+        {
+            "pr.opened" or "pr.linked" => $"when {name} opened",
+            "pr.merged" => $"when {name} merged",
+            "pr.ci" => $"when CI reported on {name}",
+            "run.started" => "when a run started",
+            "deploy.finished" => "when a deploy finished",
+            "evidence.added" => "when evidence was recorded",
+            { } kind when kind.StartsWith("release.", StringComparison.Ordinal) => "when a release took it",
+            _ => null,
+        };
+    }
 }
 
 public sealed record GithubStatus

@@ -113,6 +113,8 @@ extension TodayModel {
                 guard let item else { return }
                 Task { await setArchived(item.id, !item.isArchived) }
             },
+            AppAction(id: "item.window", menu: .item, title: "Open in Window", symbol: "macwindow", key: "o",
+                      isEnabled: selection != nil) { [self] in if let selection { openWindow(selection) } },
             AppAction(id: "item.close", menu: .item, title: "Close Item", symbol: "xmark", key: ".",
                       isEnabled: item != nil) { [self] in select(nil) },
         ]

@@ -163,10 +163,14 @@ struct AgentDetail: Decodable {
             let horizon: String?
             let parentID: String?
             let areas: [String]?
+            let stageSince: String?
+            let stageCause: StageCause?
             enum CodingKeys: String, CodingKey {
                 case id, title, stage, repo, horizon, areas
                 case body = "body_md"
                 case parentID = "parent_id"
+                case stageSince = "stage_since"
+                case stageCause = "stage_cause"
             }
         }
         struct Comment: Decodable, Identifiable {
@@ -191,11 +195,25 @@ struct AgentDetail: Decodable {
     let detail: Detail
     let sharedID: String?
     let history: [FieldChange]
+    /// Facts, edits and stage changes with their causes, newest first.
+    let timeline: [TimelineEntry]
     let handoff: HandoffNote?
     enum CodingKeys: String, CodingKey {
-        case detail, history, handoff
+        case detail, history, handoff, timeline
         case sharedID = "shared_id"
     }
+}
+
+/// One line of an item's Activity: a fact, an edit, a stage change with its cause, or a message.
+struct TimelineEntry: Decodable, Hashable, Identifiable {
+    let at: String
+    /// fact, edit, stage or message.
+    let kind: String
+    /// ok, bad, merged, ask, stage or plain.
+    let tone: String
+    let title: String
+    let detail: String?
+    var id: String { "\(at)|\(kind)|\(title)" }
 }
 
 struct WorkRef: Decodable, Identifiable, Hashable {

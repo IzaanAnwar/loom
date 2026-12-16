@@ -69,6 +69,7 @@ public static class Commands
         {
             if (i.Kind == BoardItem.Kinds.Shared) _ = model.ArchiveAsync(i.Id, !i.IsArchived);
         })));
+        list.Add(new("Item", "item-open-page", "Open on its own page", VirtualKey.O, Ctrl, () => WithItem(shell.OpenWindow)));
         list.Add(new("Item", "item-close", "Close item", VirtualKey.Escape, VirtualKeyModifiers.None, () => model.Select(null)));
         return list;
     }

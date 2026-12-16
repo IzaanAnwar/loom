@@ -1,483 +1,208 @@
 // Item panel adapted from OpenBoard's TaskDetailView.swift (MIT). See THIRD_PARTY_NOTICES.md.
+//
+// CER-850: the item's stage, with the fact that moved it there and what it waits on next; what people own (plan,
+// assignee, module, labels); and three tabs: Overview (the description, rendered; who carries it out; its links and
+// evidence), Activity (one timeline of facts and edits) and Thread (its room thread).
 import AppKit
 import SwiftUI
 
-/// The selected item in a panel on the right, on the window's themed background, its parts on glass. Details edits
-/// what people own (title, plan, assignee, labels, module, space, description, comments) and shows what facts say
-/// (stage, PRs with CI and review, evidence, the handoff note). History lists every change, old to new.
+/// The panel on the right: the selected item's detail, resizable from 360 to 480.
 struct ItemPanel: View {
     let model: TodayModel
-    @State private var tab = Tab.details
-    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .off
-    @Environment(\.colorScheme) private var systemScheme
+    @AppStorage(SettingKey.panelWidth) private var width = 400.0
+    @State private var startWidth: Double?
 
-    enum Tab: String, CaseIterable {
-        case details = "Details"
-        case history = "History"
-    }
-
-    static let width: CGFloat = 340
+    static let widths = 360.0...480.0
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Segments(selection: $tab, options: Tab.allCases.map { ($0, $0.rawValue) })
-                Button {
-                    model.select(nil)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 26, height: 26)
-                        .contentShape(Circle())
-                        .liquidGlass(in: Circle(), interactive: true)
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .help("Close (Escape)")
+        Group {
+            if let selection = model.selection {
+                ItemDetail(model: model, selection: selection, isPanel: true)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-            ScrollView {
-                VStack(spacing: 10) {
-                    if let card = model.selectedShared {
-                        if tab == .details { SharedDetails(model: model, card: card) } else { HistoryList(changes: card.history) }
-                    } else if let detail = model.agentDetail {
-                        if tab == .details { AgentDetails(model: model, detail: detail) } else { HistoryList(changes: detail.history) }
-                    } else {
-                        ProgressView().padding(.top, 40)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
-            }
-            .scrollIndicators(.never)
         }
-        .frame(width: Self.width)
+        .frame(width: width.clamped(to: Self.widths))
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Ink.grouped)
-        .overlay(alignment: .leading) { Rectangle().fill(Ink.line).frame(width: 1) }
-        .environment(\.colorScheme, model.spaceScheme(tint: tint) ?? systemScheme)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Ink.line).frame(width: 1)
+                .overlay {
+                    Color.clear.frame(width: 8).contentShape(Rectangle())
+                        .pointerStyle(.columnResize)
+                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = startWidth ?? width
+                                startWidth = start
+                                width = (start - value.translation.width).clamped(to: Self.widths)
+                            }
+                            .onEnded { _ in startWidth = nil })
+                        .help("Drag to resize the panel")
+                }
+        }
         .onExitCommand { model.select(nil) }
     }
 }
 
-// MARK: Shared item
-
-private struct SharedDetails: View {
+/// An item in full: in the panel, or in its own window.
+struct ItemDetail: View {
     let model: TodayModel
-    let card: SharedCard
-    @State private var notes = ""
-    @State private var comment = ""
-    @State private var newLabel = ""
+    let selection: TodayModel.Selection
+    var isPanel = false
+    @State private var detail: AgentDetail?
+    @State private var links: [LinkedWork] = []
+    @State private var tab = ItemTab.overview
+    @State private var failure: String?
 
-    private var item: BoardItem { BoardItem(card) }
+    enum ItemTab: String, CaseIterable { case overview = "Overview", activity = "Activity", thread = "Thread" }
+
+    private var shared: SharedCard? {
+        guard case .shared(let id) = selection else { return nil }
+        return model.shared.first { $0.id == id }
+    }
+
+    private var item: BoardItem? {
+        switch selection {
+        case .shared(let id): model.sharedItems.first { $0.id == id }
+        case .agent(let id): model.agentItems.first { $0.id == id } ?? detail.map { BoardItem(detail: $0) }
+        }
+    }
 
     var body: some View {
-        ContentGroup {
-            VStack(alignment: .leading, spacing: 8) {
-                Breadcrumb(model: model, item: item, link: card.link.absoluteString)
-                TitleLine(model: model, item: item)
-                if card.archivedAt != nil {
-                    Label("Archived", systemImage: "archivebox").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .padding(12)
-        }
-
-        ContentGroup {
-            VStack(spacing: 0) {
-                PropertyRow("Stage", symbol: "circle.dashed") {
-                    StageBadge(stage: card.stage, ended: card.ended)
-                }
-                PropertyRow("Plan", symbol: "calendar") { PlanPicker(model: model, item: item) }
-                PropertyRow("Assignee", symbol: "person") {
-                    Menu {
-                        Button("Nobody") { Task { await model.editShared(card.id, ["assignee": .null]) } }
-                        ForEach(model.teammates) { person in
-                            Button(person.label) { Task { await model.editShared(card.id, ["assignee": .string(person.id)]) } }
+        VStack(alignment: .leading, spacing: 0) {
+            if let item {
+                header(item)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        TitleLine(model: model, item: item)
+                        StageBlock(model: model, item: item, since: since, cause: causeWords(item))
+                        Properties(model: model, item: item, card: shared, detail: detail)
+                        Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
+                        switch tab {
+                        case .overview: ItemOverview(model: model, item: item, card: shared, detail: detail, links: links)
+                        case .activity: ItemActivity(entries: activity)
+                        case .thread: ItemThread(model: model, item: item, card: shared)
                         }
-                    } label: {
-                        Text(card.assignee ?? "Nobody")
                     }
-                    .loomMenu()
-                    .controlSize(.small)
+                    .padding(.horizontal, isPanel ? 16 : 28)
+                    .padding(.top, 4)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: isPanel ? .infinity : 760, alignment: .leading)
                 }
-                PropertyRow("Labels", symbol: "tag", wraps: true) { labels }
-                PropertyRow("Module", symbol: "shippingbox") {
-                    Menu {
-                        Button("None") { Task { await model.editShared(card.id, ["parent": .null]) } }
-                        ForEach(model.shared.filter { $0.id != card.id && $0.isOpen && $0.archivedAt == nil }) { other in
-                            Button(other.title) { Task { await model.editShared(card.id, ["parent": .string(other.id)]) } }
-                        }
-                    } label: {
-                        Text(model.title(ofShared: card.parent) ?? "None").lineLimit(1)
-                    }
-                    .loomMenu()
-                    .controlSize(.small)
-                }
-                PropertyRow("Space", symbol: "folder", isLast: true) {
-                    Menu {
-                        Button("None") { Task { await model.editShared(card.id, ["repo": .null]) } }
-                        ForEach(model.shell.spaces) { space in
-                            Button(space.name) { Task { await model.editShared(card.id, ["repo": .string(space.key)]) } }
-                        }
-                    } label: {
-                        Text(model.shell.spaces.first { $0.holds(card.repo) }?.name ?? card.repo ?? "None").lineLimit(1)
-                    }
-                    .loomMenu()
-                    .controlSize(.small)
-                }
-            }
-        }
-
-        ContentGroup {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Description").font(.subheadline.weight(.semibold))
-                    Spacer()
-                    if notes != card.body {
-                        Button("Save") { Task { await model.editShared(card.id, ["body": .string(notes)]) } }
-                            .loomButton(prominent: true)
-                            .controlSize(.small)
-                    }
-                }
-                TextEditor(text: $notes)
-                    .font(.body)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 90)
-            }
-            .padding(12)
-        }
-        .onChange(of: card.id, initial: true) { _, _ in notes = card.body }
-        .onChange(of: card.body) { old, new in if notes == old { notes = new } }
-
-        LinksGroup(model: model, card: card)
-
-        ContentGroup {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Comments").font(.subheadline.weight(.semibold))
-                ForEach(card.comments ?? []) { comment in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(comment.author).font(.caption.weight(.semibold))
-                            Spacer()
-                            Text(comment.at.shortTime).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text(comment.body).textSelection(.enabled)
-                    }
-                    Divider()
-                }
-                HStack(alignment: .bottom) {
-                    TextField("Add a comment", text: $comment, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .lineLimit(1...5)
-                        .onSubmit(send)
-                    Button("Send", action: send)
-                        .loomButton(prominent: true)
-                        .controlSize(.small)
-                        .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(12)
-        }
-
-        HStack {
-            if card.archivedAt == nil {
-                Button("Archive") { Task { await model.setArchived(card.id, true) } }.loomButton()
+                .scrollIndicators(.automatic)
+            } else if let failure {
+                ContentUnavailableView("Can’t open this item", systemImage: "exclamationmark.triangle", description: Text(failure))
             } else {
-                Button("Restore") { Task { await model.setArchived(card.id, false) } }.loomButton(prominent: true)
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Spacer()
-            ShareLink(item: card.link).loomButton()
         }
-        .controlSize(.small)
-        .task { await model.loadTeammates() }
+        .task(id: "\(selection)|\(model.refreshCount)") { await load() }
     }
 
-    private func send() {
-        let text = comment
-        Task {
-            if await model.comment(on: card.id, text: text) { comment = "" }
+    private func title(of tab: ItemTab) -> String {
+        guard tab == .thread else { return tab.rawValue }
+        let count = shared?.comments?.count ?? detail?.detail.comments.count ?? 0
+        return count > 0 ? "Thread \(count)" : "Thread"
+    }
+
+    private var since: Date? {
+        if case .agent = selection { return detail?.detail.work.stageSince?.loomDate }
+        return nil
+    }
+
+    private var activity: [TimelineEntry] {
+        if let detail { return detail.timeline }
+        guard let card = shared else { return [] }
+        let edits = card.history.map { change in
+            TimelineEntry(at: change.at, kind: change.field == "stage" ? "stage" : "edit", tone: change.field == "stage" ? "stage" : "plain",
+                          title: "\(FieldChange.name(change.field)): \(change.old.label.words) → \(change.new.label.words)",
+                          detail: change.field == "stage" ? "From a linked item’s facts" : change.actor)
+        }
+        let comments = (card.comments ?? []).map { comment in
+            TimelineEntry(at: comment.at, kind: "message", tone: "plain", title: comment.body, detail: comment.author)
+        }
+        return (edits + comments).sorted { $0.at > $1.at }
+    }
+
+    /// "when PR #418 opened": the fact that moved the stage, in words.
+    private func causeWords(_ item: BoardItem) -> String? {
+        guard let cause = detail?.detail.work.stageCause else { return nil }
+        let pr = item.pr.map { "PR #\($0.number)" } ?? "a PR"
+        switch cause.kind {
+        case "pr.opened", "pr.linked": return "when \(pr) opened"
+        case "pr.merged": return "when \(pr) merged"
+        case "pr.ci": return "when CI reported on \(pr)"
+        case "run.started": return "when a run started"
+        case "deploy.finished": return "when a deploy finished"
+        case "evidence.added": return "when evidence was recorded"
+        default: return cause.kind.hasPrefix("release.") ? "when a release took it" : nil
         }
     }
 
-    private var labels: some View {
-        HStack(spacing: 6) {
-            if card.labels.isEmpty {
-                Text("None").foregroundStyle(.secondary)
-            } else {
-                FlowLayout(spacing: 4) { ForEach(card.labels, id: \.self) { LabelChip(label: $0) } }
+    private func header(_ item: BoardItem) -> some View {
+        HStack(spacing: 4) {
+            Text(item.shortID).font(TextStyle.mono).foregroundStyle(Ink.tertiary).textSelection(.enabled)
+            CopyButton(help: "Copy ID") { item.id }
+            Spacer(minLength: 4)
+            CopyButton(help: "Copy for an agent: ID, title, stage, next step and links as Markdown", size: 26,
+                       symbol: "doc.on.clipboard") {
+                model.agentBrief(for: item)
+            }
+            if isPanel {
+                IconButton("macwindow", help: "Open in its own window (⌘O)", size: 26) { model.openWindow(selection) }
             }
             Menu {
-                ForEach(Array(Set(model.allLabels + card.labels)).sorted(), id: \.self) { label in
-                    Toggle(label, isOn: Binding(
-                        get: { card.labels.contains(label) },
-                        set: { _ in Task { await model.toggleLabel(label, on: item) } }
-                    ))
+                Button("Rename") { model.shell.renaming = selection }
+                Button("Copy Link") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(item.link, forType: .string)
+                }
+                if let card = shared {
+                    ShareLink("Share Link", item: card.link)
+                    Divider()
+                    Button(card.archivedAt == nil ? "Archive" : "Restore") { Task { await model.setArchived(card.id, card.archivedAt == nil) } }
                 }
             } label: {
-                Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
+                Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.secondary).frame(width: 26, height: 26)
             }
-            .loomMenu(circle: true)
-            .controlSize(.small)
-            .help("Add or remove labels")
-            TextField("New", text: $newLabel)
-                .textFieldStyle(.plain)
-                .frame(width: 50)
-                .onSubmit {
-                    let label = newLabel.trimmingCharacters(in: .whitespaces).lowercased()
-                    newLabel = ""
-                    guard !label.isEmpty, !card.labels.contains(label) else { return }
-                    Task { await model.editShared(card.id, ["labels": .strings(card.labels + [label])]) }
-                }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Rename, archive, share link and more")
+            .accessibilityLabel("More actions")
+            if isPanel {
+                IconButton("xmark", help: "Close (Esc)", size: 26) { model.select(nil) }
+            }
         }
-        .padding(.vertical, 6)
+        .padding(.horizontal, isPanel ? 12 : 24)
+        .frame(height: 44)
     }
-}
 
-/// What the item links to: its module and parts, the agent items carrying it out (with their PRs, CI, review,
-/// evidence and handoff notes on this Mac), and the parts on other laptops.
-private struct LinksGroup: View {
-    let model: TodayModel
-    let card: SharedCard
-
-    var body: some View {
-        let children = model.shared.filter { $0.parent == card.id }
-        ContentGroup {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Links").font(.subheadline.weight(.semibold))
-                if let parent = card.parent, let title = model.title(ofShared: parent) {
-                    LinkRow(symbol: "shippingbox", title: "Part of \(title)") { model.select(.shared(parent)) }
-                }
-                ForEach(children) { child in
-                    LinkRow(symbol: "square.stack", title: child.title, detail: child.stage.words) { model.select(.shared(child.id)) }
-                }
-                ForEach(model.shell.links) { link in
-                    LinkedWorkView(model: model, link: link)
-                }
-                let local = Set(model.shell.links.map(\.id))
-                ForEach(Array(card.parts.enumerated()), id: \.offset) { entry in
-                    let part = entry.element
-                    if !local.contains(part.link.localID) {
-                        Label("\(part.link.localID) · \(part.stage.words) · another laptop", systemImage: "cpu")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if card.parent == nil && children.isEmpty && card.parts.isEmpty && model.shell.links.isEmpty {
-                    Text("No agent items or parts yet. Its stage moves once an agent item linked to it has facts.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+    private func load() async {
+        guard let client = model.client else { return }
+        do {
+            switch selection {
+            case .agent(let id):
+                detail = try await client.call("agent.get", args: ["id": id])
+            case .shared(let id):
+                detail = nil
+                links = (try? await client.call("shared.links", args: ["id": id])) ?? []
             }
-            .padding(12)
+            failure = nil
+        } catch {
+            failure = error.localizedDescription
         }
     }
 }
 
-private struct LinkedWorkView: View {
-    let model: TodayModel
-    let link: LinkedWork
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            LinkRow(symbol: "cpu", title: "\(link.id) · \(link.title)", detail: link.stage.words) {
-                model.page = .agents
-                model.select(.agent(link.id))
-            }
-            Facts(prs: link.prs, evidence: link.evidence, handoff: link.handoff)
-                .padding(.leading, 22)
-        }
-    }
-}
-
-/// PRs with CI and review, evidence and the handoff note.
-private struct Facts: View {
-    let prs: [PullRequestInfo]
-    let evidence: [EvidenceInfo]
-    let handoff: HandoffNote?
-
-    var body: some View {
-        ForEach(prs) { pr in
-            Link(destination: pr.url) {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.pull")
-                    Text("#\(pr.number)").monospacedDigit()
-                    Text(pr.title ?? pr.repo).lineLimit(1)
-                    Spacer(minLength: 4)
-                    CIDot(state: pr.ci)
-                    Text(pr.state.words).foregroundStyle(.secondary)
-                }
-                .font(.callout)
-            }
-            .help("CI \(pr.ci.words) · review \(pr.review.words)")
-            if pr.review != "none" {
-                Label("Review: \(pr.review.words)", systemImage: "checkmark.bubble")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        ForEach(evidence) { item in
-            Label {
-                Text("\(item.kind.words)\(item.reference.map { " · \($0)" } ?? "")").lineLimit(1)
-            } icon: {
-                Image(systemName: item.ok ? "checkmark.seal" : "xmark.seal").foregroundStyle(item.ok ? .green : .red)
-            }
-            .font(.caption)
-            .help(item.body)
-        }
-        if let handoff {
-            VStack(alignment: .leading, spacing: 2) {
-                Label("Handoff · \(handoff.updatedBy) · \(handoff.updatedAt.shortTime)", systemImage: "arrow.right.doc.on.clipboard")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text(handoff.body).font(.callout).textSelection(.enabled)
-            }
-        }
-    }
-}
-
-private struct LinkRow: View {
-    let symbol: String
-    let title: String
-    var detail: String?
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol).frame(width: 16)
-                Text(title).lineLimit(1)
-                Spacer(minLength: 4)
-                if let detail { Text(detail).foregroundStyle(.secondary) }
-            }
-            .font(.callout)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-// MARK: Agent item
-
-private struct AgentDetails: View {
-    let model: TodayModel
-    let detail: AgentDetail
-
-    var body: some View {
+extension BoardItem {
+    /// An agent item from its detail, for an item that is not on the board right now (done, or opened by a link).
+    init(detail: AgentDetail) {
         let work = detail.detail.work
-        let item = model.agentItems.first { $0.id == work.id }
-        ContentGroup {
-            VStack(alignment: .leading, spacing: 8) {
-                if let item {
-                    Breadcrumb(model: model, item: item, link: nil)
-                    TitleLine(model: model, item: item)
-                } else {
-                    Text(work.id).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    Text(work.title).font(.title3.weight(.semibold))
-                }
-            }
-            .padding(12)
-        }
-        ContentGroup {
-            VStack(spacing: 0) {
-                PropertyRow("Stage", symbol: "circle.dashed") { StageBadge(stage: work.stage) }
-                if let item {
-                    PropertyRow("Plan", symbol: "calendar") { PlanPicker(model: model, item: item) }
-                }
-                PropertyRow("Areas", symbol: "tag", wraps: true) {
-                    let areas = work.areas ?? []
-                    if areas.isEmpty { Text("None").foregroundStyle(.secondary) } else {
-                        FlowLayout(spacing: 4) { ForEach(areas, id: \.self) { LabelChip(label: $0) } }
-                    }
-                }
-                PropertyRow("Repo", symbol: "folder") { Text(work.repo ?? "None").foregroundStyle(.secondary) }
-                PropertyRow("Shared item", symbol: "square.grid.2x2", isLast: true) {
-                    if let id = detail.sharedID, let title = model.title(ofShared: id) {
-                        Button(title) {
-                            model.page = .board
-                            model.select(.shared(id))
-                        }
-                        .buttonStyle(.link)
-                        .lineLimit(1)
-                    } else {
-                        Text("Not linked").foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        if let body = work.body, !body.isEmpty {
-            ContentGroup {
-                Text(body).textSelection(.enabled).padding(12)
-            }
-        }
-        ContentGroup {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Links").font(.subheadline.weight(.semibold))
-                if let parent = work.parentID {
-                    LinkRow(symbol: "shippingbox", title: "Part of \(parent)") { model.select(.agent(parent)) }
-                }
-                ForEach(detail.detail.children) { child in
-                    LinkRow(symbol: "square.stack", title: "\(child.id) · \(child.title)", detail: child.stage.words) {
-                        model.select(.agent(child.id))
-                    }
-                }
-                Facts(prs: detail.detail.prs, evidence: detail.detail.evidence, handoff: detail.handoff)
-                if detail.detail.prs.isEmpty && detail.detail.evidence.isEmpty && detail.handoff == nil && detail.detail.children.isEmpty {
-                    Text("No PRs, evidence or handoff note yet.").font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            .padding(12)
-        }
-        if !detail.detail.comments.isEmpty {
-            ContentGroup {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Comments").font(.subheadline.weight(.semibold))
-                    ForEach(detail.detail.comments) { comment in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(comment.actorID).font(.caption.weight(.semibold))
-                                Spacer()
-                                Text(comment.createdAt.shortTime).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text(comment.body).textSelection(.enabled)
-                        }
-                    }
-                }
-                .padding(12)
-            }
-        }
-    }
-}
-
-// MARK: Parts shared by both
-
-/// The space, the id and a copy button above the title.
-private struct Breadcrumb: View {
-    let model: TodayModel
-    let item: BoardItem
-    let link: String?
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if let space = model.shell.spaces.first(where: { $0.holds(item.repo) }) {
-                Text(space.name)
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-            }
-            Text(item.shortID).monospacedDigit()
-            Spacer()
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(link ?? item.id, forType: .string)
-            } label: {
-                Image(systemName: "doc.on.doc")
-            }
-            .loomButton(circle: true)
-            .controlSize(.mini)
-            .help(link == nil ? "Copy ID" : "Copy Link")
-        }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(.secondary)
+        self.init(AgentCard(
+            id: work.id, title: work.title, stage: work.stage, pr: nil, on: nil, state: nil, horizon: work.horizon,
+            planRank: nil, repo: work.repo, parentID: work.parentID, areas: work.areas, accountable: nil,
+            stageSince: work.stageSince, stageCause: work.stageCause, ask: nil, health: nil, sharedID: detail.sharedID
+        ))
     }
 }
 
@@ -488,155 +213,220 @@ private struct TitleLine: View {
 
     var body: some View {
         if model.shell.renaming == item.selection {
-            TitleField(title: item.title, font: .title3.weight(.semibold)) { title in
+            TitleField(title: item.title, font: TextStyle.display) { title in
                 if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
             }
         } else {
-            HStack(alignment: .firstTextBaseline) {
-                Text(item.title)
-                    .font(.title3.weight(.semibold))
-                    .textSelection(.enabled)
-                    .onTapGesture(count: 2) { model.shell.renaming = item.selection }
-                Spacer(minLength: 4)
-                Button {
-                    model.shell.renaming = item.selection
-                } label: {
-                    Image(systemName: "pencil")
-                }
-                .buttonStyle(.borderless)
-                .help("Rename (⇧⌘R)")
-            }
+            Text(item.title)
+                .displayStyle()
+                .foregroundStyle(Ink.label)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .onTapGesture(count: 2) { model.shell.renaming = item.selection }
+                .accessibilityAddTraits(.isHeader)
         }
     }
 }
 
-private struct PlanPicker: View {
+/// The stage, the fact that moved it there and since when, the seven-step track, and what it waits on next.
+private struct StageBlock: View {
     let model: TodayModel
     let item: BoardItem
+    let since: Date?
+    let cause: String?
 
     var body: some View {
-        Menu {
-            ForEach(Lane.allCases) { lane in
-                Button(lane.title) { Task { await model.move(item, to: lane, before: nil) } }
-                    .disabled(lane == item.lane)
-            }
-        } label: {
-            Label(item.lane.title, systemImage: item.lane.symbol)
-        }
-        .loomMenu()
-        .controlSize(.small)
-        .help("Plan: moves the item between lanes (⌘] and ⌘[); its stage stays what the facts say")
-    }
-}
-
-/// Every change, newest first: what changed, from what, to what, who and when.
-private struct HistoryList: View {
-    let changes: [FieldChange]
-
-    var body: some View {
-        if changes.isEmpty {
-            ContentUnavailableView("No changes yet", systemImage: "clock.arrow.circlepath",
-                                   description: Text("Edits, plan moves and stage changes show here."))
-                .padding(.top, 40)
-        } else {
-            LazyVStack(spacing: 8) {
-                ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
-                    ContentGroup { ChangeRow(change: change) }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(item.ended.map { $0.words.capitalized } ?? StageTrack.name(item.stage)).font(TextStyle.headline).foregroundStyle(Ink.label)
+                if let line = sinceLine {
+                    Text(line).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(2)
                 }
             }
+            StageTrack(stage: item.stage, isLarge: true)
+            HStack(spacing: 0) {
+                ForEach(Array(StageTrack.names.enumerated()), id: \.offset) { index, name in
+                    let current = StageTrack.stages.firstIndex(of: item.stage) == index
+                    Text(name)
+                        .font(.system(size: 11, weight: current ? .semibold : .regular))
+                        .foregroundStyle(current ? Ink.label : Ink.tertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .accessibilityHidden(true)
+            Rectangle().fill(Ink.line).frame(height: 1)
+            next
+        }
+        .padding(14)
+        .surface(Radius.group)
+        .help("The stage comes from PRs, CI, QA and releases; a drag never moves it")
+    }
+
+    private var sinceLine: String? {
+        let time = since.map { $0.formatted(Calendar.current.isDateInToday($0) ? .dateTime.hour().minute() : .dateTime.day().month().hour().minute()) }
+        switch (time, cause) {
+        case let (time?, cause?): return "since \(time), \(cause)"
+        case let (time?, nil): return "since \(time)"
+        case let (nil, cause?): return cause
+        default: return nil
+        }
+    }
+
+    @ViewBuilder
+    private var next: some View {
+        if let ask = item.ask {
+            HStack(spacing: 8) {
+                HealthDot(.waits)
+                Text(ask == "merge_gate" ? "Waits on your merge approval" : ask == "review" ? "Waits on your review" : "Waits on your answer")
+                    .font(TextStyle.callout).foregroundStyle(Ink.label)
+                Spacer(minLength: 4)
+                Button("Open ask") { model.page = .today }.buttonStyle(.loom(.secondary, small: true))
+            }
+        } else if let health = item.health {
+            HStack(spacing: 8) {
+                HealthDot(word: health.state)
+                Text(health.state == "quiet" ? "\(health.session) has been quiet for \(health.minutes) min" : "\(health.session) is working on it")
+                    .font(TextStyle.callout).foregroundStyle(health.state == "working" ? Ink.secondary : Ink.ask)
+            }
+        } else {
+            Text(Self.waitsFor(item.stage)).font(TextStyle.callout).foregroundStyle(Ink.secondary)
+        }
+    }
+
+    /// What a stage waits on to move.
+    static func waitsFor(_ stage: String) -> String {
+        switch stage {
+        case "planned": "Next: a run starts on it."
+        case "building": "Next: a PR opens."
+        case "in_pr": "Next: CI and review pass, then a merge."
+        case "merged": "Next: a QA deploy or a release takes it."
+        case "on_qa": "Next: QA evidence is recorded."
+        case "qa_verified": "Next: a prod release takes it."
+        case "in_prod": "Shipped."
+        default: "Its stage moves as facts arrive."
         }
     }
 }
 
-private struct ChangeRow: View {
-    let change: FieldChange
+/// What people own: assignee or session, plan, module, labels and repo.
+private struct Properties: View {
+    let model: TodayModel
+    let item: BoardItem
+    let card: SharedCard?
+    let detail: AgentDetail?
+    @State private var newLabel = ""
 
-    private var symbol: String {
-        switch change.field {
-        case "title": "textformat"
-        case "body", "body_md": "text.alignleft"
-        case "stage": "circle.dashed"
-        case "horizon", "plan": "calendar"
-        case "rank": "arrow.up.arrow.down"
-        case "assignee", "accountable_id": "person"
-        case "labels", "areas": "tag"
-        case "parent", "parent_id": "shippingbox"
-        case "repo": "folder"
-        case "archived": "archivebox"
-        default: "pencil"
+    var body: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) {
+            if let card {
+                row("Assignee") {
+                    Menu {
+                        Button("No one") { Task { await model.editShared(card.id, ["assignee": .null]) } }
+                        ForEach(model.teammates) { person in
+                            Button(person.label) { Task { await model.editShared(card.id, ["assignee": .string(person.id)]) } }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if let assignee = card.assignee { Avatar(name: assignee) }
+                            Text(card.assignee ?? "No one").foregroundStyle(card.assignee == nil ? Ink.tertiary : Ink.label)
+                        }
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .help("Change the assignee")
+                }
+            } else {
+                row("Session") {
+                    if let health = item.health {
+                        HStack(spacing: 6) { HealthDot(word: health.state); Text(health.words) }
+                    } else {
+                        Text("None live").foregroundStyle(Ink.tertiary)
+                    }
+                }
+            }
+            row("Plan") {
+                Menu {
+                    ForEach(Lane.allCases) { lane in
+                        Button(lane.title) { Task { await model.move(item, to: lane, before: nil) } }.disabled(lane == item.lane)
+                    }
+                } label: {
+                    PillLabel(title: item.lane.title, symbol: "chevron.down")
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .help("Plan: moves it between Now, Next and Later (⌘] and ⌘[). Its stage stays what the facts say.")
+            }
+            if let card {
+                row("Module") {
+                    Menu {
+                        Button("None") { Task { await model.editShared(card.id, ["parent": .null]) } }
+                        ForEach(model.shared.filter { $0.id != card.id && $0.isOpen && $0.archivedAt == nil }) { other in
+                            Button(other.title) { Task { await model.editShared(card.id, ["parent": .string(other.id)]) } }
+                        }
+                    } label: {
+                        Text(model.title(ofShared: card.parent) ?? "None").foregroundStyle(card.parent == nil ? Ink.tertiary : Ink.label).lineLimit(1)
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                }
+                row("Labels") {
+                    FlowLayout(spacing: 4) {
+                        ForEach(card.labels, id: \.self) { label in
+                            ToneChip(label).contextMenu { Button("Remove \(label)") { Task { await model.toggleLabel(label, on: item) } } }
+                        }
+                        TextField("Add", text: $newLabel)
+                            .textFieldStyle(.plain)
+                            .font(TextStyle.callout)
+                            .frame(width: 60)
+                            .onSubmit {
+                                let label = newLabel.trimmed.lowercased()
+                                newLabel = ""
+                                guard !label.isEmpty, !card.labels.contains(label) else { return }
+                                Task { await model.editShared(card.id, ["labels": .strings(card.labels + [label])]) }
+                            }
+                            .accessibilityLabel("Add a label")
+                    }
+                }
+                row("Repo") {
+                    Menu {
+                        Button("None") { Task { await model.editShared(card.id, ["repo": .null]) } }
+                        ForEach(model.shell.spaces) { space in
+                            Button(space.name) { Task { await model.editShared(card.id, ["repo": .string(space.key)]) } }
+                        }
+                    } label: {
+                        Text(model.shell.spaces.first { $0.holds(card.repo) }?.name ?? card.repo ?? "None").lineLimit(1)
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                }
+            } else if let work = detail?.detail.work {
+                if let areas = work.areas, !areas.isEmpty {
+                    row("Areas") { FlowLayout(spacing: 4) { ForEach(areas, id: \.self) { ToneChip($0) } } }
+                }
+                row("Repo") { Text(work.repo ?? "None").foregroundStyle(work.repo == nil ? Ink.tertiary : Ink.label) }
+            }
         }
+        .font(TextStyle.body)
+        .task { await model.loadTeammates() }
     }
 
-    private var title: String {
-        switch change.field {
+    private func row<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {
+        GridRow {
+            Text(title).font(TextStyle.callout).foregroundStyle(Ink.tertiary).frame(width: 80, alignment: .leading)
+            value().frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+        }
+    }
+}
+
+extension FieldChange {
+    /// A field as Activity names it.
+    static func name(_ field: String) -> String {
+        switch field {
         case "body", "body_md": "Description"
-        case "horizon": "Plan"
+        case "horizon", "plan": "Plan"
         case "rank": "Order"
         case "parent", "parent_id": "Module"
-        case "repo": "Space"
-        default: change.field.words.capitalized
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 16)
-                Text(title).font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(change.at.shortTime).font(.caption).foregroundStyle(.secondary)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                value(change.old.label, isOld: true)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(.tertiary)
-                    value(change.new.label, isOld: false)
-                }
-            }
-            .font(.callout)
-            Text(change.actor).font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func value(_ text: String, isOld: Bool) -> some View {
-        let empty = text.isEmpty || text == "—"
-        return Text(empty ? "None" : text.words)
-            .lineLimit(change.field.hasPrefix("body") ? 4 : 2)
-            .foregroundStyle(isOld ? .secondary : .primary)
-            .strikethrough(isOld && !empty, color: .secondary)
-            .italic(empty)
-    }
-}
-
-/// A property line: icon and name on the left, its control on the right.
-private struct PropertyRow<Control: View>: View {
-    let title: String
-    let symbol: String
-    var isLast = false
-    var wraps = false
-    @ViewBuilder let control: () -> Control
-
-    init(_ title: String, symbol: String, isLast: Bool = false, wraps: Bool = false, @ViewBuilder control: @escaping () -> Control) {
-        self.title = title
-        self.symbol = symbol
-        self.isLast = isLast
-        self.wraps = wraps
-        self.control = control
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 18)
-            Text(title).fixedSize(horizontal: wraps, vertical: false)
-            Spacer(minLength: 8)
-            control().fixedSize(horizontal: !wraps, vertical: true)
-        }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 38)
-        .overlay(alignment: .bottom) {
-            if !isLast { Divider().padding(.leading, 38) }
+        case "repo": "Repo"
+        case "accountable_id", "assignee": "Assignee"
+        default: field.words.capitalized
         }
     }
 }

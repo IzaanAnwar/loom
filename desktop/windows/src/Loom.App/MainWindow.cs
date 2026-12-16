@@ -349,7 +349,7 @@ public sealed class MainWindow : Window
         else pages[Showing].Render();
         panel.Render();
         RenderNeedsYou();
-        panelColumn.Width = new GridLength(Model.Selected is null ? 0 : 340);
+        panelColumn.Width = new GridLength(Model.Selected is null ? 0 : 400);
         errorBar.Message = Model.Error ?? "";
         errorBar.IsOpen = Model.Error is not null && Model.Today is not null;
     }

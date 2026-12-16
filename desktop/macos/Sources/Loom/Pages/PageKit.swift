@@ -304,7 +304,7 @@ struct MarkdownText: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private enum Block { case heading(Int, String), code(String), text(String) }
+    private enum Block { case heading(Int, String), code(String), text(String), item(String, checked: Bool?) }
 
     private var blocks: [Block] {
         var out: [Block] = []
@@ -321,7 +321,11 @@ struct MarkdownText: View {
             }
             if code != nil { code?.append(line); continue }
             let hashes = line.prefix(while: { $0 == "#" }).count
-            if hashes > 0, hashes <= 6, line.dropFirst(hashes).hasPrefix(" ") {
+            let bare = line.trimmingCharacters(in: .whitespaces)
+            if let item = Self.listItem(bare) {
+                flush()
+                out.append(item)
+            } else if hashes > 0, hashes <= 6, line.dropFirst(hashes).hasPrefix(" ") {
                 flush()
                 out.append(.heading(hashes, String(line.dropFirst(hashes + 1))))
             } else if line.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -335,12 +339,38 @@ struct MarkdownText: View {
         return out
     }
 
+    /// "- [ ] x", "- [x] x", "- x", "* x" or "1. x" as a list item; a checkbox item says whether it is checked.
+    private static func listItem(_ line: String) -> Block? {
+        for marker in ["- ", "* ", "+ "] where line.hasPrefix(marker) {
+            let rest = String(line.dropFirst(2))
+            if rest.hasPrefix("[ ] ") { return .item(String(rest.dropFirst(4)), checked: false) }
+            if rest.lowercased().hasPrefix("[x] ") { return .item(String(rest.dropFirst(4)), checked: true) }
+            return .item(rest, checked: nil)
+        }
+        if let dot = line.firstIndex(of: "."), line[..<dot].allSatisfy(\.isNumber), !line[..<dot].isEmpty,
+           line[line.index(after: dot)...].hasPrefix(" ") {
+            return .item(String(line[line.index(dot, offsetBy: 2)...]), checked: nil)
+        }
+        return nil
+    }
+
     @ViewBuilder
     private func block(_ block: Block) -> some View {
         switch block {
+        case .item(let text, let checked):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let checked {
+                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(checked ? Ink.ok : Ink.tertiary)
+                        .accessibilityLabel(checked ? "Done" : "Not done")
+                } else {
+                    Text("•").foregroundStyle(Ink.tertiary)
+                }
+                Text(inline(text)).fixedSize(horizontal: false, vertical: true)
+            }
         case .heading(let level, let text):
-            Text(inline(text)).font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
-                .padding(.top, 4)
+            Text(inline(text)).font(level <= 2 ? TextStyle.headline : TextStyle.body.weight(.semibold))
+                .padding(.top, 6)
         case .code(let text):
             ScrollView(.horizontal) {
                 Text(text).font(.system(.callout, design: .monospaced)).padding(8)
