@@ -217,3 +217,27 @@ fn r3_s2_a_weakening_clears_only_on_a_review_of_a_descendant() {
     env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &next));
     assert_eq!(card_flags(&mut env, &w).1, None, "a review of a descendant clears it");
 }
+
+/// A file written to a scratchpad or a temporary folder (a report, a log) is no edit to what the tests test: a
+/// passing run before it still proves the claim; an edit to a source file after it does not.
+#[test]
+fn a_note_in_a_scratchpad_leaves_a_passing_run_standing() {
+    let mut env = Env::new("claims-scratchpad");
+    env.start_session("s1");
+    let w = env.work("Invoice totals");
+    let run = env.builder("s1", &w).unwrap();
+    let wrote = |env: &mut Env, path: &str| {
+        let (rid, sid, path) = (run.id.clone(), run.session_id.clone().unwrap(), path.to_string());
+        env.emit(&session(&sid), Source::Hook, move |ctx| {
+            NewEvent::new(ty::FILE_CHANGED, &ctx.actor.id, Source::Hook).session(Some(&sid)).run(Some(&rid)).subject(path)
+        });
+    };
+    wrote(&mut env, "/Users/me/Work/acme/loom/src/totals.rs");
+    ran(&mut env, &run, "cargo test", true);
+    wrote(&mut env, "/private/tmp/claude-501/-Users-me/abc/scratchpad/report.md");
+    wrote(&mut env, "/tmp/run.log");
+    let rid = run.id.clone();
+    assert!(env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "notes are not edits");
+    wrote(&mut env, "/Users/me/Work/acme/loom/src/totals.rs");
+    assert!(!env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "a source edit after the run is");
+}
