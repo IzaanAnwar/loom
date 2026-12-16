@@ -31,6 +31,26 @@ pub fn verdict(code: Option<i32>, stderr: &str) -> Result<(), String> {
     Err(refused(why))
 }
 
+/// What `pkcheck` says before any prompt (without `--allow-user-interaction`, CER-658): only "it needs you" (2) lets
+/// loom ask. A yes without asking (0: a polkit rule or a kept answer allows it) proves nobody is at the keyboard, so
+/// it refuses; anything else refuses as the prompt would.
+pub fn silent_verdict(code: Option<i32>, stderr: &str) -> Result<(), String> {
+    match code {
+        Some(2) => Ok(()),
+        Some(0) => Err(refused(
+            "polkit allows loom's owner check without asking you (a rule or a kept answer), so it proves nobody is at \
+             the keyboard",
+        )),
+        _ => verdict(code, stderr),
+    }
+}
+
+/// The process polkit checks: pid, start time and uid (`pkcheck --process pid,start-time,uid`), so a reused pid or
+/// another user's process is never the one checked.
+pub fn subject(pid: u32, start: u64, uid: u32) -> String {
+    format!("{pid},{start},{uid}")
+}
+
 /// The start time field of `/proc/<pid>/stat` (field 22, counted after the command name, which may hold spaces and
 /// parentheses). With the pid it names this process exactly, so polkit can't check a reused pid.
 pub fn start_time(stat: &str) -> Option<u64> {
@@ -50,16 +70,27 @@ pub fn authenticate() -> Result<(), String> {
     let Some(start) = start_time(&stat) else {
         return Err(refused("loom could not name its own process to polkit"));
     };
-    let subject = format!("{},{start}", std::process::id());
+    // SAFETY: getuid takes nothing and cannot fail.
+    let subject = subject(std::process::id(), start, unsafe { libc::getuid() });
+    let pkcheck = |interactive: bool| {
+        let mut cmd = Command::new(PKCHECK);
+        cmd.args(["--action-id", ACTION, "--process", &subject]);
+        if interactive {
+            cmd.arg("--allow-user-interaction");
+        }
+        cmd.env_clear()
+            .envs(crate::plain_env(&["LANG", "LC_ALL", "LC_MESSAGES"]))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+    };
+    match pkcheck(false).ok().and_then(|child| crate::finish(child, crate::ANSWER_WITHIN)) {
+        Some(out) => silent_verdict(out.status.code(), &String::from_utf8_lossy(&out.stderr))?,
+        None => return Err(refused("polkit could not be started")),
+    }
     let mut agent = terminal_agent(&subject);
-    let checked = Command::new(PKCHECK)
-        .args(["--action-id", ACTION, "--process", &subject, "--allow-user-interaction"])
-        .env_clear()
-        .envs(crate::plain_env(&["LANG", "LC_ALL", "LC_MESSAGES"]))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn();
+    let checked = pkcheck(true);
     let out = match checked {
         Ok(child) => crate::finish(child, crate::ANSWER_WITHIN),
         Err(_) => {
@@ -168,6 +199,22 @@ mod tests {
         let stderr = "Error checking for authorization org.loom.owner-proof: GDBus.Error:org.freedesktop.PolicyKit1.\
                       Error.Failed: Action org.loom.owner-proof is not registered";
         assert!(verdict(Some(127), stderr).unwrap_err().contains("polkit action is not installed"));
+    }
+
+    /// CER-658: the check before any prompt goes on only when polkit needs the person; a silent yes refuses.
+    #[test]
+    fn a_silent_yes_refuses_and_only_a_needed_prompt_goes_on() {
+        assert_eq!(silent_verdict(Some(2), ""), Ok(()));
+        let yes = silent_verdict(Some(0), "").unwrap_err();
+        assert!(yes.contains("without asking you") && yes.contains("on the board"), "{yes}");
+        for code in [Some(1), Some(3), Some(127), None] {
+            assert!(silent_verdict(code, "").unwrap_err().contains("on the board"), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn the_subject_names_pid_start_time_and_uid() {
+        assert_eq!(subject(4242, 987654, 1000), "4242,987654,1000");
     }
 
     #[test]

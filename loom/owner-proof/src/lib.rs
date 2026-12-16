@@ -26,9 +26,24 @@ pub fn refused(why: &str) -> String {
 /// agent's shell has neither (it runs in its own session, or without a console), so it never gets a dialog.
 pub const TERMINAL: &str = if cfg!(windows) { "CONIN$" } else { "/dev/tty" };
 
-/// The process has a terminal: someone at a keyboard could have typed this.
+/// The process has a terminal: someone at a keyboard could have typed this. On Windows the console must also be the
+/// process's own input and have a window (CER-658): an agent's shell reads a pipe, and a console made without a window
+/// can still open `CONIN$`, but nobody types into either.
 pub fn at_terminal() -> bool {
-    opens(TERMINAL)
+    #[cfg(windows)]
+    {
+        typed_at_console(windows::stdin_is_console(), windows::console_has_window()) && opens(TERMINAL)
+    }
+    #[cfg(not(windows))]
+    {
+        opens(TERMINAL)
+    }
+}
+
+/// Windows: a person types at this console only when stdin is the console itself (not a pipe or a file) and the
+/// console has a window (a console made with `CREATE_NO_WINDOW` has none; a terminal's pseudo console has one).
+pub fn typed_at_console(stdin_is_console: bool, has_window: bool) -> bool {
+    stdin_is_console && has_window
 }
 
 fn opens(device: &str) -> bool {
@@ -162,6 +177,16 @@ mod tests {
     #[test]
     fn a_device_that_does_not_open_is_no_terminal() {
         assert!(!opens(if cfg!(windows) { r"\\.\no-such-console" } else { "/no/such/tty" }));
+    }
+
+    /// CER-658: an agent's process on Windows (stdin a pipe, or a console without a window) is no person at a console,
+    /// whatever `CONIN$` says.
+    #[test]
+    fn only_stdin_on_a_console_with_a_window_is_typed_at() {
+        assert!(typed_at_console(true, true));
+        assert!(!typed_at_console(false, true), "stdin is a pipe");
+        assert!(!typed_at_console(true, false), "a hidden console");
+        assert!(!typed_at_console(false, false));
     }
 
     #[test]

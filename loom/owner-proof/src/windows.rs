@@ -2,7 +2,7 @@
 //! console window when there is one, so it opens in front of the terminal the owner typed in.
 
 use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
-use windows::Win32::System::Console::GetConsoleWindow;
+use windows::Win32::System::Console::{CONSOLE_MODE, GetConsoleMode, GetConsoleWindow, GetStdHandle, STD_INPUT_HANDLE};
 use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
 use windows::core::{HSTRING, factory};
 use windows_future::IAsyncOperation;
@@ -25,6 +25,19 @@ fn available() -> Result<(), String> {
         .and_then(|op| op.join())
         .map_err(|_| refused("Windows Hello could not be started"))?;
     hello::availability(available.0)
+}
+
+/// Stdin is a console input buffer: a pipe or a file has no console mode.
+pub fn stdin_is_console() -> bool {
+    let mut mode = CONSOLE_MODE::default();
+    // SAFETY: GetStdHandle takes a constant; GetConsoleMode writes one CONSOLE_MODE to a local that outlives the call.
+    unsafe { GetStdHandle(STD_INPUT_HANDLE).is_ok_and(|stdin| GetConsoleMode(stdin, &mut mode).is_ok()) }
+}
+
+/// The process's console has a window (a pseudo console's counts): one made without a window has none.
+pub fn console_has_window() -> bool {
+    // SAFETY: GetConsoleWindow takes nothing and returns a handle or null.
+    !unsafe { GetConsoleWindow() }.is_invalid()
 }
 
 /// The request owned by the console window, so Windows puts the dialog in front of it.
