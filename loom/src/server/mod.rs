@@ -166,6 +166,7 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
     let sweeper = state.db.clone();
     let perf_writer = (state.db.clone(), state.perf.clone());
     if !args.no_sync {
+        crate::link::read_secrets_once(app);
         crate::link::spawn_background(app.db.path().to_path_buf(), app.cfg.clone());
     }
     let syncer = (!args.no_sync).then(|| state.db.clone());

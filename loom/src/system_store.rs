@@ -14,7 +14,7 @@
 //! Credential Manager entry or the Secret Service item without a prompt: no weaker than a 0600 file, but no barrier
 //! to a script an agent writes and runs (kept as built, D-1102; CONTRACT's threat model says so).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -125,30 +125,77 @@ pub enum Held {
     NoStore,
 }
 
+/// The values this process read from the store, by account: each is read once per process, so `loom serve`, which
+/// reads its secrets when it starts, never asks the store again on a background pass (macOS asks once per item and
+/// binary, "Always Allow").
+fn read_once() -> &'static Mutex<BTreeMap<String, String>> {
+    static VALUES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    &VALUES
+}
+
+fn remember(s: &Secret, value: &str) {
+    if let Ok(mut v) = read_once().lock() {
+        v.insert(s.account.clone(), value.to_string());
+    }
+}
+
+/// Drops this process's copy of the secret, so the next use reads the store again (a hub that refused its token).
+pub fn forget(s: &Secret) {
+    if let Ok(mut v) = read_once().lock() {
+        v.remove(&s.account);
+    }
+}
+
+fn remembered(s: &Secret) -> Option<String> {
+    read_once().lock().ok().and_then(|v| v.get(&s.account).cloned())
+}
+
 /// The secret in `store`; when the store has none, its old file's value moved in and the file deleted.
 pub fn load(store: &dyn Store, s: &Secret) -> Result<Held> {
-    locked(s, || load_unlocked(store, s))
+    if let Some(v) = remembered(s) {
+        // The store holds it: a file that came back since is never read, only deleted.
+        remove(&s.file)?;
+        return Ok(Held::Value(v));
+    }
+    let held = locked(s, || load_unlocked(store, s))?;
+    if let Held::Value(v) = &held {
+        remember(s, v);
+    }
+    Ok(held)
 }
 
 /// The secret, or a new one from `make` put in the store; `None` when the store can't be used.
 pub fn load_or_create(store: &dyn Store, s: &Secret, make: impl FnOnce() -> Result<String>) -> Result<Option<String>> {
-    locked(s, || match load_unlocked(store, s)? {
+    if let Some(v) = remembered(s) {
+        remove(&s.file)?;
+        return Ok(Some(v));
+    }
+    let value = locked(s, || match load_unlocked(store, s)? {
         Held::Value(v) => Ok(Some(v)),
         Held::NoStore => Ok(None),
         Held::Missing => match put(store, s, &make()?)? {
             Held::Value(v) => Ok(Some(v)),
             _ => Ok(None),
         },
-    })
+    })?;
+    if let Some(v) = &value {
+        remember(s, v);
+    }
+    Ok(value)
 }
 
 /// Puts `value` in the store and deletes the old file; false when the store can't be used.
 pub fn keep(store: &dyn Store, s: &Secret, value: &str) -> Result<bool> {
-    locked(s, || Ok(matches!(put(store, s, value)?, Held::Value(_))))
+    let kept = locked(s, || Ok(matches!(put(store, s, value)?, Held::Value(_))))?;
+    if kept {
+        remember(s, value);
+    }
+    Ok(kept)
 }
 
 /// Removes the secret from the store (when one is used) and its file.
 pub fn delete(store: Option<&dyn Store>, s: &Secret) -> Result<()> {
+    forget(s);
     if let Some(store) = store {
         match store.delete(&s.account) {
             Ok(()) | Err(None) => {}
@@ -486,6 +533,8 @@ pub(crate) mod fake {
     pub struct Fake {
         pub items: RefCell<BTreeMap<String, String>>,
         pub unusable: bool,
+        /// How many reads reached it.
+        pub reads: std::cell::Cell<usize>,
     }
 
     impl Fake {
@@ -503,6 +552,7 @@ pub(crate) mod fake {
 
     impl Store for Fake {
         fn read(&self, account: &str) -> Reply<Option<String>> {
+            self.reads.set(self.reads.get() + 1);
             if self.unusable {
                 return Err(None);
             }
@@ -528,6 +578,28 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::Fake;
     use super::*;
+
+    /// The store is read once per process for each secret: `loom serve` reads its secrets at start and its
+    /// background passes use that copy, so macOS asks once per item and binary. `forget` (a refused hub token) reads
+    /// it again; `keep` and `delete` keep the copy in step.
+    #[test]
+    fn a_secret_is_read_from_the_store_once_per_process() {
+        let dir = scratch("once");
+        let s = Secret::new(&dir.join("loom.db"), "hub.token", "the hub token", hex);
+        let store = Fake::default();
+        keep(&store, &s, &"ab".repeat(32)).unwrap();
+        let after_keep = store.reads.get();
+        for _ in 0..5 {
+            assert_eq!(load(&store, &s).unwrap(), Held::Value("ab".repeat(32)));
+        }
+        assert_eq!(store.reads.get(), after_keep, "no pass asks the store again");
+        forget(&s);
+        assert_eq!(load(&store, &s).unwrap(), Held::Value("ab".repeat(32)));
+        assert_eq!(store.reads.get(), after_keep + 1, "forgotten: read once more");
+        delete(Some(&store), &s).unwrap();
+        assert_eq!(load(&store, &s).unwrap(), Held::Missing, "deleted: nothing kept in the process");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn hex(t: &str) -> bool {
         t.len() >= 32 && t.bytes().all(|b| b.is_ascii_hexdigit())

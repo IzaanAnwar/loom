@@ -975,6 +975,20 @@ pub const EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `loom serve` keeps the link going while the board is open: a pass a minute on a connection of its own (the
 /// board's database thread never waits on the network). A laptop that isn't linked does nothing.
+/// `loom serve` at start, on a linked laptop: reads the hub token and the team key once, so any prompt of the
+/// system's store comes then and every background pass uses this process's copy (`system_store`).
+pub fn read_secrets_once(app: &mut App) {
+    if app.read(|r, _| linked(r)).ok().flatten().is_none() {
+        return;
+    }
+    if let Err(e) = read_token(app) {
+        eprintln!("loom serve: team link: {}", e.message);
+    }
+    if let Err(e) = crate::domain::team::sealed::LaptopKey::load_or_create(app.db.path()) {
+        eprintln!("loom serve: team key: {}", e.message);
+    }
+}
+
 pub fn spawn_background(db: PathBuf, cfg: crate::config::Config) {
     let _ = std::thread::Builder::new().name("loom-link".into()).spawn(move || {
         loop {
@@ -991,6 +1005,10 @@ pub fn spawn_background(db: PathBuf, cfg: crate::config::Config) {
                 pass(&mut app, &HttpTransport::new(&link.url, &token), &rules::AllowList).map(Some)
             };
             if let Err(e) = pass_once() {
+                // A refused token may have been replaced (`link join` again): the next pass reads the store anew.
+                if e.code == crate::error::ErrorCode::Refused {
+                    system_store::forget(&token_secret(&db));
+                }
                 eprintln!("loom serve: team link: {}", e.message);
             }
             std::thread::sleep(EVERY);
