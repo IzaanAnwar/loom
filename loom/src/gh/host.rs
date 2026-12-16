@@ -343,9 +343,13 @@ thread_local! {
     static INSTANCE: std::cell::RefCell<Option<Setup>> = const { std::cell::RefCell::new(None) };
 }
 
-/// `configure` for this thread only (a desktop instance's worker): it wins over the process's setup here.
+/// `configure` for this thread only (a desktop instance's worker): it wins over the process's setup here. A thread
+/// once isolated stays isolated.
 pub fn configure_thread(gh: &GhConfig, keychain: bool) {
-    INSTANCE.with(|i| *i.borrow_mut() = Some(Setup { host: gh.host.clone(), keychain, isolated: false }));
+    INSTANCE.with(|i| {
+        let isolated = i.borrow().as_ref().is_some_and(|s| s.isolated);
+        *i.borrow_mut() = Some(Setup { host: gh.host.clone(), keychain: keychain && !isolated, isolated });
+    });
 }
 
 /// This thread reaches no signed-in GitHub at all: neither loom's stored token nor the `gh` CLI's sign-in.

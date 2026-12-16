@@ -548,6 +548,8 @@ mod tests {
         let gh = loom::gh::GhConfig::default();
         assert!(github::repos(&gh).unwrap_err().message.contains("scratch files"), "nor the gh CLI's sign-in");
         assert_eq!(github::status(&gh).via, "none");
+        github::configure_thread(&gh, true);
+        assert!(github::repos(&gh).is_err() && !github::keychain_allowed(), "a later setup never undoes the isolation");
         drop(runtime);
         let _ = std::fs::remove_dir_all(dir);
     }
