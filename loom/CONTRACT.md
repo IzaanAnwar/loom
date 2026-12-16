@@ -6,6 +6,89 @@ Build and install: `make -C loom install` (builds `web/` with pnpm when it exist
 
 Look at the board on demo data: `pnpm -C web demo` seeds a scratch database through the CLI and hooks (fourteen items over every state, four named sessions, agents running, waiting, stalled, lost, completed and failed, two releases from a scratch clone, next and later items with stale ones and untriaged issues for the Planned page, epics on now and next with an agent's added child and an agent's plan proposal for the Roadmap, handoffs, area claims, messages between sessions and from the owner, and a held release lease), runs `loom serve --port 7980` on it with a fake `gh` (`web/scripts/demo-gh.mjs`: PRs, reviews, review comments, commits, issues, deploys and comment mirroring) and serves the web app on http://localhost:5180 with the API proxied and signed in. It never touches the real database or GitHub; its PR and issue numbers are 9001 and up, so none is a real one, and the board says it shows demo data. `LOOM_DEMO_PORT` and `LOOM_DEMO_API_PORT` move it.
 
+## Desktop and shared board
+
+The shared board uses canonical `shared:<ULID>` ids. They have no overlap with local
+work ids. A local item belongs to a laptop and links to a shared id. The hub owns
+shared content and its canonical item link. Linked agent facts supply the stage.
+Ordering and planning updates carry no stage field.
+
+The websocket contract uses JSON frames tagged by `type`. Subscribe with the
+last applied sequence, then apply change, snapshot, chat, receipt and sealed
+frames in sequence order. The hub scopes frames to the authenticated subscriber.
+A sealed frame names only the waiting send; its payload comes only through the hub's
+one-time take. Only a subscriber that asks for it (`sealed_wakes: true` on subscribe,
+`sealed_wakes=true` on `/hub/v1/events`) gets one; an older reader gets none and finds
+its sends by its room pass. A reconnect subscribes from the persisted cursor.
+A cursor older than the hub keeps gets one `snapshot` that replaces the client's
+board. A change whose item has `ended: "cancelled"` removes it. Chat, receipt and
+sealed frames only wake the link's room pass, which delivers them. Presence
+frames carry no sequence: the hub sends each person's sessions on subscribe and
+when they change. Room envelopes keep `work` as a local item id; a shared item
+travels in `shared_work`, which older laptops ignore.
+
+The desktop bridge takes `call(name, args)` and returns a JSON value or a
+structured error. These are the named operations for the first desktop app.
+
+| Name | Args | Result |
+|---|---|---|
+| `today.get` | `{}` | Today sections and workload warnings |
+| `agent.list` | `{done?}` | Local agent cards still going, or with `done` the newest finished |
+| `team.list` | `{}` | The hub's people `{id, name}` |
+| `agent.get` | `{id}` | Local item, its whole history, handoff note and links |
+| `shared.list` | `{}` | Shared cards |
+| `shared.create` | `{title, body, parent, assignee, labels, horizon?}` | Created shared card |
+| `shared.order` | `{id, before, horizon}` | Updated shared card |
+| `shared.jira` | `{id, story?, key?, expect_key?}` | Shared card after asking for, taking back or linking its Jira story |
+| `shared.edit` | `{id, title?, body?, labels?, assignee?, parent?, repo?}` | Shared card; null clears `assignee`, `parent` and `repo`; each change joins its history |
+| `shared.comment` | `{id, text}` | Shared card with the comment |
+| `shared.archive` | `{id, archived}` | Shared card, archived (`archived_at` set) or restored; stage and plan stay |
+| `shared.links` | `{id}` | This laptop's items linked to it: `[{id, title, stage, prs, evidence, handoff}]` |
+| `agent.order` | `{id, before, horizon}` | Local item in its new plan lane and place; never a stage |
+| `agent.edit` | `{id, title}` | Renamed local item |
+| `spaces.list` | `{}` | `[{key, repo, name}]`: each configured repo, a space in the app |
+| `decision.answer` | `{id, answer}` | Decision |
+| `settings.set` | `{key, value}` | Updated setting |
+| `changes.poll` | `{after_seq, limit}` | `{events, next_seq, changed, has_more}` |
+| `github.status` | `{}` | `{host, via, login, error, client_id_set, repos}`: `via` is `api`, `gh` or `none` |
+| `github.connect.start` | `{}` | `{user_code, verification_uri, expires_in, interval}` (owner only) |
+| `github.connect.poll` | `{}` | `{state, login, interval}`: `pending` or `connected`; call every `interval` seconds |
+| `github.disconnect` | `{}` | `{removed}` |
+| `github.repos` | `{}` | `[{full_name, private, archived, key}]`: the signed-in person's and their orgs' repos |
+| `github.repos.pick` | `{repos}` | `{added: [{key, repo}]}`: writes each as `[gh.repos] key = "owner/name"` |
+
+The page operations (CER-789) give the desktop app every page of the retired web board. Each reads or writes
+through the same domain operations the board's JSON API called, as the desktop's owner, and returns the same types.
+`fixtures/contract/page-args.json` holds an example of each one's arguments. Owner-only acts (closing or changing
+a gate, approving a plan, promoting an epic, accepting or retiring a rule, the review profile and capacity) take
+one system check (Touch ID) with loom's words first; nothing is written when it is declined.
+
+| Page | Operations |
+|---|---|
+| Now, Home, Decisions | `now.get`, `home.get`, `cards.list`, `board.get`, `decision.list {state?}`, `decision.get {id}`, `decision.card {id}`, `decision.done {id}`, `decision.drop {id}`, `decision.explain {id, note?}`, `decision.supersede {id, answer, reason}`, `plan.approve {id, decision}`, `presence.set {away_for?}` |
+| Room | `room.who`, `room.channels`, `room.stream {channel?, before?, notices}`, `room.read {channel, upto?}`, `room.message {id}`, `room.post {to?, teammate?, text, work?, reply_to?, kind?, by?}` (`teammate`: `to` is a teammate the hub lists; refused unless `[team]` has them), `room.threads {hours?}`, `room.thread {id}`, `room.digest {hours?}`, `room.search {q, work?}`, `room.owner`, `secret.send {to, label, value}`, `secret.waiting`, `secret.open {id}` |
+| Agents, runs, team | `agents.list`, `run.get {id}`, `session.get {id}`, `session.message {id, text}`, `session.name {id, name}`, `coord.get`, `team.get`, `capacity.get`, `claim.release {kind, target}`, `area.release {repo, glob?}` |
+| Item page | `work.get {id}`, `work.why {id}`, `work.comment {id, body_md, mirror}`, `work.handoff.set {id, body_md}`, `work.plan {id, horizon, rank?}`, `work.plan.live {id}`, `work.plan.report {id}`, `work.burnup {id}`, `work.pr.link {id, pr}`, `work.pr.dismiss {id, pr, reason?}` |
+| Roadmap and plans | `roadmap.get {done_since?}`, `roadmap.seen {seq}`, `roadmap.promote {id}`, `epics.list`, `planned.get`, `planned.issue {issue, horizon?}`, `planned.park {refs}`, `overview.get`, `progress.get {weeks?}`, `flow.get {weeks?}` |
+| Insights and KPIs | `insights.get {window?}` (this laptop), `insights.team {days?, weeks?}` (the hub's `insights` and `charts`), `kpi.get {window?, by?}` |
+| Releases, reviews, learning | `releases.get`, `train.get {repo?}`, `review.list`, `review.set {repo, body_md, why?}`, `rules.list`, `rule.confirm {id}`, `rule.retire {id, why}`, `mistakes.list {filter}`, `mistake.note {id, text?, detected_by?, fix?, impact?}`, `learning.get` |
+| Docs, search, feed, settings | `doc.view {path}`, `docs.recent`, `search.query {q, limit?}`, `feed.get {work?, repo?, person?, session?, kind?, before?, limit?}`, `digest.get`, `settings.get`, `settings.list`, `capacity.set {builders?, heavy?, why?}` |
+
+`secret.send` seals the value to each linked laptop of one teammate; the value never reaches a log, an error or
+the room. `secret.open` hands a secret's value back once, or saves a file to the Downloads folder.
+
+Use `-1` to start from the current sequence. Poll with an exclusive cursor. Events are ordered by sequence. Apply the page,
+persist `next_seq`, and keep polling while `has_more` is true. `changed` can
+also be true after a database commit that wrote no events. Fixtures under
+`fixtures/contract/` exercise the wire contract.
+
+The C ABI (`loom-ffi/src/c_abi.rs`, the Windows app's bridge) carries the same calls: `loom_desktop_open(options,
+&error)`, `loom_desktop_call(core, name, args)`, `loom_desktop_changes_poll(core, after_seq, limit)`,
+`loom_desktop_close` and `loom_desktop_string_free` for every returned string. `loom_desktop_paths(config, db)` gives
+the options from the app's `--config` and `--db` arguments (null when not given), as uniffi's `desktop_paths` does, and
+`loom_desktop_owner_window(hwnd)` names the window that owns the Windows Hello dialog for a gate or an owner setting
+(`loom-ffi/src/c_abi_launch.rs`).
+
 ## Files and ownership
 
 | Path | Owner |
@@ -23,8 +106,24 @@ Each owner's module already exists with its clap subcommand enum and a `run` stu
 `[gh.repos]` maps local repo keys to GitHub repositories. A bare name uses `[gh] owner`. A qualified
 value such as `loom = "otherowner/loom"` sets the owner for that entry. PRs from either owner are
 synced, and a work PR merged into a branch such as `desktop-app` counts as merged for its item. Write the
-slug in GitHub's own letter case. Two entries with the same repo name under different owners are refused,
+slug in GitHub's own letter case.
+
+GitHub is reached through one interface (`gh::host::GitHost`). With a token from `loom github connect` (the
+OAuth device flow; the app's Settings > GitHub does the same) loom calls GitHub's REST and GraphQL APIs itself over
+HTTPS; until then it uses the `gh` CLI. The token lives only in the system's store (service `loom`, account
+`github:<host>`). `[gh] host` names a GitHub Enterprise Server (API `https://<host>/api/v3`, GraphQL
+`https://<host>/api/graphql`); `[gh] client_id` is the OAuth app's client id (no secret). Both are the owner's keys. Two entries with the same repo name under different owners are refused,
 and so is a key that is another entry's repo name.
+
+With `[gh] host` set, the `gh` CLI is called for that host (`GH_HOST`), and PR and issue URLs are built and read
+under its web base (`https://<host>/owner/name/pull/N`); a PR URL of another host is refused where loom acts on it.
+Only a database with owner proof on (never a test database) reads or keeps the sign-in in the system's store, for
+the CLI as for `App::open`. `import gh-issues` reads through the host too. Two paths stay on the `gh` CLI on purpose:
+`config init`'s discovery (it runs before any config or sign-in exists) and the hooks' login lookup (a hook never
+waits on a sign-in or the system's store). Adding a repo under a new owner is the owner's: the CLI asks their proof
+in the terminal, the desktop app its own system check with loom's words (`owner::confirm_action`) on its own config
+and database. A renamed `[gh.repos]` key moves its releases before the config is written; a rename that stopped
+between the two is put back on the next load.
 
 | Variable | Meaning |
 |---|---|
@@ -271,7 +370,7 @@ Caller resolution, inside the write transaction: actor = `LOOM_ACTOR`, else the 
 | `GET /api/room` | `Room` (as `room who`, with `messages`: the last day's `msg.sent`, at most 60, oldest first; `me` is null): the board's Room page |
 | `POST /api/room/messages` `{to?, text, work?, reply_to?, kind?, by?}` | `Sent` (201): the owner speaks in the room as the owner (a `reply` with `reply_to`) |
 | `GET /api/room/channels`, `GET /api/room/stream?channel=&before=`, `POST /api/room/read` `{channel, upto?}`, `GET /api/room/messages/:id` (CER-249, `ops::channel`) | `[Channel]` {id (`all`, `owner`, `repo:<name>` or an item), kind, label, unread, open requests, stage}: All, Needs you (messages to the owner), each repo and item with talk in `room.window`, sorted by unread; `Page` {posts: one page (`room.page`) of top-level messages, oldest first, each with its reply count, repliers and last reply, `before` (the next older page's cursor), `read_upto`, `waiting` (open requests), `refs` (one-line cards for the items, decisions, PRs and artefacts the posts mention)}; `read` moves the owner's read cursor (meta `room.read.<channel>`; `all` clears every channel); a message with its thread. Also `loom room channels` and `loom room stream <channel> [--before SEQ]` |
-| `GET /api/room/owner`, `POST /api/room/owner/seen` `{work?}`, `GET /api/room/status/:id`, `GET /api/room/desk`, `GET /api/room/desk/:id?before=`, `POST /api/room/uploads?name=` (raw body), `POST /api/room/messages` `{…, files: [{name, sha256, ext}]}` (CER-316, `ops::owner_room`, `ops::desk`) | `OwnerRoom` {now (the Now page), settled (decisions answered or closed in the last 24 h, with state and check), desk, items (one `ItemStatus` per item on Now that moved since the owner looked or has a live run, at most 12), seen_upto}; `seen` moves the "since you looked" cursor (meta `room.seen`, or `room.seen.<item>`) to the newest event; `ItemStatus` {id, title, stage, repo, prs [{label, url, state, ci}], cells (the proof matrix's), prod, working (handles of live runs), blocked, changes (feed lines changed since the cursor, newest first, at most 8), changed, seen_upto}; `[Thread]` {id (`desk:<session>` or `desk:all`), desk, label, live, messages, unread (after the read cursor `room.read.desk:<x>`), open (its questions to the owner unanswered), last_at, last, last_from_owner, work}: everyone first, then by unread and last message, then live sessions nobody wrote with; `desk::Page` {messages oldest first, replies inline, before, refs, read_upto, live}. An upload keeps an image (its first bytes must match its type) or a text file (scrubbed) by content hash under `artefacts/`, at most 10 MB, and returns `{name, sha256, ext, mime, bytes, withheld}`; a message names only files an upload kept (else 404) and records each as an artefact. Desk messages are private: besides their desk thread they show only in their item's channel, never in All or a repo channel. One filter at the store's event read layer (review r5): a process whose caller is an agent opens the store with a `store::Viewer` (its session, the owner's id), and every `event`, `events`, `feed` and `feed_row` read in it leaves out the room messages (`msg.sent`, `msg.received`, `msg.chased`, `msg.escalated`) and files (`artefact.added` with a `desk`) that are another session's desk, so `work show` events, run tails, `run resume`'s last events, `brief`, the feed (lines written before desk messages stopped making lines too) and every later reader get it; a limited read (events, or the feed by its `(at, id)` cursor) reads on until its page is full, so a page is never cut short and `next` is never lost. What derives state reads the whole log whoever writes: an event's projections and `loom rebuild` turn the filter off (`Tx::set_filtered`). The owner's processes and `loom serve` have no viewer. `brief --session` is the caller's own session for an agent, and nobody marks another session's brief read. Who reads a desk message (`desk::visible`, CER-316 reviews r3 and r4): the owner every thread; a session its own thread and Everyone; nobody one whose reply chain can't be read to its end (`desk::UNRESOLVED`: deeper than 32, a cycle, a missing parent). Every read path a session has applies it before any limit: `room search`, an item's `room stream`, `room thread`, `room show`, `room read M-n`, `room wait` (the original and its replies), `room reply` (no reply into another session's desk). `loom inbox` and `inbox ack` take only the caller's own session (the owner any); an agent's `loom search` and `loom search related` return no room messages; a session's words to the owner reach the supervisor only as a notice naming the message, with no text; a desk message is no feed line.
+| `GET /api/room/owner`, `POST /api/room/owner/seen` `{work?}`, `GET /api/room/status/:id`, `GET /api/room/desk`, `GET /api/room/desk/:id?before=`, `POST /api/room/uploads?name=` (raw body), `POST /api/room/messages` `{…, files: [{name, sha256, ext}]}` (CER-316, `ops::owner_room`, `ops::desk`) | `OwnerRoom` {now (the Now page), settled (decisions answered or closed in the last 24 h, with state and check), desk, items (one `ItemStatus` per item on Now that moved since the owner looked or has a live run, at most 12), seen_upto}; `seen` moves the "since you looked" cursor (meta `room.seen`, or `room.seen.<item>`) to the newest event; `ItemStatus` {id, title, stage, repo, prs [{label, url, state, ci}], cells (the proof matrix's), prod, working (handles of live runs), blocked, changes (feed lines changed since the cursor, newest first, at most 8), changed, seen_upto}; `[Thread]` {id (`desk:<session>` or `desk:all`), desk, label, live, messages, unread (after the read cursor `room.read.desk:<x>`), open (its questions to the owner unanswered), last_at, last, last_from_owner, work}: everyone first, then by unread and last message, then live sessions nobody wrote with; `desk::Page` {messages oldest first, replies inline, before, refs, read_upto, live}. An upload keeps an image (its first bytes must match its type) or a text file (scrubbed) by content hash under `artefacts/`, at most 10 MB, and returns `{name, sha256, ext, mime, bytes, withheld}`; a message names only files an upload kept (else 404) and records each as an artefact. Desk messages are private: besides their desk thread they show only in their item's channel, never in a repo channel, and in All only when they are the owner's word to everyone (desk `all`, and the replies in that thread). One filter at the store's event read layer (review r5): a process whose caller is an agent opens the store with a `store::Viewer` (its session, the owner's id), and every `event`, `events`, `feed` and `feed_row` read in it leaves out the room messages (`msg.sent`, `msg.received`, `msg.chased`, `msg.escalated`) and files (`artefact.added` with a `desk`) that are another session's desk, so `work show` events, run tails, `run resume`'s last events, `brief`, the feed (lines written before desk messages stopped making lines too) and every later reader get it; a limited read (events, or the feed by its `(at, id)` cursor) reads on until its page is full, so a page is never cut short and `next` is never lost. What derives state reads the whole log whoever writes: an event's projections and `loom rebuild` turn the filter off (`Tx::set_filtered`). The owner's processes and `loom serve` have no viewer. `brief --session` is the caller's own session for an agent, and nobody marks another session's brief read. Who reads a desk message (`desk::visible`, CER-316 reviews r3 and r4): the owner every thread; a session its own thread and Everyone; nobody one whose reply chain can't be read to its end (`desk::UNRESOLVED`: deeper than 32, a cycle, a missing parent). Every read path a session has applies it before any limit: `room search`, an item's `room stream`, `room thread`, `room show`, `room read M-n`, `room wait` (the original and its replies), `room reply` (no reply into another session's desk). `loom inbox` and `inbox ack` take only the caller's own session (the owner any); an agent's `loom search` and `loom search related` return no room messages; a session's words to the owner reach the supervisor only as a notice naming the message, with no text; a desk message is no feed line.
 
 **The desk's threat model, in plain words.** The desk keeps the owner's conversations with one session out of every other session's room, feed, search and CLI views. It is not a secret store: any process running as the same OS user can read loom.db (read-only reads are allowed) and the files under its data directory's artefacts. Real secrets never go through the desk, the room or a task; they go through the vault (`loom room secret` asks the owner to paste one straight into the session that needs it). `GET /api/room/stream` takes `notices=true`; without it loom's own notices (`service:*`) are left out (`notices_hidden` counts them) and never count as unread |
 | `GET /api/room/search?q=&work=`, `GET /api/room/threads?hours=168`, `GET /api/room/threads/:work`, `GET /api/room/digest?hours=24` | `Found` / `[ThreadSummary]` newest first / `RoomThread` {work, title, messages, pins, artefacts} / `Digest` |
@@ -548,3 +647,20 @@ A derived cache in the same file: `search_doc` (one per thing a click opens; `ke
 - **Query** (`search::query`): an exact id (`CER-n`, `cer n`, `D-n`, `M-n`, `MK-n`, `REL-n`, `repo#n`, a PR URL, a sha of 7+ hex characters with a digit, a session name or id) is a jump, then the docs that name it; `"…"` is a required phrase; `type:` `repo:` `in:` `by:` `since:` `is:` are filters; a time word (`today`, `yesterday`, a weekday, `this week`, `last week`, UTC days) or a person's or session's name next to other words is an `auto` chip; question filler is dropped; plural, `-ed` and `-ing` endings are trimmed (stem of 4+ characters). A row (an item with its handoff, comments and evidence is one row) must hold every term across its chunks; it ranks by its best chunk's bm25 (title 3, body 1, each term a prefix from 3 characters), plus 0.3 of up to 3 other matching docs (`depth`), ×1.3 for items and decisions and ×0.7 for commits (`kind`), ×2 when it names an id in the query (`entity`), ×0.85 for done or cancelled items for the owner (`finished`). No OR fallback: no row holds every word, no result, and "did you mean" offers indexed words within 2 edits of the unknown ones.
 - **No export.** Results are snippets; no command or route returns stored texts in bulk, and the preview returns one doc. Nothing leaves the machine.
 
+
+`loom today`, the board's `/api/today` and the desktop's `today.get` read one
+model. The day starts at `[today].utc_offset_minutes` when set, else at the
+computer's local midnight. Each item row carries its fact-derived stage, its
+newest PR with that PR's CI (`pr`), and who is on it (`on`: the live session,
+else the accountable person); `owner` says whether the reader sees the owner's
+decisions. The desktop's `agent.list` lists items still going, newest first,
+or with `{"done": true}` the newest finished ones; `team.list` lists the hub's
+people for a new shared item's assignee, and a draft may name its `horizon`.
+The app opens exactly the files its `--db <path>` (and `--config <path>`)
+launch arguments name, never the user's setup, and refuses `--config` alone. Today
+warns when the builders or the owner's review queue reach their `[capacity]`
+limits (`capacity.builders`, `capacity.review.owner`). Older done
+items age out of Today and remain in the agent board’s history. Use
+`loom work snooze ENG-42 --until 2026-01-02` to hide an item until that date
+or `loom work link-shared ENG-42 shared:01ARZ3NDEKTSV4RRFFQ69G5FAV` to link
+it to the shared board.

@@ -1,9 +1,8 @@
-//! HTTPS calls from loom (the link to its hub, the hub to an OpenID provider) through the system `curl`, as the
-//! GitHub sync goes through `gh`: TLS and proxies are the system's, and loom adds no TLS stack. The request, its
-//! token included, goes to curl on stdin as a config file, never on the command line (`ps` shows argv).
+//! Authenticated HTTP calls to the team hub and the configured identity provider.
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::Read;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -28,103 +27,42 @@ impl Reply {
     }
 }
 
-/// A value inside a curl config file's double quotes.
-fn quoted(v: &str) -> String {
-    let mut out = String::with_capacity(v.len() + 2);
-    out.push('"');
-    for c in v.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
+const MAX_RESPONSE: u64 = 32 * 1024 * 1024;
+static CLIENT: OnceLock<std::result::Result<reqwest::blocking::Client, reqwest::Error>> = OnceLock::new();
 
-/// Sends one request. `bearer` goes in an Authorization header; `form` sends `application/x-www-form-urlencoded`
-/// pairs, else `json` a JSON body. A transport failure (no route, TLS) is an error; any HTTP status is a reply.
+/// A transport failure is an error. Any HTTP status is a reply.
 pub fn call(method: &str, url: &str, bearer: Option<&str>, json: Option<&Value>, form: &[(&str, &str)]) -> Result<Reply> {
     check_url(url)?;
-    // CER-632: a body goes through a private file, never a config line: curl refuses config lines of a few MB, and
-    // a sealed file is up to ~14 MB. A big body gets time to cross a slow link.
-    let body_file = json.map(|b| BodyFile::write(&b.to_string())).transpose()?;
-    let max_time = 30 + body_file.as_ref().map_or(0, |f| f.len / (64 * 1024)).min(570);
-    let mut cfg = vec![
-        format!("url = {}", quoted(url)),
-        format!("request = {}", quoted(method)),
-        "silent".to_string(),
-        "show-error".to_string(),
-        format!("max-time = {max_time}"),
-        "proto = \"=https,http\"".to_string(),
-        format!("write-out = {}", quoted("\n%{http_code} %header{retry-after}")),
-    ];
-    if let Some(t) = bearer {
-        cfg.push(format!("header = {}", quoted(&format!("Authorization: Bearer {t}"))));
+    let client = CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+    }).as_ref().map_err(|_| Error::internal("could not initialize HTTPS"))?;
+    let method = method.parse::<reqwest::Method>().map_err(|_| Error::usage("invalid HTTP method"))?;
+    let mut request = client.request(method, url).header(reqwest::header::ACCEPT, "application/json");
+    if let Some(token) = bearer {
+        request = request.bearer_auth(token);
     }
-    if let Some(f) = &body_file {
-        cfg.push(format!("header = {}", quoted("Content-Type: application/json")));
-        cfg.push(format!("data-binary = {}", quoted(&format!("@{}", f.path.display()))));
+    let seconds = 30 + json.map_or(0, |value| (value.to_string().len() as u64 / (64 * 1024)).min(570));
+    request = request.timeout(Duration::from_secs(seconds));
+    if let Some(body) = json {
+        request = request.json(body);
+    } else if !form.is_empty() {
+        request = request.form(form);
     }
-    for (k, v) in form {
-        cfg.push(format!("data-urlencode = {}", quoted(&format!("{k}={v}"))));
+    let response = request.send().map_err(|e| {
+        Error::internal(format!("the hub or provider is out of reach: {}", e.without_url()))
+    })?;
+    let status = response.status().as_u16();
+    let retry_after = response.headers().get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok()).and_then(|value| value.parse().ok());
+    let mut body = String::new();
+    response.take(MAX_RESPONSE + 1).read_to_string(&mut body)?;
+    if body.len() as u64 > MAX_RESPONSE {
+        return Err(Error::internal("the hub or provider response is too large"));
     }
-    cfg.push(format!("header = {}", quoted("Accept: application/json")));
-    let mut child = Command::new("curl")
-        .args(["--config", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| Error::internal(format!("cannot run curl: {e}")))?;
-    child
-        .stdin
-        .take()
-        .ok_or_else(|| Error::internal("curl has no stdin"))?
-        .write_all(cfg.join("\n").as_bytes())?;
-    let out = child.wait_with_output()?;
-    drop(body_file);
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let (body, tail) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
-    let mut tail = tail.split_whitespace();
-    let status: u16 = tail.next().and_then(|c| c.parse().ok()).unwrap_or(0);
-    let retry_after = tail.next().and_then(|s| s.parse::<u64>().ok());
-    if status == 0 {
-        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(Error::internal(format!("{url} is out of reach: {why}")));
-    }
-    Ok(Reply { status, body: body.to_string(), retry_after })
-}
-
-/// A request body in a file only this user reads (0600, in a 0700 folder of its own), removed when dropped.
-struct BodyFile {
-    dir: std::path::PathBuf,
-    path: std::path::PathBuf,
-    len: usize,
-}
-
-impl BodyFile {
-    fn write(body: &str) -> Result<BodyFile> {
-        let dir = std::env::temp_dir().join(format!("loom-body-{}-{}", std::process::id(), crate::server::random_hex(8)?));
-        crate::sys::private_dir(&mut std::fs::DirBuilder::new()).create(&dir)?;
-        let path = dir.join("body.json");
-        // Built first, so its Drop removes the folder whatever fails next.
-        let f = BodyFile { dir, path, len: body.len() };
-        crate::sys::make_private_dir(&f.dir)?;
-        crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &f.path)?
-            .write_all(body.as_bytes())?;
-        Ok(f)
-    }
-}
-
-impl Drop for BodyFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    Ok(Reply { status, body, retry_after })
 }
 
 /// F-72: https anywhere; plain http only when the URL's real host is a loopback address. The authority is parsed,
@@ -185,11 +123,6 @@ mod tests {
         assert_eq!(b64url(b"foo"), "Zm9v");
         assert_eq!(b64url(b"foobar"), "Zm9vYmFy");
         assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
-    }
-
-    #[test]
-    fn config_values_are_quoted() {
-        assert_eq!(quoted("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
     }
 
     #[test]

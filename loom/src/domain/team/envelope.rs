@@ -104,6 +104,10 @@ pub struct Envelope {
     /// Kind-specific fields, each from a fixed shape: a handoff's branches and PRs, a status answer's allowed fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<Value>,
+    /// The shared board item it is about. Apart from `work`, so a laptop that predates the shared board still reads
+    /// the envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_work: Option<crate::contract::SharedId>,
     pub sent_at: Ts,
 }
 
@@ -266,6 +270,7 @@ mod tests {
             covered_by: Some("D-4".into()),
             reply_to: None,
             detail: None,
+            shared_work: None,
             sent_at: "2026-11-26T10:00:00Z".parse().unwrap(),
         }
     }

@@ -1,4 +1,4 @@
-# loom — agent-first delivery protocol
+# <img src="desktop/brand/loom-mark.svg" alt="" width="64" height="64" align="absmiddle"> loom — agent-first delivery protocol
 
 A lightweight, shared execution system for Claude Code, Codex, and human product engineers. **Pilot first; do not treat installation as enforcement.**
 

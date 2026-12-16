@@ -1700,6 +1700,54 @@ fn an_agents_gate_answer_passes_only_with_a_fresh_owner_proof_for_that_head() {
     assert!(owner_only_check(&mut env, &w).ok, "a new proof passes the new head");
 }
 
+/// CER-783: a merge gate on a GitHub Enterprise Server PR names that PR, and the owner's native
+/// approval binds to the head loom synced for it.
+#[test]
+fn an_enterprise_pr_gate_binds_the_approval_to_its_synced_head() {
+    let mut env = quiet_council("gate-ghes");
+    env.start_session("s1");
+    let w = env.work("Invoices on the enterprise host");
+    let url = "https://github.acme.example/acme/acme-app/pull/77";
+    let pr = Pr {
+        also_work: vec![],
+        url: url.into(),
+        repo: "acme/acme-app".into(),
+        number: 77,
+        author_id: None,
+        branch: Some("cer-1-invoices".into()),
+        base: Some("main".into()),
+        work_id: Some(w.clone()),
+        title: Some("Invoices".into()),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::Success,
+        checks: serde_json::json!([]),
+        head_sha: Some("abcdef1234567".into()),
+        merge_sha: None,
+        opened_at: None,
+        merged_at: None,
+        synced_at: env.now(),
+        detail: PrDetail::default(),
+    };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+    let input = DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge the invoices PR".into(),
+        ask: "Merge it?".into(),
+        unblocks: format!("merging the PR ({url})"),
+        options: vec!["Approve".into(), "Reject".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w.clone()),
+    };
+    let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input));
+    assert_eq!(ops::gate::pr_of(&d.unblocks), Some(url));
+    let (prompt, head) = env.db.read(|r| ops::proven::gate_prompt(r, &d)).unwrap();
+    assert_eq!(head.as_deref(), Some("abcdef1234567"));
+    assert!(prompt.contains(&format!("the merge gate {} for acme/acme-app#77 at abcdef1", d.id)), "{prompt}");
+}
+
 /// CER-745: a gate an agent asked carries the agent's words; the proof shows only the gate, its id and its item.
 #[test]
 fn the_proof_text_never_carries_the_askers_words() {
@@ -1768,4 +1816,34 @@ fn an_owner_config_proof_shows_the_exact_change_and_closes_only_its_own_decision
     assert_eq!(closed, vec![mine.clone()], "equality, never a substring");
     assert_eq!(env.db_decision(&mine).state, DecisionState::Done);
     assert_eq!(env.db_decision(&longer).state, DecisionState::Open);
+}
+
+/// A work-wide merge gate whose explanation ends with a link to a PR loom never synced (a partner's, on another
+/// host) still holds the item's own PR; only a gate naming another synced PR is that PR's alone.
+#[test]
+fn a_foreign_pr_link_never_releases_a_work_wide_merge_gate() {
+    let mut env = quiet_council("gate-foreign-pr");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, "1234567abcd", "SUCCESS");
+    let ask = |unblocks: &str| DecisionAsk {
+        kind: DecisionKind::Approval,
+        what: "Merge only after the partner's change".into(),
+        ask: "Merge it?".into(),
+        unblocks: unblocks.into(),
+        options: vec!["Approve".into(), "Reject".into()],
+        gate_for: Some(GateFor::Merge),
+        work_id: Some(w.clone()),
+    };
+    let foreign = ask("merging once the partner's API is live (https://git.partner.example/partner/api/pull/5)");
+    let held = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &foreign));
+    let check = owner_only_check(&mut env, &w);
+    assert!(!check.ok && check.open.iter().any(|d| d.id == held.id), "the work-wide gate holds: {check:?}");
+
+    let synced = env.db.read(|r| r.pr(PR)).unwrap().unwrap();
+    let other = "https://github.com/acme/acme-app/pull/561";
+    env.as_(&human(), |tx, _| tx.upsert_pr(&Pr { url: other.into(), number: 561, ..synced.clone() }));
+    let theirs = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask(&format!("merging #561 ({other})"))));
+    let check = owner_only_check(&mut env, &w);
+    assert!(!check.open.iter().any(|d| d.id == theirs.id), "another synced PR's gate is that PR's: {check:?}");
 }

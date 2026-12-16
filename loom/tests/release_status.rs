@@ -89,3 +89,59 @@ fn each_service_lists_what_merged_into_each_branch_since_its_prod_release() {
     assert_eq!(cm.merged_since["release"].len(), 1, "never released: everything merged counts");
     assert!(rows.windows(2).all(|w| w[0].key < w[1].key));
 }
+
+fn pr_in(full: &str, number: i64, title: &str, merged_at: &str) -> Pr {
+    let mut p = pr("x", number, Some("main"), PrState::Merged, Some(merged_at));
+    p.repo = full.to_string();
+    p.url = format!("https://github.com/{full}/pull/{number}");
+    p.title = Some(title.to_string());
+    p
+}
+
+/// CER-784: the merged-PR filter matches the full slug, so a same-named repo of another owner never counts.
+#[test]
+fn status_counts_only_the_configured_owners_prs() {
+    let mut cfg = Config::parse(TEST_CONFIG, "test").unwrap();
+    cfg.gh.repos.insert("desktop".into(), "otherowner/loom".into());
+    let path = temp_db("second-owner");
+    let mut db = Db::open(&path).unwrap();
+    db.write(|tx| {
+        tx.upsert_pr(&pr_in("otherowner/loom", 1, "Ours", "2026-11-03T09:00:00Z"))?;
+        tx.upsert_pr(&pr_in("OtherOwner/loom", 2, "Ours, other case", "2026-11-03T09:30:00Z"))?;
+        tx.upsert_pr(&pr_in("stranger/loom", 3, "A stranger's loom", "2026-11-03T10:00:00Z"))
+    })
+    .unwrap();
+    let rows = db.read(|r| status(r, &cfg.gh)).unwrap();
+    let desktop = rows.iter().find(|s| s.key == "desktop").unwrap();
+    let mut nums: Vec<i64> = desktop.merged_since["main"].iter().map(|p| p.number).collect();
+    nums.sort();
+    assert_eq!(nums, [1, 2]);
+}
+
+/// CER-784: a revert counts against a release of `desktop` only in the configured owner's repo.
+#[test]
+fn a_revert_counts_only_in_the_configured_owners_repo() {
+    let mut cfg = Config::parse(TEST_CONFIG, "test").unwrap();
+    cfg.gh.repos.insert("desktop".into(), "otherowner/loom".into());
+    let release = |n: u32| Release {
+        id: format!("REL-{n}"),
+        tags: [("desktop".to_string(), format!("v{n}"))].into(),
+        recorded_at: ts(&format!("2026-11-0{n}T12:00:00Z")),
+        verified_at: None,
+        work_ids: vec![],
+        merged_into: None,
+        rollback: Default::default(),
+    };
+    let data = loom::kpi::Dataset {
+        releases: (1..=5).map(release).collect(),
+        prs: vec![
+            pr_in("otherowner/loom", 10, "Revert \"CER-1: a change\"", "2026-11-01T15:00:00Z"),
+            pr_in("stranger/loom", 11, "Revert \"CER-2: a change\"", "2026-11-03T15:00:00Z"),
+        ],
+        ..Default::default()
+    };
+    let now = ts("2026-11-06T12:00:00Z");
+    let r = loom::kpi::compute(&data, &cfg, now, "30d", std::time::Duration::from_secs(30 * 86_400), None);
+    let k = r.kpis.iter().find(|k| k.id == "change_failure_rate").unwrap();
+    assert_eq!(k.total.value, Some(0.2), "REL-1 was reverted; the stranger's revert after REL-3 is not ours");
+}

@@ -198,6 +198,8 @@ pub mod ty {
     /// CER-587: an item a release claimed but does not carry, taken off it (`loom release unlink`).
     pub const RELEASE_UNLINKED: &str = "release.unlinked";
     pub const RELEASE_MERGED: &str = "release.merged";
+    /// CER-784: a `[gh.repos]` key renamed in the config; its releases now carry the new key (data `from`, `to`).
+    pub const RELEASE_KEY_RENAMED: &str = "release.key_renamed";
     /// CER-506: a release 12h without prod checks, none covering it; the room was told once (data: hours, work_ids).
     pub const RELEASE_UNCHECKED: &str = "release.unchecked";
     /// CER-242: the owner acknowledged a merged PR that names no item (subject its URL, data `reason`).

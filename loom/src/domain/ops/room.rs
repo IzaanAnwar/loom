@@ -94,6 +94,8 @@ pub struct Room {
     /// The caller's handle, when it is in the room.
     pub me: Option<String>,
     pub members: Vec<RoomMember>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teammates: Vec<super::team_chat::TeammateSession>,
     /// Who takes the owner's questions while the owner is away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor: Option<Supervisor>,
@@ -244,8 +246,9 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             live_runs.entry(sid).or_default().push(run);
         }
     }
+    let work_claims = r.claims(None)?;
     let mut all_claims: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
-    for c in r.claims(None)? {
+    for c in work_claims {
         all_claims.entry(c.session_id.clone()).or_default().push(c);
     }
     let on = OnItems::read(r, &all_claims);
@@ -354,7 +357,8 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
     } else {
         Vec::new()
     };
-    Ok(Room { me, members, supervisor: supervisor(r, ctx.now)?, messages })
+    let teammates = super::team_chat::teammates(r, ctx)?;
+    Ok(Room { me, members, teammates, supervisor: supervisor(r, ctx.now)?, messages })
 }
 
 /// CER-848: which items a member is on. A finished item (done or cancelled) is on nobody, and a session's own run

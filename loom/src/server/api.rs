@@ -221,15 +221,16 @@ pub async fn decompose(
     Ok(Json(s.db.write(move |tx, ctx| ops::proposal::approve(tx, ctx, &id, &req.decision)).await?))
 }
 
-pub async fn today(State(s): State<Shared>) -> ApiResult<Json<ops::today::Today>> {
+pub async fn today(State(s): State<Shared>) -> ApiResult<Json<serde_json::Value>> {
     // CER-572: Today sums the week's flow, Needs you and the team's load: kept until one of those facts changes (an
     // ask, an answer, a message, a run or session starting or ending, a stage change), or a minute passes.
     let seq = s.db.read(|r, _| today_seq(r)).await?;
     if let Some(v) = s.facts.get("today", seq) {
-        return Ok(Json(serde_json::from_value(v).map_err(|e| Error::internal(e.to_string()))?));
+        return Ok(Json(v));
     }
     let t = s.db.read(ops::today::today).await?;
-    s.facts.put("today".into(), seq, serde_json::to_value(&t).map_err(|e| Error::internal(e.to_string()))?);
+    let t = serde_json::to_value(&t).map_err(|e| Error::internal(e.to_string()))?;
+    s.facts.put("today".into(), seq, t.clone());
     Ok(Json(t))
 }
 

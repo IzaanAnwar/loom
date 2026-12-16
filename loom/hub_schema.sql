@@ -303,3 +303,110 @@ CREATE TABLE IF NOT EXISTS hub_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- Native shared ids wrap the existing outcome and card, so linked Jira stories keep their identity.
+CREATE TABLE IF NOT EXISTS desktop_item (
+  id          TEXT PRIMARY KEY,
+  outcome_id  TEXT NOT NULL UNIQUE REFERENCES outcome (id),
+  horizon     TEXT NOT NULL CHECK (horizon IN ('now', 'next', 'later')),
+  rank        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS desktop_part (
+  token_id    TEXT NOT NULL REFERENCES laptop_token (id),
+  local_id    TEXT NOT NULL,
+  item_id     TEXT NOT NULL REFERENCES desktop_item (id),
+  stage       TEXT NOT NULL,
+  PRIMARY KEY (token_id, local_id)
+);
+CREATE INDEX IF NOT EXISTS desktop_part_item ON desktop_part (item_id);
+
+CREATE TABLE IF NOT EXISTS desktop_history (
+  seq         INTEGER PRIMARY KEY,
+  item_id     TEXT NOT NULL REFERENCES desktop_item (id),
+  field       TEXT NOT NULL,
+  old         TEXT NOT NULL,
+  new         TEXT NOT NULL,
+  actor       TEXT NOT NULL,
+  at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS desktop_history_item ON desktop_history (item_id, seq);
+
+-- A shared item someone archived: it leaves the board for the Archive page until restored.
+CREATE TABLE IF NOT EXISTS desktop_archive (
+  item_id     TEXT PRIMARY KEY REFERENCES desktop_item (id),
+  at          TEXT NOT NULL,
+  actor       TEXT NOT NULL
+);
+
+-- All recipients have their own cursor over one durable sequence. Sealed entries reference
+-- their existing expiry-controlled copy without keeping an additional copy of ciphertext.
+CREATE TABLE IF NOT EXISTS desktop_feed (
+  seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind        TEXT NOT NULL,
+  ref         TEXT NOT NULL,
+  person     TEXT,
+  token      TEXT,
+  detail     TEXT
+);
+-- Laptops read the feed by its sequence (the primary key) and filter person and token on the rows they see.
+DROP INDEX IF EXISTS desktop_feed_person;
+DROP INDEX IF EXISTS desktop_feed_token;
+
+CREATE TRIGGER IF NOT EXISTS desktop_chat AFTER INSERT ON envelope BEGIN
+  INSERT INTO desktop_feed (kind, ref, person) VALUES ('chat', new.id, new.to_person);
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_sealed AFTER INSERT ON sealed BEGIN
+  INSERT INTO desktop_feed (kind, ref, token) VALUES ('sealed', new.send_id, new.to_token);
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_receipt_insert AFTER INSERT ON envelope_receipt BEGIN
+  INSERT INTO desktop_feed (kind, ref, person, detail)
+    SELECT 'receipt', new.id, from_person, json_object('person', new.from_person, 'status', new.state, 'at', new.at)
+    FROM envelope WHERE id = new.id AND new.state IN ('delivered', 'read');
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_receipt_update AFTER UPDATE ON envelope_receipt WHEN old.state != new.state BEGIN
+  INSERT INTO desktop_feed (kind, ref, person, detail)
+    SELECT 'receipt', new.id, from_person, json_object('person', new.from_person, 'status', new.state, 'at', new.at)
+    FROM envelope WHERE id = new.id AND new.state IN ('delivered', 'read');
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_outcome_edit AFTER UPDATE OF title, assignee_id ON outcome
+WHEN old.title != new.title OR old.assignee_id IS NOT new.assignee_id BEGIN
+  INSERT INTO desktop_feed (kind, ref)
+    SELECT 'change', id FROM desktop_item WHERE outcome_id = new.id;
+END;
+
+-- A shared item changes when a fact moves a legacy part, when it ends or closes, and when a laptop's token is
+-- revoked (its parts stop counting).
+CREATE TRIGGER IF NOT EXISTS desktop_outcome_end AFTER UPDATE OF ended, closed_at ON outcome
+WHEN old.ended IS NOT new.ended OR old.closed_at IS NOT new.closed_at BEGIN
+  INSERT INTO desktop_feed (kind, ref)
+    SELECT 'change', id FROM desktop_item WHERE outcome_id = new.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_fact_insert AFTER INSERT ON outcome_item BEGIN
+  INSERT INTO desktop_feed (kind, ref)
+    SELECT 'change', id FROM desktop_item WHERE outcome_id = new.outcome_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_fact_update AFTER UPDATE ON outcome_item
+WHEN old.stage IS NOT new.stage OR old.since IS NOT new.since OR old.left_at IS NOT new.left_at BEGIN
+  INSERT INTO desktop_feed (kind, ref)
+    SELECT 'change', id FROM desktop_item WHERE outcome_id = new.outcome_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS desktop_token_revoked AFTER UPDATE OF revoked_at ON laptop_token
+WHEN old.revoked_at IS NULL AND new.revoked_at IS NOT NULL BEGIN
+  INSERT INTO desktop_feed (kind, ref)
+    SELECT DISTINCT 'change', item_id FROM desktop_part WHERE token_id = new.id;
+END;
+
+-- The latest presence per laptop. It is sent to subscribers as a snapshot, never kept in the feed.
+CREATE TABLE IF NOT EXISTS desktop_presence (
+  token      TEXT PRIMARY KEY REFERENCES laptop_token (id),
+  sessions   TEXT NOT NULL,
+  at         TEXT NOT NULL
+);

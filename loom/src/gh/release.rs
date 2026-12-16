@@ -395,8 +395,8 @@ pub fn parse_log(log: &str) -> Range {
 
 /// The PRs the range carries, by URL: those its subjects name, and merged PRs whose merge commit is in it (a rebase
 /// merge names none).
-fn range_prs(r: &dyn Reader, repo: &str, range: &Range) -> Result<Vec<String>> {
-    let mut urls: BTreeSet<String> = range.prs.iter().map(|n| format!("https://github.com/{repo}/pull/{n}")).collect();
+fn range_prs(r: &dyn Reader, web: &str, repo: &str, range: &Range) -> Result<Vec<String>> {
+    let mut urls: BTreeSet<String> = range.prs.iter().map(|n| format!("{web}/{repo}/pull/{n}")).collect();
     if !range.shas.is_empty() {
         let shas: BTreeSet<&str> = range.shas.iter().map(String::as_str).collect();
         for p in r.prs(&PrQuery { states: vec![PrState::Merged], ..Default::default() })? {
@@ -533,7 +533,7 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
             Some(full) => full,
             None => ctx.cfg.gh.repo_full(&s.repo)?,
         };
-        let urls = range_prs(tx, &repo, range)?;
+        let urls = range_prs(tx, &ctx.cfg.gh.web(), &repo, range)?;
         let urls = deployed_by_line(&*tx, ctx.cfg, &s.key, &s.tag, urls)?;
         // Review PR #106 r1 A-S5: under a tag line's paths only its deployed PRs name items: a merge subject's
         // branch or a "fixes" line can't be checked against the paths, so it would bring back what was left out.
@@ -620,6 +620,133 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
 fn unlinked_from(r: &dyn Reader, id: &str) -> Result<BTreeSet<String>> {
     let query = EventQuery { kinds: vec![ty::RELEASE_UNLINKED.to_string()], subject: Some(id.to_string()), ..Default::default() };
     Ok(r.events(&query)?.into_iter().filter_map(|event| event.work_id).collect())
+}
+
+/// Set (to when) while a config change moves releases to renamed keys, until its file is written.
+pub const KEYS_MOVING: &str = "release.keys_moving";
+/// A config write is quick: a mark this old is one whose write stopped.
+const MOVING_FOR: Duration = Duration::from_secs(60);
+
+/// The rename under way: when it started and its exact moves. A mark of only a time (written before the moves were
+/// kept) has none.
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct Moving {
+    at: Option<Ts>,
+    moves: Vec<Moved>,
+}
+
+/// One key pair of a rename (`from` → `to`) and the releases it moved, so a stopped rename puts back exactly those:
+/// two keys renamed into one each get their own releases back.
+#[derive(Debug, Deserialize, Serialize)]
+struct Moved {
+    from: String,
+    to: String,
+    releases: Vec<String>,
+}
+
+fn moving(tx: &dyn Tx) -> Result<Option<Moving>> {
+    Ok(tx.meta(KEYS_MOVING)?.map(|mark| {
+        serde_json::from_str(&mark).unwrap_or_else(|_| Moving { at: mark.parse().ok(), moves: vec![] })
+    }))
+}
+
+fn fresh(m: &Moving, now: Ts) -> bool {
+    m.at.is_some_and(|at| now.secs_since(at) < MOVING_FOR.as_secs() as i64)
+}
+
+/// CER-784: renames one at a time. A rename still under way (a fresh mark) refuses another; one
+/// that stopped is put back exactly first; then this one's moves are kept in the mark and its releases move. The
+/// caller writes the config and clears the mark.
+pub fn begin_renames(tx: &mut dyn Tx, ctx: &Ctx, moves: &[(String, String)]) -> Result<Vec<String>> {
+    if let Some(m) = moving(&*tx)? {
+        if fresh(&m, ctx.now) {
+            return Err(Error::refused("another [gh.repos] key rename is under way: run this one again in a minute"));
+        }
+        put_back(tx, ctx, &m)?;
+    }
+    let mut mark = Moving { at: Some(ctx.now), moves: Vec::new() };
+    for (from, to) in moves {
+        let releases = rename_key(tx, ctx, from, to)?;
+        mark.moves.push(Moved { from: from.clone(), to: to.clone(), releases });
+    }
+    tx.set_meta(KEYS_MOVING, &serde_json::to_string(&mark)?)?;
+    Ok(mark.moves.into_iter().flat_map(|m| m.releases).collect())
+}
+
+/// CER-784: a key rename that stopped after the releases moved and before the config was written leaves
+/// release keys the config doesn't name. Runs only while a stale mark says a rename stopped. The releases moved.
+pub fn reconcile_keys(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<String>> {
+    let Some(m) = moving(&*tx)? else { return Ok(vec![]) };
+    if fresh(&m, ctx.now) {
+        return Ok(vec![]);
+    }
+    let moved = put_back(tx, ctx, &m)?;
+    tx.delete_meta(KEYS_MOVING)?;
+    Ok(moved)
+}
+
+/// The stopped rename's own moves go back first, each release to the key it left (the config still names `from`,
+/// not `to`); then each release key the config doesn't name goes back to the one configured key it maps to: the key
+/// it was renamed from, else the configured repo it names.
+fn put_back(tx: &mut dyn Tx, ctx: &Ctx, m: &Moving) -> Result<Vec<String>> {
+    let gh = &ctx.cfg.gh;
+    let mut moved = Vec::new();
+    for back in m.moves.iter().rev() {
+        if gh.repos.contains_key(&back.from) && !gh.repos.contains_key(&back.to) {
+            moved.extend(move_key(tx, ctx, &back.to, &back.from, Some(&back.releases))?);
+        }
+    }
+    let renames = tx.events(&EventQuery { kinds: vec![ty::RELEASE_KEY_RENAMED.into()], ..Default::default() })?;
+    let missing: BTreeSet<String> =
+        tx.releases()?.into_iter().flat_map(|r| r.tags.into_keys()).filter(|k| !gh.repos.contains_key(k)).collect();
+    for key in missing {
+        let mut to: BTreeSet<String> = renames
+            .iter()
+            .filter(|e| e.data["to"].as_str() == Some(key.as_str()))
+            .filter_map(|e| e.data["from"].as_str().filter(|from| gh.repos.contains_key(*from)).map(str::to_string))
+            .collect();
+        if to.is_empty()
+            && let Some((configured, _)) = gh.resolve(&key)
+        {
+            to.insert(configured);
+        }
+        if let [only] = to.into_iter().collect::<Vec<_>>().as_slice() {
+            moved.extend(rename_key(tx, ctx, &key, only)?);
+        }
+    }
+    Ok(moved)
+}
+
+/// CER-784: a `[gh.repos]` key renamed in the config takes its releases along: each release tagged under `from`
+/// (and not already under `to`) carries the tag and its rollback under `to`. The ids of the releases moved.
+pub fn rename_key(tx: &mut dyn Tx, ctx: &Ctx, from: &str, to: &str) -> Result<Vec<String>> {
+    move_key(tx, ctx, from, to, None)
+}
+
+/// `rename_key` for the releases in `only` when given.
+fn move_key(tx: &mut dyn Tx, ctx: &Ctx, from: &str, to: &str, only: Option<&[String]>) -> Result<Vec<String>> {
+    let mut moved = Vec::new();
+    for mut rel in tx.releases()? {
+        if rel.tags.contains_key(to) || only.is_some_and(|ids| !ids.contains(&rel.id)) {
+            continue;
+        }
+        let Some(tag) = rel.tags.remove(from) else { continue };
+        rel.tags.insert(to.to_string(), tag);
+        if let Some(steps) = rel.rollback.remove(from) {
+            rel.rollback.insert(to.to_string(), steps);
+        }
+        tx.update_release(&rel)?;
+        ops::emit(
+            tx,
+            ctx,
+            ctx.event(ty::RELEASE_KEY_RENAMED)
+                .subject(rel.id.as_str())
+                .data(json!({"from": from, "to": to}))
+                .dedupe(format!("{}:{}:{from}:{to}", ty::RELEASE_KEY_RENAMED, rel.id)),
+        )?;
+        moved.push(rel.id);
+    }
+    Ok(moved)
 }
 
 /// `release merge`: a release recorded twice over the same tags folds into the one that holds them all. Its work
@@ -872,6 +999,69 @@ mod tests {
         assert_eq!(repo_of_remote(&gh, "git@github.com:otherowner/loom.git").as_deref(), Some("desktop"));
         assert_eq!(repo_of_remote(&gh, "https://github.com/someone/loom.git"), None, "a mirror is not the repo");
         assert_eq!(repo_of_remote(&gh, "https://gitlab.com/acme/acme-engineering.git"), None);
+        let ghes = crate::gh::GhConfig { host: "github.acme.example".into(), ..gh.clone() };
+        assert_eq!(repo_of_remote(&ghes, "git@github.acme.example:otherowner/loom.git").as_deref(), Some("desktop"));
+        assert_eq!(repo_of_remote(&ghes, "git@github.com:otherowner/loom.git"), None, "another host");
+    }
+
+    /// CER-784: a clone under the clones directory whose origin is another owner's `loom` is not the configured one.
+    #[test]
+    fn a_clone_of_another_owners_same_named_repo_is_refused() {
+        let root = std::env::temp_dir().join(format!("loom-origin-check-{}", std::process::id()));
+        let dir = root.join("loom");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success());
+        run(&["init", "-q"]);
+        let mut gh = crate::gh::GhConfig { owner: "acme".into(), clones: Some(root.display().to_string()), ..Default::default() };
+        gh.repos.insert("desktop".into(), "otherowner/loom".into());
+        assert_eq!(repo_of_checkout(&gh, &dir).as_deref(), Some("desktop"), "no origin: its place names it");
+        assert!(check_origin(&gh, &dir, "otherowner/loom").is_ok());
+        run(&["remote", "add", "origin", "git@github.com:someone/loom.git"]);
+        assert_eq!(repo_of_checkout(&gh, &dir), None, "another owner's loom, though it sits where loom's clone goes");
+        let e = check_origin(&gh, &dir, "otherowner/loom").unwrap_err();
+        assert!(e.message.contains("is a clone of someone/loom"), "{}", e.message);
+        run(&["remote", "set-url", "origin", "https://github.com/OtherOwner/loom.git"]);
+        assert_eq!(repo_of_checkout(&gh, &dir).as_deref(), Some("desktop"));
+        assert!(check_origin(&gh, &dir, "otherowner/loom").is_ok());
+        // With an Enterprise Server configured, a github.com origin is another host's repo, not a missing origin:
+        // the clone's place never names it.
+        let ghes = crate::gh::GhConfig { host: "github.acme.example".into(), ..gh.clone() };
+        assert_eq!(repo_of_checkout(&ghes, &dir), None, "a github.com clone is not the Enterprise repo");
+        assert!(check_origin(&ghes, &dir, "otherowner/loom").is_err());
+        run(&["remote", "set-url", "origin", "/srv/mirrors/loom.git"]);
+        assert_eq!(repo_of_checkout(&ghes, &dir).as_deref(), Some("desktop"), "a local path is no remote host");
+        // A host with no dot is a network remote too, whichever form names it.
+        for remote in ["git@gitbox:otherowner/loom.git", "ssh://git@gitbox/otherowner/loom.git", "gitbox:otherowner/loom"] {
+            run(&["remote", "set-url", "origin", remote]);
+            assert_eq!(repo_of_checkout(&ghes, &dir), None, "{remote}");
+        }
+        // The refusal names the host and repo, never what else the URL carries.
+        run(&["remote", "set-url", "origin", "https://someone:example-password@github.com/someone/loom.git?x=1"]);
+        let e = check_origin(&ghes, &dir, "otherowner/loom").unwrap_err();
+        assert!(e.message.contains("a clone of github.com/someone/loom,"), "{}", e.message);
+        assert!(!e.message.contains("example-password") && !e.message.contains("someone:"), "{}", e.message);
+        // The configured repo stays itself with a credential, a port or another capitalisation of its host.
+        for remote in [
+            "https://x-access-token:example-password@github.com/otherowner/loom.git",
+            "ssh://git@github.com:22/otherowner/loom",
+            "https://GitHub.com/otherowner/loom",
+        ] {
+            run(&["remote", "set-url", "origin", remote]);
+            assert_eq!(repo_of_checkout(&gh, &dir).as_deref(), Some("desktop"), "{remote}");
+            assert!(check_origin(&gh, &dir, "otherowner/loom").is_ok(), "{remote}");
+        }
+        // A remote git connects to elsewhere is not the configured repo, however it ends.
+        for remote in ["https://evil.example?@github.com/otherowner/loom", "https://evil.example#@github.com/otherowner/loom"] {
+            run(&["remote", "set-url", "origin", remote]);
+            assert_eq!(repo_of_checkout(&gh, &dir), None, "{remote}");
+            assert!(check_origin(&gh, &dir, "otherowner/loom").is_err(), "{remote}");
+        }
+        // An Enterprise host with a port is the configured host.
+        let ported = crate::gh::GhConfig { host: "ghe.example:8443".into(), ..gh.clone() };
+        run(&["remote", "set-url", "origin", "https://ghe.example:8443/otherowner/loom.git"]);
+        assert_eq!(repo_of_checkout(&ported, &dir).as_deref(), Some("desktop"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     use super::*;
@@ -979,23 +1169,100 @@ pub struct Installed {
     pub work_ids: Vec<String>,
 }
 
-/// The `[gh.repos]` key of a checkout, identified by its GitHub origin or its location under the clones directory.
+/// The `[gh.repos]` key of a checkout, identified by its GitHub origin, or by its location under the clones
+/// directory when it has no remote origin. CER-784: a GitHub origin no entry names is no configured repo, wherever
+/// the clone sits (a same-named repo of another owner would be counted as the configured one), and neither is an
+/// origin on another host (github.com while `[gh] host` is an Enterprise Server).
 pub fn repo_of_checkout(gh: &super::GhConfig, dir: &Path) -> Option<String> {
-    let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    git(dir, &["remote", "get-url", "origin"])
-        .ok()
-        .and_then(|url| repo_of_remote(gh, url.trim()))
-        .or_else(|| gh.repo_for_path(&abs.to_string_lossy()).and_then(|name| gh.resolve(&name).map(|(key, _)| key)))
+    match origin(gh, dir) {
+        Origin::Ours(slug) => gh.resolve(&slug).map(|(key, _)| key),
+        Origin::Elsewhere(_) => None,
+        Origin::Absent => {
+            let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+            gh.repo_for_path(&abs.to_string_lossy()).and_then(|name| gh.resolve(&name).map(|(key, _)| key))
+        }
+    }
 }
 
+/// A checkout's `origin`: on this GitHub (`owner/name`), a remote somewhere else, or none (no origin, or a local path).
+enum Origin {
+    Ours(String),
+    Elsewhere(String),
+    Absent,
+}
+
+fn origin(gh: &super::GhConfig, dir: &Path) -> Origin {
+    let Ok(url) = git(dir, &["remote", "get-url", "origin"]) else { return Origin::Absent };
+    let url = url.trim();
+    if let Some(slug) = remote_slug(gh, url) {
+        return Origin::Ours(slug);
+    }
+    match remote_parts(url) {
+        Some((host, path)) => Origin::Elsewhere(format!("{host}/{path}")),
+        None => Origin::Absent,
+    }
+}
+
+/// The host and repository path of a network remote (`scheme://[user@]host[:port]/path`, or scp-style
+/// `[user@]host:path`), with no user, password, port, query or `.git`; None for a local path (`/srv/x.git`,
+/// `./x`, `C:\x`, `file://...`).
+fn remote_parts(url: &str) -> Option<(&str, &str)> {
+    let (authority, path) = match url.split_once("://") {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("file") => return None,
+        Some((_, rest)) => {
+            // The authority ends where a client ends it, at the first `/`, `?` or `#`; a backslash is no remote.
+            if rest.contains('\\') {
+                return None;
+            }
+            match rest.find(['/', '?', '#']) {
+                Some(end) if rest[end..].starts_with('/') => (&rest[..end], &rest[end + 1..]),
+                Some(end) => (&rest[..end], ""),
+                None => (rest, ""),
+            }
+        }
+        None => {
+            let (before, after) = url.split_once(':')?;
+            // A drive letter (`C:\x`) or a path with a colon later on is no scp-style remote.
+            if before.len() < 2 || before.contains(['/', '\\']) {
+                return None;
+            }
+            (before, after)
+        }
+    };
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.split(':').next().filter(|h| !h.is_empty())?;
+    let path = path.split(['?', '#']).next().unwrap_or_default().trim_matches('/');
+    Some((host, path.strip_suffix(".git").unwrap_or(path)))
+}
+
+/// CER-784: refuses a checkout whose origin is another repo than `full` (`owner/name`), on this GitHub or anywhere
+/// else; one with no remote origin passes.
+pub fn check_origin(gh: &super::GhConfig, dir: &Path, full: &str) -> Result<()> {
+    let other = match origin(gh, dir) {
+        Origin::Ours(slug) if !slug.eq_ignore_ascii_case(full) => slug,
+        Origin::Elsewhere(url) => url,
+        _ => return Ok(()),
+    };
+    Err(Error::refused(format!(
+        "{} is a clone of {other}, not of {full} as [gh.repos] names it: point it at {full} or fix the entry",
+        dir.display()
+    )))
+}
+
+/// The `owner/name` of a remote on github.com or `[gh] host`, in any form git takes (https, ssh with a user or port,
+/// scp), whatever credentials it carries and however its host is capitalised.
+pub fn remote_slug(gh: &super::GhConfig, url: &str) -> Option<String> {
+    let ep = super::api::Endpoints::for_host(&gh.host).ok()?;
+    let ours = ep.web.split_once("://").map_or(ep.web.as_str(), |(_, h)| h);
+    let ours = ours.split(':').next().unwrap_or(ours);
+    let (host, path) = remote_parts(url)?;
+    let (owner, name) = path.split_once('/')?;
+    (host.eq_ignore_ascii_case(ours) && super::is_slug(owner) && super::is_slug(name)).then(|| path.to_string())
+}
+
+#[cfg(test)]
 fn repo_of_remote(gh: &super::GhConfig, url: &str) -> Option<String> {
-    let path = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("git@github.com:"))
-        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
-    let full = path.trim_end_matches('/').trim_end_matches(".git");
-    full.split_once('/')?;
-    gh.resolve(full).map(|(key, _)| key)
+    remote_slug(gh, url).and_then(|full| gh.resolve(&full).map(|(key, _)| key))
 }
 
 pub fn rev_parse(dir: &Path, rev: &str) -> Result<String> {

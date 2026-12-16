@@ -32,7 +32,7 @@ For a PR, run `loom review brief <pr>` (URL or `repo#N`) and put its output in e
 
 ## 3. Up to 3 review rounds
 
-Each round is one independent reviewer, given only a brief, never your conclusions.
+The orchestrator arranges an independent reviewer for each round. Give the reviewer only the brief. Use the external reviewer or your own reviewer subagent as described below. Ask peer sessions for context when needed.
 
 - **Reviewer:** `loom review external --brief BRIEF --repo REVIEW_WORKTREE --out OUT`, in the background, runs the second-model reviewer the config names (`[review.external]`: a command and a model; this skill's `scripts/codex-review.sh` is a Codex CLI adapter). A second model catches what the builder's own model misses. Exit 3 means none is configured, its model is unavailable or it timed out: send the same brief to one fresh Claude subagent, read-only, and note that in the ledger. That is the default when nothing is configured. Exit 1 or no reply is not approval: retry once, then Claude.
 - **One reviewer per round.** It must not edit, commit, push, comment on PRs or start subagents or other reviewers. Don't edit the scoped files while it runs; wait for its notice instead of polling.
@@ -96,6 +96,6 @@ A finding that came from an agent's wrong assumption, a claim it retracted, a re
 
 Small CI, workflow, config or copy changes get a self-check plus green CI. Money, security, concurrency and schema changes get the full loop. loom's own dev-tool changes follow the user's rule for loom; often that's a self-check and a merge.
 
-## Builders and subagents
+## Reporting to the parent session
 
-Builders post milestones with `loom room say --to <parent>` (PR pushed with its head, CI result, blocker). They ask questions with `loom room ask --to <parent> --wait --timeout 30m` instead of stopping. The final report stays a normal handback.
+Builder subagents post milestones to their orchestrator with `loom room say --to parent` (PR head, CI result, blocker). They ask questions with `loom room ask --to parent --wait --timeout 30m` and return their final report to that session.

@@ -152,7 +152,7 @@ pub fn run(app: &mut App, cmd: TeamCmd) -> Result<Out> {
                     .map(|_| ())
                     .ok_or_else(|| Error::usage(format!("{person:?} is not a [team] member")))
             })?;
-            let keys = super::sealed::hub(app)?.keys(&person)?;
+            let keys = super::need_hub(app)?.keys(&person)?;
             let done = app.write(Source::Cli, |tx, ctx| {
                 let known = pins(&*tx, Some(&person))?;
                 if reset {

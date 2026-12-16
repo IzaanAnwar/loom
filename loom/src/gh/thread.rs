@@ -214,7 +214,7 @@ pub fn parse(resp: &Response, ask: &RepoAsk, now: Ts) -> Vec<GhThread> {
 }
 
 pub fn run(query: &str, deadline: std::time::Duration) -> Result<Response> {
-    let body = super::cmd::graphql(query, deadline).map_err(crate::error::Error::internal)?;
+    let body = super::host::graphql(query, deadline).map_err(crate::error::Error::internal)?;
     match serde_json::from_slice::<Response>(&body) {
         Ok(r) if r.data.is_some() => Ok(r),
         Ok(r) if !r.errors.is_empty() => Err(crate::error::Error::internal(format!(

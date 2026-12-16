@@ -1,0 +1,62 @@
+<!-- Adapted from OpenBoard's Windows app project (MIT). See THIRD_PARTY_NOTICES.md. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <RootNamespace>Loom.App</RootNamespace>
+    <AssemblyName>Loom</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>loom.ico</ApplicationIcon>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableCoreMrtTooling>false</EnableCoreMrtTooling>
+    <!-- Where loom-ffi's loom_ffi.dll was built (cargo build -p loom-ffi \-\-release). -->
+    <CoreLibraryDir Condition="'$(CoreLibraryDir)' == ''">$(MSBuildThisFileDirectory)../../../../loom/target/release/</CoreLibraryDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.7705" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Loom.Core/Loom.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="loom.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="../../../brand/loom-mark-512.png" Link="loom-mark.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="../../../../THIRD_PARTY_NOTICES.md" Link="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(PkgMicrosoft_WindowsAppSDK)/license.txt" Condition="Exists('$(PkgMicrosoft_WindowsAppSDK)/license.txt')" Link="licenses/WindowsAppSDK-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(CoreLibraryDir)loom_ffi.dll" Condition="Exists('$(CoreLibraryDir)loom_ffi.dll')" Link="loom_ffi.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <Target Name="IncludeWinUIResources" BeforeTargets="AssignTargetPaths"
+          DependsOnTargets="GetExtractMicrosoftWindowsAppSDKMsixFilesInputs"
+          Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <PropertyGroup>
+      <WinUIResourceDir>$(SelfContainedIntermediateOutputPath)FrameworkResources</WinUIResourceDir>
+    </PropertyGroup>
+    <Unzip SourceFiles="@(MicrosoftWindowsAppSDKMsix)" DestinationFolder="$(WinUIResourceDir)"
+           Include="resources.pri" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <None Include="$(WinUIResourceDir)/resources.pri" Link="resources.pri"
+            CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    </ItemGroup>
+  </Target>
+  <!-- The release key's public half this build carries, beside the exe: the release job signs only a build whose key
+       is the signing key's. -->
+  <Target Name="WriteReleaseKey" AfterTargets="Publish">
+    <WriteLinesToFile File="$(PublishDir)release-key.txt" Lines="$(UpdateKey)" Overwrite="true" />
+  </Target>
+  <Target Name="RequireNativeCoreForPublish" BeforeTargets="PrepareForPublish">
+    <Error Condition="!Exists('$(CoreLibraryDir)loom_ffi.dll')"
+           Text="Build loom-ffi for $(RuntimeIdentifier) first (cargo build --release -p loom-ffi), or set CoreLibraryDir to its output directory." />
+  </Target>
+</Project>

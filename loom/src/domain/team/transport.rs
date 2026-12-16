@@ -118,6 +118,7 @@ mod tests {
             covered_by: None,
             reply_to: None,
             detail: None,
+            shared_work: None,
             sent_at: "2026-11-26T10:00:00Z".parse().unwrap(),
         }
     }

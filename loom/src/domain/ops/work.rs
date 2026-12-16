@@ -184,6 +184,7 @@ fn similar(r: &dyn Reader, title: &str, except: Option<&str>) -> Result<Vec<Simi
 
 pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Work> {
     let mut w = need_work(tx, id)?;
+    let previous = serde_json::to_value(&w)?;
     let old_parent = w.parent_id.clone();
     let mut fields = Vec::new();
     macro_rules! set {
@@ -238,7 +239,15 @@ pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Wo
     if fields.is_empty() {
         return Ok(w);
     }
+    let current = serde_json::to_value(&w)?;
     let mut data = json!({"fields": fields});
+    let mut changes = serde_json::Map::new();
+    for field in &fields {
+        if let Some(new) = current.get(*field) {
+            changes.insert((*field).into(), json!({"old": previous.get(*field), "new": new}));
+        }
+    }
+    data["changes"] = changes.into();
     // Review PR #106 r1 D-S5: the new words, so an edited title or body is searchable history.
     if fields.contains(&"title") {
         data["title"] = w.title.clone().into();

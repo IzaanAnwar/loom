@@ -53,7 +53,7 @@ fn start_hub(name: &str) -> Hub {
     let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
     let state = Arc::new(HubState {
         db: db.clone(),
-        cfg: HubConfig { prefix: "TEAM".into(), oidc: None },
+        cfg: HubConfig { prefix: "TEAM".into() },
         clock: Box::new(At(T0.parse().unwrap())),
     });
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -414,6 +414,7 @@ fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in
         covered_by: None,
         reply_to: None,
         detail: None,
+        shared_work: None,
         sent_at: now,
     };
     let mut ta = HttpTransport::new(&h.url, &ana2);
@@ -552,7 +553,7 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
     // writes nothing to Jira, and the hub never comments.
     let desc = state()["issues"]["ENG-1"]["description"].clone();
     let section = loom::hub::jira::section(Some(&desc)).unwrap_or_default();
-    assert!(section.starts_with("TEAM-1 on the team board") && !section.contains("ENG-3"), "{desc}");
+    assert!(section.starts_with("TEAM-1 on the shared board: loom://item/shared:") && !section.contains("ENG-3"), "{desc}");
     assert!(moved.get("linked").is_none(), "{moved}");
     let log = std::fs::read_to_string(dir.join("acli.log")).unwrap();
     assert!(!log.contains("\"comment\""), "no Jira comments: {log}");
@@ -662,184 +663,13 @@ fn raw(url: &str, method: &str, path: &str, cookie: Option<&str>) -> (u16, Vec<(
     (status, headers, body.to_string())
 }
 
-/// A hub with a sign-in provider on loopback (it admits ana@acme.example as acme-ana): the hub's URL, its database
-/// and folder, and how many codes the provider traded.
-fn oidc_hub(name: &str) -> (String, Arc<SqliteHub>, PathBuf, Arc<std::sync::atomic::AtomicUsize>) {
-    use axum::routing::{get, post};
-    let provider = TcpListener::bind("127.0.0.1:0").unwrap();
-    provider.set_nonblocking(true).unwrap();
-    let issuer = format!("http://127.0.0.1:{}", provider.local_addr().unwrap().port());
-    let exchanged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    {
-        let issuer = issuer.clone();
-        let exchanged = exchanged.clone();
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            rt.block_on(async move {
-                let doc = json!({"issuer": issuer, "authorization_endpoint": format!("{issuer}/auth"),
-                    "token_endpoint": format!("{issuer}/token"), "userinfo_endpoint": format!("{issuer}/userinfo")});
-                let app = axum::Router::new()
-                    .route("/.well-known/openid-configuration", get(move || async move { axum::Json(doc) }))
-                    .route(
-                        "/token",
-                        post(move || {
-                            exchanged.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            async { axum::Json(json!({"access_token": "provider-token"})) }
-                        }),
-                    )
-                    .route(
-                        "/userinfo",
-                        get(|| async {
-                            axum::Json(json!({"sub": "s-1", "email": "ana@acme.example", "email_verified": true}))
-                        }),
-                    );
-                let l = tokio::net::TcpListener::from_std(provider).unwrap();
-                axum::serve(l, app).await.unwrap();
-            });
-        });
-    }
-    let dir = temp_dir(name);
-    let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.set_nonblocking(true).unwrap();
-    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-    let state = Arc::new(HubState {
-        db: db.clone(),
-        cfg: HubConfig {
-            prefix: "TEAM".into(),
-            oidc: Some(loom::hub::oidc::OidcConfig {
-                issuer: issuer.clone(),
-                client_id: "loom".into(),
-                client_secret: None,
-                public_url: url.clone(),
-                allow_domains: vec![],
-                trust_email: false,
-            }),
-        },
-        clock: Box::new(At(T0.parse().unwrap())),
-    });
-    std::thread::spawn(move || hub::serve_on(l, state));
-    db.upsert_person(&loom::hub::model::Person {
-        id: "acme-ana".into(),
-        name: None,
-        email: Some("ana@acme.example".into()),
-        issuer: None,
-        subject: None,
-        created_at: T0.parse().unwrap(),
-    })
-    .unwrap();
-    (url, db, dir, exchanged)
-}
-
-/// F-71: a sign-in's state is bound to the browser that started it: a callback without the login cookie (a
-/// forwarded link, login CSRF) is refused before any code exchange; the browser that started it gets in.
 #[test]
-fn a_sign_in_callback_needs_the_browser_that_started_it() {
-    let (url, _db, dir, exchanged) = oidc_hub("hub-oidc");
-    let (status, headers, _) = raw(&url, "GET", "/hub/login", None);
-    assert!((300..400).contains(&status), "{status}");
-    let location = headers.iter().find(|(k, _)| k == "location").map(|(_, v)| v.clone()).unwrap();
-    let st = location.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string();
-    let login_cookie = headers
-        .iter()
-        .filter(|(k, _)| k == "set-cookie")
-        .map(|(_, v)| v.split(';').next().unwrap().to_string())
-        .find(|c| c.starts_with("loom_hub_login="))
-        .expect("the login sets a browser-bound cookie");
-
-    // Another browser (no cookie) follows the forwarded callback link: refused, and the code is never traded.
-    let path = format!("/hub/callback?code=c-1&state={st}");
-    let (status, headers, _) = raw(&url, "GET", &path, None);
-    assert!(status == 401 || status == 403, "{status}");
-    assert!(!headers.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("loom_hub=")), "no session");
-    // F-76: a refused callback clears the login cookie too.
-    assert!(
-        headers.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("loom_hub_login=;") && v.contains("Max-Age=0")),
-        "{headers:?}"
-    );
-    assert_eq!(exchanged.load(std::sync::atomic::Ordering::SeqCst), 0, "no code exchange without the cookie");
-
-    // The browser that started it gets in.
-    let (status, headers, _) = raw(&url, "GET", &path, Some(&login_cookie));
-    assert!((300..400).contains(&status), "{status}");
-    assert!(headers.iter().any(|(k, v)| k == "set-cookie" && v.starts_with("loom_hub=")), "{headers:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-
-fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
-}
-
-/// The cookies a response sets, as `name=value` pairs a browser would send back (cleared ones left out).
-fn cookies(headers: &[(String, String)]) -> Vec<String> {
-    headers
-        .iter()
-        .filter(|(k, v)| k == "set-cookie" && !v.contains("Max-Age=0"))
-        .map(|(_, v)| v.split(';').next().unwrap().to_string())
-        .collect()
-}
-
-/// Signs in through the provider with `next` on the login link: the session cookie and where the callback sends
-/// the browser.
-fn sign_in(url: &str, next: Option<&str>) -> (String, String) {
-    let login = next.map_or("/hub/login".to_string(), |n| format!("/hub/login?next={n}"));
-    let (_, headers, _) = raw(url, "GET", &login, None);
-    let location = header(&headers, "location").unwrap();
-    let st = location.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string();
-    let jar = cookies(&headers).join("; ");
-    let (status, headers, _) = raw(url, "GET", &format!("/hub/callback?code=c-1&state={st}"), Some(&jar));
-    assert!((300..400).contains(&status), "{status}");
-    let session = cookies(&headers).into_iter().find(|c| c.starts_with("loom_hub=")).expect("a session");
-    (session, header(&headers, "location").unwrap().to_string())
-}
-
-/// CER-746: a hub page path is a shareable link. Signed in, it is the app; signed out, it goes to sign-in and
-/// comes back to it. A return path that leaves the hub's pages falls back to /hub, and the APIs are unchanged.
-#[test]
-fn a_hub_link_survives_sign_in_and_only_returns_to_hub_pages() {
-    let (url, _db, dir, _) = oidc_hub("hub-links");
-    let (status, headers, _) = raw(&url, "GET", "/hub/board/TEAM-12", None);
-    assert!((300..400).contains(&status), "{status}");
-    assert_eq!(header(&headers, "location"), Some("/hub/login?next=/hub/board/TEAM-12"));
-    let (session, back) = sign_in(&url, Some("/hub/board/TEAM-12"));
-    assert_eq!(back, "/hub/board/TEAM-12");
-
-    let (app_status, _, app) = raw(&url, "GET", "/hub", Some(&session));
-    for page in ["/hub/board/TEAM-12", "/hub/board/acme-ana/ENG-3", "/hub/board", "/hub/people", "/hub/settings"] {
-        let (status, headers, body) = raw(&url, "GET", page, Some(&session));
-        assert_eq!((status, body.as_str()), (app_status, app.as_str()), "{page} is the app: {headers:?}");
+fn the_native_hub_has_no_browser_pages() {
+    let h = start_hub("native-hub");
+    for path in ["/hub", "/hub/board/TEAM-12", "/hub/people", "/hub/api/me", "/api/render", "/hub/login", "/hub/callback"] {
+        assert_eq!(raw(&h.url, "GET", path, None).0, 404, "{path}");
     }
-    for page in ["/hub/people", "/hub/board/acme-ana/ENG-3"] {
-        let (_, headers, _) = raw(&url, "GET", page, None);
-        assert_eq!(header(&headers, "location"), Some(format!("/hub/login?next={page}").as_str()));
-    }
-
-    let away = ["//evil.example", "https://evil.example/hub/board", "/hub/../x", "/hub//evil.example", "/hub/api/me"];
-    for bad in away.into_iter().chain(["/hub/login", "/elsewhere"]) {
-        let encoded: String = bad.bytes().map(|b| format!("%{b:02X}")).collect();
-        let (_, back) = sign_in(&url, Some(&encoded));
-        assert_eq!(back, "/hub", "{bad}");
-    }
-    assert_eq!(sign_in(&url, None).1, "/hub");
-    for (next, ok) in [
-        ("/hub/board/TEAM-12", true),
-        ("/hub/board/a.b@acme.example/ENG-1", true),
-        ("/hub/%2e%2e/x", false),
-        ("/hub/a\\b", false),
-        ("/hub/", false),
-    ] {
-        assert_eq!(loom::hub::api::safe_next(next).is_some(), ok, "{next}");
-    }
-
-    let (status, _, body) = raw(&url, "GET", "/hub/api/me", None);
-    assert_eq!(status, 401, "{body}");
-    let (status, _, body) = raw(&url, "GET", "/hub/api/me", Some(&session));
-    assert_eq!(status, 200, "{body}");
-    assert!(body.contains("acme-ana"), "{body}");
-    let (status, _, _) = raw(&url, "GET", "/hub/v1/whoami", None);
-    assert_eq!(status, 401);
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(raw(&h.url, "GET", "/hub/v1/insights", None).0, 401);
 }
 
 /// CER-746: `loom hub cards` reads the team board with the laptop's token: id, title, assignee, column, target
@@ -860,11 +690,12 @@ fn a_laptop_lists_the_hub_cards_with_its_token() {
 
     let out = link::cards(&mut a, Some("shaping"), None).unwrap();
     let ids: Vec<&str> = out.json["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["TEAM-1", "TEAM-2"], "{}", out.text);
+    assert_eq!(ids.len(), 2, "{}", out.text);
+    assert!(ids.iter().all(|id| id.parse::<loom::contract::SharedId>().is_ok()));
     let first = &out.json["cards"][0];
     assert_eq!((first["title"].as_str(), first["assignee"].as_str()), (Some("Export"), Some("acme-ana")));
-    assert_eq!(first["link"].as_str(), Some(format!("{}/hub/board/TEAM-1", h.url).as_str()));
-    assert!(out.text.contains(&format!("TEAM-2  Import  (acme-ben, shaping)  {}/hub/board/TEAM-2", h.url)), "{}", out.text);
+    assert_eq!(first["link"].as_str(), Some(format!("loom://item/{}", ids[0]).as_str()));
+    assert!(out.text.contains("Import  (acme-ben, shaping)"));
     let ben = link::cards(&mut a, None, Some("acme-ben")).unwrap();
     assert_eq!(ben.json["cards"].as_array().unwrap().len(), 1, "{}", ben.text);
     assert_eq!(link::cards(&mut a, Some("shipped"), None).unwrap().text, "no cards on the hub match");
@@ -1385,7 +1216,7 @@ fn link_passes_take_turns() {
     let p = link::pass(&mut a, &racing, &link::rules::AllowList).unwrap();
     assert!(p.offline.is_none(), "{p:?}");
     let second = racing.seen.borrow_mut().take().expect("the second pass ran");
-    assert!(second.offline.as_deref().is_some_and(|w| w.contains("another link pass")), "{second:?}");
+    assert!(second.joined_existing, "{second:?}");
     mv(&mut a, "TEAM-3");
     while link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().facts > 0 {}
     let ids = |o: &str| -> Vec<String> { h.db.outcome_items(o).unwrap().into_iter().map(|i| i.work_id).collect() };
@@ -1573,6 +1404,7 @@ fn the_team_room_crosses_the_hub_with_the_link() {
         covered_by: None,
         reply_to: None,
         detail: None,
+        shared_work: None,
         sent_at: now,
     };
     let mut ta = to_a.clone();
@@ -1782,6 +1614,7 @@ fn fyi(id: &str, text: &str) -> Envelope {
         covered_by: None,
         reply_to: None,
         detail: None,
+        shared_work: None,
         sent_at: T0.parse().unwrap(),
     }
 }
@@ -1901,6 +1734,80 @@ fn a_lost_lease_pass_never_moves_the_rooms_deadline() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A room the hub asks to wait is not done: the pass says when to try again, and until then it
+/// asks the hub nothing.
+#[test]
+fn a_room_backoff_is_owed_until_the_hubs_deadline() {
+    struct Busy(std::cell::Cell<usize>);
+    impl TeamTransport for &Busy {
+        fn send(&mut self, _envs: &[Envelope]) -> loom::error::Result<()> {
+            Ok(())
+        }
+        fn pull(&mut self, _person: &str, _cursor: Option<&str>) -> loom::error::Result<loom::domain::team::Pulled> {
+            self.0.set(self.0.get() + 1);
+            Err(loom::error::Error::internal("the hub answered 429: slow down")
+                .with_details(json!({"status": 429, "retry_after": 120})))
+        }
+    }
+    impl link::HubLink for Busy {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            Ok(vec![])
+        }
+        fn push_facts(&self, _facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            Ok(())
+        }
+        fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
+            Some(Box::new(self))
+        }
+    }
+    let dir = temp_dir("hub-room-backoff");
+    let mut a = bo_laptop(&dir, "bo", "http://127.0.0.1:9");
+    let hub = Busy(std::cell::Cell::new(0));
+    let at = T0.parse::<Ts>().unwrap().plus(std::time::Duration::from_secs(120));
+    assert_eq!(link::room_pass(&mut a, &hub).unwrap(), link::RoomLeft::Retry(Some(at)));
+    assert_eq!(link::room_pass(&mut a, &hub).unwrap(), link::RoomLeft::Retry(Some(at)));
+    assert_eq!(hub.0.get(), 1, "the second pass waits for the deadline");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A full pass whose envelopes went through but whose team exchange (receipts) failed still owes the room pass a
+/// wake: the room step alone ran through, so its own offline says nothing.
+#[test]
+fn a_failed_receipt_exchange_keeps_the_room_owed() {
+    struct Quiet;
+    impl TeamTransport for &Quiet {
+        fn send(&mut self, _envs: &[Envelope]) -> loom::error::Result<()> {
+            Ok(())
+        }
+        fn pull(&mut self, _person: &str, _cursor: Option<&str>) -> loom::error::Result<loom::domain::team::Pulled> {
+            Ok(loom::domain::team::Pulled { envelopes: vec![], cursor: None })
+        }
+    }
+    struct Exchange(bool);
+    impl link::HubLink for Exchange {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            Ok(vec![])
+        }
+        fn push_facts(&self, _facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            Ok(())
+        }
+        fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
+            Some(Box::new(&Quiet))
+        }
+        fn team(&self, _req: &loom::domain::team::shared::TeamSync) -> Option<loom::error::Result<loom::domain::team::shared::TeamState>> {
+            (!self.0).then(|| Err(loom::error::Error::internal("the hub is unreachable")))
+        }
+    }
+    let dir = temp_dir("hub-room-owed");
+    let mut a = bo_laptop(&dir, "bo", "http://127.0.0.1:9");
+    let p = link::pass(&mut a, &Exchange(false), &link::rules::AllowList).unwrap();
+    assert!(p.room.as_ref().is_some_and(|room| room.offline.is_none()), "the envelopes went through: {p:?}");
+    assert!(p.room_owed, "the receipts did not: {p:?}");
+    let p = link::pass(&mut a, &Exchange(true), &link::rules::AllowList).unwrap();
+    assert!(!p.room_owed, "{p:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Round 8: a status answer the hub can't take now (429) keeps its Retry-After and the room's deadline; nothing is
 /// cleared and the next pass waits.
 #[test]
@@ -1952,21 +1859,14 @@ fn a_busy_hub_on_a_status_answer_keeps_the_rooms_deadline() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// CER-596: the hub has only the team pages. A laptop board page sends the browser to `/hub`; the team board and
-/// an unknown API path answer as they are.
+/// CER-767: the hub serves no browser pages, so a laptop board page is not found there either; nothing redirects.
 #[test]
-fn the_hub_sends_laptop_pages_to_the_team_board() {
+fn the_hub_has_no_laptop_pages() {
     let h = start_hub("hub-pages");
-    for path in ["/", "/board", "/room/M-1"] {
+    for path in ["/", "/board", "/room/M-1", "/api/home"] {
         let (status, headers, _) = raw(&h.url, "GET", path, None);
-        assert!((300..400).contains(&status), "{path}: {status}");
-        let to = headers.iter().find(|(k, _)| k == "location").map(|(_, v)| v.as_str());
-        assert_eq!(to, Some("/hub"), "{path}");
+        assert_eq!(status, 404, "{path}: {headers:?}");
     }
-    let (status, _, _) = raw(&h.url, "GET", "/api/home", None);
-    assert_eq!(status, 404);
-    let (status, _, _) = raw(&h.url, "GET", "/hub", None);
-    assert!(!(300..400).contains(&status), "/hub is the team board: {status}");
 }
 
 /// CER-596: a first link over a long history that shares nothing reaches the shared facts after it in one pass.

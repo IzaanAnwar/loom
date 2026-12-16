@@ -115,6 +115,31 @@ fn file_store(secret: &Secret) -> Result<String> {
     Ok(token)
 }
 
+/// CER-783: another secret loom keeps in the system's store under its own account (`github:<host>` for a GitHub
+/// sign-in). Never a file: without a usable store, `put` is refused.
+pub mod secret {
+    use crate::error::{Error, Result};
+    use crate::system_store::{Store, System, UNAVAILABLE};
+
+    fn answer<T>(reply: crate::system_store::Reply<T>) -> Result<T> {
+        reply.map_err(|e| e.unwrap_or_else(|| Error::refused(UNAVAILABLE)))
+    }
+
+    pub fn get(account: &str) -> Result<Option<String>> {
+        answer(System.read(account))
+    }
+
+    pub fn put(account: &str, value: &str, label: &str) -> Result<()> {
+        answer(System.write(account, label, value))
+    }
+
+    /// Whether there was one to delete.
+    pub fn delete(account: &str) -> Result<bool> {
+        let had = answer(System.read(account))?.is_some();
+        answer(System.delete(account))?;
+        Ok(had)
+    }
+}
 #[cfg(test)]
 mod tests {
     use std::fs;

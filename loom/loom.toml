@@ -256,13 +256,18 @@ timeout = "30m"
 #   "Set the app's image tag back to {prev} in the deploy repo and let it sync",
 # ]
 
-# `loom sync gh`: one GraphQL call covers every repo below, all authors, through your own `gh` login. Keys name the
+# `loom sync gh`: one GraphQL call covers every repo below, all authors, through Connect GitHub's sign-in or your `gh` login. Keys name the
 # repo in `loom release record --tag key=tag`; the local clones are at <clones>/<repo> (or
 # <clones>/<clone_dirs.repo>). `name_prefixes` are dropped from a repo's short name, in order (`acme-billing` is
 # `billing` with ["acme-"]). `loom config init` fills these from the repo you run it in.
 [gh]
 owner = ""
 name_prefixes = []
+# CER-783: `loom github connect` (or Connect GitHub in the app) signs in through the browser and keeps the token in the
+# system's store; loom then calls GitHub's API itself, and uses `gh` only until then. `host` is empty for github.com or a
+# GitHub Enterprise Server host; `client_id` is the client id of your own GitHub OAuth app with Device Flow enabled.
+host = ""
+client_id = ""
 # clones = "~/src"
 
 [gh.repos]

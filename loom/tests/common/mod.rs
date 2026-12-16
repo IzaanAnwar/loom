@@ -94,6 +94,13 @@ impl Env {
         self.try_as(who, Source::Cli, f).unwrap()
     }
 
+    /// Links this laptop to a team hub at `url` (only its record: nothing is reached), as shared items need.
+    #[allow(dead_code)]
+    pub fn link_hub(&mut self, url: &str) {
+        let hub = loom::link::Linked { url: url.into(), person: self.cfg.me.id.clone(), prefix: "TEAM".into() };
+        self.as_(&Caller::default(), |tx, _| loom::link::set_linked(tx, &hub));
+    }
+
     pub fn work(&mut self, title: &str) -> String {
         self.work_with(WorkCreate { title: title.into(), ..Default::default() })
     }

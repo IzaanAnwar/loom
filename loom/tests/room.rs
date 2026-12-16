@@ -480,15 +480,15 @@ fn a_handoff_leaves_a_pr_another_session_holds_through_its_branch() {
     assert!(!t.moved.iter().any(|c| c.target == url), "{t:?}");
 }
 
-/// CER-847: a refusal says what matched and how long it is, never any of it; a guess can be overruled with `--not-secret`, a known
-/// token format never.
+/// CER-847: a refusal says what matched and how long it is, never any of it. A guess can be overruled only by the
+/// owner's `--confirm-public` from their own terminal, never by an agent; a known token format never.
 #[test]
-fn a_guessed_credential_says_what_matched_and_can_be_overruled() {
+fn a_guessed_credential_says_what_matched_and_only_the_owner_overrules_it() {
     let mut env = two_sessions("room-not-secret");
-    let post = |text: &str, not_secret: bool| msg::Post {
+    let post = |text: &str, confirm_public: bool| msg::Post {
         to: Some("acme-a0".into()),
         text: text.into(),
-        not_secret,
+        confirm_public,
         ..Default::default()
     };
     let guess = "the QA admin's new login is Upd4ted!2025";
@@ -499,23 +499,20 @@ fn a_guessed_credential_says_what_matched_and_can_be_overruled() {
     for part in secret.windows(3).map(|w| w.iter().collect::<String>()) {
         assert!(!err.message.contains(&part), "nothing of the value ({part}): {}", err.message);
     }
-    assert!(err.message.contains("--not-secret"), "{}", err.message);
-    let sent = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &post(guess, true)));
-    assert_eq!(sent.recipients, vec!["s2".to_string()]);
-    let stored = env
-        .db
-        .read(|r| r.events(&loom::store::EventQuery { kinds: vec![ty::MSG_SENT.into()], ..Default::default() }))
-        .unwrap();
-    assert!(stored.iter().all(|e| e.data.get("not_secret").is_none()), "the flag is the request's, not stored");
+    assert!(err.message.contains("--confirm-public"), "{}", err.message);
+    let agent = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(guess, true)));
+    assert!(agent.is_err(), "an agent can't confirm a false positive");
+    let sent = env.as_(&human(), |tx, ctx| msg::post(tx, ctx, &post(guess, true)));
+    assert_eq!(sent.recipients, vec!["s2".to_string()], "the owner's confirmation sends it");
 
     let jwt = format!("eyJhbGciOiJIUzI1NiJ9.{}.sig", "eyJzdWIiOiIxIn0".repeat(2));
     let quoted = format!("set SESSION_TOKEN=\"{jwt}\" on the runner");
-    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(&quoted, true))).unwrap_err();
+    let err = env.try_as(&human(), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(&quoted, true))).unwrap_err();
     assert!(err.message.contains("a JWT"), "a quoted assignment is no guess: {}", err.message);
     let token = format!("the token is ghp_{}", "A1b2C3d4e5".repeat(4));
-    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(&token, true))).unwrap_err();
+    let err = env.try_as(&human(), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(&token, true))).unwrap_err();
     assert_eq!(err.exit, 3, "a known token format is refused all the same");
-    assert!(!err.message.contains("--not-secret"), "{}", err.message);
+    assert!(!err.message.contains("--confirm-public"), "{}", err.message);
 
     let refs = "the Actions outage: checkout@v3 -> checkout@v4; the API key is GEMINI_API_KEY";
     env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &post(refs, false)));
@@ -598,9 +595,10 @@ fn channels_count_the_owners_unread_per_item_repo_and_owner_and_esc_marks_them_r
     let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids[..2], ["all", "owner"], "{ids:?}");
     let get = |id: &str| list.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id} in {ids:?}")).clone();
-    // CER-316: the owner's words and a session's words to the owner are the owner's desk: private, so not in All or
-    // a repo channel, but still in their item's channel and in Needs you.
-    assert_eq!((get("all").messages, get("all").unread), (1, 2), "the reply is unread; the desk isn't agents' talk");
+    // CER-316: the owner's words and a session's words to the owner are the owner's desk: private, so not in a repo
+    // channel, but still in their item's channel and in Needs you. The owner's word to everyone is in All as well
+    // (the owner sees their post where they sent it); a session's words to the owner are not.
+    assert_eq!((get("all").messages, get("all").unread), (2, 2), "the owner's own post is in All, never unread");
     assert_eq!((get(&w).messages, get(&w).unread), (2, 2), "the reply counts in its root's channel");
     assert_eq!(get(&w).label, "Slack-grade room");
     assert_eq!(get("repo:app").messages, 1, "a repo's channel is its configured short name");
@@ -1422,16 +1420,20 @@ fn channels_count_unread_mentions_of_the_owner_until_read() {
     say(&mut env, &session("s2"), about("@Owner one more question."));
     assert_eq!(get(&mut env, &w).mentions, 1, "any case, trailing punctuation");
     // Review PR #106 r1 W-S6: each post says whether it names the owner, by the same rule, for "For you".
+    // CER-771: an agent's chatter is muted for the owner; what names the owner still shows.
     let page = read(&mut env, |r, ctx| channel::stream(r, ctx, &w, None, false));
     let flagged: Vec<(&str, bool)> = page.posts.iter().map(|p| (p.message.text.as_str(), p.for_owner)).collect();
     for (text, want) in [
         ("@owner the QA deploy is green, can I merge?", true),
-        ("@acme-12 rebased on main", false),
         ("for @me: screenshots are in", true),
         ("@Owner one more question.", true),
     ] {
         assert!(flagged.contains(&(text, want)), "{text}: {flagged:?}");
     }
+    assert!(!flagged.iter().any(|(text, _)| *text == "@acme-12 rebased on main"), "{flagged:?}");
+    assert_eq!(page.notices_hidden, 1);
+    let all = read(&mut env, |r, ctx| channel::stream(r, ctx, &w, None, true));
+    assert!(all.posts.iter().any(|p| p.message.text == "@acme-12 rebased on main" && !p.for_owner));
 }
 
 /// Review PR #106 r1 D-S1: no table an agent's `db query` can read carries another session's desk words: not the

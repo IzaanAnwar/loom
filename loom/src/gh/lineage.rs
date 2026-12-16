@@ -455,7 +455,7 @@ pub fn tag_pages(resp: &Response, ask: &Ask) -> Vec<TagPage> {
 }
 
 pub fn run(query: &str, deadline: std::time::Duration) -> Result<Response> {
-    let body = super::cmd::graphql(query, deadline).map_err(Error::internal)?;
+    let body = super::host::graphql(query, deadline).map_err(Error::internal)?;
     match serde_json::from_slice::<Response>(&body) {
         Ok(r) if r.data.is_some() => Ok(r),
         Ok(r) if !r.errors.is_empty() => Err(Error::internal(format!(

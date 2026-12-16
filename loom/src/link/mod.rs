@@ -8,6 +8,7 @@
 //! answer is deduped by the hub (a fact's id is its event's id).
 
 pub mod attach;
+pub mod desktop;
 pub mod pins;
 pub mod rules;
 pub mod sealed;
@@ -33,6 +34,8 @@ use crate::system_store::{self, Held, Secret, Store};
 const URL: &str = "link.hub";
 const PERSON: &str = "link.person";
 const PREFIX: &str = "link.prefix";
+/// The hub's id of this laptop's token: what this laptop sent under it is remembered per token.
+pub const TOKEN_ID: &str = "link.token_id";
 const CURSOR: &str = "link.cursor";
 const LAST: &str = "link.last";
 /// The batch prepared for the hub and not yet acknowledged: its exact facts, the cursor and the sent outcomes it
@@ -84,23 +87,37 @@ pub fn linked(r: &dyn Reader) -> Result<Option<Linked>> {
 
 /// Records where the link points (`link join` does, after the hub confirmed the token).
 pub fn set_linked(tx: &mut dyn Tx, l: &Linked) -> Result<()> {
+    if let Some(before) = linked(&*tx)? {
+        crate::domain::ops::today_board::scope_links(tx, &before.url)?;
+    }
     tx.set_meta(URL, &l.url)?;
     tx.set_meta(PERSON, &l.person)?;
     tx.set_meta(PREFIX, &l.prefix)
 }
 
 fn token_secret(db: &std::path::Path) -> Secret {
+    // The record is the hub's URL and the token on two lines; an older one is the token alone.
     Secret::new(db, TOKEN_FILE, "the hub token", |t| {
-        t.starts_with(crate::hub::TOKEN_PREFIX) && !t.contains(char::is_whitespace)
+        let token = t.trim().rsplit('\n').next().unwrap_or_default().trim();
+        !token.is_empty() && !token.contains(char::is_whitespace)
     })
 }
 
-fn read_token(app: &App) -> Result<String> {
-    read_token_in(system_store::for_this_db(), &token_secret(app.db.path()))
+/// The record `link join` kept: the hub's URL, then its token, so a reader that sees the new token before the new
+/// URL is committed (or the reverse) never sends one hub's token to another.
+fn read_token(app: &App, url: &str) -> Result<String> {
+    let record = read_token_in(system_store::for_this_db(), &token_secret(app.db.path()))?;
+    match record.trim().split_once('\n') {
+        Some((bound, token)) if bound.trim() == url => Ok(token.trim().to_string()),
+        Some(_) => Err(Error::usage(
+            "this laptop's hub token belongs to another hub than its link: the owner runs `loom link join <hub url>`",
+        )),
+        None => Ok(record.trim().to_string()),
+    }
 }
 
-/// The hub token from `store`, or from its file without a store (a test database) or, with a warning, where the
-/// store can't be used.
+/// The hub token's record from `store`, or from its file without a store (a test database) or, with a warning,
+/// where the store can't be used.
 fn read_token_in(store: Option<&dyn Store>, secret: &Secret) -> Result<String> {
     let none = || Error::usage("this laptop has no hub token: the owner runs `loom link join <hub url>`");
     if let Some(store) = store {
@@ -113,14 +130,53 @@ fn read_token_in(store: Option<&dyn Store>, secret: &Secret) -> Result<String> {
     secret.read_file()?.ok_or_else(none)
 }
 
-fn write_token_in(store: Option<&dyn Store>, secret: &Secret, token: &str) -> Result<()> {
+/// Keeps the token with the URL of the hub it is for: in `store`, else in its file.
+fn write_token_in(store: Option<&dyn Store>, secret: &Secret, url: &str, token: &str) -> Result<()> {
     if let Some(store) = store {
-        if system_store::keep(store, secret, token)? {
+        if system_store::keep(store, secret, &format!("{url}\n{token}"))? {
             return Ok(());
         }
         system_store::warn_file(secret);
     }
-    secret.write_file(token)
+    write_token(&secret.file, url, token)
+}
+
+/// Writes the token's file (0600) with the URL of the hub it is for, replacing the old record in one rename.
+fn write_token(path: &std::path::Path, url: &str, token: &str) -> Result<()> {
+    use std::io::Write;
+    let fresh = path.with_file_name(format!("{TOKEN_FILE}.new.{}.{}", std::process::id(), crate::server::random_hex(4)?));
+    let written = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &fresh)
+        .and_then(|mut f| {
+            f.write_all(format!("{url}\n{token}").as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&fresh, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&fresh);
+    }
+    Ok(written?)
+}
+
+/// Removes token writes a crash left before their rename (`hub.token.new*`): each holds a bearer token.
+fn remove_unfinished_tokens(token: &std::path::Path) {
+    let Some(dir) = token.parent() else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&format!("{TOKEN_FILE}.new")) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The hub this laptop is linked to, with its token; None when it is not linked.
+pub fn linked_hub(app: &mut App) -> Result<Option<HttpTransport>> {
+    let Some(link) = app.read(|r, _| linked(r))? else { return Ok(None) };
+    Ok(Some(HttpTransport::new(&link.url, &read_token(app, &link.url)?)))
+}
+
+/// The linked hub, or the usage error that says how to link.
+pub(crate) fn need_hub(app: &mut App) -> Result<HttpTransport> {
+    linked_hub(app)?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))
 }
 
 /// The hub's client for one laptop: its envelopes, facts and outcomes over HTTPS.
@@ -157,10 +213,15 @@ impl HttpTransport {
     }
 
     pub fn whoami(&self) -> Result<(String, String)> {
+        self.whoami_token().map(|(person, prefix, _)| (person, prefix))
+    }
+
+    /// The person, the board prefix and the token's id (a hub older than the desktop sends no id).
+    pub fn whoami_token(&self) -> Result<(String, String, Option<String>)> {
         let v = self.call("GET", "/hub/v1/whoami", None)?;
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
         match (s("person"), s("prefix")) {
-            (Some(p), Some(x)) => Ok((p, x)),
+            (Some(p), Some(x)) => Ok((p, x, s("token"))),
             _ => Err(Error::internal("the hub's whoami is not the shape loom reads")),
         }
     }
@@ -176,15 +237,17 @@ impl HttpTransport {
         Ok(serde_json::from_value(self.call("GET", "/hub/v1/outcomes", None)?)?)
     }
 
-    /// CER-746: the team board's cards (`GET /hub/v1/cards`, the board's own read).
-    pub fn cards(&self) -> Result<Value> {
-        self.call("GET", "/hub/v1/cards", None)
+    /// The shared board's items (`GET /hub/v1/items`).
+    pub fn shared_items(&self) -> Result<Vec<crate::contract::SharedItem>> {
+        Ok(serde_json::from_value(self.call("GET", "/hub/v1/items", None)?)?)
     }
 
     /// CER-646: splits a card into modules as this laptop's person, with one Jira story each when `jira`.
+    /// Splits a card, named by its id (TEAM-4) or its shared id as `loom hub cards` prints it.
     pub fn split(&self, card: &str, modules: &[Value], jira: bool) -> Result<Value> {
-        if card.is_empty() || card.len() > 64 || !card.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            return Err(Error::usage(format!("{card:?} is no card id such as TEAM-4")));
+        let legacy = !card.is_empty() && card.len() <= 64 && card.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !legacy && card.parse::<crate::contract::SharedId>().is_err() {
+            return Err(Error::usage(format!("{card:?} is no card id such as TEAM-4 or shared:<id>")));
         }
         let path = format!("/hub/v1/outcomes/{card}/split");
         self.call("POST", &path, Some(&json!({"modules": modules, "jira_stories": jira})))
@@ -266,6 +329,8 @@ impl TeamTransport for HttpTransport {
 /// What one pass did.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pass {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined_existing: bool,
     pub outcomes: Vec<String>,
     pub adopted: Vec<String>,
     pub facts: usize,
@@ -289,6 +354,10 @@ pub struct Pass {
     /// CER-632: teammates' attachments handed to sessions here in this pass.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub attachments: usize,
+    /// A room step (envelopes, sealed sends, attachments, the team exchange with its receipts) did not run through:
+    /// whatever woke the room is still owed to a room pass.
+    #[serde(skip)]
+    pub room_owed: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -436,19 +505,77 @@ fn lease_free(value: Option<&str>, now: crate::clock::Ts) -> bool {
 /// One link pass when this laptop is linked; None when it isn't. Waits on a teammate run it, since a session blocked
 /// in a wait makes no tool calls and so starts no sync of its own.
 pub fn pass_if_linked(app: &mut App) -> Result<Option<Pass>> {
-    let Some(link) = app.read(|r, _| linked(r))? else { return Ok(None) };
-    let hub = HttpTransport::new(&link.url, &read_token(app)?);
+    let Some(hub) = linked_hub(app)? else { return Ok(None) };
     pass(app, &hub, &rules::AllowList).map(Some)
 }
 
 pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Result<Pass> {
+    Ok(leased(app, |app, holder| pass_held(app, hub, rules, holder))?
+        .unwrap_or_else(|| Pass { joined_existing: true, ..Default::default() }))
+}
+
+/// What a room pass left to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RoomLeft {
+    /// Every step ran through.
+    Done,
+    /// Another pass holds the lease and does it.
+    Held,
+    /// The room is offline or the hub asked it to wait: what woke it is still owed, at the hub's deadline when it
+    /// gave one.
+    Retry(Option<crate::clock::Ts>),
+}
+
+/// The room's part of a pass, when the hub pushed a message, a receipt or a sealed send, or a session just sent one:
+/// the room (its sends through `send_room`), sealed sends and the team exchange, under the same lease and backoff
+/// as a full pass. Each step runs whatever the others did.
+pub fn room_pass(app: &mut App, hub: &dyn HubLink) -> Result<RoomLeft> {
+    let ran = leased(app, |app, holder| {
+        let room = match hub.room() {
+            Some(mut t) => room_step(app, &mut *t, holder).map(|synced| synced.offline.is_none()),
+            None => Ok(true),
+        };
+        let sealed = hub.sealed().map_or(Ok(()), |h| sealed::step(app, h).map(|_| ()));
+        let team = match team::step(app, hub, holder) {
+            Err(e) if e.details.get("status").and_then(Value::as_u64) == Some(404) => Ok(()),
+            done => done.map(|_| ()),
+        };
+        let through = room?;
+        sealed.and(team)?;
+        Ok(through)
+    })?;
+    Ok(match ran {
+        None => RoomLeft::Held,
+        Some(true) => RoomLeft::Done,
+        Some(false) => {
+            let now = app.clock.now();
+            RoomLeft::Retry(waiting_until(app, ROOM_RETRY_AT, now)?)
+        }
+    })
+}
+
+/// Runs `f` while this process holds the link lease; None when another pass holds it.
+fn leased<T>(app: &mut App, f: impl FnOnce(&mut App, &str) -> Result<T>) -> Result<Option<T>> {
     let holder = crate::server::random_hex(8)?;
-    if !take_lease(app, &holder)? {
-        return Ok(Pass { offline: Some("another link pass is running; this one waits its turn".into()), ..Default::default() });
+    let now = app.clock.now();
+    let taken = app.write(Source::Sync, |tx, _| {
+        if !lease_free(tx.meta(LEASE)?.as_deref(), now) {
+            return Ok(false);
+        }
+        tx.set_meta(LEASE, &format!("{holder}|{}", now.plus(LEASE_FOR)))?;
+        Ok(true)
+    })?;
+    if !taken {
+        return Ok(None);
     }
-    let done = pass_held(app, hub, rules, &holder);
-    give_lease_back(app, &holder);
-    done
+    let done = f(app, &holder);
+    let _ = app.write(Source::Sync, |tx, _| {
+        if holds(&*tx, &holder)? {
+            tx.delete_meta(LEASE)?;
+        }
+        Ok(())
+    });
+    done.map(Some)
 }
 
 /// How long a command waits for another pass to end, and how often it looks.
@@ -486,8 +613,15 @@ fn in_turn<T>(
     wait: &mut dyn FnMut() -> bool,
     run: impl FnOnce(&mut App, &str) -> Result<T>,
 ) -> Result<T> {
-    let holder = crate::server::random_hex(8)?;
-    while !take_lease(app, &holder)? {
+    let mut run = Some(run);
+    loop {
+        let ran = leased(app, |app, holder| match run.take() {
+            Some(f) => f(app, holder),
+            None => Err(Error::internal("a link pass ran twice")),
+        })?;
+        if let Some(done) = ran {
+            return Ok(done);
+        }
         if !wait() {
             return Err(Error::new(
                 crate::error::ErrorCode::Timeout,
@@ -499,30 +633,6 @@ fn in_turn<T>(
             ));
         }
     }
-    let done = run(app, &holder);
-    give_lease_back(app, &holder);
-    done
-}
-
-/// Takes the link lease for `holder` when no live pass holds it.
-fn take_lease(app: &mut App, holder: &str) -> Result<bool> {
-    let now = app.clock.now();
-    app.write(Source::Sync, |tx, _| {
-        if !lease_free(tx.meta(LEASE)?.as_deref(), now) {
-            return Ok(false);
-        }
-        tx.set_meta(LEASE, &format!("{holder}|{}", now.plus(LEASE_FOR)))?;
-        Ok(true)
-    })
-}
-
-fn give_lease_back(app: &mut App, holder: &str) {
-    let _ = app.write(Source::Sync, |tx, _| {
-        if holds(&*tx, holder)? {
-            tx.delete_meta(LEASE)?;
-        }
-        Ok(())
-    });
 }
 
 /// What `loom link retry` did with the facts the hub had set aside.
@@ -645,6 +755,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
     facts_step(app, hub, rules, holder, &link, &mut out)?;
     if let Some(mut t) = hub.room() {
         let room = room_step(app, &mut *t, holder)?;
+        out.room_owed |= room.offline.is_some();
         if out.offline.is_none() {
             out.offline = room.offline.clone();
         }
@@ -655,6 +766,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
             Ok(n) => out.sealed = n,
             Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
             Err(e) => {
+                out.room_owed = true;
                 out.offline.get_or_insert(e.message);
             }
         }
@@ -664,6 +776,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
             Ok(n) => out.attachments = n,
             Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e),
             Err(e) => {
+                out.room_owed = true;
                 out.offline.get_or_insert(e.message);
             }
         }
@@ -674,6 +787,7 @@ fn pass_held(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, hold
         // A hub without the exchange (older than this laptop) answers 404: the rest of the pass stands.
         Err(e) if e.details.get("status").and_then(Value::as_u64) == Some(404) => {}
         Err(e) => {
+            out.room_owed = true;
             out.offline.get_or_insert(e.message);
         }
     }
@@ -973,22 +1087,21 @@ fn room_step(app: &mut App, t: &mut dyn TeamTransport, holder: &str) -> Result<o
 /// How often the board's background link runs a pass.
 pub const EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// `loom serve` keeps the link going while the board is open: a pass a minute on a connection of its own (the
-/// board's database thread never waits on the network). A laptop that isn't linked does nothing.
 /// `loom serve` at start, on a linked laptop: reads the hub token and the team key once, so any prompt of the
 /// system's store comes then and every background pass uses this process's copy (`system_store`).
 pub fn read_secrets_once(app: &mut App) {
-    if app.read(|r, _| linked(r)).ok().flatten().is_none() {
-        return;
-    }
-    if let Err(e) = read_token(app) {
-        eprintln!("loom serve: team link: {}", e.message);
+    match linked_hub(app) {
+        Ok(None) => return,
+        Ok(Some(_)) => {}
+        Err(e) => eprintln!("loom serve: team link: {}", e.message),
     }
     if let Err(e) = crate::domain::team::sealed::LaptopKey::load_or_create(app.db.path()) {
         eprintln!("loom serve: team key: {}", e.message);
     }
 }
 
+/// `loom serve` keeps the link going while the board is open: a pass a minute on a connection of its own (the
+/// board's database thread never waits on the network). A laptop that isn't linked does nothing.
 pub fn spawn_background(db: PathBuf, cfg: crate::config::Config) {
     let _ = std::thread::Builder::new().name("loom-link".into()).spawn(move || {
         loop {
@@ -1000,9 +1113,8 @@ pub fn spawn_background(db: PathBuf, cfg: crate::config::Config) {
                     caller: crate::cli::app::Caller::default(),
                     json: false,
                 };
-                let Some(link) = app.read(|r, _| linked(r))? else { return Ok(None) };
-                let Ok(token) = read_token(&app) else { return Ok(None) };
-                pass(&mut app, &HttpTransport::new(&link.url, &token), &rules::AllowList).map(Some)
+                let Ok(Some(hub)) = linked_hub(&mut app) else { return Ok(None) };
+                pass(&mut app, &hub, &rules::AllowList).map(Some)
             };
             if let Err(e) = pass_once() {
                 // A refused token may have been replaced (`link join` again): the next pass reads the store anew.
@@ -1068,34 +1180,29 @@ fn module_arg(m: &str) -> Value {
 /// CER-746: `loom hub cards`: the team hub's cards still on the board (cancelled ones left out), optionally one
 /// column's or one person's, each with its link on the hub.
 pub fn cards(app: &mut App, column: Option<&str>, person: Option<&str>) -> Result<Out> {
-    let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
-    let hub = HttpTransport::new(&link.url, &read_token(app)?);
-    let board = hub.cards()?;
-    let s = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).map(str::to_string);
-    let rows: Vec<Value> = board["cards"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| s(c, "ended").as_deref() != Some("cancelled"))
-        .filter(|c| column.is_none_or(|col| s(c, "column").as_deref() == Some(col)))
-        .filter(|c| person.is_none_or(|p| s(c, "assignee").as_deref() == Some(p)))
-        .map(|c| {
-            let id = s(c, "id").unwrap_or_default();
-            json!({"id": id, "title": s(c, "title"), "assignee": s(c, "assignee"), "column": s(c, "column"),
-                "target_date": s(c, "target_date"), "link": format!("{}/hub/board/{id}", hub.url)})
-        })
+    let hub = need_hub(app)?;
+    let board = hub.shared_items()?;
+    let column_for = |stage| match stage {
+        Stage::Planned => "shaping",
+        Stage::Building => "building",
+        Stage::InPr | Stage::Merged => "waiting",
+        Stage::OnQa => "on_qa",
+        Stage::QaVerified => "verified",
+        Stage::InProd => "shipped",
+        Stage::Cancelled => "cancelled",
+    };
+    let rows: Vec<_> = board.into_iter()
+        .filter(|item| item.stage != Stage::Cancelled)
+        .filter(|item| column.is_none_or(|name| column_for(item.stage) == name))
+        .filter(|item| person.is_none_or(|person| item.assignee.as_deref() == Some(person)))
         .collect();
     let text = if rows.is_empty() {
-        "no cards on the hub match".to_string()
+        "no cards on the hub match".into()
     } else {
-        rows.iter()
-            .map(|r| {
-                let f = |k: &str| r[k].as_str().unwrap_or("-").to_string();
-                let target = r["target_date"].as_str().map(|d| format!(" · target {d}")).unwrap_or_default();
-                format!("{}  {}  ({}, {}{target})  {}", f("id"), f("title"), f("assignee"), f("column"), f("link"))
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        rows.iter().map(|item| format!(
+            "{}  {}  ({}, {})  {}", item.id, item.title,
+            item.assignee.as_deref().unwrap_or("-"), column_for(item.stage), item.link,
+        )).collect::<Vec<_>>().join("\n")
     };
     Out::new(&json!({"cards": rows}), text)
 }
@@ -1111,18 +1218,28 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
                 return Err(Error::usage("give the laptop token on stdin (it starts with lhub_)"));
             }
             let hub = HttpTransport::new(&url, &token);
-            let (person, prefix) = hub.whoami()?;
-            write_token_in(system_store::for_this_db(), &token_secret(app.db.path()), &token)?;
+            let (person, prefix, token_id) = hub.whoami_token()?;
+            write_token_in(system_store::for_this_db(), &token_secret(app.db.path()), &hub.url, &token)?;
             let l = Linked { url: hub.url.clone(), person: person.clone(), prefix: prefix.clone() };
-            app.write(Source::Cli, |tx, _| set_linked(tx, &l))?;
+            app.write(Source::Cli, |tx, _| {
+                set_linked(tx, &l)?;
+                match &token_id {
+                    Some(id) => tx.set_meta(TOKEN_ID, id),
+                    None => tx.delete_meta(TOKEN_ID),
+                }
+            })?;
             sealed::register(app, &hub)?;
             Out::new(&json!({"hub": hub.url, "person": person, "prefix": prefix}), format!("linked to {} as {person}", hub.url))
         }
         LinkCmd::Sync => {
-            let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
-            let hub = HttpTransport::new(&link.url, &read_token(app)?);
+            let hub = need_hub(app)?;
             let p = pass_in_turn(app, &hub, &rules::AllowList, &mut waiting_in_turn())?;
+            let _ = desktop::publish(app, &hub);
+            if desktop::pull(app, &hub).unwrap_or(false) {
+                let _ = room_pass(app, &hub);
+            }
             let mut text = match &p.offline {
+                _ if p.joined_existing => "shared board refreshed; the background link owns the fact pass".into(),
                 Some(why) => format!("the hub is out of reach ({why}); facts stay queued"),
                 None => format!("{} outcomes ({} new here), {} facts sent", p.outcomes.len(), p.adopted.len(), p.facts),
             };
@@ -1170,8 +1287,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             Out::new(&s, text)
         }
         LinkCmd::Retry { facts } => {
-            let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
-            let hub = HttpTransport::new(&link.url, &read_token(app)?);
+            let hub = need_hub(app)?;
             let r = retry(app, &hub, &facts, &mut waiting_in_turn())?;
             let mut text = format!("{} sent again and off the set-aside list", r.sent.len());
             if !r.refused.is_empty() {
@@ -1189,15 +1305,13 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             Out::new(&r, text)
         }
         LinkCmd::Reserve { kind, repo, key, branch } => {
-            let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
-            let hub = HttpTransport::new(&link.url, &read_token(app)?);
+            let hub = need_hub(app)?;
             let v = hub.reserve(&kind, &repo, key.as_deref(), branch.as_deref())?;
             let k = v.pointer("/reservation/key").and_then(Value::as_str).unwrap_or("?").to_string();
             Out::new(&v, format!("{kind} {repo} {k} is yours team-wide"))
         }
         LinkCmd::Split { card, modules, jira } => {
-            let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
-            let hub = HttpTransport::new(&link.url, &read_token(app)?);
+            let hub = need_hub(app)?;
             let mods: Vec<Value> = modules.iter().map(|m| module_arg(m)).collect();
             let v = hub.split(&card, &mods, jira)?;
             let ids: Vec<String> =
@@ -1207,9 +1321,14 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
         }
         LinkCmd::Leave => {
             app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner unlinks this laptop").map(|_| ()))?;
-            system_store::delete(system_store::for_this_db(), &token_secret(app.db.path()))?;
+            let token = token_secret(app.db.path());
+            system_store::delete(system_store::for_this_db(), &token)?;
+            remove_unfinished_tokens(&token.file);
             app.write(Source::Cli, |tx, _| {
-                for k in [URL, PERSON, PREFIX] {
+                if let Some(left) = linked(&*tx)? {
+                    crate::domain::ops::today_board::scope_links(tx, &left.url)?;
+                }
+                for k in [URL, PERSON, PREFIX, TOKEN_ID] {
                     tx.delete_meta(k)?;
                 }
                 Ok(())
@@ -1242,8 +1361,8 @@ mod token_tests {
         assert!(!s.file.exists(), "the old file is gone");
         assert_eq!(store.only().as_deref(), Some("lhub_old"));
         assert_eq!(read_token_in(Some(&store), &s).unwrap(), "lhub_old", "later reads use the store");
-        write_token_in(Some(&store), &s, "lhub_new").unwrap();
-        assert_eq!((store.only().as_deref(), s.file.exists()), (Some("lhub_new"), false));
+        write_token_in(Some(&store), &s, "https://hub.example", "lhub_new").unwrap();
+        assert_eq!((store.only().as_deref(), s.file.exists()), (Some("https://hub.example\nlhub_new"), false));
         system_store::delete(Some(&store), &s).unwrap();
         assert!(read_token_in(Some(&store), &s).is_err(), "`link leave` removes it");
         let _ = std::fs::remove_dir_all(s.file.parent().unwrap());
@@ -1254,13 +1373,13 @@ mod token_tests {
     fn without_a_store_the_hub_token_stays_in_its_0600_file() {
         let s = secret("file");
         let none = Fake::unusable();
-        write_token_in(Some(&none), &s, "lhub_kept").unwrap();
-        assert_eq!(read_token_in(Some(&none), &s).unwrap(), "lhub_kept");
+        write_token_in(Some(&none), &s, "https://hub.example", "lhub_kept").unwrap();
+        assert_eq!(read_token_in(Some(&none), &s).unwrap(), "https://hub.example\nlhub_kept");
         if cfg!(unix) {
             assert_eq!(crate::sys::mode(&std::fs::metadata(&s.file).unwrap()), Some(0o600));
         }
-        write_token_in(None, &s, "lhub_test").unwrap();
-        assert_eq!(read_token_in(None, &s).unwrap(), "lhub_test");
+        write_token_in(None, &s, "https://hub.example", "lhub_test").unwrap();
+        assert_eq!(read_token_in(None, &s).unwrap(), "https://hub.example\nlhub_test");
         let _ = std::fs::remove_dir_all(s.file.parent().unwrap());
     }
 }

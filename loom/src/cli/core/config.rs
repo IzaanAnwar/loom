@@ -266,40 +266,109 @@ fn owner_changes(next: &toml::Table, file: &Path) -> Result<Vec<(String, String)
             out.push((dotted(p), after.get(p).cloned().unwrap_or_else(|| "(removed)".into())));
         }
     }
+    out.extend(new_owner_repos(&read_user(file)?, next));
     Ok(out)
 }
 
+/// CER-784: `[gh.repos]` entries a change adds or points under a GitHub owner that neither `[gh] owner` nor any entry
+/// in force names. Which owners' repos loom syncs, and whose clones and reviews count, is the owner's to widen.
+fn new_owner_repos(now: &toml::Table, next: &toml::Table) -> Vec<(String, String)> {
+    let gh = |user: &toml::Table| {
+        let mut t = built_in();
+        merge(&mut t, user.clone());
+        let gh = t.get("gh").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+        let owner = gh.get("owner").and_then(toml::Value::as_str).unwrap_or_default().to_ascii_lowercase();
+        let repos: std::collections::BTreeMap<String, String> = gh
+            .get("repos")
+            .and_then(toml::Value::as_table)
+            .map(|r| r.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
+            .unwrap_or_default();
+        (owner, repos)
+    };
+    let (owner, repos) = gh(now);
+    let known: std::collections::BTreeSet<String> = std::iter::once(owner)
+        .chain(repos.values().filter_map(|e| e.split_once('/').map(|(o, _)| o.to_ascii_lowercase())))
+        .filter(|o| !o.is_empty())
+        .collect();
+    gh(next)
+        .1
+        .into_iter()
+        .filter(|(k, e)| repos.get(k) != Some(e))
+        .filter(|(_, e)| e.split_once('/').is_some_and(|(o, _)| !known.contains(&o.to_ascii_lowercase())))
+        .map(|(k, e)| (dotted(&["gh".into(), "repos".into(), k]), format!("{e:?}")))
+        .collect()
+}
+
 /// A person at a terminal: no agent session signal and no `[agent] ancestors` process above this one.
-fn is_human(cfg: &Config) -> bool {
+pub(crate) fn is_human(cfg: &Config) -> bool {
     !crate::cli::app::Caller::from_env().has_env_signal() && !crate::cli::ancestry::agent_ancestor(&cfg.agent.ancestors)
+}
+
+/// Who confirms a change only the owner may make, and where a renamed key's releases move: the CLI (the owner's
+/// proof in their terminal, the database the config names) or the desktop app (its own system check with loom's
+/// words, its own database; never `App::open`, which sets process-wide owner state and reads the default config).
+pub enum Writer<'a> {
+    Cli,
+    Desktop { app: &'a mut App, confirm: &'a dyn Fn(&str) -> Result<()> },
+}
+
+/// CER-783: the repo picker's entries (`key = "owner/name"`) added to `[gh.repos]` in `file`, with the same checks
+/// as `loom config set`.
+pub fn add_repos(cfg: &Config, file: &Path, entries: &[(String, String)]) -> Result<()> {
+    add_repos_with(cfg, file, entries, Writer::Cli)
+}
+
+pub fn add_repos_with(cfg: &Config, file: &Path, entries: &[(String, String)], writer: Writer) -> Result<()> {
+    let mut user = read_user(file)?;
+    for (key, repo) in entries {
+        set(&mut user, &["gh".into(), "repos".into(), key.clone()], toml::Value::String(repo.clone()))?;
+    }
+    let command = entries
+        .iter()
+        .map(|(k, r)| format!("loom config set gh.repos.{k} {}", shell_quote(r)))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    write_checked_by(cfg, file, user, &|| Ok(command.clone()), writer)
 }
 
 fn write_checked(cfg: &Config, file: &Path, next: toml::Table, command: &str) -> Result<()> {
     write_checked_with(cfg, file, next, &|| Ok(command.to_string()))
 }
 
+fn write_checked_with(cfg: &Config, file: &Path, next: toml::Table, command: &dyn Fn() -> Result<String>) -> Result<()> {
+    write_checked_by(cfg, file, next, command, Writer::Cli)
+}
+
 /// Writes `next` as the user's file once the whole config parses. A change an agent may not make alone is refused
 /// and asked of the owner as a command decision (the command from `command`, with the keys and their new values);
 /// that is the only time a config command opens the database, and never to create it.
-fn write_checked_with(
+fn write_checked_by(
     cfg: &Config,
     file: &Path,
     next: toml::Table,
     command: &dyn Fn() -> Result<String>,
+    mut writer: Writer,
 ) -> Result<()> {
     let before = std::fs::read(file).ok();
     let text = toml::to_string(&next).map_err(|e| Error::internal(e.to_string()))?;
-    Config::layered(&text, &file.display().to_string())?;
+    let after = Config::layered(&text, &file.display().to_string())?;
     let touched = owner_changes(&next, file)?;
     let mut applied: Option<(App, String)> = None;
-    if !touched.is_empty() && is_human(cfg) && cfg.store.db_path()?.is_file() {
+    if let Writer::Desktop { confirm, .. } = &writer {
+        if !touched.is_empty() {
+            let words = proven::config_prompt(&touched).ok_or_else(|| {
+                Error::refused("this change is too large to show whole in one dialog: run it in your terminal")
+            })?;
+            confirm(&words)?;
+        }
+    } else if !touched.is_empty() && is_human(cfg) && cfg.store.db_path()?.is_file() {
         // CER-745 review S6: the owner's own change asks their proof with loom's words for it, so a command another
         // program typed into a terminal shows what it changes. (No database yet: nothing to prove against.)
         let _mode = App::open(false)?;
         let words = proven::config_prompt(&touched).unwrap_or_else(|| proven::config_summary(&touched));
         crate::owner::prove_act(&words)?;
     }
-    if !touched.is_empty() && !is_human(cfg) {
+    if !touched.is_empty() && !is_human(cfg) && matches!(writer, Writer::Cli) {
         let command = command()?;
         let keys: Vec<&str> = touched.iter().map(|(k, _)| k.as_str()).collect();
         let shown: Vec<String> = touched.iter().take(20).map(|(k, v)| format!("{k} = {v}")).collect();
@@ -364,13 +433,43 @@ fn write_checked_with(
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;
     }
+    // CER-784: the releases move first (idempotent), then the file; a write that fails between the two
+    // is put right on the next load (`release::reconcile_keys`).
+    let moved = carry_release_keys(&before, &after, &mut writer)?;
     let tmp = file.with_extension("toml.new");
     std::fs::write(&tmp, text).map_err(|e| Error::internal(format!("cannot write {}: {e}", tmp.display())))?;
     std::fs::rename(&tmp, file).map_err(|e| Error::internal(format!("cannot write {}: {e}", file.display())))?;
+    if moved {
+        with_app(&mut writer, |app| app.write(Source::Cli, |tx, _| tx.delete_meta(crate::gh::release::KEYS_MOVING)))?;
+    }
     if let Some((mut app, command)) = applied {
         app.write(Source::Cli, |tx, ctx| proven::config_applied(tx, ctx, &command))?;
     }
     Ok(())
+}
+
+/// Runs `f` on the writer's database: the desktop's own, else the one the config names (opened only if it exists).
+fn with_app<T: Default>(writer: &mut Writer, f: impl FnOnce(&mut App) -> Result<T>) -> Result<T> {
+    match writer {
+        Writer::Desktop { app, .. } => f(app),
+        Writer::Cli if Config::load()?.store.db_path()?.is_file() => f(&mut App::open(false)?),
+        Writer::Cli => Ok(T::default()),
+    }
+}
+
+/// CER-784: release history is keyed by `[gh.repos]` key, so a key renamed to the same repo (in one change, or a
+/// `set` of the new key then an `unset` of the old) takes its releases along. True when releases are moving: the
+/// mark stays until the file is written.
+fn carry_release_keys(before: &Option<Vec<u8>>, after: &Config, writer: &mut Writer) -> Result<bool> {
+    let text = String::from_utf8_lossy(before.as_deref().unwrap_or_default()).to_string();
+    let Ok(old) = Config::layered(&text, "the config before the change") else { return Ok(false) };
+    let renames = after.gh.renamed_keys(&old.gh);
+    if renames.is_empty() {
+        return Ok(false);
+    }
+    with_app(writer, |app| {
+        app.write(Source::Cli, |tx, ctx| crate::gh::release::begin_renames(tx, ctx, &renames).map(|_| true))
+    })
 }
 
 /// The file is as it was read before the owner's confirmation, or the change is refused.
@@ -431,6 +530,8 @@ struct Found {
     clones: Option<PathBuf>,
 }
 
+/// `gh` on purpose, not the GitHub host: `config init` runs before any config or sign-in exists, and reads what
+/// the machine's own `gh` and git already know.
 fn discover() -> Found {
     let gh = |args: &[&str]| {
         crate::gh::cmd::run(args, None, DISCOVER_TIMEOUT)
@@ -550,6 +651,58 @@ mod tests {
         assert_eq!(owner_repo("git@github.com:acme/widgets.git"), Some(("acme".into(), "widgets".into())));
         assert_eq!(owner_repo("https://github.com/acme/widgets"), Some(("acme".into(), "widgets".into())));
         assert_eq!(owner_repo("https://gitlab.com/acme/widgets"), None);
+    }
+
+    /// CER-783: the desktop's repo picker asks its own system check with loom's words for a repo under a new
+    /// owner, writes the file the app runs on, and never opens the default database (`App::open`).
+    #[test]
+    fn the_desktop_confirms_a_new_owner_with_its_own_check() {
+        let dir = std::env::temp_dir().join(format!("loom-desktop-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("loom.toml");
+        std::fs::write(&file, "[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"acme-app\"\n").unwrap();
+        let cfg = Config::layered(&std::fs::read_to_string(&file).unwrap(), "test").unwrap();
+        let mut app = App {
+            db: crate::store::Db::open(&dir.join("loom.db")).unwrap(),
+            cfg: cfg.clone(),
+            clock: Box::new(crate::clock::FixedClock::new("2026-11-03T10:00:00Z".parse().unwrap())),
+            caller: crate::cli::app::Caller::default(),
+            json: true,
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let confirm = |words: &str| {
+            seen.borrow_mut().push(words.to_string());
+            Ok(())
+        };
+        let x = [("x".to_string(), "stranger/x".to_string())];
+        add_repos_with(&cfg, &file, &x, Writer::Desktop { app: &mut app, confirm: &confirm }).unwrap();
+        assert_eq!(*seen.borrow(), ["change loom's owner config: gh.repos.x = \"stranger/x\""]);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("stranger/x"));
+        let refuse = |_: &str| Err(Error::refused("cancelled"));
+        let y = [("y".to_string(), "other/y".to_string())];
+        assert!(add_repos_with(&cfg, &file, &y, Writer::Desktop { app: &mut app, confirm: &refuse }).is_err());
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("other/y"), "nothing written without the owner");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CER-784: an agent may add repos under owners already in the config, not under a new one.
+    #[test]
+    fn a_repo_under_a_new_owner_is_the_owners_change() {
+        let now: toml::Table =
+            toml::from_str("[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"acme-app\"\ndesktop = \"otherowner/loom\"\n").unwrap();
+        let with = |extra: &str| -> toml::Table {
+            let mut t = now.clone();
+            let (k, v) = extra.split_once('=').unwrap();
+            set(&mut t, &["gh".into(), "repos".into(), k.into()], toml::Value::String(v.into())).unwrap();
+            t
+        };
+        for fine in ["web=acme-web", "web=acme/acme-web", "site=OtherOwner/site"] {
+            assert!(new_owner_repos(&now, &with(fine)).is_empty(), "{fine}");
+        }
+        assert_eq!(new_owner_repos(&now, &with("x=stranger/x")), [("gh.repos.x".to_string(), "\"stranger/x\"".to_string())]);
+        assert_eq!(new_owner_repos(&now, &with("desktop=stranger/loom")).len(), 1, "repointing an entry counts too");
+        assert!(new_owner_repos(&now, &now).is_empty());
     }
 
     #[test]

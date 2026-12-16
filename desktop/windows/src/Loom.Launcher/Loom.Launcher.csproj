@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The installed Loom.exe: starts the current version folder's app and switches back when a new one fails to
+       start. It never updates itself, so an update can't break the way the app starts. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Loom</AssemblyName>
+    <RootNamespace>Loom.Launcher</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ApplicationIcon>../Loom.App/loom.ico</ApplicationIcon>
+    <!-- A native exe of a few MB with no .NET runtime of its own to keep patched: published for Windows only. -->
+    <PublishAot Condition="'$(RuntimeIdentifier)' != ''">true</PublishAot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Loom.Core/Loom.Core.csproj" />
+  </ItemGroup>
+</Project>

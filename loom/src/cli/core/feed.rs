@@ -87,8 +87,48 @@ pub struct ProgressArgs {
 }
 
 pub fn today(app: &mut App) -> Result<Out> {
-    let t = app.read(|r, ctx| crate::domain::ops::today::today(r, ctx))?;
-    Out::new(&t, t.answers.iter().map(|a| a.text.clone()).collect::<Vec<_>>().join("\n"))
+    let today = app.read(crate::domain::ops::today::today)?;
+    let board = &today.board;
+    let mut lines = vec![format!("Today · {}", board.date), "\nNeeds you".into()];
+    for row in &board.decisions {
+        let d = &row.row.decision;
+        lines.push(format!("{} {}\n{}\n{}", d.id, d.what, d.ask, d.unblocks));
+        let context = &row.context;
+        lines.extend(context.situation.iter().cloned());
+        for (index, option) in d.options.iter().enumerate() {
+            let description = context.descriptions.get(index).map(String::as_str).unwrap_or("");
+            lines.push(format!("  {option}  {description}"));
+        }
+        for field in &context.fields {
+            lines.push(format!("  {} = {}", field.name, field.value));
+        }
+        lines.extend(context.verify.iter().cloned());
+        if let Some(diff) = &context.diff {
+            lines.push(format!("Before\n{}\nAfter\n{}", diff.before, diff.after));
+        }
+    }
+    for message in &board.asks {
+        lines.push(format!("{} {}", message.id, message.text));
+    }
+    for pr in &board.reviews {
+        lines.push(format!("Review {} ({})", pr.title.as_deref().unwrap_or("untitled"), pr.url));
+    }
+    lines.extend(board.blocked.iter().map(|work| {
+        format!("Blocked · {} {} {}", work.id, work.title, work.block_note.as_deref().unwrap_or(""))
+    }));
+    for (heading, works) in [
+        ("Today’s items", &board.today),
+        ("In progress", &board.in_progress),
+        ("Done today", &board.done_today),
+    ] {
+        lines.push(format!("\n{heading}"));
+        lines.extend(works.iter().map(|w| format!("{} {}", w.id, w.title)));
+    }
+    lines.extend(board.warnings.iter().cloned());
+    lines.push("\nThis week".into());
+    let week = today.answers.iter().filter(|answer| answer.question != crate::domain::ops::today::Question::NeedsMe);
+    lines.extend(week.map(|answer| answer.text.clone()));
+    Out::new(&today, lines.join("\n"))
 }
 
 pub fn progress(app: &mut App, a: ProgressArgs) -> Result<Out> {

@@ -130,7 +130,21 @@ pub struct App {
     pub json: bool,
 }
 
+/// Whether owner proof is on for this database: off only for a test database. Only then may loom keep or read a
+/// GitHub sign-in in the system's store (`gh::host::configure`).
+pub fn proves_owner(db: &mut Db) -> Result<bool> {
+    Ok(db.read(|r| r.meta(crate::owner::META_KEY))?.as_deref() != Some("off"))
+}
+
 impl App {
+    /// CER-784: a key rename that stopped half way is put right on load (`release::reconcile_keys`).
+    fn reconcile_release_keys(&mut self) -> Result<()> {
+        if self.read(|r, _| r.meta(crate::gh::release::KEYS_MOVING))?.is_some() {
+            self.write(Source::Sync, |tx, ctx| crate::gh::release::reconcile_keys(tx, ctx))?;
+        }
+        Ok(())
+    }
+
     /// Whether the database the config names exists; a config that doesn't load counts as no.
     pub fn db_exists() -> bool {
         Config::load().and_then(|c| c.store.db_path()).is_ok_and(|p| p.is_file())
@@ -148,10 +162,40 @@ impl App {
         let mut app = App { db, cfg, clock: clock::from_env()?, caller, json };
         app.ensure_self()?;
         app.replay_if_pending()?;
-        let off = app.db.read(|r| r.meta(crate::owner::META_KEY))?.is_some_and(|v| v == "off");
+        app.reconcile_release_keys()?;
+        let off = !proves_owner(&mut app.db)?;
         crate::owner::set_mode(if off { crate::owner::Mode::Off } else { crate::owner::Mode::Required });
+        crate::gh::host::configure(&app.cfg.gh, !off);
         app.read_as_caller();
         Ok(app)
+    }
+
+    pub fn open_embedded(
+        cfg: Config,
+        database: &Path,
+        caller: Caller,
+        clock: Box<dyn Clock>,
+    ) -> Result<App> {
+        let mut app = App { db: Db::open(database)?, cfg, clock, caller, json: true };
+        app.ensure_self()?;
+        app.replay_if_pending()?;
+        app.reconcile_release_keys()?;
+        let proves = proves_owner(&mut app.db)?;
+        // An embedded instance (the desktop) binds GitHub on its own thread only.
+        crate::gh::host::configure_thread(&app.cfg.gh, proves);
+        app.read_as_caller();
+        Ok(app)
+    }
+
+    pub fn embedded_reader(&self, database: &Path) -> Result<Db> {
+        let mut db = Db::open_reader(database)?;
+        if self.caller.has_env_signal() {
+            db.set_viewer(Some(crate::store::Viewer {
+                owner: self.cfg.me.id.clone(),
+                session: self.caller.session_id.clone().or_else(|| self.caller.agent_session.clone()),
+            }));
+        }
+        Ok(db)
     }
 
     /// An agent's process reads the store as its session (`store::Viewer`): another session's desk messages are

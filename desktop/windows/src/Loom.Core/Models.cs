@@ -1,0 +1,276 @@
+using System.Text.Json;
+
+namespace Loom.Core;
+
+// The shapes the desktop operations answer with (loom/src/contract, loom/src/domain/ops/today_board.rs). Names follow
+// the JSON through the snake_case policy in Envelope.Options; fields the app never reads are left out.
+
+public sealed record ChangePage
+{
+    public long NextSeq { get; init; }
+    public bool Changed { get; init; }
+    public bool HasMore { get; init; }
+}
+
+/// <summary>An item as Today and the agent board list it: its stage (from facts), its PR and that PR's CI, who is on it.</summary>
+public sealed record AgentCard
+{
+    public string Id { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Stage { get; init; } = "";
+    public RowPr? Pr { get; init; }
+    public string? On { get; init; }
+    public string? State { get; init; }
+    public string? Horizon { get; init; }
+    public double? PlanRank { get; init; }
+    public string? Repo { get; init; }
+    public string? ParentId { get; init; }
+    public List<string>? Areas { get; init; }
+    public string? AccountableId { get; init; }
+}
+
+public sealed record RowPr
+{
+    public long Number { get; init; }
+    public string Url { get; init; } = "";
+    public string State { get; init; } = "";
+    public string Ci { get; init; } = "";
+}
+
+public sealed record TodaySnapshot
+{
+    public string Date { get; init; } = "";
+    public bool Owner { get; init; }
+    public List<OwnerAsk> Decisions { get; init; } = [];
+    public List<RoomAsk> Asks { get; init; } = [];
+    public List<ReviewLink> Reviews { get; init; } = [];
+    public List<AgentCard> Blocked { get; init; } = [];
+    public List<AgentCard> Today { get; init; } = [];
+    public List<AgentCard> InProgress { get; init; } = [];
+    public List<AgentCard> DoneToday { get; init; } = [];
+    public List<string> Warnings { get; init; } = [];
+    public List<TodayAnswer> Answers { get; init; } = [];
+
+    public int NeedsYouCount => Decisions.Count + Asks.Count + Reviews.Count + Blocked.Count;
+}
+
+public sealed record TodayAnswer
+{
+    public string Question { get; init; } = "";
+    public string Text { get; init; } = "";
+}
+
+/// <summary>A decision waiting on the owner, with everything loom wrote for it.</summary>
+public sealed record OwnerAsk
+{
+    public string Id { get; init; } = "";
+    public string What { get; init; } = "";
+    public string Ask { get; init; } = "";
+    public string Unblocks { get; init; } = "";
+    public List<string> Options { get; init; } = [];
+    public AskContext Context { get; init; } = new();
+    public string? GateFor { get; init; }
+    public WorkRef? Work { get; init; }
+    public string? SessionName { get; init; }
+    public string OpenedAt { get; init; } = "";
+
+    /// <summary>The answers offered: the decision's own options, or Approve and Reject.</summary>
+    public IReadOnlyList<string> Answers => Options.Count > 0 ? Options : ["Approve", "Reject"];
+}
+
+public sealed record AskContext
+{
+    public string? Situation { get; init; }
+    public List<string> Descriptions { get; init; } = [];
+    public List<AskField>? Fields { get; init; }
+    public AskDiff? Diff { get; init; }
+    public string? Verify { get; init; }
+}
+
+public sealed record AskField
+{
+    public string Name { get; init; } = "";
+    public string Value { get; init; } = "";
+}
+
+public sealed record AskDiff
+{
+    public string Before { get; init; } = "";
+    public string After { get; init; } = "";
+}
+
+public sealed record WorkRef
+{
+    public string Id { get; init; } = "";
+    public string Title { get; init; } = "";
+}
+
+public sealed record RoomAsk
+{
+    public string Id { get; init; } = "";
+    public string Text { get; init; } = "";
+    public string? FromName { get; init; }
+    public string At { get; init; } = "";
+}
+
+public sealed record ReviewLink
+{
+    public string? Title { get; init; }
+    public string Url { get; init; } = "";
+}
+
+public sealed record Teammate
+{
+    public string Id { get; init; } = "";
+    public string? Name { get; init; }
+    public string Label => Name ?? Id;
+}
+
+public sealed record SharedCard
+{
+    public string Id { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Body { get; init; } = "";
+    public string? Assignee { get; init; }
+    public string? Parent { get; init; }
+    public string Stage { get; init; } = "";
+    public string Horizon { get; init; } = "now";
+    public long Rank { get; init; }
+    public List<string> Labels { get; init; } = [];
+    public string Link { get; init; } = "";
+    public List<SharedPart> Parts { get; init; } = [];
+    public List<FieldChange> History { get; init; } = [];
+    public List<SharedComment> Comments { get; init; } = [];
+    /// <summary>"cancelled" or "closed" once it ended: shown apart from its stage, which comes only from facts.</summary>
+    public string? Ended { get; init; }
+    public string? Repo { get; init; }
+    public string? ArchivedAt { get; init; }
+
+    public bool IsOpen => Ended is null;
+}
+
+public sealed record SharedPart
+{
+    public AgentLink Link { get; init; } = new();
+    public string Stage { get; init; } = "";
+}
+
+public sealed record AgentLink
+{
+    public string Laptop { get; init; } = "";
+    public string LocalId { get; init; } = "";
+}
+
+public sealed record SharedComment
+{
+    public string Id { get; init; } = "";
+    public string Author { get; init; } = "";
+    public string Body { get; init; } = "";
+    public string At { get; init; } = "";
+}
+
+public sealed record FieldChange
+{
+    public string Field { get; init; } = "";
+    public JsonElement Old { get; init; }
+    public JsonElement New { get; init; }
+    public string Actor { get; init; } = "";
+    public string At { get; init; } = "";
+}
+
+public sealed record SharedDraft(string Title, string Body, string? Parent, string? Assignee, List<string> Labels, string Horizon);
+
+public sealed record SharedOrder(string Id, string? Before, string Horizon);
+
+public sealed record AgentDetail
+{
+    public AgentDetailBody Detail { get; init; } = new();
+    public string? SharedId { get; init; }
+    public List<FieldChange> History { get; init; } = [];
+}
+
+public sealed record AgentDetailBody
+{
+    public AgentWork Work { get; init; } = new();
+    public List<ReviewLink> Prs { get; init; } = [];
+}
+
+public sealed record AgentWork
+{
+    public string Id { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Stage { get; init; } = "";
+    public string? BodyMd { get; init; }
+}
+
+public sealed record GithubStatus
+{
+    public string Host { get; init; } = "";
+    public string Via { get; init; } = "none";
+    public string? Login { get; init; }
+    public string? Error { get; init; }
+    public bool ClientIdSet { get; init; }
+    public List<string> Repos { get; init; } = [];
+
+    public bool Connected => Via is "api" or "gh";
+}
+
+public sealed record GithubSignIn
+{
+    public string UserCode { get; init; } = "";
+    public string VerificationUri { get; init; } = "";
+    public long ExpiresIn { get; init; }
+    public long Interval { get; init; }
+}
+
+public sealed record GithubPoll
+{
+    public string State { get; init; } = "";
+    public string? Login { get; init; }
+    public long Interval { get; init; }
+}
+
+public sealed record GithubRepo
+{
+    public string FullName { get; init; } = "";
+    public bool Private { get; init; }
+    public bool Archived { get; init; }
+    public string? Key { get; init; }
+}
+
+public sealed record RepoPick(List<string> Repos);
+
+/// <summary>This laptop's item linked to a shared item (shared.links).</summary>
+public sealed record LinkedWork
+{
+    public string Id { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Stage { get; init; } = "";
+    public List<JsonElement> Prs { get; init; } = [];
+    public List<JsonElement> Evidence { get; init; } = [];
+    public JsonElement? Handoff { get; init; }
+}
+
+public sealed record PickResult
+{
+    public List<PickAdded> Added { get; init; } = [];
+}
+
+public sealed record PickAdded
+{
+    public string Key { get; init; } = "";
+    public string Repo { get; init; } = "";
+}
+
+/// <summary>Stages as loom orders them; every stage comes only from facts.</summary>
+public static class Stages
+{
+    public static readonly string[] Order = ["planned", "building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod", "cancelled"];
+
+    /// <summary>Known stages in order, then any stage loom adds later, alphabetically.</summary>
+    public static IEnumerable<string> Present(IEnumerable<string> stages)
+    {
+        var seen = stages.ToHashSet(StringComparer.Ordinal);
+        return Order.Where(seen.Contains).Concat(seen.Except(Order).OrderBy(s => s, StringComparer.Ordinal));
+    }
+}

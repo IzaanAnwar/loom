@@ -1,0 +1,11 @@
+{
+  "id": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "title": "Write the release notes",
+  "labels": [
+    "release",
+    "docs"
+  ],
+  "assignee": null,
+  "parent": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAW",
+  "repo": "acme/app"
+}

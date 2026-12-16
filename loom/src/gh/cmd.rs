@@ -91,11 +91,27 @@ pub fn run(args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> Result<Ou
     run_with(&GH, args, stdin, deadline)
 }
 
+/// `run` against one GitHub host (`GH_HOST`): `github.com`, or a GitHub Enterprise Server host `gh` is signed in to.
+pub fn run_on(host: &str, args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> Result<Output, Failure> {
+    run_env(&GH, &[("GH_HOST", host)], args, stdin, deadline)
+}
+
 /// `run` for any `Tool`.
 pub fn run_with(tool: &Tool, args: &[&str], stdin: Option<&[u8]>, deadline: Duration) -> Result<Output, Failure> {
+    run_env(tool, &[], args, stdin, deadline)
+}
+
+fn run_env(
+    tool: &Tool,
+    extra: &[(&str, &str)],
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    deadline: Duration,
+) -> Result<Output, Failure> {
     let mut child = Command::new(tool.program)
         .args(args)
         .envs(tool.env.iter().copied())
+        .envs(extra.iter().copied())
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -149,10 +165,10 @@ fn first_line(s: &str) -> String {
     s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(s).chars().take(200).collect()
 }
 
-/// `gh api graphql` with `query`: its JSON body, or why there is none.
-pub fn graphql(query: &str, deadline: Duration) -> Result<Vec<u8>, String> {
+/// `gh api graphql` with `query` on `host`: its JSON body, or why there is none.
+pub fn graphql_on(host: &str, query: &str, deadline: Duration) -> Result<Vec<u8>, String> {
     let q = format!("query={query}");
-    match run(&["api", "graphql", "-f", &q], None, deadline) {
+    match run_on(host, &["api", "graphql", "-f", &q], None, deadline) {
         Ok(o) if o.success || !o.stdout.is_empty() => Ok(o.stdout),
         Ok(o) => Err(format!("gh api graphql failed: {}", o.stderr)),
         Err(f) => Err(f.text("gh api graphql")),
@@ -171,6 +187,16 @@ mod tests {
         let t = Failure::Auth("HTTP 401".into()).text("gh api graphql");
         assert!(t.contains("`gh auth status`") && t.contains("`gh auth login`"), "{t}");
         assert!(Failure::Timeout(Duration::from_secs(60)).text("x").contains("within 60s"));
+    }
+
+    /// CER-783: a call for one host names it to the tool (`GH_HOST` for `gh`).
+    #[cfg(unix)]
+    #[test]
+    fn a_host_call_names_its_host() {
+        let sh = Tool { program: "sh", ..GH };
+        let out = run_env(&sh, &[("GH_HOST", "github.acme.example")], &["-c", "printf %s \"$GH_HOST\""], None, Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "github.acme.example");
     }
 }
 

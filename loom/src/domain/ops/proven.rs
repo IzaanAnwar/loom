@@ -107,6 +107,34 @@ pub fn needed(ctx: &Ctx, d: &Decision, answer: &str, how: &decide::How) -> bool 
 /// The owner's answer to gate `id`, given by the proof the agent's command asked for. Refused when the gate or its
 /// PR's head changed since the owner confirmed. A merge gate the owner approved at an older head is approved again.
 pub fn answer(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, proven: &Proven) -> Result<super::Outcome<Decision>> {
+    let (d, owner, how) = checked(tx, ctx, id, answer, proven)?;
+    if matches!(d.state, DecisionState::Answered | DecisionState::Done) && head_moved(&*tx, &d)? {
+        let reason = "a new head needs a new owner proof";
+        return Ok(Ok(decide::supersede(tx, &owner, id, answer, reason, &how)?));
+    }
+    decide::answer_with(tx, &owner, id, answer, &how)
+}
+
+/// An owner's later approval replacing a gate's standing answer (a Reject turned to Approve): bound to the PR head the
+/// owner confirmed, like a first approval, and refused when the gate, its head or its standing answer (`seen`, as the
+/// owner was shown it) changed since.
+pub fn supersede(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    seen: &Decision,
+    answer: &str,
+    reason: &str,
+    proven: &Proven,
+) -> Result<Decision> {
+    if need_decision(&*tx, &seen.id)? != *seen {
+        return Err(Error::refused(format!("{} changed while the owner confirmed: nothing was recorded", seen.id)));
+    }
+    let (_, owner, how) = checked(tx, ctx, &seen.id, answer, proven)?;
+    decide::supersede(tx, &owner, &seen.id, answer, reason, &how)
+}
+
+/// The gate an owner proof approves, checked in the write against what the owner confirmed: its words and its head.
+fn checked<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>, id: &str, answer: &str, proven: &Proven) -> Result<(Decision, Ctx<'a>, decide::How)> {
     let d = need_decision(&*tx, id)?;
     if !decide::gate_approves(d.kind, &d.options, answer) {
         return Err(Error::refused(format!(
@@ -126,17 +154,13 @@ pub fn answer(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, proven: &Prove
         Some(m) => super::msg::handle(&*tx, &m)?,
         None => "a session".into(),
     };
-    let owner = Ctx { actor: self_actor(ctx.cfg), source: Source::Cli, grant: None, on_behalf_of: None, ..ctx.clone() };
+    let owner = Ctx { actor: self_actor(ctx.cfg), grant: None, on_behalf_of: None, ..ctx.clone() };
     let how = decide::How {
         relayed: false,
         context: Some(format!("the owner's proof at {handle}'s command: {}", proven.prompt)),
         head: proven.head.clone(),
     };
-    if matches!(d.state, DecisionState::Answered | DecisionState::Done) && head_moved(&*tx, &d)? {
-        let reason = "a new head needs a new owner proof";
-        return Ok(Ok(decide::supersede(tx, &owner, id, answer, reason, &how)?));
-    }
-    decide::answer_with(tx, &owner, id, answer, &how)
+    Ok((d, owner, how))
 }
 
 /// A merge gate answered with an owner proof for a head its PR no longer has: it holds the merge again.
@@ -168,6 +192,14 @@ mod tests {
         assert_eq!(shown("acme/acme-app"), "acme/acme-app");
         assert_eq!(shown("a\u{2028}b\u{2029}c"), "a\\u{2028}b\\u{2029}c", "line and paragraph separators too");
     }
+
+    /// The desktop's Touch ID words for a setting name it a setting and show the value as stored.
+    #[test]
+    fn a_setting_prompt_shows_the_stored_value() {
+        let value = crate::domain::ops::settings::normalized("team.asks", "  off ").unwrap();
+        assert_eq!(setting_prompt("team.asks", &value).as_deref(), Some("change the loom setting team.asks = off"));
+        assert!(crate::domain::ops::settings::normalized("team.asks", "maybe").is_err());
+    }
 }
 
 const CONFIG_KEYS_MAX: usize = 8;
@@ -184,6 +216,15 @@ pub fn config_prompt(changes: &[(String, String)]) -> Option<String> {
     }
     let each: Vec<String> = changes.iter().map(|(k, v)| format!("{} = {}", shown(k), shown(v))).collect();
     Some(format!("change loom's owner config: {}", each.join(", ")))
+}
+
+/// loom's words for one setting as it will be stored (`settings::normalized`): `key = value`. None when the value
+/// is too long to show whole in one dialog.
+pub fn setting_prompt(key: &str, value: &str) -> Option<String> {
+    if value.chars().count() > CONFIG_VALUE_CHARS || value.contains('\n') {
+        return None;
+    }
+    Some(format!("change the loom setting {} = {}", shown(key), shown(value)))
 }
 
 /// What the owner's own terminal change shows when it is too large for `config_prompt`: how many keys, and which.

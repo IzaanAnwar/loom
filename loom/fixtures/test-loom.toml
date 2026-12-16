@@ -323,6 +323,8 @@ owner = "acme"
 clones = "~/Work/acme"
 # `acme-cert-manager` is `cert-manager`.
 name_prefixes = ["acme-"]
+host = ""
+client_id = ""
 
 [gh.repos]
 agent = "acme-agent"
@@ -473,3 +475,7 @@ legacy = ["acme-engineering@acme-internal"]
 
 [store]
 path = "~/.local/share/acme/loom.db"
+
+# Tests never depend on the computer's time zone: Today's day starts at UTC midnight here.
+[today]
+utc_offset_minutes = 0

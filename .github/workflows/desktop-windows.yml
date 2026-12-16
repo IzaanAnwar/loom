@@ -1,0 +1,215 @@
+# CER-775: builds the Windows desktop app (WinUI 3 over loom's Rust core through loom-ffi's C ABI) on windows-latest,
+# tests the C# core against the real loom_ffi.dll, drives the published app with Windows UI tests (Today, the boards, an
+# item thread and the room), and uploads the zipped app with its screenshots. A tag windows-v<version> on the default
+# branch also publishes the release the app's updater offers: the release job runs in the protected `release`
+# environment, checks that the tag is on the default branch and names a plain version, and that its
+# LOOM_UPDATE_SIGNING_KEY secret is an ECDSA P-256 key whose public half is the key the built app carries (the
+# LOOM_UPDATE_PUBLIC_KEY repository variable, base64 DER SubjectPublicKeyInfo, written beside the exe as
+# release-key.txt), and signs a manifest naming the version and the zip's SHA-256. The app installs only what that
+# signed manifest names. Builds are not code-signed yet.
+# Adapted from OpenBoard's .github/workflows/windows.yml (MIT). See THIRD_PARTY_NOTICES.md.
+name: desktop-windows
+
+on:
+  pull_request:
+    paths: ["desktop/windows/**", "loom/**", ".github/workflows/desktop-windows.yml"]
+  push:
+    tags: ["windows-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  VERSION: 0.1.${{ github.run_number }}
+
+jobs:
+  app:
+    name: Loom for Windows
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: The version a release tag names, and the release key it is built with
+        if: startsWith(github.ref, 'refs/tags/windows-v')
+        shell: bash
+        env:
+          PUBLIC_KEY: ${{ vars.LOOM_UPDATE_PUBLIC_KEY }}
+        run: |
+          version="${GITHUB_REF_NAME#windows-v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$GITHUB_REF_NAME is no release tag: windows-v and a version such as 1.2.3" >&2
+            exit 1
+          fi
+          if [ -z "$PUBLIC_KEY" ]; then
+            echo "the repository variable LOOM_UPDATE_PUBLIC_KEY is empty: a release build without it could never update" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: loom
+          key: desktop-windows
+
+      - name: Build loom_ffi.dll and the loom command
+        working-directory: loom
+        shell: bash
+        run: |
+          cargo build --locked --release -p loom-ffi --lib
+          cargo build --locked --release -p loom --bin loom
+          ls -l target/release/loom_ffi.dll target/release/loom.exe
+      - name: loom-ffi and owner-proof tests
+        working-directory: loom
+        shell: bash
+        run: cargo test --locked --release -p loom-ffi -p owner-proof
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: desktop/windows/global.json
+      - name: C# core tests against the real loom_ffi.dll
+        env:
+          LOOM_FFI_REQUIRED: "1"
+          LOOM_OWNER_PROOF: "off"
+        run: dotnet test desktop/windows/tests/Loom.Core.Tests -c Release -p:CoreLibraryDir="${{ github.workspace }}/loom/target/release/" --logger "console;verbosity=normal"
+
+      # The install: the launcher (Loom.exe), `current` naming the version folder, and the app in app-<version>.
+      - name: Publish the app and its launcher (x64)
+        shell: pwsh
+        run: |
+          dotnet publish desktop/windows/src/Loom.App -c Release -r win-x64 -p:Platform=x64 `
+            -p:Version=$env:VERSION -p:UpdateRepo=${{ github.repository }} -p:UpdateKey="${{ vars.LOOM_UPDATE_PUBLIC_KEY }}" `
+            -p:CoreLibraryDir="$PWD/loom/target/release/" -o "$PWD/dist/Loom-windows-x64/app-$env:VERSION"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          dotnet publish desktop/windows/src/Loom.Launcher -c Release -r win-x64 -p:Version=$env:VERSION `
+            -o "$PWD/artifacts/launcher"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item artifacts/launcher/Loom.exe dist/Loom-windows-x64/Loom.exe
+          # The format Installation documents: format line, active version folder, previous one, trial mark.
+          [IO.File]::WriteAllText("$PWD/dist/Loom-windows-x64/current", "loom-current 1`napp-$env:VERSION`n`n`n")
+      - name: Check the published files
+        shell: pwsh
+        run: |
+          foreach ($file in 'Loom.exe', 'current', "app-$env:VERSION/Loom.exe", "app-$env:VERSION/loom_ffi.dll",
+                            "app-$env:VERSION/Microsoft.UI.Xaml.dll", "app-$env:VERSION/resources.pri",
+                            "app-$env:VERSION/THIRD_PARTY_NOTICES.md", "app-$env:VERSION/release-key.txt") {
+            $path = "dist/Loom-windows-x64/$file"
+            if (-not (Test-Path $path)) { Write-Host "missing $path"; exit 1 }
+          }
+          $size = (Get-ChildItem -Recurse dist/Loom-windows-x64 | Measure-Object Length -Sum).Sum / 1MB
+          $launcher = (Get-Item dist/Loom-windows-x64/Loom.exe).Length / 1MB
+          Write-Host ("x64: {0:N1} MB, launcher {1:N1} MB" -f $size, $launcher)
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the WinApp CLI
+        shell: pwsh
+        run: npm install --prefix "$env:RUNNER_TEMP/loom-winapp" @microsoft/winappcli@0.8.0
+      - name: UI tests (Today, boards, item thread, room)
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $winapp = "$env:RUNNER_TEMP/loom-winapp/node_modules/@microsoft/winappcli/bin/win-x64/winapp.exe"
+          ./desktop/windows/tests/ui/run.ps1 -App "$PWD/dist/Loom-windows-x64/app-$env:VERSION" -Out "$PWD/artifacts/screenshots" `
+            -Loom "$PWD/loom/target/release/loom.exe" -Config "$PWD/loom/fixtures/test-loom.toml" -WinApp $winapp
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Loom-windows-screenshots
+          path: artifacts/screenshots
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Zip the app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          # Entry names with forward slashes, as the release check and the app read them.
+          [IO.Compression.ZipFile]::CreateFromDirectory("$PWD/dist/Loom-windows-x64", "$PWD/artifacts/Loom-windows-x64.zip")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Loom-windows-x64
+          path: artifacts/Loom-windows-x64.zip
+          retention-days: 7
+
+  release:
+    name: Publish the Windows release
+    needs: app
+    if: startsWith(github.ref, 'refs/tags/windows-v')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tag is on the default branch
+        run: |
+          branch="${{ github.event.repository.default_branch }}"
+          git fetch --quiet origin "$branch"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch"; then
+            echo "$GITHUB_REF_NAME is not on $branch: only a tag on the default branch is released" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: Loom-windows-x64
+      - name: Check the release key against the one the build carries
+        env:
+          SIGNING_KEY: ${{ secrets.LOOM_UPDATE_SIGNING_KEY }}
+        run: |
+          if ! [[ "${GITHUB_REF_NAME#windows-v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$GITHUB_REF_NAME is no release tag: windows-v and a version such as 1.2.3" >&2
+            exit 1
+          fi
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "LOOM_UPDATE_SIGNING_KEY is not set: no unsigned release is published" >&2
+            exit 1
+          fi
+          # The zip holds the launcher, `current` and exactly one version folder, named as the manifest names it.
+          strays="$(unzip -Z1 Loom-windows-x64.zip | grep -v -x -e 'Loom.exe' -e 'current' -e "app-${GITHUB_REF_NAME#windows-v}/.*" || true)"
+          if [ -n "$strays" ] || ! unzip -Z1 Loom-windows-x64.zip | grep -q -x "app-${GITHUB_REF_NAME#windows-v}/Loom.exe"; then
+            echo "the zip holds other files than Loom.exe, current and app-${GITHUB_REF_NAME#windows-v}/: $strays" >&2
+            exit 1
+          fi
+          # The public key the app was built with, as the build wrote it beside the exe.
+          built="$(unzip -p Loom-windows-x64.zip "app-${GITHUB_REF_NAME#windows-v}/release-key.txt" | tr -d '\r\n')"
+          if ! openssl pkey -in <(printf '%s\n' "$SIGNING_KEY") -noout -text | grep -q 'ASN1 OID: prime256v1'; then
+            echo "LOOM_UPDATE_SIGNING_KEY is not an ECDSA P-256 key, the only kind the app verifies" >&2
+            exit 1
+          fi
+          derived="$(openssl pkey -in <(printf '%s\n' "$SIGNING_KEY") -pubout -outform DER | base64 -w0)"
+          if [ "$derived" != "$built" ]; then
+            echo "the app in this build carries another public key than LOOM_UPDATE_SIGNING_KEY's, or none" >&2
+            exit 1
+          fi
+          echo "PUBLIC_KEY=$derived" >> "$GITHUB_ENV"
+      - name: Sign the release manifest
+        env:
+          SIGNING_KEY: ${{ secrets.LOOM_UPDATE_SIGNING_KEY }}
+        run: |
+          version="${GITHUB_REF_NAME#windows-v}"
+          digest="$(sha256sum Loom-windows-x64.zip | cut -d' ' -f1)"
+          printf '{"version":"%s","assets":{"Loom-windows-x64.zip":"%s"}}' "$version" "$digest" > Loom-windows-release.json
+          openssl dgst -sha256 -sign <(printf '%s\n' "$SIGNING_KEY") -out Loom-windows-release.json.sig Loom-windows-release.json
+          openssl dgst -sha256 -verify <(printf '%s' "$PUBLIC_KEY" | base64 -d | openssl pkey -pubin -inform DER) \
+            -signature Loom-windows-release.json.sig Loom-windows-release.json
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Loom-windows-x64.zip Loom-windows-release.json Loom-windows-release.json.sig \
+            -R "${{ github.repository }}" --verify-tag --title "Loom for Windows ${GITHUB_REF_NAME#windows-v}" \
+            --notes "Unsigned build: Windows may ask once (More info, Run anyway). The app offers this update by itself."

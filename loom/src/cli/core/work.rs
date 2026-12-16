@@ -39,6 +39,17 @@ pub enum WorkCmd {
     },
     List(ListArgs),
     Edit(EditArgs),
+    /// Hide an item from Today until the given date.
+    Snooze {
+        id: String,
+        #[arg(long)]
+        until: String,
+    },
+    /// Link a local agent item to the shared item it carries out.
+    LinkShared {
+        id: String,
+        shared: crate::contract::SharedId,
+    },
     Block {
         id: String,
         #[arg(long)]
@@ -377,6 +388,14 @@ fn jira(app: &mut App, cmd: JiraCmd) -> Result<Out> {
 
 pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
     match cmd {
+        WorkCmd::Snooze { id, until } => {
+            let date = app.write(Source::Cli, |tx, ctx| crate::domain::ops::today_board::snooze(tx, ctx, &id, &until))?;
+            Out::new(&serde_json::json!({"id": id, "until": date.to_string()}), format!("{id} snoozed until {date}"))
+        }
+        WorkCmd::LinkShared { id, shared } => {
+            app.write(Source::Cli, |tx, ctx| crate::domain::ops::today_board::link(tx, ctx, &id, shared))?;
+            Out::new(&serde_json::json!({"id": id, "shared": shared}), format!("{id} linked to {shared}"))
+        }
         WorkCmd::New(a) => {
             let input = WorkCreate {
                 title: a.title,

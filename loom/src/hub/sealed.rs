@@ -185,20 +185,6 @@ pub async fn take(State(s): State<Arc<HubState>>, headers: HeaderMap, Path(id): 
     }
 }
 
-/// The signed-in person's audit: the secrets and files they sent or got, by label, sender, recipient and time.
-pub async fn audit(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
-    let Some(p) = super::api::person(&s, &headers, false).await? else {
-        return Ok(unauthorized("not signed in: /hub/login"));
-    };
-    let (db, now) = (s.db.clone(), s.now());
-    let rows = blocking(move || {
-        db.purge_sealed(now)?;
-        db.sealed_audit(Some(&p))
-    })
-    .await?;
-    Ok(Json(rows).into_response())
-}
-
 /// The sender takes a send back (a send that failed part way): every copy of it still on the hub goes.
 pub async fn withdraw(
     State(s): State<Arc<HubState>>,
