@@ -63,7 +63,13 @@ const KEY_IN_STORE: &str = "team.key_in_store";
 
 pub(crate) fn key(app: &mut App) -> Result<LaptopKey> {
     let before = app.db.read(|r| r.meta(KEY_IN_STORE))?.is_some();
-    let (key, in_store) = LaptopKey::load_or_create(app.secret_store()?, app.db.path(), before)?;
+    let store = app.secret_store()?;
+    // A key made now is marked before it is put in the store (R6-2): another process that then finds the store
+    // unusable sees the mark and refuses, instead of making a second key in a file.
+    let path = app.db.path().to_path_buf();
+    let db = &mut app.db;
+    let mark = move || db.write(|tx| tx.set_meta(KEY_IN_STORE, "1"));
+    let (key, in_store) = LaptopKey::load_or_create(store, &path, before, mark)?;
     if in_store && !before {
         app.db.write(|tx| tx.set_meta(KEY_IN_STORE, "1"))?;
     }

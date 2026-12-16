@@ -144,6 +144,52 @@ fn db_account(db: &Path) -> String {
     }
 }
 
+/// How long this process leaves a secret alone after the person refused loom's read of it (macOS asks; Deny).
+const REFUSED_FOR: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// The store refused to give loom the secret because the person said no (macOS: Deny on the Keychain's prompt).
+/// It is remembered per secret and process, so loom never asks again on a background loop.
+pub fn denied(what: &str) -> Error {
+    let mut e = Error::refused(format!(
+        "macOS was asked to let loom read {what} from the Keychain and the answer was Deny: open Keychain Access, find \
+         the \"loom\" item and allow loom, or answer Always Allow when it asks. loom asks again in a few minutes, or \
+         after `loom link join`"
+    ));
+    e.details = serde_json::json!({"store": "denied"});
+    e
+}
+
+/// Whether `e` is the store's refusal of a read the person denied.
+pub fn is_denied(e: &Error) -> bool {
+    e.details.get("store").and_then(serde_json::Value::as_str) == Some("denied")
+}
+
+/// The secrets whose read the person refused, by account, each with what it was read under and when.
+fn refusals() -> &'static Mutex<BTreeMap<String, (String, std::time::Instant)>> {
+    static REFUSED: Mutex<BTreeMap<String, (String, std::time::Instant)>> = Mutex::new(BTreeMap::new());
+    &REFUSED
+}
+
+/// The refusal still standing for this secret: the same account and `under`, within `REFUSED_FOR`.
+fn refused(s: &Secret) -> Option<Error> {
+    let refusals = refusals().lock().ok()?;
+    refusals
+        .get(&s.account)
+        .filter(|(under, at)| *under == s.under && at.elapsed() < REFUSED_FOR)
+        .map(|_| denied(s.what))
+}
+
+/// Remembers a refusal from the store, so the next use answers it without asking again.
+fn noted<T>(s: &Secret, result: Result<T>) -> Result<T> {
+    if let Err(e) = &result
+        && is_denied(e)
+        && let Ok(mut refusals) = refusals().lock()
+    {
+        refusals.insert(s.account.clone(), (s.under.clone(), std::time::Instant::now()));
+    }
+    result
+}
+
 /// What the store holds for a secret.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Held {
@@ -188,28 +234,36 @@ pub fn load(store: &dyn Store, s: &Secret) -> Result<Held> {
     {
         return Ok(Held::Value(v));
     }
-    let held = locked(s, || load_unlocked(store, s))?;
+    if let Some(e) = refused(s) {
+        return Err(e);
+    }
+    let held = noted(s, locked(s, || load_unlocked(store, s)))?;
     if let Held::Value(v) = &held {
         remember(s, v);
     }
     Ok(held)
 }
 
-/// The secret, or a new one from `make` put in the store; `None` when the store can't be used.
+/// The secret, or a new one from `make` put in the store; `None` when the store can't be used. `make` runs under
+/// the secrets lock, before the new value is put, so what it records lands before any other process can see the
+/// new value.
 pub fn load_or_create(store: &dyn Store, s: &Secret, make: impl FnOnce() -> Result<String>) -> Result<Option<String>> {
     if let Some(v) = remembered(s)
         && newer_file(s, &v)?.is_none()
     {
         return Ok(Some(v));
     }
-    let value = locked(s, || match load_unlocked(store, s)? {
+    if let Some(e) = refused(s) {
+        return Err(e);
+    }
+    let value = noted(s, locked(s, || match load_unlocked(store, s)? {
         Held::Value(v) => Ok(Some(v)),
         Held::NoStore => Ok(None),
         Held::Missing => match put(store, s, &make()?)? {
             Held::Value(v) => Ok(Some(v)),
             _ => Ok(None),
         },
-    })?;
+    }))?;
     if let Some(v) = &value {
         remember(s, v);
     }
@@ -339,14 +393,19 @@ mod keychain {
     use super::{Reply, SERVICE};
     use crate::error::Error;
 
-    pub const UNAVAILABLE: &str = "the Keychain is locked or unavailable (unlock it with `security unlock-keychain`, \
-        or sign in to this Mac in its own window) and start the board again";
+    pub const UNAVAILABLE: &str = "the Keychain is locked or can't be used in this session (unlock it with `security \
+        unlock-keychain`, or sign in to this Mac in its own window)";
     const NOT_FOUND: i32 = -25300;
     /// No such keychain, not available, no default keychain, user interaction not allowed (a locked
     /// keychain in an ssh session): this Mac has no Keychain loom can use.
     const UNUSABLE: [i32; 4] = [-25294, -25291, -25307, -25308];
+    /// The person answered Deny (errSecAuthFailed) or cancelled (errSecUserCanceled) the Keychain's prompt.
+    const DENIED: [i32; 2] = [-25293, -128];
 
     fn failed(what: &str, e: SecError) -> Option<Error> {
+        if DENIED.contains(&e.code()) {
+            return Some(super::denied("its secret"));
+        }
         (!UNUSABLE.contains(&e.code())).then(|| {
             Error::internal(format!("Keychain {what}: {}", e.message().unwrap_or_else(|| e.code().to_string())))
         })
@@ -440,8 +499,9 @@ mod secret_service {
     use super::{Reply, SERVICE};
 
     pub const SECRET_TOOL: &str = "/usr/bin/secret-tool";
-    pub const UNAVAILABLE: &str = "this Linux has no Secret Service loom can use (install libsecret-tools and a \
-        keyring such as GNOME Keyring or KWallet, and run the board from your desktop session)";
+    pub const UNAVAILABLE: &str = "the Secret Service can't be used here: its keyring is locked, or this session has \
+        none (unlock the keyring from your desktop session; without one, install libsecret-tools and a keyring such \
+        as GNOME Keyring or KWallet)";
 
     fn tool(args: &[&str]) -> Command {
         let mut c = Command::new(SECRET_TOOL);
@@ -507,7 +567,7 @@ mod credentials {
     use super::{Reply, SERVICE};
 
     pub const UNAVAILABLE: &str = "the Windows Credential Manager can't be used in this session (sign in to Windows \
-        and start the board from your own desktop)";
+        and use loom from your own desktop)";
 
     fn target(account: &str) -> String {
         format!("{SERVICE}:{account}")
@@ -597,6 +657,8 @@ pub(crate) mod fake {
     pub struct Fake {
         pub items: RefCell<BTreeMap<String, String>>,
         pub unusable: Cell<bool>,
+        /// Answers every read as the person's Deny.
+        pub denies: Cell<bool>,
         /// How many reads reached it.
         pub reads: Cell<usize>,
     }
@@ -636,6 +698,9 @@ pub(crate) mod fake {
     impl Store for Fake {
         fn read(&self, account: &str) -> Reply<Option<String>> {
             self.reads.set(self.reads.get() + 1);
+            if self.denies.get() {
+                return Err(Some(super::denied("the test secret")));
+            }
             if self.unusable.get() {
                 return Err(None);
             }
@@ -683,6 +748,33 @@ mod tests {
         assert_eq!(store.reads.get(), after_keep + 1, "forgotten: read once more");
         delete(Some(&store), &s).unwrap();
         assert_eq!(load(&store, &s).unwrap(), Held::Missing, "deleted: nothing kept in the process");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// R6-1: the person answered Deny on macOS's prompt. The refusal stands for this process and secret: later uses
+    /// answer it at once and never ask the store again (no prompt every pass, no secrets.lock held behind one), and
+    /// nothing is made in its place. A new link (another `under`) asks once more.
+    #[test]
+    fn a_refused_read_is_asked_once_not_on_every_pass() {
+        let dir = scratch("denied");
+        let token = Secret::new(&dir.join("loom.db"), "hub.token", "the hub token", hex).under("gen-1");
+        let key = Secret::new(&dir.join("loom.db"), "team.key", "the team key", hex);
+        let store = Fake::default();
+        store.denies.set(true);
+        for _ in 0..3 {
+            let e = load(&store, &token).unwrap_err();
+            assert!(is_denied(&e) && e.message.contains("Keychain Access"), "{}", e.message);
+        }
+        assert_eq!(store.reads.get(), 1, "the refused read is asked once");
+        for _ in 0..3 {
+            assert!(is_denied(&load_or_create(&store, &key, || Ok("cd".repeat(32))).unwrap_err()));
+        }
+        assert_eq!(store.reads.get(), 2, "the team key's room pass asks once too");
+        assert!(store.items.borrow().is_empty() && !key.file.exists(), "no second key is made over a refusal");
+        let relinked = Secret::new(&dir.join("loom.db"), "hub.token", "the hub token", hex).under("gen-2");
+        store.denies.set(false);
+        store.put(&relinked, &"ab".repeat(32));
+        assert_eq!(load(&store, &relinked).unwrap(), Held::Value("ab".repeat(32)), "a new link asks again");
         let _ = fs::remove_dir_all(&dir);
     }
 

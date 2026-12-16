@@ -78,8 +78,8 @@ fn load_or_create_for(db: &Path, test_db: bool, store: &str) -> Result<String> {
         Some(token) => Ok(token),
         None if test_db => file_store(&secret),
         None => Err(Error::refused(format!(
-            "the board's token can't be kept safe here: {}. loom never keeps it in a file another program could \
-             read, so the board did not start.",
+            "the board's token can't be kept safe here: {}, then start the board again. loom never keeps it in a \
+             file another program could read, so the board did not start.",
             system_store::UNAVAILABLE
         ))),
     }

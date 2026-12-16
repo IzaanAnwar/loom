@@ -1367,12 +1367,12 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
                 "unlinked".to_string()
             } else {
                 format!(
-                    "unlinked, but the hub token is still in the system's credential store, which can't be used here \
-                     ({}): run `loom link leave` again where it can, or revoke the token on the hub",
+                    "unlinked, but the system's credential store may still hold the hub token: it can't be used here \
+                     ({}). Run `loom link leave` again where it can, or revoke the token on the hub",
                     system_store::UNAVAILABLE
                 )
             };
-            Out::new(&json!({"linked": false, "token_in_store": !cleared}), text)
+            Out::new(&json!({"linked": false, "token_maybe_in_store": !cleared}), text)
         }
     }
 }
@@ -1419,7 +1419,7 @@ mod token_tests {
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
         let cli = system_store::for_db(true);
         write_token_in(cli, &token_secret(&db), "https://hub.example", "lhub_cli").unwrap();
-        let key = LaptopKey::load_or_create(cli, &db, false).unwrap().0;
+        let key = LaptopKey::load_or_create(cli, &db, false, || Ok(())).unwrap().0;
 
         let embedded = |db: &std::path::Path| {
             let cfg = crate::config::Config::layered("", "test").unwrap();
@@ -1487,6 +1487,36 @@ mod token_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// R6-1: the person answered Deny to macOS's prompt for the hub token. The desktop's link loop and every other
+    /// use in this process get that refusal back without asking again, so no prompt comes back every 500 ms and no
+    /// command waits on secrets.lock behind one; the refusal says what to do.
+    #[test]
+    fn a_denied_hub_token_is_asked_for_once() {
+        let dir = secret("denied").file.parent().unwrap().to_path_buf();
+        let db = dir.join("loom.db");
+        crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
+        let mut app = App {
+            db: crate::store::Db::open(&db).unwrap(),
+            cfg: crate::config::Config::layered("", "test").unwrap(),
+            clock: Box::new(crate::clock::FixedClock::new("2026-12-01T10:00:00Z".parse().unwrap())),
+            caller: crate::cli::app::Caller::default(),
+            json: false,
+        };
+        let link = Linked { url: "https://hub.example".into(), person: "acme-ana".into(), prefix: "TEAM".into() };
+        keep_link(&mut app, &link, "lhub_denied", None).unwrap();
+        let store = system_store::fake::this_thread();
+        system_store::forget(&token_secret(&db).under(app.db.read(|r| r.meta(TOKEN_GEN)).unwrap().unwrap_or_default()));
+        store.denies.set(true);
+        let before = store.reads.get();
+        for _ in 0..2 {
+            let e = linked_hub(&mut app).err().expect("a refused read is an error");
+            assert!(system_store::is_denied(&e), "{}", e.message);
+        }
+        assert_eq!(store.reads.get(), before + 1, "two linked_hub calls reach the store once");
+        store.denies.set(false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A store that is unusable for a while (a locked keychain over ssh, no session bus) costs nothing: once the
     /// team key has been in the store, a process that finds the store unusable refuses instead of making a second
     /// key, and a hub token `link join` kept in a file meanwhile moves into the store when it is back.
@@ -1508,6 +1538,7 @@ mod token_tests {
         let another_process = || system_store::forget(&team_key);
 
         let key = sealed::key(&mut app).unwrap().public_hex();
+        assert!(app.db.read(|r| r.meta("team.key_in_store")).unwrap().is_some(), "marked before any other process sees it");
         store.set_usable(false);
         another_process();
         let refused = sealed::key(&mut app).err().expect("no second key while the store is away");
@@ -1549,7 +1580,7 @@ mod token_tests {
 
     /// `link leave` where the store can't be used says the token is still in it: the hub still takes it.
     #[test]
-    fn leaving_with_a_store_that_cant_be_used_says_the_token_is_still_there() {
+    fn leaving_with_a_store_that_cant_be_used_says_it_may_still_hold_the_token() {
         let dir = secret("leave").file.parent().unwrap().to_path_buf();
         let db = dir.join("loom.db");
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
@@ -1565,13 +1596,14 @@ mod token_tests {
         keep_link(&mut app, &link, "lhub_a", None).unwrap();
         store.set_usable(false);
         let out = run(&mut app, LinkCmd::Leave).unwrap();
-        assert_eq!(out.json["token_in_store"], json!(true));
-        assert!(out.text.contains("still in the system's credential store"), "{}", out.text);
+        assert_eq!(out.json["token_maybe_in_store"], json!(true));
+        assert!(out.text.contains("may still hold the hub token"), "{}", out.text);
+        assert!(!out.text.contains("start the board"), "a reason that fits any command: {}", out.text);
         store.set_usable(true);
         assert!(store.only().is_some(), "the item is still there");
         keep_link(&mut app, &link, "lhub_a", None).unwrap();
         let out = run(&mut app, LinkCmd::Leave).unwrap();
-        assert_eq!((out.json["token_in_store"].clone(), out.text.as_str()), (json!(false), "unlinked"));
+        assert_eq!((out.json["token_maybe_in_store"].clone(), out.text.as_str()), (json!(false), "unlinked"));
         assert_eq!(store.only(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
