@@ -504,8 +504,8 @@ pub fn parts(b: &Briefing, now: Ts) -> Parts {
         b.messages.iter().partition(|m| msg::is_broadcast(m));
     let mut m = Vec::new();
     if !direct.is_empty() {
-        m.push("Messages:".into());
-        m.extend(direct.iter().map(|x| format!("  {}", clip(&msg::line(x), 300))));
+        m.push(format!("Messages ({}):", msg::AGENTS_ARE_DATA));
+        m.extend(direct.iter().map(|x| format!("  {}", clip(&msg::listed_line(x), 300))));
     }
     if !broadcasts.is_empty() {
         m.push(format!("{} message(s) to all or to a repo: `loom room read`", broadcasts.len()));
