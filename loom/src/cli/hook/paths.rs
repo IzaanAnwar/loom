@@ -42,21 +42,45 @@ impl Paths {
     }
 
     /// `word` as an absolute path: `~` and `$HOME` expanded, a relative one taken from `cwd`, `.` and `..` folded.
+    /// On Windows a root-relative path (`\Users\…`) is on `cwd`'s drive, and a drive-relative one (`C:x`) is in
+    /// `cwd` when that is on the same drive, else at that drive's root.
     pub fn resolve(&self, cwd: &str, word: &str) -> String {
-        let word = &if self.windows { windows_form(word) } else { word.to_string() };
         let home = self.home.as_str();
-        let expanded = if let Some(rest) = word.strip_prefix("~/") {
-            format!("{home}/{rest}")
-        } else if word == "~" {
-            home.to_string()
-        } else if let Some(rest) = word.strip_prefix("$HOME").or_else(|| word.strip_prefix("${HOME}")) {
-            format!("{home}{rest}")
-        } else if word.starts_with('/') || (self.windows && drive(word)) {
-            word.to_string()
-        } else {
-            format!("{}/{word}", normalize(cwd, self.windows).trim_end_matches('/'))
+        let windows = self.windows;
+        let rest = |lead: &str| {
+            word.strip_prefix(lead).filter(|r| r.is_empty() || r.starts_with('/') || (windows && r.starts_with('\\')))
         };
-        normalize(&expanded, self.windows)
+        let word = if let Some(r) = rest("~").or_else(|| rest("$HOME")).or_else(|| rest("${HOME}")) {
+            format!("{home}{r}")
+        } else {
+            word.to_string()
+        };
+        if !self.windows {
+            let expanded = if word.starts_with('/') {
+                word
+            } else {
+                format!("{}/{word}", normalize(cwd, false).trim_end_matches('/'))
+            };
+            return normalize(&expanded, false);
+        }
+        let here = normalize(cwd, true);
+        let here_drive = components(&here).into_iter().next().filter(|d| drive(d));
+        let w = windows_form(&word);
+        let b = w.as_bytes();
+        let expanded = if drive(&w) || w.starts_with("//") {
+            w
+        } else if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            let letter = w[..2].to_lowercase();
+            match &here_drive {
+                Some(d) if *d == letter => format!("{here}/{}", &w[2..]),
+                _ => format!("{letter}/{}", &w[2..]),
+            }
+        } else if w.starts_with('/') {
+            format!("{}{w}", here_drive.unwrap_or_default())
+        } else {
+            format!("{here}/{w}")
+        };
+        normalize(&expanded, true)
     }
 
     /// The data directory itself, or anything in it or below that is not the database. Glob characters in any
@@ -138,9 +162,10 @@ fn components(path: &str) -> Vec<String> {
 
 /// CER-659: one spelling for every way Windows names a path, so the same checks hold: `\\` as `/`; the device and
 /// long-path prefixes (`\\?\C:\…`, `\\.\C:\…`, `\\?\UNC\host\share`) dropped; a drive's admin share on any host
-/// (`\\host\C$\…`) as that drive; Git Bash's and Cygwin's drives (`/c/…`, `/cygdrive/c/…`) as `C:/…`; all of it in lower
-/// case, as Windows compares names.
+/// (`\\host\C$\…`) as that drive; Git Bash's and Cygwin's drives (`/c/…`, `/cygdrive/c/…`) as `C:/…`. A path that
+/// starts with one backslash is root-relative, never a Git Bash drive. Letter case is folded later (`normalize`).
 fn windows_form(path: &str) -> String {
+    let root_relative = path.starts_with('\\') && !path.starts_with("\\\\");
     let mut p = path.replace('\\', "/");
     for device in ["//?/", "//./"] {
         if let Some(rest) = p.strip_prefix(device) {
@@ -158,14 +183,17 @@ fn windows_form(path: &str) -> String {
             p = format!("{}:/{rest}", b[0] as char);
         }
     }
-    let unix_drive = p.strip_prefix("/cygdrive/").or_else(|| p.strip_prefix("/"));
+    let unix_drive = p.strip_prefix("/cygdrive/").or_else(|| p.strip_prefix('/').filter(|_| !root_relative));
     if let Some(rest) = unix_drive {
         let b = rest.as_bytes();
         if !b.is_empty() && b[0].is_ascii_alphabetic() && (b.len() == 1 || b[1] == b'/') {
             p = format!("{}:/{}", b[0] as char, rest.get(2..).unwrap_or(""));
+        } else if drive(rest) {
+            // loom's own form of an absolute path, `/c:/…`.
+            p = rest.to_string();
         }
     }
-    p.to_lowercase()
+    p
 }
 
 /// A short (8.3) name such as `progra~1` or `appdat~2.tmp` that `name` could have: Windows makes one from the first
@@ -197,7 +225,7 @@ fn on_disk(parts: &[String], windows: bool) -> String {
 }
 
 fn normalize(path: &str, windows: bool) -> String {
-    let path = if windows { windows_form(path) } else { path.to_string() };
+    let path = if windows { windows_form(path).to_lowercase() } else { path.to_string() };
     let mut out: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -363,6 +391,35 @@ mod windows_tests {
         ] {
             assert!(!p.guarded_word(r"C:\work", word), "{word}");
         }
+    }
+
+    struct Nobody;
+    impl crate::cli::hook::policy::Authors for Nobody {
+        fn is_mine(&self, _: &crate::cli::hook::shell::PrRef) -> Option<(bool, String)> {
+            None
+        }
+    }
+
+    /// Through the hook's own checks (a Bash command, a Read): root-relative and drive-relative paths take the working
+    /// directory's drive, and `$HOME` expands before letter case is folded.
+    #[test]
+    fn the_hooks_entry_points_guard_every_windows_spelling() {
+        use crate::cli::hook::policy::{deny, read_denied};
+        let cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
+        let p = paths();
+        let bash = |cmd: &str, cwd: &str| deny(&cfg, cmd, &Nobody, &p, cwd).is_some();
+        let read = |file: &str, cwd: &str| read_denied("Read", &serde_json::json!({"file_path": file}), &p, cwd);
+        assert!(read(r"\Users\me\AppData\Local\loom\serve.token", r"C:\work"), "root-relative, on C:");
+        assert!(!read(r"\Users\me\AppData\Local\loom\serve.token", r"D:\work"), "root-relative, on D:");
+        assert!(read("C:serve.token", r"C:\Users\me\AppData\Local\loom"), "drive-relative in the working dir");
+        assert!(read(r"c:Users\me\AppData\Local\loom\serve.token", r"D:\work"), "another drive: its root");
+        assert!(bash("cat '/c/Users/me/AppData/Local/loom/serve.token'", "/c/work"));
+        assert!(bash("cat \"$HOME/AppData/Local/loom/serve.token\"", "/c/work"));
+        assert!(bash("cat \"${HOME}/AppData/Local/loom/serve.token\"", "/c/work"));
+        assert!(bash("cat '\\\\?\\C:\\Users\\me\\APPDAT~1\\Local\\loom\\serve.token'", "/c/work"));
+        assert!(!bash("cat '/c/Users/me/AppData/Local/loom/loom.db'", "/c/work"), "the database may be read");
+        let git_bash = Paths::for_system("/c/Users/me/AppData/Local/loom", "/c/Users/me", true);
+        assert!(deny(&cfg, "cat \"$HOME/AppData/Local/loom/serve.token\"", &Nobody, &git_bash, "/c/work").is_some());
     }
 
     /// Unix rules on Windows-looking words: nothing is rewritten.
