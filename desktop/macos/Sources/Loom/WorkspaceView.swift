@@ -8,7 +8,7 @@ import SwiftUI
 struct WorkspaceView: View {
     @Bindable var model: TodayModel
     @AppStorage(SettingKey.sidebarWidth) private var sidebarWidth = Sidebar.defaultWidth
-    @AppStorage(SettingKey.pageFrame) private var showsFrame = true
+    @AppStorage(SettingKey.pageFrame) private var showsFrame = false
     @AppStorage(SettingKey.pageFrameWidth) private var frameWidth = PageFrame.defaultWidth
     @AppStorage(SettingKey.pageCornerRadius) private var cornerRadius = PageFrame.defaultCornerRadius
     @AppStorage(SettingKey.sidebarAutoHides) private var autoHides = true
@@ -128,7 +128,7 @@ private struct PeekingSidebar: View {
 /// around the page) drag the window, as a title bar would.
 private struct WindowBackground: View {
     let model: TodayModel
-    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .window
+    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .off
     @Environment(\.colorScheme) private var systemScheme
 
     var body: some View {
@@ -149,20 +149,19 @@ private struct PageCard: View {
     let model: TodayModel
     let inset: CGFloat
     let cornerRadius: Double
-    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .window
+    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .off
 
     var body: some View {
         let card = RoundedRectangle(cornerRadius: inset > 0 ? cornerRadius.clamped(to: PageFrame.cornerRadii) : 0, style: .continuous)
         VStack(spacing: 0) {
-            PageHeader(model: model)
-            Divider()
+            PageToolbar(model: model, title: model.page.title) { Spacer() }
             model.page.view(model: model)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             ZStack {
-                Color(nsColor: .windowBackgroundColor)
+                Ink.window
                 if tint == .window { ThemeBackground(theme: model.spaceTheme, isWash: true) }
             }
         }
@@ -172,33 +171,6 @@ private struct PageCard: View {
         }
         .shadow(color: .black.opacity(inset > 0 ? 0.12 : 0), radius: 2, y: 1)
         .padding(inset)
-    }
-}
-
-/// The page's breadcrumb: the sidebar button while the sidebar is hidden, the space, then the page.
-private struct PageHeader: View {
-    let model: TodayModel
-
-    var body: some View {
-        HStack(spacing: 10) {
-            if !model.shell.isSidebarVisible {
-                Color.clear.frame(width: Sidebar.trafficLightsWidth - 20)
-                SidebarToggle(model: model)
-            }
-            if let space = model.shell.space {
-                Label(space.name, systemImage: model.shell.style(of: space.key)?.icon.nilIfEmpty ?? "folder")
-                    .foregroundStyle(.secondary)
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            Label(model.page.title, systemImage: model.page.symbol)
-                .font(.system(size: 13, weight: .semibold))
-            Spacer()
-        }
-        .font(.system(size: 13))
-        .padding(.horizontal, 16)
-        .frame(height: 40)
-        .contentShape(Rectangle())
-        .gesture(WindowDragGesture())
     }
 }
 

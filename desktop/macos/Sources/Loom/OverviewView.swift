@@ -254,7 +254,7 @@ private struct GroupCard: View {
                 }
             }
             Button("View on Board") { GroupProgressView.open(group, kind: kind, model: model) }
-                .glassButton()
+                .loomButton()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }

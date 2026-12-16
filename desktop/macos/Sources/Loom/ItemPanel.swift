@@ -8,7 +8,7 @@ import SwiftUI
 struct ItemPanel: View {
     let model: TodayModel
     @State private var tab = Tab.details
-    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .window
+    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .off
     @Environment(\.colorScheme) private var systemScheme
 
     enum Tab: String, CaseIterable {
@@ -21,7 +21,7 @@ struct ItemPanel: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
-                GlassTabs(selection: $tab, options: Tab.allCases.map { ($0, $0.rawValue) })
+                Segments(selection: $tab, options: Tab.allCases.map { ($0, $0.rawValue) })
                 Button {
                     model.select(nil)
                 } label: {
@@ -54,6 +54,8 @@ struct ItemPanel: View {
         }
         .frame(width: Self.width)
         .frame(maxHeight: .infinity, alignment: .top)
+        .background(Ink.grouped)
+        .overlay(alignment: .leading) { Rectangle().fill(Ink.line).frame(width: 1) }
         .environment(\.colorScheme, model.spaceScheme(tint: tint) ?? systemScheme)
         .onExitCommand { model.select(nil) }
     }
@@ -71,7 +73,7 @@ private struct SharedDetails: View {
     private var item: BoardItem { BoardItem(card) }
 
     var body: some View {
-        GlassGroup {
+        ContentGroup {
             VStack(alignment: .leading, spacing: 8) {
                 Breadcrumb(model: model, item: item, link: card.link.absoluteString)
                 TitleLine(model: model, item: item)
@@ -82,7 +84,7 @@ private struct SharedDetails: View {
             .padding(12)
         }
 
-        GlassGroup {
+        ContentGroup {
             VStack(spacing: 0) {
                 PropertyRow("Stage", symbol: "circle.dashed") {
                     StageBadge(stage: card.stage, ended: card.ended)
@@ -97,7 +99,7 @@ private struct SharedDetails: View {
                     } label: {
                         Text(card.assignee ?? "Nobody")
                     }
-                    .glassMenu()
+                    .loomMenu()
                     .controlSize(.small)
                 }
                 PropertyRow("Labels", symbol: "tag", wraps: true) { labels }
@@ -110,7 +112,7 @@ private struct SharedDetails: View {
                     } label: {
                         Text(model.title(ofShared: card.parent) ?? "None").lineLimit(1)
                     }
-                    .glassMenu()
+                    .loomMenu()
                     .controlSize(.small)
                 }
                 PropertyRow("Space", symbol: "folder", isLast: true) {
@@ -122,20 +124,20 @@ private struct SharedDetails: View {
                     } label: {
                         Text(model.shell.spaces.first { $0.holds(card.repo) }?.name ?? card.repo ?? "None").lineLimit(1)
                     }
-                    .glassMenu()
+                    .loomMenu()
                     .controlSize(.small)
                 }
             }
         }
 
-        GlassGroup {
+        ContentGroup {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Description").font(.subheadline.weight(.semibold))
                     Spacer()
                     if notes != card.body {
                         Button("Save") { Task { await model.editShared(card.id, ["body": .string(notes)]) } }
-                            .glassButton(prominent: true)
+                            .loomButton(prominent: true)
                             .controlSize(.small)
                     }
                 }
@@ -151,7 +153,7 @@ private struct SharedDetails: View {
 
         LinksGroup(model: model, card: card)
 
-        GlassGroup {
+        ContentGroup {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Comments").font(.subheadline.weight(.semibold))
                 ForEach(card.comments ?? []) { comment in
@@ -171,7 +173,7 @@ private struct SharedDetails: View {
                         .lineLimit(1...5)
                         .onSubmit(send)
                     Button("Send", action: send)
-                        .glassButton(prominent: true)
+                        .loomButton(prominent: true)
                         .controlSize(.small)
                         .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -181,12 +183,12 @@ private struct SharedDetails: View {
 
         HStack {
             if card.archivedAt == nil {
-                Button("Archive") { Task { await model.setArchived(card.id, true) } }.glassButton()
+                Button("Archive") { Task { await model.setArchived(card.id, true) } }.loomButton()
             } else {
-                Button("Restore") { Task { await model.setArchived(card.id, false) } }.glassButton(prominent: true)
+                Button("Restore") { Task { await model.setArchived(card.id, false) } }.loomButton(prominent: true)
             }
             Spacer()
-            ShareLink(item: card.link).glassButton()
+            ShareLink(item: card.link).loomButton()
         }
         .controlSize(.small)
         .task { await model.loadTeammates() }
@@ -216,7 +218,7 @@ private struct SharedDetails: View {
             } label: {
                 Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
             }
-            .glassMenu(circle: true)
+            .loomMenu(circle: true)
             .controlSize(.small)
             .help("Add or remove labels")
             TextField("New", text: $newLabel)
@@ -241,7 +243,7 @@ private struct LinksGroup: View {
 
     var body: some View {
         let children = model.shared.filter { $0.parent == card.id }
-        GlassGroup {
+        ContentGroup {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Links").font(.subheadline.weight(.semibold))
                 if let parent = card.parent, let title = model.title(ofShared: parent) {
@@ -365,7 +367,7 @@ private struct AgentDetails: View {
     var body: some View {
         let work = detail.detail.work
         let item = model.agentItems.first { $0.id == work.id }
-        GlassGroup {
+        ContentGroup {
             VStack(alignment: .leading, spacing: 8) {
                 if let item {
                     Breadcrumb(model: model, item: item, link: nil)
@@ -377,7 +379,7 @@ private struct AgentDetails: View {
             }
             .padding(12)
         }
-        GlassGroup {
+        ContentGroup {
             VStack(spacing: 0) {
                 PropertyRow("Stage", symbol: "circle.dashed") { StageBadge(stage: work.stage) }
                 if let item {
@@ -405,11 +407,11 @@ private struct AgentDetails: View {
             }
         }
         if let body = work.body, !body.isEmpty {
-            GlassGroup {
+            ContentGroup {
                 Text(body).textSelection(.enabled).padding(12)
             }
         }
-        GlassGroup {
+        ContentGroup {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Links").font(.subheadline.weight(.semibold))
                 if let parent = work.parentID {
@@ -428,7 +430,7 @@ private struct AgentDetails: View {
             .padding(12)
         }
         if !detail.detail.comments.isEmpty {
-            GlassGroup {
+            ContentGroup {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Comments").font(.subheadline.weight(.semibold))
                     ForEach(detail.detail.comments) { comment in
@@ -470,7 +472,7 @@ private struct Breadcrumb: View {
             } label: {
                 Image(systemName: "doc.on.doc")
             }
-            .glassButton(circle: true)
+            .loomButton(circle: true)
             .controlSize(.mini)
             .help(link == nil ? "Copy ID" : "Copy Link")
         }
@@ -521,7 +523,7 @@ private struct PlanPicker: View {
         } label: {
             Label(item.lane.title, systemImage: item.lane.symbol)
         }
-        .glassMenu()
+        .loomMenu()
         .controlSize(.small)
         .help("Plan: moves the item between lanes (⌘] and ⌘[); its stage stays what the facts say")
     }
@@ -539,7 +541,7 @@ private struct HistoryList: View {
         } else {
             LazyVStack(spacing: 8) {
                 ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
-                    GlassGroup { ChangeRow(change: change) }
+                    ContentGroup { ChangeRow(change: change) }
                 }
             }
         }

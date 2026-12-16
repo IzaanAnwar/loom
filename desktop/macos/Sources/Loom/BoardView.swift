@@ -71,7 +71,7 @@ struct BoardView: View {
             } description: {
                 Text("Items the team plans together show here.")
             } actions: {
-                Button("New shared item") { model.create = true }.glassButton(prominent: true)
+                Button("New shared item") { model.create = true }.loomButton(prominent: true)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -93,7 +93,7 @@ private struct BoardToolbar: View {
     var body: some View {
         HStack(spacing: 10) {
             if kind == .agent {
-                GlassTabs(
+                Segments(
                     selection: Binding(get: { model.agentFilter }, set: { model.showAgents($0) }),
                     options: [(TodayModel.AgentFilter.active, "Active"), (TodayModel.AgentFilter.done, "Done")]
                 )
@@ -112,13 +112,13 @@ private struct BoardToolbar: View {
             } label: {
                 Label(layout.title, systemImage: layout.symbol)
             }
-            .glassMenu()
+            .loomMenu()
             .help("Layout")
             FilterControls(model: model)
             DisplayMenu()
             if kind == .shared {
                 Button("New item") { model.create = true }
-                    .glassButton(prominent: true)
+                    .loomButton(prominent: true)
                     .help("New shared item (⌘N)")
             }
         }
@@ -243,7 +243,7 @@ struct FilterControls: View {
 /// What cards show, their density and their style.
 struct DisplayMenu: View {
     @AppStorage(SettingKey.density) private var density: CardDensity = .comfortable
-    @AppStorage(SettingKey.cardStyle) private var style: CardStyle = .glass
+    @AppStorage(SettingKey.cardStyle) private var style: CardStyle = .solid
 
     var body: some View {
         Menu {
@@ -257,7 +257,7 @@ struct DisplayMenu: View {
         } label: {
             Image(systemName: "slider.horizontal.3")
         }
-        .glassMenu(circle: true)
+        .loomMenu(circle: true)
         .help("Display options")
     }
 }
@@ -387,7 +387,7 @@ struct ItemCard: View {
     var isRenaming = false
     var onRename: ((String?) -> Void)?
     @AppStorage(SettingKey.density) private var density: CardDensity = .comfortable
-    @AppStorage(SettingKey.cardStyle) private var style: CardStyle = .glass
+    @AppStorage(SettingKey.cardStyle) private var style: CardStyle = .solid
     @AppStorage(SettingKey.showID) private var showsID = true
     @AppStorage(SettingKey.showStage) private var showsStage = true
     @AppStorage(SettingKey.showAssignee) private var showsAssignee = true

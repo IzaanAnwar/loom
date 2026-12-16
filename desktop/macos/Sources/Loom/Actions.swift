@@ -51,7 +51,7 @@ extension TodayModel {
                 search = true
             },
             AppAction(id: "sidebar", menu: .view, title: shell.isSidebarVisible ? "Hide Sidebar" : "Show Sidebar",
-                      symbol: "sidebar.left", key: "s") { [self] in toggleSidebar() },
+                      symbol: "sidebar.left", key: "s", modifiers: [.command, .control]) { [self] in toggleSidebar() },
             AppAction(id: "layout", menu: .view, title: "Switch Board and List", symbol: "rectangle.split.3x1", key: "l",
                       modifiers: [.command, .shift]) {
                 let current = defaults.choice(SettingKey.workLayout, default: WorkLayout.kanban)
@@ -59,20 +59,6 @@ extension TodayModel {
             },
             AppAction(id: "filters", menu: .view, title: "Clear Filters", symbol: "line.3.horizontal.decrease.circle", key: "f",
                       modifiers: [.command, .shift], isEnabled: shell.hasFilters) { [self] in shell.clearFilters() },
-            AppAction(id: "frame", menu: .view, title: "Page Frame On or Off", symbol: "rectangle.inset.filled", key: "f",
-                      modifiers: [.command, .option]) {
-                defaults.set(!defaults.bool(forKey: SettingKey.pageFrame), forKey: SettingKey.pageFrame)
-            },
-            AppAction(id: "cards", menu: .view, title: "Solid or Glass Cards", symbol: "square.on.square", key: "g",
-                      modifiers: [.command, .shift]) {
-                let current = defaults.choice(SettingKey.cardStyle, default: CardStyle.glass)
-                defaults.set((current == .glass ? CardStyle.solid : .glass).rawValue, forKey: SettingKey.cardStyle)
-            },
-            AppAction(id: "density", menu: .view, title: "Compact or Comfortable Cards", symbol: "rectangle.compress.vertical",
-                      key: "d", modifiers: [.command, .shift]) {
-                let current = defaults.choice(SettingKey.density, default: CardDensity.comfortable)
-                defaults.set((current == .compact ? CardDensity.comfortable : .compact).rawValue, forKey: SettingKey.density)
-            },
         ]
 
         // Pages without their own ⌘ key take ⌥⌘1 to ⌥⌘9 in sidebar order.

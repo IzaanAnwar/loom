@@ -276,7 +276,7 @@ public sealed class MainWindow : Window
     public void ApplySpaceTheme()
     {
         var key = Model.Filter.SpaceKey;
-        var style = key is null ? null : Settings.Style(key);
+        var style = key is null || !Settings.Current.SpaceThemes ? null : Settings.Style(key);
         backdrop.Render(style);
         root.RequestedTheme = SpaceBackdrop.Theme(style);
         themedSpace = key;

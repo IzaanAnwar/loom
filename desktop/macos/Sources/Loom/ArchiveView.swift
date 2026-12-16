@@ -29,7 +29,7 @@ struct ArchiveView: View {
                             Text(at, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
                         }
                         Button("Restore") { Task { await model.setArchived(card.id, false) } }
-                            .glassButton()
+                            .loomButton()
                             .controlSize(.small)
                     }
                     .padding(.vertical, 2)

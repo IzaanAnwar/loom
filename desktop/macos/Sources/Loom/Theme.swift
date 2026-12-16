@@ -79,7 +79,7 @@ enum CardDensity: String, CaseIterable, Identifiable {
     var spacing: CGFloat { self == .compact ? 6 : 8 }
 }
 
-/// Board cards drawn solid, or as Liquid Glass over the lane.
+/// Board cards drawn solid (the default), or as Liquid Glass over the lane (Settings, Advanced).
 enum CardStyle: String, CaseIterable, Identifiable {
     case solid, glass
 
@@ -110,7 +110,8 @@ enum ThemeTint: String, CaseIterable, Identifiable {
     }
 }
 
-/// The themed frame around the page: the page sits on a rounded card and the space's theme shows around it.
+/// The themed frame around the page (Settings, Advanced; off by default): the page sits on a rounded card and the
+/// space's theme shows around it.
 enum PageFrame {
     static let defaultWidth = 8.0
     static let defaultCornerRadius = 10.0
@@ -120,7 +121,7 @@ enum PageFrame {
 
 /// Applies the chosen accent and light or dark mode to a window's content.
 struct Themed: ViewModifier {
-    @AppStorage(SettingKey.accent) private var accent: AccentChoice = .blue
+    @AppStorage(SettingKey.accent) private var accent: AccentChoice = .system
     @AppStorage(SettingKey.appearance) private var appearance: AppAppearance = .system
 
     func body(content: Content) -> some View {
@@ -160,7 +161,8 @@ enum Palette {
 }
 
 extension View {
-    /// Liquid Glass on macOS 26 and later; the regular material before.
+    /// Liquid Glass on macOS 26 and later, the regular material before: only for the control layer (the search
+    /// palette), never for content.
     @ViewBuilder
     func liquidGlass(in shape: some Shape, interactive: Bool = false, tint: Color? = nil) -> some View {
         #if compiler(>=6.2)
@@ -174,116 +176,48 @@ extension View {
         #endif
     }
 
-    /// A glass capsule button on macOS 26 and later, bordered before. Prominent is a view's main action.
-    @ViewBuilder
-    func glassButton(prominent: Bool = false, circle: Bool = false) -> some View {
-        if #available(macOS 26, *) {
-            buttonStyle(GlassCapsuleButtonStyle(prominent: prominent, isCircle: circle))
-        } else if prominent {
-            buttonStyle(.borderedProminent)
-        } else {
-            buttonStyle(.bordered)
-        }
+    /// A button in the app's style: the view's one filled action when prominent, else a quiet one. An icon-only
+    /// label comes out as a square icon button.
+    func loomButton(prominent: Bool = false, circle: Bool = false) -> some View {
+        buttonStyle(LoomButtonStyle(kind: prominent ? .primary : .secondary, small: circle))
     }
 
-    /// A menu shown as a glass button, like `glassButton()`.
-    func glassMenu(prominent: Bool = false, circle: Bool = false) -> some View {
+    /// A menu drawn as a quiet button.
+    func loomMenu(prominent: Bool = false, circle: Bool = false) -> some View {
         menuStyle(.button)
-            .buttonStyle(GlassCapsuleButtonStyle(prominent: prominent, isCircle: circle))
-            .menuIndicator(.hidden)
+            .buttonStyle(LoomButtonStyle(kind: prominent ? .primary : .secondary, small: true))
+            .menuIndicator(circle ? .hidden : .visible)
             .fixedSize()
     }
 }
 
-/// A label on a capsule of glass, sized by the control size. Icon-only labels come out round.
-struct GlassCapsule<Label: View>: View {
-    var prominent = false
-    var isPressed = false
-    var isCircle = false
-    @ViewBuilder let label: () -> Label
-    @Environment(\.controlSize) private var controlSize
-    @Environment(\.isEnabled) private var isEnabled
-
-    private var height: CGFloat {
-        switch controlSize {
-        case .mini, .small: 24
-        case .large, .extraLarge: 34
-        default: 28
-        }
-    }
-
-    var body: some View {
-        label()
-            .font((controlSize == .large || controlSize == .extraLarge ? Font.body : .callout).weight(prominent ? .semibold : .medium))
-            .lineLimit(1)
-            .foregroundStyle(Color.primary)
-            .padding(.horizontal, isCircle ? 0 : height * 0.42)
-            .frame(minWidth: height, minHeight: height)
-            .frame(width: isCircle ? height : nil, height: isCircle ? height : nil)
-            .contentShape(Capsule())
-            .liquidGlass(in: Capsule(), interactive: true)
-            .opacity(isEnabled ? 1 : 0.45)
-            .scaleEffect(isPressed ? 0.97 : 1)
-    }
-}
-
-struct GlassCapsuleButtonStyle: ButtonStyle {
-    var prominent = false
-    var isCircle = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        GlassCapsule(prominent: prominent, isPressed: configuration.isPressed, isCircle: isCircle) { configuration.label }
-            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
-    }
-}
-
-/// A row of choices on a glass capsule, the chosen one on an accent thumb that slides between them.
-struct GlassTabs<Value: Hashable>: View {
+/// A native segmented control over a few choices.
+struct Segments<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(value: Value, title: String)]
-    @Namespace private var thumb
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(options, id: \.value) { option in
-                let isSelected = option.value == selection
-                Button {
-                    withAnimation(.snappy(duration: 0.25)) { selection = option.value }
-                } label: {
-                    Text(option.title)
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(isSelected ? Color.white : Color.primary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 22)
-                        .background {
-                            if isSelected {
-                                Capsule().fill(Color.accentColor).matchedGeometryEffect(id: "thumb", in: thumb)
-                            }
-                        }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
+        Picker("View", selection: $selection) {
+            ForEach(options, id: \.value) { option in Text(option.title).tag(option.value) }
         }
-        .padding(2)
-        .liquidGlass(in: Capsule(), interactive: true)
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
     }
 }
 
-/// A rounded glass group, like the sidebar's controls.
-struct GlassGroup<Content: View>: View {
+/// A rounded group on solid colour.
+struct ContentGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         content()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .liquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .surface(Radius.group)
     }
 }
 
-/// A titled section on glass (Overview, Modules and Labels).
+/// A titled section on a solid group.
 struct Card<Content: View>: View {
     let title: String
     let symbol: String
@@ -296,7 +230,7 @@ struct Card<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .surface(Radius.group)
     }
 }
 
@@ -315,7 +249,7 @@ struct StatTile: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .surface(Radius.group)
     }
 }
 
@@ -328,19 +262,18 @@ struct Chip<Content: View>: View {
             .font(.system(size: 11, weight: .medium))
             .padding(.horizontal, 6)
             .frame(height: 20)
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.background.opacity(0.6)))
-            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(.separator))
+            .foregroundStyle(Ink.secondary)
+            .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(Ink.grouped))
+            .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(Ink.line))
     }
 }
 
+/// A label as a neutral chip: labels get no colour, so red keeps meaning failed.
 struct LabelChip: View {
     let label: String
 
     var body: some View {
-        Chip {
-            Circle().fill(Palette.color(named: label)).frame(width: 7, height: 7)
-            Text(label).lineLimit(1).foregroundStyle(.secondary)
-        }
+        ToneChip(label)
     }
 }
 
@@ -353,7 +286,7 @@ struct ProgressBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(.quaternary.opacity(0.7))
                 Capsule()
-                    .fill(tint.gradient)
+                    .fill(tint)
                     .frame(width: max(geometry.size.width * min(max(fraction, 0), 1), fraction > 0 ? 6 : 0))
             }
         }

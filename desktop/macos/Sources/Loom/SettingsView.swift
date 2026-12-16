@@ -22,9 +22,9 @@ struct SettingsView: View {
 /// Light or dark, the accent, the space theme's reach and the page frame.
 private struct AppearanceSettings: View {
     @AppStorage(SettingKey.appearance) private var appearance: AppAppearance = .system
-    @AppStorage(SettingKey.accent) private var accent: AccentChoice = .blue
-    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .window
-    @AppStorage(SettingKey.pageFrame) private var showsFrame = true
+    @AppStorage(SettingKey.accent) private var accent: AccentChoice = .system
+    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .off
+    @AppStorage(SettingKey.pageFrame) private var showsFrame = false
     @AppStorage(SettingKey.pageFrameWidth) private var frameWidth = PageFrame.defaultWidth
     @AppStorage(SettingKey.pageCornerRadius) private var cornerRadius = PageFrame.defaultCornerRadius
     @AppStorage(SettingKey.sidebarAutoHides) private var autoHides = true
@@ -84,7 +84,7 @@ private struct AppearanceSettings: View {
 /// Card density, style and the fields cards show.
 private struct BoardSettings: View {
     @AppStorage(SettingKey.density) private var density: CardDensity = .comfortable
-    @AppStorage(SettingKey.cardStyle) private var style: CardStyle = .glass
+    @AppStorage(SettingKey.cardStyle) private var style: CardStyle = .solid
     @AppStorage(SettingKey.workLayout) private var layout: WorkLayout = .kanban
 
     var body: some View {

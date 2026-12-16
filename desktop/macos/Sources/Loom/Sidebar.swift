@@ -13,7 +13,7 @@ enum Sidebar {
 /// and along the bottom the spaces. A space narrows every board and page to its repo and gives the window its theme.
 struct SidebarView: View {
     let model: TodayModel
-    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .window
+    @AppStorage(SettingKey.themeTint) private var tint: ThemeTint = .off
     @Environment(\.colorScheme) private var systemScheme
 
     var body: some View {
@@ -104,7 +104,8 @@ private struct SectionTitle: View {
     }
 }
 
-/// A sidebar line with an icon, a title and an optional count. The open one sits on glass.
+/// A sidebar line with an icon, a title and an optional count. The open one sits on a grey fill, its icon in the
+/// accent.
 struct SidebarRow: View {
     let title: String
     let symbol: String
@@ -120,21 +121,18 @@ struct SidebarRow: View {
             Image(systemName: symbol)
                 .font(.system(size: tint == nil ? 13 : 8))
                 .frame(width: 18)
-                .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? (isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)))
-            Text(title).lineLimit(1)
+                .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? (isSelected ? AnyShapeStyle(Ink.accent) : AnyShapeStyle(Ink.secondary)))
+            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
             Spacer(minLength: 4)
             if let detail {
                 Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 28)
+        .frame(height: 30)
         .background {
-            if isSelected {
-                Color.clear.liquidGlass(in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            } else {
-                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(isHovered ? Color.primary.opacity(0.07) : .clear)
-            }
+            RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                .fill(Color(white: 0.5, opacity: isSelected ? 0.20 : isHovered ? 0.10 : 0))
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
@@ -150,18 +148,18 @@ struct SearchButton: View {
 
     var body: some View {
         Button(action: action) {
-            let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").font(.system(size: 13)).frame(width: 18)
                 Text("Search")
                 Spacer(minLength: 8)
                 Text("⌘K").font(.caption.weight(.medium)).foregroundStyle(.tertiary)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Ink.tertiary)
             .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 30)
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .background(shape.fill(Color(white: 0.5, opacity: 0.14)))
             .contentShape(shape)
-            .liquidGlass(in: shape, interactive: true)
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
@@ -169,20 +167,14 @@ struct SearchButton: View {
     }
 }
 
-/// Shows or hides the sidebar (⌘S).
+/// Shows or hides the sidebar (⌃⌘S; ⌘S is Save everywhere on the Mac).
 struct SidebarToggle: View {
     let model: TodayModel
 
     var body: some View {
-        Button {
+        IconButton("sidebar.left", help: model.shell.isSidebarVisible ? "Hide Sidebar (⌃⌘S)" : "Show Sidebar (⌃⌘S)") {
             model.toggleSidebar()
-        } label: {
-            Image(systemName: "sidebar.left")
         }
-        .glassButton(circle: true)
-        .controlSize(.small)
-        .focusEffectDisabled()
-        .help(model.shell.isSidebarVisible ? "Hide Sidebar (⌘S)" : "Show Sidebar (⌘S)")
     }
 }
 

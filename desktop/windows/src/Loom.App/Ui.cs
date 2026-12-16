@@ -17,23 +17,47 @@ public static class Ui
 {
     public static bool IsDark { get; set; }
 
-    public static Brush TextPrimary => Solid(IsDark ? Argb(0xFF, 0xFF, 0xFF, 0xFF) : Argb(0xE4, 0, 0, 0));
-    public static Brush TextSecondary => Solid(IsDark ? Argb(0xC5, 0xFF, 0xFF, 0xFF) : Argb(0x9E, 0, 0, 0));
-    public static Brush TextTertiary => Solid(IsDark ? Argb(0x87, 0xFF, 0xFF, 0xFF) : Argb(0x72, 0, 0, 0));
-    public static Brush CardBackground => Solid(IsDark ? Argb(0x0D, 0xFF, 0xFF, 0xFF) : Argb(0xB3, 0xFF, 0xFF, 0xFF));
-    public static Brush CardStroke => Solid(IsDark ? Argb(0x19, 0, 0, 0) : Argb(0x0F, 0, 0, 0));
-    public static Brush Divider => Solid(IsDark ? Argb(0x15, 0xFF, 0xFF, 0xFF) : Argb(0x0F, 0, 0, 0));
-    public static Brush SubtleFill => Solid(IsDark ? Argb(0x0F, 0xFF, 0xFF, 0xFF) : Argb(0x09, 0, 0, 0));
-    public static Brush Layer => Solid(IsDark ? Argb(0x4C, 0x3A, 0x3A, 0x3A) : Argb(0x80, 0xFF, 0xFF, 0xFF));
+    // CER-850: the mockup's roles, one value per theme (the Mac app's Tokens.swift). Orange means "needs you" only;
+    // red means failed only.
+    public static Brush TextPrimary => Pick(0x1D1D1F, 0xF2F2F5);
+    public static Brush TextSecondary => Pick(0x4F4F55, 0xC9C9CF);
+    public static Brush TextTertiary => Pick(0x6E6E73, 0xA1A1A7);
+    public static Brush CardBackground => Pick(0xFFFFFF, 0x2A2A2D);
+    public static Brush CardStroke => Solid(IsDark ? Argb(0x14, 0xFF, 0xFF, 0xFF) : Argb(0x14, 0, 0, 0));
+    public static Brush StrongStroke => Solid(IsDark ? Argb(0x26, 0xFF, 0xFF, 0xFF) : Argb(0x24, 0, 0, 0));
+    public static Brush Divider => CardStroke;
+    /// <summary>Grouped background: the item panel, the facts box, chips.</summary>
+    public static Brush SubtleFill => Pick(0xF5F5F7, 0x242427);
+    /// <summary>Control fill: secondary buttons, segmented tracks.</summary>
+    public static Brush Fill => Pick(0xEBEBEF, 0x35353A);
+    /// <summary>The page: solid, with Mica only behind the navigation pane.</summary>
+    public static Brush Layer => Pick(0xFFFFFF, 0x1E1E20);
+    public static Brush TrackOff => Pick(0xE1E1E6, 0x46464C);
     public static Brush Transparent => Solid(Colors.Transparent);
     public static Brush Accent => Solid(AccentColor);
-    public static Brush AccentSoft => Solid(Color.FromArgb(0x2E, AccentColor.R, AccentColor.G, AccentColor.B));
-    public static Brush Critical => Solid(IsDark ? Argb(0xFF, 0xFF, 0x99, 0xA4) : Argb(0xFF, 0xC4, 0x2B, 0x1C));
-    public static Brush Success => Solid(IsDark ? Argb(0xFF, 0x6C, 0xCB, 0x5F) : Argb(0xFF, 0x0F, 0x7B, 0x0F));
-    public static Brush Caution => Solid(IsDark ? Argb(0xFF, 0xFC, 0xE1, 0x00) : Argb(0xFF, 0x9D, 0x5D, 0x00));
-    public static Brush CautionSoft => Solid(IsDark ? Argb(0x33, 0xFC, 0xE1, 0x00) : Argb(0x26, 0xF7, 0x63, 0x0C));
-    public static Brush Merged => Solid(IsDark ? Argb(0xFF, 0xC3, 0x9B, 0xF2) : Argb(0xFF, 0x7A, 0x3E, 0xB8));
+    public static Brush AccentSoft => Solid(Color.FromArgb(0x1F, AccentColor.R, AccentColor.G, AccentColor.B));
+    public static Brush Critical => Pick(0xC62828, 0xFF7B7B);
+    public static Brush CriticalSoft => IsDark ? Solid(Argb(0x1F, 0xFF, 0x7B, 0x7B)) : Pick(0xFDEDED, 0);
+    public static Brush Success => Pick(0x1A7F37, 0x5FD68A);
+    public static Brush SuccessSoft => IsDark ? Solid(Argb(0x1F, 0x5F, 0xD6, 0x8A)) : Pick(0xE8F5EC, 0);
+    /// <summary>Needs you.</summary>
+    public static Brush Caution => Pick(0xB45309, 0xFFB35C);
+    public static Brush CautionSoft => IsDark ? Solid(Argb(0x1A, 0xFF, 0x9F, 0x0A)) : Pick(0xFFF5E8, 0);
+    public static Brush CautionLine => IsDark ? Solid(Argb(0x4D, 0xFF, 0x9F, 0x0A)) : Pick(0xF3D6AC, 0);
+    public static Brush Badge => Pick(0xFF9F0A, 0xFF9F0A);
+    public static Brush OnBadge => Pick(0x241300, 0x241300);
+    public static Brush Merged => Pick(0x6F3CC4, 0xC0A0FF);
+    public static Brush MergedSoft => IsDark ? Solid(Argb(0x24, 0xC0, 0xA0, 0xFF)) : Pick(0xF2ECFB, 0);
+    public static Brush Live => Pick(0x30B158, 0x30B158);
+    public static Brush Quiet => Pick(0xE8890C, 0xE8890C);
+    public static Brush Waiting => Pick(0xE8710A, 0xE8710A);
     public static Color AccentColor { get; set; } = Argb(0xFF, 0x00, 0x78, 0xD4);
+
+    private static Brush Pick(uint light, uint dark)
+    {
+        var hex = IsDark ? dark : light;
+        return Solid(Argb(0xFF, (byte)(hex >> 16), (byte)(hex >> 8), (byte)hex));
+    }
 
     public static readonly FontFamily Icons = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     public static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas");
@@ -203,7 +227,7 @@ public static class Ui
         _ => new GridLength(double.Parse(part, CultureInfo.InvariantCulture)),
     };
 
-    public static Border Card(UIElement content, double padding = 12, double radius = 8) => new()
+    public static Border Card(UIElement content, double padding = 12, double radius = 10) => new()
     {
         Child = content,
         Padding = new Thickness(padding),
@@ -216,12 +240,122 @@ public static class Ui
     /// <summary>A small rounded label, such as "Merge gate".</summary>
     public static Border Chip(string text, Brush? background = null, Brush? foreground = null) => new()
     {
-        Child = Text(text, 11, FontWeights.SemiBold, foreground ?? TextPrimary),
+        Child = Text(text, 12, FontWeights.SemiBold, foreground ?? TextSecondary),
         Padding = new Thickness(6, 1, 6, 2),
-        CornerRadius = new CornerRadius(8),
+        CornerRadius = new CornerRadius(5),
         Background = background ?? SubtleFill,
+        BorderBrush = background is null ? CardStroke : Transparent,
+        BorderThickness = new Thickness(1),
         VerticalAlignment = VerticalAlignment.Center,
     };
+
+    public enum Tone { Neutral, Ok, Bad, Ask, Merged, Accent }
+
+    /// <summary>A fact or state as a chip: its colour always comes with its word.</summary>
+    public static Border ToneChip(string text, Tone tone = Tone.Neutral)
+    {
+        var chip = tone switch
+        {
+            Tone.Ok => Chip(text, SuccessSoft, Success),
+            Tone.Bad => Chip(text, CriticalSoft, Critical),
+            Tone.Ask => Chip(text, CautionSoft, Caution),
+            Tone.Merged => Chip(text, MergedSoft, Merged),
+            Tone.Accent => Chip(text, AccentSoft, Accent),
+            _ => Chip(text),
+        };
+        if (tone == Tone.Ask) chip.BorderBrush = CautionLine;
+        return chip;
+    }
+
+    public static readonly string[] Stages = ["planned", "building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod"];
+    public static readonly string[] StageNames = ["Planned", "Building", "In PR", "Merged", "On QA", "Verified", "In prod"];
+
+    public static string StageName(string stage)
+    {
+        var index = Array.IndexOf(Stages, stage);
+        return index >= 0 ? StageNames[index] : stage.Replace('_', ' ');
+    }
+
+    /// <summary>Seven steps filled from facts: done steps grey, the current one the accent, shipped all green.</summary>
+    public static FrameworkElement StageTrack(string stage, double width = 84, bool large = false)
+    {
+        var index = Array.IndexOf(Stages, stage);
+        var grid = new Grid { ColumnSpacing = large ? 3 : 2, Width = large ? double.NaN : width, VerticalAlignment = VerticalAlignment.Center };
+        for (var step = 0; step < Stages.Length; step++)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var fill = stage == "in_prod" ? Success : index < 0 ? TrackOff : step < index ? TextTertiary : step == index ? Accent : TrackOff;
+            var bar = new Border { Height = large ? 6 : 4, CornerRadius = new CornerRadius(large ? 3 : 2), Background = fill };
+            Grid.SetColumn(bar, step);
+            grid.Children.Add(bar);
+        }
+        AutomationProperties.SetName(grid, index >= 0 ? $"Stage {index + 1} of 7: {StageNames[index]}" : $"Stage: {stage}");
+        return grid;
+    }
+
+    /// <summary>A session's health: working, quiet, waits on you, or gone.</summary>
+    public static FrameworkElement Dot(string? state, double size = 7)
+    {
+        var dot = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(size / 2), VerticalAlignment = VerticalAlignment.Center };
+        switch (state)
+        {
+            case "working" or "live": dot.Background = Live; break;
+            case "quiet" or "idle": dot.Background = Quiet; break;
+            case "waits": dot.Background = Waiting; break;
+            default: dot.BorderBrush = TextTertiary; dot.BorderThickness = new Thickness(1.5); break;
+        }
+        return dot;
+    }
+
+    private static readonly uint[] AvatarColors = [0x8A6BD1, 0x2F8F83, 0xC0673A, 0x5A6270, 0x3D7BC4, 0xA4506B];
+
+    /// <summary>A person's initial on a muted colour of their own.</summary>
+    public static FrameworkElement Avatar(string name, double size = 20)
+    {
+        uint hash = 2166136261;
+        foreach (var c in name.ToLowerInvariant()) hash = (hash ^ c) * 16777619;
+        var hex = AvatarColors[hash % (uint)AvatarColors.Length];
+        var letter = name.Trim().Length > 0 ? name.Trim()[..1].ToUpperInvariant() : "–";
+        var label = Text(letter, size * 0.5, FontWeights.SemiBold, Solid(Colors.White));
+        label.HorizontalAlignment = HorizontalAlignment.Center;
+        return new Border
+        {
+            Width = size,
+            Height = size,
+            CornerRadius = new CornerRadius(size / 2),
+            Background = Solid(Argb(0xFF, (byte)(hex >> 16), (byte)(hex >> 8), (byte)hex)),
+            Child = label,
+            VerticalAlignment = VerticalAlignment.Center,
+        }.Tip(name);
+    }
+
+    /// <summary>A group of rows or a section on solid colour, radius 12.</summary>
+    public static Border Group(UIElement content, double padding = 6) => Card(content, padding, 12);
+
+    /// <summary>A notice on the needs-you colour: the cause, and what clears it.</summary>
+    public static Border Banner(string title, string? detail, params UIElement[] actions)
+    {
+        var column = Column(6, Text(title, 14, FontWeights.SemiBold, TextPrimary, wrap: true));
+        if (detail is not null) column.Children.Add(Prose(detail, TextSecondary, 12));
+        foreach (var action in actions) column.Children.Add(action);
+        return new Border
+        {
+            Child = Row(10, Icon(GlyphWarning, 14, Caution), column),
+            Padding = new Thickness(14, 12, 14, 12),
+            CornerRadius = new CornerRadius(10),
+            Background = CautionSoft,
+            BorderBrush = CautionLine,
+            BorderThickness = new Thickness(1),
+        };
+    }
+
+    /// <summary>A small heading inside a group: "Building 3".</summary>
+    public static FrameworkElement MiniHead(string title, int? count = null)
+    {
+        var row = Row(6, Text(title, 12, FontWeights.SemiBold, TextSecondary));
+        if (count is { } n) row.Children.Add(Text(n.ToString(CultureInfo.InvariantCulture), 12, null, TextTertiary));
+        return row.Margin(10, 12, 10, 4);
+    }
 
     public static Button Button(string text, Action click, bool accent = false, string? glyph = null)
     {
@@ -305,11 +439,11 @@ public static class Ui
         VerticalScrollMode = horizontal ? ScrollMode.Disabled : ScrollMode.Enabled,
     };
 
-    /// <summary>A page heading with its count, as the Mac app's SectionHeading.</summary>
+    /// <summary>A section's title with its count, as the Mac app's SectionHead (15 pt there, 18 here).</summary>
     public static FrameworkElement Heading(string title, int count = 0)
     {
-        var row = Row(6, Text(title, 18, FontWeights.SemiBold));
-        if (count > 0) row.Children.Add(Text(count.ToString(CultureInfo.InvariantCulture), 14, null, TextSecondary));
+        var row = Row(8, Text(title, 18, FontWeights.SemiBold));
+        if (count > 0) row.Children.Add(Text(count.ToString(CultureInfo.InvariantCulture), 14, null, TextTertiary));
         return row.Margin(0, 0, 0, 4);
     }
 

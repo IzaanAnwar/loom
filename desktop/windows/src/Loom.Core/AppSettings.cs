@@ -28,7 +28,8 @@ public sealed record SpaceStyle
     }
 }
 
-/// <summary>This app's own view settings (never loom's): the last space, space themes, card density and look. Kept in
+/// <summary>This app's own view settings (never loom's): the last space, space themes (opt-in), card density and look,
+/// and Today's in-flight limit. Kept in
 /// a JSON file; a run pinned with --db keeps its own beside that database.</summary>
 public sealed class AppSettings
 {
@@ -38,6 +39,12 @@ public sealed class AppSettings
         public Dictionary<string, SpaceStyle> Styles { get; init; } = [];
         public bool Compact { get; init; }
         public bool SolidCards { get; init; } = true;
+        /// <summary>Settings, Advanced: tint the window with the space's theme. Off by default: one calm system look.</summary>
+        public bool SpaceThemes { get; init; }
+        /// <summary>Building plus In review per person before Today warns.</summary>
+        public int FlightLimit { get; init; } = 4;
+        /// <summary>Days merged work may wait for a release before Today nudges.</summary>
+        public int ShipDays { get; init; } = 2;
     }
 
     private readonly string path;
