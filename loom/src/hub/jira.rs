@@ -501,7 +501,7 @@ impl Pass<'_> {
                 self.renew()?;
                 self.cards.transition(&key, want).map_err(Stop::Jira)?;
             }
-            if db.set_jira(&o.id, &key, want)? {
+            if db.set_jira_status(&o.id, &key, want)? {
                 let text = if moving {
                     format!("moved Jira story {key} to {want}")
                 } else {
@@ -529,9 +529,8 @@ impl Pass<'_> {
                     Direction::In => {
                         if crate::domain::mask::credential_in(jira).is_none()
                             && !jira.chars().any(char::is_control)
-                            && db.outcome(&o.id)?.as_ref().is_some_and(|current| current.jira_key == o.jira_key && current.title == o.title)
+                            && db.retitle_from_jira(&o.id, key, &o.title, jira)?
                         {
-                            db.edit_outcome(&o.id, jira, o.repo.as_deref())?;
                             db.set_meta(&format!("{baseline}.title"), jira)?;
                         }
                     }
@@ -564,7 +563,7 @@ impl Pass<'_> {
                 } else {
                     &remote
                 };
-                if db.set_jira(&o.id, key, status)? {
+                if db.set_jira_status(&o.id, key, status)? {
                     db.set_meta(&format!("{baseline}.stage"), desired)?;
                 }
             }

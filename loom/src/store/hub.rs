@@ -83,6 +83,12 @@ pub trait HubStore: Send + Sync {
     /// only when `key` is its card. Whether it applied (false: the outcome holds another card, or another outcome
     /// holds this one).
     fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool>;
+    /// Records `status` for the outcome's story only while `key` is still its story: a sync that read the key before
+    /// a person unlinked it never links it again. Whether it applied.
+    fn set_jira_status(&self, id: &str, key: &str, status: &str) -> Result<bool>;
+    /// Renames the outcome to `title` only while it still has `expected` as its title and `key` as its story (a
+    /// Jira title brought in); nothing else of it changes. Whether it applied.
+    fn retitle_from_jira(&self, id: &str, key: &str, expected: &str, title: &str) -> Result<bool>;
     /// The outcome that holds Jira story `key`, if one does.
     fn jira_holder(&self, key: &str) -> Result<Option<String>>;
     /// Jira stories more than one outcome holds (ended ones too), each with its outcomes in number order: hubs from
@@ -812,9 +818,22 @@ impl HubStore for SqliteHub {
         if claimed > 0 {
             return Ok(true);
         }
-        let n = c.execute(
+        drop(c);
+        self.set_jira_status(id, key, status)
+    }
+
+    fn set_jira_status(&self, id: &str, key: &str, status: &str) -> Result<bool> {
+        let n = self.c.lock()?.execute(
             "UPDATE outcome SET jira_status = ? WHERE id = ? AND jira_key = ?",
             params![status, id, key],
+        )?;
+        Ok(n > 0)
+    }
+
+    fn retitle_from_jira(&self, id: &str, key: &str, expected: &str, title: &str) -> Result<bool> {
+        let n = self.c.lock()?.execute(
+            "UPDATE outcome SET title = ?1 WHERE id = ?2 AND jira_key = ?3 AND title = ?4",
+            params![title, id, key, expected],
         )?;
         Ok(n > 0)
     }

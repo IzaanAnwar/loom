@@ -352,7 +352,15 @@ pub async fn laptop_split(
 ) -> ApiResult<Response> {
     let p = need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
     let (db, now, prefix) = (s.db.clone(), s.now(), s.cfg.prefix.clone());
-    let made = blocking(move || cards::split(&*db, &prefix, &p, &id, b.modules, b.jira_stories, now)).await?;
+    let made = blocking(move || {
+        // A shared id (what `loom hub cards` shows) names the card behind that shared item.
+        let card = match id.parse::<crate::contract::SharedId>() {
+            Ok(shared) => db.shared_outcome(shared)?.ok_or_else(|| Error::not_found("shared item", &id))?,
+            Err(_) => id,
+        };
+        cards::split(&*db, &prefix, &p, &card, b.modules, b.jira_stories, now)
+    })
+    .await?;
     s.wake_jira();
     Ok((StatusCode::CREATED, Json(made)).into_response())
 }

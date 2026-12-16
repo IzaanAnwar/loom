@@ -183,6 +183,101 @@ fn one_jira_story_links_one_open_shared_item() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A card is split by the shared id `loom hub cards` prints for it, a desktop-made card and an older one alike.
+#[test]
+fn a_card_splits_by_its_shared_id() {
+    let dir = common::temp_dir("desktop-split-shared");
+    let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
+    let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+    let token = person(&db, "alex", now);
+    let legacy = loom::hub::cards::create(&*db, "TEAM", "alex", loom::hub::cards::CardInput { title: "Older".into(), ..Default::default() }, now).unwrap();
+    let state = Arc::new(HubState { db: db.clone(), cfg: HubConfig { prefix: "TEAM".into() }, clock: Box::new(Frozen(now)) });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || hub::serve_on(listener, state));
+    std::thread::sleep(Duration::from_millis(200));
+    let laptop = HttpTransport::new(&url, &token);
+    let made = laptop.create_shared(draft("Release notes")).unwrap();
+    let modules = [serde_json::json!({"title": "Notes draft"})];
+    laptop.split(&made.id.to_string(), &modules, false).unwrap();
+    let older = db.shared_ids().unwrap()[&legacy.id];
+    laptop.split(&older.to_string(), &modules, false).unwrap();
+    let parents: Vec<Option<String>> = db.cards().unwrap().into_iter().map(|c| c.parent_id).collect();
+    assert_eq!(parents.iter().filter(|p| p.is_some()).count(), 2, "{parents:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A story a person unlinks while the Jira sync waits on Jira stays unlinked: the sync records a status only for
+/// the story the card still has.
+#[test]
+fn a_story_unlinked_during_a_sync_stays_unlinked() {
+    struct Jira<'a> {
+        db: &'a SqliteHub,
+        card: String,
+    }
+    impl loom::hub::jira::Cards for Jira<'_> {
+        fn create(&mut self, _: &loom::jira::acli::Create) -> Result<String, String> {
+            Err("no new stories here".into())
+        }
+        fn transition(&mut self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn status(&mut self, _: &str) -> Result<Option<String>, String> {
+            self.db.set_jira_key(&self.card, None).unwrap();
+            Ok(Some("To Do".into()))
+        }
+    }
+    let dir = common::temp_dir("desktop-jira-unlinked");
+    let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
+    let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+    person(&db, "alex", now);
+    let item = db.shared_create("alex", draft("Hub title"), now).unwrap();
+    let card = item.id.to_string();
+    db.set_jira_key(&card, Some("ENG-7")).unwrap();
+    let mut jira = Jira { db: &db, card: card.clone() };
+    loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut jira).unwrap();
+    assert_eq!(db.outcome(&card).unwrap().unwrap().jira_key, None, "the person's unlink stands");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A title brought in from Jira changes only the title: a move to another repo made meanwhile stands.
+#[test]
+fn a_jira_title_never_undoes_a_repo_move() {
+    struct Jira<'a> {
+        db: &'a SqliteHub,
+        card: String,
+    }
+    impl loom::hub::jira::Cards for Jira<'_> {
+        fn create(&mut self, _: &loom::jira::acli::Create) -> Result<String, String> {
+            Err("no new stories here".into())
+        }
+        fn transition(&mut self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn summary(&mut self, _: &str) -> Result<Option<String>, String> {
+            self.db.edit_outcome(&self.card, "Hub title", Some("acme/web")).unwrap();
+            Ok(Some(format!("{} Jira title", self.card)))
+        }
+        fn status(&mut self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+    }
+    let dir = common::temp_dir("desktop-jira-title-repo");
+    let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
+    let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+    person(&db, "alex", now);
+    let item = db.shared_create("alex", draft("Hub title"), now).unwrap();
+    let card = item.id.to_string();
+    db.set_jira_key(&card, Some("ENG-7")).unwrap();
+    db.set_meta(&format!("desktop.jira.{card}.ENG-7.title"), "Hub title").unwrap();
+    let mut jira = Jira { db: &db, card: card.clone() };
+    loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut jira).unwrap();
+    let o = db.outcome(&card).unwrap().unwrap();
+    assert_eq!((o.title.as_str(), o.repo.as_deref()), ("Jira title", Some("acme/web")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// On the first sync of a shared item with a story, the hub's title wins and Jira is renamed, never the reverse.
 #[test]
 fn the_first_jira_sync_keeps_the_hub_title() {

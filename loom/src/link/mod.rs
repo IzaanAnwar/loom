@@ -210,9 +210,11 @@ impl HttpTransport {
     }
 
     /// CER-646: splits a card into modules as this laptop's person, with one Jira story each when `jira`.
+    /// Splits a card, named by its id (TEAM-4) or its shared id as `loom hub cards` prints it.
     pub fn split(&self, card: &str, modules: &[Value], jira: bool) -> Result<Value> {
-        if card.is_empty() || card.len() > 64 || !card.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            return Err(Error::usage(format!("{card:?} is no card id such as TEAM-4")));
+        let legacy = !card.is_empty() && card.len() <= 64 && card.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !legacy && card.parse::<crate::contract::SharedId>().is_err() {
+            return Err(Error::usage(format!("{card:?} is no card id such as TEAM-4 or shared:<id>")));
         }
         let path = format!("/hub/v1/outcomes/{card}/split");
         self.call("POST", &path, Some(&json!({"modules": modules, "jira_stories": jira})))
