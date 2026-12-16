@@ -50,6 +50,64 @@ pub fn get(r: &dyn Reader, work_id: &str) -> Result<Option<Handoff>> {
     Ok(history(r, work_id)?.pop())
 }
 
+fn newest(r: &dyn Reader, kind: &str, work_id: &str) -> Result<Option<Event>> {
+    let q = EventQuery {
+        kinds: vec![kind.to_string()],
+        work_id: Some(work_id.to_string()),
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.pop())
+}
+
+/// The item has a commit newer than its handoff note (or a commit and no note): the note no longer says where the
+/// work stands. The seq of that commit.
+pub fn stale_since(r: &dyn Reader, work_id: &str) -> Result<Option<i64>> {
+    let Some(commit) = newest(r, ty::GIT_COMMIT, work_id)? else { return Ok(None) };
+    let note = newest(r, ty::WORK_HANDOFF, work_id)?;
+    Ok((note.is_none_or(|n| n.seq < commit.seq)).then_some(commit.seq))
+}
+
+/// The draft loom saved for a stale note, when it is newer than the note.
+pub fn draft(r: &dyn Reader, work_id: &str) -> Result<Option<Handoff>> {
+    let Some(d) = newest(r, ty::WORK_HANDOFF_DRAFT, work_id)? else { return Ok(None) };
+    if newest(r, ty::WORK_HANDOFF, work_id)?.is_some_and(|n| n.seq > d.seq) {
+        return Ok(None);
+    }
+    Ok(from_event(&d, 0))
+}
+
+/// Saves `body` as the item's draft handoff, once per stale commit (`stale_since`); nothing when the note is
+/// current. The note itself is left as it is.
+pub fn save_draft(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, body: &str) -> Result<bool> {
+    let Some(commit) = stale_since(tx, work_id)? else { return Ok(false) };
+    let body: String = body.chars().take(MAX_BYTES / 4).collect();
+    let ev = ctx
+        .event(ty::WORK_HANDOFF_DRAFT)
+        .work(Some(work_id))
+        .data(json!({"body_md": body, "commit_seq": commit}))
+        .dedupe(format!("{}:{work_id}:{commit}", ty::WORK_HANDOFF_DRAFT));
+    emit(tx, ctx, ev)?;
+    Ok(true)
+}
+
+/// The branch the item's newest commit was on.
+pub fn last_branch(r: &dyn Reader, work_id: &str) -> Result<Option<String>> {
+    Ok(newest(r, ty::GIT_COMMIT, work_id)?.and_then(|e| e.data.get("branch")?.as_str().map(str::to_string)))
+}
+
+/// What loom saw of an item lately, for a draft: its newest events other than shell calls, one line each.
+pub fn recent_lines(r: &dyn Reader, work_id: &str, n: usize) -> Result<Vec<String>> {
+    let q = EventQuery { work_id: Some(work_id.to_string()), newest_first: true, limit: Some(40), ..Default::default() };
+    Ok(r.events(&q)?
+        .into_iter()
+        .filter(|e| e.kind != ty::TOOL_BASH && e.kind != ty::WORK_HANDOFF_DRAFT)
+        .take(n)
+        .map(|e| format!("{} {} at {}", e.kind, e.subject.as_deref().unwrap_or(""), e.ts))
+        .collect())
+}
+
 /// Replaces the note, or appends `text` to it as a new paragraph. An empty note clears it.
 pub fn write(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, text: &str, append: bool) -> Result<Handoff> {
     let current = get(tx, work_id)?;
