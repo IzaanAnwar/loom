@@ -8,7 +8,13 @@ use super::SharedItem;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Frame {
-    Subscribe { after_seq: i64 },
+    /// `sealed_wakes`: the subscriber takes the wake-only sealed frame; a laptop that doesn't say so (an older loom)
+    /// gets none and finds its sealed sends by its room pass.
+    Subscribe {
+        after_seq: i64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sealed_wakes: bool,
+    },
     Change { seq: i64, item: SharedItem },
     /// Every shared item at `seq`, sent instead of changes the hub no longer keeps: it replaces the client's board.
     Snapshot { seq: i64, items: Vec<SharedItem> },

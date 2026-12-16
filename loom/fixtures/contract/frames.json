@@ -1,7 +1,8 @@
 [
   {
     "type": "subscribe",
-    "after_seq": 90
+    "after_seq": 90,
+    "sealed_wakes": true
   },
   {
     "type": "change",

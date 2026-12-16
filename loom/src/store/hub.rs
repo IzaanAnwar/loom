@@ -39,7 +39,8 @@ pub trait HubStore: Send + Sync {
     fn shared_item(&self, id: SharedId) -> Result<SharedItem>;
     /// Each card's shared id (outcome id to `shared:<ULID>`), for links that open the desktop app.
     fn shared_ids(&self) -> Result<std::collections::BTreeMap<String, SharedId>>;
-    fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts) -> Result<(Vec<Frame>, i64)>;
+    /// The feed after `after` for this laptop; sealed wakes only when it takes them (`sealed_wakes`).
+    fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts, sealed_wakes: bool) -> Result<(Vec<Frame>, i64)>;
     fn desktop_presence(&self, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()>;
     /// Each person's live sessions now (presence frames, outside the feed's sequence).
     fn desktop_presence_now(&self, now: Ts) -> Result<Vec<Frame>>;
@@ -647,8 +648,8 @@ impl HubStore for SqliteHub {
         desktop::ids(&*self.c.lock()?)
     }
 
-    fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts) -> Result<(Vec<Frame>, i64)> {
-        desktop::frames(&*self.c.lock()?, laptop, after, now)
+    fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts, sealed_wakes: bool) -> Result<(Vec<Frame>, i64)> {
+        desktop::frames(&*self.c.lock()?, laptop, after, now, sealed_wakes)
     }
 
     fn desktop_presence(&self, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()> {

@@ -510,7 +510,7 @@ pub(super) fn compact(db: &mut Connection, keep: i64) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn frames(db: &Connection, laptop: &LaptopToken, after: i64, now: Ts) -> Result<(Vec<Frame>, i64)> {
+pub(super) fn frames(db: &Connection, laptop: &LaptopToken, after: i64, now: Ts, sealed_wakes: bool) -> Result<(Vec<Frame>, i64)> {
     if !db.query_row(
         "SELECT EXISTS (SELECT 1 FROM laptop_token WHERE id=?1 AND revoked_at IS NULL)",
         [&laptop.id], |r| r.get::<_, bool>(0),
@@ -548,6 +548,7 @@ pub(super) fn frames(db: &Connection, laptop: &LaptopToken, after: i64, now: Ts)
                 let r: ReceiptData = serde_json::from_str(detail.as_deref().unwrap_or(""))?;
                 Frame::Receipt { seq, message_id: reference, person: r.person, status: r.status, at: r.at }
             }
+            "sealed" if !sealed_wakes => continue,
             "sealed" => {
                 let waiting: bool = db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM sealed WHERE to_token=?1 AND send_id=?2 AND expires_at>?3)",
@@ -611,7 +612,7 @@ mod tests {
     }
 
     fn changes(h: &SqliteHub, token: &LaptopToken, after: i64) -> (Vec<SharedItem>, i64) {
-        let (frames, next) = h.desktop_frames(token, after, now()).unwrap();
+        let (frames, next) = h.desktop_frames(token, after, now(), true).unwrap();
         let items = frames.into_iter().filter_map(|f| match f { Frame::Change { item, .. } => Some(item), _ => None }).collect();
         (items, next)
     }
@@ -696,7 +697,7 @@ mod tests {
         let items = h.shared_items().unwrap();
         assert_eq!(items[0].parts.len(), 1, "{:?}", items[0].parts);
         assert_eq!(items[0].stage, Stage::InPr);
-        assert!(h.desktop_frames(&token, 0, now()).is_ok());
+        assert!(h.desktop_frames(&token, 0, now(), true).is_ok());
     }
 
     /// A secret waiting for a laptop reaches its live feed as a wake naming the send, never its sealed payload: that
@@ -721,7 +722,9 @@ mod tests {
             expires_at: now().plus(std::time::Duration::from_secs(3600)),
         };
         assert!(h.insert_sealed(&copy).unwrap());
-        let (frames, _) = h.desktop_frames(&token, 0, now()).unwrap();
+        let (legacy, _) = h.desktop_frames(&token, 0, now(), false).unwrap();
+        assert!(!legacy.iter().any(|f| matches!(f, Frame::Sealed { .. })), "an older reader gets no frame it can't read");
+        let (frames, _) = h.desktop_frames(&token, 0, now(), true).unwrap();
         let wake = frames.iter().find(|f| matches!(f, Frame::Sealed { .. })).expect("a wake for the send");
         assert_eq!(wake, &Frame::Sealed { seq: wake.seq().unwrap(), message_id: copy.send_id.clone() });
         let body = serde_json::to_string(&frames).unwrap();
@@ -783,7 +786,7 @@ mod tests {
         let token = laptop(&h, "alex");
         let row = PresenceRow { session: "Kaze".into(), status: "busy".into() };
         h.desktop_presence(&token, std::slice::from_ref(&row), now()).unwrap();
-        assert_eq!(h.desktop_frames(&token, 0, now()).unwrap(), (vec![], 0));
+        assert_eq!(h.desktop_frames(&token, 0, now(), true).unwrap(), (vec![], 0));
         let presence = h.desktop_presence_now(now()).unwrap();
         assert_eq!(presence, vec![Frame::Presence { person: "alex".into(), at: now(), sessions: vec![row] }]);
         for title in ["One", "Two", "Three"] {
@@ -791,7 +794,7 @@ mod tests {
         }
         let (_, last) = changes(&h, &token, 0);
         h.desktop_compact(1).unwrap();
-        let (frames, next) = h.desktop_frames(&token, 0, now()).unwrap();
+        let (frames, next) = h.desktop_frames(&token, 0, now(), true).unwrap();
         assert_eq!(next, last);
         let [Frame::Snapshot { seq, items }] = frames.as_slice() else { panic!("{frames:?}") };
         assert_eq!((*seq, items.len()), (last, 3));

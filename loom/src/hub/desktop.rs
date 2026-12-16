@@ -30,6 +30,9 @@ pub struct FeedPage {
 #[derive(Deserialize)]
 pub struct After {
     after: i64,
+    /// The reader takes the wake-only sealed frame (an older loom doesn't, and gets none).
+    #[serde(default)]
+    sealed_wakes: bool,
 }
 
 macro_rules! laptop {
@@ -129,7 +132,7 @@ pub async fn events(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(qu
     }
     let (frames, next_seq) = blocking(move || {
         let now = s.now();
-        let (frames, next) = s.db.desktop_frames(&token, query.after, now)?;
+        let (frames, next) = s.db.desktop_frames(&token, query.after, now, query.sealed_wakes)?;
         Ok((s.db.desktop_presence_now(now)?.into_iter().chain(frames).collect::<Vec<_>>(), next))
     }).await?;
     Ok(Json(FeedPage { frames, next_seq }).into_response())
@@ -164,7 +167,7 @@ pub async fn socket(State(s): State<Arc<HubState>>, headers: HeaderMap, ws: WebS
 async fn serve(mut ws: WebSocket, s: Arc<HubState>, token: super::model::LaptopToken) -> Result<()> {
     let request = tokio::time::timeout(Duration::from_secs(5), ws.recv()).await.ok().flatten();
     let Some(Ok(Message::Text(request))) = request else { return Ok(()) };
-    let Frame::Subscribe { after_seq } = serde_json::from_str(&request)? else {
+    let Frame::Subscribe { after_seq, sealed_wakes } = serde_json::from_str(&request)? else {
         return Err(Error::usage("subscribe first"));
     };
     if after_seq < 0 {
@@ -177,7 +180,7 @@ async fn serve(mut ws: WebSocket, s: Arc<HubState>, token: super::model::LaptopT
             let (s, token) = (s.clone(), token.clone());
             blocking(move || {
                 let now = s.now();
-                let (frames, next) = s.db.desktop_frames(&token, cursor, now)?;
+                let (frames, next) = s.db.desktop_frames(&token, cursor, now, sealed_wakes)?;
                 Ok((frames, next, s.db.desktop_presence_now(now)?))
             }).await?
         };

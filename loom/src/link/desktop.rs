@@ -86,7 +86,7 @@ impl HttpTransport {
             Duration::from_secs(5), tokio_tungstenite::connect_async(request),
         ).await.map_err(|_| Error::internal("hub websocket timed out"))?
             .map_err(|_| Error::internal("hub websocket unavailable"))?;
-        let subscribe = serde_json::to_string(&Frame::Subscribe { after_seq: after })?;
+        let subscribe = serde_json::to_string(&Frame::Subscribe { after_seq: after, sealed_wakes: true })?;
         socket.send(Message::Text(subscribe.into())).await.map_err(|_| Error::internal("hub websocket closed"))?;
         Ok(DesktopSocket(socket))
     }
@@ -182,7 +182,7 @@ pub fn pull(app: &mut App, hub: &HttpTransport) -> Result<bool> {
     let mut wake = false;
     loop {
         let after = cursor(app, hub)?;
-        let page: FeedPage = serde_json::from_value(hub.call("GET", &format!("/hub/v1/events?after={after}"), None)?)?;
+        let page: FeedPage = serde_json::from_value(hub.call("GET", &format!("/hub/v1/events?after={after}&sealed_wakes=true"), None)?)?;
         wake |= apply(app, hub, page.frames, Some(page.next_seq))?;
         if page.next_seq <= after {
             return Ok(wake);
