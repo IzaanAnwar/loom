@@ -274,14 +274,20 @@ fn certain_shape(w: &str) -> Option<&'static str> {
     jwt_in(w).then_some("a JWT")
 }
 
-/// A JWT anywhere in a word, where `eyJ` starts the word or follows a character that is no letter or digit (a URL's
-/// query, an escaped quote): three base64url parts, 40 characters or more.
+/// A JWT anywhere in a word, where `eyJ` starts the word or follows a character that is no letter or digit, or an
+/// escape of one (`%3D`, `\u0022`): three base64url parts, the first two starting `eyJ`, 40 characters or more.
 fn jwt_in(w: &str) -> bool {
     let b = w.as_bytes();
+    let hex = |s: &[u8]| s.iter().all(u8::is_ascii_hexdigit);
     w.match_indices("eyJ").any(|(at, _)| {
-        let free = at == 0 || !b[at - 1].is_ascii_alphanumeric();
+        let free = at == 0
+            || !b[at - 1].is_ascii_alphanumeric()
+            || (at >= 3 && b[at - 3] == b'%' && hex(&b[at - 2..at]))
+            || (at >= 6 && &b[at - 6..at - 4] == b"\\u" && hex(&b[at - 4..at]));
         let run: &str = w[at..].split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))).next().unwrap_or("");
-        free && run.matches('.').count() == 2 && run.len() >= 40
+        let parts: Vec<&str> = run.split('.').collect();
+        // A JWT's header and payload are both JSON objects, so both start `eyJ`.
+        free && parts.len() == 3 && parts[1].starts_with("eyJ") && run.len() >= 40
     })
 }
 
@@ -322,8 +328,15 @@ pub fn credential_found(text: &str) -> Option<Found> {
         let key = w.split_once(['=', ':']).map(|(k, _)| k).unwrap_or(w);
         let short = SHORT_SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str());
         // `PASS: <path>` is a test verdict; a short key needs a password-looking value and not upper case.
-        // In a secret's own field a reference also names its secret the way references do, in capitals.
-        let named = |v: &str| expression(v) && v.rsplit('.').next().is_some_and(|n| !n.chars().any(|c| c.is_ascii_lowercase()));
+        // In a secret's own field a reference also names its secret the way references do: in capitals, or in
+        // lower-case words with no digits (`secrets.NPM_TOKEN`, `steps.auth.outputs.token`).
+        let named = |v: &str| {
+            expression(v)
+                && v.rsplit('.').next().is_some_and(|n| {
+                    n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                        || n.chars().all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '-'))
+                })
+        };
         let looks = |v: &str| {
             !named(v) && if short { key != key.to_ascii_uppercase() && pair_secret(v) } else { generated(v) }
         };
@@ -623,6 +636,12 @@ mod tests {
             "the API key is GEMINI_API_KEY in the vault",
             "token: secrets.NPM_TOKEN and secret: ${{ secrets.GH_PAT }}",
             "the login user uses react@18.3.1 and tool@1a2b3c4",
+            "password: steps.auth.outputs.token",
+            "token: steps.app-token.outputs.token",
+            "api_key: inputs.api-key",
+            "NPM_TOKEN: secrets.npm_token",
+            "see docs.eyJxxxxxxxxxxxxxxxxxxxxxxxxxxx.example.com",
+            "https://example.com/a-eyJabcdefghijklmnopqrstuvwxyzabcdefgh.png.v2",
         ] {
             assert_eq!(credential_found(text), None, "{text}");
         }
@@ -641,6 +660,8 @@ mod tests {
             "token: secrets.NPM_TOKEN!x",
             "password: env.Pr0d-Passw0rd",
             "password: secrets.Hunter2x",
+            "password: vars.Pr0dPass",
+            "password: secrets.hunter2x",
         ] {
             let f = credential_found(text).unwrap_or_else(|| panic!("{text}"));
             assert!(!f.certain, "{text}: {f:?}");
@@ -662,6 +683,8 @@ mod tests {
             format!("callback https://app.example.com/cb?access_token={jwt}&x=1"),
             format!("TOKEN=\\\"{jwt}\\\""),
             format!("token='{jwt}'"),
+            format!("next=%2Fcb%3Faccess_token%3D{jwt}"),
+            format!("\\u0022{jwt}\\u0022"),
             format!("the token is {jwt}"),
             "Authorization: Bearer abcDEF123456789".to_string(),
         ];
