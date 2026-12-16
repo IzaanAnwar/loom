@@ -424,7 +424,7 @@ fn who_and_the_items_owner_follow_a_handoff_and_drop_finished_items() {
     assert!(on(&mut env, "acme-a0").is_empty(), "a finished item drops off");
 }
 
-/// CER-847: a refusal says what matched without repeating it; a guess can be overruled with `--not-secret`, a known
+/// CER-847: a refusal says what matched and how long it is, never any of it; a guess can be overruled with `--not-secret`, a known
 /// token format never.
 #[test]
 fn a_guessed_credential_says_what_matched_and_can_be_overruled() {
@@ -438,7 +438,11 @@ fn a_guessed_credential_says_what_matched_and_can_be_overruled() {
     let guess = "the QA admin's new login is Upd4ted!2025";
     let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(guess, false))).unwrap_err();
     assert_eq!(err.exit, 3);
-    assert!(err.message.contains("`Upd…` (12 characters)") && !err.message.contains("Upd4ted"), "{}", err.message);
+    assert!(err.message.contains("a value of 12 characters"), "{}", err.message);
+    let secret: Vec<char> = "Upd4ted!2025".chars().collect();
+    for part in secret.windows(3).map(|w| w.iter().collect::<String>()) {
+        assert!(!err.message.contains(&part), "nothing of the value ({part}): {}", err.message);
+    }
     assert!(err.message.contains("--not-secret"), "{}", err.message);
     let sent = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &post(guess, true)));
     assert_eq!(sent.recipients, vec!["s2".to_string()]);

@@ -1056,3 +1056,20 @@ fn a_gated_item_stays_on_accept_and_the_owner_is_told_why() {
     let told = owner_notices(&mut a);
     assert!(told.iter().any(|t| t.contains(&format!("{wa} stays on this board")) && t.contains(url)), "{told:?}");
 }
+
+/// CER-847: `--not-secret` overrules a guess only for a message that stays on this laptop: a teammate's laptop
+/// checks the text again, so the refusal says to reword it rather than offering the flag.
+#[test]
+fn not_secret_stays_local_and_a_teammates_message_is_refused_with_a_reword() {
+    let (mut a, _b, _hub) = two_laptops("not-secret");
+    let p = Post {
+        kind: Kind::Fyi,
+        to: Some("bo".into()),
+        text: "the QA admin's new login is Upd4ted!2025".into(),
+        not_secret: true,
+        ..Default::default()
+    };
+    let err = a.try_as(&session("a1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &p)).unwrap_err();
+    assert_eq!(err.exit, 3);
+    assert!(err.message.contains("teammate's laptop") && !err.message.contains("send it again with"), "{}", err.message);
+}

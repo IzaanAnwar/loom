@@ -431,8 +431,9 @@ pub struct Post {
     /// Review r1 (F-47): a reply that is the original sender's follow-up although loom posts it (a teammate's cancel
     /// of their own message): it goes to whoever got the message, as the sender's own follow-up does.
     pub follow_up: bool,
-    /// CER-847: the sender says a word the credential check guessed at is no secret (`--not-secret`). A known token
-    /// format, a private key, a password in a URL, a JWT or a bearer token is refused all the same.
+    /// CER-847: the sender says a word the credential check guessed at is no secret (`--not-secret`), for a message
+    /// that stays on this laptop. A known token format, a private key, a password in a URL, a JWT or a bearer token is
+    /// refused all the same, and so is any match in a message to a teammate's laptop.
     pub not_secret: bool,
 }
 
@@ -476,6 +477,27 @@ pub fn sender(e: &Event) -> Option<Member> {
     Some(Member { session, agent: e.data.get("from_agent").and_then(Value::as_str).map(str::to_string) })
 }
 
+/// The refusal of a text that looks like it carries a credential: its kind and length, never any of it. `local`: the
+/// route ends on this laptop, where `--not-secret` can overrule a guess; a teammate's laptop checks it again.
+fn credential_refusal(f: &crate::domain::mask::Found, local: bool) -> Error {
+    let overrule = match (f.certain, local) {
+        (true, _) => "",
+        (false, true) => {
+            " If it is no secret (a version ref, a variable's name, a placeholder), send it again with --not-secret."
+        }
+        (false, false) => {
+            " A message to a teammate's laptop is checked again there, so --not-secret doesn't reach it: reword it \
+             without the value."
+        }
+    };
+    Error::refused(format!(
+        "this message looks like it carries a credential ({}, a value of {} characters); loom never moves secrets \
+         between sessions.{overrule} Ask the owner to paste a secret into the session that needs it: `loom room \
+         secret --for <session> \"<what it is>\"`",
+        f.what, f.chars
+    ))
+}
+
 pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     super::session::ensure(tx, ctx)?;
     let text = p.text.trim();
@@ -497,19 +519,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             text.chars().count()
         )));
     }
-    if let Some(found) = credential_found(text).filter(|f| f.certain || !p.not_secret) {
-        let overrule = match found.certain {
-            true => String::new(),
-            false => " If it is no secret (a version ref, a variable's name, a placeholder), send it again with \
-                       --not-secret."
-                .to_string(),
-        };
-        return Err(Error::refused(format!(
-            "this message looks like it carries a credential ({}: the word {}); loom never moves secrets between \
-             sessions.{overrule} Ask the owner to paste a secret into the session that needs it: `loom room secret \
-             --for <session> \"<what it is>\"`",
-            found.what, found.hint
-        )));
+    let found = credential_found(text);
+    if let Some(f) = found.as_ref().filter(|f| f.certain || !p.not_secret) {
+        return Err(credential_refusal(f, true));
     }
     let work = match &p.work {
         Some(w) => Some(need_work(&*tx, w)?.id),
@@ -714,6 +726,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     if matches!(to, Some(To::Team(_))) && !p.files.is_empty() {
         return Err(Error::refused("files never leave this laptop: a team message carries text only"));
     }
+    if let Some(f) = found.as_ref().filter(|_| matches!(to, Some(To::Team(_)))) {
+        return Err(credential_refusal(f, false));
+    }
     let to_agent = match &to {
         Some(To::Agent(m)) => m.agent.clone(),
         _ => None,
@@ -754,7 +769,6 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         ("desk", desk.map(Value::from)),
         ("files", (!p.files.is_empty()).then(|| json!(p.files))),
         ("team", p.team.clone()),
-        ("not_secret", p.not_secret.then_some(Value::Bool(true))),
         (
             "team_to",
             match &to {
