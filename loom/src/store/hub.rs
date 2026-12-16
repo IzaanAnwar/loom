@@ -77,6 +77,9 @@ pub trait HubStore: Send + Sync {
 
     /// New outcomes in one transaction: all of them, or none when one's Jira key is another outcome's.
     fn insert_outcomes(&self, outcomes: &[Outcome]) -> Result<()>;
+    /// New cards, each with its outcome, card fields, labels and history, and `events` (a split's own line), all in
+    /// one transaction: all of them, or nothing when one's Jira key is another outcome's or any write fails.
+    fn insert_cards(&self, cards: &[NewCardRows], events: &[CardEvent]) -> Result<()>;
     /// Each writer changes only its own columns, so none undoes another's write from a stale read (the Jira sync
     /// waits on Jira between its read and its write). Only a person changes a key once set (`set_jira_key`).
     /// Sets the outcome's card: claims `key` when it has none and no other outcome holds it, else records `status`
@@ -278,6 +281,88 @@ fn add_columns(c: &Connection) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// A new card for `HubStore::insert_cards`: its outcome, its fields, its labels and its history lines.
+pub struct NewCardRows {
+    pub outcome: Outcome,
+    pub row: CardRow,
+    pub labels: Vec<String>,
+    pub events: Vec<CardEvent>,
+}
+
+/// Inserts an outcome; a Jira key goes in with it only when no other outcome holds it, in the same statement.
+fn insert_outcome(c: &Connection, o: &Outcome) -> Result<()> {
+    let inserted = c.execute(
+        &format!(
+            "INSERT INTO outcome ({OUTCOME}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14 \
+             WHERE ?9 IS NULL OR NOT EXISTS (SELECT 1 FROM outcome WHERE jira_key = ?9)"
+        ),
+        params![
+            o.id,
+            o.num,
+            o.title,
+            o.repo,
+            o.assignee_id,
+            o.created_by,
+            o.created_at,
+            o.assigned_at,
+            o.jira_key,
+            o.jira_status,
+            o.closed_at,
+            o.ended,
+            o.end_reason,
+            o.ended_by
+        ],
+    )?;
+    if inserted == 0 {
+        let key = o.jira_key.as_deref().unwrap_or_default();
+        return Err(Error::refused(format!(
+            "Jira story {key} is linked to another card: unlink it there first (one card per story)"
+        )));
+    }
+    desktop::identity(c, &o.id, o.num)
+}
+
+fn put_card(c: &Connection, row: &CardRow) -> Result<()> {
+    // The Jira columns are written on insert only; after that `set_card_jira` keeps them.
+    c.execute(
+        "INSERT INTO card (id, parent_id, description, priority, target_date, release_notes, pause, estimate, \
+         jira_want, jira_made, jira_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
+         parent_id = excluded.parent_id, description = excluded.description, priority = excluded.priority, \
+         target_date = excluded.target_date, release_notes = excluded.release_notes, pause = excluded.pause, \
+         estimate = excluded.estimate",
+        params![
+            row.id,
+            row.parent_id,
+            row.description,
+            row.priority,
+            row.target_date,
+            row.release_notes,
+            row.pause.as_ref().map(Value::to_string),
+            row.estimate,
+            row.jira_want,
+            row.jira_made,
+            row.jira_note
+        ],
+    )?;
+    Ok(())
+}
+
+fn set_labels(c: &Connection, card: &str, labels: &[String]) -> Result<()> {
+    c.execute("DELETE FROM card_label WHERE card_id = ?", [card])?;
+    for l in labels {
+        c.execute("INSERT OR IGNORE INTO card_label (card_id, label) VALUES (?, ?)", params![card, l])?;
+    }
+    Ok(())
+}
+
+fn add_event(c: &Connection, e: &CardEvent) -> Result<()> {
+    c.execute(
+        "INSERT INTO card_event (card_id, at, by_person, kind, text) VALUES (?, ?, ?, ?, ?)",
+        params![e.card_id, e.at, e.by, e.kind, e.text],
+    )?;
     Ok(())
 }
 
@@ -773,36 +858,25 @@ impl HubStore for SqliteHub {
         let mut c = self.c.lock()?;
         let tx = c.transaction()?;
         for o in outcomes {
-            // A Jira key goes in with the outcome only when no other outcome holds it, in the same statement.
-            let inserted = tx.execute(
-                &format!(
-                    "INSERT INTO outcome ({OUTCOME}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14 \
-                     WHERE ?9 IS NULL OR NOT EXISTS (SELECT 1 FROM outcome WHERE jira_key = ?9)"
-                ),
-                params![
-                    o.id,
-                    o.num,
-                    o.title,
-                    o.repo,
-                    o.assignee_id,
-                    o.created_by,
-                    o.created_at,
-                    o.assigned_at,
-                    o.jira_key,
-                    o.jira_status,
-                    o.closed_at,
-                    o.ended,
-                    o.end_reason,
-                    o.ended_by
-                ],
-            )?;
-            if inserted == 0 {
-                let key = o.jira_key.as_deref().unwrap_or_default();
-                return Err(Error::refused(format!(
-                    "Jira story {key} is linked to another card: unlink it there first (one card per story)"
-                )));
+            insert_outcome(&tx, o)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn insert_cards(&self, cards: &[NewCardRows], events: &[CardEvent]) -> Result<()> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        for card in cards {
+            insert_outcome(&tx, &card.outcome)?;
+            put_card(&tx, &card.row)?;
+            set_labels(&tx, &card.outcome.id, &card.labels)?;
+            for e in &card.events {
+                add_event(&tx, e)?;
             }
-            desktop::identity(&tx, &o.id, o.num)?;
+        }
+        for e in events {
+            add_event(&tx, e)?;
         }
         tx.commit()?;
         Ok(())
@@ -1291,28 +1365,7 @@ impl HubStore for SqliteHub {
     }
 
     fn put_card(&self, c: &CardRow) -> Result<()> {
-        // The Jira columns are written on insert only; after that `set_card_jira` keeps them.
-        self.c.lock()?.execute(
-            "INSERT INTO card (id, parent_id, description, priority, target_date, release_notes, pause, estimate, \
-             jira_want, jira_made, jira_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
-             parent_id = excluded.parent_id, description = excluded.description, priority = excluded.priority, \
-             target_date = excluded.target_date, release_notes = excluded.release_notes, pause = excluded.pause, \
-             estimate = excluded.estimate",
-            params![
-                c.id,
-                c.parent_id,
-                c.description,
-                c.priority,
-                c.target_date,
-                c.release_notes,
-                c.pause.as_ref().map(Value::to_string),
-                c.estimate,
-                c.jira_want,
-                c.jira_made,
-                c.jira_note
-            ],
-        )?;
-        Ok(())
+        put_card(&*self.c.lock()?, c)
     }
 
     fn set_card_jira(&self, id: &str, want: bool, made: bool, note: Option<&str>) -> Result<()> {
@@ -1381,10 +1434,7 @@ impl HubStore for SqliteHub {
     fn set_card_labels(&self, card: &str, labels: &[String]) -> Result<()> {
         let mut c = self.c.lock()?;
         let tx = c.transaction()?;
-        tx.execute("DELETE FROM card_label WHERE card_id = ?", [card])?;
-        for l in labels {
-            tx.execute("INSERT OR IGNORE INTO card_label (card_id, label) VALUES (?, ?)", params![card, l])?;
-        }
+        set_labels(&tx, card, labels)?;
         tx.commit()?;
         Ok(())
     }
@@ -1470,11 +1520,7 @@ impl HubStore for SqliteHub {
     }
 
     fn add_card_event(&self, e: &CardEvent) -> Result<()> {
-        self.c.lock()?.execute(
-            "INSERT INTO card_event (card_id, at, by_person, kind, text) VALUES (?, ?, ?, ?, ?)",
-            params![e.card_id, e.at, e.by, e.kind, e.text],
-        )?;
-        Ok(())
+        add_event(&*self.c.lock()?, e)
     }
 
     fn card_events(&self, card: &str, limit: usize) -> Result<Vec<CardEvent>> {
@@ -1751,6 +1797,27 @@ mod tests {
             .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'outcome_jira_key')", [], |r| r.get(0))
             .unwrap();
         assert!(indexed, "the index is back once the story has one card");
+    }
+
+    /// A split's modules, their fields, labels and history, and the split's own line go in one transaction: a
+    /// failure in any of it leaves no module behind, so a retry makes no duplicates.
+    #[test]
+    fn a_split_that_fails_part_way_leaves_nothing() {
+        let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+        let (db, _) = hub("split-all-or-none");
+        let input = |title: &str| crate::hub::cards::CardInput { title: title.into(), ..Default::default() };
+        crate::hub::cards::create(&db, "TEAM", "lead", input("Renewals"), now).unwrap();
+        db.c.lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_split BEFORE INSERT ON card_event WHEN new.kind = 'split' \
+                 BEGIN SELECT RAISE(ABORT, 'the disk filled up'); END",
+            )
+            .unwrap();
+        let modules = vec![input("Send job"), input("Templates")];
+        assert!(crate::hub::cards::split(&db, "TEAM", "lead", "TEAM-1", modules, false, now).is_err());
+        assert!(db.outcome("TEAM-2").unwrap().is_none() && db.outcome("TEAM-3").unwrap().is_none(), "no module was left");
+        assert!(db.card("TEAM-2").unwrap().is_none());
     }
 
     /// Outcomes made together, as a split's modules are, are written all or none: one whose story another outcome

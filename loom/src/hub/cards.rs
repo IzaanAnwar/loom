@@ -15,7 +15,7 @@ use crate::clock::Ts;
 use crate::domain::model::Stage;
 use crate::error::{Error, Result};
 use crate::kpi::insights::week_of;
-use crate::store::hub::HubStore;
+use crate::store::hub::{HubStore, NewCardRows};
 
 /// Snapshot facts: a laptop's current view of one thing (`data.key`), the newest per person replacing the last.
 pub const SNAP_PREFIX: &str = "snap.";
@@ -1371,9 +1371,16 @@ fn check_card(db: &dyn HubStore, input: CardInput) -> Result<NewCard> {
     })
 }
 
-/// Writes checked cards: their outcomes (each lands on its assignee's laptop as an item) all at once or none, then
-/// each one's fields and history.
-fn insert_cards(db: &dyn HubStore, prefix: &str, by: &str, cards: Vec<NewCard>, now: Ts) -> Result<Vec<String>> {
+/// Writes checked cards, each with its outcome (which lands on its assignee's laptop as an item), fields, labels and
+/// history, and `also` (a split's own line on its feature) in one transaction: all of it or none. The ids written.
+fn insert_cards(
+    db: &dyn HubStore,
+    prefix: &str,
+    by: &str,
+    cards: Vec<NewCard>,
+    now: Ts,
+    also: impl FnOnce(&[String]) -> Vec<CardEvent>,
+) -> Result<Vec<String>> {
     let new = cards
         .iter()
         .map(|c| super::NewOutcome {
@@ -1383,29 +1390,32 @@ fn insert_cards(db: &dyn HubStore, prefix: &str, by: &str, cards: Vec<NewCard>, 
             jira_key: c.jira.clone(),
         })
         .collect();
-    let outcomes = super::new_outcomes(db, prefix, by, new, now)?;
-    for (o, c) in outcomes.iter().zip(cards) {
-        let want = c.row.jira_want;
-        db.put_card(&CardRow { id: o.id.clone(), ..c.row })?;
-        if !c.labels.is_empty() {
-            db.set_card_labels(&o.id, &c.labels)?;
-        }
-        let to = o.assignee_id.as_deref().map(|a| format!(" and assigned it to {a}")).unwrap_or_default();
-        event(db, &o.id, now, by, "created", format!("created this card{to}"))?;
-        if let Some(k) = &c.jira {
-            event(db, &o.id, now, by, "jira", format!("linked Jira story {k}"))?;
-        }
-        if want {
-            event(db, &o.id, now, by, "jira", "asked for a Jira story".into())?;
-        }
-    }
-    Ok(outcomes.into_iter().map(|o| o.id).collect())
+    let outcomes = super::draft_outcomes(db, prefix, by, new, now)?;
+    let ids: Vec<String> = outcomes.iter().map(|o| o.id.clone()).collect();
+    let line = |card: &str, kind: &str, text: String| CardEvent { card_id: card.into(), at: now, by: Some(by.into()), kind: kind.into(), text };
+    let rows: Vec<NewCardRows> = outcomes
+        .into_iter()
+        .zip(cards)
+        .map(|(outcome, c)| {
+            let to = outcome.assignee_id.as_deref().map(|a| format!(" and assigned it to {a}")).unwrap_or_default();
+            let mut events = vec![line(&outcome.id, "created", format!("created this card{to}"))];
+            if let Some(k) = &c.jira {
+                events.push(line(&outcome.id, "jira", format!("linked Jira story {k}")));
+            }
+            if c.row.jira_want {
+                events.push(line(&outcome.id, "jira", "asked for a Jira story".into()));
+            }
+            NewCardRows { row: CardRow { id: outcome.id.clone(), ..c.row }, labels: c.labels, events, outcome }
+        })
+        .collect();
+    db.insert_cards(&rows, &also(&ids))?;
+    Ok(ids)
 }
 
 /// A new card: an outcome (which lands on its assignee's laptop as an item) with the hub's fields.
 pub fn create(db: &dyn HubStore, prefix: &str, by: &str, input: CardInput, now: Ts) -> Result<Card> {
     let c = check_card(db, input)?;
-    let id = insert_cards(db, prefix, by, vec![c], now)?.remove(0);
+    let id = insert_cards(db, prefix, by, vec![c], now, |_| Vec::new())?.remove(0);
     card(db, &id, now)
 }
 
@@ -1450,17 +1460,19 @@ pub fn split(
         let c = check_card(db, m).map_err(|e| Error { message: format!("module {}: {}", n + 1, e.message), ..e })?;
         checked.push(c);
     }
-    let ids = insert_cards(db, prefix, by, checked, now)?;
-    let jira = match (jira_stories, ids.len()) {
+    let jira = match (jira_stories, checked.len()) {
         (false, _) => "",
         (true, 1) => ", with a Jira story",
         (true, _) => ", each with a Jira story",
     };
-    let list = match ids.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => ids.join(""),
-    };
-    event(db, id, now, by, "split", format!("split into {list}{jira}"))?;
+    let ids = insert_cards(db, prefix, by, checked, now, |ids| {
+        let list = match ids.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => ids.join(""),
+        };
+        let text = format!("split into {list}{jira}");
+        vec![CardEvent { card_id: id.into(), at: now, by: Some(by.into()), kind: "split".into(), text }]
+    })?;
     let mut all: BTreeMap<String, Card> = cards(db, now)?.into_iter().map(|c| (c.id.clone(), c)).collect();
     ids.iter()
         .map(|i| all.remove(i).ok_or_else(|| Error::usage(format!("no card {i} on the board"))))

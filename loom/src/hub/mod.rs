@@ -173,8 +173,15 @@ pub(crate) struct NewOutcome {
 }
 
 /// New outcomes, numbered in order and written in one transaction: all of them, or none when one's Jira story is
-/// another outcome's (a split never stops half way).
+/// another outcome's.
 pub(crate) fn new_outcomes(db: &dyn HubStore, prefix: &str, by: &str, new: Vec<NewOutcome>, now: Ts) -> Result<Vec<Outcome>> {
+    let outcomes = draft_outcomes(db, prefix, by, new, now)?;
+    db.insert_outcomes(&outcomes)?;
+    Ok(outcomes)
+}
+
+/// New outcomes, checked and numbered in order, not written yet.
+pub(crate) fn draft_outcomes(db: &dyn HubStore, prefix: &str, by: &str, new: Vec<NewOutcome>, now: Ts) -> Result<Vec<Outcome>> {
     let first = db.max_outcome_num()? + 1;
     let mut outcomes = Vec::with_capacity(new.len());
     for (num, n) in (first..).zip(new) {
@@ -205,7 +212,6 @@ pub(crate) fn new_outcomes(db: &dyn HubStore, prefix: &str, by: &str, new: Vec<N
             card: None,
         });
     }
-    db.insert_outcomes(&outcomes)?;
     Ok(outcomes)
 }
 
