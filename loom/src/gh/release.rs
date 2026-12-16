@@ -803,6 +803,16 @@ mod tests {
         assert!(check_origin(&ghes, &dir, "otherowner/loom").is_err());
         run(&["remote", "set-url", "origin", "/srv/mirrors/loom.git"]);
         assert_eq!(repo_of_checkout(&ghes, &dir).as_deref(), Some("desktop"), "a local path is no remote host");
+        // A host with no dot is a network remote too, whichever form names it.
+        for remote in ["git@gitbox:otherowner/loom.git", "ssh://git@gitbox/otherowner/loom.git", "gitbox:otherowner/loom"] {
+            run(&["remote", "set-url", "origin", remote]);
+            assert_eq!(repo_of_checkout(&ghes, &dir), None, "{remote}");
+        }
+        // The refusal names the host and repo, never what else the URL carries.
+        run(&["remote", "set-url", "origin", "https://someone:example-password@github.com/someone/loom.git?x=1"]);
+        let e = check_origin(&ghes, &dir, "otherowner/loom").unwrap_err();
+        assert!(e.message.contains("a clone of github.com/someone/loom,"), "{}", e.message);
+        assert!(!e.message.contains("example-password") && !e.message.contains("someone:"), "{}", e.message);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -903,17 +913,32 @@ fn origin(gh: &super::GhConfig, dir: &Path) -> Origin {
     if let Some(slug) = remote_slug(gh, url) {
         return Origin::Ours(slug);
     }
-    if remote_host(url).is_some() { Origin::Elsewhere(url.to_string()) } else { Origin::Absent }
+    match remote_parts(url) {
+        Some((host, path)) => Origin::Elsewhere(format!("{host}/{path}")),
+        None => Origin::Absent,
+    }
 }
 
-/// The host of a network remote (`https://host/…`, `ssh://git@host/…`, `git@host:…`); None for a local path.
-fn remote_host(url: &str) -> Option<&str> {
-    let rest = ["https://", "http://", "ssh://", "git://"].iter().find_map(|p| url.strip_prefix(p)).or_else(|| {
-        url.split_once(':').filter(|(h, _)| h.contains('@') && !h.contains('/')).map(|_| url)
-    })?;
-    let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
-    let host = rest.split(['/', ':']).next()?;
-    host.contains('.').then_some(host)
+/// The host and repository path of a network remote (`scheme://[user@]host[:port]/path`, or scp-style
+/// `[user@]host:path`), with no user, password, port, query or `.git`; None for a local path (`/srv/x.git`,
+/// `./x`, `C:\x`, `file://...`).
+fn remote_parts(url: &str) -> Option<(&str, &str)> {
+    let (authority, path) = match url.split_once("://") {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("file") => return None,
+        Some((_, rest)) => rest.split_once('/')?,
+        None => {
+            let (before, after) = url.split_once(':')?;
+            // A drive letter (`C:\x`) or a path with a colon later on is no scp-style remote.
+            if before.len() < 2 || before.contains(['/', '\\']) {
+                return None;
+            }
+            (before, after)
+        }
+    };
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.split(':').next().filter(|h| !h.is_empty())?;
+    let path = path.split(['?', '#']).next().unwrap_or_default().trim_matches('/');
+    Some((host, path.strip_suffix(".git").unwrap_or(path)))
 }
 
 /// CER-784: refuses a checkout whose origin is another repo than `full` (`owner/name`), on this GitHub or anywhere
