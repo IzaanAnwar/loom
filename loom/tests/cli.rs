@@ -1312,6 +1312,28 @@ fn an_agent_reads_the_database_with_db_query() {
     assert!(v.to_string().contains("\"n\""), "{v}");
 }
 
+/// A query cut at its limit says so, on stderr and in JSON; `db schema` prints the tables, and an agent may run the
+/// schema pragmas.
+#[test]
+fn db_query_says_when_it_cut_rows_and_db_schema_prints_the_tables() {
+    let cli = Cli::new("db-query-limit");
+    for t in ["One", "Two", "Three"] {
+        cli.ok(T0, &["work", "new", t, "--repo", "app", "--type", "chore"]);
+    }
+    let out = cli.run(T0, &["--json", "db", "query", "select id from work", "--limit", "2"]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["rows"].as_array().map(Vec::len), &v["truncated"], &v["total"]), (Some(2), &json!(true), &json!(3)));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("first 2 of 3 rows; use --limit"), "{out:?}");
+    let all = cli.ok(T0, &["db", "query", "select id from work"]);
+    assert_eq!((&all["truncated"], &all["total"]), (&json!(false), &json!(3)));
+    let schema = cli.run(T0, &["db", "schema", "work"]);
+    assert!(String::from_utf8_lossy(&schema.stdout).starts_with("CREATE TABLE work"), "{schema:?}");
+    assert_eq!(cli.run(T0, &["db", "schema", "no_such_table"]).status.code(), Some(2));
+    let (code, v) = as_agent(&cli, T0, &["db", "query", "pragma table_info(work)"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v["rows"].as_array().is_some_and(|r| r.iter().any(|c| c["name"] == "id")), "{v}");
+}
+
 /// CER-501: a build folder goes once its worktree is gone and it sat idle past `clean.build_idle`, however the
 /// worktree was added: new branch, existing branch, relative path, by a subagent, through a shell variable. Both
 /// `loom clean --apply` and the clean before a heavy run on a low disk remove it, and keep the folders of worktrees

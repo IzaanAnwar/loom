@@ -20,8 +20,18 @@ pub fn open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// Rows as objects by column name, and the column names in order.
-pub type Rows = (Vec<Map<String, Value>>, Vec<String>);
+/// A query's rows as objects by column name (at most its limit), the column names in order, and how many rows it
+/// had in all.
+#[derive(Debug)]
+pub struct Table {
+    pub rows: Vec<Map<String, Value>>,
+    pub columns: Vec<String>,
+    pub total: usize,
+}
+
+/// The pragmas an agent's query may run: each describes the schema and none reads a row or sets anything.
+const SCHEMA_PRAGMAS: &[&str] =
+    &["table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list"];
 
 /// Tables an agent's query may not read: they hold room text whose desk filter lives in loom, not in SQL. `event`
 /// is read only through the filtered view of the same name.
@@ -59,17 +69,18 @@ pub fn hidden(path: &Path, kinds: &[String], seen: &std::collections::BTreeSet<i
     let placeholders = vec!["?"; kinds.len()].join(",");
     let mut params: Vec<String> = kinds.to_vec();
     params.push(upto.to_string());
-    let (rows, _) = query(
+    let table = query(
         path,
         &format!("SELECT seq FROM event WHERE type IN ({placeholders}) AND seq <= CAST(? AS INTEGER)"),
         &params,
         usize::MAX,
     )?;
-    let seqs = rows.iter().filter_map(|r| r.get("seq").and_then(Value::as_i64)).filter(|s| !seen.contains(s)).collect();
+    let seqs =
+        table.rows.iter().filter_map(|r| r.get("seq").and_then(Value::as_i64)).filter(|s| !seen.contains(s)).collect();
     Ok(Hidden { seqs, upto })
 }
 
-pub fn query_as_agent(path: &Path, sql: &str, hidden: &Hidden, limit: usize) -> Result<Rows> {
+pub fn query_as_agent(path: &Path, sql: &str, hidden: &Hidden, limit: usize) -> Result<Table> {
     let mut conn = open_unfiltered(path)?;
     conn.execute_batch("CREATE TEMP TABLE desk_hidden (seq INTEGER PRIMARY KEY)").map_err(internal)?;
     {
@@ -90,37 +101,67 @@ pub fn query_as_agent(path: &Path, sql: &str, hidden: &Hidden, limit: usize) -> 
     conn.pragma_update(None, "query_only", true).map_err(internal)?;
     // CER-561 review r2/r3 (F-44, F-79): the filter is enforced by SQLite as each statement is prepared, whatever
     // its spelling (`"MAIN".event`, `[main].[event]`, a comment, a CTE or subquery, one named `event`): the raw event,
-    // mailbox, feed and search tables are never read; the filtered copy (`temp.event`), the other tables, and
-    // nothing but reading.
-    conn.authorizer(Some(agent_access)).map_err(internal)?;
+    // mailbox, feed and search tables are never read; the filtered copy (`temp.event`), the other tables, the
+    // schema pragmas, and nothing but reading.
+    let denied = std::sync::Arc::new(std::sync::Mutex::new(None::<Denied>));
+    let seen = denied.clone();
+    conn.authorizer(Some(move |ctx: rusqlite::hooks::AuthContext<'_>| {
+        let (verdict, why) = agent_access(&ctx);
+        if let (Some(why), Ok(mut first)) = (why, seen.lock()) {
+            first.get_or_insert(why);
+        }
+        verdict
+    }))
+    .map_err(internal)?;
     run_query(&conn, sql, &[], limit).map_err(|e| {
-        if e.message.contains("prohibited") || e.message.contains("not authorized") {
-            Error::refused(
+        let why = denied.lock().ok().and_then(|mut d| d.take());
+        match why {
+            Some(Denied::Raw) => Error::refused(
                 "an agent's `loom db query` reads `event` only through loom's filter (other sessions' desks and \
                  held team messages left out), and can't read the mailbox, feed or search tables: read the room \
                  with `loom room`",
-            )
-        } else {
-            e
+            ),
+            Some(Denied::Other(what)) => Error::refused(format!(
+                "an agent's `loom db query` only reads: {what} is refused. The schema pragmas ({}) run, and `loom db \
+                 schema [table]` prints the tables",
+                SCHEMA_PRAGMAS.join(", ")
+            )),
+            None => e,
         }
     })
 }
 
-/// What an agent's read connection may do (`query_as_agent`).
-fn agent_access(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization {
+/// Why the authorizer refused an agent's statement: a raw table's read, or another action.
+#[derive(Debug)]
+enum Denied {
+    Raw,
+    Other(String),
+}
+
+/// What an agent's read connection may do (`query_as_agent`), and why not when it may not.
+fn agent_access(ctx: &rusqlite::hooks::AuthContext<'_>) -> (rusqlite::hooks::Authorization, Option<Denied>) {
     use rusqlite::hooks::{AuthAction, Authorization};
+    let allow = (Authorization::Allow, None);
+    let deny = |why: Denied| (Authorization::Deny, Some(why));
     match ctx.action {
-        AuthAction::Select | AuthAction::Function { .. } | AuthAction::Recursive => Authorization::Allow,
+        AuthAction::Select | AuthAction::Function { .. } | AuthAction::Recursive => allow,
+        AuthAction::Pragma { pragma_name, .. } => {
+            if SCHEMA_PRAGMAS.contains(&pragma_name.to_ascii_lowercase().as_str()) {
+                allow
+            } else {
+                deny(Denied::Other(format!("`PRAGMA {pragma_name}`")))
+            }
+        }
         // A read of no column carries no text: `count(*)`, which SQLite runs on the table with no schema named. It
         // tells a raw table's row count at most; any column, a `WHERE` too, is a named read and denied below.
-        AuthAction::Read { column_name: "", .. } => Authorization::Allow,
+        AuthAction::Read { column_name: "", .. } => allow,
         AuthAction::Read { table_name, .. } => match ctx.database_name.unwrap_or("") {
-            "temp" => Authorization::Allow,
-            "main" if raw(table_name) => Authorization::Deny,
-            "main" => Authorization::Allow,
-            _ => Authorization::Deny,
+            "temp" => allow,
+            "main" if raw(table_name) => deny(Denied::Raw),
+            "main" => allow,
+            db => deny(Denied::Other(format!("reading `{db}.{table_name}`"))),
         },
-        _ => Authorization::Deny,
+        action => deny(Denied::Other(format!("{action:?}"))),
     }
 }
 
@@ -131,13 +172,13 @@ fn open_unfiltered(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// One statement's rows (at most `limit`); a statement that would write is refused.
-pub fn query(path: &Path, sql: &str, params: &[String], limit: usize) -> Result<Rows> {
+/// One statement's rows (at most `limit`, `total` counting every one); a statement that would write is refused.
+pub fn query(path: &Path, sql: &str, params: &[String], limit: usize) -> Result<Table> {
     let conn = open(path)?;
     run_query(&conn, sql, params, limit)
 }
 
-fn run_query(conn: &Connection, sql: &str, params: &[String], limit: usize) -> Result<Rows> {
+fn run_query(conn: &Connection, sql: &str, params: &[String], limit: usize) -> Result<Table> {
     let bad = |e: rusqlite::Error| Error::usage(format!("query: {e}"));
     let mut stmt = conn.prepare(sql).map_err(bad)?;
     if !stmt.readonly() {
@@ -146,9 +187,11 @@ fn run_query(conn: &Connection, sql: &str, params: &[String], limit: usize) -> R
     let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
     let mut rows = stmt.query(rusqlite::params_from_iter(params.iter())).map_err(bad)?;
     let mut out = Vec::new();
+    let mut total = 0;
     while let Some(row) = rows.next().map_err(bad)? {
+        total += 1;
         if out.len() >= limit {
-            break;
+            continue;
         }
         let mut obj = Map::new();
         for (i, c) in columns.iter().enumerate() {
@@ -163,13 +206,13 @@ fn run_query(conn: &Connection, sql: &str, params: &[String], limit: usize) -> R
         }
         out.push(obj);
     }
-    Ok((out, columns))
+    Ok(Table { rows: out, columns, total })
 }
 
 /// The first column of the first row as a number, if any.
 pub fn scalar(path: &Path, sql: &str, params: &[String]) -> Result<Option<f64>> {
-    let (rows, cols) = query(path, sql, params, 1)?;
-    Ok(rows.first().and_then(|r| cols.first().and_then(|c| r.get(c))).and_then(Value::as_f64))
+    let t = query(path, sql, params, 1)?;
+    Ok(t.rows.first().and_then(|r| t.columns.first().and_then(|c| r.get(c))).and_then(Value::as_f64))
 }
 
 /// A consistent copy of the database into a new file (`VACUUM INTO`).
@@ -198,15 +241,46 @@ mod tests {
         let w = Connection::open(&path).unwrap();
         w.execute_batch("create table t (a integer, b text); insert into t values (1, 'x'), (2, 'y');").unwrap();
         drop(w);
-        let (rows, cols) = query(&path, "select a, b from t order by a", &[], 1).unwrap();
-        assert_eq!(cols, ["a", "b"]);
-        assert_eq!(rows.len(), 1, "the limit holds");
-        assert_eq!(rows[0]["b"], "x");
+        let t = query(&path, "select a, b from t order by a", &[], 1).unwrap();
+        assert_eq!(t.columns, ["a", "b"]);
+        assert_eq!((t.rows.len(), t.total), (1, 2), "the limit holds, and the total counts every row");
+        assert_eq!(t.rows[0]["b"], "x");
         assert!(query(&path, "delete from t", &[], 10).is_err(), "a write is refused");
         assert_eq!(scalar(&path, "select count(*) from t where a >= ?1", &["2".into()]).unwrap(), Some(1.0));
         let copy = dir.join("copy.db");
         backup(&path, &copy).unwrap();
         assert!(backup(&path, &copy).is_err(), "never over an existing file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent's query runs the schema pragmas, and a refusal names what was refused: the event filter only when
+    /// a raw table was read.
+    #[test]
+    fn an_agent_reads_the_schema_and_a_refusal_names_its_cause() {
+        let dir = std::env::temp_dir().join(format!("loom-db-agent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        let w = Connection::open(&path).unwrap();
+        w.execute_batch(
+            "create table event (seq integer primary key, type text, data text); create table t (a integer); \
+             create index t_a on t (a); insert into event (type, data) values ('x', 'private words');",
+        )
+        .unwrap();
+        drop(w);
+        let hidden = Hidden { seqs: vec![], upto: 1 };
+        for sql in ["PRAGMA table_info(t)", "pragma index_list('t')", "SELECT name FROM pragma_table_info('t')"] {
+            let t = query_as_agent(&path, sql, &hidden, 10).unwrap_or_else(|e| panic!("{sql}: {}", e.message));
+            assert!(!t.rows.is_empty(), "{sql}");
+        }
+        let raw = query_as_agent(&path, "SELECT data FROM main.event", &hidden, 10).unwrap_err();
+        assert!(raw.message.contains("loom's filter"), "{}", raw.message);
+        let other = query_as_agent(&path, "PRAGMA journal_mode", &hidden, 10).unwrap_err();
+        assert!(
+            other.message.contains("PRAGMA journal_mode") && !other.message.contains("filter"),
+            "{}",
+            other.message
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
