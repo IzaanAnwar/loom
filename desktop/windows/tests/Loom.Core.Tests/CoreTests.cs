@@ -249,3 +249,21 @@ public class NativeTests
         DesktopCore.SetOwnerWindow(0);
     }
 }
+
+public class ItemLinkTests
+{
+    [Fact]
+    public void An_item_link_names_a_shared_item()
+    {
+        Assert.Equal("shared:01ARZ3NDEKTSV4RRFFQ69G5FAV", ItemLink.SharedId("loom://item/shared:01ARZ3NDEKTSV4RRFFQ69G5FAV"));
+        Assert.Equal("shared:01ARZ3NDEKTSV4RRFFQ69G5FAV", ItemLink.FromArguments(["--db", "x", "loom://item/shared:01arz3ndektsv4rrffq69g5fav/"]));
+    }
+
+    [Theory]
+    [InlineData("loom://item/shared:01ARZ3NDEKTSV4RRFFQ69G5FA")]
+    [InlineData("loom://item/shared:01ARZ3NDEKTSV4RRFFQ69G5FAV?x=1")]
+    [InlineData("loom://item/../shared:01ARZ3NDEKTSV4RRFFQ69G5FAV")]
+    [InlineData("https://hub.example/hub/open/shared:01ARZ3NDEKTSV4RRFFQ69G5FAV")]
+    [InlineData("loom://item/TEAM-1")]
+    public void Anything_else_opens_nothing(string link) => Assert.Null(ItemLink.SharedId(link));
+}

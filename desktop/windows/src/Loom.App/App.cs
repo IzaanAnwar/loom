@@ -53,5 +53,11 @@ public sealed class App : Application, IXamlMetadataProvider
         window = new MainWindow(new AppModel(core));
         window.Activate();
         Program.Log("window shown");
+        if (!Program.Launch.Pinned) ProtocolRegistration.Ensure(Environment.ProcessPath);
+        if (ItemLink.FromArguments(Program.Arguments) is { } shared)
+        {
+            window.Navigate(Destination.Shared);
+            window.Open(new AppModel.Selection.Shared(shared));
+        }
     }
 }
