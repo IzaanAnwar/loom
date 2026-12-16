@@ -147,7 +147,7 @@ The sync records a release by itself once a new prod tag's deploy workflow passe
 
 ## Jira
 Jira cards for loom items come from loom, never by hand: loom writes their labels, dates, people, epic and status and keeps them current. A status or summary someone changes in Jira is kept: loom never writes it back. It shows on the item and in `loom brief`; when loom and Jira both changed, the item's holder is asked once and answers with `loom work jira keep <ID> --jira` or `--loom`. When someone asks for a Jira ticket:
-1. Find the loom item (`loom work find "<words>"`), or create it (`loom work new`) with its repo, type and areas.
+1. Find the loom item (`loom work find "<words>"`). A new one gets its card in one step: `loom work new "<title>" --repo R --type T --area A --jira [--jira-parent <EPIC-KEY>]` (steps 2 and 3 done).
 2. `loom work jira mark <ID>` sends it, under an epic with `--parent <EPIC-KEY>`; an item with children goes on its own.
 3. `loom sync jira` makes or updates the card now (`loom serve` also syncs on its interval). Answer with the card's key from the item.
 
