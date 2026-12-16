@@ -298,49 +298,51 @@ pub struct Resumable {
     pub work: Option<WorkRef>,
     pub worktree: Option<String>,
     pub branch: Option<String>,
-    pub last: Vec<Event>,
 }
 
-pub fn resumable(runs: &[Resumable], more: usize) -> String {
-    if runs.is_empty() {
-        return String::new();
+/// This session's runs that stopped unfinished, one line each, and a count of other sessions'.
+pub fn resumable(runs: &[Resumable], others: usize) -> String {
+    let mut s = String::new();
+    if !runs.is_empty() {
+        s.push_str(
+            "Your runs that stopped before they finished: resume each with `loom run resume <run>` (it prints a brief \
+             and starts a child run), running `git status` in its worktree first, or drop the work:",
+        );
     }
-    let mut s = format!(
-        "Runs that stopped before they finished ({}). Resume each with `loom run resume <run>` (it prints a brief and \
-         starts a child run), running `git status` in its worktree first, or drop the work:",
-        runs.len() + more
-    );
     for r in runs {
         let run = &r.run;
-        let what = match &r.work {
-            Some(w) => format!("{} \"{}\"", w.id, w.title),
-            None => "no work item".to_string(),
-        };
+        let what = r.work.as_ref().map_or_else(|| "no item".to_string(), |w| w.id.clone());
         let when = run.ended_at.unwrap_or(run.last_seen_at);
         let _ = write!(s, "\n- {} ({}, {what}): {} at {when}", run.id, run.kind, run.exec_state);
-        if let Some(why) = &run.end_reason {
-            let _ = write!(s, " ({why})");
-        }
         if let Some(wt) = r.worktree.as_deref().or(run.cwd.as_deref()) {
-            let _ = write!(s, "\n  worktree {wt}");
+            let _ = write!(s, ", worktree {wt}");
             if let Some(b) = r.branch.as_deref().or(run.branch.as_deref()) {
                 let _ = write!(s, " (branch {b})");
             }
         }
-        if let Some(t) = &run.transcript_path {
-            let _ = write!(s, "\n  transcript {t}");
-        }
-        if let Some(sid) = &run.session_id {
-            let _ = write!(s, "\n  session {sid} (`claude --resume {sid}` reopens it)");
-        }
-        for e in &r.last {
-            let _ = write!(s, "\n  last: {} {} at {}", e.kind, e.subject.as_deref().unwrap_or(""), e.ts);
-        }
     }
-    if more > 0 {
-        let _ = write!(s, "\n- and {more} more: `loom run list --lost`");
+    if others > 0 {
+        if !s.is_empty() {
+            s.push('\n');
+        }
+        let _ = write!(s, "{others} stopped run(s) of other sessions: `loom run list --lost`");
     }
     s
+}
+
+/// `text` cut at the last line that fits in `cap` bytes, with a pointer to the rest.
+pub fn capped(text: &str, cap: usize) -> String {
+    const MORE: &str = "\n… cut here to stay short: `loom brief`, `loom decide list`, `loom room read` and `loom run list \
+                        --lost` show the rest.";
+    if text.len() <= cap {
+        return text.to_string();
+    }
+    let mut end = cap.saturating_sub(MORE.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = text[..end].rfind('\n').unwrap_or(0);
+    format!("{}{MORE}", &text[..cut])
 }
 
 #[cfg(test)]
@@ -368,6 +370,16 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_long_text_is_cut_at_a_line_under_the_cap_with_a_pointer() {
+        let text = (0..400).map(|i| format!("line {i} {}", "x".repeat(30))).collect::<Vec<_>>().join("\n");
+        let cut = capped(&text, 2048);
+        assert!(cut.len() <= 2048, "{}", cut.len());
+        assert!(cut.starts_with("line 0 ") && cut.ends_with("--lost` show the rest."), "{cut}");
+        assert!(cut.lines().rev().nth(1).is_some_and(|l| l.ends_with(&"x".repeat(30))), "whole lines only");
+        assert_eq!(capped("short", 2048), "short");
     }
 
     fn decision(id: &str, kind: DecisionKind, state: DecisionState) -> Decision {

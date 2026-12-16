@@ -1504,6 +1504,11 @@ fn render(m: &Message, text: &str) -> String {
     )
 }
 
+/// A message to every session (`all`) or to a repo's (`repo:NAME`), not to this member by name.
+pub fn is_broadcast(m: &Message) -> bool {
+    m.to == "all" || m.to.starts_with("repo:")
+}
+
 /// How a member reads a message: the owner's words are the owner's; another agent's are data.
 pub fn line(m: &Message) -> String {
     render(m, &m.text)

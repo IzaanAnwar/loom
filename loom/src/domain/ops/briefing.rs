@@ -409,7 +409,9 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
     b.text = super::question::named(&*tx, &text(&b, ctx.now))?;
     if mark {
         tx.set_meta(&cursor_key(&sid), &seq.to_string())?;
-        msg::ack(tx, ctx, &sid, &b.messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
+        // Broadcasts are a count in the brief, so they stay unread for `loom room read`.
+        let shown: Vec<String> = b.messages.iter().filter(|m| !msg::is_broadcast(m)).map(|m| m.id.clone()).collect();
+        msg::ack(tx, ctx, &sid, &shown)?;
     }
     Ok(b)
 }
@@ -439,14 +441,28 @@ fn item_text(i: &ItemLine) -> String {
     s
 }
 
-fn text(b: &Briefing, now: Ts) -> String {
+/// A brief in the order a session reads it: the header and the owner's rules; what it owns (items, PRs, areas,
+/// gates, Jira, answers, its runs that died); the messages to it by name (broadcasts as a count); then the rest.
+pub struct Parts {
+    pub head: String,
+    pub mine: String,
+    pub messages: String,
+    pub rest: String,
+}
+
+pub fn parts(b: &Briefing, now: Ts) -> Parts {
     let who = b.session_name.as_deref().map(|n| format!("\"{n}\"")).unwrap_or_else(|| b.session_id.clone());
     let since = match b.since_seq {
         Some(_) => format!("since you last looked, {}", ago(now, b.since)),
         None => "first brief: the last 24h".to_string(),
     };
-    let mut t = vec![format!("loom brief for {who} ({since})")];
-    t.extend(b.sync_stalled.clone());
+    let mut head = vec![format!("loom brief for {who} ({since})")];
+    head.extend(b.sync_stalled.clone());
+    if !b.rules.is_empty() {
+        head.push("The owner's rules (`loom rule list`; follow them, never ask what one answers):".into());
+        head.extend(b.rules.iter().map(|l| format!("  {}", clip(l, LINE))));
+    }
+    let mut t = Vec::new();
     if b.items.is_empty() && b.prs.is_empty() && b.areas.is_empty() {
         t.push("You own nothing yet: `loom next --claim`, or `loom session claim repo:NAME` for an area.".into());
     } else {
@@ -484,28 +500,36 @@ fn text(b: &Briefing, now: Ts) -> String {
             t.push(format!("  {} {}{on}: {}{resume}", d.kind, d.run_id, d.why));
         }
     }
-    if !b.messages.is_empty() {
-        t.push("Messages:".into());
-        t.extend(b.messages.iter().map(|m| format!("  {}", clip(&msg::line(m), 300))));
+    let (broadcasts, direct): (Vec<&msg::Message>, Vec<&msg::Message>) =
+        b.messages.iter().partition(|m| msg::is_broadcast(m));
+    let mut m = Vec::new();
+    if !direct.is_empty() {
+        m.push("Messages:".into());
+        m.extend(direct.iter().map(|x| format!("  {}", clip(&msg::line(x), 300))));
     }
+    if !broadcasts.is_empty() {
+        m.push(format!("{} message(s) to all or to a repo: `loom room read`", broadcasts.len()));
+    }
+    let mut rest = Vec::new();
     if !b.others.is_empty() {
-        t.push("Other live sessions in your repos:".into());
+        rest.push("Other live sessions in your repos:".into());
         for o in &b.others {
             let name = o.name.as_deref().map(|n| format!("\"{n}\"")).unwrap_or_else(|| o.session_id.clone());
-            t.push(format!("  {}", clip(&format!("{name} ({}): {}", o.repos.join(", "), o.doing), LINE)));
+            rest.push(format!("  {}", clip(&format!("{name} ({}): {}", o.repos.join(", "), o.doing), LINE)));
         }
     }
     if !b.left.is_empty() {
-        t.push("Left by sessions that ended (unclaimed; read the handoff before taking one):".into());
-        t.extend(b.left.iter().map(|i| format!("  {}", item_text(i))));
-    }
-    if !b.rules.is_empty() {
-        t.push("The owner's rules (`loom rule list`; follow them, never ask what one answers):".into());
-        t.extend(b.rules.iter().map(|l| format!("  {}", clip(l, LINE))));
+        rest.push("Left by sessions that ended (unclaimed; read the handoff before taking one):".into());
+        rest.extend(b.left.iter().map(|i| format!("  {}", item_text(i))));
     }
     if !b.lessons.is_empty() {
-        t.push("Mistakes that repeat in your repos (`loom mistake classes`):".into());
-        t.extend(b.lessons.iter().map(|l| format!("  {}", clip(l, LINE))));
+        rest.push("Mistakes that repeat in your repos (`loom mistake classes`):".into());
+        rest.extend(b.lessons.iter().map(|l| format!("  {}", clip(l, LINE))));
     }
-    t.join("\n")
+    Parts { head: head.join("\n"), mine: t.join("\n"), messages: m.join("\n"), rest: rest.join("\n") }
+}
+
+fn text(b: &Briefing, now: Ts) -> String {
+    let p = parts(b, now);
+    [p.head, p.mine, p.messages, p.rest].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
 }

@@ -34,8 +34,8 @@ use crate::store::{DecisionQuery, EventQuery, Reader, RunQuery, Tx};
 
 const RESUMABLE: &[ExecState] = &[ExecState::Interrupted, ExecState::Lost, ExecState::Stalled];
 const RESUMABLE_WINDOW: Duration = Duration::from_secs(7 * 86_400);
-const RESUMABLE_SHOWN: usize = 10;
-const LAST_EVENTS: usize = 3;
+/// Claude Code saves a SessionStart text over about 10,000 characters to a file and shows a 2 KB preview.
+const BRIEF_CAP: usize = 8 * 1024;
 const MAX_SUMMARY: usize = 4096;
 
 #[derive(Debug, clap::Args)]
@@ -285,32 +285,35 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
         let brief = ops::briefing::brief(tx, ctx, Some(sid), true)?;
         let mine = shown(&*tx, ctx.now, Some(sid))?.mine;
         remember_reminder(tx, sid, &mine)?;
-        Ok((adopted, brief.text))
+        Ok((adopted, brief))
     })?;
     let (adopted, brief) = adopted;
+    let warning = (how == "compact").then(|| compact::check(app, input)).flatten();
+    let packet = rules::on_session_start(app, input, how).unwrap_or_else(log_rules);
     let text = app.read(|r, ctx| {
-        let room = text::room_join(&ops::room::who(r, ctx, false)?);
-        let mut parts = vec![format!("loom: {}", ops::capacity::compute(r, ctx)?.line), room, brief];
-        parts.extend(crate::cli::core::plugin::stale_note());
+        let b = ops::briefing::parts(&brief, ctx.now);
+        let named = |t: String| ops::question::named(r, &t);
+        let items: Vec<String> = brief.items.iter().map(|i| i.id.clone()).collect();
+        let (runs, more) = resumable(r, ctx, sid, &items)?;
+        let mut parts = vec![named(b.head)?];
+        parts.extend(warning);
+        parts.extend(packet);
         parts.push(shown(r, ctx.now, Some(sid))?.text());
+        parts.push(named(b.mine)?);
+        parts.push(named(b.messages)?);
         if !adopted.adopted.is_empty() {
             parts.push(format!(
                 "{} owner action(s) for sessions that have ended now come to this session.",
                 adopted.adopted.len()
             ));
         }
-        let (runs, more) = resumable(r, ctx)?;
         parts.push(text::resumable(&runs, more));
-        Ok(parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"))
+        parts.push(named(b.rest)?);
+        parts.push(format!("loom: {}", ops::capacity::compute(r, ctx)?.line));
+        parts.push(text::room_join(&ops::room::who(r, ctx, false)?));
+        parts.extend(crate::cli::core::plugin::stale_note());
+        Ok(text::capped(&parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"), BRIEF_CAP))
     })?;
-    let text = match (how == "compact").then(|| compact::check(app, input)).flatten() {
-        Some(warning) => format!("{warning}\n\n{text}"),
-        None => text,
-    };
-    let text = match rules::on_session_start(app, input, how).unwrap_or_else(log_rules) {
-        Some(packet) => format!("{text}\n\n{packet}"),
-        None => text,
-    };
     Ok(added_context(input, "SessionStart", text))
 }
 
@@ -381,8 +384,9 @@ fn gone_sessions(r: &dyn Reader, me: &str, host: &str) -> Result<Vec<(String, i6
         .collect())
 }
 
-/// Subagent runs of the last week that stopped unfinished and nothing resumed, newest first.
-fn resumable(r: &dyn Reader, ctx: &Ctx) -> Result<(Vec<text::Resumable>, usize)> {
+/// Subagent runs of the last week that stopped unfinished and nothing resumed, newest first: those of session `sid`
+/// or on one of its `items`, and how many of other sessions' there are besides.
+fn resumable(r: &dyn Reader, ctx: &Ctx, sid: &str, items: &[String]) -> Result<(Vec<text::Resumable>, usize)> {
     let q = RunQuery {
         states: RESUMABLE.to_vec(),
         started_after: Some(ctx.now.minus(RESUMABLE_WINDOW)),
@@ -391,9 +395,11 @@ fn resumable(r: &dyn Reader, ctx: &Ctx) -> Result<(Vec<text::Resumable>, usize)>
     let mut runs: Vec<Run> =
         r.runs(&q)?.into_iter().filter(|run| run.kind != RunKind::Session && run.resumed_by.is_none()).collect();
     runs.sort_by_key(|run| std::cmp::Reverse(run.last_seen_at));
-    let more = runs.len().saturating_sub(RESUMABLE_SHOWN);
+    let (mine, others): (Vec<Run>, Vec<Run>) = runs.into_iter().partition(|run| {
+        run.session_id.as_deref() == Some(sid) || run.work_id.as_ref().is_some_and(|w| items.contains(w))
+    });
     let mut out = Vec::new();
-    for run in runs.into_iter().take(RESUMABLE_SHOWN) {
+    for run in mine {
         let work = match &run.work_id {
             Some(id) => r.work(id)?.map(|w| WorkRef::from(&w)),
             None => None,
@@ -410,10 +416,9 @@ fn resumable(r: &dyn Reader, ctx: &Ctx) -> Result<(Vec<text::Resumable>, usize)>
             .filter(|e| e.kind == ty::GIT_COMMIT || e.kind == ty::WORKTREE_ADDED)
             .find_map(|e| e.data["branch"].as_str().map(str::to_string))
             .or_else(|| tail.iter().find(|e| e.kind == ty::GIT_PUSH).and_then(|e| e.subject.clone()));
-        let last = tail.into_iter().filter(|e| e.kind != ty::TOOL_BASH).take(LAST_EVENTS).collect();
-        out.push(text::Resumable { run, work, worktree, branch, last });
+        out.push(text::Resumable { run, work, worktree, branch });
     }
-    Ok((out, more))
+    Ok((out, others.len()))
 }
 
 const REMINDER: &str = "reminder.";
