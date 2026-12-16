@@ -43,7 +43,7 @@ impl Paths {
 
     /// `word` as an absolute path: `~` and `$HOME` expanded, a relative one taken from `cwd`, `.` and `..` folded.
     /// On Windows a root-relative path (`\Users\…`) is on `cwd`'s drive, and a drive-relative one (`C:x`) is in
-    /// `cwd` when that is on the same drive, else at that drive's root.
+    /// `cwd` when that is on the same drive; on another drive it could be anywhere there (`d:/**/x`).
     pub fn resolve(&self, cwd: &str, word: &str) -> String {
         let home = self.home.as_str();
         let windows = self.windows;
@@ -73,7 +73,9 @@ impl Paths {
             let letter = w[..2].to_lowercase();
             match &here_drive {
                 Some(d) if *d == letter => format!("{here}/{}", &w[2..]),
-                _ => format!("{letter}/{}", &w[2..]),
+                // Windows remembers a working directory per drive, which the hook can't know: the path could be
+                // anywhere on that drive, so it reads as below every folder there.
+                _ => format!("{letter}/**/{}", &w[2..]),
             }
         } else if w.starts_with('/') {
             format!("{}{w}", here_drive.unwrap_or_default())
@@ -412,7 +414,8 @@ mod windows_tests {
         assert!(read(r"\Users\me\AppData\Local\loom\serve.token", r"C:\work"), "root-relative, on C:");
         assert!(!read(r"\Users\me\AppData\Local\loom\serve.token", r"D:\work"), "root-relative, on D:");
         assert!(read("C:serve.token", r"C:\Users\me\AppData\Local\loom"), "drive-relative in the working dir");
-        assert!(read(r"c:Users\me\AppData\Local\loom\serve.token", r"D:\work"), "another drive: its root");
+        assert!(read("c:serve.token", r"D:\work"), "another drive's working directory is unknown: refused");
+        assert!(!read("d:serve.token", r"C:\work"), "nothing of loom's is on D:");
         assert!(bash("cat '/c/Users/me/AppData/Local/loom/serve.token'", "/c/work"));
         assert!(bash("cat \"$HOME/AppData/Local/loom/serve.token\"", "/c/work"));
         assert!(bash("cat \"${HOME}/AppData/Local/loom/serve.token\"", "/c/work"));

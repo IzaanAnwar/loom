@@ -211,7 +211,8 @@ pub const DATA_DIR_DENIED: &str = "That reaches loom's data directory, where the
      as the owner), or loom's user config directory, which sets who the owner is. Agents act through `loom` \
      commands: `loom db query \"select ...\"` reads loom.db, `loom db backup <file>` copies it, `loom config show` \
      reads the config (`loom config path` names it and every loom database), `loom doctor` checks the setup, and the \
-     owner edits it.";
+     owner edits it. On Windows a drive-relative path on another drive (`C:x` from D:) counts as reaching them when \
+     that drive holds them: the hook can't know that drive's own working directory.";
 
 /// Whether a file tool call (Read, Grep, Glob, Write, Edit, the notebook tools) reaches a guarded directory: the file
 /// or directory it names, and a Glob pattern or Grep glob taken from that directory (or `cwd`).
