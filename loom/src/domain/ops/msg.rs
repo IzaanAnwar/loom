@@ -485,16 +485,21 @@ pub fn sender(e: &Event) -> Option<Member> {
 }
 
 /// The refusal of a text that looks like it carries a credential: its kind and length, never any of it. `local`: the
-/// route ends on this laptop, where the owner's `--confirm-public` can overrule a guess; a teammate's laptop checks
-/// it again.
-fn credential_refusal(f: &crate::domain::mask::Found, local: bool) -> Error {
-    let overrule = match (f.certain, local) {
-        (true, _) => "",
-        (false, true) => {
+/// route ends on this laptop, where the owner's `--confirm-public` can overrule a guess in a `say`, `ask` or `reply`;
+/// a teammate's laptop checks it again.
+fn credential_refusal(f: &crate::domain::mask::Found, local: bool, kind: Kind) -> Error {
+    let confirmable = matches!(kind, Kind::Fyi | Kind::Request | Kind::Reply);
+    let overrule = match (f.certain, local, confirmable) {
+        (true, ..) => "",
+        (false, true, true) => {
             " If it is no secret (a version ref, a variable's name, a placeholder), its owner can send it with \
              `--confirm-public` from their own terminal."
         }
-        (false, false) => {
+        (false, true, false) => {
+            " If it is no secret (a version ref, a variable's name, a placeholder), reword it without the value: only \
+             `room say`, `ask` and `reply` take the owner's `--confirm-public`."
+        }
+        (false, false, _) => {
             " A message to a teammate's laptop is checked again there, so `--confirm-public` doesn't reach it: reword \
              it without the value."
         }
@@ -531,7 +536,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     // A secret by its shape is refused at once; a guess only once the route is known, to say what can overrule it.
     let found = credential_found(text);
     if let Some(f) = found.as_ref().filter(|f| f.certain) {
-        return Err(credential_refusal(f, true));
+        return Err(credential_refusal(f, true, p.kind));
     }
     let mut shared_work = p.shared_work.or_else(|| p.work.as_deref().and_then(|id| id.parse::<crate::contract::SharedId>().ok()));
     let mut work = match &p.work {
@@ -749,7 +754,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     }
     let local = !matches!(to, Some(To::Team(_)));
     if let Some(f) = found.as_ref().filter(|f| !local || !super::team_chat::local_false_positive(ctx, p, f.what)) {
-        return Err(credential_refusal(f, local));
+        return Err(credential_refusal(f, local, p.kind));
     }
     let to_agent = match &to {
         Some(To::Agent(m)) => m.agent.clone(),

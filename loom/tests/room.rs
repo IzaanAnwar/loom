@@ -504,6 +504,11 @@ fn a_guessed_credential_says_what_matched_and_only_the_owner_overrules_it() {
     assert!(agent.is_err(), "an agent can't confirm a false positive");
     let sent = env.as_(&human(), |tx, ctx| msg::post(tx, ctx, &post(guess, true)));
     assert_eq!(sent.recipients, vec!["s2".to_string()], "the owner's confirmation sends it");
+    let w = env.work("Rotate the QA login");
+    let handoff = msg::Post { kind: Kind::Handoff, work: Some(w), ..post(guess, false) };
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &handoff)).unwrap_err();
+    assert!(err.message.contains("reword it without the value"), "a handoff takes no override: {}", err.message);
+    assert!(!err.message.contains("can send it with"), "{}", err.message);
 
     let jwt = format!("eyJhbGciOiJIUzI1NiJ9.{}.sig", "eyJzdWIiOiIxIn0".repeat(2));
     let quoted = format!("set SESSION_TOKEN=\"{jwt}\" on the runner");
