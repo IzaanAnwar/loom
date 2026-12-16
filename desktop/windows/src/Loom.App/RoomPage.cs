@@ -30,6 +30,8 @@ public sealed class RoomPage : Page
     private readonly TextBox compose = new() { PlaceholderText = "Message", AcceptsReturn = false };
     private readonly TextBox threadReply = new() { PlaceholderText = "Reply in thread" };
     private readonly TextBlock status = Ui.Caption("");
+    private readonly TextBlock hint = Ui.Caption("Everyone in the room gets it.", Ui.TextTertiary);
+    private readonly ContentControl catchUpCard = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private List<JsonElement> channelList = [];
     private List<string> members = [];
     /// <summary>The people and sessions the hub lists: teammates on other laptops, never this laptop's sessions.</summary>
@@ -71,14 +73,15 @@ public sealed class RoomPage : Page
         var send = Ui.Button("Send", () => _ = PostAsync(), accent: true, glyph: Ui.GlyphSend).Id("room-send");
         var secret = Ui.Button("Send a secret", () => _ = SecretDialog.ShowAsync(Shell, members), glyph: Ui.GlyphLock).Id("room-secret");
         var inbox = Ui.Button("Sent to you", () => _ = SecretDialog.InboxAsync(Shell), glyph: Ui.GlyphLock).Id("room-sent-to-you");
-        var catchUp = Ui.Button("Catch up", () => _ = CatchUpAsync()).Id("room-catch-up");
-        var composer = Ui.Columns("auto, *, auto, auto, auto, auto", to, compose, send, secret, inbox, catchUp).Margin(12, 8, 12, 12);
-        var center = Ui.Rows("auto, *, auto", status.Margin(12, 8, 12, 0), stream, composer);
+        var composer = Ui.Column(4, Ui.Columns("auto, *, auto, auto, auto", to, compose, send, secret, inbox), hint).Margin(16, 8, 16, 12);
+        var center = Ui.Rows("auto, *, auto", status.Margin(16, 8, 16, 0), stream, composer);
 
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         root.ColumnDefinitions.Add(threadColumn);
-        var side = Ui.Rows("auto, *", Ui.Heading("Channels").Margin(12, 16, 12, 4), channels);
+        channels.Width = 300;
+        var side = Ui.Rows("auto, *", catchUpCard.Margin(10, 12, 10, 4), channels);
+        side.Background = Ui.SubtleFill;
         side.BorderBrush = Ui.Divider;
         side.BorderThickness = new Thickness(0, 0, 1, 0);
         root.Children.Add(side);
@@ -122,6 +125,14 @@ public sealed class RoomPage : Page
             {
                 // No hub linked: the room reaches this laptop's own sessions only.
             }
+            var digest = await Model.CallAsync("room.digest", new { hours = 24 });
+            var parts = new List<string> { TodayPage.Plural((int)(digest.Num("messages") ?? 0), "message") };
+            var unanswered = digest.List("unanswered").Count;
+            if (unanswered > 0) parts.Add($"{TodayPage.Plural(unanswered, "ask")} without an answer");
+            if (digest.List("threads").Count > 0) parts.Add($"{TodayPage.Plural(digest.List("threads").Count, "item thread")} moved");
+            var card = Ui.Card(Ui.Column(4, Ui.BodyStrong("Since yesterday"), Ui.Prose(string.Join(". ", parts) + ".", Ui.TextSecondary, 12)), 12);
+            card.Tapped += (_, _) => _ = CatchUpAsync();
+            catchUpCard.Content = card.Id("room-catch-up", "Catch up").Tip("Open the catch-up");
             DrawChannels();
             await LoadStreamAsync();
             if (openMessage is { } id) await OpenAsync(id);
@@ -135,8 +146,27 @@ public sealed class RoomPage : Page
     private void DrawChannels()
     {
         channels.Items.Clear();
-        if (channelList.Count == 0) channelList = [];
-        foreach (var item in channelList)
+        if (Model.Today?.Asks is { Count: > 0 } asks)
+        {
+            channels.Items.Add(new ListViewHeaderItem { Content = $"Needs a reply · {asks.Count}" });
+            foreach (var ask in asks)
+            {
+                var row = Ui.Columns("auto, *", Ui.Dot("waits"), Ui.Column(1, Ui.Text(ask.FromName ?? "A session"), Ui.Caption(ask.Text, Ui.TextTertiary)).Margin(8, 0, 0, 0));
+                row.Tag = "owner";
+                channels.Items.Add(row.Id($"needs-reply-{ask.Id}"));
+            }
+        }
+        var rooms = channelList.Where(c => c.Str("kind") is "all" or "repo" or "owner").ToList();
+        var threads = channelList.Except(rooms).ToList();
+        if (rooms.Count > 0) channels.Items.Add(new ListViewHeaderItem { Content = "Channels" });
+        Add(rooms);
+        if (threads.Count > 0) channels.Items.Add(new ListViewHeaderItem { Content = $"Item threads · {threads.Count}" });
+        Add(threads);
+    }
+
+    private void Add(IEnumerable<JsonElement> list)
+    {
+        foreach (var item in list)
         {
             var id = item.Str("id") ?? "all";
             var unread = item.Num("unread") ?? 0;
@@ -146,6 +176,8 @@ public sealed class RoomPage : Page
             channels.Items.Add(label.Id($"channel-{id}", item.Str("label") ?? id));
             if (id == channel) channels.SelectedItem = label;
         }
+        hint.Text = channel == "all" ? "Everyone in the room gets it." : channel.StartsWith("repo:", StringComparison.Ordinal)
+            ? "Everyone working on this repo gets it." : "Everyone on the thread gets it, its sessions included.";
     }
 
     private JsonElement? Current => channelList.FirstOrDefault(c => c.Str("id") == channel) is { ValueKind: JsonValueKind.Object } found ? found : null;
@@ -165,7 +197,7 @@ public sealed class RoomPage : Page
             var scroll = Ui.Scroll(column).Id("room-stream");
             stream.Content = scroll;
             scroll.Loaded += (_, _) => scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true);
-            status.Text = page.Num("notices_hidden") is > 0 and var hidden ? $"{hidden} loom notices hidden" : "";
+            status.Text = page.Num("notices_hidden") is > 0 and var hidden ? $"{hidden} status notes from sessions and loom are folded away" : "";
             if (page.Num("read_upto") is { } upto && posts.Count > 0)
             {
                 var newest = posts.Max(p => p.Num("seq") ?? 0);
@@ -187,6 +219,12 @@ public sealed class RoomPage : Page
         if (post.Str("to") is { } target && target != "all") header.Children.Add(Ui.Caption($"to {target}"));
         if (post.Str("work") is { } work) header.Children.Add(Ui.Mono(work));
         var column = Ui.Column(2, header, Ui.Prose(post.Str("text") ?? "").Id($"post-text-{id}"));
+        var mine = post.Str("via") == "board" || (post.Str("direction") == "out" && post.Str("from_session") is null);
+        if (mine)
+        {
+            var recipients = post.List("recipients").Select(r => r.GetString() ?? "").Where(r => r.Length > 0).ToList();
+            column.Children.Add(Ui.Caption(post.Str("acked_at") is { } read ? $"Read {Ui.Ago(read)}" : recipients.Count > 0 ? $"Delivered to {string.Join(", ", recipients)}" : "Sent", Ui.TextTertiary));
+        }
         var replies = post.Num("replies") ?? 0;
         var open = Ui.Subtle(Ui.Caption(replies > 0 ? $"{replies} replies · open thread" : "Reply or see receipts"), () => _ = OpenAsync(id))
             .Id($"open-thread-{id}");

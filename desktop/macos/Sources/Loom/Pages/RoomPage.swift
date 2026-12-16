@@ -2,51 +2,54 @@
 // panes (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
-/// The room as chat (CER-772): who is online (people and their sessions, this laptop's sessions and subagents),
-/// a conversation with a person, a session or an item's thread, delivered and read receipts, agent chatter muted
-/// by default, encrypted text to one teammate, and a catch-up summary.
+/// The room as chat (CER-772, CER-850): on the left a catch-up card, the questions that need a reply, people, this
+/// Mac's sessions, each teammate's sessions and the item threads; on the right the conversation, with the item it is
+/// tied to in its header, receipts on your messages, session status notes folded, and when the reader will see it.
 struct RoomPage: View {
     let model: TodayModel
     @State private var who = PageData("room.who")
     @State private var channels = PageData("room.channels")
     @State private var people = PageData("team.list")
     @State private var waiting = PageData("secret.waiting")
-    @State private var target: RoomTarget? = .catchUp
+    @State private var digest = PageData("room.digest", args: ["hours": 24])
+    @State private var target: RoomTarget? = .channel("all", "Everyone")
     @State private var sendingSecret = false
 
     var body: some View {
         ItemHost(model: model) {
             VStack(spacing: 0) {
-            PageToolbar(model: model, title: "Room") { Spacer() }
-            HSplitView {
-                RoomSidebar(who: who, channels: channels, people: people, waiting: waiting, target: $target)
-                    .frame(minWidth: 220, idealWidth: 260, maxWidth: 340)
-                Group {
-                    switch target {
-                    case .catchUp?: RoomCatchUp(model: model)
-                    case .channel(let id, let label)?: RoomConversation(model: model, target: .channel(id, label))
-                    case .person(let id)?: RoomConversation(model: model, target: .person(id))
-                    case .session(let id, let label)?: RoomSessionChat(model: model, id: id, label: label)
-                    case .teammateSession(let address)?: RoomConversation(model: model, target: .teammateSession(address))
-                    case .secrets?: RoomSecrets(model: model, waiting: waiting)
-                    case nil: ContentUnavailableView("Pick a conversation", systemImage: "bubble.left.and.bubble.right")
+                PageToolbar(model: model, title: "Room") {
+                    Spacer()
+                    IconButton("lock.shield", help: "Send secret text to a teammate: encrypted, opened once") { sendingSecret = true }
+                    IconButton("square.and.pencil", help: "New message to everyone (⌘N)") { target = .channel("all", "Everyone") }
+                }
+                HStack(spacing: 0) {
+                    RoomSidebar(model: model, who: who, channels: channels, people: people, waiting: waiting, digest: digest, target: $target)
+                        .frame(width: 300)
+                        .background(Ink.grouped)
+                        .overlay(alignment: .trailing) { Rectangle().fill(Ink.line).frame(width: 1) }
+                    Group {
+                        switch target {
+                        case .catchUp?: RoomCatchUp(model: model)
+                        case .channel(let id, let label)?: RoomConversation(model: model, target: .channel(id, label))
+                        case .person(let id)?: RoomConversation(model: model, target: .person(id))
+                        case .session(let id, let label)?: RoomSessionChat(model: model, id: id, label: label)
+                        case .teammateSession(let address)?: RoomConversation(model: model, target: .teammateSession(address))
+                        case .secrets?: RoomSecrets(model: model, waiting: waiting)
+                        case nil: ContentUnavailableView("Pick a conversation", systemImage: "bubble.left.and.bubble.right")
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model, people: people.value?.array ?? []) }
             }
-            .toolbar {
-                ToolbarItem {
-                    Button { sendingSecret = true } label: { Label("Send secret text", systemImage: "lock.shield") }
-                        .help("Send text encrypted to one teammate")
-                }
-            }
-            .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model, people: people.value?.array ?? []) }
-            }
+            .background(Ink.window)
         }
         .keepsFresh(who, model, every: 5)
         .keepsFresh(channels, model, every: 5)
         .keepsFresh(people, model, every: 60)
         .keepsFresh(waiting, model, every: 15)
+        .keepsFresh(digest, model, every: 30)
     }
 }
 
@@ -60,95 +63,158 @@ enum RoomTarget: Hashable {
 }
 
 private struct RoomSidebar: View {
+    let model: TodayModel
     let who: PageData
     let channels: PageData
     let people: PageData
     let waiting: PageData
+    let digest: PageData
     @Binding var target: RoomTarget?
 
     var body: some View {
-        List(selection: $target) {
-            Label("Catch up", systemImage: "text.badge.checkmark").tag(RoomTarget.catchUp)
-            if let count = waiting.value?.count, count > 0 {
-                Label("Sent to you", systemImage: "lock.shield").badge(count).tag(RoomTarget.secrets)
-            }
-            Section("People") {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                catchUp
+                if let asks = model.snapshot?.asks, !asks.isEmpty {
+                    MiniHead(title: "Needs a reply", count: asks.count)
+                    ForEach(asks) { ask in
+                        row(.person(ask.fromName ?? ""), lead: AnyView(HealthDot(.waits)), name: ask.fromName ?? "A session", last: ask.text)
+                    }
+                }
+                if let count = waiting.value?.count, count > 0 {
+                    row(.secrets, lead: AnyView(Image(systemName: "lock.shield").foregroundStyle(Ink.ask)), name: "Sent to you",
+                        last: "\(plural(count, "secret")) to open", trailing: "\(count)")
+                }
+                MiniHead(title: "People")
                 let teammates = who.value?["teammates"].array ?? []
                 let listed = (people.value?.array ?? []).compactMap { $0["id"].string }
                 let online = Set(teammates.compactMap { $0["address"].string?.components(separatedBy: "/").first })
                 let everyone = Array(Set(listed).union(online)).sorted()
-                if everyone.isEmpty { Text("No teammates linked").foregroundStyle(.secondary) }
+                if everyone.isEmpty { empty("No teammates linked yet. Link this Mac to a hub to see them.") }
                 ForEach(everyone, id: \.self) { person in
-                    DisclosureGroup {
-                        ForEach(teammates.filter { $0["address"].string?.hasPrefix(person + "/") == true }, id: \.self) { session in
-                            HStack {
-                                Text(session["address"].text.components(separatedBy: "/").dropFirst().joined(separator: "/"))
-                                Spacer()
-                                Text(session["status"].text).font(.caption).foregroundStyle(.secondary)
-                            }
-                            .tag(RoomTarget.teammateSession(session["address"].text))
-                        }
-                    } label: {
-                        HStack {
-                            Circle().fill(online.contains(person) ? Color.green : Color.secondary.opacity(0.4)).frame(width: 7, height: 7)
-                            Text(name(person))
-                        }
-                        .tag(RoomTarget.person(person))
+                    row(.person(person), lead: AnyView(Avatar(name: name(person))), name: name(person),
+                        last: online.contains(person) ? "\(plural(teammates.filter { $0["address"].string?.hasPrefix(person + "/") == true }.count, "session")) working" : "Away",
+                        dot: online.contains(person) ? .working : .off)
+                }
+                MiniHead(title: "Your sessions")
+                let members = (who.value?["members"].array ?? []).filter { $0["parent"].isNull }
+                if members.isEmpty { empty("No live sessions on this Mac.") }
+                ForEach(members, id: \.self) { member in
+                    let state = member["status"].string == "live" || member["status"].string == "working" ? HealthDot.Health.working : .quiet
+                    row(.session(member["session_id"].text, member["handle"].text), lead: AnyView(HealthDot(state)),
+                        name: member["handle"].text, last: member["doing"].string ?? member["status"].text,
+                        trailing: member["unread"].int.flatMap { $0 > 0 ? "\($0)" : nil })
+                }
+                ForEach(everyone.filter { person in teammates.contains { $0["address"].string?.hasPrefix(person + "/") == true } }, id: \.self) { person in
+                    MiniHead(title: "\(name(person))’s sessions")
+                    ForEach(teammates.filter { $0["address"].string?.hasPrefix(person + "/") == true }, id: \.self) { session in
+                        let label = session["address"].text.components(separatedBy: "/").dropFirst().joined(separator: "/")
+                        row(.teammateSession(session["address"].text), lead: AnyView(HealthDot(word: session["status"].string)),
+                            name: label, last: session["doing"].string ?? session["status"].text)
+                    }
+                }
+                let items = (channels.value?.array ?? []).filter { !["all", "owner", "repo"].contains($0["kind"].string ?? "") }
+                let rooms = (channels.value?.array ?? []).filter { ["all", "repo"].contains($0["kind"].string ?? "") }
+                if !rooms.isEmpty {
+                    MiniHead(title: "Channels")
+                    ForEach(rooms, id: \.self) { channel in
+                        row(.channel(channel["id"].text, channel["label"].text),
+                            lead: AnyView(Image(systemName: channel["kind"].string == "all" ? "number" : "folder").foregroundStyle(Ink.tertiary)),
+                            name: channel["label"].text, last: nil, trailing: unread(channel))
+                    }
+                }
+                if !items.isEmpty {
+                    MiniHead(title: "Item threads", count: items.count)
+                    ForEach(items, id: \.self) { channel in
+                        row(.channel(channel["id"].text, channel["label"].text),
+                            lead: AnyView(Text(channel["id"].text).font(TextStyle.mono).foregroundStyle(Ink.tertiary)),
+                            name: channel["label"].text, last: nil, trailing: unread(channel))
                     }
                 }
             }
-            Section("This Mac’s sessions") {
-                let members = who.value?["members"].array ?? []
-                let roots = members.filter { $0["parent"].isNull }
-                if roots.isEmpty { Text("No live sessions").foregroundStyle(.secondary) }
-                ForEach(roots, id: \.self) { member in
-                    sessionRow(member, members: members, depth: 0)
-                }
-            }
-            Section("Channels") {
-                ForEach(channels.value?.array ?? [], id: \.self) { channel in
-                    HStack {
-                        Image(systemName: icon(channel["kind"].string))
-                        Text(channel["label"].text).lineLimit(1)
-                        Spacer()
-                        if let mentions = channel["mentions"].int, mentions > 0 { Text("@\(mentions)").foregroundStyle(.orange) }
-                        if let unread = channel["unread"].int, unread > 0 { Text("\(unread)").monospacedDigit().foregroundStyle(.secondary) }
-                    }
-                    .tag(RoomTarget.channel(channel["id"].text, channel["label"].text))
-                }
-            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 10)
         }
-        .listStyle(.sidebar)
+        .scrollIndicators(.never)
     }
 
-    private func sessionRow(_ member: JSON, members: [JSON], depth: Int) -> AnyView {
-        let children = members.filter { $0["parent"].string == member["handle"].string }
-        return AnyView(Group {
-            HStack {
-                Circle().fill(member["status"].string == "live" || member["status"].string == "working" ? Color.green : Color.secondary.opacity(0.4))
-                    .frame(width: 7, height: 7)
-                Text(member["handle"].text).lineLimit(1)
-                Spacer()
-                if let unread = member["unread"].int, unread > 0 { Text("\(unread)").foregroundStyle(.secondary) }
+    /// Since the last day: how many messages, what asked you, and how many status notes are folded away.
+    @ViewBuilder
+    private var catchUp: some View {
+        if let digest = digest.value {
+            Button {
+                target = .catchUp
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Since yesterday").font(TextStyle.headline).foregroundStyle(Ink.label)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
+                    }
+                    Text(summary(digest)).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .surface()
+                .contentShape(Rectangle())
             }
-            .padding(.leading, CGFloat(depth) * 14)
-            .help(member["doing"].string ?? member["status"].text)
-            .tag(RoomTarget.session(member["session_id"].text, member["handle"].text))
-            ForEach(children, id: \.self) { child in sessionRow(child, members: members, depth: depth + 1) }
-        })
+            .buttonStyle(PressStyle())
+            .padding(.bottom, 4)
+            .help("Open the catch-up")
+        }
+    }
+
+    private func summary(_ digest: JSON) -> String {
+        var parts = ["\(plural(digest["messages"].int ?? 0, "message"))"]
+        let unanswered = digest["unanswered"].count
+        if unanswered > 0 { parts.append("\(plural(unanswered, "ask")) without an answer") }
+        let asked = digest["decisions_asked"].int ?? 0
+        if asked > 0 { parts.append("\(plural(asked, "decision")) asked, \(digest["decisions_answered"].int ?? 0) answered") }
+        let threads = digest["threads"].count
+        if threads > 0 { parts.append("\(plural(threads, "item thread")) moved") }
+        return parts.joined(separator: ". ") + "."
+    }
+
+    private func unread(_ channel: JSON) -> String? {
+        if let mentions = channel["mentions"].int, mentions > 0 { return "@\(mentions)" }
+        return channel["unread"].int.flatMap { $0 > 0 ? "\($0)" : nil }
+    }
+
+    private func empty(_ text: String) -> some View {
+        Text(text).font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.horizontal, 10).padding(.bottom, 4)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func row(_ value: RoomTarget, lead: AnyView, name: String, last: String?, trailing: String? = nil,
+                     dot: HealthDot.Health? = nil) -> some View {
+        let isOn = target == value
+        return Button {
+            target = value
+        } label: {
+            HStack(spacing: 10) {
+                lead.frame(minWidth: 20)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label).lineLimit(1)
+                    if let last, !last.isEmpty {
+                        Text(last).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                if let trailing { Text(trailing).font(TextStyle.caption).monospacedDigit().foregroundStyle(Ink.tertiary) }
+                if let dot { HealthDot(dot, size: 6) }
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: 40)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isOn ? Ink.accentFill : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private func name(_ id: String) -> String {
         people.value?.array.first { $0["id"].string == id }?["name"].string ?? id
-    }
-
-    private func icon(_ kind: String?) -> String {
-        switch kind {
-        case "all": "number"
-        case "owner": "person.crop.circle"
-        case "repo": "folder"
-        default: "square.stack"
-        }
     }
 }
 
@@ -161,51 +227,59 @@ private struct RoomCatchUp: View {
     var body: some View {
         PageBody(data: data, title: "Room") { digest in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        PageHeading(title: "Catch up")
+                        Text("Catch up").displayStyle().foregroundStyle(Ink.label)
+                        Spacer()
                         Picker("Since", selection: $hours) {
                             Text("Last 8 hours").tag(8)
                             Text("Last day").tag(24)
                             Text("Last 3 days").tag(72)
                             Text("Last week").tag(168)
                         }
+                        .labelsHidden()
                         .fixedSize()
                     }
-                    HStack(spacing: 10) {
-                        PageStat(label: "messages", value: digest["messages"].text)
-                        PageStat(label: "decisions asked", value: digest["decisions_asked"].text)
-                        PageStat(label: "answered", value: digest["decisions_answered"].text)
-                        PageStat(label: "unanswered asks", value: "\(digest["unanswered"].count)")
-                    }
+                    Text("\(plural(digest["messages"].int ?? 0, "message")), \(plural(digest["decisions_asked"].int ?? 0, "decision")) asked and \(digest["decisions_answered"].text) answered, \(plural(digest["unanswered"].count, "ask")) still open.")
+                        .font(TextStyle.body).foregroundStyle(Ink.secondary)
                     if let supervisor = digest["supervisor"]["handle"].string {
                         Label("\(supervisor) takes your questions while you are away", systemImage: "person.badge.shield.checkmark")
+                            .font(TextStyle.callout).foregroundStyle(Ink.secondary)
                     }
                     let members = digest["by_member"].array
                     if !members.isEmpty {
-                        PageHeading(title: "Who spoke", count: members.count)
-                        Text(members.map { "\($0[0].text) \($0[1].text)" }.joined(separator: " · ")).foregroundStyle(.secondary)
+                        Text("Who spoke: " + members.map { "\($0[0].text) \($0[1].text)" }.joined(separator: " · "))
+                            .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
                     }
-                    PageHeading(title: "Threads", count: digest["threads"].count)
-                    if digest["threads"].array.isEmpty { EmptyLine("No item threads moved in this window.") }
-                    ForEach(digest["threads"].array, id: \.self) { thread in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                ItemLink(id: thread["work"].text, title: thread["title"].string)
-                                Spacer()
-                                if let open = thread["open_requests"].int, open > 0 { StateChip("\(open) open", tint: .orange) }
-                                Ago(value: thread["last_at"])
+                    SectionHead(title: "Item threads", count: digest["threads"].count)
+                    if digest["threads"].array.isEmpty {
+                        Text("No item thread moved in this window.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(digest["threads"].array, id: \.self) { thread in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    ItemLink(id: thread["work"].text, title: thread["title"].string)
+                                    Spacer()
+                                    if let open = thread["open_requests"].int, open > 0 { ToneChip("\(open) open", tone: .ask) }
+                                    Ago(value: thread["last_at"])
+                                }
+                                Text("\(thread["last_from"].text): \(thread["last_text"].text)").font(TextStyle.callout)
+                                    .foregroundStyle(Ink.secondary).lineLimit(2)
                             }
-                            Text("\(thread["last_from"].text): \(thread["last_text"].text)").lineLimit(2).foregroundStyle(.secondary)
+                            .padding(12)
+                            .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
                         }
                     }
+                    .surface(Radius.group)
                     let pins = digest["pins"].array
                     if !pins.isEmpty {
-                        PageHeading(title: "Pinned", count: pins.count)
+                        SectionHead(title: "Pinned", count: pins.count)
                         ForEach(pins, id: \.self) { pin in FactRow(title: pin["text"].text, subtitle: pin["kind"].string) { Ago(value: pin["at"]) } }
                     }
                 }
-                .padding(20)
+                .padding(Gap.page)
+                .frame(maxWidth: 760, alignment: .leading)
             }
         }
         .onChange(of: hours) { _, value in
@@ -268,6 +342,17 @@ private struct RoomConversation: View {
         to == "all" ? "Message the room" : "Message " + to
     }
 
+    /// When the reader will see it.
+    private var hint: String {
+        switch target {
+        case .person: "They get it on their laptops at once."
+        case .teammateSession: "That session reads it after its next step."
+        default: work == nil ? "Everyone in the room gets it." : "Everyone on the thread gets it, its sessions included."
+        }
+    }
+
+    @Environment(\.openItem) private var openItem
+
     /// The item an item channel's messages are about.
     private var work: String? {
         if case .channel(let id, _) = target, !["all", "owner"].contains(id), !id.hasPrefix("repo:") { return id }
@@ -277,45 +362,51 @@ private struct RoomConversation: View {
     var body: some View {
         HSplitView {
             VStack(spacing: 0) {
-                HStack {
-                    Text(title).font(.headline)
+                HStack(spacing: 10) {
+                    if case .person(let id) = target { Avatar(name: id, size: 28) } else {
+                        Image(systemName: work == nil ? "number" : "rectangle.split.3x1").foregroundStyle(Ink.tertiary).frame(width: 28)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title).font(TextStyle.title).foregroundStyle(Ink.label)
+                        if let work {
+                            Button { openItem(work) } label: { Text("\(work) · open the item").font(TextStyle.callout) }
+                                .buttonStyle(.plain).foregroundStyle(Ink.accent)
+                        }
+                    }
                     Spacer()
-                    Toggle("Show agent chatter", isOn: $chatter).toggleStyle(.switch).controlSize(.small)
-                        .help("Messages between sessions and loom’s notices are muted unless you show them")
+                    Toggle("Status notes", isOn: $chatter).toggleStyle(.switch).controlSize(.mini)
+                        .help("Notes between sessions and loom’s notices are folded away unless you show them")
                 }
-                .padding(10)
-                Divider()
+                .padding(.horizontal, Gap.xl)
+                .frame(minHeight: 56)
+                .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
                 PageBody(data: data, title: title) { page in
                     let posts = filtered(page["posts"].array)
                     ScrollViewReader { reader in
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 8) {
                                 if let hidden = page["notices_hidden"].int, hidden > 0, !chatter {
-                                    Text("\(plural(hidden, "notice")) from loom muted").font(.caption).foregroundStyle(.secondary)
+                                    Button("\(plural(hidden, "status note")) hidden · Show") { chatter = true }
+                                        .buttonStyle(.loom(.plain, small: true))
                                 }
-                                if posts.isEmpty { EmptyLine("No messages here yet.") }
+                                if posts.isEmpty {
+                                    Text("No messages here yet.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                                }
                                 ForEach(posts.reversed(), id: \.self) { post in
                                     RoomBubble(post: post, selected: open == post["id"].string)
                                         .onTapGesture { open = post["id"].string }
                                         .id(post["id"].text)
                                 }
                             }
-                            .padding(12)
+                            .padding(.horizontal, Gap.xl)
+                            .padding(.vertical, 12)
                         }
                         .onAppear { if let last = posts.first?["id"].string { reader.scrollTo(last, anchor: .bottom) } }
                     }
                 }
-                Divider()
-                HStack(alignment: .bottom) {
-                    TextField(placeholder, text: $draft, axis: .vertical)
-                        .lineLimit(1...6)
-                        .onSubmit(send)
+                Composer(placeholder: placeholder, draft: $draft, hint: hint, isBusy: data.acting, send: send) {
                     Toggle("Ask", isOn: $asRequest).toggleStyle(.checkbox).help("Send as a request that waits for an answer")
-                    Button("Send", action: send)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || data.acting)
                 }
-                .padding(10)
             }
             .frame(minWidth: 360)
             if let open {
@@ -376,31 +467,58 @@ private struct RoomBubble: View {
     private var mine: Bool { post["via"].string == "board" || post["direction"].string == "out" && post["from_session"].isNull }
 
     var body: some View {
-        HStack {
-            if mine { Spacer(minLength: 60) }
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(post["who"].string ?? post["from_name"].string ?? post["from_actor"].text).font(.caption.weight(.semibold))
-                    if let to = post["to"].string, !to.isEmpty, to != "all" { Text("→ \(to)").font(.caption).foregroundStyle(.secondary) }
-                    if let kind = post["kind"].string, kind != "fyi" { StateChip(kind) }
-                    Spacer(minLength: 4)
-                    Ago(value: post["at"])
-                }
-                Text(post["text"].text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    if let work = post["work"].string { ItemLink(id: work) }
-                    if let replies = post["replies"].int, replies > 0 { Text(plural(replies, "reply")).font(.caption).foregroundStyle(.secondary) }
-                    if post["open"].bool { StateChip("waiting for an answer", tint: .orange) }
-                    if mine { Image(systemName: post["acked_at"].isNull ? "checkmark" : "checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)
-                        .help(post["acked_at"].isNull ? "Sent" : "Read") }
-                }
+        VStack(alignment: .leading, spacing: 4) {
+            MessageRow(name: post["who"].string ?? post["from_name"].string ?? post["from_actor"].text,
+                       isSession: !post["from_session"].isNull, isMine: mine, at: post["at"].string ?? "",
+                       text: post["text"].text, receipt: receipt)
+            HStack(spacing: 8) {
+                if let kind = post["kind"].string, kind == "request" { ToneChip(post["open"].bool ? "Waits for an answer" : "Asked", tone: .ask) }
+                if let work = post["work"].string { ItemLink(id: work) }
+                if let replies = post["replies"].int, replies > 0 { Text(plural(replies, "reply")).font(TextStyle.caption).foregroundStyle(Ink.tertiary) }
             }
-            .padding(8)
-            .background(selected ? Color.accentColor.opacity(0.15) : mine ? Color.accentColor.opacity(0.07) : Color.secondary.opacity(0.07),
-                        in: RoundedRectangle(cornerRadius: 8))
-            if !mine { Spacer(minLength: 60) }
+            .padding(.leading, 38)
         }
+        .padding(.horizontal, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Ink.accentFill : .clear))
         .contentShape(Rectangle())
+    }
+
+    private var receipt: String? {
+        guard mine else { return nil }
+        if let read = post["acked_at"].date { return "Read \(read.formatted(date: .omitted, time: .shortened))" }
+        let to = post["recipients"].array.compactMap(\.string)
+        return to.isEmpty ? "Sent" : "Delivered to \(to.joined(separator: ", "))"
+    }
+}
+
+/// The message box at a conversation's foot: secret-free text, Send, and when the reader will see it.
+struct Composer<Extra: View>: View {
+    let placeholder: String
+    @Binding var draft: String
+    let hint: String
+    let isBusy: Bool
+    let send: () -> Void
+    @ViewBuilder var extra: () -> Extra
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(placeholder, text: $draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...6)
+                    .onSubmit(send)
+                    .accessibilityLabel(placeholder)
+                extra()
+                SendButton(help: "Send (↩)", isEnabled: !draft.trimmed.isEmpty && !isBusy, action: send)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(Ink.card))
+            .overlay(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).strokeBorder(Ink.strongLine))
+            Text(hint).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+        }
+        .padding(.horizontal, Gap.xl)
+        .padding(.vertical, 12)
     }
 }
 
@@ -489,14 +607,32 @@ private struct RoomSessionChat: View {
             PageBody(data: data, title: label) { view in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(label).font(.headline)
-                            if let status = view["lane"]["status"].string { StateChip.stage(status) }
-                            Spacer()
-                            if let work = view["lane"]["now"]["work"]["id"].string { ItemLink(id: work, title: view["lane"]["now"]["work"]["title"].string) }
+                        HStack(spacing: 10) {
+                            Image(systemName: "terminal").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.secondary)
+                                .frame(width: 28, height: 28)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Ink.fill))
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 6) {
+                                    Text(label).font(TextStyle.title).foregroundStyle(Ink.label)
+                                    Text("your session").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.tertiary)
+                                        .padding(.horizontal, 5).overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Ink.strongLine))
+                                    if let status = view["lane"]["status"].string {
+                                        HealthDot(word: status)
+                                        Text(status.words).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                                    }
+                                }
+                                if let work = view["lane"]["now"]["work"]["id"].string {
+                                    ItemLink(id: work, title: view["lane"]["now"]["work"]["title"].string)
+                                }
+                            }
                         }
-                        if let summary = view["lane"]["now"]["summary"].string { Text(summary).foregroundStyle(.secondary) }
-                        if view["messages"].array.isEmpty { EmptyLine("No messages with this session yet.") }
+                        .padding(.bottom, 6)
+                        if let summary = view["lane"]["now"]["summary"].string {
+                            Text(summary).font(TextStyle.callout).foregroundStyle(Ink.secondary)
+                        }
+                        if view["messages"].array.isEmpty {
+                            Text("No messages with this session yet.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                        }
                         ForEach(view["messages"].array, id: \.self) { message in
                             RoomBubble(post: message, selected: false)
                         }
@@ -504,17 +640,13 @@ private struct RoomSessionChat: View {
                     .padding(12)
                 }
             }
-            Divider()
-            HStack {
-                TextField("Message \(label): it reads it on its next turn", text: $draft, axis: .vertical).lineLimit(1...6)
-                Button("Send") {
-                    let text = draft
-                    Task { if await data.act(model, "session.message", ["id": .string(id), "text": .string(text)]) { draft = "" } }
-                }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || data.acting)
+            Composer(placeholder: "Message \(label)", draft: $draft,
+                     hint: "\(label) reads messages after its next step, usually within a minute.", isBusy: data.acting) {
+                let text = draft
+                Task { if await data.act(model, "session.message", ["id": .string(id), "text": .string(text)]) { draft = "" } }
+            } extra: {
+                EmptyView()
             }
-            .padding(10)
         }
         .keepsFresh(data, model, every: 4, key: id)
     }
