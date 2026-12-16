@@ -1062,14 +1062,17 @@ fn a_gated_item_stays_on_accept_and_the_owner_is_told_why() {
 #[test]
 fn not_secret_stays_local_and_a_teammates_message_is_refused_with_a_reword() {
     let (mut a, _b, _hub) = two_laptops("not-secret");
-    let p = Post {
-        kind: Kind::Fyi,
-        to: Some("bo".into()),
-        text: "the QA admin's new login is Upd4ted!2025".into(),
-        not_secret: true,
-        ..Default::default()
-    };
-    let err = a.try_as(&session("a1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &p)).unwrap_err();
-    assert_eq!(err.exit, 3);
-    assert!(err.message.contains("teammate's laptop") && !err.message.contains("send it again with"), "{}", err.message);
+    for not_secret in [false, true] {
+        let p = Post {
+            kind: Kind::Fyi,
+            to: Some("bo".into()),
+            text: "the QA admin's new login is Upd4ted!2025".into(),
+            not_secret,
+            ..Default::default()
+        };
+        let err = a.try_as(&session("a1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &p)).unwrap_err();
+        assert_eq!(err.exit, 3);
+        let m = &err.message;
+        assert!(m.contains("teammate's laptop") && !m.contains("--not-secret."), "flag {not_secret}: {m}");
+    }
 }

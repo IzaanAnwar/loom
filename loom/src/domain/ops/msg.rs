@@ -519,8 +519,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             text.chars().count()
         )));
     }
+    // A secret by its shape is refused at once; a guess only once the route is known, to say what can overrule it.
     let found = credential_found(text);
-    if let Some(f) = found.as_ref().filter(|f| f.certain || !p.not_secret) {
+    if let Some(f) = found.as_ref().filter(|f| f.certain) {
         return Err(credential_refusal(f, true));
     }
     let work = match &p.work {
@@ -726,8 +727,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     if matches!(to, Some(To::Team(_))) && !p.files.is_empty() {
         return Err(Error::refused("files never leave this laptop: a team message carries text only"));
     }
-    if let Some(f) = found.as_ref().filter(|_| matches!(to, Some(To::Team(_)))) {
-        return Err(credential_refusal(f, false));
+    let local = !matches!(to, Some(To::Team(_)));
+    if let Some(f) = found.as_ref().filter(|_| !local || !p.not_secret) {
+        return Err(credential_refusal(f, local));
     }
     let to_agent = match &to {
         Some(To::Agent(m)) => m.agent.clone(),

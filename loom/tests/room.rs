@@ -502,7 +502,16 @@ fn a_guessed_credential_says_what_matched_and_can_be_overruled() {
     assert!(err.message.contains("--not-secret"), "{}", err.message);
     let sent = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &post(guess, true)));
     assert_eq!(sent.recipients, vec!["s2".to_string()]);
+    let stored = env
+        .db
+        .read(|r| r.events(&loom::store::EventQuery { kinds: vec![ty::MSG_SENT.into()], ..Default::default() }))
+        .unwrap();
+    assert!(stored.iter().all(|e| e.data.get("not_secret").is_none()), "the flag is the request's, not stored");
 
+    let jwt = format!("eyJhbGciOiJIUzI1NiJ9.{}.sig", "eyJzdWIiOiIxIn0".repeat(2));
+    let quoted = format!("set SESSION_TOKEN=\"{jwt}\" on the runner");
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(&quoted, true))).unwrap_err();
+    assert!(err.message.contains("a JWT"), "a quoted assignment is no guess: {}", err.message);
     let token = format!("the token is ghp_{}", "A1b2C3d4e5".repeat(4));
     let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(&token, true))).unwrap_err();
     assert_eq!(err.exit, 3, "a known token format is refused all the same");

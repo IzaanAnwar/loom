@@ -260,7 +260,10 @@ impl Found {
 /// What a word's shape alone proves it is: a known token format, an AWS key id, a password in a URL or a JWT. The
 /// word may be an assignment (`KEY=eyJ…`, `token:ghp_…`): its value is checked as well.
 fn certain_shape(w: &str) -> Option<&'static str> {
-    let value = w.split_once(['=', ':']).map(|(_, v)| v).filter(|v| !v.starts_with("//"));
+    let value = w
+        .split_once(['=', ':'])
+        .map(|(_, v)| v.trim_matches(|c: char| matches!(c, '"' | '\'' | '`')))
+        .filter(|v| !v.starts_with("//"));
     if TOKEN_PREFIXES.iter().any(|p| w.find(p).is_some_and(|at| token_run(&w[at + p.len()..]) >= 10))
         || w.find("AKIA").is_some_and(|at| {
             let id = &w[at + 4..];
@@ -323,11 +326,17 @@ pub fn credential_found(text: &str) -> Option<Found> {
     text.lines().find_map(credential_pair).or_else(|| stacked_login(text))
 }
 
-/// A value written as a reference no secret can be mistaken for: a workflow expression (`secrets.NPM_TOKEN`,
-/// `${{ secrets.X }}`, `vars.X`, `env.X`). A bare name or version in a secret's field stays under the usual checks.
+/// A value written as a reference no secret can be mistaken for: a workflow expression, `secrets.NAME`,
+/// `vars.NAME`, `env.NAME`, `inputs.NAME` or `steps.ID.outputs.NAME` (names of letters, digits, `_` and `-`), whole.
+/// A bare name or version in a secret's field stays under the usual checks.
 fn expression(v: &str) -> bool {
     let v = v.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')'));
-    ["secrets.", "vars.", "env.", "inputs.", "steps.", "${{"].iter().any(|p| v.starts_with(p))
+    let Some((scope, path)) = v.split_once('.') else { return false };
+    let name = |n: &str| {
+        n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    };
+    ["secrets", "vars", "env", "inputs", "steps"].contains(&scope) && path.split('.').all(name)
 }
 
 /// `name@version` with a lower-case name (a package, an action, `owner/action`): the version a `v` and a number
@@ -352,7 +361,7 @@ fn credential_pair(line: &str) -> Option<Found> {
     for (i, w) in words.iter().enumerate() {
         if i > 0
             && PAIR_ARROWS.contains(w)
-            && let Some(v) = words.get(i + 1).filter(|v| pair_secret(v))
+            && let Some(v) = words.get(i + 1).filter(|v| loose_secret(v))
         {
             return Some(Found::guess("a login and password", v));
         }
@@ -361,7 +370,7 @@ fn credential_pair(line: &str) -> Option<Found> {
         let w = w.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
         PAIR_WORDS.contains(&w.as_str())
     })?;
-    words[login + 1..].iter().find(|v| pair_secret(v)).map(|v| Found::guess("a login and password", v))
+    words[login + 1..].iter().find(|v| loose_secret(v)).map(|v| Found::guess("a login and password", v))
 }
 
 /// `text` with each line that carries a credential replaced by `[withheld: looks like …]`: what `credential_in`
@@ -372,7 +381,7 @@ pub fn withhold_lines(text: &str) -> String {
     for (i, line) in lines.iter().enumerate() {
         let stacked = || {
             let t = line.trim();
-            !t.is_empty() && !t.contains(char::is_whitespace) && pair_secret(t) && {
+            !t.is_empty() && !t.contains(char::is_whitespace) && loose_secret(t) && {
                 let above = lines[..i].iter().rev().filter(|l| !l.trim().is_empty()).take(3).copied();
                 let window: Vec<&str> = above.collect::<Vec<_>>().into_iter().rev().chain([*line]).collect();
                 stacked_login(&window.join("\n")).is_some()
@@ -392,7 +401,7 @@ pub fn withhold_lines(text: &str) -> String {
 fn stacked_login(text: &str) -> Option<Found> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     lines.iter().enumerate().find_map(|(i, line)| {
-        let alone = !line.contains(char::is_whitespace) && pair_secret(line);
+        let alone = !line.contains(char::is_whitespace) && loose_secret(line);
         let under_login = lines[i.saturating_sub(3)..i].iter().any(|above| {
             !above.contains(char::is_whitespace)
                 || above.split_whitespace().any(|w| {
@@ -418,7 +427,7 @@ fn price(v: &str) -> bool {
 /// a price or a `repo#123` ref.
 fn pair_secret(v: &str) -> bool {
     let v = v.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | ':' | '.' | '(' | ')' | '*' | '_'));
-    if !generated(v) || v.contains('/') || v.contains("${") || v.contains("$(") || price(v) || version_ref(v) || expression(v) {
+    if !generated(v) || v.contains('/') || v.contains("${") || v.contains("$(") || price(v) || expression(v) {
         return false;
     }
     if v.split_once('@').is_some_and(|(user, host)| !user.is_empty() && host.contains('.')) {
@@ -429,6 +438,13 @@ fn pair_secret(v: &str) -> bool {
     }
     let inner: Vec<char> = v.chars().collect();
     inner[1..inner.len() - 1].iter().any(|c| "!@#$%^&*".contains(*c))
+}
+
+/// `pair_secret` for a word found beside a login word or an arrow, not in a secret's own field: a version ref there
+/// (`checkout@v3 -> checkout@v4`) is no password.
+fn loose_secret(v: &str) -> bool {
+    let bare = v.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | ':' | '.' | '(' | ')' | '*' | '_'));
+    pair_secret(v) && !version_ref(bare)
 }
 
 /// Short names a password goes by, matched whole (`pass` inside "bypass" or "passed" is not one).
@@ -608,7 +624,14 @@ mod tests {
     /// it stays a guess for every caller (hub ingress, transcript export), never exempt.
     #[test]
     fn a_name_or_version_in_a_secrets_field_is_still_a_guess() {
-        for text in ["api_key=OPENAI_API_KEY", "password: SUPER_SECRET_2", "password=tool@v4.2.1x"] {
+        for text in [
+            "api_key=OPENAI_API_KEY",
+            "password: SUPER_SECRET_2",
+            "password=tool@v4.2.1",
+            "pwd: toolkit@v4",
+            "pw=reactdom@v18",
+            "token: secrets.NPM_TOKEN!x",
+        ] {
             let f = credential_found(text).unwrap_or_else(|| panic!("{text}"));
             assert!(!f.certain, "{text}: {f:?}");
         }
@@ -625,6 +648,8 @@ mod tests {
             "db at postgres://app:pa55word@db.internal/app".to_string(),
             jwt.clone(),
             format!("SESSION_TOKEN={jwt}"),
+            format!("SESSION_TOKEN=\"{jwt}\""),
+            format!("token='{jwt}'"),
             format!("the token is {jwt}"),
             "Authorization: Bearer abcDEF123456789".to_string(),
         ];
