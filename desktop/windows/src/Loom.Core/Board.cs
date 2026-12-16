@@ -127,8 +127,10 @@ public sealed class BoardFilter
     public HashSet<string> Labels { get; } = [];
     public HashSet<string> Stages { get; } = [];
     public string? Module { get; set; }
+    /// <summary>The board shows archived items only, instead of the open ones.</summary>
+    public bool ShowsArchived { get; set; }
 
-    public bool HasFilters => Assignees.Count > 0 || Labels.Count > 0 || Stages.Count > 0 || Module is not null;
+    public bool HasFilters => Assignees.Count > 0 || Labels.Count > 0 || Stages.Count > 0 || Module is not null || ShowsArchived;
 
     public void Clear()
     {
@@ -136,6 +138,7 @@ public sealed class BoardFilter
         Labels.Clear();
         Stages.Clear();
         Module = null;
+        ShowsArchived = false;
     }
 
     public bool InSpace(BoardItem item, IReadOnlyList<Space> spaces) =>
@@ -169,6 +172,14 @@ public sealed record GroupProgress(string Key, string Title, int Done, int Total
         items.Where(i => i.Module is not null && !i.IsArchived).GroupBy(i => i.Module!)
             .Select(g => new GroupProgress(g.Key, titleOf(g.Key) ?? g.Key, g.Count(i => i.IsDone), g.Count(), g.ToList()))
             .OrderBy(g => g.Title, StringComparer.CurrentCulture).ToList();
+
+    /// <summary>The board's list: every item under its module ("No module" last), modules by title, each group sorted
+    /// closest to shipping first.</summary>
+    public static IReadOnlyList<GroupProgress> ByModule(IEnumerable<BoardItem> items, Func<string, string?> titleOf) =>
+        items.GroupBy(i => i.Module ?? "")
+            .Select(g => new GroupProgress(g.Key, g.Key.Length == 0 ? "No module" : titleOf(g.Key) ?? g.Key, g.Count(i => i.IsDone), g.Count(),
+                g.OrderByDescending(i => Array.IndexOf(Loom.Core.Stages.Order, i.Stage)).ThenBy(i => i.Id, StringComparer.Ordinal).ToList()))
+            .OrderBy(g => g.Key.Length == 0).ThenBy(g => g.Title, StringComparer.CurrentCulture).ToList();
 
     public static IReadOnlyList<GroupProgress> Labels(IEnumerable<BoardItem> items) =>
         items.Where(i => !i.IsArchived).SelectMany(i => i.Labels.Select(label => (label, i))).GroupBy(p => p.label)

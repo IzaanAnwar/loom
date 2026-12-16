@@ -161,37 +161,6 @@ public sealed class RunsPage : RemotePage
     }
 }
 
-/// <summary>What happened, newest first: pushes, PRs, CI, deploys, releases, stage changes, evidence, decisions and
-/// room messages, from facts (feed.get).</summary>
-public sealed class FeedPage : RemotePage
-{
-    private readonly Segmented kind = new("feed", ["All", "PR", "CI", "Release", "Decision", "Room"]);
-
-    public FeedPage(MainWindow shell) : base(shell, "feed-page") => kind.Changed += Reload;
-
-    protected override (string, object?) Source => kind.Value == "All"
-        ? ("feed.get", new { limit = 100 })
-        : ("feed.get", new { limit = 100, kind = kind.Value.ToLowerInvariant() });
-
-    protected override FrameworkElement Build(JsonElement data)
-    {
-        var lines = (data.ValueKind == JsonValueKind.Array ? data.List() : data.List("lines")).Select(line =>
-        {
-            var works = string.Join(", ", line.List("works").Select(w => w.Str("id")));
-            var row = Ui.Column(2, Ui.Columns("*, auto", Ui.Prose(line.Str("text") ?? ""), Ui.Caption(Ui.Ago(line.Str("at")))),
-                Ui.Caption($"{line.Str("who")} · {line.Str("kind")} · {line.Str("repo")} {works}"));
-            if (line.Field("pr") is { } pr && pr.Str("url") is { } url)
-            {
-                var link = new HyperlinkButton { Content = $"#{pr.Num("number")} {pr.Str("title")}", Padding = new Thickness(0) };
-                link.Click += (_, _) => Ui.Open(url);
-                row.Children.Add(link);
-            }
-            return (UIElement)row.Margin(8, 4, 8, 4);
-        }).ToList();
-        return Paged("Feed", kind.Element, Section("Newest first", lines, "Nothing happened yet."));
-    }
-}
-
 /// <summary>An item's own page: where it stands, the next step, its proofs, PRs, decisions, comments and handoff,
 /// with comment, handoff, plan and PR link actions (work.*). Opened from the item panel.</summary>
 public sealed class WorkPage : RemotePage

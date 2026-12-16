@@ -128,6 +128,25 @@ public class BoardTests
     }
 
     [Fact]
+    public void The_list_groups_by_module_closest_to_shipping_first_and_archived_is_a_filter()
+    {
+        var items = new[]
+        {
+            BoardItem.From(Card("shared:a") with { Parent = "shared:m", Stage = "building" }),
+            BoardItem.From(Card("shared:b") with { Parent = "shared:m", Stage = "in_prod" }),
+            BoardItem.From(Card("shared:c") with { Stage = "in_pr" }),
+        };
+        var groups = GroupProgress.ByModule(items, id => id == "shared:m" ? "Billing" : null);
+        Assert.Equal(["Billing", "No module"], groups.Select(g => g.Title));
+        Assert.Equal((1, 2), (groups[0].Done, groups[0].Total));
+        Assert.Equal(["shared:b", "shared:a"], groups[0].Items.Select(i => i.Id));
+        var filter = new BoardFilter { ShowsArchived = true };
+        Assert.True(filter.HasFilters);
+        filter.Clear();
+        Assert.False(filter.ShowsArchived);
+    }
+
+    [Fact]
     public void An_edit_sends_only_what_changed_and_null_clears()
     {
         var item = Card("shared:e", assignee: "alex", labels: ["release"]) with { Body = "b", Parent = "shared:p" };

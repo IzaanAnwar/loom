@@ -68,11 +68,11 @@ public sealed class BoardPage : Page
     {
         FillSpaces();
         FillFilters();
-        var all = Source.Where(i => !i.IsArchived).ToList();
+        var all = Source.Where(i => i.IsArchived == Model.Filter.ShowsArchived).ToList();
         var visible = all.Where(i => Model.Filter.Matches(i, Model.Spaces)).OrderBy(i => i.Rank).ThenBy(i => i.Id, StringComparer.Ordinal).ToList();
         status.Text = kind == BoardItem.Kinds.Shared && Model.SharedError is { } error
             ? error
-            : $"{visible.Count} of {all.Count} items";
+            : $"{visible.Count(i => !i.IsDone && i.Ended is null)} open";
         filters.Content = Model.Filter.HasFilters ? "Filter (on)" : "Filter";
         if (visible.Count == 0)
         {
@@ -84,15 +84,18 @@ public sealed class BoardPage : Page
         }
         if (layout.Value == "List")
         {
-            var list = Ui.Column(14);
-            foreach (var lane in BoardItem.Lanes)
+            // Grouped by module, each with how much of it shipped; closest to shipping first.
+            var list = Ui.Column(22);
+            foreach (var group in GroupProgress.ByModule(visible, id => Model.Shared.FirstOrDefault(c => c.Id == id)?.Title))
             {
-                var rows = visible.Where(i => i.Lane == lane).ToList();
-                var section = Ui.Column(2, Ui.Heading(lane.Capitalized(), rows.Count));
-                foreach (var item in rows) section.Children.Add(Row(item));
-                list.Children.Add(section.Id($"list-{lane}"));
+                var bar = new ProgressBar { Maximum = Math.Max(1, group.Total), Value = group.Done, Width = 80, Foreground = Ui.Success };
+                var rows = Ui.Column(0);
+                foreach (var item in group.Items) rows.Children.Add(Row(item));
+                list.Children.Add(Ui.Column(8,
+                    Ui.Row(10, Ui.Text(group.Title, 18, FontWeights.SemiBold), Ui.Caption($"{group.Done} of {group.Total} shipped", Ui.TextTertiary), bar),
+                    Ui.Group(rows)).Id($"list-{(group.Key.Length == 0 ? "none" : group.Key)}", group.Title));
             }
-            list.Padding = new Thickness(16);
+            list.Padding = new Thickness(20, 16, 20, 20);
             body.Content = Ui.Scroll(list).Id("board-list");
             return;
         }
@@ -114,7 +117,7 @@ public sealed class BoardPage : Page
 
     private void FillFilters()
     {
-        var items = Source.Where(i => !i.IsArchived).ToList();
+        var items = Source.ToList();
         var menu = new MenuFlyout();
         void Group(string title, IEnumerable<string> values, HashSet<string> chosen, Func<string, string> label, string id)
         {
@@ -141,6 +144,14 @@ public sealed class BoardPage : Page
             var name = Model.Shared.FirstOrDefault(c => c.Id == module)?.Title ?? module;
             menu.Items.Add(new MenuFlyoutItem { Text = $"Module: {name}", IsEnabled = false });
         }
+        var archived = new ToggleMenuFlyoutItem { Text = "Archived items only", IsChecked = Model.Filter.ShowsArchived }.Id("filter-archived");
+        archived.Click += (_, _) =>
+        {
+            Model.Filter.ShowsArchived = !Model.Filter.ShowsArchived;
+            Shell.Model.FiltersChanged();
+        };
+        menu.Items.Add(archived);
+        menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(Ui.Item("Clear filters", Model.ClearFilters, null, "filter-clear"));
         filters.Flyout = menu;
     }
@@ -310,66 +321,5 @@ public static class ItemMenu
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || title.Text.Trim().Length == 0) return;
         if (item.Kind == BoardItem.Kinds.Shared) await shell.Model.EditSharedAsync(item.Id, new Dictionary<string, object?> { ["title"] = title.Text.Trim() });
         else await shell.Model.RenameAgentAsync(item.Id, title.Text);
-    }
-}
-
-/// <summary>Modules (items grouped under their parent) or labels, each with how far it has come; a click filters the
-/// shared board to it.</summary>
-public sealed class GroupPage(MainWindow shell, bool modules) : Page(shell)
-{
-    private readonly ContentControl host = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-
-    public override FrameworkElement Element => host;
-
-    public override void Render()
-    {
-        var items = Model.SharedItems.Concat(Model.AgentItems).Where(i => Model.Filter.InSpace(i, Model.Spaces)).ToList();
-        var groups = modules
-            ? GroupProgress.Modules(items, id => Model.Shared.FirstOrDefault(c => c.Id == id)?.Title ?? Model.Agents.FirstOrDefault(a => a.Id == id)?.Title)
-            : GroupProgress.Labels(items);
-        var column = Ui.Column(8, Ui.Title(modules ? "Modules" : "Labels"));
-        if (groups.Count == 0) column.Children.Add(Ui.Caption(modules ? "No item has parts yet." : "No item has labels yet."));
-        foreach (var group in groups)
-        {
-            var bar = new ProgressBar { Maximum = Math.Max(1, group.Total), Value = group.Done, Width = 160 };
-            var row = Ui.Subtle(Ui.Columns("*, auto, auto", Ui.Text(group.Title), Ui.Caption($"{group.Done} of {group.Total} done"), bar), () =>
-            {
-                Model.Filter.Clear();
-                if (modules) Model.Filter.Module = group.Key;
-                else Model.Filter.Labels.Add(group.Key);
-                Shell.Navigate(Destination.Shared);
-            });
-            column.Children.Add(row.Id($"group-{group.Key}", group.Title));
-        }
-        column.Padding = new Thickness(24, 20, 24, 24);
-        host.Content = Ui.Scroll(column).Id(modules ? "modules-page" : "labels-page");
-    }
-}
-
-/// <summary>Archived shared items, each with Restore. Archiving keeps the item's stage and plan.</summary>
-public sealed class ArchivePage(MainWindow shell) : Page(shell)
-{
-    private readonly ContentControl host = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-
-    public override FrameworkElement Element => host;
-
-    public override void Shown()
-    {
-        Render();
-        _ = Model.ReloadSharedAsync();
-    }
-
-    public override void Render()
-    {
-        var archived = Model.SharedItems.Where(i => i.IsArchived).ToList();
-        var column = Ui.Column(6, Ui.Title("Archive"), Ui.Heading("Archived shared items", archived.Count));
-        if (archived.Count == 0) column.Children.Add(Ui.Caption("Nothing is archived."));
-        foreach (var item in archived)
-        {
-            column.Children.Add(Ui.Columns("*, auto, auto", Ui.Text(item.Title), Ui.Caption(item.Stage.Words()),
-                Ui.Button("Restore", () => _ = Model.ArchiveAsync(item.Id, false)).Id($"restore-{item.Id}")).Margin(8, 4, 8, 4));
-        }
-        column.Padding = new Thickness(24, 20, 24, 24);
-        host.Content = Ui.Scroll(column).Id("archive-page");
     }
 }
