@@ -295,27 +295,33 @@ struct Live {
     config: ConfigWatch,
 }
 
-/// The config file the link runs on, read again before each send: what it holds now is what may leave.
+/// The config file the link runs on, read again before each send: what it holds now is what may leave. It is
+/// watched even before it exists (a launch on loom's defaults whose user file the repo picker writes later).
 #[derive(Default)]
 struct ConfigWatch {
     file: Option<PathBuf>,
-    read: Option<String>,
+    /// The text the active config was parsed from: only what was applied, so an edit is never taken as seen.
+    applied: Option<String>,
 }
 
 impl ConfigWatch {
     fn new(file: Option<PathBuf>) -> ConfigWatch {
-        let read = file.as_deref().and_then(|f| std::fs::read_to_string(f).ok());
-        ConfigWatch { file, read }
+        ConfigWatch { file, applied: None }
     }
 
-    /// Takes the file's settings when it changed. A file that can't be read or parsed now stops the sends until it
-    /// can: a half-written privacy setting never leaves the old one in force.
+    /// Takes the file's settings when they differ from the ones applied. A file that isn't there yet leaves the
+    /// running settings; one that can't be read or parsed stops the sends until it can, so a half-written privacy
+    /// setting never leaves the old one in force.
     fn refresh(&mut self, app: &mut App) -> Result<()> {
         let Some(file) = &self.file else { return Ok(()) };
-        let text = std::fs::read_to_string(file)?;
-        if self.read.as_deref() != Some(text.as_str()) {
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.applied.is_none() => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        if self.applied.as_deref() != Some(text.as_str()) {
             app.cfg = Config::layered(&text, &file.display().to_string())?;
-            self.read = Some(text);
+            self.applied = Some(text);
         }
         Ok(())
     }
@@ -484,14 +490,30 @@ mod tests {
         })
         .unwrap();
         let parts = |app: &mut App| app.read(|r, ctx| outgoing_parts(r, ctx)).unwrap().len();
+        let private = format!("{open}[link.private]\nrepos = [\"acme-app\"]\n");
+        // The repo goes private between the app reading its config and the link starting to watch it.
+        std::fs::write(&file, &private).unwrap();
         let mut watch = ConfigWatch::new(Some(file.clone()));
         watch.refresh(&mut app).unwrap();
+        assert_eq!(parts(&mut app), 0, "the first send already holds the private repo back");
+        std::fs::write(&file, open).unwrap();
+        watch.refresh(&mut app).unwrap();
         assert_eq!(parts(&mut app), 1);
-        std::fs::write(&file, format!("{open}[link.private]\nrepos = [\"acme-app\"]\n")).unwrap();
+        std::fs::write(&file, &private).unwrap();
         watch.refresh(&mut app).unwrap();
         assert_eq!(parts(&mut app), 0, "the private repo's part no longer leaves");
         std::fs::remove_file(&file).unwrap();
-        assert!(watch.refresh(&mut app).is_err(), "no file, no sends");
+        assert!(watch.refresh(&mut app).is_err(), "a config that went away stops the sends");
+
+        // A launch on loom's defaults watches the user file before it exists, and takes it once it does.
+        let later = dir.join("later.toml");
+        let mut watch = ConfigWatch::new(Some(later.clone()));
+        app.cfg = Config::layered(open, "test").unwrap();
+        watch.refresh(&mut app).unwrap();
+        assert_eq!(parts(&mut app), 1, "no file yet: the running settings stand");
+        std::fs::write(&later, &private).unwrap();
+        watch.refresh(&mut app).unwrap();
+        assert_eq!(parts(&mut app), 0, "the file written later is taken");
         let _ = std::fs::remove_dir_all(dir);
     }
 

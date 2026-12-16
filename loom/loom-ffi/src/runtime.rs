@@ -148,13 +148,13 @@ impl Runtime {
         // A launch pinned to its own files (`--db`, a scratch run) never reaches the user's GitHub sign-in: the
         // keychain entry is the host's, shared by every database.
         if paths.pinned {
-            github::configure_thread(&app.cfg.gh, false);
+            github::isolate_thread(&app.cfg.gh);
         }
         let poller = ChangePoller::new(&app, &paths.database)?;
         let live_link = if app.caller.has_env_signal() {
             None
         } else {
-            Some(desktop::spawn(paths.database, app.cfg.clone(), paths.config)?)
+            Some(desktop::spawn(paths.database, app.cfg.clone(), config_file.clone())?)
         };
         Ok(Self { app, poller, _live_link: live_link, config_file, sign_in: None })
     }
