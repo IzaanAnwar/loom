@@ -228,4 +228,10 @@ fn unlinks_one_after_another_each_stay_off_the_release() {
     assert_eq!(listed.work_ids, vec![registry.clone()]);
     let again = env.try_as(&human(), Source::Cli, |tx, ctx| release::unlink(tx, ctx, &r, &f, "again")).unwrap_err();
     assert_eq!(again.exit, 3, "{}", again.message);
+    // `work show --full` agrees with the stage: an unlinked release is not the item's.
+    for (id, listed) in [(&first, false), (&registry, true)] {
+        let facts = env.try_as(&human(), Source::Cli, |tx, ctx| loom::domain::ops::item_facts::for_work(&*tx, ctx, id)).unwrap();
+        assert_eq!(facts.releases.iter().any(|x| x.id == rid), listed, "{id}");
+        assert_eq!(env.state(id).released_in.as_deref() == Some(rid.as_str()), listed, "{id}");
+    }
 }

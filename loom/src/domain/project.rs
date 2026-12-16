@@ -680,6 +680,36 @@ pub fn checked_releases(r: &dyn Reader, upto: i64) -> Result<BTreeSet<String>> {
     Ok(crate::gh::release::prod_checked(&tags, &verified))
 }
 
+/// The release records and amendments among `release_events` that name item `id` as of `upto`. CER-587: a release
+/// the item was unlinked from after it claimed it no longer counts for it.
+fn naming(r: &dyn Reader, id: &str, upto: i64, release_events: &[Event]) -> Result<Vec<Event>> {
+    let unlinked: Vec<(String, i64)> = r
+        .events(&EventQuery {
+            kinds: vec![ty::RELEASE_UNLINKED.to_string()],
+            work_id: Some(id.to_string()),
+            before_seq: Some(upto + 1),
+            ..Default::default()
+        })?
+        .into_iter()
+        .filter_map(|e| e.subject.clone().map(|s| (s, e.seq)))
+        .collect();
+    Ok(release_events
+        .iter()
+        .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
+        .filter(|e| !unlinked.iter().any(|(rel, seq)| Some(rel.as_str()) == e.subject.as_deref() && *seq > e.seq))
+        .cloned()
+        .collect())
+}
+
+/// The release records and amendments that name item `id` now, as the stage reads them.
+pub fn releases_naming(r: &dyn Reader, id: &str) -> Result<Vec<Event>> {
+    let all = r.events(&EventQuery {
+        kinds: vec![ty::RELEASE_RECORDED.to_string(), ty::RELEASE_AMENDED.to_string()],
+        ..Default::default()
+    })?;
+    naming(r, id, i64::MAX - 1, &all)
+}
+
 fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result<Gathered> {
     let work = tx.work(id)?.ok_or_else(|| Error::internal(format!("event for missing work {id}")))?;
     let events = tx.events(&EventQuery {
@@ -693,23 +723,7 @@ fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Re
         before_seq: Some(upto + 1),
         ..Default::default()
     })?;
-    // CER-587: a release the item was unlinked from after it claimed it no longer counts for it.
-    let unlinked: Vec<(String, i64)> = tx
-        .events(&EventQuery {
-            kinds: vec![ty::RELEASE_UNLINKED.to_string()],
-            work_id: Some(id.to_string()),
-            before_seq: Some(upto + 1),
-            ..Default::default()
-        })?
-        .into_iter()
-        .filter_map(|e| e.subject.clone().map(|s| (s, e.seq)))
-        .collect();
-    let releases = release_events
-        .iter()
-        .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
-        .filter(|e| !unlinked.iter().any(|(rel, seq)| Some(rel.as_str()) == e.subject.as_deref() && *seq > e.seq))
-        .cloned()
-        .collect();
+    let releases = naming(tx, id, upto, &release_events)?;
     let verified = checked_releases(tx, upto)?;
     // Only a release event at `upto` itself can change which releases are checked.
     let at_upto = EventQuery {
