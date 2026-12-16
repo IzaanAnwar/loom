@@ -354,7 +354,7 @@ public sealed class Updates
         root.Children.Add(Ui.Columns("140, *", Ui.Caption("This build"), Ui.Text(Current).Id("update-current")));
         if (!updater.Enabled)
         {
-            root.Children.Add(Ui.Prose("This build was made without a release source, so it does not look for updates.", Ui.TextSecondary));
+            root.Children.Add(Ui.Prose("This build was made without a release source or release key, so it does not look for updates.", Ui.TextSecondary));
             return;
         }
         if (Program.Launch.Pinned)
@@ -394,7 +394,7 @@ public sealed class Updates
         try
         {
             var exe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Loom.exe");
-            await updater.StageAsync(found, AppContext.BaseDirectory, exe, Program.Arguments);
+            await updater.InstallAsync(found, AppContext.BaseDirectory, exe, Program.Arguments);
             shell.Close();
         }
         catch (Exception error) when (error is HttpRequestException or IOException or LoomException or UnauthorizedAccessException or InvalidDataException)

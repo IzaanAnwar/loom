@@ -1,22 +1,20 @@
 # CER-775: builds the Windows desktop app (WinUI 3 over loom's Rust core through loom-ffi's C ABI) on windows-latest,
 # tests the C# core against the real loom_ffi.dll, drives the published app with Windows UI tests (Today, the boards, an
-# item thread and the room), and uploads the zipped app with its screenshots. Run by hand with "release" to publish
-# the zip as a GitHub release the app's updater offers, with the zip's signature: the release job signs it with the
-# LOOM_UPDATE_SIGNING_KEY secret (an ECDSA P-256 private key in PEM) and the build carries its public half from the
-# LOOM_UPDATE_PUBLIC_KEY variable (base64 DER SubjectPublicKeyInfo); the app installs only a zip that verifies.
-# Builds are not code-signed yet.
+# item thread and the room), and uploads the zipped app with its screenshots. A tag windows-v<version> on the default
+# branch also publishes the release the app's updater offers: the release job runs in the protected `release`
+# environment, checks that the tag is on the default branch and that its LOOM_UPDATE_SIGNING_KEY secret is an ECDSA
+# P-256 key whose public half is the LOOM_UPDATE_PUBLIC_KEY variable the build carries (base64 DER
+# SubjectPublicKeyInfo), and signs a manifest naming the version and the zip's SHA-256. The app installs only what
+# that signed manifest names. Builds are not code-signed yet.
 # Adapted from OpenBoard's .github/workflows/windows.yml (MIT). See THIRD_PARTY_NOTICES.md.
 name: desktop-windows
 
 on:
   pull_request:
     paths: ["desktop/windows/**", "loom/**", ".github/workflows/desktop-windows.yml"]
+  push:
+    tags: ["windows-v*"]
   workflow_dispatch:
-    inputs:
-      release:
-        description: "Publish the zip as release windows-v<version> (the app's updater offers it)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -39,6 +37,10 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
+      - name: The version a release tag names
+        if: startsWith(github.ref, 'refs/tags/windows-v')
+        shell: bash
+        run: echo "VERSION=${GITHUB_REF_NAME#windows-v}" >> "$GITHUB_ENV"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
         shell: bash
       - uses: Swatinem/rust-cache@v2
@@ -120,15 +122,27 @@ jobs:
   release:
     name: Publish the Windows release
     needs: app
-    if: github.event_name == 'workflow_dispatch' && inputs.release
+    if: startsWith(github.ref, 'refs/tags/windows-v')
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tag is on the default branch
+        run: |
+          branch="${{ github.event.repository.default_branch }}"
+          git fetch --quiet origin "$branch"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch"; then
+            echo "$GITHUB_REF_NAME is not on $branch: only a tag on the default branch is released" >&2
+            exit 1
+          fi
       - uses: actions/download-artifact@v4
         with:
           name: Loom-windows-x64
-      - name: Sign the zip with the release key
+      - name: Check the release key
         env:
           SIGNING_KEY: ${{ secrets.LOOM_UPDATE_SIGNING_KEY }}
           PUBLIC_KEY: ${{ vars.LOOM_UPDATE_PUBLIC_KEY }}
@@ -137,13 +151,30 @@ jobs:
             echo "LOOM_UPDATE_SIGNING_KEY or LOOM_UPDATE_PUBLIC_KEY is not set: no unsigned release is published" >&2
             exit 1
           fi
-          openssl dgst -sha256 -sign <(printf '%s\n' "$SIGNING_KEY") -out Loom-windows-x64.zip.sig Loom-windows-x64.zip
+          if ! openssl pkey -in <(printf '%s\n' "$SIGNING_KEY") -noout -text | grep -q 'ASN1 OID: prime256v1'; then
+            echo "LOOM_UPDATE_SIGNING_KEY is not an ECDSA P-256 key, the only kind the app verifies" >&2
+            exit 1
+          fi
+          derived="$(openssl pkey -in <(printf '%s\n' "$SIGNING_KEY") -pubout -outform DER | base64 -w0)"
+          if [ "$derived" != "$PUBLIC_KEY" ]; then
+            echo "LOOM_UPDATE_PUBLIC_KEY is not the public half of LOOM_UPDATE_SIGNING_KEY" >&2
+            exit 1
+          fi
+      - name: Sign the release manifest
+        env:
+          SIGNING_KEY: ${{ secrets.LOOM_UPDATE_SIGNING_KEY }}
+          PUBLIC_KEY: ${{ vars.LOOM_UPDATE_PUBLIC_KEY }}
+        run: |
+          version="${GITHUB_REF_NAME#windows-v}"
+          digest="$(sha256sum Loom-windows-x64.zip | cut -d' ' -f1)"
+          printf '{"version":"%s","assets":{"Loom-windows-x64.zip":"%s"}}' "$version" "$digest" > Loom-windows-release.json
+          openssl dgst -sha256 -sign <(printf '%s\n' "$SIGNING_KEY") -out Loom-windows-release.json.sig Loom-windows-release.json
           openssl dgst -sha256 -verify <(printf '%s' "$PUBLIC_KEY" | base64 -d | openssl pkey -pubin -inform DER) \
-            -signature Loom-windows-x64.zip.sig Loom-windows-x64.zip
-      - name: Create release windows-v${{ env.VERSION }}
+            -signature Loom-windows-release.json.sig Loom-windows-release.json
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "windows-v$VERSION" Loom-windows-x64.zip Loom-windows-x64.zip.sig -R "${{ github.repository }}" \
-            --target "${{ github.sha }}" --title "Loom for Windows $VERSION" \
+          gh release create "$GITHUB_REF_NAME" Loom-windows-x64.zip Loom-windows-release.json Loom-windows-release.json.sig \
+            -R "${{ github.repository }}" --verify-tag --title "Loom for Windows ${GITHUB_REF_NAME#windows-v}" \
             --notes "Unsigned build: Windows may ask once (More info, Run anyway). The app offers this update by itself."

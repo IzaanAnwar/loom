@@ -8,15 +8,23 @@ using System.Text.Json;
 namespace Loom.Core;
 
 /// <summary>
-/// The app updates itself from GitHub releases: a release tagged <c>windows-v1.2.3</c> (or <c>v1.2.3</c>) with an asset
-/// <c>Loom-windows-x64.zip</c> (or <c>-arm64</c>) newer than this build, and that zip's signature beside it
-/// (<c>.sig</c>), is downloaded, checked against the release key this build carries, unpacked beside the app, and copied
-/// over it once the app has quit; then the app starts again with the same arguments. A zip whose signature doesn't
-/// verify changes nothing, and a build with no release key never updates.
+/// The app updates itself from GitHub releases. A release tagged <c>windows-v1.2.3</c> carries the zipped app for each
+/// machine (<c>Loom-windows-x64.zip</c>, <c>-arm64</c>) and a manifest (<c>Loom-windows-release.json</c>) naming its
+/// version and each zip's SHA-256, signed with loom's release key (<c>.sig</c>, ECDSA P-256 over SHA-256). The app
+/// trusts only what the signed manifest says: a version that is no newer than this build, a machine it names no zip
+/// for, or a zip whose digest differs changes nothing. The verified zip is installed from memory into the app's
+/// folder (the running files are renamed aside, as Windows allows, and put back if anything fails); nothing is read
+/// again from a folder another program could write between the check and the install. A build with no release key
+/// never updates.
 /// </summary>
 public sealed class Updater(string? repo, Version current, string? releaseKey = null, HttpClient? http = null)
 {
-    public sealed record Offer(Version Version, string Tag, string AssetUrl, string SignatureUrl, string Notes);
+    public const string ManifestName = "Loom-windows-release.json";
+    /// <summary>What a replaced file is renamed to until the next start removes it.</summary>
+    public const string Aside = ".replaced";
+
+    /// <summary>A release that looks newer; only its signed manifest is trusted when it is installed.</summary>
+    public sealed record Offer(Version Version, string Tag, string AssetUrl, string ManifestUrl, string SignatureUrl, string Notes);
 
     private readonly HttpClient http = http ?? Default();
 
@@ -36,15 +44,18 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
     public Version Current => current;
     public bool Enabled => Repo is not null && ReleaseKey is not null;
 
-    /// <summary>Whether <paramref name="signature"/> (DER ECDSA over SHA-256) signs <paramref name="zip"/> with the
+    public static string AssetName(Architecture architecture) =>
+        architecture == Architecture.Arm64 ? "Loom-windows-arm64.zip" : "Loom-windows-x64.zip";
+
+    /// <summary>Whether <paramref name="signature"/> (DER ECDSA over SHA-256) signs <paramref name="data"/> with the
     /// release key <paramref name="releaseKey"/>. A malformed key or signature never verifies.</summary>
-    public static bool Verify(byte[] zip, byte[] signature, string releaseKey)
+    public static bool Verify(byte[] data, byte[] signature, string releaseKey)
     {
         try
         {
             using var key = ECDsa.Create();
             key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(releaseKey), out _);
-            return key.VerifyData(zip, signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+            return key.VerifyData(data, signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
         }
         catch (Exception error) when (error is FormatException or CryptographicException)
         {
@@ -52,8 +63,41 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
         }
     }
 
-    public static string AssetName(Architecture architecture) =>
-        architecture == Architecture.Arm64 ? "Loom-windows-arm64.zip" : "Loom-windows-x64.zip";
+    /// <summary>What a signed manifest allows: the version it names and the SHA-256 of this machine's zip. Refused when
+    /// the signature doesn't verify, the version is no newer than <paramref name="current"/>, or it names no zip for
+    /// this machine.</summary>
+    public static (Version Version, byte[] Digest) Trusted(byte[] manifest, byte[] signature, string releaseKey, Version current, Architecture architecture)
+    {
+        if (!Verify(manifest, signature, releaseKey))
+        {
+            throw new LoomException("The update's manifest is not signed with loom's release key; nothing was changed.");
+        }
+        Version? version;
+        string? digest;
+        try
+        {
+            using var document = JsonDocument.Parse(manifest);
+            var root = document.RootElement;
+            version = root.Str("version") is { } text && Version.TryParse(text, out var parsed) ? Normalized(parsed) : null;
+            digest = root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Object
+                ? assets.Str(AssetName(architecture))
+                : null;
+        }
+        catch (JsonException)
+        {
+            throw new LoomException("The update's manifest can't be read; nothing was changed.");
+        }
+        if (version is null) throw new LoomException("The update's manifest names no version; nothing was changed.");
+        if (version <= Normalized(current))
+        {
+            throw new LoomException($"The update is version {version.ToString(3)}, no newer than this build; nothing was changed.");
+        }
+        if (digest is null || digest.Length != 64 || !digest.All(Uri.IsHexDigit))
+        {
+            throw new LoomException("The update has no build for this machine; nothing was changed.");
+        }
+        return (version, Convert.FromHexString(digest));
+    }
 
     /// <summary>The version a release tag names: <c>windows-v1.2.3</c>, <c>v1.2.3</c> or <c>1.2.3</c>; null otherwise.</summary>
     public static Version? TagVersion(string tag)
@@ -66,8 +110,9 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
         return Version.TryParse(core, out var version) ? Normalized(version) : null;
     }
 
-    /// <summary>The newest published, non-prerelease release newer than <paramref name="current"/> that carries this
-    /// machine's zip and its signature; null when this build is current.</summary>
+    /// <summary>The newest published, non-prerelease release whose tag is newer than <paramref name="current"/> and that
+    /// carries this machine's zip, the manifest and its signature; null when there is none. The tag only picks what to
+    /// look at: installing trusts the signed manifest alone.</summary>
     public static Offer? Pick(JsonElement releases, Version current, Architecture architecture)
     {
         var asset = AssetName(architecture);
@@ -80,8 +125,11 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
             if (version <= Normalized(current) || (best is not null && version <= best.Version)) continue;
             string? Url(string name) => release.List("assets").Where(a => a.Str("name") == name)
                 .Select(a => a.Str("browser_download_url")).FirstOrDefault();
-            if (Url(asset) is not { } url || Url(asset + ".sig") is not { } signature) continue;
-            best = new Offer(version, tag, url, signature, release.Str("body") ?? "");
+            if (Url(asset) is not { } url || Url(ManifestName) is not { } manifest || Url(ManifestName + ".sig") is not { } signature)
+            {
+                continue;
+            }
+            best = new Offer(version, tag, url, manifest, signature, release.Str("body") ?? "");
         }
         return best;
     }
@@ -94,54 +142,100 @@ public sealed class Updater(string? repo, Version current, string? releaseKey = 
         return Pick(document.RootElement, current, RuntimeInformation.ProcessArchitecture);
     }
 
-    /// <summary>Downloads the offer and checks its signature, unpacks it, then starts the step that copies it over
-    /// <paramref name="appFolder"/> after this process exits and starts <paramref name="exe"/> again. The caller quits
-    /// the app next. A zip whose signature doesn't verify is deleted and nothing changes.</summary>
-    public async Task StageAsync(Offer offer, string appFolder, string exe, IEnumerable<string> arguments, CancellationToken cancel = default)
+    /// <summary>Downloads the offer, checks it against its signed manifest, installs it into
+    /// <paramref name="appFolder"/> and starts <paramref name="exe"/> again. The caller quits the app next. Anything
+    /// that doesn't check out changes nothing.</summary>
+    public async Task InstallAsync(Offer offer, string appFolder, string exe, IEnumerable<string> arguments, CancellationToken cancel = default)
     {
         if (ReleaseKey is not { } releaseKey) throw new LoomException("This build carries no release key, so it never updates itself.");
-        var stage = Path.Combine(Path.GetTempPath(), "loom-update", offer.Version.ToString());
-        if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true);
-        Directory.CreateDirectory(stage);
-        var zip = Path.Combine(stage, AssetName(RuntimeInformation.ProcessArchitecture));
-        var bytes = await http.GetByteArrayAsync(offer.AssetUrl, cancel);
+        var manifest = await http.GetByteArrayAsync(offer.ManifestUrl, cancel);
         var signature = await http.GetByteArrayAsync(offer.SignatureUrl, cancel);
-        if (!Verify(bytes, signature, releaseKey))
-        {
-            Directory.Delete(stage, recursive: true);
-            throw new LoomException($"The update {offer.Tag} is not signed with loom's release key; nothing was changed.");
-        }
-        await File.WriteAllBytesAsync(zip, bytes, cancel);
-        var unpacked = Path.Combine(stage, "app");
-        ZipFile.ExtractToDirectory(zip, unpacked);
-        if (!File.Exists(Path.Combine(unpacked, Path.GetFileName(exe))))
-        {
-            throw new LoomException($"The update {offer.Tag} has no {Path.GetFileName(exe)}; nothing was changed.");
-        }
-        var script = Path.Combine(stage, "apply.ps1");
-        File.WriteAllText(script, ApplyScript());
-        var start = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var part in new[]
-                 {
-                     "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script,
-                     "-Wait", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                     "-From", unpacked, "-To", appFolder, "-Exe", exe, "-Arguments", string.Join("\u001f", arguments),
-                 })
-        {
-            start.ArgumentList.Add(part);
-        }
+        var (_, digest) = Trusted(manifest, signature, releaseKey, current, RuntimeInformation.ProcessArchitecture);
+        var zip = await http.GetByteArrayAsync(offer.AssetUrl, cancel);
+        Install(zip, digest, appFolder, Path.GetFileName(exe));
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
         Process.Start(start);
     }
 
-    /// <summary>Waits for the app to quit, copies the new files over it, and starts it again with its arguments.</summary>
-    public static string ApplyScript() => """
-        param([int] $Wait, [string] $From, [string] $To, [string] $Exe, [string] $Arguments)
-        $ErrorActionPreference = 'Stop'
-        try { Wait-Process -Id $Wait -Timeout 60 -ErrorAction SilentlyContinue } catch { }
-        Copy-Item -Path (Join-Path $From '*') -Destination $To -Recurse -Force
-        $list = @($Arguments -split [char]0x1f | Where-Object { $_ -ne '' } | ForEach-Object { '"' + $_ + '"' })
-        if ($list.Count -gt 0) { Start-Process -FilePath $Exe -ArgumentList $list } else { Start-Process -FilePath $Exe }
-        """;
+    /// <summary>Writes the zip's files into <paramref name="appFolder"/> from memory, once its SHA-256 is
+    /// <paramref name="digest"/>. A file already there is renamed aside first (a running exe or a loaded library can
+    /// be renamed, not overwritten); a failure puts every file back as it was.</summary>
+    public static void Install(byte[] zip, byte[] digest, string appFolder, string exeName)
+    {
+        if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(zip), digest))
+        {
+            throw new LoomException("The downloaded update doesn't match its signed manifest; nothing was changed.");
+        }
+        var root = Path.GetFullPath(appFolder);
+        var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+        using var archive = new ZipArchive(new MemoryStream(zip, writable: false), ZipArchiveMode.Read);
+        var files = archive.Entries.Where(entry => entry.Name.Length > 0).ToList();
+        foreach (var entry in files)
+        {
+            var target = Path.GetFullPath(Path.Combine(root, entry.FullName));
+            if (!target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new LoomException($"The update names a file outside the app ({entry.FullName}); nothing was changed.");
+            }
+        }
+        if (!files.Any(entry => string.Equals(entry.FullName, exeName, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new LoomException($"The update has no {exeName}; nothing was changed.");
+        }
+        var written = new List<string>();
+        var moved = new List<(string Target, string Aside)>();
+        try
+        {
+            foreach (var entry in files)
+            {
+                var target = Path.GetFullPath(Path.Combine(root, entry.FullName));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if (File.Exists(target))
+                {
+                    var aside = target + Aside;
+                    if (File.Exists(aside)) File.Delete(aside);
+                    File.Move(target, aside);
+                    moved.Add((target, aside));
+                }
+                using (var input = entry.Open())
+                using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    input.CopyTo(output);
+                }
+                written.Add(target);
+            }
+        }
+        catch
+        {
+            foreach (var target in written) TryDelete(target);
+            foreach (var (target, aside) in moved) File.Move(aside, target, overwrite: true);
+            throw;
+        }
+    }
+
+    /// <summary>Removes what the last update renamed aside; run at start, once those files are no longer in use.</summary>
+    public static void RemoveReplaced(string appFolder)
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(appFolder, "*" + Aside, SearchOption.AllDirectories)) TryDelete(file);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void TryDelete(string file)
+    {
+        try
+        {
+            File.Delete(file);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 
     private static Version Normalized(Version version) =>
         new(version.Major, version.Minor, Math.Max(version.Build, 0), Math.Max(version.Revision, 0));
