@@ -24,8 +24,15 @@ const HEAVY: &str = "heavy";
 pub enum LockCmd {
     /// Hold the domain's lease while the command runs; exits with the command's code. `release:<service>` is the
     /// lease a prod tag for that service is cut under.
+    #[command(after_help = "Examples:
+  loom lock run heavy -- cargo test --locked
+  loom lock run heavy --fresh -- sh -c 'cd loom && FOO=1 cargo test 2>&1 | tail -20'
+  loom lock run devserver --ttl 2h -- pnpm dev
+  loom lock run release:app -- git push origin rel-v1.2.3")]
     Run {
+        /// The domain to hold: heavy, qa, devserver, release:<service> (`loom lock list` shows the held ones).
         domain: String,
+        /// How long the lease lasts unless renewed; it renews while the command runs.
         #[arg(long, default_value = "30m")]
         ttl: String,
         /// Give up waiting after this long (exit 3); default waits forever for the lease, and `[guard] wait` for
@@ -42,9 +49,13 @@ pub enum LockCmd {
         /// Skip the Docker check `[guard] docker_commands` puts before a Testcontainers run.
         #[arg(long)]
         no_docker_check: bool,
+        /// The command after `--`, run as given (no shell: wrap a line with pipes, redirections or `VAR=x` words in
+        /// `sh -c '...'`).
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// The leases held now: domain, pid, host, since, until and command.
+    #[command(aliases = ["status", "show"])]
     List,
 }
 

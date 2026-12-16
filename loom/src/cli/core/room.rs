@@ -20,6 +20,7 @@ pub enum RoomCmd {
     /// Who is here: busy, idle or quiet, the item each works on, what it is doing in plain words, what it waits on
     /// and owes. Sessions quiet for over a day are listed in one line each with their unread count and who closes
     /// them; --all shows them in full.
+    #[command(alias = "list")]
     Who {
         #[arg(long)]
         all: bool,
@@ -51,11 +52,18 @@ pub enum RoomCmd {
         attach: Option<std::path::PathBuf>,
     },
     /// Ask a member something that needs a reply; --wait blocks until it arrives.
+    #[command(after_help = "Examples:
+  loom room ask --to Kaze \"Is CER-12 still yours? I would take its PR review.\"
+  loom room ask --to Kaze --work CER-12 --wait 10m \"Which branch has the fix?\"
+  loom room ask \"Done with the tests; shall I push?\"   (a subagent: reaches its parent)
+  loom room reply --to M-41 \"yes, push\"   (the answer side)")]
     Ask {
         /// As for `say`; a subagent without it asks its parent session.
         #[arg(long)]
         to: Option<String>,
+        /// The question, in plain words.
         text: Option<String>,
+        /// The work item it is about (its thread).
         #[arg(long)]
         work: Option<String>,
         /// Confirm that a local message matched a credential heuristic by mistake.
@@ -132,10 +140,12 @@ pub enum RoomCmd {
     },
     /// Unread messages in full, marked seen; with ids, those (read or not). With none unread, the ones the hooks
     /// already showed you in the last 30 minutes.
+    #[command(aliases = ["log", "tail"])]
     Read { ids: Vec<String> },
     /// One message with its receipts (delivered, seen) and replies.
     Show { id: String },
     /// Every message about a work item, with its pins and artefacts.
+    #[command(alias = "history")]
     Thread { work: String },
     /// Search every message (all of history), pin and artefact for some text.
     Search {

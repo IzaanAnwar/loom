@@ -15,6 +15,10 @@ use crate::store::{Reader, RunQuery};
 pub enum MistakeCmd {
     /// Record a mistake. With --tool-use, the record is that call as the transcript holds it (observed); without,
     /// it is your note: human from the owner, agent_claim from an agent.
+    #[command(after_help = "Examples:
+  loom mistake add --kind process_skip --tool-use toolu_01AbC --work CER-12 --fix app#44
+  loom mistake add --kind code_defect --repo app --work CER-12 -m \"null title crashed the list\" --caused-by app#40
+  loom mistake add --kind hallucination --work CER-12 -m \"claimed tests passed before running them\" --class MC-3")]
     Add(AddArgs),
     /// Add a note or a checkable field (--detected-by, --fix, --impact, --kind) to MK-n.
     Note {
@@ -91,6 +95,7 @@ pub struct ClassArgs {
 
 #[derive(Debug, Args)]
 pub struct AddArgs {
+    /// What went wrong, by kind.
     #[arg(long)]
     pub kind: MistakeKind,
     /// The tool call (its tool_use id, `toolu_…`) to record from the transcript.
@@ -102,8 +107,10 @@ pub struct AddArgs {
     /// Keep the 4 KB of the result around this text (a long log).
     #[arg(long = "match", requires = "tool_use")]
     pub around: Option<String>,
+    /// The repo it happened in (a `[gh.repos]` key or repo name).
     #[arg(long)]
     pub repo: Option<String>,
+    /// The work item it happened on (CER-n).
     #[arg(long)]
     pub work: Option<String>,
     /// When it happened (RFC 3339), for a mistake recorded later; default now.

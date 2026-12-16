@@ -12,6 +12,10 @@ use crate::gh::release::{self, Shipped};
 #[derive(Debug, Subcommand)]
 pub enum ReleaseCmd {
     /// Record a prod release; the shipped work comes from `git log <prev>..<tag>` in local clones.
+    #[command(after_help = "Examples:
+  loom release record --tag app=rel-v1.4.0
+  loom release record --tag app=rel-v1.4.0 --tag api=rel-v2.1.3
+  loom release record --tag app=rel-v1.3.9..rel-v1.4.0   (names the previous tag)")]
     Record {
         /// key=tag, e.g. cm=rel-v0.1.18 (repeatable). The previous tag is the newest lower one recorded as
         /// released for the key, else the highest lower version with the same prefix; key=prev..tag names it.
