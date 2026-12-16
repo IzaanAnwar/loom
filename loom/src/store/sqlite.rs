@@ -219,6 +219,17 @@ impl SqliteStore {
                             table_as("mistake", "mistake_v16")
                         ))?;
                     }
+                    // v24: who stopped the call a hook recorded; older rows keep none (`Mistake::by_loom`).
+                    let mistake_table = store
+                        .conn
+                        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mistake'")?
+                        .exists([])?;
+                    if mistake_table && !has("mistake", "source")? {
+                        store.conn.execute_batch(
+                            "ALTER TABLE mistake ADD COLUMN source TEXT \
+                             CHECK (source IN ('loom_guard', 'harness', 'repeated_failure'))",
+                        )?;
+                    }
                     // v17: a decision table whose kinds lack task is rebuilt the same way, after the columns added
                     // above, so every one of them is copied.
                     let decisions_old = v >= 1 && store.conn.query_row(
@@ -836,6 +847,7 @@ sql_enum!(
     Provenance,
     DetectedBy,
     Outcome,
+    MistakeSource,
     EnforceLevel,
     ClassStatus,
     FindingSeverity,
@@ -1292,7 +1304,8 @@ fn release_row(r: &Row) -> rusqlite::Result<Release> {
 
 const MISTAKE_COLS: &str = "id, kind, provenance, signal, at, recorded_at, recorded_by, session_id, run_id, agent_id, \
      work_id, repo, cwd, git_head, git_branch, tool, tool_input, exit_code, is_error, error_text, loaded, context_tokens, \
-     transcript_path, transcript_ref, detected_by, fix_ref, impact_ref, outcome, class_id, caused_by, files, leak, should_catch_at";
+     transcript_path, transcript_ref, detected_by, fix_ref, impact_ref, outcome, class_id, caused_by, files, leak, should_catch_at, \
+     source";
 
 fn mistake_row(r: &Row) -> rusqlite::Result<Mistake> {
     Ok(Mistake {
@@ -1330,6 +1343,7 @@ fn mistake_row(r: &Row) -> rusqlite::Result<Mistake> {
         leak: r.get(31)?,
         caught_at: None,
         should_catch_at: r.get(32)?,
+        source: r.get(33)?,
         notes: Vec::new(),
     })
 }
@@ -2913,7 +2927,7 @@ impl Tx for SqliteTx<'_> {
         self.c.execute(
             &format!(
                 "INSERT INTO mistake ({MISTAKE_COLS}, num, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             ),
             params![
                 m.id,
@@ -2949,6 +2963,7 @@ impl Tx for SqliteTx<'_> {
                 json_text(&m.files),
                 m.leak,
                 m.should_catch_at,
+                m.source,
                 num,
                 dedupe
             ],
