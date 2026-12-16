@@ -257,13 +257,9 @@ impl Found {
     }
 }
 
-/// What a word's shape alone proves it is: a known token format, an AWS key id, a password in a URL or a JWT. The
-/// word may be an assignment (`KEY=eyJ…`, `token:ghp_…`): its value is checked as well.
+/// What a word's shape alone proves it is: a known token format, an AWS key id, a password in a URL or a JWT, found
+/// anywhere in the word (an assignment's value, a URL's query, a quoted string).
 fn certain_shape(w: &str) -> Option<&'static str> {
-    let value = w
-        .split_once(['=', ':'])
-        .map(|(_, v)| v.trim_matches(|c: char| matches!(c, '"' | '\'' | '`')))
-        .filter(|v| !v.starts_with("//"));
     if TOKEN_PREFIXES.iter().any(|p| w.find(p).is_some_and(|at| token_run(&w[at + p.len()..]) >= 10))
         || w.find("AKIA").is_some_and(|at| {
             let id = &w[at + 4..];
@@ -275,8 +271,18 @@ fn certain_shape(w: &str) -> Option<&'static str> {
     if mask_url_credentials(w) != w {
         return Some("a password in a URL");
     }
-    let jwt = |v: &str| v.starts_with("eyJ") && v.matches('.').count() == 2 && v.len() >= 40;
-    (jwt(w) || value.is_some_and(jwt)).then_some("a JWT")
+    jwt_in(w).then_some("a JWT")
+}
+
+/// A JWT anywhere in a word, where `eyJ` starts the word or follows a character that is no letter or digit (a URL's
+/// query, an escaped quote): three base64url parts, 40 characters or more.
+fn jwt_in(w: &str) -> bool {
+    let b = w.as_bytes();
+    w.match_indices("eyJ").any(|(at, _)| {
+        let free = at == 0 || !b[at - 1].is_ascii_alphanumeric();
+        let run: &str = w[at..].split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))).next().unwrap_or("");
+        free && run.matches('.').count() == 2 && run.len() >= 40
+    })
 }
 
 /// `credential_in`, with what matched.
@@ -316,8 +322,10 @@ pub fn credential_found(text: &str) -> Option<Found> {
         let key = w.split_once(['=', ':']).map(|(k, _)| k).unwrap_or(w);
         let short = SHORT_SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str());
         // `PASS: <path>` is a test verdict; a short key needs a password-looking value and not upper case.
+        // In a secret's own field a reference also names its secret the way references do, in capitals.
+        let named = |v: &str| expression(v) && v.rsplit('.').next().is_some_and(|n| !n.chars().any(|c| c.is_ascii_lowercase()));
         let looks = |v: &str| {
-            !expression(v) && if short { key != key.to_ascii_uppercase() && pair_secret(v) } else { generated(v) }
+            !named(v) && if short { key != key.to_ascii_uppercase() && pair_secret(v) } else { generated(v) }
         };
         if let Some(v) = value.filter(|v| looks(v)) {
             return Some(Found::guess("a secret-named value", v));
@@ -631,6 +639,8 @@ mod tests {
             "pwd: toolkit@v4",
             "pw=reactdom@v18",
             "token: secrets.NPM_TOKEN!x",
+            "password: env.Pr0d-Passw0rd",
+            "password: secrets.Hunter2x",
         ] {
             let f = credential_found(text).unwrap_or_else(|| panic!("{text}"));
             assert!(!f.certain, "{text}: {f:?}");
@@ -649,6 +659,8 @@ mod tests {
             jwt.clone(),
             format!("SESSION_TOKEN={jwt}"),
             format!("SESSION_TOKEN=\"{jwt}\""),
+            format!("callback https://app.example.com/cb?access_token={jwt}&x=1"),
+            format!("TOKEN=\\\"{jwt}\\\""),
             format!("token='{jwt}'"),
             format!("the token is {jwt}"),
             "Authorization: Bearer abcDEF123456789".to_string(),
