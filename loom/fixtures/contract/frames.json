@@ -188,11 +188,6 @@
   {
     "type": "sealed",
     "seq": 97,
-    "message_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
-    "sender_laptop": "example-laptop",
-    "payload": {
-      "nonce": "AA==",
-      "ciphertext": "AA=="
-    }
+    "message_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX"
   }
 ]

@@ -15,6 +15,8 @@ use crate::store::{EventQuery, PrQuery, Reader, RunQuery, Tx, WorkQuery};
 const DATE: &[time::format_description::FormatItem<'static>] = format_description!("[year]-[month]-[day]");
 const SNOOZE: &str = "today.snooze.";
 const SHARED: &str = "board.link.";
+/// The hub URL a link was made on, beside each link.
+const SHARED_HUB: &str = "board.link_hub.";
 /// The agent board's done list: the newest finished items.
 const DONE_SHOWN: usize = 200;
 
@@ -246,25 +248,40 @@ pub fn snooze(tx: &mut dyn Tx, ctx: &Ctx, id: &str, until: &str) -> Result<Date>
 pub fn link(tx: &mut dyn Tx, ctx: &Ctx, id: &str, shared: SharedId) -> Result<()> {
     ctx.as_owner("only the owner can link a local item to the shared board")?;
     let work = need_work(tx, id)?;
-    tx.set_meta(&format!("{SHARED}{}", work.id), &shared.to_string())
+    tx.set_meta(&format!("{SHARED}{}", work.id), &shared.to_string())?;
+    match crate::link::linked(&*tx)? {
+        Some(hub) => tx.set_meta(&format!("{SHARED_HUB}{}", work.id), &hub.url),
+        None => tx.delete_meta(&format!("{SHARED_HUB}{}", work.id)),
+    }
 }
 
+/// Whether `local`'s link is to the hub this laptop is linked to now: a shared id is one hub's, so a laptop linked
+/// to another hub later never sends it there. A link from before its hub was kept counts as this hub's.
+fn on_this_hub(r: &dyn Reader, local: &str) -> Result<bool> {
+    let Some(made) = r.meta(&format!("{SHARED_HUB}{local}"))? else { return Ok(true) };
+    Ok(crate::link::linked(r)?.is_some_and(|hub| hub.url == made))
+}
+
+/// The shared item `id` carries out on the hub this laptop is linked to now.
 pub fn linked_id(r: &dyn Reader, id: &str) -> Result<Option<SharedId>> {
+    if !on_this_hub(r, id)? {
+        return Ok(None);
+    }
     r.meta(&format!("{SHARED}{id}"))?.map(|id| id.parse()).transpose()
 }
 
+/// The local items linked to shared items on the hub this laptop is linked to now.
 pub fn linked_parts(r: &dyn Reader, ctx: &Ctx, laptop: &str) -> Result<Vec<AgentPart>> {
-    r.meta_prefix(SHARED)?
-        .into_iter()
-        .map(|(key, shared)| {
-            let local_id = key[SHARED.len()..].to_owned();
-            let stage = project::own_stage(r, ctx.cfg, &local_id, ctx.now)?;
-            Ok(AgentPart {
-                link: AgentItemLink { laptop: laptop.to_owned(), local_id, shared_id: shared.parse()? },
-                stage,
-            })
-        })
-        .collect()
+    let mut parts = Vec::new();
+    for (key, shared) in r.meta_prefix(SHARED)? {
+        let local_id = key[SHARED.len()..].to_owned();
+        if !on_this_hub(r, &local_id)? {
+            continue;
+        }
+        let stage = project::own_stage(r, ctx.cfg, &local_id, ctx.now)?;
+        parts.push(AgentPart { link: AgentItemLink { laptop: laptop.to_owned(), local_id, shared_id: shared.parse()? }, stage });
+    }
+    Ok(parts)
 }
 
 /// A local item that carries out a shared item (`shared.links`): its stage, its PRs with their CI and review, the

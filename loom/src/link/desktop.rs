@@ -258,13 +258,16 @@ impl Drop for LiveLink {
     }
 }
 
-pub fn spawn(database: PathBuf, cfg: Config) -> Result<LiveLink> {
+/// The background link, on `cfg` as read from `config_file` (None: loom's built-in defaults). It reads the file again
+/// before each send, so a repo or area made private, or a sharing switch turned off, holds from the next send on.
+pub fn spawn(database: PathBuf, cfg: Config, config_file: Option<PathBuf>) -> Result<LiveLink> {
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
+    let watch = ConfigWatch::new(config_file);
     std::thread::Builder::new().name("loom-shared-link".into()).spawn(move || {
         let Ok(mut app) = App::open_embedded(cfg, &database, Caller::default(), Box::new(SystemClock)) else { return };
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-        let mut live = Live::default();
+        let mut live = Live { config: watch, ..Default::default() };
         while !stop.load(Ordering::Relaxed) {
             // An error while `link join` is between storing a new hub's token and committing its URL: wait, never connect.
             if let Ok(Some(hub)) = linked_hub(&mut app) {
@@ -289,10 +292,40 @@ struct Live {
     wake: bool,
     /// A room pass that could not finish runs again no sooner than this.
     room_after: Option<Instant>,
+    config: ConfigWatch,
+}
+
+/// The config file the link runs on, read again before each send: what it holds now is what may leave.
+#[derive(Default)]
+struct ConfigWatch {
+    file: Option<PathBuf>,
+    read: Option<String>,
+}
+
+impl ConfigWatch {
+    fn new(file: Option<PathBuf>) -> ConfigWatch {
+        let read = file.as_deref().and_then(|f| std::fs::read_to_string(f).ok());
+        ConfigWatch { file, read }
+    }
+
+    /// Takes the file's settings when it changed. A file that can't be read or parsed now stops the sends until it
+    /// can: a half-written privacy setting never leaves the old one in force.
+    fn refresh(&mut self, app: &mut App) -> Result<()> {
+        let Some(file) = &self.file else { return Ok(()) };
+        let text = std::fs::read_to_string(file)?;
+        if self.read.as_deref() != Some(text.as_str()) {
+            app.cfg = Config::layered(&text, &file.display().to_string())?;
+            self.read = Some(text);
+        }
+        Ok(())
+    }
 }
 
 impl Live {
     fn tick(&mut self, app: &mut App, hub: &HttpTransport) {
+        if self.config.refresh(app).is_err() {
+            return;
+        }
         if self.exchange.is_none_or(|at| at.elapsed() >= EXCHANGE) {
             let _ = publish(app, hub);
             self.exchange = Some(Instant::now());
@@ -418,6 +451,84 @@ mod tests {
 
         std::fs::write(&token_file, "lhub_kept").unwrap();
         assert_eq!(linked_hub(&mut app).unwrap().unwrap().token, "lhub_kept", "a token stored before it named its hub");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A repo made private while the app is open stops its parts at the next send: the link reads its config file
+    /// again, and a file it can't read stops the sends instead of leaving the old settings in force.
+    #[test]
+    fn a_repo_made_private_stops_its_parts_at_the_next_send() {
+        let dir = std::env::temp_dir().join(format!("loom-link-config-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("loom.toml");
+        let open = "[gh.repos]\nacme-app = \"acme/acme-app\"\n";
+        std::fs::write(&file, open).unwrap();
+        let mut app = App {
+            db: crate::store::Db::open(&dir.join("loom.db")).unwrap(),
+            cfg: Config::layered(open, "test").unwrap(),
+            clock: Box::new(crate::clock::FixedClock::new("2026-01-01T12:00:00Z".parse().unwrap())),
+            caller: Caller::default(),
+            json: false,
+        };
+        let shared: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        app.write(Source::Ui, |tx, ctx| {
+            let input = crate::domain::input::WorkCreate {
+                title: "Release notes".into(),
+                kind: Some(crate::domain::model::WorkType::Docs),
+                repo: Some("acme-app".into()),
+                ..Default::default()
+            };
+            let local = ops::work::create(tx, ctx, &input)?.work.id;
+            today_board::link(tx, ctx, &local, shared)
+        })
+        .unwrap();
+        let parts = |app: &mut App| app.read(|r, ctx| outgoing_parts(r, ctx)).unwrap().len();
+        let mut watch = ConfigWatch::new(Some(file.clone()));
+        watch.refresh(&mut app).unwrap();
+        assert_eq!(parts(&mut app), 1);
+        std::fs::write(&file, format!("{open}[link.private]\nrepos = [\"acme-app\"]\n")).unwrap();
+        watch.refresh(&mut app).unwrap();
+        assert_eq!(parts(&mut app), 0, "the private repo's part no longer leaves");
+        std::fs::remove_file(&file).unwrap();
+        assert!(watch.refresh(&mut app).is_err(), "no file, no sends");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A link belongs to the hub it was made on: after the laptop links to another hub, its parts and messages
+    /// never name the old hub's shared ids there.
+    #[test]
+    fn links_stay_with_the_hub_they_were_made_on() {
+        let dir = std::env::temp_dir().join(format!("loom-link-hub-bound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App {
+            db: crate::store::Db::open(&dir.join("loom.db")).unwrap(),
+            cfg: Config::layered("", "test").unwrap(),
+            clock: Box::new(crate::clock::FixedClock::new("2026-01-01T12:00:00Z".parse().unwrap())),
+            caller: Caller::default(),
+            json: false,
+        };
+        let hub = |url: &str| super::super::Linked { url: url.into(), person: "teammate-a".into(), prefix: "TEAM".into() };
+        let shared: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let local = app
+            .write(Source::Ui, |tx, ctx| {
+                super::super::set_linked(tx, &hub("https://old.example"))?;
+                let input = crate::domain::input::WorkCreate {
+                    title: "Release notes".into(),
+                    kind: Some(crate::domain::model::WorkType::Docs),
+                    ..Default::default()
+                };
+                let local = ops::work::create(tx, ctx, &input)?.work.id;
+                today_board::link(tx, ctx, &local, shared)?;
+                Ok(local)
+            })
+            .unwrap();
+        let parts = |app: &mut App| app.read(|r, ctx| outgoing_parts(r, ctx)).unwrap().len();
+        assert_eq!(parts(&mut app), 1);
+        app.write(Source::Sync, |tx, _| super::super::set_linked(tx, &hub("https://new.example"))).unwrap();
+        assert_eq!(parts(&mut app), 0, "the old hub's link stays off the new hub");
+        assert_eq!(app.read(|r, _| today_board::linked_id(r, &local)).unwrap(), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

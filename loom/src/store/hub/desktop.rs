@@ -7,7 +7,7 @@ use crate::clock::Ts;
 use crate::contract::*;
 use crate::domain::model::{Horizon, Stage};
 use crate::domain::ops::today_board;
-use crate::domain::team::{rules::PresenceRow, sealed::Boxed};
+use crate::domain::team::rules::PresenceRow;
 use crate::error::{Error, Result};
 use crate::hub::model::LaptopToken;
 
@@ -415,8 +415,9 @@ pub(super) fn parts(db: &mut Connection, laptop: &LaptopToken, incoming: Vec<Age
             return Err(Error::usage("linked facts need a local item id"));
         }
         let shared = part.link.shared_id.to_string();
+        // An item this hub doesn't have (gone, or another hub's) is left out; the rest of the replacement stands.
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM desktop_item WHERE id=?1)", [&shared], |r| r.get::<_, bool>(0))? {
-            return Err(Error::not_found("shared item", &shared));
+            continue;
         }
         current.insert(id, (shared, part.stage.as_str().to_string()));
     }
@@ -548,19 +549,19 @@ pub(super) fn frames(db: &Connection, laptop: &LaptopToken, after: i64, now: Ts)
                 Frame::Receipt { seq, message_id: reference, person: r.person, status: r.status, at: r.at }
             }
             "sealed" => {
-                let row = db.query_row(
-                    "SELECT from_key, nonce, ciphertext FROM sealed WHERE to_token=?1 AND send_id=?2 AND expires_at>?3",
+                let waiting: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sealed WHERE to_token=?1 AND send_id=?2 AND expires_at>?3)",
                     params![laptop.id, reference, now.to_string()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                ).optional()?;
-                let Some((sender_laptop, nonce, ciphertext)) = row else { continue };
-                Frame::Sealed { seq, message_id: reference, sender_laptop, payload: Boxed { nonce, ciphertext } }
+                    |r| r.get(0),
+                )?;
+                if !waiting {
+                    continue;
+                }
+                Frame::Sealed { seq, message_id: reference }
             }
             _ => continue,
         };
-        let sealed = matches!(frame, Frame::Sealed { .. });
         frames.push(frame);
-        if sealed { break; }
     }
     Ok((frames, cursor))
 }
@@ -696,6 +697,51 @@ mod tests {
         assert_eq!(items[0].parts.len(), 1, "{:?}", items[0].parts);
         assert_eq!(items[0].stage, Stage::InPr);
         assert!(h.desktop_frames(&token, 0, now()).is_ok());
+    }
+
+    /// A secret waiting for a laptop reaches its live feed as a wake naming the send, never its sealed payload: that
+    /// comes only through the one-time take.
+    #[test]
+    fn the_live_feed_names_a_sealed_send_without_its_payload() {
+        let h = hub("sealed-wake");
+        let token = laptop(&h, "alex");
+        let copy = crate::hub::model::SealedCopy {
+            send_id: "01ARZ3NDEKTSV4RRFFQ69G5FAX".into(),
+            to_token: token.id.clone(),
+            to_person: "alex".into(),
+            from_person: "sam".into(),
+            from_key: "example-key".into(),
+            kind: "secret".into(),
+            label: "example".into(),
+            name: None,
+            size: 4,
+            nonce: "bm9uY2U=".into(),
+            ciphertext: "c2VjcmV0".into(),
+            created_at: now(),
+            expires_at: now().plus(std::time::Duration::from_secs(3600)),
+        };
+        assert!(h.insert_sealed(&copy).unwrap());
+        let (frames, _) = h.desktop_frames(&token, 0, now()).unwrap();
+        let wake = frames.iter().find(|f| matches!(f, Frame::Sealed { .. })).expect("a wake for the send");
+        assert_eq!(wake, &Frame::Sealed { seq: wake.seq().unwrap(), message_id: copy.send_id.clone() });
+        let body = serde_json::to_string(&frames).unwrap();
+        assert!(!body.contains(&copy.ciphertext) && !body.contains(&copy.nonce), "{body}");
+        assert!(h.take_sealed(&copy.send_id, &token.id, now()).unwrap().is_some(), "the take still hands it over once");
+    }
+
+    /// A part naming an item this hub doesn't have is left out; the laptop's other parts still count.
+    #[test]
+    fn an_unknown_item_never_drops_the_other_parts() {
+        let h = hub("unknown-part");
+        let token = laptop(&h, "alex");
+        let item = h.shared_create("alex", draft("Notes"), now()).unwrap();
+        let part = |local: &str, shared_id| AgentPart {
+            link: AgentItemLink { laptop: String::new(), local_id: local.into(), shared_id },
+            stage: Stage::InPr,
+        };
+        let elsewhere: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        h.shared_parts(&token, vec![part("ENG-1", elsewhere), part("ENG-2", item.id)], now()).unwrap();
+        assert_eq!(h.shared_items().unwrap()[0].stage, Stage::InPr);
     }
 
     /// A revoked laptop's parts stop counting, and every laptop hears the item changed.

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Ts;
-use crate::domain::team::{Envelope, rules::PresenceRow, sealed::Boxed};
+use crate::domain::team::{Envelope, rules::PresenceRow};
 
 use super::SharedItem;
 
@@ -16,7 +16,9 @@ pub enum Frame {
     Presence { person: String, at: Ts, sessions: Vec<PresenceRow> },
     Chat { seq: i64, envelope: Envelope },
     Receipt { seq: i64, message_id: String, person: String, status: ReceiptKind, at: Ts },
-    Sealed { seq: i64, message_id: String, sender_laptop: String, payload: Boxed },
+    /// A secret or file waits for this laptop: only its send id, as a wake. Its sealed payload comes only through
+    /// the hub's one-time take.
+    Sealed { seq: i64, message_id: String },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

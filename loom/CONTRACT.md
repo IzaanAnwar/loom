@@ -16,7 +16,8 @@ Ordering and planning updates carry no stage field.
 The websocket contract uses JSON frames tagged by `type`. Subscribe with the
 last applied sequence, then apply change, snapshot, chat, receipt and sealed
 frames in sequence order. The hub scopes frames to the authenticated subscriber.
-Sealed frames carry ciphertext. A reconnect subscribes from the persisted cursor.
+A sealed frame names only the waiting send; its payload comes only through the hub's
+one-time take. A reconnect subscribes from the persisted cursor.
 A cursor older than the hub keeps gets one `snapshot` that replaces the client's
 board. A change whose item has `ended: "cancelled"` removes it. Chat, receipt and
 sealed frames only wake the link's room pass, which delivers them. Presence

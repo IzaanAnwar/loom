@@ -145,11 +145,16 @@ impl Runtime {
             caller.agent_session = host.session_id.or(host.agent_session);
         }
         let app = App::open_embedded(cfg, &paths.database, caller, Box::new(SystemClock))?;
+        // A launch pinned to its own files (`--db`, a scratch run) never reaches the user's GitHub sign-in: the
+        // keychain entry is the host's, shared by every database.
+        if paths.pinned {
+            github::configure_thread(&app.cfg.gh, false);
+        }
         let poller = ChangePoller::new(&app, &paths.database)?;
         let live_link = if app.caller.has_env_signal() {
             None
         } else {
-            Some(desktop::spawn(paths.database, app.cfg.clone())?)
+            Some(desktop::spawn(paths.database, app.cfg.clone(), paths.config)?)
         };
         Ok(Self { app, poller, _live_link: live_link, config_file, sign_in: None })
     }
@@ -526,6 +531,22 @@ mod tests {
         let shown: Vec<(String, String, String)> = spaces(&cfg).into_iter().map(|s| (s.key, s.repo, s.name)).collect();
         let row = |k: &str, r: &str, n: &str| (k.to_string(), r.to_string(), n.to_string());
         assert_eq!(shown, [row("app", "acme/app", "app"), row("tools", "other/tools", "tools")]);
+    }
+
+    /// A launch pinned to its own database never reads or deletes the user's GitHub sign-in, whatever that
+    /// database's owner-proof setting says.
+    #[test]
+    fn a_pinned_launch_keeps_the_keychain_closed() {
+        let dir = scratch("pinned-keychain");
+        let database = dir.join("loom.db");
+        let mut app = App::open_embedded(Config::layered("", "test").unwrap(), &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
+        drop(app);
+        let paths = Paths::launch(None, Some(database.display().to_string())).unwrap();
+        let runtime = Runtime::open(paths).unwrap();
+        assert!(!github::keychain_allowed(), "a scratch launch never touches the user's GitHub token");
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// CER-769: launch arguments name the only files the app opens.
