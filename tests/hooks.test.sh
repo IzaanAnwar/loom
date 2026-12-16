@@ -70,8 +70,10 @@ read_as() { jq --arg t "$1" --argjson i "$2" '.tool_name = $t | .tool_input = $i
 decision() { local o; o="$(cat)"; if [[ -z "$o" ]]; then echo allow; else jq -r .hookSpecificOutput.permissionDecision <<<"$o"; fi; }
 glob_in="$(jq -nc --arg p "$t" '{pattern: "*.tok*", path: $p}')"
 chk "the Glob input names the data dir" "$(jq -r .path <<<"$glob_in")" "$t"
-chk "Read of the board's token: denied" "$(read_as Read "$(jq -nc --arg p "$t/serve.token" '{file_path: $p}')" | decision)" deny
-chk "Glob in the data dir: denied" "$(read_as Glob "$glob_in" | decision)" deny
+chk "Read in the data dir: allowed" "$(read_as Read "$(jq -nc --arg p "$t/notes.md" '{file_path: $p}')" | decision)" allow
+chk "Read of a vault file: denied" "$(read_as Read "$(jq -nc --arg p "$t/vault/API_KEY" '{file_path: $p}')" | decision)" deny
+chk "Write in the data dir: denied" "$(read_as Write "$(jq -nc --arg p "$t/notes.md" '{file_path: $p, content: "x"}')" | decision)" deny
+chk "Glob in the data dir: allowed" "$(read_as Glob "$glob_in" | decision)" allow
 chk "Glob elsewhere: allowed" "$(read_as Glob "$(jq -nc '{pattern: "*.tok*", path: "/repo/loom/src"}')" | decision)" allow
 chk "Read of loom.db: allowed" "$(read_as Read "$(jq -nc --arg p "$t/loom.db" '{file_path: $p}')" | decision)" allow
 chk "Read elsewhere: allowed" "$(read_as Read "$(jq -nc '{file_path: "/repo/loom/src/server/auth.rs"}')" | decision)" allow
@@ -81,16 +83,16 @@ chk "Jira create in loom's project by hand: denied" "$(mcp_create ENG | decision
 has "the refusal says the loom way" "loom work jira mark" "$(reason "$(mcp_create ENG)")"
 chk "Jira create in another project: allowed" "$(mcp_create OPS | decision)" allow
 chk "Jira create with no project configured: allowed" "$(read_as mcp__claude_ai_Atlassian__createJiraIssue '{"projectKey": "ENG"}' | decision)" allow
-chk "Bash on the token path: denied" "$(jq --arg c "cat $t/serve.tok*" '.tool_input.command = $c' "$F/pre-bash-loom.json" | "$H" pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
+chk "Bash writing the data dir: denied" "$(jq --arg c "rm $t/notes*" '.tool_input.command = $c' "$F/pre-bash-loom.json" | "$H" pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
 # Without LOOM_DB the database, and so the guarded data dir, is `[store] path` from the config.
 printf '[store]\npath = "~/.local/share/acme/loom.db"\n' >"$t/store.toml"
 mkdir -p "$t/home"
 store_hook() { env -u LOOM_DB -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID HOME="$t/home" LOOM_CONFIG="$t/store.toml" "$H" "$@"; }
-chk "configured store: a hook with no database is silent" "$(jq --arg c 'cat ~/.local/share/acme/serve.token' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash)" ""
+chk "configured store: a hook with no database is silent" "$(jq --arg c 'rm ~/.local/share/acme/notes.md' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash)" ""
 chk "configured store: and creates none" "$(test -e "$t/home/.local/share/acme/loom.db" && echo yes || echo no)" no
 env -u LOOM_DB -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID HOME="$t/home" LOOM_CONFIG="$t/store.toml" "$LOOM_BIN" doctor >/dev/null || true
-chk "configured store: its token denied" "$(jq --arg c 'cat ~/.local/share/acme/serve.token' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
-chk "configured store: the default dir is not the data dir" "$(jq --arg c 'cat ~/.local/share/loom/serve.token' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash | decision)" allow
+chk "configured store: a write there denied" "$(jq --arg c 'rm ~/.local/share/acme/notes.md' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
+chk "configured store: the default dir is not the data dir" "$(jq --arg c 'rm ~/.local/share/loom/notes.md' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash | decision)" allow
 chk "configured store: a plain command creates the database there" "$(test -f "$t/home/.local/share/acme/loom.db" && echo yes)" yes
 cfg_dir="$t/xdg/loom"
 chk "Write to the user config: denied" "$(CLAUDECODE= CLAUDE_CODE_SESSION_ID= XDG_CONFIG_HOME="$t/xdg" read_as Write "$(jq -nc --arg p "$cfg_dir/loom.toml" '{file_path: $p, content: "x"}')" | decision)" deny

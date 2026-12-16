@@ -1,6 +1,7 @@
-//! loom's data directory, which holds the board's token, and whether a path a command or a tool names reaches it.
-//! The database (`loom.db*`) is the exception: reading it is fine, and sqlite writes are denied apart. The user
-//! config directory is guarded whole: a file written there would replace the built-in config, as `LOOM_CONFIG` does.
+//! loom's data directory and user config directory, and whether a path a command or a tool names reaches them.
+//! Agents may read both; writes are refused, the database (`loom.db*`) aside, whose sqlite writes are denied apart.
+//! A file written in the config directory would replace the built-in config, as `LOOM_CONFIG` does. The secrets
+//! vault's files (`vault/` in the data directory, where the Keychain is not used) are not read either.
 
 pub struct Paths {
     data_dir: Vec<String>,
@@ -8,6 +9,10 @@ pub struct Paths {
     pub db_file: String,
     config_dir: Option<Vec<String>>,
     home: String,
+    /// Temporary folders, where `LOOM_DB` and `LOOM_CONFIG` may point for a loom built from source.
+    scratch: Vec<Vec<String>>,
+    /// The installed `loom` binaries, by path.
+    installed: Vec<String>,
     /// Windows path rules (`WinPath`): every spelling of a path reads the same, letter case aside.
     windows: bool,
 }
@@ -25,6 +30,8 @@ impl Paths {
             db_file: "loom.db".into(),
             config_dir: None,
             home: normalize(home, windows).trim_end_matches('/').to_string(),
+            scratch: Vec::new(),
+            installed: Vec::new(),
             windows,
         }
     }
@@ -38,6 +45,16 @@ impl Paths {
 
     pub fn with_config_dir(mut self, dir: &str) -> Paths {
         self.config_dir = Some(components(&normalize(dir, self.windows)));
+        self
+    }
+
+    pub fn with_scratch<S: AsRef<str>>(mut self, dirs: &[S]) -> Paths {
+        self.scratch = dirs.iter().map(|d| components(&normalize(d.as_ref(), self.windows))).collect();
+        self
+    }
+
+    pub fn with_installed<S: AsRef<str>>(mut self, binaries: &[S]) -> Paths {
+        self.installed = binaries.iter().map(|b| normalize(b.as_ref(), self.windows)).collect();
         self
     }
 
@@ -67,46 +84,58 @@ impl Paths {
         win_text(&win_resolve(&win_parse(cwd), win_parse(&word)))
     }
 
-    /// The data directory itself, or anything in it or below that is not the database. Glob characters in any
-    /// component count as matching whatever they could match, and on Windows so does a short (8.3) name.
+    /// The data directory itself, or anything in it or below that is not the database, or the config directory or
+    /// anything in it: where a write is refused. Glob characters in any component count as matching whatever they
+    /// could match, and on Windows so does a short (8.3) name.
     pub fn is_guarded(&self, path: &str) -> bool {
         let parts = components(path);
         within(&parts, &self.data_dir, Some(&self.db_file), self.windows)
             || self.config_dir.as_ref().is_some_and(|d| within(&parts, d, None, self.windows))
     }
 
-    /// A file loom keeps for a message or a task (`<data dir>/artefacts/<sha256>.<ext>`, CER-316): the receiving
-    /// session reads it with the Read tool. Only that exact name, as a regular file that is no symlink, in an
-    /// artefacts directory that is no symlink, whose real path is the real artefacts directory: a hash-named link
-    /// to the token, or a linked folder, is not a kept file (review S1).
-    pub fn is_artefact_file(&self, path: &str) -> bool {
+    /// A file in the secrets vault's folder (`<data dir>/vault/…`), or a `**` that could reach one.
+    pub fn is_secret(&self, path: &str) -> bool {
         let parts = components(path);
-        let n = self.data_dir.len();
-        let shaped = parts.len() == n + 2
-            && parts[..n] == self.data_dir[..]
-            && parts[n] == "artefacts"
-            && crate::domain::ops::artefact::is_kept_name(&parts[n + 1]);
-        if !shaped {
+        let mut vault = self.data_dir.clone();
+        vault.push("vault".to_string());
+        within(&parts, &vault, None, self.windows) && (parts.len() > vault.len() || parts.iter().any(|p| p == "**"))
+    }
+
+    /// `word`, resolved from `cwd`, is in a temporary folder and not in loom's data or config directory.
+    pub fn is_scratch(&self, cwd: &str, word: &str) -> bool {
+        if word.is_empty() || word.contains(['$', '`', '*', '?', '[']) {
             return false;
         }
-        let dir = std::path::PathBuf::from(format!("{}/artefacts", on_disk(&self.data_dir, self.windows)));
-        let file = dir.join(&parts[n + 1]);
-        let plain = |p: &std::path::Path, want_dir: bool| {
-            std::fs::symlink_metadata(p)
-                .is_ok_and(|m| !m.file_type().is_symlink() && if want_dir { m.is_dir() } else { m.is_file() })
-        };
-        if !plain(&dir, true) || !plain(&file, false) {
-            return false;
+        let path = self.resolve(cwd, word);
+        let parts = components(&path);
+        let mine = within(&parts, &self.data_dir, None, self.windows)
+            || self.config_dir.as_ref().is_some_and(|d| within(&parts, d, None, self.windows));
+        !mine && self.scratch.iter().any(|d| parts.len() > d.len() && parts[..d.len()] == d[..])
+    }
+
+    /// `word`, a program a command runs, is the installed `loom`: a bare `loom` (found on PATH) or the path of an
+    /// installed binary.
+    pub fn is_installed_loom(&self, cwd: &str, word: &str) -> bool {
+        if word == "loom" {
+            return true;
         }
-        match (std::fs::canonicalize(&dir), std::fs::canonicalize(&file)) {
-            (Ok(real_dir), Ok(real_file)) => real_file.parent() == Some(real_dir.as_path()),
-            _ => false,
-        }
+        let path = self.resolve(cwd, word);
+        let real = std::fs::canonicalize(&path).map(|p| normalize(&p.display().to_string(), self.windows));
+        self.installed.iter().any(|b| *b == path || real.as_ref().is_ok_and(|r| r == b))
     }
 
     /// A command word that names a guarded path, as itself, after `=` (`--file=…`) or `@` (curl's `-d @file`), or
     /// with a redirection's `<` and `>` taken off.
     pub fn guarded_word(&self, cwd: &str, word: &str) -> bool {
+        self.word_names(cwd, word, |p| self.is_guarded(p))
+    }
+
+    /// A command word that names a file in the secrets vault, read as `guarded_word` reads it.
+    pub fn secret_word(&self, cwd: &str, word: &str) -> bool {
+        self.word_names(cwd, word, |p| self.is_secret(p))
+    }
+
+    fn word_names(&self, cwd: &str, word: &str, test: impl Fn(&str) -> bool) -> bool {
         let bare = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '<' || c == '>' || c == '&');
         let mut candidates = vec![bare];
         if let Some((_, v)) = bare.split_once('=') {
@@ -115,10 +144,7 @@ impl Paths {
         if let Some((_, v)) = bare.split_once('@') {
             candidates.push(v);
         }
-        candidates
-            .into_iter()
-            .filter(|c| !c.is_empty() && !c.starts_with('-'))
-            .any(|c| self.is_guarded(&self.resolve(cwd, c)))
+        candidates.into_iter().filter(|c| !c.is_empty() && !c.starts_with('-')).any(|c| test(&self.resolve(cwd, c)))
     }
 }
 
@@ -297,20 +323,6 @@ fn short_name_of(short: &str, name: &str) -> bool {
     long.starts_with(&head.to_lowercase()) && (ext.is_empty() || long_ext.starts_with(&ext.to_lowercase()))
 }
 
-/// A Windows path from a drive's root (`c:/…`).
-fn drive(path: &str) -> bool {
-    let b = path.as_bytes();
-    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/')
-}
-
-/// The components back as a path the system opens: `/a/b`, or `c:/a/b` on Windows.
-fn on_disk(parts: &[String], windows: bool) -> String {
-    match parts.first() {
-        Some(first) if windows && drive(first) => parts.join("/"),
-        _ => format!("/{}", parts.join("/")),
-    }
-}
-
 fn normalize(path: &str, windows: bool) -> String {
     if windows {
         let p = win_parse(path);
@@ -365,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn the_token_and_the_directory_are_guarded_and_the_database_is_not() {
+    fn the_directory_is_guarded_and_the_database_is_not() {
         let p = paths();
         for path in [
             "/Users/me/.local/share/acme/serve.token",
@@ -414,6 +426,47 @@ mod tests {
         assert!(p.guarded_word("/Users/me/.config", "loom/loom.toml"));
         assert!(!p.is_guarded("/Users/me/.config/other/loom.toml"));
         assert!(!paths().is_guarded("/Users/me/.config/loom/loom.toml"), "only when given");
+    }
+
+    #[test]
+    fn the_vaults_files_are_secret_and_the_rest_is_not() {
+        let p = paths();
+        for path in [
+            "/Users/me/.local/share/acme/vault/API_KEY",
+            "/Users/me/.local/share/acme/*/API_KEY",
+            "/Users/me/.local/share/acme/v*/*",
+            "/Users/me/.local/**",
+        ] {
+            assert!(p.is_secret(path), "{path}");
+        }
+        for path in [
+            "/Users/me/.local/share/acme/vault",
+            "/Users/me/.local/share/acme/notes.md",
+            "/Users/me/.local/share/acme/*",
+            "/Users/me/.local/share/other/vault/API_KEY",
+        ] {
+            assert!(!p.is_secret(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_scratch_path_is_in_a_temporary_folder_outside_looms_own() {
+        let p = Paths::new("/tmp/live", "/Users/me").with_config_dir("/Users/me/.config/loom").with_scratch(&["/tmp"]);
+        assert!(p.is_scratch("/x", "/tmp/s/loom.db"));
+        assert!(p.is_scratch("/tmp", "s/loom.db"));
+        for word in ["/tmp/live/loom.db", "/tmp", "/tmp/../Users/me/x.db", "$T/loom.db", "/tmp/*.db", "", "x.db"] {
+            assert!(!p.is_scratch("/x", word), "{word}");
+        }
+    }
+
+    #[test]
+    fn the_installed_loom_is_a_bare_loom_or_an_installed_path() {
+        let p = paths().with_installed(&["/Users/me/.local/bin/loom"]);
+        assert!(p.is_installed_loom("/x", "loom"));
+        assert!(p.is_installed_loom("/Users/me", ".local/bin/loom"));
+        assert!(p.is_installed_loom("/x", "~/.local/bin/loom"));
+        assert!(!p.is_installed_loom("/x", "./target/debug/loom"));
+        assert!(!p.is_installed_loom("/x", "/tmp/loom"));
     }
 
     #[test]
@@ -499,37 +552,41 @@ mod windows_tests {
         }
     }
 
-    /// Through the hook's own checks (a Bash command, a Read): root-relative and drive-relative paths take the working
-    /// directory's drive, and `$HOME` expands before letter case is folded.
+    /// Through the hook's own checks (a Bash command, a Write): root-relative and drive-relative paths take the
+    /// working directory's drive, and `$HOME` expands before letter case is folded.
     #[test]
     fn the_hooks_entry_points_guard_every_windows_spelling() {
-        use crate::cli::hook::policy::{deny, read_denied};
+        use crate::cli::hook::policy::{deny, file_tool_denied};
         let cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
         let p = paths();
         let bash = |cmd: &str, cwd: &str| deny(&cfg, cmd, &Nobody, &p, cwd).is_some();
-        let read = |file: &str, cwd: &str| read_denied("Read", &serde_json::json!({"file_path": file}), &p, cwd);
-        assert!(read(r"\Users\me\AppData\Local\loom\serve.token", r"C:\work"), "root-relative, on C:");
-        assert!(!read(r"\Users\me\AppData\Local\loom\serve.token", r"D:\work"), "root-relative, on D:");
-        assert!(read("C:serve.token", r"C:\Users\me\AppData\Local\loom"), "drive-relative in the working dir");
-        assert!(read("c:serve.token", r"D:\work"), "another drive's working directory is unknown: refused");
-        assert!(!read("d:serve.token", r"C:\work"), "nothing of loom's is on D:");
-        assert!(bash("cat '/c/Users/me/AppData/Local/loom/serve.token'", "/c/work"));
-        assert!(bash("cat \"$HOME/AppData/Local/loom/serve.token\"", "/c/work"));
-        assert!(bash("cat \"${HOME}/AppData/Local/loom/serve.token\"", "/c/work"));
-        assert!(bash("cat '\\\\?\\C:\\Users\\me\\APPDAT~1\\Local\\loom\\serve.token'", "/c/work"));
-        assert!(!bash("cat '/c/Users/me/AppData/Local/loom/loom.db'", "/c/work"), "the database may be read");
+        let write = |file: &str, cwd: &str| {
+            file_tool_denied("Write", &serde_json::json!({"file_path": file}), &p, cwd).is_some()
+        };
+        assert!(write(r"\Users\me\AppData\Local\loom\notes.md", r"C:\work"), "root-relative, on C:");
+        assert!(!write(r"\Users\me\AppData\Local\loom\notes.md", r"D:\work"), "root-relative, on D:");
+        assert!(write("C:notes.md", r"C:\Users\me\AppData\Local\loom"), "drive-relative in the working dir");
+        assert!(write("c:notes.md", r"D:\work"), "another drive's working directory is unknown: refused");
+        assert!(!write("d:notes.md", r"C:\work"), "nothing of loom's is on D:");
+        assert!(bash("rm '/c/Users/me/AppData/Local/loom/notes.md'", "/c/work"));
+        assert!(bash("rm \"$HOME/AppData/Local/loom/notes.md\"", "/c/work"));
+        assert!(bash("rm \"${HOME}/AppData/Local/loom/notes.md\"", "/c/work"));
+        assert!(bash("rm '\\\\?\\C:\\Users\\me\\APPDAT~1\\Local\\loom\\notes.md'", "/c/work"));
+        assert!(!bash("cat '/c/Users/me/AppData/Local/loom/notes.md'", "/c/work"), "a read");
         let git_bash = Paths::for_system("/c/Users/me/AppData/Local/loom", "/c/Users/me", true);
-        assert!(deny(&cfg, "cat \"$HOME/AppData/Local/loom/serve.token\"", &Nobody, &git_bash, "/c/work").is_some());
+        assert!(deny(&cfg, "rm \"$HOME/AppData/Local/loom/notes.md\"", &Nobody, &git_bash, "/c/work").is_some());
     }
 
     /// The spellings the review found, each through both entry points: `..` never climbs past a drive's root, nor out
     /// of "anywhere on that drive".
     #[test]
     fn dot_dot_stops_at_the_root_and_never_leaves_anywhere() {
-        use crate::cli::hook::policy::{deny, read_denied};
+        use crate::cli::hook::policy::{deny, file_tool_denied};
         let cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
         let p = paths();
-        let read = |file: &str, cwd: &str| read_denied("Read", &serde_json::json!({"file_path": file}), &p, cwd);
+        let read = |file: &str, cwd: &str| {
+            file_tool_denied("Write", &serde_json::json!({"file_path": file}), &p, cwd).is_some()
+        };
         assert!(read(r"..\..\..\Users\me\AppData\Local\loom\serve.token", r"C:\work"));
         assert!(read(r"C:\..\Users\me\AppData\Local\loom\serve.token", r"C:\work"));
         assert!(read(r"C:..\..\Users\me\AppData\Local\loom\serve.token", r"D:\work"));
@@ -537,20 +594,20 @@ mod windows_tests {
         assert!(read(r"C:\Users\me\AppData\Local\loom.\serve.token", r"C:\work"), "Win32 drops a trailing dot");
         assert!(read(r"C:\Users\me\AppData \Local\loom\serve.token", r"C:\work"), "and a trailing space");
         let bash = |cmd: &str, cwd: &str| deny(&cfg, cmd, &Nobody, &p, cwd).is_some();
-        assert!(bash("cat ../../../Users/me/AppData/Local/loom/serve.token", "/c/work"));
-        assert!(bash(r"cat '..\..\..\Users\me\AppData\Local\loom\serve.token'", r"C:\work"));
-        assert!(bash("cat /c/../c/Users/me/AppData/Local/loom/serve.token", "/c/work"));
-        assert!(bash(r"cat 'C:\Users\me\AppData\Local\loom \serve.token'", r"C:\work"));
-        assert!(bash("cat /c/Users/me/AppData./Local/loom/serve.token", "/c/work"));
+        assert!(bash("rm ../../../Users/me/AppData/Local/loom/serve.token", "/c/work"));
+        assert!(bash(r"rm '..\..\..\Users\me\AppData\Local\loom\serve.token'", r"C:\work"));
+        assert!(bash("rm /c/../c/Users/me/AppData/Local/loom/serve.token", "/c/work"));
+        assert!(bash(r"rm 'C:\Users\me\AppData\Local\loom \serve.token'", r"C:\work"));
+        assert!(bash("rm /c/Users/me/AppData./Local/loom/serve.token", "/c/work"));
     }
 
     /// A seeded generator: random spellings of the token's path (slashes, case, `.` and `x\..` runs, drive and
     /// root-relative forms, `..` past the root, device and UNC prefixes, Git Bash and Cygwin, 8.3 names, trailing
-    /// dots and spaces outside `\\?\` paths) are all refused through `read_denied` and `deny`; spellings of harmless
-    /// paths are all allowed.
+    /// dots and spaces outside `\\?\` paths) are all refused as writes through `file_tool_denied` and `deny`; writes
+    /// to harmless paths are all allowed.
     #[test]
     fn every_generated_spelling_of_the_token_is_refused() {
-        use crate::cli::hook::policy::{deny, read_denied};
+        use crate::cli::hook::policy::{deny, file_tool_denied};
         let cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
         let p = paths();
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -598,9 +655,9 @@ mod windows_tests {
                 _ => (r"D:\work", "C:".into(), &token[3..]),
             };
             let path = format!("{prefix}{}", spell(parts, prefix.starts_with(r"\\?\"), &mut next));
-            let read = read_denied("Read", &serde_json::json!({"file_path": path}), &p, cwd);
-            assert!(read, "Read {path} from {cwd}");
-            assert!(deny(&cfg, &format!("cat '{path}'"), &Nobody, &p, cwd).is_some(), "cat {path} from {cwd}");
+            let write = file_tool_denied("Write", &serde_json::json!({"file_path": path}), &p, cwd);
+            assert!(write.is_some(), "Write {path} from {cwd}");
+            assert!(deny(&cfg, &format!("rm '{path}'"), &Nobody, &p, cwd).is_some(), "rm {path} from {cwd}");
         }
         for (cwd, path) in [
             (r"C:\work", r"C:\work\README.md"),
@@ -614,8 +671,8 @@ mod windows_tests {
             (r"C:\work", r"D:x\serve.token"),
             (r"C:\work", r"\\?\C:\Users\me\AppData\Local\loom.\serve.token"),
         ] {
-            assert!(!read_denied("Read", &serde_json::json!({"file_path": path}), &p, cwd), "Read {path}");
-            assert!(deny(&cfg, &format!("cat '{path}'"), &Nobody, &p, cwd).is_none(), "cat {path}");
+            assert!(file_tool_denied("Write", &serde_json::json!({"file_path": path}), &p, cwd).is_none(), "Write {path}");
+            assert!(deny(&cfg, &format!("rm '{path}'"), &Nobody, &p, cwd).is_none(), "rm {path}");
         }
     }
 
