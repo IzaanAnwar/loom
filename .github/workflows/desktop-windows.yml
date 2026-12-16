@@ -2,10 +2,11 @@
 # tests the C# core against the real loom_ffi.dll, drives the published app with Windows UI tests (Today, the boards, an
 # item thread and the room), and uploads the zipped app with its screenshots. A tag windows-v<version> on the default
 # branch also publishes the release the app's updater offers: the release job runs in the protected `release`
-# environment, checks that the tag is on the default branch and that its LOOM_UPDATE_SIGNING_KEY secret is an ECDSA
-# P-256 key whose public half is the LOOM_UPDATE_PUBLIC_KEY variable the build carries (base64 DER
-# SubjectPublicKeyInfo), and signs a manifest naming the version and the zip's SHA-256. The app installs only what
-# that signed manifest names. Builds are not code-signed yet.
+# environment, checks that the tag is on the default branch and names a plain version, and that its
+# LOOM_UPDATE_SIGNING_KEY secret is an ECDSA P-256 key whose public half is the key the built app carries (the
+# LOOM_UPDATE_PUBLIC_KEY repository variable, base64 DER SubjectPublicKeyInfo, written beside the exe as
+# release-key.txt), and signs a manifest naming the version and the zip's SHA-256. The app installs only what that
+# signed manifest names. Builds are not code-signed yet.
 # Adapted from OpenBoard's .github/workflows/windows.yml (MIT). See THIRD_PARTY_NOTICES.md.
 name: desktop-windows
 
@@ -37,10 +38,22 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-      - name: The version a release tag names
+      - name: The version a release tag names, and the release key it is built with
         if: startsWith(github.ref, 'refs/tags/windows-v')
         shell: bash
-        run: echo "VERSION=${GITHUB_REF_NAME#windows-v}" >> "$GITHUB_ENV"
+        env:
+          PUBLIC_KEY: ${{ vars.LOOM_UPDATE_PUBLIC_KEY }}
+        run: |
+          version="${GITHUB_REF_NAME#windows-v}"
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+            echo "$GITHUB_REF_NAME is no release tag: windows-v and a version such as 1.2.3" >&2
+            exit 1
+          fi
+          if [ -z "$PUBLIC_KEY" ]; then
+            echo "the repository variable LOOM_UPDATE_PUBLIC_KEY is empty: a release build without it could never update" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
         shell: bash
       - uses: Swatinem/rust-cache@v2
@@ -142,28 +155,33 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Loom-windows-x64
-      - name: Check the release key
+      - name: Check the release key against the one the build carries
         env:
           SIGNING_KEY: ${{ secrets.LOOM_UPDATE_SIGNING_KEY }}
-          PUBLIC_KEY: ${{ vars.LOOM_UPDATE_PUBLIC_KEY }}
         run: |
-          if [ -z "$SIGNING_KEY" ] || [ -z "$PUBLIC_KEY" ]; then
-            echo "LOOM_UPDATE_SIGNING_KEY or LOOM_UPDATE_PUBLIC_KEY is not set: no unsigned release is published" >&2
+          if ! [[ "${GITHUB_REF_NAME#windows-v}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+            echo "$GITHUB_REF_NAME is no release tag: windows-v and a version such as 1.2.3" >&2
             exit 1
           fi
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "LOOM_UPDATE_SIGNING_KEY is not set: no unsigned release is published" >&2
+            exit 1
+          fi
+          # The public key the app was built with, as the build wrote it beside the exe.
+          PUBLIC_KEY="$(unzip -p Loom-windows-x64.zip release-key.txt | tr -d '\r\n')"
+          echo "PUBLIC_KEY=$PUBLIC_KEY" >> "$GITHUB_ENV"
           if ! openssl pkey -in <(printf '%s\n' "$SIGNING_KEY") -noout -text | grep -q 'ASN1 OID: prime256v1'; then
             echo "LOOM_UPDATE_SIGNING_KEY is not an ECDSA P-256 key, the only kind the app verifies" >&2
             exit 1
           fi
           derived="$(openssl pkey -in <(printf '%s\n' "$SIGNING_KEY") -pubout -outform DER | base64 -w0)"
           if [ "$derived" != "$PUBLIC_KEY" ]; then
-            echo "LOOM_UPDATE_PUBLIC_KEY is not the public half of LOOM_UPDATE_SIGNING_KEY" >&2
+            echo "the app in this build carries another public key than LOOM_UPDATE_SIGNING_KEY's, or none" >&2
             exit 1
           fi
       - name: Sign the release manifest
         env:
           SIGNING_KEY: ${{ secrets.LOOM_UPDATE_SIGNING_KEY }}
-          PUBLIC_KEY: ${{ vars.LOOM_UPDATE_PUBLIC_KEY }}
         run: |
           version="${GITHUB_REF_NAME#windows-v}"
           digest="$(sha256sum Loom-windows-x64.zip | cut -d' ' -f1)"

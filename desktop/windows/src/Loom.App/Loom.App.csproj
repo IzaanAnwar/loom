@@ -50,6 +50,11 @@
             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
     </ItemGroup>
   </Target>
+  <!-- The release key's public half this build carries, beside the exe: the release job signs only a build whose key
+       is the signing key's. -->
+  <Target Name="WriteReleaseKey" AfterTargets="Publish">
+    <WriteLinesToFile File="$(PublishDir)release-key.txt" Lines="$(UpdateKey)" Overwrite="true" />
+  </Target>
   <Target Name="RequireNativeCoreForPublish" BeforeTargets="PrepareForPublish">
     <Error Condition="!Exists('$(CoreLibraryDir)loom_ffi.dll')"
            Text="Build loom-ffi for $(RuntimeIdentifier) first (cargo build --release -p loom-ffi), or set CoreLibraryDir to its output directory." />
