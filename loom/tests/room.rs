@@ -389,6 +389,34 @@ fn credentials_are_refused_and_the_owner_is_asked_to_paste_them() {
     assert_eq!(bad.unwrap_err().exit, 2, "the name of a secret, never its value");
 }
 
+/// CER-847: a refusal says what matched without repeating it; a guess can be overruled with `--not-secret`, a known
+/// token format never.
+#[test]
+fn a_guessed_credential_says_what_matched_and_can_be_overruled() {
+    let mut env = two_sessions("room-not-secret");
+    let post = |text: &str, not_secret: bool| msg::Post {
+        to: Some("acme-a0".into()),
+        text: text.into(),
+        not_secret,
+        ..Default::default()
+    };
+    let guess = "the QA admin's new login is Upd4ted!2025";
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(guess, false))).unwrap_err();
+    assert_eq!(err.exit, 3);
+    assert!(err.message.contains("`Upd…` (12 characters)") && !err.message.contains("Upd4ted"), "{}", err.message);
+    assert!(err.message.contains("--not-secret"), "{}", err.message);
+    let sent = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &post(guess, true)));
+    assert_eq!(sent.recipients, vec!["s2".to_string()]);
+
+    let token = format!("the token is ghp_{}", "A1b2C3d4e5".repeat(4));
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(&token, true))).unwrap_err();
+    assert_eq!(err.exit, 3, "a known token format is refused all the same");
+    assert!(!err.message.contains("--not-secret"), "{}", err.message);
+
+    let refs = "the Actions outage: checkout@v3 -> checkout@v4; the API key is GEMINI_API_KEY";
+    env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &post(refs, false)));
+}
+
 #[test]
 fn presence_shows_busy_idle_and_quiet_members() {
     let mut env = two_sessions("room-presence");

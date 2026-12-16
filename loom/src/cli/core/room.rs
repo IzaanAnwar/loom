@@ -45,7 +45,10 @@ pub enum RoomCmd {
         work: Option<String>,
         /// A screenshot or text file to attach (kept by loom; see `room attach`).
         #[arg(long)]
-        attach: Option<std::path::PathBuf>,
+        attach: Option<std::path::PathBuf>,        /// The credential check guessed wrong (a version ref, a variable's name): send it anyway. Known token
+        /// formats, keys and passwords in URLs are still refused.
+        #[arg(long)]
+        not_secret: bool,
     },
     /// Ask a member something that needs a reply; --wait blocks until it arrives.
     Ask {
@@ -66,7 +69,10 @@ pub enum RoomCmd {
         timeout: String,
         /// The owner decision (D-n) this request acts under: its receiver can check the approval.
         #[arg(long)]
-        covered_by: Option<String>,
+        covered_by: Option<String>,        /// The credential check guessed wrong (a version ref, a variable's name): send it anyway. Known token
+        /// formats, keys and passwords in URLs are still refused.
+        #[arg(long)]
+        not_secret: bool,
     },
     /// Take on a request you got: its asker sees it accepted and is no longer reminded on your behalf.
     Accept { id: String, text: Option<String> },
@@ -96,6 +102,10 @@ pub enum RoomCmd {
         #[arg(long)]
         to: String,
         text: String,
+        /// The credential check guessed wrong (a version ref, a variable's name): send it anyway. Known token
+        /// formats, keys and passwords in URLs are still refused.
+        #[arg(long)]
+        not_secret: bool,
     },
     /// Hand a work item to a member; its ack moves the item's claims (item, PRs, branches) to it.
     Handoff {
@@ -111,6 +121,10 @@ pub enum RoomCmd {
         #[arg(long)]
         ledger: Option<String>,
         text: String,
+        /// The credential check guessed wrong (a version ref, a variable's name): send it anyway. Known token
+        /// formats, keys and passwords in URLs are still refused.
+        #[arg(long)]
+        not_secret: bool,
     },
     /// Acknowledge M-n; for a handoff this accepts it and moves its claims to this session.
     Ack { id: String, text: Option<String> },
@@ -846,13 +860,13 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             }
             Out::new(&page, lines.join("\n"))
         }
-        RoomCmd::Say { to, text, work, attach } => {
+        RoomCmd::Say { to, text, work, attach, not_secret } => {
             let stored = match &attach {
                 Some(path) => Some(store_file(app, path)?),
                 None => None,
             };
             let (s, a) = app.write(Source::Cli, |tx, ctx| {
-                let s = msg::post(tx, ctx, &Post { to, text, work: work.clone(), ..Default::default() })?;
+                let s = msg::post(tx, ctx, &Post { to, text, work: work.clone(), not_secret, ..Default::default() })?;
                 let a = match (&stored, &attach) {
                     (Some(st), Some(path)) => {
                         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
@@ -875,11 +889,11 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 None => Out::new(&s, line),
             }
         }
-        RoomCmd::Ask { to, text, work, by: deadline, wait: wait_arg, timeout, covered_by } => {
+        RoomCmd::Ask { to, text, work, by: deadline, wait: wait_arg, timeout, covered_by, not_secret } => {
             let (text, block, timeout) = ask_wait(text, wait_arg, &timeout)?;
             let s = app.write(Source::Cli, |tx, ctx| {
                 let by = by(deadline.as_deref(), ctx.now)?;
-                let p = Post { kind: Kind::Request, to, text, work, by, covered_by, ..Default::default() };
+                let p = Post { kind: Kind::Request, to, text, work, by, covered_by, not_secret, ..Default::default() };
                 msg::post(tx, ctx, &p)
             })?;
             if !block {
@@ -912,12 +926,12 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             let text = inbox_text(&i);
             Out::new(&i, text)
         }
-        RoomCmd::Reply { to, text } => {
-            let s = post(app, Post { kind: Kind::Reply, reply_to: Some(to), text, ..Default::default() })?;
+        RoomCmd::Reply { to, text, not_secret } => {
+            let s = post(app, Post { kind: Kind::Reply, reply_to: Some(to), text, not_secret, ..Default::default() })?;
             let line = sent_line(&s);
             Out::new(&s, line)
         }
-        RoomCmd::Handoff { to, work, branches, prs, ledger, text } => {
+        RoomCmd::Handoff { to, work, branches, prs, ledger, text, not_secret } => {
             let detail = serde_json::to_value(HandoffDetail { branches, prs, ledger, ..Default::default() })?;
             let s = post(
                 app,
@@ -927,6 +941,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                     text,
                     work: Some(work),
                     detail: Some(detail),
+                    not_secret,
                     ..Default::default()
                 },
             )?;

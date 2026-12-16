@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::{Ctx, area, emit, need_work};
 use crate::clock::Ts;
 use crate::domain::event::ty;
-use crate::domain::mask::credential_in;
+use crate::domain::mask::credential_found;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
@@ -431,6 +431,9 @@ pub struct Post {
     /// Review r1 (F-47): a reply that is the original sender's follow-up although loom posts it (a teammate's cancel
     /// of their own message): it goes to whoever got the message, as the sender's own follow-up does.
     pub follow_up: bool,
+    /// CER-847: the sender says a word the credential check guessed at is no secret (`--not-secret`). A known token
+    /// format, a private key, a password in a URL, a JWT or a bearer token is refused all the same.
+    pub not_secret: bool,
 }
 
 fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
@@ -494,11 +497,18 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             text.chars().count()
         )));
     }
-    if let Some(what) = credential_in(text) {
+    if let Some(found) = credential_found(text).filter(|f| f.certain || !p.not_secret) {
+        let overrule = match found.certain {
+            true => String::new(),
+            false => " If it is no secret (a version ref, a variable's name, a placeholder), send it again with \
+                       --not-secret."
+                .to_string(),
+        };
         return Err(Error::refused(format!(
-            "this message looks like it carries a credential ({what}); loom never moves secrets between sessions. \
-             Ask the owner to paste it into the session that needs it: `loom room secret --for <session> \"<what \
-             it is>\"`"
+            "this message looks like it carries a credential ({}: the word {}); loom never moves secrets between \
+             sessions.{overrule} Ask the owner to paste a secret into the session that needs it: `loom room secret \
+             --for <session> \"<what it is>\"`",
+            found.what, found.hint
         )));
     }
     let work = match &p.work {
@@ -744,6 +754,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         ("desk", desk.map(Value::from)),
         ("files", (!p.files.is_empty()).then(|| json!(p.files))),
         ("team", p.team.clone()),
+        ("not_secret", p.not_secret.then_some(Value::Bool(true))),
         (
             "team_to",
             match &to {
