@@ -44,10 +44,22 @@ pub enum DecideCmd {
     /// says it is another question). A task (`--kind task`) is text the owner sends or reads: its body shows in full
     /// on the board with a Copy button, and it is answered Sent, Done or Not now. A file without sections (and a
     /// task's) is the ask: with <WHAT> <UNBLOCKS> it is the ask, with <WHAT> <ASK> <UNBLOCKS> it follows the ask.
+    #[command(after_help = "Examples:
+  loom decide ask \"Retry limit for card payments (CER-12)\" \"How many retries before a card payment fails?\" \\
+    \"CER-12 ships the retry loop\" --situation \"Payments fail on the first network error today\" \\
+    --option \"3 retries\" --does \"fails after about 10 s\" --option \"5 retries\" --does \"fails after about 30 s\" \\
+    --work CER-12
+  loom decide ask \"Merge app#41 (CER-12)\" \"Approve the screenshots?\" \"the merge\" --kind approval --gate merge \\
+    --situation \"PR open, CI green\" --work CER-12
+  loom decide ask \"Set the DNS record (CER-9)\" --kind task --body-file dns.md --field \"name=_acme\" --work CER-9")]
     Ask {
+        /// What it is and where it comes from: its item, PR or \"from <session>\" (or --work).
         what: Option<String>,
+        /// The question itself, or the command or link for a command item.
         ask: Option<String>,
+        /// What the answer unblocks (the same as --why).
         unblocks: Option<String>,
+        /// An answer the owner can pick (repeat; each followed by its --does).
         #[arg(long = "option")]
         options: Vec<String>,
         /// What the --option before it does in practice, once per option, in the same order.
@@ -65,10 +77,13 @@ pub enum DecideCmd {
         /// The earlier decision this one follows, such as a clarification after its answer (D-n; recorded and shown).
         #[arg(long, value_delimiter = ',')]
         follows: Vec<String>,
+        /// The transition it gates: `loom gate check` refuses it while the decision is open.
         #[arg(long)]
         gate: Option<GateFor>,
+        /// What the owner is asked for.
         #[arg(long, default_value = "decision")]
         kind: DecisionKind,
+        /// The work item it belongs to (CER-n).
         #[arg(long)]
         work: Option<String>,
         /// A task's body (Markdown), or a decision's labelled sections, read from this file.

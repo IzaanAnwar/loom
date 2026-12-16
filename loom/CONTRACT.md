@@ -155,7 +155,7 @@ Caller resolution, inside the write transaction: actor = `LOOM_ACTOR`, else the 
 ## CLI conventions
 
 - `--json` is global. Success prints one JSON value on stdout (the fixture named below). Failure prints `{"error": {...}}` (`fixtures/cli/error-*.json`) on stdout and the message on stderr.
-- An unknown subcommand an agent often guesses (`work view`, `release ls`, `decide get`, …) ends with `hint: did you mean …` (`cli::SYNONYMS`).
+- An unknown subcommand an agent often guesses (`work view`, `release ls`, `decide get`, …) ends with `hint: did you mean …` (`cli::SYNONYMS`); any other names the group's subcommands that look like it and lists them all (`cli::subcommand_hint`). Guessed names that are aliases: `lock status|show` (`lock list`), `room log|tail` (`room read`), `room history` (`room thread`), `room list` (`room who`), `work search` (`work find`), `decision` (`decide`).
 - Exit codes: `0` ok, `1` internal or not built yet, `2` usage or unknown id, `3` refused by a check (also `decide wait` timeout), `4` capacity, `5` gate open.
 - Timestamps: UTC RFC 3339 with milliseconds (`2026-11-03T10:00:00.000Z`). Durations: `90s`, `15m`, `24h`, `7d`.
 - Lists are JSON arrays; single things are objects. Enum values are snake_case strings.

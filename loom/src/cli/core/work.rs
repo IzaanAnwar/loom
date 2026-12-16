@@ -13,9 +13,16 @@ use crate::store::WorkQuery;
 #[derive(Debug, Subcommand)]
 pub enum WorkCmd {
     /// Create a work item (warns on near-duplicate titles). `work create` is the same.
-    #[command(visible_alias = "create")]
+    #[command(
+        visible_alias = "create",
+        after_help = "Examples:
+  loom work new \"The board shows each item's PR checks\" --repo app --type feature --area web
+  loom work new \"Flaky login test passes reliably\" --repo app --type bug --priority high --parent CER-40
+  loom work new \"Release notes for 1.4\" --repo app --type chore --unassigned --body-file notes.md"
+    )]
     New(NewArgs),
     /// Full-text search over titles and bodies.
+    #[command(alias = "search")]
     Find {
         query: String,
         #[arg(long, default_value_t = 10)]
@@ -150,7 +157,12 @@ pub enum WorkCmd {
     },
     /// The item's handoff note: where it stands, the next step, gotchas, branch and worktree, how to resume.
     /// Prints it without --set or --append.
+    #[command(after_help = "Examples:
+  loom work handoff CER-12 -m \"Branch cer-12-fix at 3f2a1c9: parser done, tests red on Windows; next: fix path.rs\"
+  loom work handoff CER-12 --append notes.md
+  loom work handoff CER-12 --history")]
     Handoff {
+        /// The work item (CER-n).
         id: String,
         /// Replace the note with this file ("-" reads stdin).
         #[arg(long, conflicts_with_all = ["append", "message"])]
@@ -194,30 +206,42 @@ pub enum WorkCmd {
 
 #[derive(Debug, Args)]
 pub struct NewArgs {
+    /// What will be true when it is done, in plain words.
     pub title: String,
+    /// The repo it changes: a `[gh.repos]` key or repo name.
     #[arg(long)]
     pub repo: String,
+    /// What kind of work it is.
     #[arg(long = "type")]
     pub kind: WorkType,
+    /// An area it touches, from the documented set in the `loom-work` skill (repeat for each).
     #[arg(long = "area")]
     pub areas: Vec<String>,
+    /// How soon it matters (default none).
     #[arg(long)]
     pub priority: Option<Priority>,
+    /// How much could break (default medium).
     #[arg(long)]
     pub risk: Option<Risk>,
+    /// The epic or parent item it belongs to (CER-n).
     #[arg(long)]
     pub parent: Option<String>,
+    /// The person accountable for it (a `[team]` member or `[self]` id).
     #[arg(long)]
     pub accountable: Option<String>,
     /// No accountable person: the item stays unassigned (D-724), never the owner by default.
     #[arg(long, conflicts_with = "accountable")]
     pub unassigned: bool,
+    /// An item it waits on (CER-n; repeat for each).
     #[arg(long = "blocked-by")]
     pub blocked_by: Vec<String>,
+    /// A gated domain it touches (`[domain.X]` in loom.toml; repeat for each).
     #[arg(long = "domain")]
     pub domains: Vec<String>,
+    /// A proof it needs before it is done, in plain words (repeat for each; `evidence add --proof N` covers one).
     #[arg(long = "proof")]
     pub proofs: Vec<String>,
+    /// Its body (Markdown): the outcome, scope and acceptance, read from this file.
     #[arg(long)]
     pub body_file: Option<PathBuf>,
     /// backlog or todo.
