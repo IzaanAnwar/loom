@@ -36,6 +36,35 @@ public sealed record BoardItem
     public bool IsArchived { get; init; }
     public bool IsDone { get; init; }
     public RowPr? Pr { get; init; }
+    /// <summary>The open ask waiting on it, owner only.</summary>
+    public string? Ask { get; init; }
+    /// <summary>The live session on it and how it is doing.</summary>
+    public SessionHealth? Health { get; init; }
+    public string? SharedId { get; init; }
+
+    /// <summary>The link that opens it from chat or a session.</summary>
+    public string Link => $"loom://work/{Id}";
+
+    /// <summary>What an open ask on a card says.</summary>
+    public static string AskWords(string ask) => ask switch
+    {
+        "merge_gate" or "gate" or "approval" => "Waits on you",
+        "review" => "Review waits",
+        _ => "Decision open",
+    };
+
+    /// <summary>Copy for an agent: id, title, stage, what it waits on and its links, as Markdown.</summary>
+    public string AgentBrief()
+    {
+        var lines = new List<string> { $"**{Id}**: {Title}", "", $"- Stage: {Stages.Name(Stage)} (from facts)", $"- Plan: {Lane[..1].ToUpperInvariant()}{Lane[1..]}" };
+        if (Ask is { } ask) lines.Add($"- Waits on: the owner ({AskWords(ask).ToLowerInvariant()})");
+        if (Health is { } health) lines.Add($"- Session: {health.Words}");
+        if (Pr is { } pr) lines.Add($"- PR: {pr.Url}");
+        if (SharedId is { } shared) lines.Add($"- Carries out: {shared}");
+        lines.Add($"- Link: {Link}");
+        lines.Add($"- Show it: `loom work show {Id}`");
+        return string.Join("\n", lines);
+    }
 
     /// <summary>A short id to show: the local key, or the shared id's last characters.</summary>
     public string ShortId => Kind == Kinds.Agent ? Id : "S-" + Id[Math.Max(0, Id.Length - 5)..];
@@ -57,6 +86,8 @@ public sealed record BoardItem
         Ended = card.Ended,
         IsArchived = card.ArchivedAt is not null,
         IsDone = card.Ended == "closed" || card.Stage == "in_prod",
+        Ask = card.Ask,
+        Health = card.Health,
     };
 
     public static BoardItem From(AgentCard card) => new()
@@ -67,13 +98,17 @@ public sealed record BoardItem
         Stage = card.Stage,
         Lane = card.Horizon is { } horizon && Lanes.Contains(horizon) ? horizon : "now",
         Rank = card.PlanRank ?? 0,
-        Assignee = card.On ?? card.AccountableId,
+        // The session on it shows as its health, not as an owner chip: on this laptop every item is the owner's.
+        Assignee = null,
         Labels = card.Areas ?? [],
         Module = card.ParentId,
         Repo = card.Repo,
         Ended = card.State == "cancelled" ? "cancelled" : null,
         IsDone = card.State == "done" || card.Stage == "in_prod",
         Pr = card.Pr,
+        Ask = card.Ask,
+        Health = card.Health,
+        SharedId = card.SharedId,
     };
 
     /// <summary>The lane <paramref name="offset"/> steps away, or null past either end.</summary>

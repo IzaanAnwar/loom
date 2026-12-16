@@ -97,6 +97,26 @@ public class BoardTests
     }
 
     [Fact]
+    public void Agent_rows_show_their_session_not_an_owner_and_copy_as_a_brief()
+    {
+        var item = BoardItem.From(new AgentCard
+        {
+            Id = "ACME-9", Title = "Export invoices", Stage = "in_pr", Horizon = "now", On = "Tide", AccountableId = "owner",
+            Ask = "merge_gate", Health = new SessionHealth { Session = "Tide", State = "quiet", Minutes = 38 },
+            SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        });
+        Assert.Null(item.Assignee);
+        Assert.Equal("Tide quiet 38 min", item.Health!.Words);
+        Assert.Equal("Waits on you", BoardItem.AskWords(item.Ask!));
+        var brief = item.AgentBrief();
+        Assert.Contains("**ACME-9**: Export invoices", brief);
+        Assert.Contains("- Stage: In PR (from facts)", brief);
+        Assert.Contains("- Link: loom://work/ACME-9", brief);
+        Assert.Contains("- Carries out: shared:01ARZ3NDEKTSV4RRFFQ69G5FAV", brief);
+        Assert.Equal(("Verified", "someday"), (Stages.Name("qa_verified"), Stages.Name("someday")));
+    }
+
+    [Fact]
     public void An_edit_sends_only_what_changed_and_null_clears()
     {
         var item = Card("shared:e", assignee: "alex", labels: ["release"]) with { Body = "b", Parent = "shared:p" };

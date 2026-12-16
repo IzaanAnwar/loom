@@ -99,8 +99,12 @@ struct SharedCard: Decodable, Identifiable {
     let ended: String?
     /// The repo it belongs to: its space in the sidebar.
     let repo: String?
-    /// When someone archived it: it waits on the Archive page until restored.
+    /// When someone archived it: it waits under the Archived filter until restored.
     let archivedAt: String?
+    /// The ask waiting on this laptop's items that carry it out (owner only).
+    let ask: String?
+    /// The live session on this laptop's item that carries it out.
+    let health: SessionHealth?
 
     struct Comment: Decodable, Identifiable {
         let id: String
@@ -112,7 +116,7 @@ struct SharedCard: Decodable, Identifiable {
     var isOpen: Bool { ended == nil }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, body, assignee, parent, stage, horizon, rank, labels, link, parts, history, comments, ended, repo
+        case id, title, body, assignee, parent, stage, horizon, rank, labels, link, parts, history, comments, ended, repo, ask, health
         case archivedAt = "archived_at"
     }
 }

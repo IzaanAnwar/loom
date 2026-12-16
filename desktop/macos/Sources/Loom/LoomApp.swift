@@ -16,6 +16,15 @@ struct LoomApp: App {
         .restorationBehavior(.disabled)
         .commands { LoomCommands(model: model) }
 
+        WindowGroup("Item", id: "item", for: String.self) { $id in
+            if let id {
+                ItemWindow(model: model, id: id)
+                    .frame(minWidth: 640, minHeight: 520)
+                    .modifier(Themed())
+            }
+        }
+        .defaultSize(width: 860, height: 720)
+
         Window("Docs", id: "docs") {
             ItemHost(model: model) { DocsPage(model: model) }
                 .frame(minWidth: 720, minHeight: 480)

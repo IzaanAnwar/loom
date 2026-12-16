@@ -245,6 +245,10 @@ public sealed record SharedCard
     public long Rank { get; init; }
     public List<string> Labels { get; init; } = [];
     public string Link { get; init; } = "";
+    /// <summary>The ask waiting on this laptop's items that carry it out (owner only).</summary>
+    public string? Ask { get; init; }
+    /// <summary>The live session on this laptop's item that carries it out.</summary>
+    public SessionHealth? Health { get; init; }
     public List<SharedPart> Parts { get; init; } = [];
     public List<FieldChange> History { get; init; } = [];
     public List<SharedComment> Comments { get; init; } = [];
@@ -373,6 +377,14 @@ public sealed record PickAdded
 public static class Stages
 {
     public static readonly string[] Order = ["planned", "building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod", "cancelled"];
+    private static readonly string[] Names = ["Planned", "Building", "In PR", "Merged", "On QA", "Verified", "In prod", "Cancelled"];
+
+    /// <summary>A stage as the stage track names it: "in_pr" is "In PR".</summary>
+    public static string Name(string stage)
+    {
+        var index = Array.IndexOf(Order, stage);
+        return index >= 0 ? Names[index] : stage.Replace('_', ' ');
+    }
 
     /// <summary>Known stages in order, then any stage loom adds later, alphabetically.</summary>
     public static IEnumerable<string> Present(IEnumerable<string> stages)

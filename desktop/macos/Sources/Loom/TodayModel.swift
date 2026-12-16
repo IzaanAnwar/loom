@@ -200,6 +200,8 @@ final class TodayModel {
     private(set) var lastSelection: Selection?
     var agentDetail: AgentDetail?
     var search = false
+    /// An item to open in its own window; the window shell picks it up.
+    var windowRequest: Selection?
     var create = false
     /// The shell's spaces, filters and editing state.
     let shell = Shell()

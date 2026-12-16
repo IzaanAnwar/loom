@@ -270,11 +270,7 @@ public static class Ui
     public static readonly string[] Stages = ["planned", "building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod"];
     public static readonly string[] StageNames = ["Planned", "Building", "In PR", "Merged", "On QA", "Verified", "In prod"];
 
-    public static string StageName(string stage)
-    {
-        var index = Array.IndexOf(Stages, stage);
-        return index >= 0 ? StageNames[index] : stage.Replace('_', ' ');
-    }
+    public static string StageName(string stage) => Loom.Core.Stages.Name(stage);
 
     /// <summary>Seven steps filled from facts: done steps grey, the current one the accent, shipped all green.</summary>
     public static FrameworkElement StageTrack(string stage, double width = 84, bool large = false)

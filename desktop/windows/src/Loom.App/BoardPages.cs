@@ -147,15 +147,30 @@ public sealed class BoardPage : Page
 
     private FrameworkElement Lane(string lane, List<BoardItem> items)
     {
-        var column = Ui.Column(6, Ui.Row(6, Ui.Text(lane.Capitalized(), 13, FontWeights.SemiBold), Ui.Caption(items.Count.ToString(CultureInfo.InvariantCulture))));
-        foreach (var item in items) column.Children.Add(Card(item));
+        var open = items.Where(i => !i.IsDone).ToList();
+        var shipped = items.Where(i => i.IsDone).ToList();
+        var column = Ui.Column(8, Ui.Row(8, Ui.Text(lane.Capitalized(), 14, FontWeights.SemiBold), Ui.Caption(open.Count.ToString(CultureInfo.InvariantCulture), Ui.TextTertiary)));
+        foreach (var item in open) column.Children.Add(Card(item));
+        if (shipped.Count > 0)
+        {
+            var rows = Ui.Column(8);
+            foreach (var item in shipped) rows.Children.Add(Card(item));
+            column.Children.Add(new Expander
+            {
+                Header = Ui.Caption($"{(lane == "now" ? "Shipped this week" : "Shipped")} · {shipped.Count}"),
+                Content = rows,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            }.Id($"shipped-{lane}"));
+        }
+        if (lane == "later" && open.Count > 0) column.Children.Add(Ui.Caption("Later items show no stage until work starts.", Ui.TextTertiary));
         var border = new Border
         {
             Child = Ui.Scroll(column),
-            Padding = new Thickness(10),
-            Width = 300,
-            CornerRadius = new CornerRadius(10),
-            Background = Ui.SubtleFill,
+            Padding = new Thickness(6),
+            Width = 320,
+            CornerRadius = new CornerRadius(12),
+            Background = Ui.Transparent,
             AllowDrop = true,
         }.Id($"lane-{lane}");
         // A drop on a lane's empty space moves the card to the end of that plan; the stage stays as facts say.
@@ -167,35 +182,60 @@ public sealed class BoardPage : Page
         return border;
     }
 
-    private FrameworkElement Facts(BoardItem item, bool stage)
+    /// <summary>A card's last line: the stage track and word, the PR's fact, then what waits on it or who is on it.</summary>
+    private static FrameworkElement Foot(BoardItem item)
     {
-        var facts = Ui.Row(8);
-        if (item.Ended is { } ended) facts.Children.Add(Ui.Text(ended.Capitalized(), 11, FontWeights.SemiBold, Ui.TextSecondary));
-        else if (stage) facts.Children.Add(Ui.Chip(item.Stage.Words()));
-        if (item.Pr is { } pr) facts.Children.Add(Ui.Text($"#{pr.Number}", 12, null, Ui.CiBrush(pr.State, pr.Ci)).Tip($"PR #{pr.Number}: {pr.State}, CI {pr.Ci}"));
-        if (item.Assignee is { } assignee) facts.Children.Add(Ui.Row(4, Ui.Icon(Ui.GlyphPerson, 11, Ui.TextSecondary), Ui.Caption(assignee)));
-        foreach (var label in item.Labels.Take(2)) facts.Children.Add(Ui.Caption($"#{label}"));
-        facts.Children.Add(Ui.Mono(item.ShortId, Ui.TextTertiary));
-        return facts;
+        var foot = Ui.Row(6);
+        if (item.Ended is { } ended) foot.Children.Add(Ui.Caption(ended.Capitalized(), Ui.TextTertiary));
+        else foot.Children.Add(Ui.Row(6, Ui.StageTrack(item.Stage), Ui.Caption(Ui.StageName(item.Stage))));
+        if (item.Pr is { } pr)
+        {
+            foot.Children.Add(Ui.ToneChip(Rows.PrWords(pr), pr.State == "merged" ? Ui.Tone.Merged : pr.Ci switch
+            {
+                "success" => Ui.Tone.Ok,
+                "failure" => Ui.Tone.Bad,
+                _ => Ui.Tone.Neutral,
+            }));
+        }
+        if (item.Ask is { } ask) foot.Children.Add(Ui.ToneChip(BoardItem.AskWords(ask), Ui.Tone.Ask));
+        else if (item.Health is { } health) foot.Children.Add(Ui.Row(5, Ui.Dot(health.State), Ui.Caption(health.Words, health.State == "working" ? Ui.TextSecondary : Ui.Caution)));
+        return foot;
     }
 
     private bool IsSelected(BoardItem item) => Model.Selected is { } selected && selected == item.Selection;
 
+    /// <summary>A card: id, module and assignee; the title; the stage track, the PR, and what waits on it.</summary>
     private FrameworkElement Card(BoardItem item)
     {
-        var button = Ui.Subtle(Ui.Column(Shell.Settings.Current.Compact ? 2 : 6, Ui.Text(item.Title, 14, FontWeights.Medium, wrap: true), Facts(item, stage: true)),
-            () => Shell.Open(item.Selection), IsSelected(item));
+        var module = item.Module is { } parent ? Model.Shared.FirstOrDefault(c => c.Id == parent)?.Title : item.Labels.FirstOrDefault();
+        var meta = Ui.Columns("auto, auto, *, auto",
+            Ui.Mono(item.ShortId, Ui.TextTertiary),
+            module is null ? null : Ui.Caption(module, Ui.TextTertiary),
+            new Grid(),
+            item.Kind == BoardItem.Kinds.Shared ? (item.Assignee is { } who ? Ui.Avatar(who) : Ui.Caption("–", Ui.TextTertiary).Tip("No one yet")) : null);
+        var column = Ui.Column(Shell.Settings.Current.Compact ? 4 : 7, meta, Ui.Text(item.Title, 14, FontWeights.SemiBold, item.IsDone ? Ui.TextSecondary : Ui.TextPrimary, wrap: true));
+        if (item.Lane != "later" || item.Stage != "planned" || item.Ask is not null) column.Children.Add(Foot(item));
+        var button = Ui.Subtle(column, () => Shell.Open(item.Selection), IsSelected(item));
         var view = Shell.Settings.Current;
-        button.Background = IsSelected(item) ? Ui.AccentSoft : view.SolidCards ? Ui.CardBackground : Ui.Transparent;
-        button.BorderBrush = Ui.CardStroke;
-        button.Padding = view.Compact ? new Thickness(8, 4, 8, 4) : new Thickness(10, 8, 10, 8);
+        button.Background = view.SolidCards ? Ui.CardBackground : Ui.Transparent;
+        button.BorderBrush = IsSelected(item) ? Ui.Accent : Ui.CardStroke;
+        button.BorderThickness = new Thickness(IsSelected(item) ? 2 : 1);
+        button.CornerRadius = new CornerRadius(10);
+        button.Padding = view.Compact ? new Thickness(12, 6, 12, 6) : new Thickness(12, 10, 12, 10);
+        button.DoubleTapped += (_, _) => Shell.OpenWindow(item);
         Draggable(button, item);
         return button.Id($"card-{item.Id}", item.Title);
     }
 
     private FrameworkElement Row(BoardItem item)
     {
-        var button = Ui.Subtle(Ui.Columns("*, auto", Ui.Text(item.Title), Facts(item, stage: true)), () => Shell.Open(item.Selection), IsSelected(item));
+        FrameworkElement who = item.Assignee is { } assignee ? Ui.Row(6, Ui.Avatar(assignee), Ui.Caption(assignee))
+            : item.Health is { } health ? Ui.Row(6, Ui.Dot(health.State), Ui.Caption(health.Session)) : (FrameworkElement)Ui.Caption("No one", Ui.TextTertiary);
+        var title = Ui.Row(8, Ui.Mono(item.ShortId, Ui.TextTertiary), Ui.Text(item.Title), item.Ask is { } ask ? Ui.ToneChip(BoardItem.AskWords(ask), Ui.Tone.Ask) : null);
+        var pr = item.Pr is { } p ? (FrameworkElement)Ui.ToneChip(Rows.PrWords(p), p.State == "merged" ? Ui.Tone.Merged : Ui.Tone.Neutral) : Ui.Caption("None yet", Ui.TextTertiary);
+        var stage = Ui.Row(6, Ui.StageTrack(item.Stage, 56), Ui.Caption(item.Ended?.Capitalized() ?? Ui.StageName(item.Stage)));
+        var button = Ui.Subtle(Ui.Columns("*, 150, 120, 130, 60", title, stage, who, pr, Ui.Caption(item.Lane.Capitalized())),
+            () => Shell.Open(item.Selection), IsSelected(item));
         Draggable(button, item);
         return button.Id($"card-{item.Id}", item.Title);
     }

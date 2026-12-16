@@ -13,6 +13,7 @@ struct WorkspaceView: View {
     @AppStorage(SettingKey.pageCornerRadius) private var cornerRadius = PageFrame.defaultCornerRadius
     @AppStorage(SettingKey.sidebarAutoHides) private var autoHides = true
     @State private var isPeeking = false
+    @Environment(\.openWindow) private var openWindow
 
     private var inset: CGFloat {
         showsFrame ? frameWidth.clamped(to: PageFrame.widths) : 0
@@ -93,6 +94,26 @@ struct WorkspaceView: View {
             Task { await model.refresh() }
         }
         .task { await model.watch() }
+        .onChange(of: model.windowRequest) { _, request in
+            guard let request else { return }
+            model.windowRequest = nil
+            switch request {
+            case .agent(let id), .shared(let id): openWindow(id: "item", value: id)
+            }
+        }
+    }
+}
+
+/// An item in its own window (⌘O, double-click, Open in window): its full page.
+struct ItemWindow: View {
+    let model: TodayModel
+    let id: String
+
+    var body: some View {
+        ItemHost(model: model) {
+            WorkPage(model: model, id: id)
+        }
+        .navigationTitle(id)
     }
 }
 

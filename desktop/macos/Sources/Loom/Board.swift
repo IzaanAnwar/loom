@@ -46,10 +46,21 @@ struct BoardItem: Identifiable, Hashable {
     let isArchived: Bool
     let isDone: Bool
     let pr: AgentCard.PullRequest?
+    /// The open ask waiting on it, owner only: merge_gate, gate, review, approval or decision.
+    let ask: String?
+    /// The live session on it and how it is doing.
+    let health: SessionHealth?
+    /// When it reached its stage (agent items).
+    let stageSince: Date?
+    /// The shared item an agent item carries out.
+    let sharedID: String?
 
     var selection: TodayModel.Selection {
         kind == .shared ? .shared(id) : .agent(id)
     }
+
+    /// The link that opens it from chat or a session: `loom://work/<id>` for both kinds.
+    var link: String { "loom://work/\(id)" }
 
     /// A short id to show: the local key, or the shared id's last characters.
     var shortID: String {
@@ -71,6 +82,10 @@ struct BoardItem: Identifiable, Hashable {
         isArchived = card.archivedAt != nil
         isDone = card.ended == "closed" || card.stage == "in_prod"
         pr = nil
+        ask = card.ask
+        health = card.health
+        stageSince = nil
+        sharedID = nil
     }
 
     init(_ card: AgentCard) {
@@ -80,7 +95,8 @@ struct BoardItem: Identifiable, Hashable {
         stage = card.stage
         lane = card.horizon.flatMap(Lane.init(rawValue:)) ?? .now
         rank = card.planRank ?? .infinity
-        assignee = card.on ?? card.accountable
+        // The session on it shows as its health, not as an owner chip: on this laptop every item is the owner's.
+        assignee = nil
         labels = card.areas ?? []
         module = card.parentID
         repo = card.repo
@@ -88,6 +104,10 @@ struct BoardItem: Identifiable, Hashable {
         isArchived = false
         isDone = card.state == "done" || card.stage == "in_prod"
         pr = card.pr
+        ask = card.ask
+        health = card.health
+        stageSince = card.stageSince?.loomDate
+        sharedID = card.sharedID
     }
 }
 
@@ -132,6 +152,8 @@ final class Shell {
     var labelFilter: Set<String> = []
     var moduleFilter: String?
     var stageFilter: Set<String> = []
+    /// The board shows archived items only, instead of the open ones.
+    var showsArchived = false
 
     init() {
         spaceKey = UserDefaults.standard.string(forKey: SettingKey.lastSpace)
@@ -156,7 +178,7 @@ final class Shell {
     }
 
     var hasFilters: Bool {
-        !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty
+        !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty || showsArchived
     }
 
     func clearFilters() {
@@ -164,6 +186,7 @@ final class Shell {
         labelFilter = []
         moduleFilter = nil
         stageFilter = []
+        showsArchived = false
     }
 
     func inSpace(_ item: BoardItem) -> Bool {
@@ -213,7 +236,7 @@ extension TodayModel {
 
     /// The board the current page shows.
     var boardItems: [BoardItem] {
-        page == .agents ? agentItems : sharedItems.filter { !$0.isArchived }
+        page == .agents ? agentItems : sharedItems.filter { $0.isArchived == shell.showsArchived }
     }
 
     func items(in lane: Lane) -> [BoardItem] {
@@ -227,6 +250,44 @@ extension TodayModel {
         case .agent(let id): agentItems.first { $0.id == id }
         case nil: nil
         }
+    }
+
+    /// One group of the board's list: a module with its parts, or the items in none.
+    struct ListGroup: Identifiable {
+        let id: String
+        let title: String
+        let items: [BoardItem]
+        var shipped: Int { items.filter(\.isDone).count }
+    }
+
+    /// The board's list: grouped by module, groups with the most left to ship first, each sorted closest to shipping.
+    var listGroups: [ListGroup] {
+        let items = boardItems.filter(shell.matches)
+        let progress = { (item: BoardItem) in stageOrder.firstIndex(of: item.stage) ?? 0 }
+        let groups = Dictionary(grouping: items) { $0.module ?? "" }
+        return groups.map { key, members in
+            ListGroup(id: key, title: key.isEmpty ? "No module" : title(ofShared: key) ?? key,
+                      items: members.sorted { (progress($0), $1.id) > (progress($1), $0.id) })
+        }
+        .sorted { ($0.id.isEmpty ? 1 : 0, $0.title) < ($1.id.isEmpty ? 1 : 0, $1.title) }
+    }
+
+    /// Asks the app to open an item in its own window.
+    func openWindow(_ selection: Selection) {
+        windowRequest = selection
+    }
+
+    /// Copy for an agent: the item's id, title, stage, what it waits on and its links, as Markdown to paste into a
+    /// session.
+    func agentBrief(for item: BoardItem) -> String {
+        var lines = ["**\(item.id)**: \(item.title)", "", "- Stage: \(StageTrack.name(item.stage)) (from facts)", "- Plan: \(item.lane.title)"]
+        if let ask = item.ask { lines.append("- Waits on: the owner (\(CardFoot.askWords(ask).lowercased()))") }
+        if let health = item.health { lines.append("- Session: \(health.words)") }
+        if let pr = item.pr { lines.append("- PR: \(pr.url.absoluteString) (\(pr.words))") }
+        if let shared = item.sharedID { lines.append("- Carries out: \(shared)") }
+        lines.append("- Link: \(item.link)")
+        lines.append("- Show it: `loom work show \(item.id)`")
+        return lines.joined(separator: "\n")
     }
 
     func title(ofShared id: String?) -> String? {

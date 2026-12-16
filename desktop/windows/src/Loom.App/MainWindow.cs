@@ -258,6 +258,13 @@ public sealed class MainWindow : Window
         pages[page].Shown();
     }
 
+    /// <summary>Opens an item on its own page (Ctrl+O, a double-click, Open in window).</summary>
+    public void OpenWindow(BoardItem item)
+    {
+        Model.Select(item.Selection);
+        ShowItemPage(item.Id);
+    }
+
     /// <summary>Opens an item in the panel, from any page.</summary>
     public void Open(AppModel.Selection selection) => Model.Select(selection);
 
