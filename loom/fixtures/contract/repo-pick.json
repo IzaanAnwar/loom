@@ -1,0 +1,6 @@
+{
+  "repos": [
+    "acme/app",
+    "otherowner/web"
+  ]
+}

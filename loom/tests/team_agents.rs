@@ -51,7 +51,7 @@ fn start_hub(name: &str) -> Hub {
     let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
     let state = Arc::new(HubState {
         db: db.clone(),
-        cfg: HubConfig { prefix: "TEAM".into(), oidc: None },
+        cfg: HubConfig { prefix: "TEAM".into() },
         clock: Box::new(At(now())),
     });
     let l = TcpListener::bind("127.0.0.1:0").unwrap();

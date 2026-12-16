@@ -340,6 +340,14 @@ impl SqliteStore {
         Ok(store)
     }
 
+    /// One meta value, read-only and on any schema version (no migration, no write): what a command checks before it
+    /// decides to open the database at all (`loom github status` reads the owner-proof marker this way).
+    pub fn peek_meta(path: &Path, key: &str) -> Result<Option<String>> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
     /// CER-566: one of `loom serve`'s read connections. The writer (`open`) has already brought the schema up to
     /// date, so this one only reads: `query_only` refuses any write, and WAL lets it read beside the writer and the
     /// other readers. Its reads see every commit made before they begin.
@@ -478,32 +486,33 @@ fn is_busy(e: &rusqlite::Error) -> bool {
     matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
 }
 
+struct RollbackOnDrop<'a>(&'a Connection);
+
+impl Drop for RollbackOnDrop<'_> {
+    fn drop(&mut self) {
+        if !self.0.is_autocommit() {
+            let _ = self.0.execute_batch("ROLLBACK");
+        }
+    }
+}
+
 impl Store for SqliteStore {
     fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx) -> Result<T>) -> Result<T> {
         self.begin_immediate()?;
-        let mut tx = SqliteTx { c: &self.conn, seen: None, viewer: self.viewer.as_ref(), filtered: true };
-        let out = f(&mut tx);
-        match out {
-            Ok(v) => match self.conn.execute_batch("COMMIT") {
-                Ok(()) => Ok(v),
-                Err(e) => {
-                    let _ = self.conn.execute_batch("ROLLBACK");
-                    Err(e.into())
-                }
-            },
-            Err(e) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
-                Err(e)
-            }
-        }
+        let rollback = RollbackOnDrop(&self.conn);
+        let mut tx = SqliteTx { c: rollback.0, seen: None, viewer: self.viewer.as_ref(), filtered: true };
+        let value = f(&mut tx)?;
+        rollback.0.execute_batch("COMMIT")?;
+        Ok(value)
     }
 
     fn read<T>(&mut self, f: impl FnOnce(&dyn Reader) -> Result<T>) -> Result<T> {
         self.conn.execute_batch("BEGIN DEFERRED")?;
+        let rollback = RollbackOnDrop(&self.conn);
         let seen = Memo::default();
-        let out = f(&SqliteTx { c: &self.conn, seen: Some(&seen), viewer: self.viewer.as_ref(), filtered: true });
-        let _ = self.conn.execute_batch("COMMIT");
-        out
+        let value = f(&SqliteTx { c: rollback.0, seen: Some(&seen), viewer: self.viewer.as_ref(), filtered: true })?;
+        rollback.0.execute_batch("COMMIT")?;
+        Ok(value)
     }
 
     fn data_version(&mut self) -> Result<i64> {
@@ -2876,8 +2885,8 @@ impl Tx for SqliteTx<'_> {
 
     fn update_release(&mut self, r: &Release) -> Result<()> {
         self.c.execute(
-            "UPDATE release SET tags = ?, verified_at = ?, merged_into = ? WHERE id = ?",
-            params![json_text(&r.tags), r.verified_at, r.merged_into, r.id],
+            "UPDATE release SET tags = ?, verified_at = ?, merged_into = ?, rollback = ? WHERE id = ?",
+            params![json_text(&r.tags), r.verified_at, r.merged_into, json_text(&r.rollback), r.id],
         )?;
         for w in &r.work_ids {
             self.c.execute("INSERT OR IGNORE INTO release_work (release_id, work_id) VALUES (?, ?)", [&r.id, w])?;
@@ -3399,6 +3408,27 @@ fn rebuild_rollups(c: &Connection) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CER-783: a meta value reads on an older schema (one awaiting migration) without migrating
+    /// or writing anything, and a file that isn't a database is an error.
+    #[test]
+    fn peek_meta_reads_any_schema_and_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("loom-peek-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); PRAGMA user_version = 3;").unwrap();
+        conn.execute("INSERT INTO meta VALUES (?1, 'off')", [crate::owner::META_KEY]).unwrap();
+        drop(conn);
+        assert_eq!(SqliteStore::peek_meta(&path, crate::owner::META_KEY).unwrap().as_deref(), Some("off"));
+        assert_eq!(SqliteStore::peek_meta(&path, "other").unwrap(), None);
+        let version: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 3, "no migration ran");
+        let garbage = dir.join("garbage.db");
+        std::fs::write(&garbage, b"not a database at all, just some bytes that are long enough").unwrap();
+        assert!(SqliteStore::peek_meta(&garbage, crate::owner::META_KEY).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn cols(store: &SqliteStore, table: &str) -> Vec<String> {
         store

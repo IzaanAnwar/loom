@@ -1,6 +1,8 @@
-//! Home's "Today": the five questions a manager asks, each answered in one sentence from the record. What needs
-//! me, what shipped this week, what is blocked and why, where work waits, and faster or slower than last week.
-//! Counts come from `kpi::metrics`, so they match the Overview, Progress and Insights.
+//! Today, the one read model `loom today`, the board's `/api/today` and the desktop app share: the owner's day
+//! (`today_board`: needs you, today's items, in progress, done today, load warnings) and the five questions a manager
+//! asks, each answered in one sentence from the record. What needs me, what shipped this week, what is blocked and
+//! why, where work waits, and faster or slower than last week. Counts come from `kpi::metrics`, so they match the
+//! Overview, Progress and Insights.
 
 use std::time::Duration;
 
@@ -38,13 +40,15 @@ pub struct Answer {
     pub href: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct Today {
     pub at: Ts,
     pub answers: Vec<Answer>,
     pub this_week: Counts,
     /// Last week up to the same point in it, so the two compare like for like.
     pub last_week: Counts,
+    #[serde(flatten)]
+    pub board: super::today_board::TodayBoard,
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -176,7 +180,7 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
     answers.push(Answer { question: Question::Load, text: team.sentence(), href: "/".into() });
     answers.push(Answer { question: Question::Output, text: team.output_sentence(), href: "/progress".into() });
 
-    Ok(Today { at: ctx.now, answers, this_week, last_week })
+    Ok(Today { at: ctx.now, answers, this_week, last_week, board: super::today_board::read(r, ctx)? })
 }
 
 /// Faster or slower than last week up to the same point. Days loom recorded nothing in (before its record began, or

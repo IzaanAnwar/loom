@@ -50,6 +50,8 @@ enum Spec {
     Owner,
     Repo(String),
     Item(String),
+    /// A shared item's thread (`shared:<ULID>`): messages naming it, a teammate's or this laptop's.
+    Shared(String),
     /// The owner's desk thread with a session or everyone (`ops::desk`), for its read cursor.
     Desk(String),
 }
@@ -63,10 +65,11 @@ impl Spec {
                 Spec::Desk(id[super::desk::PREFIX.len()..].to_string())
             }
             _ if id.starts_with("repo:") && id.len() > 5 => Spec::Repo(id[5..].to_string()),
+            _ if id.parse::<crate::contract::SharedId>().is_ok() => Spec::Shared(id.to_string()),
             _ if id.contains('-') => Spec::Item(id.to_string()),
             _ => {
                 return Err(Error::usage(format!(
-                    "unknown channel {id:?}: all, owner, repo:<name>, desk:<session|all> or an item id"
+                    "unknown channel {id:?}: all, owner, repo:<name>, desk:<session|all>, an item id or a shared item id"
                 )));
             }
         })
@@ -126,23 +129,27 @@ pub fn names_owner(ctx: &Ctx, m: &Message) -> bool {
     })
 }
 
+/// loom's own word (an overlap, an escalation, a held envelope): kept out of the channels unless asked for. A
+/// teammate's message, though loom delivers it, is the teammate's word and shows like any other.
 pub fn is_notice(e: &Event) -> bool {
-    e.actor_id.starts_with("service:")
+    e.actor_id.starts_with("service:") && super::team::origin(e).is_none()
 }
 
 /// The channels a top-level message is in. A message on the owner's desk is private: besides its desk thread it is
-/// only in its item's channel.
+/// only in its item's channel, and the owner's word to everyone is in All as well.
 fn channels_of(
     r: &dyn Reader,
     ctx: &Ctx,
     works: &mut Works,
     e: &Event,
     m: &Message,
-    private: bool,
+    desk: Option<&str>,
 ) -> Result<Vec<String>> {
-    if private {
+    if desk.is_some() {
+        let all = (desk == Some(super::desk::EVERYONE)).then(|| ALL.to_string());
         let owner = to_owner(e).then(|| OWNER.to_string());
-        return Ok(owner.into_iter().chain(m.work.iter().cloned()).collect());
+        let shared = m.shared_work.clone().filter(|_| m.work.is_none());
+        return Ok(all.into_iter().chain(owner).chain(m.work.iter().cloned()).chain(shared).collect());
     }
     let mut out = vec![ALL.to_string()];
     if to_owner(e) {
@@ -157,6 +164,8 @@ fn channels_of(
         }
         out.push(w.clone());
     }
+    // A shared item with no local item here (a teammate's thread) is a channel of its own.
+    out.extend(m.shared_work.clone().filter(|_| m.work.is_none()));
     let mut seen = BTreeSet::new();
     out.retain(|c| seen.insert(c.clone()));
     Ok(out)
@@ -169,9 +178,10 @@ fn in_spec(
     e: &Event,
     m: &Message,
     spec: &Spec,
-    private: bool,
+    desk: Option<&str>,
 ) -> Result<bool> {
-    if private && !matches!(spec, Spec::Item(_) | Spec::Owner) {
+    let everyone = desk == Some(super::desk::EVERYONE);
+    if desk.is_some() && !(matches!(spec, Spec::Item(_) | Spec::Shared(_) | Spec::Owner) || everyone && matches!(spec, Spec::All)) {
         return Ok(false);
     }
     Ok(match spec {
@@ -179,6 +189,7 @@ fn in_spec(
         Spec::All => true,
         Spec::Owner => to_owner(e),
         Spec::Item(w) => m.work.as_deref() == Some(w.as_str()),
+        Spec::Shared(id) => m.shared_work.as_deref() == Some(id.as_str()),
         Spec::Repo(repo) => {
             let repo = repo_channel(ctx.cfg, repo);
             m.to.strip_prefix("repo:").is_some_and(|to| repo_channel(ctx.cfg, to) == repo)
@@ -239,18 +250,22 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
     for e in &sent {
         let m = msg::outgoing(e);
         let waits = open.contains(&m.id) && asker_live(r, ctx, &m)?;
-        let private = super::desk::classify(r, ctx.cfg, e, &mut desks)?.is_some();
+        let desk = super::desk::classify(r, ctx.cfg, e, &mut desks)?;
         let (chans, top) = match (reply_to(e), root_of.get(reply_to(e).unwrap_or_default())) {
             (Some(_), Some(root)) => (root.clone(), false),
-            (Some(_), None) if private => (channels_of(r, ctx, &mut works, e, &m, true)?, false),
+            (Some(_), None) if desk.is_some() => (channels_of(r, ctx, &mut works, e, &m, desk.as_deref())?, false),
             (Some(_), None) => (vec![ALL.to_string()], false),
-            (None, _) => (channels_of(r, ctx, &mut works, e, &m, private)?, true),
+            (None, _) => (channels_of(r, ctx, &mut works, e, &m, desk.as_deref())?, true),
         };
         root_of.insert(m.id.clone(), chans.clone());
         for c in &chans {
             if !by.contains_key(c) {
                 let (label, kind, stage) = match c.strip_prefix("repo:") {
                     Some(repo) => (repo.to_string(), "repo", None),
+                    None if c.parse::<crate::contract::SharedId>().is_ok() => {
+                        let title = crate::link::desktop::cached(r)?.into_iter().find(|i| i.id.to_string() == *c).map(|i| i.title);
+                        (title.unwrap_or_else(|| c.clone()), "item", None)
+                    }
                     None => match works.get(r, c)? {
                         Some(w) => (w.title.clone(), "item", Some(w.stage.as_str().to_string())),
                         None => (c.clone(), "item", None),
@@ -400,8 +415,11 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
             if !super::desk::visible(ctx, desk.as_deref()) {
                 continue;
             }
-            if in_spec(r, ctx, &mut works, &e, &m, &spec, desk.is_some())? {
-                if !notices && is_notice(&e) {
+            if in_spec(r, ctx, &mut works, &e, &m, &spec, desk.as_deref())? {
+                // CER-771: an agent's chatter is muted for the owner, but not a message that names them: the
+                // channel counts it as a mention, so the owner must find it here.
+                let muted = ctx.is_human() && super::team_chat::quiet_for_owner(&m) && !names_owner(ctx, &m);
+                if !notices && (is_notice(&e) || muted) {
                     notices_hidden += 1;
                     continue;
                 }
@@ -423,11 +441,10 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
     for e in sent.iter().filter(|e| reply_to(e).is_none()) {
         let m = msg::outgoing(e);
         let desk = super::desk::classify(r, ctx.cfg, e, &mut desks)?;
-        let private = desk.is_some();
         if super::desk::visible(ctx, desk.as_deref())
             && open.contains(&m.id)
             && asker_live(r, ctx, &m)?
-            && in_spec(r, ctx, &mut works, e, &m, &spec, private)?
+            && in_spec(r, ctx, &mut works, e, &m, &spec, desk.as_deref())?
         {
             waiting.push((e.clone(), m));
         }

@@ -1,0 +1,10 @@
+{
+  "title": "Write the release notes",
+  "body": "Summarize the changes.",
+  "parent": null,
+  "assignee": "alex",
+  "labels": [
+    "release"
+  ],
+  "horizon": "next"
+}

@@ -27,6 +27,8 @@ fn main() -> ExitCode {
         // CER-285: neither creates a database. A config command before the config is in place would make an empty
         // one at the default path; a hook with no database fails open.
         cli::Command::Config(c) => cli::core::config::run(c),
+        // CER-783: signing in and picking repos touch the system's store and the config, never the database.
+        cli::Command::Github(c) => cli::github::run(c),
         // Never opens the database the config names: it seeds and times scratch ones.
         cli::Command::Bench(c) => cli::bench::run(c, json),
         // The hub runs on its own database, never the laptop's.

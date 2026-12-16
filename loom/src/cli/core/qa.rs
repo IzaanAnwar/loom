@@ -121,7 +121,7 @@ fn e2e(app: &mut App, spec: &str) -> Result<Out> {
             proof::label(&app.cfg, &pr)
         )));
     }
-    let (owner, name, _) = crate::gh::parse_pr_url(&url)?;
+    let (owner, name, _) = app.cfg.gh.own_pr(&url)?;
     let key = app.cfg.gh.repo_key_for_pr_url(&url);
     let flow = key.as_deref().and_then(|k| app.cfg.qa.e2e.get(k)).ok_or_else(|| {
         Error::usage(format!(
@@ -131,24 +131,9 @@ fn e2e(app: &mut App, spec: &str) -> Result<Out> {
     let branch = pr.branch.clone().filter(|b| safe_word(b)).ok_or_else(|| {
         Error::usage(format!("{} has no branch loom can pass to a workflow", proof::label(&app.cfg, &pr)))
     })?;
-    let mut args = vec![
-        "workflow".to_string(),
-        "run".to_string(),
-        flow.workflow.clone(),
-        "--repo".to_string(),
-        format!("{owner}/{name}"),
-        "--ref".to_string(),
-        branch.clone(),
-    ];
-    for (k, v) in &flow.inputs {
-        args.extend(["-f".to_string(), format!("{k}={v}")]);
-    }
-    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = crate::gh::cmd::run(&argv, None, t)
-        .map_err(|f| Error::internal(f.text(&format!("gh workflow run {}", flow.workflow))))?;
-    if !out.success {
-        return Err(Error::internal(format!("gh workflow run {}: {}", flow.workflow, out.stderr)));
-    }
+    crate::gh::host::current()
+        .dispatch(&format!("{owner}/{name}"), &flow.workflow, &branch, &flow.inputs, t)
+        .map_err(|e| Error::internal(format!("dispatching {}: {e}", flow.workflow)))?;
     let label = proof::label(&app.cfg, &pr);
     let json = serde_json::json!({"pr": url, "workflow": flow.workflow, "ref": branch, "inputs": flow.inputs});
     Out::new(

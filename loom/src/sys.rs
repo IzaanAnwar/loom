@@ -538,3 +538,47 @@ mod tests {
         assert_eq!(exe_name("loom"), if cfg!(windows) { "loom.exe" } else { "loom" });
     }
 }
+
+/// Minutes east of UTC at `unix_secs` in this computer's time zone, with that date's daylight-saving rule (Today's
+/// day starts at local midnight, CER-769). Zero when the zone can't be read.
+pub fn local_offset_minutes(unix_secs: i64) -> i16 {
+    #[cfg(unix)]
+    {
+        let at: libc::time_t = unix_secs;
+        // SAFETY: localtime_r is thread-safe and writes only into `tm`, which outlives the call.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
+            return 0;
+        }
+        i16::try_from(tm.tm_gmtoff / 60).unwrap_or(0)
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+        // FILETIME counts 100-nanosecond ticks since 1601-01-01.
+        const TICKS_PER_SEC: i64 = 10_000_000;
+        const UNIX_EPOCH_SECS: i64 = 11_644_473_600;
+        let Some(utc_ticks) = unix_secs.checked_add(UNIX_EPOCH_SECS).and_then(|s| s.checked_mul(TICKS_PER_SEC)) else {
+            return 0;
+        };
+        let file = FILETIME { dwLowDateTime: utc_ticks as u32, dwHighDateTime: (utc_ticks >> 32) as u32 };
+        let (mut utc, mut local, mut back) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
+        // SAFETY: each call reads and writes only the locals it is given, which outlive it.
+        let converted = unsafe {
+            FileTimeToSystemTime(&file, &mut utc).is_ok()
+                && SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_ok()
+                && SystemTimeToFileTime(&local, &mut back).is_ok()
+        };
+        if !converted {
+            return 0;
+        }
+        let local_ticks = (i64::from(back.dwHighDateTime) << 32) | i64::from(back.dwLowDateTime);
+        i16::try_from((local_ticks - utc_ticks) / (60 * TICKS_PER_SEC)).unwrap_or(0)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = unix_secs;
+        0
+    }
+}

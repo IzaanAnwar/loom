@@ -21,11 +21,16 @@ pub struct Write {
     pub body: String,
 }
 
+/// The issue's URL on the GitHub this process talks to.
 pub fn issue_url(reference: &str) -> Option<String> {
+    issue_url_on(&super::host::web(), reference)
+}
+
+pub fn issue_url_on(web: &str, reference: &str) -> Option<String> {
     let (repo, n) = reference.split_once('#')?;
     let (owner, name) = repo.split_once('/')?;
     (super::is_slug(owner) && super::is_slug(name) && n.parse::<u64>().is_ok())
-        .then(|| format!("https://github.com/{owner}/{name}/issues/{n}"))
+        .then(|| format!("{web}/{owner}/{name}/issues/{n}"))
 }
 
 /// Linked by the owner, or by an agent under full access on the owner's behalf.
@@ -73,19 +78,14 @@ pub fn plan(r: &dyn Reader) -> Result<Vec<Write>> {
     Ok(out)
 }
 
-/// One `gh issue comment`, or `gh issue close --comment` (a closed issue just gets the comment).
+/// One issue comment, or a close with the comment (a closed issue just gets the comment).
 pub fn perform(w: &Write, deadline: std::time::Duration) -> std::result::Result<(), String> {
-    let gh = |args: &[&str]| -> std::result::Result<String, String> {
-        match super::cmd::run(args, None, deadline) {
-            Ok(o) if o.success => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
-            Ok(o) => Err(o.stderr),
-            Err(f) => Err(f.text(&format!("gh {}", args[..2.min(args.len())].join(" ")))),
-        }
-    };
-    if w.close && gh(&["issue", "view", &w.url, "--json", "state", "--jq", ".state"])? == "OPEN" {
-        gh(&["issue", "close", &w.url, "--comment", &w.body]).map(|_| ())
+    let host = super::host::current();
+    let target = super::host::Target::from_url(&w.url).ok_or_else(|| format!("not an issue URL: {}", w.url))?;
+    if w.close && host.issue_open(&target, deadline)? {
+        host.close_issue(&target, &w.body, deadline)
     } else {
-        gh(&["issue", "comment", &w.url, "--body", &w.body]).map(|_| ())
+        host.comment(&target, &w.body, deadline).map(|_| ())
     }
 }
 
@@ -137,7 +137,11 @@ mod tests {
 
     #[test]
     fn issue_urls_from_refs_only_when_safe() {
-        assert_eq!(issue_url("acme/acme-app#12").as_deref(), Some("https://github.com/acme/acme-app/issues/12"));
+        assert_eq!(issue_url_on("https://github.com", "acme/acme-app#12").as_deref(), Some("https://github.com/acme/acme-app/issues/12"));
+        assert_eq!(
+            issue_url_on("https://github.acme.example", "acme/app#3").as_deref(),
+            Some("https://github.acme.example/acme/app/issues/3")
+        );
         assert_eq!(issue_url("a/b#x"), None);
         assert_eq!(issue_url("a\"/b#1"), None);
     }

@@ -4,25 +4,16 @@
 # The hub keeps its SQLite database on a volume at /data; sign-in settings come from flags and the
 # LOOM_HUB_OIDC_SECRET environment variable (a secret, never baked in).
 
-FROM node:22-bookworm-slim AS web
-WORKDIR /src/web
-RUN corepack enable
-COPY web/package.json web/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
-COPY web/ ./
-RUN pnpm build
-
 FROM rust:1.99-bookworm AS build
 WORKDIR /src
 COPY loom/ loom/
 COPY templates/ templates/
 COPY .claude-plugin/ .claude-plugin/
 COPY hooks/ hooks/
-COPY --from=web /src/web/dist web/dist
 RUN cargo build --release --locked --manifest-path loom/Cargo.toml --bin loom
 
 FROM debian:bookworm-slim
-# curl: the hub reaches the sign-in provider through it (TLS from the system's CA store).
+# curl is only used for the container health check.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \

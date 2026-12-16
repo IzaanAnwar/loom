@@ -1,0 +1,578 @@
+use std::path::{Path, PathBuf};
+
+use loom::cli::app::{App, Caller};
+use loom::clock::SystemClock;
+use loom::config::Config;
+use loom::contract::{
+    AgentEdit, AgentListArgs, AgentOrder, ChangesArgs, ChangesPage, DecisionAnswerArgs, GithubPoll, GithubSignIn,
+    HistoryEntry, ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit,
+    SharedId, SharedItem, Space,
+};
+use loom::domain::input::WorkEdit;
+use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
+use loom::gh::host as github;
+use loom::link::desktop;
+use loom::domain::model::{Event, Source};
+use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
+use loom::store::Reader;
+use loom::domain::ops::{today, today_board, work};
+use loom::error::{Error, Result};
+use loom::store::{Db, EventQuery, Store};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Paths {
+    config: Option<PathBuf>,
+    database: PathBuf,
+    repo: PathBuf,
+    gh: Option<PathBuf>,
+    git: Option<PathBuf>,
+    acli: Option<PathBuf>,
+    caller: Identity,
+    /// Opened from `--db` (and `--config`): nothing falls back to the user's files, not even the repo picker's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Identity {
+    Owner,
+    Session { id: String },
+}
+
+impl Paths {
+    /// CER-769: with `--db` (and maybe `--config`) the app opens exactly those files and reads neither the user's
+    /// config nor `LOOM_DB`/`LOOM_CONFIG`, so a test run never reaches the live database. `--config` alone is
+    /// refused: its database would come from the user's setup.
+    pub(crate) fn launch(config: Option<String>, database: Option<String>) -> Result<Self> {
+        let given = |path: Option<String>| path.filter(|path| !path.trim().is_empty()).map(PathBuf::from);
+        match (given(config), given(database)) {
+            (None, None) => Self::discover(),
+            (Some(_), None) => Err(Error::usage("pass --db with --config, so a scratch config never opens the live database")),
+            (config, Some(database)) => {
+                if config.as_ref().is_some_and(|path| !path.is_file()) {
+                    return Err(Error::usage("the --config file does not exist"));
+                }
+                let paths = Self {
+                    config,
+                    database,
+                    repo: std::env::current_dir()?,
+                    gh: find_tool("gh"),
+                    git: find_tool("git"),
+                    acli: find_tool("acli"),
+                    caller: Identity::Owner,
+                    pinned: true,
+                };
+                paths.config()?;
+                Ok(paths)
+            }
+        }
+    }
+
+    fn discover() -> Result<Self> {
+        let cfg = Config::load()?;
+        let config = Config::user_file().filter(|path| path.is_file());
+        Ok(Self {
+            config,
+            database: cfg.store.db_path()?,
+            repo: std::env::current_dir()?,
+            gh: find_tool("gh"),
+            git: find_tool("git"),
+            acli: find_tool("acli"),
+            caller: Identity::Owner,
+            pinned: false,
+        })
+    }
+
+    /// The config file the repo picker writes: the one this instance runs on, else (a normal launch on loom's
+    /// built-in defaults) the user's file. A pinned instance never writes the user's file.
+    fn picker_file(&self) -> Option<PathBuf> {
+        if self.pinned { self.config.clone() } else { self.config.clone().or_else(Config::user_file) }
+    }
+
+    fn config(&self) -> Result<Config> {
+        for path in [Some(&self.database), Some(&self.repo), self.config.as_ref(), self.gh.as_ref(), self.git.as_ref(), self.acli.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if !path.is_absolute() {
+                return Err(Error::usage("the desktop instance requires absolute paths"));
+            }
+        }
+        match &self.config {
+            Some(path) => Config::layered(&std::fs::read_to_string(path)?, &path.display().to_string()),
+            None => Config::layered("", "embedded defaults"),
+        }
+    }
+}
+
+fn find_tool(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].into_iter().map(PathBuf::from))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+pub(crate) struct Runtime {
+    app: App,
+    poller: ChangePoller,
+    _live_link: Option<desktop::LiveLink>,
+    /// The config file this instance runs on, which the repo picker writes; with none (loom's built-in defaults) the
+    /// picker makes the user's file, and the instance runs on it from then on.
+    config_file: Option<PathBuf>,
+    /// CER-783: a Connect GitHub sign-in waiting for its code; the device code never leaves this process.
+    sign_in: Option<(Endpoints, DeviceCode)>,
+}
+
+impl Runtime {
+    pub(crate) fn open(paths: Paths) -> Result<Self> {
+        let cfg = paths.config()?;
+        let config_file = paths.picker_file();
+        let mut caller = match paths.caller {
+            Identity::Owner => Caller::default(),
+            Identity::Session { id } if !id.trim().is_empty() => Caller { session_id: Some(id), ..Default::default() },
+            Identity::Session { .. } => return Err(Error::usage("a desktop session needs an id")),
+        };
+        let host = Caller::from_env();
+        if host.has_env_signal() || loom::cli::ancestry::agent_ancestor(&cfg.agent.ancestors) {
+            caller.in_agent = true;
+            caller.agent_session = host.session_id.or(host.agent_session);
+        }
+        let app = App::open_embedded(cfg, &paths.database, caller, Box::new(SystemClock))?;
+        // A launch pinned to its own files (`--db`, a scratch run) never reaches the user's GitHub sign-in: the
+        // keychain entry is the host's, shared by every database.
+        if paths.pinned {
+            github::isolate_thread(&app.cfg.gh);
+        }
+        let poller = ChangePoller::new(&app, &paths.database)?;
+        let live_link = if app.caller.has_env_signal() {
+            None
+        } else {
+            Some(desktop::spawn(paths.database, app.cfg.clone(), config_file.clone())?)
+        };
+        Ok(Self { app, poller, _live_link: live_link, config_file, sign_in: None })
+    }
+
+    pub(crate) fn dispatch(&mut self, name: &str, raw: &str) -> Result<Value> {
+        let operation = Operation::parse(name).ok_or_else(|| Error::usage("unknown desktop operation"))?;
+        let args = decode::<Value>(raw)?;
+        if crate::pages::handles(operation) {
+            return crate::pages::dispatch(&mut self.app, operation, args)
+                .unwrap_or_else(|| Err(Error::internal("a page operation was not dispatched")));
+        }
+        match operation {
+            Operation::Today => {
+                empty(args)?;
+                value(self.app.read(today::today)?)
+            }
+            Operation::AgentList => {
+                let args: AgentListArgs = arguments(args)?;
+                value(self.app.read(|r, _| today_board::agent_board(r, args.done))?)
+            }
+            Operation::TeamList => {
+                empty(args)?;
+                value(self.hub()?.teammates()?)
+            }
+            Operation::AgentGet => {
+                let args: ItemArgs = arguments(args)?;
+                self.app.read(|r, _| {
+                    let detail = work::show(r, &args.id)?;
+                    let shared_id = today_board::linked_id(r, &detail.work.id)?;
+                    // Every change the item ever had, not only the newest events `work show` keeps.
+                    let events = r.events(&EventQuery { work_id: Some(detail.work.id.clone()), ..Default::default() })?;
+                    let history = item_history(&events);
+                    let handoff = loom::domain::ops::handoff::get(r, &detail.work.id)?;
+                    Ok(json!({"detail": detail, "shared_id": shared_id, "history": history, "handoff": handoff}))
+                })
+            }
+            Operation::AgentOrder => {
+                let args: AgentOrder = arguments(args)?;
+                value(self.app.write(Source::Ui, |tx, ctx| {
+                    today_board::order(tx, ctx, &args.id, args.before.as_deref(), args.horizon)
+                })?)
+            }
+            Operation::AgentEdit => {
+                let args: AgentEdit = arguments(args)?;
+                if args.title.trim().is_empty() {
+                    return Err(Error::usage("give the item a title"));
+                }
+                let edit = WorkEdit { title: Some(args.title.trim().to_owned()), ..Default::default() };
+                value(self.app.write(Source::Ui, |tx, ctx| work::edit(tx, ctx, &args.id, &edit))?)
+            }
+            Operation::SharedLinks => {
+                let args: SharedLinksArgs = arguments(args)?;
+                value(self.app.read(|r, _| today_board::links(r, args.id))?)
+            }
+            Operation::SpacesList => {
+                empty(args)?;
+                value(spaces(&self.app.cfg))
+            }
+            Operation::DecisionAnswer => value(answer(&mut self.app, arguments(args)?)?),
+            Operation::SettingsSet => value(set_setting(&mut self.app, arguments(args)?)?),
+            Operation::SharedList => {
+                empty(args)?;
+                value(self.app.read(|r, _| desktop::cached(r))?)
+            }
+            Operation::SharedCreate
+            | Operation::SharedOrder
+            | Operation::SharedJira
+            | Operation::SharedEdit
+            | Operation::SharedComment
+            | Operation::SharedArchive => {
+                self.app.read(|_, ctx| require_owner(ctx))?;
+                let hub = self.hub()?;
+                let item = match operation {
+                    Operation::SharedCreate => hub.create_shared(arguments(args)?)?,
+                    Operation::SharedOrder => hub.order_shared(arguments(args)?)?,
+                    Operation::SharedEdit => hub.edit_shared(arguments::<SharedEdit>(args)?)?,
+                    Operation::SharedComment => {
+                        let args: SharedCommentArgs = arguments(args)?;
+                        hub.comment_shared(args.id, &args.text)?
+                    }
+                    Operation::SharedArchive => hub.archive_shared(arguments::<SharedArchive>(args)?)?,
+                    _ => hub.jira_shared(arguments(args)?)?,
+                };
+                self.keep(&hub, &item)?;
+                value(item)
+            }
+            Operation::ChangesPoll => value(self.poller.poll(arguments(args)?)?),
+            Operation::GithubStatus => {
+                empty(args)?;
+                value(github::status(&self.app.cfg.gh))
+            }
+            Operation::GithubConnectStart => {
+                empty(args)?;
+                self.app.read(|_, ctx| require_owner(ctx))?;
+                let (ep, code) = github::connect_start(&self.app.cfg.gh)?;
+                let shown = GithubSignIn {
+                    user_code: code.user_code.clone(),
+                    verification_uri: code.verification_uri.clone(),
+                    expires_in: code.expires_in,
+                    interval: code.interval.max(1),
+                };
+                self.sign_in = Some((ep, code));
+                value(shown)
+            }
+            Operation::GithubConnectPoll => {
+                empty(args)?;
+                self.app.read(|_, ctx| require_owner(ctx))?;
+                let (ep, code) = self.sign_in.as_mut().ok_or_else(|| Error::usage("start Connect GitHub first"))?;
+                let polled = github_api::device_poll(ep, self.app.cfg.gh.client_id.trim(), &code.device_code);
+                let poll = match polled {
+                    Ok(Poll::Pending) => GithubPoll { state: "pending".into(), login: None, interval: code.interval.max(1) },
+                    Ok(Poll::SlowDown(n)) => {
+                        code.interval = if n > code.interval { n } else { code.interval + 5 };
+                        GithubPoll { state: "pending".into(), login: None, interval: code.interval }
+                    }
+                    Ok(Poll::Token(token)) => {
+                        let ep = ep.clone();
+                        self.sign_in = None;
+                        let login = github::connect_finish(&ep, token)?;
+                        GithubPoll { state: "connected".into(), login: Some(login), interval: 0 }
+                    }
+                    Err(e) => {
+                        self.sign_in = None;
+                        return Err(Error::refused(e));
+                    }
+                };
+                value(poll)
+            }
+            Operation::GithubDisconnect => {
+                empty(args)?;
+                self.app.read(|_, ctx| require_owner(ctx))?;
+                self.sign_in = None;
+                value(json!({"removed": github::disconnect(&self.app.cfg.gh)?}))
+            }
+            Operation::GithubRepos => {
+                empty(args)?;
+                value(github::repos(&self.app.cfg.gh)?)
+            }
+            Operation::GithubReposPick => {
+                let args: RepoPickArgs = arguments(args)?;
+                let ask = self.app.read(|r, ctx| {
+                    require_owner(ctx)?;
+                    ask_native(r)
+                })?;
+                let file = self.config_file.clone().ok_or_else(|| Error::usage("loom has no config file to write"))?;
+                let listed = github::repos(&self.app.cfg.gh)?;
+                let entries = github::pick_entries(&self.app.cfg.gh, &listed, &args.repos)?;
+                if !entries.is_empty() {
+                    // CER-783: a repo under a new owner is the owner's to add: this app's own system check
+                    // with loom's words, on this instance's config and database; never `App::open`.
+                    let cfg = self.app.cfg.clone();
+                    let confirm = |words: &str| if ask { loom::owner::confirm_action(words) } else { Ok(()) };
+                    let writer = loom::cli::core::config::Writer::Desktop { app: &mut self.app, confirm: &confirm };
+                    loom::cli::core::config::add_repos_with(&cfg, &file, &entries, writer)?;
+                    self.app.cfg = Config::layered(&std::fs::read_to_string(&file)?, &file.display().to_string())?;
+                    github::configure_thread(&self.app.cfg.gh, github::keychain_allowed());
+                }
+                let added: Vec<Value> = entries.iter().map(|(k, r)| json!({"key": k, "repo": r})).collect();
+                value(json!({"added": added}))
+            }
+            _ => Err(Error::internal("a page operation was not dispatched")),
+        }
+    }
+}
+
+impl Runtime {
+    fn hub(&mut self) -> Result<loom::link::HttpTransport> {
+        loom::link::linked_hub(&mut self.app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))
+    }
+
+    /// The hub's answer goes into this laptop's copy of the board at once, so the app shows the change before
+    /// the live feed brings it.
+    fn keep(&mut self, hub: &loom::link::HttpTransport, item: &SharedItem) -> Result<()> {
+        self.app.write(Source::Ui, |tx, _| desktop::remember(tx, hub, item))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedLinksArgs {
+    id: SharedId,
+}
+
+/// Each configured repo is a space, by its key.
+fn spaces(cfg: &Config) -> Vec<Space> {
+    cfg.gh.repos.iter().map(|(key, entry)| Space {
+        key: key.clone(),
+        repo: cfg.gh.repo_full(entry).unwrap_or_else(|_| entry.clone()),
+        name: loom::gh::GhConfig::repo_name(entry).to_owned(),
+    }).collect()
+}
+
+pub(crate) fn require_owner(ctx: &Ctx) -> Result<()> {
+    if ctx.is_human() && ctx.actor.is_self {
+        return Ok(());
+    }
+    Err(Error::refused("this action needs the desktop owner"))
+}
+
+pub(crate) fn ask_native(r: &dyn Reader) -> Result<bool> {
+    Ok(r.meta(loom::owner::META_KEY)?.as_deref() != Some("off"))
+}
+
+fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model::Decision> {
+    let (decision, gate, ask) = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        let decision = need_decision(r, &args.id)?;
+        let gate = if decision.gate_for.is_none() {
+            None
+        } else if decide::gate_approves(decision.kind, &decision.options, &args.answer) {
+            Some(proven::gate_prompt(r, &decision)?)
+        } else {
+            Some((proven::gate_words(r, &decision, "reject")?, None))
+        };
+        Ok((decision, gate, ask_native(r)?))
+    })?;
+    let proof = gate
+        .as_ref()
+        .map(|(text, head)| {
+            proven::Proven::by(text.clone(), head.clone(), &|text| {
+                if ask { loom::owner::confirm_action(text) } else { Ok(()) }
+            })
+        })
+        .transpose()?;
+    app.write(Source::Ui, |tx, ctx| {
+        require_owner(ctx)?;
+        if need_decision(tx, &args.id)? != decision {
+            return Err(Error::refused("this decision changed. Review the current request before answering"));
+        }
+        if let Some(proof) = &proof
+            && decide::gate_approves(decision.kind, &decision.options, &args.answer)
+        {
+            return proven::answer(tx, ctx, &args.id, &args.answer, proof);
+        }
+        if let Some((shown, _)) = &gate
+            && proven::gate_words(tx, &decision, "reject")? != *shown
+        {
+            return Err(Error::refused("this gate changed while confirming the answer"));
+        }
+        decide::answer_with(tx, ctx, &args.id, &args.answer, &decide::How::default())
+    })?
+}
+
+fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
+    let (value, native) = app.read(|r, ctx| {
+        require_owner(ctx)?;
+        Ok((settings::normalized(&args.key, &args.value)?, ask_native(r)?))
+    })?;
+    if native {
+        let prompt = proven::setting_prompt(&args.key, &value)
+            .ok_or_else(|| Error::refused("this setting value is too long to confirm in the desktop dialog"))?;
+        loom::owner::confirm_action(&prompt)?;
+    }
+    app.write(Source::Ui, |tx, ctx| {
+        require_owner(ctx)?;
+        settings::set(tx, ctx, &args.key, Some(&value), None)
+    })
+}
+
+fn item_history(events: &[Event]) -> Vec<HistoryEntry> {
+    use loom::domain::event::ty;
+    let mut before = serde_json::Map::new();
+    let mut history = Vec::new();
+    for event in events {
+        if event.kind == ty::WORK_CREATED {
+            if let Some(fields) = event.data.as_object() {
+                before.extend(fields.clone());
+            }
+        } else if event.kind == ty::WORK_EDITED {
+            let fields = event.data.get("fields").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+            for field in fields {
+                let change = &event.data["changes"][field];
+                if let Some(new) = change.get("new").or_else(|| event.data.get(field)) {
+                    let prior = before.insert(field.to_owned(), new.clone()).unwrap_or_default();
+                    let old = change.get("old").cloned().unwrap_or(prior);
+                    history.push(HistoryEntry {
+                        field: field.to_owned(), old, new: new.clone(), actor: event.actor_id.clone(), at: event.ts,
+                    });
+                }
+            }
+        } else if event.kind == ty::WORK_PLANNED && event.data["from"] != event.data["to"] {
+            history.push(HistoryEntry {
+                field: "plan".into(), old: event.data["from"].clone(), new: event.data["to"].clone(),
+                actor: event.actor_id.clone(), at: event.ts,
+            });
+        } else if event.kind == ty::WORK_STAGE_CHANGED {
+            history.push(HistoryEntry {
+                field: "stage".into(), old: event.data["from"].clone(), new: event.data["to"].clone(),
+                actor: event.actor_id.clone(), at: event.ts,
+            });
+        }
+    }
+    history.reverse();
+    history
+}
+
+struct ChangePoller {
+    db: Db,
+    version: Option<i64>,
+    drained: Option<i64>,
+}
+
+impl ChangePoller {
+    fn new(app: &App, path: &Path) -> Result<Self> {
+        Ok(Self { db: app.embedded_reader(path)?, version: None, drained: None })
+    }
+
+    fn poll(&mut self, args: ChangesArgs) -> Result<ChangesPage> {
+        if args.after_seq < -1 || !(1..=1000).contains(&args.limit) {
+            return Err(Error::usage("poll needs a cursor of -1 or greater and a limit from 1 to 1000"));
+        }
+        let version = self.db.data_version()?;
+        let changed = self.version != Some(version);
+        if args.after_seq == -1 {
+            let next_seq = self.db.read(|r| r.last_seq())?;
+            self.version = Some(version);
+            self.drained = Some(next_seq);
+            return Ok(ChangesPage { events: vec![], next_seq, changed, has_more: false });
+        }
+        if !changed && self.drained == Some(args.after_seq) {
+            return Ok(ChangesPage { next_seq: args.after_seq, events: vec![], changed: false, has_more: false });
+        }
+        let page = self.db.read(|r| {
+            let query = EventQuery { after_seq: Some(args.after_seq), limit: Some(args.limit + 1), ..Default::default() };
+            let mut events = r.events(&query)?;
+            let has_more = events.len() > args.limit;
+            events.truncate(args.limit);
+            let next_seq = if has_more {
+                events.last().map_or(args.after_seq, |event| event.seq)
+            } else {
+                r.last_seq()?.max(args.after_seq)
+            };
+            Ok(ChangesPage { events, next_seq, changed, has_more })
+        })?;
+        self.version = Some(version);
+        self.drained = (!page.has_more).then_some(page.next_seq);
+        Ok(page)
+    }
+}
+
+pub(crate) fn arguments<T: DeserializeOwned>(args: Value) -> Result<T> {
+    serde_json::from_value(args).map_err(|e| Error::usage(format!("invalid arguments: {e}")))
+}
+
+pub(crate) fn decode<T: DeserializeOwned>(raw: &str) -> Result<T> {
+    serde_json::from_str(raw).map_err(|e| Error::usage(format!("invalid JSON: {e}")))
+}
+
+pub(crate) fn empty(args: Value) -> Result<()> {
+    if args.as_object().is_some_and(|fields| fields.is_empty()) {
+        return Ok(());
+    }
+    Err(Error::usage("this operation takes an empty JSON object"))
+}
+
+pub(crate) fn value(result: impl Serialize) -> Result<Value> {
+    Ok(serde_json::to_value(result)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("loom-ffi-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// CER-789: each configured repo is a space, named by its key, its bare name and its owner/name slug.
+    #[test]
+    fn each_configured_repo_is_a_space() {
+        let cfg = Config::layered("[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"app\"\ntools = \"other/tools\"\n", "test").unwrap();
+        let shown: Vec<(String, String, String)> = spaces(&cfg).into_iter().map(|s| (s.key, s.repo, s.name)).collect();
+        let row = |k: &str, r: &str, n: &str| (k.to_string(), r.to_string(), n.to_string());
+        assert_eq!(shown, [row("app", "acme/app", "app"), row("tools", "other/tools", "tools")]);
+    }
+
+    /// A launch pinned to its own database never reaches the user's GitHub sign-in, loom's stored token or the gh
+    /// CLI's, whatever that database's owner-proof setting says.
+    #[test]
+    fn a_pinned_launch_keeps_the_keychain_closed() {
+        let dir = scratch("pinned-keychain");
+        let database = dir.join("loom.db");
+        let mut app = App::open_embedded(Config::layered("", "test").unwrap(), &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
+        drop(app);
+        let paths = Paths::launch(None, Some(database.display().to_string())).unwrap();
+        let runtime = Runtime::open(paths).unwrap();
+        assert!(!github::keychain_allowed(), "a scratch launch never touches the user's GitHub token");
+        let gh = loom::gh::GhConfig::default();
+        assert!(github::repos(&gh).unwrap_err().message.contains("scratch files"), "nor the gh CLI's sign-in");
+        assert_eq!(github::status(&gh).via, "none");
+        github::configure_thread(&gh, true);
+        assert!(github::repos(&gh).is_err() && !github::keychain_allowed(), "a later setup never undoes the isolation");
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// CER-769: launch arguments name the only files the app opens.
+    #[test]
+    fn launch_arguments_never_fall_back_to_the_live_database() {
+        let dir = scratch("launch");
+        let config = dir.join("loom.toml");
+        std::fs::write(&config, "").unwrap();
+        let database = dir.join("loom.db");
+        let text = |path: &Path| Some(path.display().to_string());
+
+        let paths = Paths::launch(text(&config), text(&database)).unwrap();
+        assert_eq!((paths.config.as_deref(), paths.database.as_path()), (Some(config.as_path()), database.as_path()));
+        let paths = Paths::launch(None, text(&database)).unwrap();
+        assert_eq!(paths.picker_file(), None, "the repo picker never writes the user's config either");
+        assert_eq!((paths.config, paths.database), (None, database.clone()));
+
+        let refused = |config: Option<String>, database: Option<String>| Paths::launch(config, database).unwrap_err().message;
+        assert!(refused(text(&config), None).contains("--db"));
+        assert!(refused(text(&dir.join("missing.toml")), text(&database)).contains("--config"));
+        assert!(refused(None, Some("relative/loom.db".into())).contains("absolute"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

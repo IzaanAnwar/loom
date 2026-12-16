@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{HttpTransport, read_token};
+use super::HttpTransport;
 use crate::cli::app::App;
 use crate::clock::Ts;
 use crate::domain::model::Source;
@@ -60,12 +60,6 @@ impl HttpTransport {
 pub(crate) fn key(app: &App) -> Result<LaptopKey> {
     let dir = app.db.path().parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     LaptopKey::load_or_create(&dir)
-}
-
-pub(crate) fn hub(app: &mut App) -> Result<HttpTransport> {
-    let link =
-        app.read(|r, _| super::linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
-    Ok(HttpTransport::new(&link.url, &read_token(app)?))
 }
 
 /// What this laptop takes now, by its owner's switches.
@@ -130,7 +124,7 @@ pub fn send(
     if bytes.len() > kind.max_bytes() {
         return Err(Error::usage(format!("a {} is at most {} bytes", kind.as_str(), kind.max_bytes())));
     }
-    let hub = hub(app)?;
+    let hub = super::need_hub(app)?;
     register(app, &hub)?;
     let all = hub.keys(&to)?;
     let takes = |k: &HubKey| match kind {
@@ -293,7 +287,7 @@ pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
         ops::settings::need_flag(&*tx, ctx.cfg, w.kind.setting(), &format!("receiving a {}", w.kind.as_str()))?;
         Ok(w)
     })?;
-    let hub = hub(app)?;
+    let hub = super::need_hub(app)?;
     if app.read(|r, _| super::pins::pins(r, Some(&w.from)))?.is_empty() {
         let keys = hub.keys(&w.from)?;
         app.write(source, |tx, ctx| super::pins::trusted(tx, ctx, &w.from, &keys).map(|_| ()))?;

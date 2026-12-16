@@ -1,0 +1,17 @@
+<!-- Adapted from OpenBoard's Windows build settings (MIT). See THIRD_PARTY_NOTICES.md. -->
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version Condition="'$(Version)' == ''">0.1.0</Version>
+    <Product>Loom</Product>
+    <Company>Loom</Company>
+    <!-- owner/name of the GitHub repository whose releases the app checks for updates; CI passes it, so no name is
+         written here. Empty turns the update check off. -->
+    <UpdateRepo Condition="'$(UpdateRepo)' == ''"></UpdateRepo>
+    <!-- The release signing key's public half (base64 DER SubjectPublicKeyInfo, ECDSA P-256); CI passes it. Empty
+         turns updating off: the app never installs a zip it can't check. -->
+    <UpdateKey Condition="'$(UpdateKey)' == ''"></UpdateKey>
+  </PropertyGroup>
+</Project>

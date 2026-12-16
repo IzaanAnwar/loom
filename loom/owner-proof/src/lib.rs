@@ -87,6 +87,23 @@ pub fn unshown_why() -> &'static str {
     }
 }
 
+/// CER-775: the desktop app's main window, which owns Windows Hello's dialog when the process has no console (a
+/// windowed app never has one). 0 means none. Set once the window exists; the dialog then opens in front of the app.
+static OWNER_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Names the window the system check's dialog belongs to (a Win32 HWND on Windows; kept but unused elsewhere).
+pub fn set_owner_window(window: isize) {
+    OWNER_WINDOW.store(window, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The window set with `set_owner_window`, if any.
+pub fn owner_window() -> Option<isize> {
+    match OWNER_WINDOW.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => None,
+        window => Some(window),
+    }
+}
+
 /// Asks this system's check once; Ok only when the person passed it.
 pub fn authenticate(reason: &str) -> Result<(), String> {
     #[cfg(windows)]
@@ -162,6 +179,15 @@ mod tests {
     #[test]
     fn a_device_that_does_not_open_is_no_terminal() {
         assert!(!opens(if cfg!(windows) { r"\\.\no-such-console" } else { "/no/such/tty" }));
+    }
+
+    /// CER-775: the desktop app names its window once; 0 clears it.
+    #[test]
+    fn the_owner_window_is_kept_until_cleared() {
+        set_owner_window(0x1234);
+        assert_eq!(owner_window(), Some(0x1234));
+        set_owner_window(0);
+        assert_eq!(owner_window(), None);
     }
 
     #[test]

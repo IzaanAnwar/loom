@@ -204,6 +204,31 @@ mod keychain {
 
     use super::remove;
 
+    pub fn get_secret(account: &str) -> Result<Option<String>> {
+        match get_generic_password(SERVICE, account) {
+            Ok(bytes) => Ok(String::from_utf8(bytes).ok()),
+            Err(e) if e.code() == NOT_FOUND => Ok(None),
+            Err(e) if UNUSABLE.contains(&e.code()) => Err(Error::refused(UNAVAILABLE)),
+            Err(e) => Err(failed("read", e)),
+        }
+    }
+
+    pub fn put_secret(account: &str, value: &str, _label: &str) -> Result<()> {
+        match set_generic_password(SERVICE, account, value.as_bytes()) {
+            Ok(()) => Ok(()),
+            Err(e) if UNUSABLE.contains(&e.code()) => Err(Error::refused(UNAVAILABLE)),
+            Err(e) => Err(failed("store", e)),
+        }
+    }
+
+    pub fn delete_secret(account: &str) -> Result<bool> {
+        match security_framework::passwords::delete_generic_password(SERVICE, account) {
+            Ok(()) => Ok(true),
+            Err(e) if e.code() == NOT_FOUND => Ok(false),
+            Err(e) => Err(failed("delete", e)),
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -340,8 +365,8 @@ mod secret_service {
         }
     }
 
-    fn write(account: &str, token: &str) -> std::result::Result<(), Option<Error>> {
-        let mut child = tool(&["store", "--label", "loom board", "service", super::keychain_service(), "account", account])
+    fn write(account: &str, token: &str, label: &str) -> std::result::Result<(), Option<Error>> {
+        let mut child = tool(&["store", "--label", label, "service", super::keychain_service(), "account", account])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -353,7 +378,27 @@ mod secret_service {
     }
 
     pub fn load_or_migrate(account: &str, legacy: &Path) -> Result<Option<String>> {
-        super::migrate(|| read(account), |t| write(account, t), legacy)
+        super::migrate(|| read(account), |t| write(account, t, "loom board"), legacy)
+    }
+
+    pub fn get_secret(account: &str) -> Result<Option<String>> {
+        read(account).map(|v| v.filter(|v| !v.is_empty())).map_err(|e| e.unwrap_or_else(|| Error::refused(UNAVAILABLE)))
+    }
+
+    pub fn put_secret(account: &str, value: &str, label: &str) -> Result<()> {
+        write(account, value, label).map_err(|e| e.unwrap_or_else(|| Error::refused(UNAVAILABLE)))
+    }
+
+    pub fn delete_secret(account: &str) -> Result<bool> {
+        let had = get_secret(account)?.is_some();
+        let out = tool(&["clear", "service", super::keychain_service(), "account", account])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|_| Error::refused(UNAVAILABLE))?;
+        if !out.status.success() && had {
+            return Err(Error::internal("the Secret Service did not delete the item"));
+        }
+        Ok(had)
     }
 }
 
@@ -364,7 +409,8 @@ mod credentials {
 
     use windows::Win32::Foundation::{ERROR_NOT_FOUND, FILETIME};
     use windows::Win32::Security::Credentials::{
-        CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
+        CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
+        CredWriteW,
     };
     use windows::core::{HSTRING, PWSTR};
 
@@ -422,6 +468,23 @@ mod credentials {
     pub fn load_or_migrate(account: &str, legacy: &Path) -> Result<Option<String>> {
         super::migrate(|| read(account), |t| write(account, t), legacy)
     }
+
+    pub fn get_secret(account: &str) -> Result<Option<String>> {
+        read(account).map_err(|e| e.unwrap_or_else(|| Error::refused(UNAVAILABLE)))
+    }
+
+    pub fn put_secret(account: &str, value: &str, _label: &str) -> Result<()> {
+        write(account, value).map_err(|e| e.unwrap_or_else(|| Error::refused(UNAVAILABLE)))
+    }
+
+    pub fn delete_secret(account: &str) -> Result<bool> {
+        // SAFETY: the target name is a valid wide string for the call.
+        match unsafe { CredDeleteW(&target(account), CRED_TYPE_GENERIC, None) } {
+            Ok(()) => Ok(true),
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(false),
+            Err(_) => Err(Error::refused(UNAVAILABLE)),
+        }
+    }
 }
 
 /// Any other system: no store loom knows.
@@ -435,6 +498,36 @@ mod none {
 
     pub fn load_or_migrate(_account: &str, _legacy: &Path) -> Result<Option<String>> {
         Ok(None)
+    }
+
+    pub fn get_secret(_account: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    pub fn put_secret(_account: &str, _value: &str, _label: &str) -> Result<()> {
+        Err(crate::error::Error::refused(UNAVAILABLE))
+    }
+
+    pub fn delete_secret(_account: &str) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+/// CER-783: another secret loom keeps in the same system store as the board token, under the same service and its
+/// own account (`github:<host>` for a GitHub sign-in). Never a file: without a usable store, `put` is refused.
+pub mod secret {
+    use crate::error::Result;
+
+    pub fn get(account: &str) -> Result<Option<String>> {
+        super::system::get_secret(account)
+    }
+
+    pub fn put(account: &str, value: &str, label: &str) -> Result<()> {
+        super::system::put_secret(account, value, label)
+    }
+
+    pub fn delete(account: &str) -> Result<bool> {
+        super::system::delete_secret(account)
     }
 }
 

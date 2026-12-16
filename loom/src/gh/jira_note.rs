@@ -104,16 +104,11 @@ fn names(body: &str, key: &str) -> bool {
 /// Reads the description and adds the line when a key is missing. Ok(true) when it edited, Ok(false) when the
 /// description already named every key.
 pub fn perform(n: &Note, deadline: std::time::Duration) -> std::result::Result<bool, String> {
-    let gh = |args: &[&str], stdin: Option<&[u8]>| -> std::result::Result<String, String> {
-        match super::cmd::run(args, stdin, deadline) {
-            Ok(o) if o.success => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
-            Ok(o) => Err(o.stderr),
-            Err(f) => Err(f.text(&format!("gh {}", args[..2.min(args.len())].join(" ")))),
-        }
-    };
-    let body = gh(&["pr", "view", &n.url, "--json", "body", "--jq", ".body"], None)?;
+    let host = super::host::current();
+    let target = super::host::Target::from_url(&n.url).ok_or_else(|| format!("not a PR URL: {}", n.url))?;
+    let body = host.pr_body(&target, deadline)?;
     let Some(next) = with_keys(body.trim_end_matches('\n'), &n.keys) else { return Ok(false) };
-    gh(&["pr", "edit", &n.url, "--body-file", "-"], Some(next.as_bytes()))?;
+    host.set_pr_body(&target, &next, deadline)?;
     Ok(true)
 }
 

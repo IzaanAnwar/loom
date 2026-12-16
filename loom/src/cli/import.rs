@@ -1,6 +1,6 @@
 //! WI-5: one-time migration and the read-only GitHub issues sync.
 
-mod gh_issues;
+pub(crate) mod gh_issues;
 mod linear;
 mod owner_needs;
 

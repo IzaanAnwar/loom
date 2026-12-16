@@ -335,9 +335,13 @@ pub struct Message {
     /// The message this one answers (`reply`, `ack`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
-    /// The work item it is about: the thread it belongs to.
+    /// The local work item it is about: the thread it belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<String>,
+    /// The shared item it is about (`shared:<ULID>`), its thread across laptops: a teammate's message names it, and
+    /// a message about a local item linked to the shared board carries it beside the local id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_work: Option<String>,
     /// A request's deadline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Ts>,
@@ -412,8 +416,15 @@ pub struct HandoffDetail {
 #[derive(Clone, Debug, Default)]
 pub struct Post {
     pub kind: Kind,
+    /// Local terminal confirmation for a heuristic credential match.
+    pub confirm_public: bool,
+    /// The shared board item it is about, besides (or instead of) a local `work` item.
+    pub shared_work: Option<crate::contract::SharedId>,
     /// Who it is for; a `reply` or `ack` goes to the sender of `reply_to` instead.
     pub to: Option<String>,
+    /// `to` is a teammate on another laptop (`person` or `person/session`), as the hub lists them: it goes to them
+    /// as a team envelope or not at all, never to a local session, mailbox or broadcast of the same name.
+    pub to_teammate: bool,
     pub text: String,
     pub work: Option<String>,
     pub by: Option<Ts>,
@@ -494,16 +505,18 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             text.chars().count()
         )));
     }
-    if let Some(what) = credential_in(text) {
+    if let Some(rule) = credential_in(text)
+        && !super::team_chat::local_false_positive(ctx, p, rule)
+    {
         return Err(Error::refused(format!(
-            "this message looks like it carries a credential ({what}); loom never moves secrets between sessions. \
-             Ask the owner to paste it into the session that needs it: `loom room secret --for <session> \"<what \
-             it is>\"`"
+            "the room filter matched {rule}. Use `loom room secret` for credentials. For a false positive on a local \
+             message, its owner can retry with `--confirm-public` in their terminal"
         )));
     }
-    let work = match &p.work {
-        Some(w) => Some(need_work(&*tx, w)?.id),
-        None => None,
+    let mut shared_work = p.shared_work.or_else(|| p.work.as_deref().and_then(|id| id.parse::<crate::contract::SharedId>().ok()));
+    let mut work = match &p.work {
+        Some(w) if w.parse::<crate::contract::SharedId>().is_err() => Some(need_work(&*tx, w)?.id),
+        _ => None,
     };
     let covered_by = match &p.covered_by {
         Some(d) => Some(super::need_decision(&*tx, d.trim())?.id),
@@ -515,11 +528,16 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     let from = me(&*tx, ctx)?;
     let mut team_reply: Option<String> = None;
     let mut team_work: Option<String> = None;
+    let mut team_shared: Option<crate::contract::SharedId> = None;
     let mut follow_team: Option<(crate::domain::team::Address, String)> = None;
     let (to, to_label, reply_to) = match &p.reply_to {
         Some(id) => {
             // Only to a message the caller may read: never into another session's desk thread (CER-316 r4 audit).
             let orig = super::room::readable(&*tx, ctx, id, &mut super::desk::Memo::default())?;
+            if p.work.is_none() && p.shared_work.is_none() {
+                shared_work = orig.data["shared_work"].as_str().and_then(|value| value.parse().ok());
+                work.clone_from(&orig.work_id);
+            }
             let recipients_of = |e: &Event| -> Vec<Member> {
                 e.data
                     .get("recipients")
@@ -562,6 +580,8 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                     // CER-632: an answer names the teammate's item by their id, not this board's.
                     team_work =
                         orig.data.get("team").and_then(|t| t.get("work")).and_then(Value::as_str).map(str::to_string);
+                    team_shared = orig.data.get("team").and_then(|t| t.get("shared_work")).and_then(Value::as_str)
+                        .and_then(|id| id.parse().ok());
                     Some(To::Team(from))
                 }
                 None if names_owner(ctx.cfg, &orig.actor_id) => Some(To::Owner(ctx.cfg.me.id.clone())),
@@ -584,6 +604,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         None => {
             let parent = from.as_ref().filter(|m| m.agent.is_some()).map(|m| m.session.clone());
             let to = match (p.to.as_deref(), parent) {
+                (Some(spec), _) if p.to_teammate => To::Team(super::team::teammate(ctx.cfg, spec).ok_or_else(|| {
+                    Error::refused(format!("{spec} is not on this laptop's team: add them under [team] members before writing to them"))
+                })?),
                 (Some(spec), _) => To::parse(&*tx, ctx, spec)?,
                 (None, Some(session)) => To::Session(session),
                 (None, None) => return Err(Error::usage(NO_TO)),
@@ -722,6 +745,19 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         (None, Some(To::Agent(m))) if ctx.is_human() => Some(m.session.clone()),
         _ => None,
     };
+    // A local item linked to the shared board gives the sender's own event its shared id, so the message is in the
+    // sender's thread on the shared item as well as the teammate's. An item under private work (`[link.private]`)
+    // keeps that link on this laptop: what goes to teammates never names it.
+    if shared_work.is_none()
+        && let Some(local) = work.as_deref()
+    {
+        shared_work = super::today_board::linked_id(&*tx, local)?;
+    }
+    // Checked on the final item, whether named, inferred or taken over from the message replied to.
+    let outbound_shared = match work.as_deref() {
+        Some(local) if crate::link::rules::Private(&ctx.cfg.link.private).work(&*tx, local)? => None,
+        _ => shared_work,
+    };
     let mut data = json!({
         "to": to_label,
         "text": text,
@@ -736,6 +772,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         ("for_agent", for_agent.as_ref().and_then(|m| m.agent.clone()).map(Value::from)),
         ("reply_to", reply_to.map(Value::from)),
         ("work", work.clone().map(Value::from)),
+        ("shared_work", shared_work.map(|id| Value::String(id.to_string()))),
         ("covered_by", covered_by.map(Value::from)),
         ("by", p.by.map(|t| Value::from(t.to_string()))),
         ("to_owner", for_owner.then_some(Value::Bool(true))),
@@ -780,6 +817,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             kind,
             text: text.to_string(),
             work: if team_reply.is_some() { team_work.clone() } else { work.clone() },
+            shared_work: if team_reply.is_some() { team_shared } else { outbound_shared },
             covered_by: sent.data.get("covered_by").and_then(Value::as_str).map(str::to_string),
             reply_to: team_reply.clone(),
             detail,
@@ -803,6 +841,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 kind,
                 text: text.to_string(),
                 work: work.clone(),
+                shared_work: outbound_shared,
                 msg: Some(format!("M-{}", sent.seq)),
                 ..Default::default()
             };
@@ -821,6 +860,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             kind: crate::domain::team::TeamKind::Reply,
             text: text.to_string(),
             work: work.clone(),
+            shared_work: outbound_shared,
             reply_to: Some(original.clone()),
             detail: team_detail(&Post { kind: Kind::Reply, ..p.clone() }),
             msg: Some(format!("M-{}", sent.seq)),
@@ -1042,7 +1082,7 @@ fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Ki
     )))
 }
 
-const CARRIED: [&str; 14] = [
+const CARRIED: [&str; 15] = [
     "to",
     "text",
     "kind",
@@ -1052,6 +1092,7 @@ const CARRIED: [&str; 14] = [
     "to_owner",
     "reply_to",
     "work",
+    "shared_work",
     "by",
     "via",
     "desk",
@@ -1149,6 +1190,7 @@ pub fn incoming(e: &Event) -> Message {
         text: str_of(e, "text").unwrap_or_default(),
         reply_to: str_of(e, "reply_to"),
         work: str_of(e, "work"),
+        shared_work: str_of(e, "shared_work"),
         by: str_of(e, "by").and_then(|t| t.parse().ok()),
         detail: detail_of(e),
         recipients: vec![],
@@ -1193,6 +1235,7 @@ pub fn outgoing(e: &Event) -> Message {
         text: str_of(e, "text").unwrap_or_default(),
         reply_to: str_of(e, "reply_to"),
         work: str_of(e, "work"),
+        shared_work: str_of(e, "shared_work"),
         by: str_of(e, "by").and_then(|t| t.parse().ok()),
         detail: detail_of(e),
         recipients: e

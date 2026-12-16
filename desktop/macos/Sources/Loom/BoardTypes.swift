@@ -1,0 +1,282 @@
+import Foundation
+
+struct OwnerAsk: Decodable, Identifiable {
+    struct Context: Decodable {
+        struct Field: Decodable { let name: String; let value: String }
+        struct Diff: Decodable { let before: String; let after: String }
+        let situation: String?
+        let descriptions: [String]
+        let fields: [Field]?
+        let diff: Diff?
+        let verify: String?
+    }
+
+    struct WorkRef: Decodable {
+        let id: String
+        let title: String
+    }
+
+    let id: String
+    let what: String
+    let ask: String
+    let unblocks: String
+    let options: [String]
+    let context: Context
+    let gateFor: String?
+    let work: WorkRef?
+    let sessionName: String?
+    let openedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, what, ask, unblocks, options, context, work
+        case gateFor = "gate_for"
+        case sessionName = "session_name"
+        case openedAt = "opened_at"
+    }
+}
+
+struct RoomAsk: Decodable, Identifiable {
+    let id: String
+    let text: String
+    let fromName: String?
+    let at: String
+    enum CodingKeys: String, CodingKey {
+        case id, text, at
+        case fromName = "from_name"
+    }
+}
+
+struct ReviewLink: Decodable, Identifiable {
+    let title: String?
+    let url: URL
+    var id: URL { url }
+}
+
+struct Teammate: Decodable, Identifiable, Hashable {
+    let id: String
+    let name: String?
+    var label: String { name ?? id }
+}
+
+struct SharedCard: Decodable, Identifiable {
+    struct Part: Decodable {
+        struct AgentLink: Decodable {
+            let laptop: String
+            let localID: String
+            enum CodingKeys: String, CodingKey {
+                case laptop
+                case localID = "local_id"
+            }
+        }
+        let link: AgentLink
+        let stage: String
+    }
+
+    let id: String
+    let title: String
+    let body: String
+    let assignee: String?
+    let parent: String?
+    let stage: String
+    let horizon: String
+    let rank: Int64
+    let labels: [String]
+    let link: URL
+    let parts: [Part]
+    let history: [FieldChange]
+    let comments: [Comment]?
+    /// "closed" once it ended without shipping: shown apart from its stage, which comes only from facts.
+    let ended: String?
+    /// The repo it belongs to: its space in the sidebar.
+    let repo: String?
+    /// When someone archived it: it waits on the Archive page until restored.
+    let archivedAt: String?
+
+    struct Comment: Decodable, Identifiable {
+        let id: String
+        let author: String
+        let body: String
+        let at: String
+    }
+
+    var isOpen: Bool { ended == nil }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, body, assignee, parent, stage, horizon, rank, labels, link, parts, history, comments, ended, repo
+        case archivedAt = "archived_at"
+    }
+}
+
+struct SharedDraft: Encodable {
+    let title: String
+    let body: String
+    let assignee: String?
+    let parent: String?
+    let horizon: String
+    let labels: [String]
+}
+
+struct AgentQuery: Encodable {
+    let done: Bool
+}
+
+extension String {
+    /// A stage or state as a reader says it: "in_pr" is "in pr".
+    var words: String { replacingOccurrences(of: "_", with: " ") }
+
+    /// loom's timestamps ("2026-12-08T08:15:44.830Z").
+    var loomDate: Date? {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return format.date(from: self) ?? ISO8601DateFormatter().date(from: self)
+    }
+}
+
+struct SharedOrder: Encodable {
+    let id: String
+    let before: String?
+    let horizon: String
+}
+
+struct AgentDetail: Decodable {
+    struct Detail: Decodable {
+        struct Item: Decodable {
+            let id: String
+            let title: String
+            let stage: String
+            let body: String?
+            let repo: String?
+            let horizon: String?
+            let parentID: String?
+            let areas: [String]?
+            enum CodingKeys: String, CodingKey {
+                case id, title, stage, repo, horizon, areas
+                case body = "body_md"
+                case parentID = "parent_id"
+            }
+        }
+        struct Comment: Decodable, Identifiable {
+            let id: String
+            let actorID: String
+            let body: String
+            let createdAt: String
+            enum CodingKeys: String, CodingKey {
+                case id
+                case actorID = "actor_id"
+                case body = "body_md"
+                case createdAt = "created_at"
+            }
+        }
+        let work: Item
+        let prs: [PullRequestInfo]
+        let evidence: [EvidenceInfo]
+        let comments: [Comment]
+        let children: [WorkRef]
+    }
+
+    let detail: Detail
+    let sharedID: String?
+    let history: [FieldChange]
+    let handoff: HandoffNote?
+    enum CodingKeys: String, CodingKey {
+        case detail, history, handoff
+        case sharedID = "shared_id"
+    }
+}
+
+struct WorkRef: Decodable, Identifiable, Hashable {
+    let id: String
+    let title: String
+    let stage: String
+}
+
+/// A PR as the item panel shows it: its state, CI and review.
+struct PullRequestInfo: Decodable, Identifiable, Hashable {
+    let url: URL
+    let repo: String
+    let number: Int
+    let title: String?
+    let state: String
+    let review: String
+    let ci: String
+    var id: URL { url }
+}
+
+/// Evidence recorded for an item: a review, a QA check, a test run.
+struct EvidenceInfo: Decodable, Identifiable, Hashable {
+    let id: String
+    let kind: String
+    let reference: String?
+    let body: String
+    let ok: Bool
+    let createdAt: String
+    enum CodingKeys: String, CodingKey {
+        case id, kind, ok
+        case reference = "ref"
+        case body = "body_md"
+        case createdAt = "created_at"
+    }
+}
+
+struct HandoffNote: Decodable, Hashable {
+    let body: String
+    let updatedAt: String
+    let updatedBy: String
+    enum CodingKeys: String, CodingKey {
+        case body = "body_md"
+        case updatedAt = "updated_at"
+        case updatedBy = "updated_by"
+    }
+}
+
+/// A local item that carries out a shared item (`shared.links`).
+struct LinkedWork: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let stage: String
+    let prs: [PullRequestInfo]
+    let evidence: [EvidenceInfo]
+    let handoff: HandoffNote?
+}
+
+/// A space: one configured repo (`spaces.list`).
+struct Space: Decodable, Identifiable, Hashable {
+    let key: String
+    let repo: String
+    let name: String
+    var id: String { key }
+
+    /// Whether an item's repo (a key, a bare name or owner/name) is this space's.
+    func holds(_ repo: String?) -> Bool {
+        guard let repo else { return false }
+        return repo == key || repo == name || repo.lowercased() == self.repo.lowercased()
+    }
+}
+
+struct FieldChange: Decodable {
+    let field: String
+    let old: HistoryValue
+    let new: HistoryValue
+    let actor: String
+    let at: String
+}
+
+indirect enum HistoryValue: Decodable {
+    case text(String)
+
+    init(from decoder: Decoder) throws {
+        let box = try decoder.singleValueContainer()
+        if box.decodeNil() { self = .text("—") }
+        else if let item = try? box.decode(String.self) { self = .text(item) }
+        else if let item = try? box.decode(Bool.self) { self = .text(item.description) }
+        else if let item = try? box.decode(Double.self) { self = .text(item.formatted()) }
+        else if let list = try? box.decode([HistoryValue].self) { self = .text(list.map(\.label).joined(separator: ", ")) }
+        else if let map = try? box.decode([String: HistoryValue].self) {
+            self = .text(map.sorted { $0.key < $1.key }.map { "\($0.key) = \($0.value.label)" }.joined(separator: ", "))
+        } else { self = .text("—") }
+    }
+
+    var label: String {
+        switch self { case .text(let text): text }
+    }
+}

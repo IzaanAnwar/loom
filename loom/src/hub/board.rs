@@ -83,8 +83,12 @@ pub struct TeamBoard {
 /// The children of an outcome from its current state (`outcome_item`): every item a laptop said is under it, as
 /// its newest stage fact left it (F-69: a projection kept as facts arrive, so no history is cut short).
 pub fn children(db: &dyn HubStore, outcome: &str) -> Result<Vec<Child>> {
-    Ok(db
-        .outcome_items(outcome)?
+    Ok(child_rows(db.outcome_items(outcome)?))
+}
+
+/// Items as children; a row whose stage this binary can't read is left out, never an error for the whole board.
+pub fn child_rows(items: Vec<ItemState>) -> Vec<Child> {
+    items
         .into_iter()
         .filter_map(|i| {
             Some(Child {
@@ -96,7 +100,7 @@ pub fn children(db: &dyn HubStore, outcome: &str) -> Result<Vec<Child>> {
                 prs: i.prs,
             })
         })
-        .collect())
+        .collect()
 }
 
 /// An outcome's stage from its children: the least advanced live child; planned with none. Shipped (in prod) only

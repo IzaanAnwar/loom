@@ -14,12 +14,38 @@ use crate::error::{Error, Result};
 use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_LEFT, ITEM_STAGE};
 use crate::hub::model::*;
 
+mod desktop;
+
+use crate::contract::{AgentPart, Frame, SharedDraft, SharedEdit, SharedId, SharedItem, SharedOrder};
+use crate::domain::team::rules::PresenceRow;
+
 pub const HUB_SCHEMA: &str = include_str!("../../hub_schema.sql");
 /// The most rows one list returns.
 pub const LIST_MAX: usize = 5_000;
 
 /// What the hub needs from its database.
 pub trait HubStore: Send + Sync {
+    fn shared_items(&self) -> Result<Vec<SharedItem>>;
+    fn shared_create(&self, person: &str, draft: SharedDraft, now: Ts) -> Result<SharedItem>;
+    fn shared_order(&self, person: &str, order: SharedOrder, now: Ts) -> Result<SharedItem>;
+    fn shared_comment(&self, person: &str, id: SharedId, text: &str, now: Ts) -> Result<SharedItem>;
+    fn shared_edit(&self, person: &str, edit: SharedEdit, now: Ts) -> Result<SharedItem>;
+    fn shared_archive(&self, person: &str, id: SharedId, archived: bool, now: Ts) -> Result<SharedItem>;
+    fn shared_parts(&self, laptop: &LaptopToken, parts: Vec<AgentPart>, now: Ts) -> Result<()>;
+    fn shared_stage(&self, outcome: &str) -> Result<Option<crate::domain::model::Stage>>;
+    /// The card behind a shared item.
+    fn shared_outcome(&self, id: SharedId) -> Result<Option<String>>;
+    /// One shared item, cancelled ones included.
+    fn shared_item(&self, id: SharedId) -> Result<SharedItem>;
+    /// Each card's shared id (outcome id to `shared:<ULID>`), for links that open the desktop app.
+    fn shared_ids(&self) -> Result<std::collections::BTreeMap<String, SharedId>>;
+    /// The feed after `after` for this laptop; sealed wakes only when it takes them (`sealed_wakes`).
+    fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts, sealed_wakes: bool) -> Result<(Vec<Frame>, i64)>;
+    fn desktop_presence(&self, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()>;
+    /// Each person's live sessions now (presence frames, outside the feed's sequence).
+    fn desktop_presence_now(&self, now: Ts) -> Result<Vec<Frame>>;
+    /// Keeps the newest `keep` feed rows; an older cursor reads a snapshot.
+    fn desktop_compact(&self, keep: i64) -> Result<()>;
     fn upsert_person(&self, p: &Person) -> Result<()>;
     fn person(&self, id: &str) -> Result<Option<Person>>;
     fn person_by_subject(&self, issuer: &str, subject: &str) -> Result<Option<Person>>;
@@ -32,12 +58,6 @@ pub trait HubStore: Send + Sync {
     /// Revokes one of `person`'s tokens; false when it isn't theirs or was revoked already.
     fn revoke_token(&self, person: &str, id: &str, now: Ts) -> Result<bool>;
 
-    fn put_web_session(&self, hash: &str, person: &str, expires: Ts) -> Result<()>;
-    fn web_session(&self, hash: &str, now: Ts) -> Result<Option<String>>;
-    fn drop_web_session(&self, hash: &str) -> Result<()>;
-    fn put_login_state(&self, state: &str, nonce: &str, verifier: &str, expires: Ts) -> Result<()>;
-    /// Takes the sign-in state once: (nonce, verifier) while it hasn't expired.
-    fn take_login_state(&self, state: &str, now: Ts) -> Result<Option<(String, String)>>;
 
     /// Stores envelopes once per id; returns how many were new.
     fn insert_envelopes(&self, rows: &[(String, String, String, String)], now: Ts) -> Result<usize>;
@@ -56,12 +76,28 @@ pub trait HubStore: Send + Sync {
     /// Every fact of these kinds at or after `since`, oldest first (read in pages, never cut short).
     fn facts_since(&self, kinds: &[&str], since: Ts) -> Result<Vec<Fact>>;
 
-    fn insert_outcome(&self, o: &Outcome) -> Result<()>;
+    /// New outcomes in one transaction: all of them, or none when one's Jira key is another outcome's.
+    fn insert_outcomes(&self, outcomes: &[Outcome]) -> Result<()>;
+    /// New cards, each with its outcome, card fields, labels and history, and `events` (a split's own line), all in
+    /// one transaction: all of them, or nothing when one's Jira key is another outcome's or any write fails.
+    fn insert_cards(&self, cards: &[NewCardRows], events: &[CardEvent]) -> Result<()>;
     /// Each writer changes only its own columns, so none undoes another's write from a stale read (the Jira sync
     /// waits on Jira between its read and its write). Only a person changes a key once set (`set_jira_key`).
-    /// Sets the outcome's card: claims `key` when it has none, else records `status` only when `key` is its card.
-    /// Whether it applied (false: the outcome holds another card).
+    /// Sets the outcome's card: claims `key` when it has none and no other outcome holds it, else records `status`
+    /// only when `key` is its card. Whether it applied (false: the outcome holds another card, or another outcome
+    /// holds this one).
     fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool>;
+    /// Records `status` for the outcome's story only while `key` is still its story: a sync that read the key before
+    /// a person unlinked it never links it again. Whether it applied.
+    fn set_jira_status(&self, id: &str, key: &str, status: &str) -> Result<bool>;
+    /// Renames the outcome to `title` only while it still has `expected` as its title and `key` as its story (a
+    /// Jira title brought in); nothing else of it changes. Whether it applied.
+    fn retitle_from_jira(&self, id: &str, key: &str, expected: &str, title: &str) -> Result<bool>;
+    /// The outcome that holds Jira story `key`, if one does.
+    fn jira_holder(&self, key: &str) -> Result<Option<String>>;
+    /// Jira stories more than one outcome holds (ended ones too), each with its outcomes in number order: hubs from
+    /// before one card per story was kept.
+    fn jira_shared(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>>;
     /// Takes the named lease for `holder` until `until` when it is free or expired; whether it was taken.
     fn take_lease(&self, name: &str, holder: &str, until: Ts, now: Ts) -> Result<bool>;
     fn drop_lease(&self, name: &str, holder: &str) -> Result<()>;
@@ -141,7 +177,8 @@ pub trait HubStore: Send + Sync {
     fn jira_written(&self, id: &str, note: &str, made: bool) -> Result<()>;
     /// CER-646: the card's Jira back-off: `tries` failures in a row, the next try not before `retry_at`.
     fn set_jira_retry(&self, id: &str, tries: i64, retry_at: Option<Ts>) -> Result<()>;
-    /// CER-646: sets, changes or clears a card's Jira key by hand (its status goes until the next sync).
+    /// CER-646: sets, changes or clears a card's Jira key by hand (its status goes until the next sync). A key
+    /// another outcome holds, or one for a cancelled card, is refused in the same statement that would write it.
     fn set_jira_key(&self, id: &str, key: Option<&str>) -> Result<()>;
     /// A card's labels, sorted.
     fn card_labels(&self, card: &str) -> Result<Vec<String>>;
@@ -200,6 +237,8 @@ impl SqliteHub {
         c.pragma_update(None, "secure_delete", "ON")?;
         c.execute_batch(HUB_SCHEMA)?;
         add_columns(&c)?;
+        one_card_per_story(&c)?;
+        desktop::migrate(&c)?;
         let hub = SqliteHub { c: Mutex::new(c) };
         // F-74: a hub whose projection is older than this binary's (or missing) rebuilds it from its facts.
         if hub.meta(PROJECTION_KEY)?.as_deref() != Some(PROJECTION_VERSION) {
@@ -244,6 +283,111 @@ fn add_columns(c: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A new card for `HubStore::insert_cards`: its outcome, its fields, its labels and its history lines.
+pub struct NewCardRows {
+    pub outcome: Outcome,
+    pub row: CardRow,
+    pub labels: Vec<String>,
+    pub events: Vec<CardEvent>,
+}
+
+/// Inserts an outcome; a Jira key goes in with it only when no other outcome holds it, in the same statement.
+fn insert_outcome(c: &Connection, o: &Outcome) -> Result<()> {
+    let inserted = c.execute(
+        &format!(
+            "INSERT INTO outcome ({OUTCOME}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14 \
+             WHERE ?9 IS NULL OR NOT EXISTS (SELECT 1 FROM outcome WHERE jira_key = ?9)"
+        ),
+        params![
+            o.id,
+            o.num,
+            o.title,
+            o.repo,
+            o.assignee_id,
+            o.created_by,
+            o.created_at,
+            o.assigned_at,
+            o.jira_key,
+            o.jira_status,
+            o.closed_at,
+            o.ended,
+            o.end_reason,
+            o.ended_by
+        ],
+    )?;
+    if inserted == 0 {
+        let key = o.jira_key.as_deref().unwrap_or_default();
+        return Err(Error::refused(format!(
+            "Jira story {key} is linked to another card: unlink it there first (one card per story)"
+        )));
+    }
+    desktop::identity(c, &o.id, o.num)
+}
+
+fn put_card(c: &Connection, row: &CardRow) -> Result<()> {
+    // The Jira columns are written on insert only; after that `set_card_jira` keeps them.
+    c.execute(
+        "INSERT INTO card (id, parent_id, description, priority, target_date, release_notes, pause, estimate, \
+         jira_want, jira_made, jira_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
+         parent_id = excluded.parent_id, description = excluded.description, priority = excluded.priority, \
+         target_date = excluded.target_date, release_notes = excluded.release_notes, pause = excluded.pause, \
+         estimate = excluded.estimate",
+        params![
+            row.id,
+            row.parent_id,
+            row.description,
+            row.priority,
+            row.target_date,
+            row.release_notes,
+            row.pause.as_ref().map(Value::to_string),
+            row.estimate,
+            row.jira_want,
+            row.jira_made,
+            row.jira_note
+        ],
+    )?;
+    Ok(())
+}
+
+fn set_labels(c: &Connection, card: &str, labels: &[String]) -> Result<()> {
+    c.execute("DELETE FROM card_label WHERE card_id = ?", [card])?;
+    for l in labels {
+        c.execute("INSERT OR IGNORE INTO card_label (card_id, label) VALUES (?, ?)", params![card, l])?;
+    }
+    Ok(())
+}
+
+fn add_event(c: &Connection, e: &CardEvent) -> Result<()> {
+    c.execute(
+        "INSERT INTO card_event (card_id, at, by_person, kind, text) VALUES (?, ?, ?, ?, ?)",
+        params![e.card_id, e.at, e.by, e.kind, e.text],
+    )?;
+    Ok(())
+}
+
+/// One outcome per Jira story, kept by the database. A hub whose cards already share a story (ended cards count, as
+/// they do for a new link) keeps running without the index: its Jira sync leaves those cards alone and names them
+/// (`Synced::skipped`) until all but one are unlinked, and the next start adds the index.
+fn one_card_per_story(c: &Connection) -> Result<()> {
+    if jira_shared(c)?.is_empty() {
+        c.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS outcome_jira_key ON outcome (jira_key) WHERE jira_key IS NOT NULL")?;
+    }
+    Ok(())
+}
+
+fn jira_shared(c: &Connection) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let mut shared: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut st = c.prepare(
+        "SELECT jira_key, id FROM outcome WHERE jira_key IN \
+         (SELECT jira_key FROM outcome WHERE jira_key IS NOT NULL GROUP BY jira_key HAVING count(*) > 1) ORDER BY num",
+    )?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (key, id) = row?;
+        shared.entry(key).or_default().push(id);
+    }
+    Ok(shared)
 }
 
 const PROJECTION_KEY: &str = "projection.version";
@@ -435,7 +579,91 @@ fn reservation_row(r: &Row) -> rusqlite::Result<Reservation> {
     })
 }
 
+/// The items under these outcomes as their newest stage facts left them (the primary key (outcome_id, person_id,
+/// work_id): one row per item, every one of them).
+pub(super) fn outcome_item_rows(c: &rusqlite::Connection, outcomes: &[&str]) -> Result<Vec<ItemState>> {
+    let mut st = c.prepare(
+        "SELECT outcome_id, person_id, work_id, repo, stage, since, prs FROM outcome_item \
+         WHERE outcome_id IN (SELECT value FROM json_each(?1)) \
+         AND stage IS NOT NULL AND (left_at IS NULL OR since > left_at) ORDER BY outcome_id, person_id, work_id",
+    )?;
+    let rows = st.query_map([serde_json::to_string(outcomes)?], |r| {
+        let prs: String = r.get(6)?;
+        Ok(ItemState {
+            outcome_id: r.get(0)?,
+            person_id: r.get(1)?,
+            work_id: r.get(2)?,
+            repo: r.get(3)?,
+            stage: r.get(4)?,
+            since: r.get(5)?,
+            prs: serde_json::from_str(&prs).unwrap_or_default(),
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 impl HubStore for SqliteHub {
+    fn shared_items(&self) -> Result<Vec<SharedItem>> {
+        desktop::items(&*self.c.lock()?)
+    }
+
+    fn shared_create(&self, person: &str, draft: SharedDraft, now: Ts) -> Result<SharedItem> {
+        desktop::create(&mut *self.c.lock()?, person, draft, now)
+    }
+
+    fn shared_order(&self, person: &str, order: SharedOrder, now: Ts) -> Result<SharedItem> {
+        desktop::order(&mut *self.c.lock()?, person, order, now)
+    }
+
+    fn shared_comment(&self, person: &str, id: SharedId, text: &str, now: Ts) -> Result<SharedItem> {
+        desktop::comment(&mut *self.c.lock()?, person, id, text, now)
+    }
+
+    fn shared_edit(&self, person: &str, edit: SharedEdit, now: Ts) -> Result<SharedItem> {
+        desktop::edit(&mut *self.c.lock()?, person, edit, now)
+    }
+
+    fn shared_archive(&self, person: &str, id: SharedId, archived: bool, now: Ts) -> Result<SharedItem> {
+        desktop::archive(&mut *self.c.lock()?, person, id, archived, now)
+    }
+
+    fn shared_parts(&self, laptop: &LaptopToken, parts: Vec<AgentPart>, now: Ts) -> Result<()> {
+        desktop::parts(&mut *self.c.lock()?, laptop, parts, now)
+    }
+
+    fn shared_stage(&self, outcome: &str) -> Result<Option<crate::domain::model::Stage>> {
+        desktop::stage(&*self.c.lock()?, outcome)
+    }
+
+    fn shared_outcome(&self, id: SharedId) -> Result<Option<String>> {
+        let db = self.c.lock()?;
+        Ok(db.query_row("SELECT outcome_id FROM desktop_item WHERE id=?1", [id.to_string()], |r| r.get(0)).optional()?)
+    }
+
+    fn shared_item(&self, id: SharedId) -> Result<SharedItem> {
+        desktop::item(&*self.c.lock()?, &id.to_string())
+    }
+
+    fn shared_ids(&self) -> Result<std::collections::BTreeMap<String, SharedId>> {
+        desktop::ids(&*self.c.lock()?)
+    }
+
+    fn desktop_frames(&self, laptop: &LaptopToken, after: i64, now: Ts, sealed_wakes: bool) -> Result<(Vec<Frame>, i64)> {
+        desktop::frames(&*self.c.lock()?, laptop, after, now, sealed_wakes)
+    }
+
+    fn desktop_presence(&self, laptop: &LaptopToken, sessions: &[PresenceRow], now: Ts) -> Result<()> {
+        desktop::presence(&mut *self.c.lock()?, laptop, sessions, now)
+    }
+
+    fn desktop_presence_now(&self, now: Ts) -> Result<Vec<Frame>> {
+        desktop::presence_now(&*self.c.lock()?, now)
+    }
+
+    fn desktop_compact(&self, keep: i64) -> Result<()> {
+        desktop::compact(&mut *self.c.lock()?, keep)
+    }
+
     fn upsert_person(&self, p: &Person) -> Result<()> {
         self.c.lock()?.execute(
             &format!(
@@ -506,47 +734,6 @@ impl HubStore for SqliteHub {
             "UPDATE laptop_token SET revoked_at = ? WHERE id = ? AND person_id = ? AND revoked_at IS NULL",
             params![now, id, person],
         )? > 0)
-    }
-
-    fn put_web_session(&self, hash: &str, person: &str, expires: Ts) -> Result<()> {
-        let c = self.c.lock()?;
-        c.execute("DELETE FROM web_session WHERE expires_at < ?", params![expires.minus(Duration::from_secs(30 * 86_400))])?;
-        c.execute("INSERT INTO web_session (hash, person_id, expires_at) VALUES (?, ?, ?)", params![hash, person, expires])?;
-        Ok(())
-    }
-
-    fn web_session(&self, hash: &str, now: Ts) -> Result<Option<String>> {
-        Ok(self
-            .c
-            .lock()?
-            .query_row("SELECT person_id FROM web_session WHERE hash = ? AND expires_at > ?", params![hash, now], |r| r.get(0))
-            .optional()?)
-    }
-
-    fn drop_web_session(&self, hash: &str) -> Result<()> {
-        self.c.lock()?.execute("DELETE FROM web_session WHERE hash = ?", [hash])?;
-        Ok(())
-    }
-
-    fn put_login_state(&self, state: &str, nonce: &str, verifier: &str, expires: Ts) -> Result<()> {
-        let c = self.c.lock()?;
-        c.execute("DELETE FROM login_state WHERE expires_at < ?", params![expires.minus(Duration::from_secs(3600))])?;
-        c.execute(
-            "INSERT INTO login_state (state, nonce, verifier, expires_at) VALUES (?, ?, ?, ?)",
-            params![state, nonce, verifier, expires],
-        )?;
-        Ok(())
-    }
-
-    fn take_login_state(&self, state: &str, now: Ts) -> Result<Option<(String, String)>> {
-        let c = self.c.lock()?;
-        let got: Option<(String, String, Ts)> = c
-            .query_row("SELECT nonce, verifier, expires_at FROM login_state WHERE state = ?", [state], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
-            .optional()?;
-        c.execute("DELETE FROM login_state WHERE state = ?", [state])?;
-        Ok(got.filter(|(_, _, exp)| *exp > now).map(|(n, v, _)| (n, v)))
     }
 
     fn insert_envelopes(&self, rows: &[(String, String, String, String)], now: Ts) -> Result<usize> {
@@ -631,24 +818,7 @@ impl HubStore for SqliteHub {
 
     fn outcome_items(&self, outcome: &str) -> Result<Vec<ItemState>> {
         let c = self.c.lock()?;
-        // The primary key (outcome_id, person_id, work_id): one row per item, every one of them.
-        let mut st = c.prepare(
-            "SELECT outcome_id, person_id, work_id, repo, stage, since, prs FROM outcome_item WHERE outcome_id = ? \
-             AND stage IS NOT NULL AND (left_at IS NULL OR since > left_at) ORDER BY person_id, work_id",
-        )?;
-        let rows = st.query_map([outcome], |r| {
-            let prs: String = r.get(6)?;
-            Ok(ItemState {
-                outcome_id: r.get(0)?,
-                person_id: r.get(1)?,
-                work_id: r.get(2)?,
-                repo: r.get(3)?,
-                stage: r.get(4)?,
-                since: r.get(5)?,
-                prs: serde_json::from_str(&prs).unwrap_or_default(),
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        outcome_item_rows(&c, &[outcome])
     }
 
     fn open_decisions(&self, outcome: &str) -> Result<Vec<String>> {
@@ -685,41 +855,60 @@ impl HubStore for SqliteHub {
         Ok(out)
     }
 
-    fn insert_outcome(&self, o: &Outcome) -> Result<()> {
-        self.c.lock()?.execute(
-            &format!("INSERT INTO outcome ({OUTCOME}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![
-                o.id,
-                o.num,
-                o.title,
-                o.repo,
-                o.assignee_id,
-                o.created_by,
-                o.created_at,
-                o.assigned_at,
-                o.jira_key,
-                o.jira_status,
-                o.closed_at,
-                o.ended,
-                o.end_reason,
-                o.ended_by
-            ],
-        )?;
+    fn insert_outcomes(&self, outcomes: &[Outcome]) -> Result<()> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        for o in outcomes {
+            insert_outcome(&tx, o)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn insert_cards(&self, cards: &[NewCardRows], events: &[CardEvent]) -> Result<()> {
+        let mut c = self.c.lock()?;
+        let tx = c.transaction()?;
+        for card in cards {
+            insert_outcome(&tx, &card.outcome)?;
+            put_card(&tx, &card.row)?;
+            set_labels(&tx, &card.outcome.id, &card.labels)?;
+            for e in &card.events {
+                add_event(&tx, e)?;
+            }
+        }
+        for e in events {
+            add_event(&tx, e)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
     fn set_jira(&self, id: &str, key: &str, status: &str) -> Result<bool> {
         let c = self.c.lock()?;
         let claimed = c.execute(
-            "UPDATE outcome SET jira_key = ?, jira_status = ? WHERE id = ? AND jira_key IS NULL",
+            "UPDATE outcome SET jira_key = ?1, jira_status = ?2 WHERE id = ?3 AND jira_key IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM outcome other WHERE other.jira_key = ?1 AND other.id <> ?3)",
             params![key, status, id],
         )?;
         if claimed > 0 {
             return Ok(true);
         }
-        let n = c.execute(
+        drop(c);
+        self.set_jira_status(id, key, status)
+    }
+
+    fn set_jira_status(&self, id: &str, key: &str, status: &str) -> Result<bool> {
+        let n = self.c.lock()?.execute(
             "UPDATE outcome SET jira_status = ? WHERE id = ? AND jira_key = ?",
             params![status, id, key],
+        )?;
+        Ok(n > 0)
+    }
+
+    fn retitle_from_jira(&self, id: &str, key: &str, expected: &str, title: &str) -> Result<bool> {
+        let n = self.c.lock()?.execute(
+            "UPDATE outcome SET title = ?1 WHERE id = ?2 AND jira_key = ?3 AND title = ?4",
+            params![title, id, key, expected],
         )?;
         Ok(n > 0)
     }
@@ -1177,28 +1366,7 @@ impl HubStore for SqliteHub {
     }
 
     fn put_card(&self, c: &CardRow) -> Result<()> {
-        // The Jira columns are written on insert only; after that `set_card_jira` keeps them.
-        self.c.lock()?.execute(
-            "INSERT INTO card (id, parent_id, description, priority, target_date, release_notes, pause, estimate, \
-             jira_want, jira_made, jira_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
-             parent_id = excluded.parent_id, description = excluded.description, priority = excluded.priority, \
-             target_date = excluded.target_date, release_notes = excluded.release_notes, pause = excluded.pause, \
-             estimate = excluded.estimate",
-            params![
-                c.id,
-                c.parent_id,
-                c.description,
-                c.priority,
-                c.target_date,
-                c.release_notes,
-                c.pause.as_ref().map(Value::to_string),
-                c.estimate,
-                c.jira_want,
-                c.jira_made,
-                c.jira_note
-            ],
-        )?;
-        Ok(())
+        put_card(&*self.c.lock()?, c)
     }
 
     fn set_card_jira(&self, id: &str, want: bool, made: bool, note: Option<&str>) -> Result<()> {
@@ -1229,9 +1397,32 @@ impl HubStore for SqliteHub {
         Ok(())
     }
 
+    fn jira_shared(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        jira_shared(&*self.c.lock()?)
+    }
+
+    fn jira_holder(&self, key: &str) -> Result<Option<String>> {
+        let c = self.c.lock()?;
+        Ok(c.query_row("SELECT id FROM outcome WHERE jira_key = ? ORDER BY num LIMIT 1", [key], |r| r.get(0)).optional()?)
+    }
+
     fn set_jira_key(&self, id: &str, key: Option<&str>) -> Result<()> {
-        self.c.lock()?.execute("UPDATE outcome SET jira_key = ?, jira_status = NULL WHERE id = ?", params![key, id])?;
-        Ok(())
+        let c = self.c.lock()?;
+        let set = c.execute(
+            "UPDATE outcome SET jira_key = ?1, jira_status = NULL WHERE id = ?2 AND (?1 IS NULL OR (ended IS NOT 'cancelled' \
+             AND NOT EXISTS (SELECT 1 FROM outcome other WHERE other.jira_key = ?1 AND other.id <> ?2)))",
+            params![key, id],
+        )?;
+        let Some(key) = key.filter(|_| set == 0) else { return Ok(()) };
+        let holder: Option<String> = c
+            .query_row("SELECT id FROM outcome WHERE jira_key = ?1 AND id <> ?2 LIMIT 1", params![key, id], |r| r.get(0))
+            .optional()?;
+        Err(match holder {
+            Some(holder) => {
+                Error::refused(format!("Jira story {key} is linked to {holder}: unlink it from {holder} first (one card per story)"))
+            }
+            None => Error::refused(format!("{id} is cancelled or gone: it takes no Jira story")),
+        })
     }
 
     fn card_labels(&self, card: &str) -> Result<Vec<String>> {
@@ -1244,10 +1435,7 @@ impl HubStore for SqliteHub {
     fn set_card_labels(&self, card: &str, labels: &[String]) -> Result<()> {
         let mut c = self.c.lock()?;
         let tx = c.transaction()?;
-        tx.execute("DELETE FROM card_label WHERE card_id = ?", [card])?;
-        for l in labels {
-            tx.execute("INSERT OR IGNORE INTO card_label (card_id, label) VALUES (?, ?)", params![card, l])?;
-        }
+        set_labels(&tx, card, labels)?;
         tx.commit()?;
         Ok(())
     }
@@ -1333,11 +1521,7 @@ impl HubStore for SqliteHub {
     }
 
     fn add_card_event(&self, e: &CardEvent) -> Result<()> {
-        self.c.lock()?.execute(
-            "INSERT INTO card_event (card_id, at, by_person, kind, text) VALUES (?, ?, ?, ?, ?)",
-            params![e.card_id, e.at, e.by, e.kind, e.text],
-        )?;
-        Ok(())
+        add_event(&*self.c.lock()?, e)
     }
 
     fn card_events(&self, card: &str, limit: usize) -> Result<Vec<CardEvent>> {
@@ -1548,6 +1732,113 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("hub.db");
         (SqliteHub::open(&path).unwrap(), path)
+    }
+
+    /// Cards that shared a story before the hub kept one card per story (a cancelled one too) are left out of the Jira
+    /// sync and named, so neither takes the other's title as a Jira edit; the next start after one is unlinked adds
+    /// the index.
+    #[test]
+    fn cards_sharing_a_story_are_named_and_left_alone() {
+        struct Jira {
+            renamed: Vec<String>,
+        }
+        impl crate::hub::jira::Cards for Jira {
+            fn create(&mut self, _: &crate::jira::acli::Create) -> std::result::Result<String, String> {
+                Err("no new stories here".into())
+            }
+            fn transition(&mut self, _: &str, _: &str) -> std::result::Result<(), String> {
+                Ok(())
+            }
+            fn summary(&mut self, _: &str) -> std::result::Result<Option<String>, String> {
+                Ok(Some("someone else's title".into()))
+            }
+            fn rename(&mut self, key: &str, _: &str) -> std::result::Result<(), String> {
+                self.renamed.push(key.into());
+                Ok(())
+            }
+        }
+        let draft = |title: &str| crate::contract::SharedDraft {
+            title: title.into(),
+            body: String::new(),
+            assignee: None,
+            parent: None,
+            labels: vec![],
+            horizon: None,
+        };
+        let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+        let (db, path) = hub("shared-story");
+        db.upsert_person(&Person { id: "alex".into(), name: None, email: None, issuer: None, subject: None, created_at: now })
+            .unwrap();
+        let first = db.shared_create("alex", draft("Release notes"), now).unwrap();
+        let second = db.shared_create("alex", draft("Changelog"), now).unwrap();
+        let (first, second) = (db.shared_outcome(first.id).unwrap().unwrap(), db.shared_outcome(second.id).unwrap().unwrap());
+        {
+            let c = db.c.lock().unwrap();
+            c.execute_batch("DROP INDEX outcome_jira_key").unwrap();
+            c.execute("UPDATE outcome SET jira_key = 'ENG-7' WHERE id IN (?1, ?2)", [&first, &second]).unwrap();
+        }
+        db.end_outcome(&first, "cancelled", "not needed", "alex", now).unwrap();
+        drop(db);
+        let db = SqliteHub::open(&path).unwrap();
+        assert_eq!(db.jira_shared().unwrap()["ENG-7"], [first.clone(), second.clone()], "a cancelled card still holds it");
+        let mut jira = Jira { renamed: vec![] };
+        let out = crate::hub::jira::sync_with(&db, "ENG", "Story", now, &mut jira).unwrap();
+        assert!(jira.renamed.is_empty(), "neither card writes its title to the shared story");
+        let named = format!("{second}: ENG-7 is linked to {first} as well; unlink all but one");
+        assert!(out.skipped.contains(&named), "the open card is named with the cancelled one: {:?}", out.skipped);
+        let titles: Vec<String> = db.shared_items().unwrap().into_iter().map(|item| item.title).collect();
+        assert_eq!(titles, ["Changelog"], "the open card keeps its title");
+        db.set_jira_key(&second, None).unwrap();
+        drop(db);
+        let db = SqliteHub::open(&path).unwrap();
+        let indexed: bool = db
+            .c
+            .lock()
+            .unwrap()
+            .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'outcome_jira_key')", [], |r| r.get(0))
+            .unwrap();
+        assert!(indexed, "the index is back once the story has one card");
+    }
+
+    /// A split's modules, their fields, labels and history, and the split's own line go in one transaction: a
+    /// failure in any of it leaves no module behind, so a retry makes no duplicates.
+    #[test]
+    fn a_split_that_fails_part_way_leaves_nothing() {
+        let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+        let (db, _) = hub("split-all-or-none");
+        let input = |title: &str| crate::hub::cards::CardInput { title: title.into(), ..Default::default() };
+        crate::hub::cards::create(&db, "TEAM", "lead", input("Renewals"), now).unwrap();
+        db.c.lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_split BEFORE INSERT ON card_event WHEN new.kind = 'split' \
+                 BEGIN SELECT RAISE(ABORT, 'the disk filled up'); END",
+            )
+            .unwrap();
+        let modules = vec![input("Send job"), input("Templates")];
+        assert!(crate::hub::cards::split(&db, "TEAM", "lead", "TEAM-1", modules, false, now).is_err());
+        assert!(db.outcome("TEAM-2").unwrap().is_none() && db.outcome("TEAM-3").unwrap().is_none(), "no module was left");
+        assert!(db.card("TEAM-2").unwrap().is_none());
+    }
+
+    /// Outcomes made together, as a split's modules are, are written all or none: one whose story another outcome
+    /// took after the split was checked refuses them all, so nothing is half made and a retry duplicates nothing.
+    #[test]
+    fn outcomes_made_together_are_written_all_or_none() {
+        let now: Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+        let (db, _) = hub("taken-story");
+        let new = |title: &str, key: &str| crate::hub::NewOutcome {
+            title: title.into(),
+            repo: None,
+            assignee: None,
+            jira_key: Some(key.into()),
+        };
+        crate::hub::new_outcomes(&db, "TEAM", "lead", vec![new("Elsewhere", "ENG-12")], now).unwrap();
+        let refused = crate::hub::new_outcomes(&db, "TEAM", "lead", vec![new("A", "ENG-9"), new("B", "ENG-12")], now);
+        assert!(refused.unwrap_err().message.contains("one card per story"));
+        assert!(db.outcome("TEAM-2").unwrap().is_none() && db.outcome("TEAM-3").unwrap().is_none(), "no module was made");
+        assert!(db.jira_holder("ENG-9").unwrap().is_none());
+        assert_eq!(db.shared_items().unwrap().len(), 1);
     }
 
     fn fact(id: &str, kind: &str, outcome: &str, work: Option<&str>, at: &str, data: Value) -> Fact {

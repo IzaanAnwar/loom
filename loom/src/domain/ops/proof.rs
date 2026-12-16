@@ -101,10 +101,11 @@ pub fn service_of(cfg: &Config, pr: &Pr) -> Option<String> {
 /// A PR as people write it: its URL (`/files`, `#…` after it allowed), `owner/name#N`, or `<key or name>#N`.
 pub fn pr_url(cfg: &Config, s: &str) -> Option<String> {
     let s = s.trim().trim_end_matches(['.', ',', ';', ')']);
-    if let Some(rest) = s.strip_prefix("https://github.com/") {
-        let parts: Vec<&str> = rest.split(['/', '#', '?']).collect();
+    let web = cfg.gh.web();
+    if let Some(rest) = s.get(..web.len()).filter(|p| p.eq_ignore_ascii_case(&web)).and(s.get(web.len()..)) {
+        let parts: Vec<&str> = rest.trim_start_matches('/').split(['/', '#', '?']).collect();
         if parts.len() >= 4 && parts[2] == "pull" && parts[3].parse::<u64>().is_ok() {
-            return Some(format!("https://github.com/{}/{}/pull/{}", parts[0], parts[1], parts[3]));
+            return Some(format!("{web}/{}/{}/pull/{}", parts[0], parts[1], parts[3]));
         }
         return None;
     }
@@ -130,7 +131,9 @@ pub fn needs(text: &str, prefix: &str) -> Vec<String> {
                 .strip_prefix(prefix)
                 .and_then(|r| r.strip_prefix('-'))
                 .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-            if (item || w.contains('#') || w.starts_with("https://github.com/")) && !out.iter().any(|o| o == w) {
+            // Any https URL is a candidate: `pr_url` keeps the ones on the configured GitHub host, a GitHub
+            // Enterprise Server's included (CER-783).
+            if (item || w.contains('#') || w.starts_with("https://")) && !out.iter().any(|o| o == w) {
                 out.push(w.to_string());
             }
         }
@@ -546,6 +549,17 @@ mod tests {
         let body = "Fixes the thing.\n\nNeeds: domains#813, CER-171\n- **Depends on:** https://github.com/o/r/pull/9/files\n\
                     Mentions app#1 in passing.\nDeploy after: `cm#12`.";
         assert_eq!(needs(body, "CER"), vec!["domains#813", "CER-171", "https://github.com/o/r/pull/9/files", "cm#12"]);
+    }
+
+    /// A GitHub Enterprise Server PR URL on a `Needs:` line reaches the host-aware parser.
+    #[test]
+    fn needs_lines_keep_enterprise_pr_urls() {
+        let body = "Needs: https://github.acme.example/acme/acme-domains/pull/813";
+        let found = needs(body, "CER");
+        assert_eq!(found, vec!["https://github.acme.example/acme/acme-domains/pull/813"]);
+        let mut cfg = Config::parse(TEST_CONFIG, "test").unwrap();
+        cfg.gh.host = "github.acme.example".into();
+        assert_eq!(pr_url(&cfg, &found[0]).as_deref(), Some("https://github.acme.example/acme/acme-domains/pull/813"));
     }
 
     #[test]

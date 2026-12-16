@@ -217,7 +217,7 @@ fn mask_tokens(word: &str) -> String {
     }
     if let Some(at) = out.find("AKIA") {
         let id = &out[at + 4..];
-        if id.len() >= 16 && id[..16].chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+        if id.as_bytes().get(..16).is_some_and(|bytes| bytes.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())) {
             out.replace_range(at + 4..at + 20, MASK);
         }
     }
@@ -241,7 +241,7 @@ pub fn credential_in(text: &str) -> Option<&'static str> {
         if TOKEN_PREFIXES.iter().any(|p| w.find(p).is_some_and(|at| token_run(&w[at + p.len()..]) >= 10))
             || w.find("AKIA").is_some_and(|at| {
                 let id = &w[at + 4..];
-                id.len() >= 16 && id[..16].chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                id.as_bytes().get(..16).is_some_and(|bytes| bytes.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
             })
         {
             return Some("an access token");

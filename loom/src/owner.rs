@@ -88,6 +88,24 @@ pub fn prove_act(reason: &str) -> Result<()> {
 
 /// The system's check showing `reason` as given; refused where it can't show it (CER-745 review M2, S3).
 fn confirm(reason: &str) -> Result<()> {
+    confirm_action(reason)?;
+    FRESH.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// CER-775: the desktop app's main window, which owns the system check's dialog (Windows Hello) in a process with no
+/// console. 0 clears it. Elsewhere the dialog needs no owner window, so the value is kept and unused.
+pub fn set_owner_window(window: isize) {
+    owner_proof::set_owner_window(window);
+}
+
+/// The window set with `set_owner_window`, if any.
+pub fn owner_window() -> Option<isize> {
+    owner_proof::owner_window()
+}
+
+/// Ask for one desktop action without setting the CLI's cached proof.
+pub fn confirm_action(reason: &str) -> Result<()> {
     if !platform::shows_reason(reason) {
         return Err(Error::refused(format!(
             "{} here can't show loom's words for this act (\"{reason}\"; {}), so it can't confirm it: the owner does \
@@ -97,9 +115,7 @@ fn confirm(reason: &str) -> Result<()> {
         )));
     }
     platform::authenticate(reason)
-        .map_err(|e| Error::refused(format!("{e}. The owner can also do it on the board, or in their own terminal")))?;
-    FRESH.store(true, std::sync::atomic::Ordering::SeqCst);
-    Ok(())
+        .map_err(|e| Error::refused(format!("{e}. The owner can also do it on the board, or in their own terminal")))
 }
 
 fn ask() -> std::result::Result<(), String> {

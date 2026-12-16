@@ -94,6 +94,8 @@ pub struct Room {
     /// The caller's handle, when it is in the room.
     pub me: Option<String>,
     pub members: Vec<RoomMember>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teammates: Vec<super::team_chat::TeammateSession>,
     /// Who takes the owner's questions while the owner is away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor: Option<Supervisor>,
@@ -244,8 +246,22 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             live_runs.entry(sid).or_default().push(run);
         }
     }
+    let work_claims = r.claims(None)?;
+    let owners: BTreeMap<_, _> = work_claims
+        .iter()
+        .filter(|claim| claim.kind == ClaimKind::Work)
+        .map(|claim| (claim.target.clone(), claim.session_id.clone()))
+        .collect();
+    let finished: BTreeSet<_> = r
+        .works(&crate::store::WorkQuery { states: vec![WorkState::Done, WorkState::Cancelled], ..Default::default() })?
+        .into_iter()
+        .map(|work| work.id)
+        .collect();
+    let visible = |id: &str, session: &str| {
+        !finished.contains(id) && owners.get(id).is_none_or(|owner| owner == session)
+    };
     let mut all_claims: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
-    for c in r.claims(None)? {
+    for c in work_claims {
         all_claims.entry(c.session_id.clone()).or_default().push(c);
     }
     let mut members = Vec::new();
@@ -264,6 +280,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
         let mut work: BTreeSet<String> =
             claims.iter().filter(|c| c.kind == ClaimKind::Work).map(|c| c.target.clone()).collect();
         work.extend(session_run.and_then(|run| run.work_id.clone()));
+        work.retain(|id| visible(id, &s.id));
         let (status, since) = match presence(r, &s.id)? {
             _ if ctx.now.secs_since(s.last_seen_at) > quiet_after => ("quiet".to_string(), Some(s.last_seen_at)),
             Some((state, since)) => (state, Some(since)),
@@ -319,7 +336,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 since: Some(run.started_at),
                 last_seen_at: run.last_seen_at,
                 is_orchestrator: false,
-                work: run.work_id.clone().into_iter().collect(),
+                work: run.work_id.iter().filter(|id| visible(id, &s.id)).cloned().collect(),
                 doing: act.and_then(doing),
                 running: running(&calls, &m, ctx.now, act.and_then(|a| a.action_at)),
                 waiting_on: Vec::new(),
@@ -353,7 +370,8 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
     } else {
         Vec::new()
     };
-    Ok(Room { me, members, supervisor: supervisor(r, ctx.now)?, messages })
+    let teammates = super::team_chat::teammates(r, ctx)?;
+    Ok(Room { me, members, teammates, supervisor: supervisor(r, ctx.now)?, messages })
 }
 
 /// What members wait on, read once for the whole room, every wait from a recorded fact: an owner decision it asked,

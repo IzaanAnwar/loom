@@ -68,6 +68,12 @@ pub trait Cards {
         Ok(None)
     }
     /// The story's status as Jira writes it, when known: a move whose answer never came may have saved.
+    fn summary(&mut self, _key: &str) -> std::result::Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn rename(&mut self, _key: &str, _title: &str) -> std::result::Result<(), String> {
+        Ok(())
+    }
     fn status(&mut self, _key: &str) -> std::result::Result<Option<String>, String> {
         Ok(None)
     }
@@ -117,6 +123,12 @@ impl Cards for Acli {
     fn description(&mut self, key: &str) -> std::result::Result<Option<Value>, String> {
         Ok(issue(key, "key,description")?.fields.description)
     }
+    fn summary(&mut self, key: &str) -> std::result::Result<Option<String>, String> {
+        Ok(Some(issue(key, "key,summary")?.fields.summary))
+    }
+    fn rename(&mut self, key: &str, title: &str) -> std::result::Result<(), String> {
+        acli::edit(&acli::Edit { key: key.into(), summary: Some(title.into()), ..Default::default() }, DEADLINE)
+    }
     fn status(&mut self, key: &str) -> std::result::Result<Option<String>, String> {
         Ok(issue(key, "key,status")?.fields.status.map(|s| s.name))
     }
@@ -127,7 +139,7 @@ impl Cards for Acli {
         let jql = format!(
             "project = {} AND labels = \"{LABEL}\" AND summary ~ \"\\\"{}\\\"\" ORDER BY key ASC",
             plain_id(project)?,
-            plain_id(card)?
+            if card.parse::<crate::contract::SharedId>().is_ok() { card } else { plain_id(card)? }
         );
         let prefix = format!("{card} ");
         Ok(acli::search(&jql, "key,summary", DEADLINE)?.into_iter().find(|i| i.fields.summary.starts_with(&prefix)).map(|i| i.key))
@@ -161,6 +173,7 @@ pub const META_HUB_URL: &str = "hub.url";
 /// What one pass knows of every card, read once: each module's feature, each feature's modules, and the keys.
 pub struct Notes {
     url: Option<String>,
+    shared: BTreeMap<String, crate::contract::SharedId>,
     parent: BTreeMap<String, String>,
     modules: BTreeMap<String, Vec<String>>,
     keys: BTreeMap<String, Option<String>>,
@@ -177,7 +190,8 @@ impl Notes {
             }
         }
         let keys = outcomes.iter().map(|v| (v.outcome.id.clone(), v.outcome.jira_key.clone())).collect();
-        Ok(Notes { url: db.meta(META_HUB_URL)?.filter(|u| !u.is_empty()), parent, modules, keys })
+        let url = db.meta(META_HUB_URL)?.filter(|u| !u.is_empty());
+        Ok(Notes { url, shared: db.shared_ids()?, parent, modules, keys })
     }
 
     fn key(&mut self, db: &dyn HubStore, id: &str) -> Result<Option<String>> {
@@ -189,12 +203,16 @@ impl Notes {
         Ok(k)
     }
 
-    /// The card's cross-link: its id and link, its feature or its modules with their keys. Only parts that change
-    /// rarely, so a story is written rarely (the laptop items under a card are on the card, not in Jira).
+    /// The card's cross-link: its id and a link that opens its shared item in the desktop app, its feature or its
+    /// modules with their keys. Jira makes only web addresses clickable, so with a public URL the link goes through
+    /// the hub (`/hub/open/<id>` sends the browser on to `loom://item/<id>`); without one it is the app link as text.
+    /// Only parts that change rarely, so a story is written rarely (the laptop items under a card are on the card,
+    /// not in Jira).
     pub fn note(&mut self, db: &dyn HubStore, id: &str) -> Result<String> {
-        let mut lines = vec![match &self.url {
-            Some(u) => format!("{id} on the team board: {}/hub/board/{id}", u.trim_end_matches('/')),
-            None => format!("{id} on the team board."),
+        let mut lines = vec![match (self.shared.get(id), &self.url) {
+            (Some(shared), Some(url)) => format!("{id} on the shared board: {}/hub/open/{shared}", url.trim_end_matches('/')),
+            (Some(shared), None) => format!("{id} on the shared board: loom://item/{shared}"),
+            (None, _) => format!("{id} on the shared board."),
         }];
         let (parent, mods) = (self.parent.get(id).cloned(), self.modules.get(id).cloned());
         let mut named = |n: &str| -> Result<String> {
@@ -380,6 +398,11 @@ fn only_link_changed(old: &str, new: &str) -> bool {
     matches!((o, n), (Some((a, x)), Some((b, y))) if a != b && x == y)
 }
 
+/// Whether the note's first line carries a link to the card: a story is never rewritten only to lose its link.
+fn links(note: &str) -> bool {
+    note.lines().next().is_some_and(|line| line.contains("://"))
+}
+
 impl Pass<'_> {
     fn renew(&mut self) -> Result<()> {
         renew(self.db, self.clock, self.holder, &mut self.out)
@@ -437,13 +460,13 @@ impl Pass<'_> {
     }
 
     /// A card with a story: its hub section written if its text changed, its status moved if its stage did.
-    fn write(&mut self, o: &crate::hub::model::Outcome, stage: Stage, text: &str, url: bool) -> std::result::Result<(), Stop> {
+    fn write(&mut self, o: &crate::hub::model::Outcome, stage: Stage, text: &str) -> std::result::Result<(), Stop> {
         let db = self.db;
         let Some(key) = o.jira_key.clone() else { return Ok(()) };
         let written = db.card(&o.id)?.unwrap_or_default().jira_note;
         let link_only = written.as_deref().is_some_and(|w| only_link_changed(w, text));
-        // Only the hub's link changed: never to no link at all, and a few stories per pass.
-        let paced = link_only && (!url || self.url_writes == 0);
+        // Only the card's link changed: never to no link at all, and a few stories per pass.
+        let paced = link_only && (!links(text) || self.url_writes == 0);
         if written.as_deref() != Some(text) && !paced {
             if link_only {
                 self.url_writes -= 1;
@@ -466,6 +489,9 @@ impl Pass<'_> {
             }
         }
         let want = status_for(stage);
+        if o.id.parse::<crate::contract::SharedId>().is_ok() {
+            return self.sync_shared_fields(o, &key, want);
+        }
         if o.jira_status.as_deref() != Some(want) {
             // A move whose answer never came may have saved: Jira's own status first.
             self.renew()?;
@@ -475,7 +501,7 @@ impl Pass<'_> {
                 self.renew()?;
                 self.cards.transition(&key, want).map_err(Stop::Jira)?;
             }
-            if db.set_jira(&o.id, &key, want)? {
+            if db.set_jira_status(&o.id, &key, want)? {
                 let text = if moving {
                     format!("moved Jira story {key} to {want}")
                 } else {
@@ -484,6 +510,61 @@ impl Pass<'_> {
                 hub_event(db, &o.id, self.clock.now(), text)?;
                 if moving {
                     self.out.moved.push(format!("{} {want}", o.id));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_shared_fields(&mut self, o: &crate::hub::model::Outcome, key: &str, desired: &str) -> std::result::Result<(), Stop> {
+        let db = self.db;
+        let baseline = format!("desktop.jira.{}.{}", o.id, key);
+        let title_prefix = format!("{} ", o.id);
+        let title_was = db.meta(&format!("{baseline}.title"))?;
+        self.renew()?;
+        if let Some(summary) = self.cards.summary(key).map_err(Stop::Jira)? {
+            let jira = summary.strip_prefix(&title_prefix).unwrap_or(&summary).trim();
+            if !jira.is_empty() {
+                match reconcile(title_was.as_deref(), &o.title, jira) {
+                    Direction::In => {
+                        if crate::domain::mask::credential_in(jira).is_none()
+                            && !jira.chars().any(char::is_control)
+                            && db.retitle_from_jira(&o.id, key, &o.title, jira)?
+                        {
+                            db.set_meta(&format!("{baseline}.title"), jira)?;
+                        }
+                    }
+                    Direction::Out => {
+                        self.renew()?;
+                        self.cards.rename(key, &format!("{title_prefix}{}", o.title)).map_err(Stop::Jira)?;
+                        db.set_meta(&format!("{baseline}.title"), &o.title)?;
+                    }
+                    Direction::Same => db.set_meta(&format!("{baseline}.title"), &o.title)?,
+                    Direction::Conflict => self.out.failed.push(format!("{} and {key} both changed title", o.id)),
+                }
+            }
+        }
+        let stage_was = db.meta(&format!("{baseline}.stage"))?;
+        self.renew()?;
+        if let Some(remote) = self.cards.status(key).map_err(Stop::Jira)? {
+            // With no baseline the hub's stage wins, as its title does: the status a new story was created with is
+            // no edit in Jira.
+            let local_changed = stage_was.as_deref().is_none_or(|prior| prior != desired);
+            let moved_in_jira = stage_was.is_some()
+                && o.jira_status.as_deref().is_some_and(|prior| !prior.is_empty() && prior != remote);
+            if local_changed && moved_in_jira && remote != desired {
+                self.out.failed.push(format!("{} and {key} both changed status", o.id));
+            } else {
+                let status = if local_changed && remote != desired {
+                    self.renew()?;
+                    self.cards.transition(key, desired).map_err(Stop::Jira)?;
+                    self.out.moved.push(format!("{} {desired}", o.id));
+                    desired
+                } else {
+                    &remote
+                };
+                if db.set_jira_status(&o.id, key, status)? {
+                    db.set_meta(&format!("{baseline}.stage"), desired)?;
                 }
             }
         }
@@ -503,6 +584,22 @@ impl Pass<'_> {
             }
             Err(Stop::Hub(e)) => Err(e),
         }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Direction { In, Out, Same, Conflict }
+
+/// Which side's title moves. With no baseline (the first sync) the hub's title wins and Jira is updated.
+fn reconcile(baseline: Option<&str>, local: &str, remote: &str) -> Direction {
+    if local == remote {
+        return Direction::Same;
+    }
+    match baseline {
+        None => Direction::Out,
+        Some(previous) if previous == local => Direction::In,
+        Some(previous) if previous == remote => Direction::Out,
+        Some(_) => Direction::Conflict,
     }
 }
 
@@ -537,7 +634,6 @@ fn sync_held(
     let projects = writable(db, project)?;
     let b = board::board(db, now)?;
     let mut notes = Notes::read(db, &b.outcomes)?;
-    let url = notes.url.is_some();
     // Stories first, features before their modules, so a split's feature names its modules' keys in one write.
     let mut asks: Vec<&board::OutcomeView> = b.outcomes.iter().filter(|v| v.outcome.jira_key.is_none()).collect();
     asks.sort_by_key(|v| notes.parent.contains_key(&v.outcome.id));
@@ -556,12 +652,20 @@ fn sync_held(
         let done = p.create(&o.id, &o.title, &text, &mut notes);
         p.settle(&o.id, row.jira_tries, done)?;
     }
+    let shared = db.jira_shared()?;
     for v in &b.outcomes {
         let Some(o) = db.outcome(&v.outcome.id)? else { continue };
         let Some(key) = o.jira_key.as_deref() else { continue };
         // A key in a project the hub doesn't write to (linked before the host narrowed its projects) is left alone.
         if !projects.iter().any(|p| Some(p.as_str()) == key.split_once('-').map(|(p, _)| p)) {
             p.out.skipped.push(format!("{}: {key}", o.id));
+            continue;
+        }
+        // Cards linked to one story before the hub kept one card per story: each would take the other's title as a
+        // Jira edit, so neither is synced until a person unlinks one.
+        if let Some(cards) = shared.get(key) {
+            let others: Vec<&str> = cards.iter().map(String::as_str).filter(|c| *c != o.id).collect();
+            p.out.skipped.push(format!("{}: {key} is linked to {} as well; unlink all but one", o.id, others.join(", ")));
             continue;
         }
         let row = db.card(&o.id)?.unwrap_or_default();
@@ -576,7 +680,12 @@ fn sync_held(
             }
             continue;
         }
-        let done = p.write(&o, v.stage, &text, url);
+        let stage = if o.id.parse::<crate::contract::SharedId>().is_ok() {
+            db.shared_stage(&o.id)?.unwrap_or(v.stage)
+        } else {
+            v.stage
+        };
+        let done = p.write(&o, stage, &text);
         p.settle(&o.id, db.card(&o.id)?.unwrap_or_default().jira_tries, done)?;
     }
     if seed {

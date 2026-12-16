@@ -1,0 +1,10 @@
+{
+  "host": "github.com",
+  "via": "api",
+  "login": "octo",
+  "error": null,
+  "client_id_set": true,
+  "repos": [
+    "acme/app"
+  ]
+}

@@ -1,69 +1,53 @@
 # The team hub
 
-The hub is one small server (`loom hub serve`) that holds the team board, the team room and team insights. Each
-laptop keeps its own loom and stays the source of truth; it links to the hub and sends only shared facts (item
-stages, PRs, deploys, releases, owner questions, usage totals: see "What leaves a laptop"), never code, chats or
-transcripts. Secrets and files
-between people go end-to-end encrypted: the hub holds only ciphertext it can't open. If the hub is
-down, laptops keep working and catch up later.
+The hub is one small server (`loom hub serve`) that holds the team's shared board, relays the team room and keeps
+team insights. Each laptop keeps its own loom and stays the source of truth for its own work; it links to the hub
+with a token and sends only shared facts (item stages, PRs, deploys, releases, owner questions, usage totals: see
+"What leaves a laptop"), never code, chats or transcripts. The desktop app and the CLI read the hub with the same
+token. Secrets and files between people go end-to-end encrypted: the hub holds only ciphertext it can't open. If the
+hub is down, laptops keep working and catch up later. The hub serves no web pages and has no browser sign-in.
+
+## The shared board
+
+The shared board is the one board people plan on, the same for everyone. Each item has a team-wide id of the form
+`shared:<ULID>` (it never collides with a laptop's own `ENG-n` ids), a title, a description, an optional parent, an
+assignee (a person on the hub), labels, comments and a history of who changed what and when. People order items
+and move them between now, next and later; nobody sets a stage by hand. An item's stage rolls up from facts: the
+agent items on people's laptops that carry it out link to it (`loom work link-shared ENG-42 shared:<ULID>`), and
+each linked item reports its own stage (its PR, merge, QA deploy and prod release). The least advanced live part
+holds the item's stage. A laptop whose token is revoked stops counting at once.
+
+Every item has one link to share, `loom://item/shared:<ULID>`, which opens it in the desktop app. Agents read the
+same board from a laptop: `loom hub cards [--column shaping] [--person ana] [--json]` lists each item's id, title,
+assignee, column and link. Outcomes made before the shared board (`TEAM-n`) are on it too, with a shared id of
+their own; laptops that predate the shared board still read them from `GET /hub/v1/cards` in its old shape.
+
+Changes reach linked laptops live. The desktop app keeps a websocket to the hub (`/hub/v1/socket`) and polls
+`/hub/v1/events` when it can't: both carry the same numbered feed of board changes, room messages, delivery
+receipts and sealed sends, each scoped to the person or laptop it is for, and a laptop resumes from the last number
+it applied, so nothing is lost or doubled. A room message, receipt or sealed send in the feed only wakes the link's
+room pass; the room's own path delivers it. Presence (who has which sessions open) is sent on subscribe and when it
+changes, never stored in the feed. The hub keeps the newest 20,000 feed entries; a laptop further behind gets a
+snapshot of the whole board instead and carries on from there. A cancelled item leaves every board.
+
+Jira is optional. On a hub started with `--jira-project`, cards that asked for a story get one
+(`loom link split TEAM-4 --module "Send job@ana" --module "Templates@bo" --jira` from an agent planning on a
+laptop). A shared item with a story keeps its title and status in step with it: a title changed on one side moves to
+the other, a title changed on both is reported and left alone, and on the first sync the hub's title wins and Jira
+is updated, never the reverse. The story's status follows the item's stage. The story's description carries one
+fenced section, between a `-- loom hub --` line and a `-- end loom hub --` line: the item's id and link. The hub
+writes only that section and leaves every other word people wrote as it was. When Jira fails for an item, it waits
+before its next try, 15 minutes doubling up to a day.
 
 ## What leaves a laptop
-
-The hub is where people are given features and modules and where the team sees progress. A card (TEAM-n) is a
-feature or one of its modules: its title, description, priority, target date, assignee, repo, Jira key and release
-notes (deploy order across repos, say) are set on the hub. Assigning a card puts it on the assignee's laptop as an
-item; the agents' items under it stay on that laptop and roll up. A card moves only by the facts below, never by
-hand: Shaping (no item under it yet), Building, Waiting (on a person, an owner decision or something outside),
-On QA (merged), Verified (QA verified, not released), Shipped (in prod and its prod checks pass). An agent saying its
-item is done moves nothing. A card paused until a release, a decision or another card moves on by itself once that
-happens.
-
-A card also carries its own story, all of it kept on the hub (none of it leaves a laptop): a description in
-Markdown, labels (the board filters by them), a size (XS to XL, shown next to the finish range), a comment thread
-(only a comment's author edits or deletes it), links to other cards (blocks, blocked by, relates to, shown on both
-cards; a card blocked by one not yet shipped says so on the board; a block that would close a loop is refused), and
-a history, newest first and by day: who created, assigned, edited (and what), split, labelled, sized, commented,
-linked or paused it, and what the laptops' facts say: stage moves, PRs opened, reviewed (loom's own review rounds by
-number), merged and closed, CI on a PR head, the first prod release of its repo after each merge, and its Jira story
-made, linked or moved. A fact line names whose laptop saw it, never as the one who did it. When several laptops
-report the same review it shows once, and CI shows only its latest result per PR head, so a busy PR never crowds out
-what people did. The board carries each card's newest ten lines and its comment count; the card's panel reads the
-whole history and the comments when it opens (`GET /hub/api/outcomes/{id}/story`).
-
-Every card has its own address to share: `<public URL>/hub/board/TEAM-12` opens the board with that card's panel
-(the panel's Copy link copies it), and `/hub/board/<person>/<ITEM-ID>` opens one person's laptop item in the card it
-rolls up into (item ids repeat across laptops, so the person is part of it). The pages are paths too
-(`/hub/overview`, `/hub/people`, ...), and back and forward follow them. Someone not signed in goes through sign-in
-and lands on the link they opened; the hub only returns to its own pages. A link to a card that isn't on the board
-says so. The older `#board/TEAM-12` links still open and rewrite to the new form. An agent reads the same board from
-a laptop with its hub token: `loom hub cards [--column shaping] [--person ana] [--json]` lists each card's id, title,
-assignee, column, target date and link.
-
-Jira is optional: a card may have none. On a hub started with `--jira-project`, a card gets a Jira story only when
-someone asks: "Create a Jira story" on the card, the new-feature and split forms' checkboxes (one story per module),
-or `loom link split TEAM-4 --module "Send job@ana" --module "Templates@bo" --jira` from an agent planning on a laptop.
-A Jira key can also be linked, changed or unlinked by hand on the card, but only a key of the hub's `--jira-project`
-or of a project its host allows with `--jira-projects ENG,OPS`; any other is refused with a plain message (the hub
-writes into every story it links, so its host chooses which projects).
-
-The card and its story name each other. The card shows its key (opening on the Jira site). The story's description
-carries one fenced section, between a `-- loom hub --` line and a `-- end loom hub --` line: the card's id and link,
-its feature or its modules with their keys. The hub writes only that section, the same way on stories it made and
-stories linked by hand: it reads the description, replaces the section (or adds it at the end), and leaves every
-other word people wrote as it was. It never comments on a story. It writes only when the section's text changes,
-which is rare (a key linked, a module split off, a module's story made); a new laptop item under the card changes
-nothing in Jira, as items stay on the card. A hub upgraded to this version edits no story by itself: its first Jira
-pass records the text each linked story would have and writes it only once something about that card changes. When
-Jira fails for a card, that card waits before its next try, 15 minutes doubling up to a day; a create whose answer
-never came is looked up before another is made, and a section is read back before it is written again. The laptop
-item a card lands as carries the card's link and its Jira key, and a key linked or unlinked later reaches the item
-as a comment. Beyond that the hub moves the story's status from the card's stage; nothing else syncs.
 
 Each link pass sends:
 
 | What | Fields |
 | --- | --- |
 | Items under a card | id, repo, stage and since when, PR links, whether prod checks pass; never the title |
+| Items linked to a shared item | the local id, the shared id and the stage; never the title (`[team.share] items`) |
+| Live sessions | each session's room name and whether it is busy, idle or quiet (`[team.share] presence`) |
 | Items under no card (other work) | a top item's title (credentials masked), repo and stage |
 | PRs, mistakes, flaky tests, prod releases | the PR link, review rounds, revert or not; escaped or caught; the repo; the tag |
 | PR activity under a card | a PR closed without a merge; a review's state (approved, changes requested, comments) or, for loom's own review rounds, the round's number, never its words; CI finished on a PR head: its sha and passing or failing, never a check's name or output |
@@ -88,25 +72,36 @@ areas = ["internal"]
 
 1. **Install loom** on your laptop as the README says (the plugin and `make -C loom install`), and run
    `loom config init` once.
-2. **Reach the hub.** Open the hub's address in your browser (your team gives it to you; if it is on a private
-   network, connect to that network first).
-3. **Sign in** with your work account. The hub lets in only people its admin added and verified emails in the
-   team's allowed domains; anyone else is refused.
-4. **Make a laptop token** on the team board (Laptop tokens → New laptop token, one per laptop). It is shown once:
-   copy it.
-5. **Link the laptop:**
+2. **Get a laptop token from the hub admin.** On the hub's host the admin adds you once and makes one token per
+   laptop; it is shown once, and the hub keeps only its hash:
+
+   ```sh
+   loom hub person add --db /data/hub.db --id ana --name "Ana"
+   loom hub token new --db /data/hub.db --person ana --name "ana-laptop"
+   ```
+
+   The admin hands the token over privately, through a channel the two of you already use for secrets (a password
+   manager's shared item, say, or an end-to-end encrypted chat). `loom room secret` can't carry it yet: it needs
+   the key pair Ana's laptop makes when it first links.
+3. **Link the laptop:**
 
    ```sh
    loom link join https://<hub address>     # paste the token, then Enter and Ctrl-D
-   loom link sync                           # one pass now; while loom's local server runs it syncs by itself
+   loom link sync                           # one pass now; the desktop app and loom's local server sync by themselves
    loom link status                         # the hub, facts queued, the last pass
    ```
 
-   Your items, PRs and decisions appear on the team board after the next pass. Outcomes assigned to you on the
-   team board arrive on your laptop's board. The first link also makes this laptop's key pair for secrets and files
-   (see "Working across people").
+   Your linked items, PRs and decisions reach the shared board after the next pass, and outcomes assigned to you
+   arrive on your laptop. The first link also makes this laptop's key pair for secrets and files (see "Working
+   across people"). A laptop that joins again with a new token sends its linked items again.
 
-To stop: `loom link leave` on the laptop, and revoke the token on the team board.
+To stop: `loom link leave` on the laptop. The admin revokes the token, and that laptop's parts stop counting on
+the shared board:
+
+```sh
+loom hub token list --db /data/hub.db --person ana
+loom hub token revoke --db /data/hub.db --person ana LT-...
+```
 
 ## Working across people
 
@@ -148,9 +143,9 @@ The hand-over carries the item's title, its branches and PRs. When the receiving
 (`loom room ack M-n`), the item appears on that laptop's board (a team outcome under its team id, any other item
 as a new item that says where it came from) and the claims move to that session; on the sender's laptop the claims
 are let go and the item leaves the board. A team outcome handed over this way is reassigned to the receiver on the
-team board. An outcome assigned to someone on the team board lands on their laptop's board on the next sync.
+shared board. An outcome assigned to someone on the shared board lands on their laptop's board on the next sync.
 
-Switch: `team.handoffs` off holds teammates' hand-overs for you, keeps new team board assignments off your board
+Switch: `team.handoffs` off holds teammates' hand-overs for you, keeps new shared board assignments off your board
 (you are told once; they land when you switch it back on), and refuses hand-overs from your sessions.
 
 ### Send a secret
@@ -188,8 +183,7 @@ Download once). Switch: `team.files`.
 - The hub stores ciphertext only. Opening one copy deletes every copy of that send; anything not opened is deleted
   after 24 hours. Deleted rows are overwritten (`secure_delete`), and a backup holds ciphertext at most.
 - The hub's audit (`sealed_audit`) and each laptop's record keep who sent which label to whom and when, and when it
-  was opened or expired, never a value. People see theirs on the hub's Inbox page; the hub's admin runs
-  `loom hub audit --db <hub db>`.
+  was opened or expired, never a value. The hub's admin runs `loom hub audit --db <hub db>`.
 - Keys are pinned on first use. The first time this laptop deals with a teammate it pins every laptop key the hub
   shows for them. A pinned laptop whose key changes is refused, both for sending to it and for opening what it
   sent. A laptop that appears later is used only after you compare its fingerprint with its owner and trust it:
@@ -216,10 +210,10 @@ switch stopped it.
 
 | What | How agents use it | Switch |
 | --- | --- | --- |
-| Address by work | `loom room say\|ask --to CER-n`, `--to <PR URL>` or `--to repo:NAME` reaches the session that holds it: a local one first, else the teammate's session that claims it, else the teammate who owns it on the team board (the outcome's assignee, or the person whose item it is). Only ids with this board's or the hub's prefix count as items, so a mailbox like `builder-2` stays a mailbox. When two teammates hold the same id, loom refuses and names both; `--to person:CER-n` picks one. An item of your own board stays yours. `repo:NAME` reaches local sessions in the repo and every teammate session working in it; a team switch that is off only leaves the teammates out. | `team.by_work` |
+| Address by work | `loom room say\|ask --to CER-n`, `--to <PR URL>` or `--to repo:NAME` reaches the session that holds it: a local one first, else the teammate's session that claims it, else the teammate who owns it on the shared board (the outcome's assignee, or the person whose item it is). Only ids with this board's or the hub's prefix count as items, so a mailbox like `builder-2` stays a mailbox. When two teammates hold the same id, loom refuses and names both; `--to person:CER-n` picks one. An item of your own board stays yours. `repo:NAME` reaches local sessions in the repo and every teammate session working in it; a team switch that is off only leaves the teammates out. | `team.by_work` |
 | Team-wide claims | Each laptop shares its sessions' live claims (items, branches, PRs, repo areas: names only, never paths). A push, PR or merge into a teammate's claim warns, as a local claim does (a glob area only when a changed file matches). Claims are checked for shape on both ends, and a view older than 12 hours (no pass since) routes and warns about nothing. `loom room team claims` lists them. Off: this laptop shares none (the hub drops what it had) and checks none. | `team.claims` |
 | Handoff context | A hand-over to a teammate (`loom room handoff --to person/session --work CER-n`) carries the item's handoff note (absolute paths and the home folder reduced to their last folder name), its branches and PRs, the sender's worktree folder name and the item's open asks between sessions (never asks to or from the owner, desk threads or a teammate's words). When the receiver accepts, they become the item's handoff note there, which `loom work brief` shows. | `team.handoff_context` |
-| Cross-person waits | `loom work after CER-n --on TEAM-3` (a team outcome) or `--on person:CER-4` (a teammate's item under one), `--until merged\|shipped`. When it merges (or reaches prod), the session holding CER-n here, else the orchestrator, is told once. A team outcome counts as merged at the first merge under it and as shipped when the team board closes it. At most 100 waits are watched. `loom work after CER-n` lists the waits. | `team.deps` |
+| Cross-person waits | `loom work after CER-n --on TEAM-3` (a team outcome) or `--on person:CER-4` (a teammate's item under one), `--until merged\|shipped`. When it merges (or reaches prod), the session holding CER-n here, else the orchestrator, is told once. A team outcome counts as merged at the first merge under it and as shipped when the shared board closes it. At most 100 waits are watched. `loom work after CER-n` lists the waits. | `team.deps` |
 | Attachments to a session | `loom room attach build.log --to person/session [--note "the failing run"]` sends a log, diff or screenshot (text or an image, up to 10 MB) to a teammate's session as data. It passes the same rules as a local attachment (credential-looking lines are withheld), is end-to-end encrypted like a file, only to the teammate's pinned laptops (`loom team keys`, `loom team trust`), the target session inside the box, and on their next pass it lands in that session's inbox (else the orchestrator's) as a kept artefact. `loom room artefact A-n` copies it to `from-<person>/<name>` and never overwrites a file. One that can't be read is skipped and both people are told. Agents may send these; secrets and person files stay person-only. | `team.attachments` |
 | Delivery receipts | Team messages queue while a laptop is offline and go on its next pass. The recipient's laptop reports whether its rules held, delivered or dropped each one and when the session read it; `loom room show M-n` shows the sender `queued`, `sent`, `held`, `delivered`, `read` or `dropped`. Replies thread to the message they answer. Off: this laptop reports none and asks for none. | `team.receipts` |
 
@@ -229,15 +223,15 @@ Upgrade the hub before the laptops: an older hub answers 404 to the exchange and
 
 ## Run the hub
 
-The container file is `deploy/Dockerfile` and the Helm chart `deploy/helm/loom-hub`. Set your values in your
-own values file: image, `hub.oidc.*` (issuer, client id, the public URL, allowed email domains), the ingress, and
-the client secret as an existing Secret (`hub.oidc.clientSecret.existingSecret`), never in values.
+The container file is `deploy/Dockerfile` and the Helm chart `deploy/helm/loom-hub`. Set your values in your own
+values file: image, `hub.prefix`, `hub.publicUrl` (where people reach the hub; Jira stories link back to it) and
+the ingress. The hub has no sign-in provider: every laptop and desktop app links with a token the admin makes on
+the hub's host (`loom hub person add`, `loom hub token new`), and only `/healthz` answers without one.
 
-Sign-in uses any OpenID Connect provider; the redirect is `<public URL>/hub/callback`. Microsoft Entra ID sends
-no `email_verified` claim, so with Entra set `hub.oidc.trustEmail: true` and use the tenant's own issuer
-(`https://login.microsoftonline.com/<tenant id>/v2.0`); the hub refuses to trust emails from a multi-tenant
-issuer. Without an issuer the hub runs without browser sign-in: laptops still link with tokens made on the hub's
-host (`loom hub person add`, `loom hub token new`).
+Upgrade the hub before the laptops. Laptops on the previous loom keep working against a newer hub: the endpoints
+they call keep their shapes (`/hub/v1/cards` included), and a room envelope about a shared item still names the
+local item in `work`, with the shared id in a field of its own that older laptops ignore. A hub started with the
+removed `--oidc-*` or `--allow-domain` flags still starts and says they are ignored.
 
 ### Backups
 

@@ -1,7 +1,9 @@
 //! Windows: Windows Hello (fingerprint, face or PIN) through the WinRT `UserConsentVerifier`. The dialog is tied to the
-//! console window when there is one, so it opens in front of the terminal the owner typed in.
+//! desktop app's window when the app named one (CER-775), else to the console window when there is one, so it opens in
+//! front of where the owner asked.
 
 use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Console::GetConsoleWindow;
 use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
 use windows::core::{HSTRING, factory};
@@ -12,7 +14,8 @@ use crate::{hello, refused};
 pub fn authenticate(reason: &str) -> Result<(), String> {
     available()?;
     let message = HSTRING::from(reason);
-    let asked = for_console(&message)
+    let asked = for_app(&message)
+        .or_else(|_| for_console(&message))
         .or_else(|_| UserConsentVerifier::RequestVerificationAsync(&message))
         .and_then(|op| op.join())
         .map_err(|_| refused("Windows Hello could not be asked"))?;
@@ -27,6 +30,12 @@ fn available() -> Result<(), String> {
     hello::availability(available.0)
 }
 
+/// The request owned by the desktop app's window (`crate::set_owner_window`).
+fn for_app(message: &HSTRING) -> windows::core::Result<IAsyncOperation<UserConsentVerificationResult>> {
+    let window = HWND(crate::owner_window().ok_or_else(windows::core::Error::empty)? as *mut core::ffi::c_void);
+    for_window(window, message)
+}
+
 /// The request owned by the console window, so Windows puts the dialog in front of it.
 fn for_console(message: &HSTRING) -> windows::core::Result<IAsyncOperation<UserConsentVerificationResult>> {
     // SAFETY: GetConsoleWindow takes nothing and returns a handle or null.
@@ -34,8 +43,13 @@ fn for_console(message: &HSTRING) -> windows::core::Result<IAsyncOperation<UserC
     if window.is_invalid() {
         return Err(windows::core::Error::empty());
     }
+    for_window(window, message)
+}
+
+fn for_window(window: HWND, message: &HSTRING) -> windows::core::Result<IAsyncOperation<UserConsentVerificationResult>> {
     let interop = factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
-    // SAFETY: `window` is this process's live console window and `message` outlives the call.
+    // SAFETY: `window` is a live top-level window of this process (the console or the app's main window), and
+    // `message` outlives the call.
     unsafe { interop.RequestVerificationForWindowAsync(window, message) }
 }
 

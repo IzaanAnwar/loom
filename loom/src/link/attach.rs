@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::HttpTransport;
-use super::sealed::{hub, key, register};
+use super::need_hub;
+use super::sealed::{key, register};
 use crate::cli::app::App;
 use crate::domain::model::Source;
 use crate::domain::ops::{self, artefact, msg};
@@ -95,7 +96,7 @@ pub fn send(
     let dir = artefact::dir(app.db.path());
     let stored = artefact::store(&dir, &name, content)?;
     let bytes = std::fs::read(artefact::file(&dir, &stored))?;
-    let hub = hub(app)?;
+    let hub = need_hub(app)?;
     register(app, &hub)?;
     let all = hub.keys(&to.person)?;
     let pinned = app.write(source, |tx, ctx| super::pins::trusted(tx, ctx, &to.person, &all))?;

@@ -61,7 +61,7 @@ fn start_hub(name: &str) -> Hub {
     let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
     let state = Arc::new(HubState {
         db: db.clone(),
-        cfg: HubConfig { prefix: "TEAM".into(), oidc: None },
+        cfg: HubConfig { prefix: "TEAM".into() },
         clock: Box::new(At(now())),
     });
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1235,31 +1235,6 @@ fn comments_thread_on_a_card_and_links_show_on_both_cards() {
     assert!(story::unlink(&*h.db, "lead", "TEAM-2", "TEAM-1", at(9)).is_err());
 }
 
-/// A hub reached at its own loopback address as its public URL, so a browser write's Origin can match it.
-fn start_signed_hub(name: &str) -> Hub {
-    let dir = temp_dir(name);
-    let db = Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.set_nonblocking(true).unwrap();
-    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-    let oidc = loom::hub::oidc::OidcConfig {
-        issuer: "https://id.acme.example".into(),
-        client_id: "hub".into(),
-        public_url: url.clone(),
-        ..Default::default()
-    };
-    let state = Arc::new(HubState { db: db.clone(), cfg: HubConfig { prefix: "TEAM".into(), oidc: Some(oidc) }, clock: Box::new(At(now())) });
-    std::thread::spawn(move || hub::serve_on(l, state));
-    Hub { url, db, dir }
-}
-
-/// A browser session for `who`: its cookie.
-fn signed_in(h: &Hub, who: &str) -> String {
-    let token = format!("session-of-{who}");
-    h.db.put_web_session(&loom::hub::http::sha256_hex(&token), who, at(24 * 60)).unwrap();
-    format!("loom_hub={token}")
-}
-
 /// One HTTP request to the hub as a browser would send it: status and JSON body.
 fn browser(h: &Hub, method: &str, path: &str, cookie: Option<&str>, origin: Option<&str>, body: Option<&Value>) -> (u16, Value) {
     use std::io::{Read, Write};
@@ -1276,7 +1251,9 @@ fn browser(h: &Hub, method: &str, path: &str, cookie: Option<&str>, origin: Opti
     if !body.is_empty() {
         head.push_str("Content-Type: application/json\r\n");
     }
-    write!(s, "{head}\r\n{body}").unwrap();
+    // One write: the hub answers a missing route from the head alone and closes, and a body still on its way then
+    // resets the connection before the answer is read.
+    s.write_all(format!("{head}\r\n{body}").as_bytes()).unwrap();
     let mut buf = Vec::new();
     s.read_to_end(&mut buf).unwrap();
     let buf = String::from_utf8_lossy(&buf).to_string();
@@ -1290,67 +1267,19 @@ fn browser(h: &Hub, method: &str, path: &str, cookie: Option<&str>, origin: Opti
     (status, json.unwrap_or(Value::Null))
 }
 
-/// Through the API, with two people signed in: a write needs a session and the hub's own Origin (PATCH and DELETE
-/// too); only a comment's author edits or deletes it; the renderer needs a session and caps its input; the board
-/// carries a short history and a comment count, the card's own read the whole history and its comments.
+/// The hub has no browser sign-in or browser routes left, whatever cookie a request carries.
 #[test]
-fn story_writes_over_http_need_a_session_the_origin_and_the_author() {
-    let h = start_signed_hub("story-http");
-    for p in ["ana", "bo"] {
-        person(&h, p);
+fn browser_writes_are_retired() {
+    let h = start_hub("native-hub-no-browser-writes");
+    person(&h, "ana");
+    let origin = Some(h.url.as_str());
+    let cookie = Some("loom_hub=session-of-ana");
+    for path in ["/hub/api/outcomes/TEAM-1/comments", "/api/render", "/api/preview", "/hub/logout"] {
+        assert_eq!(browser(&h, "POST", path, cookie, origin, Some(&json!({}))).0, 404, "{path}");
     }
-    let (ana, bo) = (signed_in(&h, "ana"), signed_in(&h, "bo"));
-    let origin = h.url.clone();
-    let o = Some(origin.as_str());
-    cards::create(&*h.db, "TEAM", "ana", input("Send job"), now()).unwrap();
-
-    let path = "/hub/api/outcomes/TEAM-1/comments";
-    assert_eq!(browser(&h, "POST", path, None, o, Some(&json!({"body": "hi"}))).0, 401, "no session");
-    assert_eq!(browser(&h, "POST", path, Some(&ana), None, Some(&json!({"body": "hi"}))).0, 403, "no Origin");
-    let (st, v) = browser(&h, "POST", path, Some(&ana), o, Some(&json!({"body": "Needs a **retry**."})));
-    assert_eq!(st, 201, "{v}");
-    let cid = v["comments"][0]["id"].as_str().unwrap().to_string();
-    let one = format!("{path}/{cid}");
-    let edit = json!({"body": "bo was here"});
-    assert_eq!(browser(&h, "PATCH", &one, Some(&bo), o, Some(&edit)).0, 403, "only its author edits it");
-    assert_eq!(browser(&h, "DELETE", &one, Some(&bo), o, None).0, 403, "only its author deletes it");
-    assert_eq!(browser(&h, "PATCH", &one, Some(&ana), None, Some(&edit)).0, 403, "PATCH needs the Origin");
-    assert_eq!(browser(&h, "DELETE", &one, Some(&ana), Some("https://evil.example"), None).0, 403, "DELETE too");
-    assert_eq!(h.db.card_comment(&cid).unwrap().unwrap().body, "Needs a **retry**.", "nothing changed");
-    let (st, v) = browser(&h, "PATCH", &one, Some(&ana), o, Some(&json!({"body": "Needs a retry."})));
-    assert_eq!((st, v["comments"][0]["body"].as_str()), (200, Some("Needs a retry.")), "{v}");
-    assert_eq!(browser(&h, "DELETE", &one, Some(&ana), o, None).0, 200);
-    assert!(h.db.card_comment(&cid).unwrap().unwrap().deleted_at.is_some());
-
-    // The renderer: signed-in people only, and capped.
-    let item = |n: usize| json!({"text": "x".repeat(n)});
-    let few = json!({"items": [item(10)]});
-    assert_eq!(browser(&h, "POST", "/api/render", None, None, Some(&few)).0, 401, "render needs a session");
-    assert_eq!(browser(&h, "POST", "/api/preview", None, None, Some(&json!({"body_md": "x"}))).0, 401);
-    let (st, v) = browser(&h, "POST", "/api/render", Some(&ana), None, Some(&few));
-    assert_eq!(st, 200, "{v}");
-    let big = json!({"items": [item(64 * 1024 + 1)]});
-    assert_eq!(browser(&h, "POST", "/api/render", Some(&ana), None, Some(&big)).0, 400, "a text over 64 KB");
-    let many = json!({"items": (0..601).map(|_| item(1)).collect::<Vec<_>>()});
-    assert_eq!(browser(&h, "POST", "/api/render", Some(&ana), None, Some(&many)).0, 400, "over 600 texts");
-    let long = json!({"body_md": "x".repeat(64 * 1024 + 1)});
-    assert_eq!(browser(&h, "POST", "/api/preview", Some(&ana), None, Some(&long)).0, 400, "a preview over 64 KB");
-
-    // The board's card: the newest history lines and a count; the card's own read: everything.
-    for n in 0..14 {
-        story::comment(&*h.db, if n % 2 == 0 { "ana" } else { "bo" }, "TEAM-1", &format!("note {n}"), at(10 + n)).unwrap();
+    for path in ["/hub/login", "/hub/callback?code=c&state=s", "/hub/api/tokens"] {
+        assert_eq!(browser(&h, "GET", path, cookie, origin, None).0, 404, "{path}");
     }
-    let (st, b) = browser(&h, "GET", "/hub/api/cards", Some(&bo), None, None);
-    assert_eq!(st, 200);
-    let c = &b["cards"][0];
-    assert_eq!((c["comment_count"].as_u64(), c["history"].as_array().map(Vec::len)), (Some(14), Some(cards::HISTORY_SHORT)), "{c}");
-    assert!(c.get("comments").is_none(), "no comments on the board");
-    let (st, s) = browser(&h, "GET", "/hub/api/outcomes/TEAM-1/story", Some(&bo), None, None);
-    assert_eq!(st, 200, "{s}");
-    assert_eq!(s["comments"].as_array().map(Vec::len), Some(14));
-    let hist = s["history"].as_array().unwrap();
-    assert!(hist.len() > cards::HISTORY_SHORT && hist.last().unwrap()["kind"] == "created", "{s}");
-    assert_eq!(browser(&h, "GET", "/hub/api/outcomes/TEAM-1/story", None, None, None).0, 401);
 }
 
 /// Proof 4 (with the laptop's outbound rules): a card's history holds what people did on the hub and what the
@@ -1574,7 +1503,9 @@ fn planning_splits_into_modules_with_a_jira_story_each_and_all_reference_each_ot
     let k3 = card(&h, "TEAM-3").jira_key.expect("TEAM-3 has its story");
     let k4 = card(&h, "TEAM-4").jira_key.expect("TEAM-4 has its story");
     let d3 = loom::hub::jira::section(jira.descs.get(&k3)).expect("the story the hub made has its section");
-    for want in ["TEAM-3 on the team board: https://hub.acme.example/hub/board/TEAM-3", "Module of TEAM-1 (ACME-41)."] {
+    // The story links the desktop app's shared item through the hub's public URL, never a retired browser page.
+    let link = format!("TEAM-3 on the shared board: https://hub.acme.example/hub/open/{}", h.db.shared_ids().unwrap()["TEAM-3"]);
+    for want in [link.as_str(), "Module of TEAM-1 (ACME-41)."] {
         assert!(d3.contains(want), "{want:?} not in {d3}");
     }
     assert!(!d3.contains("send job"), "laptop items stay on the card: {d3}");
@@ -1800,7 +1731,8 @@ fn a_move_that_saved_before_a_timeout_settles_without_moving_again() {
 
 /// A hub that ran the unfenced note (it has the note column but not the tries) upgrades with no Jira write or
 /// read: its first pass records the new text over the old note. A key in a project the hub no longer links is
-/// left alone, and a new public URL rewrites a few stories per pass, none when the URL is taken away.
+/// left alone, and a new link rewrites a few stories per pass: a clickable one through the hub's public URL, the
+/// app link as text without one.
 #[test]
 fn an_upgrade_from_the_unfenced_note_writes_nothing_and_link_changes_are_paced() {
     let h = start_hub("story-paced");
@@ -1820,19 +1752,60 @@ fn an_upgrade_from_the_unfenced_note_writes_nothing_and_link_changes_are_paced()
     jira_pass(&h, &mut jira, at(2));
     assert!(jira.described.is_empty(), "and stays settled");
 
-    h.db.set_meta(loom::hub::jira::META_HUB_URL, "https://board.acme.example").unwrap();
+    // Stories still carrying a retired browser link (a hub that wrote them before the desktop link) move over a
+    // few per pass; with no public URL nothing is rewritten for the link alone.
+    // Only the link line differs from what the hub writes now: the rest of each recorded note is kept.
+    let legacy = |h: &Hub| {
+        for n in 1..=12 {
+            let id = format!("TEAM-{n}");
+            let note = h.db.card(&id).unwrap().unwrap().jira_note.unwrap();
+            let rest = note.split_once('\n').map_or("", |(_, rest)| rest);
+            let old = format!("{id} on the team board: https://hub.acme.example/hub/board/{id}\n{rest}");
+            h.db.jira_written(&id, &old, false).unwrap();
+        }
+    };
+    legacy(&h);
     jira_pass(&h, &mut jira, at(3));
     assert_eq!(jira.described.len(), 10, "a new link rewrites ten stories a pass");
     jira_pass(&h, &mut jira, at(4));
     assert_eq!(jira.described.len(), 12, "the rest on the next");
+    let first = loom::hub::jira::section(jira.descs.get("ACME-1")).unwrap();
+    assert!(first.lines().next().unwrap().contains("https://hub.acme.example/hub/open/shared:"), "{first}");
+    let link = &jira.descs["ACME-1"].to_string();
+    assert!(link.contains(r#""href":"https://hub.acme.example/hub/open/shared:"#), "Jira gets a clickable link: {link}");
+    legacy(&h);
     h.db.set_meta(loom::hub::jira::META_HUB_URL, "").unwrap();
     jira_pass(&h, &mut jira, at(5));
-    assert_eq!(jira.described.len(), 12, "no rewrite to take a link away");
+    assert_eq!(jira.described.len(), 22, "without a public URL the stale link still goes, paced");
+    let last = jira.described.last().unwrap().clone();
+    let first = loom::hub::jira::section(jira.descs.get(&last)).unwrap();
+    assert!(first.lines().next().unwrap().contains("loom://item/shared:"), "{first}");
+    let before = jira.described.len();
 
     // The host narrows the hub to another project: ACME keys are left alone.
     h.db.set_meta(cards::META_JIRA_PROJECT, "OPS").unwrap();
     cards::split(&*h.db, "TEAM", "lead", "TEAM-1", vec![input("Module")], false, at(6)).unwrap();
     let s = loom::hub::jira::sync_with(&*h.db, "OPS", "Story", at(7), &mut jira).unwrap();
     assert!(s.skipped.contains(&"TEAM-1: ACME-1".to_string()), "{s:?}");
-    assert_eq!(jira.described.len(), 12, "nothing written outside the linked projects");
+    assert_eq!(jira.described.len(), before, "nothing written outside the linked projects");
+}
+
+/// A split whose modules name one Jira story twice is refused before any module is written: no half-made cards,
+/// and a retry makes no duplicates.
+#[test]
+fn a_split_naming_one_story_twice_makes_no_card() {
+    let h = start_hub("split-same-story");
+    h.db.set_meta(cards::META_JIRA_PROJECT, "ENG").unwrap();
+    cards::create(&*h.db, "TEAM", "lead", input("Renewal reminders"), now()).unwrap();
+    let before = cards::board(&*h.db, now()).unwrap().cards.len();
+    let modules = || {
+        vec![
+            CardInput { jira_key: Some("ENG-9".into()), ..input("Send job") },
+            CardInput { jira_key: Some("ENG-9".into()), ..input("Templates") },
+        ]
+    };
+    let refused = cards::split(&*h.db, "TEAM", "lead", "TEAM-1", modules(), false, now()).unwrap_err();
+    assert!(refused.message.contains("named by another module"), "{}", refused.message);
+    assert_eq!(cards::board(&*h.db, now()).unwrap().cards.len(), before, "no module was written");
+    assert!(h.db.jira_holder("ENG-9").unwrap().is_none());
 }

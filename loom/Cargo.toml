@@ -5,7 +5,7 @@ edition = "2024"
 
 [workspace]
 # CER-651: the owner proof for Windows and Linux is its own small crate, so CI can build and test it on Windows.
-members = ["owner-proof"]
+members = ["owner-proof", "loom-ffi"]
 
 [features]
 # Store fault injection for the test suites only (`make -C loom test` turns it on); never in a built loom.
@@ -13,17 +13,18 @@ test-fault = []
 
 [dependencies]
 ammonia = "4.2.4"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "json", "matched-path"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "json", "matched-path", "ws"] }
 base64 = "0.22.1"
 clap = { version = "4.6.7", features = ["derive"] }
 crypto_box = "0.9.1"
 csv = "1.4.0"
 getrandom = "0.4.3"
-futures-util = { version = "0.3.34", default-features = false }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 mime_guess = "2.0.5"
 owner-proof = { path = "owner-proof" }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
 rusqlite = { version = "0.41.1", features = ["bundled", "hooks"] }
 rust-embed = { version = "8.13.0", features = ["debug-embed"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -31,6 +32,7 @@ serde_json = "1.0.154"
 sha2 = { version = "0.11.1", default-features = false }
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 toml = "1.1.8"
 ulid = "3.0.0"
 unicode-normalization = "0.1.26"
@@ -48,6 +50,7 @@ windows = { version = "=0.62.2", features = [
   "Win32_System_Console",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Threading",
+  "Win32_System_Time",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
