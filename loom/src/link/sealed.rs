@@ -13,10 +13,10 @@ use crate::cli::app::App;
 use crate::clock::Ts;
 use crate::domain::model::Source;
 use crate::domain::ops::{self, Ctx, emit};
-use crate::domain::team::sealed::{self as e2e, Boxed, LaptopKey, Payload, SealedKind};
+use crate::domain::team::sealed::{self as e2e, Boxed, KeyMark, LaptopKey, Payload, SealedKind};
 use crate::error::{Error, Result};
 use crate::hub::model::{LaptopKey as HubKey, SealedCopy, SealedWaiting};
-use crate::store::{EventQuery, Reader, Store as _, Tx};
+use crate::store::{Db, EventQuery, Reader, Store as _, Tx};
 
 pub const SENT: &str = "team.sealed.sent";
 pub const ARRIVED: &str = "team.sealed.arrived";
@@ -62,18 +62,22 @@ impl HttpTransport {
 const KEY_IN_STORE: &str = "team.key_in_store";
 
 pub(crate) fn key(app: &mut App) -> Result<LaptopKey> {
-    let before = app.db.read(|r| r.meta(KEY_IN_STORE))?.is_some();
     let store = app.secret_store()?;
-    // A key made now is marked before it is put in the store (R6-2): another process that then finds the store
-    // unusable sees the mark and refuses, instead of making a second key in a file.
     let path = app.db.path().to_path_buf();
-    let db = &mut app.db;
-    let mark = move || db.write(|tx| tx.set_meta(KEY_IN_STORE, "1"));
-    let (key, in_store) = LaptopKey::load_or_create(store, &path, before, mark)?;
-    if in_store && !before {
-        app.db.write(|tx| tx.set_meta(KEY_IN_STORE, "1"))?;
+    Ok(LaptopKey::load_or_create(store, &path, &mut Marked(&mut app.db))?.0)
+}
+
+/// The database's `KEY_IN_STORE` row.
+pub(crate) struct Marked<'a>(pub(crate) &'a mut Db);
+
+impl KeyMark for Marked<'_> {
+    fn is_set(&mut self) -> Result<bool> {
+        Ok(self.0.read(|r| r.meta(KEY_IN_STORE))?.is_some())
     }
-    Ok(key)
+
+    fn set(&mut self) -> Result<()> {
+        self.0.write(|tx| tx.set_meta(KEY_IN_STORE, "1"))
+    }
 }
 
 /// What this laptop takes now, by its owner's switches.

@@ -1419,7 +1419,7 @@ mod token_tests {
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
         let cli = system_store::for_db(true);
         write_token_in(cli, &token_secret(&db), "https://hub.example", "lhub_cli").unwrap();
-        let key = LaptopKey::load_or_create(cli, &db, false, || Ok(())).unwrap().0;
+        let key = LaptopKey::load_or_create(cli, &db, &mut sealed::Marked(&mut crate::store::Db::open(&db).unwrap())).unwrap().0;
 
         let embedded = |db: &std::path::Path| {
             let cfg = crate::config::Config::layered("", "test").unwrap();
@@ -1487,7 +1487,7 @@ mod token_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// R6-1: the person answered Deny to macOS's prompt for the hub token. The desktop's link loop and every other
+    /// The person answered Deny to macOS's prompt for the hub token. The desktop's link loop and every other
     /// use in this process get that refusal back without asking again, so no prompt comes back every 500 ms and no
     /// command waits on secrets.lock behind one; the refusal says what to do.
     #[test]

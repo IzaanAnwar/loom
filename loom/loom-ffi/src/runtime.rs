@@ -122,7 +122,8 @@ fn find_tool(name: &str) -> Option<PathBuf> {
 pub(crate) struct Runtime {
     app: App,
     poller: ChangePoller,
-    _live_link: Option<desktop::LiveLink>,
+    /// The background link; its refusal of a secret is what `shared.list` answers while it stands.
+    live_link: Option<desktop::LiveLink>,
     /// The config file this instance runs on, which the repo picker writes; with none (loom's built-in defaults) the
     /// picker makes the user's file, and the instance runs on it from then on.
     config_file: Option<PathBuf>,
@@ -156,7 +157,7 @@ impl Runtime {
         } else {
             Some(desktop::spawn(paths.database, app.cfg.clone(), config_file.clone())?)
         };
-        Ok(Self { app, poller, _live_link: live_link, config_file, sign_in: None })
+        Ok(Self { app, poller, live_link, config_file, sign_in: None })
     }
 
     pub(crate) fn dispatch(&mut self, name: &str, raw: &str) -> Result<Value> {
@@ -217,6 +218,9 @@ impl Runtime {
             Operation::SettingsSet => value(set_setting(&mut self.app, arguments(args)?)?),
             Operation::SharedList => {
                 empty(args)?;
+                if let Some(denied) = self.live_link.as_ref().and_then(desktop::LiveLink::denied) {
+                    return Err(denied);
+                }
                 value(self.app.read(|r, _| desktop::cached(r))?)
             }
             Operation::SharedCreate

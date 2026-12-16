@@ -148,6 +148,13 @@ pub fn max_ciphertext_b64(kind: SealedKind) -> usize {
     (kind.max_bytes() + 4 + 2 * MAX_LABEL + 512 + 16).div_ceil(3) * 4
 }
 
+/// Where a database records that its team key is in the system's store.
+pub trait KeyMark {
+    /// Whether it is recorded, read now.
+    fn is_set(&mut self) -> Result<bool>;
+    fn set(&mut self) -> Result<()>;
+}
+
 /// This laptop's key pair.
 pub struct LaptopKey {
     secret: SecretKey,
@@ -159,27 +166,26 @@ impl LaptopKey {
     }
 
     /// This laptop's key for the database `db`, and whether it is in `store` (`App::secret_store`): made there the
-    /// first time. Without a store (a test database) it is in `team.key` next to `db`, and so it is, with a warning,
-    /// where the store can't be used, until it has been in the store (`in_store_before`): from then on a store that
-    /// can't be used is refused, so this laptop never makes a second key.
-    /// The laptop's team key from the store, made there when there is none. `mark` records that the key lives in the
-    /// store: it runs under the secrets lock before a new key is put, so no other process ever sees a key in the store
-    /// without the mark, and none makes a second key in a file.
-    pub fn load_or_create(
-        store: Option<&dyn Store>,
-        db: &Path,
-        in_store_before: bool,
-        mark: impl FnOnce() -> Result<()>,
-    ) -> Result<(LaptopKey, bool)> {
+    /// first time. Without a store (a test database) it is in `team.key` next to `db`. Where the store can't be used it
+    /// is in that file too, with a warning, unless `mark` says the key is in the store: then the store is needed and
+    /// this laptop never makes a second key. A new key is marked under the secrets lock before it is put, and the
+    /// mark is read again after the store answered, so a process that waited on the lock while another made the key
+    /// sees its mark.
+    pub fn load_or_create(store: Option<&dyn Store>, db: &Path, mark: &mut dyn KeyMark) -> Result<(LaptopKey, bool)> {
         let secret = Secret::new(db, KEY_FILE, "the team key", |k| from_hex32(k).is_some());
         if let Some(store) = store {
             let made = || {
-                mark()?;
+                mark.set()?;
                 Ok(to_hex(&LaptopKey::generate().secret.to_bytes()))
             };
             match system_store::load_or_create(store, &secret, made)? {
-                Some(hex) => return Ok((LaptopKey::from_hex(&hex, "the system's store")?, true)),
-                None if in_store_before => {
+                Some(hex) => {
+                    if !mark.is_set()? {
+                        mark.set()?;
+                    }
+                    return Ok((LaptopKey::from_hex(&hex, "the system's store")?, true));
+                }
+                None if mark.is_set()? => {
                     return Err(Error::refused(format!(
                         "this laptop's team key is in the system's credential store, which can't be used now, so \
                          nothing was sealed or opened: {}. Then try again.",
@@ -344,14 +350,14 @@ mod tests {
             .join(format!("loom-key-{}", crate::domain::ops::new_id("2026-11-30T10:00:00Z".parse().unwrap())));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("loom.db");
-        let a = LaptopKey::load_or_create(None, &db, false, || Ok(())).unwrap().0;
-        let b = LaptopKey::load_or_create(None, &db, false, || Ok(())).unwrap().0;
+        let a = LaptopKey::load_or_create(None, &db, &mut Mark::default()).unwrap().0;
+        let b = LaptopKey::load_or_create(None, &db, &mut Mark::default()).unwrap().0;
         assert_eq!(a.public_hex(), b.public_hex());
         let mode = std::fs::metadata(dir.join(KEY_FILE)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         std::fs::set_permissions(dir.join(KEY_FILE), std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(
-            LaptopKey::load_or_create(None, &db, false, || Ok(())).err().is_some_and(|e| e.message.contains("chmod 600")),
+            LaptopKey::load_or_create(None, &db, &mut Mark::default()).err().is_some_and(|e| e.message.contains("chmod 600")),
             "a readable key is refused"
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -374,38 +380,85 @@ mod tests {
         let old = LaptopKey::generate();
         std::fs::write(dir.join(KEY_FILE), to_hex(&old.secret.to_bytes())).unwrap();
         let store = Fake::default();
-        let moved = LaptopKey::load_or_create(Some(&store), &db, false, || Ok(())).unwrap().0;
+        let moved = LaptopKey::load_or_create(Some(&store), &db, &mut Mark::default()).unwrap().0;
         assert_eq!(moved.public_hex(), old.public_hex(), "the file's key moved in");
         assert!(!dir.join(KEY_FILE).exists(), "the old file is gone");
-        assert_eq!(LaptopKey::load_or_create(Some(&store), &db, false, || Ok(())).unwrap().0.public_hex(), old.public_hex());
+        assert_eq!(LaptopKey::load_or_create(Some(&store), &db, &mut Mark::default()).unwrap().0.public_hex(), old.public_hex());
 
         let fresh = Fake::default();
         let other = dir.join("other").join("loom.db");
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
-        let made = LaptopKey::load_or_create(Some(&fresh), &other, false, || Ok(())).unwrap().0;
-        assert_eq!(LaptopKey::load_or_create(Some(&fresh), &other, false, || Ok(())).unwrap().0.public_hex(), made.public_hex());
+        let made = LaptopKey::load_or_create(Some(&fresh), &other, &mut Mark::default()).unwrap().0;
+        assert_eq!(LaptopKey::load_or_create(Some(&fresh), &other, &mut Mark::default()).unwrap().0.public_hex(), made.public_hex());
         assert!(fresh.only().is_some() && !other.with_file_name(KEY_FILE).exists(), "made in the store only");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// R6-2: a new key is marked as kept in the store before the store holds it, so no other process can see the key
-    /// without the mark (and make a second one in a file); a key that is already there is not marked again.
+    /// A database's mark in memory; `on_set` runs when it is set.
+    #[derive(Default)]
+    struct Mark<'a> {
+        set: bool,
+        on_set: Option<Box<dyn FnMut() + 'a>>,
+    }
+
+    impl KeyMark for Mark<'_> {
+        fn is_set(&mut self) -> Result<bool> {
+            Ok(self.set)
+        }
+
+        fn set(&mut self) -> Result<()> {
+            if let Some(on_set) = &mut self.on_set {
+                on_set();
+            }
+            self.set = true;
+            Ok(())
+        }
+    }
+
+    /// A new key is marked as kept in the store before the store holds it, so no other process can see the key
+    /// without the mark (and make a second one in a file); a key that is already there and marked is not marked
+    /// again.
     #[test]
     fn a_new_key_is_marked_before_the_store_holds_it() {
         use crate::system_store::fake::Fake;
         let dir = scratch("mark");
         let db = dir.join("loom.db");
         let store = Fake::default();
-        let marked = std::cell::Cell::new(false);
-        let mark = || {
-            assert!(store.items.borrow().is_empty(), "the store holds no key yet when it is marked");
-            marked.set(true);
-            Ok(())
+        let mut mark = Mark {
+            on_set: Some(Box::new(|| assert!(store.items.borrow().is_empty(), "the store holds no key yet"))),
+            ..Default::default()
         };
-        LaptopKey::load_or_create(Some(&store), &db, false, mark).unwrap();
-        assert!(marked.get() && store.only().is_some());
+        LaptopKey::load_or_create(Some(&store), &db, &mut mark).unwrap();
+        assert!(mark.set && store.only().is_some());
         crate::system_store::forget(&Secret::new(&db, KEY_FILE, "the team key", |_| true));
-        LaptopKey::load_or_create(Some(&store), &db, true, || panic!("an existing key is not marked again")).unwrap();
+        let mut marked = Mark { set: true, on_set: Some(Box::new(|| panic!("an existing key is not marked again"))) };
+        LaptopKey::load_or_create(Some(&store), &db, &mut marked).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A process that finds the store unusable decides from the mark as it is after the store answered, never from a
+    /// value read before it waited on the secrets lock: another process that made the key while it waited marked it,
+    /// so it refuses instead of making a second key in a file.
+    #[test]
+    fn a_key_marked_while_waiting_on_the_lock_is_never_made_again_in_a_file() {
+        use crate::system_store::fake::Fake;
+        let dir = scratch("mark-late");
+        let db = dir.join("loom.db");
+        let store = Fake::unusable();
+        /// Another process marks the key once this one has asked the store, while it waited on the lock.
+        struct MarkedWhileWaiting<'a>(&'a Fake);
+        impl KeyMark for MarkedWhileWaiting<'_> {
+            fn is_set(&mut self) -> Result<bool> {
+                Ok(self.0.reads.get() > 0)
+            }
+            fn set(&mut self) -> Result<()> {
+                panic!("an unusable store makes no key")
+            }
+        }
+        let mut waited = MarkedWhileWaiting(&store);
+        let e = LaptopKey::load_or_create(Some(&store), &db, &mut waited).err().expect("refused");
+        assert!(e.message.contains("can't be used now"), "{}", e.message);
+        assert!(!dir.join(KEY_FILE).exists(), "no second key in a file");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -415,13 +468,13 @@ mod tests {
         use crate::system_store::fake::Fake;
         let dir = scratch("file");
         let db = dir.join("loom.db");
-        let a = LaptopKey::load_or_create(Some(&Fake::unusable()), &db, false, || Ok(())).unwrap().0;
+        let a = LaptopKey::load_or_create(Some(&Fake::unusable()), &db, &mut Mark::default()).unwrap().0;
         assert!(dir.join(KEY_FILE).exists());
         if cfg!(unix) {
             assert_eq!(crate::sys::mode(&std::fs::metadata(dir.join(KEY_FILE)).unwrap()), Some(0o600));
         }
-        assert_eq!(LaptopKey::load_or_create(Some(&Fake::unusable()), &db, false, || Ok(())).unwrap().0.public_hex(), a.public_hex());
-        assert_eq!(LaptopKey::load_or_create(None, &db, false, || Ok(())).unwrap().0.public_hex(), a.public_hex());
+        assert_eq!(LaptopKey::load_or_create(Some(&Fake::unusable()), &db, &mut Mark::default()).unwrap().0.public_hex(), a.public_hex());
+        assert_eq!(LaptopKey::load_or_create(None, &db, &mut Mark::default()).unwrap().0.public_hex(), a.public_hex());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

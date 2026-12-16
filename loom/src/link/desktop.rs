@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -17,6 +17,7 @@ use crate::domain::team::rules::PresenceRow;
 use crate::error::{Error, Result};
 use crate::hub::{desktop::FeedPage, http};
 use crate::store::{Reader, Tx};
+use crate::system_store;
 
 const PAUSE: Duration = Duration::from_millis(500);
 const EXCHANGE: Duration = Duration::from_secs(2);
@@ -250,11 +251,42 @@ fn publish_if_changed(app: &mut App, hub: &HttpTransport, meta: &str, key: &str,
     Ok(())
 }
 
-pub struct LiveLink(Arc<AtomicBool>);
+/// The background link; dropping it stops it.
+pub struct LiveLink {
+    stopped: Arc<AtomicBool>,
+    denied: Denied,
+}
+
+impl LiveLink {
+    /// Why the link can't reach the hub when the person refused loom a secret it needs (Deny on macOS's Keychain
+    /// prompt): the loop has no one to tell, so the desktop shows it.
+    pub fn denied(&self) -> Option<Error> {
+        self.denied.get()
+    }
+}
 
 impl Drop for LiveLink {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The link's last refusal of a secret, until a pass gets past it.
+#[derive(Clone, Default)]
+struct Denied(Arc<Mutex<Option<Error>>>);
+
+impl Denied {
+    fn note<T>(&self, result: &Result<T>) {
+        let Ok(mut denied) = self.0.lock() else { return };
+        match result {
+            Ok(_) => *denied = None,
+            Err(e) if system_store::is_denied(e) => *denied = Some(e.clone()),
+            Err(_) => {}
+        }
+    }
+
+    fn get(&self) -> Option<Error> {
+        self.0.lock().ok().and_then(|d| d.clone())
     }
 }
 
@@ -263,6 +295,8 @@ impl Drop for LiveLink {
 pub fn spawn(database: PathBuf, cfg: Config, config_file: Option<PathBuf>) -> Result<LiveLink> {
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
+    let denied = Denied::default();
+    let noted = denied.clone();
     let watch = ConfigWatch::new(config_file);
     std::thread::Builder::new().name("loom-shared-link".into()).spawn(move || {
         let Ok(mut app) = App::open_embedded(cfg, &database, Caller::default(), Box::new(SystemClock)) else { return };
@@ -270,8 +304,11 @@ pub fn spawn(database: PathBuf, cfg: Config, config_file: Option<PathBuf>) -> Re
         let mut live = Live { config: watch, ..Default::default() };
         while !stop.load(Ordering::Relaxed) {
             // An error while `link join` is between storing a new hub's token and committing its URL: wait, never connect.
-            if let Ok(Some(hub)) = linked_hub(&mut app) {
-                let _ = connected(&mut app, &hub, &runtime, &stop, &mut live);
+            let linked = linked_hub(&mut app);
+            noted.note(&linked);
+            if let Ok(Some(hub)) = linked {
+                let pass = connected(&mut app, &hub, &runtime, &stop, &mut live);
+                noted.note(&pass);
                 if pull(&mut app, &hub).unwrap_or(false) {
                     live.wake = true;
                 }
@@ -280,7 +317,7 @@ pub fn spawn(database: PathBuf, cfg: Config, config_file: Option<PathBuf>) -> Re
             std::thread::sleep(PAUSE);
         }
     })?;
-    Ok(LiveLink(stopped))
+    Ok(LiveLink { stopped, denied })
 }
 
 /// The background link's timers: parts and presence every couple of seconds, a full pass every minute, and a room
@@ -384,6 +421,19 @@ fn connected(app: &mut App, hub: &HttpTransport, rt: &tokio::runtime::Runtime, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The person's Deny stays shown until a pass gets past it; any other failure leaves it as it was.
+    #[test]
+    fn a_denied_secret_is_shown_until_a_pass_gets_past_it() {
+        let denied = Denied::default();
+        let refusal: Result<()> = Err(system_store::denied());
+        denied.note(&refusal);
+        assert!(denied.get().is_some_and(|e| system_store::is_denied(&e)));
+        denied.note::<()>(&Err(Error::internal("the hub is down")));
+        assert!(denied.get().is_some(), "an outage doesn't hide the refusal");
+        denied.note(&Ok(()));
+        assert!(denied.get().is_none(), "a pass that got through clears it");
+    }
 
     /// A room backoff keeps the wake and retries at the hub's deadline; only a pass that ran
     /// through clears it.

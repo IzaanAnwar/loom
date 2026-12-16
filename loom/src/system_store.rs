@@ -147,13 +147,22 @@ fn db_account(db: &Path) -> String {
 /// How long this process leaves a secret alone after the person refused loom's read of it (macOS asks; Deny).
 const REFUSED_FOR: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
-/// The store refused to give loom the secret because the person said no (macOS: Deny on the Keychain's prompt).
-/// It is remembered per secret and process, so loom never asks again on a background loop.
-pub fn denied(what: &str) -> Error {
+/// The store's answer when the person said no to macOS's prompt for one of loom's items (Deny). The store doesn't
+/// know which secret it is: `named` puts the secret's name in.
+pub fn denied() -> Error {
+    let mut e = Error::refused("macOS asked whether loom may use its secret in the Keychain and the answer was Deny");
+    e.details = serde_json::json!({"store": "denied"});
+    e
+}
+
+/// The refusal of `s`, for the person: what to allow, and when loom asks again. Only a secret read under a link
+/// (the hub token) is asked for again by the next `loom link join`.
+fn denial(s: &Secret) -> Error {
+    let again = if s.under.is_empty() { "" } else { ", or after the next `loom link join`" };
     let mut e = Error::refused(format!(
-        "macOS was asked to let loom read {what} from the Keychain and the answer was Deny: open Keychain Access, find \
-         the \"loom\" item and allow loom, or answer Always Allow when it asks. loom asks again in a few minutes, or \
-         after `loom link join`"
+        "macOS asked whether loom may use {} in the Keychain and the answer was Deny: open Keychain Access, find the \
+         \"loom\" item and allow loom, or answer Always Allow when it asks. loom asks again in a few minutes{again}",
+        s.what
     ));
     e.details = serde_json::json!({"store": "denied"});
     e
@@ -176,11 +185,17 @@ fn refused(s: &Secret) -> Option<Error> {
     refusals
         .get(&s.account)
         .filter(|(under, at)| *under == s.under && at.elapsed() < REFUSED_FOR)
-        .map(|_| denied(s.what))
+        .map(|_| denial(s))
 }
 
-/// Remembers a refusal from the store, so the next use answers it without asking again.
+/// The store's refusal, with the secret's name in it.
+fn named<T>(s: &Secret, result: Result<T>) -> Result<T> {
+    result.map_err(|e| if is_denied(&e) { denial(s) } else { e })
+}
+
+/// Remembers a refusal of a read, so the next use answers it without asking again.
 fn noted<T>(s: &Secret, result: Result<T>) -> Result<T> {
+    let result = named(s, result);
     if let Err(e) = &result
         && is_denied(e)
         && let Ok(mut refusals) = refusals().lock()
@@ -272,7 +287,7 @@ pub fn load_or_create(store: &dyn Store, s: &Secret, make: impl FnOnce() -> Resu
 
 /// Puts `value` in the store and deletes the old file, which it replaces; false when the store can't be used.
 pub fn keep(store: &dyn Store, s: &Secret, value: &str) -> Result<bool> {
-    let kept = locked(s, || Ok(matches!(put(store, s, value)?, Held::Value(_))))?;
+    let kept = named(s, locked(s, || Ok(matches!(put(store, s, value)?, Held::Value(_)))))?;
     if kept {
         remember(s, value);
     }
@@ -286,7 +301,7 @@ pub fn delete(store: Option<&dyn Store>, s: &Secret) -> Result<bool> {
     let cleared = match store.map(|store| store.delete(&s.account)) {
         None | Some(Ok(_)) => true,
         Some(Err(None)) => false,
-        Some(Err(Some(e))) => return Err(e),
+        Some(Err(Some(e))) => return named(s, Err(e)),
     };
     remove(&s.file)?;
     Ok(cleared)
@@ -404,7 +419,7 @@ mod keychain {
 
     fn failed(what: &str, e: SecError) -> Option<Error> {
         if DENIED.contains(&e.code()) {
-            return Some(super::denied("its secret"));
+            return Some(super::denied());
         }
         (!UNUSABLE.contains(&e.code())).then(|| {
             Error::internal(format!("Keychain {what}: {}", e.message().unwrap_or_else(|| e.code().to_string())))
@@ -657,7 +672,7 @@ pub(crate) mod fake {
     pub struct Fake {
         pub items: RefCell<BTreeMap<String, String>>,
         pub unusable: Cell<bool>,
-        /// Answers every read as the person's Deny.
+        /// Answers every read, write and delete as the person's Deny.
         pub denies: Cell<bool>,
         /// How many reads reached it.
         pub reads: Cell<usize>,
@@ -699,7 +714,7 @@ pub(crate) mod fake {
         fn read(&self, account: &str) -> Reply<Option<String>> {
             self.reads.set(self.reads.get() + 1);
             if self.denies.get() {
-                return Err(Some(super::denied("the test secret")));
+                return Err(Some(super::denied()));
             }
             if self.unusable.get() {
                 return Err(None);
@@ -708,6 +723,9 @@ pub(crate) mod fake {
         }
 
         fn write(&self, account: &str, _label: &str, value: &str) -> Reply<()> {
+            if self.denies.get() {
+                return Err(Some(super::denied()));
+            }
             if self.unusable.get() {
                 return Err(None);
             }
@@ -716,6 +734,9 @@ pub(crate) mod fake {
         }
 
         fn delete(&self, account: &str) -> Reply<bool> {
+            if self.denies.get() {
+                return Err(Some(super::denied()));
+            }
             if self.unusable.get() {
                 return Err(None);
             }
@@ -751,7 +772,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// R6-1: the person answered Deny on macOS's prompt. The refusal stands for this process and secret: later uses
+    /// The person answered Deny on macOS's prompt. The refusal stands for this process and secret: later uses
     /// answer it at once and never ask the store again (no prompt every pass, no secrets.lock held behind one), and
     /// nothing is made in its place. A new link (another `under`) asks once more.
     #[test]
@@ -764,10 +785,13 @@ mod tests {
         for _ in 0..3 {
             let e = load(&store, &token).unwrap_err();
             assert!(is_denied(&e) && e.message.contains("Keychain Access"), "{}", e.message);
+            assert!(e.message.contains("use the hub token") && e.message.contains("link join"), "{}", e.message);
         }
         assert_eq!(store.reads.get(), 1, "the refused read is asked once");
         for _ in 0..3 {
-            assert!(is_denied(&load_or_create(&store, &key, || Ok("cd".repeat(32))).unwrap_err()));
+            let e = load_or_create(&store, &key, || Ok("cd".repeat(32))).unwrap_err();
+            assert!(is_denied(&e) && e.message.contains("use the team key"), "{}", e.message);
+            assert!(!e.message.contains("link join"), "only the hub token comes back with a link: {}", e.message);
         }
         assert_eq!(store.reads.get(), 2, "the team key's room pass asks once too");
         assert!(store.items.borrow().is_empty() && !key.file.exists(), "no second key is made over a refusal");
@@ -775,6 +799,26 @@ mod tests {
         store.denies.set(false);
         store.put(&relinked, &"ab".repeat(32));
         assert_eq!(load(&store, &relinked).unwrap(), Held::Value("ab".repeat(32)), "a new link asks again");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A Deny on putting or deleting a secret names the secret and says "use", never "read", and leaves later reads
+    /// free to ask.
+    #[test]
+    fn a_refused_write_or_delete_names_its_secret() {
+        let dir = scratch("denied-write");
+        let token = Secret::new(&dir.join("loom.db"), "hub.token", "the hub token", hex).under("gen-1");
+        let store = Fake::default();
+        store.denies.set(true);
+        let kept = keep(&store, &token, &"ab".repeat(32)).unwrap_err();
+        let deleted = delete(Some(&store), &token).unwrap_err();
+        for e in [&kept, &deleted] {
+            assert!(is_denied(e) && e.message.contains("use the hub token"), "{}", e.message);
+            assert!(!e.message.contains("read"), "{}", e.message);
+        }
+        store.denies.set(false);
+        store.put(&token, &"ab".repeat(32));
+        assert_eq!(load(&store, &token).unwrap(), Held::Value("ab".repeat(32)), "a refused write is not a refused read");
         let _ = fs::remove_dir_all(&dir);
     }
 
