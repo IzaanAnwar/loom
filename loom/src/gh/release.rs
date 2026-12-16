@@ -813,6 +813,16 @@ mod tests {
         let e = check_origin(&ghes, &dir, "otherowner/loom").unwrap_err();
         assert!(e.message.contains("a clone of github.com/someone/loom,"), "{}", e.message);
         assert!(!e.message.contains("example-password") && !e.message.contains("someone:"), "{}", e.message);
+        // The configured repo stays itself with a credential, a port or another capitalisation of its host.
+        for remote in [
+            "https://x-access-token:example-password@github.com/otherowner/loom.git",
+            "ssh://git@github.com:22/otherowner/loom",
+            "https://GitHub.com/otherowner/loom",
+        ] {
+            run(&["remote", "set-url", "origin", remote]);
+            assert_eq!(repo_of_checkout(&gh, &dir).as_deref(), Some("desktop"), "{remote}");
+            assert!(check_origin(&gh, &dir, "otherowner/loom").is_ok(), "{remote}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -955,16 +965,14 @@ pub fn check_origin(gh: &super::GhConfig, dir: &Path, full: &str) -> Result<()> 
     )))
 }
 
-/// The `owner/name` of a GitHub remote URL (https, ssh or scp form) on github.com or `[gh] host`.
+/// The `owner/name` of a remote on github.com or `[gh] host`, in any form git takes (https, ssh with a user or port,
+/// scp), whatever credentials it carries and however its host is capitalised.
 pub fn remote_slug(gh: &super::GhConfig, url: &str) -> Option<String> {
     let ep = super::api::Endpoints::for_host(&gh.host).ok()?;
-    let host = ep.web.split_once("://").map_or(ep.web.as_str(), |(_, h)| h);
-    let path = [format!("https://{host}/"), format!("git@{host}:"), format!("ssh://git@{host}/")]
-        .iter()
-        .find_map(|p| url.strip_prefix(p.as_str()).map(str::to_string))?;
-    let full = path.trim_end_matches('/').trim_end_matches(".git");
-    let (owner, name) = full.split_once('/')?;
-    (super::is_slug(owner) && super::is_slug(name)).then(|| full.to_string())
+    let ours = ep.web.split_once("://").map_or(ep.web.as_str(), |(_, h)| h);
+    let (host, path) = remote_parts(url)?;
+    let (owner, name) = path.split_once('/')?;
+    (host.eq_ignore_ascii_case(ours) && super::is_slug(owner) && super::is_slug(name)).then(|| path.to_string())
 }
 
 #[cfg(test)]
