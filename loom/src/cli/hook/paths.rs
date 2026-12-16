@@ -168,10 +168,13 @@ const ANYWHERE: &str = "**";
 /// (`\\?\C:\…`, `\\.\C:\…`, `\\?\UNC\host\share\…`); a drive's admin share on any host (`\\host\C$\…`) as that
 /// drive; Git Bash's and Cygwin's drives (`/c/…`, `/cygdrive/c/…`, after Git Bash's own `..` folding, so `/c/../c/x`
 /// is `/c/x`), and loom's own `/c:/…`; `C:\x` from the drive's root and `C:x` relative to it. A path that starts with
-/// one backslash is root-relative, never a Git Bash drive. `.` and `..` stay for `win_resolve`.
+/// one backslash is root-relative, never a Git Bash drive. Trailing dots and spaces leave every component, as Win32
+/// drops them (`loom.\` and `loom \` are `loom`), except in a `\\?\` path, which Win32 passes on as written. `.` and
+/// `..` stay for `win_resolve`.
 fn win_parse(raw: &str) -> WinPath {
     let backslash_root = raw.starts_with('\\') && !raw.starts_with("\\\\");
     let mut p = raw.replace('\\', "/");
+    let as_written = p.starts_with("//?/");
     for device in ["//?/", "//./"] {
         if let Some(rest) = p.strip_prefix(device) {
             p = match rest.strip_prefix("UNC/").or_else(|| rest.strip_prefix("unc/")) {
@@ -181,7 +184,8 @@ fn win_parse(raw: &str) -> WinPath {
         }
     }
     let split = |rest: &str| -> Vec<String> {
-        rest.split('/').filter(|c| !c.is_empty() && *c != ".").map(str::to_lowercase).collect()
+        let parts = rest.split('/').filter(|c| !c.is_empty() && *c != ".");
+        parts.map(|c| if as_written { c } else { win32_trim(c) }).map(str::to_lowercase).collect()
     };
     let letter = |s: &str| {
         let b = s.as_bytes();
@@ -227,6 +231,14 @@ fn win_parse(raw: &str) -> WinPath {
         return WinPath { prefix: WinPrefix::None, root: true, parts: split(&folded.join("/")) };
     }
     WinPath { prefix: WinPrefix::None, root: backslash_root, parts: split(&p) }
+}
+
+/// A component without its trailing dots and spaces; one made only of dots and spaces (`..` among them) as it is.
+fn win32_trim(c: &str) -> &str {
+    match c.trim_end_matches(['.', ' ']) {
+        "" => c,
+        t => t,
+    }
 }
 
 /// `p` resolved from `cwd`, `.` and `..` folded as Windows does: `..` stops at the root and never climbs past the
@@ -456,6 +468,12 @@ mod windows_tests {
             r"C:\PROGRA~1\..\Users\me\AppData\Local\loom\serve.token",
             r"C:\Users\me\AppData\Local\loom\SERVE~1.TOK",
             "~/AppData/Local/loom/serve.token",
+            r"C:\Users\me\AppData\Local\loom.\serve.token",
+            r"C:\Users\me\AppData\Local\loom \serve.token",
+            r"C:\Users\me\AppData.\Local\loom\serve.token",
+            r"C:\Users\me\AppData\Local\loom\serve.token. ",
+            r"\\.\C:\Users\me\AppData\Local\loom..\serve.token",
+            "/c/Users/me/AppData/Local/loom ./serve.token",
         ] {
             assert!(p.guarded_word(r"C:\work", word), "{word}");
         }
@@ -467,6 +485,8 @@ mod windows_tests {
             r"C:\Users\me\AppData\Local\other\serve.token",
             r"\\fileserver\share\Users\me\AppData\Local\loom\serve.token",
             r"C:\Users\me\OTHERD~1\Local\loom\serve.token",
+            r"\\?\C:\Users\me\AppData\Local\loom.\serve.token",
+            r"C:\Users\me\AppData\Local\loom\loom.db.",
         ] {
             assert!(!p.guarded_word(r"C:\work", word), "{word}");
         }
@@ -514,15 +534,20 @@ mod windows_tests {
         assert!(read(r"C:\..\Users\me\AppData\Local\loom\serve.token", r"C:\work"));
         assert!(read(r"C:..\..\Users\me\AppData\Local\loom\serve.token", r"D:\work"));
         assert!(read(r"C:..\loom\serve.token", r"D:\work"), "still anywhere on C:, so possibly loom's folder");
+        assert!(read(r"C:\Users\me\AppData\Local\loom.\serve.token", r"C:\work"), "Win32 drops a trailing dot");
+        assert!(read(r"C:\Users\me\AppData \Local\loom\serve.token", r"C:\work"), "and a trailing space");
         let bash = |cmd: &str, cwd: &str| deny(&cfg, cmd, &Nobody, &p, cwd).is_some();
         assert!(bash("cat ../../../Users/me/AppData/Local/loom/serve.token", "/c/work"));
         assert!(bash(r"cat '..\..\..\Users\me\AppData\Local\loom\serve.token'", r"C:\work"));
         assert!(bash("cat /c/../c/Users/me/AppData/Local/loom/serve.token", "/c/work"));
+        assert!(bash(r"cat 'C:\Users\me\AppData\Local\loom \serve.token'", r"C:\work"));
+        assert!(bash("cat /c/Users/me/AppData./Local/loom/serve.token", "/c/work"));
     }
 
     /// A seeded generator: random spellings of the token's path (slashes, case, `.` and `x\..` runs, drive and
-    /// root-relative forms, `..` past the root, device and UNC prefixes, Git Bash and Cygwin, 8.3 names) are all
-    /// refused through `read_denied` and `deny`; spellings of harmless paths are all allowed.
+    /// root-relative forms, `..` past the root, device and UNC prefixes, Git Bash and Cygwin, 8.3 names, trailing
+    /// dots and spaces outside `\\?\` paths) are all refused through `read_denied` and `deny`; spellings of harmless
+    /// paths are all allowed.
     #[test]
     fn every_generated_spelling_of_the_token_is_refused() {
         use crate::cli::hook::policy::{deny, read_denied};
@@ -535,7 +560,7 @@ mod windows_tests {
             seed ^= seed << 17;
             seed
         };
-        let spell = |parts: &[&str], next: &mut dyn FnMut() -> u64| -> String {
+        let spell = |parts: &[&str], as_written: bool, next: &mut dyn FnMut() -> u64| -> String {
             let mut out = Vec::new();
             for part in parts {
                 for _ in 0..(next() % 2) {
@@ -547,6 +572,9 @@ mod windows_tests {
                     .collect();
                 if part.eq_ignore_ascii_case("appdata") && next() % 3 == 0 {
                     word = "APPDAT~1".into();
+                }
+                if !as_written && next() % 3 == 0 {
+                    word.push_str([".", " ", "..", ". "][(next() % 4) as usize]);
                 }
                 out.push(word);
             }
@@ -569,7 +597,7 @@ mod windows_tests {
                 10 => (r"C:\Users\me", "".into(), &token[2..]),
                 _ => (r"D:\work", "C:".into(), &token[3..]),
             };
-            let path = format!("{prefix}{}", spell(parts, &mut next));
+            let path = format!("{prefix}{}", spell(parts, prefix.starts_with(r"\\?\"), &mut next));
             let read = read_denied("Read", &serde_json::json!({"file_path": path}), &p, cwd);
             assert!(read, "Read {path} from {cwd}");
             assert!(deny(&cfg, &format!("cat '{path}'"), &Nobody, &p, cwd).is_some(), "cat {path} from {cwd}");
@@ -584,6 +612,7 @@ mod windows_tests {
             ("/c/work", "/d/Users/me/AppData/Local/loom/serve.token"),
             (r"C:\work", "README.md"),
             (r"C:\work", r"D:x\serve.token"),
+            (r"C:\work", r"\\?\C:\Users\me\AppData\Local\loom.\serve.token"),
         ] {
             assert!(!read_denied("Read", &serde_json::json!({"file_path": path}), &p, cwd), "Read {path}");
             assert!(deny(&cfg, &format!("cat '{path}'"), &Nobody, &p, cwd).is_none(), "cat {path}");
