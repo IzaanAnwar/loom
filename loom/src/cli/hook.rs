@@ -250,8 +250,14 @@ fn shown(r: &dyn Reader, now: crate::clock::Ts, session: Option<&str>) -> Result
 }
 
 impl Shown {
+    /// At start: the session's items and the count of other sessions'.
     fn text(&self) -> String {
         text::decisions_for(&self.mine, &self.briefs, self.others)
+    }
+
+    /// On a prompt: the session's items only; the count of other sessions' was given at start.
+    fn own_text(&self) -> String {
+        text::decisions_for(&self.mine, &self.briefs, 0)
     }
 }
 
@@ -434,7 +440,7 @@ fn remember_reminder(tx: &mut dyn Tx, sid: &str, decisions: &[Decision]) -> Resu
     Ok(same && !now.is_empty())
 }
 
-/// Each prompt: the open decisions (one line while they are what the session was last shown), and the messages that reached this session since its last turn (read once:
+/// Each prompt: the open decisions (nothing while they are what the session was last shown), and the messages that reached this session since its last turn (read once:
 /// they are marked read here). A prompt proves the session is live, so one loom never saw start (it began
 /// before the plugin's hooks were installed) or wrongly ended is started here.
 fn context(app: &mut App, input: &Input) -> Result<Out> {
@@ -516,7 +522,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
             "reason": "loom: those messages were already shown in the last turn (after a tool call); nothing new",
         })));
     }
-    let reminder = if repeated { text::decisions_unchanged(&decisions.mine) } else { decisions.text() };
+    let reminder = if repeated { String::new() } else { decisions.own_text() };
     let parts: Vec<String> =
         [answered, named, text::messages(&messages), reminder].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
@@ -1510,28 +1516,40 @@ fn stop(app: &mut App, input: &Input) -> Result<Out> {
     Ok(out)
 }
 
+/// D-1647: a reply must carry the "Needs you" block when the owner items this session presents changed since its
+/// last reply that ended (the first reply included); the list it ends with is remembered.
 fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     if input.stop_hook_active {
         return Ok(silent());
     }
-    let (open, briefs) = app.read(|r, ctx| {
-        let s = shown(r, ctx.now, input.session_id.as_deref())?;
+    let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
+    let key = format!("{NEEDS_YOU}{sid}");
+    let (open, briefs, last_shown) = app.read(|r, ctx| {
+        let s = shown(r, ctx.now, Some(sid))?;
         let open: Vec<Decision> = text::owner_actionable(&s.mine).cloned().collect();
-        Ok((open, s.briefs))
+        Ok((open, s.briefs, r.meta(&key)?))
     })?;
-    if open.is_empty() {
+    let now_shown = text::fingerprint(&open);
+    if last_shown.as_deref() == Some(now_shown.as_str()) {
         return Ok(silent());
     }
-    let last = match &input.last_assistant_message {
-        Some(m) => Some(m.clone()),
-        None => input.transcript_path.as_deref().and_then(system::last_assistant_text),
-    };
-    let Some(last) = last.filter(|m| !m.is_empty()) else { return Ok(silent()) };
-    if last.to_ascii_lowercase().contains("needs you") {
-        return Ok(silent());
+    if !open.is_empty() {
+        let last = match &input.last_assistant_message {
+            Some(m) => Some(m.clone()),
+            None => input.transcript_path.as_deref().and_then(system::last_assistant_text),
+        };
+        let Some(last) = last.filter(|m| !m.is_empty()) else { return Ok(silent()) };
+        if !last.to_ascii_lowercase().contains("needs you") {
+            return Ok(reply(json!({"decision": "block", "reason": text::stop_reason_for(&open, &briefs)})));
+        }
     }
-    Ok(reply(json!({"decision": "block", "reason": text::stop_reason_for(&open, &briefs)})))
+    app.write(Source::Hook, |tx, _| tx.set_meta(&key, &now_shown))?;
+    Ok(silent())
 }
+
+/// The owner items a session's last reply presented (`text::fingerprint`): a reply needs a "Needs you" block only
+/// when the list differs from it.
+const NEEDS_YOU: &str = "needs_you.";
 
 fn stop_failure(app: &mut App, input: &Input) -> Result<Out> {
     let error = input.error.as_deref().unwrap_or("unknown");
