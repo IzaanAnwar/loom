@@ -427,12 +427,14 @@ pub fn pass(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound) -> Re
     if !take_lease(app, &holder)? {
         return Ok(Pass { offline: Some("another link pass is running; this one waits its turn".into()), ..Default::default() });
     }
-    pass_holding(app, hub, rules, &holder)
+    let done = pass_held(app, hub, rules, &holder);
+    give_lease_back(app, &holder);
+    done
 }
 
-/// How long `loom link sync` waits for another pass to end, and how often it looks.
-const SYNC_WAITS: std::time::Duration = std::time::Duration::from_secs(120);
-const SYNC_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long a command waits for another pass to end, and how often it looks.
+const IN_TURN_WAITS: std::time::Duration = std::time::Duration::from_secs(120);
+const IN_TURN_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// CER-849: `loom link sync`'s pass waits its turn: while another pass holds the link lease, `wait` says whether to
 /// keep waiting (it sleeps between looks), and this pass runs once that one ended. Exit 3 when `wait` gives up.
@@ -442,6 +444,29 @@ pub fn pass_in_turn(
     rules: &dyn rules::Outbound,
     wait: &mut dyn FnMut() -> bool,
 ) -> Result<Pass> {
+    in_turn(app, wait, |app, holder| pass_held(app, hub, rules, holder))
+}
+
+/// A command's wait for the link: a note on stderr once, then a look every `IN_TURN_POLL` for `IN_TURN_WAITS`.
+fn waiting_in_turn() -> impl FnMut() -> bool {
+    let started = std::time::Instant::now();
+    let mut said = false;
+    move || {
+        if !said {
+            eprintln!("loom: another link pass is running; this one waits for it to end");
+            said = true;
+        }
+        std::thread::sleep(IN_TURN_POLL);
+        started.elapsed() < IN_TURN_WAITS
+    }
+}
+
+/// Runs `run` under the link lease, waiting for another holder to end while `wait` agrees.
+fn in_turn<T>(
+    app: &mut App,
+    wait: &mut dyn FnMut() -> bool,
+    run: impl FnOnce(&mut App, &str) -> Result<T>,
+) -> Result<T> {
     let holder = crate::server::random_hex(8)?;
     while !take_lease(app, &holder)? {
         if !wait() {
@@ -449,13 +474,15 @@ pub fn pass_in_turn(
                 crate::error::ErrorCode::Timeout,
                 format!(
                     "another link pass has run for over {}s and still holds the link; nothing was sent this time, \
-                     the queue stays (`loom link sync` again once it ends)",
-                    SYNC_WAITS.as_secs()
+                     the queue stays (run it again once that pass ends)",
+                    IN_TURN_WAITS.as_secs()
                 ),
             ));
         }
     }
-    pass_holding(app, hub, rules, &holder)
+    let done = run(app, &holder);
+    give_lease_back(app, &holder);
+    done
 }
 
 /// Takes the link lease for `holder` when no live pass holds it.
@@ -470,16 +497,77 @@ fn take_lease(app: &mut App, holder: &str) -> Result<bool> {
     })
 }
 
-/// The pass `holder` runs under the lease it took, which it gives back at the end.
-fn pass_holding(app: &mut App, hub: &dyn HubLink, rules: &dyn rules::Outbound, holder: &str) -> Result<Pass> {
-    let done = pass_held(app, hub, rules, holder);
+fn give_lease_back(app: &mut App, holder: &str) {
     let _ = app.write(Source::Sync, |tx, _| {
-        if tx.meta(LEASE)?.is_some_and(|v| v.starts_with(&format!("{holder}|"))) {
+        if holds(&*tx, holder)? {
             tx.delete_meta(LEASE)?;
         }
         Ok(())
     });
-    done
+}
+
+/// What `loom link retry` did with the facts the hub had set aside.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Retried {
+    /// Taken by the hub now: off the set-aside list.
+    pub sent: Vec<String>,
+    /// Refused again: still set aside, with the hub's new reason.
+    pub refused: Vec<String>,
+    /// Set aside without a copy of the fact, so there is nothing to send.
+    pub no_copy: Vec<String>,
+    /// The hub was out of reach: the rest stay set aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline: Option<String>,
+}
+
+/// CER-734: sends the facts the hub set aside again (all, or the ids in `only`), one at a time under the link lease:
+/// each the hub takes now leaves the set-aside list, and one it refuses again stays with the new reason. The hub
+/// keeps the newest per key whatever order facts arrive in, so a resent older fact never undoes a newer one.
+pub fn retry(app: &mut App, hub: &dyn HubLink, only: &[String], wait: &mut dyn FnMut() -> bool) -> Result<Retried> {
+    let rows = app.read(|r, _| set_aside(r))?;
+    if let Some(unknown) = only.iter().find(|id| !rows.iter().any(|(f, _)| f == *id)) {
+        return Err(Error::not_found("set-aside fact", unknown));
+    }
+    let rows: Vec<(String, Value)> = rows.into_iter().filter(|(id, _)| only.is_empty() || only.contains(id)).collect();
+    in_turn(app, wait, |app, holder| {
+        let mut out = Retried::default();
+        for (id, row) in rows {
+            let Some(fact) = row.get("fact").cloned().and_then(|f| serde_json::from_value::<Fact>(f).ok()) else {
+                out.no_copy.push(id);
+                continue;
+            };
+            let answer = hub.push_facts(std::slice::from_ref(&fact));
+            let key = format!("{QUARANTINE}{id}");
+            let kept = match &answer {
+                Ok(()) => None,
+                Err(e) if e.code == crate::error::ErrorCode::Usage => {
+                    let mut row = row.clone();
+                    row["reason"] = json!(e.message);
+                    row["at"] = json!(app.clock.now());
+                    Some(row.to_string())
+                }
+                Err(e) if e.code == crate::error::ErrorCode::Refused => return Err(e.clone()),
+                Err(e) => {
+                    out.offline = Some(e.message.clone());
+                    break;
+                }
+            };
+            app.write(Source::Sync, |tx, _| {
+                if !holds(&*tx, holder)? {
+                    return Err(lost());
+                }
+                match &kept {
+                    None => tx.delete_meta(&key),
+                    Some(row) => tx.set_meta(&key, row),
+                }
+            })?;
+            match kept {
+                None => out.sent.push(id),
+                Some(_) => out.refused.push(id),
+            }
+        }
+        Ok(out)
+    })
 }
 
 /// The deadline the hub set under `key` (Retry-After), while it holds: one set in the clock's future, or further
@@ -670,7 +758,8 @@ fn facts_step(
             return Ok(());
         }
         for (f, why) in &refused {
-            let row = json!({"kind": f.kind, "work": f.work_id, "outcome": f.outcome_id, "reason": why, "at": now});
+            let row =
+                json!({"kind": f.kind, "work": f.work_id, "outcome": f.outcome_id, "reason": why, "at": now, "fact": f});
             tx.set_meta(&format!("{QUARANTINE}{}", f.id), &row.to_string())?;
         }
         for (work, outcome) in &batch.sent {
@@ -889,6 +978,12 @@ pub enum LinkCmd {
     Sync,
     /// Where the link points, the facts queued and the last pass.
     Status,
+    /// Send the facts the hub set aside again (all, or the ones named), say after a hub fix: those it takes now leave
+    /// the set-aside list, the rest stay with its new reason.
+    Retry {
+        /// Set-aside fact ids, as `link status` lists them.
+        facts: Vec<String>,
+    },
     /// Reserve a migration number (no key: the next free one) or a repo area team-wide, for a new branch.
     Reserve {
         #[arg(value_parser = ["migration", "area"])]
@@ -979,17 +1074,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
         LinkCmd::Sync => {
             let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
             let hub = HttpTransport::new(&link.url, &read_token(app)?);
-            let started = std::time::Instant::now();
-            let mut said = false;
-            let mut wait = || {
-                if !said {
-                    eprintln!("loom: another link pass is running; this one waits for it to end");
-                    said = true;
-                }
-                std::thread::sleep(SYNC_POLL);
-                started.elapsed() < SYNC_WAITS
-            };
-            let p = pass_in_turn(app, &hub, &rules::AllowList, &mut wait)?;
+            let p = pass_in_turn(app, &hub, &rules::AllowList, &mut waiting_in_turn())?;
             let mut text = match &p.offline {
                 Some(why) => format!("the hub is out of reach ({why}); facts stay queued"),
                 None => format!("{} outcomes ({} new here), {} facts sent", p.outcomes.len(), p.adopted.len(), p.facts),
@@ -1036,6 +1121,22 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
                 ));
             }
             Out::new(&s, text)
+        }
+        LinkCmd::Retry { facts } => {
+            let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;
+            let hub = HttpTransport::new(&link.url, &read_token(app)?);
+            let r = retry(app, &hub, &facts, &mut waiting_in_turn())?;
+            let mut text = format!("{} sent again and off the set-aside list", r.sent.len());
+            if !r.refused.is_empty() {
+                text.push_str(&format!("; the hub refused {} again: {} (`loom link status`)", r.refused.len(), r.refused.join(", ")));
+            }
+            if !r.no_copy.is_empty() {
+                text.push_str(&format!("; no copy kept to send for {}", r.no_copy.join(", ")));
+            }
+            if let Some(why) = &r.offline {
+                text.push_str(&format!("; the hub is out of reach ({why}), the rest stay set aside"));
+            }
+            Out::new(&r, text)
         }
         LinkCmd::Reserve { kind, repo, key, branch } => {
             let link = app.read(|r, _| linked(r))?.ok_or_else(|| Error::usage("not linked: `loom link join <hub url>`"))?;

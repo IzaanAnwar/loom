@@ -1078,6 +1078,58 @@ fn a_refused_fact_is_set_aside_and_the_queue_moves_on() {
     assert!(again.offline.is_none() && again.facts == 0, "the queue moved on: {again:?}");
 }
 
+/// CER-734: a fact the hub set aside goes again with `link retry` once the hub takes it (after a hub fix): it leaves
+/// the set-aside list and lands on the hub. One the hub still refuses stays, with the new reason.
+#[test]
+fn a_set_aside_fact_is_sent_again_once_the_hub_takes_it() {
+    struct Picky<'a> {
+        inner: &'a HttpTransport,
+        refuse: std::cell::Cell<Option<&'static str>>,
+        bad: String,
+    }
+    impl link::HubLink for Picky<'_> {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            self.inner.outcomes()
+        }
+        fn push_facts(&self, facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            match self.refuse.get() {
+                Some(why) if facts.iter().any(|f| f.work_id.as_deref() == Some(self.bad.as_str())) => {
+                    Err(loom::error::Error::usage(why))
+                }
+                _ => self.inner.push_facts(facts),
+            }
+        }
+    }
+    let h = start_hub("hub-retry");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Export", None, Some("acme-ana".into()), now).unwrap();
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let bad = work(&mut a, "a task the old hub refused", Some("TEAM-1"));
+    let hub = Picky { inner: &to_a, refuse: std::cell::Cell::new(Some("the old hub's bug")), bad: bad.clone() };
+    let p = link::pass(&mut a, &hub, &link::rules::AllowList).unwrap();
+    assert_eq!(p.set_aside.len(), 1, "{p:?}");
+    let on_hub = |h: &Hub| -> Vec<String> { h.db.outcome_items("TEAM-1").unwrap().into_iter().map(|i| i.work_id).collect() };
+    assert!(!on_hub(&h).contains(&bad));
+
+    hub.refuse.set(Some("still refused"));
+    let again = link::retry(&mut a, &hub, &[], &mut || false).unwrap();
+    assert_eq!((again.sent.len(), again.refused.clone()), (0, p.set_aside.clone()));
+    let rows = a.read(|r, _| link::set_aside(r)).unwrap();
+    assert_eq!(rows[0].1["reason"], "still refused", "the hub's new reason is kept");
+
+    hub.refuse.set(None);
+    let unknown = link::retry(&mut a, &hub, &["F-none".into()], &mut || false).unwrap_err();
+    assert_eq!(unknown.code, loom::error::ErrorCode::NotFound);
+    let fixed = link::retry(&mut a, &hub, &p.set_aside, &mut || false).unwrap();
+    assert_eq!(fixed.sent, p.set_aside);
+    assert!(a.read(|r, _| link::set_aside(r)).unwrap().is_empty(), "off the set-aside list");
+    assert!(on_hub(&h).contains(&bad), "the hub has it now");
+}
+
 /// Round 5: a busy or slow hub (429, 408, 425) is not a refusal. The queue stays, nothing is set aside, the batch
 /// isn't fanned out fact by fact, and Retry-After is honoured.
 #[test]
