@@ -155,14 +155,24 @@ fn is_assignment(word: &str) -> bool {
     }
 }
 
+/// A `NAME=value` word as its name and value; `NAME+=…` (an append) and a bare `NAME` have no value of their own.
+pub fn assignment(word: &str) -> (&str, Option<&str>) {
+    match word.split_once('=') {
+        Some((name, _)) if name.ends_with('+') => (name.trim_end_matches('+'), None),
+        Some((name, value)) => (name, Some(value)),
+        None => (word, None),
+    }
+}
+
 pub fn basename(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
 /// What comes before a simple command's program: the variables it assigns (leading `NAME=` words, also after
-/// `env`), the ones `env -u` unsets, whether `env -i` clears them all, and the program and its arguments.
+/// `env`) with their values (`assignment`), the ones `env -u` unsets, whether `env -i` clears them all, and the
+/// program and its arguments.
 pub struct Prefix<'a> {
-    pub assigned: Vec<&'a str>,
+    pub assigned: Vec<(&'a str, Option<&'a str>)>,
     pub unset: Vec<&'a str>,
     pub clears_env: bool,
     pub program: &'a [String],
@@ -174,7 +184,7 @@ pub fn prefix(cmd: &[String]) -> Prefix<'_> {
     while i < cmd.len() {
         let w = cmd[i].as_str();
         if is_assignment(w) {
-            p.assigned.push(w.split(['=', '+']).next().unwrap_or(w));
+            p.assigned.push(assignment(w));
             i += 1;
             continue;
         }

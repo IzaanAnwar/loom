@@ -664,19 +664,44 @@ fn guard_block(app: &mut App, input: &Input, reason: String) -> Out {
     refuse_tool(reason)
 }
 
-/// The directory of the database this loom opens, which holds the board's token, and the user config directory.
+/// The directory of the database this loom opens and the user config directory, the temporary folders a loom built
+/// from source may use instead, and the installed `loom` binaries (this one, and the `loom` on PATH).
 fn data_paths(app: &App) -> paths::Paths {
     let dir = app.db.path().parent().map(|d| d.display().to_string()).unwrap_or_default();
     let file = app.db.path().file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    let paths = paths::Paths::new(&dir, &std::env::var("HOME").unwrap_or_default()).with_db_file(&file);
+    let tmp = std::env::temp_dir();
+    let mut scratch = vec![tmp.display().to_string()];
+    scratch.extend(std::fs::canonicalize(&tmp).ok().map(|t| t.display().to_string()));
+    if cfg!(unix) {
+        scratch.extend(["/tmp".to_string(), "/private/tmp".to_string()]);
+    }
+    let on_path = std::env::var_os("PATH")
+        .map(|p| {
+            std::env::split_paths(&p)
+                .map(|d| d.join(format!("loom{}", std::env::consts::EXE_SUFFIX)))
+                .filter(|b| b.is_file())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let installed: Vec<String> = std::env::current_exe()
+        .into_iter()
+        .chain(on_path)
+        .flat_map(|b| {
+            [b.display().to_string()].into_iter().chain(std::fs::canonicalize(&b).ok().map(|r| r.display().to_string()))
+        })
+        .collect();
+    let paths = paths::Paths::new(&dir, &std::env::var("HOME").unwrap_or_default())
+        .with_db_file(&file)
+        .with_scratch(&scratch)
+        .with_installed(&installed);
     match crate::config::Config::user_dir() {
         Some(c) => paths.with_config_dir(&c.display().to_string()),
         None => paths,
     }
 }
 
-/// PreToolUse for the file tools: loom's data directory holds the board's token, and a file in the user config
-/// directory would replace the config. Also for a tool that creates a Jira issue: cards in loom's project come from
+/// PreToolUse for the file tools: no writes in loom's data directory or user config directory (a file there would
+/// replace the config), no reads of the secrets vault's files. Also for a tool that creates a Jira issue: cards in loom's project come from
 /// loom (CER-511).
 fn pre_read(app: &mut App, input: &Input) -> Result<Out> {
     let cwd = input.cwd.clone().unwrap_or_else(|| "/".to_string());
@@ -684,8 +709,8 @@ fn pre_read(app: &mut App, input: &Input) -> Result<Out> {
     if let Some(project) = policy::jira_tool_creates_in(&app.cfg, tool, &input.tool_input) {
         return Ok(guard_block(app, input, policy::jira_by_hand(&project)));
     }
-    if policy::read_denied(tool, &input.tool_input, &data_paths(app), &cwd) {
-        return Ok(guard_block(app, input, policy::DATA_DIR_DENIED.to_string()));
+    if let Some(reason) = policy::file_tool_denied(tool, &input.tool_input, &data_paths(app), &cwd) {
+        return Ok(guard_block(app, input, reason.to_string()));
     }
     if !EDIT_TOOLS.contains(&tool) {
         return Ok(silent());
