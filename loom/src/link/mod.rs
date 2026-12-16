@@ -28,7 +28,7 @@ use crate::domain::team::{Envelope, Pulled, TeamTransport};
 use crate::error::{Error, Result};
 use crate::hub::http;
 use crate::hub::model::{Fact, Outcome};
-use crate::store::{EventQuery, Reader, Tx};
+use crate::store::{EventQuery, Reader, Store as _, Tx};
 use crate::system_store::{self, Held, Secret, Store};
 
 const URL: &str = "link.hub";
@@ -36,6 +36,8 @@ const PERSON: &str = "link.person";
 const PREFIX: &str = "link.prefix";
 /// The hub's id of this laptop's token: what this laptop sent under it is remembered per token.
 pub const TOKEN_ID: &str = "link.token_id";
+/// A fresh value at each `link join`: a process's copy of the hub token read under another value is stale.
+const TOKEN_GEN: &str = "link.token_gen";
 const CURSOR: &str = "link.cursor";
 const LAST: &str = "link.last";
 /// The batch prepared for the hub and not yet acknowledged: its exact facts, the cursor and the sent outcomes it
@@ -105,8 +107,16 @@ fn token_secret(db: &std::path::Path) -> Secret {
 
 /// The record `link join` kept: the hub's URL, then its token, so a reader that sees the new token before the new
 /// URL is committed (or the reverse) never sends one hub's token to another.
-fn read_token(app: &App, url: &str) -> Result<String> {
-    let record = read_token_in(app.secret_store()?, &token_secret(app.db.path()))?;
+fn read_token(app: &mut App, url: &str) -> Result<String> {
+    let store = app.secret_store()?;
+    let generation = app.db.read(|r| r.meta(TOKEN_GEN))?.unwrap_or_default();
+    let secret = token_secret(app.db.path()).under(generation);
+    let mut record = read_token_in(store, &secret)?;
+    if matches!(record.trim().split_once('\n'), Some((bound, _)) if bound.trim() != url) {
+        // A copy read before a `link join` (one that kept no TOKEN_GEN, say) named another hub: read the store again.
+        system_store::forget(&secret);
+        record = read_token_in(store, &secret)?;
+    }
     match record.trim().split_once('\n') {
         Some((bound, token)) if bound.trim() == url => Ok(token.trim().to_string()),
         Some(_) => Err(Error::usage(
@@ -166,6 +176,21 @@ fn remove_unfinished_tokens(token: &std::path::Path) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// Keeps the token `link join` was given with where it points. The fresh TOKEN_GEN tells every running process (the
+/// board, the desktop) that its copy of the old token is stale.
+fn keep_link(app: &mut App, l: &Linked, token: &str, token_id: Option<&str>) -> Result<()> {
+    let generation = crate::server::random_hex(8)?;
+    write_token_in(app.secret_store()?, &token_secret(app.db.path()).under(generation.clone()), &l.url, token)?;
+    app.write(Source::Cli, |tx, _| {
+        set_linked(tx, l)?;
+        tx.set_meta(TOKEN_GEN, &generation)?;
+        match token_id {
+            Some(id) => tx.set_meta(TOKEN_ID, id),
+            None => tx.delete_meta(TOKEN_ID),
+        }
+    })
 }
 
 /// The hub this laptop is linked to, with its token; None when it is not linked.
@@ -1219,15 +1244,8 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             }
             let hub = HttpTransport::new(&url, &token);
             let (person, prefix, token_id) = hub.whoami_token()?;
-            write_token_in(app.secret_store()?, &token_secret(app.db.path()), &hub.url, &token)?;
             let l = Linked { url: hub.url.clone(), person: person.clone(), prefix: prefix.clone() };
-            app.write(Source::Cli, |tx, _| {
-                set_linked(tx, &l)?;
-                match &token_id {
-                    Some(id) => tx.set_meta(TOKEN_ID, id),
-                    None => tx.delete_meta(TOKEN_ID),
-                }
-            })?;
+            keep_link(app, &l, &token, token_id.as_deref())?;
             sealed::register(app, &hub)?;
             Out::new(&json!({"hub": hub.url, "person": person, "prefix": prefix}), format!("linked to {} as {person}", hub.url))
         }
@@ -1328,7 +1346,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
                 if let Some(left) = linked(&*tx)? {
                     crate::domain::ops::today_board::scope_links(tx, &left.url)?;
                 }
-                for k in [URL, PERSON, PREFIX, TOKEN_ID] {
+                for k in [URL, PERSON, PREFIX, TOKEN_ID, TOKEN_GEN] {
                     tx.delete_meta(k)?;
                 }
                 Ok(())
@@ -1375,7 +1393,6 @@ mod token_tests {
     fn an_embedded_instance_reads_the_secrets_the_cli_kept_in_the_store() {
         use crate::cli::app::Caller;
         use crate::domain::team::sealed::LaptopKey;
-        use crate::store::Store as _;
         let dir = secret("embedded").file.parent().unwrap().to_path_buf();
         let db = dir.join("loom.db");
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
@@ -1401,6 +1418,51 @@ mod token_tests {
         let mut test_app = embedded(&test_db);
         assert!(test_app.secret_store().unwrap().is_none(), "a test database uses no store");
         assert!(linked_hub(&mut test_app).is_err(), "and the store's token is not its own");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A running process (the board, the desktop) follows a `link join` made elsewhere without restarting: to another
+    /// hub, to the same hub with a new token, and by a join that kept no TOKEN_GEN.
+    #[test]
+    fn a_running_process_follows_a_new_link_join() {
+        let dir = secret("rejoin").file.parent().unwrap().to_path_buf();
+        let db = dir.join("loom.db");
+        crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
+        let open = || App {
+            db: crate::store::Db::open(&db).unwrap(),
+            cfg: crate::config::Config::layered("", "test").unwrap(),
+            clock: Box::new(crate::clock::FixedClock::new("2026-12-01T10:00:00Z".parse().unwrap())),
+            caller: crate::cli::app::Caller::default(),
+            json: false,
+        };
+        let (mut serve, mut cli) = (open(), open());
+        let link = |url: &str| Linked { url: url.into(), person: "acme-ana".into(), prefix: "TEAM".into() };
+        let hub = |app: &mut App| linked_hub(app).map(|h| h.map(|h| (h.url, h.token)));
+        let generation = |app: &mut App| app.db.read(|r| r.meta(TOKEN_GEN)).unwrap();
+
+        keep_link(&mut cli, &link("https://a.example"), "lhub_a", None).unwrap();
+        let first = generation(&mut cli);
+        assert!(first.is_some());
+        assert_eq!(hub(&mut serve).unwrap(), Some(("https://a.example".into(), "lhub_a".into())));
+        keep_link(&mut cli, &link("https://a.example"), "lhub_a", None).unwrap();
+        assert_ne!(generation(&mut cli), first, "every join keeps a fresh TOKEN_GEN");
+
+        // A join in another process: the store and the link change, this process's copy doesn't.
+        let store = system_store::fake::this_thread();
+        let mut joined_elsewhere = |url: &str, token: &str, fresh: Option<&str>| {
+            store.put(&token_secret(&db), &format!("{url}\n{token}"));
+            cli.write(Source::Cli, |tx, _| {
+                set_linked(tx, &link(url))?;
+                fresh.map_or(Ok(()), |g| tx.set_meta(TOKEN_GEN, g))
+            })
+            .unwrap();
+        };
+        joined_elsewhere("https://b.example", "lhub_b", Some("g-b"));
+        assert_eq!(hub(&mut serve).unwrap(), Some(("https://b.example".into(), "lhub_b".into())), "another hub");
+        joined_elsewhere("https://b.example", "lhub_b2", Some("g-b2"));
+        assert_eq!(hub(&mut serve).unwrap(), Some(("https://b.example".into(), "lhub_b2".into())), "a new token");
+        joined_elsewhere("https://c.example", "lhub_c", None);
+        assert_eq!(hub(&mut serve).unwrap(), Some(("https://c.example".into(), "lhub_c".into())), "no TOKEN_GEN");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

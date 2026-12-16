@@ -237,7 +237,7 @@ fn sent_key(hub: &HttpTransport, key: &str) -> String {
 
 /// The token on disk is no longer the one this connection uses, or belongs to another hub (`link join` stored a new
 /// one): reconnect with it.
-fn credential_changed(app: &App, hub: &HttpTransport) -> bool {
+fn credential_changed(app: &mut App, hub: &HttpTransport) -> bool {
     read_token(app, &hub.url).map_or(true, |token| token != hub.token)
 }
 
@@ -412,7 +412,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("loom-link-credential-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let app = App {
+        let mut app = App {
             db: crate::store::Db::open(&dir.join("loom.db")).unwrap(),
             cfg: Config::layered("", "test").unwrap(),
             clock: Box::new(crate::clock::FixedClock::new("2026-01-01T12:00:00Z".parse().unwrap())),
@@ -421,9 +421,9 @@ mod tests {
         };
         let token_file = dir.join(super::super::TOKEN_FILE);
         super::super::write_token(&token_file, "https://hub.example", "old").unwrap();
-        assert!(!credential_changed(&app, &old));
+        assert!(!credential_changed(&mut app, &old));
         super::super::write_token(&token_file, "https://hub.example", "new").unwrap();
-        assert!(credential_changed(&app, &old));
+        assert!(credential_changed(&mut app, &old));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -449,7 +449,7 @@ mod tests {
 
         super::super::write_token(&token_file, "https://new.example", "lhub_new").unwrap();
         assert!(linked_hub(&mut app).is_err(), "the new token waits for its URL");
-        assert!(credential_changed(&app, &old), "the open connection ends");
+        assert!(credential_changed(&mut app, &old), "the open connection ends");
 
         app.write(Source::Sync, |tx, _| super::super::set_linked(tx, &link("https://new.example"))).unwrap();
         let new = linked_hub(&mut app).unwrap().unwrap();

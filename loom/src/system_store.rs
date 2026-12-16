@@ -81,13 +81,21 @@ pub struct Secret {
     pub file: PathBuf,
     account: String,
     valid: fn(&str) -> bool,
+    /// What the value is read under (the hub token: the link it belongs to). This process's copy read under
+    /// anything else is stale, so the store is read again.
+    under: String,
 }
 
 impl Secret {
     /// A secret whose account is `<database path>#<file>`.
     pub fn new(db: &Path, file: &str, what: &'static str, valid: fn(&str) -> bool) -> Secret {
         let file_path = db.parent().map(|d| d.join(file)).unwrap_or_else(|| PathBuf::from(file));
-        Secret { what, file: file_path, account: format!("{}#{file}", db_account(db)), valid }
+        Secret { what, file: file_path, account: format!("{}#{file}", db_account(db)), valid, under: String::new() }
+    }
+
+    /// The secret read under `under`: a copy this process read under another value is read again.
+    pub fn under(self, under: impl Into<String>) -> Secret {
+        Secret { under: under.into(), ..self }
     }
 
     /// The board token, whose account is the database path alone.
@@ -136,17 +144,17 @@ pub enum Held {
     NoStore,
 }
 
-/// The values this process read from the store, by account: each is read once per process, so `loom serve`, which
-/// reads its secrets when it starts, never asks the store again on a background pass (macOS asks once per item and
-/// binary, "Always Allow").
-fn read_once() -> &'static Mutex<BTreeMap<String, String>> {
-    static VALUES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+/// The values this process read from the store, by account, each with what it was read under (`Secret::under`):
+/// each is read once per process, so `loom serve`, which reads its secrets when it starts, never asks the store again
+/// on a background pass (macOS asks once per item and binary, "Always Allow").
+fn read_once() -> &'static Mutex<BTreeMap<String, (String, String)>> {
+    static VALUES: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
     &VALUES
 }
 
 fn remember(s: &Secret, value: &str) {
     if let Ok(mut v) = read_once().lock() {
-        v.insert(s.account.clone(), value.to_string());
+        v.insert(s.account.clone(), (s.under.clone(), value.to_string()));
     }
 }
 
@@ -158,7 +166,8 @@ pub fn forget(s: &Secret) {
 }
 
 fn remembered(s: &Secret) -> Option<String> {
-    read_once().lock().ok().and_then(|v| v.get(&s.account).cloned())
+    let values = read_once().lock().ok()?;
+    values.get(&s.account).filter(|(under, _)| *under == s.under).map(|(_, value)| value.clone())
 }
 
 /// The secret in `store`; when the store has none, its old file's value moved in and the file deleted.
@@ -560,6 +569,11 @@ pub(crate) mod fake {
     impl Fake {
         pub fn unusable() -> Fake {
             Fake { unusable: true, ..Fake::default() }
+        }
+
+        /// What another process keeps: the store changes, this process's copy doesn't.
+        pub fn put(&self, s: &super::Secret, value: &str) {
+            self.items.borrow_mut().insert(s.account.clone(), value.to_string());
         }
 
         /// The one value it holds, whatever its account.
