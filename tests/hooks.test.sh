@@ -43,7 +43,7 @@ chk "bad config: silent" "$(LOOM_CONFIG="$t/bad.toml" "$H" pre-bash <"$F/pre-bas
 out="$(hook pre-bash pre-bash-merge)"
 chk "raw gh pr merge: denied" "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" deny
 has "merge deny names the script" "merge-when-green.sh" "$(reason "$out")"
-has "unwrapped heavy run: denied" "loom lock run heavy -- cargo test -p loom" "$(reason "$(hook pre-bash pre-bash-heavy)")"
+has "unwrapped heavy run: denied, with the line wrapped" "loom lock run heavy -- sh -c 'cd /repo/loom && cargo test -p loom'" "$(reason "$(hook pre-bash pre-bash-heavy)")"
 chk "wrapped heavy run: no deny" "$(reason "$(hook pre-bash pre-bash-heavy-wrapped)")" ""
 out="$(FAKE_PR_AUTHOR=CyOtherLogin hook pre-bash pre-bash-comment)"
 has "comment on another author's PR: denied" "CyOtherLogin's, not yours" "$(reason "$out")"

@@ -135,7 +135,7 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
         return Some(jira_by_hand(&project));
     }
     for simple in &simples {
-        if let Some(reason) = deny_simple(cfg, simple) {
+        if let Some(reason) = deny_simple(cfg, simple, command) {
             return Some(reason);
         }
     }
@@ -549,7 +549,9 @@ fn pr_write(cmd: &[String]) -> Option<(String, PrRef, bool)> {
     shell::api_pr(&api.path).map(|pr| ("gh api".to_string(), pr, false))
 }
 
-fn deny_simple(cfg: &Config, simple: &Simple) -> Option<String> {
+/// Why `simple`, one of the commands `line` runs, is refused. A run that needs a domain's lock is shown the whole
+/// line as it was written, wrapped so it runs under the lock: `loom lock run <domain> -- sh -c '<line>'`.
+fn deny_simple(cfg: &Config, simple: &Simple, line: &str) -> Option<String> {
     let cmd = simple.words.as_slice();
     if shell::lock_wrapped(cmd).is_some() {
         return None;
@@ -578,8 +580,9 @@ fn deny_simple(cfg: &Config, simple: &Simple) -> Option<String> {
         if let Some(p) = domain.commands.iter().find(|p| shell::matches_pattern(cmd, p)) {
             let pattern = p.split_whitespace().filter(|w| !w.starts_with('!')).collect::<Vec<_>>().join(" ");
             return Some(format!(
-                "`{pattern}` is a {name} run: wrap it as `loom lock run {name} -- {}` so one runs at a time.",
-                cmd.join(" ")
+                "`{pattern}` is a {name} run: run the line as `loom lock run {name} -- sh -c {}` so one runs at a \
+                 time.",
+                shell::quote(line.trim())
             ));
         }
     }
@@ -895,6 +898,26 @@ mod tests {
             assert!(deny(&c, cmd, &Fixed(None)).is_none(), "{cmd} denied");
         }
         assert!(deny(&c, "loom lock run qa -- cargo test", &Fixed(None)).is_some());
+    }
+
+    /// The suggested wrap runs the line exactly as written: its redirections, assignments, pipes and quotes intact,
+    /// and the guard lets it through.
+    #[test]
+    fn a_lock_suggestion_runs_the_line_as_written() {
+        let c = cfg();
+        for line in [
+            "PATH=$T:$PATH $T/cargo test -p loom 2>&1 | tail -5",
+            "cd loom && CARGO_INCREMENTAL=0 cargo test --features x -- 'a b' > /tmp/log 2>&1",
+            "npx playwright test --grep \"o'clock\"",
+        ] {
+            let why = deny(&c, line, &Fixed(None)).unwrap_or_else(|| panic!("{line} not denied"));
+            let wrap = why.split('`').nth(3).unwrap_or_else(|| panic!("no command in {why}"));
+            assert!(wrap.starts_with("loom lock run heavy -- sh -c '"), "{wrap}");
+            let words = &shell::commands(wrap)[0];
+            assert_eq!(words.len(), 8, "{wrap}: {words:?}");
+            assert_eq!(words[7], line, "{wrap}");
+            assert!(deny(&c, wrap, &Fixed(None)).is_none(), "{wrap} denied");
+        }
     }
 
     struct Granted;
