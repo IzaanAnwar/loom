@@ -40,6 +40,16 @@ fn class_line(c: &ClassRow) -> String {
 /// The brief's lessons for `repos`: each leak first, then the open classes with mistakes, most escapes first, then
 /// one guard missing its lever. At most `LESSONS` lines.
 pub fn lessons(r: &dyn Reader, cfg: &Config, repos: &[String], now: Ts) -> Result<Vec<String>> {
+    lines(r, cfg, repos, now, true)
+}
+
+/// `lessons` for a subagent: the leaks and classes, without the guard missing its lever, which only a session that
+/// can build one and class it acts on.
+pub fn subagent_lessons(r: &dyn Reader, cfg: &Config, repos: &[String], now: Ts) -> Result<Vec<String>> {
+    lines(r, cfg, repos, now, false)
+}
+
+fn lines(r: &dyn Reader, cfg: &Config, repos: &[String], now: Ts, lever: bool) -> Result<Vec<String>> {
     let mine = |c: &ClassRow| c.class.repo.as_ref().is_none_or(|x| repos.contains(x));
     let rows: Vec<ClassRow> = mistake::classes(r, None, false)?.into_iter().filter(mine).collect();
     let mut out = Vec::new();
@@ -55,7 +65,7 @@ pub fn lessons(r: &dyn Reader, cfg: &Config, repos: &[String], now: Ts) -> Resul
     for c in rows.iter().filter(|c| c.leaks.is_empty() && c.class.status == ClassStatus::Open && c.count > 0) {
         out.push(class_line(c));
     }
-    if let Some(g) = mistake::guards(r, cfg, &Filter::default(), now)?.into_iter().find(|g| g.missing_lever) {
+    if lever && let Some(g) = mistake::guards(r, cfg, &Filter::default(), now)?.into_iter().find(|g| g.missing_lever) {
         out.push(lever_line(&g));
     }
     out.truncate(LESSONS);

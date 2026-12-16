@@ -1399,7 +1399,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     })?;
     let lessons = app.read(|r, ctx| {
         let repos: Vec<String> = input.cwd.as_deref().and_then(|d| ctx.cfg.gh.repo_for_path(d)).into_iter().collect();
-        ops::learning::lessons(r, ctx.cfg, &repos, ctx.now)
+        ops::learning::subagent_lessons(r, ctx.cfg, &repos, ctx.now)
     })?;
     let mut join = text::subagent_join(&handle, &parent);
     if !lessons.is_empty() {

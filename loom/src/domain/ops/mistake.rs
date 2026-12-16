@@ -65,6 +65,7 @@ pub fn draft(kind: MistakeKind, provenance: Provenance, at: Ts) -> Mistake {
         leak: false,
         caught_at: None,
         should_catch_at: None,
+        source: None,
         notes: Vec::new(),
     }
 }
@@ -230,7 +231,7 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, mut m: Mistake, dedupe: Option<&str>) 
     let class = match m.class_id.take() {
         Some(c) => Some(c),
         None => match exact_rule(&m) {
-            Some(rule) if is_hook_observed(&m) => tx.mistake_class_by_rule(&rule)?.map(|c| c.id),
+            Some(rule) if is_hook_observed(&m) && m.by_loom() => tx.mistake_class_by_rule(&rule)?.map(|c| c.id),
             _ => None,
         },
     };
@@ -1106,7 +1107,7 @@ pub fn guards(r: &dyn Reader, cfg: &Config, f: &Filter, now: Ts) -> Result<Vec<G
     let ms = list(r, cfg, &Filter { outcome: Some(Outcome::Prevented), limit: None, ..f.clone() })?;
     let since = now.minus(GUARD_WINDOW);
     let mut by: BTreeMap<String, Guard> = BTreeMap::new();
-    for m in ms.iter().filter(|m| !is_outage(m.error_text.as_deref().unwrap_or(""))) {
+    for m in ms.iter().filter(|m| m.by_loom() && !is_outage(m.error_text.as_deref().unwrap_or(""))) {
         let Some(rule) = exact_rule(m) else { continue };
         let g = by.entry(rule.clone()).or_insert_with(|| Guard {
             key: rule.trim_start_matches("guard:").to_string(),

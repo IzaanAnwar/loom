@@ -1234,8 +1234,25 @@ pub struct Mistake {
     /// v16: the earliest layer that could have caught it, set in the correct pass.
     #[serde(default)]
     pub should_catch_at: Option<String>,
+    /// v24: what stopped or failed the call a hook recorded; a row from before it has none and counts as loom's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<MistakeSource>,
     pub notes: Vec<MistakeNote>,
 }
+
+impl Mistake {
+    /// A refusal of loom's own (or a row from before sources): what mistake classes, briefs and subagent starts
+    /// count, as opposed to the harness's refusals and repeated failures.
+    pub fn by_loom(&self) -> bool {
+        matches!(self.source, None | Some(MistakeSource::LoomGuard))
+    }
+}
+
+str_enum!(
+    /// What made a hook record a mistake: a loom guard's refusal; the harness's (a permission check, the auto-mode
+    /// classifier, the user or another hook); or the same tool failing three times in a row.
+    MistakeSource { LoomGuard = "loom_guard", Harness = "harness", RepeatedFailure = "repeated_failure" }
+);
 
 /// A mistake class (`MC-n`, v16): mistakes that are the same failure, and how it is made impossible.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

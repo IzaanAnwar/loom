@@ -186,6 +186,56 @@ fn a_guard_tripping_five_times_in_seven_days_without_a_lever_says_so() {
     assert_eq!((g[0].lever.as_deref(), g[0].missing_lever), (Some("loom/src/cli/core/status.rs"), false));
 }
 
+/// The harness's refusals (a permission check, the classifier) and repeated failures are recorded but never counted
+/// as loom's: no guard, no class, no lever line. A row from before sources counts as loom's.
+#[test]
+fn only_looms_own_guards_are_counted() {
+    let mut env = Env::new("learn-source");
+    let text = "Permission to use Bash has been denied. [Destructive or Unwanted Actions]";
+    let hit = |env: &mut Env, source: Option<MistakeSource>, n: usize| {
+        env.as_(&human(), |tx, ctx| {
+            let mut m = mistake::draft(MistakeKind::ToolError, Provenance::Observed, ctx.now);
+            m.signal = Some("permission_denied".into());
+            m.source = source;
+            m.detected_by = Some(DetectedBy::Hook);
+            m.repo = Some("acme-engineering".into());
+            m.error_text = Some(text.into());
+            Ok(mistake::record(tx, ctx, m, Some(&format!("tool:{n}")))?.unwrap())
+        })
+    };
+    let old = hit(&mut env, None, 0);
+    let c = env.as_(&human(), |tx, ctx| mistake::new_class(tx, ctx, "classifier refusals", &old, None));
+    for n in 1..=6 {
+        let m = hit(&mut env, Some(MistakeSource::Harness), n);
+        assert_eq!(m.class_id, None, "the harness's refusal joins no class");
+    }
+    let cfg = env.cfg.clone();
+    let now = env.now();
+    let g = env.db.read(|r| mistake::guards(r, &cfg, &mistake::Filter::default(), now)).unwrap();
+    assert_eq!(g.iter().map(|g| g.hits).sum::<usize>(), 1, "only the row from before sources: {g:?}");
+    let lessons = env.db.read(|r| learning::lessons(r, &cfg, &["acme-engineering".into()], now)).unwrap();
+    assert!(!lessons.iter().any(|l| l.contains("build the lever")), "{lessons:?}");
+    let joined = hit(&mut env, Some(MistakeSource::LoomGuard), 7);
+    assert_eq!(joined.class_id.as_deref(), Some(c.id.as_str()), "loom's own joins its class");
+}
+
+/// A subagent is shown the classes, never the lever line it can't act on.
+#[test]
+fn a_subagent_gets_no_lever_line() {
+    let mut env = Env::new("learn-subagent-lever");
+    let text = "`cargo test` is a heavy run: wrap it";
+    for n in 0..6 {
+        env.as_(&human(), |tx, ctx| guard_hit(tx, ctx, text, n));
+    }
+    let cfg = env.cfg.clone();
+    let now = env.now();
+    let repos = ["acme-engineering".to_string()];
+    let main = env.db.read(|r| learning::lessons(r, &cfg, &repos, now)).unwrap();
+    assert!(main.iter().any(|l| l.contains("build the lever")), "{main:?}");
+    let sub = env.db.read(|r| learning::subagent_lessons(r, &cfg, &repos, now)).unwrap();
+    assert!(!sub.iter().any(|l| l.contains("build the lever")), "{sub:?}");
+}
+
 #[test]
 fn a_record_is_offered_the_class_that_shares_its_words() {
     let mut env = Env::new("learn-suggest");
