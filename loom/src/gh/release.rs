@@ -126,50 +126,148 @@ pub(crate) fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
     Some((&tag[..start], parts?))
 }
 
-/// A pre-release or build tag: its base version is followed by a suffix (`rel-v1.0.0-rc1`, `v1.0rc1`, `v2-beta3`,
-/// `v1.2.0+build5`, `rel-v1.2.3-rc1+build5`, `rel-v2-rc.1.2`, `rel-v1.0.0-hotfix1`, `release-2026.12.01-1`). The base
-/// version is a run of digits and dots: the first one after a `v` that starts the tag or follows a character that is
-/// no letter or digit, else the first one that starts the tag or follows such a character. Everything after it is the
-/// suffix: letters, digits and `.`, `-`, `+`, `_`. A name that merely holds a digit (`app2-v1.0.0`, `x86-v3`,
-/// `app-2-v1.0.0`) is no version. Its prefix is never a release family of its own.
-pub(crate) fn prerelease(tag: &str) -> bool {
-    let b = tag.as_bytes();
-    let free = |j: usize| j == 0 || !b[j - 1].is_ascii_alphanumeric();
-    let after_v = |i: usize| i > 0 && matches!(b[i - 1], b'v' | b'V') && free(i - 1);
-    let base = |marked: bool| {
-        (0..b.len()).find(|&i| b[i].is_ascii_digit() && if marked { after_v(i) } else { free(i) || after_v(i) })
-    };
-    let Some(start) = base(true).or_else(|| base(false)) else { return false };
-    let run = b[start..].iter().take_while(|c| c.is_ascii_digit() || **c == b'.').count();
-    let end = start + tag[start..start + run].trim_end_matches('.').len();
-    let suffix = &tag[end..];
-    !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+/// A prod release's version: `N`, `N.N`, `N.N.N` or `N.N.N.N`, digits only.
+fn numeric_version(s: &str) -> Option<Vec<u64>> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() > 4 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    parts.iter().map(|p| p.parse().ok()).collect()
+}
+
+/// A tag as a prod release of one of `prefixes` (each `[coord] prod_tags` glob's literal prefix, the part before its
+/// `*`, and the families of recorded releases): the tag is the prefix followed by exactly `v?N(.N){0,3}`, and its
+/// family is the prefix with that `v`. Anything else after the prefix (a suffix, a later `v`, `/`, `@`) is no prod
+/// release: `rel-v1.0.0` is one of `rel-v`, `rel-v1.0.0-rc1`, `rel-v2-rc.1.2` and `rel-v1.0.0/rc1` are none. The
+/// longest prefix wins.
+pub(crate) fn prod_version(tag: &str, prefixes: &[String]) -> Option<(String, Vec<u64>)> {
+    prefixes
+        .iter()
+        .filter_map(|p| {
+            let rest = tag.strip_prefix(p.as_str())?;
+            let (v, rest) = match rest.strip_prefix(['v', 'V']) {
+                Some(r) => (&rest[..1], r),
+                None => ("", rest),
+            };
+            numeric_version(rest).map(|n| (format!("{p}{v}"), n))
+        })
+        .max_by_key(|(family, _)| family.len())
+}
+
+/// The family of a recorded release's tag, for a key no `[coord] prod_tags` glob names: the tag is
+/// `<prefix>v?N(.N){0,3}`, the prefix empty or ending in a character that is no letter or digit, and the family is
+/// the prefix with its `v` (`rel-v0.3.19` is of `rel-v`, `obs.v0.9.66` of `obs.v`, `2026.12.01` of ``). A tag of no
+/// such shape starts no family.
+pub(crate) fn recorded_family(tag: &str) -> Option<String> {
+    (0..=tag.len()).filter(|&i| tag.is_char_boundary(i)).find_map(|i| {
+        let prefix = &tag[..i];
+        let free = prefix.is_empty() || prefix.ends_with(|c: char| !c.is_ascii_alphanumeric());
+        free.then(|| prod_version(tag, &[prefix.to_string()]).map(|(family, _)| family)).flatten()
+    })
 }
 
 #[cfg(test)]
-#[test]
-fn a_pre_release_is_a_version_with_a_suffix() {
-    let pre = [
-        "rel-v1.0.0-rc1",
-        "v2-beta3",
-        "rel-v10-rc1",
-        "v1.2.0+build5",
-        "core.v0.8.49-rc.2",
-        "v1.0rc1",
-        "v1.0.0.dev2",
-        "rel-v1.0.0-hotfix1",
-        "release-2026.12.01-1",
-        "v1.0.0-build5",
-        "1.0.0-m1",
-        "rel-v1.2.3-rc1+build5",
-        "release-2026.12.01-1+b2",
-        "rel-v2-rc.1.2",
-    ];
-    for t in pre {
-        assert!(prerelease(t), "{t}");
+mod prod_version_tests {
+    use super::*;
+
+    const GLOBS: [&str; 5] = ["rel-v*", "release-*", "app-*", "obs.v*", "x86-v*"];
+
+    fn prefixes() -> Vec<String> {
+        GLOBS.iter().map(|g| g.split('*').next().unwrap().to_string()).collect()
     }
-    for t in ["rel-v0.3.19", "obs.v0.9.66", "app2-v1.0.0", "x86-v3", "app-2-v1.0.0", "pre.v0.8.47", "v1", "2026.12.01", "build"] {
-        assert!(!prerelease(t), "{t}");
+
+    /// Every tag the reviews named, and the shapes around them: only a prefix followed by a numeric version is prod.
+    #[test]
+    fn only_a_prefix_and_a_numeric_version_is_a_prod_release() {
+        let prod: [(&str, &str, &[u64]); 10] = [
+            ("rel-v0.3.19", "rel-v", &[0, 3, 19]),
+            ("rel-v1.0.0", "rel-v", &[1, 0, 0]),
+            ("rel-v2", "rel-v", &[2]),
+            ("rel-v1.2.3.4", "rel-v", &[1, 2, 3, 4]),
+            ("release-2026.12.01", "release-", &[2026, 12, 1]),
+            ("release-v3.1", "release-v", &[3, 1]),
+            ("app-1.2.0", "app-", &[1, 2, 0]),
+            ("obs.v0.9.66", "obs.v", &[0, 9, 66]),
+            ("x86-v3", "x86-v", &[3]),
+            ("app-0.0.1", "app-", &[0, 0, 1]),
+        ];
+        for (tag, family, v) in prod {
+            assert_eq!(prod_version(tag, &prefixes()), Some((family.to_string(), v.to_vec())), "{tag}");
+        }
+        let not_prod = [
+            "rel-v1.0.0-rc1",
+            "rel-v2-rc.1.2",
+            "rel-v1.2.3-rc1+build5",
+            "rel-v1.0.1+build5",
+            "rel-v1.0.0/rc1",
+            "rel-v1.0.0@x",
+            "rel-v1.0rc1",
+            "rel-v1.0.0.dev2",
+            "rel-v1.0.0-hotfix1",
+            "rel-v1.2.3.4.5",
+            "rel-v",
+            "rel-v.1",
+            "rel-v1..2",
+            "rel-v1.",
+            "release-1.0.0-rc.v2",
+            "release-2026.12.01-hotfix.v2",
+            "release-2026.12.01-1",
+            "release-2026.12.01-1+b2",
+            "release-1-rc-v2",
+            "app-1.2.0-beta-v2",
+            "app-2-v1.0.0",
+            "app2-v1.0.0",
+            "core.v0.8.49-rc.2",
+            "obs.v0.9.66-1",
+            "x86-v3a",
+            "pre.v0.8.47",
+            "v1.2.3",
+            "2026.12.01",
+            "rel-1.0.0",
+            "release-",
+        ];
+        for tag in not_prod {
+            assert_eq!(prod_version(tag, &prefixes()), None, "{tag}");
+        }
+        assert!(not_prod.len() + prod.len() >= 30);
+    }
+
+    /// A recorded release's family by the strict grammar, for keys no glob names.
+    #[test]
+    fn a_recorded_family_is_its_prefix_and_v() {
+        for (tag, family) in [("rel-v0.3.19", Some("rel-v")), ("obs.v0.9.66", Some("obs.v")), ("2026.12.01", Some("")),
+            ("app2-v1.0.0", Some("app2-v")), ("rel-v1.0.0-rc1", None), ("rel-v1.0.0/rc1", None), ("hotfix", None)]
+        {
+            assert_eq!(recorded_family(tag).as_deref(), family, "{tag}");
+        }
+    }
+
+    /// No tag whose remainder after the prefix is anything but `v?` and dotted digits is ever prod: seeded random
+    /// remainders built from digits, dots, letters and the separators tags carry.
+    #[test]
+    fn no_non_numeric_remainder_is_ever_prod() {
+        let alphabet: Vec<char> = "0123456789..vVrcab-+_/@x".chars().collect();
+        let mut seed: u64 = 0x5eed_1234_abcd_0001;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let strict = |rest: &str| {
+            let r = rest.strip_prefix(['v', 'V']).unwrap_or(rest);
+            let parts: Vec<&str> = r.split('.').collect();
+            parts.len() <= 4 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        };
+        for _ in 0..20_000 {
+            let len = 1 + (next() % 12) as usize;
+            let rest: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            for p in prefixes() {
+                let tag = format!("{p}{rest}");
+                let got = prod_version(&tag, &[p.clone()]);
+                assert_eq!(got.is_some(), strict(&rest), "{tag}");
+            }
+        }
     }
 }
 

@@ -49,11 +49,8 @@ pub fn watches(r: &dyn Reader, cfg: &Config) -> Result<Vec<Watch>> {
         }
         let Some(dir) = cfg.gh.clone_dir(repo).ok().filter(|d| d.join(".git").exists()) else { continue };
         let released: Vec<String> = releases.iter().filter_map(|x| x.tags.get(key).cloned()).collect();
-        let mut families: Vec<String> = released
-            .iter()
-            .filter(|t| !qa_tag(&cfg.deploy, key, t) && !release::prerelease(t))
-            .filter_map(|t| release::version(t).map(|(p, _)| p.to_string()))
-            .collect();
+        let mut families: Vec<String> =
+            released.iter().filter(|t| !qa_tag(&cfg.deploy, key, t)).filter_map(|t| release::recorded_family(t)).collect();
         families.sort();
         families.dedup();
         if families.is_empty() && cfg.coord.prod_tags.is_empty() {
@@ -71,7 +68,7 @@ pub fn watches(r: &dyn Reader, cfg: &Config) -> Result<Vec<Watch>> {
 pub fn asks(watches: &[Watch]) -> Vec<TagAsk> {
     let mut out: Vec<TagAsk> = Vec::new();
     for w in watches {
-        let globs = w.prod_tags.iter().map(|g| g.split(['*', '?', '[']).next().unwrap_or_default().to_string());
+        let globs = w.prod_tags.iter().map(|g| literal(g));
         for family in w.families.iter().cloned().chain(globs) {
             let ask = TagAsk { repo: w.full.clone(), family, after: None };
             if !out.contains(&ask) {
@@ -82,8 +79,18 @@ pub fn asks(watches: &[Watch]) -> Vec<TagAsk> {
     out
 }
 
+/// The literal prefix of a `[coord] prod_tags` glob: the part before its first `*`, `?` or `[`.
+fn literal(glob: &str) -> String {
+    glob.split(['*', '?', '[']).next().unwrap_or_default().to_string()
+}
+
 fn prod_tag(w: &Watch, tag: &str) -> bool {
     w.prod_tags.iter().any(|g| super::gate::glob_match(g, tag))
+}
+
+/// The prefixes a prod tag of `w` may have: its recorded families and its globs' literal prefixes.
+fn prefixes(w: &Watch) -> Vec<String> {
+    w.families.iter().cloned().chain(w.prod_tags.iter().map(|g| literal(g))).collect()
 }
 
 /// Where a tag name stands for `w`, before its runs are looked at.
@@ -93,19 +100,25 @@ enum Seen {
     New,
     /// Of a recorded family and no newer than its newest recorded tag.
     Old,
-    /// A QA tag, a pre-release, no version, or a family nothing recorded and `[coord] prod_tags` does not admit.
+    /// A QA tag, no prod release's shape, or a family nothing recorded and `[coord] prod_tags` does not admit.
     Other,
 }
 
 fn seen(w: &Watch, tag: &str, deploy: &DeployConfig) -> (Seen, Vec<u64>) {
-    // A pre-release (`rel-v1.0.0-rc1`) parses as its own family (`rel-v1.0.0-rc`) that `rel-v*` matches: it is
-    // dropped before a family is chosen, or it would claim the whole history ahead of `rel-v1.0.0`.
-    if qa_tag(deploy, &w.key, tag) || release::prerelease(tag) {
+    // Only a known prefix followed by a numeric version is a prod release (`release::prod_version`): a pre-release,
+    // a build or any other suffix is none, so it never starts a family or claims a history.
+    if qa_tag(deploy, &w.key, tag) {
         return (Seen::Other, Vec::new());
     }
-    let Some((family, v)) = release::version(tag) else { return (Seen::Other, Vec::new()) };
-    let newest =
-        w.released.iter().filter_map(|t| release::version(t)).filter(|(p, _)| *p == family).map(|(_, v)| v).max();
+    let prefixes = prefixes(w);
+    let Some((family, v)) = release::prod_version(tag, &prefixes) else { return (Seen::Other, Vec::new()) };
+    let newest = w
+        .released
+        .iter()
+        .filter_map(|t| release::prod_version(t, &prefixes))
+        .filter(|(f, _)| *f == family)
+        .map(|(_, v)| v)
+        .max();
     let seen = match newest {
         Some(n) if v > n => Seen::New,
         Some(_) => Seen::Old,
@@ -302,10 +315,18 @@ mod tests {
             tag("rel-v1.0.1+build5", vec![run("rel-v1.0.1+build5", "Terraform Deploy", "success")]),
             tag("rel-v2-rc.1.2", vec![run("rel-v2-rc.1.2", "Terraform Deploy", "success")]),
             tag("rel-v1.2.3-rc1+build5", vec![run("rel-v1.2.3-rc1+build5", "Terraform Deploy", "success")]),
+            tag("rel-v1.0.0/rc1", vec![run("rel-v1.0.0/rc1", "Terraform Deploy", "success")]),
         ];
         assert_eq!(deployed(&w, &tags, &deploy()), ["rel-v1.0.0"]);
         w.released.push("rel-v1.0.0-rc1".into());
         assert_eq!(deployed(&w, &tags, &deploy()), ["rel-v1.0.0"], "a recorded rc is no family either");
+        let mut r = watch();
+        r.released.clear();
+        r.families.clear();
+        r.prod_tags = vec!["release-*".into()];
+        let ok = |t: &str| tag(t, vec![run(t, "Terraform Deploy", "success")]);
+        let tags = ["release-1.0.0", "release-1.0.0-rc.v2", "release-2026.12.01-hotfix.v2", "release-1-rc-v2"].map(ok);
+        assert_eq!(deployed(&r, &tags, &deploy()), ["release-1.0.0"]);
     }
 
     /// A page of QA tags, rcs and tags no prod glob admits holds nothing new, so the
