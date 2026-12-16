@@ -98,9 +98,18 @@ fn motion(r: &dyn Reader, ctx: &Ctx, work: &Work) -> Result<Motion> {
         states: ExecState::ALL.iter().copied().filter(|s| s.is_live()).collect(),
         ..Default::default()
     })?;
+    // CER-848: the live session that claims the item works on it (a handoff moves the claim), and a session's own
+    // run that still names an item another session claims (the sender of a handoff) does not.
+    let claimed_by = r.claim(ClaimKind::Work, &work.id)?.map(|c| c.session_id);
     let mut working = Vec::new();
+    if let Some(owner) = super::claim::owner(r, ctx.now, ClaimKind::Work, &work.id)? {
+        working.push(super::msg::handle(r, &super::msg::Member::main(&owner.claim.session_id))?);
+    }
     for run in runs {
         let Some(session) = run.session_id.clone() else { continue };
+        if run.kind == RunKind::Session && claimed_by.as_ref().is_some_and(|c| *c != session) {
+            continue;
+        }
         let m = super::msg::Member { session, agent: run.agent_id.clone().filter(|_| run.kind != RunKind::Session) };
         let h = super::msg::handle(r, &m)?;
         if !working.contains(&h) {

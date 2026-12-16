@@ -389,6 +389,41 @@ fn credentials_are_refused_and_the_owner_is_asked_to_paste_them() {
     assert_eq!(bad.unwrap_err().exit, 2, "the name of a secret, never its value");
 }
 
+/// CER-848: `room who` and an item's card follow handoffs and completion: once the receiver accepts, the item is on
+/// the receiver, not on the sender whose own run still names it, and a finished item is on nobody.
+#[test]
+fn who_and_the_items_owner_follow_a_handoff_and_drop_finished_items() {
+    let mut env = two_sessions("room-who-handoff");
+    let w = env.work("handed over");
+    let run = env.start_session("s1");
+    env.as_(&session("s1"), |tx, ctx| ops::run::bind(tx, ctx, &run.id, &w, None, Some(RunKind::Session)));
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Auto, None));
+    let on = |env: &mut Env, handle: &str| {
+        let who = read(env, |r, ctx| room::who(r, ctx, false));
+        who.members.iter().find(|m| m.handle == handle).unwrap().work.clone()
+    };
+    let working = |env: &mut Env, id: &str| read(env, |r, ctx| ops::owner_room::status_of(r, ctx, id)).working;
+    assert_eq!(on(&mut env, "acme-12"), vec![w.clone()]);
+    assert_eq!(working(&mut env, &w), vec!["acme-12".to_string()]);
+
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("acme-a0".into()),
+        text: "yours from here".into(),
+        work: Some(w.clone()),
+        ..Default::default()
+    };
+    let id = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &p)).id;
+    env.as_(&session("s2"), |tx, ctx| room::ack(tx, ctx, &id, None));
+    assert!(on(&mut env, "acme-12").is_empty(), "the sender's run still names it, but the item moved");
+    assert_eq!(on(&mut env, "acme-a0"), vec![w.clone()]);
+    assert_eq!(working(&mut env, &w), vec!["acme-a0".to_string()]);
+
+    let req = loom::domain::input::MoveRequest { to: WorkState::Done, reason: Some("shipped".into()), accept: true };
+    env.as_(&human(), |tx, ctx| ops::work::move_with(tx, ctx, &w, &req));
+    assert!(on(&mut env, "acme-a0").is_empty(), "a finished item drops off");
+}
+
 /// CER-847: a refusal says what matched without repeating it; a guess can be overruled with `--not-secret`, a known
 /// token format never.
 #[test]
