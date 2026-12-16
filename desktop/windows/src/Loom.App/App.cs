@@ -48,7 +48,7 @@ public sealed class App : Application, IXamlMetadataProvider
                 Children = { Ui.Unavailable(Ui.GlyphWarning, "Can’t open Loom", error.Message).Id("open-failed") },
             };
             failed.Activate();
-            if (!Program.Launch.Pinned && Program.Installed is { } stillInstalled) Listen(failed, stillInstalled);
+            if (!Program.Launch.Pinned && Program.Installed is not null) Listen(failed);
             return;
         }
         window = new MainWindow(new AppModel(core));
@@ -62,7 +62,7 @@ public sealed class App : Application, IXamlMetadataProvider
                 var hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(window.AppWindow.Id);
                 TaskbarIdentity.ForWindow(hwnd, installed);
                 window.Closed += (_, _) => TaskbarIdentity.Clear(hwnd);
-                Listen(window, installed);
+                Listen(window);
             }
             ProtocolRegistration.Ensure(Program.Installed?.Launcher ?? Environment.ProcessPath);
         }
@@ -84,10 +84,10 @@ public sealed class App : Application, IXamlMetadataProvider
     }
 
     /// <summary>A second start brings <paramref name="shown"/> forward and opens a link it carries.</summary>
-    private void Listen(Window shown, Installation installed)
+    private void Listen(Window shown)
     {
         var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
-        Program.Listen(installed, args => queue.TryEnqueue(() =>
+        Program.OnSecondStart(args => queue.TryEnqueue(() =>
         {
             if (shown.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter
                 {

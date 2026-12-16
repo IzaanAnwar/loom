@@ -39,14 +39,16 @@ public sealed class Installation
 
     private readonly string locks;
 
-    /// <param name="root">The install root: the launcher, <c>current</c> and the version folders.</param>
-    /// <param name="locks">Where this install's lock and start files live; by default under the user's local app data,
-    /// keyed by the root, so an install in a folder the user can't write still runs.</param>
-    public Installation(string root, string? locks = null)
+    /// <param name="root">The install root: the launcher, <c>current</c> and the version folders. Spelled with or
+    /// without a trailing separator, it is the same install.</param>
+    /// <param name="installs">Where installs keep their lock and start files, one folder per install key; by default
+    /// under the user's local app data, so an install in a folder the user can't write still runs.</param>
+    public Installation(string root, string? installs = null)
     {
-        Root = Path.GetFullPath(root);
+        Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         Key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Root.ToLowerInvariant())))[..16];
-        this.locks = locks ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Loom", "installs", Key);
+        var under = installs ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Loom", "installs");
+        locks = Path.Combine(under, Key);
     }
 
     public string Root { get; }
@@ -56,11 +58,11 @@ public sealed class Installation
 
     /// <summary>The installation this app runs from: its folder is a version folder under a root with a
     /// <c>current</c> pointer. Null for a build run on its own (a development or test run), which never updates.</summary>
-    public static Installation? Of(string appFolder, string? locks = null)
+    public static Installation? Of(string appFolder, string? installs = null)
     {
         var folder = new DirectoryInfo(Path.GetFullPath(appFolder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         if (!folder.Name.StartsWith(FolderPrefix, StringComparison.Ordinal) || folder.Parent is not { } root) return null;
-        return File.Exists(Path.Combine(root.FullName, Pointer)) ? new Installation(root.FullName, locks) : null;
+        return File.Exists(Path.Combine(root.FullName, Pointer)) ? new Installation(root.FullName, installs) : null;
     }
 
     /// <summary>The version folder name of an app folder (<c>app-1.3.0</c>).</summary>
@@ -243,10 +245,11 @@ public sealed class Installation
     }
 
     /// <summary>Removes folders other than the current and previous versions, and unpacking left unfinished, once no
-    /// version is on trial.</summary>
+    /// version is on trial. Skipped while an update runs, whose folders it would take for stale.</summary>
     public void CleanUp()
     {
-        if (Read() is not { Trial: false } state) return;
+        using var update = TryHoldUpdate();
+        if (update is null || Read() is not { Trial: false } state) return;
         foreach (var dir in Directory.EnumerateDirectories(Root))
         {
             var name = Path.GetFileName(dir);
@@ -288,8 +291,9 @@ public sealed class Installation
     /// <summary>The launcher: starts the current version. A version on trial must report that it started within
     /// <paramref name="startDeadline"/>, then is watched for as long as it runs until its window is up. One that can't
     /// start, exits before its window or never reports is stopped and the one before it becomes current and starts,
-    /// once the stopped one has let go of the install; so does a version not on trial whose exe can't start. Returns
-    /// the version folder left running.</summary>
+    /// once the stopped one has let go of the install; so does a version not on trial whose exe can't start. A start
+    /// that exits because the version on trial already holds the install changes nothing. Returns the version folder
+    /// left running.</summary>
     public string Launch(Func<string, IRunning> start, TimeSpan startDeadline, TimeSpan poll)
     {
         var state = Read() ?? throw new LoomException("This install has no current version: reinstall Loom.");
@@ -312,7 +316,18 @@ public sealed class Installation
             Thread.Sleep(poll);
         }
         if (Read() is { Trial: false } late && late.Active == state.Active) return state.Active;
+        if (running.HasExited && HasStarted(state.Active) && HeldByAnother())
+        {
+            // A second start that lost the install to the version already on trial: that one's launcher watches it.
+            return state.Active;
+        }
         return Fallback(state, running, start);
+    }
+
+    private bool HeldByAnother()
+    {
+        using var free = TryHoldInstance(TimeSpan.Zero);
+        return free is null;
     }
 
     private string Fallback(State from, IRunning? running, Func<string, IRunning> start)

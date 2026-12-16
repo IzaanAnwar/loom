@@ -28,7 +28,9 @@ public static class Program
     private static readonly Lazy<bool> updatable = new(() => Installed?.CanUpdate() ?? false);
     private static FileStream? instance;
     private static InstanceChannel? channel;
-    private static Action<string[]>? received;
+    private static readonly object secondStarts = new();
+    private static Action<string[]>? onSecondStart;
+    private static readonly List<string[]> waiting = [];
 
     [STAThread]
     public static int Main(string[] args)
@@ -65,6 +67,7 @@ public static class Program
             instance = InstanceChannel.HoldOrForward(installed, args, trial ? TimeSpan.FromMinutes(2) : TimeSpan.FromSeconds(10));
             if (instance is null) return 0;
             if (trial) installed.ReportStarted(Self);
+            channel = InstanceChannel.Listen(installed, Receive);
             TaskbarIdentity.ForProcess(installed);
         }
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log($"fatal: {e.ExceptionObject}");
@@ -78,12 +81,29 @@ public static class Program
         return 0;
     }
 
-    /// <summary>Takes second starts of this install from now on: <paramref name="handler"/> gets their arguments, on a
-    /// pool thread.</summary>
-    public static void Listen(Installation installed, Action<string[]> handler)
+    /// <summary>Hands second starts of this install to <paramref name="handler"/>, on a pool thread, those that
+    /// arrived while the window was still opening first.</summary>
+    public static void OnSecondStart(Action<string[]> handler)
     {
-        received = handler;
-        channel = InstanceChannel.Listen(installed, handler);
+        string[][] early;
+        lock (secondStarts)
+        {
+            onSecondStart = handler;
+            early = [.. waiting];
+            waiting.Clear();
+        }
+        foreach (var args in early) handler(args);
+    }
+
+    private static void Receive(string[] args)
+    {
+        Action<string[]>? handler;
+        lock (secondStarts)
+        {
+            handler = onSecondStart;
+            if (handler is null) waiting.Add(args);
+        }
+        handler?.Invoke(args);
     }
 
     /// <summary>Restarts into the version an update switched to, through the launcher; the caller then quits. Second
@@ -97,7 +117,7 @@ public static class Program
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            if (received is { } handler) channel = InstanceChannel.Listen(installed, handler);
+            channel = InstanceChannel.Listen(installed, Receive);
             throw;
         }
     }

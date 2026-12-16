@@ -408,6 +408,7 @@ public class InstallationTests
         return installation;
     }
 
+    /// <summary>Where a test install keeps its lock and start files, apart from the user's real ones.</summary>
     private static string Locks(string root) => root + "-locks";
 
     private static void Remove(Installation installation)
@@ -723,9 +724,11 @@ public class InstallationTests
     {
         var installation = Installed();
         const string link = "loom://item/shared:01JQ0000000000000000000000";
-        Assert.False(InstanceChannel.ForwardIfRunning(installation, [link], TimeSpan.FromSeconds(5)), "nothing runs yet");
+        Assert.Equal(InstanceChannel.Handoff.NoneRunning, InstanceChannel.ForwardIfRunning(installation, [link], TimeSpan.FromSeconds(5)));
         using var running = InstanceChannel.HoldOrForward(installation, [], TimeSpan.FromSeconds(1));
         Assert.NotNull(running);
+        // Held while still opening (or closing), with no one answering yet: the second start starts nothing.
+        Assert.Equal(InstanceChannel.Handoff.NoAnswer, InstanceChannel.ForwardIfRunning(installation, [link], TimeSpan.FromMilliseconds(300)));
         var received = new TaskCompletionSource<string[]>();
         using (InstanceChannel.Listen(installation, args => received.TrySetResult(args)))
         {
@@ -754,6 +757,89 @@ public class InstallationTests
             File.SetUnixFileMode(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
         Assert.True(installation.CanUpdate());
+        Remove(installation);
+    }
+
+    [Fact]
+    public void An_install_is_the_same_spelled_with_or_without_a_trailing_separator()
+    {
+        var installation = Installed();
+        var launcher = new Installation(installation.Root + Path.DirectorySeparatorChar);
+        var app = Installation.Of(installation.Folder("app-1.0.0"))!;
+        Assert.Equal(app.Root, launcher.Root);
+        Assert.Equal(app.Key, launcher.Key);
+        Remove(installation);
+    }
+
+    [Fact]
+    public void The_launcher_sees_the_start_the_app_reports_from_its_own_folder()
+    {
+        var installation = OnTrial();
+        // As installed: the launcher from its exe's folder (trailing separator), the app from its version folder.
+        var launcher = new Installation(installation.Root + Path.DirectorySeparatorChar, Locks(installation.Root));
+        var app = Installation.Of(installation.Folder("app-2.0.0"), Locks(installation.Root))!;
+        Fake? running = null;
+        var left = launcher.Launch(exe =>
+        {
+            app.ReportStarted("app-2.0.0");
+            _ = Task.Delay(500).ContinueWith(_ => app.Confirm("app-2.0.0"));
+            return running = new Fake();
+        }, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(10));
+        Assert.Equal("app-2.0.0", left);
+        Assert.False(running!.Killed);
+        Remove(installation);
+    }
+
+    [Fact]
+    public void A_second_start_that_loses_the_install_to_the_version_on_trial_changes_nothing()
+    {
+        var installation = OnTrial();
+        // The version on trial runs, has reported its start and holds the install; its window is still minutes away.
+        var app = Installation.Of(installation.Folder("app-2.0.0"), Locks(installation.Root))!;
+        using var first = app.TryHoldInstance(TimeSpan.Zero);
+        app.ReportStarted("app-2.0.0");
+        var started = new List<string>();
+        var left = installation.Launch(exe => { started.Add(FolderOf(exe)); return new Fake(exits: true); },
+            TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(10));
+        Assert.Equal("app-2.0.0", left);
+        Assert.Equal(["app-2.0.0"], started);
+        Assert.Equal(new Installation.State("app-2.0.0", "app-1.0.0", Trial: true), installation.Read());
+        Remove(installation);
+    }
+
+    [Fact]
+    public void Clean_up_waits_for_an_update_that_is_running()
+    {
+        var installation = Installed();
+        Directory.CreateDirectory(installation.Folder("app-2.0.0.partial-0123"));
+        using (installation.TryHoldUpdate())
+        {
+            installation.CleanUp();
+            Assert.Equal(["app-1.0.0", "app-2.0.0.partial-0123"], Folders(installation));
+        }
+        installation.CleanUp();
+        Assert.Equal(["app-1.0.0"], Folders(installation));
+        Remove(installation);
+    }
+
+    [Fact]
+    public async Task A_sender_that_sends_too_much_is_dropped_and_the_app_keeps_listening()
+    {
+        var installation = Installed();
+        using var running = installation.TryHoldInstance(TimeSpan.Zero);
+        var received = new List<string[]>();
+        var link = new TaskCompletionSource();
+        var channel = InstanceChannel.Listen(installation, args =>
+        {
+            lock (received) received.Add(args);
+            if (args is ["loom://item/shared:01JQ0000000000000000000000"]) link.TrySetResult();
+        });
+        Assert.Null(InstanceChannel.HoldOrForward(installation, [new string('x', 70 * 1024)], TimeSpan.FromSeconds(5)));
+        Assert.Null(InstanceChannel.HoldOrForward(installation, ["loom://item/shared:01JQ0000000000000000000000"], TimeSpan.FromSeconds(5)));
+        await link.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(received);
+        channel.Dispose();
+        channel.Dispose();
         Remove(installation);
     }
 

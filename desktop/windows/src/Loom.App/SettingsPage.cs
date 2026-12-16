@@ -396,7 +396,7 @@ public sealed class Updates
             offer = await updater.CheckAsync();
             note = offer is null ? "Loom is up to date." : null;
         }
-        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or JsonException)
+        catch (Exception error) when (error is HttpRequestException or IOException or TaskCanceledException or JsonException)
         {
             note = $"Could not reach GitHub releases: {error.Message}";
         }

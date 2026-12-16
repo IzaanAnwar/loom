@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Loom.Core;
 
@@ -12,7 +13,18 @@ namespace Loom.Core;
 /// </summary>
 public sealed partial class InstanceChannel : IDisposable
 {
+    /// <summary>What became of a second start: no app holds the install (start one), the running app took the
+    /// arguments, or an app holds the install without answering (it is starting or closing; start nothing).</summary>
+    public enum Handoff
+    {
+        NoneRunning,
+        Forwarded,
+        NoAnswer,
+    }
+
+    private const int MaxMessage = 64 * 1024;
     private static readonly TimeSpan Attempt = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan ReadLimit = TimeSpan.FromSeconds(5);
     private readonly CancellationTokenSource stop = new();
     private Task listening = Task.CompletedTask;
 
@@ -22,7 +34,8 @@ public sealed partial class InstanceChannel : IDisposable
 
     private static string PipeName(Installation installation) => $"loom-{installation.Key}";
 
-    /// <summary>Listens for second starts; <paramref name="received"/> gets each one's arguments, on a pool thread.</summary>
+    /// <summary>Listens for second starts; <paramref name="received"/> gets each one's arguments, on a pool thread. A
+    /// sender that sends too much or never finishes is dropped, and the channel keeps listening.</summary>
     public static InstanceChannel Listen(Installation installation, Action<string[]> received)
     {
         var channel = new InstanceChannel();
@@ -36,25 +49,47 @@ public sealed partial class InstanceChannel : IDisposable
                     await using var pipe = new NamedPipeServerStream(name, PipeDirection.In, 1, PipeTransmissionMode.Byte,
                         PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                     await pipe.WaitForConnectionAsync(channel.stop.Token);
-                    using var reader = new StreamReader(pipe, Encoding.UTF8);
-                    var text = await reader.ReadToEndAsync(channel.stop.Token);
-                    received(text.Length == 0 ? [] : text.Split('\0'));
+                    if (await ReadMessage(pipe, channel.stop.Token) is { } text) received(text.Length == 0 ? [] : text.Split('\0'));
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (channel.stop.IsCancellationRequested)
                 {
                     return;
                 }
-                catch (IOException)
+                catch (Exception)
                 {
+                    // A pipe of this name held elsewhere, or a sender gone wrong: listen again shortly.
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(500), channel.stop.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
                 }
             }
         });
         return channel;
     }
 
+    private static async Task<string?> ReadMessage(Stream pipe, CancellationToken stop)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        limit.CancelAfter(ReadLimit);
+        var buffer = new byte[MaxMessage + 1];
+        var length = 0;
+        while (length < buffer.Length)
+        {
+            var read = await pipe.ReadAsync(buffer.AsMemory(length), limit.Token);
+            if (read == 0) return Encoding.UTF8.GetString(buffer, 0, length);
+            length += read;
+        }
+        return null;
+    }
+
     /// <summary>Either holds the install's single-app lock for this start, or hands <paramref name="arguments"/> to
-    /// the app that holds it and listens. Tries for up to <paramref name="wait"/>, as an app that is closing holds the
-    /// lock without listening. Null when the arguments went to the running app or the time ran out.</summary>
+    /// the app that holds it and listens. Tries for up to <paramref name="wait"/>, as an app that is starting or
+    /// closing holds the lock without listening. Null when the arguments went to the running app or the time ran out.</summary>
     public static FileStream? HoldOrForward(Installation installation, IReadOnlyList<string> arguments, TimeSpan wait)
     {
         var clock = Stopwatch.StartNew();
@@ -65,19 +100,20 @@ public sealed partial class InstanceChannel : IDisposable
         }
     }
 
-    /// <summary>Hands <paramref name="arguments"/> to the app running this install, if one runs and listens; false
-    /// once no app holds the install, or after <paramref name="wait"/>.</summary>
-    public static bool ForwardIfRunning(Installation installation, IReadOnlyList<string> arguments, TimeSpan wait)
+    /// <summary>Hands <paramref name="arguments"/> to the app running this install. Tries for up to
+    /// <paramref name="wait"/> while an app holds the install without answering, and tells that apart from no app
+    /// holding it at all.</summary>
+    public static Handoff ForwardIfRunning(Installation installation, IReadOnlyList<string> arguments, TimeSpan wait)
     {
         var clock = Stopwatch.StartNew();
         while (true)
         {
             using (var free = installation.TryHoldInstance(TimeSpan.Zero))
             {
-                if (free is not null) return false;
+                if (free is not null) return Handoff.NoneRunning;
             }
-            if (TrySend(installation, arguments)) return true;
-            if (clock.Elapsed >= wait) return false;
+            if (TrySend(installation, arguments)) return Handoff.Forwarded;
+            if (clock.Elapsed >= wait) return Handoff.NoAnswer;
         }
     }
 
@@ -88,7 +124,10 @@ public sealed partial class InstanceChannel : IDisposable
             using var pipe = new NamedPipeClientStream(".", PipeName(installation), PipeDirection.Out, PipeOptions.CurrentUserOnly);
             pipe.Connect(Attempt);
             // The running app may then take the foreground, which Windows grants only to the process the user started.
-            if (OperatingSystem.IsWindows()) AllowSetForegroundWindow(-1);
+            if (OperatingSystem.IsWindows() && GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var server))
+            {
+                AllowSetForegroundWindow(server);
+            }
             pipe.Write(Encoding.UTF8.GetBytes(string.Join('\0', arguments)));
             pipe.Flush();
             return true;
@@ -100,14 +139,24 @@ public sealed partial class InstanceChannel : IDisposable
         }
     }
 
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool AllowSetForegroundWindow(int processId);
+    private static partial bool AllowSetForegroundWindow(uint processId);
 
-    /// <summary>Stops listening; a second start after this no longer reaches this app.</summary>
+    /// <summary>Stops listening; a second start after this no longer reaches this app. Never throws.</summary>
     public void Dispose()
     {
         stop.Cancel();
-        listening.Wait(TimeSpan.FromSeconds(2));
+        try
+        {
+            listening.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (AggregateException)
+        {
+        }
     }
 }
