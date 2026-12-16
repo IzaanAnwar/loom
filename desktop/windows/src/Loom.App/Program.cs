@@ -17,6 +17,9 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        var (after, rest) = Updater.AfterPid(args);
+        if (after is { } pid) Updater.WaitFor(pid);
+        args = rest;
         Arguments = args;
         var theme = Array.IndexOf(args, "--theme");
         if (theme >= 0 && theme + 1 < args.Length)
@@ -35,6 +38,14 @@ public static class Program
         catch (LoomException error)
         {
             LaunchError = error.Message;
+        }
+        if (!Launch.Pinned && Updater.Recover(AppContext.BaseDirectory) && Environment.ProcessPath is { } exe)
+        {
+            // An update stopped part way was put back: start again on the files as they were.
+            var again = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false };
+            foreach (var argument in args) again.ArgumentList.Add(argument);
+            System.Diagnostics.Process.Start(again);
+            return 0;
         }
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log($"fatal: {e.ExceptionObject}");
         Log("starting");

@@ -397,7 +397,8 @@ public sealed class Updates
             await updater.InstallAsync(found, AppContext.BaseDirectory, exe, Program.Arguments);
             shell.Close();
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or LoomException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception error) when (error is HttpRequestException or IOException or LoomException or UnauthorizedAccessException
+                                         or InvalidDataException or TaskCanceledException or System.ComponentModel.Win32Exception)
         {
             note = error.Message;
             Draw();

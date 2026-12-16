@@ -184,8 +184,11 @@ public class UpdaterTests
     private static byte[] Sign(ECDsa by, byte[] data) =>
         by.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
 
-    private static byte[] Manifest(string version, byte[] zip) => Encoding.UTF8.GetBytes(
-        $$"""{"version":"{{version}}","assets":{"Loom-windows-x64.zip":"{{Convert.ToHexString(SHA256.HashData(zip))}}"}}""");
+    private static byte[] Manifest(string version, byte[] zip) => JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        version,
+        assets = new Dictionary<string, string> { ["Loom-windows-x64.zip"] = Convert.ToHexString(SHA256.HashData(zip)) },
+    });
 
     private static byte[] Zip(params (string Name, string Text)[] files)
     {
@@ -218,14 +221,18 @@ public class UpdaterTests
     {
         var zip = Zip(("Loom.exe", "new"));
         var manifest = Manifest("2.0.0", zip);
-        var (version, digest) = Updater.Trusted(manifest, Sign(Release, manifest), ReleaseKey, new Version(1, 0, 0), Architecture.X64);
+        var (one, two) = (new Version(1, 0, 0), new Version(2, 0, 0));
+        var (version, digest) = Updater.Trusted(manifest, Sign(Release, manifest), ReleaseKey, one, two, Architecture.X64);
         Assert.Equal(new Version(2, 0, 0, 0), version);
         Assert.Equal(SHA256.HashData(zip), digest);
         // An older signed build offered under a newer tag is refused by its own signed version.
         var older = Manifest("0.9.0", zip);
-        Assert.Throws<LoomException>(() => Updater.Trusted(older, Sign(Release, older), ReleaseKey, new Version(1, 0, 0), Architecture.X64));
-        Assert.Throws<LoomException>(() => Updater.Trusted(manifest, Sign(Release, older), ReleaseKey, new Version(1, 0, 0), Architecture.X64));
-        Assert.Throws<LoomException>(() => Updater.Trusted(manifest, Sign(Release, manifest), ReleaseKey, new Version(1, 0, 0), Architecture.Arm64));
+        Assert.Throws<LoomException>(() => Updater.Trusted(older, Sign(Release, older), ReleaseKey, one, two, Architecture.X64));
+        Assert.Throws<LoomException>(() => Updater.Trusted(manifest, Sign(Release, older), ReleaseKey, one, two, Architecture.X64));
+        Assert.Throws<LoomException>(() => Updater.Trusted(manifest, Sign(Release, manifest), ReleaseKey, one, two, Architecture.Arm64));
+        // A signed build newer than this one but not the version offered (an old release served under the newest tag).
+        var stale = Manifest("1.5.0", zip);
+        Assert.Throws<LoomException>(() => Updater.Trusted(stale, Sign(Release, stale), ReleaseKey, one, two, Architecture.X64));
     }
 
     [Fact]
@@ -247,9 +254,49 @@ public class UpdaterTests
         Assert.Equal("new", File.ReadAllText(Path.Combine(folder, "Loom.exe")));
         Assert.Equal("core", File.ReadAllText(Path.Combine(folder, "lib", "core.dll")));
         Assert.Equal("old", File.ReadAllText(Path.Combine(folder, "Loom.exe" + Updater.Aside)));
+        Assert.False(File.Exists(Path.Combine(folder, Updater.Journal)), "a finished install leaves no journal");
         Updater.RemoveReplaced(folder);
         Assert.False(File.Exists(Path.Combine(folder, "Loom.exe" + Updater.Aside)));
         Directory.Delete(folder, recursive: true);
+    }
+
+    [Fact]
+    public void An_install_cut_off_part_way_is_put_back_at_the_next_start()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"loom-update-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        string At(string name) => Path.Combine(folder, name);
+        // As a crash leaves it: the journal, Loom.exe replaced, core.dll aside but its new copy half written, a new
+        // file added, and help.txt not reached yet.
+        File.WriteAllLines(At(Updater.Journal), [$"replace\t{At("Loom.exe")}", $"replace\t{At("core.dll")}", $"add\t{At("new.dll")}", $"replace\t{At("help.txt")}"]);
+        File.WriteAllText(At("Loom.exe"), "new");
+        File.WriteAllText(At("Loom.exe" + Updater.Aside), "old exe");
+        File.WriteAllText(At("core.dll"), "ne");
+        File.WriteAllText(At("core.dll" + Updater.Aside), "old core");
+        File.WriteAllText(At("new.dll"), "added");
+        File.WriteAllText(At("help.txt"), "old help");
+        Updater.RemoveReplaced(folder);
+        Assert.True(File.Exists(At("Loom.exe" + Updater.Aside)), "the originals are kept while the journal is there");
+
+        Assert.True(Updater.Recover(folder));
+        Assert.Equal("old exe", File.ReadAllText(At("Loom.exe")));
+        Assert.Equal("old core", File.ReadAllText(At("core.dll")));
+        Assert.Equal("old help", File.ReadAllText(At("help.txt")));
+        Assert.False(File.Exists(At("new.dll")));
+        Assert.False(File.Exists(At(Updater.Journal)));
+        Assert.False(Updater.Recover(folder), "nothing left to put back");
+        Updater.RemoveReplaced(folder);
+        Assert.Empty(Directory.EnumerateFiles(folder, "*" + Updater.Discarded));
+        Directory.Delete(folder, recursive: true);
+    }
+
+    [Fact]
+    public void A_restarted_app_waits_for_the_one_that_updated_it()
+    {
+        var (pid, rest) = Updater.AfterPid(["--db", "x.db", Updater.AfterPidFlag, "4242", "--theme", "dark"]);
+        Assert.Equal(4242, pid);
+        Assert.Equal(["--db", "x.db", "--theme", "dark"], rest);
+        Assert.Null(Updater.AfterPid(["--db", "x.db"]).Pid);
     }
 
     [Fact]
