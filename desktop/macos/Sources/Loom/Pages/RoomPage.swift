@@ -254,6 +254,14 @@ private struct RoomConversation: View {
         }
     }
 
+    /// A person or session the hub lists is a teammate on another laptop, never a local session of that name.
+    private var toTeammate: Bool {
+        switch target {
+        case .person, .teammateSession: true
+        default: false
+        }
+    }
+
     private var placeholder: String {
         to == "all" ? "Message the room" : "Message " + to
     }
@@ -348,6 +356,7 @@ private struct RoomConversation: View {
         let args = JSON.args([
             "text": .string(text),
             "to": .string(to),
+            "teammate": toTeammate ? .bool(true) : nil,
             "work": work.map(JSON.string),
             "kind": asRequest ? "request" : nil,
             "by": asRequest ? "1h" : nil,

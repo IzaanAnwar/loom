@@ -17,7 +17,7 @@
   "room.stream": {"channel": "all", "before": 120, "notices": false},
   "room.read": {"channel": "all", "upto": 140},
   "room.message": {"id": "M-140"},
-  "room.post": {"to": "teammate-a", "text": "can you look at the release notes?", "work": "ACME-7", "kind": "request", "by": "30m"},
+  "room.post": {"to": "teammate-a", "teammate": true, "text": "can you look at the release notes?", "work": "ACME-7", "kind": "request", "by": "30m"},
   "room.threads": {"hours": 168},
   "room.thread": {"id": "ACME-7"},
   "room.digest": {"hours": 24},

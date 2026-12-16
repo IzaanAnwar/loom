@@ -11,7 +11,7 @@ use loom::contract::*;
 use loom::domain::model::{
     DecisionKind, DecisionState, Event, Horizon, Pr, Source, WorkRef, WorkState,
 };
-use loom::domain::ops::{self, Ctx, decide, need_decision};
+use loom::domain::ops::{self, Ctx, decide, need_decision, proven};
 use loom::error::{Error, Result};
 use loom::store::{DecisionQuery, EventQuery, Reader, RunQuery, WorkQuery};
 use serde_json::{Value, json};
@@ -365,11 +365,22 @@ fn close_decision(app: &mut App, operation: Operation, id: &str) -> Result<Value
     })
 }
 
+/// A new answer to an answered decision. Turning a gate to an approval takes the same owner proof as approving it
+/// first, bound to the PR head it shows; the head is checked again as the answer is written.
 fn supersede(app: &mut App, a: SupersedeArgs) -> Result<Value> {
-    let decision = app.read(|r, ctx| {
+    let (decision, approval) = app.read(|r, ctx| {
         require_owner(ctx)?;
-        need_decision(r, &a.id)
+        let decision = need_decision(r, &a.id)?;
+        let approval = (decision.gate_for.is_some() && decide::gate_approves(decision.kind, &decision.options, &a.answer))
+            .then(|| proven::gate_prompt(r, &decision))
+            .transpose()?;
+        Ok((decision, approval))
     })?;
+    if let Some((words, head)) = approval {
+        let ask = app.read(|r, _| ask_native(r))?;
+        let proof = proven::Proven::by(words, head, &|text| if ask { loom::owner::confirm_action(text) } else { Ok(()) })?;
+        return owner_write(app, |tx, ctx| value(proven::supersede(tx, ctx, &a.id, &a.answer, &a.reason, &proof)?));
+    }
     if decision.gate_for.is_some() {
         confirm(app, &format!("Change the answer to gate {} to \"{}\"", decision.id, line(&a.answer)))?;
     }
@@ -412,8 +423,18 @@ fn room_post(app: &mut App, a: PostArgs) -> Result<Value> {
         return Err(Error::usage("a handoff names its item"));
     }
     let by = a.by.as_deref().map(loom::clock::parse_duration).transpose()?;
+    if a.teammate {
+        let to = a.to.clone().unwrap_or_default();
+        app.read(|_, ctx| {
+            ops::team::teammate(ctx.cfg, &to).map(|_| ()).ok_or_else(|| {
+                Error::refused(format!("{to} is not on this laptop's team: add them under [team] members before writing to them"))
+            })
+        })?;
+    }
     owner_write(app, |tx, ctx| {
         let work = match a.work.as_deref() {
+            // A shared item's thread is posted to by its shared id; `msg::post` keeps it apart from local items.
+            Some(w) if w.parse::<loom::contract::SharedId>().is_ok() => Some(w.to_string()),
             Some(w) => Some(ops::need_work(&*tx, w)?.id),
             None => None,
         };
@@ -916,6 +937,90 @@ mod tests {
         assert!(unaddressed.is_err(), "a post names who it is for");
         let refused = dispatch(&mut app, Operation::RoomPost, json!({"to": "all", "text": "x", "kind": "handoff"})).unwrap();
         assert!(refused.unwrap_err().message.contains("handoff names its item"));
+    }
+
+    /// A rejected merge gate turned to Approve from the desktop binds the approval to the PR head the owner saw: a
+    /// later push holds the merge again, as for a first approval.
+    #[test]
+    fn a_gate_turned_to_approve_binds_to_its_head() {
+        use loom::domain::model::*;
+        let mut app = scratch("supersede");
+        let url = "https://github.com/acme/acme-app/pull/77";
+        let pr = |head: &str, work: &str, now| Pr {
+            also_work: vec![],
+            url: url.into(),
+            repo: "acme/acme-app".into(),
+            number: 77,
+            author_id: None,
+            branch: Some("cer-1-invoices".into()),
+            base: Some("main".into()),
+            work_id: Some(work.into()),
+            title: Some("Invoices".into()),
+            state: PrState::Open,
+            review: PrReview::None,
+            awaiting: PrAwaiting::None,
+            review_rounds: 0,
+            ci: CiState::Success,
+            checks: json!([]),
+            head_sha: Some(head.into()),
+            merge_sha: None,
+            opened_at: None,
+            merged_at: None,
+            synced_at: now,
+            detail: PrDetail::default(),
+        };
+        let gate = app
+            .write(Source::Ui, |tx, ctx| {
+                let input = loom::domain::input::WorkCreate {
+                    title: "Invoices".into(),
+                    kind: Some(WorkType::Feature),
+                    ..Default::default()
+                };
+                let work = ops::work::create(tx, ctx, &input)?.work.id;
+                tx.upsert_pr(&pr("abcdef1234567", &work, ctx.now))?;
+                let ask = loom::domain::input::DecisionAsk {
+                    kind: DecisionKind::Approval,
+                    what: "Merge the invoices PR".into(),
+                    ask: "Merge it?".into(),
+                    unblocks: format!("merging the PR ({url})"),
+                    options: vec!["Approve".into(), "Reject".into()],
+                    gate_for: Some(GateFor::Merge),
+                    work_id: Some(work.clone()),
+                };
+                let d = decide::ask(tx, ctx, &ask)?;
+                decide::answer(tx, ctx, &d.id, "Reject")?;
+                Ok((d.id, work))
+            })
+            .unwrap();
+        let (id, work) = gate;
+        let args = json!({"id": id, "answer": "Approve", "reason": "the fix landed"});
+        dispatch(&mut app, Operation::DecisionSupersede, args).unwrap().unwrap();
+        let held = |app: &mut App| app.read(|r, _| proven::head_moved(r, &need_decision(r, &id)?)).unwrap();
+        let d = app.read(|r, _| need_decision(r, &id)).unwrap();
+        assert_eq!(d.answer_from.and_then(|f| f.head).as_deref(), Some("abcdef1234567"), "the approval names its head");
+        assert!(!held(&mut app));
+        app.write(Source::Ui, |tx, ctx| tx.upsert_pr(&pr("0123456789abc", &work, ctx.now))).unwrap();
+        assert!(held(&mut app), "a push after the approval holds the merge again");
+    }
+
+    /// A teammate the hub lists is written to only when this laptop's team has them: never a local session or
+    /// mailbox that happens to share the name.
+    #[test]
+    fn a_teammate_post_needs_the_teammate_on_this_laptops_team() {
+        let mut app = scratch("teammate-post");
+        let refused = dispatch(&mut app, Operation::RoomPost, json!({"to": "teammate-a", "teammate": true, "text": "hi"}))
+            .unwrap()
+            .unwrap_err();
+        assert!(refused.message.contains("not on this laptop's team"), "{}", refused.message);
+        let stream = dispatch(&mut app, Operation::RoomStream, json!({})).unwrap().unwrap();
+        assert!(!stream.to_string().contains("\"hi\""), "nothing was sent to a local mailbox: {stream}");
+
+        let mut app = scratch_with("teammate-post-member", "[[team.members]]\nid = \"teammate-a\"\n");
+        let sent = dispatch(&mut app, Operation::RoomPost, json!({"to": "teammate-a", "teammate": true, "text": "hi"}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent["to"], "teammate-a", "{sent}");
+        assert!(sent["recipients"].as_array().is_some_and(Vec::is_empty), "no local session took it: {sent}");
     }
 
     /// CER-772: sending a secret needs a teammate on a linked hub; the refusal never repeats the value.

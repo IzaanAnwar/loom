@@ -107,6 +107,23 @@ pub fn needed(ctx: &Ctx, d: &Decision, answer: &str, how: &decide::How) -> bool 
 /// The owner's answer to gate `id`, given by the proof the agent's command asked for. Refused when the gate or its
 /// PR's head changed since the owner confirmed. A merge gate the owner approved at an older head is approved again.
 pub fn answer(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, proven: &Proven) -> Result<super::Outcome<Decision>> {
+    let (d, owner, how) = checked(tx, ctx, id, answer, proven)?;
+    if matches!(d.state, DecisionState::Answered | DecisionState::Done) && head_moved(&*tx, &d)? {
+        let reason = "a new head needs a new owner proof";
+        return Ok(Ok(decide::supersede(tx, &owner, id, answer, reason, &how)?));
+    }
+    decide::answer_with(tx, &owner, id, answer, &how)
+}
+
+/// An owner's later approval replacing a gate's standing answer (a Reject turned to Approve): bound to the PR head the
+/// owner confirmed, like a first approval, and refused when the gate or its head changed since.
+pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &str, proven: &Proven) -> Result<Decision> {
+    let (_, owner, how) = checked(tx, ctx, id, answer, proven)?;
+    decide::supersede(tx, &owner, id, answer, reason, &how)
+}
+
+/// The gate an owner proof approves, checked in the write against what the owner confirmed: its words and its head.
+fn checked<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>, id: &str, answer: &str, proven: &Proven) -> Result<(Decision, Ctx<'a>, decide::How)> {
     let d = need_decision(&*tx, id)?;
     if !decide::gate_approves(d.kind, &d.options, answer) {
         return Err(Error::refused(format!(
@@ -132,11 +149,7 @@ pub fn answer(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, proven: &Prove
         context: Some(format!("the owner's proof at {handle}'s command: {}", proven.prompt)),
         head: proven.head.clone(),
     };
-    if matches!(d.state, DecisionState::Answered | DecisionState::Done) && head_moved(&*tx, &d)? {
-        let reason = "a new head needs a new owner proof";
-        return Ok(Ok(decide::supersede(tx, &owner, id, answer, reason, &how)?));
-    }
-    decide::answer_with(tx, &owner, id, answer, &how)
+    Ok((d, owner, how))
 }
 
 /// A merge gate answered with an owner proof for a head its PR no longer has: it holds the merge again.

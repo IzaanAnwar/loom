@@ -32,6 +32,8 @@ public sealed class RoomPage : Page
     private readonly TextBlock status = Ui.Caption("");
     private List<JsonElement> channelList = [];
     private List<string> members = [];
+    /// <summary>The people and sessions the hub lists: teammates on other laptops, never this laptop's sessions.</summary>
+    private HashSet<string> teammates = new(StringComparer.OrdinalIgnoreCase);
     private string channel = "all";
     private string? openMessage;
     private long loadedAt = long.MinValue;
@@ -109,9 +111,12 @@ public sealed class RoomPage : Page
             channelList = (await Model.CallAsync("room.channels")).List().ToList();
             var who = await Model.CallAsync("room.who");
             members = who.List("members").Select(m => m.Str("handle") ?? "").Where(h => h.Length > 0).Distinct().ToList();
+            teammates = new(who.List("teammates").Select(t => t.Str("address") ?? "").Where(a => a.Length > 0), StringComparer.OrdinalIgnoreCase);
             try
             {
-                members.AddRange((await Model.CallAsync<List<Teammate>>("team.list")).Select(t => t.Id));
+                var people = (await Model.CallAsync<List<Teammate>>("team.list")).Select(t => t.Id).ToList();
+                teammates.UnionWith(people);
+                members.AddRange(people);
             }
             catch (LoomException)
             {
@@ -248,8 +253,9 @@ public sealed class RoomPage : Page
         if (text.Length == 0) return;
         var target = to.Text.Trim();
         var kind = Current?.Str("kind");
+        var teammate = teammates.Contains(target) || teammates.Contains(target.Split('/')[0]);
         object args = target.Length > 0
-            ? new { to = target, text }
+            ? teammate ? new { to = target, teammate = true, text } : new { to = target, text }
             : kind == "item" ? new { to = "all", text, work = channel }
             : kind == "repo" ? new { to = channel.StartsWith("repo:", StringComparison.Ordinal) ? channel : $"repo:{channel}", text }
             : new { to = "all", text };

@@ -76,6 +76,10 @@ pub struct ReadArgs {
 pub struct PostArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// `to` is a teammate on another laptop (`person` or `person/session`), as the hub lists them: it must be on this
+    /// laptop's team, never a local session or mailbox of the same name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teammate: bool,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<String>,
